@@ -4,7 +4,10 @@ import {compositionDigest} from "../media/creation-composition-authority.js";
 /** A retained feedback ID alone never waives a later user/control boundary. */
 export function assertProductionPhaseIntent(parent:CreationAdmissionV2,state:CreationStateV2,events:readonly CreationJournalEventV2[],head:CreationJournalHeadV2|undefined):void{
  if(parent.source.kind!=="stage"){
-  if((head?.revision??null)!==parent.intent_journal_revision)throw Error("production_phase_unconsumed_intent");
+  if((head?.revision??null)!==parent.intent_journal_revision){
+   const boundary=parent.intent_journal_revision??0,remaining=events.filter(event=>event.sequence>=boundary),terminal=state.operations.some(operation=>operation.id===parent.operation_id&&operation.status==="succeeded");
+   if(!terminal||!head||head.revision!==head.event_count||remaining.length!==head.event_count-boundary||remaining.some((event,index)=>event.sequence!==boundary+index||event.payload.type!=="user.production_assessment"))throw Error("production_phase_unconsumed_intent");
+  }
   return;
  }
  const source=parent.source,phase=state.production_phase,action=events.find(event=>event.event_id===source.action_event_id),decision=events.find(event=>event.event_id===source.decision_event_id);

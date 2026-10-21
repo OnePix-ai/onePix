@@ -1,3 +1,4 @@
+import type {UtilitySeriesProductionTaskServiceFactory} from "./series/services.js";
 import type {UtilityShortDramaTaskServiceFactory} from "./short-drama/services.js";
 import {createHash} from "node:crypto";
 import type {UtilityAssetPreparationTaskServiceFactory} from "./assets/preparation-services.js";
@@ -260,6 +261,7 @@ export interface UtilityPipelineExecutionDependencies {
 export interface UtilityProviderTaskExecutionDependencies {
   readonly assetAnalysisTaskServices?:UtilityAssetAnalysisTaskServiceFactory;
   readonly assetPreparationTaskServices?:UtilityAssetPreparationTaskServiceFactory;
+  readonly seriesProductionTaskServices?:UtilitySeriesProductionTaskServiceFactory;
   readonly shortDramaTaskServices?:UtilityShortDramaTaskServiceFactory;
   readonly audioTranscriptionTaskServices?:
     UtilityAudioTranscriptionTaskServiceFactory | undefined;
@@ -741,7 +743,7 @@ async function hasRecoverableCreationCheckpoint(dependencies:UtilityPipelineExec
  if(!dependencies.checkpoints)return false;
  try{
   const run=await dependencies.taskRuns.loadRun(taskId);
-  if(!run||run.task_id!==taskId||run.origin?.kind!=="creation"||!["standard","asset-based","asset-preparation","short-drama"].includes(run.pipeline_id)||["cancelled","completed"].includes(run.status))return false;
+  if(!run||run.task_id!==taskId||run.origin?.kind!=="creation"||!["standard","asset-based","asset-preparation","short-drama","series-production"].includes(run.pipeline_id)||["cancelled","completed"].includes(run.status))return false;
   const parsed=pipelineCheckpointSchema.safeParse(await dependencies.checkpoints.load(taskId));if(!parsed.success)return false;
   const checkpoint=parsed.data,request=pipelineRequestSchema.safeParse(checkpoint.original_request),trace=checkpoint.context.provider_snapshot;
   if(!request.success||checkpoint.task_id!==taskId||checkpoint.pipeline_id!==run.pipeline_id||checkpoint.pipeline_version!==run.pipeline_version||request.data.pipeline_id!==run.pipeline_id||request.data.pipeline_version!==run.pipeline_version||checkpoint.next_stage===null||checkpoint.completed_stage===null||checkpoint.context.task_id!==taskId||checkpoint.context.input===undefined||canonicalCreationValue(checkpoint.context.input)!==canonicalCreationValue(request.data.input)||checkpoint.request_sha256!==createHash("sha256").update(canonicalCreationValue(request.data)).digest("hex")||!trace||typeof trace!=="object"||Array.isArray(trace))return false;
@@ -782,9 +784,11 @@ function providerTaskFactory(
   | UtilityActionTransferTaskServiceFactory
   | UtilityAssetAnalysisTaskServiceFactory
   | UtilityAssetPreparationTaskServiceFactory
+  | UtilitySeriesProductionTaskServiceFactory
   | UtilityShortDramaTaskServiceFactory
   | UtilityAudioTranscriptionTaskServiceFactory
   | undefined {
+  if(id==="series-production"&&version==="1.0.0")return providerTasks.seriesProductionTaskServices;
   if(id==="short-drama"&&version==="1.0.0")return providerTasks.shortDramaTaskServices;
   if(id==="asset-preparation"&&version==="1.0.0")return providerTasks.assetPreparationTaskServices;
   if(id==="asset.analysis"&&version==="1.0.0")return providerTasks.assetAnalysisTaskServices;

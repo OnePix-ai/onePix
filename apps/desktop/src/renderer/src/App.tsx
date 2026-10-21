@@ -454,6 +454,7 @@ function Workbench(): React.JSX.Element {
     : workspace.destination.kind === "task-session"
     ? (
       <TaskSessionRoute
+        onOpenTaskSession={taskSessionId=>navigate({kind:"task-session",task_session_id:taskSessionId})}
         api={api}
         onChanged={taskSessionChanged}
         onDetailChange={taskSessionDetailChanged}

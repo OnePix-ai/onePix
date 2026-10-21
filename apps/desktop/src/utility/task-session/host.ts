@@ -14,7 +14,7 @@ type TaskSessionCommand = Extract<UtilityCommand, { type: `task-session.${string
 export interface UtilityTaskSessionHostDependencies {
   readonly clock: { now(): Date };
   readonly post: (event: UtilityEvent) => void;
-  readonly service: Pick<UtilityTaskSessionService,"creationPolicy"|"creationContinue"|"creationEdit"|"creationUndo"|"creationRedo"|"creationConfirmReview"|"creationBudgetExpand"|"creationNewIntent"|"initialize"|"subscribe"|"observeBatchActivity"|"observeRunOutcome"|"approve"|"cancel"|"createAgent"|"createManual"|"delete"|"generate"|"get"|"list"|"reject"|"send"|"update">;
+  readonly service: Pick<UtilityTaskSessionService,"creationPolicy"|"creationContinue"|"creationEdit"|"creationUndo"|"creationRedo"|"creationConfirmReview"|"creationAssessment"|"creationBudgetExpand"|"creationNewIntent"|"initialize"|"subscribe"|"observeBatchActivity"|"observeRunOutcome"|"approve"|"cancel"|"createAgent"|"createManual"|"delete"|"generate"|"get"|"list"|"reject"|"send"|"update">;
 }
 
 export class UtilityTaskSessionHost {
@@ -85,6 +85,9 @@ export class UtilityTaskSessionHost {
         case "task-session.creation-redo":
           this.#postDetail(command, await this.#dependencies.service.creationRedo(command.request));
           return;
+        case "task-session.creation-assessment":
+          this.#postDetail(command,await this.#dependencies.service.creationAssessment(command.request));
+          break;
         case "task-session.creation-confirm-review":
           this.#postDetail(command, await this.#dependencies.service.creationConfirmReview(command.request));
           return;

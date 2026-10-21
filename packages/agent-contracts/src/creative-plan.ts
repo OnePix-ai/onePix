@@ -1,5 +1,5 @@
 import {
-  shortDramaPipelineStages,assetPreparationPipelineStages,
+  seriesProductionPipelineStages,shortDramaPipelineStages,assetPreparationPipelineStages,
   actionTransferPipelineStages,
   audioTranscriptionPipelineStages,
   contractVersionSchema,
@@ -145,7 +145,7 @@ export const creativePlanSchema = z
     const toolReferences = new Set<string>();
     let totalToolCalls = 0;
     let previousStageIndex = -1;
-    const stageOrder: readonly string[] = plan.pipeline.id === "short-drama"?shortDramaPipelineStages:plan.pipeline.id === "asset-preparation"?assetPreparationPipelineStages:plan.pipeline.id === "action-transfer"
+    const stageOrder: readonly string[] = plan.pipeline.id === "series-production"?seriesProductionPipelineStages:plan.pipeline.id === "short-drama"?shortDramaPipelineStages:plan.pipeline.id === "asset-preparation"?assetPreparationPipelineStages:plan.pipeline.id === "action-transfer"
       ? actionTransferPipelineStages
       : plan.pipeline.id === "audio-transcription"
       ? audioTranscriptionPipelineStages

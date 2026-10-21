@@ -1,3 +1,5 @@
+import {ProductionWorkDetails} from "./ProductionWorkDetails.js";
+import {ProductionAssessmentDetails} from "./ProductionAssessmentDetails.js";
 import type { TaskCreationPresetV1, TaskSessionDetailViewV1 } from "@onepix/contracts";
 import type { TaskSessionId } from "@onepix/domain";
 import { AlertCircle, RefreshCw } from "lucide-react";
@@ -15,7 +17,7 @@ export function TaskSessionRoute({
   onDetailChange,
   onEditManual,
   taskSessionId,
-  utilityReady,
+  utilityReady,onOpenTaskSession,
 }: {
   readonly api: OnePixApi;
   readonly onChanged?: (revision: number) => void;
@@ -30,6 +32,7 @@ export function TaskSessionRoute({
   ) => void;
   readonly taskSessionId: TaskSessionId;
   readonly utilityReady: boolean;
+  readonly onOpenTaskSession?:((id:string)=>void)|undefined;
 }): React.JSX.Element {
   const { t } = useI18n();
   const state = useTaskSession(api.taskSession, taskSessionId, utilityReady, api.task);
@@ -107,6 +110,7 @@ export function TaskSessionRoute({
       ) : null}
       {detail.kind === "agent" ? (
         <AgentTaskConversation
+          onOpenTaskSession={onOpenTaskSession}
           api={api}
           detail={detail}
           {...(state.operation === undefined ? {} : { operation: state.operation })}
@@ -118,6 +122,8 @@ export function TaskSessionRoute({
         />
       ) : (
         <>
+        {detail.creation_production?<ProductionWorkDetails api={api.taskSession} detail={detail} onOpenTaskSession={onOpenTaskSession}/>:null}
+        <ProductionAssessmentDetails api={api.taskSession} detail={detail} busy={state.operation!==undefined} apply={action=>{void state.run("updating",action);}}/>
         <ManualTaskEditor
           api={api}
           detail={detail}

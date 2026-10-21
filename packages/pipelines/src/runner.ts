@@ -1,4 +1,5 @@
 import {
+  PipelineStepPause,
   sanitizeJsonValue,
   pipelineTerminalCaptureSchema,
   type PipelineTerminalCapturePort,
@@ -421,7 +422,7 @@ export class PipelineRunner {
     };
 
     const reviewCheckpoint = async (checkpoint: PipelineCheckpointV1): Promise<PipelineReviewResult | undefined> => {
-      if (!definition.afterCheckpoint || checkpoint.next_stage === null) return undefined;
+      if (!definition.afterCheckpoint) return undefined;
       if (!checkpoint.original_request) throw workflowFailure("Review checkpoint requires the original request");
       const response = await definition.afterCheckpoint(checkpoint, state.services, signal);
       throwIfCancelled(signal);
@@ -562,7 +563,7 @@ export class PipelineRunner {
         lastStageProgress = 0;
         await emit({ stage: step.id, type: "stage.started" });
 
-        let attempt = 0;
+        let attempt = 0;let continuations=0;
         while (true) {
           attempt += 1;
           throwIfCancelled(signal);
@@ -581,6 +582,7 @@ export class PipelineRunner {
             );
             attemptSucceeded = true;
           } catch (error) {
+            if(error instanceof PipelineStepPause){throwIfCancelled(signal);context=definition.contextSchema.parse(error.context);await drainCheckpointQueue();const checkpoint=createCheckpoint(index===0?null:definition.steps[index-1]!.id,step.id);await publishCheckpoint(checkpoint);const review=await reviewCheckpoint(checkpoint);if(review)return review;if(!definition.afterCheckpoint||++continuations>64)throw workflowFailure("Paused stage has no authenticated original review");continue;}
             attemptError = error;
           } finally {
             state.runtimeState.activeStage = undefined;

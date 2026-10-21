@@ -1,3 +1,4 @@
+import {seriesProductionPipelineStages,shortDramaPipelineStages,assetPreparationPipelineStages} from "@onepix/domain";
 import {
   Agent,
   Runner,
@@ -77,10 +78,13 @@ export type AgentPlanningExecutionKind =
   | "image-to-video"
   | "action-transfer"
   | "audio-transcription"
-  | "batch";
+  | "batch"
+  | "asset-preparation"
+  | "short-drama"
+  | "series-production";
 
 export type AgentPlanningExecutionSchemaCatalog = Readonly<
-  Record<AgentPlanningExecutionKind, PortableJsonSchema>
+  Record<Exclude<AgentPlanningExecutionKind,"asset-preparation"|"short-drama"|"series-production">, PortableJsonSchema> & Partial<Record<"asset-preparation"|"short-drama"|"series-production",PortableJsonSchema>>
 >;
 
 const agentPlanningExecutionKindSchema = z.enum([
@@ -91,9 +95,11 @@ const agentPlanningExecutionKindSchema = z.enum([
   "action-transfer",
   "audio-transcription",
   "batch",
+  "asset-preparation","short-drama","series-production",
 ]);
 
 const agentPlanningExecutionSchemaCatalogSchema = z.object({
+  "asset-preparation":portableJsonSchemaSchema.optional(),"short-drama":portableJsonSchemaSchema.optional(),"series-production":portableJsonSchemaSchema.optional(),
   "action-transfer": portableJsonSchemaSchema,
   "asset-based": portableJsonSchemaSchema,
   "audio-transcription": portableJsonSchemaSchema,
@@ -453,6 +459,7 @@ function parseConfig(value: OpenAiAgentsPlanningAdapterConfig): ParsedAdapterCon
   return Object.freeze({
     ...value,
     execution_request_schemas: Object.freeze({
+      ...Object.fromEntries(["asset-preparation","short-drama","series-production"].flatMap(kind=>{const value=schemas.data[kind as "series-production"];return value?[[kind,cloneAndFreezeSchema(value)]]:[];})),
       "action-transfer": cloneAndFreezeSchema(schemas.data["action-transfer"]),
       "asset-based": cloneAndFreezeSchema(schemas.data["asset-based"]),
       "audio-transcription": cloneAndFreezeSchema(schemas.data["audio-transcription"]),
@@ -482,7 +489,7 @@ function selectExecutionSchema(
       retryable: false,
     });
   }
-  return [kindResult.data, catalog[kindResult.data]];
+  return [kindResult.data, catalog[kindResult.data]!];
 }
 
 function abortError(): DOMException {
@@ -525,7 +532,7 @@ function buildPlanningInstructions(
     "post_production",
     "finalize",
   ] as const;
-  const allowedStages = executionKind === "digital-human"
+  const allowedStages = executionKind === "series-production"?seriesProductionPipelineStages:executionKind === "short-drama"?shortDramaPipelineStages:executionKind === "asset-preparation"?assetPreparationPipelineStages:executionKind === "digital-human"
     ? [
         "setup_environment",
         "resolve_script",

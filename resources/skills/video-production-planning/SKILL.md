@@ -14,3 +14,5 @@ Enter only after the screenplay’s timing and factual attribution checks pass.
 - Exit only when shot durations cover the screenplay, inputs are allocated, and the plan can be normalized and validated under the original execution_policy and its approval scope.
 
 Select the true asset-preparation or short-drama recipe for named asset views or role-bound dialogue. Freeze exact asset versions, task-owned references, role/voice bindings, scene layouts, formal boards and the measured frame clock. Keep art, camera, layout and brand requirements separate; reject unsupported required mechanisms before media generation.
+
+For selected multi-episode work, use the reviewed series-production method. Keep per-episode state and bounded source consumption, prepare exact shared asset versions once, adopt fresh child references and preserve the original cumulative allowance. A completed file is separate from genuine human product acceptance.

@@ -410,3 +410,5 @@ export {seriesEpisodeDeliverySchema,seriesDeliveryInputSchema,seriesDeliverySche
 
 export {seriesConsumptionSchema,deriveSeriesImpact,type SeriesImpactInputV1,type SeriesImpactReportV1} from "./series/impact-service.js";
 export {seriesAssessmentSchema,assessSeriesDelivery,seriesEpisodeSelectionDigest,type SeriesAssessmentInputV1,type SeriesAssessmentV1,type SeriesAssessmentPorts} from "./series/assessment-service.js";
+
+export {PipelineStepPause} from "./pipeline-step-pause.js";

@@ -228,7 +228,7 @@ export class WorkspaceHost {
         if (stat.node.size === undefined || stat.node.size > original.grant.max_bytes) throw Error("workspace_byte_budget_exhausted");
         await revalidate();
         if (!await evidence.reserveImport(native.operation_id)) return this.#retained(native);
-        const reference=/\.json$/iu.test(command.path)?files.referenceJson.bind(files):/\.(pdf|docx)$/iu.test(command.path)?files.referenceDocument.bind(files):files.reference.bind(files);
+        const reference=/\.(json|txt|md|srt)$/iu.test(command.path)?files.referenceJson.bind(files):/\.(pdf|docx)$/iu.test(command.path)?files.referenceDocument.bind(files):files.reference.bind(files);
         const value = await reference({ scope: original.scope, node_id: stat.node.node_id, task_id: original.grant.task_id }, { expectedSha256: command.expected_sha256, maxBytes: original.grant.max_bytes, admit: revalidate });
         if (value.resource.digest !== command.expected_sha256 || value.resource.task_id !== original.grant.task_id) throw Error("workspace_digest_conflict");
         await revalidate();

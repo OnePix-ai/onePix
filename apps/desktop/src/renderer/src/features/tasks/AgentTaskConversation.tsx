@@ -45,7 +45,7 @@ export function AgentTaskConversation({
   operation,
   run,
   streamingReply,
-  utilityReady,
+  utilityReady,onOpenTaskSession,
 }: {
   readonly api: OnePixApi;
   readonly detail: TaskSessionDetailViewV1;
@@ -56,6 +56,7 @@ export function AgentTaskConversation({
   ) => Promise<TaskSessionDetailViewV1 | undefined>;
   readonly streamingReply?: TaskSessionStreamingReply;
   readonly utilityReady: boolean;
+  readonly onOpenTaskSession?:((id:string)=>void)|undefined;
 }): React.JSX.Element {
   const { t } = useI18n();
   const [message, setMessage] = useState("");
@@ -298,7 +299,7 @@ export function AgentTaskConversation({
         })}
         {retryAction?<button disabled={settingsBusy} onClick={()=>creationApply(retryAction)}>重试原操作</button>:null}
         {detail.creation_readiness?.status==="resource_preparation_pending"?<p role="status">{t("taskSession.resourcePreparationPending")}</p>:null}
-        <CreationWork workspace={api.project} api={api.taskSession} detail={detail} busy={settingsBusy} reviewBusy={composerBusy || (review !== undefined && !matchingReview)} apply={creationApply} onFeedback={text => {pendingIntent.current = undefined; setMessage(text);}}/>
+        <CreationWork onOpenTaskSession={onOpenTaskSession} workspace={api.project} api={api.taskSession} detail={detail} busy={settingsBusy} reviewBusy={composerBusy || (review !== undefined && !matchingReview)} apply={creationApply} onFeedback={text => {pendingIntent.current = undefined; setMessage(text);}}/>
       </div>
       {detail.plan === undefined || linkedPlanTurn !== undefined ? null : (
         <TaskSessionPlanReview

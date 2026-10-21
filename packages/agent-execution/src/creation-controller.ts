@@ -2,7 +2,7 @@ import { creationAdmissionAuthorization, creationAdmissionIdentity } from "@onep
 import type { CreationRunner, CreationRunInput } from "./creation-runner.js";
 import { creationPlanInputSchema, type CreationPlanInput, creationInitializationSchema, creationInitializationInputSchema, type CreationInitializationInput, type CreationInitializationStore, agentPlanBundleSchema, creationJournalEventSchema, creationAdmissionSchema, creationDirectInputSchema, type CreationAdmissionStore, type CreationAdmissionV2, type CreationDirectInput, type CreationJournalStore, type CreationJournalEventV2 } from "@onepix/agent-contracts";
 import { checkCreationCommitAdmission, type CreationCommitAdmission, CreationOperationService, type CreationSessionService, type CreationOperationLookup, type CreationOperationV1, type CreationStateV2, type ProductionPlan } from "@onepix/application";
-import type { CreationDocumentV2, CreationStage, TaskSessionId } from "@onepix/domain";
+import type { CreationDocumentV2, CreationStage, TaskSessionId, ExecutionPolicyV1 } from "@onepix/domain";
 export interface CreationPlanApprovalIntent {
   task_session_id: TaskSessionId;
   operation_id: string;
@@ -86,7 +86,7 @@ export class CreationController {
           project_id: evidence.project_id
         } : {}),
         document: evidence.document,
-        ...(evidence.kind==="agent"&&evidence.document.work_kind==="video"&&!evidence.document.shots.length&&!evidence.document.artifacts.length?{initial_work_kinds:["video" as const,...(!evidence.creation_authorization||evidence.creation_authorization.capabilities.includes("asset-preparation")?["asset_preparation" as const]:[])]}:{}),
+        ...(evidence.kind==="agent"&&evidence.document.work_kind==="video"&&!evidence.document.shots.length&&!evidence.document.artifacts.length?{initial_work_kinds:["video" as const,...(!evidence.creation_authorization||evidence.creation_authorization.capabilities.includes("asset-preparation")?["asset_preparation" as const]:[]),...(!evidence.creation_authorization||evidence.creation_authorization.capabilities.includes("series-production")?["series" as const]:[])]}:{}),
         execution_policy: evidence.execution_policy,
         resource_catalog_revision: evidence.resource_catalog_revision
       });
@@ -138,17 +138,17 @@ export class CreationController {
     if (!state) throw Error("creation_session_missing");
     return state;
   }
-  async startDirect(raw: CreationDirectInput, recovery?: CreationCommitAdmission, originalIntentJournalRevision?: number | null) {
+  async startDirect(raw: CreationDirectInput, recovery?: CreationCommitAdmission, originalIntentJournalRevision?: number | null, seriesPolicy?:ExecutionPolicyV1) {
     await checkCreationCommitAdmission(recovery);
     const input = creationDirectInputSchema.parse(raw);
+    if(Boolean(input.series_parent)!==Boolean(seriesPolicy))throw Error("series_child_native_policy_required");
+    const source=seriesPolicy?{kind:"series_child" as const,execution_policy:seriesPolicy}:{kind:"direct" as const};
+    const policy=seriesPolicy??{schema_version:1 as const,mode:"direct" as const,submitted_input_revision:input.input_revision};
     if (input.batch_parent) {
       const parent = await this.dependencies.admissions.get(input.batch_parent.operation_id);
       if (!parent || parent.source.kind !== "approved_plan" || !("kind" in parent.request) || parent.source.bundle.bundle_digest !== input.batch_parent.bundle_digest || parent.task_id !== input.batch_parent.task_id || parent.scope !== input.scope || parent.project_id !== input.project_id) throw Error("batch_parent_admission_mismatch");
     }
-    const identity_digest = await digest({
-      kind: "direct",
-      ...input
-    });
+    const identity_digest = await digest(seriesPolicy?{...input,source}:{kind:"direct",...input});
     const previous = await this.dependencies.admissions.get(input.operation_id);
     if (previous && previous.identity_digest !== identity_digest) throw Error("admission_identity_conflict");
     const admission = previous ?? (await this.dependencies.admissions.save(creationAdmissionSchema.parse({
@@ -158,9 +158,7 @@ export class CreationController {
       input_digest: await digest(input.request),
       intent_journal_revision: originalIntentJournalRevision === undefined ? (await this.dependencies.journal.readHead(input.task_session_id))?.revision ?? null : originalIntentJournalRevision,
       admitted_at: this.dependencies.clock.now().toISOString(),
-      source: {
-        kind: "direct"
-      }
+      source
     })));
     let state = await this.dependencies.sessions.get(input.task_session_id);
     if (!state) {
@@ -172,11 +170,7 @@ export class CreationController {
             project_id: input.project_id
           } : {}),
           document: input.document,
-          execution_policy: {
-            schema_version: 1,
-            mode: "direct",
-            submitted_input_revision: input.input_revision
-          },
+          execution_policy:policy,
           resource_catalog_revision: input.resource_catalog_revision
         }, recovery);
       } catch (error) {
@@ -185,16 +179,12 @@ export class CreationController {
       }
     }
     if (state.session.scope !== input.scope || state.session.project_id !== input.project_id || state.document.id !== input.document.id) throw Error("admission_owner_mismatch");
-    if (!state.operations.some(op => op.id === input.operation_id) && (state.session.execution_policy.mode !== "direct" || state.session.execution_policy.submitted_input_revision !== input.input_revision)) {
+    if (!state.operations.some(op => op.id === input.operation_id) && canonicalCreationValue(state.session.execution_policy)!==canonicalCreationValue(policy)) {
       await this.dependencies.sessions.setPolicy({
         task_session_id: input.task_session_id,
         expected_revision: state.revision,
         operation_id: `direct_policy_${await digest(input.operation_id)}`,
-        execution_policy: {
-          schema_version: 1,
-          mode: "direct",
-          submitted_input_revision: input.input_revision
-        }
+        execution_policy:policy
       }, recovery);
       state = await this.state(input.task_session_id);
     }
@@ -559,7 +549,7 @@ export class CreationController {
     const admission = await this.dependencies.admissions.get(operation_id);
     if (!admission || admission.task_session_id !== task_session_id) throw Error("admission_owner_mismatch");
     const state = await this.dependencies.sessions.get(task_session_id);
-    if (!state && admission.source.kind === "direct") {
+    if (!state && (admission.source.kind === "direct"||admission.source.kind==="series_child")) {
       // The immutable request can outlive interrupted first-owner publication.
       const {
         schema_version: _schema,
@@ -570,7 +560,7 @@ export class CreationController {
         intent_journal_revision: _intentRevision,
         ...input
       } = admission;
-      return this.startDirect(creationDirectInputSchema.parse(input), recovery);
+      return this.startDirect(creationDirectInputSchema.parse(input), recovery,undefined,admission.source.kind==="series_child"?admission.source.execution_policy:undefined);
     }
     const operation = state?.operations.find(item => item.id === operation_id);
     if (admission.source.kind === "stage" && (!operation || operation.status === "prepared")) {

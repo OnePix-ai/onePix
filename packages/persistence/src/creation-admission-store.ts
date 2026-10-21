@@ -20,7 +20,7 @@ export class FileCreationAdmissionStore implements CreationAdmissionStore {
     const binding = await this.binding(taskId);
     if (!binding) return undefined;
     const admission = await this.get(binding.operation_id);
-    if (!admission || admission.source.kind !== "stage" || admission.task_id !== binding.task_id ||
+    if (!admission || !["stage","series_child"].includes(admission.source.kind) || admission.task_id !== binding.task_id ||
         admission.task_session_id !== binding.task_session_id || admission.identity_digest !== binding.identity_digest) throw Error("admission_task_binding_incomplete");
     return admission;
   }
@@ -35,7 +35,7 @@ export class FileCreationAdmissionStore implements CreationAdmissionStore {
       await writeAgentRecord(this.root, namespace, value.operation_id, value);
       return value;
     });
-    if (value.source.kind !== "stage") return saveRecord();
+    if (!["stage","series_child"].includes(value.source.kind)) return saveRecord();
     return withAgentRecordLease(this.root, taskNamespace, value.task_id, async () => {
       const binding = taskBindingSchema.parse({schema_version:1,task_id:value.task_id,task_session_id:value.task_session_id,
         operation_id:value.operation_id,identity_digest:value.identity_digest});

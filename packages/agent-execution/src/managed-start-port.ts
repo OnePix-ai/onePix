@@ -302,6 +302,7 @@ function digest(value: string): string {
 
 function skillFor(kind: AgentExecutionRequestV1["kind"]): string {
   switch (kind) {
+    case "series-production":return "series-production";
     case "short-drama":return "short-drama";
     case "asset-preparation":return "asset-preparation";
     case "standard": return "script-to-video";
@@ -322,6 +323,7 @@ function pipelineFor(kind: AgentExecutionRequestV1["kind"]) {
 }
 
 function mediaTemplateBundles(request: AgentExecutionRequestV1) {
+  if(request.kind==="series-production")return request.input.episodes.map(row=>row.recipe.template);
   if(request.kind==="short-drama")return[request.input.template];
   if (request.kind === "standard" || request.kind === "asset-based") {
     return [request.input.template];

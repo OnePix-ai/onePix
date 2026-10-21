@@ -247,6 +247,11 @@ export class FsArtifactStore implements ArtifactStore {
     }
   }
 
+  /** A guarded immutable snapshot for admission callbacks already holding this task's write queue. */
+  async readSnapshot(taskId:TaskId,path:RelativeArtifactPath):Promise<{record:ArtifactRecord;bytes:Uint8Array}|undefined>{
+    try{const parsedTaskId=validateTaskId(taskId),parsedPath=parsePortablePath(path),directory=await getExistingTaskDirectory(this.#tasksRoot,parsedTaskId);if(!directory)return undefined;const manifest=await loadManifest(directory,parsedTaskId),record=manifest.artifacts.find(row=>row.path===parsedPath);if(!record)return undefined;return{record,bytes:await readArtifactBytes(directory,record)};}catch(error){throw asStorageFailure(error);}
+  }
+
   async list(taskId: TaskId): Promise<readonly ArtifactRecord[]> {
     try {
       const parsedTaskId = validateTaskId(taskId);

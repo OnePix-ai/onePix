@@ -13,6 +13,7 @@ export interface WorkspacePublicationOwner {
   readonly expected_root_revision?: number;
 }
 interface Dependencies {
+  series?:{resolve(admission:import("@onepix/agent-contracts").CreationAdmissionV2,workspace:TaskWorkspaceRecordV1):Promise<WorkspacePublicationOwner|undefined>};
   assets?: { resolve(taskId: string): Promise<WorkspacePublicationOwner | undefined> };
   tasks: Pick<FsTaskStore, "loadRun">;
   workspaces: Pick<FsTaskWorkspaceStore, "load">;
@@ -56,6 +57,7 @@ export async function resolveWorkspacePublicationOwner(rawTaskId: string, depend
     if (event.payload.type === "control.notice" && (event.event_id === cancellationId)) throw Error("workspace_publication_cancelled");
   });
   if(admission.source.kind === "stage")await assertCreationAdmissionNotCancelled(admission,dependencies.journal);
+  const series=await dependencies.series?.resolve(admission,workspace);if(series)return series;
   const ref = admission.workspace_output_owner;
   if (!ref) return { output_owner_task_id: taskId, workspace };
   const owner = await dependencies.owners.get(ref.task_session_id);
@@ -67,8 +69,8 @@ export async function resolveWorkspacePublicationOwner(rawTaskId: string, depend
 }
 export class WorkspacePublicationOwnerResolver {
   readonly #dependencies: Dependencies;
-  constructor(options: { root: string; tasksRoot: string; assets?: { resolve(taskId: string): Promise<WorkspacePublicationOwner | undefined> } }) {
-    this.#dependencies = { ...(options.assets ? { assets: options.assets } : {}), journal: new FileCreationJournalStore(options.root), tasks: new FsTaskStore(options.tasksRoot), workspaces: new FsTaskWorkspaceStore(options.tasksRoot), admissions: new FileCreationAdmissionStore(options.root), sessions: new FileCreationSessionStore(options.root), owners: new FileWorkspaceOwnerStore(options.root) };
+  constructor(options: { root: string; tasksRoot: string; series?:Dependencies["series"]; assets?: { resolve(taskId: string): Promise<WorkspacePublicationOwner | undefined> } }) {
+    this.#dependencies = { ...(options.series?{series:options.series}:{}),...(options.assets ? { assets: options.assets } : {}), journal: new FileCreationJournalStore(options.root), tasks: new FsTaskStore(options.tasksRoot), workspaces: new FsTaskWorkspaceStore(options.tasksRoot), admissions: new FileCreationAdmissionStore(options.root), sessions: new FileCreationSessionStore(options.root), owners: new FileWorkspaceOwnerStore(options.root) };
   }
   resolve(taskId: string): Promise<WorkspacePublicationOwner> { return resolveWorkspacePublicationOwner(taskId, this.#dependencies); }
 }

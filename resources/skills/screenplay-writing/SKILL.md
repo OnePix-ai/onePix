@@ -15,3 +15,5 @@ Enter with the creative brief authorized by the selected execution_policy and, f
 For short-drama, preserve exact source spans and stable role, utterance and shot IDs in ScreenplayV1. Read and adopt a sealed screenplay instead of rewriting it. Record scene objectives, visible instances, speaking role, actual words and scene layout; avoid multiple speaking mouths in one shot for the first recipe.
 
 When the native workspace catalog provides stat and import, a saved canonical screenplay JSON can be imported under its original digest and then adopted through the returned owned resource. Preserve the original file and locked lines. Reading a text or document excerpt alone does not create a sealed canonical resource or verified source mapping.
+
+For selected multi-episode work, use the reviewed series-production method. Keep per-episode state and bounded source consumption, prepare exact shared asset versions once, adopt fresh child references and preserve the original cumulative allowance. A completed file is separate from genuine human product acceptance.

@@ -26,12 +26,14 @@ const hash = (value: unknown) => createHash("sha256").update(canonicalJson(value
 export interface DesktopCreationEntryDependencies {
   ownership?:Pick<NativeExecutionOwnership,"withTask"|"withSession"|"withTaskControl"|"withSessionControl"|"untilAccepted"|"retain"|"admission">;
   root: string;
+  series?:{prepare(rootTaskId:string,plan:ResourceRef,nodeId:string,signal:AbortSignal):Promise<{root:CreationAdmissionV2;input:import("@onepix/agent-contracts").CreationDirectInput;policy:import("@onepix/domain").ExecutionPolicyV1;initialize():Promise<void>}>;verify(admission:CreationAdmissionV2,signal:AbortSignal):Promise<CreationAdmissionV2>};
   analysis?: {
     source?(taskSessionId:string,artifact:import("@onepix/domain").ArtifactRef,signal:AbortSignal):Promise<import("@onepix/application").CreationProductionAnalysisSource|undefined>;
     verifySource?(admission:CreationAdmissionV2,source:import("@onepix/application").CreationProductionAnalysisSource,signal:AbortSignal,mode:"current"|"historical"):Promise<{source:import("@onepix/application").CreationProductionAnalysisSource;bytes:Uint8Array;mediaType:string}>;
     verify(admission:CreationAdmissionV2,output:unknown):Promise<import("@onepix/application").CreationAssetAnalysisEvidence>};
+  assessments?:Pick<import("../short-drama/assessments.js").NativeProductionAssessments,"record"|"current">;
   productionView?:{read(id:string,signal:AbortSignal):Promise<import("@onepix/contracts").ProductionWorkViewV1|undefined>;verifyPreview(id:string,revision:number,artifact:ArtifactRef,signal:AbortSignal):Promise<boolean>};
-  production?:{verifyDrama?(admission:CreationAdmissionV2,output:unknown,signal:AbortSignal):Promise<unknown>;verifyAsset(admission:CreationAdmissionV2,output:unknown,signal:AbortSignal):Promise<import("@onepix/domain").CreationDocumentV2>};
+  production?:{singleAcceptance?(admission:CreationAdmissionV2,signal:AbortSignal):Promise<void>;verifySeries?(admission:CreationAdmissionV2,output:unknown,signal:AbortSignal):Promise<import("@onepix/domain").CreationDocumentV2>;verifyDrama?(admission:CreationAdmissionV2,output:unknown,signal:AbortSignal):Promise<unknown>;verifyAsset(admission:CreationAdmissionV2,output:unknown,signal:AbortSignal):Promise<import("@onepix/domain").CreationDocumentV2>};
   analysisSnapshot?:()=>Promise<ProviderConfigSnapshot|undefined>;
   sourceTasksRoot?: string;
   clock: {
@@ -124,6 +126,7 @@ export class DesktopCreationEntry {
       preparation:{prepare:async admission=>{
         if(await this.cancelled(admission))throw Error("creation_cancelled_before_preparation");
         const signal=d.resources?.signal??new AbortController().signal;
+        if(admission.series_parent){if(!d.series)throw Error("series_child_native_authority_required");const root=await d.series.verify(admission,signal),metadata=await d.metadata.get(root.task_session_id);if(!metadata)throw Error("series_root_metadata_missing");const check=async()=>{await d.series!.verify(admission,signal);await d.resources?.recheck?.(metadata,{admissionOperationId:root.operation_id,signal});};await check();return check;}
         const metadata=await d.metadata.get(admission.task_session_id),state=await this.sessions.get(admission.task_session_id);
         if(!metadata||!state)throw Error("creation_preparation_original_missing");
         const resolved=await d.resources?.resolve(metadata,{purpose:"selection",original:state.session,stage:state.session.current_stage,admissionOperationId:admission.operation_id,signal});
@@ -144,6 +147,7 @@ export class DesktopCreationEntry {
             if (!(await this.completedTranscription(admission))) throw Error("creation_transcription_output_unavailable");
             return undefined;
           }
+          if (!("kind" in admission.request) && admission.request.pipeline_id === "series-production") {const completed=await this.completedSeries(admission);if(!completed)throw Error("series_final_output_unavailable");return completed.document;}
           if (!("kind" in admission.request) && admission.request.pipeline_id === "asset-preparation") {const completed=await this.completedAsset(admission);if(!completed)throw Error("creation_asset_output_unavailable");return completed.document;}
           const output = await this.completedVideo(admission);
           if (!output) throw Error("creation_final_output_unavailable");
@@ -299,6 +303,7 @@ export class DesktopCreationEntry {
       artifacts: []
     };
     const asset=await this.completedAsset(admission);if(asset)return{status:"succeeded",provider_receipt:admission.task_id,artifacts:asset.previews};
+    if(await this.completedSeries(admission))return{status:"succeeded",provider_receipt:admission.task_id,artifacts:[]};
     const output = await this.completedVideo(admission);
     if (!output) return {
       status: "unknown",
@@ -309,6 +314,10 @@ export class DesktopCreationEntry {
       provider_receipt: admission.task_id,
       artifacts: admission.source.kind === "stage" ? await this.completedArtifacts(admission) ?? [output.ref] : [output.ref]
     };
+  }
+  async completedSeries(admission:CreationAdmissionV2){
+    if("kind"in admission.request||admission.request.pipeline_id!=="series-production")return undefined;const run=await this.dependencies.tasks.loadRun(admission.task_id);if(run?.status!=="completed"||run.origin?.kind!=="creation"||run.origin.operation_id!==admission.operation_id||run.origin.task_session_id!==admission.task_session_id)return undefined;
+    const event=(await this.dependencies.events?.read(admission.task_id))?.findLast(event=>event.kind==="pipeline"&&event.event.type==="pipeline.completed");if(event?.kind!=="pipeline"||event.event.type!=="pipeline.completed"||!this.dependencies.production?.verifySeries)throw Error("series_terminal_authority_missing");const {seriesProductionOutputSchema}=await import("@onepix/pipelines"),output=seriesProductionOutputSchema.parse(event.event.output),document=await this.dependencies.production.verifySeries(admission,output,new AbortController().signal);if(document.work_kind!=="series"||document.id!==admission.document.id)throw Error("series_terminal_work_mismatch");return{document,output};
   }
   private async completedAsset(admission:CreationAdmissionV2){
     if("kind"in admission.request||admission.request.pipeline_id!=="asset-preparation")return undefined;
@@ -629,6 +638,16 @@ export class DesktopCreationEntry {
       this.#approvedPins.delete(admission.task_id);
     }
   }
+  /** Native-only derivation; callers cannot submit a model-authored child admission or replacement allowance. */
+  async startSeriesChild(rootTaskId:string,plan:ResourceRef,nodeId:string,signal:AbortSignal):Promise<void>{
+    const d=this.dependencies;if(!d.series)throw Error("series_child_native_authority_required");const prepared=await d.series.prepare(rootTaskId,plan,nodeId,signal),{input,root,policy}=prepared,snapshot=await d.savedSnapshots?.loadForTask(root.task_id);
+    if(!snapshot||!root.provider_snapshot||snapshot.snapshot_id!==root.provider_snapshot.id||originalDigest(snapshot)!==root.provider_snapshot.digest)throw Error("series_root_snapshot_unavailable");
+    const operate=async()=>{await prepared.initialize();
+    const retained=await d.snapshots.retainForTasks([input.task_id],"direct",{recoverySnapshot:snapshot});
+    try{await retained.activate();this.#ownedPins.add(input.task_id);const run=await d.tasks.loadRun(input.task_id),previous=await this.originalAdmission(input.task_id);if(run&&previous&&["interrupted","failed","awaiting_review"].includes(run.status)){await d.series!.verify(previous,signal);await this.resume(input.task_id,input.task_session_id);}else await this.controller.startDirect(input,this.recoveryAdmission(),undefined,policy);await this.#completion.get(input.task_id);await this.controller.recover(input.task_session_id,input.operation_id,this.recoveryAdmission());}
+    finally{this.#ownedPins.delete(input.task_id);await retained.release({preserveSnapshots:true});}
+    };if(d.ownership)await d.ownership.withTask(input.task_id,signal,operate);else await operate();
+  }
   async reserveModelCall(input:Parameters<CreationOperationService["reserveModelCall"]>[0], original:import("@onepix/agent-contracts").CreationInitializationV2|import("@onepix/agent-contracts").CreationIntentGrantV2|CreationAdmissionV2, budget=original.budget):Promise<void> {
     if(input.task_session_id!==original.task_session_id)throw Error("creation_model_budget_owner_mismatch");
     const owner_id="original_owner" in original?original.original_owner.identity_digest:original.identity_digest;
@@ -744,7 +763,7 @@ export class DesktopCreationEntry {
       await this.controller.recover(admission.task_session_id,admission.operation_id,this.recoveryAdmission());return;
     }
     const preparedStage = admission.source.kind === "stage" && !(await this.sessions.get(admission.task_session_id))?.operations.find(operation => operation.id === admission.operation_id)?.dispatched_at;
-    const originalPipeline = (admission.source.kind === "direct" || admission.source.kind === "stage") && pipelineRequestSchema.safeParse(admission.request).success;
+    const originalPipeline = (admission.source.kind === "direct" || admission.source.kind === "stage" || admission.source.kind==="series_child") && pipelineRequestSchema.safeParse(admission.request).success;
     if ((this.isLocal(admission) || originalPipeline) && !preparedStage) {
       const state = await this.sessions.get(admission.task_session_id);
       let original = state?.operations.find(operation => operation.id === admission.operation_id);

@@ -12,6 +12,7 @@ import {
   type TaskSessionCreationUndoRequestV1,
   type TaskSessionCreationRedoRequestV1,
   type TaskSessionCreationConfirmReviewRequestV1,
+  type TaskSessionCreationAssessmentRequestV1,
 
   type TaskSessionCancelRequestV1,
   type TaskSessionCreateAgentRequestV1,
@@ -56,6 +57,7 @@ export interface TaskSessionIpcClient {
   creationEdit(request: TaskSessionCreationEditRequestV1, signal?: AbortSignal): Promise<TaskSessionDetailViewV1>;
   creationUndo(request: TaskSessionCreationUndoRequestV1, signal?: AbortSignal): Promise<TaskSessionDetailViewV1>;
   creationRedo(request: TaskSessionCreationRedoRequestV1, signal?: AbortSignal): Promise<TaskSessionDetailViewV1>;
+  creationAssessment(request:TaskSessionCreationAssessmentRequestV1,signal?:AbortSignal):Promise<TaskSessionDetailViewV1>;
   creationConfirmReview(request: TaskSessionCreationConfirmReviewRequestV1, signal?: AbortSignal): Promise<TaskSessionDetailViewV1>;
 
   approve(
@@ -229,6 +231,8 @@ export class TaskSessionIpcHandlers {
         return this.#dependencies.client.creationUndo(request as TaskSessionCreationUndoRequestV1, signal);
       case taskSessionIpcChannels.creationRedo:
         return this.#dependencies.client.creationRedo(request as TaskSessionCreationRedoRequestV1, signal);
+      case taskSessionIpcChannels.creationAssessment:
+        return this.#dependencies.client.creationAssessment(request as TaskSessionCreationAssessmentRequestV1,signal);
       case taskSessionIpcChannels.creationConfirmReview:
         return this.#dependencies.client.creationConfirmReview(request as TaskSessionCreationConfirmReviewRequestV1, signal);
 

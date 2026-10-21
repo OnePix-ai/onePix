@@ -58,7 +58,7 @@ describe("Agent execution capability projection", () => {
       projectAgentExecutionCapabilities(execution),
     ])).toEqual(executions.map((execution) => [
       execution.kind,
-      expected[execution.kind].map(([purpose, ...candidateCapabilities]) => ({
+      expected[execution.kind as keyof typeof expected].map(([purpose, ...candidateCapabilities]) => ({
         candidate_capabilities: candidateCapabilities,
         purpose,
         selection: exactSelection,

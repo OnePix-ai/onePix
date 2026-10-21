@@ -165,6 +165,7 @@ export {
   type TaskSessionCreationBudgetExpandRequestV1,
   type TaskSessionCreationNewIntentRequestV1,
   taskSessionCreationConfirmReviewRequestSchema,
+  taskSessionCreationAssessmentRequestSchema,
   taskSessionCreationContinueRequestSchema,
   taskSessionCreationEditRequestSchema,
   taskSessionCreationPolicyRequestSchema,
@@ -194,6 +195,7 @@ export {
   type TaskSessionCreateAgentRequestV1,
   type TaskSessionCreateManualRequestV1,
   type TaskSessionCreationConfirmReviewRequestV1,
+  type TaskSessionCreationAssessmentRequestV1,
   type TaskSessionCreationContinueRequestV1,
   type TaskSessionCreationEditRequestV1,
   type TaskSessionCreationPolicyRequestV1,
@@ -375,3 +377,5 @@ export { creatorResearchRequestSchema, creatorResearchBridgeInputSchema, creator
 export {assetFileSummarySchema,summarizeAssetManifest,type AssetFileSummaryV1} from "./asset-ui.js";
 
 export {productionWorkViewSchema,type ProductionWorkViewV1} from "./production-work.js";
+
+export {productionContentSchema,seriesWorkViewSchema} from "./production-work.js";

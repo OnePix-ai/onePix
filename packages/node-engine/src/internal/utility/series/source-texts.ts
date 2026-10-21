@@ -1,0 +1,7 @@
+import type {ResourceRef} from "@onepix/domain";
+import type {SeriesProductionInputV1} from "@onepix/application";
+import {productionBytesDigest,productionDigest} from "../short-drama/files.js";
+/** A prompt's source text is evidence only after independent custody and complete byte verification. */
+export async function verifySeriesSourceTexts(input:SeriesProductionInputV1,ports:{authorize(reference:ResourceRef,signal:AbortSignal):Promise<void>;read(reference:ResourceRef,signal:AbortSignal):Promise<{bytes:Uint8Array;mediaType:string}>},signal:AbortSignal){
+ const originals=new Map<string,string>();for(const episode of input.scripts)for(const id of episode.context.selected_source_span_ids){signal.throwIfAborted();const span=episode.context.source_spans.find(row=>row.id===id);if(!span)throw Error("series_original_source_text_mismatch");const key=productionDigest(span.resource);let text=originals.get(key);if(text===undefined){await ports.authorize(span.resource,signal);const source=await ports.read(span.resource,signal);if(!["text/plain","application/json"].includes(source.mediaType)||source.bytes.length>2_000_000||productionBytesDigest(source.bytes)!==span.resource.digest)throw Error("series_original_source_text_mismatch");text=new TextDecoder("utf-8",{fatal:true}).decode(source.bytes);originals.set(key,text);}if(span.text!==text)throw Error("series_original_source_text_mismatch");}
+}

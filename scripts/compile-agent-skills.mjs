@@ -37,7 +37,7 @@ function reviewedExecution(allowedCommands, completionArtifactKinds, workerRole)
 }
 
 const reviewedSkills = Object.freeze({
-  ...Object.fromEntries(["asset-preparation", "short-drama"].map(id=>[id,Object.freeze({execution:reviewedExecution(mediaExecutionCommands,["pipeline-task"],`${id}-worker`),executionKind:id,file:`${id}/skill.json`,pipeline:id,tools:Object.freeze([]),policyAware:true})])),
+  ...Object.fromEntries(["asset-preparation", "short-drama", "series-production"].map(id=>[id,Object.freeze({execution:reviewedExecution(mediaExecutionCommands,["pipeline-task"],`${id}-worker`),executionKind:id,file:`${id}/skill.json`,pipeline:id,tools:Object.freeze([]),policyAware:true})])),
   "action-transfer": Object.freeze({
     execution: reviewedExecution(mediaExecutionCommands, ["pipeline-task"], "action-transfer-worker"),
     executionKind: "action-transfer",

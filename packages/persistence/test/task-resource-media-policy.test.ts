@@ -32,3 +32,7 @@ it("streams immutable publication payloads without buffering and recovers the sa
  const first=await store.putStream(request);expect(first.size).toBe(size);expect(reads).toBeGreaterThan(1);
  const second=await store.putStream({...request,chunks:(async function*(){throw Error("must_not_recopy");})()});expect(second).toEqual(first);
 });
+
+it("preserves original UTF-8 screenplay text bytes through admitted import and rejects malformed text",async()=>{
+ const root=await realpath(await mkdtemp(join(tmpdir(),"onepix-original-text-"))),tasks=join(root,"tasks"),task_id="task_original_text",at="2026-10-21T00:00:00Z";await new FsTaskWorkspaceStore(tasks).create({schema_version:1,task_id,display_title:"Original text",output_policy:"global",created_at:at,updated_at:at});await new FsTaskStore(tasks).saveMetadata(task_id,{task_id,status:"pending",created_at:at,input:{}});const store=new TaskResourceStore(tasks),bytes=new TextEncoder().encode("甲：明天九点见。\r\n乙：好。\r\n"),request={task_id,kind:"document" as const,media_type:"text/plain",byte_count:bytes.length,expected_digest:createHash("sha256").update(bytes).digest("hex"),display_name:"episode.txt",purpose:"storage" as const,admit:async()=>{}};const ref=await store.putProductionBytes({...request,bytes});expect((await store.resolve(ref)).bytes).toEqual(bytes);const invalid=new Uint8Array([255]);await expect(store.putProductionBytes({...request,bytes:invalid,byte_count:1,expected_digest:createHash("sha256").update(invalid).digest("hex")})).rejects.toThrow();
+});

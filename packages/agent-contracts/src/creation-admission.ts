@@ -93,7 +93,7 @@ const admission = z.object({
   input_digest: digest,
   identity_digest: digest,
   admitted_at: z.iso.datetime(),
-  source: z.discriminatedUnion("kind", [z.object({
+  source: z.discriminatedUnion("kind", [z.object({kind:z.literal("series_child"),execution_policy:executionPolicySchema}).strict(),z.object({
     kind: z.literal("direct")
   }).strict(), z.object({
     kind: z.literal("stage"),
@@ -113,7 +113,7 @@ const admission = z.object({
     approval_id: id,
     approved_at: z.iso.datetime()
   }).strict()])
-}).strict().refine(value => value.scope === "project" === (value.project_id !== undefined), "scope_mismatch").refine(value => value.source.kind !== "direct" || !("kind" in value.request), "direct_batch_forbidden");
+}).strict().refine(value=>(value.source.kind==="series_child")===Boolean(value.series_parent),"series_child_native_source_required").refine(value => value.scope === "project" === (value.project_id !== undefined), "scope_mismatch").refine(value => value.source.kind !== "direct" || !("kind" in value.request), "direct_batch_forbidden");
 export const creationAdmissionSchema = z.preprocess((value, ctx) => {
   const result = preflightJsonValue(value, {
     maxSerializedBytes: 8 * 1024 * 1024,

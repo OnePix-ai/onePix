@@ -1,0 +1,87 @@
+{
+  "capabilities": [
+    "series-production"
+  ],
+  "dependencies": {
+    "commands": [
+      {
+        "id": "pipeline.execute",
+        "version": "1.0.0"
+      },
+      {
+        "id": "workspace.list",
+        "version": "1.0.0"
+      },
+      {
+        "id": "workspace.read-text",
+        "version": "1.0.0"
+      },
+      {
+        "id": "workspace.write-text",
+        "version": "1.0.0"
+      }
+    ],
+    "skills": []
+  },
+  "description": "Prepare and produce selected episodes with bounded script contexts, immutable shared asset versions and the original cumulative allowance.",
+  "execution": {
+    "completion_artifact_kinds": [
+      "pipeline-task"
+    ],
+    "max_retries": 1,
+    "max_turns": 8,
+    "worker_role": "series-production-worker"
+  },
+  "id": "series-production",
+  "permissions": {
+    "browser": false,
+    "credential_slots": [],
+    "network_hosts": [],
+    "scripts": false,
+    "workspace_prefixes": []
+  },
+  "planning": {
+    "allowed_tools": [],
+    "input_schema": {
+      "additionalProperties": false,
+      "properties": {
+        "kind": {
+          "const": "series-production",
+          "type": "string"
+        }
+      },
+      "required": [
+        "kind"
+      ],
+      "type": "object"
+    },
+    "input_schema_id": "onepix.execution.series-production.v1",
+    "output_schema": {
+      "additionalProperties": false,
+      "properties": {
+        "kind": {
+          "const": "agent-plan-candidate-v2",
+          "type": "string"
+        }
+      },
+      "required": [
+        "kind"
+      ],
+      "type": "object"
+    },
+    "output_schema_id": "onepix.agent.plan-candidate.v2",
+    "pipeline": {
+      "id": "series-production",
+      "version": "1.0.0"
+    },
+    "plan_template": "Read granted sources -> bind exact inputs and capability routes -> apply original execution_policy and its approval -> submit original bounded pipeline.",
+    "retrieval_scopes": [
+      "run",
+      "project",
+      "user",
+      "episodic"
+    ]
+  },
+  "schema_version": 2,
+  "version": "1.0.0"
+}

@@ -44,7 +44,7 @@ import {
 } from "./atomic-json.js";
 import { withProcessTaskLock } from "./task-lock.js";
 
-const DOCUMENT_TYPES = new Set(["application/pdf","application/vnd.openxmlformats-officedocument.wordprocessingml.document"]);
+const DOCUMENT_TYPES = new Set(["text/plain","application/pdf","application/vnd.openxmlformats-officedocument.wordprocessingml.document"]);
 const MAX_TASK_DOCUMENT_BYTES=20*1024*1024;
 export const MAX_TASK_RESOURCE_BYTES = 16 * 1_024 * 1_024;
 export const TASK_RESOURCE_CHUNK_BYTES = 64 * 1_024;
@@ -420,7 +420,7 @@ async function importResource(
       0o600,
     );
     temporaryCreated = true;
-    const hash = createHash("sha256");
+    const hash = createHash("sha256"),textDecoder=source.mediaType==="text/plain"?new TextDecoder("utf-8",{fatal:true}):undefined;
     let position = 0;
     while (position < initial.size) {
       throwIfAborted(signal);
@@ -440,11 +440,13 @@ async function importResource(
         throw new StorageFailure();
       }
       const bytes = chunk.subarray(0, bytesRead);
+      textDecoder?.decode(bytes,{stream:true});
       await writeAll(temporary, bytes, position);
       hash.update(bytes);
       position += bytesRead;
       await assertSourceStable(source, initial);
     }
+    textDecoder?.decode();
     const probe = Buffer.allocUnsafe(1);
     const { bytesRead: probeBytes } = await source.handle.read(
       probe,
@@ -786,6 +788,7 @@ async function readResource(directory: ResourceDirectoryReference, record: TaskR
   const parts: Uint8Array[] = [];
   for await (const chunk of resourceChunks(directory, record, signal)) parts.push(chunk);
   const result=new Uint8Array(Buffer.concat(parts));
+  if(record.media_type==="text/plain")new TextDecoder("utf-8",{fatal:true}).decode(result);
   if(record.media_type==="application/json")z.record(z.string(),z.json()).parse(JSON.parse(new TextDecoder("utf-8",{fatal:true}).decode(result)));
   return result;
 }

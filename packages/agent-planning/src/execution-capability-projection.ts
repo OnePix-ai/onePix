@@ -62,6 +62,13 @@ export function projectAgentExecutionCapabilities(
   execution: AgentExecutionRequestV1,
 ): readonly AgentExecutionCapabilityProjection[] {
   switch (execution.kind) {
+    case "series-production":{
+      const input=execution.input;return Object.freeze([
+        ...(input.script_model&&input.scripts.some(row=>!row.retained_screenplay)?[projection("text",["text"],input.script_model)]:[]),
+        ...(input.shared_assets.image&&input.shared_assets.plan.assets.some(asset=>asset.nodes.some(node=>node.kind==="generate"))?[projection("visual",["image"],input.shared_assets.image.selection)]:[]),
+        ...input.episodes.flatMap(row=>[projection("visual",["image"],row.recipe.storyboard.selection),projection("video",["video"],row.recipe.video.selection),...(row.recipe.video.postprocess?[projection("video",["video"],row.recipe.video.postprocess.selection)]:[]),...row.recipe.characters.flatMap(character=>character.voice?[projection("speech",["speech"],character.voice.selection)]:[])]),
+      ]);
+    }
     case "asset-preparation":return Object.freeze(execution.input.image&&execution.input.plan.assets.some(asset=>asset.nodes.some(node=>node.kind==="generate"))?[projection("visual",["image"],execution.input.image.selection)]:[]);
     case "short-drama":{
       const input=execution.input;

@@ -1,5 +1,5 @@
 import {
-  shortDramaPipelineInputSchema,assetPreparationPipelineInputSchema,
+  seriesProductionInputSchema,shortDramaPipelineInputSchema,assetPreparationPipelineInputSchema,
   actionTransferInputSchema,
   audioTranscriptionInputSchema,
   assetBasedInputSchema,
@@ -36,11 +36,12 @@ const requestKinds={
  "audio-transcription":z.object({input:audioTranscriptionInputSchema,kind:z.literal("audio-transcription")}).strict(),
  batch:z.object({input:desktopBatchCreateInputSchema,kind:z.literal("batch")}).strict(),
  "asset-preparation":z.object({input:assetPreparationPipelineInputSchema,kind:z.literal("asset-preparation")}).strict(),
+ "series-production":z.object({input:seriesProductionInputSchema,kind:z.literal("series-production")}).strict(),
  "short-drama":z.object({input:shortDramaPipelineInputSchema,kind:z.literal("short-drama")}).strict(),
 };
-const parsedAgentExecutionRequestSchema=z.discriminatedUnion("kind",[requestKinds.standard,requestKinds["asset-based"],requestKinds["digital-human"],requestKinds["image-to-video"],requestKinds["action-transfer"],requestKinds["audio-transcription"],requestKinds.batch,requestKinds["asset-preparation"],requestKinds["short-drama"]]);
+const parsedAgentExecutionRequestSchema=z.discriminatedUnion("kind",[requestKinds.standard,requestKinds["asset-based"],requestKinds["digital-human"],requestKinds["image-to-video"],requestKinds["action-transfer"],requestKinds["audio-transcription"],requestKinds.batch,requestKinds["asset-preparation"],requestKinds["short-drama"],requestKinds["series-production"]]);
 /** Named branches preserve the structural asset schema without relying on array positions. */
-export const agentExecutionRequestInputJsonSchema=portableJsonSchemaFromZod(z.discriminatedUnion("kind",[requestKinds.standard,requestKinds["asset-based"].extend({input:assetBasedInputStructureSchema}),requestKinds["digital-human"],requestKinds["image-to-video"],requestKinds["action-transfer"],requestKinds["audio-transcription"],requestKinds.batch,requestKinds["asset-preparation"],requestKinds["short-drama"]]),{reuseDefinitions:true});
+export const agentExecutionRequestInputJsonSchema=portableJsonSchemaFromZod(z.discriminatedUnion("kind",[requestKinds.standard,requestKinds["asset-based"].extend({input:assetBasedInputStructureSchema}),requestKinds["digital-human"],requestKinds["image-to-video"],requestKinds["action-transfer"],requestKinds["audio-transcription"],requestKinds.batch,requestKinds["asset-preparation"],requestKinds["short-drama"],requestKinds["series-production"]]),{reuseDefinitions:true});
 
 export const agentExecutionRequestSchema = z
   .unknown()

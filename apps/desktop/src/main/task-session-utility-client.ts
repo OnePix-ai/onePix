@@ -10,6 +10,7 @@ import {
   type TaskSessionCreationUndoRequestV1,
   type TaskSessionCreationRedoRequestV1,
   type TaskSessionCreationConfirmReviewRequestV1,
+  type TaskSessionCreationAssessmentRequestV1,
 
   type TaskSessionCancelRequestV1,
   type TaskSessionCreateAgentRequestV1,
@@ -127,6 +128,7 @@ export class TaskSessionUtilityClient {
     return this.#detail("task-session.creation-redo", request, signal);
   }
 
+  creationAssessment(request:TaskSessionCreationAssessmentRequestV1,signal?:AbortSignal){return this.#detail("task-session.creation-assessment",request,signal);}
   creationConfirmReview(request: TaskSessionCreationConfirmReviewRequestV1, signal?: AbortSignal) {
     return this.#detail("task-session.creation-confirm-review", request, signal);
   }

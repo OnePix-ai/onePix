@@ -5,6 +5,7 @@ import { creationAppliedResourceProofsSchema, creationResourceContextIssuesSchem
 import { creationAuxiliaryModelCallSchema } from "./creation-auxiliary-model.js";
 import { resourceChangesPageSchema, artifactRefSchema, creationStageSchema, taskIdSchema, taskSessionIdSchema } from "@onepix/domain";
 import { z } from "zod";
+import {productionAssessmentSchema} from "@onepix/domain";
 import { creationDecisionSchema } from "./creation.js";
 import { preflightJsonValue, type JsonValue } from "./safety.js";
 
@@ -27,6 +28,7 @@ const json = z.unknown().transform((value, context): JsonValue => {
   return z.NEVER;
 });
 const payload = z.discriminatedUnion("type", [
+  z.object({type:z.literal("user.production_assessment"),assessment:productionAssessmentSchema,verdict:z.enum(["pass","fail"]),request:z.object({task_session_id:taskSessionIdSchema,operation_id:id,expected_revision:integer,document_revision:integer,report_id:id,subject_digest:z.string().regex(/^[a-f0-9]{64}$/u),verdict:z.enum(["pass","fail"])}).strict()}).strict(),
   ...phaseFeedbackPayloadSchemas,
   z.object({type:z.literal("conversation.start"),...run,conversation_id:id,binding:conversationBinding}).strict(),
   z.object({type:z.literal("conversation.finish"),...run,conversation_id:id,reason:text,resume_work:z.literal(true).optional()}).strict(),

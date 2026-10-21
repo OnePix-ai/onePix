@@ -75,6 +75,8 @@ export interface ArtifactStreamPutRequest extends Omit<ArtifactPutRequest,"bytes
  readonly size:number;readonly sha256:string;readonly chunks:AsyncIterable<Uint8Array>;admit():Promise<void>;
 }
 export interface ArtifactStore {
+  /** Atomic read of already committed immutable bytes; safe inside a write admission callback. Never repairs or publishes. */
+  readSnapshot?(taskId:TaskId,path:RelativeArtifactPath):Promise<{readonly record:ArtifactRecord;readonly bytes:Uint8Array}|undefined>;
   /** Native borrowed reader for an exact immutable artifact. The callback cannot retain its file capability. */
   withVerifiedSource?<T>(record:ArtifactRecord,consume:(source:import("./assets/contracts.js").ProductionMediaReaderV1)=>Promise<T>,signal?:AbortSignal):Promise<T>;
   put(input: ArtifactPutRequest): Promise<ArtifactRecord>;

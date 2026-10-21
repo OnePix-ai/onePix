@@ -1,4 +1,5 @@
 import {
+  seriesProductionInputSchema,shortDramaPipelineInputSchema,assetPreparationPipelineInputSchema,
   actionTransferDraftInputSchema,
   assetBasedDraftInputSchema,
   audioTranscriptionInputSchema,
@@ -25,6 +26,7 @@ function deepFreeze<T>(value: T, visited = new WeakSet<object>()): T {
 }
 
 export const desktopAgentPlanningExecutionSchemas = deepFreeze({
+  "series-production":portableJsonSchemaFromZod(seriesProductionInputSchema),"short-drama":portableJsonSchemaFromZod(shortDramaPipelineInputSchema),"asset-preparation":portableJsonSchemaFromZod(assetPreparationPipelineInputSchema),
   "action-transfer": portableJsonSchemaFromZod(actionTransferDraftInputSchema),
   "asset-based": portableJsonSchemaFromZod(assetBasedDraftInputSchema),
   "audio-transcription": portableJsonSchemaFromZod(audioTranscriptionInputSchema),
@@ -39,6 +41,9 @@ export function validateDesktopAgentPlanningExecutionRequest(
   input: unknown,
 ): boolean {
   switch (kind) {
+    case "series-production":return seriesProductionInputSchema.safeParse(input).success;
+    case "short-drama":return shortDramaPipelineInputSchema.safeParse(input).success;
+    case "asset-preparation":return assetPreparationPipelineInputSchema.safeParse(input).success;
     case "action-transfer":
       return actionTransferDraftInputSchema.safeParse(input).success;
     case "asset-based":

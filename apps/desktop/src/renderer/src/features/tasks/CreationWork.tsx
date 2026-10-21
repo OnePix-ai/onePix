@@ -1,3 +1,4 @@
+import {ProductionAssessmentDetails} from "./ProductionAssessmentDetails.js";
 import {ProductionWorkDetails} from "./ProductionWorkDetails.js";
 import type {Translate} from "../../localization/core.js";
 import {useI18n} from "../../localization/LocaleProvider.js";
@@ -67,12 +68,13 @@ export function CreationPreview({
     setError(true);
   };
   const type = ref?.media_type ?? "image/png";
+  const sourceMuted=Boolean(detail.creation_production&&artifact.kind==="video"&&artifact.digest!==detail.creation_production.final_video?.digest&&!detail.creation_production.series?.episodes.some(row=>row.content?.final_video?.digest===artifact.digest));
   const url = ref && `onepix-media://${ref.id}/${ref.digest}.${previewMediaExtensions[type]}`;
   return <details className="creation-preview-disclosure" onToggle={event => setOpen(event.currentTarget.open)}>
     <summary>{t("creation.work.preview",{kind:t(`creation.work.media.${artifact.kind}`)})}</summary>
     {open ? error ? <p role="status">{t("creation.work.previewUnavailable")}<button className="secondary-button" onClick={() => setRetry(value => value + 1)}>{t("creation.work.previewRetry")}</button></p> : !url ? <p role="status">{t("creation.work.previewLoading")}</p> : <figure className="creation-preview">
-        {type.startsWith("image/") ? <img src={url} alt={t("creation.work.previewAlt")} onError={failed} /> : type.startsWith("audio/") ? <audio src={url} controls preload="metadata" onError={failed} /> : <video src={url} muted={!!detail.creation_production&&artifact.digest!==detail.creation_production.final_video?.digest} controls preload="metadata" onError={failed} />}
-        <figcaption>{t("creation.work.previewRevision",{revision:producingRevision??""})}{detail.creation_production&&artifact.kind==="video"&&artifact.digest!==detail.creation_production.final_video?.digest?` · ${t("creation.production.sourceMuted")}`:""}</figcaption>
+        {type.startsWith("image/") ? <img src={url} alt={t("creation.work.previewAlt")} onError={failed} /> : type.startsWith("audio/") ? <audio src={url} controls preload="metadata" onError={failed} /> : <video src={url} muted={sourceMuted} controls preload="metadata" onError={failed} />}
+        <figcaption>{t("creation.work.previewRevision",{revision:producingRevision??""})}{sourceMuted?` · ${t("creation.production.sourceMuted")}`:""}</figcaption>
       </figure> : null}
   </details>;
 }
@@ -128,7 +130,7 @@ export function CreationWork({
   busy,
   reviewBusy = busy,
   apply,
-  onFeedback,workspace
+  onFeedback,workspace,onOpenTaskSession
 }: {
   api: TaskSessionApi;
   detail: TaskSessionDetailViewV1;
@@ -136,6 +138,7 @@ export function CreationWork({
   reviewBusy?: boolean;
   apply: (action: () => Promise<TaskSessionDetailViewV1>) => void;
   onFeedback: (text: string) => void;
+  onOpenTaskSession?:((id:string)=>void)|undefined;
   workspace?:Pick<OnePixApi["project"],"onFilesChanged">;
 }) {
   const {t}=useI18n();
@@ -166,7 +169,7 @@ export function CreationWork({
     return ()=>{active=false;unsubscribe?.();};
   },[workspace,detail.task_session_id,detail.project_id,sourceVersions]);
   if(detail.creation_history)return <details className="creation-work" open><summary>{detail.creation_history.title??detail.display_title}</summary><p>{t("creation.work.historyReadOnly")}</p></details>;
-  if(work&&detail.creation_document&&detail.creation_document.work_kind!=="video")return <ProductionWorkSummary api={api} detail={detail} document={detail.creation_document} busy={busy} apply={apply}/>;
+  if(work&&detail.creation_document&&detail.creation_document.work_kind!=="video")return <ProductionWorkSummary api={api} detail={detail} document={detail.creation_document} busy={busy} apply={apply} onOpenTaskSession={onOpenTaskSession}/>;
   if (!work || !doc || !doc.shots.length && !doc.artifacts.length && !work.pending_review&&!detail.creation_source_links?.length) return null;
   const base = () => ({
     schema_version: 1 as const,
@@ -209,7 +212,7 @@ export function CreationWork({
  <summary>{t("creation.work.summary",{revision:doc.revision,stage:work.current_stage})}</summary>
  {work.orchestration_budget&&(work.orchestration_budget.remaining_model_calls!==null||work.orchestration_budget.remaining_tool_calls!==null||work.orchestration_budget.remaining_active_ms!=null)?<p className="creation-work-status">{t("creation.remainingCalls",{models:work.orchestration_budget.remaining_model_calls??t("settings.task.unlimited"),tools:work.orchestration_budget.remaining_tool_calls??t("settings.task.unlimited")})}{work.orchestration_budget.remaining_active_ms==null?null:<> · {t("creation.remainingTime",{seconds:Math.ceil(work.orchestration_budget.remaining_active_ms/1000)})}</>}</p>:null}
     {detail.creation_style_provenance?<p className="creation-work-status">{detail.creation_style_provenance.source==="product_fallback"?t("creation.work.styleFallback"):detail.creation_style_provenance.source==="explicit"?t("creation.work.styleExplicit"):t("creation.work.styleDefault")} · {detail.creation_style_provenance.ref.id}{detail.creation_style_provenance.automatic_context_suppressed?t("creation.work.styleSuppressed"):""}</p>:null}
- <ProductionWorkDetails api={api} detail={detail}/>
+ <ProductionWorkDetails api={api} detail={detail} onOpenTaskSession={onOpenTaskSession}/>
  {detail.creation_source_links?.length?<section aria-label={t("creation.source.title")}><h4>{t("creation.source.title")}</h4><p>{t("creation.source.notice")}</p>{detail.creation_source_links.map(source=><details key={source.adoption_id}><summary>{source.path} · {staleSources.has(source.adoption_id)?t("creation.source.stale"):t(`creation.source.${source.status}`)}</summary>{source.checked_at?<p>{t("creation.source.checked",{time:source.checked_at})}</p>:null}<p>{t("creation.source.affected",{shots:source.affected_shots.length?source.affected_shots.map(id=>doc.shots.findIndex(shot=>shot.id===id)+1).join(t("creation.source.separator")):t("creation.source.none")})}</p>{source.snapshot_status==="retained"&&source.artifact?<CreationPreview api={api} detail={detail} artifact={source.artifact}/>:<p role="alert">{t("creation.source.repair")}</p>}<button disabled={reviewBusy||source.snapshot_status!=="retained"} onClick={()=>onFeedback(t("creation.source.request",{path:source.path,id:source.adoption_id,revision:source.refresh_revision}))}>{t("creation.source.refresh")}</button></details>)}{detail.creation_source_links_truncated?<p>{t("creation.source.truncated")}</p>:null}</section>:null}
  <label>{t("creation.work.policy")}<select disabled={busy} value={work.current_mode} onChange={event => {
         const mode = event.target.value as "direct" | "plan_review" | "interactive";
@@ -228,6 +231,7 @@ export function CreationWork({
  {work.pending_review ? <section aria-label={t("creation.work.stageReview")}><p>{t("creation.work.reviewNotice",{stage:work.pending_review.stage,revision:work.pending_review.document_revision})}</p><button disabled={reviewBusy} onClick={confirm}>{t("creation.work.confirm")}</button></section> : null}
  {!work.phase_preview&&!work.quality_report&&detail.runs?.some(run=>run.selected&&(run.status==="failed"||run.status==="cancelled"))?<p role="status">{t("creation.phaseUnavailable")}</p>:null}
  {work.phase_preview?<section aria-label={t("creation.work.roughPreview")}><h4>{t("creation.work.roughPreview")}</h4><CreationPreview key={`${work.phase_preview.phase_id}:${work.phase_preview.document_revision}`} api={api} detail={detail} artifact={work.phase_preview.preview} documentRevision={work.phase_preview.document_revision}/></section>:null}
+ <ProductionAssessmentDetails api={api} detail={detail} busy={busy} apply={apply}/>
  {work.quality_report?<section aria-label={t("creation.work.qualityReport")}><h4>{t("creation.work.qualityRevision",{revision:work.quality_report.report.work.revision})}</h4><p>{work.quality_report.status==="stale"?t("creation.work.qualityStale"):t("creation.work.qualityCurrent")}</p>
  <button disabled={reviewBusy} onClick={()=>onFeedback(t("creation.work.recheckRequest",{revision:doc.revision}))}>{t("creation.work.qualityRecheck")}</button>
  {work.quality_report.report.artifacts.map(artifact=><CreationPreview key={`quality:${work.quality_report!.report.id}:${artifact.id}`} api={api} detail={detail} artifact={artifact} documentRevision={work.quality_report!.report.work.revision}/>)}
@@ -293,14 +297,15 @@ export function CreationWork({
  </details>;
 }
 
-function ProductionWorkSummary({api,detail,document,busy,apply}:{api:TaskSessionApi;detail:TaskSessionDetailViewV1;document:Exclude<NonNullable<TaskSessionDetailViewV1["creation_document"]>,{work_kind:"video"}>;busy:boolean;apply:(action:()=>Promise<TaskSessionDetailViewV1>)=>void}){
+function ProductionWorkSummary({api,detail,document,busy,apply,onOpenTaskSession}:{api:TaskSessionApi;detail:TaskSessionDetailViewV1;onOpenTaskSession?:((id:string)=>void)|undefined;document:Exclude<NonNullable<TaskSessionDetailViewV1["creation_document"]>,{work_kind:"video"}>;busy:boolean;apply:(action:()=>Promise<TaskSessionDetailViewV1>)=>void}){
  const {t}=useI18n(),work=detail.creation;if(!work)return null;
  const base=()=>({schema_version:1 as const,task_session_id:detail.task_session_id,expected_revision:work.aggregate_revision,document_revision:document.revision,operation_id:newTaskSessionOperationId()});
  return <details className="creation-work" open><summary>{t("creation.work.summary",{revision:document.revision,stage:work.current_stage})}</summary>
   <p>{t(document.work_kind==="asset_preparation"?"creation.work.kind.asset":"creation.work.kind.series")}</p>
   <div className="creation-work-actions"><button disabled={busy} onClick={()=>apply(()=>api.creationUndo(base()))}>{t("creation.work.undo")}</button><button disabled={busy} onClick={()=>apply(()=>api.creationRedo(base()))}>{t("creation.work.redo")}</button><button disabled={busy||work.phase==="awaiting_review"} onClick={()=>apply(()=>api.creationContinue(base()))}>{t("creation.work.continue")}</button>
    {work.pending_review?<button disabled={busy} onClick={()=>apply(()=>api.creationConfirmReview({...base(),review_id:work.pending_review!.id,stage:work.pending_review!.stage}))}>{t("creation.work.confirm")}</button>:null}</div>
-  <ProductionWorkDetails api={api} detail={detail}/>
+  <ProductionWorkDetails api={api} detail={detail} onOpenTaskSession={onOpenTaskSession}/>
+  <ProductionAssessmentDetails api={api} detail={detail} busy={busy} apply={apply}/>
   {document.work_kind==="asset_preparation"?<><ul>{document.preparation?.assets.map(asset=><li key={asset.definition.asset_id}>{asset.definition.name} · {asset.recipe.required_views.join(" / ")}</li>)}</ul><p>{t("creation.work.packageCount",{count:document.packages.length})}</p></>:null}
   {document.artifacts.map(artifact=><details key={`${artifact.id}:${artifact.revision}`}><summary>{artifact.id}</summary>{artifact.kind==="text"?<pre>{artifact.content}</pre>:<CreationPreview api={api} detail={detail} artifact={artifact.content}/>}</details>)}
  </details>;
