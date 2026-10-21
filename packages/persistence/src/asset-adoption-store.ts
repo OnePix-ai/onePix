@@ -1,12 +1,13 @@
 import { z } from "zod";
 import { createHash } from "node:crypto";
 import { FileAssetReferenceStore } from "./asset-reference-store.js";
-import { assetAdoptionReceiptSchema, type AssetAdoptionReceiptV1 } from "@onepix/domain";
+import { resourceRefSchema,sha256Schema,assetAdoptionReceiptSchema, type AssetAdoptionReceiptV1 } from "@onepix/domain";
 import { assetAdoptionAdmissionSchema, type AssetAdoptionAdmissionV1, type AssetAdoptionEntryV1, type AssetAdoptionStore } from "@onepix/application";
 import { canonicalAgentJson, withAgentRecordLease, writeAgentRecord } from "./agent-record-file.js";
 import { readCreationContextEvidence } from "./creation-context-evidence-file.js";
 const namespace = "asset-adoptions-v1";
-const schema = z.object({ schema_version: z.literal(1), id: assetAdoptionReceiptSchema.shape.id, admission: assetAdoptionAdmissionSchema, entries: z.array(assetAdoptionReceiptSchema.shape.entries.element).max(128), receipt: assetAdoptionReceiptSchema.optional() }).strict();
+const hydrationSchema=z.object({package:resourceRefSchema,receipt_digest:sha256Schema,manifest_digest:sha256Schema}).strict();
+const schema = z.object({ schema_version: z.literal(1), id: assetAdoptionReceiptSchema.shape.id, admission: assetAdoptionAdmissionSchema, entries: z.array(assetAdoptionReceiptSchema.shape.entries.element).max(128), receipt: assetAdoptionReceiptSchema.optional(),hydration:hydrationSchema.optional() }).strict();
 const same = (a: unknown, b: unknown) => canonicalAgentJson(a) === canonicalAgentJson(b);
 export class FileAssetAdoptionStore implements AssetAdoptionStore {
  constructor(readonly root: string) {}
@@ -17,6 +18,7 @@ export class FileAssetAdoptionStore implements AssetAdoptionStore {
   const request = state.admission.request;
   if (state.id !== request.id || new Set(state.entries.map(entry => entry.entry_id)).size !== state.entries.length || state.entries.some(entry => entry.target.task_id !== request.target_task_id)) throw Error("asset_adoption_identity_conflict");
   if (state.receipt && (!same(state.entries, state.receipt.entries) || !same(state.receipt.version, request.version) || !same(state.receipt.target_work, request.target_work) || !same(state.receipt.target_scope, request.target_scope) || state.receipt.target_task_id !== request.target_task_id || state.receipt.id !== request.id || state.receipt.source_authorization_digest !== state.admission.source_authorization_digest || state.receipt.target_admission_digest !== state.admission.target_admission_digest)) throw Error("asset_adoption_identity_conflict");
+  if(state.hydration&&(!state.receipt||state.hydration.package.task_id!==request.target_task_id||state.hydration.manifest_digest!==state.receipt.version.digest||state.hydration.receipt_digest!==createHash("sha256").update(canonicalAgentJson(state.receipt)).digest("hex")))throw Error("asset_hydration_original_mismatch");
   return state;
  }
  async reserve(raw: AssetAdoptionAdmissionV1) {
@@ -47,4 +49,8 @@ export class FileAssetAdoptionStore implements AssetAdoptionStore {
    await writeAgentRecord(this.root, namespace, id, schema.parse({ ...state, receipt })); return receipt;
   });
  }
+ async recordHydration(id:string,raw:z.input<typeof hydrationSchema>){
+  const value=hydrationSchema.parse(raw);return withAgentRecordLease(this.root,namespace,id,async()=>{const state=await this.load(id);if(!state?.receipt||value.package.task_id!==state.receipt.target_task_id||value.manifest_digest!==state.receipt.version.digest||value.receipt_digest!==createHash("sha256").update(canonicalAgentJson(state.receipt)).digest("hex"))throw Error("asset_hydration_original_mismatch");if(state.hydration){if(!same(state.hydration,value))throw Error("asset_hydration_original_conflict");return state.hydration;}await writeAgentRecord(this.root,namespace,id,schema.parse({...state,hydration:value}));return value;});
+ }
+
 }

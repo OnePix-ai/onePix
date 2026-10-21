@@ -17,11 +17,11 @@ import { productEntryNativeFixture } from "../../../tests/support/product-entry-
 import { assetAdoptionFixture, assetFixtureHash } from "../../application/test/asset-adoption-fixture.js";
 
 const at = "2026-10-20T00:00:00.000Z", clock = { now: () => new Date(at) };
-export async function publishedAssetFixture():Promise<{
+export async function publishedAssetFixture(configure?:(fixture:ReturnType<typeof assetAdoptionFixture>)=>void):Promise<{
  fixture:ReturnType<typeof assetAdoptionFixture>;root:string;tasksRoot:string;scopeRoot:string;artifacts:FsArtifactStore;tasks:FsTaskStore;workspaces:FsTaskWorkspaceStore;
  publications:FileAssetPublicationStore;references:FileAssetReferenceStore;publication:AssetPublicationV1;reader:NativeAssetPackageReader;retention:AssetRetentionOwner;native:{globalRootIdentity:NativeFileIdentity;nativeSource:NativeSourceClient};
 }> {
- const fixture = assetAdoptionFixture(), root = await realpath(await mkdtemp(join(tmpdir(), "onepix-asset-retention-"))), tasksRoot = join(root,"tasks"), scopeRoot = join(root,"workspace"), leaseRoot = join(root,"leases");
+ const fixture = assetAdoptionFixture(); configure?.(fixture); const root = await realpath(await mkdtemp(join(tmpdir(), "onepix-asset-retention-"))), tasksRoot = join(root,"tasks"), scopeRoot = join(root,"workspace"), leaseRoot = join(root,"leases");
  await mkdir(scopeRoot); await mkdir(leaseRoot);
  const native = await productEntryNativeFixture(scopeRoot), artifacts = new FsArtifactStore(tasksRoot, clock), tasks = new FsTaskStore(tasksRoot), workspaces = new FsTaskWorkspaceStore(tasksRoot), publications = new FileAssetPublicationStore(root), references = new FileAssetReferenceStore(root), intents = new FsProjectOutputIntentStore(tasksRoot,clock);
  const request = { schema_version: 1 as const, operation_id: "retained_publication", source_task_id: fixture.publication.source_task_id, source_work: fixture.publication.source_work, manifest: fixture.manifest, target_scope: { kind: "global" as const }, expected_catalog_revision: 0 };
