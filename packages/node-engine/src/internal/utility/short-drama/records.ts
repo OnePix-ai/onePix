@@ -4,7 +4,7 @@ import {artifactRecordSchema} from "@onepix/domain";
 import {canonicalCreationValue,type ArtifactStore} from "@onepix/application";
 import {creationAdmissionIdentity,type CreationAdmissionV2} from "@onepix/agent-contracts";
 import {productionDigest} from "./files.js";
-const keySchema=z.string().regex(/^(?:composition-inputs|environment|screenplay|assets|dialogue|storyboards|snapshot-inputs|snapshot|videos|composition|final|publication_[a-f0-9]{64}|speech_[a-f0-9]{64}|board_[a-f0-9]{64}|plan_inputs_[a-f0-9]{64}|plan_snapshot_[a-f0-9]{64})$/u),hash=z.string().regex(/^[a-f0-9]{64}$/u);
+const keySchema=z.string().regex(/^(?:composition-inputs|environment|screenplay|assets|dialogue|storyboards|snapshot-inputs|snapshot|videos|composition|final|publication_[a-f0-9]{64}|asset_sources_[a-f0-9]{64}|speech_[a-f0-9]{64}|board_[a-f0-9]{64}|plan_inputs_[a-f0-9]{64}|plan_snapshot_[a-f0-9]{64})$/u),hash=z.string().regex(/^[a-f0-9]{64}$/u);
 const envelope=z.object({schema_version:z.literal(1),kind:z.literal("production-stage"),key:keySchema,task_id:z.string(),operation_id:z.string(),admission_digest:hash,input_digest:hash,payload:z.json()}).strict();
 interface Options {artifacts:ArtifactStore;admission:CreationAdmissionV2;originalAdmission(taskId:string):Promise<CreationAdmissionV2|undefined>;}
 /** Immutable producer facts in the existing task artifact store; no scheduling, current selection or budget authority. */
