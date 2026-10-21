@@ -78,3 +78,11 @@ it("refuses analysis from another output or work revision and never republishes 
  await expect(h.quality.publishAnalysis(id,a.admission.operation_id,signal)).rejects.toThrow();
  const old=await fixture(),b=await sampled(old);old.revise();await expect(old.quality.publishAnalysis(id,b.admission.operation_id,signal)).rejects.toThrow(/current/);
 });
+
+it("publishes the current short-drama completion through the common quality owner",async()=>{
+ const h=await fixture(),run={schema_version:1,task_id:h.publication.video.artifact.task_id,pipeline_id:"short-drama",pipeline_version:"1.0.0",provider_invocation_scope:"direct",origin:h.owner.run.origin,created_at:"2026-10-02T00:00:00Z",updated_at:"2026-10-02T00:00:00Z",status:"completed"},identity={task_id:run.task_id,pipeline_id:run.pipeline_id,pipeline_version:run.pipeline_version,provider_invocation_scope:run.provider_invocation_scope,origin:run.origin,created_at:run.created_at};
+ Object.assign(h.owner.run,run);h.owner.id=`pipeline_${hash(identity)}`;h.quality.options.tasks={loadRun:async()=>run as never};
+ await h.quality.completed({task_id:run.task_id,task_session_id:id,operation_id:run.origin.operation_id,request:{schema_version:1,pipeline_id:"short-drama",pipeline_version:"1.0.0",input:{}}} as never,signal);
+ const current=await h.quality.current(id,signal);expect(current?.status).toBe("current");expect(current?.report.artifacts).toEqual([h.publication.video.artifact]);expect(current?.report.origin.publication?.owner_id).toBe(h.owner.id);
+ h.revise();expect((await h.quality.current(id,signal))?.status).toBe("stale");
+});

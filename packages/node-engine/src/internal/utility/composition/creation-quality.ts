@@ -98,7 +98,7 @@ export class DesktopCreationQuality {
  async publish(taskSessionId:TaskSessionId,ownerId:string,signal:AbortSignal){return this.publishFacts(taskSessionId,await this.facts("pipeline-run",ownerId,signal),signal);}
  async publishComposition(taskSessionId:TaskSessionId,ownerId:string,signal:AbortSignal){return this.publishFacts(taskSessionId,await this.facts("creation",ownerId,signal),signal);}
  async completed(admission:import("@onepix/agent-contracts").CreationAdmissionV2,signal:AbortSignal){
-  if("kind" in admission.request||!["standard","asset-based","creation.compose"].includes(admission.request.pipeline_id))return;
+  if("kind" in admission.request||!["standard","asset-based","short-drama","creation.compose"].includes(admission.request.pipeline_id))return;
   const run=await this.options.tasks?.loadRun(admission.task_id);
   if(!run||run.status!=="completed"||run.origin?.kind!=="creation"||run.origin.operation_id!==admission.operation_id||run.origin.task_session_id!==admission.task_session_id)throw Error("quality_completed_original_missing");
   let facts:Awaited<ReturnType<DesktopCreationQuality["facts"]>>;
