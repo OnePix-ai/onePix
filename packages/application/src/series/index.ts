@@ -11,3 +11,5 @@ export * from "./production-input.js";
 export * from "./delivery.js";
 export * from "./impact-service.js";
 export * from "./assessment-service.js";
+
+export * from "./impact-proposal.js";

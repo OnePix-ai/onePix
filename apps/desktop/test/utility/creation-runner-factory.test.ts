@@ -1982,3 +1982,10 @@ it("freshly rejects original journal corruption after a completed execution proj
   const records=await readdir(join(f.root,"creation-journals-v2"));expect(records.some(name=>name.startsWith(recordFileName(`${f.id}:event:0`)+".")&&name.endsWith(".bad"))).toBe(true);
  }finally{await f.close();}
 });
+it.each(["creation.production.samples","creation.series.impact"])("reaches the actual original creator binding for native read %s without media authority",async tool=>{
+ const f=await localFixture();try{const {createCreatorProductionCommands}=await import("../../../../packages/node-engine/src/internal/utility/short-drama/production-commands.js");let reads=0;
+ const binding:factory.CreationResourceExecutionBinding={resolve:(context,phase)=>f.state.binding!.resolve(context,phase),validateInput:(...args)=>f.state.binding!.validateInput(...args),skillGrants:original=>f.state.binding!.skillGrants(original)};
+ f.state.commands=[...createCreatorProductionCommands({binding,assessments:{discover:async id=>{expect(id).toBe(f.id);reads++;return{schema_version:1,items:[]};}},impact:{report:async(id,changes)=>{expect(id).toBe(f.id);expect(changes).toEqual([{kind:"title",episode_id:"E2",title:"New title"}]);reads++;return{schema_version:1,mode:"impact-only",episodes:[]};}}})];
+ f.state.decide=async turn=>turn.observations.length?reply():command(tool,tool==="creation.series.impact"?{changes:[{kind:"title",episode_id:"E2",title:"New title"}]}:{});const outcome=await f.run();if(outcome.status!=="yielded")console.info("native-read-entry-diagnostic",JSON.stringify({outcome,reads,turns:f.turns.map(turn=>({tools:turn.tools.map(row=>row.tool.id),observations:turn.observations}))}));expect(outcome.status).toBe("yielded");expect(reads).toBe(1);expect(f.turns.at(-1)!.observations[0]!.status).toBe("succeeded");expect((await f.entry.sessions.get(f.id))!.operations).toEqual([]);
+ }finally{await f.close();}
+});
