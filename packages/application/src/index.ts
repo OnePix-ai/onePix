@@ -402,3 +402,4 @@ export {sealEpisodeInput,type EpisodeInputSealInputV1} from "./series/index.js";
 export {CreationAllowanceLedger,creationProviderReservedCost,type CreationAllowanceLedgerPort,type AllowanceReservationV1,type AllowanceSettlementV1} from "./creation/allowance-ledger.js";
 export {seriesChildIdentity,sealSeriesExecutionPlan,deriveSeriesChildRequest,type SeriesChildDerivationInputV1,type SeriesChildRequestV1} from "./series/index.js";
 export {verifySeriesChildProof,type SeriesChildProofInputV1} from "./series/index.js";
+export {validateSeriesGraph,SeriesCoordinator,type SeriesCoordinatorOptions,type SeriesRunStore,type SeriesRunInputV1,type SeriesRunOutcomeV1,type SeriesCancelInputV1,type SeriesChildObservationV1} from "./series/index.js";

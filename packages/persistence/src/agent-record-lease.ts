@@ -39,6 +39,7 @@ export function configureAgentRecordLeasePort(value: AgentRecordLeasePort): void
 // This includes corruption reads, which acquire a guard before quarantine.
 // See the unit's record-lease-consumer-audit.md for the complete caller audit.
 const ownerNamespaces = new Set([
+  "series-runs-v1",
   "creation-source-adoptions-v1",
   "asset-references-v1", "asset-adoptions-v1", "asset-publications-v1",
   "creation-research-v1",

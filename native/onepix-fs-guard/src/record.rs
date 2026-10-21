@@ -514,6 +514,7 @@ fn valid_namespace(value: &str) -> bool {
             | "workspace-operations-v1"
             | "workspace-imports-v1"
             | "creation-source-adoptions-v1"
+            | "series-runs-v1"
             | "asset-references-v1"
             | "asset-adoptions-v1"
             | "asset-publications-v1"
@@ -588,6 +589,14 @@ fn sync_record_directory(directory:&File)->Result<(),NativeError>{
 #[cfg(test)]
 mod durability_tests{
  use super::*;
+ #[test]
+ fn series_records_use_a_single_reviewed_namespace(){
+  assert!(valid_namespace("series-runs-v1"));
+  assert!(!valid_namespace("series-runs-v2"));
+  assert!(!valid_namespace("../series-runs-v1"));
+  assert!(!valid_namespace("series-runs-v1/child"));
+ }
+
  #[test]
  fn initial_namespace_flush_failure_never_acknowledges_or_reenrolls(){
   let root=std::env::temp_dir().join(format!("onepix-initial-flush-{}-{}",std::process::id(),NEXT_TEMP.fetch_add(1,Ordering::Relaxed)));std::fs::create_dir(&root).unwrap();let root=std::fs::canonicalize(root).unwrap();
