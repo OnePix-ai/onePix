@@ -86,6 +86,12 @@ export function createCreationProviderAccounting(options:CreationProviderAccount
   const identity={provider_task_id:run.task_id,capability:input.capability,request_digest:hash(input.request),provider_snapshot_digest:snapshotDigest,estimated_cost:{kind:"unknown" as const}};
   const callId=`provider_${hash({task_id:run.task_id,capability:input.capability,correlation_id:request.correlation_id}).slice(0,48)}`;
   const validateCurrentAuthority=async(owner:CreationAdmissionV2,live:boolean)=>{
+   if(admission.series_parent&&owner.task_id!==admission.task_id){
+    const rootRun=await entry.dependencies.tasks.loadRun(owner.task_id),rootMetadata=await entry.dependencies.tasks.loadMetadata(owner.task_id),rootWorkspace=await entry.dependencies.workspaces.load(owner.task_id);
+    if(!rootRun||!rootMetadata||!rootWorkspace||"kind"in owner.request||rootRun.task_id!==owner.task_id||rootRun.pipeline_id!=="series-production"||rootRun.pipeline_version!==owner.request.pipeline_version||rootRun.origin?.kind!=="creation"||rootRun.origin.operation_id!==owner.operation_id||rootRun.origin.task_session_id!==owner.task_session_id||rootMetadata.created_at!==rootRun.created_at||!same(rootMetadata.input,owner.request.input)||rootWorkspace.output_policy!==owner.scope||rootWorkspace.project_id!==owner.project_id)throw Error("creation_provider_series_root_binding_changed");
+    if(live&&rootRun.status!=="running")throw Error("creation_provider_series_root_not_live");
+   }
+
    const state=await entry.sessions.get(owner.task_session_id),operation=state?.operations.find(value=>value.id===owner.operation_id),saved=await entry.sessions.store.getDocument(owner.task_session_id,owner.document.revision);
    if(!state||!operation||!saved||!same(saved,owner.document)||state.document.id!==owner.document.id||state.session.scope!==owner.scope||state.session.project_id!==owner.project_id||operation.provider_id!=="desktop_pipeline"||!operation.dispatched_at||operation.input_digest!==owner.input_digest||!same(operation.authorization,creationAdmissionAuthorization(owner))||owner.source.kind==="stage"&&operation.admission_digest!==owner.identity_digest)throw Error("creation_provider_operation_invalid");
    if(owner.source.kind==="stage"){
@@ -129,10 +135,10 @@ export function createCreationProviderAccounting(options:CreationProviderAccount
    }
    return {scope:owner.scope,...(owner.project_id?{project_id:owner.project_id}:{}),capabilities:[operation.capability],...creationAdmissionAuthorization(owner)};
   };
-  await authority(false);
+  const originalCall=(await entry.sessions.get(owner.task_session_id))?.operations.find(value=>value.id===owner.operation_id)?.provider_calls?.find(call=>call.id===callId);
+  await authority(originalCall===undefined);
   const service=new CreationOperationService({admission:entry.recoveryAdmission(),verifyProviderPhase:async(state,operation)=>{if(operation.id!==owner.operation_id||!entry.dependencies.productionPhase)throw Error("creation_provider_phase_authority_missing");return entry.dependencies.productionPhase.verify(owner,state,"live",signal);},store:entry.sessions.store,clock:entry.dependencies.clock,authorization:{resolve:async()=>authority(true)},port:{id:"desktop_pipeline",supports_idempotency_lookup:false,submit:async()=>{throw Error("creation_provider_outer_submit_forbidden");},lookup:async()=>({status:"unknown"})}});
   const callInput={task_session_id:owner.task_session_id,operation_id:owner.operation_id,call_id:callId,...identity};
-  const originalCall=(await entry.sessions.get(owner.task_session_id))?.operations.find(value=>value.id===owner.operation_id)?.provider_calls?.find(call=>call.id===callId);
   let recovered:AcceptedVideoRecovery|undefined;
   if(input.capability==="video"&&originalCall?.status==="unknown"&&options.recovery){
    if(admission.batch_parent||admission.batch_budget_owner)throw Error("creation_accepted_video_recovery_denied");

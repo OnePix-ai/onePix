@@ -1,0 +1,11 @@
+import {expect,it} from "vitest";
+import {NativeSeriesSourceAuthority} from "../../../../packages/node-engine/src/internal/utility/series/source-authority.js";
+import {assetHostFixture} from "./asset-preparation-host-fixture.js";
+import {seriesProductionFixture} from "../../../../packages/application/test/series-production-fixture.js";
+import {seriesCreationDocumentSchema,pipelineRequestSchema} from "@onepix/domain";
+import {productionValueDigest} from "@onepix/application";
+it("grants only the independently verified original root task and rechecks root currentness for every source read",async()=>{
+ const seed=await assetHostFixture(),f=await seriesProductionFixture(),root=structuredClone(seed.f.admission),child=structuredClone(root);root.task_id=`task_${"r".repeat(26)}`;root.scope="project";root.project_id=f.input.manifest.project_id;root.document=seriesCreationDocumentSchema.parse({schema_version:2,work_kind:"series",id:"series_root",revision:0,brief:{title:"约定",objective:"三集",language:"zh"},resource_bindings:[],artifacts:[],series:{}});f.input.work={id:root.document.id,revision:0,digest:await productionValueDigest(root.document)};root.request=pipelineRequestSchema.parse({schema_version:1,pipeline_id:"series-production",pipeline_version:"1.0.0",input:f.input});child.series_parent={task_id:root.task_id,operation_id:root.operation_id,identity_digest:root.identity_digest,plan:{schema_version:1,task_id:root.task_id,id:`res_${"a".repeat(26)}`,digest:"a".repeat(64)} as never,node_id:"episode_E2"};let current=true,checks=0;
+ const authority=new NativeSeriesSourceAuthority({root:"/tmp/onepix-no-effects-source-test",authority:{resolve:async()=>root},authorizeRoot:async()=>{checks++;if(!current)throw Error("root work changed");},plans:{readJson:async()=>{throw Error("Not a screenplay read");}}});
+ await authority.authorizeTask(child,root.task_id,new AbortController().signal);expect(checks).toBe(1);await expect(authority.authorizeTask(child,`task_${"x".repeat(26)}`,new AbortController().signal)).rejects.toThrow("series_source_not_original_root");current=false;await expect(authority.authorizeTask(child,root.task_id,new AbortController().signal)).rejects.toThrow("root work changed");
+});
