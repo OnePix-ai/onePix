@@ -1,3 +1,4 @@
+import {workspaceMutationReceiptSchema,type WorkspaceMutationReceiptV1} from "@onepix/agent-contracts";
 import { workspaceOperationEvidenceFixture } from "../../../../tests/support/workspace-operation-evidence-fixture.js";
 import type { TaskResourceStore as TaskResourceStoreType } from "@onepix/persistence";
 import { describe, expect, it } from "vitest";
@@ -265,4 +266,9 @@ it.each(["matching","missing-completion","missing-witness","ordinary","foreign-o
   expect(await host.observeOriginalTrialSetup(request,new AbortController().signal)).toEqual(saved);expect(nativeReads).toBe(1);
  }else await expect(host.observeOriginalTrialSetup(request,new AbortController().signal)).rejects.toThrow();
  expect(effects).toBe(0);
+});
+it("imports canonical JSON through the bounded native facet and replays its original receipt without copying again",async()=>{
+ const owner=original();owner.grant.operations.push("import");let copies=0;let saved:WorkspaceMutationReceiptV1|undefined;const resource={schema_version:1,task_id:owner.grant.task_id,id:`res_${"c".repeat(26)}`,digest:"b".repeat(64)},records={...evidence(),getImport:async()=>saved,reserveImport:async()=>true,finishImport:async(_id:string,value:unknown)=>{saved=workspaceMutationReceiptSchema.parse(value);}};
+ const host=new WorkspaceHost({evidence:records,authenticate:async()=>owner,now:()=>Date.parse("2026-09-12T09:00:00Z"),files:{workspaceRoot:async()=>({canonical:"/actual/global",root_identity:owner.grant.root_identity,revision:0}),statRelative:async()=>({node:{node_id:"canonical_script",kind:"file",size:719},sha256:resource.digest}),reference:async()=>{throw Error("JSON must not use unrestricted media import");},referenceJson:async(_request:unknown,boundary:{expectedSha256:string;maxBytes:number;admit():Promise<void>})=>{expect(boundary.expectedSha256).toBe(resource.digest);expect(boundary.maxBytes).toBe(owner.grant.max_bytes);await boundary.admit();copies++;return{display_name:"episode.json",resource};}} as never,native:{} as never});
+ const input={...request,command:{schema_version:1,root_id:"root_global",operation:"import",path:"episode.json",expected_sha256:resource.digest}},signal=new AbortController().signal,first=await host.execute(input,signal);expect(first).toMatchObject({status:"committed",sha256:resource.digest,byte_count:719,resource});expect(await host.lookup(input,signal)).toEqual(first);expect(await host.execute(input,signal)).toEqual(first);expect(copies).toBe(1);
 });

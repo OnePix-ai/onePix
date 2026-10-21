@@ -1,3 +1,4 @@
+import type {ProductionMediaImportInputV1} from "@onepix/application";
 import {summarizeAssetManifest} from "@onepix/contracts";
 import type { NativeSourceClient, NativeSourceReader } from "../native-fs-guard/source-client.js";
 import { nativeFileIdentitySchema, type NativeFileIdentity } from "@onepix/domain";
@@ -89,6 +90,7 @@ export function createProjectDirectoryScanLimiter(
 const processDirectoryScanLimiter = createProjectDirectoryScanLimiter();
 
 interface ResourceImportPort {
+  importProductionMedia?(input:ProductionMediaImportInputV1,signal?:AbortSignal):Promise<ResourceRef>;
   importDocument?(taskId:string,source:TaskResourceImportSource,signal?:AbortSignal):Promise<ResourceRef>;
   import(
     taskId: string,
@@ -622,6 +624,19 @@ export class ProjectFileService {
     } catch (error) {
       throw closed(error);
     }
+  }
+
+  /** Canonical JSON is a bounded owned resource, not a preview/media reference or a source permission. */
+  async referenceJson(request:ProjectFileReferenceRequest,boundary:{readonly expectedSha256:string;readonly maxBytes:number;readonly admit:()=>Promise<void>}):Promise<{readonly display_name:string;readonly resource:ResourceRef}>{
+    try{
+      const parsed=parseReferenceRequest(request),root=await this.#resolveRoot(parsed.scope);this.#synchronizeScope(root);const node=this.#resolveNode(parsed.scope,parsed.node_id,root);
+      if(node.kind!=="file"||extname(node.label).toLowerCase()!==".json"||!this.#resources.importProductionMedia)throw unavailable();
+      const opened=await this.#openNode(node,root,Math.min(boundary.maxBytes,1_000_000));
+      try{
+        await boundary.admit();await this.#assertOpenIdentity(opened,node);const resource=await this.#resources.importProductionMedia({task_id:parsed.task_id,kind:"json",media_type:"application/json",byte_count:opened.identity.size,expected_digest:boundary.expectedSha256,display_name:node.label,purpose:"storage",source:{read:(...args)=>opened.handle.read(...args),stat:()=>opened.handle.stat(),verify:()=>this.#assertOpenIdentity(opened,node)},admit:boundary.admit});
+        await this.#assertOpenIdentity(opened,node);if(resource.task_id!==parsed.task_id||resource.digest!==boundary.expectedSha256)throw unavailable();return projectResourceValueSchema.parse({display_name:node.label,resource});
+      }finally{await opened.close();}
+    }catch(error){throw closed(error);}
   }
 
   /** Document bytes use the same held-node authority but a separate bounded resource facet. */
