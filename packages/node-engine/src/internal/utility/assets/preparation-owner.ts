@@ -18,11 +18,11 @@ export class NativeAssetViewNodeStore {
 }
 /** Trusted assembly resolves the original immutable admission and plan; model input cannot supply either authority. */
 export class AssetPreparationOwner {
- constructor(private readonly options:{readAdmission(operationId:string):Promise<CreationAdmissionV2|undefined>;readPlan(admission:CreationAdmissionV2,signal:AbortSignal):Promise<unknown>;isCurrent(admission:CreationAdmissionV2,signal:AbortSignal):Promise<boolean>;ports:Omit<AssetPreparationPorts,"assertCurrent">}){}
+ constructor(private readonly options:{authorizeScope?(admission:CreationAdmissionV2,input:AssetPreparationInputV1,signal:AbortSignal):Promise<void>;readAdmission(operationId:string):Promise<CreationAdmissionV2|undefined>;readPlan(admission:CreationAdmissionV2,signal:AbortSignal):Promise<unknown>;isCurrent(admission:CreationAdmissionV2,signal:AbortSignal):Promise<boolean>;ports:Omit<AssetPreparationPorts,"assertCurrent">}){}
  private async assert(input:AssetPreparationInputV1,signal:AbortSignal){
   signal.throwIfAborted();const admission=await this.options.readAdmission(input.operation_id);
   if(!admission||admission.task_id!==input.task_id||"kind"in admission.request||!["asset-preparation","short-drama"].includes(admission.request.pipeline_id)||admission.document.id!==input.work.id||admission.document.revision!==input.work.revision||digest(admission.document)!==input.work.digest)throw Error("asset_preparation_original_owner_mismatch");
-  const scope=admission.scope==="global"?{kind:"global" as const}:{kind:"project" as const,project_id:admission.project_id!};if(!sameResourceScope(input.asset.definition.scope,scope))throw Error("asset_preparation_scope_denied");
+  const scope=admission.scope==="global"?{kind:"global" as const}:{kind:"project" as const,project_id:admission.project_id!};if(!sameResourceScope(input.asset.definition.scope,scope)){if(!this.options.authorizeScope)throw Error("asset_preparation_scope_denied");await this.options.authorizeScope(admission,input,signal);}
   const plan=assetPreparationPlanSchema.parse(await this.options.readPlan(admission,signal)),asset=plan.assets.find(asset=>asset.definition.asset_id===input.asset.definition.asset_id);if(!asset||canonicalCreationValue(asset)!==canonicalCreationValue(input.asset)||!await this.options.isCurrent(admission,signal))throw Error("asset_preparation_current_plan_changed");signal.throwIfAborted();
  }
  async prepare(raw:unknown,signal:AbortSignal){const input=assetPreparationInputSchema.parse(raw);return new AssetPreparationService({...this.options.ports,assertCurrent:(original,active)=>this.assert(original,active)}).prepare(input,signal);}

@@ -1,4 +1,4 @@
-import {assetAdoptionReceiptSchema,assetDefinitionSchema,assetPackageSchema,assetSourceBindingSchema,type AssetSourceBindingV1,type ResourceRef,type AssetAdoptionReceiptV1,type AssetVersionManifestV1} from "@onepix/domain";
+import {assetAdoptionReceiptSchema,assetDefinitionSchema,assetPackageSchema,assetSourceBindingSchema,type AssetPreparationPlanV1,type AssetSourceBindingV1,type ResourceRef,type AssetAdoptionReceiptV1,type AssetVersionManifestV1} from "@onepix/domain";
 import {assetAdoptionAdmissionSchema,assetPreparationPipelineInputSchema,shortDramaPipelineInputSchema,type ArtifactStore} from "@onepix/application";
 import {FileAssetAdoptionStore,FileWorkspaceOwnerStore,type TaskResourceStore} from "@onepix/persistence";
 import type {CreationAdmissionV2} from "@onepix/agent-contracts";
@@ -26,6 +26,10 @@ export class NativeAdoptedAssetSources {
   const manifest=await this.options.manifest(receipt.version,signal);if(manifest.content.kind!=="subject")throw Error("asset_source_assignment_required");const definition=receipt.entries.find(row=>row.entry_id===(manifest.content.kind==="subject"?manifest.content.definition_entry_id:""));if(!definition||"kind"in definition.target)throw Error("asset_source_package_missing");const root=await this.read(definition.target,signal) as {view_set?:{views?:Array<{angle:string;media:{digest:string};evidence:ResourceRef;claim_kind:string}>}};
   const view=root.view_set?.views?.find(row=>row.angle===source.known_view&&row.media.digest===source.source.digest),evidenceEntry=view&&receipt.entries.find(row=>same(row.target,view.evidence));if(!view||view.claim_kind!=="generation"||!evidenceEntry||!manifest.evidence.some(row=>row.entry_id===evidenceEntry.entry_id&&row.kind==="generation"&&row.trust==="local-verified"))throw Error("asset_source_assignment_required");const generation=await this.read(view.evidence,signal) as {kind?:string;output_digest?:string};if(generation.kind!=="asset-generation"||generation.output_digest!==source.source.digest)throw Error("asset_source_assignment_required");
   return{receipt,pkg,definition:assetDefinitionSchema.parse(await this.read(pkg.definition,signal))};
+ }
+ async authorizeReadOnly(admission:CreationAdmissionV2,asset:AssetPreparationPlanV1["assets"][number],publish:boolean,signal:AbortSignal){
+  if(admission.scope!=="project"||asset.definition.scope.kind!=="global"||publish||!asset.sources.length||asset.nodes.some(node=>node.kind!=="adopt"))throw Error("asset_preparation_scope_denied");
+  for(const source of asset.sources){const proof=await this.proof(admission,source,signal);if(!same(asset.definition,proof.definition)||!same(asset.recipe,proof.pkg.view_set.recipe)||!asset.recipe.required_views.every(angle=>asset.sources.some(row=>row.known_view===angle)))throw Error("asset_preparation_scope_denied");}
  }
  async verify(admission:CreationAdmissionV2,source:AssetSourceBindingV1,signal:AbortSignal){await this.proof(admission,source,signal);}
  async authorizeRedraw(_admission:CreationAdmissionV2,_source:AssetSourceBindingV1,_node:string,_signal:AbortSignal):Promise<void>{throw Error("asset_redraw_not_authorized");}
