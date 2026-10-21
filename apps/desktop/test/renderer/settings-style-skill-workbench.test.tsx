@@ -158,7 +158,7 @@ it("retains an unsafe recovery fence across filters and ignores a stale success 
   expect(mutations).toBe(2);
 });
 
-it("shows StyleProfile cards from the shared catalog and reads the selected exact style body", async () => {
+it.each([false,true])("shows StyleProfile cards from the shared catalog and reads the selected exact style body (material category %s)", async embedded => {
   const { source } = await import("../../../../packages/resources/test/style-profile-fixture.js");
   const original = resourceDescriptor("style.documentary", "style", "Documentary", 0);
   const descriptor = { ...original, status: { ...original.status, projection: { ref: original.ref, state: "ready" as const, issues: [], manifest_ref: resourceRefSchema.parse({ schema_version: 1, id: `res_${"a".repeat(26)}`, task_id: `task_${"b".repeat(26)}`, digest: "c".repeat(64) }) } } };
@@ -181,11 +181,12 @@ it("shows StyleProfile cards from the shared catalog and reads the selected exac
   function Host() {
     const [detail, setDetail] = useState<React.ReactNode>();
     const publish = useCallback((value: React.ReactNode | undefined) => setDetail(value), []);
-    return <><RenderStyleWorkbench active={false} api={api} projects={[]} onDetailChange={publish} onUseStyle={onUseStyle} useDisabled={false} utilityReady /><aside>{detail}</aside></>;
+    return <><RenderStyleWorkbench embedded={embedded} {...(embedded?{scopeFilter:"global" as const}:{})} active={false} api={api} projects={[]} onDetailChange={publish} onUseStyle={onUseStyle} useDisabled={false} utilityReady /><aside>{detail}</aside></>;
   }
   render(<LocaleProvider settings={{ get: async () => ({ ui_language: "zh-CN" }), update: async value => value }} systemLanguages={["zh-CN"]}><Host /></LocaleProvider>);
   expect(await screen.findByRole("button", { name: /Documentary/ })).toBeDefined();
   expect(await screen.findByDisplayValue("Documentary")).toBeDefined();
+  if(embedded){expect(screen.getByTestId("render-style-workbench").querySelector("select[aria-label=范围]")).toBeNull();expect(screen.getByText("更多筛选").closest("details")?.open).toBe(false);}
   expect(settings.mock.calls.filter(([request]) => request.action.kind === "read")).toHaveLength(1);
   await waitFor(() => expect(screen.getByTestId("style-preview-media").querySelector("video")?.getAttribute("src")).toBe(video.url));
   expect(await screen.findByText("预览已生成")).toBeDefined();

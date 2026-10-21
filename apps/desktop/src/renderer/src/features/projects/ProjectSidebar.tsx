@@ -420,7 +420,7 @@ function configurationEntries(
   return [
     {
       icon: <Palette aria-hidden="true" size={16} />,
-      label: t("workspace.configuration.styles"),
+      label: t("materials.heading"),
       section: "styles",
     },
     {

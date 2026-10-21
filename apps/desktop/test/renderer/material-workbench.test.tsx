@@ -1,0 +1,15 @@
+// @vitest-environment happy-dom
+import {afterEach,expect,it,vi} from "vitest";
+import {cleanup,fireEvent,render,screen,waitFor} from "@testing-library/react";
+import {useState} from "react";
+import {MaterialWorkbench} from "../../src/renderer/src/features/libraries/MaterialWorkbench.js";
+import {LocaleProvider} from "../../src/renderer/src/localization/LocaleProvider.js";
+const projectId=`project_${"a".repeat(26)}`,style={scope:{kind:"global"},id:"sample",revision:0,digest:"a".repeat(64),kind:"style"};
+vi.mock("../../src/renderer/src/features/render-styles/RenderStyleWorkbench.js",()=>({RenderStyleWorkbench:(props:any)=><div data-testid="styles-category"><span>{props.scopeFilter}</span><button onClick={()=>props.onUseStyle(style)}>Use selected style</button></div>}));
+vi.mock("../../src/renderer/src/features/projects/ProjectFilePreview.js",()=>({ProjectFilePreview:({node,scope}:any)=><div data-testid="material-preview">{node?.label??"none"}:{scope.kind}:{scope.project_id??""}</div>}));
+afterEach(cleanup);
+it("keeps style use and native scoped file previews under one material entry without another settings surface",async()=>{
+ const listFiles=vi.fn(async(scope:any)=>({schema_version:1,scope,scope_revision:0,cursor:null,items:[{schema_version:1,node_id:`project_node_${"b".repeat(26)}`,kind:"file",label:"asset-manifest.v1.json",relative_path:"asset-manifest.v1.json",size:128,expandable:false}]})),use=vi.fn(),api={project:{listFiles,openFolder:vi.fn(async()=>{}),previewFile:vi.fn()},taskResources:{}} as never;
+ function Harness(){const[detail,setDetail]=useState<React.ReactNode>();return <><MaterialWorkbench active={false} api={api} projects={[{schema_version:1,project_id:projectId,display_name:"剧集项目",availability:"available",revision:0}] as never} onDetailChange={setDetail} onUseStyle={use} useDisabled={false} utilityReady/><aside>{detail}</aside></>;}
+ render(<LocaleProvider settings={{get:async()=>({ui_language:"zh-CN"}),update:async value=>value}} systemLanguages={["zh-CN"]}><Harness/></LocaleProvider>);expect(await screen.findByRole("heading",{name:"素材"})).toBeTruthy();expect(screen.getByRole("tab",{name:"样式"}).getAttribute("aria-selected")).toBe("true");fireEvent.click(screen.getByRole("button",{name:"Use selected style"}));expect(use).toHaveBeenCalledWith(style);expect(listFiles).not.toHaveBeenCalled();fireEvent.click(screen.getByRole("tab",{name:"素材文件"}));await screen.findByText("asset-manifest.v1.json");expect(listFiles).toHaveBeenLastCalledWith({kind:"global"},null,null);fireEvent.click(screen.getByRole("button",{name:/asset-manifest/}));await waitFor(()=>expect(screen.getByTestId("material-preview").textContent).toContain("asset-manifest.v1.json:global"));fireEvent.change(screen.getByRole("combobox",{name:"范围"}),{target:{value:`project:${projectId}`}});await waitFor(()=>expect(listFiles).toHaveBeenLastCalledWith({kind:"project",project_id:projectId},null,null));expect(screen.getByTestId("material-preview").textContent).not.toContain("asset-manifest");fireEvent.click(screen.getByRole("tab",{name:"样式"}));expect(screen.getByTestId("styles-category").textContent).toContain(`project:${projectId}`);
+});

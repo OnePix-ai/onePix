@@ -17,8 +17,7 @@ import {
   type HistoryDetailState,
 } from "./features/history/HistoryWorkbench.js";
 import { ProjectSidebar } from "./features/projects/ProjectSidebar.js";
-import { RenderStyleWorkbench } from
-  "./features/render-styles/RenderStyleWorkbench.js";
+import {MaterialWorkbench} from "./features/libraries/MaterialWorkbench.js";
 import { KnowledgeWorkbench } from "./features/libraries/KnowledgeWorkbench.js";
 import { MemoryWorkbench } from "./features/libraries/MemoryWorkbench.js";
 import { SkillWorkbench } from "./features/libraries/SkillWorkbench.js";
@@ -466,7 +465,7 @@ function Workbench(): React.JSX.Element {
     : workspace.destination.kind === "configuration" &&
         workspace.destination.section === "styles"
     ? (
-      <RenderStyleWorkbench
+      <MaterialWorkbench
         active={workflowActive}
         api={api}
         projects={projects}
@@ -656,7 +655,7 @@ function configurationLabel(
     case "skills":
       return t("workspace.configuration.skills");
     case "styles":
-      return t("workspace.configuration.styles");
+      return t("materials.heading");
   }
 }
 
