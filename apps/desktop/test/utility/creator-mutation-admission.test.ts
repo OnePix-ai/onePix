@@ -1,0 +1,53 @@
+import {createHash} from "node:crypto";
+import {mkdtemp,rm,readdir,link,lstat} from "node:fs/promises";
+import {tmpdir} from "node:os";
+import {join} from "node:path";
+import {afterEach,expect,it} from "vitest";
+import {z} from "zod";
+import {ResourceOwnerError} from "@onepix/application";
+import {wrapCreatorMutationOperation} from "../../../../packages/node-engine/src/internal/utility/resources/creator-mutation-admission.js";
+const roots:string[]=[];afterEach(async()=>{await Promise.all(roots.splice(0).map(root=>rm(root,{recursive:true,force:true})));});
+const scope={kind:"project" as const,project_id:`project_${"b".repeat(26)}`},identity=(id:string)=>({kind:"skill",id,scope});
+async function setup(message="rename skill A to B"){
+ const root=await mkdtemp(join(tmpdir(),"mutation-admission-"));roots.push(root);
+ const execution={task_session_id:"task",access:{actor:"agent",task_scope:scope,allow_global:true},management_evidence:{task_session_id:"task",event_id:"event",sequence:1,message,digest:createHash("sha256").update(message).digest("hex"),scope},action:{timestamp:"2026-10-23T00:00:00Z"},phase:"execute",revalidate:async()=>{}} as any;
+ let name="A",reads=0,mutations=0;const keys:string[]=[];
+ const operation={id:"resources.skill.mutate",description:"test",effect:"mutation" as const,inputSchema:z.any(),outputSchema:z.any(),execute:async(input:any,context:any)=>{mutations++;keys.push(context.mutation.operation_id);name=input.fields?.name??name;return{status:"ok",value:{receipt:{operation_id:context.mutation.operation_id}}};},lookup:async()=>{throw Error("Owner lookup must not run");}};
+ const options={root,current:()=>({execution,signal:new AbortController().signal}),resolveTarget:async()=>{reads++;return{name,ambiguous:false};}};
+ return {root,execution,operation,options,wrapped:wrapCreatorMutationOperation(options,operation),context:{access:execution.access},keys,reads:()=>reads,mutations:()=>mutations,rename:(next:string)=>{name=next;}};
+}
+const update=(id="skill.a")=>({schema_version:1,action:"update",identity:identity(id),fields:{name:"B"},body:{},expected_revision:0,reason:"original"});
+it("replays a named rename from its original admission before reading mutable names",async()=>{
+ const f=await setup(),first=await f.wrapped.execute(update(),f.context);f.rename("Later unrelated name");
+ expect(await f.wrapped.lookup!(update(),f.context)).toEqual(first);
+ expect(await f.wrapped.execute(update(),f.context)).toEqual(first);expect(f.reads()).toBe(1);expect(f.mutations()).toBe(1);
+ await expect(f.wrapped.execute({...update(),body:{changed:true}},f.context)).rejects.toThrow(/conflict/);
+});
+it("uses distinct target-specific owner slots within one original edit request",async()=>{
+ const f=await setup("edit skill A and edit skill B");await f.wrapped.execute(update(),f.context);f.rename("B");await f.wrapped.execute(update("skill.b"),f.context);
+ expect(new Set(f.keys).size).toBe(2);
+});
+it("reports a proven authority denial without owner effects and preserves unknown exceptions after effects",async()=>{
+ const f=await setup("make a video");expect(await f.wrapped.execute(update(),f.context)).toMatchObject({status:"error",error:{code:"scope_denied"}});expect(f.mutations()).toBe(0);expect(await readdir(f.root)).toEqual([]);
+ const g=await setup(),wrapped=wrapCreatorMutationOperation(g.options,{...g.operation,execute:async()=>{throw Error("effect may have committed");}});
+ await expect(wrapped.execute(update(),g.context)).rejects.toThrow("effect may have committed");
+});
+it("raw mutation lookup never repairs original receipt links or reads mutable owners",async()=>{
+ const f=await setup();await f.wrapped.execute(update(),f.context);
+ const directory=join(f.root,"resource-management-v1"),names=await readdir(directory);
+ for(const name of names)await link(join(directory,name),join(directory,`.${name}.create-00.tmp`));
+ const before=await readdir(directory);await f.wrapped.lookup!(update(),f.context).catch(()=>undefined);
+ expect(await readdir(directory)).toEqual(before);expect(f.reads()).toBe(1);for(const name of names)expect((await lstat(join(directory,name))).nlink).toBe(2);
+});
+it("does not freeze a pending owner settlement as a permanent completed result",async()=>{
+ const f=await setup();let attempts=0;
+ const wrapped=wrapCreatorMutationOperation(f.options,{...f.operation,execute:async()=>({status:"ok",value:{settlement:++attempts===1?"pending":"settled"}})});
+ expect(await wrapped.execute(update(),f.context)).toMatchObject({value:{settlement:"pending"}});
+ expect(await wrapped.lookup!(update(),f.context)).toBeUndefined();
+ expect(await wrapped.execute(update(),f.context)).toMatchObject({value:{settlement:"settled"}});expect(attempts).toBe(2);
+});
+
+it("reports a typed target read-scope denial before original mutation admission",async()=>{
+ const f=await setup(),wrapped=wrapCreatorMutationOperation({...f.options,resolveTarget:async()=>{throw new ResourceOwnerError("scope_denied","private path must not escape");}},f.operation);
+ expect(await wrapped.execute(update(),f.context)).toMatchObject({status:"error",error:{code:"scope_denied",message:"creation_management_target_access_denied"}});expect(f.mutations()).toBe(0);expect(await readdir(f.root)).toEqual([]);
+});

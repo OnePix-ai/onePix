@@ -1,13 +1,13 @@
 import { createHash } from "node:crypto";
 import { z } from "zod";
-import { canonicalCreationValue, snapshotResourceOwnerInput, unwrapResource, type ResourceAttachmentStore, type ResourceMutationOutcome, type ResourceOwnedCurrent } from "@onepix/application";
+import { canonicalCreationValue, ResourceOwnerError, snapshotResourceOwnerInput, unwrapResource, type ResourceAttachmentStore, type ResourceMutationOutcome, type ResourceOwnedCurrent } from "@onepix/application";
 import { resourceCommitReceiptSchema, sha256Schema, resourceMutableFieldsSchema, resourceScopeSchema, resourceRevisionRefSchema, resourceIdSchema, sameResourceScope, sameResourceRevision, styleSourceBodySchema, taskSessionIdSchema, type ResourceIdentity, type ResourceRevisionRef } from "@onepix/domain";
 import { skillResourceBodySchema, type KnowledgeResourceOwner, type MemoryResourceOwner, type SkillResourceOwner, type StyleResourceOwner } from "@onepix/library-management";
 import { parseSkillMarkdownV1, skillBundlePathV2Schema } from "@onepix/skills";
 import { FileResourceManagementStore, type ResourceManagementAdmission } from "@onepix/persistence";
 import type { CreationResourceExecution } from "../task-session/creation-runner-factory.js";
 import type { DesktopMemoryEvidence } from "./memory-evidence.js";
-import { creationManagementOperation, requireCreationManagementIntent } from "./resource-management-intent.js";
+import { CreationManagementIntentError, creationManagementOperation, requireCreationManagementIntent } from "./resource-management-intent.js";
 const hash=(value:unknown)=>createHash("sha256").update(canonicalCreationValue(value)).digest("hex");
 const byteHash=(value:Uint8Array)=>createHash("sha256").update(value).digest("hex");
 const text=z.string().min(1).max(131072).refine(value=>Buffer.byteLength(value)<=131072);
@@ -21,6 +21,8 @@ export const resourceAuthorInputSchema=z.discriminatedUnion("kind",[
  z.object({...common,kind:z.literal("style"),body:styleSourceBodySchema.optional(),clone_source:resourceRevisionRefSchema.refine(ref=>ref.kind==="style").optional(),references:z.array(z.object({slot:z.enum(["logo","reference_image"]),source_handle:handle,purpose:z.string().max(512)}).strict()).max(4)}).strict().refine(value=>!!value.body||!!value.clone_source||!!value.target).refine(value=>!value.target||!value.clone_source),
 ]);
 export const resourceAuthorOutputSchema=z.object({schema_version:z.literal(1),receipt:resourceCommitReceiptSchema,settlement:z.enum(["not_required","pending","settled","superseded"]),completion_receipt:resourceCommitReceiptSchema.optional(),structural_proof:z.object({ref:resourceRevisionRefSchema,bundle_digest:sha256Schema}).strict().optional(),structural_diagnostic:z.object({state:z.literal("failed"),code:z.string().max(128),message:z.string().max(512)}).strict().optional(),saved:z.literal(true),readiness:z.object({validation:z.enum(["unverified","passed","pending","failed"]),projection:z.enum(["not_required","ready","pending","failed"]),evaluation:z.literal("not_run")}).strict(),applied:z.literal(false),source_handles:z.array(handle).max(32)}).strict();
+export const resourceAuthorRejectionSchema=z.object({schema_version:z.literal(1),saved:z.literal(false),applied:z.literal(false),rejection:z.object({code:z.enum(["scope_denied","not_found","validation_failed","revision_conflict"]),reason:z.string().max(512)}).strict()}).strict();
+export const resourceAuthorCommandOutputSchema=z.union([resourceAuthorOutputSchema,resourceAuthorRejectionSchema]);
 export type ResourceAuthorInput=z.infer<typeof resourceAuthorInputSchema>;
 export type ResourceAuthorOutput=z.infer<typeof resourceAuthorOutputSchema>;
 export type ResourceAuthorSource=ResourceManagementAdmission["sources"][number];
@@ -35,9 +37,29 @@ function binding(options:ResourceAuthoringOptions,raw:unknown){
  const input=snapshotResourceOwnerInput(raw,resourceAuthorInputSchema),execution=options.execution,scope=input.scope??execution.access.task_scope;
  const evidence=requireCreationManagementIntent(execution,{kind:input.kind,action:input.target?"update":input.kind==="style"&&input.clone_source?"clone":"create",scope});
  // An explicit global grant does not by itself publish private conversation/work content.
- if(!sameResourceScope(scope,evidence.scope)&&evidence.scope.kind!=="global")throw Error("resource_authoring_private_source_scope_denied");
+ if(!sameResourceScope(scope,evidence.scope)&&evidence.scope.kind!=="global")throw new CreationManagementIntentError("resource_authoring_private_source_scope_denied");
  const operation=creationManagementOperation(evidence,["author",input.kind,...(input.target?["update",input.target.ref.id]:[])]);
  return {input,execution,scope,evidence,operation,store:new FileResourceManagementStore(options.root)};
+}
+const preflightFailureCodes:Readonly<Record<string,"not_found"|"validation_failed"|"revision_conflict">>={
+ resource_authoring_source_unavailable:"not_found",resource_authoring_target_missing:"not_found",resource_authoring_clone_source_missing:"not_found",
+ resource_authoring_target_kind_mismatch:"validation_failed",resource_authoring_source_limit:"validation_failed",resource_authoring_journal_limit:"validation_failed",resource_authoring_skill_path_invalid:"validation_failed",resource_authoring_stable_preference_required:"validation_failed",resource_authoring_revision_conflict:"revision_conflict",
+};
+/** Only prove rejection before any original admission; existing/uncertain effects still require recovery. */
+export async function runResourceAuthorCommand(options:ResourceAuthoringOptions,raw:unknown,lookup=false):Promise<z.infer<typeof resourceAuthorCommandOutputSchema>|undefined>{
+ const input=snapshotResourceOwnerInput(raw,resourceAuthorInputSchema),evidence=options.execution.management_evidence;
+ await options.execution.revalidate();options.signal.throwIfAborted();
+ try{return lookup?await lookupAuthoredResource(options,input):await authorCreationResource(options,input);}
+ catch(error){
+  if(!(error instanceof Error)||!evidence)throw error;
+  const deniedScope=error instanceof ResourceOwnerError&&error.failure.code==="scope_denied";
+  const code=error instanceof CreationManagementIntentError||deniedScope?"scope_denied":preflightFailureCodes[error.message];
+  if(!code)throw error;
+  const operation=creationManagementOperation(evidence,["author",input.kind,...(input.target?["update",input.target.ref.id]:[])]);
+  if(await new FileResourceManagementStore(options.root).get(operation,true))throw error;
+  await options.execution.revalidate();options.signal.throwIfAborted();
+  return resourceAuthorRejectionSchema.parse({schema_version:1,saved:false,applied:false,rejection:{code,reason:deniedScope?"resource_authoring_source_scope_denied":error.message}});
+ }
 }
 export async function lookupAuthoredResource(options:ResourceAuthoringOptions,raw:unknown):Promise<ResourceAuthorOutput|undefined>{
  const b=binding(options,raw);await b.execution.revalidate();options.signal.throwIfAborted();
@@ -66,16 +88,19 @@ export async function authorCreationResource(options:ResourceAuthoringOptions,ra
  if(target&&!originalTarget)throw Error("resource_authoring_target_missing");
  const protectedTarget=originalTarget?.metadata.origin==="system";
  const requireUnambiguous=async(ref:ResourceRevisionRef,name:string)=>{
-  if(evidence.message.includes(ref.id))return;
+  // A matching immutable original admission has already bound this exact source; mutable names cannot revoke replay.
+  if(admission)return;
   if(!options.host.catalog)throw Error("resource_authoring_target_catalog_required");
-  const candidates=unwrapResource(await options.host.catalog.list(execution.access,{scope:ref.scope,kinds:[ref.kind],query:name,lifecycle:"all",defaults_only:false,limit:64}));await check();
-  if(candidates.next_cursor||candidates.items.filter(item=>item.name===name).length!==1)throw Error("creation_management_target_ambiguous");
+  const scopes=execution.access.task_scope.kind==="global"?[execution.access.task_scope]:[execution.access.task_scope,...(execution.access.allow_global?[{kind:"global" as const}]:[])];
+  let count=0,unbounded=false;
+  for(const candidateScope of scopes){const page=unwrapResource(await options.host.catalog.list(execution.access,{scope:candidateScope,kinds:[ref.kind],query:name,lifecycle:"all",defaults_only:false,limit:64}));await check();count+=page.items.filter(item=>item.name===name).length;unbounded ||= !!page.next_cursor;}
+  requireCreationManagementIntent(execution,{kind:input.kind,action:target?"update":"clone",scope,target:{id:ref.id,name,name_ambiguous:unbounded||count!==1}});
  };
  if(target)await requireUnambiguous(target.ref,originalTarget!.metadata.name);
  if(target){
    requireCreationManagementIntent(execution,{kind:input.kind,action:"update",scope,target:{id:target.ref.id,name:originalTarget!.metadata.name}});
-   if(!protectedTarget&&!sameResourceScope(target.ref.scope,scope))throw Error("resource_authoring_target_scope_mismatch");
-   if(protectedTarget&&input.kind!=="style"&&input.kind!=="skill")throw Error("resource_authoring_protected_target");
+   if(!protectedTarget&&!sameResourceScope(target.ref.scope,scope))throw new CreationManagementIntentError("resource_authoring_target_scope_mismatch");
+   if(protectedTarget&&input.kind!=="style"&&input.kind!=="skill")throw new CreationManagementIntentError("resource_authoring_protected_target");
    if(!admission){const current=unwrapResource<ResourceOwnedCurrent<unknown>|undefined>(await options.host.owners[input.kind].get(execution.access,{id:target.ref.id,kind:target.ref.kind,scope:target.ref.scope}));await check();if(!current||!sameResourceRevision(current.content.metadata.ref,target.ref)||current.state.state_revision!==target.expected_state_revision)throw Error("resource_authoring_revision_conflict");}
  }
  if(input.kind==="style"&&input.clone_source){
@@ -83,6 +108,17 @@ export async function authorCreationResource(options:ResourceAuthoringOptions,ra
   if(!original)throw Error("resource_authoring_clone_source_missing");
   await requireUnambiguous(input.clone_source,original.metadata.name);
   requireCreationManagementIntent(execution,{kind:"style",action:"clone",scope,target:{id:input.clone_source.id,name:original.metadata.name}});
+ }
+ if(input.kind==="skill"){
+  const paths=input.files.map(file=>file.path.normalize("NFC"));if(new Set(paths).size!==paths.length||paths.some(path=>! /^(assets|references|scripts|templates|tests)\//u.test(path)))throw Error("resource_authoring_skill_path_invalid");
+ }
+ let memoryEvidence:Awaited<ReturnType<DesktopMemoryEvidence["describe"]>>,memoryContent:string|undefined;
+ if(input.kind==="memory"){
+  const projected=`task_session_event_${createHash("sha256").update(JSON.stringify(evidence.event_id)).digest("hex").slice(0,26)}`;
+  memoryEvidence=await options.host.memoryEvidence?.describe(execution.access,taskSessionIdSchema.parse(execution.task_session_id),projected);await check();
+  const resolved=memoryEvidence&&await options.host.memoryEvidence?.resolve(execution.access,memoryEvidence);await check();
+  if(!memoryEvidence||!resolved?.preference)throw Error("resource_authoring_stable_preference_required");
+  memoryContent=resolved.preference.content;
  }
  if(!admission){
   const requested=input.kind==="knowledge"?[input.source_handle]:input.kind==="skill"?input.files.flatMap(file=>file.source_handle?[file.source_handle]:[]):input.kind==="style"?input.references.map(reference=>reference.source_handle):[];
@@ -128,11 +164,7 @@ export async function authorCreationResource(options:ResourceAuthoringOptions,ra
   const inference=original.found.kind!=="user"||input.content!==undefined;
   saved=await create({schema_version:1,subtype:"document",collection:collectionRef,source:{origin:{kind:"authored",description:original.found.provenance},snapshot,captured_at:admission.timestamp,attribution:original.found.provenance,usage:{state:"unknown"}},interpretation:inference?"inference":"source_material",evidence:{authority:{level:"unassessed",rationale:""},inference:inference?{rationale:"Conversation-authored material; no independent factual assessment",sources:[{kind:"source_excerpt",content_digest:snapshot.digest,offset:0,byte_length:Buffer.byteLength(quote),quote}]}:null,assessments:[],human_reviews:[]},sections:[{id:"text",title:input.fields.name,format:"text",content:section}]});
  }else if(input.kind==="memory"){
-  const projected=`task_session_event_${createHash("sha256").update(JSON.stringify(evidence.event_id)).digest("hex").slice(0,26)}`;
-  const described=await options.host.memoryEvidence?.describe(execution.access,taskSessionIdSchema.parse(execution.task_session_id),projected);await check();
-  const resolved=described&&await options.host.memoryEvidence?.resolve(execution.access,described);await check();
-  if(!described||!resolved?.preference)throw Error("resource_authoring_stable_preference_required");
-  saved=await create({schema_version:1,preference_key:input.preference_key,content:resolved.preference.content,basis:"explicit",evidence:[described],merged_sources:[]});projection="not_required";
+  saved=await create({schema_version:1,preference_key:input.preference_key,content:memoryContent!,basis:"explicit",evidence:[memoryEvidence!],merged_sources:[]});projection="not_required";
  }else if(input.kind==="skill"){
   const paths=input.files.map(file=>file.path.normalize("NFC"));if(new Set(paths).size!==paths.length||paths.some(path=>! /^(assets|references|scripts|templates|tests)\//u.test(path)))throw Error("resource_authoring_skill_path_invalid");
   const files:import("@onepix/library-management").SkillResourceBody["files"]=[];

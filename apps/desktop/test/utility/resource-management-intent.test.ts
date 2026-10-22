@@ -40,3 +40,24 @@ it("does not use a passive lifecycle noun or another kind's clause as mutation a
  expect(()=>requireCreationManagementIntent(execution("保存知识 A，删除样式 B"),{kind:"style",action:"create",scope})).toThrow(/management/);
  for(const kind of ["memory","knowledge","skill","style"]as const)expect(requireCreationManagementIntent(execution("Save a memory, knowledge collection, skill and style to my resource library."),{kind,action:"create",scope}).event_id).toBe("event");
 });
+it("binds enabled and default direction to the exact original instruction",()=>{
+ const target={id:"skill.a",name:"A"};
+ expect(()=>requireCreationManagementIntent(execution('disable skill "enable"'),{kind:"skill",action:"set_enabled",scope,target:{id:"skill.enable",name:"enable"},enabled:true})).toThrow(/direction/);
+ expect(()=>requireCreationManagementIntent(execution("disable skill A"),{kind:"skill",action:"set_enabled",scope,target,enabled:true})).toThrow(/direction/);
+ expect(requireCreationManagementIntent(execution("disable skill A"),{kind:"skill",action:"set_enabled",scope,target,enabled:false}).event_id).toBe("event");
+ expect(()=>requireCreationManagementIntent(execution("enable skill A"),{kind:"skill",action:"set_enabled",scope,target,enabled:false})).toThrow(/direction/);
+ expect(()=>requireCreationManagementIntent(execution("set skill A as default"),{kind:"skill",action:"set_default",scope,default_mode:"clear"})).toThrow(/direction/);
+ expect(requireCreationManagementIntent(execution("set skill A as default"),{kind:"skill",action:"set_default",scope,target,default_mode:"set"}).event_id).toBe("event");
+ expect(requireCreationManagementIntent(execution("clear the default skill"),{kind:"skill",action:"set_default",scope,default_mode:"clear"}).event_id).toBe("event");
+ expect(()=>requireCreationManagementIntent(execution("clear the default skill"),{kind:"skill",action:"set_default",scope,target,default_mode:"set"})).toThrow(/direction/);
+});
+it("does not bind copy-as destination as the source identity",()=>{
+ const original=execution("copy asset A as B");
+ expect(requireCreationManagementIntent(original,{kind:"asset",action:"copy",scope,target:{id:"asset.a",name:"A"}}).event_id).toBe("event");
+ expect(()=>requireCreationManagementIntent(original,{kind:"asset",action:"copy",scope,target:{id:"asset.b",name:"B"}})).toThrow(/target/);
+});
+it("requires an explicitly qualified id when an ambiguous name equals that id",()=>{
+ const target={id:"cup",name:"Cup",name_ambiguous:true};
+ expect(()=>requireCreationManagementIntent(execution("copy asset Cup"),{kind:"asset",action:"copy",scope,target})).toThrow(/target/);
+ expect(requireCreationManagementIntent(execution("copy asset id: cup"),{kind:"asset",action:"copy",scope,target}).event_id).toBe("event");
+});

@@ -15,14 +15,17 @@ export interface CreationManagementEvidence {
 export interface CreationManagementRequest {
   readonly kind: "style" | "knowledge" | "memory" | "skill" | "asset";
   readonly action: string;
+  readonly enabled?: boolean|undefined;
+  readonly default_mode?: "set"|"clear"|undefined;
   readonly scope: ResourceScope;
-  readonly target?: { readonly id: string; readonly name?: string };
+  readonly target?: { readonly id: string; readonly name?: string|undefined; readonly name_ambiguous?:boolean|undefined }|undefined;
 }
 export interface CreationManagementExecution {
   readonly task_session_id: string;
   readonly access: ResourceAccessContext;
   readonly management_evidence?: CreationManagementEvidence | undefined;
 }
+export class CreationManagementIntentError extends Error {}
 const hash = (text: string) => createHash("sha256").update(text, "utf8").digest("hex");
 /** Caller must supply the authenticated journal projection, bounded before the original model request. */
 export function creationManagementEvidence(task: string, scope: ResourceScope, events: readonly CreationJournalEventV2[], beforeSequence: number): CreationManagementEvidence | undefined {
@@ -33,12 +36,12 @@ export function creationManagementEvidence(task: string, scope: ResourceScope, e
 export { hasCreationManagementIntent } from "@onepix/domain";
 function directText(message: string): string {
   const text=creationManagementDirectText(message);
-  if(text===undefined)throw Error("creation_management_direct_intent_required");
+  if(text===undefined)throw new CreationManagementIntentError("creation_management_direct_intent_required");
   return text;
 }
 /** Bind each kind/action to an original directive clause, not a later passive noun or destination. */
 function authorizedClauses(message:string,request:CreationManagementRequest):string[]{
- const clauses=message.split(/[：:]/u)[0]!.split(/[,，;；。\r\n]|\.\s+|\band\s+(?=copy\b|clone\b|edit\b|rename\b|update\b|change\b|archive\b|delete\b|trash\b|restore\b|unarchive\b|import\b|promote\b|publish\b|rebind\b)|并(?:且)?(?=修改|更新|删除|归档|恢复|复制|克隆)/iu);
+ const clauses=message.replace(/\bid\s*[:=]\s*/giu,"id ").replace(/编号\s*[：:]\s*/gu,"编号 ").split(/[：:]/u)[0]!.split(/[,，;；。\r\n]|\.\s+|\band\s+(?=copy\b|clone\b|edit\b|rename\b|update\b|change\b|archive\b|delete\b|trash\b|restore\b|unarchive\b|import\b|promote\b|publish\b|rebind\b)|并(?:且)?(?=修改|更新|删除|归档|恢复|复制|克隆)/iu);
  let priorKinds:string[]=[],priorActions:string[]=[];
  const accepted:string[]=[];
  for(const clause of clauses){
@@ -61,23 +64,35 @@ function authorizedClauses(message:string,request:CreationManagementRequest):str
 }
 export function requireCreationManagementIntent(execution: CreationManagementExecution, request: CreationManagementRequest): CreationManagementEvidence {
   const evidence = execution.management_evidence;
-  if (!evidence || evidence.task_session_id !== execution.task_session_id || evidence.digest !== hash(evidence.message) || !sameResourceScope(evidence.scope, execution.access.task_scope)) throw Error("creation_management_original_evidence_required");
+  if (!evidence || evidence.task_session_id !== execution.task_session_id || evidence.digest !== hash(evidence.message) || !sameResourceScope(evidence.scope, execution.access.task_scope)) throw new CreationManagementIntentError("creation_management_original_evidence_required");
   const text = directText(evidence.message);
-  const clauses=authorizedClauses(evidence.message,request);
-  if (!kinds[request.kind].test(text) || !clauses.length) throw Error("creation_management_action_not_authorized");
+  let clauses=authorizedClauses(evidence.message,request);
+  if (!kinds[request.kind].test(text) || !clauses.length) throw new CreationManagementIntentError("creation_management_action_not_authorized");
+  if(request.action==="set_enabled"){
+    clauses=clauses.filter(clause=>{const verb=/启用|禁用|\b(?:enable|disable)\b/iu.exec(creationManagementDirectText(clause)??"")?.[0]?.toLowerCase();return request.enabled===true?verb==="启用"||verb==="enable":request.enabled===false?verb==="禁用"||verb==="disable":false;});
+    if(!clauses.length)throw new CreationManagementIntentError("creation_management_direction_not_authorized");
+  }
+  if(request.action==="set_default"){
+    const clear=/清除.{0,32}默认|(?:取消|移除)默认|不设默认|\b(?:clear|remove)\b.{0,128}\bdefault\b/iu;
+    clauses=clauses.filter(clause=>{const direct=creationManagementDirectText(clause)??"",clearMatch=clear.exec(direct),verb=actions.set_default?.exec(direct),isClear=!!clearMatch&&clearMatch.index===verb?.index;return request.default_mode==="clear"?isClear:request.default_mode==="set"?!!request.target&&!isClear:false;});
+    if(!clauses.length)throw new CreationManagementIntentError("creation_management_direction_not_authorized");
+  }
   if (request.scope.kind === "global") {
-    if (!execution.access.allow_global || execution.access.allow_global_write !== true) throw Error("creation_management_global_write_denied");
-    if (evidence.scope.kind !== "global" && !clauses.some(clause=>/全局|global/iu.test(creationManagementDirectText(clause)??""))) throw Error("creation_management_global_scope_not_requested");
-  } else if (!sameResourceScope(request.scope, execution.access.task_scope)) throw Error("creation_management_scope_denied");
+    if (!execution.access.allow_global || execution.access.allow_global_write !== true) throw new CreationManagementIntentError("creation_management_global_write_denied");
+    if (evidence.scope.kind !== "global" && !clauses.some(clause=>/全局|global/iu.test(creationManagementDirectText(clause)??""))) throw new CreationManagementIntentError("creation_management_global_scope_not_requested");
+  } else if (!sameResourceScope(request.scope, execution.access.task_scope)) throw new CreationManagementIntentError("creation_management_scope_denied");
   if (request.target) {
     const named=clauses.some(clause=>{
-      const subject=clause.split(/(?:改名为|重命名为|改成|改为|更新为|替换为|复制为|克隆为|命名为|\b(?:to|into)\b|[：:])/iu)[0]!;
-      return [request.target!.id,request.target!.name].filter((value):value is string=>!!value).some(value=>{
+      const sourceClause=["copy","clone","update","edit"].includes(request.action)?clause.split(/\bas\b/iu)[0]!:clause;
+      const subject=sourceClause.split(/(?:改名为|重命名为|改成|改为|更新为|替换为|复制为|克隆为|命名为|\b(?:to|into)\b|[：:])/iu)[0]!;
+      const target=request.target!;
+      if(target.name_ambiguous&&target.name?.toLocaleLowerCase()===target.id.toLocaleLowerCase()){const escaped=target.id.replace(/[.*+?^${}()|[\]\\]/gu,"\\$&");return new RegExp(`(?:\\bid\\s*[:=]?\\s+|编号\\s*[:：]?\\s*)${escaped}(?![\\p{L}\\p{N}_])`,"iu").test(subject);}
+      return [target.id,...(target.name_ambiguous?[]:[target.name])].filter((value):value is string=>!!value).some(value=>{
         const escaped=value.replace(/[.*+?^${}()|[\]\\]/gu,"\\$&");
         return new RegExp(`(?<![\\p{L}\\p{N}_])${escaped}(?![\\p{L}\\p{N}_])`,"iu").test(subject)||/[^\x00-\x7f]/u.test(value)&&subject.includes(value);
       });
     });
-    if (!named) throw Error("creation_management_target_not_identified");
+    if (!named) throw new CreationManagementIntentError("creation_management_target_not_identified");
   }
   return evidence;
 }

@@ -4,12 +4,12 @@ import {mkdtemp,rm} from "node:fs/promises";
 import {tmpdir} from "node:os";
 import {join} from "node:path";
 import {afterEach,expect,it} from "vitest";
-import {canonicalCreationValue,unwrapResource} from "@onepix/application";
+import {canonicalCreationValue,unwrapResource,ResourceOwnerError} from "@onepix/application";
 import {KnowledgeResourceOwner,knowledgeResourceBodySchema,MemoryResourceOwner,memoryResourceBodySchema,SkillResourceOwner,skillResourceBodySchema,StyleResourceOwner} from "@onepix/library-management";
 import {styleSourceBodySchema,resourceOperationSchema} from "@onepix/domain";
 import {FileResourceAttachmentStore,FileResourceIntentAdmissionStore,FileResourceOwnerRepository,FileKnowledgeProjectionStore,FileResourceCatalog,resourceContentDigest} from "@onepix/persistence";
 import {ToolRegistry} from "@onepix/tools";
-import {authorCreationResource,lookupAuthoredResource} from "../../../../packages/node-engine/src/internal/utility/resources/resource-authoring.js";
+import {authorCreationResource,lookupAuthoredResource,runResourceAuthorCommand} from "../../../../packages/node-engine/src/internal/utility/resources/resource-authoring.js";
 const roots:string[]=[];afterEach(async()=>{await Promise.all(roots.splice(0).map(root=>rm(root,{recursive:true,force:true})));});
 const hash=(value:unknown)=>createHash("sha256").update(canonicalCreationValue(value)).digest("hex");
 const bytesHash=(value:Uint8Array|string)=>createHash("sha256").update(value).digest("hex");
@@ -141,4 +141,26 @@ it("interprets editing a protected style as a custom clone while preserving the 
  expect(saved.receipt.resource_ref).toMatchObject({kind:"style",revision:1,scope});expect(saved.receipt.resource_ref!.id).not.toBe(ref.id);
  expect(unwrapResource(await app.style.readRevision(app.execution.access,saved.receipt.resource_ref!))?.metadata).toMatchObject({origin:"agent",derived_from:ref});
  expect(system).toEqual(before);expect(unwrapResource(await app.style.readRevision(app.execution.access,ref))).toEqual(content);
+});
+
+it("returns a definitive author rejection before admission while retaining possible-effect failures",async()=>{
+ const app=await setup("make a video"),input={schema_version:1,kind:"knowledge",fields,source_handle:app.source.handle};
+ expect(await runResourceAuthorCommand(app.options,input)).toMatchObject({saved:false,applied:false,rejection:{code:"scope_denied"}});
+ expect(await runResourceAuthorCommand(app.options,input,true)).toMatchObject({saved:false,rejection:{code:"scope_denied"}});
+ const {readdir}=await import("node:fs/promises");expect(await readdir(app.root)).toEqual([]);
+ const allowed=await setup(),{CreationManagementIntentError}=await import("../../../../packages/node-engine/src/internal/utility/resources/resource-management-intent.js");
+ await expect(runResourceAuthorCommand({...allowed.options,host:{...allowed.options.host,files:{put:async()=>{throw new CreationManagementIntentError("effect may have committed");}}}},input)).rejects.toThrow("effect may have committed");
+});
+it("reports unavailable sources and invalid Skill inventory as known pre-admission failures",async()=>{
+ const app=await setup();expect(await runResourceAuthorCommand(app.options,{schema_version:1,kind:"knowledge",fields,source_handle:"source_missing"})).toMatchObject({saved:false,rejection:{code:"not_found",reason:"resource_authoring_source_unavailable"}});
+ const skill=await setup("save skill"),input=skillInput();input.files=[{path:"SKILL.md",media_type:"text/plain",text:"replacement"}];
+ expect(await runResourceAuthorCommand(skill.options,input)).toMatchObject({saved:false,rejection:{code:"validation_failed",reason:"resource_authoring_skill_path_invalid"}});
+ const memory=await setup("请记住这次不要大标题"),task=`task_session_${"b".repeat(26)}`;memory.execution.task_session_id=task;memory.execution.management_evidence.task_session_id=task;
+ expect(await runResourceAuthorCommand(memory.options,{schema_version:1,kind:"memory",fields,preference_key:"titles"})).toMatchObject({saved:false,rejection:{code:"validation_failed",reason:"resource_authoring_stable_preference_required"}});
+ const {readdir}=await import("node:fs/promises");for(const fixture of [app,skill,memory])expect(await readdir(fixture.root)).toEqual([]);
+});
+
+it("turns a typed source scope denial into a bounded known rejection before admission",async()=>{
+ const app=await setup();app.options.resolveSources=async()=>{throw new ResourceOwnerError("scope_denied","private path must not escape");};
+ expect(await runResourceAuthorCommand(app.options,{schema_version:1,kind:"knowledge",fields,source_handle:app.source.handle})).toMatchObject({saved:false,rejection:{code:"scope_denied",reason:"resource_authoring_source_scope_denied"}});
 });
