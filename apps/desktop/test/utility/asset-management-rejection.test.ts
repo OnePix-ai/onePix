@@ -56,3 +56,9 @@ it("settles original target and read-scope denials before bridge admission",asyn
  expect(await deniedScope.registry().executeCreation(deniedScope.request,deniedScope.context,true)).toMatchObject({status:"succeeded",output:{applied:false,rejection:{reason:"asset_source_scope_denied"}}});
  for(const f of [wrongTarget,deniedScope]){expect(f.counts()).toEqual({bridgeCalls:0,effects:0});expect(await readdir(f.root)).toEqual([]);}
 });
+
+it("settles authoritative absence of any original user event without creating effects or state",async()=>{
+ const f=await fixture();Object.assign(f.execution,{management_evidence:undefined});const expected={status:"succeeded",output:{schema_version:1,saved:false,applied:false,rejection:{code:"scope_denied",reason:"creation_management_original_evidence_required"}}};
+ expect(await f.registry().executeCreation(f.request,f.context,false)).toEqual(expected);expect(await f.registry().lookupCreation(f.request,f.context)).toEqual(expected);expect(await f.registry().executeCreation(f.request,f.context,true)).toEqual(expected);
+ expect(f.counts()).toEqual({bridgeCalls:0,effects:0});expect(await readdir(f.root)).toEqual([]);
+});
