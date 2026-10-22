@@ -105,7 +105,7 @@ expect(collectionPages.some(page => page.source.kind === "knowledge_section")).t
 
 **Interfaces:** 保持现有 `prepareCreator`、`verifyCreator` 和确定性管线接入签名。内置源状态从任务 1 的 readiness.assert 读取；原任务 owner、request/checkpoint digest、取消和原生生命周期校验仍由现有执行准备承担。代表样片统一使用已有 `DesktopStylePreviewCases.prepare/read`，默认 sample 为 `{schema_version:1,id:"scene-long-zh",aspect:"9:16"}`；保留另两个现有样例与比例选项。内置 preview 查询不依赖 `ResourceState.status.projection.manifest_ref`。
 
-- [ ] **Step 1 — 写 RED 用例。** `builtin style: effective source does not require a preview`：真实源有效且无样片时可选用；对话采用/普通读取不会调用 render。`builtin style: selected rules reach actual composition inputs`：使用现有本地媒体 fixture，断言选定 layout/brand 精确 ref、字体、排版规则进入真实 composition 输入与其产物描述，不以 UI 标签代替实际绑定。
+- [x] **Step 1 — 写 RED 用例。** `builtin style: effective source does not require a preview`：真实源有效且无样片时可选用；对话采用/普通读取不会调用 render。`builtin style: selected rules reach actual composition inputs`：使用现有本地媒体 fixture，断言选定 layout/brand 精确 ref、字体、排版规则进入真实 composition 输入与其产物描述，不以 UI 标签代替实际绑定。
 
 ```ts
 expect(style.state.status.effective_ref).toEqual(selectedStyle);
@@ -114,10 +114,10 @@ expect(renderPreview).not.toHaveBeenCalled();
 expect(composition.document.resource_bindings.some(binding =>
   JSON.stringify(binding.ref) === JSON.stringify(selectedStyle))).toBe(true);
 ```
-- [ ] **Step 2 — 运行最小失败集。** `pnpm exec vitest run apps/desktop/test/utility/system-style-preparation.test.ts apps/desktop/test/utility/creation-composition-service.test.ts -t 'builtin style:'`，确认旧预览前置门槛失败。
-- [ ] **Step 3 — 实现解耦。** 内置源就绪与 per-task rendering admission 分离；首次真实渲染仍在原 pipeline owner 内准备必需的确定性输入。样片仅在显式预览请求下建立原缓存操作/manifest，失败不撤销已校验的源可用性。内置知识准备入口改为重检初始化索引，移除每任务重复索引的门槛。自定义资源自身流程不借此跳过验证。
-- [ ] **Step 4 — 直接回归。** 运行 `pnpm exec vitest run apps/desktop/test/utility/system-style-preparation.test.ts apps/desktop/test/utility/system-knowledge-preparation.test.ts apps/desktop/test/utility/creation-resource-access.test.ts`，期望 PASS。保留原任务身份、request digest、取消和篡改 manifest 的负例；未授权生成、撤销后的派发和另一任务借用准备结果仍失败。不执行整条外部视频生成。
-- [ ] **Step 5 — 提交。** `git diff --check` 后提交 `refactor: decouple builtin style readiness from previews`。
+- [x] **Step 2 — 运行最小失败集。** `pnpm exec vitest run apps/desktop/test/utility/system-style-preparation.test.ts apps/desktop/test/utility/creation-composition-service.test.ts -t 'builtin style:'`，确认旧预览前置门槛失败。
+- [x] **Step 3 — 实现解耦。** 内置源就绪与 per-task rendering admission 分离；首次真实渲染仍在原 pipeline owner 内准备必需的确定性输入。样片仅在显式预览请求下建立原缓存操作/manifest，失败不撤销已校验的源可用性。内置知识准备入口改为重检初始化索引，移除每任务重复索引的门槛。自定义资源自身流程不借此跳过验证。
+- [x] **Step 4 — 直接回归。** 运行 `pnpm exec vitest run apps/desktop/test/utility/system-style-preparation.test.ts apps/desktop/test/utility/system-knowledge-preparation.test.ts apps/desktop/test/utility/creation-resource-access.test.ts`，期望 PASS。保留原任务身份、request digest、取消和篡改 manifest 的负例；未授权生成、撤销后的派发和另一任务借用准备结果仍失败。不执行整条外部视频生成。
+- [x] **Step 5 — 提交。** `git diff --check` 后提交 `refactor: decouple builtin style readiness from previews`。
 
 ### Task 4: 未选择时的资源发现与自主采用
 

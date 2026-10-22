@@ -28,7 +28,25 @@ export class DesktopSystemKnowledgePreparation {
  async verifyCreator(trigger:Extract<Trigger,{kind:"creator"}>,access:ResourceAccessContext,signal:AbortSignal,check:()=>Promise<void>){
   await check();await this.#verify(trigger.ref,access,signal);await check();signal.throwIfAborted();
  }
+ /** Only current host-validated package revisions use the initialized read-only index. */
+ async #initializedSource(ref:ResourceRevisionRef,access:ResourceAccessContext,signal:AbortSignal,includeDocuments=true):Promise<boolean>{
+  signal.throwIfAborted();if(this.#closed)throw Error("system_knowledge_preparation_shutdown");
+  if(ref.kind!=="knowledge"||!this.options.sources.inventory.isSystemId("knowledge",ref.id)||!await this.options.sources.readiness.read(ref))return false;
+  await this.options.sources.readiness.assert(ref);
+  const saved=unwrapResource(await this.options.sources.repositories.knowledge.get(access,{kind:"knowledge",id:ref.id,scope:ref.scope}));
+  if(!saved||!sameResourceRevision(saved.content.metadata.ref,ref)||!saved.state.status.effective_ref||!sameResourceRevision(saved.state.status.effective_ref,ref))throw Error("system_knowledge_initialized_source_missing");
+  const body=knowledgeResourceBodySchema.parse(saved.content.body);
+  if(body.subtype==="document")unwrapResource(await this.options.sources.knowledge.search(access,ref,{query:"readiness-integrity-probe",limit:1}));
+  else if(includeDocuments)for(const header of await this.options.sources.inventory.headers()){
+   if(header.metadata.ref.kind!=="knowledge")continue;
+   const source=await this.options.sources.inventory.read(header.metadata.ref);if(!source)throw Error("system_knowledge_exact_source_missing");
+   const document=knowledgeResourceBodySchema.parse(source.content.body);
+   if(document.subtype==="document"&&sameResourceRevision(document.collection,ref))await this.#initializedSource(header.metadata.ref,access,signal,false);
+  }
+  signal.throwIfAborted();if(this.#closed)throw Error("system_knowledge_preparation_shutdown");return true;
+ }
  async #verify(ref:ResourceRevisionRef,access:ResourceAccessContext,signal:AbortSignal,includeDocuments=true){
+  if(await this.#initializedSource(ref,access,signal,includeDocuments))return;
   signal.throwIfAborted();const binding={ref,policy_key:this.options.sources.policies.knowledge},id=`resource_operation_${compositionDigest(binding)}`;
   const control=await this.#controls.get(id),receipt=unwrapResource(await this.#store.get(binding));
   if(!control||!receipt||canonicalCreationValue(control.availability.context)!==canonicalCreationValue(receipt.context)||control.availability.admission_digest!==compositionDigest({binding:receipt.binding,context:receipt.context})||receipt.validation?.validation.state!=="passed"||receipt.validation.projection_required&&receipt.projection?.state!=="ready")throw Error("system_knowledge_adopted_readiness_missing");
@@ -44,6 +62,7 @@ export class DesktopSystemKnowledgePreparation {
  }
  async #prepare(ref:ResourceRevisionRef,trigger:Trigger,access:ResourceAccessContext,signal:AbortSignal,includeDocuments=true){
   if(this.#closed)throw Error("system_knowledge_preparation_shutdown");
+  if(await this.#initializedSource(ref,access,signal,includeDocuments))return;
   if(ref.kind!=="knowledge"||!this.options.sources.inventory.isSystemId("knowledge",ref.id))throw new ResourceOwnerError("protected_resource","Custom Knowledge uses its own validation workflow");
   const saved=await this.options.sources.inventory.read(ref);
   if(!saved||!sameResourceRevision(saved.content.metadata.ref,ref))throw Error("system_knowledge_exact_source_missing");

@@ -12,7 +12,7 @@ it("prepares the exact protected collection before document attachments and real
  try{
   const sources=await createDesktopCreationResourceSources({now:()=>"2026-10-21T00:00:00Z",signal:new AbortController().signal,root,resourcesRoot:resolve("resources"),policyKeys:{style:"a".repeat(64),skill:"b".repeat(64),knowledge:"c".repeat(64)}});
   const access={actor:"user" as const,task_scope:{kind:"global" as const},allow_global:true as const};
-  const doc=(await sources.inventory.headers()).find(item=>item.metadata.ref.kind==="knowledge"&&item.state.status.projection.state==="pending")!.metadata.ref;
+  const doc=(await sources.inventory.headers()).find(item=>item.metadata.ref.kind==="knowledge"&&item.metadata.ref.id==="brief.outcome")!.metadata.ref;
   const original=await sources.inventory.read(doc);expect(original).toBeDefined();
   const validation=vi.spyOn(sources.knowledge,"validateVersion"),projection=vi.spyOn(sources.knowledge,"projectVersion");
   unwrapResource(await sources.catalog.list(access,{scope:access.task_scope,kinds:["knowledge"],query:"",lifecycle:"live",defaults_only:false,limit:64}));
@@ -20,8 +20,8 @@ it("prepares the exact protected collection before document attachments and real
   prepare=new preparations.DesktopSystemKnowledgePreparation({root,sources,clock:{now:()=>new Date("2026-09-30T00:00:00Z")}});
   const trigger={kind:"settings" as const,request_id:"task_resource_request_knowledge",context:{...access,operation_id:"resource_operation_knowledge_settings",timestamp:"2026-09-30T00:00:00Z"},action:{kind:"prepare_system" as const,ref:doc}};
   await prepare.prepareSettings(trigger,controller.signal,async()=>{});
-  expect(validation.mock.calls.map(call=>call[1].id)).toEqual([(original!.content.body as any).collection.id,doc.id]);
-  expect(projection.mock.calls.map(call=>call[1])).toEqual([doc]);
+  expect(validation).not.toHaveBeenCalled();
+  expect(projection).not.toHaveBeenCalled();
   expect((await sources.inventory.read(doc))?.content).toEqual(original!.content);
   expect((await sources.inventory.read(doc))?.state.status.projection.state).toBe("ready");
   const indexed=unwrapResource(await sources.knowledge.search(access,doc,{query:"brief",limit:16}));expect(indexed.indexed).toBe(true);
@@ -48,42 +48,25 @@ it("routes protected preparation through the real authenticated settings envelop
   await service.handle(envelope as import("@onepix/contracts").UtilityCommand);
   expect(events.at(-1)).toMatchObject({type:"task-resources.result",result:{kind:"settings",value:{kind:"system_preparation",ref,state:"ready"}}});
   const control=await new FileSystemStylePreparationStore(root).get(`resource_operation_${compositionDigest({ref,policy_key:sources.policies.knowledge})}`);
-  expect(control?.first_trigger).toEqual({kind:"settings",request_id:envelope.request_id,context:{actor:"user",task_scope:envelope.scope,allow_global:true,operation_id:envelope.operation_id,timestamp:envelope.timestamp},action:envelope.input.action});
+  expect(control).toBeUndefined();
   expect(unwrapResource(await sources.catalog.getDefault({actor:"user",task_scope:{kind:"global"},allow_global:true},{kind:"knowledge",scope:{kind:"global"},purpose:"creation"}))).toBeUndefined();
   service.dispose();await prepare.close();passed=true;
  }finally{clearTimeout(deadline);controller.abort(Error("knowledge_test_drain"));await prepare?.close();if(!passed)await cp(root,join(freshOutputRoot("system-knowledge-preparation-failed"),root.split('/').pop()!),{recursive:true});await rm(root,{recursive:true,force:true});}
 },60000);
 
-for(const phase of ["validation","manifest"] as const)for(const boundary of ["shutdown","expiry"] as const)it(`fences original Knowledge after held ${phase} across ${boundary}`,async()=>{
- const root=await mkdtemp(join(tmpdir(),"onepix-knowledge-lifetime-"));let passed=false,owner:preparations.DesktopSystemKnowledgePreparation|undefined,release:()=>void=()=>{},work:Promise<void>|undefined,closing:Promise<void>|undefined;
- const consumer=new AbortController(),deadline=setTimeout(()=>{consumer.abort(Error("knowledge_test_deadline"));release();},55000);let now=Date.parse("2026-09-30T00:00:00Z");
+
+it.each(["cancel","shutdown"] as const)("does not finish an index integrity read after %s and publishes no effects",async mode=>{
+ const root=await mkdtemp(join(tmpdir(),"onepix-index-read-lifetime-"));let prepare:preparations.DesktopSystemKnowledgePreparation|undefined;let release=()=>{};
  try{
-  const sources=await createDesktopCreationResourceSources({now:()=>"2026-10-21T00:00:00Z",signal:new AbortController().signal,root,resourcesRoot:resolve("resources"),policyKeys:{style:"a".repeat(64),skill:"b".repeat(64),knowledge:"c".repeat(64)}});
+  const sources=await createDesktopCreationResourceSources({now:()=>"2026-10-22T00:00:00Z",signal:new AbortController().signal,root,resourcesRoot:resolve("resources"),policyKeys:{style:"a".repeat(64),skill:"b".repeat(64),knowledge:"c".repeat(64)}});
   const ref=(await sources.inventory.headers()).find(item=>item.metadata.ref.id==="brief.outcome")!.metadata.ref;
-  const {KnowledgeResourceOwner}=await import("@onepix/library-management"),{FileKnowledgeProjectionStore}=await import("@onepix/persistence");let started!:()=>void;const began=new Promise<void>(resolve=>started=resolve),gate=new Promise<void>(resolve=>release=resolve);
-  const index=new FileKnowledgeProjectionStore({root:join(root,`knowledge-index-${sources.policies.knowledge}`),files:sources.inventory.files,hooks:{beforeManifest:async()=>{if(phase==="manifest"){started();await gate;}}}});
-  const knowledge=new KnowledgeResourceOwner({...sources.ownerDependencies.knowledge,files:sources.inventory.files,projections:index});
-  const original=knowledge.validateVersion.bind(knowledge);
-  vi.spyOn(knowledge,"validateVersion").mockImplementation(async(...args)=>{if(phase==="validation"&&args[1].id===ref.id){started();await gate;}return original(...args);});const projected=vi.spyOn(knowledge,"projectVersion");
-  owner=new preparations.DesktopSystemKnowledgePreparation({root,sources:{...sources,knowledge},clock:{now:()=>new Date(now)}});
-  const context={actor:"user" as const,task_scope:{kind:"global" as const},allow_global:true as const,operation_id:"resource_operation_held_knowledge",timestamp:new Date(now).toISOString()};
-  const trigger={kind:"settings" as const,request_id:"task_resource_request_held",context,action:{kind:"prepare_system" as const,ref}};
-  work=owner.prepareSettings(trigger,consumer.signal,async()=>{});void work.catch(()=>undefined);
-  await Promise.race([began,work.then(()=>{throw Error("original_finished_before_validation_gate");}),new Promise<never>((_,reject)=>consumer.signal.addEventListener("abort",()=>reject(consumer.signal.reason),{once:true}))]);
-  if(boundary==="shutdown")closing=owner.close();else now+=240001;
-  release();await Promise.allSettled([work,closing]);
-  expect(projected).toHaveBeenCalledTimes(phase==="validation"?0:1);
-  expect((await sources.inventory.read(ref))?.state.status.projection.state).not.toBe("ready");
-  const {FileSystemStylePreparationStore,FileSystemResourceAvailabilityStore}=await import("@onepix/persistence"),{compositionDigest}=await import("../../src/utility/media/creation-composition-authority.js");
-  const binding={ref,policy_key:sources.policies.knowledge},id=`resource_operation_${compositionDigest(binding)}`;
-  expect(await new FileSystemStylePreparationStore(root).getFence(id)).toMatchObject({reason:boundary==="shutdown"?"shutdown":"expired"});
-  const receipt=unwrapResource(await new FileSystemResourceAvailabilityStore(root).get(binding));
-  if(phase==="validation")expect(receipt?.validation).toBeUndefined();else{
-   expect(receipt?.validation?.validation.state).toBe("passed");expect(receipt?.projection).toBeUndefined();
-   const source=(await sources.inventory.read(ref))!.content as import("@onepix/library-management").KnowledgeDocumentRevision;
-   expect(await index.search(context,source,{query:"brief",limit:1})).toMatchObject({status:"error",error:{code:"recovery_required"}});
-   const {readdir}=await import("node:fs/promises");expect((await readdir(join(root,`knowledge-index-${sources.policies.knowledge}`,"resource-knowledge-index-v1"))).filter(name=>name.endsWith(".json")).length).toBeGreaterThan(0);
-  }
-  passed=true;
- }finally{clearTimeout(deadline);consumer.abort(Error("knowledge_test_drain"));release();await Promise.allSettled([work,closing]);await owner?.close();if(!passed)await cp(root,join(freshOutputRoot("system-knowledge-preparation-failed"),root.split('/').pop()!),{recursive:true});await rm(root,{recursive:true,force:true});}
-},60000);
+  const original=sources.knowledge.search.bind(sources.knowledge);let started!:()=>void;const began=new Promise<void>(resolve=>started=resolve),gate=new Promise<void>(resolve=>release=resolve);
+  vi.spyOn(sources.knowledge,"search").mockImplementation(async(...args)=>{started();await gate;return original(...args);});
+  const validate=vi.spyOn(sources.knowledge,"validateVersion"),project=vi.spyOn(sources.knowledge,"projectVersion"),signal=new AbortController();
+  prepare=new preparations.DesktopSystemKnowledgePreparation({root,sources,clock:{now:()=>new Date("2026-10-22T00:00:00Z")}});
+  const context={actor:"user" as const,task_scope:{kind:"global" as const},allow_global:true as const,operation_id:"resource_operation_read_index",timestamp:"2026-10-22T00:00:00Z"};
+  const work=prepare.prepareSettings({kind:"settings",request_id:"task_resource_request_read_index",context,action:{kind:"prepare_system",ref}},signal.signal,async()=>{});
+  await began;if(mode==="cancel")signal.abort(Error("cancelled"));else await prepare.close();release();await expect(work).rejects.toThrow(mode==="cancel"?"cancelled":"shutdown");
+  expect(validate).not.toHaveBeenCalled();expect(project).not.toHaveBeenCalled();expect((await sources.inventory.read(ref))?.state.status.effective_ref).toEqual(ref);
+ }finally{release();await prepare?.close();await rm(root,{recursive:true,force:true});}
+});

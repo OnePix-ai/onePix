@@ -205,9 +205,9 @@ export async function executeSettingsResource(input: Input): Promise<SettingsRes
     case "style_preview_media": {
       requireOwnerScope(context, action.ref.scope);
       let manifest:import("zod").infer<typeof styleRepresentativeManifestSchema>;
-      if(action.sample){
+      if(action.sample||host.inventory.isSystemId("style",action.ref.id)){
         if(!input.previewCases)throw new ResourceOwnerError("unsupported_capability","Local preview case reader is unavailable");
-        const cached=await input.previewCases.read(context,action.ref,action.sample,input.previewSignal??new AbortController().signal,check);
+        const cached=await input.previewCases.read(context,action.ref,action.sample??{schema_version:1,id:"scene-long-zh",aspect:"9:16"},input.previewSignal??new AbortController().signal,check);
         if(!cached)return result({kind:"style_preview_unavailable",state:"missing",issues:[]});
         manifest=cached;
       }else{
