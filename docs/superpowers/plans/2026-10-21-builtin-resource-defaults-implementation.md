@@ -155,7 +155,7 @@ expect(nextAppliedResources.some(page => page.ref.digest === adoptedRef.digest))
 
 **Interfaces:** 保持现有 taskResource/settings 请求入口及精确 ref 选择。样片明确使用任务 3 的 sample 请求与独立结果；内置资源无需启用/验证按钮即可选用。缺少执行依赖显示为诊断，不改成 source ineffective，也不伪报该动作可执行。
 
-- [ ] **Step 1 — 写 RED 用例。** `builtin UI: ready builtins can be selected before preview` 覆盖知识集合/文档、技能和样式，断言选择发出的 ref 与后台实际 ref 相同；样片 missing/failed 时“用于任务”仍可用。`builtin UI: source failures remain explicit` 断言实际校验失败仍禁用并展示具体 issues。
+- [x] **Step 1 — 写 RED 用例。** `builtin UI: ready builtins can be selected before preview` 覆盖知识集合/文档、技能和样式，断言选择发出的 ref 与后台实际 ref 相同；样片 missing/failed 时“用于任务”仍可用。`builtin UI: source failures remain explicit` 断言实际校验失败仍禁用并展示具体 issues。
 
 ```ts
 expect(within(selectedCard).getByRole("button", { name: "用于任务" })).toBeEnabled();
@@ -163,10 +163,10 @@ await user.click(within(selectedCard).getByRole("button", { name: "用于任务"
 expect(onUseStyle).toHaveBeenCalledWith(selectedStyle);
 expect(screen.queryByText("已保存候选，当前不可用")).toBeNull();
 ```
-- [ ] **Step 2 — 运行最小集。** 三个 renderer 文件与 task-resources 文件使用 `-t 'builtin UI:'`，确认旧界面把 source 状态与 preview 门槛耦合时失败。
-- [ ] **Step 3 — 实现。** 去掉对内置资源的手动启用/逐任务证明提示；使用源状态显示“已启用/可用”，预览区独立显示“尚未生成/生成失败”。保留自定义资源草稿、保存、校验和试用入口；不重新布局导航或添加强制弹窗。
-- [ ] **Step 4 — 直接回归。** 运行 `pnpm exec vitest run apps/desktop/test/renderer/settings-style-skill-workbench.test.tsx apps/desktop/test/renderer/agent-skill-picker.test.tsx apps/desktop/test/renderer/settings-resource-data.test.tsx`，期望 PASS。保留取消、分页、选择失效与编辑草稿冲突覆盖；英文/中文状态文案均使用现有本地化体系。
-- [ ] **Step 5 — 提交。** `git diff --check` 后提交 `fix: expose ready builtins across resource selectors`。
+- [x] **Step 2 — 运行最小集。** 三个 renderer 文件与 task-resources 文件使用 `-t 'builtin UI:'`，确认旧界面把 source 状态与 preview 门槛耦合时失败。
+- [x] **Step 3 — 实现。** 去掉对内置资源的手动启用/逐任务证明提示；使用源状态显示“已启用/可用”，预览区独立显示“尚未生成/生成失败”。保留自定义资源草稿、保存、校验和试用入口；不重新布局导航或添加强制弹窗。
+- [x] **Step 4 — 直接回归。** 运行 `pnpm exec vitest run apps/desktop/test/renderer/settings-style-skill-workbench.test.tsx apps/desktop/test/renderer/agent-skill-picker.test.tsx apps/desktop/test/renderer/settings-resource-data.test.tsx`，期望 PASS。保留取消、分页、选择失效与编辑草稿冲突覆盖；英文/中文状态文案均使用现有本地化体系。
+- [x] **Step 5 — 提交。** `git diff --check` 后提交 `fix: expose ready builtins across resource selectors`。
 
 ### Task 6: 贯通验证、审查及合并推送
 

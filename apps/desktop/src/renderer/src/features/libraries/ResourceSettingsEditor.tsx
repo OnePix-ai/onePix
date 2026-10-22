@@ -235,7 +235,7 @@ export function ResourceSettingsEditor({
           revision: base.ref.revision,
           validation: base.status.validation.state,
           projection: base.status.projection.state
-        })}</span><p>{base.status.effective_ref ? t("resourceSettings.effective", {
+        })}</span>{base.system_protected&&base.status.effective_ref?<p>{t("resourceSettings.builtinAvailable")}</p>:null}<p>{base.status.effective_ref ? t("resourceSettings.effective", {
           revision: base.status.effective_ref.revision
         }) : t("resourceSettings.candidate")}</p><p>{t("resourceSettings.origin", {
           origin: base.origin
@@ -260,10 +260,9 @@ export function ResourceSettingsEditor({
       }}>{t("memory.useCurrent")}</button></div> : null}
     <div className="library-dialog-actions">
       {!locked ? <button className="action-button library-control" disabled={busy || loadingText} type="submit">{t(kind === "memory" ? "memory.save" : kind === "document" ? "knowledge.saveDocument" : "common.save")}</button> : null}
-      {base?.system_protected && base.ref.kind==="knowledge" && !base.status.effective_ref ? <button className="secondary-button library-control" type="button" disabled={busy||dirty} onClick={()=>void mutate(scope,{kind:"prepare_system",ref:{...base.ref,kind:"knowledge"}})}>{t("resourceSettings.validate")}</button> : null}
-      {operation("validate") ? <button className="secondary-button library-control" type="button" disabled={busy || dirty} onClick={() => void lifecycle("validate")}>{t("resourceSettings.validate")}</button> : null}
+      {!base?.system_protected && operation("validate") ? <button className="secondary-button library-control" type="button" disabled={busy || dirty} onClick={() => void lifecycle("validate")}>{t("resourceSettings.validate")}</button> : null}
       {operation("rebuild_projection") ? <button className="secondary-button library-control" type="button" disabled={busy || dirty} onClick={() => void lifecycle("rebuild_projection")}>{t("resourceSettings.reindex")}</button> : null}
-      {operation("set_enabled") && base ? <button className="secondary-button library-control" type="button" disabled={busy || dirty} onClick={() => void mutate(scope, {
+      {!base?.system_protected && operation("set_enabled") && base ? <button className="secondary-button library-control" type="button" disabled={busy || dirty} onClick={() => void mutate(scope, {
         kind: "set_enabled",
         resource_kind: resourceKind,
         id,
