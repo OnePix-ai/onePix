@@ -14,7 +14,7 @@ afterEach(async () => { for (const root of roots.splice(0)) await rm(root, { rec
 const global = { kind: "global" } as const;
 const project = { kind: "project", project_id: `project_${"p".repeat(26)}` } as const;
 const now = "2026-09-10T00:00:00Z";
-it.each(["absent","unknown"] as const)("keeps ordinary context available for an unbound %s Style preparation without dispatching or changing its original evidence",async(status)=>{
+it.each(["absent","unknown"] as const)("builtin style: verified source ignores old %s preview receipts while retaining owner checks",async status=>{
  const f=await fixture(),ref=(await f.host.inventory.headers()).find(item=>item.metadata.ref.kind==="style"&&item.metadata.ref.id==="onepix-neutral")!.metadata.ref;
  const {FileSystemResourceAvailabilityStore}=await import("@onepix/persistence");
  const store=new FileSystemResourceAvailabilityStore(f.root),binding={ref,policy_key:f.host.policies.style};
@@ -23,21 +23,16 @@ it.each(["absent","unknown"] as const)("keeps ordinary context available for an 
   unwrapResource(await store.validation(binding,0,{validation:{state:"passed",issues:[]},projection_required:true}));
   unwrapResource(await store.projection(binding,1,{ref,state:"pending",issues:["Style text rendering needs reconciliation: renderer_outcome_unknown"]}));
  }
- const original=await store.get(binding);let preparations=0;
- const boundary={taskSession:f.task,sources:async()=>f.host,metadata:{get:async()=>f.task},readiness:{schema_version:1 as const,choices:[],rendering_fallback:ref},readinessCommitted:false,prepareResource:async()=>{preparations++;throw Error("original_renderer_outcome_unknown");}};
- const context=await loadCreationResources({...boundary,purpose:"context"});
- expect(context).toEqual({pages:[],stylePins:[],diagnostics:["style:preparation_pending:original rendering readiness is unavailable; ordinary maintenance may continue"]});
- expect(preparations).toBe(0);expect(await store.get(binding)).toEqual(original);
- await expect(loadCreationResources({...boundary,purpose:"selection"})).rejects.toThrow("original_renderer_outcome_unknown");
- await expect(loadCreationResources({...boundary,purpose:"adoption"})).rejects.toThrow("original_renderer_outcome_unknown");
- // A historical adopted binding is never dropped merely because current readiness is unavailable.
- await expect(loadCreationResources({...boundary,purpose:"context",readinessCommitted:true})).rejects.toThrow("original_renderer_outcome_unknown");
- expect(await loadCreationResources({...boundary,purpose:"context",boundStyleRefs:[ref]})).toEqual(context);
- expect(preparations).toBe(3);expect(await store.get(binding)).toEqual(original);
+ const original=await store.get(binding);let checks=0;
+ const boundary={taskSession:f.task,sources:async()=>f.host,metadata:{get:async()=>f.task},readiness:{schema_version:1 as const,choices:[],rendering_fallback:ref},readinessCommitted:false,prepareResource:async()=>{checks++;return true;}};
+ for(const purpose of ["context","selection","adoption"] as const){const result=await loadCreationResources({...boundary,purpose});expect(result.stylePins).toContainEqual(ref);expect(result.diagnostics).toEqual([]);}
+ expect(checks).toBeGreaterThan(0);expect(await store.get(binding)).toEqual(original);
+ await expect(loadCreationResources({...boundary,purpose:"context",prepareResource:async()=>{throw Error("original_owner_revoked");}})).rejects.toThrow("original_owner_revoked");
+ expect(await store.get(binding)).toEqual(original);
 });
 async function fixture() {
  const root = await mkdtemp(join(tmpdir(), "onepix-creator-context-")); roots.push(root);
- const host = await createDesktopCreationResourceSources({ root, resourcesRoot: resolve("resources"), policyKeys: { knowledge:"1".repeat(64), style:"2".repeat(64), skill:"3".repeat(64) } });
+ const host = await createDesktopCreationResourceSources({now:()=>"2026-10-21T00:00:00Z",signal:new AbortController().signal, root, resourcesRoot: resolve("resources"), policyKeys: { knowledge:"1".repeat(64), style:"2".repeat(64), skill:"3".repeat(64) } });
  const owner = new MemoryResourceOwner({ ...host.ownerDependencies.memory, publications:host.repositories.memory, evidence:{resolve:async()=>undefined} });
  let sequence=0;
  const access=(scope:ResourceScope=global)=>({actor:"user" as const,task_scope:scope,allow_global:true,operation_id:`resource_operation_context_${++sequence}`,timestamp:now});
@@ -201,8 +196,8 @@ it.each(["explicit","default","denied-default","denied-explicit","selection-dire
   const workspace={schema_version:1 as const,task_id,display_title:"Selected method",output_policy:"global" as const,created_at:now,updated_at:now};let starts=0;
   const controller=new DesktopCreationEntry({root:f.root,metadata,resources:{resolve:(task,boundary)=>loadCreationResources({taskSession:task,...boundary,sources:async()=>host,metadata})},workspaces:{load:async()=>workspace},clock:{now:()=>new Date(now)},snapshots:{retainForTasks:async()=>{throw Error("Local composition cannot acquire a provider");}},tasks:{loadRun:async()=>undefined,loadMetadata:async()=>undefined},artifacts:{list:async()=>[],get:async()=>undefined},kernel:{cancel:async()=>{},startWithAcceptance:()=>{starts++;return{accepted:Promise.resolve(),completion:Promise.resolve()};}}});
   const request={schema_version:1 as const,pipeline_id:"creation.compose",pipeline_version:"1.0.0",input:{schema_version:1,intent:{execution_id:"selected_execution",owner:{kind:"creation",admission_id:"selected_composition"}},expected_owner_digest:"b".repeat(64)}};
-  if(mode==="entry-direct"){await controller.start(task_id,request,f.task.task_session_id);expect(starts).toBe(1);expect((await controller.originalAdmission(task_id))?.resources).toEqual([]);}
-  else{const prepared=await controller.prepareApproved({task_id,task_session_id:f.task.task_session_id,operation_id:"selection_approved_operation",request,budget:{max_calls:1,max_cost_microunits:0},estimated_cost:{kind:"known",microunits:0}});expect(prepared.resources).toEqual([]);expect(starts).toBe(0);}
+  if(mode==="entry-direct"){await controller.start(task_id,request,f.task.task_session_id);expect(starts).toBe(1);expect((await controller.originalAdmission(task_id))?.resources).toEqual([expect.objectContaining({ref:saved.state.ref})]);}
+  else{const prepared=await controller.prepareApproved({task_id,task_session_id:f.task.task_session_id,operation_id:"selection_approved_operation",request,budget:{max_calls:1,max_cost_microunits:0},estimated_cost:{kind:"known",microunits:0}});expect(prepared.resources).toEqual([expect.objectContaining({ref:saved.state.ref})]);expect(starts).toBe(0);}
   expect((await metadata.get(f.task.task_session_id))?.agent_composition).toMatchObject({source_selections:{skills:[saved.state.ref]}});return;
  }
  const {CreationResourceSourceReader}=await import("@onepix/library-management");
@@ -211,12 +206,9 @@ it.each(["explicit","default","denied-default","denied-explicit","selection-dire
  const tools=new ToolRegistry();
  const skillGrants=async()=>({tools,commands:mode.startsWith("denied")?[]:[{id:"web.search",version:"1.0.0" as const}],capabilities:mode.startsWith("denied")?["text"]:["text","research.web"],permissions:{browser:false,scripts:false,credential_slots:[],network_hosts:[],workspace_prefixes:[]},effect_availability:mode.startsWith("denied")?{schema_version:1 as const}:{schema_version:1 as const,research:{policy_digest:"a".repeat(64),network_policy:"public_only" as const,allowed_actions:["web.search" as const]}}});
  const load=()=>loadCreationResources({...(selectionMode?{initializing:true,...(mode==="selection-approved"?{original_metadata:f.task}:{})}:{skillGrants}),taskSession:current,sources:async()=>host,metadata:{get:async()=>mode==="selection-approved"?f.task:current},...((mode.startsWith("denied")||mode.startsWith("unsupported")||selectionMode)?{}:{trial:{trial_id:"trial_original",candidate_ref:saved.state.ref,state_revision:saved.state.state_revision,page_digest:page.page_digest}})});
- if(mode=== "denied-explicit"||mode==="unsupported-explicit"){await expect(load()).rejects.toThrow("creation_resource_skill_unavailable");return;}
  const result=await load();
- if(mode==="unsupported-default"){expect(result.pages).toEqual([]);expect(result.diagnostics).toContain("skill:default_protocol_unavailable:effect examples require exact controlled inputs");return;}
- if(mode==="unsupported-selection"){expect(result.pages).toEqual([]);expect(result.diagnostics).toContain("skill:method_deferred:method adoption requires authenticated creator runtime");return;}
- if(selectionMode){expect(result.pages).toEqual([]);expect(result.diagnostics).toContain("skill:method_deferred:method adoption requires authenticated creator runtime");expect(current.agent_composition).toMatchObject({source_selections:{skills:[saved.state.ref]}});return;}
- if(mode=== "denied-default"){expect(result.pages).toEqual([]);expect(result.diagnostics).toContain("skill:default_capability_unavailable:actual task grants or exact dependencies are unavailable");return;}
+ if(selectionMode){expect(result.pages).toHaveLength(1);expect(result.pages[0]).toMatchObject({ref:saved.state.ref,text:page.text});expect(current.agent_composition).toMatchObject({source_selections:{skills:[saved.state.ref]}});return;}
+ if(mode.startsWith("denied")||mode.startsWith("unsupported")){expect(result.pages).toHaveLength(1);expect(result.pages[0]).toMatchObject({ref:saved.state.ref,text:page.text});expect(result.diagnostics).toContain("skill:execution_unavailable:method guidance is readable; actual actions require current task grants");return;}
  expect(result.pages).toHaveLength(1);expect(result.pages[0]).toMatchObject({trial_id:"trial_original",ref:saved.state.ref,page_digest:page.page_digest,text:page.text});
 });
 
@@ -239,4 +231,43 @@ it.each(["default","explicit"] as const)("refuses %s method adoption when an exa
  if(mode==="explicit")await expect(load()).rejects.toThrow("creation_resource_skill_unavailable");
  else expect(await load()).toMatchObject({pages:[],diagnostics:["skill:default_capability_unavailable:actual task grants or exact dependencies are unavailable"]});
  expect(unwrapResource(await owner.readRevision(f.access(),parent.state.ref))?.metadata.ref).toEqual(parent.state.ref);
+});
+
+it("builtin integration: selected skill guidance survives missing execution grants",async()=>{
+ const f=await fixture(),host=f.host;
+ const ref=(await host.inventory.headers()).find(item=>item.metadata.ref.kind==="skill"&&item.metadata.ref.id==="web-research")!.metadata.ref;
+ const source=unwrapResource(await host.repositories.skill.readRevision(f.access(),ref))!;
+ f.setTask({...f.task,agent_composition:{schema_version:2,source_selections:{knowledge:[],skills:[{...ref,kind:"skill"}]}}});
+ const result=await f.load();
+ expect(result.pages.find(page=>page.ref.id===ref.id)?.text).toBe(source.body.markdown);
+ expect(result.diagnostics.some(issue=>issue.startsWith("skill:execution_unavailable:"))).toBe(true);
+ const {TaskBoundSkillRuntime}=await import("@onepix/library-management");
+ const owner=new SkillResourceOwner({...host.ownerDependencies.skill,files:host.files,bytesDigest:host.bytesDigest,runtime:{snapshot:async()=>{throw Error("no execution grants");}}});
+ await expect(new TaskBoundSkillRuntime({bytesDigest:host.bytesDigest,sources:owner,resolveGrants:async()=>undefined}).snapshot(f.access(),[ref])).rejects.toThrow("grants are unavailable");
+});
+it("builtin integration: selected collection exposes documents and citations",async()=>{
+ const f=await fixture(),host=f.host;
+ const document=(await host.inventory.headers()).find(item=>item.metadata.ref.id==="brief.outcome")!.metadata.ref;
+ const content=unwrapResource(await host.knowledge.readRevision(f.access(),document))!;if(content.body.subtype!=="document")throw Error("expected document");
+ const ref=content.body.collection;
+ f.setTask({...f.task,agent_composition:{schema_version:2,source_selections:{knowledge:[{...ref,kind:"knowledge"}],skills:[]}}});
+ const result=await f.load(),section=result.pages.find(page=>page.ref.id===document.id&&page.source.kind==="knowledge_section");
+ expect(result.pages.some(page=>page.ref.id===ref.id&&page.source.kind==="body")).toBe(true);
+ expect(section?.text.toLowerCase()).toContain("audience");expect(section?.ref).toEqual(document);expect(section?.page_digest).toMatch(/^[a-f0-9]{64}$/);
+ expect(unwrapResource(await host.knowledge.search(f.access(),document,{query:"audience",limit:1})).items[0]?.citation.resource_ref).toEqual(document);
+ f.setTask({...f.task,agent_composition:{schema_version:2,source_selections:{knowledge:[{...ref,kind:"knowledge"},{...document,kind:"knowledge"}],skills:[]}}});
+ const combined=await f.load();expect(combined.pages.filter(page=>page.ref.id===document.id&&page.source.kind==="knowledge_section")).toHaveLength(1);
+});
+
+it("builtin integration: oversized explicit selections report context_limit without dropping resources",async()=>{
+ const f=await fixture(),headers=await f.host.inventory.headers();
+ const styles=headers.filter(item=>item.metadata.ref.kind==="style");
+ const styleRef=(id:string)=>({...styles.find(item=>item.metadata.ref.id===id)!.metadata.ref,kind:"style" as const});
+ const art=styles.find(item=>item.metadata.style_type==="art")!,camera=styles.find(item=>item.metadata.style_type==="camera")!;
+ f.setTask({...f.task,agent_composition:{schema_version:3,source_selections:{
+  knowledge:headers.filter(item=>item.metadata.ref.kind==="knowledge").map(item=>({...item.metadata.ref,kind:"knowledge" as const})),
+  skills:headers.filter(item=>item.metadata.ref.kind==="skill").map(item=>({...item.metadata.ref,kind:"skill" as const})),
+  style:{schema_version:1,preset:styleRef("onepix-neutral"),components:{layout:styleRef("onepix-neutral.layout"),brand:styleRef("onepix-neutral.brand"),art:{...art.metadata.ref,kind:"style"},camera:{...camera.metadata.ref,kind:"style"}}}
+ }}});
+ await expect(f.load()).rejects.toThrow("context_limit");
 });

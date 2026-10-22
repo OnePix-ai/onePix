@@ -81,3 +81,5 @@ export { creationResourceSourceSchema, creationResourceReadRequestSchema, creati
 export { skillEvaluationBindingSchema, skillEvaluationTaskParentSchema, skillEvaluationTaskRequestSchema, skillEvaluationTaskAdmissionSchema, type SkillEvaluationJournalBinding, type SkillEvaluationTaskRequest, type SkillEvaluationTaskAdmission, type SkillEvaluationTaskOwner, type SkillEvaluationTaskParentVerifier } from "./skill-evaluation-task.js";
 
 export {upgradeStyleSource} from "./style-profile-migration.js";
+
+export {readSkillGuidance} from "./skill-guidance.js";

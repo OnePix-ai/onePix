@@ -23,7 +23,7 @@ it.skipIf(!fixture)("verifies actual retained neutral r0 scene receipts through 
   const tasks = new FsTaskStore(tasksRoot), workspaces = new FsTaskWorkspaceStore(tasksRoot), checkpoints = new FsCheckpointStore(tasksRoot);
   const artifacts = new FsArtifactStore(tasksRoot, clock), resources = new TaskResourceStore(tasksRoot);
   const resourcesRoot = resolve("resources");
-  const sources = await createDesktopCreationResourceSources({ root, resourcesRoot, policyKeys: desktopCreationResourcePolicyKeys });
+  const sources = await createDesktopCreationResourceSources({now:()=>"2026-10-21T00:00:00Z",signal:new AbortController().signal, root, resourcesRoot, policyKeys: desktopCreationResourcePolicyKeys });
   const runtime = await new FfmpegRuntimeResolver().resolve({ isPackaged: false, repositoryRoot: resolve(".") });
   const readPins: unknown[] = [];
   const forbidden = () => { throw Error("Historical verification must not render or generate a new identity"); };

@@ -11,11 +11,11 @@ import { AgentCommandRegistry, CreationRunner } from "@onepix/agent-execution";
 import { CreationOperationService } from "@onepix/application";
 import { catalogFixture } from "../../../../packages/agent-contracts/test/creation-catalog-fixture.js";
 import { createHash } from "node:crypto";
-import { mkdir, mkdtemp, readFile, realpath } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, realpath, writeFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { afterEach, expect, it as originalIt, vi } from "vitest";
 import { deleteAgentRecord } from "../../../../packages/persistence/src/agent-record-file.js";
-import { FileTaskSessionStore, FileCreationIntentStore } from "@onepix/persistence";
+import { FileTaskSessionStore, FileCreationIntentStore, FsHistoryDeletion, FsTaskStore } from "@onepix/persistence";
 import { DesktopCreationEntry } from "../../src/utility/task-session/creation-entry.js";
 import * as adapter from "../../src/utility/task-session/creation-service.js";
 const roots: string[] = [];
@@ -277,6 +277,7 @@ it.each(["direct", "interactive", "plan_review"] as const)("acknowledges durable
   service.dependencies.ownership = {
     withSession: async (_id, signal, action) => action(signal),
     withSessionControl: async (_id, signal, action) => action(signal),
+    withTaskControl: async (_id, signal, action) => action(signal),
     currentSignal: () => undefined,
     joinSession: async () => {},
     untilAccepted: <T>(action: (accept: (value: T) => void) => Promise<unknown>) => {
@@ -342,6 +343,7 @@ function retainFixtureOwnership(service: adapter.CreationTaskSessionService) {
   service.dependencies.ownership = {
     withSession: async (_id, signal, action) => action(signal),
     withSessionControl: async (_id, signal, action) => action(signal),
+    withTaskControl: async (_id, signal, action) => action(signal),
     currentSignal: () => undefined, joinSession: async () => {},
     untilAccepted: <T>(action: (accept: (value: T) => void) => Promise<unknown>) => {
       const accepted = Promise.withResolvers<T>();
@@ -451,6 +453,104 @@ async function priorGenerationFixture(kind: "manual" | "agent" = "manual") {
  return { f, id, document, request };
 }
 
+async function nativeQualityReadFixture() {
+ const {f,id}=await priorGenerationFixture();
+ const {NativeExecutionOwnership}=await import("../../../../packages/node-engine/src/execution-ownership.js");
+ const onePixRoot=join(f.root,".onepix");
+ await mkdir(createOnePixUserDataLayoutFromRoot(onePixRoot,onePixPathFlavorForPlatform(process.platform)).dataRoot,{recursive:true});
+ const owner=new NativeExecutionOwnership({onePixRoot,executionMode:"development",nativeFsGuardResourcesRoot:resolve(".cache/native-fs-guard",`${process.platform}-${process.arch}`)});
+ f.dependencies.ownership=owner;
+ const state=(await f.entry.sessions.get(id))!;
+ state.current_quality!.output={...state.current_quality!.output,task_id:`task_${"q".repeat(26)}`};
+ state.quality_reports=[state.current_quality!];
+ expect(await f.entry.sessions.store.save({...state,revision:state.revision+1},state.revision)).toBe(true);
+ // The real publication reader requires the current native lifetime. Keep the
+ // expensive media verification below this boundary controlled in this test.
+ f.dependencies.quality={completed:async()=>{},current:async(_id,signal)=>{
+  signal.throwIfAborted();await owner.admission().verify();
+  await owner.verifyTask(state.current_quality!.output.task_id);
+  return undefined;
+ }};
+ const service=f.service();service.dependencies.ownership=owner;
+ return {f,id,owner,service};
+}
+
+it.each(["absent","incomplete","already-deleted"] as const)("task session deletion skips earlier attempts without a saved run (%s)",async mode=>{
+ const {f,id}=await priorGenerationFixture(),service=f.service(),tasksRoot=join(f.root,"tasks");
+ const earlier=`task_${"e".repeat(26)}` as const,last=`task_${"f".repeat(26)}` as const,store=new FsTaskStore(tasksRoot);
+ await mkdir(tasksRoot,{recursive:true});
+ const saveRun=(task_id:typeof earlier|typeof last)=>store.saveRun({schema_version:1,task_id,pipeline_id:"standard",pipeline_version:"1.0.0",provider_invocation_scope:"direct",status:"failed",created_at:f.now,updated_at:f.now});
+ if(mode==="incomplete"){
+  await mkdir(join(tasksRoot,earlier));await writeFile(join(tasksRoot,earlier,"keep.mp4"),"preserve incomplete attempt media");
+ }else if(mode==="already-deleted"){
+  await saveRun(earlier);await new FsHistoryDeletion(tasksRoot).delete(earlier,new AbortController().signal);
+ }
+ await saveRun(last);
+ const metadata=(await f.metadata.get(id))!;
+ expect(await f.metadata.save({...metadata,phase:"running",run_task_ids:[earlier,last],revision:metadata.revision+1},metadata.revision)).toBe(true);
+ f.dependencies.tasks.loadRun=task=>store.loadRun(task);
+ const deletion=new FsHistoryDeletion(tasksRoot),remove=vi.fn(async(task:import("@onepix/domain").TaskId,signal:AbortSignal)=>{await deletion.delete(task,signal);});
+ service.dependencies.histories={delete:remove};
+ await expect(service.delete({schema_version:1,task_session_id:id,expected_revision:metadata.revision+1})).resolves.toEqual({removed:true,task_session_id:id});
+ expect(remove.mock.calls.map(([task])=>task)).toEqual([last]);
+ expect(await f.metadata.get(id)).toBeUndefined();
+ await expect(readFile(join(tasksRoot,last,"run.json"))).rejects.toMatchObject({code:"ENOENT"});
+ if(mode==="incomplete")expect(await readFile(join(tasksRoot,earlier,"keep.mp4"),"utf8")).toBe("preserve incomplete attempt media");
+});
+
+it.each(["running","unknown"] as const)("task session deletion still rejects an active operation (%s)",async status=>{
+ const {f,id}=await priorGenerationFixture(),service=f.service(),state=(await f.entry.sessions.get(id))!;
+ state.operations[0]!.status=status;state.operations[0]!.outcome={status};
+ expect(await f.entry.sessions.store.save({...state,revision:state.revision+1},state.revision)).toBe(true);
+ const remove=vi.fn(async()=>{});service.dependencies.histories={delete:remove};
+ await expect(service.delete({schema_version:1,task_session_id:id,expected_revision:0})).rejects.toThrow("creation_operation_active");
+ expect(remove).not.toHaveBeenCalled();expect(await f.metadata.get(id)).toBeDefined();
+});
+
+it("task session deletion keeps a nonterminal persisted run protected after missing attempts",async()=>{
+ const {f,id}=await priorGenerationFixture(),service=f.service(),tasksRoot=join(f.root,"tasks"),store=new FsTaskStore(tasksRoot);
+ const earlier=`task_${"e".repeat(26)}` as const,last=`task_${"f".repeat(26)}` as const;
+ await store.saveRun({schema_version:1,task_id:last,pipeline_id:"standard",pipeline_version:"1.0.0",provider_invocation_scope:"direct",status:"running",created_at:f.now,updated_at:f.now});
+ const metadata=(await f.metadata.get(id))!;expect(await f.metadata.save({...metadata,run_task_ids:[earlier,last],revision:1},0)).toBe(true);
+ f.dependencies.tasks.loadRun=task=>store.loadRun(task);
+ const deletion=new FsHistoryDeletion(tasksRoot),remove=vi.fn(async(task:import("@onepix/domain").TaskId,signal:AbortSignal)=>{await deletion.delete(task,signal);});service.dependencies.histories={delete:remove};
+ await expect(service.delete({schema_version:1,task_session_id:id,expected_revision:1})).rejects.toMatchObject({code:"STORAGE_FAILED"});
+ expect(remove.mock.calls.map(([task])=>task)).toEqual([last]);
+ expect(await f.metadata.get(id)).toBeDefined();expect((await store.loadRun(last))?.status).toBe("running");
+});
+
+it.each(["detail","list","delete-and-list"] as const)("reads saved task quality inside its native lifetime (%s)",async mode=>{
+ const {f,id,owner,service}=await nativeQualityReadFixture();
+ const before=(await f.metadata.get(id))!;
+ if(mode==="delete-and-list"){
+  const sibling=`task_session_${"z".repeat(26)}` as const;
+  const {manual_draft:_draft,...siblingMetadata}=before;
+  await f.metadata.save({...siblingMetadata,task_session_id:sibling,kind:"agent",phase:"draft",run_task_ids:[]},null);
+  await service.delete({schema_version:1,task_session_id:sibling,expected_revision:0});
+  expect(await f.metadata.get(sibling)).toBeUndefined();
+ }
+ if(mode==="detail")expect((await service.get({schema_version:1,task_session_id:id})).display_title).toBe("Previous version");
+ else expect((await service.list({schema_version:1,project_id:null,page_size:100})).items.map(item=>item.task_session_id)).toEqual([id]);
+ expect(await f.metadata.get(id)).toEqual(before);
+ expect(()=>owner.admission()).toThrow("execution_owner_unavailable");
+ await owner.settle();
+});
+
+it("reads task quality while the same local session has a live generation owner",async()=>{
+ const {id,owner,service}=await nativeQualityReadFixture(),entered=Promise.withResolvers<void>(),finish=Promise.withResolvers<void>();
+ const live=owner.withSession(id,new AbortController().signal,async()=>{entered.resolve();await finish.promise;});
+ await entered.promise;
+ try{expect((await service.get({schema_version:1,task_session_id:id})).display_title).toBe("Previous version");}
+ finally{finish.resolve();await live;await owner.settle();}
+});
+
+it("keeps task quality reads fail closed when the original publication is unavailable",async()=>{
+ const {f,id,owner,service}=await nativeQualityReadFixture();
+ f.dependencies.quality!.current=async()=>{throw Error("original_publication_missing");};
+ await expect(service.get({schema_version:1,task_session_id:id})).rejects.toThrow("original_publication_missing");
+ await owner.settle();
+});
+
 it.each(["next-draft","revision-conflict","request-cancelled"] as const)("waits for cancelled execution cleanup before committing the user's next draft (%s)", async mode => {
  const { f, id, request } = await priorGenerationFixture();
  const { NativeExecutionOwnership } = await import("../../../../packages/node-engine/src/execution-ownership.js");
@@ -542,7 +642,8 @@ it.each(["manual", "agent"] as const)("begins a fresh manual video version while
  if(kind==="manual")expect(admission.document).toMatchObject({revision:1,shots:[],timeline:{clips:[]},audio_tracks:[],artifacts:document.artifacts});
  else expect(admission.document).toEqual(document);
  const current=(await f.entry.sessions.get(id))!;
- expect(current.production_phase===undefined).toBe(kind==="manual");expect(current.current_quality===undefined).toBe(kind==="manual");
+ expect(current.production_phase).toBeUndefined(); // A new execution detaches the old live phase; Agent locks and history remain above/below.
+ expect(current.current_quality===undefined).toBe(kind==="manual");
  expect(current.quality_reports).toHaveLength(1);expect(current.operations[0]!.provider_calls).toHaveLength(1);
  expect(await f.entry.sessions.store.getDocument(id,0)).toEqual(document);
  await f.entry.start("task_new_manual_version",request,id);expect(f.starts).toEqual(["task_new_manual_version"]);
@@ -886,7 +987,7 @@ it.each(["completed", "succeeded", "adopted", "concurrent", "two-gets", "paginat
       } else await entry.controller.recover(admission.task_session_id, admission.operation_id);
       return operation(active);
     };
-    service.dependencies.ownership = { withSession: winner, withSessionControl: winner, currentSignal: () => undefined, joinSession:async()=>{throw Error("unexpected completion join");}, untilAccepted: async () => { throw Error("unexpected execution acceptance"); } };
+    service.dependencies.ownership = { withSession: winner, withSessionControl: winner, withTaskControl: winner, currentSignal: () => undefined, joinSession:async()=>{throw Error("unexpected completion join");}, untilAccepted: async () => { throw Error("unexpected execution acceptance"); } };
   }
   if (mode === "retained" || mode === "retained-two-gets") await entry.controller.recover(admission.task_session_id, admission.operation_id);
   if (mode === "published") await service.observeRunOutcome(taskId, "completed");
@@ -1934,7 +2035,7 @@ it("publishes the original new intent before readiness and pins its prepared sty
  expect(await new FileCreationIntentStore(f.root).get(request.operation_id)).toEqual(grant);
 });
 
-it("prepares selected packaged resources through the actual creation Access callback after original initialization",async()=>{
+it("uses initialized packaged resources through authenticated Access without generating previews",async()=>{
  const {createDesktopCreationResourceAccess}=await import("../../src/utility/resources/creation-access.js");
  const {authenticateCreationPreparationOwner}=await import("../../src/utility/resources/creation-preparation-owner.js");
  const {DesktopSystemStylePreparation}=await import("../../src/utility/resources/system-style-preparation.js");
@@ -1956,7 +2057,7 @@ it("prepares selected packaged resources through the actual creation Access call
   },
  }});
  try{
-  const sources=await access.sources(),runtime=await new FfmpegRuntimeResolver().resolve({isPackaged:false,repositoryRoot:resolve(".")});
+  const sources=await access.initialize(signal.signal),runtime=await new FfmpegRuntimeResolver().resolve({isPackaged:false,repositoryRoot:resolve(".")});
   const planes=join(f.root,"planes");await mkdir(planes);
   style=new DesktopSystemStylePreparation({root:f.root,tasksRoot,sources,resourcesRoot:resolve("resources"),managedPlaneRoot:await realpath(planes),projects:{get:async()=>undefined},tasks:new FsTaskStore(tasksRoot),workspaces:new FsTaskWorkspaceStore(tasksRoot),checkpoints:new FsCheckpointStore(tasksRoot),artifacts:new FsArtifactStore(tasksRoot,f.clock),resources:new TaskResourceStore(tasksRoot),runtime,utilityRoot:f.root,clock:f.clock,
    ids:{nextTaskId:()=>`task_${String(++previews).padStart(26,"r")}`,nextRenderRequestId:()=>`render_${String(++renders).padStart(26,"r")}`,nextCorrelationId:()=>`correlation_${String(renders).padStart(26,"r")}`},bridge:{render:async payload=>{
@@ -1971,7 +2072,7 @@ it("prepares selected packaged resources through the actual creation Access call
   await f.service().createAgent(request,signal.signal);
   const original=await f.entry.initializations.get(request.task_session_id),state=await f.entry.sessions.get(request.task_session_id);
   expect(original!.document.resource_bindings).toEqual([]);expect(state!.document.resource_bindings[0]!.ref.id).toBe("onepix-neutral");
-  expect((await sources.inventory.read(ref))!.state.status.projection.state).toBe("ready");expect(renders).toBeGreaterThan(0);expect(checks).toBeGreaterThan(0);
+  expect((await sources.inventory.read(ref))!.state.status.projection.state).toBe("ready");expect(renders).toBe(0);expect(checks).toBeGreaterThan(0);
   const count=renders;
   const {createDesktopStyleResourceOwner}=await import("../../src/utility/resources/host.js"),{unwrapResource}=await import("@onepix/application");
   const defaults=createDesktopStyleResourceOwner({...style.options,resolveStyleExecution:async()=>{throw Error("default_must_not_prepare");}});
@@ -1981,7 +2082,7 @@ it("prepares selected packaged resources through the actual creation Access call
   await f.service().createAgent(request,signal.signal);expect(renders).toBe(count);expect(await f.entry.initializations.get(request.task_session_id)).toEqual(original);
   const {compositionDigest}=await import("../../src/utility/media/creation-composition-authority.js");
   const control=await new FileSystemStylePreparationStore(f.root).get(`resource_operation_${compositionDigest({ref,policy_key:sources.policies.knowledge})}`);
-  expect(control?.first_trigger).toMatchObject({kind:"creator",task_session_id:request.task_session_id,owner:{kind:"initialization",operation_id:request.idempotency_key,identity_digest:original!.identity_digest}});
+  expect(control).toBeUndefined(); // Package initialization cannot impersonate a creator preparation.
  }finally{clearTimeout(deadline);signal.abort(Error("creator_test_drain"));await style?.close();await knowledge?.close();}
 },60000);
 
@@ -2076,7 +2177,7 @@ it("shows authenticated V1 history read-only without resuming or rewriting its o
 });
 it.each([false,true])("binds global asset publication to the original explicit user choice (%s)",async publish_global=>{
  const f=await desktopFixture(),id=`task_session_${"z".repeat(26)}`;await f.service().createAgent({schema_version:1,task_session_id:id,idempotency_key:`task_session_operation_${"z".repeat(26)}`,display_title:"Asset authorization",output_policy:"global",creation_authorization:{schema_version:1,execution_policy:{mode:"direct"},capabilities:["asset-preparation"],assets:{publish_global},budget:{max_calls:3,cost_policy:{kind:"unknown_allowed"}}}});
- expect((await f.entry.initializations.get(id))!.local_tool_policy?.asset_access).toEqual({read_global:true,write_global:false});expect((await f.entry.initializations.get(id))!.local_tool_policy?.asset_publication?.write_global).toBe(publish_global);expect(await f.service().get({schema_version:1,task_session_id:id})).toMatchObject({creation_assets:{publish_global}});expect(f.starts).toEqual([]);
+ expect((await f.entry.initializations.get(id))!.local_tool_policy?.asset_access).toEqual({read_global:true,read_projects:[],write_global:false});expect((await f.entry.initializations.get(id))!.local_tool_policy?.asset_publication?.write_global).toBe(publish_global);expect(await f.service().get({schema_version:1,task_session_id:id})).toMatchObject({creation_assets:{publish_global}});expect(f.starts).toEqual([]);
 });
 it.each([false,true])("retains original initialization while explicitly changing global asset publication on a new intent (%s)",async publish_global=>{
  const f=await desktopFixture(),service=f.service(),id=`task_session_${"n".repeat(26)}`;await service.createAgent({schema_version:1,task_session_id:id,idempotency_key:`task_session_operation_${"n".repeat(26)}`,display_title:"Asset intent",output_policy:"global",creation_authorization:{schema_version:1,execution_policy:{mode:"direct"},capabilities:["asset-preparation"],assets:{publish_global:!publish_global},budget:{max_calls:3,cost_policy:{kind:"unknown_allowed"}}}});const original=await f.entry.initializations.get(id),state=(await f.entry.sessions.get(id))!,operation_id=`task_session_operation_${"o".repeat(26)}`;const result=await service.creationNewIntent({schema_version:1,task_session_id:id,operation_id,expected_revision:state.revision,document_revision:state.document.revision,expected_metadata_revision:0,message:"Update the selected asset permission",agent_composition:{schema_version:3,source_selections:{knowledge:[],skills:[]}},creation_authorization:{schema_version:1,execution_policy:{mode:"interactive"},capabilities:["asset-preparation"],assets:{publish_global},budget:{max_calls:3,cost_policy:{kind:"unknown_allowed"}}}});expect(await f.entry.initializations.get(id)).toEqual(original);expect(result.creation_assets).toEqual({publish_global});expect((await new FileCreationIntentStore(f.entry.dependencies.root).get(operation_id))!.local_tool_policy?.asset_publication?.write_global).toBe(publish_global);expect(f.starts).toEqual([]);

@@ -760,3 +760,10 @@ test("binds original bounded analysis scope into host planning context",async()=
  const plain=await assembler.assemble(input),result=await assembler.assemble({...input,analysis_scope});
  expect(result.context.analysis_scope).toEqual(analysis_scope);expect(result.context.context_digest).not.toBe(plain.context.context_digest);
 });
+test("builtin autonomy: planning directory survives context assembly without granting capabilities",async()=>{
+ const {assembler,input}=await fixture(false),plain=await assembler.assemble(input);
+ const directory={schema_version:1 as const,scope:{kind:"global" as const},query_digest:"a".repeat(64),system_inventory_digest:"b".repeat(64),catalog_revision:0,offset:0,total_count:0,items:[]};
+ const guided=await assembler.assemble({...input,resource_directory:directory});
+ expect(guided.context.resource_directory).toEqual(directory);expect(guided.context.context_digest).not.toBe(plain.context.context_digest);
+ expect(guided.context.available_tools).toEqual(plain.context.available_tools);
+});

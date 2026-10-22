@@ -1,0 +1,108 @@
+onePix main integration development checks
+Working tree: /Users/wangyl/.codex/worktrees/production-loop/onePix
+Branch: codex/production-loop
+Parents: fd745a9e + origin/main 0c63aca0
+
+Vitest commands used `pnpm exec vitest run --maxWorkers=2`, with the selected paths/filters below.
+Actual browser tests used ONEPIX_STANDARD_CHROMIUM_EXECUTABLE=/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge and ONEPIX_STANDARD_RENDER_ASSETS_ROOT=$PWD/packages/node-engine/dist/render-host.
+TaskSession filter: initialized packaged resources|local authority|global asset publication|new intent|new feedback
+Fresh-video filter: begins a fresh manual video version
+Factory: production resource consumer, immutable journal projection, revision/corruption rejection, builtin autonomy restart.
+Strict types: pnpm typecheck
+Build: pnpm build
+Skills: node --import ./scripts/register-typescript-relative-loader.mjs scripts/compile-agent-skills.mjs --check
+Native build: node scripts/native-fs-guard/build.mjs --host
+Native verify: node scripts/native-fs-guard/verify.mjs --target darwin-x64
+Rust: RUSTC=/Users/wangyl/.rustup/toolchains/1.85.1-x86_64-apple-darwin/bin/rustc /Users/wangyl/.rustup/toolchains/1.85.1-x86_64-apple-darwin/bin/cargo test --manifest-path native/onepix-fs-guard/Cargo.toml --lib record::
+
+No full-suite, release, packaging or paid media pilot claim is made.
+Early failed/stopped batches are described in the integration report, not counted as passing batches.
+
+
+[scoped-regressions.log]
+ ✓ apps/desktop/test/utility/creation-entry.test.ts (17 tests) 157077ms
+ ✓ packages/agent-execution/test/creation-runner.test.ts (76 tests) 388377ms
+ ✓ apps/desktop/test/renderer/settings-style-skill-workbench.test.tsx (13 tests) 5517ms
+ ✓ packages/agent-planning/test/context-assembler.test.ts (20 tests) 261ms
+ ✓ packages/library-management/test/skill-runtime.test.ts (31 tests) 42555ms
+ ✓ apps/desktop/test/utility/series-root-recovery.test.ts (2 tests) 7851ms
+ ✓ apps/desktop/test/renderer/new-agent-task-composer.test.tsx (16 tests) 2877ms
+ ✓ apps/desktop/test/utility/production-call-reuse.test.ts (9 tests) 1160ms
+ ✓ apps/desktop/test/onepix-user-data-bootstrap.test.ts (5 tests) 307ms
+ ✓ apps/desktop/test/utility/production-style-owner.test.ts (4 tests) 94ms
+ ✓ packages/library-management/test/skill-guidance.test.ts (3 tests) 76ms
+ ✓ packages/persistence/test/knowledge-projection-readiness.test.ts (2 tests) 33581ms
+ ✓ apps/desktop/test/utility/creation-resources.test.ts (28 tests) 351107ms
+ Test Files  13 passed (13)
+      Tests  226 passed (226)
+   Start at  11:33:53
+   Duration  515.26s (transform 14.21s, setup 4.96s, import 19.43s, tests 990.84s, environment 1.04s)
+
+[builtin-final.log]
+ ✓ apps/desktop/test/utility/builtin-resource-integration.test.ts (3 tests) 88281ms
+ Test Files  1 passed (1)
+      Tests  3 passed (3)
+   Start at  11:24:11
+   Duration  105.15s (transform 17.01s, setup 1.66s, import 14.94s, tests 88.28s, environment 0ms)
+
+[task-service-focused-green.log]
+ ✓ apps/desktop/test/utility/creation-task-session-service.test.ts (127 tests | 106 skipped) 132216ms
+ Test Files  1 passed (1)
+      Tests  21 passed | 106 skipped (127)
+   Start at  11:31:01
+   Duration  141.96s (transform 12.30s, setup 1.62s, import 7.86s, tests 132.22s, environment 0ms)
+
+[fresh-video-green.log]
+ ✓ apps/desktop/test/utility/creation-task-session-service.test.ts (127 tests | 125 skipped) 16779ms
+ Test Files  1 passed (1)
+      Tests  2 passed | 125 skipped (127)
+   Start at  11:34:49
+   Duration  36.96s (transform 25.07s, setup 2.61s, import 17.31s, tests 16.78s, environment 0ms)
+
+[factory-builtin-final.log]
+ ✓ apps/desktop/test/utility/creation-runner-factory.test.ts (89 tests | 88 skipped) 39398ms
+ Test Files  1 passed (1)
+      Tests  1 passed | 88 skipped (89)
+   Start at  11:39:30
+   Duration  55.31s (transform 13.64s, setup 2.06s, import 13.54s, tests 39.40s, environment 0ms)
+
+[skills-final.log]
+$ node --import ./scripts/register-typescript-relative-loader.mjs scripts/compile-agent-skills.mjs --check
+AGENT_SKILLS_CHECK_PASS manifests=10
+
+[types-final.log]
+$ tsc -p tsconfig.json --noEmit --pretty false
+
+[native-record.log]
+test record::durability_tests::series_records_use_a_single_reviewed_namespace ... ok
+test record::durability_tests::initial_namespace_flush_failure_never_acknowledges_or_reenrolls ... ok
+test record::durability_tests::authoritative_fixed_record_never_acknowledges_commit_after_directory_flush_failure ... ok
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 54 filtered out; finished in 0.14s
+
+[native-build.log]
+NATIVE_FS_GUARD_BUILD_PASS target=darwin-x64
+
+[native-verify.log]
+NATIVE_FS_GUARD_VERIFY_PASS target=darwin-x64
+
+[Earlier native integration: four passing files only; builtin file rerun above]
+ ✓ apps/desktop/test/utility/creation-resource-access.test.ts (4 tests) 47818ms
+ ✓ apps/desktop/test/renderer/material-workbench.test.tsx (1 test) 92ms
+ ✓ apps/desktop/test/onepix-user-data-layout.test.ts (5 tests) 10ms
+ ✓ apps/desktop/test/utility/packaged-resource-readiness.test.ts (4 tests) 41579ms
+
+[Factory selected four passing cases; fifth timeout rerun above]
+   ✓ routes the real creator through the production full resource consumer without eager effects  35046ms
+   ✓ uses one immutable journal projection per resource resolution without caching revalidation  10149ms
+   ✓ rejects a canonical state revision change after the single journal projection  8909ms
+   ✓ freshly rejects original journal corruption after a completed execution projection  5964ms
+
+[build-final.log; exit status 0]
+$ pnpm --filter @onepix/desktop build
+$ electron-vite build
+✓ 2413 modules transformed.
+✓ built in 13.22s
+✓ 408 modules transformed.
+✓ built in 1.97s
+✓ 2519 modules transformed.
+✓ built in 4.37s

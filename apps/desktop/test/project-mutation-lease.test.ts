@@ -159,7 +159,7 @@ describe("native filesystem guard startup derivation", () => {
     const onePixRoot = join("/", "Users", "alice", ".onepix");
 
     expect(deriveProjectLeaseRoot(onePixRoot)).toBe(
-      join(onePixRoot, "runtime-v1", "data", "project-leases"),
+      join(onePixRoot, "data", "project-leases"),
     );
   });
 

@@ -3,7 +3,7 @@ import { act, cleanup, fireEvent, render, renderHook, screen, waitFor } from "@t
 import userEvent from "@testing-library/user-event";
 import { useCallback, useState } from "react";
 import { afterEach, expect, it, vi } from "vitest";
-import { resourceDescriptor } from "../task-resource-fixtures.js";
+import { resourceDescriptor,taskResourceApi } from "../task-resource-fixtures.js";
 import { renderSettings } from "./settings-resource-fixture.js";
 import { SkillWorkbench } from "../../src/renderer/src/features/libraries/SkillWorkbench.js";
 import type { OnePixApi } from "../../src/preload/api.js";
@@ -273,4 +273,31 @@ it.each(["same-scope","selected-other-scope"] as const)("refreshes protected rea
  expect(mounted.result.current.detail?.descriptor.state_revision).toBe(1);
  if(variant==="same-scope")expect(mounted.result.current.records[0]?.descriptor.status.effective_ref).toEqual(base.ref);
  expect((api.settings as ReturnType<typeof vi.fn>).mock.calls.some(([request])=>request.action.kind==="lifecycle"||request.action.kind==="save_skill")).toBe(false);
+});
+it.each(["missing","failed"] as const)("builtin UI: ready style remains usable with independent %s preview",async state=>{
+ const {TypedResourceEditor}=await import("../../src/renderer/src/features/libraries/TypedResourceEditor.js");
+ const {source}=await import("../../../../packages/resources/test/style-profile-fixture.js");
+ const base=resourceDescriptor("builtin.style","style","Builtin style",0),descriptor={...base,origin:"system" as const,system_protected:true};
+ const settings=vi.fn<OnePixApi["taskResources"]["settings"]>(async({action})=>{
+  if(action.kind==="style_preview_media")return {kind:"settings",value:{kind:"style_preview_unavailable",state:"missing",issues:state==="failed"?["preview render failed"]:[]}};
+  throw Error(`Unexpected ${action.kind}`);
+ });
+ const use=vi.fn(),mutate=vi.fn(async()=>true);
+ render(<LocaleProvider settings={{get:async()=>({ui_language:"zh-CN"}),update:async value=>value}} systemLanguages={["zh-CN"]}><TypedResourceEditor api={{...taskResourceApi(),settings}} projects={[]} kind="style" record={{descriptor,body:source().body}} scope={descriptor.ref.scope} busy={false} mutate={mutate} onSaved={()=>{}} onUseStyle={use}/></LocaleProvider>);
+ await waitFor(()=>expect(settings).toHaveBeenCalled());
+ expect(settings.mock.calls[0]![0].action).toMatchObject({kind:"style_preview_media",ref:descriptor.ref,sample:{schema_version:1,id:"scene-long-zh",aspect:"9:16"}});
+ expect(await screen.findByText("已启用 · 可用")).toBeDefined();
+ const button=screen.getByRole("button",{name:"用于任务"}) as HTMLButtonElement;expect(button.disabled).toBe(false);fireEvent.click(button);expect(use).toHaveBeenCalledWith(descriptor.ref);
+ expect(mutate).not.toHaveBeenCalled();expect(screen.queryByRole("button",{name:"启用"})).toBeNull();
+ expect(screen.getByRole("button",{name:"本地渲染预览"})).toBeDefined();
+ if(state==="failed")expect(screen.getByText("preview render failed")).toBeDefined();else expect(screen.getByText("尚未生成样片，可按需生成；不影响样式使用。")).toBeDefined();
+ fireEvent.click(screen.getByRole("button",{name:"本地渲染预览"}));
+ await waitFor(()=>expect(mutate).toHaveBeenCalledWith(descriptor.ref.scope,{kind:"prepare_style_preview",ref:descriptor.ref,sample:{schema_version:1,id:"scene-long-zh",aspect:"9:16"}}));
+});
+it("builtin UI: source failures remain explicit and cannot be selected",async()=>{
+ const {TypedResourceEditor}=await import("../../src/renderer/src/features/libraries/TypedResourceEditor.js");
+ const {source}=await import("../../../../packages/resources/test/style-profile-fixture.js");
+ const base=resourceDescriptor("builtin.broken","style","Broken",0),descriptor={...base,origin:"system" as const,system_protected:true,status:{...base.status,effective_ref:null,validation:{ref:base.ref,state:"failed" as const,issues:["Packaged font is missing"]}}};
+ render(<LocaleProvider settings={{get:async()=>({ui_language:"zh-CN"}),update:async value=>value}} systemLanguages={["zh-CN"]}><TypedResourceEditor api={taskResourceApi()} projects={[]} kind="style" record={{descriptor,body:source().body}} scope={descriptor.ref.scope} busy={false} mutate={vi.fn()} onSaved={()=>{}} onUseStyle={vi.fn()}/></LocaleProvider>);
+ expect(await screen.findByText("Packaged font is missing")).toBeDefined();expect(screen.queryByRole("button",{name:"用于任务"})).toBeNull();
 });

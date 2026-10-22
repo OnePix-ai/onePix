@@ -372,13 +372,19 @@ export class DesktopCreationRunnerFactory {
       };
       // Stage media execution is a separate P3 admission. Existing full-pipeline admissions retain their own owner.
       const resourcePort:CreationRunnerDependencies["resources"]={
+          validateDocument:async(current,proposed,active)=>{
+            active.throwIfAborted();await verifyOwner(current);
+            const latest=await entry.dependencies.metadata.get(id);if(!latest||latest.project_id!==original.project_id)throw Error("creation_session_missing");
+            await entry.dependencies.resources?.validateBindings?.(latest,current.document,proposed,active);
+            await verifyOwner(current);active.throwIfAborted();
+          },
           resolve: async (current, cursor) => {
             signal.throwIfAborted();
             await verifyOwner(current);
             const latest = await entry.dependencies.metadata.get(id);
             if (!latest || latest.project_id !== original.project_id) throw Error("creation_session_missing");
             const trial=await admittedTrial(current.document.revision);
-            const resolved = await entry.dependencies.resources?.resolve(latest, { purpose:"context",boundStyleRefs:current.document.resource_bindings.map(binding=>binding.ref).filter(ref=>ref.kind==="style"),signal, original: current.session, stage: current.session.current_stage, skillGrants:readSkillGrants, ...(trial?{trial}:{}) });
+            const resolved = await entry.dependencies.resources?.resolve(latest, { purpose:"context",boundResources:current.document.resource_bindings,...(current.document.style_selection?{boundStyleSelection:current.document.style_selection}:{}),signal, original: current.session, stage: current.session.current_stage, skillGrants:readSkillGrants, ...(trial?{trial}:{}) });
             const scope: ResourceScope = original.project_id ? {kind:"project",project_id:original.project_id} : {kind:"global"};
             const catalog = await this.dependencies.catalogChanges(scope,cursor);
             signal.throwIfAborted();
@@ -387,7 +393,8 @@ export class DesktopCreationRunnerFactory {
             let template:import("@onepix/domain").TemplateBundleRef|undefined;
             try{template=await this.dependencies.standardTemplate?.();}catch(error){if(!(error instanceof DesktopAgentPlanningTemplateUnavailable))throw error;}
             const authoring_recipes=await this.dependencies.authoringRecipes?.(signal);
-            const execution_inputs=creationExecutionInputsSchema.parse({...model.executionInputs(),...(authoring_recipes?{authoring_recipes}:{}),...(template?{standard_template:template}:{standard_template_issue:"kernel_template_unavailable"})});
+            const directory=await entry.dependencies.resources?.directory?.(scope,signal);
+            const execution_inputs=creationExecutionInputsSchema.parse({...model.executionInputs(),...(directory?{resource_directory:directory}:{}),...(authoring_recipes?{authoring_recipes}:{}),...(template?{standard_template:template}:{standard_template_issue:"kernel_template_unavailable"})});
             const sources=await creationSourceViews(entry.dependencies.root,current,sourceEvents,entry.dependencies.artifacts);
             return {execution_inputs,catalog,applied_resources:resolved?.pages ?? [],diagnostics:resolved?.diagnostics ?? [],source_links:{items:sources.links,truncated:sources.truncated}};
           }
@@ -424,7 +431,7 @@ export class DesktopCreationRunnerFactory {
         context: {
           fits: (turn, resources) => model.decisions.fitsContext!(turn, resources)
         },
-        resources:this.dependencies.assemblyDiagnostic?{resolve:(current,after)=>this.dependencies.assemblyDiagnostic!.run("resources.resolve",()=>resourcePort.resolve(current,after))}:resourcePort,
+        resources:this.dependencies.assemblyDiagnostic?{validateDocument:resourcePort.validateDocument!,resolve:(current,after)=>this.dependencies.assemblyDiagnostic!.run("resources.resolve",()=>resourcePort.resolve(current,after))}:resourcePort,
         artifacts: {
           verify: (session, ref) => this.dependencies.verifyArtifact(session, ref)
         },

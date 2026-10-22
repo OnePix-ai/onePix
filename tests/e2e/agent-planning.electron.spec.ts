@@ -171,7 +171,7 @@ test("routes an Agent-created video into durable output controls", async ({}, te
     expect(replies).toHaveLength(1);
     expect(replies[0].response.ok).toBe(true);
     expect(replies[0].response.value.runs).toHaveLength(1);
-    const journal = await readFile(resolve(profilePath, "home", ".onepix", "runtime-v1", "cache", "standard-pipeline-fixture-utility-events.jsonl"), "utf8");
+    const journal = await readFile(resolve(profilePath, "home", ".onepix", "cache", "standard-pipeline-fixture-utility-events.jsonl"), "utf8");
     const starts = journal.split("\n").slice(0, -1).map(line => JSON.parse(line)).filter(row =>
       row.type === "task.event" && row.event?.kind === "pipeline" && row.event.event?.type === "pipeline.started");
     expect(starts).toHaveLength(1);

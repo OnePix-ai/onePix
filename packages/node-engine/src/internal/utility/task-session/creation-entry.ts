@@ -66,7 +66,9 @@ export interface DesktopCreationEntryDependencies {
   };
   resources?: {
     readonly signal?:AbortSignal;
-    observe?(metadata:TaskSessionV1,signal?:AbortSignal,requestedStyle?:ResourceRevisionRef):Promise<import("@onepix/agent-contracts").CreationResourceSelectionIntent>;
+    directory?(scope:import("@onepix/domain").ResourceScope,signal:AbortSignal):Promise<import("@onepix/domain").ResourceCatalogPage>;
+    validateBindings?(metadata:TaskSessionV1,from:import("@onepix/domain").CreationDocumentV2,proposed:import("@onepix/domain").CreationDocumentV2,signal:AbortSignal):Promise<void>;
+    observe?(metadata:TaskSessionV1,signal?:AbortSignal,requestedStyle?:ResourceRevisionRef,document?:import("@onepix/domain").CreationDocumentV2):Promise<import("@onepix/agent-contracts").CreationResourceSelectionIntent>;
     recheck?(metadata:TaskSessionV1,boundary:CreationResourceBoundary):Promise<void>;
     resolve(metadata: TaskSessionV1, boundary?: CreationResourceBoundary): Promise<CreationResolvedResources>;
   };
@@ -130,7 +132,7 @@ export class DesktopCreationEntry {
         if(admission.series_parent){if(!d.series)throw Error("series_child_native_authority_required");const root=await d.series.verify(admission,signal),metadata=await d.metadata.get(root.task_session_id);if(!metadata)throw Error("series_root_metadata_missing");const check=async()=>{await d.series!.verify(admission,signal);await d.resources?.recheck?.(metadata,{admissionOperationId:root.operation_id,signal});};await check();return check;}
         const metadata=await d.metadata.get(admission.task_session_id),state=await this.sessions.get(admission.task_session_id);
         if(!metadata||!state)throw Error("creation_preparation_original_missing");
-        const resolved=await d.resources?.resolve(metadata,{purpose:"selection",original:state.session,stage:state.session.current_stage,admissionOperationId:admission.operation_id,signal});
+        const resolved=await d.resources?.resolve(metadata,{purpose:"selection",original:state.session,stage:state.session.current_stage,boundResources:admission.document.resource_bindings,...(admission.document.style_selection?{boundStyleSelection:admission.document.style_selection}:{}),admissionOperationId:admission.operation_id,signal});
         const admittedStyles=admission.document.resource_bindings.filter(binding=>binding.ref.kind==="style");
         if(originalDigest(creationStyleBindings(resolved?.pages??[],resolved?.stylePins,resolved?.styleRoot))!==originalDigest(admittedStyles))throw Error("creation_preparation_binding_mismatch");
         const check=async()=>{signal.throwIfAborted();if(await this.cancelled(admission))throw Error("creation_cancelled_before_dispatch");await d.resources?.recheck?.(metadata,{admissionOperationId:admission.operation_id,signal});signal.throwIfAborted();if(await this.cancelled(admission))throw Error("creation_cancelled_before_dispatch");};
@@ -563,8 +565,8 @@ export class DesktopCreationEntry {
   }
   private observeOriginal(metadata:TaskSessionV1,request:CreationPlanInput["request"],document?:import("@onepix/domain").CreationDocumentV2){
     const authoring=request.input.authoring,selected=authoring&&typeof authoring==="object"&&!Array.isArray(authoring)?authoring.style:undefined;
-    const style=selected?resourceRevisionRefSchema.parse(selected):document?.resource_bindings.find(binding=>binding.ref.kind==="style")?.ref;
-    return this.dependencies.resources?.observe?.(metadata,this.dependencies.resources.signal,style);
+    const style=selected?resourceRevisionRefSchema.parse(selected):document?.resource_bindings.find(binding=>binding.ref.kind==="style"&&!binding.target_shot_id)?.ref;
+    return this.dependencies.resources?.observe?.(metadata,this.dependencies.resources.signal,style,document);
   }
   private async localToolPolicy(id: string) {
     const original = await this.initializations.get(id);

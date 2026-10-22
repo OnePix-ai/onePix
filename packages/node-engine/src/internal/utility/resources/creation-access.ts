@@ -1,6 +1,7 @@
+import {readCreationResourceDirectory,validateCreationResourceBindings} from "./creation-resource-discovery.js";
 import {ResourceSelectionResolver} from "@onepix/library-management";
 import {creationResourceSelectionIntentSchema,type CreationResourceSelectionIntent} from "@onepix/agent-contracts";
-import {currentTaskComposition,taskSessionSchema,styleSelectionReferences,sameResourceRevision,type ResourceRevisionRef} from "@onepix/domain";
+import {creationDocumentSchema,currentTaskComposition,taskSessionSchema,styleSelectionReferences,sameResourceRevision,type ResourceRevisionRef} from "@onepix/domain";
 import { creationStyleBindingsFromIntent,loadCreationResources, resolveCreationStylePins, type CreationResourceBoundary } from "../task-session/creation-resources.js";
 import type { TaskSessionV1 } from "@onepix/domain";
 import { createHash } from "node:crypto";
@@ -35,28 +36,31 @@ export interface DesktopCreationResourceAccessOptions {
 export function createDesktopCreationResourceAccess(options: DesktopCreationResourceAccessOptions) {
   const {root, resourcesRoot, metadata, sessions, now} = options;
   let pending: ReturnType<typeof createDesktopCreationResourceSources> | undefined;
-  const sources = () => {
+  const initialize = (signal=new AbortController().signal) => {
     if (!pending) {
-      pending = createDesktopCreationResourceSources({root,resourcesRoot,policyKeys:desktopCreationResourcePolicyKeys});
-      const attempt = pending;
-      void attempt.catch(() => { if (pending === attempt) pending = undefined; });
+      pending = createDesktopCreationResourceSources({root,resourcesRoot,policyKeys:desktopCreationResourcePolicyKeys,now,signal});
+      const attempt=pending;void attempt.catch(()=>{if(pending===attempt)pending=undefined;});
     }
     return pending;
   };
-  return Object.freeze({sources,
-    async observe(rawTask:TaskSessionV1,signal=new AbortController().signal,requestedStyle?:ResourceRevisionRef){
-      const task=snapshotResourceOwnerInput(rawTask,taskSessionSchema);signal.throwIfAborted();
+  const sources = () => pending ?? Promise.reject(Error("creation_resources_not_initialized"));
+  return Object.freeze({initialize,sources,
+    async directory(scope:import("@onepix/domain").ResourceScope,signal:AbortSignal){return readCreationResourceDirectory(await sources(),{actor:"agent",task_scope:scope,allow_global:true},signal);},
+    async validateBindings(task:TaskSessionV1,from:import("@onepix/domain").CreationDocumentV2,proposed:import("@onepix/domain").CreationDocumentV2,signal:AbortSignal){const snapshot=snapshotResourceOwnerInput(task,taskSessionSchema);return validateCreationResourceBindings(await sources(),snapshot,from,proposed,signal);},
+    async observe(rawTask:TaskSessionV1,signal=new AbortController().signal,requestedStyle?:ResourceRevisionRef,rawDocument?:import("@onepix/domain").CreationDocumentV2){
+      const task=snapshotResourceOwnerInput(rawTask,taskSessionSchema),document=rawDocument?snapshotResourceOwnerInput(rawDocument,creationDocumentSchema):undefined;signal.throwIfAborted();
       const selected=currentTaskComposition(task.agent_composition);if(!selected)throw Error("creation_resource_selection_unresolved");
       const host=await sources(),scope=task.project_id?{kind:"project" as const,project_id:task.project_id}:{kind:"global" as const};
       const access={actor:"agent" as const,task_scope:scope,allow_global:true};
       const resolver=new ResourceSelectionResolver({catalog:host.catalog,owners:host.repositories});
       const choices:CreationResourceSelectionIntent["choices"]=[];
       let rootChoice:CreationResourceSelectionIntent["choices"][number]|undefined;
-      const styleSelection=selected.source_selections.style;
+      const styleSelection=selected.source_selections.style??document?.style_selection;
       const neutral=(await host.inventory.headers()).find(header=>header.metadata.ref.kind==="style"&&header.metadata.ref.id==="onepix-neutral")?.metadata.ref;
       for(const kind of ["memory","style","skill","knowledge"] as const){
-        const refs=kind==="knowledge"?selected.source_selections.knowledge:kind==="skill"?selected.source_selections.skills:[];
-        const root=requestedStyle??(styleSelection?.preset===null?neutral:styleSelection?.preset);
+        const explicitRefs=kind==="knowledge"?selected.source_selections.knowledge:kind==="skill"?selected.source_selections.skills:[];
+        const refs=explicitRefs.length?explicitRefs:document?.resource_bindings.filter(binding=>binding.ref.kind===kind).map(binding=>binding.ref)??[];
+        const root=requestedStyle??document?.resource_bindings.find(binding=>binding.ref.kind==="style"&&!binding.target_shot_id)?.ref??(styleSelection?.preset===null?neutral:styleSelection?.preset);
         const rootRequest:import("@onepix/library-management").ResourceSelectionRequest=root?{kind:"exact",ref:root}:{kind:"default",resource_kind:kind,purpose:"creation"};
         const requests:import("@onepix/library-management").ResourceSelectionRequest[]=kind==="style"?[rootRequest,...(styleSelection?styleSelectionReferences(styleSelection).filter(ref=>!root||JSON.stringify(ref)!==JSON.stringify(root)).map(ref=>({kind:"exact" as const,ref})):[])]:refs.length?refs.map(ref=>({kind:"exact",ref})):[{kind:"default",resource_kind:kind,purpose:"creation"}];
         for(const request of requests){signal.throwIfAborted();const observation=unwrapResource(await resolver.observe(access,request));const choice={request,observation};choices.push(choice);if(kind==="style"&&request===rootRequest)rootChoice=choice;}
@@ -75,7 +79,7 @@ export function createDesktopCreationResourceAccess(options: DesktopCreationReso
         ...(admitted?{readiness:admitted.intent,readinessCommitted:admitted.adopted,prepareResource:async(ref:ResourceRevisionRef)=>{
           await admitted.check();
           const host=await sources();if(!host.inventory.isSystemId(ref.kind,ref.id))return;
-          if(ref.kind==="style"&&(!admitted.intent||!creationStyleBindingsFromIntent(admitted.intent).some(binding=>[binding.ref,...(binding.dependencies??[])].some(pin=>sameResourceRevision(pin,ref)))))throw Error("creation_style_preparation_pin_mismatch");
+          if(ref.kind==="style"&&!(boundary.purpose==="context"&&!currentTaskComposition(task.agent_composition)!.source_selections.style&&boundary.boundResources?.some(binding=>[binding.ref,...(binding.dependencies??[])].some(pin=>sameResourceRevision(pin,ref))))&&(!admitted.intent||!creationStyleBindingsFromIntent(admitted.intent).some(binding=>[binding.ref,...(binding.dependencies??[])].some(pin=>sameResourceRevision(pin,ref)))))throw Error("creation_style_preparation_pin_mismatch");
           await options.preparation![admitted.adopted&&boundary.purpose!=="selection"?"verify":"prepare"]({kind:"creator",task_session_id:task.task_session_id,owner:admitted.owner,metadata_digest:digest(task),ref},{actor:"agent",task_scope:task.project_id?{kind:"project",project_id:task.project_id}:{kind:"global"},allow_global:true},signal,admitted.check);
           await admitted.check();
           return ref.kind==="style";

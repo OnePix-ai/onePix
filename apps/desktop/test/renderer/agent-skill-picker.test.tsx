@@ -235,3 +235,13 @@ it("marks a listed selected revision unavailable when its deferred exact resolut
   await waitFor(() => expect(view.validity.at(-1)).toBe(false));
   expect(screen.getByRole("button", {name: /remove/i})).toBeTruthy();
 });
+it.each(["knowledge","skill","style"] as const)("builtin UI: ready %s uses exact source before any preview or trial",async kind=>{
+ const base=resourceDescriptor(`builtin.${kind}`,kind,`Builtin ${kind}`,0),ready={...base,origin:"system" as const,system_protected:true};
+ const broken={...ready,ref:{...ready.ref,id:`broken.${kind}`},name:"Broken",status:{...ready.status,effective_ref:null,validation:{...ready.status.validation,state:"failed" as const,issues:["Source mismatch"]}}};
+ const api=taskResourceApi([ready,broken]),changed=vi.fn();
+ render(<LocaleProvider settings={{get:async()=>({ui_language:"en-US"}),update:async value=>value}} systemLanguages={["en-US"]}><AgentSkillPicker resourceApi={api} target={{kind:"workspace"}} kind={kind} selected={[]} onChange={changed}/></LocaleProvider>);
+ fireEvent.click(await screen.findByRole("button",{name:kind==="knowledge"?"Add knowledge":kind==="skill"?"Add skill":"Render styles"}));
+ const choice=await screen.findByRole("checkbox",{name:new RegExp(`Builtin ${kind}`)});
+ expect((choice as HTMLInputElement).disabled).toBe(false);expect(screen.queryByRole("checkbox",{name:/Broken/})).toBeNull();
+ fireEvent.click(choice);expect(changed).toHaveBeenCalledWith([ready.ref]);
+});

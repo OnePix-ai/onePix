@@ -249,7 +249,7 @@ async function tempRoot(prefix: string): Promise<string> {
   const root = await mkdtemp(join(tmpdir(), prefix));
   roots.push(root);
   const onePixRoot = join(root, ".onepix");
-  await mkdir(join(onePixRoot, "runtime-v1"), { recursive: true });
+  await mkdir(onePixRoot, { recursive: true });
   return onePixRoot;
 }
 
@@ -273,7 +273,7 @@ async function mappingIds(userDataRoot: string): Promise<string[]> {
 }
 
 function dataRoot(root: string): string {
-  return join(root, "runtime-v1", "data");
+  return join(root, "data");
 }
 
 async function publicationArtifactFiles(root: string): Promise<string[]> {
@@ -397,24 +397,21 @@ describe("Utility workflow mapping filesystem policy", () => {
     await expect(mappingIds(root)).resolves.toEqual(["image-flux"]);
   });
 
-  it("ignores damaged old mappings and publishes only in the current runtime namespace", async () => {
-    const home = await tempRoot("onepix-mapping-old-isolation-");
-    const root = join(home, ".onepix");
-    await mkdir(root);
-    const oldPath = join(root, "data", "workflow-mappings.json");
-    await mkdir(join(root, "data"));
-    await writeFile(oldPath, "broken old mapping");
-    const { loadUtilityWorkflowCatalog, publishUtilityWorkflowMappings } = await import(
+  it("publishes to the flat data directory while preserving workspace media", async () => {
+    const root = await tempRoot("onepix-mapping-flat-");
+    const workspace = join(root, "data", "workspace");
+    await mkdir(workspace, { recursive: true });
+    const mediaPath = join(workspace, "result.mp4");
+    await writeFile(mediaPath, "original media");
+    const { publishUtilityWorkflowMappings } = await import(
       "../src/utility/provider/workflow-catalog.js"
     );
-    await expect(loadUtilityWorkflowCatalog({ onePixRoot: root, resourcesRoot }))
-      .resolves.toMatchObject({ runningHubMappings: [] });
     const mapping = await currentMapping();
     await publishUtilityWorkflowMappings(root, [mapping]);
     await expect(mappingIds(root)).resolves.toEqual(["image-flux"]);
-    await expect(readFile(join(root, "runtime-v1", "data", "workflow-mappings.json"), "utf8"))
+    await expect(readFile(join(root, "data", "workflow-mappings.json"), "utf8"))
       .resolves.toContain('"image-flux"');
-    await expect(readFile(oldPath, "utf8")).resolves.toBe("broken old mapping");
+    await expect(readFile(mediaPath, "utf8")).resolves.toBe("original media");
   });
 
   it("publishes a valid mapping atomically without leaving temporary files", async () => {

@@ -222,7 +222,7 @@ export async function createStandardRealMediaOwnerFixture(options: StandardRealM
     return result;
   } };
   const ids = createStandardRealMediaFixtureIds(layout.tasksRoot);
-  const sourceOwners = await createDesktopCreationResourceSources({ root: layout.agentRoot,
+  const sourceOwners = await createDesktopCreationResourceSources({now:()=>"2026-10-21T00:00:00Z",signal:new AbortController().signal, root: layout.agentRoot,
     resourcesRoot: options.resourcesRoot, policyKeys: desktopCreationResourcePolicyKeys });
   options.initializationSignal?.throwIfAborted();
   const styles = new DesktopSystemStylePreparation({ root: layout.agentRoot, tasksRoot: layout.tasksRoot,

@@ -68,7 +68,7 @@ export interface CreationTaskSessionPlannerPort extends Omit<TaskSessionPlannerP
   recoverGenerate(request: ipc.TaskSessionGenerateHostRequestV1, signal: AbortSignal | undefined, origin: PlanningGenerateOrigin): Promise<Awaited<ReturnType<TaskSessionPlannerPort["plan"]>>>;
 }
 export interface CreationTaskSessionServiceDependencies {
-  ownership?:Pick<NativeExecutionOwnership,"withSession"|"withSessionControl"|"currentSignal"|"untilAccepted"|"joinSession">;
+  ownership?:Pick<NativeExecutionOwnership,"withSession"|"withSessionControl"|"withTaskControl"|"currentSignal"|"untilAccepted"|"joinSession">;
   entry: DesktopCreationEntry;
   preview?: (id: TaskSessionId, artifact: import("@onepix/domain").ArtifactRef, documentRevision: number) => Promise<import("@onepix/domain").PreviewRef>;
   metadata: TaskSessionStore;
@@ -791,7 +791,7 @@ export class CreationTaskSessionService {
           task_session_id:request.task_session_id,scope:state.session.scope,...(state.session.project_id?{project_id:state.session.project_id}:{}),
           kind:metadata.kind,display_title:metadata.display_title,output_policy:metadata.output_policy,
           agent_composition:request.agent_composition,initial_message:request.message,document:state.document,
-          local_tool_policy:creationAssetPolicy(original.local_tool_policy??defaultCreationLocalToolPolicy,request.creation_authorization),
+          ...(original.local_tool_policy?{local_tool_policy:creationAssetPolicy(original.local_tool_policy,request.creation_authorization)}:{}),
           creation_authorization:request.creation_authorization,
           ...(request.research_authorization ? {research_authorization:request.research_authorization} : {}),
           execution_policy:policy.mode==="direct"?{schema_version:1 as const,mode:"direct" as const,submitted_input_revision:state.document.revision}:policy.mode==="plan_review"?{schema_version:1 as const,mode:"plan_review" as const,approved_plan_revision:null}:{schema_version:1 as const,...policy},
@@ -1027,6 +1027,18 @@ export class CreationTaskSessionService {
   async get(raw: ipc.TaskSessionGetRequestV1, signal?: AbortSignal): Promise<ipc.TaskSessionDetailViewV1> {
     return this.readDetail(raw, signal, "read");
   }
+  private async readCurrentQuality(id: TaskSessionId, taskId: TaskId, signal: AbortSignal) {
+    const quality = this.dependencies.entry.dependencies.quality;
+    if (!quality) return undefined;
+    const read = (active: AbortSignal) => quality.current(id, active);
+    const ownership = this.dependencies.ownership;
+    // A list refresh has no producer lifetime. Retain the exact session and
+    // output task while authenticating its saved publication, including reads
+    // during an existing local generation. All original proof checks still run.
+    return ownership
+      ? ownership.withSessionControl(id, signal, active => ownership.withTaskControl(taskId, active, read))
+      : read(signal);
+  }
   private async readDetail(raw: ipc.TaskSessionGetRequestV1, signal: AbortSignal | undefined, mode: "read" | "publish" | "snapshot"): Promise<ipc.TaskSessionDetailViewV1> {
     const request = ipc.taskSessionGetRequestSchema.parse(raw);
     signal?.throwIfAborted();
@@ -1061,7 +1073,7 @@ export class CreationTaskSessionService {
     // A terminal status remains readable when a prior live-only phase preview
     // cannot be offered. Explicit preview requests above still authenticate it.
     const unavailableQuality=unavailablePhase&&state?.current_quality?.output.task_id===phaseProof?.task_id;
-    const verifiedQuality=state?.current_quality&&!unavailableQuality?await this.dependencies.entry.dependencies.quality?.current(request.task_session_id,signal??new AbortController().signal):undefined;
+    const verifiedQuality=state?.current_quality&&!unavailableQuality?await this.readCurrentQuality(request.task_session_id,state.current_quality.output.task_id,signal??new AbortController().signal):undefined;
     const phasePreview=state?.production_phase?.preview;
     const verifiedPhasePreview=!unavailablePhase&&state&&phasePreview&&await this.dependencies.entry.dependencies.phasePreview?.(request.task_session_id,state.document.revision,phasePreview,signal??new AbortController().signal)?phasePreview:undefined;
     const events = await this.events(request.task_session_id);
@@ -1329,7 +1341,13 @@ export class CreationTaskSessionService {
     if (current.revision !== request.expected_revision) throw conflict();
     const state = await this.dependencies.entry.sessions.get(request.task_session_id);
     if (state?.operations.some(op => ["prepared", "dispatched", "running", "unknown"].includes(op.status))) throw Error("creation_operation_active");
-    for (const taskId of current.run_task_ids) await this.dependencies.histories?.delete(taskId, signal ?? new AbortController().signal);
+    for (const taskId of current.run_task_ids) {
+      signal?.throwIfAborted();
+      // Failed predispatch attempts and already removed histories may have no
+      // saved run. Remove their session references without deleting partial files.
+      if (!(await this.dependencies.entry.dependencies.tasks.loadRun(taskId))) continue;
+      await this.dependencies.histories?.delete(taskId, signal ?? new AbortController().signal);
+    }
     if (!(await this.dependencies.metadata.remove(current.task_session_id, current.revision))) throw conflict();
     return {
       removed: true,

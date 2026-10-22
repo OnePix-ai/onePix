@@ -15,7 +15,7 @@ it("imports immutable UTF-8 source with truthful provenance and durable replay t
   const {createDesktopCreationResourceSources}=await import("../../src/utility/resources/sources.js");
   const {importKnowledgeFile}=await import("../../src/utility/resources/task-selection.js");
   const {unwrapResource}=await import("@onepix/application");
-  const host=await createDesktopCreationResourceSources({root,resourcesRoot:resolve("resources"),policyKeys:{knowledge:"1".repeat(64),style:"2".repeat(64),skill:"3".repeat(64)}});
+  const host=await createDesktopCreationResourceSources({now:()=>"2026-10-21T00:00:00Z",signal:new AbortController().signal,root,resourcesRoot:resolve("resources"),policyKeys:{knowledge:"1".repeat(64),style:"2".repeat(64),skill:"3".repeat(64)}});
   const context={actor:"user" as const,task_scope:{kind:"global" as const},allow_global:true,operation_id:"resource_operation_import_test",timestamp:"2026-09-12T00:00:00Z"};
   const source={display_name:"事实.md",base64:Buffer.from("# Facts\n真实内容🙂").toString("base64")};
   const request={host,context,source,check:async()=>{},signal:new AbortController().signal};

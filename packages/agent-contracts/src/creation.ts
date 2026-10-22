@@ -5,7 +5,7 @@ import { creationResourceContextIssuesSchema } from "./creation-port.js";
 import {
   templateBundleRefSchema,
   memoryMessageEvidenceSchema,
-  resourceChangesPageSchema,
+  resourceChangesPageSchema, resourceCatalogPageSchema,
   artifactRefSchema,
   creationArtifactRevisionRefSchema,
   creationSourceLinkViewSchema, creationDocumentSchema,
@@ -87,6 +87,7 @@ export const creationExecutionInputsSchema = z.object({
   provider_snapshot:z.object({id:providerSnapshotIdSchema,digest:z.string().regex(/^[a-f0-9]{64}$/u)}).strict(),
   capability_catalog:agentCapabilityCatalogSchema,
   capability_defaults:agentExecutionModelSelectionsSchema,
+  resource_directory:resourceCatalogPageSchema.refine(page=>page.items.length<=16,"Resource directory exceeds 16 items").optional(),
   authoring_recipes:z.array(creationAuthoringRecipeSchema).max(8).optional(),
   standard_template:templateBundleRefSchema.optional(),
   standard_template_issue:z.literal("kernel_template_unavailable").optional(),

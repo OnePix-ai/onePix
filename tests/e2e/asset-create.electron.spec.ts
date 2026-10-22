@@ -101,7 +101,7 @@ async function capabilityOperationCount(
 ): Promise<number> {
   try {
     const text = await readFile(
-      join(profilePath, "home", ".onepix", "runtime-v1", "cache", "standard-pipeline-fixture-capability-audit.jsonl"),
+      join(profilePath, "home", ".onepix", "cache", "standard-pipeline-fixture-capability-audit.jsonl"),
       "utf8",
     );
     return text.trim().split("\n").filter((line) =>
@@ -380,7 +380,7 @@ test("runs Asset Create happy, cancel, and interrupted resume paths offline", as
     )).toBe(1);
 
     const auditText = await readFile(
-      join(profilePath, "home", ".onepix", "runtime-v1", "cache", "standard-pipeline-fixture-capability-audit.jsonl"),
+      join(profilePath, "home", ".onepix", "cache", "standard-pipeline-fixture-capability-audit.jsonl"),
       "utf8",
     );
     const audit = auditText.trim().split("\n").map(
@@ -399,7 +399,6 @@ test("runs Asset Create happy, cancel, and interrupted resume paths offline", as
         profilePath,
         "home",
         ".onepix",
-        "runtime-v1",
         "data",
         "tasks",
         snapshot.taskStarts[0]!.taskId,

@@ -12,7 +12,7 @@ const resourceContextIssues = (["memory", "style", "skill", "knowledge"] as cons
   `${kind}:stage_not_applicable:default omitted at this stage; use resources.get-default with purpose creation to inspect` as const,
 ]);
 export const creationResourceContextIssuesSchema = z.array(z.enum([...resourceContextIssues,"style:preparation_pending:original rendering readiness is unavailable; ordinary maintenance may continue","skill:default_capability_unavailable:actual task grants or exact dependencies are unavailable",
- "skill:default_protocol_unavailable:effect examples require exact controlled inputs","skill:method_deferred:method adoption requires authenticated creator runtime"])).max(4);
+ "skill:execution_unavailable:method guidance is readable; actual actions require current task grants","skill:default_protocol_unavailable:effect examples require exact controlled inputs","skill:method_deferred:method adoption requires authenticated creator runtime"])).max(4);
 export type CreationResourceContextIssue = z.infer<typeof creationResourceContextIssuesSchema>[number];
 const sourceRangeKey = ({ ref, source, offset, next_offset, total_bytes }: CreationResourceSourceProof) => JSON.stringify([ref, source, offset, next_offset ?? total_bytes]);
 export const creationAppliedResourceProofsSchema = (maximum: 32 | 128) => z.array(creationAppliedResourceProofSchema).max(maximum).refine(values => new Set(values.map(sourceRangeKey)).size === values.length, "Duplicate exact source range");

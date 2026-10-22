@@ -1,4 +1,4 @@
-import { chmod, lstat, mkdir, mkdtemp, readFile, readlink, realpath, symlink, writeFile } from "node:fs/promises";
+import { chmod, lstat, mkdir, mkdtemp, readFile, readdir, readlink, realpath, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -20,22 +20,23 @@ async function temporaryHome(): Promise<string> {
 }
 
 describe("prepareOnePixUserDataLayout", () => {
-  it("starts with current state without reading or rewriting obsolete records and media", async () => {
+  it("uses the flat layout without overwriting configuration, task records or media", async () => {
     const home = await temporaryHome();
-    const oldRoot = join(home, ".onepix");
-    await mkdir(join(oldRoot, "config"), { recursive: true });
-    await mkdir(join(oldRoot, "data", "agent"), { recursive: true });
-    await mkdir(join(oldRoot, "data", "tasks", "old-task"), { recursive: true });
+    const root = join(home, ".onepix");
+    await mkdir(join(root, "config"), { recursive: true });
+    await mkdir(join(root, "data", "agent"), { recursive: true });
+    await mkdir(join(root, "data", "tasks", "task_saved"), { recursive: true });
     const originals = [
-      [join(oldRoot, "config", "providers.json"), "obsolete broken settings"],
-      [join(oldRoot, "data", "agent", "old-state.json"), "obsolete broken task"],
-      [join(oldRoot, "data", "tasks", "old-task", "result.mp4"), "original media"],
+      [join(root, "config", "settings.json"), '{"theme":"dark"}'],
+      [join(root, "data", "agent", "saved-state.json"), '{"schema_version":1}'],
+      [join(root, "data", "tasks", "task_saved", "result.mp4"), "original media"],
     ] as const;
     for (const [path, bytes] of originals) await writeFile(path, bytes);
     const layout = await prepareOnePixUserDataLayout(home);
-    expect(layout.providersFile).toBe(join(oldRoot, "runtime-v1", "config", "providers.json"));
-    expect(layout.agentRoot).toBe(join(oldRoot, "runtime-v1", "data", "agent"));
-    expect(layout.tasksRoot).toBe(join(oldRoot, "runtime-v1", "data", "tasks"));
+    expect(layout.providersFile).toBe(join(root, "config", "providers.json"));
+    expect(layout.agentRoot).toBe(join(root, "data", "agent"));
+    expect(layout.tasksRoot).toBe(join(root, "data", "tasks"));
+    expect((await readdir(root)).sort()).toEqual(["cache", "config", "data"]);
     for (const [path, bytes] of originals) expect(await readFile(path, "utf8")).toBe(bytes);
     await expect(readFile(layout.providersFile)).rejects.toMatchObject({ code: "ENOENT" });
   });

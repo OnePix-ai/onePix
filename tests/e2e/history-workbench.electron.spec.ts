@@ -114,11 +114,11 @@ test.skip("runs the legacy History Workbench offline without leaking native path
   await mkdir(profilePath, { recursive: true });
   await mkdir(exportRoot, { recursive: true });
   await mkdir(saveRoot, { recursive: true });
-  await mkdir(join(profilePath, "home", ".onepix", "runtime-v1", "data", "tasks"), {
+  await mkdir(join(profilePath, "home", ".onepix", "data", "tasks"), {
     recursive: true,
   });
   await prepareLegacySource(sourceRoot);
-  await seedCurrentHistoryFixture(join(profilePath, "home", ".onepix", "runtime-v1", "data", "tasks"), sourceRoot);
+  await seedCurrentHistoryFixture(join(profilePath, "home", ".onepix", "data", "tasks"), sourceRoot);
   const finalBytes = await readFile(join(sourceRoot, "final.mp4"));
   let electronApp: ElectronApplication | undefined;
 

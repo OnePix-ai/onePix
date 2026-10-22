@@ -50,7 +50,7 @@ it("reads exact packaged Style and Skill revisions from creator sources", async 
   const { MemoryResourceOwner } = await import("@onepix/library-management");
   const root = await mkdtemp(join(activeRoot, "onepix-settings-style-skill-read-"));
   try {
-    const host = await createDesktopCreationResourceSources({ root, resourcesRoot: resolve("resources"), policyKeys: { knowledge: "1".repeat(64), style: "2".repeat(64), skill: "3".repeat(64) } });
+    const host = await createDesktopCreationResourceSources({now:()=>"2026-10-21T00:00:00Z",signal:new AbortController().signal, root, resourcesRoot: resolve("resources"), policyKeys: { knowledge: "1".repeat(64), style: "2".repeat(64), skill: "3".repeat(64) } });
     const memory = new MemoryResourceOwner({ ...host.ownerDependencies.memory, evidence: { resolve: async () => undefined }, publications: host.repositories.memory });
     const context = { actor: "user" as const, task_scope: { kind: "global" as const }, allow_global: true, operation_id: "resource_operation_settings_exact_read", timestamp: "2026-09-12T00:00:00Z" };
     const headers = await host.inventory.headers();
@@ -79,7 +79,7 @@ it("commits custom Style and Skill candidates through their shared typed owners"
   const { source } = await import("../../../../packages/resources/test/style-profile-fixture.js");
   const root = await mkdtemp(join(activeRoot, "onepix-settings-style-skill-save-"));
   try {
-    const host = await createDesktopCreationResourceSources({ root, resourcesRoot: resolve("resources"), policyKeys: { knowledge: "1".repeat(64), style: "2".repeat(64), skill: "3".repeat(64) } });
+    const host = await createDesktopCreationResourceSources({now:()=>"2026-10-21T00:00:00Z",signal:new AbortController().signal, root, resourcesRoot: resolve("resources"), policyKeys: { knowledge: "1".repeat(64), style: "2".repeat(64), skill: "3".repeat(64) } });
     const memory = new MemoryResourceOwner({ ...host.ownerDependencies.memory, evidence: { resolve: async () => undefined }, publications: host.repositories.memory });
     const skill = new SkillResourceOwner({ ...host.ownerDependencies.skill, files: host.files, bytesDigest: host.bytesDigest, runtime: { snapshot: async () => { throw Error("save must not run Skill evaluation"); } } });
     const style = new StyleResourceOwner({ ...host.ownerDependencies.style, files: host.files, bytesDigest: host.bytesDigest, validation: { validate: async () => { throw Error("save must not claim preview readiness"); } } });
@@ -115,7 +115,7 @@ it("reads and durably cancels only an originally admitted human Style preview ef
   const { source } = await import("../../../../packages/resources/test/style-profile-fixture.js");
   const root = await realpath(await mkdtemp(join(activeRoot, "onepix-settings-style-cancel-")));
   try {
-    const host=await createDesktopCreationResourceSources({root,resourcesRoot:resolve("resources"),policyKeys:{knowledge:"1".repeat(64),style:"2".repeat(64),skill:"3".repeat(64)}});
+    const host=await createDesktopCreationResourceSources({now:()=>"2026-10-21T00:00:00Z",signal:new AbortController().signal,root,resourcesRoot:resolve("resources"),policyKeys:{knowledge:"1".repeat(64),style:"2".repeat(64),skill:"3".repeat(64)}});
     const memory=new MemoryResourceOwner({...host.ownerDependencies.memory,evidence:{resolve:async()=>undefined},publications:host.repositories.memory});
     const style=new StyleResourceOwner({...host.ownerDependencies.style,files:host.files,bytesDigest:host.bytesDigest,validation:{validate:async()=>({state:"passed",issues:[]})},projections:{reconcile:async(_ctx,content)=>({status:"ok",value:{ref:content.metadata.ref,state:"pending",issues:["Rendering continues"]}})}});
     const scope={kind:"global" as const},identity={kind:"style" as const,id:"style.cancel",scope},context=(id:string)=>({actor:"user" as const,task_scope:scope,allow_global:true,operation_id:`resource_operation_${id}`,timestamp:"2026-09-27T00:00:00Z"});
@@ -132,7 +132,7 @@ it("reads and durably cancels only an originally admitted human Style preview ef
     expect(await executeSettingsResource({...input,action:{kind:"effect_status",resource_kind:"style",effect_operation_id:effect.operation_id}})).toMatchObject({kind:"effect_status",phase:"admitted",cancelled:false});
     expect(await executeSettingsResource({...input,action:{kind:"cancel_effect",resource_kind:"style",effect_operation_id:effect.operation_id}})).toMatchObject({kind:"effect_status",cancelled:true});
     expect((await new FileSettingsEffectControl(root).read(effect.operation_id))?.cancelled).toBe(true);
-    const reopened=await createDesktopCreationResourceSources({root,resourcesRoot:resolve("resources"),policyKeys:{knowledge:"1".repeat(64),style:"2".repeat(64),skill:"3".repeat(64)}});
+    const reopened=await createDesktopCreationResourceSources({now:()=>"2026-10-21T00:00:00Z",signal:new AbortController().signal,root,resourcesRoot:resolve("resources"),policyKeys:{knowledge:"1".repeat(64),style:"2".repeat(64),skill:"3".repeat(64)}});
     expect(await executeSettingsResource({...input,host:reopened,effectControl:new FileSettingsEffectControl(root),action:{kind:"effect_for_resource",identity}})).toMatchObject({kind:"effect_status",effect_operation_id:effect.operation_id,cancelled:true});
     expect(await executeSettingsResource({...input,host:reopened,effectControl:new FileSettingsEffectControl(root),action:{kind:"effect_for_resource",identity:{...identity,id:"style.other"}}})).toEqual({kind:"effect_absent"});
     const render=vi.fn(async(_ctx:typeof effect,content:typeof validated.content)=>({status:"ok" as const,value:{ref:content.metadata.ref,state:"failed" as const,issues:["Renderer unavailable"]}}));
@@ -176,7 +176,7 @@ it("publishes real human memory and authored knowledge into creator sources whil
   const { unwrapResource } = await import("@onepix/application");
   const root = await mkdtemp(join(activeRoot, "onepix-settings-"));
   try {
-    const host = await createDesktopCreationResourceSources({ root, resourcesRoot: resolve("resources"), policyKeys: { knowledge: "1".repeat(64), style: "2".repeat(64), skill: "3".repeat(64) } });
+    const host = await createDesktopCreationResourceSources({now:()=>"2026-10-21T00:00:00Z",signal:new AbortController().signal, root, resourcesRoot: resolve("resources"), policyKeys: { knowledge: "1".repeat(64), style: "2".repeat(64), skill: "3".repeat(64) } });
     const memory = new MemoryResourceOwner({ ...host.ownerDependencies.memory, evidence: { resolve: async () => undefined }, publications: host.repositories.memory });
     const context = { actor: "user" as const, task_scope: { kind: "global" as const }, allow_global: true, operation_id: "resource_operation_settings_human", timestamp: "2026-09-12T00:00:00Z" };
     const fields = { name: "Preference", summary: "", applicability: { stages: [], tags: [], languages: [], condition: "" } };
@@ -247,7 +247,7 @@ it("preserves imported document provenance on rename and records exact prior-sou
  const {createDesktopCreationResourceSources}=await import("../../src/utility/resources/sources.js"),{importKnowledgeFile}=await import("../../src/utility/resources/task-selection.js"),{executeSettingsResource}=await import("../../src/utility/resources/settings-service.js");
  const {MemoryResourceOwner}=await import("@onepix/library-management"),{unwrapResource}=await import("@onepix/application");const root=await mkdtemp(join(activeRoot,"onepix-settings-rename-"));
  try{
-  const host=await createDesktopCreationResourceSources({root,resourcesRoot:resolve("resources"),policyKeys:{knowledge:"1".repeat(64),style:"2".repeat(64),skill:"3".repeat(64)}});
+  const host=await createDesktopCreationResourceSources({now:()=>"2026-10-21T00:00:00Z",signal:new AbortController().signal,root,resourcesRoot:resolve("resources"),policyKeys:{knowledge:"1".repeat(64),style:"2".repeat(64),skill:"3".repeat(64)}});
   const context={actor:"user" as const,task_scope:{kind:"global" as const},allow_global:true,operation_id:"resource_operation_rename_import",timestamp:"2026-09-12T00:00:00Z"};
   const memory=new MemoryResourceOwner({...host.ownerDependencies.memory,evidence:{resolve:async()=>undefined},publications:host.repositories.memory});
   const imported=await importKnowledgeFile({host,context,source:{display_name:"Original.md",base64:Buffer.from("# Imported\nOriginal source text").toString("base64")},check:async()=>{},signal:new AbortController().signal});
@@ -287,7 +287,7 @@ it("keeps a saved Skill detail readable when its retained original trial task is
  const {MemoryResourceOwner}=await import("@onepix/library-management");
  const root=await mkdtemp(join(activeRoot,"skill-detail-missing-history-"));
  try{
-  const host=await createDesktopCreationResourceSources({root,resourcesRoot:resolve("resources"),policyKeys:{knowledge:"1".repeat(64),style:"2".repeat(64),skill:"3".repeat(64)}});
+  const host=await createDesktopCreationResourceSources({now:()=>"2026-10-21T00:00:00Z",signal:new AbortController().signal,root,resourcesRoot:resolve("resources"),policyKeys:{knowledge:"1".repeat(64),style:"2".repeat(64),skill:"3".repeat(64)}});
   const candidate=(await host.inventory.headers()).find(header=>header.metadata.ref.kind==="skill"&&header.metadata.ref.id==="web-research")!.metadata.ref;
   const trial={schema_version:1,trial_id:"trial_"+"a".repeat(32),admission_operation_id:"resource_operation_retained_trial",task_session_id:"task_session_"+"b".repeat(26),original_owner_digest:"1".repeat(64),continuation_id:"missing-original",action_event_id:"original-trial-action",action_operation_id:"original-trial-operation",document_revision:0,candidate_state_revision:0,scope:{kind:"global" as const},candidate_ref:candidate,bundle_digest:"2".repeat(64),examples_digest:"3".repeat(64),dependency_digest:"4".repeat(64),policy_digest:"5".repeat(64),model_digest:"6".repeat(64),availability_digest:"7".repeat(64),page_digest:"8".repeat(64),admitted_at:"2026-09-09T00:00:00Z",deadline_at:"2026-09-09T00:05:00Z"};
   const admitted=await new FileSkillEvaluationTrialStore(root).admit(trial);
@@ -320,7 +320,7 @@ it("upgrades a custom preserved Style through the existing settings owner withou
  const {createDesktopCreationResourceSources}=await import("../../src/utility/resources/sources.js"),{executeSettingsResource}=await import("../../src/utility/resources/settings-service.js");
  const {StyleResourceOwner}=await import("@onepix/library-management"),{unwrapResource}=await import("@onepix/application"),{source}=await import("../../../../packages/resources/test/style-profile-fixture.js");
  const root=await mkdtemp(join(activeRoot,"style-upgrade-"));await retainRoot(root);
- const host=await createDesktopCreationResourceSources({root,resourcesRoot:resolve("resources"),policyKeys:{knowledge:"a".repeat(64),style:"b".repeat(64),skill:"c".repeat(64)}});
+ const host=await createDesktopCreationResourceSources({now:()=>"2026-10-21T00:00:00Z",signal:new AbortController().signal,root,resourcesRoot:resolve("resources"),policyKeys:{knowledge:"a".repeat(64),style:"b".repeat(64),skill:"c".repeat(64)}});
  const context={actor:"user" as const,task_scope:{kind:"global" as const},allow_global:true,operation_id:"resource_operation_settings_upgrade_seed",timestamp:"2026-10-16T00:00:00Z"};
  let previews=0;
  const style=new StyleResourceOwner({...host.ownerDependencies.style,files:host.files,bytesDigest:host.bytesDigest,validation:{validate:async()=>({state:"passed",issues:[]})},projections:{reconcile:async()=>{previews++;throw Error("Upgrade source validation cannot spend preview budget");}}});

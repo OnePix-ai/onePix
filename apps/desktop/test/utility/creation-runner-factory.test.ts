@@ -631,7 +631,7 @@ it("routes the real creator through the production full resource consumer withou
   const {FfmpegRuntimeResolver}=await import("@onepix/media/node");
   const {mkdir,realpath}=await import("node:fs/promises");
   const tasksRoot=join(f.root,"tasks"),planes=join(f.root,"planes");await mkdir(planes);
-  const sources=await createDesktopCreationResourceSources({root:f.root,resourcesRoot:resolve("resources"),policyKeys:desktopCreationResourcePolicyKeys});
+  const sources=await createDesktopCreationResourceSources({now:()=>"2026-10-21T00:00:00Z",signal:new AbortController().signal,root:f.root,resourcesRoot:resolve("resources"),policyKeys:desktopCreationResourcePolicyKeys});
   const preference = new MemoryResourceOwner({ ...sources.ownerDependencies.memory, publications: sources.repositories.memory, evidence: { resolve: async () => undefined } });
   let contextSequence=0;
   const context=()=>({actor:"user" as const,task_scope:{kind:"global" as const},allow_global:true,operation_id:`resource_operation_context_seed_${++contextSequence}`,timestamp:f.clock.now().toISOString()});
@@ -847,7 +847,7 @@ it.each(["native-read","passed-history","passed-history-explicit","pending-histo
     await mkdir(join(globalRoot,"source"));await writeFile(join(globalRoot,"source/brief.txt"),"User source unchanged");await authority.updateGrant(f.id,0,["source"],false);
    }
    if(scenario==="protected"){await mkdir(join(globalRoot,`${workspace.output_prefix}/media`),{recursive:true});await writeFile(join(globalRoot,`${workspace.output_prefix}/media/existing.txt`),"Protected media unchanged");}
-   const sources=await createDesktopCreationResourceSources({root,resourcesRoot:resolve("resources"),policyKeys:desktopCreationResourcePolicyKeys});
+   const sources=await createDesktopCreationResourceSources({now:()=>"2026-10-21T00:00:00Z",signal:new AbortController().signal,root,resourcesRoot:resolve("resources"),policyKeys:desktopCreationResourcePolicyKeys});
    const identity={kind:"skill" as const,id:"workspace.trial",scope:{kind:"global" as const}};
    const body={schema_version:1 as const,manifest:{schema_version:2 as const,id:identity.id,version:"1.0.0",description:"Write a task-owned note",capabilities:["text","authoring.workspace"],dependencies:{commands:[{id:"workspace.write",version:"1.0.0"},{id:"workspace.read",version:"1.0.0"}],skills:[]},permissions:{browser:false,scripts:false,credential_slots:[],network_hosts:[],workspace_prefixes:[]},effect_requirements:{schema_version:1 as const,workspace:{read_operations:["read" as const],write_operations:["write" as const],write_scope:"trial-output" as const}},execution:{worker_role:"editor",max_turns:8,max_retries:0,completion_artifact_kinds:["text"]}},markdown:"---\nname: workspace.trial\ndescription: Write a task-owned note\n---\nWrite a note and read it back.",files:[],resource_dependencies:[],examples:[{id:"note",input:"Write the exact note",execution:{kind:"effect" as const,schema_version:1 as const,checks:[{id:"output",kind:"workspace" as const,operation:scenario==="native-read"?"read" as const:"write" as const,path:"note.txt",readback:scenario!=="native-read",controlled_input:{schema_version:1 as const,literals:scenario==="native-read"?{schema_version:1,operation:"read",offset:0,length:262144}:{schema_version:1,operation:"write",text:"Original method proof",expected_sha256:null},references:[{field:"root_id" as const,source:"workspace_root" as const},{field:"path" as const,source:"trial_path" as const,path:"note.txt"}]}}]},criteria:[{id:"output",instruction:"The written note exists with the original exact digest.",assessment:"deterministic" as const}]}]};
    if(scenario==="oversized"||scenario==="oversized-unknown"){
@@ -1040,7 +1040,7 @@ it.each(["grant-drift","expired"] as const)("refuses a saved workspace trial whe
  const f=await localFixture({policy:defaultCreationLocalToolPolicy});
  try{
   const root=await realpath(f.root),tasksRoot=join(root,"tasks"),planes=join(root,"planes");await mkdir(planes);
-  const sources=await createDesktopCreationResourceSources({root,resourcesRoot:resolve("resources"),policyKeys:desktopCreationResourcePolicyKeys});
+  const sources=await createDesktopCreationResourceSources({now:()=>"2026-10-21T00:00:00Z",signal:new AbortController().signal,root,resourcesRoot:resolve("resources"),policyKeys:desktopCreationResourcePolicyKeys});
   const identity={kind:"skill" as const,id:"workspace.drift",scope:{kind:"global" as const}};
   const body={schema_version:1 as const,manifest:{schema_version:2 as const,id:identity.id,version:"1.0.0",description:"Write a trial note",capabilities:["text","authoring.workspace"],dependencies:{commands:[{id:"workspace.write",version:"1.0.0"}],skills:[]},permissions:{browser:false,scripts:false,credential_slots:[],network_hosts:[],workspace_prefixes:[]},effect_requirements:{schema_version:1 as const,workspace:{read_operations:[],write_operations:["write" as const],write_scope:"trial-output" as const}},execution:{worker_role:"editor",max_turns:2,max_retries:0,completion_artifact_kinds:["text"]}},markdown:"---\nname: workspace.drift\ndescription: Write a trial note\n---\nUse only original task output.",files:[],resource_dependencies:[],examples:[{id:"note",input:"Write a note",execution:{kind:"effect" as const,schema_version:1 as const,checks:[{id:"note",kind:"workspace" as const,operation:"write" as const,path:"note.txt",readback:false,controlled_input:{schema_version:1 as const,literals:{schema_version:1,operation:"write",text:"Original method proof",expected_sha256:null},references:[{field:"root_id" as const,source:"workspace_root" as const},{field:"path" as const,source:"trial_path" as const,path:"note.txt"}]}}]},criteria:[{id:"note",instruction:"Original host receipt exists",assessment:"deterministic" as const}]}]};
   const seed=new SkillResourceOwner({...sources.ownerDependencies.skill,files:sources.files,bytesDigest:sources.bytesDigest,runtime:{snapshot:async()=>{throw Error("No seed validation");}}});
@@ -1326,7 +1326,7 @@ it.each(["deterministic","semantic","semantic-reuse","semantic-budget","semantic
    researchTrace.install(CreationAuxiliaryModelCalls.prototype,"lookup","auxiliary.lookup");
   }
   const root=await realpath(f.root),tasksRoot=join(root,"tasks"),planes=join(root,"planes");await mkdir(planes);
-  const sources=await createDesktopCreationResourceSources({root,resourcesRoot:resolve("resources"),policyKeys:desktopCreationResourcePolicyKeys});
+  const sources=await createDesktopCreationResourceSources({now:()=>"2026-10-21T00:00:00Z",signal:new AbortController().signal,root,resourcesRoot:resolve("resources"),policyKeys:desktopCreationResourcePolicyKeys});
   if(researchTrace.enabled){
    researchTrace.install(sources.ownerDependencies.skill.admissions,"readOriginal","source.admissions.readOriginal");
    researchTrace.install(sources.ownerDependencies.skill.repository,"lookupOperation","source.repository.lookupOperation");
@@ -1435,7 +1435,7 @@ it.each(["normal","raw-recovery"] as const)("proves the protected web-research m
  const track=async<T,>(original:Promise<T>)=>{originals.add(original);try{return await original;}finally{originals.delete(original);}};
  try{
   const root=await realpath(f.root),tasksRoot=join(root,"tasks"),planes=join(root,"planes");await mkdir(planes);
-  const sources=await createDesktopCreationResourceSources({root,resourcesRoot:resolve("resources"),policyKeys:desktopCreationResourcePolicyKeys});
+  const sources=await createDesktopCreationResourceSources({now:()=>"2026-10-21T00:00:00Z",signal:new AbortController().signal,root,resourcesRoot:resolve("resources"),policyKeys:desktopCreationResourcePolicyKeys});
   const identity={kind:"skill" as const,id:"web-research",scope:{kind:"global" as const}};
   const before=unwrapResource(await sources.repositories.skill.get({actor:"agent",task_scope:{kind:"global"},allow_global:true},identity))!;
   const ref=before.state.ref,store=new FileCreationResearchStore(root,f.clock),authority=new CreatorResearchAuthority(root);
@@ -1495,16 +1495,16 @@ it.each(["normal","raw-recovery"] as const)("proves the protected web-research m
   expect(later[0]?.payload.type==="model.request"?later[0].payload.applied_resources:[]).toContainEqual(expect.objectContaining({ref,source:{kind:"skill_file",path:"SKILL.md"}}));
   expect(later[0]?.payload.type==="model.request"?later[0].payload.applied_resources.some(page=>page.trial_id!==undefined):true).toBe(false);
   const newId=`task_session_${"n".repeat(26)}`,newDocument={...(await f.entry.sessions.get(f.id))!.document,id:"later-no-research-work"};
-  await f.entry.controller.create({operation_id:"new_original_without_research_grant",task_session_id:newId,kind:"agent",display_title:"No research grant",output_policy:"global",scope:"global",document:newDocument,execution_policy:{schema_version:1,mode:"interactive"},resource_catalog_revision:0,resources:[],models:[],budget:{max_calls:1,max_cost_microunits:0},local_tool_policy:defaultCreationLocalToolPolicy});
+  await f.entry.controller.create({operation_id:"new_original_without_research_grant",task_session_id:newId,kind:"agent",display_title:"No research grant",output_policy:"global",scope:"global",document:newDocument,execution_policy:{schema_version:1,mode:"interactive"},resource_catalog_revision:0,resources:[],models:[],budget:{max_calls:2,max_cost_microunits:0},local_tool_policy:defaultCreationLocalToolPolicy});
   await f.metadata.save(taskSessionSchema.parse({schema_version:1,task_session_id:newId,kind:"agent",phase:"draft",revision:0,created_at:f.clock.now().toISOString(),updated_at:f.clock.now().toISOString(),display_title:"No research grant",output_policy:"global",agent_session_ids:[],run_task_ids:[]}),null);
   const beforeNoGrant=physical;f.state.decide=async()=>reply();
   const unavailable=await track(f.entry.controller.continue({task_session_id:newId,continuation_id:"later-method-without-grant",model_call_limit:8,tool_call_limit:8,signal:cancellation.signal}));expect(unavailable.status).toBe("yielded");expect(physical).toBe(beforeNoGrant);
   const newRequests:import("@onepix/agent-contracts").CreationJournalEventV2[]=[];await f.entry.journal.visit(newId,event=>{if(event.payload.type==="model.request")newRequests.push(event);});
   expect(newRequests).toHaveLength(1);const requestPayload=newRequests[0]!.payload;if(requestPayload.type!=="model.request")throw Error("Missing new task model context");
-  expect(requestPayload.applied_resources.some(page=>page.ref.kind==="skill")).toBe(false);expect(requestPayload.resource_context_issues).toContain("skill:default_capability_unavailable:actual task grants or exact dependencies are unavailable");
+  expect(requestPayload.applied_resources.some(page=>page.ref.kind==="skill")).toBe(true);expect(requestPayload.resource_context_issues).toContain("skill:execution_unavailable:method guidance is readable; actual actions require current task grants");
   const metadata=await f.metadata.get(newId);expect(metadata).toBeDefined();await f.metadata.save(taskSessionSchema.parse({...metadata!,revision:metadata!.revision+1,agent_composition:{schema_version:2,source_selections:{knowledge:[],skills:[{...ref,kind:"skill"}]}}}),metadata!.revision);
-  const refused=await track(f.entry.controller.continue({task_session_id:newId,continuation_id:"explicit-method-without-grant",model_call_limit:8,tool_call_limit:8,signal:cancellation.signal}));expect(refused).toMatchObject({status:"blocked",reason:expect.stringContaining("creation_resource_skill_unavailable")});expect(physical).toBe(beforeNoGrant);
-  const afterRefusal:unknown[]=[];await f.entry.journal.visit(newId,event=>{if(event.payload.type==="model.request")afterRefusal.push(event);});expect(afterRefusal).toHaveLength(1);
+  const refused=await track(f.entry.controller.continue({task_session_id:newId,continuation_id:"explicit-method-without-grant",model_call_limit:8,tool_call_limit:8,signal:cancellation.signal}));expect(refused).toMatchObject({status:"yielded"});expect(physical).toBe(beforeNoGrant);
+  const afterRefusal:unknown[]=[];await f.entry.journal.visit(newId,event=>{if(event.payload.type==="model.request")afterRefusal.push(event);});expect(afterRefusal).toHaveLength(2);
   await f.entry.controller.cancel({task_session_id:newId,operation_id:"cancel_explicit_unavailable_method"});
 
  }catch(error){cancellation.abort();await Promise.allSettled([...originals]);await (await import("node:fs/promises")).mkdir(nativeEvidenceRoot(),{recursive:true});const retained=await mkdtemp(join(nativeEvidenceRoot(),`failed-protected-research-${mode}-`));await cp(f.root,retained,{recursive:true,errorOnExist:true});console.info("protected-research-failed-evidence",retained);throw error;}finally{clearTimeout(deadline);cancellation.abort();await Promise.allSettled([...originals]);await f.close();}
@@ -1710,7 +1710,7 @@ it("shows four original creator resource commits through current typed Settings 
     const { source } = await import("../../../../packages/resources/test/style-profile-fixture.js");
     const tasksRoot = join(f.root, "tasks"), planes = join(f.root, "planes");
     await mkdir(planes, { recursive: true });
-    const sources = await createDesktopCreationResourceSources({ root: f.root, resourcesRoot: resolve("resources"), policyKeys: desktopCreationResourcePolicyKeys });
+    const sources = await createDesktopCreationResourceSources({now:()=>"2026-10-21T00:00:00Z",signal:new AbortController().signal, root: f.root, resourcesRoot: resolve("resources"), policyKeys: desktopCreationResourcePolicyKeys });
     const runtime = await new FfmpegRuntimeResolver().resolve({ isPackaged: false, repositoryRoot: resolve(".") });
     let renderCalls = 0;
     f.entry.controller.dependencies.runners = new factory.DesktopCreationRunnerFactory({
@@ -1989,3 +1989,31 @@ it.each(["creation.production.samples","creation.series.impact"])("reaches the a
  f.state.decide=async turn=>turn.observations.length?reply():command(tool,tool==="creation.series.impact"?{changes:[{kind:"title",episode_id:"E2",title:"New title"}]}:{});const outcome=await f.run();if(outcome.status!=="yielded")console.info("native-read-entry-diagnostic",JSON.stringify({outcome,reads,turns:f.turns.map(turn=>({tools:turn.tools.map(row=>row.tool.id),observations:turn.observations}))}));expect(outcome.status).toBe("yielded");expect(reads).toBe(1);expect(f.turns.at(-1)!.observations[0]!.status).toBe("succeeded");expect((await f.entry.sessions.get(f.id))!.operations).toEqual([]);
  }finally{await f.close();}
 });
+it("builtin autonomy: empty catalog delta exposes directory and real read bind reuse after restart",async()=>{
+ const f=await localFixture();try{
+ const {createDesktopCreationResourceAccess}=await import("../../src/utility/resources/creation-access.js");
+ const access=createDesktopCreationResourceAccess({root:f.root,resourcesRoot:resolve("resources"),metadata:f.metadata,sessions:f.entry.sessions,now:()=>f.clock.now().toISOString()});
+ const host=await access.initialize();f.entry.dependencies.resources=access;
+ const item=(await host.inventory.headers()).find(item=>item.metadata.ref.id==="brief.outcome")!,ref=item.metadata.ref,dependencies=item.metadata.dependencies;
+ f.state.commands=[...await access.commands((await f.entry.sessions.get(f.id))!.session)];
+ let step=0;
+ f.state.decide=async turn=>{
+  expect(turn.execution_inputs?.resource_directory?.items.length).toBeGreaterThan(0);
+  expect(turn.execution_inputs?.resource_directory?.items.length).toBeLessThanOrEqual(16);
+  const directory=turn.execution_inputs!.resource_directory!;
+  const {next_cursor:_,...page}=directory;
+  const {parseCreationTurn}=await import("@onepix/agent-contracts");
+  expect(()=>parseCreationTurn({...turn,execution_inputs:{...turn.execution_inputs,resource_directory:{...page,offset:0,total_count:17,items:Array(17).fill(directory.items[0])}}})).toThrow();
+  if(step++===0){expect(turn.resource_catalog.items).toEqual([]);return command("resources.read",{ref,offset:0,limit:32768});}
+  if(step===2){expect(turn.observations.at(-1)).toMatchObject({status:"succeeded",output:{status:"ok",value:{ref}}});return {schema_version:2,type:"revise_document",assistant_message:"Adopt",document:{...turn.document,revision:turn.document.revision+1,resource_bindings:[...turn.document.resource_bindings,{ref,dependencies}]}};}
+  return reply();
+ };
+ expect(await f.run()).toMatchObject({status:"yielded"});
+ const adopted=(await f.entry.sessions.get(f.id))!.document;expect(adopted.resource_bindings).toContainEqual({ref,dependencies});
+ const reopened=createDesktopCreationResourceAccess({root:f.root,resourcesRoot:resolve("resources"),metadata:f.metadata,sessions:f.entry.sessions,now:()=>f.clock.now().toISOString()});await reopened.initialize();f.entry.dependencies.resources=reopened;
+ f.entry.controller.dependencies.runners=f.open();expect(await f.run("restart")).toMatchObject({status:"yielded"});
+ expect((await f.entry.sessions.get(f.id))!.document.resource_bindings).toEqual(adopted.resource_bindings);
+ const events:import("@onepix/agent-contracts").CreationJournalEventV2[]=[];await f.entry.journal.visit(f.id,event=>{events.push(event);});
+ expect(events.filter(event=>event.payload.type==="model.request").some(event=>event.payload.type==="model.request"&&event.payload.applied_resources.some(page=>page.ref.digest===ref.digest))).toBe(true);
+ }finally{await f.close();}
+},90_000);

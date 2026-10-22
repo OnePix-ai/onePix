@@ -21,7 +21,7 @@ it.each(["new_intent","send","adopted_send","unavailable","tampered","review"] a
   expect((await service.get({schema_version:1,task_session_id:id})).creation_readiness?.status).toBe(action==="adopted_send"?"ready":"resource_preparation_pending");
   if(action==="adopted_send")await expect(f.access.resolve((await f.metadata.get(id))!,{purpose:"context",original:state.session,signal:f.consumer.signal})).rejects.toThrow("readiness_missing");
   else{
-    const context=await f.access.resolve((await f.metadata.get(id))!,{purpose:"context",original:state.session,boundStyleRefs:[oldStyle],signal:f.consumer.signal});
+    const context=await f.access.resolve((await f.metadata.get(id))!,{purpose:"context",original:state.session,boundResources:[{ref:oldStyle}],signal:f.consumer.signal});
     expect(context.diagnostics).toContain("style:preparation_pending:original rendering readiness is unavailable; ordinary maintenance may continue");expect(context.pages).toEqual([]);
   }
   expect(f.stats()).toEqual(before);

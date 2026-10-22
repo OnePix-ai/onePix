@@ -862,6 +862,7 @@ export class DesktopAgentPlanningPreparer implements AgentPlanningPreparerPort, 
         ...(guidance?.analysis_scope?{analysis_scope:guidance.analysis_scope}:{}),
         ...(guidance ? {
           admitted_chunks: [...guidance.admitted_chunks],
+          resource_directory: guidance.resource_directory,
           source_guidance: [...guidance.pages],
           source_guidance_issues: [...guidance.diagnostics],
           source_citations: [...guidance.citations],

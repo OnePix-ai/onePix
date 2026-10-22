@@ -1,3 +1,4 @@
+import {readCreationResourceDirectory} from "./creation-resource-discovery.js";
 import { parseCreationAppliedResources } from "@onepix/agent-contracts";
 import { createHash } from "node:crypto";
 import { agentPlanRequestHostSchema, taskSessionGenerateHostRequestSchema, type AgentPlanRequestHostV1, type TaskSessionGenerateHostRequestV1 } from "@onepix/contracts";
@@ -265,8 +266,10 @@ export class DesktopPlanningGuidance {
         await check();
       }
     });
+    const resource_directory=await readCreationResourceDirectory(await this.dependencies.sources(),{actor:"agent",task_scope:binding.scope,allow_global:true},signal);
     await check();
     return {
+      resource_directory,
       ...guidance,
       ...(analysisScope?{analysis_scope:analysisScope}:{}),
       pages: parseCreationAppliedResources([...guidance.pages, ...(methods?.pages ?? [])]),

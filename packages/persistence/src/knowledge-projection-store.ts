@@ -1,11 +1,12 @@
 import { createHash } from "node:crypto";
 import { readdir } from "node:fs/promises";
+import { acquireFixedRecordLease } from "./agent-record-lease.js";
 import { z } from "zod";
 import { createResourceOwnerSchemas, type ResourceAccessContext, type ResourceAttachmentStore, type ResourceMutationContext } from "@onepix/application";
 import { resourceIdSchema, resourceRevisionRefSchema, sameResourceRevision, sha256Schema, type ResourceAttachmentRef } from "@onepix/domain";
 import { knowledgeDocumentBodySchema, knowledgeSearchInputSchema, readOwnedResourceBytes, type KnowledgeDocumentRevision, type KnowledgeProjectionPort, type KnowledgeSearchHit, type KnowledgeSearchInput, type KnowledgeSearchPage } from "@onepix/library-management";
 import { ingestAgentDocument, tokenizeRetrievalText } from "@onepix/retrieval";
-import { ensureTaskDirectory, ensureTasksRoot, readCreateOnlyAtomicJson, writeAtomicCanonicalJsonIfAbsent, type TaskDirectoryReference } from "./atomic-json.js";
+import { withDirectoryGuard, ensureTaskDirectory, ensureTasksRoot, readCreateOnlyAtomicJson, writeAtomicCanonicalJsonIfAbsent, type TaskDirectoryReference } from "./atomic-json.js";
 import { canonicalAgentJson, recordFileName } from "./agent-record-file.js";
 import { ResourceStoreFailure, requireResourceScope, resourceAccess, resourceHash, resourceResult, resourceSnapshotInput } from "./resource-commit-store.js";
 import { resourceContentDigest } from "./resource-owner-store.js";
@@ -49,7 +50,13 @@ export class FileKnowledgeProjectionStore implements KnowledgeProjectionPort {
       } : {})
     };
   }
-  rebuild(rawContext: ResourceMutationContext, rawContent: KnowledgeDocumentRevision,guard?:import("@onepix/application").ResourceVersionEffectGuard) {
+  ensure(context:ResourceMutationContext,content:KnowledgeDocumentRevision,guard?:import("@onepix/application").ResourceVersionEffectGuard) {
+    return this.#build(context,content,guard,true);
+  }
+  rebuild(context:ResourceMutationContext,content:KnowledgeDocumentRevision,guard?:import("@onepix/application").ResourceVersionEffectGuard) {
+    return this.#build(context,content,guard,false);
+  }
+  #build(rawContext: ResourceMutationContext, rawContent: KnowledgeDocumentRevision,guard:import("@onepix/application").ResourceVersionEffectGuard|undefined,repair:boolean) {
     return resourceResult(async () => {
       await guard?.check();
       const context = resourceAccess(rawContext);
@@ -109,7 +116,7 @@ export class FileKnowledgeProjectionStore implements KnowledgeProjectionPort {
       });
       if (Buffer.byteLength(JSON.stringify(manifest), "utf8") > 1_000_000) throw new ResourceStoreFailure("unsupported_capability", "Knowledge index inventory exceeds its JSON boundary; split this document");
       const directory = await this.#directory();
-      for (const chunk of chunks) await this.#save(directory, `${key(content)}:chunk:${chunk.ordinal}`, chunk, chunkSchema,guard);
+      for (const chunk of chunks) await this.#save(directory, `${key(content)}:chunk:${chunk.ordinal}`, chunk, chunkSchema,guard,repair);
       await this.#options.hooks?.beforeManifest?.();
       await this.#save(directory, key(content), {
         manifest,
@@ -117,7 +124,7 @@ export class FileKnowledgeProjectionStore implements KnowledgeProjectionPort {
       }, z.object({
         manifest: manifestSchema,
         digest: sha256Schema
-      }).strict(),guard);
+      }).strict(),guard,repair);
       await guard?.check();
       return {
         ref: content.metadata.ref,
@@ -218,14 +225,40 @@ export class FileKnowledgeProjectionStore implements KnowledgeProjectionPort {
   }
   async #read<T>(directory: TaskDirectoryReference, id: string, schema: z.ZodType<T>): Promise<T | undefined> {
     const name = recordFileName(id);
-    if ((await readdir(directory.path)).some(entry => entry.startsWith(`${name}.`) && entry.endsWith(".bad"))) throw new ResourceStoreFailure("recovery_required", "Knowledge projection has quarantined evidence");
-    return readCreateOnlyAtomicJson(directory.path, name, raw => schema.parse(raw), directory.identity);
+    return readCreateOnlyAtomicJson(directory.path,name,raw=>{
+      const envelope=z.object({schema_version:z.literal(1),digest:sha256Schema,record:z.unknown()}).strict().parse(raw);
+      if(resourceHash(envelope.record)!==envelope.digest)throw new ResourceStoreFailure("recovery_required","Knowledge cache digest differs from its stored record");
+      return schema.parse(envelope.record);
+    },directory.identity);
   }
-  async #save<T>(directory: TaskDirectoryReference, id: string, value: T, schema: z.ZodType<T>,guard?:import("@onepix/application").ResourceVersionEffectGuard) {
+  async #save<T>(directory: TaskDirectoryReference, id: string, value: T, schema: z.ZodType<T>,guard?:import("@onepix/application").ResourceVersionEffectGuard,repair=false) {
     await guard?.check();
+    const encoded={schema_version:1,digest:resourceHash(value),record:value};
+    if(repair){
+      await withDirectoryGuard(directory.path,async original=>{
+        const native=await acquireFixedRecordLease({root:this.#options.root,namespace:"resource-knowledge-index-v1",directory:original.identityToken(),originalHandle:original.nativeOriginalHandle()});
+        try{
+          await original.assertStable(true);await guard?.check();
+          const name=recordFileName(id),entries=await readdir(directory.path);
+          const expected=Buffer.from(canonicalAgentJson(encoded)+"\n");
+          if(entries.includes(name)){
+            if(!native.read)throw Error("record_read_unavailable");
+            const observed=await native.read(name);
+            if(Buffer.from(observed.bytes).equals(expected))return;
+            // Native pins the original regular entry under the namespace lock.
+            // Preserve corrupt derived evidence; never remove a source file.
+            await guard?.check();await native.quarantine(name);
+          }
+          await guard?.check();guard?.assertActive();
+          await native.write({name,bytes:expected,createOnly:true});
+          await original.assertStable(true);await guard?.check();
+        }finally{await native.close();}
+      },directory.identity);
+      return;
+    }
     let existing: T | undefined = await this.#read(directory, id, schema);
     if (!existing) {
-      const outcome = await writeAtomicCanonicalJsonIfAbsent(directory.path, recordFileName(id), value, directory.identity,guard?{beforeLink:()=>guard.check(),assertBeforeLink:()=>guard.assertActive()}:{});
+      const outcome = await writeAtomicCanonicalJsonIfAbsent(directory.path, recordFileName(id), encoded, directory.identity,guard?{beforeLink:()=>guard.check(),assertBeforeLink:()=>guard.assertActive()}:{});
       existing = outcome.status === "created" ? value : await this.#read(directory, id, schema);
     }
     if (!existing || canonicalAgentJson(existing) !== canonicalAgentJson(value)) throw new ResourceStoreFailure("recovery_required", "Immutable knowledge projection conflicts with saved evidence");

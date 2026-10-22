@@ -27,6 +27,7 @@ async function setup(resourcesRoot = resolve("resources")) {
 }
 it("shares real sources across concurrent command registration and reads live resources through the registry", async () => {
   const app = await setup();
+  await app.access.initialize();
   const pending = app.access.commands(app.state.session);
   app.state.session.project_id = `project_${"c".repeat(26)}`;
   app.options.root = join(app.root,"retargeted");
@@ -49,19 +50,21 @@ it("shares real sources across concurrent command registration and reads live re
   expect(commands.every(command=>command.sideEffect==="local-read")).toBe(true);
   expect(await app.access.sources()).toBe(first);
 });
-it("retries a failed real initialization on the next request", async () => {
+it("only explicit initialization retries failure; read requests never initialize", async () => {
   const root = await mkdtemp(join(tmpdir(),"onepix-retry-packages-")); roots.push(root);
   const destination = join(await realpath(root),"resources");
   const app = await setup(destination);
-  const first = app.access.sources();
-  expect(app.access.sources()).toBe(first);
+  await expect(app.access.sources()).rejects.toThrow("creation_resources_not_initialized");
+  const first = app.access.initialize();
+  expect(app.access.initialize()).toBe(first);
   await expect(first).rejects.toThrow();
   await cp(resolve("resources"),destination,{recursive:true});
-  const recovered = await app.access.sources();
+  await expect(app.access.sources()).rejects.toThrow("creation_resources_not_initialized");
+  const recovered = await app.access.initialize();
   expect(await app.access.sources()).toBe(recovered);
 });
 it("observes exact packaged intent before owner publication with a separately pinned neutral rendering fallback for deliberate null",async()=>{
- const app=await setup(),host=await app.access.sources();
+ const app=await setup(),host=await app.access.initialize();
  const task=(await app.options.metadata.get(id))!;
  const exact=(await host.inventory.headers()).find(item=>item.metadata.ref.kind==="style"&&item.metadata.ref.id==="onepix-neutral")!.metadata.ref;
  const observation=await app.access.observe({...task,agent_composition:{schema_version:2,source_selections:{knowledge:[],skills:[],styles:[{...exact,kind:"style"}]}}});
@@ -75,4 +78,38 @@ it("observes exact packaged intent before owner publication with a separately pi
  expect(fallback.rendering_fallback?.id).toBe("onepix-neutral");
  const style=fallback.choices.find(choice=>choice.request.kind==="default"&&choice.request.resource_kind==="style")!;
  expect(style.observation.automatic_context_suppressed).toBe(true);expect(style.observation.observations).toHaveLength(1);
+});
+it("builtin autonomy: directory and adopted exact resources survive restart with explicit priority",async()=>{
+ const f=await setup(),host=await f.access.initialize(),scope={kind:"project" as const,project_id:project};
+ const directory=await f.access.directory(scope,new AbortController().signal);
+ expect(directory.items.length).toBeGreaterThan(0);expect(directory.items.length).toBeLessThanOrEqual(16);
+ expect(directory.next_cursor).toBeDefined();expect(JSON.stringify(directory)).not.toContain('"markdown":');
+ const headers=await host.inventory.headers(),knowledge=headers.find(item=>item.metadata.ref.id==="brief.outcome")!.metadata.ref,skill=headers.find(item=>item.metadata.ref.kind==="skill"&&item.metadata.ref.id==="script-to-video")!.metadata.ref;
+ const knowledgeDependencies=headers.find(item=>item.metadata.ref.id===knowledge.id)!.metadata.dependencies;
+ const task=(await f.options.metadata.get(id))!,from=f.state.document,document={...from,revision:from.revision+1,resource_bindings:[{ref:knowledge,dependencies:knowledgeDependencies},{ref:skill}]};
+ await expect(f.access.validateBindings(task,from,{...document,resource_bindings:[{ref:knowledge}]},new AbortController().signal)).rejects.toThrow("creation_resource_dependency_mismatch");
+ await f.access.validateBindings(task,from,document,new AbortController().signal);
+ const resolved=await f.access.resolve(task,{purpose:"context",stage:"brief",boundResources:document.resource_bindings});
+ expect(resolved.pages.some(page=>page.ref.digest===knowledge.digest&&page.source.kind==="knowledge_section")).toBe(true);
+ expect(resolved.pages.some(page=>page.ref.digest===skill.digest&&page.source.kind==="skill_file")).toBe(true);
+ const restarted=createDesktopCreationResourceAccess(f.options);await restarted.initialize();
+ expect((await restarted.resolve(task,{purpose:"context",stage:"brief",boundResources:document.resource_bindings})).pages).toEqual(resolved.pages);
+ const {rebindCreationStyles}=await import("../../src/utility/task-session/creation-resources.js");
+ expect(rebindCreationStyles(document,resolved).resource_bindings).toEqual(expect.arrayContaining(document.resource_bindings));
+ const explicit={...task,agent_composition:{schema_version:3 as const,source_selections:{knowledge:[{...knowledge,kind:"knowledge" as const}],skills:[],style:{schema_version:1 as const,preset:null}}}};
+ const style=headers.find(item=>item.metadata.ref.id==="onepix-neutral")!.metadata.ref;
+ await expect(f.access.validateBindings(explicit,from,{...document,resource_bindings:[{ref:style}]},new AbortController().signal)).rejects.toThrow("creation_resource_explicit_selection");
+ const otherStyle=headers.find(item=>item.metadata.ref.kind==="style"&&item.metadata.style_type==="preset"&&item.metadata.ref.id!==style.id)!.metadata.ref;
+ const {resolveCreationStylePins}=await import("../../src/utility/task-session/creation-resources.js");
+ const wrong=await resolveCreationStylePins(host,{actor:"agent",task_scope:scope,allow_global:true},otherStyle,{schema_version:1,preset:{...style,kind:"style"}});
+ await expect(f.access.validateBindings(task,from,{...document,resource_bindings:[{ref:otherStyle,dependencies:wrong.stylePins.filter(pin=>pin.digest!==otherStyle.digest)}],style_selection:wrong.styleSelection},new AbortController().signal)).rejects.toThrow("creation_resource_style_root_mismatch");
+ await expect(f.access.validateBindings(task,from,{...document,resource_bindings:[{ref:style},{ref:otherStyle}]},new AbortController().signal)).rejects.toThrow("creation_resource_style_root_mismatch");
+ await expect(f.access.validateBindings(task,from,{...document,resource_bindings:[{ref:otherStyle}],style_selection:{schema_version:1,preset:null}},new AbortController().signal)).rejects.toThrow("creation_resource_style_root_mismatch");
+ const clean=await resolveCreationStylePins(host,{actor:"agent",task_scope:scope,allow_global:true},style,{schema_version:1,preset:null});
+ await f.access.validateBindings(task,from,{...document,resource_bindings:[{ref:style,dependencies:clean.stylePins.filter(pin=>pin.digest!==style.digest)}],style_selection:clean.styleSelection},new AbortController().signal);
+ const altered={...knowledge,digest:"0".repeat(64)};
+ await expect(f.access.validateBindings(task,from,{...document,resource_bindings:[{ref:altered}]},new AbortController().signal)).rejects.toThrow();
+ const other={...knowledge,scope:{kind:"project" as const,project_id:`project_${"c".repeat(26)}`}};
+ await expect(f.access.validateBindings(task,from,{...document,resource_bindings:[{ref:other}]},new AbortController().signal)).rejects.toThrow();
+ const abort=new AbortController();abort.abort();await expect(f.access.directory(scope,abort.signal)).rejects.toThrow();
 });

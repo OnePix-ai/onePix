@@ -26,7 +26,7 @@ import {
   type JsonPreflightOptions,
 } from "@onepix/agent-contracts";
 import {
-  creationResourceSourcePageSchema,
+  resourceCatalogPageSchema, creationResourceSourcePageSchema,
   pipelineReferenceSchema,
   skillReferenceSchema,
 } from "@onepix/domain";
@@ -85,6 +85,7 @@ const contextAssemblyInputDataSchema = z
     retrieval_limit: z.number().int().min(1).max(MAX_MEMORY_QUERY_LIMIT).optional(),
     admitted_chunks: admittedRetrievalChunksSchema.optional(),
     selected_skills: z.array(skillReferenceSchema).min(1).max(64),
+    resource_directory:resourceCatalogPageSchema.refine(page=>page.items.length<=16,"Resource directory exceeds 16 items").optional(),
     source_guidance:z.array(creationResourceSourcePageSchema).max(32).optional(),
     source_citations:z.array(agentCitationSchema.refine(citation=>"kind" in citation)).max(64).optional(),
     source_guidance_issues:creationResourceContextIssuesSchema.optional(),
@@ -401,6 +402,7 @@ export class ContextAssembler {
         available_tools: tools,
         capability_catalog: input.capability_catalog,
         context_digest: "0".repeat(64),
+        ...(input.resource_directory?{resource_directory:input.resource_directory}:{}),
         ...(guidance?.length?{source_guidance:guidance}:{}),
         ...(guidanceIssues.length?{source_guidance_issues:guidanceIssues}:{}),
         ...(queryReport ? { knowledge_query: queryReport } : {}),

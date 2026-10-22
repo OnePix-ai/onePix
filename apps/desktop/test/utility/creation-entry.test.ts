@@ -818,7 +818,7 @@ it("refuses authentic admission against standalone completion without artifact o
 });
 
 it("prepares fresh direct admission through production Access only after immutable original publication",async()=>{
- const {packagedCreationFixture}=await import("./packaged-creation-fixture.js"),f=await packagedCreationFixture({realRender:true});let passed=false;
+ const {packagedCreationFixture}=await import("./packaged-creation-fixture.js"),f=await packagedCreationFixture();let passed=false;
  try{
   const task_id=`task_${"d".repeat(26)}`;await f.workspace(task_id);
   const style=(await f.sources.inventory.headers()).find(item=>item.metadata.ref.id==="onepix.1080x1920.image-default")!.metadata.ref;
@@ -826,7 +826,7 @@ it("prepares fresh direct admission through production Access only after immutab
   await f.entry.start(task_id,request);
   const admission=(await f.entry.originalAdmission(task_id))!,state=(await f.entry.sessions.get(admission.task_session_id))!;
   expect(admission.source.kind).toBe("direct");expect(admission.document.resource_bindings).toEqual([{ref:style,dependencies:[expect.objectContaining({id:`${style.id}.layout`}),expect.objectContaining({id:`${style.id}.brand`})]}]);expect(state.operations[0]!.resource_versions).toEqual(admission.document.resource_bindings);expect(state.session.confirmations).toEqual([]);
-  expect(f.stats().renders).toBeGreaterThan(0);expect(f.nativeCaptures()).toBe(2);expect(f.stats().calls).toBe(1);const count=f.stats();
+  expect(f.stats().renders).toBe(0);expect(f.stats().preparations).toBeGreaterThan(0);expect(f.nativeCaptures()).toBe(0);expect(f.stats().calls).toBe(1);const count=f.stats();
   await f.entry.start(task_id,request);expect(f.stats()).toEqual(count);expect(await f.entry.admissions.get(admission.operation_id)).toEqual(admission);passed=true;
  }finally{await f.close(passed);}
 },150000);
@@ -845,7 +845,7 @@ it("prepares genuine fresh batch child delegation through production Access and 
  try{const id=`task_${"e".repeat(26)}`;await f.workspace(id);const originalResolve=f.access.resolve;
  f.entry.dependencies.resources={...f.entry.dependencies.resources!,resolve:async(...args)=>{const result=await originalResolve(...args);f.advance(240001);return result;}};
  await f.entry.start(id,{schema_version:1,pipeline_id:"standard",pipeline_version:"1.0.0",input:{topic:"original age is not resource lifetime"}});
- const admission=(await f.entry.originalAdmission(id))!;expect(admission.resource_selection_intent).toBeDefined();expect((await f.entry.sessions.get(admission.task_session_id))!.operations[0]!.resource_versions).toEqual(admission.document.resource_bindings);expect(f.stats().calls).toBe(1);expect(f.stats().renders).toBeGreaterThan(0);passed=true;
+ const admission=(await f.entry.originalAdmission(id))!;expect(admission.resource_selection_intent).toBeDefined();expect((await f.entry.sessions.get(admission.task_session_id))!.operations[0]!.resource_versions).toEqual(admission.document.resource_bindings);expect(f.stats().calls).toBe(1);expect(f.stats().renders).toBe(0);expect(f.stats().preparations).toBeGreaterThan(0);passed=true;
  }finally{await f.close(passed);}
  },60000);
 
@@ -855,7 +855,7 @@ it("prepares genuine fresh batch child delegation through production Access and 
  f.entry.dependencies.resources={...f.entry.dependencies.resources!,resolve:async(...args)=>{const result=await originalResolve(...args);
  if(boundary==="default"){const {StyleResourceOwner}=await import("@onepix/library-management"),{unwrapResource}=await import("@onepix/application");const owner=new StyleResourceOwner({...f.sources.ownerDependencies.style,files:f.sources.files,bytesDigest:f.sources.bytesDigest,validation:{validate:async()=>{throw Error("no_validation_for_default");}}});unwrapResource(await owner.mutate({actor:"user",task_scope:{kind:"global"},allow_global:true,operation_id:"resource_operation_default_after_ready",timestamp:f.clock.now().toISOString()},{schema_version:1,action:"set_default",change:{slot:{kind:"style",scope:{kind:"global"},purpose:"creation"},expected_revision:null,target:null},reason:"Actual default changes before adoption"}));}
  else if(boundary==="cancel")await f.entry.cancel(id);else f.consumer.abort(Error("actual_utility_shutdown"));return result;}};
- await expect(f.entry.start(id,{schema_version:1,pipeline_id:"standard",pipeline_version:"1.0.0",input:{topic:"pre-admission fence"}})).rejects.toThrow();const admission=(await f.entry.originalAdmission(id))!;expect((await f.entry.sessions.get(admission.task_session_id))!.operations).toEqual([]);expect(f.stats().calls).toBe(0);expect(f.stats().renders).toBeGreaterThan(0);passed=true;
+ await expect(f.entry.start(id,{schema_version:1,pipeline_id:"standard",pipeline_version:"1.0.0",input:{topic:"pre-admission fence"}})).rejects.toThrow();const admission=(await f.entry.originalAdmission(id))!;expect((await f.entry.sessions.get(admission.task_session_id))!.operations).toEqual([]);expect(f.stats().calls).toBe(0);expect(f.stats().renders).toBe(0);expect(f.stats().preparations).toBeGreaterThan(0);passed=true;
  }finally{await f.close(passed);}
  },60000);
 

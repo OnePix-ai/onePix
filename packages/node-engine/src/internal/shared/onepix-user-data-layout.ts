@@ -17,7 +17,6 @@ export interface OnePixUserDataLayout {
   readonly providersFile: string;
   readonly renderStylesRoot: string;
   readonly root: string;
-  readonly runtimeRoot: string;
   readonly searchConnectorsBackupFile: string;
   readonly searchConnectorsFile: string;
   readonly searchCredentialsFile: string;
@@ -62,11 +61,10 @@ function projectLayout(
   flavor: OnePixPathFlavor,
 ): OnePixUserDataLayout {
   const paths = pathApi(flavor);
-  const runtimeRoot = paths.join(root, "runtime-v1");
-  const configRoot = paths.join(runtimeRoot, "config");
+  const configRoot = paths.join(root, "config");
   const backupsRoot = paths.join(configRoot, "backups");
-  const dataRoot = paths.join(runtimeRoot, "data");
-  const cacheRoot = paths.join(runtimeRoot, "cache");
+  const dataRoot = paths.join(root, "data");
+  const cacheRoot = paths.join(root, "cache");
   const layout: OnePixUserDataLayout = {
     agentRoot: paths.join(dataRoot, "agent"),
     backupsRoot,
@@ -82,7 +80,6 @@ function projectLayout(
     providersFile: paths.join(configRoot, "providers.json"),
     renderStylesRoot: paths.join(dataRoot, "render-styles"),
     root,
-    runtimeRoot,
     searchConnectorsBackupFile: paths.join(backupsRoot, "search-connectors.json.previous"),
     searchConnectorsFile: paths.join(configRoot, "search-connectors.json"),
     searchCredentialsFile: paths.join(configRoot, "search-credentials.bin"),
@@ -94,7 +91,7 @@ function projectLayout(
       "voice-catalogs.json.previous",
     ),
     voiceCatalogsFile: paths.join(configRoot, "voice-catalogs.json"),
-    workspaceRoot: paths.join(root, "data", "workspace"),
+    workspaceRoot: paths.join(dataRoot, "workspace"),
     workflowMappingsFile: paths.join(dataRoot, "workflow-mappings.json"),
   };
 

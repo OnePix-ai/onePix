@@ -562,7 +562,7 @@ describe("Utility workflow provider composition", () => {
       new AbortController().signal,
     );
     const mappingPath = workflowMappingPath(userDataRoot);
-    await mkdir(join(userDataRoot, "runtime-v1", "data"), { recursive: true });
+    await mkdir(join(userDataRoot, "data"), { recursive: true });
     await writeFile(mappingPath, JSON.stringify({ bundles: [mapping], schema_version: 1 }));
 
     const current = await loadUtilityWorkflowCatalog({
@@ -618,7 +618,7 @@ describe("Utility workflow provider composition", () => {
     const first = await runningHubFixture("image-flux");
     const second = await runningHubFixture("image-sdxl");
     const mappingPath = workflowMappingPath(userDataRoot);
-    await mkdir(join(userDataRoot, "runtime-v1", "data"), { recursive: true });
+    await mkdir(join(userDataRoot, "data"), { recursive: true });
     await writeFile(mappingPath, JSON.stringify({
       bundles: [
         first.mapping,
@@ -642,7 +642,7 @@ describe("Utility workflow provider composition", () => {
     );
     const fixture = await runningHubFixture("image-flux");
     const mappingPath = workflowMappingPath(userDataRoot);
-    await mkdir(join(userDataRoot, "runtime-v1", "data"), { recursive: true });
+    await mkdir(join(userDataRoot, "data"), { recursive: true });
     await writeFile(mappingPath, JSON.stringify({
       bundles: [fixture.mapping],
       schema_version: 1,
