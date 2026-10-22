@@ -202,6 +202,25 @@ describe("Token Plan Personal catalog", () => {
       .toContain("responses");
   });
 
+  it("keeps the reviewed DeepSeek 1017 JSON capability when discovering the current model list", () => {
+    const models = parseTokenPlanOpenAiModelCatalog(openAiCatalogBytes([
+      "auto",
+      "deepseek-v4.1-flash-1017",
+      "deepseek-future-text",
+    ]));
+    const current = models.find(({ model_id }) => model_id === "deepseek-v4.1-flash-1017")!;
+
+    expect(current).toMatchObject({ capabilities: ["text"], output_modalities: ["text", "json"], verified: true });
+    expect(tokenPlanModelBindingForDescriptor(current)).toMatchObject({
+      model_id: "deepseek-v4.1-flash-1017",
+      output_modalities: ["text", "json"],
+      protocols: ["chat-completions"],
+    });
+    for (const modelId of ["auto", "deepseek-future-text"]) {
+      expect(models.find(({ model_id }) => model_id === modelId)?.output_modalities).toEqual(["text"]);
+    }
+  });
+
   it("infers callable categories for previously unseen model IDs", () => {
     const models = parseTokenPlanOpenAiModelCatalog(openAiCatalogBytes([
       "future-asr",

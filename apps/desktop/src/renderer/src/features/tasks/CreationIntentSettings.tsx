@@ -34,7 +34,7 @@ export function creationIntentAuthorization(detail:TaskSessionDetailViewV1,value
 }
 export function validCreationIntentOptions(value:CreationIntentOptions):boolean {return value.capabilities.length>0;}
 export function CreationIntentSettings({value,disabled,onChange,projectApi,currentProject}:{projectApi?:OnePixApi["project"]|undefined;currentProject?:string|undefined;value:CreationIntentOptions;disabled:boolean;onChange(value:CreationIntentOptions):void}):React.JSX.Element {
- return <><AssetProjectReads api={projectApi} currentProject={currentProject} selected={value.readProjectIds} disabled={disabled} onChange={readProjectIds=>onChange({...value,readProjectIds})}/><TaskCreationControls mode={value.mode} understand={value.capabilities.includes("asset.analysis")} research={value.research} disabled={disabled} publishGlobalAssets={value.publishGlobalAssets} onGlobalAssetPublicationChange={publishGlobalAssets=>onChange({...value,publishGlobalAssets})}
+ return <><TaskCreationControls mode={value.mode} understand={value.capabilities.includes("asset.analysis")} research={value.research} disabled={disabled} publishGlobalAssets={value.publishGlobalAssets} onGlobalAssetPublicationChange={publishGlobalAssets=>onChange({...value,publishGlobalAssets})}
   onModeChange={mode=>onChange({...value,mode})} onResearchChange={research=>onChange({...value,research})}
-  onUnderstandChange={checked=>onChange({...value,capabilities:checked?[...value.capabilities,"asset.analysis"]:value.capabilities.filter(capability=>capability!=="asset.analysis")})}/></>;
+  onUnderstandChange={checked=>onChange({...value,capabilities:checked?[...value.capabilities,"asset.analysis"]:value.capabilities.filter(capability=>capability!=="asset.analysis")})}/><AssetProjectReads api={projectApi} currentProject={currentProject} selected={value.readProjectIds} disabled={disabled} onChange={readProjectIds=>onChange({...value,readProjectIds})}/></>;
 }

@@ -661,6 +661,7 @@ implements PersistentProviderSettingsServiceContract {
         !profile.enabled ||
         !model.verified ||
         !model.capabilities.includes("text") ||
+        !model.output_modalities.includes("json") ||
         command.managed_tools?.tools.some((tool) =>
           !model.managed_tools?.includes(tool)
         ) === true
@@ -1305,6 +1306,7 @@ function assertGlobalModelSettingScopes(
   if (
     planning.workflow_id !== undefined ||
     profile === undefined ||
+    !profile.models.some(model => model.model_id === planning.model_id && model.output_modalities.includes("json")) ||
     !templateById(profile.template_id).invocation_scopes.includes("agent-interactive")
   ) {
     throw new ProviderSettingsServiceError(

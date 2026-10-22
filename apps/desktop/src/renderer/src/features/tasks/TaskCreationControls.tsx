@@ -10,7 +10,7 @@ export function TaskCreationControls({mode,understand,research,disabled,publishG
  const {t}=useI18n();
  return <>
   <select className="task-creation-mode" aria-label={t("creation.mode")} disabled={disabled} value={mode} onChange={event=>onModeChange(event.currentTarget.value as TaskCreationMode)}>
-   <option value="plan_review">{t("creation.plan")}</option><option value="interactive">{t("creation.interactive")}</option><option value="direct">{t("creation.direct")}</option>
+   <option value="plan_review">{t("creation.planRecommended")}</option><option value="interactive">{t("creation.interactive")}</option><option value="direct">{t("creation.direct")}</option>
   </select>
   <label className="creation-checkbox task-creation-choice"><input type="checkbox" checked={understand} disabled={disabled} onChange={event=>onUnderstandChange(event.currentTarget.checked)}/>{t("creation.understandMaterials")}</label>
   <label className="creation-checkbox task-creation-choice"><input type="checkbox" checked={research} disabled={disabled} onChange={event=>onResearchChange(event.currentTarget.checked)}/>{t("research.allow")}</label>

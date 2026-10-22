@@ -2,7 +2,7 @@ import {
   providerConfigSnapshotBodySchema,
   type ProviderConfigSnapshotBody,
 } from "@onepix/model-ports";
-import { assertProfileMatchesTemplate } from "@onepix/provider-adapters";
+import { assertProfileMatchesTemplate, restoreReviewedTokenPlanJsonCapability } from "@onepix/provider-adapters";
 
 type ProfileAuthority = (
   profile: ProviderConfigSnapshotBody["profiles"][number],
@@ -25,7 +25,12 @@ function templateConsistentBody(
 ): ProviderConfigSnapshotBody {
   return providerConfigSnapshotBodySchema.parse({
     ...body,
-    profiles: body.profiles.map(assertProfile),
+    profiles: body.profiles.map(value => {
+      const profile = assertProfile(value);
+      return profile.template_id === "aliyun-token-plan-personal"
+        ? { ...profile, models: profile.models.map(restoreReviewedTokenPlanJsonCapability) }
+        : profile;
+    }),
   }) as ProviderConfigSnapshotBody;
 }
 

@@ -5695,3 +5695,8 @@ h4 {
   gap: 6px;
   min-height: 38px;
 }
+
+/* Keep the asset scope selector consistent with the other library filters. */
+.material-scope-filter { flex: 0 1 auto; margin-left: auto; }
+.material-workbench .render-style-toolbar > label { flex: 0 1 120px; }
+.material-workbench .render-style-toolbar > label:first-child { flex: 1 1 180px; }

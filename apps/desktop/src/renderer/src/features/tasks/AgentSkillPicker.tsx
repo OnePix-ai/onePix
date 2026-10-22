@@ -5,13 +5,12 @@ import { BookOpen, Palette, Puzzle, X } from "lucide-react";
 import {
   useCallback,
   useEffect,
-  useId,
   useLayoutEffect,
   useMemo,
   useRef,
   useState,
 } from "react";
-import { createPortal } from "react-dom";
+import {TaskSourcePopover} from "./TaskSourcePopover.js";
 
 import type { OnePixApi } from "../../../../preload/api.js";
 import { useI18n } from "../../localization/LocaleProvider.js";
@@ -29,12 +28,6 @@ export interface AgentSkillPickerProps {
 }
 
 type LoadState = "error" | "idle" | "loading" | "ready";
-interface PopupLayout {
-  readonly left: number;
-  readonly maxHeight: number;
-  readonly top: number;
-  readonly width: number;
-}
 type SelectableSkillSummary = ResourceDescriptor;
 
 export function AgentSkillPicker({
@@ -47,14 +40,9 @@ export function AgentSkillPicker({
   const { t } = useI18n();
   const copyPrefix = kind === "knowledge" ? "agent.knowledgePicker" : kind === "style" ? "agent.stylePicker" : "agent.skillPicker";
   const ResourceIcon = kind === "knowledge" ? BookOpen : kind === "style" ? Palette : Puzzle;
-  const popupId = useId();
-  const [open, setOpen] = useState(false);
-  const [popupLayout, setPopupLayout] = useState<PopupLayout>();
   const allSelected=selected;
   const [records, setRecords] = useState<readonly SelectableSkillSummary[]>([]);
   const [state, setState] = useState<LoadState>("idle");
-  const popupRef = useRef<HTMLDivElement>(null);
-  const triggerRef = useRef<HTMLButtonElement>(null);
 
   const generation=useRef(0);
   const targetKey=JSON.stringify(target);
@@ -88,68 +76,6 @@ export function AgentSkillPicker({
   const selectedKey=JSON.stringify(allSelected);
   useEffect(() => { if(allSelected.length>0)void load(); }, [selectedKey,resourceApi,targetKey,kind]);
 
-  const close = useCallback((restoreFocus: boolean): void => {
-    setOpen(false);
-    setPopupLayout(undefined);
-    if (restoreFocus) triggerRef.current?.focus();
-  }, []);
-
-  useLayoutEffect(() => {
-    if (!open) return;
-    const update = (): void => {
-      const popup = popupRef.current;
-      const trigger = triggerRef.current;
-      if (popup === null || trigger === null) return;
-      const gap = 8;
-      const margin = 16;
-      const maximumHeight = 420;
-      const viewportWidth = window.innerWidth;
-      const viewportHeight = window.innerHeight;
-      const triggerRect = trigger.getBoundingClientRect();
-      const width = Math.min(360, Math.max(0, viewportWidth - (margin * 2)));
-      const maximumLeft = Math.max(margin, viewportWidth - margin - width);
-      const left = Math.min(maximumLeft, Math.max(margin, triggerRect.right - width));
-      const availableAbove = Math.max(0, triggerRect.top - gap - margin);
-      const availableBelow = Math.max(0, viewportHeight - triggerRect.bottom - gap - margin);
-      const naturalHeight = Math.min(maximumHeight, popup.scrollHeight);
-      const opensAbove = availableAbove >= Math.min(naturalHeight, 160) ||
-        availableAbove >= availableBelow;
-      const maxHeight = Math.min(
-        maximumHeight,
-        opensAbove ? availableAbove : availableBelow,
-      );
-      const renderedHeight = Math.min(naturalHeight, maxHeight);
-      const top = opensAbove
-        ? triggerRect.top - gap - renderedHeight
-        : triggerRect.bottom + gap;
-      setPopupLayout({ left, maxHeight, top, width });
-    };
-    update();
-    window.addEventListener("resize", update);
-    window.addEventListener("scroll", update, true);
-    return () => {
-      window.removeEventListener("resize", update);
-      window.removeEventListener("scroll", update, true);
-    };
-  }, [open, records.length, state]);
-
-  useEffect(() => {
-    if (!open) return;
-    const onKeyDown = (event: KeyboardEvent): void => {
-      if (event.key !== "Escape") return;
-      event.preventDefault();
-      close(true);
-    };
-    document.addEventListener("keydown", onKeyDown);
-    return () => {
-      document.removeEventListener("keydown", onKeyDown);
-    };
-  }, [close, open]);
-
-  useEffect(() => {
-    if (disabled && open) close(false);
-  }, [close, disabled, open]);
-
   const available = useMemo(
     () => new Map(records.map((record) => [skillIdentity(record.ref), record])),
     [records],
@@ -182,21 +108,41 @@ export function AgentSkillPicker({
 
   return (
     <div className="agent-skill-picker">
-      <button
-        aria-label={kind==="style"?t("renderStyles.heading"):t(`${copyPrefix}.add`)}
-        aria-controls={popupId}
-        aria-expanded={open}
-        aria-haspopup="dialog"
-        className="agent-attachment-button"
-        disabled={disabled}
-        onClick={() => {setOpen((current) => !current);if(!open)void load();}}
-        ref={triggerRef}
-        title={kind==="style"?t("renderStyles.heading"):t(`${copyPrefix}.add`)}
-        type="button"
-      >
-        <ResourceIcon aria-hidden="true" size={16} />
-        {kind==="style"?t("renderStyles.heading"):t(`${copyPrefix}.add`)}
-      </button>
+      <TaskSourcePopover triggerLabel={kind==="style"?t("renderStyles.heading"):t(`${copyPrefix}.add`)} label={t(`${copyPrefix}.label`)} icon={<ResourceIcon aria-hidden="true" size={16}/>} disabled={disabled} onOpen={()=>void load()}>
+      {state === "loading" || state === "idle" ? (
+        <p className="quiet-text" role="status">{t(`${copyPrefix}.loading`)}</p>
+      ) : state === "error" ? (
+        <div className="agent-skill-picker__state">
+          <p className="error-text" role="alert">{t(`${copyPrefix}.error`)}</p>
+          <button className="secondary-button" onClick={() => void load()} type="button">
+            {t("common.retry")}
+          </button>
+        </div>
+      ) : records.length === 0 ? (
+        <p className="quiet-text">{t(`${copyPrefix}.empty`)}</p>
+      ) : (
+        <div className="agent-skill-picker__choices">
+          {records.map((record) => {
+            const identity = skillIdentity(record.ref);
+            const checked = selected.some((candidate) =>
+              skillIdentity(candidate) === identity
+            );
+            return (
+              <label key={identity}>
+                <input
+                  checked={checked}
+                  disabled={disabled || (kind !== "style" && !checked && selected.length >= MAX_AGENT_SKILLS)}
+                  onChange={() => toggle(record)}
+                  type="checkbox"
+                />
+                <span>{record.name}</span>
+              </label>
+            );
+          })}
+        </div>
+      )}
+
+      </TaskSourcePopover>
 
       {selected.length > 0 ? (
         <div aria-label={t(`${copyPrefix}.selected`)} className="agent-skill-tags">
@@ -207,7 +153,7 @@ export function AgentSkillPicker({
             return (
               <span className="agent-skill-tag" key={skillIdentity(reference)}>
                 <span>
-                  {label} · {reference.revision}
+                  {label}
                   {unavailable ? ` · ${t(`${copyPrefix}.unavailable`)}` : ""}
                 </span>
                 <button
@@ -223,73 +169,6 @@ export function AgentSkillPicker({
             );
           })}
         </div>
-      ) : null}
-
-      {open ? createPortal(
-        <div
-          className="agent-skill-picker__backdrop"
-          onPointerDown={(event) => {
-            if (event.target === event.currentTarget) close(true);
-          }}
-        >
-          <div
-            aria-label={t(`${copyPrefix}.label`)}
-            className="agent-skill-picker__popup"
-            id={popupId}
-            ref={popupRef}
-            role="dialog"
-            style={popupLayout === undefined
-              ? { visibility: "hidden" }
-              : popupLayout}
-          >
-            <div className="agent-skill-picker__heading">
-              <strong>{t(`${copyPrefix}.label`)}</strong>
-              <button
-                aria-label={t("common.close")}
-                className="icon-button"
-                onClick={() => close(true)}
-                type="button"
-              >
-                <X aria-hidden="true" size={14} />
-              </button>
-            </div>
-            {state === "loading" || state === "idle" ? (
-              <p className="quiet-text" role="status">{t(`${copyPrefix}.loading`)}</p>
-            ) : state === "error" ? (
-              <div className="agent-skill-picker__state">
-                <p className="error-text" role="alert">{t(`${copyPrefix}.error`)}</p>
-                <button className="secondary-button" onClick={() => void load()} type="button">
-                  {t("common.retry")}
-                </button>
-              </div>
-            ) : records.length === 0 ? (
-              <p className="quiet-text">{t(`${copyPrefix}.empty`)}</p>
-            ) : (
-              <div className="agent-skill-picker__choices">
-                {records.map((record) => {
-                  const identity = skillIdentity(record.ref);
-                  const checked = selected.some((candidate) =>
-                    skillIdentity(candidate) === identity
-                  );
-                  return (
-                    <label key={identity}>
-                      <input
-                        checked={checked}
-                        disabled={disabled || (kind !== "style" && !checked && selected.length >= MAX_AGENT_SKILLS)}
-                        onChange={() => toggle(record)}
-                        type="checkbox"
-                      />
-                      <span>{record.name}</span>
-                      <small>{record.ref.revision}</small>
-                    </label>
-                  );
-                })}
-              </div>
-            )}
-
-          </div>
-        </div>,
-        document.body,
       ) : null}
     </div>
   );

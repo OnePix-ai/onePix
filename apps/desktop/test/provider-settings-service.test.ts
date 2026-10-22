@@ -19,6 +19,7 @@ import {
   createProfileFromTemplate,
   createProviderConfigSnapshot,
   listTokenPlanReviewedModelDescriptors,
+  parseTokenPlanOpenAiModelCatalog,
   providerTemplateById,
 } from "@onepix/provider-adapters";
 
@@ -1372,6 +1373,51 @@ describe("PersistentProviderSettingsService", () => {
     await expect(service.prepareRemove({
       profile_id: created.profile.profile_id,
     })).rejects.toMatchObject({ code: "PROVIDER_PROFILE_DEFAULT" });
+  });
+
+  it("reopens the exact stored DeepSeek 1017 catalog with reviewed JSON authority and retains its default on refresh", async () => {
+    const profile = createProfileFromTemplate({ alias: "Current Token Plan", profile_id: PROFILE_ID, template_id: "aliyun-token-plan-personal" });
+    const models = parseTokenPlanOpenAiModelCatalog(new TextEncoder().encode(JSON.stringify({
+      object: "list", data: [{ object: "model", id: "deepseek-v4.1-flash-1017" }],
+    })));
+    const planning = { model_id: "deepseek-v4.1-flash-1017", profile_id: PROFILE_ID, provider_id: "aliyun-token-plan" };
+    const file = new GateFile();
+    file.value = new TextEncoder().encode(JSON.stringify({ schema_version: 6, revision: 12, defaults: {}, agent_defaults: { planning },
+      profiles: [{ ...profile, enabled: true, credential_ref: CREDENTIAL_REF,
+        models: models.map(model => model.model_id === planning.model_id ? { ...model, output_modalities: ["text"] } : model),
+      }],
+    }));
+    const original = new Uint8Array(file.value);
+    const service = await createService(new CredentialIndex(), file);
+    const current = service.current();
+    const { models: _models, ...profileFields } = profile;
+
+    expect(current.profiles[0]?.models.find(model => model.model_id === planning.model_id)?.output_modalities).toEqual(["text", "json"]);
+    expect(current).toMatchObject({ revision: 12, agent_defaults: { planning }, profiles: [{ ...profileFields, enabled: true, credential_ref: CREDENTIAL_REF }] });
+    expect(file.value).toEqual(original);
+    const refreshed = await service.prepareModelRefresh(PROFILE_ID, models);
+    expect(refreshed.snapshot).toMatchObject({ revision: 13, agent_defaults: { planning } });
+    await service.commitPrepared(refreshed.prepared_settings_id);
+    const reopened = await createService(new CredentialIndex(), file);
+    expect(reopened.current().snapshot_id).toBe(refreshed.snapshot.snapshot_id);
+    expect(reopened.current().agent_defaults.planning).toEqual(planning);
+  });
+
+  it("rejects text-only planning defaults while accepting the same exact global text default", async () => {
+    const profile = createProfileFromTemplate({ alias: "Text-only Token Plan", profile_id: PROFILE_ID, template_id: "aliyun-token-plan-personal" });
+    const models = parseTokenPlanOpenAiModelCatalog(new TextEncoder().encode(JSON.stringify({ object: "list", data: [{ object: "model", id: "auto" }] })));
+    const file = new GateFile();
+    file.value = new TextEncoder().encode(JSON.stringify({ schema_version: 6, revision: 1, defaults: {}, agent_defaults: {},
+      profiles: [{ ...profile, enabled: true, credential_ref: CREDENTIAL_REF, models }],
+    }));
+    const service = await createService(new CredentialIndex(), file);
+    const selected = { model_id: "auto", profile_id: PROFILE_ID, provider_id: "aliyun-token-plan" };
+
+    await expect(service.prepareSetAgentDefault({ model_id: "auto", profile_id: PROFILE_ID })).rejects.toMatchObject({ code: "PROVIDER_AGENT_DEFAULT_INVALID" });
+    await expect(service.prepareSetGlobalModelSettings({ agent_defaults: { planning: selected }, defaults: {} }))
+      .rejects.toMatchObject({ code: "PROVIDER_GLOBAL_MODEL_SETTINGS_INVALID" });
+    expect((await service.prepareSetGlobalModelSettings({ agent_defaults: {}, defaults: { text: selected } })).snapshot.defaults.text)
+      .toEqual(selected);
   });
 
   it("sets Agent planning independently and clears it with the selected profile", async () => {

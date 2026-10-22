@@ -14,6 +14,7 @@ import {
   createTokenPlanRegistration,
   listTokenPlanModelBindings,
   listTokenPlanReviewedModelDescriptors,
+  parseTokenPlanOpenAiModelCatalog,
   ProviderConcurrencyRegistry,
   TOKEN_PLAN_ORIGIN,
   TokenPlanTextAdapter,
@@ -341,6 +342,28 @@ describe("Token Plan Text adapter", () => {
     const { adapter } = adapterFor(response);
     await expect(adapter.generate(REQUEST, new AbortController().signal))
       .rejects.toMatchObject({ failure: { code: "OUTPUT_INVALID", phase: "decode" } });
+  });
+
+  it("uses supported JSON Object output for the discovered DeepSeek 1017 planning model", async () => {
+    const models = parseTokenPlanOpenAiModelCatalog(new TextEncoder().encode(JSON.stringify(openAiCatalog(["deepseek-v4.1-flash-1017"]))));
+    const model = models.find(candidate => candidate.model_id === "deepseek-v4.1-flash-1017")!;
+    const profile = { ...PROFILE, models };
+    const clock = new Clock();
+    const http = new Http({ created: 1792627200, id: "chatcmpl-deepseek-1017", model: model.model_id, object: "chat.completion",
+      choices: [{ finish_reason: "stop", index: 0, message: { content: '{"ready":true}', role: "assistant" } }],
+    });
+    const adapter = new TokenPlanTextAdapter(profile, model, {
+      clock, concurrency: new ProviderConcurrencyRegistry(clock), http, snapshot_id: SNAPSHOT_ID,
+    });
+
+    const result = await adapter.generate({ ...REQUEST, prompt: "Return a JSON object.", response_format: "json",
+      selection: { ...REQUEST.selection, model_id: model.model_id },
+    }, new AbortController().signal);
+
+    expect(result.response).toEqual({ ready: true });
+    expect(JSON.parse(new TextDecoder().decode(http.requests[0]?.body))).toMatchObject({
+      model: "deepseek-v4.1-flash-1017", enable_thinking: false, response_format: { type: "json_object" },
+    });
   });
 
   it("reports an unsupported JSON selection as a configure failure before dispatch", async () => {

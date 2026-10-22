@@ -1,8 +1,10 @@
 import { createHash } from "node:crypto";
 import { expect, it } from "vitest";
 import { createProviderConfigSnapshot } from "@onepix/provider-adapters/snapshot";
+import { createProfileFromTemplate, parseTokenPlanOpenAiModelCatalog } from "@onepix/provider-adapters";
 import type { ModelDescriptor, ProviderConfigSnapshot, ProviderRegistryLease } from "@onepix/model-ports";
 import { createAgentRuntimeFactory, creationModelIdentitySchema } from "../../src/utility/agent/runtime-factory.js";
+import { loadProviderSettingsCatalog } from "../../src/main/provider-settings-catalog.js";
 
 const adapter = { id: "openai-compatible", version: "1.0.0" };
 const selection = (model_id: string) => ({ model_id, provider_id: "openai-compatible", profile_id: `provider_profile_${"a".repeat(26)}` });
@@ -17,6 +19,10 @@ function fixture(models: ReadonlyArray<{ id: string; json: boolean; capabilities
         capabilities: model.capabilities ?? ["text"], input_modalities: ["text"], output_modalities: model.json ? ["text", "json"] : ["text"], parameter_schema: {} })),
     }],
   });
+  return snapshotFixture(snapshot);
+}
+
+function snapshotFixture(snapshot: ProviderConfigSnapshot) {
   const state = { retained: 0, released: 0, restored: 0, resolved: [] as string[], generated: 0 };
   const unused = (): never => { throw Error("unrelated_provider_capability"); };
   let transform = (model: ModelDescriptor) => model;
@@ -36,6 +42,28 @@ function fixture(models: ReadonlyArray<{ id: string; json: boolean; capabilities
   } });
   return { factory, snapshot, state, transformCatalog(next: typeof transform) { transform = next; } };
 }
+
+it.each(["discovered", "stored"] as const)("inherits the current %s DeepSeek 1017 planning default with JSON authority", async source => {
+  const models = parseTokenPlanOpenAiModelCatalog(new TextEncoder().encode(JSON.stringify({
+    object: "list", data: [{ object: "model", id: "deepseek-v4.1-flash-1017" }],
+  })));
+  const profile = createProfileFromTemplate({ alias: "Current Token Plan", profile_id: selection("").profile_id, template_id: "aliyun-token-plan-personal" });
+  const planning = { ...selection("deepseek-v4.1-flash-1017"), provider_id: "aliyun-token-plan" };
+  const body = { schema_version: 6 as const, revision: 1, defaults: {}, agent_defaults: { planning },
+    profiles: [{ ...profile, enabled: true, credential_ref: `credential_${"b".repeat(26)}`,
+      models: source === "stored" ? models.map(model => model.model_id === planning.model_id ? { ...model, output_modalities: ["text" as const] } : model) : models,
+    }],
+  };
+  const f = snapshotFixture(createProviderConfigSnapshot(source === "stored" ? loadProviderSettingsCatalog(body) : body));
+
+  expect(await f.factory.availability()).toMatchObject({ available: true, planning_default: planning,
+    capability_catalog: expect.arrayContaining([expect.objectContaining({ model_id: "deepseek-v4.1-flash-1017", supports_structured_json: true })]),
+  });
+  const creator = await f.factory.beginCreation();
+  expect(creator?.identity.selection).toEqual(planning);
+  creator?.release();
+  expect(f.state.generated).toBe(0);
+});
 
 it("skips a verified text-only model when automatically selecting an Agent planning model", async () => {
   const f = fixture([{ id: "00-text-only", json: false }, { id: "10-json", json: true }]);

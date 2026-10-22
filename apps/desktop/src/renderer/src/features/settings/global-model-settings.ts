@@ -65,7 +65,8 @@ export function globalModelChoices(
     .filter((profile) => profile.enabled && supportsScope(profile, templates, scope))
     .flatMap((profile) => profile.models
       .filter((model) =>
-        model.verified && model.capabilities.includes(requiredCapability)
+        model.verified && model.capabilities.includes(requiredCapability) &&
+        (capability !== "planning" || model.output_modalities.includes("json"))
       )
       .map((model): GlobalModelChoice => {
         const selection = {

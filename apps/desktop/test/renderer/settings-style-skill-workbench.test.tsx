@@ -1,5 +1,5 @@
 // @vitest-environment happy-dom
-import { act, cleanup, fireEvent, render, renderHook, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, renderHook, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { useCallback, useState } from "react";
 import { afterEach, expect, it, vi } from "vitest";
@@ -186,7 +186,15 @@ it.each([false,true])("shows StyleProfile cards from the shared catalog and read
   render(<LocaleProvider settings={{ get: async () => ({ ui_language: "zh-CN" }), update: async value => value }} systemLanguages={["zh-CN"]}><Host /></LocaleProvider>);
   expect(await screen.findByRole("button", { name: /Documentary/ })).toBeDefined();
   expect(await screen.findByDisplayValue("Documentary")).toBeDefined();
-  if(embedded){expect(screen.getByTestId("render-style-workbench").querySelector("select[aria-label=范围]")).toBeNull();expect(screen.getByText("更多筛选").closest("details")?.open).toBe(false);}
+  if(embedded){
+    const workbench=within(screen.getByTestId("render-style-workbench"));
+    expect(workbench.queryByRole("combobox",{name:"范围"})).toBeNull();
+    expect(workbench.getByRole("searchbox",{name:"搜索样式"})).toBeDefined();
+    expect(workbench.getByRole("combobox",{name:"样式来源"}).closest("details")).toBeNull();
+    expect(workbench.getByRole("combobox",{name:"资源状态"}).closest("details")).toBeNull();
+    expect(workbench.getByRole("combobox",{name:"资产类型"})).toBeDefined();
+    expect(workbench.getByRole("button",{name:"刷新资源"})).toBeDefined();
+  }
   expect(settings.mock.calls.filter(([request]) => request.action.kind === "read")).toHaveLength(1);
   await waitFor(() => expect(screen.getByTestId("style-preview-media").querySelector("video")?.getAttribute("src")).toBe(video.url));
   expect(await screen.findByText("预览已生成")).toBeDefined();
@@ -206,6 +214,23 @@ it.each([false,true])("shows StyleProfile cards from the shared catalog and read
   expect((cloneId as HTMLInputElement).value).toBe("style.new-custom");
   await user.click(screen.getByRole("button",{name:"克隆为自定义"}));
   await waitFor(()=>expect(settings.mock.calls.find(([request])=>request.action.kind==="clone")?.[0].action).toMatchObject({kind:"clone",id:"style.new-custom",source:descriptor.ref}));
+  if(embedded){
+    const workbench=within(screen.getByTestId("render-style-workbench"));
+    fireEvent.change(workbench.getByRole("combobox",{name:"样式来源"}),{target:{value:"system"}});
+    expect(await workbench.findByText("没有匹配的样式")).toBeDefined();
+    expect(workbench.queryByRole("button",{name:/Documentary/})).toBeNull();
+    fireEvent.change(workbench.getByRole("combobox",{name:"样式来源"}),{target:{value:"all"}});
+    expect(await workbench.findByRole("button",{name:/Documentary/})).toBeDefined();
+    fireEvent.change(workbench.getByRole("searchbox",{name:"搜索样式"}),{target:{value:"Documentary"}});
+    fireEvent.change(workbench.getByRole("combobox",{name:"资源状态"}),{target:{value:"trashed"}});
+    fireEvent.change(workbench.getByRole("combobox",{name:"资产类型"}),{target:{value:"layout"}});
+    await waitFor(()=>expect(settings.mock.calls.filter(([request])=>request.action.kind==="list").at(-1)?.[0]).toMatchObject({target:{kind:"workspace"},action:{kind:"list",resource_kind:"style",query:"Documentary",lifecycle:"trashed",style_type:"layout"}}));
+    await waitFor(()=>expect((workbench.getByRole("button",{name:"刷新资源"}) as HTMLButtonElement).disabled).toBe(false));
+    const lists=settings.mock.calls.filter(([request])=>request.action.kind==="list").length;
+    fireEvent.click(workbench.getByRole("button",{name:"刷新资源"}));
+    await waitFor(()=>expect(settings.mock.calls.filter(([request])=>request.action.kind==="list").length).toBeGreaterThan(lists));
+    expect(settings.mock.calls.filter(([request])=>request.action.kind==="list").at(-1)?.[0]).toMatchObject({target:{kind:"workspace"},action:{kind:"list",resource_kind:"style",query:"Documentary",lifecycle:"trashed",style_type:"layout"}});
+  }
 });
 
 it("keeps a Style detail readable but mutation-fenced when original preview recovery is unsafe",async()=>{

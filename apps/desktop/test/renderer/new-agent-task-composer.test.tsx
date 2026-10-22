@@ -59,6 +59,8 @@ describe("NewAgentTaskComposer", () => {
     renderComposer(composerApi({createAgent,send:vi.fn(async request=>createdDetail(request.task_session_id,1))}),vi.fn());
     const understand=await screen.findByRole<HTMLInputElement>("checkbox",{name:"Understand"});
     expect(understand.checked).toBe(true);
+    expect(screen.getByRole("combobox",{name:"Creation mode"})).toHaveProperty("value","plan_review");
+    expect(screen.getByRole("option",{name:"Plan, then execute (Recommended)"})).toBeTruthy();
     expect(screen.getByRole<HTMLInputElement>("checkbox",{name:"Explore"}).checked).toBe(true);
     expect(screen.queryByRole("spinbutton")).toBeNull();
     expect(screen.queryByLabelText("Limit generation cost")).toBeNull();
@@ -72,7 +74,7 @@ describe("NewAgentTaskComposer", () => {
     expect(createAgent.mock.calls[0]![0]).toMatchObject({creation_authorization:{capabilities:expect.arrayContaining(["asset.analysis","asset-preparation","short-drama"]),budget:{max_calls:null,cost_policy:{kind:"unknown_allowed"}}},research_authorization:{connectors:[],budget:{max_operations:null,max_network_requests:null,max_bytes:null,max_time_ms:null,cost_policy:{kind:"unknown_allowed"}}}});
   });
 
-  it("grants asset reads only for explicitly selected source projects in the existing task controls",async()=>{const createAgent=vi.fn(async request=>createdDetail(request.task_session_id)),id=`project_${"a".repeat(26)}`,api={...composerApi({createAgent,send:vi.fn(async request=>createdDetail(request.task_session_id,1))}),project:{list:vi.fn(async()=>[{project_id:id,display_name:"Project A"},{project_id:`project_${"b".repeat(26)}`,display_name:"Project B"}])} as unknown as OnePixApi["project"]};renderComposer(api,vi.fn());await userEvent.click(await screen.findByText("Read assets from selected projects"));await userEvent.click(await screen.findByRole("checkbox",{name:"Project A"}));expect(screen.getByRole<HTMLInputElement>("checkbox",{name:"Project B"}).checked).toBe(false);await userEvent.type(screen.getByRole("textbox",{name:"Describe what you want to create"}),"Reuse project A's published materials");await userEvent.click(screen.getByRole("button",{name:"Start"}));await waitFor(()=>expect(createAgent).toHaveBeenCalledOnce());expect(createAgent.mock.calls[0]![0].creation_authorization.assets).toEqual({publish_global:false,read_project_ids:[id]});});
+  it("grants asset reads only for explicitly selected source projects in the existing task controls",async()=>{const createAgent=vi.fn(async request=>createdDetail(request.task_session_id)),id=`project_${"a".repeat(26)}`,api={...composerApi({createAgent,send:vi.fn(async request=>createdDetail(request.task_session_id,1))}),project:{list:vi.fn(async()=>[{project_id:id,display_name:"Project A",availability:"available"},{project_id:`project_${"b".repeat(26)}`,display_name:"Project B",availability:"available"}])} as unknown as OnePixApi["project"]};renderComposer(api,vi.fn());const reference=await screen.findByRole("button",{name:"Reference other project materials"});expect(screen.getByRole("checkbox",{name:"Allow saving global assets"}).compareDocumentPosition(reference)&Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();await userEvent.click(reference);await userEvent.click(await screen.findByRole("checkbox",{name:"Project A"}));expect(screen.getByRole<HTMLInputElement>("checkbox",{name:"Project B"}).checked).toBe(false);await userEvent.type(screen.getByRole("textbox",{name:"Describe what you want to create"}),"Reuse project A's published materials");await userEvent.click(screen.getByRole("button",{name:"Start"}));await waitFor(()=>expect(createAgent).toHaveBeenCalledOnce());expect(createAgent.mock.calls[0]![0].creation_authorization.assets).toEqual({publish_global:false,read_project_ids:[id]});});
 
   it("uses persisted task limits and only grants configured enabled search connectors",async()=>{
     const createAgent=vi.fn(async request=>createdDetail(request.task_session_id));
@@ -121,8 +123,8 @@ describe("NewAgentTaskComposer", () => {
     const api=composerApi({createAgent,send}),resource=resourceDescriptor("brief","knowledge","brief.md",0);
     api.taskResources=taskResourceApi([resource,resourceDescriptor()]);
     api.taskResources.importKnowledge=vi.fn().mockResolvedValueOnce({kind:"import",descriptor:null}).mockResolvedValueOnce({kind:"import",descriptor:resource});
-    renderComposer(api,vi.fn());const user=userEvent.setup();await user.click(await screen.findByRole("button",{name:"Add context"}));expect(screen.queryByText("brief.md · 0")).toBeNull();
-    await user.click(screen.getByRole("button",{name:"Add context"}));await screen.findByText("brief.md · 0");
+    renderComposer(api,vi.fn());const user=userEvent.setup();await user.click(await screen.findByRole("button",{name:"Add context"}));expect(screen.queryByText("brief.md")).toBeNull();
+    await user.click(screen.getByRole("button",{name:"Add context"}));await screen.findByText("brief.md");
     await user.click(screen.getByRole("button",{name:"Add skill"}));await user.click(await screen.findByRole("checkbox",{name:/Brand tone/}));await user.keyboard("{Escape}");
     await user.type(screen.getByRole("textbox"),"Use these sources");await user.click(screen.getByRole("button",{name:"Start"}));
     await waitFor(()=>expect(send).toHaveBeenCalledTimes(1));

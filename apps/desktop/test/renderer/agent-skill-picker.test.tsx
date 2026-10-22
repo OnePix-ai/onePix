@@ -122,7 +122,7 @@ describe("AgentSkillPicker", () => {
     await user.click(within(picker).getByRole("checkbox", { name: /Brand tone/ }));
 
     expect([...container.querySelectorAll(".agent-skill-tag")].map((tag) => tag.textContent))
-      .toEqual(["Shot rhythm · 3", "Brand tone · 2"]);
+      .toEqual(["Shot rhythm", "Brand tone"]);
     await user.click(toggle);
     expect(screen.queryByRole("dialog", { name: "Skill picker" })).toBeNull();
     await user.click(toggle);
@@ -190,7 +190,7 @@ describe("AgentSkillPicker", () => {
     const { validity } = renderPicker(list, [resourceDescriptor("retired-skill","skill","Retired",3).ref]);
 
     await waitFor(() => expect(list).toHaveBeenCalledTimes(1));
-    expect(await screen.findByText("retired-skill · 3 · Unavailable"))
+    expect(await screen.findByText("retired-skill · Unavailable"))
       .toBeDefined();
     await waitFor(() => expect(validity.at(-1)).toBe(false));
     await user.click(screen.getByRole("button", { name: "Remove retired-skill" }));
@@ -220,7 +220,7 @@ describe("AgentSkillPicker", () => {
     complete(ACTIVE_SKILLS);
     await screen.findByText(/Unavailable/);
     expect(changed).not.toHaveBeenCalled();
-    expect(screen.queryByText("Brand tone · 2")).toBeNull();
+    expect(screen.queryByText("Brand tone")).toBeNull();
   });
 });
 
@@ -244,4 +244,16 @@ it.each(["knowledge","skill","style"] as const)("builtin UI: ready %s uses exact
  const choice=await screen.findByRole("checkbox",{name:new RegExp(`Builtin ${kind}`)});
  expect((choice as HTMLInputElement).disabled).toBe(false);expect(screen.queryByRole("checkbox",{name:/Broken/})).toBeNull();
  fireEvent.click(choice);expect(changed).toHaveBeenCalledWith([ready.ref]);
+});
+
+it.each(["knowledge","skill","style"] as const)("hides revision numbers in %s choices and tags while preserving exact selected references",async kind=>{
+ const record=resourceDescriptor("selected-resource",kind,"Reusable resource",7),api=taskResourceApi([record]),changed=vi.fn();
+ render(<AgentSkillPicker kind={kind} resourceApi={api} target={{kind:"workspace"}} selected={[record.ref]} onChange={changed}/>);
+ await screen.findByText("Reusable resource");
+ expect(document.querySelector(".agent-skill-tag")?.textContent).toBe("Reusable resource");
+ fireEvent.click(screen.getByRole("button",{name:kind==="knowledge"?"Add knowledge":kind==="skill"?"Add skill":"Render styles"}));
+ const dialog=await screen.findByRole("dialog");
+ const checkbox=await within(dialog).findByRole("checkbox",{name:"Reusable resource"});
+ expect(within(dialog).queryByText("7")).toBeNull();
+ fireEvent.click(checkbox);expect(changed).toHaveBeenCalledWith([]);
 });
