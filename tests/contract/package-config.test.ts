@@ -562,6 +562,8 @@ async function installPackagedResources(packageRoot: string): Promise<void> {
     throw new Error(`Unsupported package fixture target: ${target}`);
   }
   const packagedRoot = packagedResourcesRoot(packageRoot);
+  await cp(join(repositoryRoot, "resources", "knowledge"), join(packagedRoot, "knowledge"), { recursive: true });
+  await cp(join(repositoryRoot, "resources", "agent-resource-examples.v1.json"), join(packagedRoot, "agent-resource-examples.v1.json"));
   await cp(join(repositoryRoot, "apps", "desktop", "out", "document-runtime"), join(packagedRoot, "document-runtime"), { recursive: true });
   await cp(
     join(repositoryRoot, "resources", "compiled-skills"),
@@ -4434,3 +4436,46 @@ function expectWorkflowBootstrap(steps: readonly WorkflowStep[]): void {
     steps.find((step) => step.name === "Install Electron binary")?.run,
   ).toBe("pnpm electron:install");
 }
+
+
+describe("local production package integration", () => {
+  it("governs the exact production capability mappings and builtin creator resources", async () => {
+    const fixture = await createArchiveFixture();
+    try {
+      const inputs = JSON.parse(await buildInputManifest()).inputs as Array<{path:string;sha256:string}>;
+      for (const path of ["packages/provider-adapters/src/dashscope/production-capability.ts", "packages/provider-adapters/src/openai-image/production-capability.ts"]) {
+        if (!inputs.some(input => input.path === path)) inputs.push({path,sha256:createHash("sha256").update(await readFile(join(repositoryRoot,path))).digest("hex")});
+      }
+      inputs.sort((a,b)=>Buffer.compare(Buffer.from(a.path),Buffer.from(b.path)));
+      await writeFile(join(fixture.archiveSource,"out/main/provider-core-build-inputs.json"),JSON.stringify({schemaVersion:1,inputs}));
+      await createPackage(fixture.archiveSource,fixture.archivePath);
+      await installPackagedResources(fixture.fixtureRoot);
+      await expect(execFileAsync(process.execPath,[verifierPath,fixture.fixtureRoot],{cwd:repositoryRoot})).resolves.toMatchObject({stdout:expect.stringContaining("Verified 1 app.asar archive")});
+    } finally {await removeArchiveFixture(fixture);}
+  },60_000);
+
+  it.each(["knowledge/creative-briefing.v1.json","agent-resource-examples.v1.json"])("rejects changed builtin creator bytes in %s",async path=>{
+    const fixture=await createArchiveFixture();
+    try{
+      await installPackagedResources(fixture.fixtureRoot);
+      await appendFile(join(packagedResourcesRoot(fixture.fixtureRoot),path)," ");
+      await expect(execFileAsync(process.execPath,[verifierPath,fixture.fixtureRoot],{cwd:repositoryRoot})).rejects.toMatchObject({stderr:expect.stringMatching(/builtin creator (?:knowledge|examples)/iu)});
+    }finally{await removeArchiveFixture(fixture);}
+  },60_000);
+
+  it("scans legitimate production chunks beyond 4 MiB and still rejects Python at their end",()=>{
+    const prefix="/*"+"x".repeat(4*1024*1024)+"*/\n";
+    expect(()=>assertNoProviderTestMaterial("out/main/utility.js",Buffer.from(prefix+"export const value=1;"))).not.toThrow();
+    expect(()=>assertNoProviderTestMaterial("out/main/utility.js",Buffer.from(prefix+'import {spawn} from "node:child_process";spawn("python3",["evil.py"]);'))).toThrow(/forbidden Python invocation/iu);
+  });
+
+  it("keeps the production runtime source scan bounded at 8 MiB",()=>{
+    expect(()=>assertNoProviderTestMaterial("out/main/utility.js",Buffer.from("/*"+"x".repeat(8*1024*1024)+"*/"))).toThrow(/scan exceeds byte limit/iu);
+  });
+
+  it("bundles the actual creation UI without private server work authority schemas",async()=>{
+    const result=await buildBundle({absWorkingDir:repositoryRoot,entryPoints:["apps/desktop/src/renderer/src/App.tsx"],bundle:true,platform:"browser",format:"esm",write:false,logLevel:"silent",external:["react","react/*","react-dom","react-dom/*","lucide-react"],loader:{".css":"empty",".svg":"dataurl"},define:{"process.env.NODE_ENV":'"production"'}});
+    expect(result.outputFiles).toHaveLength(1);
+    expect(()=>assertNoProviderTestMaterial("out/renderer/assets/app.js",result.outputFiles[0]!.contents)).not.toThrow();
+  },60_000);
+});

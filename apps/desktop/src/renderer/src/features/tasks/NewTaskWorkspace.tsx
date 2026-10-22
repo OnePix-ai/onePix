@@ -107,7 +107,7 @@ export function NewTaskWorkspace({
       () => workspaceRef.current,
       durableTasksEnabled ? {
         draft: () => manualDraftRef.current,
-        authorization:()=>{
+        creationAuthorization:()=>{
           const settings=configurationRef.current;
           if(!settings.ready||!settings.configuration)throw Error("Task settings unavailable");
           return {schema_version:1,execution_policy:{mode:"direct"},capabilities:["standard","asset-based","digital-human","image-to-video","action-transfer","audio-transcription","creation.compose","asset-preparation","short-drama","series-production"],budget:{max_calls:settings.configuration.max_calls,cost_policy:settings.configuration.cost_policy}};
@@ -346,7 +346,7 @@ export function scopedOnePixApi(
   workspace: TaskWorkspaceSelectionV1 | (() => TaskWorkspaceSelectionV1),
   manual?: {
     readonly draft: () => ManualTaskCreationDraftV1 | undefined;
-    readonly authorization?:()=>CreationAuthorizationV1;
+    readonly creationAuthorization?:()=>CreationAuthorizationV1;
     readonly existing?: TaskSessionDetailViewV1;
     readonly persisted: (taskSessionId: TaskSessionId) => void;
   },
@@ -359,14 +359,14 @@ export function scopedOnePixApi(
     })();
   let manualSession: Awaited<ReturnType<OnePixApi["taskSession"]["createManual"]>> | undefined =
     manual?.existing;
-  const ensureManualSession = async (authorization=manual?.authorization?.()) => {
+  const ensureManualSession = async (creationAuthorization=manual?.creationAuthorization?.()) => {
     const draft = manual?.draft();
     if (manual === undefined || draft === undefined) return undefined;
     if (manualSession === undefined) {
       const selection = currentWorkspace();
       manualSession = await api.taskSession.createManual({
         display_title: selection.display_title,
-        ...(authorization?{creation_authorization:authorization}:{}),
+        ...(creationAuthorization?{creation_authorization:creationAuthorization}:{}),
         draft,
         idempotency_key: newTaskSessionOperationId(),
         output_policy: selection.output_policy,
@@ -395,11 +395,11 @@ export function scopedOnePixApi(
         task_session_id: manualSession.task_session_id,
       });
     }
-    if(authorization){
+    if(creationAuthorization){
       const current=await api.taskSession.get({schema_version:1,task_session_id:manualSession.task_session_id});
       if(manualEditBaseline(current)!==manualEditBaseline(manualSession))throw Error("task_session_edit_conflict");
       manualSession=current;
-      const expansion=creationBudgetExpansion(current,authorization.budget);
+      const expansion=creationBudgetExpansion(current,creationAuthorization.budget);
       if(expansion)manualSession=await api.taskSession.creationBudgetExpand({schema_version:1,task_session_id:current.task_session_id,operation_id:newTaskSessionOperationId(),expected_revision:current.creation!.aggregate_revision,expected_allowance_version:current.creation_parent_allowance!.version,...expansion});
     }
     return manualSession;
@@ -450,9 +450,9 @@ export function scopedOnePixApi(
       ...api.batch,
       start: async (input) => {
         if (manual === undefined) return api.batch.start(input, currentWorkspace());
-        const authorization=manual.authorization?.();
-        const session=await ensureManualSession(authorization);
-        const started=authorization===undefined?api.batch.start(input,currentWorkspace(),session?.task_session_id):api.batch.start(input,currentWorkspace(),session?.task_session_id,authorization);
+        const creationAuthorization=manual.creationAuthorization?.();
+        const session=await ensureManualSession(creationAuthorization);
+        const started=creationAuthorization===undefined?api.batch.start(input,currentWorkspace(),session?.task_session_id):api.batch.start(input,currentWorkspace(),session?.task_session_id,creationAuthorization);
         const accepted=await started;
         try {
           await linkRun(accepted.batch_id);
@@ -467,9 +467,9 @@ export function scopedOnePixApi(
       ...api.task,
       start: async (taskId, input) => {
         if (manual === undefined) return api.task.start(taskId, input, currentWorkspace());
-        const authorization=manual.authorization?.();
-        const session = await ensureManualSession(authorization);
-        return authorization===undefined?api.task.start(taskId,input,currentWorkspace(),session?.task_session_id):api.task.start(taskId,input,currentWorkspace(),session?.task_session_id,authorization);
+        const creationAuthorization=manual.creationAuthorization?.();
+        const session = await ensureManualSession(creationAuthorization);
+        return creationAuthorization===undefined?api.task.start(taskId,input,currentWorkspace(),session?.task_session_id):api.task.start(taskId,input,currentWorkspace(),session?.task_session_id,creationAuthorization);
       },
     },
   };

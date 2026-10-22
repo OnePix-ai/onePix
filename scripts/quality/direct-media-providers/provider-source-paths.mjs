@@ -1,6 +1,7 @@
 export const DIRECT_MEDIA_PROVIDERS_PROVIDER_SOURCE_PATHS = Object.freeze([
   "packages/provider-adapters/src/dashscope/image-adapter.ts",
   "packages/provider-adapters/src/dashscope/index.ts",
+  "packages/provider-adapters/src/dashscope/production-capability.ts",
   "packages/provider-adapters/src/dashscope/registration.ts",
   "packages/provider-adapters/src/dashscope/schemas.ts",
   "packages/provider-adapters/src/dashscope/video-adapter.ts",
@@ -26,6 +27,7 @@ export const DIRECT_MEDIA_PROVIDERS_PROVIDER_SOURCE_PATHS = Object.freeze([
   "packages/provider-adapters/src/openai-image/adapter.ts",
   "packages/provider-adapters/src/openai-image/configuration.ts",
   "packages/provider-adapters/src/openai-image/index.ts",
+  "packages/provider-adapters/src/openai-image/production-capability.ts",
   "packages/provider-adapters/src/openai-image/registration.ts",
   "packages/provider-adapters/src/openai-image/schemas.ts",
   "packages/provider-adapters/src/token-plan/catalog.ts",

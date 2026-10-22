@@ -1061,7 +1061,7 @@ describe("scopedOnePixApi", () => {
       output_policy: "global",
     }, {
       draft: () => ({ kind: "motion", prompt: "兔子跳舞" }),
-      authorization:()=>({schema_version:1,execution_policy:{mode:"direct"},capabilities:["image-to-video"],budget:{max_calls:17,cost_policy:{kind:"bounded",max_cost_microunits:1250000}}}),
+      creationAuthorization:()=>({schema_version:1,execution_policy:{mode:"direct"},capabilities:["image-to-video"],budget:{max_calls:17,cost_policy:{kind:"bounded",max_cost_microunits:1250000}}}),
       persisted,
     });
 
@@ -1086,7 +1086,7 @@ describe("scopedOnePixApi", () => {
     const created={schema_version:1 as const,task_session_id:id,kind:"manual" as const,phase:"draft" as const,revision:0,display_title:"Batch",manual_draft:draft,output_policy:"global" as const,agent_attempt_ids:[],conversation:[],runs:[],created_at:"2026-09-02T00:00:00Z",updated_at:"2026-09-02T00:00:00Z"};
     const createManual=vi.fn(async()=>created),update=vi.fn(async()=>({...created,revision:1}));
     Object.assign(harness.api,{taskSession:{createManual,update}});
-    const scoped=scopedOnePixApi(harness.api,{display_title:"Batch",output_policy:"global"},{draft:()=>draft,authorization:()=>authorization,persisted:vi.fn()});
+    const scoped=scopedOnePixApi(harness.api,{display_title:"Batch",output_policy:"global"},{draft:()=>draft,creationAuthorization:()=>authorization,persisted:vi.fn()});
     const input={topics:["One","Two"]} as never;
     await scoped.batch.start(input);
     expect(harness.batchStart).toHaveBeenCalledWith(input,{display_title:"Batch",output_policy:"global"},id,authorization);

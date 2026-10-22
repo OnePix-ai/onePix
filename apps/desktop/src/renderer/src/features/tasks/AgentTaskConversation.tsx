@@ -150,8 +150,8 @@ export function AgentTaskConversation({
         if (pendingIntent.current === undefined) {
           const configuration=taskConfiguration.configuration;
           if(!configuration)throw Error("Invalid task configuration");
-          const authorization=creationIntentAuthorization(current,intent.value,configuration);
-          const expansion=creationBudgetExpansion(current,authorization.budget);
+          const creationAuthorization=creationIntentAuthorization(current,intent.value,configuration);
+          const expansion=creationBudgetExpansion(current,creationAuthorization.budget);
           if(expansion&&pendingBudget.current===undefined)pendingBudget.current={schema_version:1,task_session_id:current.task_session_id,operation_id:newTaskSessionOperationId(),expected_revision:current.creation.aggregate_revision,expected_allowance_version:current.creation_parent_allowance!.version,...expansion};
           if(pendingBudget.current)current=await api.taskSession.creationBudgetExpand(pendingBudget.current);
           const research=intent.value.research?await taskResearchAuthorization(api.searchConnectors,configuration.cost_policy):undefined;
@@ -159,7 +159,7 @@ export function AgentTaskConversation({
           schema_version: 1, task_session_id: current.task_session_id,
           expected_revision: current.creation!.aggregate_revision, document_revision: current.creation!.document_revision,
           expected_metadata_revision: current.revision, operation_id: newTaskSessionOperationId(), message: text,
-          agent_composition: resolvedComposition, creation_authorization: authorization,
+          agent_composition: resolvedComposition, creation_authorization: creationAuthorization,
           ...(research ? {research_authorization: research} : {}),
         };
         }

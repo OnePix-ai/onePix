@@ -135,6 +135,9 @@ const RENDERER_SETTLE_MS = 250;
 const PROCESS_EXIT_TIMEOUT_MS = 5_000;
 const TRUSTED_APP_URL = "onepix://app/index.html";
 const MAXIMUM_EXTERNAL_TEXT_BYTES = 4 * 1024 * 1024;
+// The production Main/Utility bundles exceed 4 MiB; scan them completely within
+// a separate bound without expanding external resource or process-output limits.
+const MAXIMUM_PACKAGE_JS_BYTES = 8 * 1024 * 1024;
 const MAXIMUM_PACKAGE_ENTRIES = 32_768;
 const MAXIMUM_PACKAGE_BYTES = 8 * 1_024 * 1_024 * 1_024;
 const MAXIMUM_PACKAGE_DEPTH = 64;
@@ -355,6 +358,8 @@ async function validatePackageResourceRoot(resourcesRoot, failures, runtimeTarge
     "licenses",
     "native",
     "compiled-skills",
+    "knowledge",
+    "agent-resource-examples.v1.json",
     "document-runtime",
     "templates",
     "third-party",
@@ -366,6 +371,8 @@ async function validatePackageResourceRoot(resourcesRoot, failures, runtimeTarge
     "licenses",
     "native",
     "compiled-skills",
+    "knowledge",
+    "agent-resource-examples.v1.json",
     "document-runtime",
     "templates",
     "third-party",
@@ -2303,7 +2310,8 @@ function assertNoUnsafeParentRuntimeReferences(
   if (PARENT_RUNTIME_REFERENCE.test(path)) {
     throw new Error(`${path}: forbidden parent-directory runtime reference`);
   }
-  if (Buffer.byteLength(source, "utf8") > MAXIMUM_EXTERNAL_TEXT_BYTES) {
+  const maximumBytes = /\.(?:c|m)?js$/iu.test(path) ? MAXIMUM_PACKAGE_JS_BYTES : MAXIMUM_EXTERNAL_TEXT_BYTES;
+  if (Buffer.byteLength(source, "utf8") > maximumBytes) {
     throw new Error(`${path}: package runtime path scan exceeds byte limit`);
   }
   if (/\.html$/iu.test(path)) {
@@ -3301,7 +3309,7 @@ function pythonProcessArgumentsInvokePython(method, arguments_, scope) {
 
 function assertNoPythonProcessInvocation(path, source) {
   if (!/\.(?:c|m)?js$/iu.test(path)) return;
-  if (Buffer.byteLength(source, "utf8") > MAXIMUM_EXTERNAL_TEXT_BYTES) {
+  if (Buffer.byteLength(source, "utf8") > MAXIMUM_PACKAGE_JS_BYTES) {
     throw new Error(`${path}: package Python process scan exceeds byte limit`);
   }
   const parsed = parseJavaScript(source, {
@@ -5121,6 +5129,12 @@ async function verifyPackagedMediaResources(packagedResourcesRoot, target) {
   if (!["darwin-arm64", "darwin-x64", "win32-x64"].includes(target)) {
     throw new Error(`Unsupported packaged FFmpeg target: ${String(target)}`);
   }
+  await compareResourceTrees(join(sourceResourcesRoot, "knowledge"), join(packagedResourcesRoot, "knowledge"), "builtin creator knowledge");
+  const [sourceExamples, packagedExamples] = await Promise.all([
+    readRegularFileBounded(join(sourceResourcesRoot, "agent-resource-examples.v1.json"), MAXIMUM_EXTERNAL_TEXT_BYTES),
+    readRegularFileBounded(join(packagedResourcesRoot, "agent-resource-examples.v1.json"), MAXIMUM_EXTERNAL_TEXT_BYTES),
+  ]);
+  if (!sourceExamples.equals(packagedExamples)) throw new Error("Packaged builtin creator examples differ from source");
   await compareCompiledAgentSkillInventory(
     repositoryRoot,
     packagedResourcesRoot,
