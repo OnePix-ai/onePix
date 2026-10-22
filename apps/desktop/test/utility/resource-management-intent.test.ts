@@ -130,22 +130,22 @@ it.each([
  "将项目素材 ID alpha 发布到全局",
  "将当前项目素材 ID alpha 提升至全局",
 ])("authorizes project-to-global promotion with original consent and publication permission: %s",message=>{
- const command={schema_version:1 as const,operation:"promote" as const,version:{asset_id:"alpha",scope,digest:"a".repeat(64)},asset_id:"published_alpha"};
+ const command={schema_version:1 as const,operation:"promote" as const,version:{asset_id:"alpha",scope,revision:0,digest:"a".repeat(64)},asset_id:"published_alpha"};
  const policy={asset_access:{read_global:true,write_global:false},asset_publication:{write_global:true}};
  expect(requireAssetManagementIntent(execution(message),command,policy)?.event_id).toBe("event");
  expect(()=>requireAssetManagementIntent(execution(message),command,{...policy,asset_publication:{write_global:false}})).toThrow(/global_write/);
 });
 it.each(["Promote project asset ID alpha to global","将项目素材 ID alpha 发布到全局"])("rejects a substituted global promotion source: %s",message=>{
- const command={schema_version:1 as const,operation:"promote" as const,version:{asset_id:"alpha",scope:{kind:"global" as const},digest:"a".repeat(64)},asset_id:"published_alpha"};
+ const command={schema_version:1 as const,operation:"promote" as const,version:{asset_id:"alpha",scope:{kind:"global" as const},revision:0,digest:"a".repeat(64)},asset_id:"published_alpha"};
  expect(()=>requireAssetManagementIntent(execution(message),command,{asset_access:{read_global:true,write_global:false},asset_publication:{write_global:true}})).toThrow(/scope/);
 });
 it("does not let promotion permission replace original global consent",()=>{
- const command={schema_version:1 as const,operation:"promote" as const,version:{asset_id:"alpha",scope,digest:"a".repeat(64)},asset_id:"published_alpha"};
+ const command={schema_version:1 as const,operation:"promote" as const,version:{asset_id:"alpha",scope,revision:0,digest:"a".repeat(64)},asset_id:"published_alpha"};
  expect(()=>requireAssetManagementIntent(execution("Promote project asset ID alpha"),command,{asset_access:{read_global:true,write_global:false},asset_publication:{write_global:true}})).toThrow(/scope/);
  expect(()=>requireAssetManagementIntent(execution("Promote global asset ID alpha to global"),command,{asset_access:{read_global:true,write_global:false},asset_publication:{write_global:true}})).toThrow(/scope/);
 });
 it.each(["Rebind global asset ID alpha","重新绑定全局素材 ID alpha"])("keeps rebind authority on its exact existing source scope: %s",message=>{
- const command={schema_version:1 as const,operation:"rebind" as const,version:{asset_id:"alpha",scope,digest:"a".repeat(64)},expected_revision:0};
+ const command={schema_version:1 as const,operation:"rebind" as const,version:{asset_id:"alpha",scope,revision:0,digest:"a".repeat(64)},expected_revision:0};
  const policy={asset_access:{read_global:true,write_global:false}};
  expect(()=>requireAssetManagementIntent(execution(message),command,policy)).toThrow(/scope/);
  expect(requireAssetManagementIntent(execution(message),{...command,version:{...command.version,scope:{kind:"global"}}},policy)?.event_id).toBe("event");
