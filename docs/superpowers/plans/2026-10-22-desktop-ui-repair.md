@@ -45,16 +45,16 @@ Files: current resource detail components; localization/catalogs.ts; direct rend
 Files: app.css; WorkspaceShell.tsx only if necessary; existing focused visual verification support.
 - [x] Trace task grid minimum sizing and floating action geometry using the previous screenshots.
 - [x] Fix task grid to respond to its actual container and reserve space for compact navigation.
-- [ ] Verify related workspace/task UI tests and actual Electron screenshots at 1280, 1024, 900 and 390 widths.
+- [x] Verify related workspace/task UI tests and actual Electron screenshots at 1280, 1024, 900 and 390 widths.
 
 ## Task 4: Integration and delivery
 
-- [ ] Inspect combined diff, run affected regressions and formal pnpm typecheck.
-- [ ] Request independent final review; address relevant findings.
-- [ ] Commit, merge to main without discarding changes, push to origin/main.
-- [ ] Build and package a local x64 DMG; run actual package/static/runtime checks and hdiutil verify.
-- [ ] Back up current /Applications/onePix.app, replace from verified package, verify exact copied inventory.
-- [ ] Launch installed executable, inspect corrected views and local style preview without paid model calls; record receipt and screenshots.
+- [x] Inspect combined diff, run affected regressions and formal pnpm typecheck.
+- [x] Request independent final review; address relevant findings.
+- [x] Commit, merge to main without discarding changes, push to origin/main.
+- [x] Build and package a local x64 DMG; run actual package/static/runtime checks and hdiutil verify.
+- [x] Back up current /Applications/onePix.app, replace from verified package, verify exact copied inventory.
+- [x] Launch installed executable, inspect corrected views and local style preview without paid model calls; record receipt and screenshots.
 
 ## Verification notes before integration
 
@@ -65,3 +65,12 @@ Files: app.css; WorkspaceShell.tsx only if necessary; existing focused visual ve
 - A source-only readiness test also failed at baseline f02780c9; its obsolete manual verification button assertion now checks current automatic readiness and read-only cache queries, without adding old runtime actions.
 - Independent review found no remaining actionable code issues after retaining preview live status and correcting diagnostic wording. Output choice labels now wrap as needed, including long English labels.
 - Final package, installed renderer, local style preview, hashes and receipts will be recorded under the primary checkout release/local-<commit> and test-results/ui-repair-installed-<commit>.
+
+## Delivery
+
+- Production changes through `e6fd9ef8` and the duplicate shortcut removal `f02780c9` are on `origin/main`.
+- Final combined affected regression: 14 files, 122 tests passed. Main checkout rerun: 3 files, 64 tests passed. Formal root typecheck and main build passed.
+- The verified x64 DMG replaced `/Applications/onePix.app` after full inventory comparison and preservation of the previous application. Installation and post-install receipts are under `release/local-e6fd9ef8/`.
+- Actual installed UI passed all four layout widths and long English project-output labels. All 32 visible preset actions were enabled; a local 1080 × 1920, 6-second preview rendered and played. Temporary inspection instances exited with no renderer errors.
+- Credential Settings interaction was not marked passed: isolated HOME triggered macOS keychain initialization authorization. Later language checks seeded the isolated settings before launch, without reading or changing real credentials.
+- Detailed results and omitted checks: [desktop UI repair verification](../../quality/2026-10-22-desktop-ui-repair.md).
