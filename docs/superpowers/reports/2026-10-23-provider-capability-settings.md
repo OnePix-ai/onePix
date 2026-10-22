@@ -27,3 +27,9 @@ Evidence normalization now validates one profile and hashes bounded execution bi
 - Full built-app startup/DOM inspection reached the real task UI. Full settings interaction and screenshot were blocked by the QA process entering macOS SecItemAdd (one-second local stack diagnosis); this run is not counted as full-app settings visual acceptance. Component screenshots and exact limitation are preserved under test-results/provider-capability-settings-20261023/.
 
 No live/paid model requests or real credentials were used. Full suites, E2E, verify:task, Agent Creation/Release Hardening, stability/performance and supply-chain evidence gates were omitted because these are focused development fixes. Local packaging/startup smoke and installation are delivery checks, not Candidate/trusted release evidence.
+
+## Package-boundary follow-up
+
+The first local archive was rejected before installation: new provider capability sources were missing explicit governance registration, and the Renderer card's one-call authorization object used the same property name as forbidden HTTP authorization material. Added exactly four reviewed source paths to the existing closed scanner list, retaining sensitive-capture negatives and sealed manifest checks. Renamed the required strict request property to probe_authorization across IPC/Utility/Renderer; the one-call limits and protected native authority remain identical. The unchanged Renderer material scanner now covers the actual transformed card in a new regression. Independent follow-up review found no authority regression.
+
+After these changes: 328 direct protocol/IPC/Renderer checks and 46 remaining boundary/supervisor checks passed; governance contracts/direct policy regressions passed 102 checks. Typecheck/build and the four isolated Electron visual scenarios were rerun. The rejected archive is retained as local diagnostic evidence and was never installed.

@@ -3297,10 +3297,10 @@ describe("registerIpcHandlers", () => {
     };
     registerIpcHandlers(harness.dependencies);
     const probe = handlerFor(harness, ipcChannels.providerModelCapabilityProbe);
-    const request = { authorization: { allow_unknown_cost: true, max_calls: 1 }, model_id: "selected-model", profile_id: PROVIDER_PROFILE_ID, schema_version: 1 };
+    const request = { probe_authorization: { allow_unknown_cost: true, max_calls: 1 }, model_id: "selected-model", profile_id: PROVIDER_PROFILE_ID, schema_version: 1 };
     for (const invalid of [
-      { ...request, authorization: undefined },
-      { ...request, authorization: { allow_unknown_cost: true, max_calls: 2 } },
+      { ...request, probe_authorization: undefined },
+      { ...request, probe_authorization: { allow_unknown_cost: true, max_calls: 2 } },
       { ...request, observation: result.observation },
       { ...request, endpoint: { origin: "https://untrusted.example" } },
     ]) await expect(probe(harness.event, invalid)).resolves.toMatchObject({ ok: false });
@@ -3321,11 +3321,11 @@ describe("registerIpcHandlers", () => {
     };
     registerIpcHandlers(harness.dependencies);
     const pending = handlerFor(harness, ipcChannels.providerModelCapabilityProbe)(harness.event, {
-      authorization: { allow_unknown_cost: true, max_calls: 1 }, model_id: "selected-model", profile_id: PROVIDER_PROFILE_ID, schema_version: 1,
+      probe_authorization: { allow_unknown_cost: true, max_calls: 1 }, model_id: "selected-model", profile_id: PROVIDER_PROFILE_ID, schema_version: 1,
     });
     const signal = await started.promise;
     const queued = handlerFor(harness, ipcChannels.providerModelCapabilityProbe)(harness.event, {
-      authorization: { allow_unknown_cost: true, max_calls: 1 }, model_id: "selected-model", profile_id: PROVIDER_PROFILE_ID, schema_version: 1,
+      probe_authorization: { allow_unknown_cost: true, max_calls: 1 }, model_id: "selected-model", profile_id: PROVIDER_PROFILE_ID, schema_version: 1,
     });
     harness.senderLifecycle.emitNavigation(harness.sender);
     expect(signal.aborted).toBe(true);

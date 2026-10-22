@@ -439,7 +439,7 @@ export class ProviderUtilityClient implements ProviderUtilityClientContract {
       "provider.model-capabilities-probed",
       (metadata) => ({
         ...metadata,
-        authorization: { allow_unknown_cost: true, max_calls: 1 },
+        probe_authorization: { allow_unknown_cost: true, max_calls: 1 },
         model_id: modelId,
         profile_id: profileId,
         type: "provider.model-capability-probe",

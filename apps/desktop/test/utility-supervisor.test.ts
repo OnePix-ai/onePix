@@ -297,7 +297,7 @@ describe("UtilitySupervisor", () => {
     )).toThrow("Provider removal is protected");
 
     expect(() => supervisor.request({
-      authorization: { allow_unknown_cost: true, max_calls: 1 },
+      probe_authorization: { allow_unknown_cost: true, max_calls: 1 },
       model_id: "selected-model",
       profile_id: "provider_profile_01j00000000000000000000000",
       request_id: "provider_request_01j00000000000000000000000",

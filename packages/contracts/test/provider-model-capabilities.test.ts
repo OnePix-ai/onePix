@@ -15,7 +15,7 @@ const ENVELOPE = {
   timestamp: "2026-10-22T00:00:00.000Z",
 } as const;
 const REQUEST = {
-  authorization: { allow_unknown_cost: true, max_calls: 1 },
+  probe_authorization: { allow_unknown_cost: true, max_calls: 1 },
   model_id: "arbitrary-provider-model",
   profile_id: PROFILE_ID,
   schema_version: 1,
@@ -44,10 +44,10 @@ describe("provider model capability probe transport", () => {
   it("accepts the exact one-call authorized Utility command and rejects caller proof or arbitrary request data", () => {
     expect(utilityCommandSchema.safeParse(COMMAND).success).toBe(true);
     for (const request of [
-      { ...COMMAND, authorization: undefined },
-      { ...COMMAND, authorization: { allow_unknown_cost: false, max_calls: 1 } },
-      { ...COMMAND, authorization: { allow_unknown_cost: true, max_calls: 2 } },
-      { ...COMMAND, authorization: { ...REQUEST.authorization, extra: true } },
+      { ...COMMAND, probe_authorization: undefined },
+      { ...COMMAND, probe_authorization: { allow_unknown_cost: false, max_calls: 1 } },
+      { ...COMMAND, probe_authorization: { allow_unknown_cost: true, max_calls: 2 } },
+      { ...COMMAND, probe_authorization: { ...REQUEST.probe_authorization, extra: true } },
       { ...COMMAND, observation: OBSERVATION },
       { ...COMMAND, endpoint: { origin: "https://untrusted.example" } },
       { ...COMMAND, request: { messages: [] } },
@@ -73,7 +73,8 @@ describe("provider model capability probe transport", () => {
     expect(contract).toBeDefined();
     expect(contract!.request.safeParse(REQUEST).success).toBe(true);
     expect(contract!.request.safeParse({ ...REQUEST, observation: OBSERVATION }).success).toBe(false);
-    expect(contract!.request.safeParse({ ...REQUEST, authorization: undefined }).success).toBe(false);
+    expect(contract!.request.safeParse({ ...REQUEST, authorization: REQUEST.probe_authorization }).success).toBe(false);
+    expect(contract!.request.safeParse({ ...REQUEST, probe_authorization: undefined }).success).toBe(false);
   });
 
   it("accepts a safe planning-capability projection without accepting arbitrary provider data", () => {

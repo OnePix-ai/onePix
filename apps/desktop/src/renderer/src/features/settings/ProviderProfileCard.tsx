@@ -452,7 +452,7 @@ export function ProviderProfileCard({
           schema_version: 1,
           profile_id: profile.profile_id,
           model_id: modelId,
-          authorization: { max_calls: 1, allow_unknown_cost: true },
+          probe_authorization: { max_calls: 1, allow_unknown_cost: true },
         });
         if (!mounted.current || !isOperationCurrent(token)) return;
         if (result.profile_id !== profile.profile_id || result.model_id !== modelId) throw new Error();

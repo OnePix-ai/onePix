@@ -1264,7 +1264,7 @@ describe("createOnePixApi", () => {
   it("exposes only the exact authorized model probe and validates the safe bound result", async () => {
     const port = new FakeIpcRendererPort();
     const request = {
-      authorization: { allow_unknown_cost: true, max_calls: 1 }, model_id: "selected-model",
+      probe_authorization: { allow_unknown_cost: true, max_calls: 1 }, model_id: "selected-model",
       profile_id: PROVIDER_PROFILE_ID, schema_version: 1,
     } as const;
     const result = {
@@ -1279,7 +1279,7 @@ describe("createOnePixApi", () => {
     const api = createOnePixApi(port);
     await expect(api.providers.probeModelCapabilities(request)).resolves.toEqual(result);
     expect(port.invocations).toEqual([{ channel: ipcChannels.providerModelCapabilityProbe, request }]);
-    await expect(api.providers.probeModelCapabilities({ ...request, authorization: undefined } as never)).rejects.toMatchObject({ code: "DESKTOP_FOUNDATION_PRELOAD_INVALID_REQUEST" });
+    await expect(api.providers.probeModelCapabilities({ ...request, probe_authorization: undefined } as never)).rejects.toMatchObject({ code: "DESKTOP_FOUNDATION_PRELOAD_INVALID_REQUEST" });
     expect(port.invocations).toHaveLength(1);
     port.nextResponse = { ok: true, value: { ...result, model_id: "another-model" } };
     await expect(api.providers.probeModelCapabilities(request)).rejects.toMatchObject({ code: "DESKTOP_FOUNDATION_PRELOAD_INVALID_RESPONSE" });

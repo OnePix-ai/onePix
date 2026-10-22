@@ -1073,6 +1073,44 @@ describe("desktop package configuration", () => {
     );
   });
 
+  it.each([
+    "packages/provider-adapters/src/capabilities/evidence.ts",
+    "packages/provider-adapters/src/capabilities/index.ts",
+    "packages/provider-adapters/src/capabilities/probe.ts",
+    "packages/provider-adapters/src/capabilities/probe-contract.ts",
+  ])("seals the model capability source %s in the Main build-input manifest", async (path) => {
+    const sourcePaths = governedProviderSourcePaths.includes(path) ? [] : [path];
+    const manifest = await buildInputManifest([], sourcePaths);
+    expect(() => validateProviderCoreBuildInputManifest(Buffer.from(manifest), "fixture"))
+      .not.toThrow();
+    const parsed = JSON.parse(manifest) as {
+      inputs: Array<{ path: string; sha256: string }>;
+      schemaVersion: number;
+    };
+    expect(() => validateProviderCoreBuildInputManifest(Buffer.from(JSON.stringify({
+      ...parsed,
+      inputs: parsed.inputs.filter((input) => input.path !== path),
+    })), "fixture")).toThrow(`missing governed provider source ${path}`);
+    expect(() => validateProviderCoreBuildInputManifest(Buffer.from(JSON.stringify({
+      ...parsed,
+      inputs: parsed.inputs.map((input) => input.path === path
+        ? { ...input, sha256: "0".repeat(64) }
+        : input),
+    })), "fixture")).toThrow(`build-input manifest digest is invalid: ${path}`);
+  });
+
+  it("rejects an unreviewed model capability source beside governed files", async () => {
+    const path = "packages/provider-adapters/src/capabilities/unreviewed.ts";
+    const manifest = JSON.parse(await buildInputManifest()) as {
+      inputs: Array<{ path: string; sha256: string }>;
+      schemaVersion: number;
+    };
+    manifest.inputs.push({ path, sha256: "0".repeat(64) });
+    manifest.inputs.sort((left, right) => Buffer.compare(Buffer.from(left.path), Buffer.from(right.path)));
+    expect(() => validateProviderCoreBuildInputManifest(Buffer.from(JSON.stringify(manifest)), "fixture"))
+      .toThrow(`ungoverned provider source ${path}`);
+  });
+
   it("requires every governed provider source in the sealed Main build-input manifest", async () => {
     const fixture = await createArchiveFixture();
     const omitted = governedProviderSourcePaths.at(-1)!;

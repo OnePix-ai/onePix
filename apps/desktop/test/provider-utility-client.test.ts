@@ -232,7 +232,7 @@ describe("ProviderUtilityClient", () => {
     const result = client.probeModelCapabilities(PROFILE_ID, "selected-model", new AbortController().signal);
     const command = supervisor.commands.at(-1)!;
     expect(command).toEqual({
-      authorization: { allow_unknown_cost: true, max_calls: 1 },
+      probe_authorization: { allow_unknown_cost: true, max_calls: 1 },
       model_id: "selected-model", profile_id: PROFILE_ID,
       request_id: command.request_id, schema_version: 1,
       timestamp: "2026-07-29T00:00:00.000Z", type: "provider.model-capability-probe",

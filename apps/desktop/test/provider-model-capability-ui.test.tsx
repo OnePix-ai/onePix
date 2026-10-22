@@ -42,6 +42,6 @@ it("sends one explicitly authorized exact-model request from the existing saved 
  expect(probe).not.toHaveBeenCalled();
  fireEvent.click(screen.getByRole("button",{name:"Verify planning capability"}));
  await vi.waitFor(()=>expect(changed).toHaveBeenCalledExactlyOnceWith(after,1));
- expect(probe).toHaveBeenCalledExactlyOnceWith({schema_version:1,profile_id:before.profile_id,model_id:"vendor/future-model",authorization:{max_calls:1,allow_unknown_cost:true}});
+ expect(probe).toHaveBeenCalledExactlyOnceWith({schema_version:1,profile_id:before.profile_id,model_id:"vendor/future-model",probe_authorization:{max_calls:1,allow_unknown_cost:true}});
  expect(settings).toHaveBeenCalledOnce();
 });

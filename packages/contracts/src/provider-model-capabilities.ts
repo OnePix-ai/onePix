@@ -8,7 +8,7 @@ import {
 } from "@onepix/model-ports";
 
 export const providerModelCapabilityProbeRequestV1Schema = z.object({
-  authorization: z.object({
+  probe_authorization: z.object({
     allow_unknown_cost: z.literal(true),
     max_calls: z.literal(1),
   }).strict(),

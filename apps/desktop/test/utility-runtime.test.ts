@@ -431,7 +431,7 @@ describe("createUtilityRuntime", () => {
   });
 
   const probeCommand = {
-    authorization: { allow_unknown_cost: true, max_calls: 1 },
+    probe_authorization: { allow_unknown_cost: true, max_calls: 1 },
     model_id: "selected-model", profile_id: "provider_profile_01j00000000000000000000000",
     request_id: "provider_request_01j00000000000000000000000", schema_version: 1,
     timestamp: "2026-10-22T00:00:00.000Z", type: "provider.model-capability-probe",
@@ -484,7 +484,7 @@ describe("createUtilityRuntime", () => {
     port.emit(probeCommand);
     await settleBackground();
     expect(port.posted.at(-1)).toMatchObject({ type: "provider.failed", error: { code: "PROVIDER_UNAVAILABLE" } });
-    port.emit({ ...probeCommand, authorization: undefined });
+    port.emit({ ...probeCommand, probe_authorization: undefined });
     expect(port.posted.at(-1)).toMatchObject({ type: "utility.error" });
     runtime.dispose();
   });

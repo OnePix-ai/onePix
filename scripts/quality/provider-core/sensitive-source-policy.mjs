@@ -5,6 +5,10 @@ const MAX_VALUES = 32;
 const MAX_DEPTH = 128;
 const MAX_STRING_LENGTH = 4_096;
 export const PROVIDER_CORE_PROVIDER_SOURCE_ALLOWLIST = Object.freeze([
+  "packages/provider-adapters/src/capabilities/evidence.ts",
+  "packages/provider-adapters/src/capabilities/index.ts",
+  "packages/provider-adapters/src/capabilities/probe.ts",
+  "packages/provider-adapters/src/capabilities/probe-contract.ts",
   "packages/provider-adapters/src/catalog/index.ts",
   "packages/provider-adapters/src/catalog/profile-template.ts",
   "packages/provider-adapters/src/catalog/provider-templates.ts",

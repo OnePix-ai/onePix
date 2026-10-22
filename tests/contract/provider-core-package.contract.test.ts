@@ -47,6 +47,12 @@ interface PackageManifest {
 
 const root = new URL("../../", import.meta.url);
 const directPython3 = ["py", "thon3"].join("");
+const modelCapabilitySourcePaths = [
+  "packages/provider-adapters/src/capabilities/evidence.ts",
+  "packages/provider-adapters/src/capabilities/index.ts",
+  "packages/provider-adapters/src/capabilities/probe.ts",
+  "packages/provider-adapters/src/capabilities/probe-contract.ts",
+] as const;
 
 function staticConcatenation(value: string, association: "left" | "right") {
   const terms = [...value].map((character) => JSON.stringify(character));
@@ -374,6 +380,7 @@ describe("PROVIDER_CORE production package contract", () => {
 
   it("fixes the governed provider source allowlist", () => {
     expect(PROVIDER_CORE_PROVIDER_SOURCE_ALLOWLIST).toEqual([
+      ...modelCapabilitySourcePaths,
       "packages/provider-adapters/src/catalog/index.ts",
       "packages/provider-adapters/src/catalog/profile-template.ts",
       "packages/provider-adapters/src/catalog/provider-templates.ts",
@@ -425,6 +432,22 @@ describe("PROVIDER_CORE production package contract", () => {
       "packages/provider-adapters/src/research/tavily-search-adapter.ts",
     ]);
   });
+
+  it.each(modelCapabilitySourcePaths)(
+    "scans the governed model capability source %s for sensitive provider assignments",
+    async (path) => {
+      expect(PROVIDER_CORE_PROVIDER_SOURCE_ALLOWLIST).toContain(path);
+      const source = await readFile(new URL(path, root), "utf8");
+      expect(() => assertNoSensitiveProviderSource(path, source)).not.toThrow();
+      for (const assignment of [
+        'headers["Author" + "ization"] = credential;',
+        'capture["raw_" + "provider_response"] = upstream;',
+      ]) {
+        expect(() => assertNoSensitiveProviderSource(path, `${source}\n${assignment}`))
+          .toThrow(/sensitive provider property is forbidden/iu);
+      }
+    },
+  );
 
   it.each([
     ['headers[flag ? "Author" + "ization" : "safe"] = credential;', /authorization/iu],
