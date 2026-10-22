@@ -55,6 +55,8 @@ export interface DesktopCreationEntryDependencies {
   };
   resources?: {
     readonly signal?:AbortSignal;
+    directory?(scope:import("@onepix/domain").ResourceScope,signal:AbortSignal):Promise<import("@onepix/domain").ResourceCatalogPage>;
+    validateBindings?(metadata:TaskSessionV1,from:import("@onepix/domain").CreationDocumentV1,proposed:import("@onepix/domain").CreationDocumentV1,signal:AbortSignal):Promise<void>;
     observe?(metadata:TaskSessionV1,signal?:AbortSignal,requestedStyle?:ResourceRevisionRef):Promise<import("@onepix/agent-contracts").CreationResourceSelectionIntent>;
     recheck?(metadata:TaskSessionV1,boundary:CreationResourceBoundary):Promise<void>;
     resolve(metadata: TaskSessionV1, boundary?: CreationResourceBoundary): Promise<CreationResolvedResources>;

@@ -32,7 +32,7 @@ it.each(["absent","unknown"] as const)("keeps ordinary context available for an 
  await expect(loadCreationResources({...boundary,purpose:"adoption"})).rejects.toThrow("original_renderer_outcome_unknown");
  // A historical adopted binding is never dropped merely because current readiness is unavailable.
  await expect(loadCreationResources({...boundary,purpose:"context",readinessCommitted:true})).rejects.toThrow("original_renderer_outcome_unknown");
- expect(await loadCreationResources({...boundary,purpose:"context",boundStyleRefs:[ref]})).toEqual(context);
+ expect(await loadCreationResources({...boundary,purpose:"context",boundResources:[{ref}]})).toEqual(context);
  expect(preparations).toBe(3);expect(await store.get(binding)).toEqual(original);
 });
 async function fixture() {

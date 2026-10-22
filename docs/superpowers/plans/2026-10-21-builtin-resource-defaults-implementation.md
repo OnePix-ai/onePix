@@ -131,7 +131,7 @@ expect(composition.document.resource_bindings.some(binding =>
 
 `CreationResourceBoundary.boundResources?:CreationDocumentV1["resource_bindings"]` 替代仅传 boundStyleRefs 的内部调用。显式选择优先；没有对应显式选择时读取作品已采用绑定，再考虑当前默认。Agent 使用已有资源 read/search 工具取得内容，通过已有 revise_document 把采用的精确 ref/dependencies 写入 resource_bindings；不新增 adopt 工具、sidecar store 或第二份 journal 真相。
 
-- [ ] **Step 1 — 写 RED 用例。** `builtin autonomy: empty catalog delta still exposes discoverable resources`：新对话和恢复后 catalog changes 为空时，捕获的模型 turn 仍含真实目录摘要和分页工具；未选资源正文不自动全量注入。新增 `builtin autonomy: discover read bind and reuse`：受控模型按真实返回 ref 执行发现→读取→revise_document，下一轮收到实际采用的知识/技能页；样式 ref 进入实际生成输入。
+- [x] **Step 1 — 写 RED 用例。** `builtin autonomy: empty catalog delta still exposes discoverable resources`：新对话和恢复后 catalog changes 为空时，捕获的模型 turn 仍含真实目录摘要和分页工具；未选资源正文不自动全量注入。新增 `builtin autonomy: discover read bind and reuse`：受控模型按真实返回 ref 执行发现→读取→revise_document，下一轮收到实际采用的知识/技能页；样式 ref 进入实际生成输入。
 
 ```ts
 expect(turn.execution_inputs?.resource_directory?.items.length).toBeGreaterThan(0);
@@ -140,10 +140,10 @@ expect(initialAppliedResources.filter(page =>
   page.ref.kind === "knowledge" || page.ref.kind === "skill")).toEqual([]); // 未配置默认或显式资源
 expect(nextAppliedResources.some(page => page.ref.digest === adoptedRef.digest)).toBe(true);
 ```
-- [ ] **Step 2 — 写优先级/恢复负例并运行。** `builtin autonomy: explicit selection and scope win` 覆盖试图替换显式样式、跨项目绑定、过期 ref、读取中取消、越界目录页；恢复后保持相同绑定与来源。运行 factory/commands/access 文件中的 `-t 'builtin autonomy:'`，确认失败。
-- [ ] **Step 3 — 实现目录与采用。** 资源目录每轮只读取得，取消后不发布。模型指令明确“显式资源优先；否则可按用途发现读取并采用；样式可保留干净画面”，目录只包含元数据。对 revise_document 中新增/变更绑定执行 host 精确来源、依赖与作用域重检，继续走原 session mutation/CAS。`rebindCreationStyles` 必须保留非样式 bindings；选择变化按现有新一轮语义替换，不在已授权动作中暗换来源。规划入口复用相同源与只读目录能力。
-- [ ] **Step 4 — 直接回归。** 运行 `pnpm exec vitest run apps/desktop/test/utility/creation-resource-commands.test.ts packages/library-management/test/resource-selection.test.ts packages/agent-contracts/test/creation.test.ts`，期望 PASS。scope/CAS/ref 负例保留；phase feedback 与恢复入口也提供目录，大目录保留 cursor，32 页既有正文预算不因目录摘要被绕过。模型/工具预算仍按现有记账。
-- [ ] **Step 5 — 提交。** `git diff --check` 后提交 `feat: let agents discover and adopt builtin resources`。
+- [x] **Step 2 — 写优先级/恢复负例并运行。** `builtin autonomy: explicit selection and scope win` 覆盖试图替换显式样式、跨项目绑定、过期 ref、读取中取消、越界目录页；恢复后保持相同绑定与来源。运行 factory/commands/access 文件中的 `-t 'builtin autonomy:'`，确认失败。
+- [x] **Step 3 — 实现目录与采用。** 资源目录每轮只读取得，取消后不发布。模型指令明确“显式资源优先；否则可按用途发现读取并采用；样式可保留干净画面”，目录只包含元数据。对 revise_document 中新增/变更绑定执行 host 精确来源、依赖与作用域重检，继续走原 session mutation/CAS。`rebindCreationStyles` 必须保留非样式 bindings；选择变化按现有新一轮语义替换，不在已授权动作中暗换来源。规划入口复用相同源与只读目录能力。
+- [x] **Step 4 — 直接回归。** 运行 `pnpm exec vitest run apps/desktop/test/utility/creation-resource-commands.test.ts packages/library-management/test/resource-selection.test.ts packages/agent-contracts/test/creation.test.ts`，期望 PASS。scope/CAS/ref 负例保留；phase feedback 与恢复入口也提供目录，大目录保留 cursor，32 页既有正文预算不因目录摘要被绕过。模型/工具预算仍按现有记账。
+- [x] **Step 5 — 提交。** `git diff --check` 后提交 `feat: let agents discover and adopt builtin resources`。
 
 ### Task 5: 资源页面与选择器使用真实可用状态
 

@@ -768,3 +768,11 @@ it("suppresses stale creation output feedback when a trusted notice races the co
   const events = (await s.journal.page(id, { limit: 100 })).items;
   expect(events.filter(e => e.payload.type === "model.retry")).toHaveLength(1);
 });
+it("builtin autonomy: a host binding failure prevents original document CAS",async()=>{
+ const proposed={...creationFixture(),revision:1};
+ const f=await setup([{schema_version:1,type:"revise_document",assistant_message:"Adopt",document:proposed},reply()]);
+ let checks=0;
+ Object.assign(f.dependencies.resources,{validateDocument:async()=>{checks++;throw Error("creation_resource_scope_denied");}});
+ await f.run();
+ expect(checks).toBeGreaterThan(0);expect((await f.sessions.get(id))!.document.revision).toBe(0);
+});

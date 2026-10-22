@@ -1495,16 +1495,16 @@ it.each(["normal","raw-recovery"] as const)("proves the protected web-research m
   expect(later[0]?.payload.type==="model.request"?later[0].payload.applied_resources:[]).toContainEqual(expect.objectContaining({ref,source:{kind:"skill_file",path:"SKILL.md"}}));
   expect(later[0]?.payload.type==="model.request"?later[0].payload.applied_resources.some(page=>page.trial_id!==undefined):true).toBe(false);
   const newId=`task_session_${"n".repeat(26)}`,newDocument={...(await f.entry.sessions.get(f.id))!.document,id:"later-no-research-work"};
-  await f.entry.controller.create({operation_id:"new_original_without_research_grant",task_session_id:newId,kind:"agent",display_title:"No research grant",output_policy:"global",scope:"global",document:newDocument,execution_policy:{schema_version:1,mode:"interactive"},resource_catalog_revision:0,resources:[],models:[],budget:{max_calls:1,max_cost_microunits:0},local_tool_policy:defaultCreationLocalToolPolicy});
+  await f.entry.controller.create({operation_id:"new_original_without_research_grant",task_session_id:newId,kind:"agent",display_title:"No research grant",output_policy:"global",scope:"global",document:newDocument,execution_policy:{schema_version:1,mode:"interactive"},resource_catalog_revision:0,resources:[],models:[],budget:{max_calls:2,max_cost_microunits:0},local_tool_policy:defaultCreationLocalToolPolicy});
   await f.metadata.save(taskSessionSchema.parse({schema_version:1,task_session_id:newId,kind:"agent",phase:"draft",revision:0,created_at:f.clock.now().toISOString(),updated_at:f.clock.now().toISOString(),display_title:"No research grant",output_policy:"global",agent_session_ids:[],run_task_ids:[]}),null);
   const beforeNoGrant=physical;f.state.decide=async()=>reply();
   const unavailable=await track(f.entry.controller.continue({task_session_id:newId,continuation_id:"later-method-without-grant",model_call_limit:8,tool_call_limit:8,signal:cancellation.signal}));expect(unavailable.status).toBe("yielded");expect(physical).toBe(beforeNoGrant);
   const newRequests:import("@onepix/agent-contracts").CreationJournalEventV1[]=[];await f.entry.journal.visit(newId,event=>{if(event.payload.type==="model.request")newRequests.push(event);});
   expect(newRequests).toHaveLength(1);const requestPayload=newRequests[0]!.payload;if(requestPayload.type!=="model.request")throw Error("Missing new task model context");
-  expect(requestPayload.applied_resources.some(page=>page.ref.kind==="skill")).toBe(false);expect(requestPayload.resource_context_issues).toContain("skill:default_capability_unavailable:actual task grants or exact dependencies are unavailable");
+  expect(requestPayload.applied_resources.some(page=>page.ref.kind==="skill")).toBe(true);expect(requestPayload.resource_context_issues).toContain("skill:execution_unavailable:method guidance is readable; actual actions require current task grants");
   const metadata=await f.metadata.get(newId);expect(metadata).toBeDefined();await f.metadata.save(taskSessionSchema.parse({...metadata!,revision:metadata!.revision+1,agent_composition:{schema_version:2,source_selections:{knowledge:[],skills:[{...ref,kind:"skill"}]}}}),metadata!.revision);
-  const refused=await track(f.entry.controller.continue({task_session_id:newId,continuation_id:"explicit-method-without-grant",model_call_limit:8,tool_call_limit:8,signal:cancellation.signal}));expect(refused).toMatchObject({status:"blocked",reason:expect.stringContaining("creation_resource_skill_unavailable")});expect(physical).toBe(beforeNoGrant);
-  const afterRefusal:unknown[]=[];await f.entry.journal.visit(newId,event=>{if(event.payload.type==="model.request")afterRefusal.push(event);});expect(afterRefusal).toHaveLength(1);
+  const refused=await track(f.entry.controller.continue({task_session_id:newId,continuation_id:"explicit-method-without-grant",model_call_limit:8,tool_call_limit:8,signal:cancellation.signal}));expect(refused).toMatchObject({status:"yielded"});expect(physical).toBe(beforeNoGrant);
+  const afterRefusal:unknown[]=[];await f.entry.journal.visit(newId,event=>{if(event.payload.type==="model.request")afterRefusal.push(event);});expect(afterRefusal).toHaveLength(2);
   await f.entry.controller.cancel({task_session_id:newId,operation_id:"cancel_explicit_unavailable_method"});
 
  }catch(error){cancellation.abort();await Promise.allSettled([...originals]);await (await import("node:fs/promises")).mkdir(nativeEvidenceRoot(),{recursive:true});const retained=await mkdtemp(join(nativeEvidenceRoot(),`failed-protected-research-${mode}-`));await cp(f.root,retained,{recursive:true,errorOnExist:true});console.info("protected-research-failed-evidence",retained);throw error;}finally{clearTimeout(deadline);cancellation.abort();await Promise.allSettled([...originals]);await f.close();}
@@ -1980,5 +1980,33 @@ it("freshly rejects original journal corruption after a completed execution proj
   f.state.decide=async turn=>turn.observations.length?reply():command("resources.projection-read");
   const result=await f.run("projection-corrupt-proof");expect(corrupted).toBe(true);expect(effects).toBe(0);expect(failure).toMatchObject({code:"record_quarantined"});expect(result.status).toBe("blocked");
   const records=await readdir(join(f.root,"creation-journals-v1"));expect(records.some(name=>name.startsWith(recordFileName(`${f.id}:event:0`)+".")&&name.endsWith(".bad"))).toBe(true);
+ }finally{await f.close();}
+});
+it("builtin autonomy: empty catalog delta exposes directory and real read bind reuse after restart",async()=>{
+ const f=await localFixture();try{
+ const {createDesktopCreationResourceAccess}=await import("../../src/utility/resources/creation-access.js");
+ const access=createDesktopCreationResourceAccess({root:f.root,resourcesRoot:resolve("resources"),metadata:f.metadata,sessions:f.entry.sessions,now:()=>f.clock.now().toISOString()});
+ const host=await access.initialize();f.entry.dependencies.resources=access;
+ const item=(await host.inventory.headers()).find(item=>item.metadata.ref.id==="brief.outcome")!,ref=item.metadata.ref,dependencies=item.metadata.dependencies;
+ f.state.commands=[...await access.commands((await f.entry.sessions.get(f.id))!.session)];
+ let step=0;
+ f.state.decide=async turn=>{
+  expect(turn.execution_inputs?.resource_directory?.items.length).toBeGreaterThan(0);
+  expect(turn.execution_inputs?.resource_directory?.items.length).toBeLessThanOrEqual(16);
+  const directory=turn.execution_inputs!.resource_directory!;
+  const {next_cursor:_,...page}=directory;
+  const {parseCreationTurn}=await import("@onepix/agent-contracts");
+  expect(()=>parseCreationTurn({...turn,execution_inputs:{...turn.execution_inputs,resource_directory:{...page,offset:0,total_count:17,items:Array(17).fill(directory.items[0])}}})).toThrow();
+  if(step++===0){expect(turn.resource_catalog.items).toEqual([]);return command("resources.read",{ref,offset:0,limit:32768});}
+  if(step===2){expect(turn.observations.at(-1)).toMatchObject({status:"succeeded",output:{status:"ok",value:{ref}}});return {schema_version:1,type:"revise_document",assistant_message:"Adopt",document:{...turn.document,revision:turn.document.revision+1,resource_bindings:[...turn.document.resource_bindings,{ref,dependencies}]}};}
+  return reply();
+ };
+ expect(await f.run()).toMatchObject({status:"yielded"});
+ const adopted=(await f.entry.sessions.get(f.id))!.document;expect(adopted.resource_bindings).toContainEqual({ref,dependencies});
+ const reopened=createDesktopCreationResourceAccess({root:f.root,resourcesRoot:resolve("resources"),metadata:f.metadata,sessions:f.entry.sessions,now:()=>f.clock.now().toISOString()});await reopened.initialize();f.entry.dependencies.resources=reopened;
+ f.entry.controller.dependencies.runners=f.open();expect(await f.run("restart")).toMatchObject({status:"yielded"});
+ expect((await f.entry.sessions.get(f.id))!.document.resource_bindings).toEqual(adopted.resource_bindings);
+ const events:import("@onepix/agent-contracts").CreationJournalEventV1[]=[];await f.entry.journal.visit(f.id,event=>{events.push(event);});
+ expect(events.filter(event=>event.payload.type==="model.request").some(event=>event.payload.type==="model.request"&&event.payload.applied_resources.some(page=>page.ref.digest===ref.digest))).toBe(true);
  }finally{await f.close();}
 });

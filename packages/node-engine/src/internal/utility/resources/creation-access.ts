@@ -1,3 +1,4 @@
+import {readCreationResourceDirectory,validateCreationResourceBindings} from "./creation-resource-discovery.js";
 import {ResourceSelectionResolver} from "@onepix/library-management";
 import {creationResourceSelectionIntentSchema,type CreationResourceSelectionIntent} from "@onepix/agent-contracts";
 import {currentTaskComposition,taskSessionSchema,styleSelectionReferences,sameResourceRevision,type ResourceRevisionRef} from "@onepix/domain";
@@ -44,6 +45,8 @@ export function createDesktopCreationResourceAccess(options: DesktopCreationReso
   };
   const sources = () => pending ?? Promise.reject(Error("creation_resources_not_initialized"));
   return Object.freeze({initialize,sources,
+    async directory(scope:import("@onepix/domain").ResourceScope,signal:AbortSignal){return readCreationResourceDirectory(await sources(),{actor:"agent",task_scope:scope,allow_global:true},signal);},
+    async validateBindings(task:TaskSessionV1,from:import("@onepix/domain").CreationDocumentV1,proposed:import("@onepix/domain").CreationDocumentV1,signal:AbortSignal){const snapshot=snapshotResourceOwnerInput(task,taskSessionSchema);return validateCreationResourceBindings(await sources(),snapshot,from,proposed,signal);},
     async observe(rawTask:TaskSessionV1,signal=new AbortController().signal,requestedStyle?:ResourceRevisionRef){
       const task=snapshotResourceOwnerInput(rawTask,taskSessionSchema);signal.throwIfAborted();
       const selected=currentTaskComposition(task.agent_composition);if(!selected)throw Error("creation_resource_selection_unresolved");
@@ -75,7 +78,7 @@ export function createDesktopCreationResourceAccess(options: DesktopCreationReso
         ...(admitted?{readiness:admitted.intent,readinessCommitted:admitted.adopted,prepareResource:async(ref:ResourceRevisionRef)=>{
           await admitted.check();
           const host=await sources();if(!host.inventory.isSystemId(ref.kind,ref.id))return;
-          if(ref.kind==="style"&&(!admitted.intent||!creationStyleBindingsFromIntent(admitted.intent).some(binding=>[binding.ref,...(binding.dependencies??[])].some(pin=>sameResourceRevision(pin,ref)))))throw Error("creation_style_preparation_pin_mismatch");
+          if(ref.kind==="style"&&!(boundary.purpose==="context"&&!currentTaskComposition(task.agent_composition)!.source_selections.style&&boundary.boundResources?.some(binding=>[binding.ref,...(binding.dependencies??[])].some(pin=>sameResourceRevision(pin,ref))))&&(!admitted.intent||!creationStyleBindingsFromIntent(admitted.intent).some(binding=>[binding.ref,...(binding.dependencies??[])].some(pin=>sameResourceRevision(pin,ref)))))throw Error("creation_style_preparation_pin_mismatch");
           await options.preparation![admitted.adopted&&boundary.purpose!=="selection"?"verify":"prepare"]({kind:"creator",task_session_id:task.task_session_id,owner:admitted.owner,metadata_digest:digest(task),ref},{actor:"agent",task_scope:task.project_id?{kind:"project",project_id:task.project_id}:{kind:"global"},allow_global:true},signal,admitted.check);
           await admitted.check();
           return ref.kind==="style";

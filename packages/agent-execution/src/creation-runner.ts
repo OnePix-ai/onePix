@@ -24,6 +24,7 @@ class CreationActionAdmissionError extends Error {
   constructor(reason: "stale_candidate" | "action_not_owned") { super(reason); }
 }
 export interface CreationResourceContextPort {
+  validateDocument?(state:CreationStateV1,proposed:CreationStateV1["document"],signal:AbortSignal):Promise<void>;
   /** Return one bounded real catalog page after the last model-acknowledged scanned revision. */
   resolve(state: CreationStateV1, afterCatalogRevision: number): Promise<{
     catalog: ResourceChangesPage;
@@ -309,8 +310,10 @@ export class CreationRunner {
     }
     const command = { task_session_id: input.task_session_id, operation_id, expected_revision: state.revision };
     if (decision.type === "revise_document") {
-      await this.previews(input.task_session_id, decision.document.artifacts.map(a => a.content).filter(ref => typeof ref === "object"), beforeCommit);
-      const result = await this.#d.sessions.reviseDocument({ ...command, document: decision.document }, beforeCommit);
+      const beforeRevision=async()=>{await beforeCommit();await this.#d.resources.validateDocument?.(admission.state,decision.document,input.signal);await beforeCommit();};
+      await beforeRevision();
+      await this.previews(input.task_session_id, decision.document.artifacts.map(a => a.content).filter(ref => typeof ref === "object"), beforeRevision);
+      const result = await this.#d.sessions.reviseDocument({ ...command, document: decision.document }, beforeRevision);
       return { status: "succeeded", output: { receipt_revision: result.revision } };
     }
     if (decision.type === "submit_review") {

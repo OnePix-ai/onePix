@@ -27,7 +27,8 @@ export interface CreationResourceBoundary {
   readonly admissionOperationId?:string;
   readonly readiness?:CreationResourceSelectionIntent;
   readonly readinessCommitted?:boolean;
-  readonly boundStyleRefs?:readonly ResourceRevisionRef[];
+  readonly boundResources?:CreationDocumentV1["resource_bindings"];
+ readonly boundStyleSelection?:StyleSelection;
   /** True proves exact system Style readiness through the authenticated preparation owner. */
   readonly prepareResource?:(ref:ResourceRevisionRef)=>Promise<boolean|void>;
 
@@ -67,7 +68,7 @@ export function rebindCreationStyles(document:CreationDocumentV1, ready:Creation
   const unchanged=previous.length===1&&bindings.length===1&&sameResourceRevision(previous[0]!.ref,bindings[0]!.ref);
   const {style_selection:oldSelection,...rest}=document;
   const selection=ready.styleSelection??(unchanged?oldSelection:undefined);
-  return {...rest,resource_bindings:bindings,...(selection?{style_selection:selection}:{})};
+  return {...rest,resource_bindings:[...document.resource_bindings.filter(binding=>binding.ref.kind!=="style"||binding.target_shot_id),...bindings],...(selection?{style_selection:selection}:{})};
 }
 export function retainedCreationStyleRoot(previous:TaskSessionV1,next:TaskSessionV1,document:CreationDocumentV1):ResourceRevisionRef|undefined {
   const before=currentTaskComposition(previous.agent_composition)?.source_selections.style;
@@ -135,7 +136,7 @@ export async function loadCreationResources(input: CreationResourceBoundary & {
     if (!current || current.task_session_id !== task.task_session_id || current.project_id !== task.project_id || canonicalCreationValue(current.agent_composition ?? null) !== canonicalCreationValue(task.agent_composition ?? null)) throw Error("creation_resource_owner_mismatch");
   };
   const scope:ResourceScope=task.project_id ? {kind:"project",project_id:task.project_id} : {kind:"global"};
-  const ordinary=await loadCreationResourceGuidance({sources:input.sources, check, signal, ...(stage ? {stage}:{}), scope, purpose:input.purpose??(input.initializing?"selection":"adoption"),...(input.readiness?{readiness:input.readiness,readinessCommitted:input.readinessCommitted}:{}),...(input.prepareResource?{prepareResource:input.prepareResource}:{}), ...(input.boundStyleRefs?{boundStyleRefs:input.boundStyleRefs}:{}), ...(input.skillGrants?{skillGrants:input.skillGrants}:{}), selections:currentTaskComposition(task.agent_composition)!.source_selections});
+  const ordinary=await loadCreationResourceGuidance({sources:input.sources, check, signal, ...(stage ? {stage}:{}), scope, purpose:input.purpose??(input.initializing?"selection":"adoption"),...(input.readiness?{readiness:input.readiness,readinessCommitted:input.readinessCommitted}:{}),...(input.prepareResource?{prepareResource:input.prepareResource}:{}), ...(input.boundResources?{boundResources:input.boundResources}:{}),...(input.boundStyleSelection?{boundStyleSelection:input.boundStyleSelection}:{}), ...(input.skillGrants?{skillGrants:input.skillGrants}:{}), selections:currentTaskComposition(task.agent_composition)!.source_selections});
   if(!input.trial)return ordinary;
   const trial=snapshotResourceOwnerInput(input.trial,trialSourceSchema);
   if(trial.candidate_ref.scope.kind!=="global"&&!sameResourceScope(scope,trial.candidate_ref.scope))throw Error("skill_trial_scope_mismatch");
@@ -170,7 +171,8 @@ export async function loadCreationResourceGuidance(input: {
  readonly readiness?:CreationResourceSelectionIntent;
   readonly readinessCommitted?:boolean;
  readonly prepareResource?:(ref:ResourceRevisionRef)=>Promise<boolean|void>;
- readonly boundStyleRefs?:readonly ResourceRevisionRef[];
+ readonly boundResources?:CreationDocumentV1["resource_bindings"];
+ readonly boundStyleSelection?:StyleSelection;
 }): Promise<CreationResolvedResources> {
   const {signal,stage,check}=input;
   const explicit=structuredClone(input.selections), scope=structuredClone(input.scope);
@@ -199,18 +201,25 @@ export async function loadCreationResourceGuidance(input: {
     diagnostics.push("style:preparation_pending:original rendering readiness is unavailable; ordinary maintenance may continue");
     omittedStyles.add(canonicalCreationValue(ref));return true;
   };
-  if(readiness?.rendering_fallback&&!await omitUnpreparedStyle(readiness.rendering_fallback)){
+  if(!input.boundResources?.some(binding=>binding.ref.kind==="style"&&!binding.target_shot_id)&&readiness?.rendering_fallback&&!await omitUnpreparedStyle(readiness.rendering_fallback)){
     if(!input.prepareResource)throw Error("creation_rendering_fallback_requires_admission");
     await input.prepareResource(readiness.rendering_fallback);stylePins.push(readiness.rendering_fallback);
   }
-  const neutralStyle=explicit.style?.preset===null?(await host.inventory.headers()).find(header=>header.metadata.ref.id==="onepix-neutral")?.metadata.ref:undefined;
-  const requests = readiness ? readiness.choices.flatMap<import("@onepix/library-management").ResourceSelectionRequest>(choice=>choice.observation.selection?[{kind:"exact",ref:choice.observation.selection.ref}]:[]) : (["memory", "style", "skill", "knowledge"] as const).flatMap<import("@onepix/library-management").ResourceSelectionRequest>(kind => {
-    const refs = kind === "knowledge" ? explicit.knowledge : kind === "skill" ? explicit.skills : kind === "style" ? explicit.style ? styleSelectionReferences(explicit.style) : [] : [];
-    if(kind==="style"){
-      const neutral=neutralStyle;
-      return [...(explicit.style?.preset?[{kind:"exact" as const,ref:explicit.style.preset}]:neutral?[{kind:"exact" as const,ref:neutral}]:[{kind:"default" as const,resource_kind:kind,purpose:CREATION_RESOURCE_DEFAULT_PURPOSE}]),...refs.filter(ref=>!explicit.style?.preset||!sameResourceRevision(ref,explicit.style.preset)).map(ref=>({kind:"exact" as const,ref}))];
+  const adopted=input.boundResources??[];
+  const adoptedStyle=!explicit.style?adopted.find(binding=>binding.ref.kind==="style"&&!binding.target_shot_id):undefined;
+  const selectedStyle=explicit.style??(adoptedStyle?input.boundStyleSelection??{schema_version:1 as const,preset:{...adoptedStyle.ref,kind:"style" as const}}:undefined);
+  const neutralStyle=selectedStyle?.preset===null?(await host.inventory.headers()).find(header=>header.metadata.ref.id==="onepix-neutral")?.metadata.ref:undefined;
+  const requests = (["memory", "style", "skill", "knowledge"] as const).flatMap<import("@onepix/library-management").ResourceSelectionRequest>(kind => {
+    const explicitRefs=kind==="knowledge"?explicit.knowledge:kind==="skill"?explicit.skills:[];
+    const bound=kind==="style"?adoptedStyle?[adoptedStyle.ref,...(adoptedStyle.dependencies??[])]:[]:adopted.filter(binding=>binding.ref.kind===kind).map(binding=>binding.ref);
+    const refs=explicitRefs.length?explicitRefs:bound;
+    if(kind==="style"&&selectedStyle){
+      const root=selectedStyle.preset??neutralStyle??adoptedStyle?.ref;
+      return [...(root?[root]:[]),...styleSelectionReferences(selectedStyle)].filter((ref,i,all)=>all.findIndex(other=>sameResourceRevision(other,ref))===i).map(ref=>({kind:"exact" as const,ref}));
     }
-    return refs.length ? refs.map(ref => ({kind:"exact" as const,ref})) : [{kind:"default" as const,resource_kind:kind,purpose:CREATION_RESOURCE_DEFAULT_PURPOSE}];
+    if(refs.length)return refs.map(ref=>({kind:"exact" as const,ref}));
+    if(readiness)return readiness.choices.flatMap(choice=>choice.observation.selection?.ref.kind===kind?[{kind:"exact" as const,ref:choice.observation.selection.ref}]:[]);
+    return [{kind:"default",resource_kind:kind,purpose:CREATION_RESOURCE_DEFAULT_PURPOSE}];
   });
   for (const request of requests) {
     signal.throwIfAborted();
@@ -228,7 +237,7 @@ export async function loadCreationResourceGuidance(input: {
     }
     if (!choice.value) continue;
     const ref = choice.value.ref;
-    if(kind==="style"&&!resolvedRoot&&(request.kind==="default"||request.kind==="exact"&&(explicit.style?.preset&&sameResourceRevision(ref,explicit.style.preset)||neutralStyle&&sameResourceRevision(ref,neutralStyle))))resolvedRoot=ref;
+    if(kind==="style"&&!resolvedRoot&&(request.kind==="default"||request.kind==="exact"&&(selectedStyle?.preset&&sameResourceRevision(ref,selectedStyle.preset)||neutralStyle&&sameResourceRevision(ref,neutralStyle))))resolvedRoot=ref;
     if(kind==="skill"){
       const structural=new SkillResourceOwner({...host.ownerDependencies.skill,files:host.files,bytesDigest:host.bytesDigest,runtime:{snapshot:async()=>{throw Error("Structural Skill read cannot resolve invocation authority");}}});
       let guidance;
@@ -313,8 +322,8 @@ export async function loadCreationResourceGuidance(input: {
   await check();
   // Also exercise the shared text-free contract here; journal/admission use precisely this conversion.
   pages.forEach(creationAppliedResourceProof);
-  const root=readiness?.style_root??resolvedRoot??(explicit.style?(await host.inventory.headers()).find(header=>header.metadata.ref.id==="onepix-neutral")?.metadata.ref:undefined);
-  const pinned=root&&!omittedStyles.has(canonicalCreationValue(root))?await resolveCreationStylePins(host,access,root,readiness?.style_selection??explicit.style):undefined;
+  const root=adoptedStyle?.ref??readiness?.style_root??resolvedRoot??(explicit.style?(await host.inventory.headers()).find(header=>header.metadata.ref.id==="onepix-neutral")?.metadata.ref:undefined);
+  const pinned=root&&!omittedStyles.has(canonicalCreationValue(root))?await resolveCreationStylePins(host,access,root,selectedStyle??readiness?.style_selection):undefined;
   await check();
   return { pages: parseCreationAppliedResources(pages), diagnostics:[...new Set(diagnostics)], stylePins:pinned?.stylePins??stylePins, ...(root?{styleRoot:root}:{}), ...(pinned?{styleSelection:pinned.styleSelection}:{} ) };
 }
