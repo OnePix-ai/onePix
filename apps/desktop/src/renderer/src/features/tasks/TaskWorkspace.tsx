@@ -18,7 +18,6 @@ import {
   Images,
   ListVideo,
   SlidersHorizontal,
-  SwatchBook,
   UserRound,
 } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
@@ -69,7 +68,6 @@ interface TaskWorkspaceProps {
   readonly onFileReferenceTargetChange?: ((
     target: TaskFileReferenceTarget | undefined,
   ) => void) | undefined;
-  readonly onOpenTemplates?: (() => void) | undefined;
   readonly onPlanningDraftChange?: (draft: ManualTaskCreationDraftV1 | undefined) => void;
   readonly projectId?: string;
   readonly recoverAgentSession?: boolean;
@@ -113,7 +111,6 @@ export function TaskWorkspace({
   onDirectStartFailed,
   onDirectStarted,
   onFileReferenceTargetChange,
-  onOpenTemplates,
   onPlanningDraftChange,
   projectId,
   recoverAgentSession = true,
@@ -736,17 +733,6 @@ export function TaskWorkspace({
             <h2 id="tasks-heading">{t("tasks.heading")}</h2>
           </div>
           <div className="task-workspace-heading-actions">
-            {onOpenTemplates === undefined ? null : (
-              <button
-                className="secondary-button render-style-button"
-                disabled={active || agentInitializing}
-                onClick={onOpenTemplates}
-                type="button"
-              >
-                <SwatchBook aria-hidden="true" size={15} />
-                {t("nav.renderStyles")}
-              </button>
-            )}
             <button
               aria-checked={creationSurface === "direct"}
               className="creation-mode-switch"

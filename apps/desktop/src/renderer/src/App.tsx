@@ -400,7 +400,6 @@ function Workbench(): React.JSX.Element {
       key={workspace.newTask.draftRevision}
       onActiveChange={workflowActiveChanged}
       onFileReferenceTargetChange={setFileReferenceTarget}
-      onOpenTemplates={() => navigate({ kind: "configuration", section: "styles" })}
       {...(durableTasksAvailable ? {
         onTaskSessionCreated: (taskSessionId) => {
           setEditingManualSession(undefined);

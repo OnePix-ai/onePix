@@ -733,7 +733,6 @@ describe("NewTaskWorkspace", () => {
       reconfirmOutput: false,
     }, {
       api: harness.api,
-      onOpenTemplates: vi.fn(),
       onWorkspaceLocked,
     });
 

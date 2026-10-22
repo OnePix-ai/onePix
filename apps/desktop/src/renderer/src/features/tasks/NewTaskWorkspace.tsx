@@ -35,7 +35,6 @@ interface NewTaskWorkspaceProps {
   readonly onFileReferenceTargetChange?: ((
     target: TaskFileReferenceTarget | undefined,
   ) => void) | undefined;
-  readonly onOpenTemplates?: (() => void) | undefined;
   readonly onTaskSessionCreated?: (taskSessionId: TaskSessionId) => void;
   readonly onOutputSelected: (output: "global" | "project") => void;
   readonly onProjectCleared: () => void;
@@ -57,7 +56,6 @@ export function NewTaskWorkspace({
   initialStyleRef,
   onActiveChange,
   onFileReferenceTargetChange,
-  onOpenTemplates,
   onTaskSessionCreated,
   onOutputSelected,
   onProjectCleared,
@@ -298,7 +296,6 @@ export function NewTaskWorkspace({
         }}
         onDirectStarted={openPersistedManualTask}
         onFileReferenceTargetChange={onFileReferenceTargetChange}
-        onOpenTemplates={onOpenTemplates}
         onPlanningDraftChange={(draft) => {
           manualDraftRef.current = draft;
         }}
