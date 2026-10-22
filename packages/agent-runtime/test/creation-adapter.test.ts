@@ -190,7 +190,7 @@ it("fits and serializes real typed pipeline and workspace descriptors in an ordi
   expect(decision.fitsContext(current, [])).toBe(true);
   expect(await decision.decide(current, options())).toEqual(reply);
   const schema = payload(port.calls[0]!.prompt).available_tools[0].input_schema;
-  expect(schema.oneOf.map((branch: { properties: { kind: { const: string } } }) => branch.properties.kind.const)).toEqual(["standard", "asset-based", "digital-human", "image-to-video", "action-transfer", "audio-transcription", "batch"]);
+  expect(schema.oneOf.map((branch: { properties: { kind: { const: string } } }) => branch.properties.kind.const)).toEqual(["standard", "asset-based", "digital-human", "image-to-video", "action-transfer", "audio-transcription", "batch", "asset-preparation", "short-drama", "series-production"]);
   expect(new TextEncoder().encode(port.calls[0]!.prompt).byteLength).toBeLessThan(512 * 1024);
 });
 it("measures the actual bridge context before charging a provider call", async () => {

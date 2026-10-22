@@ -876,6 +876,14 @@ describe("provider-neutral generation contracts", () => {
     })).toThrow();
   });
 
+  it.each(["角色 / 场景 / 镜头", "image / video", "卡通 / 现实", "阶段 / 继续"]) ("accepts narrative slash separators in structured generation: %s", assistant_message => {
+    const response = { schema_version: 2, type: "reply", assistant_message, rolling_summary: "Brief ready" };
+    expect(textGenerationResultSchema.safeParse({ ...validJsonResult, response }).success).toBe(true);
+  });
+  it.each(["/", " / ", "'/'", "path=/", "root:/ ", "/ private/file", "  / private/file", "path=\"/ private/file\"", "路径 '/'结束", "/private/render.mp4", "write to /Users/example/video.mp4", "C:/private/render.mp4", "Bearer synthetic-test-value", "token=synthetic-test-value"]) ("still rejects actual path or credential data: %s", assistant_message => {
+    expect(textGenerationResultSchema.safeParse({ ...validJsonResult, response: { assistant_message } }).success).toBe(false);
+  });
+
   it("narrows text-generation response types by response_format", () => {
     const result = textGenerationResultSchema.parse(
       Math.random() > 0.5 ? validTextResult : validJsonResult,

@@ -1419,7 +1419,8 @@ it.each(["deterministic","semantic","semantic-reuse","semantic-budget","semantic
  }finally{try{clearTimeout(deadline);cancellation.abort();await Promise.allSettled([...originals]);await f.close();if(researchBoundaryScope)researchBoundaryScope.originalCleanupComplete=true;}catch(error){traceBusinessFailed=true;researchTrace.checkpoint("cleanup_throw",error);throw error;}finally{researchTrace.finish(traceBusinessFailed);}}
 },120000);
 
-it.each(["normal","raw-recovery"] as const)("proves the protected web-research method through original creator search with %s and exposes the exact ready source",async mode=>{
+it.each(["normal","raw-recovery","redacted","redacted-recovery"] as const)("proves the protected web-research method through original creator search with %s and exposes the exact ready source",async mode=>{
+ const recovering=mode.endsWith("recovery"),redacted=mode.startsWith("redacted");
  const {createCreatorResourceCommands}=await import("../../src/utility/resources/creator-commands.js");
  const {createCreatorResearchCommands}=await import("../../src/utility/task-session/creation-research-commands.js");
  const {createDesktopCreationResourceSources}=await import("../../src/utility/resources/sources.js");
@@ -1440,9 +1441,9 @@ it.each(["normal","raw-recovery"] as const)("proves the protected web-research m
   const before=unwrapResource(await sources.repositories.skill.get({actor:"agent",task_scope:{kind:"global"},allow_global:true},identity))!;
   const ref=before.state.ref,store=new FileCreationResearchStore(root,f.clock),authority=new CreatorResearchAuthority(root);
   let physical=0;
-  const resultPage={schema_version:1 as const,provider_id:"tavily",query:"onePix public evidence",fetched_at:f.clock.now().toISOString(),page_digest:"a".repeat(64),results:[{result_id:`source_${"b".repeat(16)}`,canonical_url:"https://example.com/",title:"Example",snippet:"Original public source",published_at:null}]};
+  const resultPage={schema_version:1 as const,provider_id:"tavily",query:"onePix public evidence",fetched_at:f.clock.now().toISOString(),page_digest:"a".repeat(64),results:[{result_id:`source_${"b".repeat(16)}`,canonical_url:"https://example.com/",title:"Example",snippet:redacted?"Original source https://example.com/media?token=synthetic-sensitive-snippet":"Original public source",published_at:null}]};
   const main=new CreatorResearchHost({authority,store,clock:f.clock,search:{pinConnectors:async ids=>ids.map(id=>({connector_id:id,credential_version:"11111111-1111-4111-8111-111111111111",adapter_version:"1.0.0" as const})),searchPinned:async(pins,_request,_signal,consume)=>{expect(pins.map(pin=>pin.connector_id)).toEqual(["tavily"]);await consume?.({network_requests:1,bytes:128});physical++;return resultPage;}},browser:{perform:async()=>{throw Error("unexpected browser")}}});
-  let researchError:unknown,changedDefaults=false,lostReply=mode==="raw-recovery";const rawRequests:unknown[]=[];
+  let researchError:unknown,changedDefaults=false,lostReply=recovering;const rawRequests:unknown[]=[];
   const transport={creator:async(request:Parameters<typeof main.lookup>[0],phase:"lookup"|"dispatch",signal:AbortSignal)=>{try{rawRequests.push(structuredClone(request));const result=phase==="lookup"?await main.lookup(request):await main.execute(request,signal);if(phase==="dispatch"&&lostReply){lostReply=false;return {status:"unknown" as const,output:{reason:"Retained original reply unavailable to Utility"}};}return result;}catch(error){researchError=error instanceof Error?error.stack:error;throw error;}}};
   f.entry.dependencies.resources={resolve:(task,boundary)=>loadCreationResources({taskSession:task,...boundary,sources:async()=>sources,metadata:f.metadata})};
   let idCounter=0,trialId="";
@@ -1457,7 +1458,7 @@ it.each(["normal","raw-recovery"] as const)("proves the protected web-research m
    return reply();
   };
   let result=await track(f.run("protected-web-research-trial",8,8,cancellation.signal));
-  if(mode==="raw-recovery"){
+  if(recovering){
    expect(result.status).toBe("unknown");expect(physical).toBe(1);
    const firstRequest=rawRequests.find(value=>(value as {command:{id:string}}).command.id==="web.search") as {input:unknown};
    expect(firstRequest.input).toEqual({schema_version:1,query:"onePix public evidence"});
@@ -1484,7 +1485,12 @@ it.each(["normal","raw-recovery"] as const)("proves the protected web-research m
   const original=await f.entry.initializations.get(f.id);expect(original).toBeDefined();
   const grantId=`research_grant_${createHash("sha256").update(canonicalCreationValue({task:f.id,owner:{kind:"initialization",operation_id:original!.operation_id,identity_digest:original!.identity_digest}})).digest("hex")}`;
   expect((await store.get(grantId))?.usage.network_requests).toBe(1);
-  if(mode==="raw-recovery")return;
+  if(redacted){
+   const events=(await f.entry.journal.page(f.id,{limit:100})).items;
+   expect(JSON.stringify(events)).not.toContain("synthetic-sensitive-snippet");
+   expect(resultPage.results[0]!.snippet).toContain("synthetic-sensitive-snippet");
+  }
+  if(recovering)return;
   const owner=new SkillResourceOwner({...sources.ownerDependencies.skill,files:sources.files,bytesDigest:sources.bytesDigest,runtime:{snapshot:async()=>{throw Error("Default assignment must not evaluate or grant a Skill");}}});
   unwrapResource(await owner.mutate({actor:"user",task_scope:{kind:"global"},allow_global:true,operation_id:"resource_operation_packaged_method_default",timestamp:f.clock.now().toISOString()},{schema_version:1,action:"set_default",change:{slot:{scope:{kind:"global"},kind:"skill",purpose:"creation"},expected_revision:null,target:ref},reason:"Use the proved method"}));
   let laterDecisions=0;f.state.decide=async()=>laterDecisions++?reply():command("web.search",{schema_version:1,query:"onePix public evidence"});
@@ -2017,3 +2023,22 @@ it("builtin autonomy: empty catalog delta exposes directory and real read bind r
  expect(events.filter(event=>event.payload.type==="model.request").some(event=>event.payload.type==="model.request"&&event.payload.applied_resources.some(page=>page.ref.digest===ref.digest))).toBe(true);
  }finally{await f.close();}
 },90_000);
+
+it.each(["interactive", "plan_review"] as const)("continues %s creation after safe projection and original research receipt recovery",async mode=>{
+ const f=await localFixture({research:"search",mode});
+ try{
+  const {createCreatorResearchCommands}=await import("../../src/utility/task-session/creation-research-commands.js");
+  let dispatches=0,lookups=0;
+  const original={schema_version:1,page_digest:"a".repeat(64),results:[{title:"Ball game reference",canonical_url:"https://example.org/ball",snippet:"Source link https://example.org/media?token=synthetic-test-value"},{title:"Useful evidence",snippet:"Two original animals take turns bouncing a ball."}]};
+  f.state.commands=createCreatorResearchCommands({validateInput:(...args)=>f.state.binding!.validateInput(...args),resolve:(...args)=>f.state.binding!.resolve(...args),skillGrants:(...args)=>f.state.binding!.skillGrants(...args)},{creator:async(_request,phase)=>{if(phase==="lookup")lookups++;else dispatches++;return {status:"succeeded",output:original};}}) as typeof f.state.commands;
+  f.state.decide=async turn=>turn.observations.length?reply():command("web.search",{schema_version:1,query:"original cartoon ball game",max_results:2});
+  const append=f.entry.journal.append.bind(f.entry.journal);let crash=true;
+  f.entry.journal.append=async(...args)=>{if(crash&&args[0].payload.type==="action.observation"){crash=false;throw Error("simulated_journal_interruption");}return append(...args);};
+  expect(await f.run("research-recovery")).toMatchObject({status:"blocked",reason:"simulated_journal_interruption"});
+  expect(await f.run("research-recovery")).toMatchObject({status:"yielded",reason:"reply"});
+  expect(dispatches).toBe(1);expect(lookups).toBe(1);
+  expect(f.turns.at(-1)?.observations).toMatchObject([{status:"succeeded",output:{page_digest:original.page_digest,results:[{snippet:"[redacted]"},{snippet:"Two original animals take turns bouncing a ball."}]}}]);
+  expect(JSON.stringify((await f.entry.journal.page(f.id,{limit:100})).items)).not.toContain("synthetic-test-value");
+  expect(original.results[0]!.snippet).toContain("synthetic-test-value");
+ }finally{await f.close();}
+});

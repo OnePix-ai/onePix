@@ -22,8 +22,10 @@ const providerCredentialPattern =
   /\b(?:sk-proj-[A-Za-z0-9_-]{16,}|sk-[A-Za-z0-9_-]{16,}|ghp_[A-Za-z0-9_]{16,}|github_pat_[A-Za-z0-9_]{20,}|xox[baprs]-[A-Za-z0-9-]{10,}|AKIA[0-9A-Z]{16}|AIza[0-9A-Za-z_-]{20,})\b/u;
 const uriUserinfoCredentialPattern =
   /(?:\b[a-z][a-z0-9+.-]*:)?\/\/[^/\s:@?#]+:[^/\s@?#]+@/iu;
+// A slash followed by narrative text after whitespace is a separator. Keep
+// named paths and bare/quoted root paths protected.
 const posixAbsolutePathPattern =
-  /(^|[\s'"(=]|:(?!\/\/))\/[^\s,;|'"<>]*/u;
+  /(^|['"(=]|:(?!\/\/))\/[^\s,;|'"<>]*|[\s]\/(?:[^\s,;|'"<>]+|(?=$|[,;|'"<>]))/u;
 const windowsAbsolutePathPattern =
   /(^|[\s'"(=:])(?:[a-z]:[\\/]|\\\\)[^\s,;|'"<>]*/iu;
 const uriShapePattern =
@@ -154,7 +156,7 @@ function hasUnsafeNonPathContractString(value: string): boolean {
 
 function isUnsafeContractString(value: string): boolean {
   return hasUnsafeNonPathContractString(value) ||
-    posixAbsolutePathPattern.test(value) ||
+    posixAbsolutePathPattern.test(value.trim()) ||
     windowsAbsolutePathPattern.test(value);
 }
 

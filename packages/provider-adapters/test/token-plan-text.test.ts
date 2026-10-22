@@ -345,6 +345,38 @@ describe("Token Plan Text adapter", () => {
       .rejects.toMatchObject({ failure: { code: "OUTPUT_INVALID", phase: "decode" } });
   });
 
+  it.each([
+    ["service tier", (response: Record<string, any>) => { response.service_tier = "default"; }],
+    ["fingerprint", (response: Record<string, any>) => { response.system_fingerprint = "fp_synthetic"; }],
+    ["annotations", (response: Record<string, any>) => { response.choices[0].message.annotations = []; }],
+    ["empty tools", (response: Record<string, any>) => { response.choices[0].message.tool_calls = []; }],
+    ["null reasoning", (response: Record<string, any>) => { response.choices[0].message.reasoning_content = null; }],
+    ["empty refusal", (response: Record<string, any>) => { response.choices[0].message.refusal = ""; }],
+    ["null usage", (response: Record<string, any>) => { response.usage = null; }],
+    ["null prompt details", (response: Record<string, any>) => { response.usage.prompt_tokens_details = null; }],
+    ["prediction counters", (response: Record<string, any>) => { response.usage.completion_tokens_details = { accepted_prediction_tokens: 0, rejected_prediction_tokens: 0 }; }],
+    ["cache counters", (response: Record<string, any>) => { response.usage.prompt_cache_hit_tokens = 0; }],
+    ["vendor metadata", (response: Record<string, any>) => { response.vendor_metadata = { source: "synthetic" }; }],
+  ])("projects harmless %s metadata without rejecting valid structured planning output", async (_label, change) => {
+    const response = structuredClone(fixture.standard) as Record<string, any>;
+    response.choices[0].message.content = '{"ready":true}'; change(response);
+    const { adapter } = adapterFor(response);
+    const result = await adapter.generate({ ...REQUEST, response_format: "json" }, new AbortController().signal);
+    expect(result.response).toEqual({ ready: true });
+    expect(Object.keys(result).sort()).toEqual((response.usage == null ? ["adapter", "diagnostics", "response", "response_format"] : ["adapter", "diagnostics", "response", "response_format", "usage"]).sort());
+  });
+
+  it.each([
+    ["refusal", (response: Record<string, any>) => { response.choices[0].message.refusal = "Cannot comply"; }],
+    ["truncated", (response: Record<string, any>) => { response.choices[0].finish_reason = "length"; }],
+    ["inconsistent usage", (response: Record<string, any>) => { response.usage.total_tokens = 100; }],
+    ["prototype metadata", (response: Record<string, any>) => { response.vendor_metadata = JSON.parse('{"__proto__":{"polluted":true}}'); }],
+  ])("continues to reject %s when projecting external metadata", async (_label, change) => {
+    const response = structuredClone(fixture.standard) as Record<string, any>; change(response);
+    const { adapter } = adapterFor(response);
+    await expect(adapter.generate(REQUEST, new AbortController().signal)).rejects.toMatchObject({ failure: { code: "OUTPUT_INVALID", phase: "decode" } });
+  });
+
   it("uses bound proof for JSON Object output of an arbitrary discovered model with text-only hints", async () => {
     const models = parseTokenPlanOpenAiModelCatalog(new TextEncoder().encode(JSON.stringify(openAiCatalog(["deepseek-v4.1-flash-1017"]))));
     const profile = withJsonObjectEvidence({ ...PROFILE, models });

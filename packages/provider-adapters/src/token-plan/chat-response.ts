@@ -11,68 +11,51 @@ import { parseBoundedProviderJson } from "../llm/response.js";
 import type { TokenPlanTextAuthority } from "./chat-request.js";
 
 const safeTokenCount = z.number().int().safe().nonnegative();
-const nullableTokenCount = safeTokenCount.nullable();
-const completionTokenDetailsSchema = z.object({
-  audio_tokens: nullableTokenCount.optional(),
-  reasoning_tokens: nullableTokenCount.optional(),
-  text_tokens: nullableTokenCount.optional(),
-}).strict();
-const cacheCreationSchema = z.object({
-  cache_creation_input_tokens: safeTokenCount,
-  cache_type: z.literal("ephemeral"),
-  ephemeral_5m_input_tokens: safeTokenCount,
-}).strict();
-const promptTokenDetailsSchema = z.object({
-  audio_tokens: nullableTokenCount.optional(),
-  cache_creation: cacheCreationSchema.optional(),
-  cached_tokens: safeTokenCount.optional(),
-  image_tokens: safeTokenCount.optional(),
-  text_tokens: safeTokenCount.optional(),
-  video_tokens: safeTokenCount.optional(),
-}).strict();
 const usageSchema = z.object({
   completion_tokens: safeTokenCount,
-  completion_tokens_details: completionTokenDetailsSchema.nullable().optional(),
   prompt_tokens: safeTokenCount,
-  prompt_tokens_details: promptTokenDetailsSchema.optional(),
   total_tokens: safeTokenCount,
-}).strict().superRefine((usage, context) => {
+}).superRefine((usage, context) => {
   if (usage.total_tokens !== usage.prompt_tokens + usage.completion_tokens) {
-    context.addIssue({
-      code: z.ZodIssueCode.custom,
-      message: "Total tokens must equal prompt plus completion tokens",
-      path: ["total_tokens"],
-    });
+    context.addIssue({ code: "custom", message: "Total tokens must equal prompt plus completion tokens", path: ["total_tokens"] });
   }
 }).transform((usage) => textTokenUsageSchema.parse({
-  input_tokens: usage.prompt_tokens,
-  output_tokens: usage.completion_tokens,
-  total_tokens: usage.total_tokens,
+  input_tokens: usage.prompt_tokens, output_tokens: usage.completion_tokens, total_tokens: usage.total_tokens,
 }));
 
-export const tokenPlanChatCompletionSchema = z.object({
+// Provider metadata is neither canonical output nor authority. Project the requested
+// text only, while rejecting actual tools, refusals, audio and incomplete output.
+const chatWireSchema = z.object({
   choices: z.array(z.object({
     finish_reason: z.literal("stop"),
     index: z.literal(0),
-    logprobs: z.null().optional(),
     message: z.object({
-      content: z.string(),
-      reasoning_content: z.string().optional(),
-      refusal: z.null().optional(),
-      audio: z.null().optional(),
-      function_call: z.null().optional(),
-      tool_calls: z.null().optional(),
-      role: z.literal("assistant"),
-    }).strict(),
-  }).strict()).length(1),
-  created: safeTokenCount,
-  id: z.string().min(1).max(256),
-  model: z.string().min(1).max(128),
-  object: z.literal("chat.completion"),
-  service_tier: z.null().optional(),
-  system_fingerprint: z.null().optional(),
-  usage: usageSchema.optional(),
-}).strict();
+      content: z.string(), role: z.literal("assistant"),
+      refusal: z.union([z.null(), z.literal("")]).optional(),
+      audio: z.null().optional(), function_call: z.null().optional(),
+      tool_calls: z.array(z.never()).max(0).nullish(),
+    }),
+  })).length(1),
+  usage: usageSchema.nullish(),
+});
+export const tokenPlanChatCompletionSchema = z.preprocess((value) => {
+  const pending: unknown[] = [value];
+  while (pending.length) {
+    const current = pending.pop();
+    if (current === null || typeof current !== "object") continue;
+    for (const [key, child] of Object.entries(current)) {
+      if (["__proto__", "constructor", "prototype"].includes(key)) throw invalidResponse();
+      pending.push(child);
+    }
+  }
+  return value;
+}, chatWireSchema).transform((wire) => ({
+  choices: wire.choices.map(choice => ({
+    finish_reason: choice.finish_reason, index: choice.index,
+    message: { content: choice.message.content, role: choice.message.role },
+  })),
+  ...(wire.usage == null ? {} : { usage: wire.usage }),
+}));
 
 export function parseTokenPlanChatResponse(
   authority: TokenPlanTextAuthority,

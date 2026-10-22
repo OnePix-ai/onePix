@@ -1,12 +1,13 @@
 import { createHash } from "node:crypto";
 import { canonicalCreationValue, unwrapResource } from "@onepix/application";
-import { creationResearchImportSchema, workspaceCommandSchema, workspaceMutationReceiptSchema, type CreationJournalEventV2 } from "@onepix/agent-contracts";
+import { creationResearchOutcomeSchema, creationResearchImportSchema, workspaceCommandSchema, workspaceMutationReceiptSchema, type CreationJournalEventV2 } from "@onepix/agent-contracts";
 import { sameResourceRevision } from "@onepix/domain";
 import { browserObservationSchema, webSearchResultPageSchema } from "@onepix/research";
 import { FileCreationModelPinStore, FileCreationResearchStore, FileSkillEvaluationTrialStore, FileWorkspaceOperationStore, FileWorkspaceOwnerStore, type SkillEvaluationTrialAdmission } from "@onepix/persistence";
 import type { SkillEvaluationOutcome, SkillEvaluationRequest } from "@onepix/library-management";
 import type { DesktopCreationEntry } from "../task-session/creation-entry.js";
 import type { createDesktopCreationResourceSources } from "./sources.js";
+import { projectResearchEvidence } from "../task-session/creation-research-observation.js";
 import { creationModelIdentitySchema } from "../agent/runtime-factory.js";
 
 const same=(a:unknown,b:unknown)=>canonicalCreationValue(a)===canonicalCreationValue(b);
@@ -148,9 +149,10 @@ export async function evaluateCreatorEffectSkill(input:CreatorEffectSkillEvaluat
    }else if(check.kind==="research"){
     if(!input.researchLookup)return unavailable(request,"unsupported_owner: original research lookup is unavailable");
     const decision=match.decision.payload;if(decision.type!=="model.decision"||decision.decision.type!=="command")throw Error("skill_trial_decision_missing");
-    const original=await input.researchLookup({schema_version:1,task_session_id:trial.task_session_id,action_event_id:match.action.event_id,command:{id:decision.decision.tool.id,version:"1.0.0"},input:decision.decision.input},signal);
-    if(typeof original!=="object"||original===null||(original as {status?:unknown}).status!=="succeeded"||!same((original as {output?:unknown}).output,match.observation.payload.output))return unavailable(request,"skill_trial_research_receipt_mismatch");
-    const output=(original as {output:unknown}).output;
+    const original=creationResearchOutcomeSchema.safeParse(await input.researchLookup({schema_version:1,task_session_id:trial.task_session_id,action_event_id:match.action.event_id,command:{id:decision.decision.tool.id,version:"1.0.0"},input:decision.decision.input},signal));
+    if(!original.success||original.data.status!=="succeeded")return unavailable(request,"skill_trial_research_receipt_mismatch");
+    const output=original.data.output,projected=projectResearchEvidence(output);
+    if(!same(projected,match.observation.payload.output))return unavailable(request,"skill_trial_research_receipt_mismatch");
     const search=webSearchResultPageSchema.safeParse(output),browser=browserObservationSchema.safeParse(output);
     const imported=creationResearchImportSchema.safeParse(typeof output==="object"&&output!==null&&"imported" in output?output.imported:output);
     if(imported.success){
@@ -159,8 +161,10 @@ export async function evaluateCreatorEffectSkill(input:CreatorEffectSkillEvaluat
     }
     const count=search.success?search.data.results.length:browser.success||imported.success?1:0;
     if(count<check.min_sources)return unavailable(request,"skill_trial_research_provenance_missing");
-    if(browser.success&&browser.data.page.text.trim())outputs[outputs.length-1]={check_id:check.id,text:browser.data.page.text,source:browser.data.page.canonical_url};
-    else if(search.success){const snippets=search.data.results.map(result=>result.snippet).filter((value):value is string=>typeof value==="string"&&!!value.trim());if(snippets.length)outputs[outputs.length-1]={check_id:check.id,text:snippets.join("\n")};}
+    // Provenance uses the retained original; semantic judging sees only the safe journal view.
+    const safeBrowser=browserObservationSchema.safeParse(projected),safeSearch=webSearchResultPageSchema.safeParse(projected);
+    if(safeBrowser.success&&safeBrowser.data.page.text.trim())outputs[outputs.length-1]={check_id:check.id,text:safeBrowser.data.page.text,source:safeBrowser.data.page.canonical_url};
+    else if(safeSearch.success){const snippets=safeSearch.data.results.map(result=>result.snippet).filter((value):value is string=>typeof value==="string"&&!!value.trim());if(snippets.length)outputs[outputs.length-1]={check_id:check.id,text:snippets.join("\n")};}
     checks.push({id:check.id,passed:true,evidence:`Original research action ${match.action.event_id} retained ${count} source(s)`});
    }else{
     if(match.action.payload.type!=="action.intent")throw Error("skill_trial_media_action_missing");

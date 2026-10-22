@@ -777,3 +777,18 @@ it("builtin autonomy: a host binding failure prevents original document CAS",asy
  await f.run();
  expect(checks).toBeGreaterThan(0);expect((await f.sessions.get(id))!.document.revision).toBe(0);
 });
+
+// A live provider returned this valid narrative shape; a slash is prose, not a filesystem grant.
+it.each(["interactive", "plan_review"] as const)("accepts slash-separated model prose without a failed request in %s creation", async mode => {
+  const received = { ...reply(), assistant_message: "两个人物 / 一个场景 / 三个镜头", rolling_summary: "需求 / 规划" };
+  const s = await outputRecovery([received]);
+  if (mode === "plan_review") {
+    const state = (await s.sessions.get(id))!;
+    await s.sessions.setPolicy({task_session_id:id,operation_id:"qa_plan_policy",expected_revision:state.revision,execution_policy:{schema_version:1,mode:"plan_review",approved_plan_revision:null}});
+  }
+  expect(await s.run()).toMatchObject({status:"yielded",reason:"reply"});
+  expect(s.requests).toHaveLength(1);
+  const events = (await s.journal.page(id,{limit:100})).items;
+  expect(events.some(e=>e.payload.type==="model.failure"||e.payload.type==="model.retry")).toBe(false);
+  expect(events.at(-2)?.payload).toMatchObject({type:"assistant.response",text:received.assistant_message});
+});
