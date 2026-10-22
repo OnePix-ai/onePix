@@ -5,7 +5,7 @@ import { creationResourceContextIssuesSchema } from "./creation-port.js";
 import {
   templateBundleRefSchema,
   memoryMessageEvidenceSchema,
-  resourceChangesPageSchema, resourceCatalogPageSchema,
+  resourceChangesPageSchema, resourceCatalogPageSchema, resourceCatalogCursorSchema, resourceScopeSchema, managedReferenceSchema,
   artifactRefSchema,
   creationArtifactRevisionRefSchema,
   creationSourceLinkViewSchema, creationDocumentSchema,
@@ -81,6 +81,33 @@ export const creationAuthoringRecipeSchema=z.object({
 }).strict();
 export type CreationAuthoringRecipeV1=z.infer<typeof creationAuthoringRecipeSchema>;
 
+/** Metadata discovery is never evidence of a content read, task adoption or execution permission. */
+export const creationManagedResourceDirectorySchema = z.object({
+  schema_version: z.literal(1),
+  scope: resourceScopeSchema,
+  items: z.array(z.object({
+    managed_reference: managedReferenceSchema,
+    name: text(1024).min(1), summary: text(4096),
+    status: z.literal("discovered"),
+    ready: z.boolean(), automatic_candidate: z.boolean(),
+    candidate_reason: z.enum(["eligible", "not_ready", "not_current", "explicit_selection", "automatic_context_suppressed", "not_relevant", "stage_not_applicable"]),
+  }).strict().refine(item => item.automatic_candidate === (item.ready && item.candidate_reason === "eligible"), "Candidate readiness conflicts")).max(16),
+  coverage: z.array(z.object({
+    kind: z.enum(["media", "memory", "style", "skill", "knowledge"]),
+    query: text(2048), page_size:revision.min(1).max(16), returned_count: revision.max(16),
+    total_count: revision.optional(),
+    next_cursor: z.union([resourceCatalogCursorSchema, text(2048)]).optional(),
+    availability: z.enum(["available", "unavailable"]),
+  }).strict()).max(5),
+  continuation_tool: z.literal("resources.discover"),
+}).strict().superRefine((value, context) => {
+  if (new Set(value.coverage.map(source => source.kind)).size !== value.coverage.length) context.addIssue({code:"custom",message:"Duplicate discovery coverage"});
+  if (new Set(value.items.map(item => JSON.stringify(item.managed_reference))).size !== value.items.length) context.addIssue({code:"custom",message:"Duplicate discovery reference"});
+  if (value.coverage.reduce((sum, source) => sum + source.returned_count, 0) !== value.items.length) context.addIssue({code:"custom",message:"Coverage differs from returned entries"});
+  if (encoder.encode(JSON.stringify(value)).byteLength > 96 * 1024) context.addIssue({code:"custom",message:"Discovery exceeds metadata byte budget"});
+});
+export type CreationManagedResourceDirectory = z.infer<typeof creationManagedResourceDirectorySchema>;
+
 /** Read-only input metadata from the original retained lease; never execution authority. */
 export const creationExecutionInputsSchema = z.object({
   schema_version:z.literal(1),
@@ -88,6 +115,7 @@ export const creationExecutionInputsSchema = z.object({
   capability_catalog:agentCapabilityCatalogSchema,
   capability_defaults:agentExecutionModelSelectionsSchema,
   resource_directory:resourceCatalogPageSchema.refine(page=>page.items.length<=16,"Resource directory exceeds 16 items").optional(),
+  managed_resource_directory:creationManagedResourceDirectorySchema.optional(),
   authoring_recipes:z.array(creationAuthoringRecipeSchema).max(8).optional(),
   standard_template:templateBundleRefSchema.optional(),
   standard_template_issue:z.literal("kernel_template_unavailable").optional(),

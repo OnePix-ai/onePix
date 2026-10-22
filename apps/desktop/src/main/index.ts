@@ -880,7 +880,7 @@ async function bootstrap(): Promise<void> {
   ownership.workspaceBridgeReadySubscription = supervisor.onGenerationReady(() => {
     const command = workspaceBridgeCommandSchema.parse({ schema_version: 1, request_id: `workspace_bridge_${randomUUID().replaceAll("-", "")}`, timestamp: new Date().toISOString(), type: "workspace.bridge" });
     const channel = new MessageChannelMain();
-    const host = new WorkspaceBridgeHost({assetAdmission:(request,signal)=>workspaceAuthority.assetAdmission(request,signal), sourceRefresh:(request,signal)=>workspaceAuthority.sourceRefresh(request,signal), sourceAdmission: (request, signal) => workspaceAuthority.sourceAdmission(request, signal), execute: (request, signal) => workspaceHost.execute(request, signal), lookup: (request, signal) => workspaceHost.lookup(request, signal), describe: id => workspaceAuthority.describe(id), skillGrant: id => workspaceAuthority.skillGrant(id) }, command.request_id);
+    const host = new WorkspaceBridgeHost({assetDirectoryAdmission:(request,signal)=>workspaceAuthority.assetDirectoryAdmission(request,signal),assetAdmission:(request,signal)=>workspaceAuthority.assetAdmission(request,signal), sourceRefresh:(request,signal)=>workspaceAuthority.sourceRefresh(request,signal), sourceAdmission: (request, signal) => workspaceAuthority.sourceAdmission(request, signal), execute: (request, signal) => workspaceHost.execute(request, signal), lookup: (request, signal) => workspaceHost.lookup(request, signal), describe: id => workspaceAuthority.describe(id), skillGrant: id => workspaceAuthority.skillGrant(id) }, command.request_id);
     try {
       host.attach(channel.port1 as unknown as WorkspaceMessagePort);
       supervisor.transferWorkspacePort(command, channel.port2);

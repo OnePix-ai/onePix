@@ -218,7 +218,7 @@ async function localFixture(options: { root?: string; media?: boolean; parentCal
  const model=creationModelFixture({capabilities:{structured_json:true,native_tool_calls:false,vision:false},fitsContext:()=>true,decide:async turn=>{turns.push(turn);return state.decide(turn);}});
  const open=()=>new factory.DesktopCreationRunnerFactory({catalogChanges:async (scope,after)=>unwrapResource(await new FileResourceCatalog({root,describe:describeResource}).changes({actor:"agent",task_scope:scope,allow_global:true},{scope,after_revision:after,limit:64})),entry,runtime:model.runtime,commands:async(_state,binding)=>{state.binding=binding;return state.commands;},skills:{resolve:()=>state.skill},verifyArtifact:async()=>{throw Error("unexpected artifact");}});
  entry.controller.dependencies.runners=open();
- const run=async(continuation="local-turn",tools=8,models=8,signal=new AbortController().signal)=>{await entry.controller.send({task_session_id:id,event_id:`message-${continuation}`,text:"Maintain my local resources"});return entry.controller.continue({task_session_id:id,continuation_id:continuation,model_call_limit:models,tool_call_limit:tools,signal});};
+ const run=async(continuation="local-turn",tools=8,models=8,signal=new AbortController().signal,originalText="Maintain my local resources")=>{await entry.controller.send({task_session_id:id,event_id:`message-${continuation}`,text:originalText});return entry.controller.continue({task_session_id:id,continuation_id:continuation,model_call_limit:models,tool_call_limit:tools,signal});};
  return {root,clock,id,entry,metadata,skill,turns,state,model,open,run,close:()=>rm(root,{recursive:true,force:true})};
 }
 const localPolicy=()=>({schema_version:1 as const,resource_mutations:[{id:"resources.memory.mutate" as const,version:"1.0.0" as const}],max_tool_calls:8,max_time_ms:300000});
@@ -340,7 +340,7 @@ async function memoryCommands(f: Awaited<ReturnType<typeof localFixture>>) {
  f.state.commands=[...createResourceAgentCommands({toolkit,access:async context=>{
   expect(context.task.id).toBe(`agtask_${createHash("sha256").update(canonicalCreationValue(f.id)).digest("hex").slice(0,32)}`);
   const session=await f.metadata.get(f.id);if(!session||session.project_id)throw Error("original task scope changed");
-  return{task_scope:{kind:"global"},allow_global:true};},now:()=>f.clock.now().toISOString()})];
+  return{task_scope:{kind:"global"},allow_global:true,allow_global_write:true};},now:()=>f.clock.now().toISOString()})];
  const intent={schema_version:1,action:"create",identity:{kind:"memory",id:"creator.saved",scope:{kind:"global"}},fields:{name:"Saved preference",summary:"Concise",applicability:{stages:[],tags:[],languages:[],condition:""}},body:{schema_version:1,preference_key:"concise",content:"Concise subtitles",basis:"inferred",evidence:[{kind:"inference",rationale:"Candidate from draft"}],merged_sources:[]},reason:"Save this reusable candidate"};
  return{owners,repository:memory.repository,intent};
 }
@@ -1752,7 +1752,7 @@ it("shows four original creator resource commits through current typed Settings 
       const output = z.object({ status: z.literal("ok"), value: z.object({ receipt: z.object({ resource_ref: z.unknown() }) }) }).parse(turn.observations[kindIndex * 3]!.output);
       return command("resources.read", { ref: output.value.receipt.resource_ref as import("@onepix/agent-contracts").JsonValue, offset: 0, limit: 65_536 });
     };
-    const result = await f.run("four-kind-original-candidates", 12, 13, signal);
+    const result = await f.run("four-kind-original-candidates", 12, 13, signal, "Save a memory, knowledge collection, skill and style to my resource library.");
     expect(result.status, JSON.stringify(result)).toBe("yielded");
     expect(f.turns).toHaveLength(13);
     const observations = f.turns.at(-1)!.observations;
@@ -2001,15 +2001,20 @@ it("builtin autonomy: empty catalog delta exposes directory and real read bind r
  const access=createDesktopCreationResourceAccess({root:f.root,resourcesRoot:resolve("resources"),metadata:f.metadata,sessions:f.entry.sessions,now:()=>f.clock.now().toISOString()});
  const host=await access.initialize();f.entry.dependencies.resources=access;
  const item=(await host.inventory.headers()).find(item=>item.metadata.ref.id==="brief.outcome")!,ref=item.metadata.ref,dependencies=item.metadata.dependencies;
- f.state.commands=[...await access.commands((await f.entry.sessions.get(f.id))!.session)];
- let step=0;
+ const {createCreatorManagedDiscoveryCommands}=await import("../../../../packages/node-engine/src/internal/utility/resources/managed-discovery-commands.js");
+ const binding:factory.CreationResourceExecutionBinding={resolve:(context,phase)=>f.state.binding!.resolve(context,phase),validateInput:(...args)=>f.state.binding!.validateInput(...args),skillGrants:original=>f.state.binding!.skillGrants(original)};
+ f.state.commands=[...createCreatorManagedDiscoveryCommands({binding,discover:async(id,request,signal)=>{const task=(await f.metadata.get(id))!;return access.managedDirectory(task,signal,{query:request.query,limit:request.limit,...(request.kind?{kinds:[request.kind]}:{}),...(request.cursor?{cursor:request.cursor}:{})});}}),...await access.commands((await f.entry.sessions.get(f.id))!.session)];
+ let step=0,discovered=false;
  f.state.decide=async turn=>{
-  expect(turn.execution_inputs?.resource_directory?.items.length).toBeGreaterThan(0);
-  expect(turn.execution_inputs?.resource_directory?.items.length).toBeLessThanOrEqual(16);
-  const directory=turn.execution_inputs!.resource_directory!;
-  const {next_cursor:_,...page}=directory;
+  expect(turn.execution_inputs?.managed_resource_directory?.items.length).toBeGreaterThan(0);
+  expect(turn.execution_inputs?.managed_resource_directory?.items.length).toBeLessThanOrEqual(16);
+  expect(turn.execution_inputs?.managed_resource_directory?.items.every(item=>item.status==="discovered")).toBe(true);
+  expect(turn.execution_inputs?.resource_directory).toBeUndefined();
+  const directory=turn.execution_inputs!.managed_resource_directory!;
   const {parseCreationTurn}=await import("@onepix/agent-contracts");
-  expect(()=>parseCreationTurn({...turn,execution_inputs:{...turn.execution_inputs,resource_directory:{...page,offset:0,total_count:17,items:Array(17).fill(directory.items[0])}}})).toThrow();
+  expect(()=>parseCreationTurn({...turn,execution_inputs:{...turn.execution_inputs,managed_resource_directory:{...directory,items:Array(17).fill(directory.items[0])}}})).toThrow();
+  if(!discovered){discovered=true;return command("resources.discover",{schema_version:1,kind:"knowledge",query:"",limit:2});}
+  if(step===0)expect(turn.observations.at(-1)).toMatchObject({status:"succeeded",output:{continuation_tool:"resources.discover",items:expect.any(Array)}});
   if(step++===0){expect(turn.resource_catalog.items).toEqual([]);return command("resources.read",{ref,offset:0,limit:32768});}
   if(step===2){expect(turn.observations.at(-1)).toMatchObject({status:"succeeded",output:{status:"ok",value:{ref}}});return {schema_version:2,type:"revise_document",assistant_message:"Adopt",document:{...turn.document,revision:turn.document.revision+1,resource_bindings:[...turn.document.resource_bindings,{ref,dependencies}]}};}
   return reply();

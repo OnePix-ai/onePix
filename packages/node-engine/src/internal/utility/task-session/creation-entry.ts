@@ -66,6 +66,7 @@ export interface DesktopCreationEntryDependencies {
   };
   resources?: {
     readonly signal?:AbortSignal;
+    managedDirectory?(task:TaskSessionV1,signal:AbortSignal,request?:Omit<import("../resources/creation-resource-discovery.js").CreationManagedDiscoveryOptions,"assets"|"assetScopes"|"selections">):Promise<import("@onepix/agent-contracts").CreationManagedResourceDirectory>;
     directory?(scope:import("@onepix/domain").ResourceScope,signal:AbortSignal):Promise<import("@onepix/domain").ResourceCatalogPage>;
     validateBindings?(metadata:TaskSessionV1,from:import("@onepix/domain").CreationDocumentV2,proposed:import("@onepix/domain").CreationDocumentV2,signal:AbortSignal):Promise<void>;
     observe?(metadata:TaskSessionV1,signal?:AbortSignal,requestedStyle?:ResourceRevisionRef,document?:import("@onepix/domain").CreationDocumentV2):Promise<import("@onepix/agent-contracts").CreationResourceSelectionIntent>;

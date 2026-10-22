@@ -214,8 +214,9 @@ export async function loadCreationResourceGuidance(input: {
     const bound=kind==="style"?adoptedStyle?[adoptedStyle.ref,...(adoptedStyle.dependencies??[])]:[]:adopted.filter(binding=>binding.ref.kind===kind).map(binding=>binding.ref);
     const refs=explicitRefs.length?explicitRefs:bound;
     if(kind==="style"&&selectedStyle){
-      const root=selectedStyle.preset??neutralStyle??adoptedStyle?.ref;
-      return [...(root?[root]:[]),...styleSelectionReferences(selectedStyle)].filter((ref,i,all)=>all.findIndex(other=>sameResourceRevision(other,ref))===i).map(ref=>({kind:"exact" as const,ref}));
+      const root=selectedStyle.preset??neutralStyle??adoptedStyle?.ref??readiness?.style_root??readiness?.rendering_fallback;
+      const inherited:import("@onepix/library-management").ResourceSelectionRequest[]=selectedStyle.preset===undefined&&!root&&!readiness?[{kind:"default",resource_kind:"style",purpose:CREATION_RESOURCE_DEFAULT_PURPOSE}]:[];
+      return [...inherited,...[...(root?[root]:[]),...styleSelectionReferences(selectedStyle)].filter((ref,i,all)=>all.findIndex(other=>sameResourceRevision(other,ref))===i).map(ref=>({kind:"exact" as const,ref}))];
     }
     if(refs.length)return refs.map(ref=>({kind:"exact" as const,ref}));
     if(readiness)return readiness.choices.flatMap(choice=>choice.observation.selection?.ref.kind===kind?[{kind:"exact" as const,ref:choice.observation.selection.ref}]:[]);

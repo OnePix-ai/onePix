@@ -35,7 +35,7 @@ it("observes initialized availability and custom edits through the shared source
   expect(ready!.state.status.effective_ref).toEqual(ref);
   const identity = { kind: "knowledge", scope: access.task_scope, id: "knowledge.shared" } as const;
   const fields = { name: "共享资料", summary: "实际同一来源", applicability: { stages: [], tags: [], languages: [], condition: "" } };
-  const ctx = (id: string) => ({ ...access, operation_id: `resource_operation_${id}`, timestamp: "2026-09-10T00:00:00Z" });
+  const ctx = (id: string) => ({ ...access, allow_global_write:true, operation_id: `resource_operation_${id}`, timestamp: "2026-09-10T00:00:00Z" });
   const body = { schema_version: 1, subtype: "collection", description: "原版" };
   const original = unwrapResource(await host.knowledge.mutate(ctx("sourcecreate"), { schema_version: 1, action: "create", identity, fields, body, reason: "保存资料" })).receipt.resource_ref!;
   unwrapResource(await host.knowledge.mutate(ctx("sourceedit"), { schema_version: 1, action: "update", identity, fields, body: { ...body, description: "新版" }, expected_revision: 0, reason: "更新资料" }));

@@ -1,6 +1,7 @@
 import { boundedWorkspaceMessage, workspaceBridgeRequestSchema, workspaceBridgeResponseSchema, workspaceMessageData, type WorkspaceMessagePort } from "../shared/workspace-bridge.js";
 import type { WorkspaceHostRequest } from "./workspace-host.js";
 interface Service {
+  assetDirectoryAdmission?(request:{session_id:string;read_version?:import("@onepix/domain").AssetVersionRefV1|undefined},signal:AbortSignal):Promise<unknown>;
   assetAdmission?(request:{session_id:string;action_id:string;command:import("@onepix/agent-contracts").AssetWorkspaceCommandV1;read_version?:import("@onepix/domain").AssetVersionRefV1|undefined},signal:AbortSignal):Promise<unknown>;
   sourceRefresh?(request:{session_id:string;action_id:string;adoption_id:string;expected_revision:number},signal:AbortSignal):Promise<unknown>;
   sourceAdmission?(request:{session_id:string;action_id:string;import_operation_id:string},signal:AbortSignal):Promise<unknown>;
@@ -36,7 +37,7 @@ export class WorkspaceBridgeHost {
     this.#issued.add(request.request_id); const controller = new AbortController(); this.#pending.set(request.request_id, controller);
     const base = { schema_version: 1 as const, generation_id: this.generation, request_id: request.request_id };
     try {
-      const result = request.kind === "asset-admission" ? await this.service.assetAdmission?.(request,controller.signal) : request.kind === "source-refresh" ? await this.service.sourceRefresh?.(request,controller.signal) : request.kind === "source-admission" ? await this.service.sourceAdmission?.(request,controller.signal) : request.kind === "describe" ? await this.service.describe(request.session_id) : request.kind === "skill-grant" ? await this.service.skillGrant(request.session_id) : request.kind === "lookup" ? await this.service.lookup(request, controller.signal) : await this.service.execute(request, controller.signal);
+      const result = request.kind === "asset-directory-admission" ? await this.service.assetDirectoryAdmission?.(request,controller.signal) : request.kind === "asset-admission" ? await this.service.assetAdmission?.(request,controller.signal) : request.kind === "source-refresh" ? await this.service.sourceRefresh?.(request,controller.signal) : request.kind === "source-admission" ? await this.service.sourceAdmission?.(request,controller.signal) : request.kind === "describe" ? await this.service.describe(request.session_id) : request.kind === "skill-grant" ? await this.service.skillGrant(request.session_id) : request.kind === "lookup" ? await this.service.lookup(request, controller.signal) : await this.service.execute(request, controller.signal);
       if (!this.#disposed) { const response = workspaceBridgeResponseSchema.parse({ ...base, status: "completed", result }); if (!boundedWorkspaceMessage(response)) throw Error("workspace_result_limit"); this.#port?.postMessage(response); }
     } catch { if (!this.#disposed) this.#port?.postMessage({ ...base, status: "failed", code: "workspace_operation_unavailable" }); }
     finally { this.#pending.delete(request.request_id); }

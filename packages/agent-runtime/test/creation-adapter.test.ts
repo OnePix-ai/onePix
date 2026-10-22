@@ -226,3 +226,14 @@ it("serializes bounded host user evidence into the real model envelope without g
  expect(()=>parseCreationTurn({...raw,messages:[{...raw.messages[0],role:"assistant"}]})).toThrow();
  expect(()=>parseCreationTurn({...raw,messages:[{...raw.messages[0],source_evidence:{...source,task_session_id:`task_session_${"f".repeat(26)}`}}]})).toThrow();
 });
+
+it("explains scoped mixed-directory continuation and discovery versus actual application", async () => {
+  const port = new CountingPort();
+  await adapter(port).decide(turn(), options());
+  const prompt = port.calls[0]!.prompt;
+  expect(prompt).toContain("execution_inputs.managed_resource_directory");
+  expect(prompt).toContain("resources.discover");
+  expect(prompt).toContain("page_size");
+  expect(prompt).toContain("explicit-null");
+  expect(prompt).toContain("Discovered metadata is not a content read or task application");
+});

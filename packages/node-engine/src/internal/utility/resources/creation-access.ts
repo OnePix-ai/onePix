@@ -1,4 +1,4 @@
-import {readCreationResourceDirectory,validateCreationResourceBindings} from "./creation-resource-discovery.js";
+import {readCreationResourceDirectory,readCreationManagedResourceDirectory,validateCreationResourceBindings} from "./creation-resource-discovery.js";
 import {ResourceSelectionResolver} from "@onepix/library-management";
 import {creationResourceSelectionIntentSchema,type CreationResourceSelectionIntent} from "@onepix/agent-contracts";
 import {creationDocumentSchema,currentTaskComposition,taskSessionSchema,styleSelectionReferences,sameResourceRevision,type ResourceRevisionRef} from "@onepix/domain";
@@ -24,6 +24,10 @@ export interface DesktopCreationResourceAccessOptions {
   readonly metadata: Pick<TaskSessionStore, "get">;
   readonly sessions: Pick<CreationSessionService, "get">;
   now(): string;
+  readonly assets?: {
+    query(id:string,query:import("@onepix/domain").AssetCatalogQueryV1,signal:AbortSignal):Promise<import("@onepix/application").AssetCatalogPageV1>;
+    scopes(id:string,signal:AbortSignal):Promise<readonly import("@onepix/domain").ResourceScope[]>;
+  };
   readonly preparation?:{
     owner(task:TaskSessionV1,signal:AbortSignal,operationId?:string):Promise<{owner:Extract<import("@onepix/application").SystemStylePreparation["first_trigger"],{kind:"creator"}>["owner"];intent?:CreationResourceSelectionIntent;adopted?:boolean;check:()=>Promise<void>}>;
     verify(trigger:Extract<import("@onepix/application").SystemStylePreparation["first_trigger"],{kind:"creator"}>,access:import("@onepix/application").ResourceAccessContext,signal:AbortSignal,check:()=>Promise<void>):Promise<void>;
@@ -46,6 +50,14 @@ export function createDesktopCreationResourceAccess(options: DesktopCreationReso
   const sources = () => pending ?? Promise.reject(Error("creation_resources_not_initialized"));
   return Object.freeze({initialize,sources,
     async directory(scope:import("@onepix/domain").ResourceScope,signal:AbortSignal){return readCreationResourceDirectory(await sources(),{actor:"agent",task_scope:scope,allow_global:true},signal);},
+    async managedDirectory(rawTask:TaskSessionV1,signal:AbortSignal,request:{readonly query?:string;readonly kinds?:readonly (ResourceRevisionRef["kind"]|"media")[];readonly limit?:number;readonly cursor?:import("@onepix/domain").ResourceCatalogCursor|string;readonly stage?:import("@onepix/domain").CreationStage}={}){
+      const task=snapshotResourceOwnerInput(rawTask,taskSessionSchema),scope=task.project_id?{kind:"project" as const,project_id:task.project_id}:{kind:"global" as const};
+      const check=async()=>{signal.throwIfAborted();const current=await metadata.get(task.task_session_id);if(!current||current.project_id!==task.project_id||canonicalCreationValue(current.agent_composition??null)!==canonicalCreationValue(task.agent_composition??null))throw Error("creation_resource_owner_mismatch");};
+      await check();
+      const assetScopes=options.assets?await options.assets.scopes(task.task_session_id,signal):undefined;
+      const result=await readCreationManagedResourceDirectory(await sources(),{actor:"agent",task_scope:scope,allow_global:true},signal,{...request,selections:currentTaskComposition(task.agent_composition)!.source_selections,...(options.assets?{assets:(query,active)=>options.assets!.query(task.task_session_id,query,active),...(assetScopes?{assetScopes}:{})}: {})});
+      await check();return result;
+    },
     async validateBindings(task:TaskSessionV1,from:import("@onepix/domain").CreationDocumentV2,proposed:import("@onepix/domain").CreationDocumentV2,signal:AbortSignal){const snapshot=snapshotResourceOwnerInput(task,taskSessionSchema);return validateCreationResourceBindings(await sources(),snapshot,from,proposed,signal);},
     async observe(rawTask:TaskSessionV1,signal=new AbortController().signal,requestedStyle?:ResourceRevisionRef,rawDocument?:import("@onepix/domain").CreationDocumentV2){
       const task=snapshotResourceOwnerInput(rawTask,taskSessionSchema),document=rawDocument?snapshotResourceOwnerInput(rawDocument,creationDocumentSchema):undefined;signal.throwIfAborted();

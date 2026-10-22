@@ -1,14 +1,81 @@
-import {unwrapResource,canonicalCreationValue,type ResourceAccessContext} from "@onepix/application";
+import { creationManagedResourceDirectorySchema, type CreationManagedResourceDirectory } from "@onepix/agent-contracts";
+import {unwrapResource,canonicalCreationValue,requireOwnerScope,snapshotResourceAccessContext,assetCatalogPageSchema,type AssetCatalogPageV1,type ResourceAccessContext} from "@onepix/application";
 import {ResourceSelectionResolver,readSkillGuidance,SkillResourceOwner} from "@onepix/library-management";
-import {creationDocumentSchema,currentTaskComposition,sameResourceRevision,type CreationDocumentV2,type TaskSessionV1} from "@onepix/domain";
+import {creationDocumentSchema,currentTaskComposition,sameResourceRevision,styleSelectionReferences,type CreationDocumentV2,type TaskSessionV1,type ResourceRevisionRef,type ResourceCatalogCursor,type TaskSourceSelections,type CreationStage,type AssetCatalogQueryV1,type ResourceScope,sameResourceScope} from "@onepix/domain";
 import {resolveCreationStylePins} from "../task-session/creation-resources.js";
 import type {createDesktopCreationResourceSources} from "./sources.js";
 type Sources=Awaited<ReturnType<typeof createDesktopCreationResourceSources>>;
 /** Metadata only; a directory entry neither adopts content nor grants its actions. */
 export async function readCreationResourceDirectory(sources:Sources,access:ResourceAccessContext,signal:AbortSignal){
  signal.throwIfAborted();
- const page=unwrapResource(await sources.catalog.list(access,{scope:access.task_scope,kinds:["knowledge","skill","style"],query:"",lifecycle:"live",defaults_only:false,limit:16}));
+ const page=unwrapResource(await sources.catalog.list(access,{scope:access.task_scope,kinds:["knowledge","skill","style","memory"],query:"",lifecycle:"live",defaults_only:false,limit:16}));
  signal.throwIfAborted();return page;
+}
+export interface CreationManagedDiscoveryOptions {
+ readonly query?: string;
+ readonly kinds?: readonly (ResourceRevisionRef["kind"] | "media")[];
+ readonly limit?: number;
+ readonly cursor?: ResourceCatalogCursor | string;
+ readonly selections?: TaskSourceSelections;
+ readonly stage?: CreationStage;
+ readonly assetScopes?: readonly ResourceScope[];
+ /** Host-owned query with fresh scope/path checks; never a model supplied inventory. */
+ readonly assets?: (query: AssetCatalogQueryV1, signal: AbortSignal) => Promise<AssetCatalogPageV1>;
+}
+/** Small per-owner pages prevent one large library from hiding memory or media. Continue each exact query/cursor independently. */
+export async function readCreationManagedResourceDirectory(sources:Sources,rawAccess:ResourceAccessContext,signal:AbortSignal,rawOptions:CreationManagedDiscoveryOptions={}):Promise<CreationManagedResourceDirectory>{
+ const access=snapshotResourceAccessContext(rawAccess),{assets,...raw}=rawOptions,options=structuredClone(raw);
+ const kinds=options.kinds??["memory","style","knowledge","skill","media"];
+ if(!kinds.length||kinds.length>5||new Set(kinds).size!==kinds.length||kinds.some(kind=>!["memory","style","knowledge","skill","media"].includes(kind)))throw Error("creation_discovery_kinds_invalid");
+ const requestedLimit=options.limit??16;
+ if(!Number.isSafeInteger(requestedLimit)||requestedLimit<1||requestedLimit>16||options.cursor&&kinds.length!==1)throw Error("creation_discovery_page_invalid");
+ const query=(options.query??"").trim();if(new TextEncoder().encode(query).byteLength>2048)throw Error("creation_discovery_query_limit");
+ const stopWords=new Set(["please","create","video","using","with","from","make","that","this","film","into","want","have"]);
+ const terms=[...new Set((query.match(/[\p{L}\p{N}]+/gu)??[]).filter(word=>word.length>=3&&!stopWords.has(word.toLowerCase())))].sort((a,b)=>b.length-a.length).slice(0,3);
+ const searches=!options.kinds&&query?[...new Set([query,...terms,""])]:[query];
+ const directory:CreationManagedResourceDirectory={schema_version:1,scope:access.task_scope,items:[],coverage:[],continuation_tool:"resources.discover"};
+ const resolver=new ResourceSelectionResolver({catalog:sources.catalog,owners:sources.repositories});
+ for(const [index,kind] of kinds.entries()){
+  signal.throwIfAborted();
+  const limit=Math.floor(requestedLimit/kinds.length)+(index<requestedLimit%kinds.length?1:0);
+  if(!limit)continue;
+  if(kind==="media"){
+   if(!assets){directory.coverage.push({kind,query,page_size:limit,returned_count:0,availability:"unavailable"});continue;}
+   if(options.cursor&&typeof options.cursor!=="string")throw Error("creation_discovery_cursor_kind");
+   let actualQuery=searches[0]!.slice(0,128);
+   let page:AssetCatalogPageV1|undefined;
+   for(const search of searches){signal.throwIfAborted();actualQuery=search.slice(0,128);page=assetCatalogPageSchema.parse(await assets({schema_version:1,...(actualQuery?{name:actualQuery}:{}),limit,cursor:options.cursor??null,required_views:[]},signal));if(page.items.length||page.cursor)break;}
+   if(!page)throw Error("creation_discovery_page_missing");
+   if(page.items.length>limit)throw Error("creation_discovery_page_exceeded");
+   for(const item of page.items){
+    if(options.assetScopes){if(!options.assetScopes.some(scope=>sameResourceScope(scope,item.version.scope)))throw Error("asset_source_scope_denied");}else requireOwnerScope(access,item.version.scope);
+    const ready=item.availability==="available"&&item.adoptable;
+    const reason=!item.selected?"not_current":!ready?"not_ready":query&&!actualQuery?"not_relevant":"eligible";
+    directory.items.push({managed_reference:{kind:"asset",ref:item.version},name:item.name,summary:item.media.map(media=>media.kind).join(", "),status:"discovered",ready,automatic_candidate:reason==="eligible",candidate_reason:reason});
+   }
+   directory.coverage.push({kind,query:actualQuery,page_size:limit,returned_count:page.items.length,availability:"available",...(page.cursor?{next_cursor:page.cursor}:{})});continue;
+  }
+  if(typeof options.cursor==="string")throw Error("creation_discovery_cursor_kind");
+  let actualQuery=searches[0]!,page:import("@onepix/domain").ResourceCatalogPage|undefined;
+  for(const search of searches){signal.throwIfAborted();actualQuery=search;page=unwrapResource(await sources.catalog.list(access,{scope:access.task_scope,kinds:[kind],query:actualQuery,lifecycle:"live",defaults_only:false,limit,...(options.cursor?{cursor:options.cursor}:{})}));if(page.items.length||page.next_cursor)break;}
+  if(!page)throw Error("creation_discovery_page_missing");
+  if(page.items.length>limit)throw Error("creation_discovery_page_exceeded");
+  const observed=unwrapResource(await resolver.observe(access,{kind:"default",resource_kind:kind,purpose:"creation"}));
+  const explicitRefs=kind==="knowledge"?options.selections?.knowledge:kind==="skill"?options.selections?.skills:undefined;
+  for(const item of page.items){
+   requireOwnerScope(access,item.ref.scope);
+   const ready=item.status.lifecycle==="live"&&item.status.requested_enabled&&Boolean(item.status.effective_ref&&sameResourceRevision(item.status.effective_ref,item.ref))&&item.status.validation.state==="passed"&&["ready","not_required"].includes(item.status.projection.state);
+   const style=options.selections?.style;
+   const selectedStyle=style&&(styleSelectionReferences(style).some(ref=>sameResourceRevision(ref,item.ref))||style.preset===null&&item.ref.id==="onepix-neutral"||style.preset===undefined&&(observed.selection?sameResourceRevision(observed.selection.ref,item.ref):item.ref.id==="onepix-neutral"));
+   const selected=explicitRefs?.length?explicitRefs.some(ref=>sameResourceRevision(ref,item.ref)):kind==="style"&&style?Boolean(selectedStyle):true;
+   const preferred=Boolean(explicitRefs?.length||kind==="style"&&style||observed.selection&&sameResourceRevision(observed.selection.ref,item.ref));
+   const reason=!ready?"not_ready":!selected?"explicit_selection":observed.automatic_context_suppressed&&!explicitRefs?.length&&!(kind==="style"&&style)?"automatic_context_suppressed":item.applicability.stages.length&&(!options.stage||!item.applicability.stages.includes(options.stage))?"stage_not_applicable":query&&!actualQuery&&!preferred?"not_relevant":"eligible";
+   directory.items.push({managed_reference:{kind:"resource",ref:item.ref},name:item.name,summary:item.summary,status:"discovered",ready,automatic_candidate:reason==="eligible",candidate_reason:reason});
+  }
+  unwrapResource(await resolver.recheck(access,observed));
+  directory.coverage.push({kind,query:actualQuery,page_size:limit,returned_count:page.items.length,total_count:page.total_count,availability:"available",...(page.next_cursor?{next_cursor:page.next_cursor}:{})});
+ }
+ signal.throwIfAborted();return creationManagedResourceDirectorySchema.parse(directory);
 }
 /** Rechecked by the existing original mutation admission, including immediately before CAS. */
 export async function validateCreationResourceBindings(host:Sources,task:TaskSessionV1,from:CreationDocumentV2,raw:CreationDocumentV2,signal:AbortSignal){
@@ -29,6 +96,11 @@ export async function validateCreationResourceBindings(host:Sources,task:TaskSes
   if(from.resource_bindings.some(old=>canonicalCreationValue(old)===canonicalCreationValue(binding))&&(binding.ref.kind!=="style"||canonicalCreationValue(from.style_selection??null)===canonicalCreationValue(proposed.style_selection??null)))continue;
   const selected=binding.ref.kind==="knowledge"?explicit.knowledge:binding.ref.kind==="skill"?explicit.skills:[];
   if(selected.length&&!selected.some(ref=>sameResourceRevision(ref,binding.ref)))throw Error("creation_resource_explicit_selection");
+  if(!selected.length&&!(binding.ref.kind==="style"&&explicit.style)){
+   const observed=unwrapResource(await resolver.observe(access,{kind:"default",resource_kind:binding.ref.kind,purpose:"creation"}));
+   if(observed.automatic_context_suppressed)throw Error("creation_resource_automatic_context_suppressed");
+   checks.push(async()=>unwrapResource(await resolver.recheck(access,observed)));
+  }
   const exact=async()=>{
    for(const ref of [binding.ref,...(binding.dependencies??[])]){signal.throwIfAborted();unwrapResource(await resolver.resolve(access,{kind:"exact",ref}));if(host.inventory.isSystemId(ref.kind,ref.id))await host.readiness.assert(ref);}
   };

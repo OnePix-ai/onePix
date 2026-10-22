@@ -334,3 +334,5 @@ export { creationOutputDiagnosticSchema, creationOutputFeedbackSchema, creationO
 
 export {assetWorkspaceCommandSchema,assetWorkspaceAdmissionSchema,type AssetWorkspaceCommandV1,type AssetWorkspaceAdmissionV1} from "./workspace.js";
 export {seriesScriptModelInputSchema,seriesScriptModelResultSchema,type SeriesScriptModelInputV1,type SeriesScriptModelResultV1} from "./series-script.js";
+
+export { creationManagedResourceDirectorySchema, type CreationManagedResourceDirectory } from "./creation.js";

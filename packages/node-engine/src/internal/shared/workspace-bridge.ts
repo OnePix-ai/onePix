@@ -7,6 +7,7 @@ const envelope = { schema_version: z.literal(1), generation_id: id, request_id: 
 export const workspaceBridgeCommandSchema = z.object({ schema_version: z.literal(1), request_id: id, timestamp: z.iso.datetime({ offset: true }), type: z.literal("workspace.bridge") }).strict();
 export type WorkspaceBridgeCommand = z.infer<typeof workspaceBridgeCommandSchema>;
 export const workspaceBridgeRequestSchema = z.discriminatedUnion("kind", [
+  z.object({...envelope,kind:z.literal("asset-directory-admission"),session_id:taskSessionIdSchema,read_version:assetVersionRefSchema.optional()}).strict(),
   z.object({...envelope,kind:z.literal("asset-admission"),session_id:taskSessionIdSchema,action_id:id,command:assetWorkspaceCommandSchema,read_version:assetVersionRefSchema.optional()}).strict(),
   z.object({ ...envelope, kind: z.literal("source-refresh"), session_id: taskSessionIdSchema, action_id: id, adoption_id:z.string().regex(/^adoption_[a-f0-9]{26}$/u),expected_revision:z.number().int().safe().min(0).max(Number.MAX_SAFE_INTEGER-1) }).strict(),
   z.object({ ...envelope, kind: z.literal("source-admission"), session_id: taskSessionIdSchema, action_id: id, import_operation_id: z.string().regex(/^[a-f0-9]{64}$/u) }).strict(),

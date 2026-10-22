@@ -1,0 +1,95 @@
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
+import { afterEach, expect, it } from "vitest";
+import { unwrapResource } from "@onepix/application";
+import { MemoryResourceOwner } from "@onepix/library-management";
+import { createDesktopCreationResourceSources } from "../../src/utility/resources/sources.js";
+import * as discovery from "../../../../packages/node-engine/src/internal/utility/resources/creation-resource-discovery.js";
+
+const roots: string[] = [];
+afterEach(async () => { await Promise.all(roots.splice(0).map(root => rm(root, { recursive: true, force: true }))); });
+const scope = { kind: "global" } as const;
+const access = { actor: "agent", task_scope: scope, allow_global: true } as const;
+const signal = () => new AbortController().signal;
+async function fixture() {
+  const root = await mkdtemp(join(tmpdir(), "onepix-managed-discovery-")); roots.push(root);
+  const host = await createDesktopCreationResourceSources({ root, resourcesRoot: resolve("resources"), now: () => "2026-10-23T00:00:00Z", signal: signal(), policyKeys: { knowledge: "1".repeat(64), style: "2".repeat(64), skill: "3".repeat(64) } });
+  let operation = 0;
+  const context = () => ({ ...access, actor: "user" as const, operation_id: `resource_operation_discovery_${++operation}`, timestamp: "2026-10-23T00:00:00Z" });
+  const memory = new MemoryResourceOwner({ ...host.ownerDependencies.memory, publications: host.repositories.memory, evidence: { resolve: async () => undefined } });
+  async function save(id: string, name: string) {
+    const identity = { kind: "memory" as const, scope, id };
+    const saved = unwrapResource(await memory.mutate(context(), { schema_version: 1, action: "create", identity, fields: { name, summary: "Caption preference", applicability: { stages: [], tags: [], languages: [], condition: "" } }, body: { schema_version: 1, preference_key: id, content: "Use concise captions", basis: "explicit", evidence: [{ kind: "user_edit" }], merged_sources: [] }, reason: "Save preference" })).receipt.resource_ref!;
+    unwrapResource(await memory.mutate(context(), { schema_version: 1, action: "validate", identity, expected_revision: saved.revision, expected_state_revision: 0, reason: "Validate preference" }));
+    return saved;
+  }
+  return { root, host, save, memory, context };
+}
+it("includes relevant memory beyond the ordinary first catalog page without reading or applying content", async () => {
+  expect(discovery.readCreationManagedResourceDirectory).toBeDefined();
+  const f = await fixture();
+  for (let i = 0; i < 3; i++) await f.save(`pref-${String(i).padStart(2, "0")}`, `Unrelated preference ${i}`);
+  const wanted = await f.save("pref-z-caption", "Concise captions");
+  expect(discovery.readCreationManagedResourceDirectory).toBeDefined();
+  expect((await discovery.readCreationResourceDirectory(f.host, access, signal())).items.some(item => item.ref.id === wanted.id)).toBe(false);
+  const directory = await discovery.readCreationManagedResourceDirectory(f.host, access, signal(), { query: "Concise captions" });
+  expect(directory.items.length).toBeLessThanOrEqual(16);
+  expect(directory.items).toContainEqual(expect.objectContaining({ managed_reference: { kind: "resource", ref: wanted }, status: "discovered", automatic_candidate: true }));
+  expect(directory.coverage).toContainEqual(expect.objectContaining({ kind: "memory", query: "Concise captions", total_count: 1 }));
+  expect(directory.items.every(item => item.status === "discovered")).toBe(true);
+  const natural = await discovery.readCreationManagedResourceDirectory(f.host, access, signal(), { query: "Please create a film with concise captions" });
+  expect(natural.items).toContainEqual(expect.objectContaining({ managed_reference: { kind: "resource", ref: wanted }, automatic_candidate: true }));
+},90_000);
+it("continues scoped source pages and honors explicit-null defaults, disablement and exact source choices", async () => {
+  expect(discovery.readCreationManagedResourceDirectory).toBeDefined();
+  const f = await fixture(), refs: import("@onepix/domain").ResourceRevisionRef[] = [];
+  for (let i = 0; i < 5; i++) refs.push(await f.save(`captions-${i}`, `Captions ${i}`));
+  const first = await discovery.readCreationManagedResourceDirectory(f.host, access, signal(), { kinds: ["memory"], query: "Captions", limit: 2 });
+  const coverage = first.coverage[0]!;
+  expect(coverage.next_cursor).toBeDefined();
+  const second = await discovery.readCreationManagedResourceDirectory(f.host, access, signal(), { kinds: ["memory"], query: "Captions", limit: 2, cursor: coverage.next_cursor! });
+  expect(second.items.map(item => item.managed_reference)).not.toEqual(first.items.map(item => item.managed_reference));
+  unwrapResource(await f.memory.mutate(f.context(), { schema_version: 1, action: "set_default", change: { slot: { kind: "memory", scope, purpose: "creation" }, expected_revision: null, target: null }, reason: "Disable automatic context" }));
+  const suppressed = await discovery.readCreationManagedResourceDirectory(f.host, access, signal(), { kinds: ["memory"], query: "Captions", limit: 2 });
+  expect(suppressed.items.every(item => !item.automatic_candidate && item.candidate_reason === "automatic_context_suppressed")).toBe(true);
+  const state = unwrapResource(await f.memory.get(access, {kind:"memory",id:refs[0]!.id,scope}))!;
+  unwrapResource(await f.memory.mutate(f.context(), { schema_version: 1, action: "set_enabled", identity: {kind:"memory",id:refs[0]!.id,scope}, expected_revision: 0, expected_state_revision: state.state.state_revision, enabled: false, reason: "Disable preference" }));
+  const disabled = await discovery.readCreationManagedResourceDirectory(f.host, access, signal(), { kinds: ["memory"], query: "Captions", limit: 16 });
+  expect(disabled.items.find(item => item.managed_reference.kind === "resource" && item.managed_reference.ref.id === refs[0]!.id)).toMatchObject({ ready: false, automatic_candidate: false });
+  const selected = await discovery.readCreationManagedResourceDirectory(f.host, access, signal(), { kinds: ["knowledge"], selections: { knowledge: [{ kind: "knowledge", id: "some-explicit-choice", scope, revision: 0, digest: "a".repeat(64) }], skills: [] } });
+  expect(selected.items.every(item => !item.automatic_candidate)).toBe(true);
+  unwrapResource(await f.host.knowledge.mutate(f.context(), { schema_version: 1, action: "set_default", change: { slot: { kind: "knowledge", scope, purpose: "creation" }, expected_revision: null, target: null }, reason: "Suppress default" }));
+  const explicitRef = selected.items[0]!.managed_reference;
+  if (explicitRef.kind !== "resource") throw Error("resource expected");
+  const explicit = await discovery.readCreationManagedResourceDirectory(f.host, access, signal(), { kinds: ["knowledge"], selections: { knowledge: [{...explicitRef.ref,kind:"knowledge"}], skills: [] } });
+  expect(explicit.items.find(item => item.managed_reference.kind === "resource" && item.managed_reference.ref.id === explicitRef.ref.id)).toMatchObject({ automatic_candidate: true });
+  const { creationFixture } = await import("../../../../packages/application/test/creation-fixture.js");
+  const { taskSessionSchema } = await import("@onepix/domain");
+  const task = taskSessionSchema.parse({ schema_version: 1, task_session_id: `task_session_${"n".repeat(26)}`, kind: "agent", phase: "draft", revision: 0, created_at: "2026-10-23T00:00:00Z", updated_at: "2026-10-23T00:00:00Z", display_title: "Caption film", output_policy: "global", agent_session_ids: [], run_task_ids: [] });
+  const source = unwrapResource(await f.host.repositories.knowledge.readRevision(access, explicitRef.ref))!;
+  const from = creationFixture(), binding = { ref: explicitRef.ref, dependencies: source.metadata.dependencies };
+  const proposed = { ...from, revision: from.revision + 1, resource_bindings: [binding] };
+  await expect(discovery.validateCreationResourceBindings(f.host, task, from, proposed, signal())).rejects.toThrow("creation_resource_automatic_context_suppressed");
+  await expect(discovery.validateCreationResourceBindings(f.host, task, { ...from, resource_bindings: [binding] }, proposed, signal())).resolves.toBeUndefined();
+  const chosen = taskSessionSchema.parse({ ...task, agent_composition: { schema_version: 3, source_selections: { knowledge: [explicitRef.ref], skills: [] } } });
+  await expect(discovery.validateCreationResourceBindings(f.host, chosen, from, proposed, signal())).resolves.toBeUndefined();
+},90_000);
+it("keeps exact media refs distinct and only suggests selected, available versions within authorized scope", async () => {
+  expect(discovery.readCreationManagedResourceDirectory).toBeDefined();
+  const f = await fixture();
+  const brand = (await f.host.inventory.headers()).find(header => header.metadata.ref.kind === "style" && header.metadata.style_type === "brand")!;
+  const styled = await discovery.readCreationManagedResourceDirectory(f.host, access, signal(), { kinds: ["style"], query: brand.metadata.name, selections: { knowledge: [], skills: [], style: { schema_version: 1, components: { brand: { ...brand.metadata.ref, kind: "style" } } } } });
+  const projected = styled.items.find(item => item.managed_reference.kind === "resource" && item.managed_reference.ref.id === brand.metadata.ref.id);
+  expect(projected).toBeDefined();
+  expect(projected!.candidate_reason).not.toBe("explicit_selection");
+  const version = { asset_id: "scene", scope, revision: 2, digest: "d".repeat(64) };
+  const row = { version, name: "Scene", kind: "media" as const, view_ids: [], publication_operation_id: "asset_publish_scene", media: [{ kind: "image" as const, media_type: "image/png", byte_count: 20 }], selected: true, availability: "available" as const, exists: true, views_complete: true, adoptable: true, consumer_support: "unknown" as const, assessment: "unassessed" as const };
+  const assets = async () => ({ schema_version: 1 as const, items: [row, { ...row, version: { ...version, revision: 1 }, selected: false }, { ...row, version: { ...version, asset_id: "missing" }, availability: "missing" as const, adoptable: false, exists: false }], cursor: null });
+  const page = await discovery.readCreationManagedResourceDirectory(f.host, access, signal(), { kinds: ["media"], assets });
+  expect(page.items).toHaveLength(3);
+  expect(page.items.find(item => item.automatic_candidate)).toMatchObject({ managed_reference: { kind: "asset", ref: version }, status: "discovered", ready: true });
+  expect(page.items.filter(item => item.automatic_candidate)).toHaveLength(1);
+  const other = { kind: "project", project_id: `project_${"x".repeat(26)}` } as const;
+  await expect(discovery.readCreationManagedResourceDirectory(f.host, access, signal(), { kinds: ["media"], assets: async () => ({ schema_version: 1, items: [{ ...row, version: { ...version, scope: other } }], cursor: null }) })).rejects.toThrow();
+},90_000);

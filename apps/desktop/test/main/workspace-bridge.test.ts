@@ -40,3 +40,16 @@ it("refuses unsafe applied-trial workspace requests before their owner can mutat
   expect(() => assertSkillTrialWorkspaceSafety({schema_version:1,root_id:"root_global",operation:"mkdir",path:"onepix-output/task_original/skill-trials"},scratch,[])).not.toThrow();
   expect(() => assertSkillTrialWorkspaceSafety({schema_version:1,root_id:"root_global",operation:"mkdir",path:"source"},scratch,[])).toThrow("skill_trial_workspace_scope_denied");
 });
+
+it("uses read-only asset directory admission without inventing an action identity", async () => {
+  const first = new Port(), second = new Port(); first.peer = second; second.peer = first;
+  let received: unknown;
+  const host = new WorkspaceBridgeHost({ execute: async () => { throw Error("no mutation"); }, lookup: async () => ({}), describe: async () => ({}), skillGrant: async () => ({}), assetDirectoryAdmission: async request => { received = request; return { task_session_id: request.session_id, source_scopes: [{ kind: "global" }] }; } }, "generation_directory");
+  host.attach(first);
+  const client = new WorkspaceBridgeClient(); client.attach("generation_directory", second);
+  expect(client.assetDirectoryAdmission).toBeDefined();
+  try {
+    expect(await client.assetDirectoryAdmission({ session_id: "task_session_01k00000000000000000000000" }, new AbortController().signal)).toMatchObject({ source_scopes: [{ kind: "global" }] });
+    expect(received).not.toHaveProperty("action_id");
+  } finally { client.dispose(); }
+});
