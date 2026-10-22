@@ -13,7 +13,7 @@ it("does not derive global writes from generic work, model assertions, read acce
  const command={schema_version:1 as const,operation:"archive" as const,version,expected_lifecycle_revision:0};
  expect(()=>requireAssetManagementIntent(execution("Create a video with Cup"),command,policy,"Cup")).toThrow("creation_management_action_not_authorized");
  expect(()=>requireAssetManagementIntent({...execution("Archive Cup asset"),management_evidence:undefined},command,policy,"Cup")).toThrow("creation_management_original_evidence_required");
- expect(()=>requireAssetManagementIntent(execution("Archive Cup asset",project),command,policy,"Cup")).toThrow("creation_management_global_scope_not_requested");
+ expect(()=>requireAssetManagementIntent(execution("Archive Cup asset",project),command,policy,"Cup")).toThrow("creation_management_scope_not_requested");
  expect(()=>requireAssetManagementIntent(execution("Archive Cup asset"),command,{...policy,asset_access:{...policy.asset_access,read_global:false}},"Cup")).toThrow("asset_source_scope_denied");
  expect(requireAssetManagementIntent(execution("Archive global Cup asset",project),command,policy,"Cup")).toBeDefined();
 });
