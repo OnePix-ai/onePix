@@ -39,6 +39,8 @@ const PROFILE_ID = "provider_profile_01j00000000000000000000000";
 const CAPABILITY_CATALOG = [{
   alias: "Production",
   capabilities: ["text"],
+  planning_capability: "supported",
+  supports_structured_json: true,
   model_display_name: "Text model",
   model_id: "text-model",
   profile_id: PROFILE_ID,
@@ -1864,7 +1866,7 @@ describe("inline Agent planning workspace", () => {
     });
     await user.type(goal, "Create a concise launch video.");
     await user.click(screen.getByRole("button", { name: "Add context" }));
-    expect(await screen.findByText("brief.md · 0")).toBeDefined();
+    expect(await screen.findByText("brief.md", { selector: ".agent-skill-tag > span" })).toBeDefined();
     await user.click(screen.getByRole("button", { name: "Add skill" }));
     await user.click(await screen.findByRole("checkbox", { name: /Brand tone/ }));
     expect(container.textContent).not.toContain("/tmp/");

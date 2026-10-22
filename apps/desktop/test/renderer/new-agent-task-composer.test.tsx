@@ -28,6 +28,14 @@ describe("NewAgentTaskComposer", () => {
     await waitFor(()=>expect((screen.getByRole("button",{name:"Start"}) as HTMLButtonElement).disabled).toBe(false));
     expect(onCreated).toHaveBeenCalledOnce();expect(generate).not.toHaveBeenCalled();
   });
+  it("keeps pending planning configuration visible and disables Start without provider calls", async () => {
+    const createAgent = vi.fn();
+    renderComposer(composerApi({ createAgent }, true, "unknown"), vi.fn());
+    await userEvent.type(await screen.findByRole("textbox", { name: "Describe what you want to create" }), "Create a video");
+    expect(screen.getByRole("button", { name: "Start" })).toHaveProperty("disabled", true);
+    expect(screen.getByRole("button", { name: "Model settings" }).textContent).toContain("Planning model · Pending verification");
+    expect(createAgent).not.toHaveBeenCalled();
+  });
   it("opens the original incomplete initialization without treating get as permission to send or generate",async()=>{
     const createAgent=vi.fn(async()=>{throw {code:"internal_error"};});
     const send=vi.fn(),generate=vi.fn(),onCreated=vi.fn();
@@ -279,12 +287,15 @@ function renderComposer(
 function composerApi(
   taskSession: Partial<OnePixApi["taskSession"]> = {},
   available = true,
+  planningCapability: "unknown" | "supported" | "unsupported" = "supported",
 ): Pick<OnePixApi, "agent" | "taskResources" | "taskSession"> {
   const availability = available ? {
     available: true as const,
     capability_catalog: [{
       alias: "Studio",
       capabilities: ["text" as const],
+      planning_capability: planningCapability,
+      supports_structured_json: planningCapability === "supported",
       model_display_name: "Planning model",
       model_id: "planning-model",
       profile_id: profileId,

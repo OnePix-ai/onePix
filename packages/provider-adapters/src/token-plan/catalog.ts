@@ -294,6 +294,7 @@ export function tokenPlanPersonalTemplate(): ProviderTemplate {
     ],
     display_name: "Alibaba Cloud Model Studio Token Plan Personal",
     editable_fields: [
+      { kind: "integer", name: "concurrency", minimum: 1, maximum: 64 },
       { kind: "model-id", name: "model_id" },
       {
         kind: "integer",
@@ -333,6 +334,7 @@ export function tokenPlanPersonalTemplate(): ProviderTemplate {
       models: [{
         adapter: TOKEN_PLAN_ADAPTER,
         capabilities: ["text"],
+        catalog_status: "pending",
         input_modalities: ["text"],
         model_id: TOKEN_PLAN_PENDING_MODEL_ID,
         output_modalities: ["text"],
@@ -405,7 +407,7 @@ function descriptorForDiscoveredModel(modelId: string): ModelDescriptor {
   if (reviewed !== undefined) return descriptor(reviewed);
   const capabilities = inferCapabilitiesFromModelId(modelId);
   const modalities = defaultModalities(capabilities);
-  const preliminary = restoreReviewedTokenPlanJsonCapability(modelDescriptorSchema.parse({
+  const preliminary = modelDescriptorSchema.parse({
     adapter: TOKEN_PLAN_ADAPTER,
     capabilities,
     input_modalities: modalities.input,
@@ -415,27 +417,13 @@ function descriptorForDiscoveredModel(modelId: string): ModelDescriptor {
     provider_id: TOKEN_PLAN_PROVIDER_ID,
     verified: true,
     version: TOKEN_PLAN_CATALOG_VERSION,
-  }));
+  });
   return modelDescriptorSchema.parse({
     ...preliminary,
     parameter_schema: parameterSchemaFor(
       tokenPlanModelBindingForDescriptor(preliminary),
     ),
   });
-}
-
-/** Repairs only the exact older discovery descriptor covered by reviewed provider evidence. */
-export function restoreReviewedTokenPlanJsonCapability(model: ModelDescriptor): ModelDescriptor {
-  // This model supports JSON Object (the Chat codec's format), but not JSON Schema:
-  // https://help.aliyun.com/zh/model-studio/deepseek-api
-  if (model.model_id !== "deepseek-v4.1-flash-1017" ||
-      model.provider_id !== TOKEN_PLAN_PROVIDER_ID ||
-      model.adapter.id !== TOKEN_PLAN_ADAPTER.id || model.adapter.version !== TOKEN_PLAN_ADAPTER.version ||
-      model.version !== TOKEN_PLAN_CATALOG_VERSION || !model.verified ||
-      model.capabilities.length !== 1 || model.capabilities[0] !== "text" ||
-      model.input_modalities.length !== 1 || model.input_modalities[0] !== "text" ||
-      model.output_modalities.length !== 1 || model.output_modalities[0] !== "text") return model;
-  return modelDescriptorSchema.parse({ ...model, output_modalities: ["text", "json"] });
 }
 
 function inferCapabilitiesFromModelId(

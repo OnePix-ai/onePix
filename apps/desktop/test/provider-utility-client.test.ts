@@ -214,6 +214,84 @@ async function markReady(
 }
 
 describe("ProviderUtilityClient", () => {
+  const probeResult = {
+    model_id: "selected-model",
+    observation: {
+      execution_fingerprint: "a".repeat(64), feature: "json_object", observed_at: "2026-10-22T00:00:00.000Z",
+      reason: "verified-json-object", schema_version: 1, source: "probe", state: "supported",
+    },
+    profile_id: PROFILE_ID, schema_version: 1, snapshot_id: SNAPSHOT.snapshot_id,
+  } as const;
+
+  it("probes one exact model only when ready and preserves source snapshot and safe evidence", async () => {
+    const { client, supervisor } = harness();
+    await expect(client.probeModelCapabilities(PROFILE_ID, "selected-model", new AbortController().signal))
+      .rejects.toMatchObject({ code: "PROVIDER_UTILITY_NOT_READY" });
+    expect(supervisor.commands).toEqual([]);
+    await markReady(client, supervisor);
+    const result = client.probeModelCapabilities(PROFILE_ID, "selected-model", new AbortController().signal);
+    const command = supervisor.commands.at(-1)!;
+    expect(command).toEqual({
+      authorization: { allow_unknown_cost: true, max_calls: 1 },
+      model_id: "selected-model", profile_id: PROFILE_ID,
+      request_id: command.request_id, schema_version: 1,
+      timestamp: "2026-07-29T00:00:00.000Z", type: "provider.model-capability-probe",
+    });
+    supervisor.emit({ ...probeResult, request_id: command.request_id, timestamp: "2026-07-29T00:00:00.000Z", type: "provider.model-capabilities-probed" });
+    const resolved = await result;
+    expect(resolved).toEqual(probeResult);
+    expect(Object.isFrozen(resolved.observation)).toBe(true);
+    client.dispose();
+  });
+
+  it.each([
+    { model_id: "another-model" },
+    { profile_id: "provider_profile_01j00000000000000000000001" },
+    { snapshot_id: SNAPSHOT_B.snapshot_id },
+    { observation: { ...probeResult.observation, raw_response: "secret" } },
+  ])("rejects capability probe results outside exact request authority %j", async (override) => {
+    const { client, supervisor } = harness();
+    await markReady(client, supervisor);
+    const result = client.probeModelCapabilities(PROFILE_ID, "selected-model", new AbortController().signal);
+    const command = supervisor.commands.at(-1)!;
+    supervisor.emit({ ...probeResult, ...override, request_id: command.request_id, timestamp: "2026-07-29T00:00:00.000Z", type: "provider.model-capabilities-probed" } as UtilityEvent);
+    await expect(result).rejects.toMatchObject({ code: "PROVIDER_UTILITY_INVALID_RESPONSE" });
+    client.dispose();
+  });
+
+  it("cancels the exact Utility probe on abort and ignores its late success", async () => {
+    const { client, supervisor } = harness();
+    await markReady(client, supervisor);
+    const controller = new AbortController();
+    const result = client.probeModelCapabilities(PROFILE_ID, "selected-model", controller.signal);
+    const command = supervisor.commands.at(-1)!;
+    controller.abort();
+    await expect(result).rejects.toMatchObject({ code: "CANCELLED" });
+    expect(supervisor.commands.at(-1)).toEqual({
+      request_id: command.request_id, schema_version: 1, timestamp: "2026-07-29T00:00:00.000Z",
+      type: "provider.model-capability-probe-cancel",
+    });
+    supervisor.emit({ ...probeResult, request_id: command.request_id, timestamp: "2026-07-29T00:00:00.000Z", type: "provider.model-capabilities-probed" });
+    client.dispose();
+  });
+
+  it("cancels a timed-out Utility probe and rejects a probe whose source changed mid-call", async () => {
+    const { client, supervisor, timer, setCurrentSnapshot } = harness();
+    await markReady(client, supervisor);
+    const result = client.probeModelCapabilities(PROFILE_ID, "selected-model", new AbortController().signal);
+    const command = supervisor.commands.at(-1)!;
+    timer.runNext();
+    await expect(result).rejects.toMatchObject({ code: "PROVIDER_UTILITY_TIMEOUT" });
+    expect(supervisor.commands.at(-1)?.type).toBe("provider.model-capability-probe-cancel");
+    const changed = client.probeModelCapabilities(PROFILE_ID, "selected-model", new AbortController().signal);
+    const changedCommand = supervisor.commands.at(-1)!;
+    setCurrentSnapshot(SNAPSHOT_B);
+    supervisor.emit({ ...probeResult, request_id: changedCommand.request_id, timestamp: "2026-07-29T00:00:00.000Z", type: "provider.model-capabilities-probed" });
+    await expect(changed).rejects.toMatchObject({ code: "PROVIDER_UTILITY_INVALID_RESPONSE" });
+    expect(command.type).toBe("provider.model-capability-probe");
+    client.dispose();
+  });
+
   it("correlates prepare, activate, discard, and test results", async () => {
     const { client, supervisor } = harness();
     const prepared = client.prepareSnapshot(SNAPSHOT);

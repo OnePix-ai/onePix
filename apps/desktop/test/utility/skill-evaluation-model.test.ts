@@ -1,3 +1,4 @@
+import { provenEvaluationProfile } from "./evaluation-model-capability-fixture.js";
 import { describe, expect, it } from "vitest";
 import { createProviderConfigSnapshot } from "@onepix/provider-adapters/snapshot";
 import { type ProviderConfigSnapshot, type ProviderRegistryLease, type TextGenerationRequest } from "@onepix/model-ports";
@@ -8,13 +9,13 @@ const task = taskIdSchema.parse(`task_${"a".repeat(26)}`);
 const selected = (model_id = "model-b") => ({ model_id, profile_id: `provider_profile_${"a".repeat(26)}`, provider_id: "openai-compatible" });
 function snapshot(planning: string | null = "model-b", revision = 1): ProviderConfigSnapshot {
   const adapter = { id: "openai-compatible", version: "1.0.0" };
-  return createProviderConfigSnapshot({ schema_version: 6, revision, defaults: {}, agent_defaults: planning ? { planning: selected(planning) } : {}, profiles: [{
+  return createProviderConfigSnapshot({ schema_version: 6, revision, defaults: {}, agent_defaults: planning ? { planning: selected(planning) } : {}, profiles: [provenEvaluationProfile({
     adapter, alias: "Evaluation", config: {}, credential_kind: "bearer", credential_ref: `credential_${"b".repeat(26)}`,
     display_name: "Evaluation", enabled: true, endpoint: { kind: "https", origin: "https://api.example", proxy: null },
     limits: { concurrency: 1, connect_timeout_ms: 5000, first_byte_timeout_ms: 30000, idle_timeout_ms: 30000, max_attempts: 1, retry_base_delay_ms: 250, retry_max_delay_ms: 250, total_timeout_ms: 60000 },
     models: ["model-b", "model-a"].map(model_id => ({ adapter, capabilities: ["text"], input_modalities: ["text"], output_modalities: ["text", "json"], model_id, provider_id: "openai-compatible", verified: true, version: "1.0.0", parameter_schema: {} })),
     profile_id: selected().profile_id, provider_id: selected().provider_id, result_origins: ["https://api.example"], template_id: "openai-compatible", template_version: 1,
-  }] });
+  })] });
 }
 function fixture(planning: string | undefined = "model-b") {
   const configuration={schema_version:1 as const,id:"original.image",version:"1",dimensions:{kind:"range" as const,multiple:16,min_edge:16,max_edge:3840,min_pixels:655360,max_pixels:8294400,max_aspect_ratio:3}};

@@ -1,3 +1,5 @@
+import { createProfileFromTemplate, modelCapabilityFingerprint } from "@onepix/provider-adapters";
+import { safeProviderProfileV4Schema, type ModelDescriptor, type SafeProviderProfileV4 } from "@onepix/model-ports";
 import { createProviderConfigSnapshot } from "@onepix/provider-adapters/snapshot";
 import {
   agentActivitySnapshotSchema,
@@ -67,6 +69,7 @@ const FIXTURE_SELECTION = {
 const FIXTURE_CAPABILITY_CATALOG = [{
   alias: "Production",
   supports_structured_json: true,
+  planning_capability: "supported",
   capabilities: ["image", "speech", "text", "video", "vision"],
   model_display_name: "fixture",
   model_id: "fixture",
@@ -895,11 +898,11 @@ describe("Agent runtime factory", () => {
         retainAgentCurrent() {
           const lease = providerLeaseFixture(() => undefined) as unknown as ProviderRegistryLease;
           const staging = lease.snapshot.profiles[1]!;
-          const model = {
+          const model = proveJsonObject(staging, {
             ...staging.models[0]!,
             managed_tools: ["web_search"] as const,
             model_id: explicit.model_id,
-          };
+          });
           return {
             ...lease,
             catalog: [...lease.catalog, {
@@ -1022,11 +1025,13 @@ describe("Agent runtime factory", () => {
         retainAgentCurrent() {
           const lease = providerLeaseFixture(() => undefined) as unknown as ProviderRegistryLease;
           const mutable = lease as unknown as {
-            catalog: Array<{ model: { capabilities: string[] } }>;
+            catalog: Array<{ model: { capabilities: string[]; input_modalities: string[]; output_modalities: string[] } }>;
             defaults: Record<string, unknown>;
-            snapshot: { profiles: Array<{ models: Array<{ capabilities: string[] }> }> };
+            snapshot: { profiles: Array<{ models: Array<{ capabilities: string[]; input_modalities: string[]; output_modalities: string[] }> }> };
           };
           for (const entry of mutable.catalog) {
+            entry.model.input_modalities = ["text", "audio"];
+            entry.model.output_modalities = ["text", "json", "audio"];
             entry.model.capabilities = [
               "image",
               "speech",
@@ -1040,6 +1045,8 @@ describe("Agent runtime factory", () => {
           }
           for (const profile of mutable.snapshot.profiles) {
             for (const model of profile.models) {
+              model.input_modalities = ["text", "audio"];
+              model.output_modalities = ["text", "json", "audio"];
               model.capabilities = [
                 "image",
                 "speech",
@@ -1289,6 +1296,7 @@ describe("Agent runtime factory", () => {
       capability_catalog: [{
         alias: "Staging",
         supports_structured_json: true,
+        planning_capability: "supported",
         capabilities: ["image", "speech", "text", "video", "vision"],
         model_display_name: "fixture",
         model_id: "fixture",
@@ -1305,7 +1313,7 @@ describe("Agent runtime factory", () => {
     await expect(factory.selection()).resolves.toEqual(executionSelection);
   });
 
-  it("projects every enabled verified model and workflow from one retained lease", async () => {
+  it("projects enabled models and workflows while limiting unverified descriptors to text", async () => {
     let releases = 0;
     const factory = createAgentRuntimeFactory({
       executionMode: "packaged",
@@ -1332,6 +1340,7 @@ describe("Agent runtime factory", () => {
           alias: "Production",
           capabilities: ["image", "text"],
           supports_structured_json: true,
+          planning_capability: "supported",
           model_display_name: "shared-model",
           model_id: "shared-model",
           profile_id: "provider_profile_01j00000000000000000000000",
@@ -1352,9 +1361,21 @@ describe("Agent runtime factory", () => {
           },
         },
         {
+          alias: "Production",
+          capabilities: ["text"],
+          supports_structured_json: true,
+          planning_capability: "supported",
+          model_display_name: "unverified-model",
+          model_id: "unverified-model",
+          profile_id: "provider_profile_01j00000000000000000000000",
+          provider_display_name: "Reviewed Provider",
+          provider_id: "reviewed-provider",
+        },
+        {
           alias: "Staging",
           capabilities: ["image", "text"],
           supports_structured_json: true,
+          planning_capability: "supported",
           model_display_name: "shared-model",
           model_id: "shared-model",
           profile_id: "provider_profile_01j00000000000000000000001",
@@ -1428,7 +1449,7 @@ describe("Agent runtime factory", () => {
             verified: true,
           } as const;
           return {
-            catalog: [{ alias: "Fixture", model, profile_id: selection.profile_id }],
+            catalog: [{ alias: "Fixture", model: provenPlanningProfile({ alias: "Fixture", display_name: "Fixture Provider", enabled: true, models: [model], profile_id: selection.profile_id, provider_id: selection.provider_id }).models[0]!, profile_id: selection.profile_id }],
             defaults: {
               text: selection,
             },
@@ -1436,14 +1457,14 @@ describe("Agent runtime factory", () => {
             resolveText() { return rawText; },
             snapshot: {
               agent_defaults: { planning: selection },
-              profiles: [{
+              profiles: [provenPlanningProfile({
                 alias: "Fixture",
                 display_name: "Fixture Provider",
                 enabled: true,
                 models: [model],
                 profile_id: selection.profile_id,
                 provider_id: selection.provider_id,
-              }],
+              })],
               snapshot_id: `provider_snapshot_${"a".repeat(64)}`,
             },
             snapshot_id: `provider_snapshot_${"a".repeat(64)}`,
@@ -1518,7 +1539,7 @@ describe("Agent runtime factory", () => {
       providerHost: {
         retainAgentCurrent() {
           return {
-            catalog: [{ alias: "Fixture", model, profile_id: selection.profile_id }],
+            catalog: [{ alias: "Fixture", model: provenPlanningProfile({ alias: "Fixture", display_name: "Fixture Provider", enabled: true, models: [model], profile_id: selection.profile_id, provider_id: selection.provider_id }).models[0]!, profile_id: selection.profile_id }],
             defaults: { text: selection },
             release() { effects.push("lease:release"); },
             resolveManagedText() {
@@ -1530,14 +1551,14 @@ describe("Agent runtime factory", () => {
             },
             snapshot: {
               agent_defaults: { planning: selection },
-              profiles: [{
+              profiles: [provenPlanningProfile({
                 alias: "Fixture",
                 display_name: "Fixture Provider",
                 enabled: true,
                 models: [model],
                 profile_id: selection.profile_id,
                 provider_id: selection.provider_id,
-              }],
+              })],
               snapshot_id: `provider_snapshot_${"a".repeat(64)}`,
             },
             snapshot_id: `provider_snapshot_${"a".repeat(64)}`,
@@ -4236,6 +4257,19 @@ function unavailableProviderHost() {
   };
 }
 
+function proveJsonObject(profile: SafeProviderProfileV4, model: ModelDescriptor): ModelDescriptor {
+  return { ...model, capability_observations: [{ schema_version: 1, feature: "json_object", state: "supported", source: "probe",
+    execution_fingerprint: modelCapabilityFingerprint(profile, model), observed_at: "2026-10-22T00:00:00.000Z", reason: "verified-json-object" }] };
+}
+
+function provenPlanningProfile(value: Record<string, unknown>): SafeProviderProfileV4 {
+  const created = createProfileFromTemplate({ alias: "Fixture", profile_id: String(value.profile_id), template_id: "openai-compatible" });
+  const model = (value.models as readonly ModelDescriptor[])[0]!;
+  const profile = safeProviderProfileV4Schema.parse({ ...created, ...value, adapter: model.adapter,
+    credential_ref: `credential_${"b".repeat(26)}`, result_origins: ["https://provider.example"] });
+  return { ...profile, models: profile.models.map(model => proveJsonObject(profile, model)) };
+}
+
 function providerLeaseFixture(onRelease: () => void) {
   const adapter = { id: "reviewed-adapter", version: "1.0.0" } as const;
   const model = {
@@ -4250,7 +4284,7 @@ function providerLeaseFixture(onRelease: () => void) {
     version: "1.0.0",
   } as const;
   const unverified = { ...model, model_id: "unverified-model", verified: false } as const;
-  const production = {
+  const production = provenPlanningProfile({
     alias: "Production",
     config: { private_setting: "secret-value" },
     credential_ref: "cred_secret_value",
@@ -4260,27 +4294,27 @@ function providerLeaseFixture(onRelease: () => void) {
     models: [model, unverified],
     profile_id: "provider_profile_01j00000000000000000000000",
     provider_id: "reviewed-provider",
-  } as const;
-  const staging = {
+  });
+  const staging = provenPlanningProfile({
     ...production,
     alias: "Staging",
     credential_ref: "cred_staging_secret_value",
     models: [model],
     profile_id: "provider_profile_01j00000000000000000000001",
-  } as const;
-  const disabled = {
+  });
+  const disabled = provenPlanningProfile({
     ...production,
     alias: "Disabled",
     enabled: false,
     models: [model],
     profile_id: "provider_profile_01j00000000000000000000002",
-  } as const;
+  });
   return {
     catalog: [
-      { alias: production.alias, model, profile_id: production.profile_id },
-      { alias: production.alias, model: unverified, profile_id: production.profile_id },
-      { alias: staging.alias, model, profile_id: staging.profile_id },
-      { alias: disabled.alias, model, profile_id: disabled.profile_id },
+      { alias: production.alias, model: production.models[0]!, profile_id: production.profile_id },
+      { alias: production.alias, model: production.models[1]!, profile_id: production.profile_id },
+      { alias: staging.alias, model: staging.models[0]!, profile_id: staging.profile_id },
+      { alias: disabled.alias, model: disabled.models[0]!, profile_id: disabled.profile_id },
     ],
     defaults: {
       text: {
@@ -4379,13 +4413,14 @@ it("creates the real creator decision adapter under a retained provider lease",a
  let releases=0;let calls=0;
  const selected = (model_id = "model-b") => ({model_id, profile_id: `provider_profile_${"a".repeat(26)}`, provider_id: "openai-compatible"});
   const adapter = { id: "openai-compatible", version: "1.0.0" };
-  const snapshot = createProviderConfigSnapshot({ schema_version: 6, revision: 1, defaults: {}, agent_defaults: { planning: selected() }, profiles: [{
+  const unprovenSnapshot = createProviderConfigSnapshot({ schema_version: 6, revision: 1, defaults: {}, agent_defaults: { planning: selected() }, profiles: [{
     adapter, alias: "Evaluation", config: {}, credential_kind: "bearer", credential_ref: `credential_${"b".repeat(26)}`,
     display_name: "Evaluation", enabled: true, endpoint: { kind: "https", origin: "https://api.example", proxy: null },
     limits: { concurrency: 1, connect_timeout_ms: 5000, first_byte_timeout_ms: 30000, idle_timeout_ms: 30000, max_attempts: 1, retry_base_delay_ms: 250, retry_max_delay_ms: 250, total_timeout_ms: 60000 },
     models: ["model-b", "model-a"].map(model_id => ({ adapter, capabilities: ["text"], input_modalities: ["text"], output_modalities: ["text", "json"], model_id, provider_id: "openai-compatible", verified: true, version: "1.0.0", parameter_schema: {} })),
     profile_id: selected().profile_id, provider_id: selected().provider_id, result_origins: ["https://api.example"], template_id: "openai-compatible", template_version: 1,
   }] });
+ const snapshot = createProviderConfigSnapshot({schema_version:6,revision:1,defaults:unprovenSnapshot.defaults,agent_defaults:unprovenSnapshot.agent_defaults,profiles:unprovenSnapshot.profiles.map(profile=>({...profile,models:profile.models.map(model=>proveJsonObject(profile,model))}))});
  const factory=createAgentRuntimeFactory({executionMode:"packaged",providerHost:{retainAgentCurrent(){const lease=providerLeaseFixture(()=>{releases++;}) as unknown as ProviderRegistryLease;return {...lease,snapshot,snapshot_id:snapshot.snapshot_id,defaults:snapshot.defaults,catalog:snapshot.profiles.flatMap(profile=>profile.models.map(model=>({alias:profile.alias,profile_id:profile.profile_id,model}))),resolveText(){return {async generate(){calls++;return {adapter:{id:"fixture-text",version:"1.0.0"},diagnostics:[],response_format:"json",response:{schema_version:2,type:"reply",assistant_message:"Ready",rolling_summary:""}};}};}} as ProviderRegistryLease;}}});
  const attempt=await factory.beginCreation();
  expect(attempt).toBeDefined();expect(attempt?.decisions.capabilities).toMatchObject({native_tool_calls:false,vision:false});

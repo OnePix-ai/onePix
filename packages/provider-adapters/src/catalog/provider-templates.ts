@@ -39,6 +39,16 @@ const DEFAULT_LIMITS = {
   total_timeout_ms: 60_000,
 } as const;
 
+const EDITABLE_EXECUTION_LIMITS = [
+  { kind: "integer", maximum: 64, minimum: 1, name: "concurrency" },
+  {
+    kind: "integer",
+    maximum: 600_000,
+    minimum: 30_000,
+    name: "total_timeout_ms",
+  },
+] as const satisfies ProviderTemplate["editable_fields"];
+
 function model(
   adapter: ModelDescriptor["adapter"],
   providerId: string,
@@ -78,6 +88,7 @@ function comfyUiTemplate(): ProviderTemplate {
     capabilities: ["speech", "workflow"],
     display_name: "Local ComfyUI",
     editable_fields: [
+      ...EDITABLE_EXECUTION_LIMITS,
       { kind: "origin", name: "origin" },
       {
         default: "http",
@@ -163,7 +174,7 @@ function dashScopeTemplate(): ProviderTemplate {
   return providerTemplateSchema.parse({
     capabilities: ["vision", "image", "video"],
     display_name: "DashScope Direct Media",
-    editable_fields: [],
+    editable_fields: EDITABLE_EXECUTION_LIMITS,
     invocation_scopes: DEFAULT_INVOCATION_SCOPES,
     profile_defaults: {
       adapter,
@@ -210,7 +221,7 @@ function edgeSpeechTemplate(): ProviderTemplate {
   return providerTemplateSchema.parse({
     capabilities: ["speech"],
     display_name: "Edge Speech",
-    editable_fields: [],
+    editable_fields: EDITABLE_EXECUTION_LIMITS,
     invocation_scopes: DEFAULT_INVOCATION_SCOPES,
     profile_defaults: {
       adapter,
@@ -351,6 +362,7 @@ function directTtsTemplate(binding: DirectTtsProtocolBinding): ProviderTemplate 
     capabilities: ["speech"],
     display_name: metadata.displayName,
     editable_fields: [
+      ...EDITABLE_EXECUTION_LIMITS,
       {
         default: binding.base_path,
         kind: "enum",
@@ -391,7 +403,7 @@ function klingTemplate(): ProviderTemplate {
   return providerTemplateSchema.parse({
     capabilities: ["video"],
     display_name: "Kling Video",
-    editable_fields: [],
+    editable_fields: EDITABLE_EXECUTION_LIMITS,
     invocation_scopes: DEFAULT_INVOCATION_SCOPES,
     profile_defaults: {
       adapter,
@@ -428,6 +440,7 @@ function openAiCompatibleTemplate(): ProviderTemplate {
     capabilities: ["text"],
     display_name: "OpenAI-compatible Text",
     editable_fields: [
+      ...EDITABLE_EXECUTION_LIMITS,
       { kind: "origin", name: "origin" },
       { default: "/v1", kind: "enum", name: "base_path", options: ["/v1"] },
       { kind: "model-id", name: "model_id" },
@@ -607,6 +620,7 @@ function namedLlmTemplate(binding: LlmProtocolBinding): ProviderTemplate {
     capabilities: ["text"],
     display_name: metadata.displayName,
     editable_fields: [
+      ...EDITABLE_EXECUTION_LIMITS,
       {
         default: binding.base_path,
         kind: "enum",
@@ -657,7 +671,7 @@ function openAiImageTemplate(): ProviderTemplate {
   return providerTemplateSchema.parse({
     capabilities: ["image"],
     display_name: "OpenAI Image",
-    editable_fields: [],
+    editable_fields: EDITABLE_EXECUTION_LIMITS,
     invocation_scopes: DEFAULT_INVOCATION_SCOPES,
     profile_defaults: {
       adapter,
@@ -693,7 +707,7 @@ function runningHubTemplate(): ProviderTemplate {
   return providerTemplateSchema.parse({
     capabilities: ["workflow"],
     display_name: "RunningHub Workflows",
-    editable_fields: [],
+    editable_fields: EDITABLE_EXECUTION_LIMITS,
     invocation_scopes: DEFAULT_INVOCATION_SCOPES,
     profile_defaults: {
       adapter,
@@ -732,7 +746,7 @@ function volcengineArkTemplate(): ProviderTemplate {
   return providerTemplateSchema.parse({
     capabilities: ["image", "video"],
     display_name: "Volcengine Ark",
-    editable_fields: [],
+    editable_fields: EDITABLE_EXECUTION_LIMITS,
     invocation_scopes: DEFAULT_INVOCATION_SCOPES,
     profile_defaults: {
       adapter,

@@ -1,3 +1,5 @@
+import { jsonObjectProbeBody } from "../capabilities/probe-contract.js";
+import { resolveModelCapability } from "../capabilities/evidence.js";
 import {
   safeProviderProfileV4Schema,
   textGenerationRequestSchema,
@@ -54,7 +56,7 @@ export function validateTokenPlanTextAuthority(
       canonicalProviderJson(model) !== canonicalProviderJson(modelValue) ||
       !model.capabilities.includes("text") ||
       (request.response_format === "json" &&
-        (!model.verified || !model.output_modalities.includes("json")))
+        resolveModelCapability(profile, model, "json_object") !== "supported")
     ) {
       throw invalidRequest();
     }
@@ -198,4 +200,22 @@ function snapshotDeadline(value: TokenPlanRequestDeadline): TokenPlanRequestDead
 
 function invalidRequest(): TypeError {
   return new TypeError("Token Plan Text request is invalid");
+}
+
+/** Token Plan exposes the same bounded chat probe independently of catalog modality hints. */
+export function buildTokenPlanJsonObjectProbeRequest(profileValue: SafeProviderProfileV4, modelId: string, nonce: string, deadlineValue: TokenPlanRequestDeadline): ProviderHttpRequestInput {
+  const profile = assertTokenPlanProfile(profileValue);
+  const models = profile.models.filter((model) => model.model_id === modelId);
+  if (profile.credential_ref === undefined || models.length !== 1 || models[0]!.provider_id !== profile.provider_id || models[0]!.adapter.id !== profile.adapter.id || models[0]!.adapter.version !== profile.adapter.version) throw invalidRequest();
+  const deadline = snapshotDeadline(deadlineValue);
+  const remaining = deadline.deadline_at_ms - deadline.now_ms;
+  if (remaining <= 0) throw invalidRequest();
+  return Object.freeze({
+    body: jsonObjectProbeBody(modelId, nonce, true),
+    credential: { credential_ref: profile.credential_ref, placements: [{ kind: "bearer" as const }], purpose: { authorization: "bearer" as const, kind: "provider-http" as const, profile_id: profile.profile_id, provider_id: profile.provider_id } },
+    headers: { accept: "application/json", "content-type": "application/json" },
+    limits: { connect_timeout_ms: Math.min(profile.limits.connect_timeout_ms, remaining), first_byte_timeout_ms: Math.min(profile.limits.first_byte_timeout_ms, remaining), idle_timeout_ms: Math.min(profile.limits.idle_timeout_ms, remaining), total_timeout_ms: remaining },
+    method: "POST" as const, operation: "non-idempotent-submit" as const, proxy: null, redirectPolicy: "reject" as const,
+    target: composeProviderRequestTarget(TOKEN_PLAN_ORIGIN, TOKEN_PLAN_CHAT_BASE_PATH, "/chat/completions"),
+  });
 }

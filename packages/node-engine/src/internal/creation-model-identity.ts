@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { z } from "zod";
 import { verifyProviderConfigSnapshot } from "@onepix/provider-adapters/snapshot";
-import { providerConfigSnapshotSchema, providerSnapshotIdSchema } from "@onepix/model-ports";
+import { isModelCapabilityCandidate, providerConfigSnapshotSchema, providerSnapshotIdSchema } from "@onepix/model-ports";
 import { agentExactModelSelectionSchema } from "@onepix/agent-contracts";
 import { taskIdSchema } from "@onepix/domain";
 /** Durable model identity; the evaluation owner separately authorizes its task and budget. */
@@ -18,7 +18,7 @@ function validateModelIdentity<T extends z.infer<typeof creationModelIdentityBas
     const profile = snapshot.profiles.find(profile => profile.profile_id === selected.profile_id && profile.provider_id === selected.provider_id && profile.enabled);
     if (snapshot.snapshot_id !== value.snapshot_id ||
       value.model_digest !== createHash("sha256").update(`${selected.profile_id}\0${selected.provider_id}\0${selected.model_id}\0${snapshot.snapshot_id}`, "utf8").digest("hex") ||
-      !profile?.models.some(model => model.model_id === selected.model_id && model.provider_id === selected.provider_id && model.verified && model.capabilities.includes("text"))) {
+      !profile?.models.some(model => model.model_id === selected.model_id && model.provider_id === selected.provider_id && isModelCapabilityCandidate(model, "text"))) {
       throw Error("Evaluation model identity differs");
     }
     return deepFreeze({ ...value, provider_snapshot: snapshot });

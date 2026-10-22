@@ -1,3 +1,4 @@
+import { withJsonObjectEvidence } from "./fixtures/capability-evidence.js";
 import { describe, expect, it } from "vitest";
 
 import {
@@ -5,6 +6,7 @@ import {
   safeProviderProfileV4Schema,
   type ManagedTextGenerationRequest,
   type ProviderSnapshotId,
+  type SafeProviderProfileV4,
 } from "@onepix/model-ports";
 import {
   createProfileFromTemplate,
@@ -66,12 +68,12 @@ const baseProfile = createProfileFromTemplate({
   profile_id: PROFILE_ID,
   template_id: "aliyun-token-plan-personal",
 });
-const PROFILE = safeProviderProfileV4Schema.parse({
+const PROFILE = withJsonObjectEvidence(safeProviderProfileV4Schema.parse({
   ...baseProfile,
   credential_ref: CREDENTIAL_REF,
   enabled: true,
   models: listTokenPlanReviewedModelDescriptors(),
-});
+}));
 const MODEL = PROFILE.models.find(({ model_id }) => model_id === "qwen3.8-max")!;
 const REQUEST: ManagedTextGenerationRequest = {
   correlation_id: `correlation_${"m".repeat(26)}`,
@@ -128,24 +130,25 @@ const UNUSED_VISION = {
   } satisfies DirectMediaResourceResolver,
 };
 
-function adapterFor(http: Http) {
+function adapterFor(http: Http, profile: SafeProviderProfileV4 = PROFILE) {
+  const selectedModel = profile.models.find(({ model_id }) => model_id === MODEL.model_id)!;
   const clock = new Clock();
   const concurrency = new ProviderConcurrencyRegistry(clock);
   const registration = createTokenPlanRegistration({
     clock,
     concurrency,
     http: http as unknown as ProviderHttpTransport,
-    profile: PROFILE,
+    profile,
     snapshot_id: SNAPSHOT_ID,
     vision: UNUSED_VISION,
   });
   const createManagedText = registration.createManagedText;
   if (createManagedText === undefined) throw new TypeError("Missing managed Text adapter");
   return {
-    adapter: createManagedText(MODEL, {
+    adapter: createManagedText(selectedModel, {
       concurrency,
       http: http as unknown as ProviderHttpTransport,
-      profile: PROFILE,
+      profile,
       snapshot_id: SNAPSHOT_ID,
     }),
     registration,
@@ -153,6 +156,13 @@ function adapterFor(http: Http) {
 }
 
 describe("Token Plan managed Text adapter", () => {
+  it("rejects structured managed generation without applicable capability evidence", async () => {
+    const unproven = { ...PROFILE, models: PROFILE.models.map(({ capability_observations: _proof, ...model }) => model) };
+    const http = new Http(jsonResponse(SUCCESS)); const { adapter } = adapterFor(http, unproven);
+    await expect(adapter.generateManaged(REQUEST, new AbortController().signal)).rejects.toMatchObject({ failure: { code: "CONFIG_INVALID" } });
+    expect(http.requests).toHaveLength(0);
+  });
+
   it("posts one stateless Bearer request to the exact Responses endpoint", async () => {
     const http = new Http(jsonResponse(SUCCESS));
     const { adapter } = adapterFor(http);

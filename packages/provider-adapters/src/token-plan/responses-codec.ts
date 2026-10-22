@@ -204,9 +204,7 @@ function validateAuthority(
       canonicalProviderJson(binding.output_modalities) ||
     request.managed_tools.some((tool) => !binding.harness_tools.includes(tool)) ||
     (request.managed_tools.includes("web_extractor") &&
-      !request.managed_tools.includes("web_search")) ||
-    (request.response_format === "json" &&
-      (!model.verified || !model.output_modalities.includes("json")))
+      !request.managed_tools.includes("web_search"))
   ) throw invalidRequest();
   return Object.freeze({ model, request });
 }

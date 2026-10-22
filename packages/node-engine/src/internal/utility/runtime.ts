@@ -7,6 +7,7 @@ import type {UtilityAssetAnalysisTaskServiceFactory} from "./task-session/creati
 import {
   batchActivitySchema,
   utilityCommandSchema,
+  providerModelCapabilityProbeResultV1Schema,
   utilityEventSchema,
   utilityStartupRequestId,
   type HistoryDeleteResultV1,
@@ -200,6 +201,7 @@ export interface UtilityHistoryService {
 }
 
 interface ProviderRequestState {
+  readonly type: Extract<UtilityCommand, { type: `provider.${string}` }>["type"];
   controller: AbortController | undefined;
   terminal: boolean;
 }
@@ -1457,6 +1459,16 @@ export function createUtilityRuntime(
   const runProviderOperation = (
     command: Extract<UtilityCommand, { type: `provider.${string}` }>,
   ): void => {
+    if (command.type === "provider.model-capability-probe-cancel") {
+      const pending = providerRequests.get(command.request_id);
+      if (pending?.type === "provider.model-capability-probe" && !pending.terminal) {
+        pending.controller?.abort();
+        finishProviderRequest(pending, () => {
+          postProviderFailure(command.request_id, { code: "CANCELLED" });
+        });
+      }
+      return;
+    }
     const prior = providerRequests.get(command.request_id);
     if (prior !== undefined) {
       if (!prior.terminal) {
@@ -1472,8 +1484,10 @@ export function createUtilityRuntime(
       return;
     }
     const state: ProviderRequestState = {
+      type: command.type,
       controller:
         command.type === "provider.test" ||
+          command.type === "provider.model-capability-probe" ||
           command.type === "provider.model-refresh" ||
           command.type === "provider.voice-refresh" ||
           command.type === "provider.workflow-refresh"
@@ -1785,6 +1799,32 @@ export function createUtilityRuntime(
             });
             return;
           }
+          case "provider.model-capability-probe": {
+            if (state.terminal || controller!.signal.aborted) return;
+            if (host.probeModelCapabilities === undefined) {
+              throw { code: "PROVIDER_UNAVAILABLE" };
+            }
+            const result = providerModelCapabilityProbeResultV1Schema.parse(
+              await host.probeModelCapabilities(
+                command.profile_id,
+                command.model_id,
+                controller!.signal,
+              ),
+            );
+            if (result.profile_id !== command.profile_id || result.model_id !== command.model_id) {
+              throw { code: "PROVIDER_UTILITY_INVALID_RESPONSE" };
+            }
+            finishProviderRequest(state, () => {
+              post({
+                ...result,
+                request_id: command.request_id,
+                schema_version: 1,
+                timestamp: clock.now().toISOString(),
+                type: "provider.model-capabilities-probed",
+              });
+            });
+            return;
+          }
           case "provider.model-refresh": {
             const refreshed = await host.refreshModels(
               command.profile_id,
@@ -2086,6 +2126,8 @@ export function createUtilityRuntime(
       case "provider.removal-release":
       case "provider.removal-renew":
       case "provider.test":
+      case "provider.model-capability-probe":
+      case "provider.model-capability-probe-cancel":
       case "provider.model-refresh":
       case "provider.voice-list":
       case "provider.voice-refresh":

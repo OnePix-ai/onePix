@@ -39,8 +39,7 @@ export function buildAgentModelOptionGroups(
 ): readonly AgentModelOptionGroup[] {
   const groups = new Map<string, AgentModelOption[]>();
   for (const entry of catalog) {
-    if (!entry.capabilities.includes(capability) || (planning && entry.workflow !== undefined) ||
-        capability === "text" && entry.supports_structured_json === false) {
+    if (!entry.capabilities.includes(capability) || (planning && entry.workflow !== undefined)) {
       continue;
     }
     const groupLabel = entry.alias.trim() || entry.provider_display_name;
@@ -74,9 +73,19 @@ export function isAgentModelSelectionAvailable(
     entry.model_id === selection.model_id &&
     entry.workflow?.workflow_id === selection.workflow_id &&
     entry.capabilities.includes(capability) &&
-    (capability !== "text" || entry.supports_structured_json !== false) &&
-    (!planning || entry.workflow === undefined)
+    (!planning || entry.workflow === undefined && entry.planning_capability === "supported")
   );
+}
+
+export function isAgentModelSelectionCandidate(
+  catalog: AgentCapabilityCatalogV1,
+  selection: AgentExactModelSelectionV1 | undefined,
+  capability: AgentCapability,
+  planning = false,
+): boolean {
+  const entry = findAgentModelCatalogEntry(catalog, selection);
+  return entry !== undefined && entry.capabilities.includes(capability) &&
+    (!planning || entry.workflow === undefined);
 }
 
 export function findAgentModelCatalogEntry(

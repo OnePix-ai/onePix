@@ -1,3 +1,4 @@
+import { withJsonObjectEvidence } from "./fixtures/capability-evidence.js";
 import { describe, expect, it, vi } from "vitest";
 
 import {
@@ -173,10 +174,11 @@ function adapterFor(
   } = {},
 ): { adapter: OpenAiCompatibleTextAdapter; clock: ManualClock } {
   const clock = options.clock ?? new ManualClock();
+  const profile = options.profile ?? withJsonObjectEvidence(PROFILE);
   return {
     adapter: new OpenAiCompatibleTextAdapter(
-      options.profile ?? PROFILE,
-      options.model ?? MODEL,
+      profile,
+      options.model ?? profile.models[0]!,
       {
         clock,
         concurrency: new ProviderConcurrencyRegistry(clock),
@@ -265,7 +267,7 @@ describe("OpenAI-compatible Text mapping", () => {
     });
   });
 
-  it("maps JSON-object mode only for a verified descriptor declaring JSON output", async () => {
+  it("maps JSON-object mode only with applicable bound capability evidence", async () => {
     const http = new ScriptedHttp(completion('{"city":"Quiet"}'));
     const { adapter } = adapterFor(http);
 
@@ -345,7 +347,7 @@ describe("OpenAI-compatible Text mapping", () => {
   it.each([
     [false, ["text", "json"] as const],
     [true, ["text"] as const],
-  ])("rejects JSON mode when verified=%s and output modalities are %j", async (verified, outputModalities) => {
+  ])("rejects JSON mode without proof regardless of verified=%s and output modalities=%j", async (verified, outputModalities) => {
     const model: ModelDescriptor = {
       ...MODEL,
       output_modalities: outputModalities,

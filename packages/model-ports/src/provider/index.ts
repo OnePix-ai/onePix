@@ -25,6 +25,7 @@ export {
 } from "./endpoint.js";
 export {
   displayNameSchema,
+  isModelCapabilityCandidate,
   modelIdSchema,
   modelDescriptorSchema,
   modelModalitySchema,
@@ -115,3 +116,8 @@ export {
   type ProviderRegistryLease,
   type ProviderRegistrySnapshot,
 } from "./registry.js";
+export {
+  modelCapabilityFeatureSchema, modelCapabilityStateSchema, modelCapabilitySourceSchema, modelCapabilityReasonSchema,
+  modelCapabilityObservationV1Schema, modelCapabilityState,
+  type ModelCapabilityFeature, type ModelCapabilityState, type ModelCapabilitySource, type ModelCapabilityReason, type ModelCapabilityObservationV1,
+} from "./capability-evidence.js";

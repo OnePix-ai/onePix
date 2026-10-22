@@ -10,6 +10,7 @@ import type {
 import {
   directTtsProtocolBindingForProfile,
   providerTemplateById,
+  resolveModelCapability,
   type DirectTtsProtocolBinding,
 } from "@onepix/provider-adapters";
 
@@ -38,13 +39,19 @@ export function projectRendererCapabilityCatalog(
   for (const profile of directProfiles) {
     const directTts = directTtsBinding(profile);
     for (const model of profile.models) {
-      if (model.capabilities.includes("workflow")) continue;
+      if (model.capabilities.includes("workflow") || model.catalog_status === "pending") continue;
+      const planningCapability = model.capabilities.includes("text")
+        ? resolveModelCapability(profile, model, "json_object")
+        : undefined;
       for (const capability of model.capabilities) {
         if (!directCapabilities.has(capability)) continue;
         entries.push({
           alias: profile.alias,
           capability,
-          ...(capability === "text" ? {supports_structured_json: model.output_modalities.includes("json")} : {}),
+          ...(capability === "text" ? {
+            planning_capability: planningCapability,
+            supports_structured_json: planningCapability === "supported",
+          } : {}),
           enabled: profile.enabled,
           model_display_name: model.model_id,
           model_id: model.model_id,
@@ -142,7 +149,7 @@ export function createE2eRendererCapabilityCatalog(
   ) => ({
     alias,
     capability,
-    ...(capability === "text" ? {supports_structured_json: true} : {}),
+    ...(capability === "text" ? { planning_capability: "supported", supports_structured_json: true } : {}),
     enabled: true,
     model_display_name: model_id,
     model_id,

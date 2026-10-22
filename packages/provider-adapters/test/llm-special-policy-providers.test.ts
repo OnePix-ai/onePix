@@ -743,6 +743,8 @@ describe("closed special endpoint policies", () => {
     const fixture = await loadFixture("cloudflare-workers-ai");
     const template = providerTemplateById("cloudflare-workers-ai");
     expect(template?.editable_fields.map(({ name }) => name)).toEqual([
+      "concurrency",
+      "total_timeout_ms",
       "base_path",
       "account_id",
       "model_id",

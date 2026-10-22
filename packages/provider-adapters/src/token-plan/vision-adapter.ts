@@ -1,3 +1,4 @@
+import { resolveModelCapability } from "../capabilities/evidence.js";
 import {
   ProviderOperationError,
   strictJsonValueSchema,
@@ -298,8 +299,7 @@ export class TokenPlanVisionAdapter implements VisionAnalysisPort {
       request.selection.model_id !== this.#model.model_id ||
       !binding.capabilities.includes("vision") ||
       (request.response_format === "json" &&
-        (!this.#model.verified ||
-          !this.#model.output_modalities.includes("json")))
+        resolveModelCapability(this.#profile, this.#model, "json_object") !== "supported")
     ) throw invalidAdapter();
   }
 

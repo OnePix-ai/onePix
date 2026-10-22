@@ -136,6 +136,7 @@ describe("desktop IPC contract exports", () => {
       | "i2vCatalog"
       | "list"
       | "settings"
+      | "probeModelCapabilities"
       | "refreshModels"
       | "refreshVoices"
       | "remove"

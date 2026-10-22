@@ -43,6 +43,8 @@ const PROJECT_B = `project_${"b".repeat(26)}`;
 const AGENT_CAPABILITY_CATALOG = [{
   alias: "Production",
   capabilities: ["text"],
+  planning_capability: "supported",
+  supports_structured_json: true,
   model_display_name: "Planning model",
   model_id: "planning-model",
   profile_id: "provider_profile_01j00000000000000000000000",

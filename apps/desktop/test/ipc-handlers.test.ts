@@ -699,6 +699,9 @@ const {
 } = PROVIDER_PROFILE;
 const PROVIDER_RENDERER_PROFILE = {
   ...SAFE_PROVIDER_RENDERER_FIELDS,
+  models: SAFE_PROVIDER_RENDERER_FIELDS.models.map((model) => ({
+    ...model, planning_capability: "unknown" as const,
+  })),
   connection_mode: "local-validation" as const,
   credential_configured: true,
   editable_config: {},
@@ -2564,10 +2567,11 @@ describe("registerIpcHandlers", () => {
           enabled: true,
           model_display_name: "gpt-4.1-mini",
           model_id: "gpt-4.1-mini",
+          planning_capability: "unknown",
           profile_id: PROVIDER_PROFILE_ID,
           provider_display_name: "OpenAI-compatible Text",
           provider_id: "openai-compatible",
-          supports_structured_json: true,
+          supports_structured_json: false,
           verified: true,
         }],
       },
@@ -3275,6 +3279,61 @@ describe("registerIpcHandlers", () => {
       { kind: "api-key", secret: "provider-api-key" },
     ]]);
     expect(JSON.stringify(response)).not.toContain("provider-api-key");
+  });
+
+  it("requires explicit one-call authorization and a protected sender for exact model capability probes", async () => {
+    const harness = createHarness({ ready: true });
+    const calls: unknown[] = [];
+    const result = {
+      model_id: "selected-model", profile_id: PROVIDER_PROFILE_ID, schema_version: 1 as const,
+      snapshot_id: `provider_snapshot_${"a".repeat(64)}`,
+      observation: {
+        execution_fingerprint: "a".repeat(64), feature: "json_object" as const, observed_at: "2026-10-22T00:00:00.000Z",
+        reason: "verified-json-object" as const, schema_version: 1 as const, source: "probe" as const, state: "supported" as const,
+      },
+    };
+    harness.dependencies.providerConfiguration.probeModelCapabilities = async (profileId, modelId, signal) => {
+      calls.push({ profileId, modelId, signal }); return result;
+    };
+    registerIpcHandlers(harness.dependencies);
+    const probe = handlerFor(harness, ipcChannels.providerModelCapabilityProbe);
+    const request = { authorization: { allow_unknown_cost: true, max_calls: 1 }, model_id: "selected-model", profile_id: PROVIDER_PROFILE_ID, schema_version: 1 };
+    for (const invalid of [
+      { ...request, authorization: undefined },
+      { ...request, authorization: { allow_unknown_cost: true, max_calls: 2 } },
+      { ...request, observation: result.observation },
+      { ...request, endpoint: { origin: "https://untrusted.example" } },
+    ]) await expect(probe(harness.event, invalid)).resolves.toMatchObject({ ok: false });
+    await expect(probe({ sender: harness.sender }, request)).resolves.toMatchObject({ ok: false });
+    expect(calls).toEqual([]);
+    await expect(probe(harness.event, request)).resolves.toEqual({ ok: true, value: result });
+    expect(calls).toEqual([{ profileId: PROVIDER_PROFILE_ID, modelId: "selected-model", signal: expect.any(AbortSignal) }]);
+  });
+
+  it("aborts an authorized capability probe when its sender navigates and suppresses late proof", async () => {
+    const harness = createHarness({ ready: true });
+    const started = Promise.withResolvers<AbortSignal>();
+    let calls = 0;
+    harness.dependencies.providerConfiguration.probeModelCapabilities = async (_profileId, _modelId, signal) => {
+      calls += 1;
+      started.resolve(signal);
+      return new Promise((_, reject) => signal.addEventListener("abort", () => reject(Error("raw provider secret")), { once: true }));
+    };
+    registerIpcHandlers(harness.dependencies);
+    const pending = handlerFor(harness, ipcChannels.providerModelCapabilityProbe)(harness.event, {
+      authorization: { allow_unknown_cost: true, max_calls: 1 }, model_id: "selected-model", profile_id: PROVIDER_PROFILE_ID, schema_version: 1,
+    });
+    const signal = await started.promise;
+    const queued = handlerFor(harness, ipcChannels.providerModelCapabilityProbe)(harness.event, {
+      authorization: { allow_unknown_cost: true, max_calls: 1 }, model_id: "selected-model", profile_id: PROVIDER_PROFILE_ID, schema_version: 1,
+    });
+    harness.senderLifecycle.emitNavigation(harness.sender);
+    expect(signal.aborted).toBe(true);
+    const response = await pending;
+    expect(await queued).toMatchObject({ ok: false });
+    expect(calls).toBe(1);
+    expect(response).toMatchObject({ ok: false });
+    expect(JSON.stringify(response)).not.toMatch(/raw|provider secret/);
   });
 
   it("requires exact readiness and cancels a correlated provider test on navigation", async () => {

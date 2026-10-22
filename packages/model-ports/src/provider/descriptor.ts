@@ -11,6 +11,8 @@ import {
   type ManagedToolName,
 } from "./managed-tool.js";
 
+import { modelCapabilityObservationV1Schema, type ModelCapabilityObservationV1 } from "./capability-evidence.js";
+
 export const providerIdSchema = z.string().regex(/^[a-z][a-z0-9.-]{0,63}$/u);
 export const displayNameSchema = z.string().min(1).max(256);
 export const modelIdSchema = z.string().min(1).max(128);
@@ -63,6 +65,8 @@ export const providerDescriptorSchema = z.object({
 }).strict();
 
 export interface ModelDescriptor {
+  readonly catalog_status?: "pending" | "available" | undefined;
+  readonly capability_observations?: readonly ModelCapabilityObservationV1[] | undefined;
   readonly adapter: AdapterIdentity;
   readonly capabilities: readonly ProviderCapability[];
   readonly input_modalities: readonly ModelModality[];
@@ -75,7 +79,19 @@ export interface ModelDescriptor {
   readonly version: string;
 }
 
+/** Candidate selection is independent from evidence required by the execution path. */
+export function isModelCapabilityCandidate(
+  model: Pick<ModelDescriptor, "capabilities" | "catalog_status" | "verified">,
+  capability: ProviderCapability,
+): boolean {
+  return model.catalog_status !== "pending" &&
+    model.capabilities.includes(capability) &&
+    (model.verified || capability === "text");
+}
+
 export const modelDescriptorSchema = z.object({
+  catalog_status: z.enum(["pending", "available"]).optional(),
+  capability_observations: z.array(modelCapabilityObservationV1Schema).max(4).readonly().optional(),
   adapter: adapterIdentitySchema,
   capabilities: z.array(providerCapabilitySchema).min(1),
   input_modalities: z.array(modelModalitySchema).min(1),
@@ -87,6 +103,9 @@ export const modelDescriptorSchema = z.object({
   verified: z.boolean(),
   version: versionSchema,
 }).strict().superRefine((model, context) => {
+  if (model.capability_observations !== undefined && new Set(model.capability_observations.map(({ feature }) => feature)).size !== model.capability_observations.length) {
+    context.addIssue({ code: z.ZodIssueCode.custom, message: "Capability observations require unique features", path: ["capability_observations"] });
+  }
   if (
     model.managed_tools !== undefined &&
     (new Set(model.managed_tools).size !== model.managed_tools.length ||

@@ -17,6 +17,7 @@ import {
   encodeAgentModelSelection,
   findAgentModelCatalogEntry,
   isAgentModelSelectionAvailable,
+  isAgentModelSelectionCandidate,
 } from "./agent-model-options.js";
 
 const executionCapabilities = [
@@ -57,7 +58,9 @@ export function isEffectivePlanningSelectionValid(
       availability.capability_catalog,
       "text",
       true,
-    ).some(({ options }) => options.length > 0);
+    ).some(({ options }) => options.some(({ selection }) => isAgentModelSelectionAvailable(
+      availability.capability_catalog, selection, "text", true,
+    )));
   }
   return isAgentModelSelectionAvailable(
     availability.capability_catalog,
@@ -155,11 +158,12 @@ function modelSelectionChips(
   modelOverrides: AgentModelOverrides | undefined,
   t: ReturnType<typeof useI18n>["t"],
 ): readonly string[] {
-  const selections: ReadonlyArray<readonly [string, AgentExactModelSelectionV1 | null, AgentCapability]> = [
+  const selections: ReadonlyArray<readonly [string, AgentExactModelSelectionV1 | null, AgentCapability, boolean]> = [
     [
       t("agent.modelSettings.planning"),
       selectedModelValue(modelOverrides?.planning, availability.planning_default),
       "text",
+      true,
     ],
     ...executionCapabilities.map((capability) => [
       t(`agent.modelSettings.${capability}`),
@@ -168,13 +172,14 @@ function modelSelectionChips(
         availability.capability_defaults[capability],
       ),
       capability,
+      false,
     ] as const),
   ];
-  return selections.flatMap(([label, selection, capability]) => {
+  return selections.flatMap(([label, selection, capability, planning]) => {
     if (selection === null) return [`${label} · ${t("agent.modelSettings.automatic")}`];
     const entry = findAgentModelCatalogEntry(availability.capability_catalog, selection);
-    if (entry === undefined || capability === "text" && entry.supports_structured_json === false) return [`${label} · ${t("agent.modelSettings.unavailable")}`];
-    return [`${label} · ${optionLabel(entry)}`];
+    if (entry === undefined || !entry.capabilities.includes(capability)) return [`${label} · ${t("agent.modelSettings.unavailable")}`];
+    return [`${label} · ${optionLabel(entry)}${planning ? planningStatusSuffix(entry, t) : ""}`];
   });
 }
 
@@ -212,7 +217,7 @@ function AgentModelSelect({
   const fallback = planning
     ? availability.planning_default
     : availability.capability_defaults[capability];
-  const fallbackAvailable = isAgentModelSelectionAvailable(
+  const fallbackAvailable = isAgentModelSelectionCandidate(
     availability.capability_catalog,
     fallback,
     capability,
@@ -237,12 +242,17 @@ function AgentModelSelect({
     : encodeAgentModelSelection(effective);
   const groups = buildAgentModelOptionGroups(availability.capability_catalog, capability, planning);
   const errorId = `agent-model-${planning ? "planning" : capability}-error`;
+  const effectiveEntry = findAgentModelCatalogEntry(availability.capability_catalog, effective ?? undefined);
+  const planningPending = planning && effectiveEntry !== undefined && effectiveEntry.workflow === undefined &&
+    effectiveEntry.capabilities.includes("text") && effectiveEntry.planning_capability !== "supported" &&
+    effectiveEntry.planning_capability !== "unsupported";
+  const hintId = `${errorId}-hint`;
 
   return (
     <label className="field-label">
       <span>{label}</span>
       <select
-        aria-describedby={selectionValid ? undefined : errorId}
+        aria-describedby={selectionValid ? undefined : planningPending ? `${errorId} ${hintId}` : errorId}
         aria-invalid={!selectionValid || undefined}
         disabled={disabled}
         onChange={(event) => {
@@ -261,26 +271,43 @@ function AgentModelSelect({
         value={value}
       >
         <option value={AUTOMATIC_MODEL_VALUE}>{t("agent.modelSettings.automatic")}</option>
-        {effective !== null && !isAgentModelSelectionAvailable(availability.capability_catalog, effective, capability, planning) ? (
+        {effective !== null && !isAgentModelSelectionCandidate(availability.capability_catalog, effective, capability, planning) ? (
           <option disabled value={value}>{t("agent.modelSettings.unavailable")}</option>
         ) : null}
         {groups.map((group) => (
           <optgroup key={group.label} label={group.label}>
             {group.options.map((option) => (
-              <option key={option.value} value={option.value}>{option.label}</option>
+              <option key={option.value} value={option.value}>{option.label}{planning ? planningStatusSuffix(findAgentModelCatalogEntry(availability.capability_catalog, option.selection)!, t) : ""}</option>
             ))}
           </optgroup>
         ))}
       </select>
+      {planningPending ? (
+        <span className="quiet-text" id={hintId}>{t("agent.modelSettings.verifyPlanningHint")}</span>
+      ) : null}
       {!selectionValid ? (
         <span className="error-text" id={errorId} role="alert">
           {planning && effective === null
             ? t("agent.modelSettings.planningRequired")
-            : t("agent.modelSettings.invalid")}
+            : planning && effective !== null && isAgentModelSelectionCandidate(availability.capability_catalog, effective, capability, true)
+              ? t(findAgentModelCatalogEntry(availability.capability_catalog, effective)?.planning_capability === "unsupported"
+                ? "agent.modelSettings.planningUnsupported"
+                : "agent.modelSettings.pendingVerification")
+              : t("agent.modelSettings.invalid")}
         </span>
       ) : null}
     </label>
   );
+}
+
+function planningStatusSuffix(
+  entry: { readonly planning_capability?: "unknown" | "supported" | "unsupported" | undefined },
+  t: ReturnType<typeof useI18n>["t"],
+): string {
+  if (entry.planning_capability === "supported") return "";
+  return ` · ${t(entry.planning_capability === "unsupported"
+    ? "agent.modelSettings.planningUnsupported"
+    : "agent.modelSettings.pendingVerification")}`;
 }
 
 function optionLabel(entry: {

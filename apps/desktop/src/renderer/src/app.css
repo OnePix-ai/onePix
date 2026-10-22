@@ -5700,3 +5700,15 @@ h4 {
 .material-scope-filter { flex: 0 1 auto; margin-left: auto; }
 .material-workbench .render-style-toolbar > label { flex: 0 1 120px; }
 .material-workbench .render-style-toolbar > label:first-child { flex: 1 1 180px; }
+
+.provider-capability-control {
+  border-top: 1px solid var(--color-border);
+  padding-top: 12px;
+}
+.provider-capability-control > button { justify-self: start; }
+.provider-capability-control > small,
+.provider-capability-control > [role="status"] {
+  color: var(--color-text-muted);
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}

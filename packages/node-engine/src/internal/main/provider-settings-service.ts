@@ -1,5 +1,6 @@
 import {
   credentialRefSchema,
+  isModelCapabilityCandidate,
   isExactSingleLabelHttpsOrigin,
   modelDescriptorSchema,
   providerConfigSnapshotBodySchema,
@@ -15,6 +16,7 @@ import {
   type ProviderProfileDraft,
   type ProviderProfileId,
   type ModelDescriptor,
+  type ModelCapabilityObservationV1,
   type ProviderTemplate,
   type SafeProviderProfileV4,
 } from "@onepix/model-ports";
@@ -22,6 +24,7 @@ import {
   assertProfileMatchesProviderTemplate,
 
   canonicalProviderJson,
+  normalizeModelCapabilityEvidence,
   createProfileFromProviderTemplate,
   providerTemplateById,
 } from "@onepix/provider-adapters";
@@ -44,6 +47,9 @@ import {
   type ProviderProfileRemoveCommand,
   type ProviderProfileUpdateCommand,
 } from "./provider-profile-mutations.js";
+
+import { applyModelCapabilityObservation, mergeModelCapabilityEvidence } from "./provider-model-capabilities.js";
+export { applyModelCapabilityObservation, mergeModelCapabilityEvidence } from "./provider-model-capabilities.js";
 
 const MAX_ISSUED_PREPARED_SETTINGS_IDS = 4_096;
 
@@ -96,6 +102,11 @@ export interface PersistentProviderSettingsServiceContract {
   prepareUpdate?(
     command: ProviderProfileUpdateCommand,
   ): Promise<PreparedProviderSettingsUpdate>;
+  prepareModelCapability?(
+    profileId: ProviderProfileId,
+    modelId: string,
+    observation: ModelCapabilityObservationV1,
+  ): Promise<PreparedProviderSettingsUpdate>;
   prepareModelRefresh?(
     profileId: ProviderProfileId,
     models: readonly ModelDescriptor[],
@@ -106,7 +117,7 @@ export interface PersistentProviderSettingsServiceContract {
   restoreSnapshot?(snapshot: ProviderConfigSnapshot): Promise<void>;
 }
 
-type PreparedMutationKind = "agent-defaults" | "attach-credential" | "create" | "defaults" | "global-model-settings" | "model-refresh" |
+type PreparedMutationKind = "agent-defaults" | "attach-credential" | "create" | "defaults" | "global-model-settings" | "model-refresh" | "model-capability" |
   "remove" | "update" | "upsert";
 
 interface StoredPreparedProviderSettingsUpdate {
@@ -249,6 +260,23 @@ implements PersistentProviderSettingsServiceContract {
     command: ProviderProfileUpdateCommand,
   ): Promise<PreparedProviderSettingsUpdate> {
     return this.#enqueue(() => this.#performPrepareUpdate(command));
+  }
+
+  prepareModelCapability(
+    profileId: ProviderProfileId,
+    modelId: string,
+    observation: ModelCapabilityObservationV1,
+  ): Promise<PreparedProviderSettingsUpdate> {
+    return this.#enqueue(async () => {
+      const current = this.#current.profiles.find((profile) => profile.profile_id === profileId);
+      if (current === undefined) throw profileNotFound();
+      const profile = applyModelCapabilityObservation(current, modelId, observation);
+      return this.#prepareCandidate(profile, {
+        ...snapshotBody(this.#current),
+        profiles: this.#current.profiles.map((entry) => entry.profile_id === profileId ? profile : entry),
+        revision: this.#current.revision + 1,
+      }, "model-capability");
+    });
   }
 
   prepareModelRefresh(
@@ -547,15 +575,14 @@ implements PersistentProviderSettingsServiceContract {
       if (current === undefined) throw profileNotFound();
       const template = this.#templateById(current.template_id);
       if (template.model_catalog?.mode !== "refreshable") throw invalidSettings();
-      const profile = assertProfileMatchesProviderTemplate({
-        ...current,
-        models,
-      }, template);
+      const profile = assertProfileMatchesProviderTemplate(
+        mergeModelCapabilityEvidence(current, models), template,
+      );
       const defaults = Object.fromEntries(Object.entries(this.#current.defaults).filter(
         ([capability, selection]) => selection?.profile_id !== profileId ||
-          models.some((model) =>
+          profile.models.some((model) =>
             model.model_id === selection.model_id &&
-            model.verified &&
+            (model.verified || capability === "text") && model.catalog_status !== "pending" &&
             model.capabilities.some((candidate) => candidate === capability)
           ),
       ));
@@ -605,8 +632,7 @@ implements PersistentProviderSettingsServiceContract {
         models.length !== 1 ||
         model === undefined ||
         !profile.enabled ||
-        !model.verified ||
-        !model.capabilities.includes(command.capability)
+        !isModelCapabilityCandidate(model, command.capability)
       ) {
         throw new ProviderSettingsServiceError(
           "PROVIDER_DEFAULT_INVALID",
@@ -659,9 +685,7 @@ implements PersistentProviderSettingsServiceContract {
         models.length !== 1 ||
         model === undefined ||
         !profile.enabled ||
-        !model.verified ||
-        !model.capabilities.includes("text") ||
-        !model.output_modalities.includes("json") ||
+        !isModelCapabilityCandidate(model, "text") ||
         command.managed_tools?.tools.some((tool) =>
           !model.managed_tools?.includes(tool)
         ) === true
@@ -781,8 +805,11 @@ implements PersistentProviderSettingsServiceContract {
     body: ProviderConfigSnapshotBody,
     kind: PreparedMutationKind,
   ): PreparedProviderSettingsUpdate {
-    const profile = this.#assertProfile(profileValue);
-    const snapshot = deepFreeze(this.#createSnapshot(body));
+    const profile = this.#assertProfile(normalizeModelCapabilityEvidence(profileValue));
+    const snapshot = deepFreeze(this.#createSnapshot({
+      ...body,
+      profiles: body.profiles.map((entry) => this.#assertProfile(normalizeModelCapabilityEvidence(entry))),
+    }));
     const canonicalProfile = kind === "remove"
       ? profile
       : snapshot.profiles.find(
@@ -958,6 +985,7 @@ export function reconstructEditableProfile(
     }));
   }
 
+  models = mergeModelCapabilityEvidence(current, models).models;
   const config = mergeEditableConfig(base.config, current.config, template, command.config);
   const limits = mergeEditableLimits(base.limits, current.limits, template, command.limits);
 
@@ -1272,8 +1300,7 @@ function reconcileDefaults(
     const remainsValid = profile.enabled && profile.models.some((candidate) =>
       candidate.model_id === selection.model_id &&
       candidate.provider_id === selection.provider_id &&
-      candidate.verified &&
-      candidate.capabilities.includes(capability)
+      isModelCapabilityCandidate(candidate, capability)
     );
     if (!remainsValid) delete defaults[capability];
   }
@@ -1306,7 +1333,7 @@ function assertGlobalModelSettingScopes(
   if (
     planning.workflow_id !== undefined ||
     profile === undefined ||
-    !profile.models.some(model => model.model_id === planning.model_id && model.output_modalities.includes("json")) ||
+    !profile.models.some(model => model.model_id === planning.model_id && isModelCapabilityCandidate(model, "text")) ||
     !templateById(profile.template_id).invocation_scopes.includes("agent-interactive")
   ) {
     throw new ProviderSettingsServiceError(
@@ -1324,8 +1351,7 @@ function updateAgentDefaults(
   if (planning?.profile_id !== profile.profile_id) return current;
   const model = profile.enabled ? profile.models.find((model) =>
     model.model_id === planning.model_id &&
-    model.verified &&
-    model.capabilities.includes("text")
+    isModelCapabilityCandidate(model, "text")
   ) : undefined;
   if (model === undefined) return {};
   if (

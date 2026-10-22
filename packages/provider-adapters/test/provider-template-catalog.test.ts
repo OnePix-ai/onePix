@@ -232,6 +232,41 @@ describe("provider template catalog", () => {
     }, template)).toThrow("Provider profile does not match its template");
   });
 
+  it("accepts bounded built-in limit edits while preserving fixed defaults and other authority", () => {
+    for (const template of listProviderTemplates().filter(({ template_id }) =>
+      template_id !== "aliyun-token-plan-personal"
+    )) {
+      const base = createProfileFromProviderTemplate({
+        alias: "Bounded",
+        profile_id: PROFILE_A,
+        template_id: template.template_id,
+      }, template);
+      for (const [concurrency, totalTimeout] of [[1, 30_000], [64, 600_000]] as const) {
+        const candidate = {
+          ...base,
+          limits: { ...base.limits, concurrency, total_timeout_ms: totalTimeout },
+        };
+        expect(assertProfileMatchesProviderTemplate(candidate, template), template.template_id)
+          .toEqual(candidate);
+      }
+      for (const limits of [
+        { ...base.limits, concurrency: 0 },
+        { ...base.limits, concurrency: 65 },
+        { ...base.limits, concurrency: 1.5 },
+        { ...base.limits, total_timeout_ms: 29_999 },
+        { ...base.limits, total_timeout_ms: 600_001 },
+        { ...base.limits, total_timeout_ms: 30_000.5 },
+        { ...base.limits, connect_timeout_ms: 10_000 },
+      ]) {
+        expect(() => assertProfileMatchesProviderTemplate({ ...base, limits }, template),
+          template.template_id).toThrow();
+      }
+      expect(base.limits.concurrency, template.template_id).toBeGreaterThanOrEqual(1);
+      expect(base.limits.concurrency, template.template_id).toBeLessThanOrEqual(64);
+      expect(base.limits.total_timeout_ms, template.template_id).toBe(60_000);
+    }
+  });
+
   it("rejects one-field tampering across every template-controlled profile field", () => {
     const canonical = createProfileFromTemplate({
       alias: "Production",
@@ -270,9 +305,9 @@ describe("provider template catalog", () => {
           proxy: { origin: "https://proxy.example" },
         },
       })],
-      ["limits", (profile) => ({
+      ["undeclared limits", (profile) => ({
         ...profile,
-        limits: { ...profile.limits, concurrency: profile.limits.concurrency + 1 },
+        limits: { ...profile.limits, max_attempts: profile.limits.max_attempts + 1 },
       })],
       ["models.length", (profile) => ({
         ...profile,

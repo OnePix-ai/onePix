@@ -1,3 +1,4 @@
+import { withJsonObjectEvidence } from "./fixtures/capability-evidence.js";
 import { describe, expect, it, vi } from "vitest";
 
 import {
@@ -66,7 +67,7 @@ function profileFor(
 }
 
 const OPENAI_BINDING = bindingFor("openai");
-const OPENAI_PROFILE = profileFor(OPENAI_BINDING);
+const OPENAI_PROFILE = withJsonObjectEvidence(profileFor(OPENAI_BINDING));
 const OPENAI_MODEL = OPENAI_PROFILE.models[0]!;
 const TEXT_REQUEST: TextGenerationRequest = {
   correlation_id: "correlation_01j10000000000000000000000",
@@ -687,6 +688,14 @@ describe("shared adapter lifecycle and registration", () => {
       "NETWORK_UNAVAILABLE",
     );
     expect(http.requests).toHaveLength(1);
+  });
+
+  it("does not copy a selected model's capability proof to discovered IDs", async () => {
+    const http = new ScriptedHttp(response({ object: "list", data: [{ object: "model", id: "a-new-model" }] }));
+    const { adapter } = adapterFor(http);
+    const models = await adapter.refreshModels(new AbortController().signal);
+    expect(models[0]!.model_id).toBe("a-new-model");
+    expect(models[0]!.capability_observations).toBeUndefined();
   });
 
   it("uses exact models_path for a bounded read probe and fails closed when it is null", async () => {

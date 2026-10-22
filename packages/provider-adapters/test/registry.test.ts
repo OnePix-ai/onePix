@@ -1,3 +1,4 @@
+import { withJsonObjectEvidence } from "./fixtures/capability-evidence.js";
 import { describe, expect, it } from "vitest";
 
 import {
@@ -285,6 +286,39 @@ function expectUnavailableState(action: () => unknown): void {
 }
 
 describe("ImmutableProviderRegistrySnapshot", () => {
+  it.each(["unknown", "supported"] as const)("resolves custom unverified Text with %s structured evidence without promoting identity", (state) => {
+    const explicit = model({ verified: false, model_id: "manual-custom-model", provider_id: "openai-compatible" });
+    const unselected = snapshot([explicit]);
+    const configured = state === "supported" ? withJsonObjectEvidence(unselected.profiles[0]!).models[0]! : explicit;
+    const config = snapshot([configured], { text: { model_id: configured.model_id, provider_id: configured.provider_id } }, 1, configured);
+    const text: TextGenerationPort = { generate: async () => { throw new Error("Generation is not called by resolution"); } };
+    const registry = build(config, [registration(configured, { createText: () => text })]);
+    const direct = registry.retainForScope("direct");
+    const agent = registry.retainForScope("agent-interactive");
+    expect(registry.resolveText(selection(configured))).toBe(text);
+    expect(direct.resolveText(selection(configured))).toBe(text);
+    expect(agent.resolveText(selection(configured))).toBe(text);
+    expect(config.profiles[0]?.models[0]?.verified).toBe(false);
+    expect(config.profiles[0]?.models[0]?.capability_observations).toEqual(configured.capability_observations);
+    expect(direct.defaults.text).toEqual(selection(configured));
+    direct.release();
+    agent.release();
+  });
+
+  it.each([true, false])("keeps pending catalog Text unavailable when identity verified is %s", (verified) => {
+    const configured = { ...model({ verified }), catalog_status: "pending" as const };
+    const registry = build(snapshot([configured]), [registration(configured)]);
+    expectCapabilityUnavailable(() => registry.resolveText(selection(configured)));
+  });
+
+  it("does not turn an unverified nontext declaration into a candidate through Text evidence", () => {
+    const explicit = model({ capabilities: ["text", "speech"], verified: false });
+    const configured = withJsonObjectEvidence(snapshot([explicit]).profiles[0]!).models[0]!;
+    const registry = build(snapshot([configured]), [registration(configured, { createSpeech: () => ({} as SpeechSynthesisPort) })]);
+    expect(registry.resolveText(selection(configured))).toBeDefined();
+    expectCapabilityUnavailable(() => registry.resolveSpeech(selection(configured)));
+  });
+
   it("resolves provider-managed text only from an Agent-interactive lease", () => {
     const configured = model({ model_id: "managed-model", provider_id: "managed-provider" });
     const config = snapshot([configured]);
@@ -613,7 +647,7 @@ describe("ImmutableProviderRegistrySnapshot", () => {
     expect(() => build(snapshot([configured, duplicate]))).toThrow();
   });
 
-  it("rejects defaults that do not resolve to one enabled verified configured model", () => {
+  it("rejects defaults that do not resolve to one enabled exact model candidate", () => {
     const configured = model();
     const safe = snapshot([configured]);
     const missing = {
@@ -628,18 +662,9 @@ describe("ImmutableProviderRegistrySnapshot", () => {
       ...safe,
       profiles: safe.profiles.map((profile) => ({ ...profile, enabled: false })),
     } as ProviderConfigSnapshot;
-    const unverified = {
-      ...safe,
-      profiles: safe.profiles.map((profile) => ({
-        ...profile,
-        models: profile.models.map((entry) => ({ ...entry, verified: false })),
-      })),
-    } as ProviderConfigSnapshot;
-
     expect(() => build(missing)).toThrow();
     expect(() => build(mismatchedProvider)).toThrow();
     expect(() => build({ ...disabled, defaults: { text: selection(configured) } })).toThrow();
-    expect(() => build({ ...unverified, defaults: { text: selection(configured) } })).toThrow();
   });
 
   it("does not resolve a disabled profile", () => {

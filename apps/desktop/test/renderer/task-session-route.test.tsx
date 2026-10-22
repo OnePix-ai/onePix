@@ -268,7 +268,7 @@ describe("TaskSessionRoute", () => {
     await waitFor(()=>expect(start).toHaveProperty("disabled",false));
     vi.mocked(h.api.taskSession.update).mockRejectedValueOnce(Error("save failed"));
     await user.click(document.querySelector<HTMLButtonElement>(".agent-skill-tags button")!);
-    await waitFor(()=>expect(screen.getByText("Brand tone · 2")).toBeDefined());
+    await waitFor(()=>expect(screen.getByText("Brand tone", { selector: ".agent-skill-tag > span" })).toBeDefined());
     await user.click(start);await waitFor(()=>expect(h.send).toHaveBeenCalledTimes(1));
     expect(original.agent_composition.context_documents).toEqual([{document_id:"old-file",display_label:"old.md"}]);
   });
@@ -1081,6 +1081,8 @@ function availableAgentApi(): OnePixApi["agent"] {
         capability_catalog: [{
           alias: "Studio",
           capabilities: ["text"],
+          planning_capability: "supported",
+          supports_structured_json: true,
           model_display_name: "Planning model",
           model_id: "planning-model",
           profile_id: profileId,

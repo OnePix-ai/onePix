@@ -6,7 +6,7 @@ import type { OnePixApi } from "../../src/preload/api.js";
 import {SettingsProvider} from "../../src/renderer/src/settings/SettingsProvider.js";
 import { AgentTaskConversation } from "../../src/renderer/src/features/tasks/AgentTaskConversation.js";
 const profileId=`provider_profile_${"a".repeat(26)}`;
-vi.mock("../../src/renderer/src/hooks/useAgentSession.js", () => ({useAgentSession: () => ({availability:{available:true,capability_catalog:[{alias:"Studio",capabilities:["text"],model_display_name:"Planning",model_id:"planning-model",profile_id:`provider_profile_${"a".repeat(26)}`,provider_display_name:"Studio",provider_id:"studio"}],capability_defaults:{},planning_default:{model_id:"planning-model",profile_id:`provider_profile_${"a".repeat(26)}`,provider_id:"studio"}}})}));
+vi.mock("../../src/renderer/src/hooks/useAgentSession.js", () => ({useAgentSession: () => ({availability:{available:true,capability_catalog:[{alias:"Studio",capabilities:["text"],planning_capability:"supported",supports_structured_json:true,model_display_name:"Planning",model_id:"planning-model",profile_id:`provider_profile_${"a".repeat(26)}`,provider_display_name:"Studio",provider_id:"studio"}],capability_defaults:{},planning_default:{model_id:"planning-model",profile_id:`provider_profile_${"a".repeat(26)}`,provider_id:"studio"}}})}));
 vi.mock("../../src/renderer/src/features/tasks/TaskSourceControls.js", () => ({TaskSourceControls: () => null}));
 vi.mock("../../src/renderer/src/features/tasks/CreationWork.js", () => ({CreationWork:()=>null}));
 vi.mock("../../src/renderer/src/localization/LocaleProvider.js", async () => {

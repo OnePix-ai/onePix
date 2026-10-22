@@ -11,6 +11,7 @@ import { useEffect, useRef, useState } from "react";
 import { useI18n } from "../../localization/LocaleProvider.js";
 import { CREDENTIAL_MASK } from "./credential-mask.js";
 import type { MessageKey } from "../../localization/core.js";
+import { ProviderModelCapabilityControl } from "./ProviderModelCapabilityControl.js";
 import { ProviderEditableFields } from "./ProviderEditableFields.js";
 import {
   canonicalProviderAlias,
@@ -220,7 +221,10 @@ export function ProviderProfileCard({
     profile.profile_id,
   );
   const aliasValid = canonicalAlias !== undefined && !aliasConflict;
-  const fieldsValid = template === undefined || providerFieldsValid(template, values);
+  const fieldsValid = profileEditorTemplate === undefined ||
+    providerFieldsValid(profileEditorTemplate, values);
+  const fixedOriginLabelId = `${profile.profile_id}-origin-label`;
+  const fixedOriginHintId = `${profile.profile_id}-origin-hint`;
   const klingCredentialError = status?.kind === "error" &&
     status.message === "providers.error.klingKeys";
   const klingCredentialErrorId = `${profile.profile_id}-kling-credential-error`;
@@ -252,10 +256,10 @@ export function ProviderProfileCard({
 
   const save = async (): Promise<void> => {
     if (!aliasValid || !fieldsValid || busy || canonicalAlias === undefined) {
-      const invalidField = template?.editable_fields.find((field) => {
+      const invalidField = profileEditorTemplate?.editable_fields.find((field) => {
         const selected = values[field.name];
         return selected === undefined ||
-          !providerFieldsValid({ ...template, editable_fields: [field] }, {
+          !providerFieldsValid({ ...profileEditorTemplate, editable_fields: [field] }, {
             [field.name]: selected,
           });
       });
@@ -435,6 +439,43 @@ export function ProviderProfileCard({
       } catch {
         if (mounted.current && isOperationCurrent(token)) {
           setStatus({ kind: "error", message: "providers.refreshFailed" });
+        }
+      }
+    });
+  };
+
+  const verifyPlanning = async (modelId: string): Promise<void> => {
+    if (busy || !profile.enabled || lacksRequiredCredential(profile, credentialConfigured)) return;
+    await run("test", "providers.verifyingPlanning", async (token) => {
+      try {
+        const result = await api.providers.probeModelCapabilities({
+          schema_version: 1,
+          profile_id: profile.profile_id,
+          model_id: modelId,
+          authorization: { max_calls: 1, allow_unknown_cost: true },
+        });
+        if (!mounted.current || !isOperationCurrent(token)) return;
+        if (result.profile_id !== profile.profile_id || result.model_id !== modelId) throw new Error();
+        if (result.observation.state !== "unknown") {
+          const settings = await api.providers.settings();
+          if (!mounted.current || !isOperationCurrent(token)) return;
+          const updated = settings.profiles.find((entry) => entry.profile_id === profile.profile_id);
+          if (updated === undefined) throw new Error();
+          onChanged(updated, token);
+        }
+        setStatus({
+          kind: result.observation.state === "supported" ? "success" : "error",
+          message: result.observation.state === "supported"
+            ? "providers.planningSupported"
+            : result.observation.state === "unsupported"
+              ? "providers.planningUnsupported"
+              : result.observation.reason === "protocol-unavailable"
+                ? "providers.capabilityProtocolUnavailable"
+                : "providers.capabilityInconclusive",
+        });
+      } catch {
+        if (mounted.current && isOperationCurrent(token)) {
+          setStatus({ kind: "error", message: "providers.capabilityProbeFailed" });
         }
       }
     });
@@ -630,13 +671,16 @@ export function ProviderProfileCard({
               </label>
             ) : hasEditable(template, "origin", "origin") ? null : (
               <label className="field-label provider-origin-label">
-                <span>{t("providers.baseUrl")}</span>
+                <span id={fixedOriginLabelId}>{t("providers.baseUrl")}</span>
                 <input
+                  aria-describedby={fixedOriginHintId}
+                  aria-labelledby={fixedOriginLabelId}
                   autoComplete="url"
                   readOnly
                   type="url"
                   value={profile.endpoint.origin}
                 />
+                <small id={fixedOriginHintId}>{t("providers.fixedOriginHint")}</small>
               </label>
             )}
             {profileEditorTemplate === undefined ? null : (
@@ -660,6 +704,13 @@ export function ProviderProfileCard({
                 ))}</ul>}
               </div>
             )}
+            {template?.invocation_scopes.includes("agent-interactive") ? (
+              <ProviderModelCapabilityControl
+                disabled={busy || !profile.enabled || lacksRequiredCredential(profile, credentialConfigured)}
+                models={availableModels}
+                onVerify={(modelId) => void verifyPlanning(modelId)}
+              />
+            ) : null}
             {hasEditable(template, "integer", "total_timeout_ms") ? null : (
               <label className="field-label">
                 <span>{t("providers.timeout")}</span>

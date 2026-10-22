@@ -596,6 +596,7 @@ describe("ipcContract", () => {
       providerGlobalModelSettingsSet: "provider:global-model-settings-set",
       providerI2vCatalog: "provider:i2v-catalog",
       providerList: "provider:list",
+      providerModelCapabilityProbe: "provider:model-capability-probe",
       providerModelRefresh: "provider:model-refresh",
       providerRemove: "provider:remove",
       providerSetDefault: "provider:set-default",

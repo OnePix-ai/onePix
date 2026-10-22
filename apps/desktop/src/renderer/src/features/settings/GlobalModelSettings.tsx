@@ -76,7 +76,9 @@ function ModelSelect({
         {[...choicesByAlias(choices)].map(([alias, group]) => (
           <optgroup key={alias} label={alias}>
             {group.map((choice) => (
-              <option key={choice.key} value={choice.key}>{choice.label}</option>
+              <option key={choice.key} value={choice.key}>{choice.label}{choice.planning_capability === undefined || choice.planning_capability === "supported" ? "" : ` · ${t(choice.planning_capability === "unsupported"
+                  ? "providers.globalModels.planningUnsupported"
+                  : "providers.globalModels.pendingVerification")}`}</option>
             ))}
           </optgroup>
         ))}

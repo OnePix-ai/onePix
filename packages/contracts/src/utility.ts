@@ -1,3 +1,8 @@
+import {
+  providerModelCapabilityProbeRequestV1Schema,
+  providerModelCapabilityProbeResultV1Schema,
+  type ProviderModelCapabilityProbeResultV1,
+} from "./provider-model-capabilities.js";
 import { z } from "zod";
 import { taskResourceUtilityCommandSchema,taskResourceUtilityEventSchema } from "./task-resources.js";
 import {
@@ -321,6 +326,15 @@ export const utilityCommandSchema = z.discriminatedUnion("type", [
       type: z.literal("provider.test"),
     })
     .strict(),
+  z.object({
+    ...providerUtilityEnvelope,
+    ...providerModelCapabilityProbeRequestV1Schema.shape,
+    type: z.literal("provider.model-capability-probe"),
+  }).strict(),
+  z.object({
+    ...providerUtilityEnvelope,
+    type: z.literal("provider.model-capability-probe-cancel"),
+  }).strict(),
   z.object({
     ...providerUtilityEnvelope,
     profile_id: providerProfileIdSchema,
@@ -730,6 +744,11 @@ export const utilityEventSchema = z.discriminatedUnion("type", [
   }).strict(),
   z.object({
     ...providerUtilityEnvelope,
+    ...providerModelCapabilityProbeResultV1Schema.shape,
+    type: z.literal("provider.model-capabilities-probed"),
+  }).strict(),
+  z.object({
+    ...providerUtilityEnvelope,
     models: z.array(modelDescriptorSchema).min(1).max(10_000),
     profile_id: providerProfileIdSchema,
     stale: z.literal(false),
@@ -863,6 +882,11 @@ export interface ProviderUtilityControl {
     profile_id: ProviderProfileId,
     signal: AbortSignal,
   ): Promise<ProviderConnectionTestResult>;
+  probeModelCapabilities?(
+    profile_id: ProviderProfileId,
+    model_id: string,
+    signal: AbortSignal,
+  ): Promise<ProviderModelCapabilityProbeResultV1>;
   refreshModels(
     profile_id: ProviderProfileId,
     signal: AbortSignal,

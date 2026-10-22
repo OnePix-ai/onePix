@@ -3,6 +3,7 @@ import {
   createProfileFromTemplate,
   createProviderConfigSnapshot,
   listTokenPlanReviewedModelDescriptors,
+  modelCapabilityFingerprint,
   providerTemplateById,
 } from "@onepix/provider-adapters";
 import type { ProviderProfileId } from "@onepix/model-ports";
@@ -31,13 +32,24 @@ function enabledProfile(profile_id: ProviderProfileId, alias: string) {
 }
 
 describe("projectRendererCapabilityCatalog", () => {
-  it("projects structured JSON support from the exact model descriptor",()=>{
-    const original=enabledProfile(PROFILE_A,"JSON capability");
-    const base=original.models[0]!;
-    const snapshot=createProviderConfigSnapshot({schema_version:6,revision:1,defaults:{},agent_defaults:{},profiles:[{...original,models:[{...base,model_id:"text-only",output_modalities:["text"]},{...base,model_id:"structured",output_modalities:["text","json"]}]}]});
-    const catalog=projectRendererCapabilityCatalog(snapshot,[]);
-    expect(catalog.entries.find(entry=>entry.model_id==="text-only")).toMatchObject({supports_structured_json:false});
-    expect(catalog.entries.find(entry=>entry.model_id==="structured")).toMatchObject({supports_structured_json:true});
+  it("projects structured support only from evidence bound to the exact execution configuration", () => {
+    const original = enabledProfile(PROFILE_A, "JSON capability");
+    const base = original.models[0]!;
+    const provenModel = { ...base, model_id: "arbitrary-supported", output_modalities: ["text" as const] };
+    const proof = { schema_version: 1 as const, feature: "json_object" as const, state: "supported" as const, source: "probe" as const,
+      execution_fingerprint: modelCapabilityFingerprint(original, provenModel), observed_at: "2026-10-22T00:00:00.000Z", reason: "verified-json-object" as const };
+    const profile = { ...original, models: [
+      { ...base, model_id: "text-only", output_modalities: ["text" as const] },
+      { ...base, model_id: "json-hint", output_modalities: ["text" as const, "json" as const] },
+      { ...provenModel, capability_observations: [proof] },
+    ] };
+    const snapshot = createProviderConfigSnapshot({ schema_version: 6, revision: 1, defaults: {}, agent_defaults: {}, profiles: [profile] });
+    const catalog = projectRendererCapabilityCatalog(snapshot, []);
+    expect(catalog.entries.find(entry => entry.model_id === "text-only")).toMatchObject({ planning_capability: "unknown", supports_structured_json: false });
+    expect(catalog.entries.find(entry => entry.model_id === "json-hint")).toMatchObject({ planning_capability: "unknown", supports_structured_json: false });
+    expect(catalog.entries.find(entry => entry.model_id === "arbitrary-supported")).toMatchObject({ planning_capability: "supported", supports_structured_json: true });
+    const changed = createProviderConfigSnapshot({ schema_version: 6, revision: 2, defaults: {}, agent_defaults: {}, profiles: [{ ...profile, credential_ref: `credential_${"c".repeat(26)}` }] });
+    expect(projectRendererCapabilityCatalog(changed, []).entries.find(entry => entry.model_id === "arbitrary-supported")).toMatchObject({ planning_capability: "unknown", supports_structured_json: false });
   });
 
   it("keeps reviewed offline capabilities exact and renderer-safe", () => {
@@ -123,7 +135,8 @@ describe("projectRendererCapabilityCatalog", () => {
       enabled: true,
       model_display_name: "ollama-e2e-model",
       model_id: "ollama-e2e-model",
-      supports_structured_json: true,
+      supports_structured_json: false,
+      planning_capability: "unknown",
       profile_id: PROFILE_A,
       provider_display_name: "Ollama",
       provider_id: "ollama",
@@ -213,7 +226,8 @@ describe("projectRendererCapabilityCatalog", () => {
         enabled: true,
         model_display_name: "gpt-4.1-mini",
         model_id: "gpt-4.1-mini",
-        supports_structured_json: true,
+        supports_structured_json: false,
+        planning_capability: "unknown",
         profile_id: PROFILE_A,
         provider_display_name: "OpenAI-compatible Text",
         provider_id: "openai-compatible",
@@ -224,7 +238,8 @@ describe("projectRendererCapabilityCatalog", () => {
         enabled: true,
         model_display_name: "gpt-4.1-mini",
         model_id: "gpt-4.1-mini",
-        supports_structured_json: true,
+        supports_structured_json: false,
+        planning_capability: "unknown",
         profile_id: PROFILE_B,
         provider_display_name: "OpenAI-compatible Text",
         provider_id: "openai-compatible",

@@ -1,3 +1,4 @@
+import { resolveModelCapability } from "../capabilities/evidence.js";
 import {
   managedTextGenerationRequestSchema,
   ProviderOperationError,
@@ -117,7 +118,8 @@ export class TokenPlanManagedTextAdapter implements ManagedTextGenerationPort {
         this.#profile.credential_ref === undefined ||
         request.selection.profile_id !== this.#profile.profile_id ||
         request.selection.provider_id !== this.#profile.provider_id ||
-        request.selection.model_id !== this.#model.model_id
+        request.selection.model_id !== this.#model.model_id ||
+        (request.response_format === "json" && resolveModelCapability(this.#profile, this.#model, "json_object") !== "supported")
       ) throw invalidAdapter();
       encodeAlibabaResponsesRequest(this.#model, request);
     } catch {

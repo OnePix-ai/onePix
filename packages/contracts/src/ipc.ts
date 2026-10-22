@@ -1,3 +1,7 @@
+import {
+  providerModelCapabilityProbeRequestV1Schema,
+  providerModelCapabilityProbeResultV1Schema,
+} from "./provider-model-capabilities.js";
 import { workspaceGrantGetSchema, workspaceGrantUpdateSchema, workspaceGrantViewSchema, workspaceFilesChangedSchema } from "./workspace-ui.js";
 import { settingsResourceRequestSchema } from "./settings-resources.js";
 import { taskResourceListSchema,taskResourceResolveSchema,taskResourceReadSchema,taskResourceImportSchema,taskResourceResultSchema } from "./task-resources.js";
@@ -27,6 +31,7 @@ import {
   providerExecutionLimitsSchema,
   providerIdSchema,
   modelDescriptorSchema,
+  modelCapabilityStateSchema,
   modelIdSchema,
   providerEditableFieldNameSchema,
   providerManagedToolsSchema,
@@ -175,6 +180,7 @@ export const ipcChannels = {
   providerGlobalModelSettingsSet: "provider:global-model-settings-set",
   providerI2vCatalog: "provider:i2v-catalog",
   providerList: "provider:list",
+  providerModelCapabilityProbe: "provider:model-capability-probe",
   providerModelRefresh: "provider:model-refresh",
   providerVoiceList: "provider:voice-list",
   providerVoiceRefresh: "provider:voice-refresh",
@@ -458,6 +464,9 @@ function refineRendererProviderProfile(
 
 export const rendererProviderProfileSchema = z.object({
   ...providerProfileFields,
+  models: z.array(modelDescriptorSchema.extend({
+    planning_capability: modelCapabilityStateSchema.optional(),
+  })).min(1),
   agent_default: z.object({
     managed_tools: providerManagedToolsSchema.optional(),
     model_id: modelIdSchema,
@@ -646,6 +655,7 @@ const rendererSpeechSpeedSchema = z.object({
   }
 });
 export const rendererCapabilityCatalogEntrySchema = z.object({
+  planning_capability: modelCapabilityStateSchema.optional(),
   supports_structured_json: z.boolean().optional(),
   alias: providerAliasSchema,
   capability: providerCapabilitySchema,
@@ -1225,6 +1235,10 @@ const coreIpcContract = {
         profiles: z.array(rendererProviderProfileSchema),
       }).strict(),
     ),
+  },
+  [ipcChannels.providerModelCapabilityProbe]: {
+    request: providerModelCapabilityProbeRequestV1Schema,
+    response: responseSchema(providerModelCapabilityProbeResultV1Schema),
   },
   [ipcChannels.providerModelRefresh]: {
     request: providerProfileIdRequestSchema,

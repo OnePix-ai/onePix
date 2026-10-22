@@ -1,7 +1,7 @@
 import {taskResourceApi} from "./task-resource-fixtures.js";
 // @vitest-environment happy-dom
 
-import { cleanup, render, screen, waitFor, within } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { StrictMode } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -230,6 +230,19 @@ const PROVIDER_TEMPLATES: readonly RendererProviderTemplate[] = [
   ]),
   ...PROFILES.slice(2).map((candidate) => providerTemplate(candidate)),
 ];
+
+function rendererTemplateDefaults(template: RendererProviderTemplate) {
+  return {
+    ...template.profile_defaults,
+    models: template.profile_defaults.models.map((model) => ({
+      ...model,
+      capabilities: [...model.capabilities],
+      input_modalities: [...model.input_modalities],
+      output_modalities: [...model.output_modalities],
+    })),
+    result_origins: [...template.profile_defaults.result_origins],
+  };
+}
 
 const TOKEN_PLAN_TEMPLATE = providerTemplateById(
   "aliyun-token-plan-personal",
@@ -522,6 +535,7 @@ function harness(
           global_model_settings: storedGlobalModelSettings,
           profiles: storedProfiles,
         }),
+        probeModelCapabilities: async () => { throw new Error("No probe in fixture"); },
         refreshModels,
         refreshVoices,
         remove,
@@ -664,6 +678,7 @@ describe("ProviderSettings Token Plan Personal", () => {
     expect(fixture.create).toHaveBeenCalledWith({
       alias: "Alibaba Cloud Model Studio Token Plan Personal",
       limits: {
+        concurrency: 2,
         first_byte_timeout_ms: 120_000,
         idle_timeout_ms: 120_000,
         total_timeout_ms: 180_000,
@@ -710,9 +725,9 @@ describe("ProviderSettings Token Plan Personal", () => {
     const tokenPlanGroup = planning.querySelector('optgroup[label="My Token Plan"]');
     expect(tokenPlanGroup).not.toBeNull();
     const qwen38 = within(tokenPlanGroup as HTMLOptGroupElement).getByRole("option", {
-      name: "qwen3.8-max",
+      name: "qwen3.8-max · Pending verification",
     }) as HTMLOptionElement;
-    expect(qwen38.textContent).toBe("qwen3.8-max");
+    expect(qwen38.textContent).toBe("qwen3.8-max · Pending verification");
     await userEvent.selectOptions(planning, qwen38.value);
     let harnessTools = await screen.findByRole("group", {
       name: "Provider-managed Harness tools",
@@ -804,7 +819,7 @@ describe("ProviderSettings Token Plan Personal", () => {
 
     const planning = await screen.findByLabelText("Agent planning model");
     expect((planning as HTMLSelectElement).selectedOptions[0]?.textContent)
-      .toBe("qwen3.8-max");
+      .toBe("qwen3.8-max · Pending verification");
     expect((screen.getByLabelText("Text model") as HTMLSelectElement)
       .selectedOptions[0]?.textContent).toBe("deepseek-v4-flash-0731");
     const tools = screen.getByRole("group", { name: "Provider-managed Harness tools" });
@@ -1508,6 +1523,151 @@ describe("ProviderSettings aliased profiles", () => {
     );
     expect(screen.getByRole("button", { name: "Create provider" }))
       .toHaveProperty("disabled", false);
+  });
+
+  it("edits saved built-in limits and retains them when settings reopen", async () => {
+    const template = providerTemplateById("openai-compatible") as RendererProviderTemplate;
+    const saved = profile({
+      ...rendererTemplateDefaults(template),
+      display_name: template.display_name,
+      profile_id: PROFILE_ID,
+      provider_id: template.provider_id,
+      template_id: template.template_id,
+    });
+    const fixture = harness([saved], [template]);
+    const view = render(<ProviderSettings api={fixture.api} onWorkflowCatalogChanged={vi.fn()} />);
+
+    await userEvent.click(await screen.findByRole("button", { name: template.display_name }));
+    expect(screen.getByLabelText("Concurrency")).toHaveProperty("readOnly", false);
+    expect(screen.getByLabelText("Timeout (ms)")).toHaveProperty("readOnly", false);
+    await userEvent.clear(screen.getByLabelText("Concurrency"));
+    await userEvent.type(screen.getByLabelText("Concurrency"), "4");
+    await userEvent.clear(screen.getByLabelText("Timeout (ms)"));
+    await userEvent.type(screen.getByLabelText("Timeout (ms)"), "90000");
+    await userEvent.click(screen.getByRole("button", { name: "Save Provider" }));
+    await screen.findByText("Provider saved");
+    expect(fixture.update).toHaveBeenCalledWith(expect.objectContaining({
+      limits: { concurrency: 4, total_timeout_ms: 90_000 },
+      profile_id: PROFILE_ID,
+    }));
+
+    view.unmount();
+    render(<ProviderSettings api={fixture.api} onWorkflowCatalogChanged={vi.fn()} />);
+    await userEvent.click(await screen.findByRole("button", { name: template.display_name }));
+    expect(screen.getByLabelText("Concurrency")).toHaveProperty("value", "4");
+    expect(screen.getByLabelText("Timeout (ms)")).toHaveProperty("value", "90000");
+  });
+
+  it("saves unrelated fields while the refreshable built-in model placeholder is hidden", async () => {
+    const template = providerTemplateById("openai") as RendererProviderTemplate;
+    const saved = profile({
+      ...rendererTemplateDefaults(template),
+      credential_configured: true,
+      display_name: template.display_name,
+      profile_id: PROFILE_ID,
+      provider_id: template.provider_id,
+      template_id: template.template_id,
+    });
+    const fixture = harness([saved], [template]);
+    render(<ProviderSettings api={fixture.api} onWorkflowCatalogChanged={vi.fn()} />);
+
+    await userEvent.click(await screen.findByRole("button", { name: "OpenAI" }));
+    expect(screen.queryByLabelText("Model ID")).toBeNull();
+    await userEvent.clear(screen.getByLabelText("Alias"));
+    await userEvent.type(screen.getByLabelText("Alias"), "Primary account");
+    const save = screen.getByRole("button", { name: "Save Provider" });
+    expect(save).toHaveProperty("disabled", false);
+    await userEvent.click(save);
+    await screen.findByText("Provider saved");
+    expect(fixture.update).toHaveBeenCalledWith(expect.objectContaining({
+      alias: "Primary account",
+      profile_id: PROFILE_ID,
+    }));
+    expect(fixture.update.mock.calls[0]![0]).not.toHaveProperty("model_ids");
+    expect(fixture.refreshModels).not.toHaveBeenCalled();
+    expect(fixture.test).not.toHaveBeenCalled();
+  });
+
+  it("reports the invalid visible field instead of a hidden model placeholder", async () => {
+    const canonical = providerTemplateById("azure-openai") as RendererProviderTemplate;
+    const template = {
+      ...canonical,
+      editable_fields: [
+        ...canonical.editable_fields.filter((field) => field.kind === "model-id"),
+        ...canonical.editable_fields.filter((field) => field.kind !== "model-id"),
+      ],
+    };
+    const saved = profile({
+      ...rendererTemplateDefaults(template),
+      endpoint: { kind: "https", origin: "https://northwind.openai.azure.com", proxy: null },
+      display_name: template.display_name,
+      profile_id: PROFILE_ID,
+      provider_id: template.provider_id,
+      template_id: template.template_id,
+    });
+    const fixture = harness([saved], [template]);
+    render(<ProviderSettings api={fixture.api} onWorkflowCatalogChanged={vi.fn()} />);
+    await userEvent.click(await screen.findByRole("button", { name: "Azure OpenAI" }));
+    await userEvent.clear(screen.getByLabelText("Base URL"));
+    await userEvent.type(screen.getByLabelText("Base URL"), "https://evil.example");
+    fireEvent.submit(screen.getByRole("button", { name: "Save Provider" }).closest("form")!);
+    expect(await screen.findByRole("alert")).toHaveProperty(
+      "textContent", "Enter an exact HTTPS origin.",
+    );
+    expect(fixture.update).not.toHaveBeenCalled();
+  });
+
+  it("explains fixed official origins while keeping saved compatible URLs editable", async () => {
+    const fixedTemplate = providerTemplateById("openai") as RendererProviderTemplate;
+    const fixed = profile({
+      ...rendererTemplateDefaults(fixedTemplate),
+      display_name: fixedTemplate.display_name,
+      profile_id: `${PROFILE_ID.slice(0, -1)}9`,
+      provider_id: fixedTemplate.provider_id,
+      template_id: fixedTemplate.template_id,
+    });
+    const fixture = harness([fixed, PROFILES[0]!], [fixedTemplate, PROVIDER_TEMPLATES[0]!]);
+    render(<ProviderSettings api={fixture.api} onWorkflowCatalogChanged={vi.fn()} />);
+    await userEvent.click(await screen.findByRole("button", { name: "OpenAI" }));
+    const fixedOrigin = screen.getByLabelText("Base URL");
+    expect(fixedOrigin).toHaveProperty("readOnly", true);
+    const hintId = fixedOrigin.getAttribute("aria-describedby");
+    expect(hintId).not.toBeNull();
+    expect(document.getElementById(hintId!)?.textContent).toBe(
+      "This provider uses a fixed official Base URL.",
+    );
+    await userEvent.click(screen.getByRole("button", { name: "OpenAI-compatible Text" }));
+    expect(screen.getByLabelText("Base URL")).toHaveProperty("readOnly", false);
+    await userEvent.clear(screen.getByLabelText("Base URL"));
+    await userEvent.type(screen.getByLabelText("Base URL"), "https://custom.example");
+    await userEvent.click(screen.getByRole("button", { name: "Save Provider" }));
+    await screen.findByText("Provider saved");
+    expect(fixture.update).toHaveBeenCalledWith(expect.objectContaining({
+      endpoint: { origin: "https://custom.example" },
+      profile_id: PROFILE_ID,
+    }));
+  });
+
+  it.each(["0", "65", "1.5"])("rejects typed saved concurrency %s outside the built-in bounds", async (value) => {
+    const template = providerTemplateById("openai-compatible") as RendererProviderTemplate;
+    const fixture = harness([PROFILES[0]!], [template]);
+    render(<ProviderSettings api={fixture.api} onWorkflowCatalogChanged={vi.fn()} />);
+    await userEvent.click(await screen.findByRole("button", { name: template.display_name }));
+    await userEvent.clear(screen.getByLabelText("Concurrency"));
+    await userEvent.type(screen.getByLabelText("Concurrency"), value);
+    expect(screen.getByRole("button", { name: "Save Provider" })).toHaveProperty("disabled", true);
+    expect(fixture.update).not.toHaveBeenCalled();
+  });
+
+  it.each(["29999", "600001", "30000.5"])("rejects typed saved total timeout %s outside the built-in bounds", async (value) => {
+    const template = providerTemplateById("openai-compatible") as RendererProviderTemplate;
+    const fixture = harness([PROFILES[0]!], [template]);
+    render(<ProviderSettings api={fixture.api} onWorkflowCatalogChanged={vi.fn()} />);
+    await userEvent.click(await screen.findByRole("button", { name: template.display_name }));
+    await userEvent.clear(screen.getByLabelText("Timeout (ms)"));
+    await userEvent.type(screen.getByLabelText("Timeout (ms)"), value);
+    expect(screen.getByRole("button", { name: "Save Provider" })).toHaveProperty("disabled", true);
+    expect(fixture.update).not.toHaveBeenCalled();
   });
 
   it("creates template-declared integer config and limit fields as numbers", async () => {

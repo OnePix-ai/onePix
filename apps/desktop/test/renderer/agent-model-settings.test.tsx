@@ -19,6 +19,8 @@ const PROFILE_ID = "provider_profile_01j00000000000000000000000";
 const catalog: AgentCapabilityCatalogV1 = [{
   alias: "  Studio  ",
   capabilities: ["text"],
+  planning_capability: "supported",
+  supports_structured_json: true,
   model_display_name: "Planning model",
   model_id: "planning-model",
   profile_id: PROFILE_ID,
@@ -78,11 +80,13 @@ describe("Agent model settings options", () => {
     }]);
   });
 
-  it("excludes models that explicitly lack structured JSON from planning and text execution",()=>{
-    const unsupported={...catalog[0]!,supports_structured_json:false};
-    expect(buildAgentModelOptionGroups([unsupported],"text",true)).toEqual([]);
-    expect(buildAgentModelOptionGroups([unsupported],"text")).toEqual([]);
-    expect(isAgentModelSelectionAvailable([unsupported],{model_id:unsupported.model_id,profile_id:unsupported.profile_id,provider_id:unsupported.provider_id},"text",true)).toBe(false);
+  it("retains pending planning candidates and ordinary text without allowing pending planning execution", () => {
+    const pending = { ...catalog[0]!, planning_capability: "unknown" as const, supports_structured_json: false };
+    const selection = { model_id: pending.model_id, profile_id: pending.profile_id, provider_id: pending.provider_id };
+    expect(buildAgentModelOptionGroups([pending], "text", true)[0]?.options[0]?.selection).toEqual(selection);
+    expect(buildAgentModelOptionGroups([pending], "text")[0]?.options[0]?.selection).toEqual(selection);
+    expect(isAgentModelSelectionAvailable([pending], selection, "text", true)).toBe(false);
+    expect(isAgentModelSelectionAvailable([pending], selection, "text")).toBe(true);
   });
 
   it("round-trips only exact strict model identity values", () => {
@@ -103,16 +107,16 @@ describe("Agent model settings options", () => {
 });
 
 describe("AgentModelSettings", () => {
-  it("requires an explicit compatible choice for an incompatible inherited text model",()=>{
+  it("accepts an inherited plain text model independently of planning JSON readiness",()=>{
     const unsupported={...catalog[0]!,model_id:"text-only",supports_structured_json:false};
     const availability=agentAvailabilitySchema.parse({available:true,capability_catalog:[unsupported,...catalog],capability_defaults:{text:{model_id:unsupported.model_id,profile_id:unsupported.profile_id,provider_id:unsupported.provider_id}},planning_default:{model_id:catalog[0]!.model_id,profile_id:catalog[0]!.profile_id,provider_id:catalog[0]!.provider_id}});
     if(!availability.available)throw Error("Expected fixture availability");
-    expect(areAgentModelSelectionsValid(availability,undefined)).toBe(false);
+    expect(areAgentModelSelectionsValid(availability,undefined)).toBe(true);
     expect(areAgentModelSelectionsValid(availability,{schema_version:2,execution:{text:null}})).toBe(true);
   });
 
-  it("shows an incompatible planning default as unavailable so Automatic can be explicitly selected",async()=>{
-    const unsupported={...catalog[0]!,model_id:"auto",model_display_name:"auto",supports_structured_json:false};
+  it("retains an unsupported planning default by name so Automatic can be explicitly selected",async()=>{
+    const unsupported={...catalog[0]!,model_id:"auto",model_display_name:"auto",planning_capability:"unsupported",supports_structured_json:false};
     const changed=vi.fn();
     render(<AgentModelSettings availability={agentAvailabilitySchema.parse({available:true,capability_catalog:[unsupported,...catalog],capability_defaults:{},planning_default:{model_id:"auto",profile_id:unsupported.profile_id,provider_id:unsupported.provider_id}}) as Extract<import("@onepix/contracts").AgentAvailabilityV1,{available:true}>} onChange={changed}/>);
     await userEvent.click(screen.getByRole("button",{name:"Model settings"}));
@@ -121,6 +125,24 @@ describe("AgentModelSettings", () => {
     expect(planning.getAttribute("aria-invalid")).toBe("true");
     await userEvent.selectOptions(planning,"__automatic__");
     expect(changed).toHaveBeenLastCalledWith({schema_version:2,planning:null});
+  });
+
+  it("retains the pending planning default by name in its summary and selectable option while blocking task start", async () => {
+    const pending = { ...catalog[0]!, planning_capability: "unknown", supports_structured_json: false };
+    const defaultSelection = { model_id: pending.model_id, profile_id: pending.profile_id, provider_id: pending.provider_id };
+    const availability = agentAvailabilitySchema.parse({ available: true, capability_catalog: [pending], capability_defaults: {}, planning_default: defaultSelection });
+    if (!availability.available) throw Error("Expected fixture availability");
+    expect(areAgentModelSelectionsValid(availability, undefined)).toBe(false);
+    const onChange = vi.fn();
+    const view = render(<AgentModelSettings availability={availability} onChange={onChange} />);
+    expect(view.container.querySelector(".agent-model-settings__chips")?.textContent).toContain("Planning · Planning model · Pending verification");
+    await userEvent.click(screen.getByRole("button", { name: "Model settings" }));
+    const planning = screen.getByRole("combobox", { name: /^Planning/ });
+    expect(planning).toHaveProperty("value", encodeAgentModelSelection(defaultSelection));
+    expect(within(planning).getByRole("option", { name: "Planning model · Pending verification" })).toHaveProperty("disabled", false);
+    expect(planning.getAttribute("aria-invalid")).toBe("true");
+    expect(screen.getByText("Verify this model in Settings → Model providers before planning.")).toBeDefined();
+    expect(onChange).not.toHaveBeenCalled();
   });
 
   it("uses a task-style collapsed summary and selects defaults on real grouped options", async () => {

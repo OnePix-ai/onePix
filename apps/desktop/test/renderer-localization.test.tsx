@@ -138,6 +138,7 @@ function localizedApi(settings: OnePixApi["settings"] = {
     },
 
     providers: {
+      probeModelCapabilities: async () => { throw new Error("No probe in fixture"); },
       actionTransferCatalog: async () => [],
       capabilityCatalog: async () => ({ defaults: {}, entries: [] }),
       catalog: async () => [],
@@ -240,8 +241,10 @@ describe("Renderer task localization", () => {
     expect(await screen.findByRole("heading", { name: "执行服务" })).toBeDefined();
     expect(await screen.findByText("执行服务已就绪")).toBeDefined();
 
-    await userEvent.click(within(screen.getByRole("navigation", { name: "配置" })).getByRole("button", { name: "样式" }));
-    expect(await screen.findByRole("heading", { name: "渲染样式" })).toBeDefined();
+    await userEvent.click(within(screen.getByRole("navigation", { name: "配置" })).getByRole("button", { name: "资产" }));
+    expect(await screen.findByRole("heading", { name: "资产" })).toBeDefined();
+    expect(screen.getByRole("tab", { name: "样式" }).getAttribute("aria-selected")).toBe("true");
+    expect(screen.getByRole("heading", { name: "样式" })).toBeDefined();
     expect(await screen.findByRole("list", { name: "样式目录" })).toBeDefined();
     expect(screen.getByRole("button", { name: "用于任务" })).toBeDefined();
 

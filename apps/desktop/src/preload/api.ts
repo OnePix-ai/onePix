@@ -9,6 +9,7 @@ import {
   type IpcResponse,
   type BatchActivityV1,
   type ProviderModelCatalogRefresh,
+  type ProviderModelCapabilityProbeResultV1,
   providerVoiceCatalogResultSchema,
   type ProviderVoiceCatalogResult,
   type ProjectFilePageV1,
@@ -193,6 +194,9 @@ export interface OnePixApi {
       IpcSuccessValue<typeof ipcChannels.providerList>["profiles"]
     >;
     settings(): Promise<IpcSuccessValue<typeof ipcChannels.providerList>>;
+    probeModelCapabilities(
+      request: IpcRequest<typeof ipcChannels.providerModelCapabilityProbe>,
+    ): Promise<ProviderModelCapabilityProbeResultV1>;
     refreshModels(
       profileId: IpcRequest<
         typeof ipcChannels.providerModelRefresh
@@ -843,6 +847,16 @@ export function createOnePixApi(port: IpcRendererPort): OnePixApi {
         (await invoke(ipcChannels.providerI2vCatalog, {})).capabilities,
       list: async () => (await invoke(ipcChannels.providerList, {})).profiles,
       settings: () => invoke(ipcChannels.providerList, {}),
+      probeModelCapabilities: async (
+        request: IpcRequest<typeof ipcChannels.providerModelCapabilityProbe>,
+      ) => {
+        const parsed = validateRequest(ipcChannels.providerModelCapabilityProbe, request);
+        const result = await invokeValidated(ipcChannels.providerModelCapabilityProbe, parsed);
+        if (result.profile_id !== parsed.profile_id || result.model_id !== parsed.model_id) {
+          throw invalidResponse();
+        }
+        return result;
+      },
       refreshModels: async (
         profileId: IpcRequest<
           typeof ipcChannels.providerModelRefresh

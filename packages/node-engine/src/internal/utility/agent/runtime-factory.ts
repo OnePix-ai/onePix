@@ -1,7 +1,8 @@
 import { createHash } from "node:crypto";
 import { z } from "zod";
+import { resolveModelCapability } from "@onepix/provider-adapters";
 import { verifyProviderConfigSnapshot } from "@onepix/provider-adapters/snapshot";
-import { textGenerationRequestSchema, type ProviderConfigSnapshot } from "@onepix/model-ports";
+import { isModelCapabilityCandidate, textGenerationRequestSchema, type ProviderConfigSnapshot } from "@onepix/model-ports";
 import { canonicalCreationValue, CreationSessionError } from "@onepix/application";
 
 import {
@@ -70,6 +71,7 @@ const agentExecutionModelCapabilitySet = new Set<string>(agentExecutionModelCapa
 const fixtureCapabilityCatalog = deepFreeze(agentCapabilityCatalogSchema.parse([{
   alias: "Production",
   supports_structured_json: true,
+  planning_capability: "supported",
   capabilities: ["image", "speech", "text", "video", "vision"],
   model_display_name: "fixture",
   model_id: "fixture",
@@ -80,6 +82,7 @@ const fixtureCapabilityCatalog = deepFreeze(agentCapabilityCatalogSchema.parse([
 const fixtureDriftCapabilityCatalog = deepFreeze(agentCapabilityCatalogSchema.parse([{
   alias: "Staging",
   supports_structured_json: true,
+  planning_capability: "supported",
   capabilities: ["image", "speech", "text", "video", "vision"],
   model_display_name: "fixture",
   model_id: "fixture",
@@ -525,7 +528,7 @@ export function createAgentRuntimeFactory(
     const identity = retainedIdentity(lease, resolution);
     if (!identity) return undefined;
     const selected = identity.selection;
-    const catalog=structuredExecutionCatalog(lease,capabilityCatalogFromLease(lease));
+    const catalog=capabilityCatalogFromLease(lease);
     const inputs=deepFreeze(creationExecutionInputsSchema.parse({schema_version:1,
       provider_snapshot:{id:identity.snapshot_id,digest:identity.snapshot_id.slice("provider_snapshot_".length)},
       capability_catalog:catalog,capability_defaults:capabilityDefaultsFromLease(lease,catalog)}));
@@ -606,7 +609,7 @@ export function createAgentRuntimeFactory(
       try {
         lease = options.providerHost.retainAgentCurrent();
         const capabilityCatalog = capabilityCatalogFromLease(lease);
-        if (!capabilityCatalog.some(entry => supportsStructuredPlanning(lease!, entry))) {
+        if (!capabilityCatalog.some(entry => entry.workflow === undefined && entry.capabilities.includes("text"))) {
           return { available: false, reason: "provider_unavailable" };
         }
         const planningDefault = exactCatalogSelection(
@@ -749,7 +752,7 @@ function resolvePlanningSelectionFromLease(
   );
   if (model === undefined) return undefined;
   return deepFreeze({
-    capability_catalog: structuredExecutionCatalog(lease, capabilityCatalog),
+    capability_catalog: capabilityCatalog,
     model_digest: digestSelection(
       selected.profile_id,
       selected.provider_id,
@@ -891,17 +894,10 @@ function firstAutomaticPlanningSelection(
 }
 
 function supportsStructuredPlanning(lease: ProviderRegistryLease, entry: AgentCapabilityCatalogV1[number]): boolean {
-  return entry.workflow === undefined && entry.capabilities.includes("text") && entry.supports_structured_json === true &&
+  return entry.workflow === undefined && entry.capabilities.includes("text") && entry.planning_capability === "supported" &&
     lease.snapshot.profiles.some(profile => profile.enabled && profile.profile_id === entry.profile_id &&
       profile.provider_id === entry.provider_id && profile.models.some(model => model.model_id === entry.model_id &&
-        model.provider_id === entry.provider_id && model.verified && model.capabilities.includes("text") && model.output_modalities.includes("json")));
-}
-
-function structuredExecutionCatalog(lease: ProviderRegistryLease, catalog: AgentCapabilityCatalogV1): AgentCapabilityCatalogV1 {
-  return deepFreeze(catalog.flatMap(entry => {
-    const capabilities = entry.capabilities.filter(capability => capability !== "text" || supportsStructuredPlanning(lease, entry));
-    return capabilities.length ? [{ ...entry, capabilities }] : [];
-  }));
+        model.provider_id === entry.provider_id && isModelCapabilityCandidate(model, "text") && resolveModelCapability(profile, model, "json_object") === "supported"));
 }
 
 function samePlanningSelection(
@@ -978,23 +974,31 @@ function capabilityCatalogFromLease(
     if (
       profile === undefined ||
       !profile.enabled ||
-      !model.verified ||
+      model.catalog_status === "pending" ||
+      (!model.verified && !isModelCapabilityCandidate(model, "text")) ||
       model.provider_id !== profile.provider_id ||
       !profile.models.some((candidate) =>
         candidate.model_id === model.model_id &&
         candidate.provider_id === model.provider_id &&
-        candidate.verified
+        (candidate.verified || isModelCapabilityCandidate(candidate, "text"))
       )
     ) continue;
     const capabilities = model.capabilities
       .filter((capability): capability is AgentCapability =>
-        agentExecutionModelCapabilitySet.has(capability)
+        agentExecutionModelCapabilitySet.has(capability) && isModelCapabilityCandidate(model, capability)
       )
       .sort(compareText);
     if (capabilities.length === 0) continue;
+    const pinnedModel = profile.models.find(candidate => candidate.model_id === model.model_id && candidate.provider_id === model.provider_id)!;
+    const observedState = resolveModelCapability(profile, model, "json_object");
+    const pinnedState = resolveModelCapability(profile, pinnedModel, "json_object");
+    const planningCapability = observedState === pinnedState ? observedState : "unknown";
     entries.push({
       alias: profile.alias,
-      supports_structured_json: model.output_modalities.includes("json"),
+      ...(capabilities.includes("text") ? {
+        planning_capability: planningCapability,
+        supports_structured_json: planningCapability === "supported",
+      } : {}),
       capabilities,
       ...(model.managed_tools === undefined
         ? {}

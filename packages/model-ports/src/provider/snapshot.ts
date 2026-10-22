@@ -28,7 +28,7 @@ import {
   type ProviderEndpoint,
   type ProviderExecutionLimits,
 } from "./endpoint.js";
-import { modelDescriptorSchema, type ModelDescriptor } from "./descriptor.js";
+import { isModelCapabilityCandidate, modelDescriptorSchema, type ModelDescriptor } from "./descriptor.js";
 import {
   managedToolNameSchema,
   type ManagedToolName,
@@ -548,15 +548,14 @@ function validateDefault(
       profile.enabled
       ? profile.models.filter((model) =>
         model.model_id === selection.model_id &&
-        model.verified &&
-        model.capabilities.includes(capability)
+        isModelCapabilityCandidate(model, capability)
       )
       : []
   );
   if (matchingModels.length !== 1) {
     context.addIssue({
       code: z.ZodIssueCode.custom,
-      message: `Default ${capability} selection must resolve to exactly one enabled verified model`,
+      message: `Default ${capability} selection must resolve to exactly one enabled model candidate`,
       path: [...path],
     });
   }
@@ -644,8 +643,7 @@ function refineProviderSnapshot(
         profile.provider_id === planning.provider_id
         ? profile.models.filter((model) =>
           model.model_id === planning.model_id &&
-          model.verified &&
-          model.capabilities.includes("text")
+          isModelCapabilityCandidate(model, "text")
         )
         : []
     );

@@ -679,6 +679,16 @@ describe("UtilityProviderHost", () => {
     expect(clock.timeoutCalls).toBe(0);
   });
 
+  it("rejects capability probing the pending Token Plan catalog entry without a provider call", async () => {
+    const { host, http } = hostHarness({ withTokenPlanDirectMedia: true });
+    const created = createProfileFromTemplate({ alias: "Token Plan pending", profile_id: PROFILE_ID, template_id: "aliyun-token-plan-personal" });
+    const profile = { ...created, credential_ref: "credential_01j00000000000000000000000" };
+    const candidate = createProviderConfigSnapshot({ schema_version: 6, revision: 1, defaults: {}, agent_defaults: {}, profiles: [profile] });
+    const prepared = await host.prepareSnapshot(candidate); await host.activatePrepared(prepared.prepared_id);
+    await expect(host.probeModelCapabilities(profile.profile_id, profile.models[0]!.model_id, new AbortController().signal)).rejects.toMatchObject({ code: "CONFIG_INVALID" });
+    expect(http.requests).toHaveLength(0); host.dispose();
+  });
+
   it("discovers Token Plan models for a disabled credentialed profile with one safe GET", async () => {
     const created = createProfileFromTemplate({
       alias: "Token Plan Personal",

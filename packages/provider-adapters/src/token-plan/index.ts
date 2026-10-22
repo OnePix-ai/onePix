@@ -24,7 +24,6 @@ export {
   tokenPlanModelBindingForDescriptor,
   tokenPlanPersonalTemplate,
   parseTokenPlanOpenAiModelCatalog,
-  restoreReviewedTokenPlanJsonCapability,
 } from "./catalog.js";
 export {
   tokenPlanImageParameterValidator,

@@ -5,6 +5,7 @@ import {speechConfigurationSchema,type SpeechConfiguration} from "@onepix/model-
 import type { CapabilitySelection } from "@onepix/application";
 import {
   modelDescriptorSchema,
+  isModelCapabilityCandidate,
   providerConfigSnapshotSchema,
   providerDescriptorSchema,
   providerInvocationScopeSchema,
@@ -1059,8 +1060,7 @@ function canResolveCapability(
   return (
     resolved !== undefined &&
     resolved.profile.enabled &&
-    resolved.model.verified &&
-    resolved.model.capabilities.includes(capability) &&
+    isModelCapabilityCandidate(resolved.model, capability) &&
     resolved.registeredModel.capabilities.includes(capability) &&
     resolved.registration.descriptor.capabilities.includes(capability) &&
     sameAdapter(resolved.profile.adapter, resolved.registration.descriptor.adapter) &&

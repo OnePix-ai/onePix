@@ -790,7 +790,7 @@ describe("task session Utility contracts", () => {
         stage: "conversation",
         type: "assistant.failure",
       },
-      schema_version: 2,
+      schema_version: 1,
       sequence: 1,
       task_session_id: taskSessionId,
       timestamp: ENVELOPE.timestamp,

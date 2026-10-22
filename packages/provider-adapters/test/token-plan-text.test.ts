@@ -1,3 +1,4 @@
+import { withJsonObjectEvidence } from "./fixtures/capability-evidence.js";
 import { readFile } from "node:fs/promises";
 
 import { describe, expect, it } from "vitest";
@@ -74,12 +75,12 @@ const baseProfile = createProfileFromTemplate({
   profile_id: PROFILE_ID,
   template_id: "aliyun-token-plan-personal",
 });
-const PROFILE = safeProviderProfileV4Schema.parse({
+const PROFILE = withJsonObjectEvidence(safeProviderProfileV4Schema.parse({
   ...baseProfile,
   credential_ref: CREDENTIAL_REF,
   enabled: true,
   models: listTokenPlanReviewedModelDescriptors(),
-});
+}));
 const MODEL = PROFILE.models.find(({ model_id }) => model_id === "qwen3.8-max")!;
 const REQUEST: TextGenerationRequest = {
   correlation_id: "correlation_01j80000000000000000000000",
@@ -344,10 +345,10 @@ describe("Token Plan Text adapter", () => {
       .rejects.toMatchObject({ failure: { code: "OUTPUT_INVALID", phase: "decode" } });
   });
 
-  it("uses supported JSON Object output for the discovered DeepSeek 1017 planning model", async () => {
+  it("uses bound proof for JSON Object output of an arbitrary discovered model with text-only hints", async () => {
     const models = parseTokenPlanOpenAiModelCatalog(new TextEncoder().encode(JSON.stringify(openAiCatalog(["deepseek-v4.1-flash-1017"]))));
-    const model = models.find(candidate => candidate.model_id === "deepseek-v4.1-flash-1017")!;
-    const profile = { ...PROFILE, models };
+    const profile = withJsonObjectEvidence({ ...PROFILE, models });
+    const model = profile.models.find(candidate => candidate.model_id === "deepseek-v4.1-flash-1017")!;
     const clock = new Clock();
     const http = new Http({ created: 1792627200, id: "chatcmpl-deepseek-1017", model: model.model_id, object: "chat.completion",
       choices: [{ finish_reason: "stop", index: 0, message: { content: '{"ready":true}', role: "assistant" } }],

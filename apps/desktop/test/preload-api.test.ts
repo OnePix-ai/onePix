@@ -891,6 +891,7 @@ describe("createOnePixApi", () => {
       "i2vCatalog",
       "list",
       "settings",
+      "probeModelCapabilities",
       "refreshModels",
       "refreshVoices",
       "remove",
@@ -978,6 +979,7 @@ describe("createOnePixApi", () => {
       "i2vCatalog",
       "list",
       "settings",
+      "probeModelCapabilities",
       "refreshModels",
       "refreshVoices",
       "remove",
@@ -1257,6 +1259,32 @@ describe("createOnePixApi", () => {
       { channel: ipcChannels.templateList, request: {} },
       { channel: ipcChannels.templatePreview, request: TEMPLATE_PREVIEW_REQUEST },
     ]);
+  });
+
+  it("exposes only the exact authorized model probe and validates the safe bound result", async () => {
+    const port = new FakeIpcRendererPort();
+    const request = {
+      authorization: { allow_unknown_cost: true, max_calls: 1 }, model_id: "selected-model",
+      profile_id: PROVIDER_PROFILE_ID, schema_version: 1,
+    } as const;
+    const result = {
+      model_id: "selected-model", profile_id: PROVIDER_PROFILE_ID, schema_version: 1,
+      snapshot_id: `provider_snapshot_${"a".repeat(64)}`,
+      observation: {
+        execution_fingerprint: "a".repeat(64), feature: "json_object", observed_at: "2026-10-22T00:00:00.000Z",
+        reason: "verified-json-object", schema_version: 1, source: "probe", state: "supported",
+      },
+    } as const;
+    port.nextResponse = { ok: true, value: result };
+    const api = createOnePixApi(port);
+    await expect(api.providers.probeModelCapabilities(request)).resolves.toEqual(result);
+    expect(port.invocations).toEqual([{ channel: ipcChannels.providerModelCapabilityProbe, request }]);
+    await expect(api.providers.probeModelCapabilities({ ...request, authorization: undefined } as never)).rejects.toMatchObject({ code: "DESKTOP_FOUNDATION_PRELOAD_INVALID_REQUEST" });
+    expect(port.invocations).toHaveLength(1);
+    port.nextResponse = { ok: true, value: { ...result, model_id: "another-model" } };
+    await expect(api.providers.probeModelCapabilities(request)).rejects.toMatchObject({ code: "DESKTOP_FOUNDATION_PRELOAD_INVALID_RESPONSE" });
+    port.nextResponse = { ok: true, value: { ...result, observation: { ...result.observation, raw_response: "secret" } } };
+    await expect(api.providers.probeModelCapabilities(request)).rejects.toMatchObject({ code: "DESKTOP_FOUNDATION_PRELOAD_INVALID_RESPONSE" });
   });
 
   it("deeply isolates refreshed model metadata returned through preload", async () => {

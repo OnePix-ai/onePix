@@ -1,3 +1,5 @@
+import { jsonObjectProbeBody } from "../capabilities/probe-contract.js";
+import { resolveModelCapability } from "../capabilities/evidence.js";
 import type {
   CredentialRequest,
   ModelDescriptor,
@@ -169,7 +171,7 @@ export function validateLlmRequestAuthority(
     model.adapter.version !== profile.adapter.version ||
     !model.capabilities.includes("text") ||
     (request.response_format === "json" &&
-      (!model.verified || !model.output_modalities.includes("json")))
+      resolveModelCapability(profile, model, "json_object") !== "supported")
   ) {
     throw invalidChatRequest();
   }
@@ -377,4 +379,19 @@ function ownEnumerableData(value: object, name: string): unknown {
 
 function invalidChatRequest(): TypeError {
   return new TypeError("LLM chat request configuration is invalid");
+}
+
+/** Internal fixed probe bypasses only evidence admission, preserving native route/auth policy. */
+export function buildLlmJsonObjectProbeRequest(bindingValue: LlmProtocolBinding, profileValue: SafeProviderProfileV4, modelId: string, nonce: string, deadlineValue: LlmRequestDeadline): ProviderHttpRequestInput {
+  const binding = pinLlmBinding(bindingValue);
+  const profile = pinLlmProfile(profileValue);
+  assertBindingMatchesProfile(binding, profile);
+  const models = profile.models.filter((model) => model.model_id === modelId);
+  if (models.length !== 1 || models[0]!.provider_id !== profile.provider_id || models[0]!.adapter.id !== profile.adapter.id || models[0]!.adapter.version !== profile.adapter.version) throw invalidChatRequest();
+  return Object.freeze({
+    ...buildRequestCommon(binding, profile, snapshotDeadline(deadlineValue)),
+    body: jsonObjectProbeBody(modelId, nonce, false), headers: Object.freeze({ accept: "application/json", "content-type": "application/json" }),
+    method: "POST" as const, operation: "non-idempotent-submit" as const, redirectPolicy: "reject" as const,
+    target: codecFor(binding).chatTarget(profile),
+  });
 }

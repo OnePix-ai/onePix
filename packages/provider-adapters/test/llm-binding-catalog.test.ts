@@ -453,6 +453,8 @@ describe("named LLM provider templates", () => {
   it("uses closed Cloudflare identifiers instead of an editable raw route", () => {
     const template = providerTemplateById("cloudflare-workers-ai");
     expect(template.editable_fields).toEqual([
+      { kind: "integer", maximum: 64, minimum: 1, name: "concurrency" },
+      { kind: "integer", maximum: 600_000, minimum: 30_000, name: "total_timeout_ms" },
       { default: "/client/v4/accounts", kind: "enum", name: "base_path", options: ["/client/v4/accounts"] },
       { default: "replace-with-account-id", kind: "single-line", maximum: 64, minimum: 1, name: "account_id", placeholder: "replace-with-account-id" },
       { kind: "model-id", name: "model_id", placeholder: "replace-with-provider-model-id" },
@@ -511,6 +513,8 @@ describe("named LLM provider templates", () => {
       capabilities: ["text"],
       display_name: "OpenAI-compatible Text",
       editable_fields: [
+        { kind: "integer", maximum: 64, minimum: 1, name: "concurrency" },
+        { kind: "integer", maximum: 600_000, minimum: 30_000, name: "total_timeout_ms" },
         { kind: "origin", name: "origin" },
         { default: "/v1", kind: "enum", name: "base_path", options: ["/v1"] },
         { kind: "model-id", name: "model_id" },

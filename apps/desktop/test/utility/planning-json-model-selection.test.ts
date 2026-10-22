@@ -1,25 +1,36 @@
 import { createHash } from "node:crypto";
 import { expect, it } from "vitest";
 import { createProviderConfigSnapshot } from "@onepix/provider-adapters/snapshot";
-import { createProfileFromTemplate, parseTokenPlanOpenAiModelCatalog } from "@onepix/provider-adapters";
+import { createProfileFromTemplate, modelCapabilityFingerprint, parseTokenPlanOpenAiModelCatalog } from "@onepix/provider-adapters";
 import type { ModelDescriptor, ProviderConfigSnapshot, ProviderRegistryLease } from "@onepix/model-ports";
 import { createAgentRuntimeFactory, creationModelIdentitySchema } from "../../src/utility/agent/runtime-factory.js";
 import { loadProviderSettingsCatalog } from "../../src/main/provider-settings-catalog.js";
 
 const adapter = { id: "openai-compatible", version: "1.0.0" };
 const selection = (model_id: string) => ({ model_id, provider_id: "openai-compatible", profile_id: `provider_profile_${"a".repeat(26)}` });
-function fixture(models: ReadonlyArray<{ id: string; json: boolean; capabilities?: ModelDescriptor["capabilities"] }>, planning?: string, textDefault?: string) {
+function fixture(models: ReadonlyArray<{ id: string; state?: "supported" | "unsupported"; jsonHint?: boolean; capabilities?: ModelDescriptor["capabilities"]; verified?: boolean; pending?: boolean }>, planning?: string, textDefault?: string) {
   const snapshot = createProviderConfigSnapshot({ schema_version: 6, revision: 1, defaults: textDefault ? { text: selection(textDefault) } : {},
     agent_defaults: planning ? { planning: selection(planning) } : {}, profiles: [{
       adapter, alias: "JSON selection", display_name: "JSON selection", provider_id: "openai-compatible", profile_id: selection("").profile_id,
       template_id: "openai-compatible", template_version: 1, enabled: true, config: {}, credential_kind: "bearer", credential_ref: `credential_${"b".repeat(26)}`,
       endpoint: { kind: "https", origin: "https://example.test", proxy: null }, result_origins: ["https://example.test"],
       limits: { concurrency: 1, connect_timeout_ms: 5000, first_byte_timeout_ms: 30000, idle_timeout_ms: 30000, max_attempts: 1, retry_base_delay_ms: 250, retry_max_delay_ms: 250, total_timeout_ms: 60000 },
-      models: models.map(model => ({ adapter, model_id: model.id, provider_id: "openai-compatible", version: "1.0.0", verified: true,
-        capabilities: model.capabilities ?? ["text"], input_modalities: ["text"], output_modalities: model.json ? ["text", "json"] : ["text"], parameter_schema: {} })),
+      models: models.map(model => ({ adapter, model_id: model.id, provider_id: "openai-compatible", version: "1.0.0", verified: model.verified ?? true, ...(model.pending ? { catalog_status: "pending" as const } : {}),
+        capabilities: model.capabilities ?? ["text"], input_modalities: ["text"], output_modalities: model.jsonHint ? ["text", "json"] : ["text"], parameter_schema: {} })),
     }],
   });
-  return snapshotFixture(snapshot);
+  const profile = snapshot.profiles[0]!;
+  const proven = createProviderConfigSnapshot({ schema_version: 6, revision: 1, defaults: snapshot.defaults, agent_defaults: snapshot.agent_defaults,
+    profiles: [{ ...profile, models: profile.models.map(model => {
+      const state = models.find(input => input.id === model.model_id)?.state;
+      return state === undefined ? model : { ...model, capability_observations: [{
+        schema_version: 1, feature: "json_object", state, source: "probe",
+        execution_fingerprint: modelCapabilityFingerprint(profile, model), observed_at: "2026-10-22T00:00:00.000Z",
+        reason: state === "supported" ? "verified-json-object" : "unsupported-response-format",
+      }] };
+    }) }],
+  });
+  return snapshotFixture(proven);
 }
 
 function snapshotFixture(snapshot: ProviderConfigSnapshot) {
@@ -43,7 +54,7 @@ function snapshotFixture(snapshot: ProviderConfigSnapshot) {
   return { factory, snapshot, state, transformCatalog(next: typeof transform) { transform = next; } };
 }
 
-it.each(["discovered", "stored"] as const)("inherits the current %s DeepSeek 1017 planning default with JSON authority", async source => {
+it.each(["discovered", "stored"] as const)("keeps a %s DeepSeek planning default pending without actual proof", async source => {
   const models = parseTokenPlanOpenAiModelCatalog(new TextEncoder().encode(JSON.stringify({
     object: "list", data: [{ object: "model", id: "deepseek-v4.1-flash-1017" }],
   })));
@@ -57,16 +68,16 @@ it.each(["discovered", "stored"] as const)("inherits the current %s DeepSeek 101
   const f = snapshotFixture(createProviderConfigSnapshot(source === "stored" ? loadProviderSettingsCatalog(body) : body));
 
   expect(await f.factory.availability()).toMatchObject({ available: true, planning_default: planning,
-    capability_catalog: expect.arrayContaining([expect.objectContaining({ model_id: "deepseek-v4.1-flash-1017", supports_structured_json: true })]),
+    capability_catalog: expect.arrayContaining([expect.objectContaining({ model_id: "deepseek-v4.1-flash-1017", planning_capability: "unknown", supports_structured_json: false })]),
   });
   const creator = await f.factory.beginCreation();
-  expect(creator?.identity.selection).toEqual(planning);
+  expect(creator).toBeUndefined();
   creator?.release();
   expect(f.state.generated).toBe(0);
 });
 
 it("skips a verified text-only model when automatically selecting an Agent planning model", async () => {
-  const f = fixture([{ id: "00-text-only", json: false }, { id: "10-json", json: true }]);
+  const f = fixture([{ id: "00-text-only" }, { id: "10-json", state: "supported" }]);
   expect((await f.factory.selection())?.model_id).toBe("10-json");
   const planning = await f.factory.beginPlanning({ schema_version: 2, planning: null });
   expect(planning?.model_id).toBe("10-json"); planning?.release();
@@ -76,7 +87,7 @@ it("skips a verified text-only model when automatically selecting an Agent plann
 });
 
 it("refuses an explicit text-only Agent model without silently replacing it", async () => {
-  const f = fixture([{ id: "00-text-only", json: false }, { id: "10-json", json: true }]);
+  const f = fixture([{ id: "00-text-only" }, { id: "10-json", state: "supported" }]);
   const explicit = { schema_version: 2 as const, planning: selection("00-text-only") };
   expect(await f.factory.selection(explicit)).toBeUndefined();
   expect(await f.factory.beginPlanning(explicit)).toBeUndefined();
@@ -84,24 +95,24 @@ it("refuses an explicit text-only Agent model without silently replacing it", as
   expect(f.state).toMatchObject({ retained: 3, released: 3, resolved: [], generated: 0 });
 });
 
-it("reports Agent unavailable when the only verified text model cannot produce JSON", async () => {
-  const f = fixture([{ id: "00-text-only", json: false }], "00-text-only");
-  expect(await f.factory.availability()).toEqual({ available: false, reason: "provider_unavailable" });
+it("keeps Agent configuration available while the only planning model is pending", async () => {
+  const f = fixture([{ id: "00-text-only" }], "00-text-only");
+  expect(await f.factory.availability()).toMatchObject({ available: true, planning_default: selection("00-text-only") });
   expect(await f.factory.selection()).toBeUndefined();
   expect(await f.factory.beginCreation()).toBeUndefined();
   expect(f.state).toMatchObject({ retained: 3, released: 3, resolved: [], generated: 0 });
 });
 
 it("requires JSON authority in both the pinned snapshot and the leased descriptor", async () => {
-  const f = fixture([{ id: "00-text-only", json: false }]);
-  f.transformCatalog(model => ({ ...model, output_modalities: ["text", "json"] }));
+  const f = fixture([{ id: "00-text-only", state: "supported" }]);
+  f.transformCatalog(model => ({ ...model, capability_observations: undefined, output_modalities: ["text", "json"] }));
   expect(await f.factory.selection()).toBeUndefined();
-  expect(await f.factory.availability()).toEqual({ available: false, reason: "provider_unavailable" });
+  expect(await f.factory.availability()).toMatchObject({ available: true, capability_catalog: [expect.objectContaining({ planning_capability: "unknown" })] });
   expect(f.state.resolved).toEqual([]);
 });
 
 it("keeps an exact configured JSON planning default ahead of automatic alternatives", async () => {
-  const f = fixture([{ id: "00-text-only", json: false }, { id: "10-json", json: true }, { id: "20-json-default", json: true }], "20-json-default");
+  const f = fixture([{ id: "00-text-only" }, { id: "10-json", state: "supported" }, { id: "20-json-default", state: "supported" }], "20-json-default");
   expect((await f.factory.selection())?.model_id).toBe("20-json-default");
   expect(await f.factory.availability()).toMatchObject({ available: true, planning_default: selection("20-json-default") });
   const creator = await f.factory.beginCreation();
@@ -110,7 +121,7 @@ it("keeps an exact configured JSON planning default ahead of automatic alternati
 });
 
 it("keeps valid task model choices available while rejecting a text-only global planning default", async () => {
-  const f = fixture([{ id: "00-text-only", json: false }, { id: "10-json", json: true }], "00-text-only");
+  const f = fixture([{ id: "00-text-only" }, { id: "10-json", state: "supported" }], "00-text-only");
   const available = await f.factory.availability();
   expect(available).toMatchObject({ available: true, planning_default: selection("00-text-only") });
   if (!available.available) throw Error("valid_task_override_hidden");
@@ -123,7 +134,7 @@ it("keeps valid task model choices available while rejecting a text-only global 
 });
 
 it("refuses to restore an old text-only creation model instead of changing its pinned identity", async () => {
-  const f = fixture([{ id: "00-text-only", json: false }, { id: "10-json", json: true }]);
+  const f = fixture([{ id: "00-text-only" }, { id: "10-json", state: "supported" }]);
   const exact = selection("00-text-only");
   const identity = creationModelIdentitySchema.parse({ schema_version: 1, selection: exact, provider_snapshot: f.snapshot, snapshot_id: f.snapshot.snapshot_id,
     model_digest: createHash("sha256").update(`${exact.profile_id}\0${exact.provider_id}\0${exact.model_id}\0${f.snapshot.snapshot_id}`).digest("hex") });
@@ -131,37 +142,76 @@ it("refuses to restore an old text-only creation model instead of changing its p
   expect(f.state).toMatchObject({ retained: 0, restored: 1, released: 1, resolved: [], generated: 0 });
 });
 
-it("refuses an exact text execution model without JSON instead of using another model", async () => {
-  const f = fixture([{ id: "00-text-only", json: false }, { id: "10-json", json: true }], "10-json", "10-json");
+it("accepts an exact ordinary text execution model independently of JSON planning proof", async () => {
+  const f = fixture([{ id: "00-text-only" }, { id: "10-json", state: "supported" }], "10-json", "10-json");
   const overrides = { schema_version: 2 as const, execution: { text: selection("00-text-only") } };
-  expect(await f.factory.selection(overrides)).toBeUndefined();
-  expect(await f.factory.beginPlanning(overrides)).toBeUndefined();
-  expect(f.state).toMatchObject({ resolved: [], generated: 0 });
+  const selected = await f.factory.selection(overrides);
+  expect(selected?.resolved_model_policy.execution.text).toEqual(selection("00-text-only"));
+  const planning = await f.factory.beginPlanning(overrides);
+  expect(planning?.model_id).toBe("10-json");
+  planning?.release();
+  expect(f.state.generated).toBe(0);
 });
 
-it("requires explicit Automatic or a valid exact choice to bypass an invalid text execution default", async () => {
-  const f = fixture([{ id: "00-text-only", json: false }, { id: "10-json", json: true }], "10-json", "00-text-only");
-  expect(await f.factory.selection()).toBeUndefined();
-  expect(await f.factory.beginPlanning()).toBeUndefined();
+it("preserves an ordinary text execution default while allowing explicit Automatic", async () => {
+  const f = fixture([{ id: "00-text-only" }, { id: "10-json", state: "supported" }], "10-json", "00-text-only");
+  expect((await f.factory.selection())?.resolved_model_policy.execution.text).toEqual(selection("00-text-only"));
   const available = await f.factory.availability();
   expect(available).toMatchObject({ available: true, capability_defaults: { text: selection("00-text-only") } });
   const automatic = await f.factory.selection({ schema_version: 2, execution: { text: null } });
   expect(automatic?.resolved_model_policy).toMatchObject({ schema_version: 2, execution: {}, automatic_execution: expect.arrayContaining(["text"]) });
-  expect(automatic?.capability_catalog.map(model => model.model_id)).toEqual(["10-json"]);
-  const exact = await f.factory.selection({ schema_version: 2, execution: { text: selection("10-json") } });
-  expect(exact?.resolved_model_policy.execution.text).toEqual(selection("10-json"));
+  expect(automatic?.capability_catalog.map(model => model.model_id)).toEqual(["00-text-only", "10-json"]);
   expect(f.state.generated).toBe(0);
 });
 
-it("exposes only JSON-capable text execution choices to creator proposals while preserving other capabilities", async () => {
-  const f = fixture([{ id: "00-text-only", json: false, capabilities: ["image", "text"] }, { id: "10-json", json: true }], "10-json", "00-text-only");
+it("preserves plain text execution choices and defaults for creator proposals", async () => {
+  const f = fixture([{ id: "00-text-only", capabilities: ["image", "text"] }, { id: "10-json", state: "supported" }], "10-json", "00-text-only");
   const creator = (await f.factory.beginCreation())!;
   const inputs = creator.executionInputs();
-  expect(inputs.capability_catalog.find(model => model.model_id === "00-text-only")?.capabilities).toEqual(["image"]);
+  expect(inputs.capability_catalog.find(model => model.model_id === "00-text-only")?.capabilities).toEqual(["image", "text"]);
   expect(inputs.capability_catalog.find(model => model.model_id === "10-json")?.capabilities).toEqual(["text"]);
-  expect(inputs.capability_defaults.text).toBeUndefined();
+  expect(inputs.capability_defaults.text).toEqual(selection("00-text-only"));
   creator.release();
-  const available = await f.factory.availability();
-  expect(available.available && available.capability_catalog.find(model => model.model_id === "00-text-only")?.capabilities).toEqual(["image", "text"]);
   expect(f.state.generated).toBe(0);
+});
+
+it("keeps a pending configured model visible but rejects JSON modality hints as planning proof", async () => {
+  const f = fixture([{ id: "arbitrary-current-model", jsonHint: true }], "arbitrary-current-model");
+  expect(await f.factory.availability()).toMatchObject({
+    available: true,
+    planning_default: selection("arbitrary-current-model"),
+    capability_catalog: [expect.objectContaining({ model_id: "arbitrary-current-model", planning_capability: "unknown", supports_structured_json: false })],
+  });
+  expect(await f.factory.beginPlanning()).toBeUndefined();
+  expect(await f.factory.beginCreation()).toBeUndefined();
+  expect(f.state).toMatchObject({ resolved: [], generated: 0 });
+});
+
+
+it("rejects bound unsupported proof and endpoint-stale proof without changing the configured choice", async () => {
+  const unsupported = fixture([{ id: "unsupported", state: "unsupported", jsonHint: true }], "unsupported");
+  expect(await unsupported.factory.availability()).toMatchObject({ available: true, capability_catalog: [expect.objectContaining({ planning_capability: "unsupported" })] });
+  expect(await unsupported.factory.beginPlanning()).toBeUndefined();
+  const supported = fixture([{ id: "supported", state: "supported" }], "supported");
+  const stale = snapshotFixture(createProviderConfigSnapshot({ schema_version: 6, revision: 2, defaults: supported.snapshot.defaults, agent_defaults: supported.snapshot.agent_defaults,
+    profiles: supported.snapshot.profiles.map(profile => ({ ...profile, endpoint: { kind: "https", origin: "https://changed.test", proxy: null }, result_origins: ["https://changed.test"] })),
+  }));
+  expect(await stale.factory.availability()).toMatchObject({ available: true, planning_default: selection("supported"), capability_catalog: [expect.objectContaining({ planning_capability: "unknown" })] });
+  expect(await stale.factory.beginCreation()).toBeUndefined();
+  expect(stale.state.generated).toBe(0);
+});
+
+it("admits exact custom text planning proof without promoting catalog identity or other capabilities",async()=>{
+ const f=fixture([{id:"custom-model",verified:false,state:"supported",capabilities:["image","text"]}],"custom-model","custom-model");
+ expect(f.snapshot.profiles[0]!.models[0]!.verified).toBe(false);
+ expect(await f.factory.availability()).toMatchObject({available:true,capability_catalog:[expect.objectContaining({model_id:"custom-model",capabilities:["text"],planning_capability:"supported"})]});
+ expect((await f.factory.selection())?.model_id).toBe("custom-model");
+ const creator=await f.factory.beginCreation();expect(creator?.identity.selection.model_id).toBe("custom-model");creator?.release();
+ expect(f.state.generated).toBe(0);
+});
+it("does not expose product catalog placeholders as available text candidates",async()=>{
+ const f=fixture([{id:"pending-catalog",verified:false,pending:true}]);
+ expect(await f.factory.selection()).toBeUndefined();
+ expect(await f.factory.availability()).toMatchObject({available:false});
+ expect(f.state.generated).toBe(0);
 });

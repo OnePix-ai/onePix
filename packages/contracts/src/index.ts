@@ -1,3 +1,9 @@
+export {
+  providerModelCapabilityProbeRequestV1Schema,
+  providerModelCapabilityProbeResultV1Schema,
+  type ProviderModelCapabilityProbeRequestV1,
+  type ProviderModelCapabilityProbeResultV1,
+} from "./provider-model-capabilities.js";
 export { productIdentity, type ProductIdentity } from "./brand.js";
 export {
   externalSearchBridgeCancelSchema,

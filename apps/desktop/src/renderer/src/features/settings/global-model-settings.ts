@@ -1,3 +1,4 @@
+import { isModelCapabilityCandidate } from "@onepix/model-ports";
 import type {
   RendererProviderProfile,
   RendererProviderTemplate,
@@ -24,6 +25,7 @@ export interface GlobalModelChoice {
   readonly key: string;
   readonly label: string;
   readonly managed_tools: readonly ManagedToolName[];
+  readonly planning_capability?: "unknown" | "supported" | "unsupported" | undefined;
   readonly selection: GlobalModelSelection;
 }
 
@@ -65,8 +67,7 @@ export function globalModelChoices(
     .filter((profile) => profile.enabled && supportsScope(profile, templates, scope))
     .flatMap((profile) => profile.models
       .filter((model) =>
-        model.verified && model.capabilities.includes(requiredCapability) &&
-        (capability !== "planning" || model.output_modalities.includes("json"))
+        isModelCapabilityCandidate(model, requiredCapability)
       )
       .map((model): GlobalModelChoice => {
         const selection = {
@@ -79,6 +80,7 @@ export function globalModelChoices(
           key: globalModelSelectionKey(selection),
           label: model.model_id,
           managed_tools: capability === "planning" ? model.managed_tools ?? [] : [],
+          ...(capability === "planning" ? { planning_capability: model.planning_capability ?? "unknown" } : {}),
           selection,
         };
       }))

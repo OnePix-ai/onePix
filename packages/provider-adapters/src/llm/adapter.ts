@@ -1,3 +1,4 @@
+import { resolveModelCapability } from "../capabilities/evidence.js";
 import {
   modelIdSchema,
   providerSnapshotIdSchema,
@@ -370,7 +371,7 @@ export class LlmTextAdapter implements TextGenerationPort {
     }
     if (
       request.response_format === "json" &&
-      (!this.#model.verified || !this.#model.output_modalities.includes("json"))
+      resolveModelCapability(this.#profile, this.#model, "json_object") !== "supported"
     ) {
       throw this.#failure(
         "CAPABILITY_UNAVAILABLE",
@@ -613,8 +614,9 @@ export class LlmTextAdapter implements TextGenerationPort {
     if (canonical === undefined || ids.length === 0) {
       throw this.#outputInvalid(PROBE_CORRELATION_ID, modelId);
     }
+    const { capability_observations: _observations, ...catalogHints } = canonical;
     return Object.freeze(ids.map((id) => Object.freeze({
-      ...canonical,
+      ...catalogHints,
       model_id: id,
     })));
   }

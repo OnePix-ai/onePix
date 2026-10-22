@@ -151,6 +151,58 @@ describe("provider contracts", () => {
     }
   });
 
+  it("preserves explicit catalog status independently from catalog identity verification", () => {
+    for (const catalogStatus of ["pending", "available"] as const) {
+      const descriptor = { ...textModel, catalog_status: catalogStatus, verified: false };
+      expect(modelDescriptorSchema.parse(descriptor)).toEqual(descriptor);
+    }
+    expect(modelDescriptorSchema.safeParse({ ...textModel, catalog_status: "guessed" }).success).toBe(false);
+  });
+
+  it.each(["unknown", "supported"] as const)("persists custom unverified Text and Agent planning defaults with %s structured capability", (state) => {
+    const profile = safeProviderProfileV4Schema.parse({
+      ...enabledTextProfile(),
+      models: [{
+        ...textModel,
+        ...(state === "supported" ? {
+          catalog_status: "available",
+          capability_observations: [{
+            execution_fingerprint: "a".repeat(64), feature: "json_object", observed_at: "2026-10-22T00:00:00.000Z",
+            reason: "verified-json-object", schema_version: 1, source: "probe", state: "supported",
+          }],
+        } : {}),
+        model_id: "manual-custom-model",
+        verified: false,
+      }],
+    });
+    const selection = { model_id: "manual-custom-model", profile_id: profile.profile_id, provider_id: profile.provider_id };
+    const body = { agent_defaults: { planning: selection }, defaults: { text: selection }, profiles: [profile], revision: 1, schema_version: 6 };
+    const parsed = providerConfigSnapshotBodySchema.parse(body);
+    expect(parsed.defaults.text).toEqual(selection);
+    expect(parsed.agent_defaults.planning).toEqual(selection);
+    expect(parsed.profiles[0]?.models[0]?.verified).toBe(false);
+    expect(parsed.profiles[0]?.models[0]?.capability_observations).toEqual(profile.models[0]?.capability_observations);
+  });
+
+  it.each([true, false])("rejects pending catalog Text defaults even when verified is %s", (verified) => {
+    const profile = { ...enabledTextProfile(), models: [{ ...textModel, catalog_status: "pending", verified }] };
+    const selection = { model_id: textModel.model_id, profile_id: profile.profile_id, provider_id: profile.provider_id };
+    for (const defaults of [
+      { agent_defaults: {}, defaults: { text: selection } },
+      { agent_defaults: { planning: selection }, defaults: {} },
+    ]) expect(providerConfigSnapshotBodySchema.safeParse({ ...defaults, profiles: [profile], revision: 1, schema_version: 6 }).success).toBe(false);
+  });
+
+  it.each(["image", "speech", "workflow"] as const)("keeps unverified %s defaults unavailable", (capability) => {
+    const profile = { ...enabledTextProfile(), models: [{ ...textModel, capabilities: [capability], verified: false }] };
+    const selection = { model_id: textModel.model_id, profile_id: profile.profile_id, provider_id: profile.provider_id,
+      ...(capability === "workflow" ? { workflow_id: "manual-workflow" } : {}),
+    };
+    expect(providerConfigSnapshotBodySchema.safeParse({
+      agent_defaults: {}, defaults: { [capability]: selection }, profiles: [profile], revision: 1, schema_version: 6,
+    }).success).toBe(false);
+  });
+
   it("validates realtime speech defaults against the exact realtime model identity", () => {
     const realtimeProfile = safeProviderProfileV4Schema.parse({
       ...v4ProfileIdentity("Realtime", "aliyun-token-plan-personal"),
@@ -278,13 +330,13 @@ describe("provider contracts", () => {
         managed_tools: { max_calls: 1, tools: ["code_interpreter"] },
       },
     })).toThrow();
-    expect(() => providerConfigSnapshotBodySchema.parse({
+    expect(providerConfigSnapshotBodySchema.parse({
       ...body,
       profiles: [{
         ...profile,
         models: [{ ...managedModel, verified: false }],
       }],
-    })).toThrow();
+    }).profiles[0]?.models[0]?.verified).toBe(false);
     expect(() => providerConfigSnapshotBodySchema.parse({
       ...body,
       profiles: [{

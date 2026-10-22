@@ -343,7 +343,7 @@ function matchesTemplateModels(
       let previous: string | undefined;
       for (const model of models) {
         if (previous !== undefined && previous >= model.model_id) return false;
-        const pending = sameJson(model, expected);
+        const pending = sameJson(withoutModelEvidence(model), withoutModelEvidence(expected));
         if (
           !pending &&
           (model.adapter.id !== expected.adapter.id ||
@@ -364,7 +364,7 @@ function matchesTemplateModels(
     let previous: string | undefined;
     for (const model of models) {
       if (previous !== undefined && previous >= model.model_id) return false;
-      if (!sameJson({ ...model, model_id: expected.model_id }, expected)) return false;
+      if (!sameJson(withoutModelEvidence({ ...model, model_id: expected.model_id }), withoutModelEvidence(expected))) return false;
       previous = model.model_id;
     }
     return true;
@@ -376,8 +376,8 @@ function matchesTemplateModels(
     const expected = canonical[index];
     if (expected === undefined) return false;
     return sameJson(
-      editableModelId ? { ...model, model_id: expected.model_id } : model,
-      expected,
+      withoutModelEvidence(editableModelId ? { ...model, model_id: expected.model_id } : model),
+      withoutModelEvidence(expected),
     );
   });
 }
@@ -470,4 +470,9 @@ function cloneAndFreeze<Value>(value: Value): Value {
 
 function profileMismatch(): TypeError {
   return new TypeError("Provider profile does not match its template");
+}
+
+function withoutModelEvidence(model: SafeProviderProfileV4["models"][number]): Omit<SafeProviderProfileV4["models"][number], "capability_observations"> {
+  const { capability_observations: _observations, ...descriptor } = model;
+  return descriptor;
 }

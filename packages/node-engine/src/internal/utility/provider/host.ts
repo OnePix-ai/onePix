@@ -11,6 +11,7 @@ import {
   type ImageToVideoCapabilityEntry,
   type PreparedProviderWorkflowRefresh,
   type ProviderModelCatalogRefresh,
+  type ProviderModelCapabilityProbeResultV1,
   type ProviderVoiceCatalogResult,
   type ProviderUtilityControl,
   type WorkflowAvailabilitySummary,
@@ -69,6 +70,7 @@ import {
   ProviderEndpointPolicy,
   ProviderHttpTransport,
 } from "@onepix/provider-adapters/node";
+import { createUtilityModelCapabilityProbe } from "./model-capability-probe.js";
 import type { UtilityEdgeSpeechRuntime } from "../speech/edge-runtime.js";
 import { createImageToVideoCapabilityCatalog } from
   "./image-to-video-catalog.js";
@@ -166,6 +168,7 @@ export interface UtilityDirectMediaHostDependencies {
 }
 
 interface RegistryBundle {
+  readonly modelCapabilityProbes: ReadonlyMap<string, (modelId: string, signal: AbortSignal) => Promise<ProviderModelCapabilityProbeResultV1>>;
   readonly connectionTests: ReadonlyMap<string, ProviderConnectionCapability>;
   readonly modelRefreshers: ReadonlyMap<
     string,
@@ -294,6 +297,21 @@ export class UtilityProviderHost implements ProviderUtilityControl {
     } catch (error) {
       throw normalizeHostError(error, "CONFIG_INVALID");
     }
+  }
+
+  async probeModelCapabilities(profileId: ProviderProfileId, modelId: string, signal: AbortSignal): Promise<ProviderModelCapabilityProbeResultV1> {
+    this.#assertAvailable();
+    const active = this.#active;
+    const probe = active?.modelCapabilityProbes.get(profileId);
+    if (active === undefined || probe === undefined) throw new UtilityProviderHostError("CONFIG_INVALID");
+    const lease = this.#trackLease(active.registry.retain());
+    try {
+      this.#dependencies.verifyCredentialSnapshot?.(lease.snapshot);
+      const result = await probe(modelId, signal);
+      if (this.#active !== active) throw new UtilityProviderHostError("CONFIG_INVALID");
+      return result;
+    } catch (error) { throw normalizeHostError(error, "CONFIG_INVALID"); }
+    finally { lease.release(); }
   }
 
   async listVoices(
@@ -776,6 +794,7 @@ function buildRegistry(
   const concurrency = new ProviderConcurrencyRegistry(dependencies.clock);
   const http = createHttpTransport(dependencies);
   const connectionTests = new Map<string, ProviderConnectionCapability>();
+  const modelCapabilityProbes = new Map<string, (modelId: string, signal: AbortSignal) => Promise<ProviderModelCapabilityProbeResultV1>>();
   const modelRefreshers = new Map<
     string,
     (signal: AbortSignal) => Promise<readonly import("@onepix/model-ports").ModelDescriptor[]>
@@ -797,6 +816,9 @@ function buildRegistry(
   const ordered = snapshot.profiles.map((profile) => {
     let registration: ProviderAdapterRegistration;
     const identity = `${profile.adapter.id}@${profile.adapter.version}`;
+    if (isUtilityLlmTemplateIdentity(profile) || identity === "openai-compatible@1.0.0" || identity === "aliyun-token-plan@1.0.0") {
+      modelCapabilityProbes.set(profile.profile_id, createUtilityModelCapabilityProbe(profile, snapshot, { clock: dependencies.clock, concurrency, http, snapshot_id: snapshot.snapshot_id }));
+    }
     if (!profile.enabled && identity === "edge-speech@1.0.0") {
       registration = createDormantEdgeRegistration(profile);
     } else if (
@@ -1027,7 +1049,7 @@ function buildRegistry(
     registrations: ordered,
     snapshot,
   });
-  return Object.freeze({ connectionTests, modelRefreshers, registry, voiceCatalogs });
+  return Object.freeze({ connectionTests, modelCapabilityProbes, modelRefreshers, registry, voiceCatalogs });
 }
 
 function voiceCatalogKey(profileId: string, modelId: string): string {

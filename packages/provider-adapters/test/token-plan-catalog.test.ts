@@ -48,6 +48,12 @@ const MEDIA_MODEL_IDS = [
   "wan2.7-image-pro",
 ] as const;
 describe("Token Plan Personal catalog", () => {
+  it("exposes bounded Token Plan concurrency without changing timeout policies", () => {
+    const template = providerTemplateById("aliyun-token-plan-personal");
+    expect(template.editable_fields).toContainEqual({ kind: "integer", name: "concurrency", minimum: 1, maximum: 64 });
+    expect(template.profile_defaults.limits.concurrency).toBe(2);
+  });
+
   it("parses the complete dated official evidence catalog", () => {
     expect(evidence.catalog_date).toBe("2026-08-23");
     expect(evidence.origin).toBe(TOKEN_PLAN_ORIGIN);
@@ -95,6 +101,13 @@ describe("Token Plan Personal catalog", () => {
     }
   });
 
+  it("marks only the synthetic catalog entry pending rather than inferring pending state from provider model IDs", () => {
+    const template = providerTemplateById("aliyun-token-plan-personal");
+    expect(template.profile_defaults.models[0]).toMatchObject({ catalog_status: "pending", verified: false });
+    const discovered = parseTokenPlanOpenAiModelCatalog(openAiCatalogBytes(["token-plan-catalog-pending"]));
+    expect(discovered.find(({ model_id }) => model_id === "token-plan-catalog-pending")).not.toHaveProperty("catalog_status", "pending");
+  });
+
   it("ships a provider-discovered template for Agent and Direct invocation", () => {
     const template = providerTemplateById("aliyun-token-plan-personal");
 
@@ -110,6 +123,7 @@ describe("Token Plan Personal catalog", () => {
       ],
       display_name: "Alibaba Cloud Model Studio Token Plan Personal",
       editable_fields: [
+        { kind: "integer", name: "concurrency", minimum: 1, maximum: 64 },
         { kind: "model-id", name: "model_id" },
         {
           kind: "integer",
@@ -202,7 +216,7 @@ describe("Token Plan Personal catalog", () => {
       .toContain("responses");
   });
 
-  it("keeps the reviewed DeepSeek 1017 JSON capability when discovering the current model list", () => {
+  it("does not infer JSON Object authority from the DeepSeek 1017 model name", () => {
     const models = parseTokenPlanOpenAiModelCatalog(openAiCatalogBytes([
       "auto",
       "deepseek-v4.1-flash-1017",
@@ -210,10 +224,10 @@ describe("Token Plan Personal catalog", () => {
     ]));
     const current = models.find(({ model_id }) => model_id === "deepseek-v4.1-flash-1017")!;
 
-    expect(current).toMatchObject({ capabilities: ["text"], output_modalities: ["text", "json"], verified: true });
+    expect(current).toMatchObject({ capabilities: ["text"], output_modalities: ["text"], verified: true });
     expect(tokenPlanModelBindingForDescriptor(current)).toMatchObject({
       model_id: "deepseek-v4.1-flash-1017",
-      output_modalities: ["text", "json"],
+      output_modalities: ["text"],
       protocols: ["chat-completions"],
     });
     for (const modelId of ["auto", "deepseek-future-text"]) {

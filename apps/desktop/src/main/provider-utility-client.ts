@@ -1,6 +1,8 @@
 import {
   utilityCommandSchema,
   providerVoiceCatalogResultSchema,
+  providerModelCapabilityProbeResultV1Schema,
+  type ProviderModelCapabilityProbeResultV1,
   type ActionTransferCapabilityEntry,
   type ImageToVideoCapabilityEntry,
   type ProviderActivationResult,
@@ -420,6 +422,53 @@ export class ProviderUtilityClient implements ProviderUtilityClientContract {
     return Object.freeze(event.workflows);
   }
 
+  async probeModelCapabilities(
+    profileId: ProviderProfileId,
+    modelId: string,
+    signal: AbortSignal,
+  ): Promise<ProviderModelCapabilityProbeResultV1> {
+    if (signal.aborted) throw clientError("CANCELLED");
+    let snapshotId: ProviderSnapshotId;
+    try {
+      snapshotId = this.#dependencies.currentSnapshot().snapshot_id;
+    } catch {
+      throw clientError("CONFIG_INVALID");
+    }
+    if (!this.isReady(snapshotId)) throw clientError("PROVIDER_UTILITY_NOT_READY");
+    const event = await this.#request(
+      "provider.model-capabilities-probed",
+      (metadata) => ({
+        ...metadata,
+        authorization: { allow_unknown_cost: true, max_calls: 1 },
+        model_id: modelId,
+        profile_id: profileId,
+        type: "provider.model-capability-probe",
+      }),
+      signal,
+      Math.min(Math.max(this.#dependencies.requestTimeoutMs, 35_000), 60_000),
+    );
+    if (
+      event.type !== "provider.model-capabilities-probed" ||
+      event.profile_id !== profileId || event.model_id !== modelId ||
+      event.snapshot_id !== snapshotId
+    ) throw clientError("PROVIDER_UTILITY_INVALID_RESPONSE");
+    try {
+      if (this.#dependencies.currentSnapshot().snapshot_id !== snapshotId) {
+        throw clientError("PROVIDER_UTILITY_INVALID_RESPONSE");
+      }
+      const result = providerModelCapabilityProbeResultV1Schema.parse({
+        model_id: event.model_id,
+        observation: event.observation,
+        profile_id: event.profile_id,
+        schema_version: event.schema_version,
+        snapshot_id: event.snapshot_id,
+      });
+      return Object.freeze({ ...result, observation: Object.freeze(result.observation) });
+    } catch {
+      throw clientError("PROVIDER_UTILITY_INVALID_RESPONSE");
+    }
+  }
+
   async refreshModels(
     profileId: ProviderProfileId,
   ): Promise<ProviderModelCatalogRefresh> {
@@ -606,13 +655,32 @@ export class ProviderUtilityClient implements ProviderUtilityClientContract {
     this.#issuedRequestIds.add(requestId);
 
     return new Promise<UtilityEvent>((resolve, reject) => {
+      const cancelProbe = (): void => {
+        if (command.type !== "provider.model-capability-probe") return;
+        try {
+          this.#dependencies.supervisor.request(utilityCommandSchema.parse({
+            request_id: requestId,
+            schema_version: 1,
+            timestamp: this.#dependencies.clock.now().toISOString(),
+            type: "provider.model-capability-probe-cancel",
+          }));
+        } catch {
+          // Cancellation remains locally terminal if the Utility generation is gone.
+        }
+      };
       const abortListener = signal === undefined
         ? undefined
-        : () => this.#finishRequest(requestId, () => reject(clientError("CANCELLED")));
+        : () => this.#finishRequest(requestId, () => {
+            reject(clientError("CANCELLED"));
+            cancelProbe();
+          });
       const timeout = this.#dependencies.timer.setTimeout(
         () => this.#finishRequest(
           requestId,
-          () => reject(clientError("PROVIDER_UTILITY_TIMEOUT")),
+          () => {
+            reject(clientError("PROVIDER_UTILITY_TIMEOUT"));
+            cancelProbe();
+          },
         ),
         timeoutMs,
       );

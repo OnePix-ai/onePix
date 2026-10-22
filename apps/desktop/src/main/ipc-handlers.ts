@@ -1,3 +1,4 @@
+import { sanitizeProviderProfileForRenderer } from "./provider-profile-projection.js";
 import type { WorkspaceAuthority } from "./workspace-authority.js";
 import type { TaskResourceUtilityClient } from "./task-resource-utility-client.js";
 import {
@@ -49,6 +50,7 @@ import {
   type SearchConnectorTestResultV1,
   type ProviderConnectionTestResult,
   type ProviderModelCatalogRefresh,
+  type ProviderModelCapabilityProbeResultV1,
   type ProviderUtilityClient,
   type BatchActivityV1,
   type TaskActivity,
@@ -116,7 +118,6 @@ import type {
   ProviderProfileUpdateCommand,
 } from "./provider-profile-mutations.js";
 import {
-  sanitizeProviderProfileForRenderer,
   sanitizeSettingsForRenderer,
 } from "../shared/settings-sanitizer.js";
 import type { ActivePlaybackAccess } from "./protocols/playback-protocol.js";
@@ -303,6 +304,11 @@ export interface IpcHandlerDependencies {
       readonly profile_id: ProviderProfileId;
       readonly workflow_availability: WorkflowAvailabilitySummary;
     }>;
+    probeModelCapabilities?(
+      profileId: ProviderProfileId,
+      modelId: string,
+      signal: AbortSignal,
+    ): Promise<ProviderModelCapabilityProbeResultV1>;
     refreshModels(
       profileId: ProviderProfileId,
     ): Promise<ProviderModelCatalogRefresh>;
@@ -1475,6 +1481,13 @@ class HandlerRegistration implements Registration {
             request as IpcRequest<typeof ipcChannels.providerUpdate>,
           )
         );
+      case ipcChannels.providerModelCapabilityProbe:
+        return this.#probeProviderModelCapabilities(
+          request as IpcRequest<typeof ipcChannels.providerModelCapabilityProbe>,
+          sender,
+          frame,
+          send,
+        );
       case ipcChannels.providerModelRefresh:
         return this.#serializeProviderWrite(async () => {
           this.#requireUtilityReady();
@@ -2264,6 +2277,37 @@ class HandlerRegistration implements Registration {
       return modes;
     } catch {
       return new Map();
+    }
+  }
+
+  async #probeProviderModelCapabilities(
+    request: IpcRequest<typeof ipcChannels.providerModelCapabilityProbe>,
+    sender: IpcSender,
+    frame: TrustedSenderSnapshot,
+    send: (channel: string, value: unknown) => void,
+  ): Promise<ProviderModelCapabilityProbeResultV1> {
+    this.#requireUtilityReady();
+    const entry = this.#getOrCreateEntry(sender, frame, send);
+    const controller = new AbortController();
+    entry.providerTests.add(controller);
+    try {
+      return await this.#serializeProviderWrite(async () => {
+        this.#requireLiveEntry(entry);
+        this.#requireUtilityReady();
+        const owner = this.#dependencies.providerConfiguration;
+        if (owner.probeModelCapabilities === undefined) {
+          throw new IpcFailure("DESKTOP_FOUNDATION_IPC_UNAVAILABLE", "Service unavailable");
+        }
+        const result = await owner.probeModelCapabilities(
+          request.profile_id,
+          request.model_id,
+          controller.signal,
+        );
+        this.#requireLiveEntry(entry);
+        return result;
+      });
+    } finally {
+      entry.providerTests.delete(controller);
     }
   }
 

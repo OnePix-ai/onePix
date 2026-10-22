@@ -1,0 +1,33 @@
+import { z } from "zod";
+
+import {
+  modelCapabilityObservationV1Schema,
+  modelIdSchema,
+  providerProfileIdSchema,
+  providerSnapshotIdSchema,
+} from "@onepix/model-ports";
+
+export const providerModelCapabilityProbeRequestV1Schema = z.object({
+  authorization: z.object({
+    allow_unknown_cost: z.literal(true),
+    max_calls: z.literal(1),
+  }).strict(),
+  model_id: modelIdSchema,
+  profile_id: providerProfileIdSchema,
+  schema_version: z.literal(1),
+}).strict();
+
+export const providerModelCapabilityProbeResultV1Schema = z.object({
+  model_id: modelIdSchema,
+  observation: modelCapabilityObservationV1Schema,
+  profile_id: providerProfileIdSchema,
+  schema_version: z.literal(1),
+  snapshot_id: providerSnapshotIdSchema,
+}).strict();
+
+export type ProviderModelCapabilityProbeRequestV1 = z.infer<
+  typeof providerModelCapabilityProbeRequestV1Schema
+>;
+export type ProviderModelCapabilityProbeResultV1 = z.infer<
+  typeof providerModelCapabilityProbeResultV1Schema
+>;

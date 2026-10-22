@@ -13,6 +13,7 @@ import {
   utilityCommandSchema,
   type HistoryListQueryV1,
   type PreparedProviderWorkflowRefresh,
+  type ProviderUtilityControl,
   type UtilityEvent,
 } from "@onepix/contracts";
 import {
@@ -427,6 +428,101 @@ describe("createUtilityRuntime", () => {
     revision: 1,
     agent_defaults: {},
     schema_version: 6,
+  });
+
+  const probeCommand = {
+    authorization: { allow_unknown_cost: true, max_calls: 1 },
+    model_id: "selected-model", profile_id: "provider_profile_01j00000000000000000000000",
+    request_id: "provider_request_01j00000000000000000000000", schema_version: 1,
+    timestamp: "2026-10-22T00:00:00.000Z", type: "provider.model-capability-probe",
+  } as const;
+  const probeResult = {
+    model_id: "selected-model", profile_id: probeCommand.profile_id, schema_version: 1,
+    snapshot_id: providerSnapshot.snapshot_id,
+    observation: {
+      execution_fingerprint: "a".repeat(64), feature: "json_object", observed_at: "2026-10-22T00:00:00.000Z",
+      reason: "verified-json-object", schema_version: 1, source: "probe", state: "supported",
+    },
+  } as const;
+  const probeHost = (probe?: NonNullable<ProviderUtilityControl["probeModelCapabilities"]>): ProviderUtilityControl => ({
+    activatePrepared: async () => ({ snapshot_id: providerSnapshot.snapshot_id }),
+    applyStartupSnapshot: async () => ({ snapshot_id: providerSnapshot.snapshot_id }),
+    discardPrepared: async () => undefined,
+    listActionTransferCapabilities: async () => [], listConnectionCapabilities: async () => [],
+    listImageToVideoCapabilities: async () => [], listWorkflowCatalog: async () => [],
+    prepareSnapshot: async () => ({ prepared_id: "provider_prepared_01j00000000000000000000000", snapshot_id: providerSnapshot.snapshot_id }),
+    prepareWorkflowRefresh: unusedWorkflowRefresh, refreshModels: unusedModelRefresh,
+    refreshVoices: unusedVoiceCatalog, listVoices: unusedVoiceCatalog,
+    ...(probe === undefined ? {} : { probeModelCapabilities: probe }),
+    testConnection: async () => ({ mode: "local-validation", model_id: "unused", provider_id: "unused" }),
+  });
+
+  it("routes an authorized exact capability probe once and returns only source-bound evidence", async () => {
+    const port = new FakeUtilityPort();
+    const calls: unknown[] = [];
+    const runtime = createUtilityRuntime(port, clock, { providerHost: probeHost(async (profileId, modelId, signal) => {
+      calls.push({ profileId, modelId, signal }); return probeResult;
+    }) });
+    await settleBackground();
+    expect(calls).toEqual([]);
+    port.emit(probeCommand);
+    await settleBackground();
+    expect(calls).toEqual([{ profileId: probeCommand.profile_id, modelId: "selected-model", signal: expect.any(AbortSignal) }]);
+    expect(port.posted.at(-1)).toEqual({
+      ...probeResult, request_id: probeCommand.request_id, timestamp: clock.now().toISOString(), type: "provider.model-capabilities-probed",
+    });
+    port.emit(probeCommand);
+    await settleBackground();
+    expect(calls).toHaveLength(1);
+    runtime.dispose();
+  });
+
+  it("fails capability probes closed when host support or authorization is absent", async () => {
+    const port = new FakeUtilityPort();
+    const runtime = createUtilityRuntime(port, clock, { providerHost: probeHost() });
+    await settleBackground();
+    port.emit(probeCommand);
+    await settleBackground();
+    expect(port.posted.at(-1)).toMatchObject({ type: "provider.failed", error: { code: "PROVIDER_UNAVAILABLE" } });
+    port.emit({ ...probeCommand, authorization: undefined });
+    expect(port.posted.at(-1)).toMatchObject({ type: "utility.error" });
+    runtime.dispose();
+  });
+
+  it("does not start a capability probe cancelled before queued dispatch", async () => {
+    const port = new FakeUtilityPort();
+    let calls = 0;
+    const runtime = createUtilityRuntime(port, clock, { providerHost: probeHost(async () => {
+      calls += 1; return probeResult;
+    }) });
+    await settleBackground();
+    port.emit(probeCommand);
+    port.emit({ request_id: probeCommand.request_id, schema_version: 1, timestamp: probeCommand.timestamp, type: "provider.model-capability-probe-cancel" });
+    await settleBackground();
+    expect(calls).toBe(0);
+    expect(port.posted.filter((event) => event.type === "provider.model-capabilities-probed")).toEqual([]);
+    runtime.dispose();
+  });
+
+  it("aborts only the exact live capability probe and suppresses its late proof", async () => {
+    const port = new FakeUtilityPort();
+    const started = Promise.withResolvers<AbortSignal>();
+    const result = Promise.withResolvers<typeof probeResult>();
+    const runtime = createUtilityRuntime(port, clock, { providerHost: probeHost(async (_profileId, _modelId, signal) => {
+      started.resolve(signal); return result.promise;
+    }) });
+    await settleBackground();
+    port.emit(probeCommand);
+    const signal = await started.promise;
+    port.emit({ request_id: "provider_request_01j00000000000000000000001", schema_version: 1, timestamp: probeCommand.timestamp, type: "provider.model-capability-probe-cancel" });
+    expect(signal.aborted).toBe(false);
+    port.emit({ request_id: probeCommand.request_id, schema_version: 1, timestamp: probeCommand.timestamp, type: "provider.model-capability-probe-cancel" });
+    expect(signal.aborted).toBe(true);
+    result.resolve(probeResult);
+    await settleBackground();
+    expect(port.posted.filter((event) => event.type === "provider.model-capabilities-probed")).toEqual([]);
+    expect(port.posted.at(-1)).toMatchObject({ request_id: probeCommand.request_id, type: "provider.failed", error: { code: "CANCELLED" } });
+    runtime.dispose();
   });
 
   it("routes Provider controls, ignores completed duplicate IDs, and emits sanitized strict events", async () => {

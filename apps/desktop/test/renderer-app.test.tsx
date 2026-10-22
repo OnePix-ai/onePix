@@ -802,6 +802,7 @@ function createApiHarness(
     taskResources:taskResourceApi(),
 
     providers: {
+      probeModelCapabilities: async () => { throw new Error("No probe in fixture"); },
       actionTransferCatalog,
       capabilityCatalog,
       catalog: async () => [],
@@ -1117,7 +1118,7 @@ it("edits a manual work through the shared editor and conversation surface witho
     list: vi.fn(async () => ({schema_version: 1 as const, items: [taskSessionSummaryViewSchema.parse({schema_version: 1, task_session_id: id, kind: current.kind, phase: current.phase, display_title: current.display_title, output_policy: current.output_policy, revision: current.revision, created_at: current.created_at, updated_at: current.updated_at, run_count: 1})]})),
     subscribe: (_sessionId, listener) => { listeners.add(listener); return () => {listeners.delete(listener);}; },
   };
-  harness.api.agent.current = async () => ({availability: {available: true, capability_defaults: {}, planning_default: {model_id: "planning-model", profile_id: "provider_profile_01j00000000000000000000000", provider_id: "planning-provider"}, capability_catalog: [{alias: "Planning", capabilities: ["text"], supports_structured_json: true, model_display_name: "Planning model", model_id: "planning-model", profile_id: "provider_profile_01j00000000000000000000000", provider_display_name: "Planning provider", provider_id: "planning-provider"}]}, session: null});
+  harness.api.agent.current = async () => ({availability: {available: true, capability_defaults: {}, planning_default: {model_id: "planning-model", profile_id: "provider_profile_01j00000000000000000000000", provider_id: "planning-provider"}, capability_catalog: [{alias: "Planning", capabilities: ["text"], planning_capability: "supported", supports_structured_json: true, model_display_name: "Planning model", model_id: "planning-model", profile_id: "provider_profile_01j00000000000000000000000", provider_display_name: "Planning provider", provider_id: "planning-provider"}]}, session: null});
   const workbench = renderWorkbench(harness);
   await userEvent.click(await screen.findByRole("button", {name: "Original manual work"}));
   await userEvent.click(await screen.findByRole("button", {name: "Edit and generate again"}));
@@ -1135,6 +1136,7 @@ it("edits a manual work through the shared editor and conversation surface witho
   current = {...current, revision: 7, creation: {...current.creation!, aggregate_revision: 8, document_revision: 9}};
   await act(async () => {for (const listener of listeners) listener({schema_version: 1, task_session_id: id, sequence: 1, timestamp: "2026-10-05T00:00:01.000Z", detail: current});});
   await userEvent.type(screen.getByRole("textbox", {name: "Message"}), "Retain this work and change the camera movement");
+  expect(screen.getByRole("button", {name: "Start"})).toHaveProperty("disabled", false);
   await userEvent.click(screen.getByRole("button", {name: "Start"}));
   await waitFor(() => expect(creationNewIntent).toHaveBeenCalledOnce());
   expect(creationNewIntent.mock.calls[0]![0]).toMatchObject({task_session_id: id, expected_revision: 8, document_revision: 9, expected_metadata_revision: 7, message: "Retain this work and change the camera movement", creation_authorization: {execution_policy: {mode: "direct"}}});
@@ -1167,7 +1169,7 @@ it("starts silent asset creation with selected local media and no speech provide
   harness.capabilityCatalog.mockResolvedValue({ ...CAPABILITY_CATALOG, entries: CAPABILITY_CATALOG.entries.filter(entry => entry.capability !== "speech") });
   const workbench = renderWorkbench(harness);
   await selectManualCreation();
-  await userEvent.click(screen.getByRole("button", { name: "Assets" }));
+  await userEvent.click(creationSourceControl("Assets"));
   await userEvent.click(await screen.findByRole("checkbox", { name: "Generate narration" }));
   const selectAssets = await screen.findByRole("button", { name: "Select assets" });
   await waitFor(() => expect(selectAssets).not.toHaveProperty("disabled", true));
@@ -1179,6 +1181,16 @@ it("starts silent asset creation with selected local media and no speech provide
   expect(harness.start.mock.calls[0]?.[1]).toMatchObject({ pipeline_id: "asset-based", input: { speech: null, authoring: { narration: false } } });
   workbench.unmount();
 });
+
+function configurationAssetsControl(): HTMLElement {
+  return within(screen.getByRole("navigation", { name: "Configuration" }))
+    .getByRole("button", { name: "Assets" });
+}
+
+function creationSourceControl(name: string): HTMLElement {
+  return within(screen.getByRole("group", { name: "Source type" }))
+    .getByRole("button", { name });
+}
 
 async function readyForm(): Promise<void> {
   if (screen.queryByRole("combobox", { name: "Rendering style" }) === null) {
@@ -1520,7 +1532,7 @@ describe("Standard Quick Create", () => {
     workbench.unmount();
   });
 
-  it("routes New Task, Materials, and Settings while keeping group labels static", async () => {
+  it("routes New Task, Assets, and Settings while keeping group labels static", async () => {
     Object.defineProperty(window, "innerWidth", { configurable: true, value: 1_280 });
     const style = await createSharedStyleHarness();
     const workbench = renderWorkbench(style.harness);
@@ -1538,10 +1550,8 @@ describe("Standard Quick Create", () => {
       .toBeDefined();
     expect(within(main).queryByRole("heading", { name: "History" })).toBeNull();
 
-    await userEvent.click(within(main).getByRole("button", {
-      name: "Rendering styles",
-    }));
-    expect(await within(main).findByRole("heading", { name: "Materials" }))
+    await userEvent.click(configurationAssetsControl());
+    expect(await within(main).findByRole("heading", { name: "Assets" }))
       .toBeDefined();
     expect(within(main).getByRole("tab", { name: "Styles" }).getAttribute("aria-selected")).toBe("true");
     const context = screen.getByRole("complementary", { name: "Workspace context" });
@@ -1614,16 +1624,16 @@ describe("Standard Quick Create", () => {
     const user = userEvent.setup();
     const main = screen.getByRole("main", { name: "onePix workbench" });
 
-    await user.click(screen.getByRole("button", { name: "Rendering styles" }));
-    expect(await within(main).findByRole("heading", { name: "Materials" }))
+    await user.click(configurationAssetsControl());
+    expect(await within(main).findByRole("heading", { name: "Assets" }))
       .toBeDefined();
     expect(within(main).getByRole("tab", { name: "Styles" }).getAttribute("aria-selected")).toBe("true");
 
-    const trigger = screen.getByRole("button", { name: "Open Materials" });
+    const trigger = screen.getByRole("button", { name: "Open Assets" });
     expect(screen.queryByRole("button", { name: "Open files" })).toBeNull();
     await user.click(trigger);
 
-    const drawer = screen.getByRole("dialog", { name: "Materials" });
+    const drawer = screen.getByRole("dialog", { name: "Assets" });
     expect(within(main).queryByTestId("style-preview-media")).toBeNull();
     const preview = await within(drawer).findByTestId("style-preview-media");
     await waitFor(() => {
@@ -1635,7 +1645,7 @@ describe("Standard Quick Create", () => {
     }));
 
     await waitFor(() => {
-      expect(screen.queryByRole("dialog", { name: "Materials" })).toBeNull();
+      expect(screen.queryByRole("dialog", { name: "Assets" })).toBeNull();
     });
     expect(document.activeElement).toBe(trigger);
     workbench.unmount();
@@ -1678,7 +1688,7 @@ describe("Standard Quick Create", () => {
     expect(screen.getByRole("button", { name: "New task" })).toBeDefined();
     expect(screen.getByText("Other")).toBeDefined();
     expect(screen.getByTestId("configuration-nav").textContent)
-      .toContain("MaterialsMemoryKnowledgeSkill librarySettings");
+      .toContain("AssetsMemoryKnowledgeSkill librarySettings");
     expect(screen.getAllByRole("separator")).toHaveLength(2);
 
     await user.click(await screen.findByRole("button", {
@@ -1808,6 +1818,7 @@ describe("Standard Quick Create", () => {
           available: true as const,
           capability_catalog: [{
             alias: "Studio", capabilities: ["text" as const],
+            planning_capability: "supported" as const,
             model_display_name: "Planning model", model_id: "gpt-4.1-mini",
             profile_id: PROVIDER_PROFILE.profile_id, provider_display_name: "Studio",
             provider_id: "openai-compatible",
@@ -1826,7 +1837,7 @@ describe("Standard Quick Create", () => {
 
     expect(document.querySelector("#templates")).toBeNull();
     expect(document.querySelector("#tasks")).not.toBeNull();
-    await user.click(screen.getByRole("button", { name: "Rendering styles" }));
+    await user.click(configurationAssetsControl());
     expect(document.querySelector("#tasks")).toBeNull();
     const styles = screen.getByTestId("render-style-workbench");
     const select = await within(styles).findByRole("button", { name: "Select Documentary" });
@@ -1979,7 +1990,7 @@ describe("Standard Quick Create", () => {
     const workbench = renderWorkbench();
     await readyForm();
 
-    await userEvent.click(screen.getByRole("button", { name: "Assets" }));
+    await userEvent.click(creationSourceControl("Assets"));
     const selectAssets = await screen.findByRole("button", { name: "Select assets" });
     await waitFor(() => expect(selectAssets).not.toHaveProperty("disabled", true));
     await userEvent.click(selectAssets);
@@ -2136,7 +2147,7 @@ describe("Standard Quick Create", () => {
     expect(document.querySelector(".image-to-video-form ul")).toBeNull();
     expect(document.body.textContent).not.toMatch(/\/private|first-image\.png|second-image\.webp/);
     for (const label of ["Script", "Assets", "Avatar", "Motion"]) {
-      expect(screen.getByRole("button", { name: label })).toHaveProperty("disabled", true);
+      expect(creationSourceControl(label)).toHaveProperty("disabled", true);
     }
 
     emit(harness, {
@@ -2253,7 +2264,7 @@ describe("Standard Quick Create", () => {
       ["task_quick_b", "video"],
     ]);
     for (const label of ["Script", "Assets", "Avatar", "Motion", "Transfer"]) {
-      expect(screen.getByRole("button", { name: label })).toHaveProperty("disabled", true);
+      expect(creationSourceControl(label)).toHaveProperty("disabled", true);
     }
     expect(document.querySelector(".action-transfer-form .task-activity-card")).toBeNull();
     expect(document.querySelector(".action-transfer-form ul")).toBeNull();
@@ -2542,7 +2553,7 @@ describe("Standard Quick Create", () => {
 
     expect(workbench.harness.start).toHaveBeenCalledTimes(1);
     expect(screen.getByRole("button", { name: "Script" })).toHaveProperty("disabled", true);
-    expect(screen.getByRole("button", { name: "Assets" })).toHaveProperty("disabled", true);
+    expect(creationSourceControl("Assets")).toHaveProperty("disabled", true);
     expect(screen.getByRole("button", { name: "Avatar" })).toHaveProperty("disabled", true);
     pending.resolve({ task_id: "task_quick_b" });
     await waitFor(() => expect(workbench.harness.subscriptions.at(-1)?.taskId)
@@ -3096,7 +3107,7 @@ describe("Standard Quick Create", () => {
     await userEvent.click(screen.getByRole("button", { name: "Create" }));
     await screen.findByRole("progressbar", { name: "Task progress" });
     await waitFor(() => expect(
-      screen.getByRole("button", { name: "Rendering styles" }),
+      screen.getByRole("combobox", { name: "Rendering style" }),
     ).toHaveProperty("disabled", true));
 
     emit(workbench.harness, {
@@ -3162,7 +3173,7 @@ describe("Standard Quick Create", () => {
         .filter(([query]) => query.project_id === null),
     ).toHaveLength(otherTaskCallsBeforeCompletion + 1));
     await waitFor(() => expect(
-      screen.getByRole("button", { name: "Rendering styles" }),
+      screen.getByRole("combobox", { name: "Rendering style" }),
     ).not.toHaveProperty("disabled", true));
     workbench.unmount();
   });
@@ -3813,6 +3824,8 @@ describe("Standard Quick Create", () => {
       screen.getByLabelText("Alias"),
       screen.getByLabelText("Base URL"),
       screen.getByLabelText("Model ID"),
+      screen.getByLabelText("Model to verify"),
+      screen.getByRole("button", { name: "Verify planning capability" }),
       screen.getByLabelText("Timeout (ms)"),
       screen.getByLabelText("Concurrency"),
       screen.getByLabelText("Proxy URL (optional)"),
@@ -3840,6 +3853,8 @@ describe("Standard Quick Create", () => {
     const orderedControls = [
       screen.getByLabelText("Alias"),
       screen.getByLabelText("Base URL"),
+      screen.getByLabelText("Model to verify"),
+      screen.getByRole("button", { name: "Verify planning capability" }),
       screen.getByLabelText("Timeout (ms)"),
       screen.getByLabelText("Concurrency"),
       screen.getByLabelText("Proxy URL (optional)"),

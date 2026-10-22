@@ -296,6 +296,15 @@ describe("UtilitySupervisor", () => {
       startCommand("request_blocked_old", "task_blocked_old"),
     )).toThrow("Provider removal is protected");
 
+    expect(() => supervisor.request({
+      authorization: { allow_unknown_cost: true, max_calls: 1 },
+      model_id: "selected-model",
+      profile_id: "provider_profile_01j00000000000000000000000",
+      request_id: "provider_request_01j00000000000000000000000",
+      schema_version: 1,
+      timestamp: "2026-10-22T00:00:00.000Z",
+      type: "provider.model-capability-probe",
+    })).toThrow("Provider removal is protected");
     children[0]?.exit(9);
     timer.runNext();
     children[1]?.emitMessage({

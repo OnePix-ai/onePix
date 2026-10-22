@@ -3,6 +3,7 @@ import type {
   PreparedProviderWorkflowRefresh,
   ProviderActivationResult,
   ProviderModelCatalogRefresh,
+  ProviderModelCapabilityProbeResultV1,
   ProviderVoiceCatalogResult,
   ProviderRemovalReservationId,
   WorkflowAvailabilitySummary,
@@ -10,6 +11,7 @@ import type {
 import {
 
   voiceCatalogSchema,
+  isModelCapabilityCandidate,
   type CredentialRef,
   type ProviderConfigSnapshot,
   type ProviderProfileDraft,
@@ -18,7 +20,7 @@ import {
   type SafeProviderProfileV4,
   type VoiceCatalog,
 } from "@onepix/model-ports";
-import { canonicalProviderJson } from "@onepix/provider-adapters";
+import { canonicalProviderJson, modelCapabilityFingerprint } from "@onepix/provider-adapters";
 
 import type {
   PersistentProviderSettingsServiceContract,
@@ -26,6 +28,7 @@ import type {
 } from "./provider-settings-service.js";
 import { ProviderSettingsServiceError } from
   "./provider-settings-service.js";
+import { applyModelCapabilityObservation, mergeModelCapabilityEvidence } from "./provider-settings-service.js";
 import {
   ProviderProfileMutationError,
   type ProviderAgentDefaultSetCommand,
@@ -73,6 +76,11 @@ interface ProviderConfigurationUtility {
     profileId: ProviderProfileId,
     snapshot: ProviderConfigSnapshot,
   ): Promise<PreparedProviderWorkflowRefresh>;
+  probeModelCapabilities?(
+    profileId: ProviderProfileId,
+    modelId: string,
+    signal: AbortSignal,
+  ): Promise<ProviderModelCapabilityProbeResultV1>;
   refreshModels?(
     profileId: ProviderProfileId,
   ): Promise<ProviderModelCatalogRefresh>;
@@ -389,6 +397,60 @@ export class ProviderConfigurationCoordinator {
     return result;
   }
 
+  probeModelCapabilities(
+    profileId: ProviderProfileId,
+    modelId: string,
+    signal: AbortSignal,
+  ): Promise<ProviderModelCapabilityProbeResultV1> {
+    return this.#enqueue(async () => {
+      signal.throwIfAborted();
+      const current = this.#settings.current();
+      const profile = current.profiles.find((entry) => entry.profile_id === profileId);
+      const model = profile?.models.find((entry) => entry.model_id === modelId);
+      if (this.#readySnapshotId !== current.snapshot_id ||
+          this.#utility.activeSnapshotId() !== current.snapshot_id ||
+          profile === undefined || model === undefined || !profile.enabled) {
+        throw providerConfigurationFailure();
+      }
+      const result = await (this.#utility.probeModelCapabilities?.(profileId, modelId, signal)
+        ?? Promise.reject(providerConfigurationFailure()));
+      signal.throwIfAborted();
+      if (result.schema_version !== 1 || result.profile_id !== profileId ||
+          result.model_id !== modelId || result.snapshot_id !== current.snapshot_id ||
+          result.observation.source !== "probe" || result.observation.feature !== "json_object" ||
+          result.observation.execution_fingerprint !== modelCapabilityFingerprint(profile, model) ||
+          this.#settings.current().snapshot_id !== current.snapshot_id ||
+          this.#utility.activeSnapshotId() !== current.snapshot_id) {
+        throw providerConfigurationFailure();
+      }
+      if (result.observation.state === "unknown") return result;
+      const expected = applyModelCapabilityObservation(profile, modelId, result.observation);
+      await this.#performMutation(
+        () => this.#settings.prepareModelCapability?.(profileId, modelId, result.observation)
+          ?? Promise.reject(providerConfigurationFailure()),
+        "PROVIDER_CONFIGURATION_FAILED",
+        undefined,
+        (candidate) => {
+          const expectedBody = {
+            agent_defaults: current.agent_defaults,
+            defaults: current.defaults,
+            profiles: current.profiles.map((entry) => entry.profile_id === profileId ? expected : entry),
+            revision: current.revision + 1,
+            schema_version: current.schema_version,
+          };
+          const { snapshot_id: _id, ...body } = candidate.snapshot;
+          if (canonicalProviderJson(candidate.profile) !== canonicalProviderJson(expected) ||
+              canonicalProviderJson(body) !== canonicalProviderJson(expectedBody)) {
+            throw providerConfigurationFailure();
+          }
+        },
+        { rollbackSnapshot: current },
+        signal,
+      );
+      return result;
+    });
+  }
+
   refreshModels(profileId: ProviderProfileId): Promise<ProviderModelCatalogRefresh> {
     return this.#enqueue(async () => {
       const current = this.#settings.current();
@@ -597,19 +659,23 @@ export class ProviderConfigurationCoordinator {
     recovery?: {
       readonly rollbackSnapshot: ProviderConfigSnapshot;
     },
+    signal?: AbortSignal,
   ): Promise<PreparedProviderSettingsUpdate> {
     let settingsCandidate: PreparedProviderSettingsUpdate | undefined;
     let utilityCandidate: PreparedProviderRegistry | undefined;
     let persisted = false;
     try {
+      signal?.throwIfAborted();
       removal?.signal.throwIfAborted();
       settingsCandidate = await prepare();
+      signal?.throwIfAborted();
       validate?.(settingsCandidate);
       removal?.markSettingsPrepared();
       removal?.signal.throwIfAborted();
       utilityCandidate = await this.#utility.prepareSnapshot(
         settingsCandidate.snapshot,
       );
+      signal?.throwIfAborted();
       removal?.signal.throwIfAborted();
       if (
         utilityCandidate.snapshot_id !== settingsCandidate.snapshot.snapshot_id
@@ -629,6 +695,7 @@ export class ProviderConfigurationCoordinator {
         settingsCandidate.prepared_settings_id,
       );
       persisted = true;
+      signal?.throwIfAborted();
       removal?.signal.throwIfAborted();
       const active = removal === undefined
         ? await this.#utility.activatePrepared(utilityCandidate.prepared_id)
@@ -639,6 +706,7 @@ export class ProviderConfigurationCoordinator {
           "Provider removal activation is unavailable",
         )));
       removal?.signal.throwIfAborted();
+      signal?.throwIfAborted();
       this.#assertMatching(settingsCandidate.snapshot.snapshot_id, active);
       this.#readySnapshotId = active.snapshot_id;
       return settingsCandidate;
@@ -893,15 +961,16 @@ function isExactModelRefreshCandidate(
   refreshed: ProviderModelCatalogRefresh,
   candidate: PreparedProviderSettingsUpdate,
 ): boolean {
+  const expectedModels = mergeModelCapabilityEvidence(profile, refreshed.models).models;
   const expectedDefaults = reconciledDefaults(
     current,
     profile.profile_id,
-    refreshed.models,
+    expectedModels,
   );
   const expectedAgentDefaults = reconciledAgentDefaults(
     current,
     profile.profile_id,
-    refreshed.models,
+    expectedModels,
   );
   if (
     candidate.snapshot.revision !== current.revision + 1 ||
@@ -913,7 +982,7 @@ function isExactModelRefreshCandidate(
     canonicalProviderJson(candidate.snapshot.agent_defaults) !==
       canonicalProviderJson(expectedAgentDefaults) ||
     canonicalProviderJson(candidate.profile.models) !==
-      canonicalProviderJson(refreshed.models)
+      canonicalProviderJson(expectedModels)
   ) {
     return false;
   }
@@ -927,7 +996,7 @@ function isExactModelRefreshCandidate(
     const { models: _nextModels, ...nextAuthority } = next;
     return next.profile_id === profile.profile_id &&
       canonicalProviderJson(currentAuthority) === canonicalProviderJson(nextAuthority) &&
-      canonicalProviderJson(next.models) === canonicalProviderJson(refreshed.models) &&
+      canonicalProviderJson(next.models) === canonicalProviderJson(expectedModels) &&
       canonicalProviderJson(candidate.profile) === canonicalProviderJson(next);
   });
 }
@@ -941,7 +1010,7 @@ function reconciledDefaults(
     ([capability, selection]) => selection?.profile_id !== profileId ||
       models.some((model) =>
         model.model_id === selection.model_id &&
-        model.verified &&
+        (model.verified || capability === "text") && model.catalog_status !== "pending" &&
         model.capabilities.some((candidate) => candidate === capability)
       ),
   ));
@@ -956,8 +1025,7 @@ function reconciledAgentDefaults(
   return planning?.profile_id === profileId &&
       !models.some((model) =>
         model.model_id === planning.model_id &&
-        model.verified &&
-        model.capabilities.includes("text")
+        isModelCapabilityCandidate(model, "text")
       )
     ? {}
     : current.agent_defaults;
