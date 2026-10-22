@@ -16,7 +16,7 @@ const timestamp = "2026-09-09T00:00:00Z";
 const sessionId = `task_session_${"a".repeat(26)}`;
 const eventId = `task_session_event_${"b".repeat(26)}`;
 const globalScope = { kind: "global" } as const;
-const access = (scope: ResourceScope = globalScope) => ({ actor: "agent" as const, task_scope: scope, allow_global: true });
+const access = (scope: ResourceScope = globalScope) => ({ actor: "agent" as const, task_scope: scope, allow_global: true, allow_global_write: true });
 const hash = (value: string) => createHash("sha256").update(value).digest("hex");
 async function setup(message: string, scope: ResourceScope = globalScope, assistant = false) {
   const root = await mkdtemp(join(tmpdir(), "onepix-memory-evidence-")); roots.push(root);
@@ -106,4 +106,9 @@ it("describes only bounded actual user messages without rescanning conversation 
  const assistant=await setup("Remember: I prefer short sentences.",globalScope,true);
  expect(await host.describeMessages(access(),sessionId,(await assistant.conversations.page(sessionId,{after_sequence:-1,limit:100})).items)).toEqual([]);
  await expect(host.describeMessages(access(),`task_session_${"f".repeat(26)}`,events)).rejects.toThrow();
+});
+
+it("recognizes a natural suffix request while retaining literal stable preference",async()=>{
+ const test=await setup("以后都用简短字幕，帮我记下");
+ expect((await test.evidence.resolve(access(),test.source))?.preference).toEqual({content:"以后都用简短字幕"});
 });

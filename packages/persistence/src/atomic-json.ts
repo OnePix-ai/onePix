@@ -751,6 +751,18 @@ export async function readCreateOnlyAtomicJson<T>(
   return readCreateOnlyAtomicJsonFile(directory, fileName, parse, expectedDirectory, maximumBytes);
 }
 
+/** Pure bounded authority read: a stranded publication link is unavailable, never repaired. */
+export async function readOnlyCreateOnlyAtomicJson<T>(
+  directory: string,
+  fileName: string,
+  parse: (value: unknown) => T,
+  expectedDirectory?: DirectoryIdentityToken,
+  maximumBytes = MAX_JSON_BYTES,
+): Promise<T | undefined> {
+  const byteLimit = validateCreateOnlyJsonByteLimit(maximumBytes);
+  return readAtomicJsonFile(directory, fileName, parse, expectedDirectory, false, false, byteLimit, undefined, true);
+}
+
 /** Return the exact bytes from this guarded read, preserving create-only link recovery. */
 export async function readCreateOnlyAtomicJsonBytes<T>(
   directory: string,

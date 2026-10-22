@@ -30,7 +30,7 @@ export {
   type ResourceAttachmentStore,
 } from "./attachments.js";
 export { createResourceIntentAdmissionSchema, type ResourceMutationContext, type ResourceIntentAdmission, type ResourceIntentAdmissionInput, type ResourceIntentAdmissionStore } from "./admissions.js";
-export { TypedResourceOwner, ResourceOwnerError, requireOwnerScope, unwrapResource, type ResourceDigestPort, type ResourceMutationOutcome, type ResourceValidationOutcome, type ResourceProjectionOutcome, type TypedResourceOwnerPolicy, type TypedResourceOwnerDependencies } from "./owner-service.js";
+export { TypedResourceOwner, ResourceOwnerError, requireOwnerScope, requireOwnerWriteScope, unwrapResource, type ResourceDigestPort, type ResourceMutationOutcome, type ResourceValidationOutcome, type ResourceProjectionOutcome, type TypedResourceOwnerPolicy, type TypedResourceOwnerDependencies } from "./owner-service.js";
 export { snapshotResourceOwnerInput, snapshotResourceAccessContext, resourceOwnerResult } from "./owner-service.js";
 
 export { resourceRevisionPublicationSchema, type ResourceRevisionPublication, type ResourceRevisionPublicationPort } from "./publication.js";

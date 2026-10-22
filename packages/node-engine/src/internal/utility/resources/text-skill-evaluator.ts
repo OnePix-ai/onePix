@@ -21,7 +21,7 @@ export const textSkillPreDemandIssues = Object.freeze([
 /** Bind the host's original grant to this exact effect-free evaluation protocol and bounds. */
 export const textSkillEvaluationPolicyDigest = sha(canonicalCreationValue(policy));
 const bindingSchema = z.object({operation_id:resourceOperationIdSchema,resource_ref:resourceRevisionRefSchema.refine(ref=>ref.kind==="skill"),bundle_digest:sha256Schema,examples_digest:sha256Schema}).strict();
-const contextSchema = z.object({actor:z.enum(["user","agent","system"]),task_scope:resourceScopeSchema,allow_global:z.boolean(),operation_id:resourceOperationIdSchema,timestamp:isoDateTimeSchema}).strict();
+const contextSchema = z.object({actor:z.enum(["user","agent","system"]),task_scope:resourceScopeSchema,allow_global:z.boolean(),allow_global_write:z.boolean().optional(),operation_id:resourceOperationIdSchema,timestamp:isoDateTimeSchema}).strict();
 const judgeSchema = z.object({ checks:z.array(z.object({id:skillResourceBodySchema.shape.examples.element.shape.id,passed:z.boolean(),evidence:z.string().min(1).max(2048).refine(value=>value.trim().length>0&&bytes(value)<=2048)}).strict()).min(1).max(8) }).strict();
 type Example = SkillEvaluationRequest["examples"][number];
 export interface DesktopTextSkillEvaluatorOptions {

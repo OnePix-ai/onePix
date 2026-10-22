@@ -12,7 +12,7 @@ import { FsTaskWorkspaceStore } from "./task-workspace-store.js";
 import { withProcessTaskLock } from "./task-lock.js";
 
 const namespace = "style-preview-operations-v1";
-const contextSchema = z.object({ actor: z.enum(["user", "agent", "system"]), task_scope: resourceScopeSchema, allow_global: z.boolean(), operation_id: resourceOperationIdSchema, timestamp: isoDateTimeSchema }).strict();
+const contextSchema = z.object({ actor: z.enum(["user", "agent", "system"]), task_scope: resourceScopeSchema, allow_global: z.boolean(), allow_global_write: z.boolean().optional(), operation_id: resourceOperationIdSchema, timestamp: isoDateTimeSchema }).strict();
 const key = (value: Pick<StylePreviewTaskAdmission, "scope" | "operation_id">) => canonicalAgentJson({ scope: value.scope, operation_id: value.operation_id });
 
 export interface FileStylePreviewTaskOwnerOptions {

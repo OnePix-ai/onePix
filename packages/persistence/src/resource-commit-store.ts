@@ -19,7 +19,7 @@ import { canonicalAgentJson, recordFileName } from "./agent-record-file.js";
 export const RESOURCE_COMMIT_DIRECTORY = "resource-commits-v1";
 const revision = z.number().int().safe().nonnegative();
 export const resourceAccessContextSchema = z.object({
-  actor: z.enum(["user", "agent", "system"]), task_scope: resourceScopeSchema, allow_global: z.boolean(),
+  actor: z.enum(["user", "agent", "system"]), task_scope: resourceScopeSchema, allow_global: z.boolean(), allow_global_write: z.boolean().optional(),
 }).strict();
 export const resourceCommitContextSchema = resourceAccessContextSchema.extend({
   operation_id: resourceOperationIdSchema, command_digest: sha256Schema, timestamp: isoDateTimeSchema,
@@ -76,9 +76,13 @@ export function resourceScopeAllowed(context: ResourceAccessContext, scope: Reso
 export function requireResourceScope(context: ResourceAccessContext, scope: ResourceIdentity["scope"]): void {
   if (!resourceScopeAllowed(context, scope)) throw new ResourceStoreFailure("scope_denied", "Resource is outside the task scope");
 }
+export function requireResourceWriteScope(context: ResourceAccessContext, scope: ResourceIdentity["scope"]): void {
+  requireResourceScope(context, scope);
+  if (scope.kind === "global" && (context.allow_global_write === false || context.actor === "agent" && context.allow_global_write !== true)) throw new ResourceStoreFailure("scope_denied", "Global resource publication requires independent write authority");
+}
 export function resourceAccess(raw: ResourceAccessContext): ResourceAccessContext {
   // Public callers may pass the richer trusted commit context; it is not a model input.
-  return resourceSnapshotInput({ actor: raw.actor, task_scope: raw.task_scope, allow_global: raw.allow_global }, resourceAccessContextSchema);
+  return resourceSnapshotInput({ actor: raw.actor, task_scope: raw.task_scope, allow_global: raw.allow_global, ...(raw.allow_global_write === undefined ? {} : { allow_global_write: raw.allow_global_write }) }, resourceAccessContextSchema);
 }
 
 function requireResourceNamespace(name: string) {

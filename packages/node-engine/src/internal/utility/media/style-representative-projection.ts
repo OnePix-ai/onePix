@@ -10,7 +10,7 @@ import type { StyleRepresentativeSceneOwner } from "./style-representative-owner
 import { StyleSceneRenderService, type StyleSceneRenderServiceOptions } from "./style-scene-render-service.js";
 
 const same = (a:unknown,b:unknown)=>canonicalCreationValue(a)===canonicalCreationValue(b);
-const contextSchema = z.object({ actor: z.enum(["user", "agent", "system"]), task_scope: resourceScopeSchema, allow_global: z.boolean(), operation_id: resourceOperationIdSchema, timestamp: isoDateTimeSchema }).strict();
+const contextSchema = z.object({ actor: z.enum(["user", "agent", "system"]), task_scope: resourceScopeSchema, allow_global: z.boolean(), allow_global_write: z.boolean().optional(), operation_id: resourceOperationIdSchema, timestamp: isoDateTimeSchema }).strict();
 const sourceSchema = z.object({ metadata: resourceRevisionMetadataSchema, body: styleSourceBodySchema }).strict();
 
 export interface StyleRepresentativeProjectionOptions {

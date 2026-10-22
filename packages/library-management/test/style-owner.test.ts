@@ -18,7 +18,7 @@ const roots: string[] = [];
 afterEach(async () => { await Promise.all(roots.splice(0).map(root => rm(root, { recursive: true, force: true }))); });
 const scope = { kind: "global" } as const;
 const identity = { id: "style.documentary", kind: "style", scope } as const;
-const context = (id: string): ResourceMutationContext => ({ actor: "agent", task_scope: scope, allow_global: true, operation_id: `resource_operation_${id}`, timestamp: "2026-09-08T00:00:00Z" });
+const context = (id: string): ResourceMutationContext => ({ actor: "agent", task_scope: scope, allow_global: true, allow_global_write: true, operation_id: `resource_operation_${id}`, timestamp: "2026-09-08T00:00:00Z" });
 const hash = (bytes: Uint8Array) => createHash("sha256").update(bytes).digest("hex");
 const fields = { name: "Documentary", summary: "Independent scene styling", applicability: { stages: [], tags: [], languages: [], condition: "" } };
 

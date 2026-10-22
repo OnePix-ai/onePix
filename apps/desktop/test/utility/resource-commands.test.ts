@@ -19,7 +19,7 @@ import { createResourceAgentCommands } from "../../src/utility/agent/resource-co
 const roots: string[] = [];
 afterEach(async () => { await Promise.all(roots.splice(0).map(root => rm(root, { recursive: true, force: true }))); });
 const scope = { kind: "global" } as const;
-const access: ResourceAccessContext = { actor: "agent", task_scope: scope, allow_global: true };
+const access: ResourceAccessContext = { actor: "agent", task_scope: scope, allow_global: true, allow_global_write: true };
 const timestamp = "2026-09-08T00:00:00Z";
 const fields = { name: "创作资源", summary: "可读取及维护", applicability: { stages: [], tags: [], languages: ["zh"], condition: "" } };
 const hash = (value: unknown) => createHash("sha256").update(canonicalAgentJson(value)).digest("hex");
@@ -48,7 +48,7 @@ async function setup(options: { scope?: ResourceAccessContext["task_scope"]; all
     };
     const catalog = new FileResourceCatalog({ root, describe: value => ({ ...value.metadata, state_revision: value.state.state_revision, status: value.state.status, default_bindings: [...value.defaults], system_protected: false, allowed_operations: [...resourceOperationSchema.options], restrictions: [] }) });
     const toolkit = createResourceToolkit({ owners, catalog, files });
-    const commands = createResourceAgentCommands({ toolkit, access: async () => ({ task_scope: options.scope ?? scope, allow_global: options.allowGlobal ?? true }), now: () => now });
+    const commands = createResourceAgentCommands({ toolkit, access: async () => ({ task_scope: options.scope ?? scope, allow_global: options.allowGlobal ?? true, allow_global_write: true }), now: () => now });
     const registry = new AgentCommandRegistry(commands);
     const refs = commands.map(command => ({ id: command.id, version: command.version }));
     const context: AgentCommandRunContext = {

@@ -32,7 +32,7 @@ const access: ResourceAccessContext = {
   task_scope: {
     kind: "global"
   },
-  allow_global: true
+  allow_global: true, allow_global_write: true
 };
 const store = (root: string) => new FileResourceAttachmentStore({
   root,

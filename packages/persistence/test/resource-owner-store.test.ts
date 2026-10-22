@@ -58,7 +58,7 @@ function create(text = "short sentences", id: string = identity.id): ResourceOwn
   return { schema_version: 1, action: "create", primary: { kind: "content", expected_revision: null, expected_state_revision: null, content, state: { ref, state_revision: 0, status: { lifecycle: "live", requested_enabled: true, effective_ref: ref, validation: { state: "passed", ref, issues: [] }, projection: { state: "not_required", ref, issues: [] } } } }, default_changes: [] };
 }
 function context(command: ResourceOwnerCommit<Body>, id: string, task_scope: ResourceScope = global): ResourceCommitContext {
-  const base = { actor: "agent" as const, task_scope, allow_global: true, timestamp, operation_id: `resource_operation_${id}` };
+  const base = { actor: "agent" as const, task_scope, allow_global: true, allow_global_write: true, timestamp, operation_id: `resource_operation_${id}` };
   return { ...base, command_digest: resourceOwnerCommandDigest(command, base) };
 }
 function rehash(command: ResourceOwnerCommit<Body>) {

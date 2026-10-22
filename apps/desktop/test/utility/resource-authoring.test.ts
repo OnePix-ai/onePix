@@ -1,0 +1,144 @@
+import type {z} from "zod";
+import {createHash} from "node:crypto";
+import {mkdtemp,rm} from "node:fs/promises";
+import {tmpdir} from "node:os";
+import {join} from "node:path";
+import {afterEach,expect,it} from "vitest";
+import {canonicalCreationValue,unwrapResource} from "@onepix/application";
+import {KnowledgeResourceOwner,knowledgeResourceBodySchema,MemoryResourceOwner,memoryResourceBodySchema,SkillResourceOwner,skillResourceBodySchema,StyleResourceOwner} from "@onepix/library-management";
+import {styleSourceBodySchema,resourceOperationSchema} from "@onepix/domain";
+import {FileResourceAttachmentStore,FileResourceIntentAdmissionStore,FileResourceOwnerRepository,FileKnowledgeProjectionStore,FileResourceCatalog,resourceContentDigest} from "@onepix/persistence";
+import {ToolRegistry} from "@onepix/tools";
+import {authorCreationResource,lookupAuthoredResource} from "../../../../packages/node-engine/src/internal/utility/resources/resource-authoring.js";
+const roots:string[]=[];afterEach(async()=>{await Promise.all(roots.splice(0).map(root=>rm(root,{recursive:true,force:true})));});
+const hash=(value:unknown)=>createHash("sha256").update(canonicalCreationValue(value)).digest("hex");
+const bytesHash=(value:Uint8Array|string)=>createHash("sha256").update(value).digest("hex");
+const scope={kind:"project" as const,project_id:`project_${"b".repeat(26)}`};
+const fields={name:"Saved summary",summary:"Reusable",applicability:{stages:[],tags:[],languages:[],condition:""}};
+async function setup(message="把这段总结保存为知识",system?:any){
+ const root=await mkdtemp(join(tmpdir(),"author-resource-"));roots.push(root);
+ const isSystemId=(kind:string,id:string)=>kind==="style"&&id==="style.builtin";
+ const files=new FileResourceAttachmentStore({root,isSystemId});
+ const common=<T>(kind:"knowledge"|"memory"|"skill"|"style",body:z.ZodType<T>)=>({repository:new FileResourceOwnerRepository({root,kind,body,isSystemId,...(kind==="style"&&system?{readSystem:async()=>system,getSystem:async()=>system}:{})}),admissions:new FileResourceIntentAdmissionStore({root,kind,body,isSystemId}),digests:{digest:async(value:unknown)=>hash(value)},isSystemId});
+ const knowledge=new KnowledgeResourceOwner({...common("knowledge",knowledgeResourceBodySchema),files,projections:new FileKnowledgeProjectionStore({root,files})});
+ const memory=new MemoryResourceOwner({...common("memory",memoryResourceBodySchema),evidence:{resolve:async()=>undefined}});
+ let evaluations=0;
+ const skill=new SkillResourceOwner({...common("skill",skillResourceBodySchema),files,bytesDigest:{digest:async bytes=>bytesHash(bytes)},runtime:{snapshot:async()=>({tools:new ToolRegistry(),commands:[],skills:[],capabilities:[],permissions:{browser:false,scripts:false,credential_slots:[],network_hosts:[],workspace_prefixes:[]}})},evaluation:{reconcile:async()=>{evaluations++;throw Error("save must not evaluate");}}});
+ const style=new StyleResourceOwner({...common("style",styleSourceBodySchema),files,bytesDigest:{digest:async bytes=>bytesHash(bytes)},validation:{validate:async()=>({state:"passed",issues:[]})} as any});
+ const evidence={task_session_id:"task",event_id:"event",sequence:1,message,digest:bytesHash(message),scope};
+ const execution={task_session_id:"task",access:{actor:"agent",task_scope:scope,allow_global:true},management_evidence:evidence,action:{timestamp:"2026-10-23T00:00:00Z"},revalidate:async()=>{}} as any;
+ const source={handle:"source_summary",kind:"assistant",digest:bytesHash("Original script summary"),media_type:"text/plain",base64:Buffer.from("Original script summary").toString("base64"),provenance:"assistant event 0"};
+ const catalog=new FileResourceCatalog({root,describe:value=>({...value.metadata,state_revision:value.state.state_revision,status:value.state.status,default_bindings:[...value.defaults],system_protected:false,allowed_operations:[...resourceOperationSchema.options],restrictions:[]})});
+ const options={root,host:{owners:{knowledge,memory,skill,style},files,catalog},execution,resolveSources:async()=>[source],signal:new AbortController().signal} as any;
+ return {root,files,knowledge,skill,style,options,source,execution,evaluations:()=>evaluations};
+}
+it("saves owned knowledge source and sections, indexes them, and replays one original save after a fresh action",async()=>{
+ const app=await setup();const input={schema_version:1,kind:"knowledge",fields,source_handle:app.source.handle};
+ const saved=await authorCreationResource(app.options,input);
+ expect(saved).toMatchObject({saved:true,applied:false,readiness:{validation:"passed",projection:"ready"}});
+ const ref=saved.receipt.resource_ref!;const read=unwrapResource(await app.knowledge.readRevision(app.execution.access,ref))!;
+ expect(read.body).toMatchObject({subtype:"document",source:{snapshot:{owner:{id:ref.id}}},evidence:{authority:{level:"unassessed"},human_reviews:[]}});
+ const second=await authorCreationResource({...app.options,execution:{...app.execution,action:{timestamp:"2026-10-24T00:00:00Z"}}},input);
+ expect(second).toEqual(saved);
+ expect(await lookupAuthoredResource(app.options,input)).toEqual(saved);
+ await expect(authorCreationResource(app.options,{...input,fields:{...fields,name:"Different"}})).rejects.toThrow(/conflict/);
+});
+it("rejects invented source handles and revoked authority before writing attachments",async()=>{
+ const app=await setup();
+ await expect(authorCreationResource(app.options,{schema_version:1,kind:"knowledge",fields,source_handle:"/etc/passwd"})).rejects.toThrow();
+ await expect(authorCreationResource({...app.options,execution:{...app.execution,revalidate:async()=>{throw Error("revoked");}}},{schema_version:1,kind:"knowledge",fields,source_handle:app.source.handle})).rejects.toThrow("revoked");
+});
+it("read-only lookup does not resolve sources or create an admission",async()=>{
+ const app=await setup();
+ expect(await lookupAuthoredResource({...app.options,resolveSources:async()=>{throw Error("lookup must not resolve");}},{schema_version:1,kind:"knowledge",fields,source_handle:app.source.handle})).toBeUndefined();
+});
+const skillInput=()=>({schema_version:1,kind:"skill",fields,manifest:{schema_version:2,id:"method",version:"1.0.0",description:"Reusable method",capabilities:["script.edit"],dependencies:{commands:[],skills:[]},permissions:{browser:false,scripts:false,credential_slots:[],network_hosts:[],workspace_prefixes:[]},execution:{worker_role:"editor",max_turns:4,max_retries:1,completion_artifact_kinds:["script"]}},markdown:"---\nname: method\ndescription: Reusable method\n---\nRead references/guide.md and preserve source facts.",examples:[{id:"facts",input:"Preserve these facts",criteria:[{id:"unchanged",instruction:"No new facts"}]}],resource_dependencies:[],files:[{path:"references/guide.md",media_type:"text/markdown",text:"Retain all source facts."},{path:"tests/example.txt",media_type:"text/plain",text:"Two characters and one scene."}]});
+it("authors a complete skill inventory with owned files and no evaluation or provider call",async()=>{
+ const app=await setup("把这个方法保存为技能");
+ const saved=await authorCreationResource(app.options,skillInput());
+ expect(saved.readiness).toEqual({validation:"unverified",projection:"not_required",evaluation:"not_run"});
+ expect(saved.structural_proof).toMatchObject({ref:saved.receipt.resource_ref,bundle_digest:expect.stringMatching(/^[a-f0-9]{64}$/)});
+ const ref=saved.receipt.resource_ref!,read=unwrapResource(await app.skill.readRevision(app.execution.access,ref))!;
+ expect(read.body.manifest.id).toBe(ref.id);expect(read.body.examples).toHaveLength(1);expect(read.body.files).toHaveLength(2);
+ const file=read.body.files[0]!;expect(file.ref.owner.id).toBe(ref.id);
+ expect(unwrapResource(await app.files.readRange(app.execution.access,file.ref,{offset:0,limit:64}))?.bytes).toEqual(new Uint8Array(Buffer.from("Retain all source facts.")));
+ expect(app.evaluations()).toBe(0);
+ await expect(authorCreationResource({...app.options,execution:{...app.execution,management_evidence:{...app.execution.management_evidence,event_id:"other"}}},{...skillInput(),files:[{path:"../outside",media_type:"text/plain",text:"bad"}]})).rejects.toThrow();
+});
+it("recovers a save interrupted after source admission without creating a second identity",async()=>{
+ const app=await setup();let writes=0;
+ const flaky={...app.options,host:{...app.options.host,files:{put:async(...args:any[])=>{if(++writes===2)throw Error("interrupted");return (app.files.put as any)(...args);},readRange:app.files.readRange.bind(app.files)}}};
+ const input={schema_version:1,kind:"knowledge",fields,source_handle:app.source.handle};
+ await expect(authorCreationResource(flaky,input)).rejects.toThrow("interrupted");
+ const saved=await authorCreationResource(app.options,input);
+ expect(saved.saved).toBe(true);expect(await lookupAuthoredResource(app.options,input)).toEqual(saved);
+ const read=unwrapResource(await app.knowledge.readRevision(app.execution.access,saved.receipt.resource_ref!));expect(read?.body.subtype).toBe("document");
+});
+it("updates an exact authored knowledge version with owned replacement text and rejects stale revisions",async()=>{
+ const app=await setup(),create={schema_version:1,kind:"knowledge",fields,source_handle:app.source.handle};
+ const first=await authorCreationResource(app.options,create),ref=first.receipt.resource_ref!;
+ const current=unwrapResource(await app.knowledge.get(app.execution.access,{id:ref.id,kind:ref.kind,scope:ref.scope}))!;
+ const message="修改知识 Saved summary",execution={...app.execution,management_evidence:{...app.execution.management_evidence,event_id:"edit",message,digest:bytesHash(message)}};
+ const update={...create,target:{ref,expected_state_revision:current.state.state_revision},content:"Updated summary"};
+ const second=await authorCreationResource({...app.options,execution},update);
+ expect(second.receipt.resource_ref).toMatchObject({id:ref.id,revision:1});expect(second.completion_receipt).toBeDefined();expect(second.settlement).toBe("settled");
+ expect(unwrapResource(await app.knowledge.readRevision(app.execution.access,ref))?.body).toEqual(current.content.body);
+ await expect(authorCreationResource({...app.options,execution:{...execution,management_evidence:{...execution.management_evidence,event_id:"stale-edit"}}},update)).rejects.toThrow(/revision/);
+});
+it("clones and edits a style while re-owning an image and retaining the original version",async()=>{
+ const app=await setup("保存样式"),pixels=Buffer.from("controlled image");
+ app.options.resolveSources=async()=>[{handle:"source_image",kind:"retained_file",digest:bytesHash(pixels),media_type:"image/png",base64:pixels.toString("base64"),provenance:"verified owned image"}];
+ const styleBody={schema_version:2,style_type:"art",description:"Source",spec:{schema_version:1,medium:"cinematic",palette:"warm",texture:"",lighting:"",details:"",reference_images:[],native_preset:null,policy:{importance:"preferred",mechanisms:["reference-conditioning"]}}};
+ const created=await authorCreationResource(app.options,{schema_version:1,kind:"style",fields,body:styleBody,references:[{slot:"reference_image",source_handle:"source_image",purpose:"Mood"}]});
+ const ref=created.receipt.resource_ref!,original=unwrapResource(await app.style.readRevision(app.execution.access,ref))!;
+ const {readdir}=await import("node:fs/promises"),before=await readdir(join(app.root,"resource-management-v1"));
+ const deniedMessage="复制样式 Other",deniedExecution={...app.execution,management_evidence:{...app.execution.management_evidence,event_id:"denied-clone",message:deniedMessage,digest:bytesHash(deniedMessage)}};
+ await expect(authorCreationResource({...app.options,execution:deniedExecution},{schema_version:1,kind:"style",fields,clone_source:ref,references:[]})).rejects.toThrow(/target/);
+ expect(await readdir(join(app.root,"resource-management-v1"))).toEqual(before);
+ const message="复制样式 Saved summary";
+ const execution={...app.execution,management_evidence:{...app.execution.management_evidence,event_id:"clone",message,digest:bytesHash(message)}};
+ const copied=await authorCreationResource({...app.options,execution},{schema_version:1,kind:"style",fields,clone_source:ref,body:{...original.body,description:"Customized"},references:[]});
+ const copy=unwrapResource(await app.style.readRevision(app.execution.access,copied.receipt.resource_ref!))!;
+ expect(copy.metadata.ref.id).not.toBe(ref.id);expect(copy.body).toMatchObject({description:"Customized",spec:{reference_images:[{file:{owner:{id:copy.metadata.ref.id}}}]}});
+ expect(unwrapResource(await app.style.readRevision(app.execution.access,ref))).toEqual(original);
+ expect(copied.readiness.validation).toBe("unverified");
+});
+it("archives large controlled style image bytes within the bounded private admission and owns the attachment",async()=>{
+ const app=await setup("保存样式"),pixels=Buffer.alloc(1024*1024,21);
+ const source={handle:"source_large_image",kind:"retained_file",digest:bytesHash(pixels),media_type:"image/png",base64:pixels.toString("base64"),byte_length:pixels.length,provenance:"verified original image"};app.options.resolveSources=async()=>[source];
+ const body={schema_version:2,style_type:"art",description:"Source",spec:{schema_version:1,medium:"cinematic",palette:"warm",texture:"",lighting:"",details:"",reference_images:[],native_preset:null,policy:{importance:"preferred",mechanisms:["reference-conditioning"]}}};
+ const output=await authorCreationResource(app.options,{schema_version:1,kind:"style",fields,body,references:[{slot:"reference_image",source_handle:source.handle,purpose:"Mood"}]});
+ const saved=unwrapResource(await app.style.readRevision(app.execution.access,output.receipt.resource_ref!));expect(saved?.body).toMatchObject({spec:{reference_images:[{file:{byte_length:pixels.length,digest:source.digest}}]}});
+ const {readdir,readFile}=await import("node:fs/promises");const directory=join(app.root,"resource-management-v1");for(const name of await readdir(directory)){if(name.endsWith(".json"))expect((await readFile(join(directory,name))).length).toBeLessThan(8*1024*1024);}
+});
+
+it("retains a saved skill candidate and reports structural failure without running evaluation",async()=>{
+ const app=await setup("保存技能"),input=skillInput();
+ input.files=[{path:"scripts/undeclared.js",media_type:"text/javascript",text:"export const example=1;"}];
+ const saved=await authorCreationResource(app.options,input);
+ expect(saved.saved).toBe(true);expect(saved.structural_proof).toBeUndefined();
+ expect(saved.structural_diagnostic).toMatchObject({state:"failed",code:"validation_failed"});
+ expect(saved.readiness.validation).toBe("unverified");expect(app.evaluations()).toBe(0);
+ expect(unwrapResource(await app.skill.readRevision(app.execution.access,saved.receipt.resource_ref!))).toBeDefined();
+});
+it("rejects a state-only target race after admission before replacing its content",async()=>{
+ const app=await setup(),input={schema_version:1,kind:"knowledge",fields,source_handle:app.source.handle};
+ const first=await authorCreationResource(app.options,input),ref=first.receipt.resource_ref!,identity={id:ref.id,kind:ref.kind,scope:ref.scope};
+ const current=unwrapResource(await app.knowledge.get(app.execution.access,identity))!;
+ const message="修改知识 Saved summary",execution={...app.execution,management_evidence:{...app.execution.management_evidence,event_id:"racing-edit",message,digest:bytesHash(message)}};
+ let raced=false;
+ const options={...app.options,execution,host:{...app.options.host,files:{put:async(...args:any[])=>{if(!raced){raced=true;unwrapResource(await app.knowledge.mutate({...execution.access,actor:"user",operation_id:"resource_operation_state_race",timestamp:"2026-10-23T01:00:00Z"},{schema_version:1,action:"set_enabled",identity,expected_revision:ref.revision,expected_state_revision:current.state.state_revision,enabled:false,reason:"Concurrent direct user state change"}));}return(app.files.put as any)(...args);}}}};
+ await expect(authorCreationResource(options,{...input,target:{ref,expected_state_revision:current.state.state_revision},content:"Racing replacement"})).rejects.toThrow(/state changed/);
+ expect(unwrapResource(await app.knowledge.get(execution.access,identity))?.content.metadata.ref).toEqual(ref);
+});
+
+it("interprets editing a protected style as a custom clone while preserving the exact packaged source",async()=>{
+ const {source}=await import("../../../../packages/resources/test/style-profile-fixture.js");
+ const content=source();content.metadata.origin="system";content.metadata.ref.id="style.builtin";content.metadata.ref.digest=resourceContentDigest(content);
+ const ref=content.metadata.ref,system={content,state:{ref,state_revision:0,status:{lifecycle:"live",requested_enabled:true,effective_ref:ref,validation:{ref,state:"passed",issues:[]},projection:{ref,state:"not_required",issues:[]}}}};
+ const before=structuredClone(system),app=await setup("修改系统样式 style.builtin",system);
+ const saved=await authorCreationResource(app.options,{schema_version:1,kind:"style",fields,target:{ref,expected_state_revision:0},body:content.body,references:[]});
+ expect(saved.receipt.resource_ref).toMatchObject({kind:"style",revision:1,scope});expect(saved.receipt.resource_ref!.id).not.toBe(ref.id);
+ expect(unwrapResource(await app.style.readRevision(app.execution.access,saved.receipt.resource_ref!))?.metadata).toMatchObject({origin:"agent",derived_from:ref});
+ expect(system).toEqual(before);expect(unwrapResource(await app.style.readRevision(app.execution.access,ref))).toEqual(content);
+});

@@ -39,7 +39,7 @@ const fields = {
 const context = (name: string): ResourceMutationContext => ({
   actor: "agent",
   task_scope: scope,
-  allow_global: true,
+  allow_global: true, allow_global_write: true,
   operation_id: `resource_operation_${name}`,
   timestamp: "2026-09-07T01:00:00Z"
 });

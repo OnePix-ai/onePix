@@ -29,7 +29,7 @@ export interface CreatorSkillEvaluationOptions extends CreatorEffectEvidencePort
   readonly sources: Awaited<ReturnType<typeof createDesktopCreationResourceSources>>;
   readonly trialAvailabilityDigest: (execution: CreationResourceExecution) => Promise<string>;
 }
-const contextSchema = z.object({ actor: z.enum(["user", "agent", "system"]), task_scope: resourceScopeSchema, allow_global: z.boolean(), operation_id: resourceOperationIdSchema, timestamp: isoDateTimeSchema }).strict();
+const contextSchema = z.object({ actor: z.enum(["user", "agent", "system"]), task_scope: resourceScopeSchema, allow_global: z.boolean(), allow_global_write: z.boolean().optional(), operation_id: resourceOperationIdSchema, timestamp: isoDateTimeSchema }).strict();
 const same = (a: unknown, b: unknown) => canonicalCreationValue(a) === canonicalCreationValue(b);
 const digest = (value: unknown) => createHash("sha256").update(canonicalCreationValue(value)).digest("hex");
 const effectSemanticPolicyDigest = digest({version:1,kind:"creator-effect-semantic-judge",require_original_receipts:true,max_prompt_bytes:65536,max_output_tokens:4096});

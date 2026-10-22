@@ -13,7 +13,8 @@ const encoder = new TextEncoder();
 /** A deliberately conservative literal grammar; unrecognized messages remain ordinary evidence. */
 function stablePreference(message: string): { content: string } | undefined {
   const text = message.trim();
-  const chinese = /^(?:请)?(?:记住|记下|记着)[\s：:，,]*(.+)$/su.exec(text)?.[1]?.trim();
+  const suffix = /^(以后|今后|默认|每次|始终|一直|我偏好|我的偏好)(.+?)[，,。；;]\s*(?:请)?(?:帮我)?(?:记住|记下|记着)[。！!]?$/su.exec(text);
+  const chinese = (suffix ? `${suffix[1]}${suffix[2]}` : undefined) ?? /^(?:请)?(?:记住|记下|记着)[\s：:，,]*(.+)$/su.exec(text)?.[1]?.trim();
   const english = /^(?:please\s+)?remember(?:\s+that)?[\s:：]+(.+)$/isu.exec(text)?.[1]?.trim();
   const content = chinese ?? english;
   if (!content || encoder.encode(content).length > 8192) return undefined;

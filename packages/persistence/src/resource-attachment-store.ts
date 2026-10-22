@@ -5,7 +5,7 @@ import { MAX_RESOURCE_ATTACHMENT_BYTES, RESOURCE_ATTACHMENT_PAGE_BYTES, resource
 import type { ResourceAccessContext, ResourceAttachmentSource, ResourceAttachmentStore } from "@onepix/application";
 import { ensureTaskDirectory, ensureTasksRoot, getExistingTaskDirectory, getExistingTasksRoot, readCreateOnlyAtomicJson, writeAtomicCanonicalJsonIfAbsent, type TaskDirectoryReference } from "./atomic-json.js";
 import { canonicalAgentJson, recordFileName } from "./agent-record-file.js";
-import { ResourceStoreFailure, requireResourceScope, resourceAccess, resourceHash, resourceResult, resourceSnapshotInput } from "./resource-commit-store.js";
+import { ResourceStoreFailure, requireResourceScope, requireResourceWriteScope, resourceAccess, resourceHash, resourceResult, resourceSnapshotInput } from "./resource-commit-store.js";
 const size = RESOURCE_ATTACHMENT_PAGE_BYTES;
 const chunkInfo = z.object({
   index: z.number().int().min(0).max(255),
@@ -60,7 +60,7 @@ export class FileResourceAttachmentStore implements ResourceAttachmentStore {
     return this.#result(async () => {
       const context = resourceAccess(rawContext);
       const owner = resourceSnapshotInput(rawOwner, resourceIdentitySchema);
-      requireResourceScope(context, owner.scope);
+      requireResourceWriteScope(context, owner.scope);
       if (this.#options.isSystemId(owner.kind, owner.id)) throw new ResourceStoreFailure("protected_resource", "System resource attachments are read-only");
       const media_type = resourceSnapshotInput(rawSource.media_type, resourceAttachmentRefSchema.shape.media_type);
       if (!(rawSource.bytes instanceof Uint8Array) || rawSource.bytes.byteLength > MAX_RESOURCE_ATTACHMENT_BYTES) throw new ResourceStoreFailure("validation_failed", "Attachment exceeds the supported byte boundary");

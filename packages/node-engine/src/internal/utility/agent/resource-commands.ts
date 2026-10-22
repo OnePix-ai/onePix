@@ -8,6 +8,8 @@ export interface ResourceAgentCommandDependencies {
   /** Resolve the original host session/workspace binding, never model-supplied scope or actor. */
   access(context: AgentCommandExecutionContext): Promise<Omit<ResourceAccessContext, "actor">>;
   now(): string;
+  /** Host-issued durable operation identity for original user management intents. */
+  operationId?(context: AgentCommandExecutionContext): string;
   /** Keep the original host execution binding active across every asynchronous operation. */
   withinExecution?<T>(context: AgentCommandExecutionContext, phase: "execute" | "lookup" | "reconcile", invoke: () => Promise<T>): Promise<T>;
 }
@@ -27,7 +29,7 @@ export function createResourceAgentCommands(deps: ResourceAgentCommandDependenci
       const digest = createHash("sha256").update(JSON.stringify([
         "resource-agent-operation-v1", context.request.task_id, context.request.command, context.request.idempotency_key,
       ])).digest("hex");
-      return { access, mutation: { ...access, operation_id: `resource_operation_${digest}`, timestamp: deps.now() } };
+      return { access, mutation: { ...access, operation_id: deps.operationId?.(context) ?? `resource_operation_${digest}`, timestamp: deps.now() } };
     };
     const execute = async (input: unknown, context: AgentCommandExecutionContext) => operation.execute(input, await resolveContext(context));
     return Object.freeze({ id: operation.id, version: "1.0.0" as const, description: operation.description,

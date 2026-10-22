@@ -13,7 +13,7 @@ import { FsTaskWorkspaceStore } from "./task-workspace-store.js";
 import { withProcessTaskLock } from "./task-lock.js";
 
 const namespace = "skill-evaluation-task-operations-v1";
-const contextSchema = z.object({ actor: z.enum(["user", "agent", "system"]), task_scope: resourceScopeSchema, allow_global: z.boolean(), operation_id: resourceOperationIdSchema, timestamp: isoDateTimeSchema }).strict();
+const contextSchema = z.object({ actor: z.enum(["user", "agent", "system"]), task_scope: resourceScopeSchema, allow_global: z.boolean(), allow_global_write: z.boolean().optional(), operation_id: resourceOperationIdSchema, timestamp: isoDateTimeSchema }).strict();
 const projectRootSchema = z.object({ realPath: z.string().min(1), dev: z.number().int().safe().nonnegative(), ino: z.number().int().safe().nonnegative() }).strict();
 const ownershipRecordSchema = z.object({ admission: skillEvaluationTaskAdmissionSchema, project_root: projectRootSchema.nullable() }).strict()
   .refine(value => (value.admission.request.scope.kind === "project") === (value.project_root !== null), "Project ownership requires its original directory identity");

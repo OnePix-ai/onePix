@@ -42,7 +42,7 @@ const fields = {
 const context = (id: string): ResourceMutationContext => ({
   actor: "agent",
   task_scope: scope,
-  allow_global: true,
+  allow_global: true, allow_global_write: true,
   timestamp: "2026-09-07T01:00:00Z",
   operation_id: `resource_operation_${id}`
 });
@@ -558,8 +558,8 @@ describe("knowledge source ownership and real revision-keyed indexing", () => {
       if (!file.endsWith(".json")) continue;
       const path = join(directory, file);
       const stored = JSON.parse(await readFile(path, "utf8"));
-      if (typeof stored.text !== "string") continue;
-      stored.text = "Forged camera research";
+      if (typeof stored.record?.text !== "string") continue;
+      stored.record.text = "Forged camera research";
       await writeFile(path, JSON.stringify(stored));
       changed = true;
       break;

@@ -4,7 +4,7 @@ import { createResourceIntentAdmissionSchema, type ResourceAccessContext, type R
 import { isoDateTimeSchema, resourceKindSchema, resourceOperationIdSchema, sameResourceScope, sha256Schema, type ResourceIdentity } from "@onepix/domain";
 import { ensureTaskDirectory, ensureTasksRoot, getExistingTaskDirectory, getExistingTasksRoot, readCreateOnlyAtomicJson, writeAtomicCanonicalJsonIfAbsent, type TaskDirectoryReference } from "./atomic-json.js";
 import { recordFileName } from "./agent-record-file.js";
-import { ResourceStoreFailure, requireResourceScope, resourceAccess, resourceAccessContextSchema, resourceHash, resourceResult, resourceSnapshotInput } from "./resource-commit-store.js";
+import { ResourceStoreFailure, requireResourceScope, requireResourceWriteScope, resourceAccess, resourceAccessContextSchema, resourceHash, resourceResult, resourceSnapshotInput } from "./resource-commit-store.js";
 import { resourceOwnerCommandDigest } from "./resource-owner-store.js";
 const mutationContextSchema = resourceAccessContextSchema.extend({
   operation_id: resourceOperationIdSchema,
@@ -95,7 +95,7 @@ export class FileResourceIntentAdmissionStore<T> implements ResourceIntentAdmiss
     const primary = command.primary;
     if (primary) {
       const ref = primary.state.ref;
-      requireResourceScope(context, ref.scope);
+      (writing ? requireResourceWriteScope : requireResourceScope)(context, ref.scope);
       if (ref.kind !== this.#options.kind) throw new ResourceStoreFailure("validation_failed", "Resource intent names another owner kind");
       if (writing && this.#options.isSystemId(ref.kind, ref.id)) throw new ResourceStoreFailure("protected_resource", "System resources are read-only");
       if (primary.kind === "content") {
@@ -104,7 +104,7 @@ export class FileResourceIntentAdmissionStore<T> implements ResourceIntentAdmiss
       }
     }
     for (const change of command.default_changes) {
-      requireResourceScope(context, change.slot.scope);
+      (writing ? requireResourceWriteScope : requireResourceScope)(context, change.slot.scope);
       if (change.slot.kind !== this.#options.kind) throw new ResourceStoreFailure("validation_failed", "Default change names another owner kind");
       if (change.target) requireResourceScope(context, change.target.scope);
     }

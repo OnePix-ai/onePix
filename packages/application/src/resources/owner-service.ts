@@ -7,6 +7,7 @@ const contextSchema = z.object({
   actor: z.enum(["user", "agent", "system"]),
   task_scope: resourceScopeSchema,
   allow_global: z.boolean(),
+  allow_global_write: z.boolean().optional(),
   operation_id: resourceOperationIdSchema,
   timestamp: isoDateTimeSchema
 }).strict();
@@ -84,6 +85,10 @@ export function unwrapResource<T>(result: ResourceResult<T>): T {
 export function requireOwnerScope(context: ResourceAccessContext, scope: ResourceIdentity["scope"]): void {
   if (scope.kind === "global" ? !context.allow_global : !sameResourceScope(scope, context.task_scope)) throw new ResourceOwnerError("scope_denied", "Resource is outside this task's scope");
 }
+export function requireOwnerWriteScope(context: ResourceAccessContext, scope: ResourceIdentity["scope"]): void {
+  requireOwnerScope(context, scope);
+  if (scope.kind === "global" && (context.allow_global_write === false || context.actor === "agent" && context.allow_global_write !== true)) throw new ResourceOwnerError("scope_denied", "Global resource publication requires independent write authority");
+}
 /** Rejects accessors/cycles before schema traversal and detaches inputs before await. */
 export function snapshotResourceOwnerInput<T>(raw: unknown, schema: z.ZodType<T>): T {
   let nodes = 0;
@@ -135,7 +140,8 @@ export function snapshotResourceAccessContext(raw: ResourceAccessContext): Resou
   return snapshotResourceOwnerInput(raw, z.object({
     actor: z.enum(["user", "agent", "system"]),
     task_scope: resourceScopeSchema,
-    allow_global: z.boolean()
+    allow_global: z.boolean(),
+    allow_global_write: z.boolean().optional()
   }));
 }
 export async function resourceOwnerResult<T>(run: () => Promise<T>): Promise<ResourceResult<T>> {
@@ -242,7 +248,7 @@ export class TypedResourceOwner<T> {
     return result(async () => {
       const context = snapshot(rawContext, contextSchema);
       const intent = snapshot(rawIntent, this.intentSchema);
-      this.#requireMutationScope(context, intent);
+      this.#requireMutationScope(context, intent, true);
       const intentDigest = await this.#digest(intent);
       let admission = unwrapResource(await this.#deps.admissions.get(context, context.operation_id, intentDigest));
       if (!admission) {
@@ -281,12 +287,13 @@ export class TypedResourceOwner<T> {
       return undefined;
     });
   }
-  #requireMutationScope(context: ResourceMutationContext, intent: z.infer<TypedResourceOwner<T>["intentSchema"]>): void {
+  #requireMutationScope(context: ResourceMutationContext, intent: z.infer<TypedResourceOwner<T>["intentSchema"]>, writing = false): void {
+    const requireScope = writing ? requireOwnerWriteScope : requireOwnerScope;
     if (intent.action === "set_default") {
-      requireOwnerScope(context, intent.change.slot.scope);
+      requireScope(context, intent.change.slot.scope);
       if (intent.change.slot.kind !== this.#policy.kind) throw new ResourceOwnerError("validation_failed", "Default names another resource owner");
     } else {
-      requireOwnerScope(context, intent.identity.scope);
+      requireScope(context, intent.identity.scope);
       if (intent.identity.kind !== this.#policy.kind) throw new ResourceOwnerError("validation_failed", "Intent names another resource owner");
       if (this.#deps.isSystemId(intent.identity.kind, intent.identity.id)) throw new ResourceOwnerError("protected_resource", "System resources are read-only; clone to a new custom ID");
     }
@@ -323,7 +330,7 @@ export class TypedResourceOwner<T> {
     const creating = intent.action === "create" || intent.action === "clone";
     if (creating ? current !== undefined : current === undefined) throw new ResourceOwnerError(creating ? "revision_conflict" : "not_found", creating ? "Resource already exists" : "Resource was not found");
     if ("expected_revision" in intent && current!.content.metadata.ref.revision !== intent.expected_revision) throw new ResourceOwnerError("revision_conflict", "Resource content changed; read the current version");
-    if ("expected_state_revision" in intent && current!.state.state_revision !== intent.expected_state_revision) throw new ResourceOwnerError("revision_conflict", "Resource state changed; read the current state");
+    if ("expected_state_revision" in intent && intent.expected_state_revision !== undefined && current!.state.state_revision !== intent.expected_state_revision) throw new ResourceOwnerError("revision_conflict", "Resource state changed; read the current state");
     const changesContent = creating || intent.action === "update" || intent.action === "restore_content_version";
     if (changesContent) {
       if (current?.state.status.lifecycle === "trashed") throw new ResourceOwnerError("validation_failed", "Restore the identity before changing its content");

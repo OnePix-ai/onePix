@@ -74,7 +74,7 @@ export function createResourceOwnerSchemas<S extends z.ZodType>(body: S) {
   });
   return {
     create: z.object({ ...mutableIntentFields, action: z.literal("create"), body }).strict(),
-    update: z.object({ ...mutableIntentFields, action: z.literal("update"), expected_revision: revision, body }).strict(),
+    update: z.object({ ...mutableIntentFields, action: z.literal("update"), expected_revision: revision, expected_state_revision: revision.optional(), body }).strict(),
     revision: content,
     commit: z.object({ schema_version: z.literal(1), action: resourceActionSchema, primary: primary.optional(), default_changes: dependentDefaults }).strict().superRefine((value, ctx) => {
       if (!value.primary && value.default_changes.length === 0) ctx.addIssue({ code: "custom", message: "Commit requires resource or default changes" });
@@ -122,6 +122,8 @@ export interface ResourceAccessContext {
   readonly actor: "user" | "agent" | "system";
   readonly task_scope: ResourceScope;
   readonly allow_global: boolean;
+  /** Independent trusted publication grant; global reads never imply agent writes. */
+  readonly allow_global_write?: boolean | undefined;
 }
 export interface ResourceCommitContext extends ResourceAccessContext {
   readonly operation_id: string;

@@ -9,7 +9,7 @@ import { ContentAddressedBlobStore, styleSceneInputSchema } from "@onepix/resour
 import type { StyleSceneRenderServiceOptions } from "./style-scene-render-service.js";
 import type { StylePlaneRenderServiceOptions } from "./style-render-service.js";
 
-const contextSchema = z.object({ actor: z.enum(["user", "agent", "system"]), task_scope: resourceScopeSchema, allow_global: z.boolean(), operation_id: resourceOperationIdSchema, timestamp: isoDateTimeSchema }).strict();
+const contextSchema = z.object({ actor: z.enum(["user", "agent", "system"]), task_scope: resourceScopeSchema, allow_global: z.boolean(), allow_global_write: z.boolean().optional(), operation_id: resourceOperationIdSchema, timestamp: isoDateTimeSchema }).strict();
 const sourcePolicy = Object.freeze({
   schema_version: 1, id: "style-representative-v2", width: 1080, height: 1920,
   fps: { numerator: 30, denominator: 1 }, duration_frames: 30,

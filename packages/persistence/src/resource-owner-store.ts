@@ -19,7 +19,7 @@ import {
 import { canonicalAgentJson } from "./agent-record-file.js";
 import {
   FileResourceCommitStore, ResourceStoreFailure, appendResourceRecord, committedHeader,
-  historicalHeader, readResourceRecord, requireResourceScope, resourceAccess,
+  historicalHeader, readResourceRecord, requireResourceScope, requireResourceWriteScope, resourceAccess,
   resourceCommitContextSchema, resourceCommitDigest, resourceDefaultKey, resourceHash,
   resourceIdentityKey, resourceResult, resourceScopeAllowed, resourceSnapshotInput,
   type ResourceCommitRecord, type ResourceHeader, type ResourceSnapshot,
@@ -186,7 +186,7 @@ export class FileResourceOwnerRepository<T> implements ResourceOwnerRepository<T
       if (resourceOwnerCommandDigest(command, context) !== context.command_digest) throw new ResourceStoreFailure("operation_conflict", "Admitted resource command digest does not match");
       if (command.primary) this.#scope(context, command.primary.state.ref, true);
       for (const change of command.default_changes) {
-        requireResourceScope(context, change.slot.scope);
+        requireResourceWriteScope(context, change.slot.scope);
         if (change.slot.kind !== this.#options.kind) throw new ResourceStoreFailure("validation_failed", "Default kind must match the resource owner");
         if (change.target) this.#scope(context, change.target);
       }
@@ -258,7 +258,7 @@ export class FileResourceOwnerRepository<T> implements ResourceOwnerRepository<T
   }
 
   #scope(context: ResourceAccessContext, identity: ResourceIdentity, write = false): void {
-    requireResourceScope(context, identity.scope);
+    (write ? requireResourceWriteScope : requireResourceScope)(context, identity.scope);
     if (identity.kind !== this.#options.kind) throw new ResourceStoreFailure("validation_failed", "Resource kind does not match its owner");
     if (write && this.#options.isSystemId(identity.kind, identity.id)) throw new ResourceStoreFailure("protected_resource", "System resource identity is read-only");
   }
