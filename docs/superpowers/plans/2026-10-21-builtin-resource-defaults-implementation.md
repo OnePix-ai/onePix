@@ -176,7 +176,7 @@ expect(screen.queryByText("已保存候选，当前不可用")).toBeNull();
 
 **Interfaces:** 使用真实 packaged sources、临时 JSON stores、现有 creation service/runner 及受控 decision port；只替代外部模型与外部媒体请求。采用真实 reader、索引、权限判断及本地 composition 输入，不 mock 核心生效判断。
 
-- [ ] **Step 1 — 写贯通用例。** `builtin flow: selected resources reach model and pipeline` 和 `builtin flow: autonomous adoption survives restart` 覆盖设计的 7 项验收；捕获真实对话/规划 turn、applied_resources、执行前权限拒绝、绑定与最终本地 composition 描述。初始化断言外部模型、FFmpeg 和试用派发次数都为 0；只有显式本地预览/渲染阶段才允许对应调用。
+- [x] **Step 1 — 写贯通用例。** `builtin flow: selected resources reach model and pipeline` 和 `builtin flow: autonomous adoption survives restart` 覆盖设计的 7 项验收；捕获真实对话/规划 turn、applied_resources、执行前权限拒绝、绑定与最终本地 composition 描述。初始化断言外部模型、FFmpeg 和试用派发次数都为 0；只有显式本地预览/渲染阶段才允许对应调用。
 
 ```ts
 expect(capturedAppliedResources.map(page => page.ref.kind)).toEqual(
@@ -184,13 +184,43 @@ expect(capturedAppliedResources.map(page => page.ref.kind)).toEqual(
 expect(restartedDocument.resource_bindings).toEqual(adoptedDocument.resource_bindings);
 expect(externalRequests).toHaveLength(0);
 ```
-- [ ] **Step 2 — RED→GREEN。** `pnpm exec vitest run apps/desktop/test/utility/builtin-resource-integration.test.ts -t 'builtin flow:'`。若失败，按所属任务修复；不得仅放宽断言、延长超时或伪造 effective_ref。
-- [ ] **Step 3 — 最终聚焦验证。** 在最终代码上运行新增文件以及任务 1–5 已确定的直接回归集合一次；`pnpm exec tsc --noEmit --pretty false` 与 `git diff --check` 必须通过。报告实际用例数量及省略全量/E2E/打包/外部模型调用的原因；不运行 `pnpm verify:task`。
-- [ ] **Step 4 — 独立审查。** 审查默认生效是否来自真实来源、正文是否进模型、采用是否进管线、权限是否仍有效、自定义资源是否受影响，以及是否误改用户文件。仅针对发现的问题追加验证。
+- [x] **Step 2 — RED→GREEN。** `pnpm exec vitest run apps/desktop/test/utility/builtin-resource-integration.test.ts -t 'builtin flow:'`。若失败，按所属任务修复；不得仅放宽断言、延长超时或伪造 effective_ref。
+- [x] **Step 3 — 最终聚焦验证。** 在最终代码上运行新增文件以及任务 1–5 已确定的直接回归集合一次；`pnpm exec tsc --noEmit --pretty false` 与 `git diff --check` 必须通过。报告实际用例数量及省略全量/E2E/打包/外部模型调用的原因；不运行 `pnpm verify:task`。
+- [x] **Step 4 — 独立审查。** 审查默认生效是否来自真实来源、正文是否进模型、采用是否进管线、权限是否仍有效、自定义资源是否受影响，以及是否误改用户文件。仅针对发现的问题追加验证。
 - [ ] **Step 5 — 集成并核实推送。** 按用户此前授权提交代码，合并至 main 后普通推送；若远端有新提交先整合并重跑受影响单测，禁止 force push。核对远端 main SHA 与本地一致。保留所有用户资料和无关未跟踪文件。
 
 ## 自审与执行交接
 
 设计覆盖映射：默认状态/本地索引→任务 1；显式知识技能/规划→任务 2；样式/预览/原任务授权→任务 3；自主发现采用/恢复→任务 4；现有页面→任务 5；实际模型与管线贯通→任务 6。五项 Review Focus 均已落到具体用例。
 
-执行方式：当前会话顺序实现，末尾一次独立审查。任务 1 已实现；新资源、索引缓存及共享源核心回归 8 项通过，显式初始化和旧索引直接回归继续按受影响范围验证。
+执行方式：当前会话顺序实现，末尾一次独立审查。任务 1–5 已提交；任务 6 的真实源/JSON stores/runner/管线输入贯通用例通过，独立审查发现的两处样式问题已完成 RED→GREEN 修复。最终记录见下方。
+
+
+## 2026-10-22 执行与审查记录
+
+- 内置初始化、真实正文/索引、技能依赖闭包及运行权限分离、独立样片、每轮目录与自主采用、现有界面均已接通。
+- 相关验证分模块执行：初始化及索引核心 8 项；运行时/技能说明/调用源 35 项；规划与共享引用 7 项；资源命令/选择/契约/规划装配 58 项；界面与 task-resource 35 项。资源上下文完整直接回归为 26 项通过，加替换过时样片前置要求后的 2 项通过，共 28 项。数字为对应直接回归组，包含交叉覆盖，不作无重复总数累加。
+- 明确的本地 Chromium → FFmpeg 样片及重启缓存用例通过；源可用/准备验证不会隐式生成样片。该重型用例的实现未再变更，未重复执行。
+- 新贯通用例使用真实 packaged sources、索引、JSON stores、资源工具、runner、确定性样式编译及实际 entry/controller preparation；不把模型或媒体测试替身当作外部服务成功证据。
+- 独立只读审查：gpt-6-astra；无 Critical、无待处理 Minor。两项 Important（自主组件选择丢失于执行准入、根与 preset 矛盾）均先复现失败，再修复并通过聚焦回归。没有安排二次审查。
+- 按用户要求，不运行 verify:task、全套单测、E2E、打包或 Release/性能/供应链证据门禁；不调用外部模型。不重复已在最终相关代码上通过的无关昂贵用例。
+
+### 执行取舍与代价
+
+- Ruling: verification uses only affected unit tests/direct regressions and TypeScript, overriding skill-wide suite defaults — user/AGENTS explicitly bound verification — cost if wrong: unrelated regressions outside this scope remain undetected.
+- Task 1: Ruling: ensure deterministically ingests source and compares exact derived record bytes under native namespace lock; valid records read-only, corrupt regular records quarantined and recreated — immutable authority rules remain on custom rebuild, cache is derived — cost if wrong: extra startup CPU; no user source is replaced.
+- Task 1: Ruling: add resource-knowledge-index-v1 to native record namespace allowlist — derived cache repair needs the real native lock, existing allowlist denied it in RED — cost if wrong: expands native record surface only to the fixed managed index namespace; source paths remain excluded.
+- Task 2: Ruling: use one bounded execution-unavailable context diagnostic in the existing strict contract rather than dynamic runtime errors — avoids leaking arbitrary errors and preserves four-diagnostic boundary; actual method manifest/tool inventory describes required actions — cost if wrong: less detailed initial capability explanation.
+- Task 2: Ruling: planning method metadata retains execution eligibility/deferred proof and original-owner checks; actual guidance pages now use shared readSkillGuidance even when execution deferred — method guidance is not a grant — cost if wrong: Agent must read execution eligibility before attempting unavailable commands.
+- Task 2: Ruling: retain optional explicit Skill trial/prove diagnostic commands but remove their invocation gate for actual verified builtins; their old receipts are never read as source readiness — the design replaces proof as a prerequisite, while optional diagnostics grant nothing — cost if wrong: an Agent may request an unnecessary optional trial; directory/model instructions will state it is unnecessary.
+- Task 3: Ruling: add a narrow current-package source branch instead of deleting preparation machinery — automatic review rejected wholesale removal as risking original effect lifetimes/custom validation; exact host readiness plus original task/request checks now apply, existing effect and custom/historical source branches remain intact — cost if wrong: some unused preparation complexity remains until a separate cleanup.
+- Task 3: Ruling: replace obsolete implicit-preview and per-task-index-activation tests with source-only original-request/index-read cancellation tests; retain the actual explicit preview/cache test — source readiness no longer renders or activates indexes — cost if wrong: historical implicit activation behavior is deliberately not guaranteed.
+- Task 4: Ruling: optional host validateDocument port wraps original mutation admission and CAS; directory also flows through planning context. Phase feedback receives the same directory but retains the existing sealed production prohibition on resource-pin changes — an in-flight approved pipeline cannot silently switch adopted sources — cost if wrong: adopting another resource requires a new intent outside that sealed phase.
+- Task 4: Ruling: internal boundary also passes document style_selection with adopted roots, preserving exact component/shot choices; no second resource truth is stored — binding refs alone cannot express component overrides — cost if wrong: one extra optional host field to maintain.
+- Task 5: Ruling: retain existing pickers/task-selection service unchanged because real effective-source filtering already permits ready builtins; add regressions for all three kinds. Retain optional original trial evidence as diagnostics, remove builtin manual activation/validation controls — custom draft/validation stays intact — cost if wrong: a failed installed source needs repair/restart rather than a misleading per-task activation button.
+- Task 6: Ruling: replace the two obsolete tests that used old preview receipts to suppress current verified package sources; retain explicit original-owner revocation and receipt immutability assertions — source readiness no longer depends on old previews — cost if wrong: the obsolete preview prerequisite is deliberately unsupported. The other 26 resource-context direct regressions passed unchanged.
+- Task 6: Ruling: reuse affected checks already run after each module's final change instead of repeating an aggregate of unchanged expensive fixtures — developer/user verification scope and no gratuitous repeats take precedence — cost if wrong: no new broad combined-suite evidence; final integration, type check and each fix regression still run.
+- Task 6: Ruling: update direct-entry source preparation regressions from implicit render counts to authenticated preparation checks, keep original default/cancel/shutdown and immutable-operation assertions; explicit native preview already separately verified — defaults must be usable without preview — cost if wrong: old automatic preview side effects no longer tested or promised.
+- Final: Ruling: reviewer set aside external models/full media/release behavior, old runtime compatibility, and ongoing verification totals — honor user-bounded local verification and unreleased contract policy; report actual scoped results only — cost if wrong: no external-provider or release assurance, incompatible historical runtime remains unsupported.
+
+最终修复验证：贯通及精确绑定 4/4、runner/重启直接回归 2/2、原始执行准入及取消边界 7/7、旧样片回执替换用例 2/2 均通过；严格 TypeScript 与 git diff --check 通过。没有待处理审查项。主干合并与远端 SHA 核实作为最后步骤执行。

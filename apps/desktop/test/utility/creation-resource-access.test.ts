@@ -99,6 +99,14 @@ it("builtin autonomy: directory and adopted exact resources survive restart with
  const explicit={...task,agent_composition:{schema_version:3 as const,source_selections:{knowledge:[{...knowledge,kind:"knowledge" as const}],skills:[],style:{schema_version:1 as const,preset:null}}}};
  const style=headers.find(item=>item.metadata.ref.id==="onepix-neutral")!.metadata.ref;
  await expect(f.access.validateBindings(explicit,from,{...document,resource_bindings:[{ref:style}]},new AbortController().signal)).rejects.toThrow("creation_resource_explicit_selection");
+ const otherStyle=headers.find(item=>item.metadata.ref.kind==="style"&&item.metadata.style_type==="preset"&&item.metadata.ref.id!==style.id)!.metadata.ref;
+ const {resolveCreationStylePins}=await import("../../src/utility/task-session/creation-resources.js");
+ const wrong=await resolveCreationStylePins(host,{actor:"agent",task_scope:scope,allow_global:true},otherStyle,{schema_version:1,preset:{...style,kind:"style"}});
+ await expect(f.access.validateBindings(task,from,{...document,resource_bindings:[{ref:otherStyle,dependencies:wrong.stylePins.filter(pin=>pin.digest!==otherStyle.digest)}],style_selection:wrong.styleSelection},new AbortController().signal)).rejects.toThrow("creation_resource_style_root_mismatch");
+ await expect(f.access.validateBindings(task,from,{...document,resource_bindings:[{ref:style},{ref:otherStyle}]},new AbortController().signal)).rejects.toThrow("creation_resource_style_root_mismatch");
+ await expect(f.access.validateBindings(task,from,{...document,resource_bindings:[{ref:otherStyle}],style_selection:{schema_version:1,preset:null}},new AbortController().signal)).rejects.toThrow("creation_resource_style_root_mismatch");
+ const clean=await resolveCreationStylePins(host,{actor:"agent",task_scope:scope,allow_global:true},style,{schema_version:1,preset:null});
+ await f.access.validateBindings(task,from,{...document,resource_bindings:[{ref:style,dependencies:clean.stylePins.filter(pin=>pin.digest!==style.digest)}],style_selection:clean.styleSelection},new AbortController().signal);
  const altered={...knowledge,digest:"0".repeat(64)};
  await expect(f.access.validateBindings(task,from,{...document,resource_bindings:[{ref:altered}]},new AbortController().signal)).rejects.toThrow();
  const other={...knowledge,scope:{kind:"project" as const,project_id:`project_${"c".repeat(26)}`}};

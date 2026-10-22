@@ -14,7 +14,7 @@ afterEach(async () => { for (const root of roots.splice(0)) await rm(root, { rec
 const global = { kind: "global" } as const;
 const project = { kind: "project", project_id: `project_${"p".repeat(26)}` } as const;
 const now = "2026-09-10T00:00:00Z";
-it.each(["absent","unknown"] as const)("keeps ordinary context available for an unbound %s Style preparation without dispatching or changing its original evidence",async(status)=>{
+it.each(["absent","unknown"] as const)("builtin style: verified source ignores old %s preview receipts while retaining owner checks",async status=>{
  const f=await fixture(),ref=(await f.host.inventory.headers()).find(item=>item.metadata.ref.kind==="style"&&item.metadata.ref.id==="onepix-neutral")!.metadata.ref;
  const {FileSystemResourceAvailabilityStore}=await import("@onepix/persistence");
  const store=new FileSystemResourceAvailabilityStore(f.root),binding={ref,policy_key:f.host.policies.style};
@@ -23,17 +23,12 @@ it.each(["absent","unknown"] as const)("keeps ordinary context available for an 
   unwrapResource(await store.validation(binding,0,{validation:{state:"passed",issues:[]},projection_required:true}));
   unwrapResource(await store.projection(binding,1,{ref,state:"pending",issues:["Style text rendering needs reconciliation: renderer_outcome_unknown"]}));
  }
- const original=await store.get(binding);let preparations=0;
- const boundary={taskSession:f.task,sources:async()=>f.host,metadata:{get:async()=>f.task},readiness:{schema_version:1 as const,choices:[],rendering_fallback:ref},readinessCommitted:false,prepareResource:async()=>{preparations++;throw Error("original_renderer_outcome_unknown");}};
- const context=await loadCreationResources({...boundary,purpose:"context"});
- expect(context).toEqual({pages:[],stylePins:[],diagnostics:["style:preparation_pending:original rendering readiness is unavailable; ordinary maintenance may continue"]});
- expect(preparations).toBe(0);expect(await store.get(binding)).toEqual(original);
- await expect(loadCreationResources({...boundary,purpose:"selection"})).rejects.toThrow("original_renderer_outcome_unknown");
- await expect(loadCreationResources({...boundary,purpose:"adoption"})).rejects.toThrow("original_renderer_outcome_unknown");
- // A historical adopted binding is never dropped merely because current readiness is unavailable.
- await expect(loadCreationResources({...boundary,purpose:"context",readinessCommitted:true})).rejects.toThrow("original_renderer_outcome_unknown");
- expect(await loadCreationResources({...boundary,purpose:"context",boundResources:[{ref}]})).toEqual(context);
- expect(preparations).toBe(3);expect(await store.get(binding)).toEqual(original);
+ const original=await store.get(binding);let checks=0;
+ const boundary={taskSession:f.task,sources:async()=>f.host,metadata:{get:async()=>f.task},readiness:{schema_version:1 as const,choices:[],rendering_fallback:ref},readinessCommitted:false,prepareResource:async()=>{checks++;return true;}};
+ for(const purpose of ["context","selection","adoption"] as const){const result=await loadCreationResources({...boundary,purpose});expect(result.stylePins).toContainEqual(ref);expect(result.diagnostics).toEqual([]);}
+ expect(checks).toBeGreaterThan(0);expect(await store.get(binding)).toEqual(original);
+ await expect(loadCreationResources({...boundary,purpose:"context",prepareResource:async()=>{throw Error("original_owner_revoked");}})).rejects.toThrow("original_owner_revoked");
+ expect(await store.get(binding)).toEqual(original);
 });
 async function fixture() {
  const root = await mkdtemp(join(tmpdir(), "onepix-creator-context-")); roots.push(root);

@@ -18,6 +18,10 @@ export async function validateCreationResourceBindings(host:Sources,task:TaskSes
  const resolver=new ResourceSelectionResolver({catalog:host.catalog,owners:host.repositories});
  const style=(doc:CreationDocumentV1)=>({bindings:doc.resource_bindings.filter(b=>b.ref.kind==="style"),selection:doc.style_selection??null});
  if(explicit.style&&canonicalCreationValue(style(from))!==canonicalCreationValue(style(proposed)))throw Error("creation_resource_explicit_selection");
+ if(canonicalCreationValue(style(from))!==canonicalCreationValue(style(proposed))){
+  const roots=proposed.resource_bindings.filter(binding=>binding.ref.kind==="style"&&!binding.target_shot_id),preset=proposed.style_selection?.preset;
+  if(roots.length>1||proposed.style_selection&&roots.length!==1||preset&&roots[0]&&!sameResourceRevision(roots[0].ref,preset)||preset===null&&roots[0]?.ref.id!=="onepix-neutral")throw Error("creation_resource_style_root_mismatch");
+ }
  const structural=new SkillResourceOwner({...host.ownerDependencies.skill,files:host.files,bytesDigest:host.bytesDigest,runtime:{snapshot:async()=>{throw Error("Guidance grants no execution");}}});
  const checks: (()=>Promise<unknown>)[]=[];
  for(const binding of proposed.resource_bindings){
@@ -30,7 +34,7 @@ export async function validateCreationResourceBindings(host:Sources,task:TaskSes
   };
   await exact();checks.push(exact);
   const source=unwrapResource<import("@onepix/application").ResourceOwnedRevision<unknown>|undefined>(await host.repositories[binding.ref.kind].readRevision(access,binding.ref));if(!source)throw Error("creation_resource_source_missing");
-  const expected=binding.ref.kind==="style"?(await resolveCreationStylePins(host,access,binding.ref,proposed.style_selection)).stylePins.filter(ref=>!sameResourceRevision(ref,binding.ref)):binding.ref.kind==="skill"?(await readSkillGuidance(access,[binding.ref],structural)).filter(source=>!sameResourceRevision(source.ref,binding.ref)).map(source=>source.ref):source.metadata.dependencies;
+  const expected=binding.ref.kind==="style"?(await resolveCreationStylePins(host,access,binding.ref,binding.target_shot_id?undefined:proposed.style_selection)).stylePins.filter(ref=>!sameResourceRevision(ref,binding.ref)):binding.ref.kind==="skill"?(await readSkillGuidance(access,[binding.ref],structural)).filter(source=>!sameResourceRevision(source.ref,binding.ref)).map(source=>source.ref):source.metadata.dependencies;
   if(expected.length!==(binding.dependencies??[]).length||expected.some(ref=>!binding.dependencies?.some(pin=>sameResourceRevision(pin,ref))))throw Error("creation_resource_dependency_mismatch");
  }
  for(const check of checks)await check();signal.throwIfAborted();

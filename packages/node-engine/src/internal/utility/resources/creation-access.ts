@@ -1,7 +1,7 @@
 import {readCreationResourceDirectory,validateCreationResourceBindings} from "./creation-resource-discovery.js";
 import {ResourceSelectionResolver} from "@onepix/library-management";
 import {creationResourceSelectionIntentSchema,type CreationResourceSelectionIntent} from "@onepix/agent-contracts";
-import {currentTaskComposition,taskSessionSchema,styleSelectionReferences,sameResourceRevision,type ResourceRevisionRef} from "@onepix/domain";
+import {creationDocumentSchema,currentTaskComposition,taskSessionSchema,styleSelectionReferences,sameResourceRevision,type ResourceRevisionRef} from "@onepix/domain";
 import { creationStyleBindingsFromIntent,loadCreationResources, resolveCreationStylePins, type CreationResourceBoundary } from "../task-session/creation-resources.js";
 import type { TaskSessionV1 } from "@onepix/domain";
 import { createHash } from "node:crypto";
@@ -47,19 +47,20 @@ export function createDesktopCreationResourceAccess(options: DesktopCreationReso
   return Object.freeze({initialize,sources,
     async directory(scope:import("@onepix/domain").ResourceScope,signal:AbortSignal){return readCreationResourceDirectory(await sources(),{actor:"agent",task_scope:scope,allow_global:true},signal);},
     async validateBindings(task:TaskSessionV1,from:import("@onepix/domain").CreationDocumentV1,proposed:import("@onepix/domain").CreationDocumentV1,signal:AbortSignal){const snapshot=snapshotResourceOwnerInput(task,taskSessionSchema);return validateCreationResourceBindings(await sources(),snapshot,from,proposed,signal);},
-    async observe(rawTask:TaskSessionV1,signal=new AbortController().signal,requestedStyle?:ResourceRevisionRef){
-      const task=snapshotResourceOwnerInput(rawTask,taskSessionSchema);signal.throwIfAborted();
+    async observe(rawTask:TaskSessionV1,signal=new AbortController().signal,requestedStyle?:ResourceRevisionRef,rawDocument?:import("@onepix/domain").CreationDocumentV1){
+      const task=snapshotResourceOwnerInput(rawTask,taskSessionSchema),document=rawDocument?snapshotResourceOwnerInput(rawDocument,creationDocumentSchema):undefined;signal.throwIfAborted();
       const selected=currentTaskComposition(task.agent_composition);if(!selected)throw Error("creation_resource_selection_unresolved");
       const host=await sources(),scope=task.project_id?{kind:"project" as const,project_id:task.project_id}:{kind:"global" as const};
       const access={actor:"agent" as const,task_scope:scope,allow_global:true};
       const resolver=new ResourceSelectionResolver({catalog:host.catalog,owners:host.repositories});
       const choices:CreationResourceSelectionIntent["choices"]=[];
       let rootChoice:CreationResourceSelectionIntent["choices"][number]|undefined;
-      const styleSelection=selected.source_selections.style;
+      const styleSelection=selected.source_selections.style??document?.style_selection;
       const neutral=(await host.inventory.headers()).find(header=>header.metadata.ref.kind==="style"&&header.metadata.ref.id==="onepix-neutral")?.metadata.ref;
       for(const kind of ["memory","style","skill","knowledge"] as const){
-        const refs=kind==="knowledge"?selected.source_selections.knowledge:kind==="skill"?selected.source_selections.skills:[];
-        const root=requestedStyle??(styleSelection?.preset===null?neutral:styleSelection?.preset);
+        const explicitRefs=kind==="knowledge"?selected.source_selections.knowledge:kind==="skill"?selected.source_selections.skills:[];
+        const refs=explicitRefs.length?explicitRefs:document?.resource_bindings.filter(binding=>binding.ref.kind===kind).map(binding=>binding.ref)??[];
+        const root=requestedStyle??document?.resource_bindings.find(binding=>binding.ref.kind==="style"&&!binding.target_shot_id)?.ref??(styleSelection?.preset===null?neutral:styleSelection?.preset);
         const rootRequest:import("@onepix/library-management").ResourceSelectionRequest=root?{kind:"exact",ref:root}:{kind:"default",resource_kind:kind,purpose:"creation"};
         const requests:import("@onepix/library-management").ResourceSelectionRequest[]=kind==="style"?[rootRequest,...(styleSelection?styleSelectionReferences(styleSelection).filter(ref=>!root||JSON.stringify(ref)!==JSON.stringify(root)).map(ref=>({kind:"exact" as const,ref})):[])]:refs.length?refs.map(ref=>({kind:"exact",ref})):[{kind:"default",resource_kind:kind,purpose:"creation"}];
         for(const request of requests){signal.throwIfAborted();const observation=unwrapResource(await resolver.observe(access,request));const choice={request,observation};choices.push(choice);if(kind==="style"&&request===rootRequest)rootChoice=choice;}
