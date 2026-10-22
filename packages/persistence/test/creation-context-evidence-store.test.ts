@@ -9,7 +9,7 @@ import { FileCreationAdmissionStore } from "../src/creation-admission-store.js";
 import { FileCreationInitializationStore } from "../src/creation-initialization-store.js";
 import { writeAgentRecord, recordFileName } from "../src/agent-record-file.js";
 const task=`task_session_${"a".repeat(26)}`;
-const common={schema_version:1,operation_id:"original",task_session_id:task,scope:"global",document:creationFixture(),resource_catalog_revision:0,resources:[creationAppliedResourceProof(sourcePage())],models:[],budget:{max_calls:1,max_cost_microunits:0},identity_digest:"a".repeat(64)};
+const common={schema_version:2,operation_id:"original",task_session_id:task,scope:"global",document:creationFixture(),resource_catalog_revision:0,resources:[creationAppliedResourceProof(sourcePage())],models:[],budget:{max_calls:1,max_cost_microunits:0},identity_digest:"a".repeat(64)};
 const admission=()=>creationAdmissionSchema.parse({...common,task_id:`task_${"a".repeat(26)}`,input_revision:0,request:{schema_version:1,pipeline_id:"standard",pipeline_version:"1.0.0",input:{topic:"Film"}},estimated_cost:{kind:"unknown"},intent_journal_revision:null,input_digest:"b".repeat(64),admitted_at:"2026-09-10T00:00:00Z",source:{kind:"direct"}});
 const initialization=()=>creationInitializationSchema.parse({...common,kind:"agent",display_title:"Film",output_policy:"global",execution_policy:{schema_version:1,mode:"interactive"},created_at:"2026-09-10T00:00:00Z"});
 it.each(["admission","initialization"] as const)("preserves incompatible %s context evidence across repeated reads and refuses fresh authorization",async(kind)=>{

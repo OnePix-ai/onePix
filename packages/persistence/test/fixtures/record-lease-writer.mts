@@ -3,7 +3,7 @@ import { readAgentRecord, withAgentRecordLease, writeAgentRecord } from "../../s
 
 const [root, mode = "hold"] = process.argv.slice(2);
 if (!root) process.exit(2);
-const namespace = "creation-journals-v1";
+const namespace = "creation-journals-v2";
 if (mode === "increment") {
   let index = 0, phase = "acquire";
   try { for (; index < 3; index += 1) {

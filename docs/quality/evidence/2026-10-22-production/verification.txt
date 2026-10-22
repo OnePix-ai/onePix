@@ -387,12 +387,12 @@ vite v7.3.6 building ssr environment for production...
 transforming...
 ✓ 2410 modules transformed.
 rendering chunks...
-[plugin vite:reporter] 
+[plugin vite:reporter]
 
-[plugin vite:reporter] 
+[plugin vite:reporter]
 (!) $WORKTREE/packages/media/src/node/media-executor.ts is dynamically imported by $WORKTREE/packages/media/src/node/composition-execution.ts, $WORKTREE/packages/media/src/node/composition-inspection.ts, $WORKTREE/packages/media/src/node/composition-inspection.ts, $WORKTREE/packages/media/src/node/composition-inspection.ts but also statically imported by $WORKTREE/packages/media/src/node/index.ts, $WORKTREE/packages/media/src/node/probe-adapter.ts, $WORKTREE/packages/media/src/node/speech-audio-processor.ts, $WORKTREE/packages/media/src/node/timed-extraction.ts, dynamic import will not move module into another chunk.
 
-[plugin vite:reporter] 
+[plugin vite:reporter]
 (!) $WORKTREE/packages/media/src/node/composition-inspection.ts is dynamically imported by $WORKTREE/packages/media/src/node/media-executor.ts but also statically imported by $WORKTREE/packages/media/src/node/asset-image-transform.ts, $WORKTREE/packages/media/src/node/composition-execution.ts, $WORKTREE/packages/media/src/node/composition-thumbnail.ts, $WORKTREE/packages/media/src/node/dialogue-driving-audio.ts, $WORKTREE/packages/media/src/node/image-preview.ts, $WORKTREE/packages/media/src/node/production-canvas.ts, $WORKTREE/packages/media/src/node/timed-extraction.ts, dynamic import will not move module into another chunk.
 
 out/main/provider-core-build-inputs.json                    168.00 kB

@@ -79,7 +79,7 @@ describe("creation presentation contracts", () => {
     })).toThrow();
     expect(() => creationCurrentWorkViewSchema.parse({
       ...view,
-      schema_version: 2,
+      schema_version: 1,
     })).toThrow();
     expect(() => creationCurrentWorkViewSchema.parse({
       ...view,

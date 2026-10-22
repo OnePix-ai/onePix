@@ -354,4 +354,3 @@ export type HistoricalCreationDocumentV1 = z.infer<typeof historicalCreationDocu
 /** Derived source metadata; authority and immutable snapshot verification remain with their original owners. */
 export const creationSourceLinkViewSchema=z.object({adoption_id:z.string().regex(/^adoption_[a-f0-9]{26}$/u),path:z.string().min(1).max(4096),original_path:z.string().max(4096).optional(),status:z.enum(["not-refreshed","unchanged","changed","missing","unresolved","permission-revoked","snapshot-unavailable"]),refresh_revision:z.number().int().safe().min(0),checked_at:z.iso.datetime({offset:true}).optional(),affected_shots:z.array(z.string().min(1).max(128)).max(256),artifact:artifactRefSchema.optional(),snapshot_status:z.enum(["retained","unavailable"])}).strict();
 export type CreationSourceLinkView=z.infer<typeof creationSourceLinkViewSchema>;
-

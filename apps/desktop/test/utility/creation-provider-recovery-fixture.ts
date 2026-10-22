@@ -38,4 +38,3 @@ export function fixture(stopped=false){
  const recovery=createCreationProviderRecovery({entry:()=>entry,providers:{prepareAcceptedVideoRecovery:prepare}});
  return {entry,recovery,admission,request,snapshot,state,operation,metadata,run,verify,prepare,close,execute,save,changeIntent:()=>{changedIntent=true;}};
 }
-

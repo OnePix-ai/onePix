@@ -17,7 +17,7 @@ export function productionRequestContent(raw:unknown):unknown {
 const proofSchema=z.object({schema_version:z.literal(1),kind:z.literal("production-call-reuse"),admission_digest:z.string(),node_id:z.string(),capability:z.enum(["image","speech","video"]),request_digest:z.string(),source:z.object({admission_digest:z.string(),request_digest:z.string(),provider_result:z.object({reference:resourceRefSchema,call_id:z.string()}).strict()}).strict(),artifact:artifactRefSchema}).strict();
 export interface NativeCallReuseAuthority {
  /** An independently retained successful provider result, or permission for this exact affected node. */
- resolve(admission:CreationAdmissionV2,call:{capability:"image"|"speech"|"video";request:unknown},signal:AbortSignal):Promise<undefined|{kind:"generate"}|{kind:"reuse";node_id:string;source:CreationAdmissionV2;request:unknown;result_ref:ResourceRef;call_id:string;output:{artifact:unknown}}>; 
+ resolve(admission:CreationAdmissionV2,call:{capability:"image"|"speech"|"video";request:unknown},signal:AbortSignal):Promise<undefined|{kind:"generate"}|{kind:"reuse";node_id:string;source:CreationAdmissionV2;request:unknown;result_ref:ResourceRef;call_id:string;output:{artifact:unknown}}>;
  verify(admission:CreationAdmissionV2,signal:AbortSignal):Promise<void>;
 }
 /** Reuse copies actual original bytes and retains explicit provenance; it never fabricates a new SDK result. */

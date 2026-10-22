@@ -23,6 +23,7 @@ const expectedCatalog = [
   "digital-human",
   "image-to-video",
   "script-to-video",
+  "series-production",
   "short-drama",
 ];
 
@@ -43,6 +44,7 @@ const expectedExecution = {
   "asset-based": { ...mediaExecution, worker_role: "asset-based-worker" },
   "asset-preparation": { ...mediaExecution, worker_role: "asset-preparation-worker" },
   "short-drama": { ...mediaExecution, worker_role: "short-drama-worker" },
+  "series-production": { ...mediaExecution, worker_role: "series-production-worker" },
   "audio-transcription": {
     allowed_commands: [
       { id: "pipeline.execute", version: "1.0.0" },
@@ -132,6 +134,7 @@ describe("reviewed built-in Agent Skills", () => {
         ["research-synthesis", "bundle-v2"],
         ["screenplay-writing", "bundle-v2"],
         ["script-to-video", "bundle-v2"],
+        ["series-production", "bundle-v2"],
         ["short-drama", "bundle-v2"],
         ["tavily-search-connector", "bundle-v2"],
         ["video-production-planning", "bundle-v2"],
@@ -171,7 +174,7 @@ describe("reviewed built-in Agent Skills", () => {
     expect(result.manifests.every((manifest) => manifest.version === "1.0.0"))
       .toBe(true);
     expect(result.manifests.every((manifest) =>
-      manifest.approval_policy === (["asset-preparation","short-drama","script-to-video"].includes(manifest.id)?undefined:"explicit-before-start")
+      manifest.approval_policy === (["asset-preparation","short-drama","series-production","script-to-video"].includes(manifest.id)?undefined:"explicit-before-start")
     )).toBe(true);
     expect(result.manifests.map((manifest) => [manifest.id, manifest.pipeline?.id]))
       .toEqual([
@@ -183,6 +186,7 @@ describe("reviewed built-in Agent Skills", () => {
         ["digital-human", "digital-human"],
         ["image-to-video", "image-to-video"],
         ["script-to-video", "standard"],
+        ["series-production", "series-production"],
         ["short-drama", "short-drama"],
       ]);
     expect(scanExecutableSyntax(result.manifests)).toEqual([]);

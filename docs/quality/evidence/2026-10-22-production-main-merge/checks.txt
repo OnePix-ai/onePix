@@ -1,0 +1,374 @@
+onePix production main integration development evidence
+Start: codex/production-loop 8ff0a9aa
+Remote main at initial fetch: 0c63aca0
+Commands: pnpm exec vitest run --maxWorkers=2 <selected files>; pnpm typecheck; pnpm agent-skills:check; pnpm build; node scripts/native-fs-guard/verify.mjs --target darwin-x64
+Contract isolation runs used --maxWorkers=1.
+Real browser environment: ONEPIX_STANDARD_CHROMIUM_EXECUTABLE=/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge; ONEPIX_STANDARD_RENDER_ASSETS_ROOT=$PWD/packages/node-engine/dist/render-host.
+No all-suite/release/package/paid media evidence claim.
+
+
+[core-files.txt]
+packages/agent-contracts/test/creation-journal.test.ts
+packages/agent-contracts/test/creation-phase-feedback.test.ts
+packages/agent-contracts/test/creation-port.test.ts
+packages/agent-contracts/test/creation-portable-schema.test.ts
+packages/agent-contracts/test/creation-view.test.ts
+packages/agent-contracts/test/creation-work-v2.test.ts
+packages/agent-contracts/test/creation.test.ts
+packages/agent-contracts/test/production-portable-schema.test.ts
+packages/application/test/asset-adoption.test.ts
+packages/application/test/asset-manifest.test.ts
+packages/application/test/asset-package-transport.test.ts
+packages/application/test/asset-preparation.test.ts
+packages/application/test/asset-scope-transform.test.ts
+packages/application/test/asset-transfer.test.ts
+packages/application/test/caption-recipe-style.test.ts
+packages/application/test/creation-continuity.test.ts
+packages/application/test/creation-operations.test.ts
+packages/application/test/creation-quality.test.ts
+packages/application/test/creation-repair-document.test.ts
+packages/application/test/creation-repair.test.ts
+packages/application/test/creation-session.test.ts
+packages/application/test/creation-source-link.test.ts
+packages/application/test/creation-work-kinds.test.ts
+packages/application/test/dialogue-clock.test.ts
+packages/application/test/drama-document.test.ts
+packages/application/test/drama-final-document.test.ts
+packages/application/test/initial-work-declaration.test.ts
+packages/application/test/pipeline-run-composition.test.ts
+packages/application/test/pipeline-stage-review.test.ts
+packages/application/test/production-assessment.test.ts
+packages/application/test/production-authoring.test.ts
+packages/application/test/production-capability-plan.test.ts
+packages/application/test/production-phase-review.test.ts
+packages/application/test/production-plan.test.ts
+packages/application/test/production-references.test.ts
+packages/application/test/production-repair-budget.test.ts
+packages/application/test/production-revision.test.ts
+packages/application/test/production-snapshot.test.ts
+packages/application/test/production-style.test.ts
+packages/application/test/screenplay-source-map.test.ts
+packages/application/test/screenplay-wording.test.ts
+packages/application/test/series-assessment.test.ts
+packages/application/test/series-child-admission.test.ts
+packages/application/test/series-context-pack.test.ts
+packages/application/test/series-coordinator.test.ts
+packages/application/test/series-episode-input.test.ts
+packages/application/test/series-impact-proposal.test.ts
+packages/application/test/series-impact.test.ts
+packages/application/test/series-story-state.test.ts
+packages/application/test/series-terminal-adoption.test.ts
+packages/domain/test/asset-version.test.ts
+packages/domain/test/creation-audio.test.ts
+packages/domain/test/creation-composition.test.ts
+packages/domain/test/creation-policy.test.ts
+packages/domain/test/creation-quality.test.ts
+packages/domain/test/creation-work-v2.test.ts
+packages/domain/test/creation.test.ts
+packages/domain/test/production-assets.test.ts
+packages/domain/test/screenplay.test.ts
+packages/domain/test/series.test.ts
+packages/media/test/asset-image-transform.test.ts
+packages/media/test/composition-planning.test.ts
+packages/media/test/composition-quality.test.ts
+packages/media/test/dialogue-driving-audio.test.ts
+packages/media/test/production-canvas.test.ts
+packages/persistence/test/agent-record-lease-boundaries.test.ts
+packages/persistence/test/agent-record-lease-process.test.ts
+packages/persistence/test/agent-record-namespace-scope.test.ts
+packages/persistence/test/artifact-production-reader.test.ts
+packages/persistence/test/asset-publication-store.test.ts
+packages/persistence/test/asset-retention.test.ts
+packages/persistence/test/creation-allowance-ledger.test.ts
+packages/persistence/test/creation-context-evidence-store.test.ts
+packages/persistence/test/creation-journal-store.test.ts
+packages/persistence/test/creation-planning-store.test.ts
+packages/persistence/test/creation-quality-store.test.ts
+packages/persistence/test/creation-session-store.test.ts
+packages/persistence/test/creation-v1-readonly.test.ts
+packages/persistence/test/pipeline-run-composition-store.test.ts
+packages/persistence/test/series-run-store.test.ts
+packages/persistence/test/skill-evaluation-task-owner.test.ts
+packages/persistence/test/source-refresh-journal-diagnostic.test.ts
+packages/persistence/test/task-conversation-store.test.ts
+packages/persistence/test/task-resource-media-policy.test.ts
+packages/pipelines/test/asset-analysis-pipeline.test.ts
+packages/pipelines/test/asset-based-post-production.test.ts
+packages/pipelines/test/asset-preparation.test.ts
+packages/pipelines/test/authored-work-builder.test.ts
+packages/pipelines/test/pipeline-review-yield.test.ts
+packages/pipelines/test/pipeline-step-pause.test.ts
+packages/pipelines/test/series-production.test.ts
+packages/pipelines/test/short-drama-composition.test.ts
+packages/pipelines/test/short-drama.test.ts
+packages/pipelines/test/standard-definition.test.ts
+packages/pipelines/test/standard-post-production.test.ts
+
+
+[integration-files.txt]
+apps/desktop/test/utility/asset-adoption-owner.test.ts
+apps/desktop/test/utility/asset-catalog-owner.test.ts
+apps/desktop/test/utility/asset-publication-owner.test.ts
+apps/desktop/test/utility/asset-selection-owner.test.ts
+apps/desktop/test/utility/asset-transfer-owner.test.ts
+apps/desktop/test/utility/asset-media-materialization.test.ts
+apps/desktop/test/utility/asset-package-hydration.test.ts
+apps/desktop/test/utility/asset-creation-entry.test.ts
+apps/desktop/test/utility/asset-command-entry.test.ts
+apps/desktop/test/utility/production-request-owner.test.ts
+apps/desktop/test/utility/production-style-owner.test.ts
+apps/desktop/test/utility/production-call-reuse.test.ts
+apps/desktop/test/utility/production-human-assessment.test.ts
+apps/desktop/test/utility/production-work-view.test.ts
+apps/desktop/test/utility/drama-dialogue-owner.test.ts
+apps/desktop/test/utility/drama-screenplay-owner.test.ts
+apps/desktop/test/utility/drama-storyboard-barrier.test.ts
+apps/desktop/test/utility/drama-video-recovery.test.ts
+apps/desktop/test/utility/drama-capability-host.test.ts
+apps/desktop/test/utility/drama-phase-sources.test.ts
+apps/desktop/test/utility/series-creation-flow.test.ts
+apps/desktop/test/utility/series-script-context.test.ts
+apps/desktop/test/utility/series-source-authority.test.ts
+apps/desktop/test/utility/series-root-recovery.test.ts
+apps/desktop/test/utility/series-video-recovery.test.ts
+apps/desktop/test/utility/series-publication.test.ts
+apps/desktop/test/utility/series-impact-owner.test.ts
+apps/desktop/test/utility/series-human-assessment.test.ts
+apps/desktop/test/utility/series-stage-reviews.test.ts
+apps/desktop/test/utility/builtin-resource-integration.test.ts
+apps/desktop/test/utility/creation-resource-access.test.ts
+apps/desktop/test/utility/packaged-resource-readiness.test.ts
+apps/desktop/test/main/asset-scope-resolution.test.ts
+apps/desktop/test/main/workspace-current-authority.test.ts
+apps/desktop/test/onepix-user-data-layout.test.ts
+apps/desktop/test/onepix-user-data-bootstrap.test.ts
+apps/desktop/test/renderer/material-workbench.test.tsx
+apps/desktop/test/renderer/production-work.test.tsx
+apps/desktop/test/renderer/production-assessment.test.tsx
+apps/desktop/test/renderer/series-work.test.tsx
+apps/desktop/test/renderer/new-agent-task-composer.test.tsx
+apps/desktop/test/renderer/settings-style-skill-workbench.test.tsx
+apps/desktop/test/renderer/project-file-tree.test.tsx
+apps/desktop/test/renderer/creation-intent-budget.test.tsx
+packages/agent-execution/test/creation-auxiliary-model-calls.test.ts
+packages/agent-execution/test/creation-controller.test.ts
+packages/agent-execution/test/creation-phase-feedback.test.ts
+packages/agent-execution/test/creation-view.test.ts
+packages/agent-execution/test/workspace-commands.test.ts
+tests/contract/agent-creation-skills.contract.test.ts
+tests/contract/ipc.contract.test.ts
+tests/unit/creation-quality-readonly-records.test.ts
+
+
+[core.log]
+ ✓ packages/persistence/test/agent-record-namespace-scope.test.ts (63 tests) 9960ms
+ ✓ packages/application/test/creation-operations.test.ts (78 tests) 80540ms
+ ✓ packages/pipelines/test/standard-definition.test.ts (12 tests) 558ms
+ ✓ packages/persistence/test/skill-evaluation-task-owner.test.ts (22 tests) 75351ms
+ ✓ packages/domain/test/creation-composition.test.ts (44 tests) 75ms
+ ✓ packages/persistence/test/creation-session-store.test.ts (16 tests) 20401ms
+ ✓ packages/persistence/test/creation-journal-store.test.ts (17 tests) 13761ms
+ ↓ packages/persistence/test/source-refresh-journal-diagnostic.test.ts (2 tests | 2 skipped)
+ ✓ packages/persistence/test/creation-allowance-ledger.test.ts (10 tests) 11413ms
+ ✓ packages/persistence/test/asset-retention.test.ts (3 tests) 11838ms
+ ✓ packages/persistence/test/agent-record-lease-boundaries.test.ts (14 tests) 2035ms
+ ✓ packages/persistence/test/artifact-production-reader.test.ts (2 tests) 4534ms
+ ✓ packages/media/test/asset-image-transform.test.ts (5 tests) 1457ms
+ ✓ packages/media/test/production-canvas.test.ts (2 tests) 1014ms
+ ✓ packages/persistence/test/creation-quality-store.test.ts (3 tests) 1424ms
+ ✓ packages/persistence/test/asset-publication-store.test.ts (3 tests) 659ms
+ ✓ packages/media/test/dialogue-driving-audio.test.ts (6 tests) 1703ms
+ ✓ packages/persistence/test/series-run-store.test.ts (1 test) 326ms
+ ✓ packages/pipelines/test/standard-post-production.test.ts (47 tests) 390ms
+ ✓ packages/pipelines/test/short-drama.test.ts (6 tests) 193ms
+ ✓ packages/pipelines/test/series-production.test.ts (7 tests) 111ms
+ ✓ packages/pipelines/test/asset-based-post-production.test.ts (15 tests) 104ms
+ ✓ packages/media/test/composition-planning.test.ts (10 tests) 52ms
+ ✓ packages/domain/test/creation-audio.test.ts (13 tests) 45ms
+ ✓ packages/pipelines/test/authored-work-builder.test.ts (6 tests) 23ms
+ ✓ packages/application/test/series-terminal-adoption.test.ts (4 tests) 27ms
+ ✓ packages/application/test/series-story-state.test.ts (4 tests) 30ms
+ ✓ packages/media/test/composition-quality.test.ts (4 tests) 35ms
+ ✓ packages/persistence/test/task-resource-media-policy.test.ts (9 tests) 1331ms
+ ✓ packages/agent-contracts/test/creation-journal.test.ts (13 tests) 696ms
+ ✓ packages/application/test/production-snapshot.test.ts (19 tests) 429ms
+ ✓ packages/application/test/series-impact-proposal.test.ts (3 tests) 323ms
+ ✓ packages/persistence/test/creation-planning-store.test.ts (7 tests) 2867ms
+ ✓ packages/application/test/series-impact.test.ts (3 tests) 381ms
+ ✓ packages/application/test/production-assessment.test.ts (5 tests) 294ms
+ ✓ packages/application/test/creation-session.test.ts (52 tests) 225ms
+ ✓ packages/application/test/drama-final-document.test.ts (2 tests) 197ms
+ ✓ packages/application/test/production-phase-review.test.ts (11 tests) 132ms
+ ✓ packages/application/test/series-assessment.test.ts (2 tests) 209ms
+ ✓ packages/application/test/drama-document.test.ts (3 tests) 113ms
+ ✓ packages/application/test/series-coordinator.test.ts (9 tests) 119ms
+ ✓ packages/application/test/production-authoring.test.ts (2 tests) 67ms
+ ✓ packages/application/test/production-references.test.ts (8 tests) 96ms
+ ✓ packages/application/test/asset-package-transport.test.ts (4 tests) 86ms
+ ✓ packages/application/test/creation-repair.test.ts (10 tests) 95ms
+ ✓ packages/agent-contracts/test/creation.test.ts (23 tests) 63ms
+ ✓ packages/application/test/asset-preparation.test.ts (15 tests) 70ms
+ ✓ packages/agent-contracts/test/creation-phase-feedback.test.ts (3 tests) 32ms
+ ✓ packages/persistence/test/pipeline-run-composition-store.test.ts (3 tests) 558ms
+ ✓ packages/pipelines/test/asset-preparation.test.ts (6 tests) 94ms
+ ✓ packages/pipelines/test/asset-analysis-pipeline.test.ts (4 tests) 35ms
+ ✓ packages/agent-contracts/test/creation-port.test.ts (6 tests) 30ms
+ ✓ packages/pipelines/test/pipeline-review-yield.test.ts (2 tests) 34ms
+ ✓ packages/domain/test/creation.test.ts (22 tests) 27ms
+ ✓ packages/application/test/creation-repair-document.test.ts (4 tests) 45ms
+ ✓ packages/agent-contracts/test/creation-portable-schema.test.ts (4 tests) 64ms
+ ✓ packages/persistence/test/creation-v1-readonly.test.ts (1 test) 135ms
+ ✓ packages/application/test/production-plan.test.ts (11 tests) 57ms
+ ✓ packages/application/test/caption-recipe-style.test.ts (2 tests) 23ms
+ ✓ packages/application/test/production-repair-budget.test.ts (2 tests) 46ms
+ ✓ packages/application/test/series-child-admission.test.ts (2 tests) 46ms
+ ✓ packages/application/test/pipeline-stage-review.test.ts (4 tests) 42ms
+ ✓ packages/application/test/series-context-pack.test.ts (3 tests) 38ms
+ ✓ packages/application/test/series-episode-input.test.ts (1 test) 37ms
+ ✓ packages/application/test/asset-transfer.test.ts (7 tests) 38ms
+ ✓ packages/application/test/screenplay-wording.test.ts (2 tests) 36ms
+ ✓ packages/application/test/asset-adoption.test.ts (3 tests) 21ms
+ ✓ packages/application/test/pipeline-run-composition.test.ts (7 tests) 33ms
+ ✓ packages/application/test/creation-continuity.test.ts (9 tests) 23ms
+ ✓ packages/application/test/production-revision.test.ts (1 test) 29ms
+ ✓ packages/application/test/initial-work-declaration.test.ts (3 tests) 19ms
+ ✓ packages/pipelines/test/pipeline-step-pause.test.ts (1 test) 22ms
+ ✓ packages/application/test/production-capability-plan.test.ts (4 tests) 14ms
+ ✓ packages/application/test/production-style.test.ts (5 tests) 16ms
+ ✓ packages/application/test/asset-scope-transform.test.ts (1 test) 16ms
+ ✓ packages/application/test/creation-work-kinds.test.ts (4 tests) 13ms
+ ✓ packages/domain/test/asset-version.test.ts (13 tests) 17ms
+ ✓ packages/application/test/dialogue-clock.test.ts (6 tests) 19ms
+ ✓ packages/application/test/creation-quality.test.ts (11 tests) 19ms
+ ✓ packages/application/test/screenplay-source-map.test.ts (4 tests) 15ms
+ ✓ packages/domain/test/creation-quality.test.ts (4 tests) 11ms
+ ✓ packages/domain/test/production-assets.test.ts (3 tests) 12ms
+ ✓ packages/application/test/creation-source-link.test.ts (1 test) 11ms
+ ✓ packages/agent-contracts/test/production-portable-schema.test.ts (7 tests) 11ms
+ ✓ packages/agent-contracts/test/creation-work-v2.test.ts (2 tests) 12ms
+ ✓ packages/domain/test/creation-policy.test.ts (9 tests) 11ms
+ ✓ packages/application/test/asset-manifest.test.ts (2 tests) 12ms
+ ✓ packages/pipelines/test/short-drama-composition.test.ts (2 tests) 7ms
+ ✓ packages/domain/test/series.test.ts (1 test) 9ms
+ ✓ packages/domain/test/creation-work-v2.test.ts (2 tests) 10ms
+ ✓ packages/domain/test/screenplay.test.ts (5 tests) 8ms
+ FAIL  packages/agent-contracts/test/creation-view.test.ts > creation presentation contracts > exposes exact current-work identity, review history, policy and opaque previews
+ FAIL  packages/persistence/test/agent-record-lease-process.test.ts > releases the actual record writer's held lease after parent death without deleting its record
+ FAIL  packages/persistence/test/agent-record-lease-process.test.ts > 'serializes real competing record writ…'
+ FAIL  packages/persistence/test/agent-record-lease-process.test.ts > 'serializes real competing record writ…'
+ FAIL  packages/persistence/test/creation-context-evidence-store.test.ts > preserves incompatible admission context evidence across repeated reads and refuses fresh authorization
+ FAIL  packages/persistence/test/creation-context-evidence-store.test.ts > preserves incompatible initialization context evidence across repeated reads and refuses fresh authorization
+ FAIL  packages/persistence/test/task-conversation-store.test.ts > FileTaskConversationStore > appends monotonically, pages by cursor, and treats duplicate event ids idempotently
+ FAIL  packages/persistence/test/task-conversation-store.test.ts > FileTaskConversationStore > rejects stale sequence claims and conflicting reuse of an event id
+ FAIL  packages/persistence/test/task-conversation-store.test.ts > FileTaskConversationStore > serializes concurrent appends from different store instances
+ FAIL  packages/persistence/test/task-conversation-store.test.ts > FileTaskConversationStore > repairs an interrupted append whose chunk committed before its head
+ Test Files  4 failed | 90 passed | 1 skipped (95)
+      Tests  10 failed | 821 passed | 2 skipped (833)
+   Start at  14:08:04
+   Duration  164.51s (transform 8.37s, setup 24.33s, import 29.56s, tests 250.89s, environment 12ms)
+
+[migration-focused.log]
+ ✓ packages/persistence/test/creation-context-evidence-store.test.ts (2 tests) 650ms
+ ✓ packages/agent-contracts/test/creation-view.test.ts (6 tests) 16ms
+ ✓ packages/persistence/test/agent-record-lease-process.test.ts (3 tests) 3324ms
+ ✓ packages/persistence/test/task-conversation-store.test.ts (4 tests) 1607ms
+ Test Files  4 passed (4)
+      Tests  15 passed (15)
+   Start at  14:11:40
+   Duration  7.44s (transform 3.04s, setup 1.76s, import 3.35s, tests 5.60s, environment 1ms)
+
+[desktop-final.log]
+ ✓ apps/desktop/test/main/workspace-current-authority.test.ts (69 tests) 13319ms
+ ✓ apps/desktop/test/utility/drama-video-recovery.test.ts (4 tests) 4675ms
+ ✓ apps/desktop/test/renderer/settings-style-skill-workbench.test.tsx (13 tests) 5504ms
+ ✓ packages/agent-execution/test/creation-view.test.ts (11 tests) 989ms
+ ✓ apps/desktop/test/utility/series-root-recovery.test.ts (2 tests) 5665ms
+ ✓ apps/desktop/test/renderer/new-agent-task-composer.test.tsx (16 tests) 2768ms
+ ✓ packages/agent-execution/test/creation-phase-feedback.test.ts (11 tests) 261ms
+ ✓ packages/agent-execution/test/creation-controller.test.ts (16 tests) 51634ms
+ ✓ apps/desktop/test/utility/creation-resource-access.test.ts (4 tests) 44383ms
+ ✓ apps/desktop/test/utility/builtin-resource-integration.test.ts (3 tests) 65176ms
+ ✓ apps/desktop/test/utility/packaged-resource-readiness.test.ts (4 tests) 25105ms
+ ✓ apps/desktop/test/utility/asset-transfer-owner.test.ts (2 tests) 6775ms
+ ✓ apps/desktop/test/utility/asset-publication-owner.test.ts (6 tests) 5969ms
+ ✓ apps/desktop/test/utility/asset-package-hydration.test.ts (2 tests) 6410ms
+ ✓ apps/desktop/test/renderer/creation-intent-budget.test.tsx (16 tests) 640ms
+ ✓ packages/agent-execution/test/workspace-commands.test.ts (9 tests) 36ms
+ ✓ packages/agent-execution/test/creation-auxiliary-model-calls.test.ts (7 tests) 12797ms
+ ✓ apps/desktop/test/utility/asset-catalog-owner.test.ts (4 tests) 13813ms
+ ✓ apps/desktop/test/utility/drama-phase-sources.test.ts (1 test) 7223ms
+ ✓ apps/desktop/test/utility/drama-storyboard-barrier.test.ts (4 tests) 739ms
+ ✓ apps/desktop/test/utility/series-creation-flow.test.ts (7 tests) 5412ms
+ ✓ apps/desktop/test/utility/production-work-view.test.ts (2 tests) 5229ms
+ ✓ apps/desktop/test/utility/series-source-authority.test.ts (2 tests) 5308ms
+ ✓ apps/desktop/test/utility/asset-adoption-owner.test.ts (2 tests) 2176ms
+ ✓ apps/desktop/test/utility/asset-selection-owner.test.ts (5 tests) 647ms
+ ✓ apps/desktop/test/utility/series-publication.test.ts (2 tests) 1953ms
+ ✓ apps/desktop/test/utility/series-stage-reviews.test.ts (6 tests) 1307ms
+ ✓ apps/desktop/test/utility/production-call-reuse.test.ts (9 tests) 1014ms
+ ✓ apps/desktop/test/utility/production-human-assessment.test.ts (2 tests) 593ms
+ ✓ apps/desktop/test/utility/series-human-assessment.test.ts (1 test) 669ms
+ ✓ apps/desktop/test/utility/asset-creation-entry.test.ts (1 test) 333ms
+ ✓ apps/desktop/test/utility/series-impact-owner.test.ts (4 tests) 408ms
+ ✓ apps/desktop/test/utility/drama-dialogue-owner.test.ts (3 tests) 370ms
+ ✓ apps/desktop/test/onepix-user-data-bootstrap.test.ts (5 tests) 82ms
+ ✓ apps/desktop/test/utility/drama-screenplay-owner.test.ts (7 tests) 216ms
+ ✓ apps/desktop/test/renderer/project-file-tree.test.tsx (4 tests) 136ms
+ ✓ apps/desktop/test/utility/production-request-owner.test.ts (7 tests) 109ms
+ ✓ apps/desktop/test/utility/series-video-recovery.test.ts (4 tests) 84ms
+ ✓ apps/desktop/test/utility/production-style-owner.test.ts (4 tests) 75ms
+ ✓ apps/desktop/test/renderer/material-workbench.test.tsx (1 test) 81ms
+ ✓ apps/desktop/test/utility/series-script-context.test.ts (5 tests) 82ms
+ ✓ apps/desktop/test/utility/drama-capability-host.test.ts (3 tests) 71ms
+ ✓ apps/desktop/test/renderer/production-work.test.tsx (1 test) 57ms
+ ✓ apps/desktop/test/renderer/series-work.test.tsx (1 test) 54ms
+ ✓ apps/desktop/test/renderer/production-assessment.test.tsx (2 tests) 55ms
+ ✓ apps/desktop/test/main/asset-scope-resolution.test.ts (1 test) 12ms
+ ✓ apps/desktop/test/utility/asset-media-materialization.test.ts (3 tests) 14ms
+ ✓ tests/contract/ipc.contract.test.ts (4 tests) 10ms
+ ✓ apps/desktop/test/onepix-user-data-layout.test.ts (5 tests) 11ms
+ ✓ tests/unit/creation-quality-readonly-records.test.ts (1 test) 32ms
+ ✓ apps/desktop/test/utility/asset-command-entry.test.ts (2 tests) 137045ms
+ FAIL  tests/contract/agent-creation-skills.contract.test.ts > reviewed built-in Agent Skills > compiles V1 manifests and V2 directories into one exact reviewed inventory
+ FAIL  tests/contract/agent-creation-skills.contract.test.ts > reviewed built-in Agent Skills > compiles the exact canonical declarative catalog
+ FAIL  tests/contract/agent-creation-skills.contract.test.ts > reviewed built-in Agent Skills > resolves every allowlisted Tool against the production metadata registry
+ Test Files  1 failed | 51 passed (52)
+      Tests  3 failed | 313 passed (316)
+   Start at  14:12:17
+   Duration  280.02s (transform 15.16s, setup 14.49s, import 52.23s, tests 438.35s, environment 2.83s)
+
+[skills-contract-red.log]
+ FAIL  tests/contract/agent-creation-skills.contract.test.ts > reviewed built-in Agent Skills > compiles V1 manifests and V2 directories into one exact reviewed inventory
+ FAIL  tests/contract/agent-creation-skills.contract.test.ts > reviewed built-in Agent Skills > compiles the exact canonical declarative catalog
+ FAIL  tests/contract/agent-creation-skills.contract.test.ts > reviewed built-in Agent Skills > resolves every allowlisted Tool against the production metadata registry
+ Test Files  1 failed (1)
+      Tests  3 failed | 3 passed (6)
+   Start at  14:15:30
+   Duration  3.78s (transform 1.27s, setup 871ms, import 822ms, tests 1.84s, environment 0ms)
+
+[skills-contract-green.log]
+ ✓ tests/contract/agent-creation-skills.contract.test.ts (6 tests) 931ms
+ Test Files  1 passed (1)
+      Tests  6 passed (6)
+   Start at  14:15:58
+   Duration  2.77s (transform 1.13s, setup 887ms, import 688ms, tests 931ms, environment 0ms)
+
+[types-complete.log]
+$ tsc -p tsconfig.json --noEmit --pretty false
+
+[skills-complete.log]
+$ node --import ./scripts/register-typescript-relative-loader.mjs scripts/compile-agent-skills.mjs --check
+AGENT_SKILLS_CHECK_PASS manifests=10
+
+[build-complete.log]
+$ pnpm --filter @onepix/desktop build
+$ electron-vite build
+✓ 2413 modules transformed.
+✓ built in 11.62s
+✓ 408 modules transformed.
+✓ built in 1.66s
+✓ 2519 modules transformed.
+✓ built in 3.92s
+
+[native-final.log]
+NATIVE_FS_GUARD_VERIFY_PASS target=darwin-x64
