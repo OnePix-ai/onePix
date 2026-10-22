@@ -34,6 +34,8 @@ export function hasCreationManagementIntent(message: string): boolean {
 export function isCreationResourceMaintenance(message:string):boolean {
  if(!hasCreationManagementIntent(message))return false;
  const text=creationManagementDirectText(message)!;
+ const directives=text.split(/[，,。.!！;；\n]+/u).filter(clause=>!/^\s*(?:不要|别|不必|不用|do not|don.t|never)/iu.test(clause));
+ if(directives.some(clause=>/(?:生成|制作|创作|创建|新建|重做|重拍|重建|\b(?:render|generate|make|create|recreate|produce)\b).{0,96}(?:视频|短剧|影片|成片|镜头|\b(?:video|film|movie|episode|shot)\b)/iu.test(clause)||/(?:把|将)?(?:视频|短剧|影片|成片).{0,48}(?:改为|改成|调整|修改)|\b(?:change|edit|update)\b.{0,24}\bvideo\b/iu.test(clause)))return false;
  if(/知识|记忆|记住|记下|记着|技能|样式|素材|资产|knowledge|memory|remember|skill|asset|library/iu.test(text))return true;
  // Generic video/style edits remain creative changes. Explicit save/copy/lifecycle requests are library operations.
  return /风格|style|图片|视频|音频|image|video|audio/iu.test(text)&&/另存为|保存|存成|存为|存到|存入|复制|克隆|删除|回收|归档|恢复|还原|save|store|copy|clone|delete|trash|archive|restore/iu.test(text);

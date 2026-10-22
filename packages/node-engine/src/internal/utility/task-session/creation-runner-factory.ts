@@ -1,3 +1,4 @@
+import {resourceManagementMutationSlot} from "../resources/creator-mutation-admission.js";
 import { creationManagementEvidence, creationManagementOperation, hasCreationManagementIntent, type CreationManagementEvidence } from "../resources/resource-management-intent.js";
 import { DesktopAgentPlanningTemplateUnavailable } from "../agent/planning-defaults.js";
 import { creationExecutionInputsSchema } from "@onepix/agent-contracts";
@@ -344,7 +345,7 @@ export class DesktopCreationRunnerFactory {
         const management_evidence=creationManagementEvidence(id,taskScope,projectedEvents,requestSequence);
         const allow_global_write=!!management_evidence&&hasCreationManagementIntent(management_evidence.message)&&(taskScope.kind==="global"||/全局|global/iu.test(management_evidence.message));
         const access:ResourceAccessContext={actor:"agent",task_scope:taskScope,allow_global:true,allow_global_write};
-        const resource_operation_id=management_evidence&&/^resources\.(knowledge|memory|style|skill)\.mutate$/u.test(owned.request.command.id)?creationManagementOperation(management_evidence,[owned.request.command.id,(owned.request.input as {action?:string}).action]):owned.request.idempotency_key===undefined?undefined:`resource_operation_${createHash("sha256").update(JSON.stringify(["resource-agent-operation-v1",owned.request.task_id,owned.request.command,owned.request.idempotency_key])).digest("hex")}`;
+        const resource_operation_id=management_evidence&&/^resources\.(knowledge|memory|style|skill)\.mutate$/u.test(owned.request.command.id)?creationManagementOperation(management_evidence,resourceManagementMutationSlot(owned.request.command.id,owned.request.input)):owned.request.idempotency_key===undefined?undefined:`resource_operation_${createHash("sha256").update(JSON.stringify(["resource-agent-operation-v1",owned.request.task_id,owned.request.command,owned.request.idempotency_key])).digest("hex")}`;
         return Object.freeze({task_session_id:id,phase,source,original:freezeCopy(original),continuation:freezeCopy(start),action:freezeCopy(action),decision:freezeCopy(decision),request:freezeCopy(owned.request),access:freezeCopy(access),...(management_evidence?{management_evidence}:{}),model:model.identity,...(resource_operation_id?{resource_operation_id}:{}),revalidate:async()=>{await resolveExecution!({...owned,signal:executionSignal},phase);}});
       };
       const operations = stages.operations();

@@ -38,6 +38,7 @@ import {PipelineRecipeOwner} from "./composition/pipeline-recipe-owner.js";
 import {createProductEntryAssemblyDiagnostic} from "./product-entry-assembly-diagnostic.js";
 import {FileAssetReferenceStore, FileAssetPublicationStore} from "@onepix/persistence";
 import {NativeSourceClient} from "../native-fs-guard/source-client.js";
+import {readAssetSettingsDetail} from "./assets/settings-detail.js";
 import {NativeAssetPackageReader} from "./assets/package-reader.js";
 import {AssetRetentionOwner} from "./assets/retention-owner.js";
 import {readNativeWorkspaceRegistration} from "@onepix/persistence";
@@ -1537,7 +1538,7 @@ const taskSessionService = new CreationTaskSessionService({
   },
 });
 taskSessionServiceRef = taskSessionService;
-const taskResources = new DesktopTaskResourceService({previewCases:systemStylePreparation.previewCases,
+const taskResources = new DesktopTaskResourceService({readAsset:(version,signal,check)=>readAssetSettingsDetail({publications:assetPublications,packages:assetPackages,catalog:new FileAssetCatalogStore(agentRoot),references:assetReferences},version,signal,check),previewCases:systemStylePreparation.previewCases,
  prepareSystem:(trigger,signal,check)=>trigger.action.ref.kind==="style"?systemStylePreparation.prepareSettings(trigger,signal,check):systemKnowledgePreparation.prepareSettings(trigger,signal,check),
 
  previewResources:taskResourceStore,

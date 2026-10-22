@@ -9,6 +9,7 @@ import { textSkillPreDemandIssues } from "./text-skill-evaluator.js";
 import type { createDesktopCreationResourceSources } from "./sources.js";
 type Sources = Awaited<ReturnType<typeof createDesktopCreationResourceSources>>;
 interface Input {
+  readonly readAsset?: ((version:import("@onepix/domain").AssetVersionRefV1)=>Promise<Extract<SettingsResourceValue,{kind:"read_asset"}>>) | undefined;
   readonly previewCases?:import("./style-preview-cases.js").DesktopStylePreviewCases;
   readonly previewSignal?:AbortSignal;
   readonly host: Sources;
@@ -50,6 +51,11 @@ export async function executeSettingsResource(input: Input): Promise<SettingsRes
   };
   const scope = context.task_scope;
   switch (action.kind) {
+    case "read_asset": {
+      if(!sameResourceScope(scope,action.version.scope))throw new ResourceOwnerError("scope_denied","Asset detail must use its exact authenticated workspace");
+      if(!input.readAsset)throw new ResourceOwnerError("unsupported_capability","Asset detail reader is unavailable");
+      return result(await input.readAsset(action.version));
+    }
     case "upgrade_style":{
       if(!input.owners?.style)throw new ResourceOwnerError("unsupported_capability","Style upgrade owner is unavailable");
       const outcome=await upgradeStyleSource({owner:input.owners.style,context,ref:action.ref,digests:host.ownerDependencies.style.digests,isSystemId:(kind,id)=>host.inventory.isSystemId(kind,id),check});

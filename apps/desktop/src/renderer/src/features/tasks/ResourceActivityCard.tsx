@@ -19,6 +19,8 @@ export function ResourceActivityCard({ activity, onOpen, onRestore, busy = false
     {activity.replayed?<small>{t("resourceActivity.replayed")}</small>:null}
     <small>{t(ref.scope.kind === "global" ? "library.scope.global" : "resourceActivity.project")} · {before?`@${before.revision} → `:""}@{revision}{ref.scope.kind === "project" ? ` · ${ref.scope.project_id}` : ""}</small>
     <div className="resource-activity-status">
+      <span>{t(`resourceActivity.action.${activity.action}`)}</span>
+      {activity.enabled===undefined?null:<span>{t(activity.enabled?"resourceActivity.enabled":"resourceActivity.disabled")}</span>}
       {activity.structural_validation?<span>{t(`resourceActivity.structure.${activity.structural_validation}`)}</span>:null}
       {activity.evaluation?<span>{t("resourceActivity.evaluationNotRun")}</span>:null}
       {activity.validation ? <span>{t(`resourceActivity.validation.${activity.validation}`)}</span> : null}

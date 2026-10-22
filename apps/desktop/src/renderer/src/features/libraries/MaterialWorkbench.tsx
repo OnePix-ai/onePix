@@ -1,3 +1,4 @@
+import {PinnedAssetDetail} from "./PinnedAssetDetail.js";
 import type {ComponentProps,KeyboardEvent} from "react";
 import {useEffect,useState} from "react";
 import type {ProjectFileNodeV1,WorkspaceFileScopeV1} from "@onepix/contracts";
@@ -28,8 +29,8 @@ export function MaterialWorkbench(props:Props):React.JSX.Element{
   </div>
  </div></section>;
 }
-function MaterialFiles({api,onDetailChange,scope,scopeRevision,available,utilityReady}:Props&{scope:WorkspaceFileScopeV1;scopeRevision:number|undefined;available:boolean}):React.JSX.Element{
+function MaterialFiles({api,onDetailChange,scope,scopeRevision,available,utilityReady,initialAsset}:Props&{scope:WorkspaceFileScopeV1;scopeRevision:number|undefined;available:boolean}):React.JSX.Element{
  const {t}=useI18n();const [selected,setSelected]=useState<ProjectFileNodeV1>();const [openFailed,setOpenFailed]=useState(false);
- useEffect(()=>{onDetailChange(<ProjectFilePreview api={api.project} node={selected} scope={scope}/>);return()=>onDetailChange(undefined);},[api.project,onDetailChange,selected,scope.kind,scope.kind==="project"?scope.project_id:undefined]);
+ useEffect(()=>{onDetailChange(!selected&&initialAsset&&initialAsset.scope.kind===scope.kind&&(scope.kind!=="project"||initialAsset.scope.kind==="project"&&initialAsset.scope.project_id===scope.project_id)?<PinnedAssetDetail api={api.taskResources} reference={initialAsset}/>:<ProjectFilePreview api={api.project} node={selected} scope={scope}/>);return()=>onDetailChange(undefined);},[api.project,api.taskResources,initialAsset,onDetailChange,selected,scope.kind,scope.kind==="project"?scope.project_id:undefined]);
  return <div className="render-style-content"><div className="render-style-heading"><p>{t("materials.filesDescription")}</p><button className="secondary-button" disabled={!utilityReady||!available} type="button" onClick={()=>{setOpenFailed(false);void api.project.openFolder(scope).catch(()=>setOpenFailed(true));}}>{t("materials.openFolder")}</button></div>{openFailed?<p role="alert">{t("workspace.files.openFailed")}</p>:null}{!utilityReady?<p role="status">{t("common.loading")}</p>:!available?<p role="status">{t("materials.unavailable")}</p>:<ProjectFileTree api={api.project} scope={scope} scopeRevision={scopeRevision} selectedNodeId={selected?.node_id} onSelect={setSelected} onInvalidate={()=>setSelected(undefined)}/>}</div>;
 }

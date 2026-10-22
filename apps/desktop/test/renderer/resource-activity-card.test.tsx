@@ -12,3 +12,5 @@ it("offers restore only for an archived real receipt and keeps its exact version
 it("labels a partial read accurately without claiming saved or applied",()=>{show({...activity,action:"read",state:"read",coverage:"partial",validation:"unverified",projection:"pending"});expect(screen.getByText("已读取部分内容")).toBeTruthy();expect(screen.queryByText("已保存")).toBeNull();});
 
 it("makes replayed receipt state distinct from the current asset lifecycle",()=>{show({...activity,replayed:true});expect(screen.getByText("原操作回执 · 当前状态请打开详情查看")).toBeTruthy();});
+
+it.each([true,false])("shows the actual enabled state and action: %s",enabled=>{show({...activity,action:"set_enabled",enabled});expect(screen.getByText("切换启用状态")).toBeTruthy();expect(screen.getByText(enabled?"已启用":"已停用")).toBeTruthy();});
