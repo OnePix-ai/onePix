@@ -62,3 +62,11 @@ it("keeps the selected second-page identity and refreshes its head when a cursor
  act(()=>result.current.next!());await waitFor(()=>expect(f.settings.mock.calls.some(([request])=>request.action.kind==="list"&&!!request.action.cursor)).toBe(true));
  await waitFor(()=>expect(result.current.loading).toBe(false));expect(result.current.selected).toBe(key);
 });
+it("opens a receipt reference independently of the first catalog page",async()=>{
+ const f=settingsFixture("memory"),original=f.settings.getMockImplementation()!,selected=resourceDescriptor("memory.receipt","memory","Receipt memory",3);f.records.push(selected);
+ f.settings.mockImplementation(async request=>{const result=await original(request);if(request.action.kind==="list"&&result.kind==="settings"&&result.value.kind==="list")return {...result,value:{...result.value,page:{...result.value.page,items:[f.records[0]!],total_count:2}}};return result;});
+ const {result}=renderHook(()=>useSettingsResources({api:f.api,projects:[],onDetailChange:()=>{},utilityReady:true,initialReference:selected.ref},"memory","global","","all"));
+ await waitFor(()=>expect(result.current.detail?.descriptor.ref.id).toBe(selected.ref.id));
+ expect(f.settings.mock.calls.filter(([request])=>request.action.kind==="get").map(([request])=>request.action)).toContainEqual({kind:"get",identity:{id:selected.ref.id,kind:"memory",scope:{kind:"global"}}});
+ expect(result.current.selected).toContain(selected.ref.id);
+});

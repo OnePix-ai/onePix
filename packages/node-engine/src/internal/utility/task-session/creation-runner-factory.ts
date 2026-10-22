@@ -1,3 +1,4 @@
+import { creationManagementEvidence, creationManagementOperation, hasCreationManagementIntent, type CreationManagementEvidence } from "../resources/resource-management-intent.js";
 import { DesktopAgentPlanningTemplateUnavailable } from "../agent/planning-defaults.js";
 import { creationExecutionInputsSchema } from "@onepix/agent-contracts";
 import {DesktopMemoryEvidence} from "../resources/memory-evidence.js";
@@ -35,6 +36,7 @@ export interface CreationResourceExecution {
   readonly access:ResourceAccessContext;
   readonly model:CreationModelIdentityV1;
   readonly resource_operation_id?:string;
+  readonly management_evidence?:CreationManagementEvidence;
   revalidate():Promise<void>;
 }
 export interface CreationResourceExecutionBinding {
@@ -338,9 +340,12 @@ export class DesktopCreationRunnerFactory {
           if(entry.dependencies.clock.now().getTime()>=deadline)throw Error("creation_resource_deadline_exhausted");
         }
         executionSignal.throwIfAborted();if(!executionOpen)throw Error("creation_resource_execution_closed");
-        const access:ResourceAccessContext={actor:"agent",task_scope:original.project_id===undefined?{kind:"global"}:{kind:"project",project_id:original.project_id},allow_global:true};
-        const resource_operation_id=owned.request.idempotency_key===undefined?undefined:`resource_operation_${createHash("sha256").update(JSON.stringify(["resource-agent-operation-v1",owned.request.task_id,owned.request.command,owned.request.idempotency_key])).digest("hex")}`;
-        return Object.freeze({task_session_id:id,phase,source,original:freezeCopy(original),continuation:freezeCopy(start),action:freezeCopy(action),decision:freezeCopy(decision),request:freezeCopy(owned.request),access:freezeCopy(access),model:model.identity,...(resource_operation_id?{resource_operation_id}:{}),revalidate:async()=>{await resolveExecution!({...owned,signal:executionSignal},phase);}});
+        const taskScope:ResourceScope=original.project_id===undefined?{kind:"global"}:{kind:"project",project_id:original.project_id};
+        const management_evidence=creationManagementEvidence(id,taskScope,projectedEvents,requestSequence);
+        const allow_global_write=!!management_evidence&&hasCreationManagementIntent(management_evidence.message)&&(taskScope.kind==="global"||/全局|global/iu.test(management_evidence.message));
+        const access:ResourceAccessContext={actor:"agent",task_scope:taskScope,allow_global:true,allow_global_write};
+        const resource_operation_id=management_evidence&&/^resources\.(knowledge|memory|style|skill)\.mutate$/u.test(owned.request.command.id)?creationManagementOperation(management_evidence,[owned.request.command.id,(owned.request.input as {action?:string}).action]):owned.request.idempotency_key===undefined?undefined:`resource_operation_${createHash("sha256").update(JSON.stringify(["resource-agent-operation-v1",owned.request.task_id,owned.request.command,owned.request.idempotency_key])).digest("hex")}`;
+        return Object.freeze({task_session_id:id,phase,source,original:freezeCopy(original),continuation:freezeCopy(start),action:freezeCopy(action),decision:freezeCopy(decision),request:freezeCopy(owned.request),access:freezeCopy(access),...(management_evidence?{management_evidence}:{}),model:model.identity,...(resource_operation_id?{resource_operation_id}:{}),revalidate:async()=>{await resolveExecution!({...owned,signal:executionSignal},phase);}});
       };
       const operations = stages.operations();
       const trials = new FileSkillEvaluationTrialStore(entry.dependencies.root);
@@ -393,8 +398,9 @@ export class DesktopCreationRunnerFactory {
             let template:import("@onepix/domain").TemplateBundleRef|undefined;
             try{template=await this.dependencies.standardTemplate?.();}catch(error){if(!(error instanceof DesktopAgentPlanningTemplateUnavailable))throw error;}
             const authoring_recipes=await this.dependencies.authoringRecipes?.(signal);
-            const directory=await entry.dependencies.resources?.directory?.(scope,signal);
-            const execution_inputs=creationExecutionInputsSchema.parse({...model.executionInputs(),...(directory?{resource_directory:directory}:{}),...(authoring_recipes?{authoring_recipes}:{}),...(template?{standard_template:template}:{standard_template_issue:"kernel_template_unavailable"})});
+            const managedDirectory=await entry.dependencies.resources?.managedDirectory?.(latest,signal,{query:current.document.brief.objective.slice(0,512),stage:current.session.current_stage});
+            const directory=managedDirectory?undefined:await entry.dependencies.resources?.directory?.(scope,signal);
+            const execution_inputs=creationExecutionInputsSchema.parse({...model.executionInputs(),...(managedDirectory?{managed_resource_directory:managedDirectory}:{}),...(directory?{resource_directory:directory}:{}),...(authoring_recipes?{authoring_recipes}:{}),...(template?{standard_template:template}:{standard_template_issue:"kernel_template_unavailable"})});
             const sources=await creationSourceViews(entry.dependencies.root,current,sourceEvents,entry.dependencies.artifacts);
             return {execution_inputs,catalog,applied_resources:resolved?.pages ?? [],diagnostics:resolved?.diagnostics ?? [],source_links:{items:sources.links,truncated:sources.truncated}};
           }

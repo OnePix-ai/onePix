@@ -6,13 +6,13 @@ import {RenderStyleWorkbench} from "../render-styles/RenderStyleWorkbench.js";
 import {ProjectFileTree} from "../projects/ProjectFileTree.js";
 import {ProjectFilePreview} from "../projects/ProjectFilePreview.js";
 
-type Props=Omit<ComponentProps<typeof RenderStyleWorkbench>,"embedded"|"scopeFilter">;
+type Props=Omit<ComponentProps<typeof RenderStyleWorkbench>,"embedded"|"scopeFilter"> & {readonly initialAsset?: import("@onepix/domain").AssetVersionRefV1 | undefined};
 type Category="files"|"styles";
 /** A presentation grouping. Native style and file owners keep their own exact version and access contracts. */
 export function MaterialWorkbench(props:Props):React.JSX.Element{
  const {t}=useI18n();
- const [category,setCategory]=useState<Category>("styles");
- const [scopeFilter,setScopeFilter]=useState("global");
+ const [category,setCategory]=useState<Category>(props.initialAsset?"files":"styles");
+ const [scopeFilter,setScopeFilter]=useState((props.initialAsset??props.initialReference)?.scope.kind === "project" ? `project:${((props.initialAsset??props.initialReference)!.scope as {project_id:string}).project_id}` : "global");
  const project=props.projects.find(row=>`project:${row.project_id}`===scopeFilter);
  const scope:WorkspaceFileScopeV1=project?{kind:"project",project_id:project.project_id}:{kind:"global"};
  const resolvedScope=project?scopeFilter:"global";

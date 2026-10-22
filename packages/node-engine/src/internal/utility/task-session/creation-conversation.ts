@@ -1,3 +1,4 @@
+import { projectCreationResourceReceipt, projectCreationResourceApplication } from "./creation-resource-receipts.js";
 import { createHash } from "node:crypto";
 import { projectCreationJournalPage } from "@onepix/agent-execution";
 import { creationJournalEventSchema, type CreationJournalEventV2, type CreationJournalStore } from "@onepix/agent-contracts";
@@ -27,21 +28,21 @@ export function isCreationConversationEvent(event: CreationJournalEventV2): bool
   const p=event.payload;
   return p.type === "user.message" || p.type === "assistant.response" || p.type === "phase.feedback.response" ||
     p.type === "control.notice" && /^Creation capability unavailable: [a-z0-9_]{1,64}$/u.test(p.text) ||
-    ["phase.feedback.request","phase.feedback.failure","phase.feedback.unknown","continuation.start","continuation.yield","continuation.finish","continuation.cancel","model.request","model.failure","model.unknown","model.retry","action.intent","action.observation"].includes(p.type) ||
+    ["phase.feedback.request","phase.feedback.failure","phase.feedback.unknown","continuation.start","continuation.yield","continuation.finish","continuation.cancel","model.request","model.failure","model.unknown","model.retry","action.intent","action.observation","application.receipt"].includes(p.type) ||
     p.type === "model.decision" && p.decision.type === "submit_review";
 }
 
 /** Shared by page presentation and original-message evidence; internal notices are not user messages. */
-export function projectCreationConversationEvent(raw: CreationJournalEventV2): TaskConversationEventV1 | undefined {
+export function projectCreationConversationEvent(raw: CreationJournalEventV2, resourceActivity?: Extract<TaskConversationEventV1["payload"], { type: "resource.activity" }>): TaskConversationEventV1 | undefined {
   const event = creationJournalEventSchema.parse(raw), payload = event.payload;
   // Internal control text contains authority data and is deliberately not displayed.
   const card = projectCreationJournalPage(event.task_session_id,{items:[event]}, {display_text:text=>text}).items[0];
-  const visible = payload.type === "user.message" ? { type: "user.message", message: payload.text }
+  const visible = resourceActivity ?? (payload.type === "user.message" ? { type: "user.message", message: payload.text }
     : payload.type === "assistant.response" || payload.type === "phase.feedback.response" ? { type: "assistant.reply", decision: "continue", message: payload.text, rolling_summary: payload.text, rolling_summary_revision: event.sequence + 1, previews:payload.verified_previews }
     : payload.type === "control.notice" && /^Creation capability unavailable: [a-z0-9_]{1,64}$/u.test(payload.text) ? { type: "system.notice", notice: "process_unavailable", code: payload.text.slice("Creation capability unavailable: ".length) }
     : payload.type === "model.failure" && /^Model request failed: [A-Z_]+$/u.test(payload.message) ? modelFailure(payload.message)
     : card?.kind === "process" ? {type:"creation.stage",label:card.label,status:card.status,review:card.review !== undefined}
-    : undefined;
+    : undefined);
   if (!visible) return undefined;
   return taskConversationEventSchema.parse({
     schema_version: 1, task_session_id: event.task_session_id,
@@ -60,12 +61,27 @@ export class CreationConversationReader implements Pick<TaskConversationStore, "
     if (!Number.isSafeInteger(after) || after < -1 || !Number.isSafeInteger(limit) || limit < 1 || limit > 100) throw new Error("creation_conversation_invalid_query");
     const items: TaskConversationEventV1[] = [];
     let previous = -1, more = false;
+    const decisions = new Map<string, CreationJournalEventV2>(), actions = new Map<string, CreationJournalEventV2>();
     await this.#journal.visit(task, raw => {
       const event = creationJournalEventSchema.parse(raw);
       if (event.task_session_id !== task || event.sequence <= previous) throw new Error("creation_conversation_invalid_source");
       previous = event.sequence;
+      if (event.payload.type === "model.decision" && ["command", "revise_document"].includes(event.payload.decision.type)) decisions.set(event.event_id, event);
+      if (event.payload.type === "action.intent") actions.set(event.event_id, event);
+      const action = event.payload.type === "action.observation" || event.payload.type === "application.receipt" ? actions.get(event.payload.action_event_id) : undefined;
+      const decision = action?.payload.type === "action.intent" ? decisions.get(action.payload.decision_event_id) : undefined;
+      if (event.payload.type === "action.observation" && ["succeeded", "failed"].includes(event.payload.status) && action?.payload.type === "action.intent") {
+        actions.delete(action.event_id); decisions.delete(action.payload.decision_event_id);
+      }
+      // Retain only in-flight links, including when reading a later conversation page.
+      for (const index of [actions, decisions]) if (index.size > 128) index.delete(index.keys().next().value!);
       if (event.sequence <= after || !isCreationConversationEvent(event)) return;
-      if (items.length < limit) items.push(projectCreationConversationEvent(event)!); else more = true;
+      if (event.payload.type === "application.receipt" && (decision?.payload.type !== "model.decision" || decision.payload.decision.type !== "revise_document" || !decision.payload.decision.document.resource_bindings.length)) return;
+      if (items.length < limit) {
+        const activity = projectCreationResourceReceipt(event, action, decision) ?? projectCreationResourceApplication(event, action, decision);
+        const projected = projectCreationConversationEvent(event, activity);
+        if (projected) items.push(projected);
+      } else more = true;
     });
     return { items, ...(more ? { next_cursor: items.at(-1)!.sequence } : {}) };
   }

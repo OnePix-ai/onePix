@@ -307,7 +307,7 @@ export {
 } from "./style-assets.js";
 export {assertStyleComponentLocks,styleRequiresLocalProjection} from "./style-assets.js";
 
-export { assetIdentitySchema, assetVersionRefSchema, assetEntryPathSchema, assetEntrySchema,
+export { assetLibraryMetadataSchema, assetIdentitySchema, assetVersionRefSchema, assetEntryPathSchema, assetEntrySchema,
   assetVersionManifestSchema, assetRootBindingSchema, assetPublicationSchema, assetAdoptionReceiptSchema,
   assetReferenceEdgeSchema, assetReferenceGraphSchema, assetTransferManifestSchema,
   type AssetVersionRefV1, type AssetVersionManifestV1, type AssetVersionEntryV1, type AssetPublicationV1,
@@ -352,3 +352,9 @@ export {seriesExecutionPlanSchema,type SeriesExecutionPlanV1} from "./series.js"
 export {seriesRunNodeSchema,seriesRunJournalSchema,type SeriesRunNodeV1,type SeriesRunJournalV1} from "./series.js";
 
 export {seriesProductionPipelineStages} from "./pipeline.js";
+
+export { managedReferenceSchema, type ManagedReference } from "./managed-resources.js";
+
+export { resourceActivitySchema, resourceActivityPayloadSchema, type ResourceActivity } from "./resource-activity.js";
+
+export { creationManagementDirectText, hasCreationManagementIntent, isCreationResourceMaintenance, resourceManagementKindPatterns, resourceManagementActionPatterns } from "./resource-management-language.js";

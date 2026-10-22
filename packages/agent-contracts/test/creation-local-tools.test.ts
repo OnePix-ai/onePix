@@ -4,7 +4,7 @@ const policy = () => ({schema_version:1, resource_mutations:[{id:"resources.memo
 it("parses an explicit narrow creator resource policy without inventing an absent grant", () => {
  expect(contracts.creationLocalToolPolicySchema?.safeParse(policy()).success).toBe(true);
  expect(contracts.creationLocalToolPolicySchema.safeParse(undefined).success).toBe(false);
- expect(contracts.defaultCreationLocalToolPolicy.resource_mutations.map(ref=>ref.id)).toEqual(["resources.style.mutate","resources.knowledge.mutate","resources.memory.mutate","resources.skill.mutate","resources.skill.trial","resources.skill.prove"]);
+ expect(contracts.defaultCreationLocalToolPolicy.resource_mutations.map(ref=>ref.id)).toEqual(["resources.style.mutate","resources.knowledge.mutate","resources.memory.mutate","resources.skill.mutate","resources.skill.trial","resources.skill.prove","resources.author"]);
 });
 it("rejects unsafe commands, duplicate refs, unsupported versions and unbounded grants", () => {
  for(const value of [
@@ -35,4 +35,11 @@ it("keeps new host conversations unrestricted cumulatively with bounded dispatch
  expect(contracts.defaultCreationLocalToolPolicy).toMatchObject({schema_version:2,max_model_calls:null,max_tool_calls:null,max_time_ms:300000,active_time:{schema_version:1,max_active_ms:null,max_dispatch_ms:300000}});
  expect(contracts.creationLocalToolPolicySchema.parse(policy())).toEqual(policy());
  for(const changed of [{max_model_calls:129},{max_tool_calls:129},{active_time:{schema_version:1,max_active_ms:1800001,max_dispatch_ms:300000}},{active_time:{schema_version:1,max_active_ms:1800000,max_dispatch_ms:300001}}])expect(contracts.creationLocalToolPolicySchema.safeParse({...contracts.defaultCreationLocalToolPolicy,...changed}).success).toBe(false);
+});
+
+it("parses the full explicit host resource and asset maintenance grants within bounded preflight",()=>{
+ const parsed=contracts.creationLocalToolPolicySchema.parse(contracts.defaultCreationLocalToolPolicy);
+ expect(parsed.resource_mutations.some(ref=>ref.id==="resources.author")).toBe(true);
+ expect(parsed.asset_mutations?.map(ref=>ref.id)).toEqual(expect.arrayContaining(["assets.copy","assets.edit","assets.restore"]));
+ expect(contracts.creationLocalToolPolicySchema.safeParse({...parsed,asset_mutations:[...(parsed.asset_mutations??[]),{id:"assets.unrestricted",version:"1.0.0"}]}).success).toBe(false);
 });

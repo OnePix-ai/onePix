@@ -1,3 +1,4 @@
+import type { ManagedReference } from "@onepix/domain";
 import type {
   HistoryDetailV1,
   HistoryProjectGroupV1,
@@ -71,6 +72,7 @@ function Workbench(): React.JSX.Element {
     { viewportWidth: window.innerWidth },
     initialWorkspaceState,
   );
+  const [resourceEntry, setResourceEntry] = useState<ManagedReference>();
   const [styleEntry, setStyleEntry] = useState<import("@onepix/domain").StyleRevisionRef>();
   const [templateEntry, setTemplateEntry] = useState<TemplateEntryRequest>();
   const [creationPreset, setCreationPreset] = useState<TaskCreationPresetV1>();
@@ -452,6 +454,7 @@ function Workbench(): React.JSX.Element {
     : workspace.destination.kind === "task-session"
     ? (
       <TaskSessionRoute
+        onOpenResource={reference=>{setResourceEntry(reference);navigate({kind:"configuration",section:reference.kind==="asset"||reference.ref.kind==="style"?"styles":reference.ref.kind==="skill"?"skills":reference.ref.kind});}}
         onOpenTaskSession={taskSessionId=>navigate({kind:"task-session",task_session_id:taskSessionId})}
         api={api}
         onChanged={taskSessionChanged}
@@ -465,6 +468,9 @@ function Workbench(): React.JSX.Element {
         workspace.destination.section === "styles"
     ? (
       <MaterialWorkbench
+        key={resourceEntry?JSON.stringify(resourceEntry):"assets"}
+        initialReference={resourceEntry?.kind==="resource"&&resourceEntry.ref.kind==="style"?resourceEntry.ref:undefined}
+        initialAsset={resourceEntry?.kind==="asset"?resourceEntry.ref:undefined}
         active={workflowActive}
         api={api}
         projects={projects}
@@ -488,6 +494,8 @@ function Workbench(): React.JSX.Element {
     : workspace.destination.section === "memory"
     ? (
       <MemoryWorkbench
+        key={resourceEntry?.kind==="resource"&&resourceEntry.ref.kind==="memory"?JSON.stringify(resourceEntry.ref):"memory"}
+        initialReference={resourceEntry?.kind==="resource"&&resourceEntry.ref.kind==="memory"?resourceEntry.ref:undefined}
         api={api.taskResources}
         onDetailChange={setLibraryDetail}
         projects={projects}
@@ -497,6 +505,8 @@ function Workbench(): React.JSX.Element {
     : workspace.destination.section === "knowledge"
     ? (
       <KnowledgeWorkbench
+        key={resourceEntry?.kind==="resource"&&resourceEntry.ref.kind==="knowledge"?JSON.stringify(resourceEntry.ref):"knowledge"}
+        initialReference={resourceEntry?.kind==="resource"&&resourceEntry.ref.kind==="knowledge"?resourceEntry.ref:undefined}
         api={api.taskResources}
         onDetailChange={setLibraryDetail}
         projects={projects}
@@ -505,6 +515,8 @@ function Workbench(): React.JSX.Element {
     )
     : (
       <SkillWorkbench
+        key={resourceEntry?.kind==="resource"&&resourceEntry.ref.kind==="skill"?JSON.stringify(resourceEntry.ref):"skill"}
+        initialReference={resourceEntry?.kind==="resource"&&resourceEntry.ref.kind==="skill"?resourceEntry.ref:undefined}
         api={api.taskResources}
         onDetailChange={setLibraryDetail}
         projects={projects}

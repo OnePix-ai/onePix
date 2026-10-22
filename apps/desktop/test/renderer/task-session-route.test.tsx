@@ -236,6 +236,18 @@ describe("TaskSessionRoute", () => {
     expect(screen.queryByText("做一条兔子视频")).toBeNull();
   });
 
+  it("keeps completed-work resource maintenance in the existing conversation without restarting generation", async () => {
+    const current = detail();
+    current.agent_composition = {schema_version:3,source_selections:{knowledge:[],skills:[]}};
+    current.creation = { schema_version: 2, task_session_id: ID, creation_id: "work_completed", aggregate_revision: 7, document_revision: 1, current_stage: "final", current_mode: "plan_review", phase: "completed", recoverable_status: { code: "completed", label: "Creation completed" }, artifact_previews: { items: [], offset: 0, total_count: 0 }, confirmations: { items: [], offset: 0, total_count: 0 } };
+    const h=renderRoute(vi.fn(),current);
+    await userEvent.type(await screen.findByRole("textbox",{name:"对话消息"}),"把脚本总结保存为知识");
+    await userEvent.click(screen.getByRole("button",{name:"开始"}));
+    await waitFor(()=>expect(h.send).toHaveBeenCalledOnce());
+    expect(h.creationNewIntent).not.toHaveBeenCalled();
+    expect(h.generate).not.toHaveBeenCalled();
+  });
+
   it("uses the one existing model control and sends its saved choice as a new creation intent",async()=>{
     const current={...detail(),agent_composition:{schema_version:3 as const,source_selections:{knowledge:[],skills:[]}},creation:{schema_version:2 as const,task_session_id:ID,creation_id:"work_current",aggregate_revision:7,document_revision:1,current_stage:"brief" as const,current_mode:"interactive" as const,phase:"working" as const,recoverable_status:{code:"ready_to_continue" as const,label:"Ready to continue" as const},artifact_previews:{items:[],offset:0,total_count:0},confirmations:{items:[],offset:0,total_count:0}}};
     const h=renderRoute(vi.fn(),current);

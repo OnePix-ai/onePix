@@ -7,6 +7,7 @@ import type { OnePixApi } from "../../../../preload/api.js";
 import type { LibrarySurfaceProps } from "./LibraryWorkbench.js";
 export interface ResourceSettingsProps extends LibrarySurfaceProps {
   readonly api: OnePixApi["taskResources"];
+  readonly initialReference?: ResourceRevisionRef | undefined;
 }
 export type SettingsScopeFilter = "all" | "global" | `project:${string}`;
 export type SettingsRow = {
@@ -91,7 +92,7 @@ export function useSettingsResources(props: ResourceSettingsProps, kind: "knowle
   const [recoveredEffect, setRecoveredEffect] = useState<Extract<SettingsResourceValue, {kind:"effect_status"}>>();
   const [recoveryUnsafe, setRecoveryUnsafe] = useState<Record<string,string>>({});
   const recoveryUnsafeRef = useRef<Record<string,string>>({});
-  const [selected, setSelected] = useState<string>();
+  const [selected, setSelected] = useState<string | undefined>(() => props.initialReference?.kind === kind ? resourceIdentityKey(props.initialReference) : undefined);
   const selectedRef=useRef(selected);selectedRef.current=selected;
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string>();

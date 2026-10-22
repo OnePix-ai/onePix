@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { resourceActivityPayloadSchema } from "./resource-activity.js";
 import { creationStageSchema } from "./creation-policy.js";
 import { artifactRefSchema } from "./media-ref.js";
 import { resourceRevisionRefSchema, sameResourceRevision } from "./resources.js";
@@ -283,6 +284,7 @@ export const taskSessionSchema = taskSessionBaseSchema.superRefine((task, contex
 });
 
 const taskConversationPayloadSchema = z.discriminatedUnion("type", [
+  resourceActivityPayloadSchema,
   z.object({
     type:z.literal("creation.stage"), label:z.string().min(1).max(128),
     status:z.enum(["running","completed","failed","unknown","yielded","cancelled"]),

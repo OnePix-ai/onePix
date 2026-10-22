@@ -237,3 +237,16 @@ it("explains scoped mixed-directory continuation and discovery versus actual app
   expect(prompt).toContain("explicit-null");
   expect(prompt).toContain("Discovered metadata is not a content read or task application");
 });
+
+
+it("explains intent-bound authoring and durable saved/readiness/application distinctions", async () => {
+  const port = new CountingPort();
+  await adapter(port).decide(turn(), options());
+  const prompt = port.calls[0]!.prompt;
+  expect(prompt).toContain("resources.author.sources");
+  expect(prompt).toContain("resources.author");
+  expect(prompt).toContain("original user management instruction");
+  expect(prompt).toContain("saved, readiness and applied are separate");
+  expect(prompt).toContain("No provider calls or skill evaluation");
+  expect(prompt).toContain("assets.impact");
+});

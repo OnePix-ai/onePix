@@ -6,15 +6,15 @@ export type CreationExecutionTimePolicy = z.infer<typeof creationExecutionTimePo
 const legacy = z.object({
   schema_version: z.literal(1),
   resource_mutations: z.array(z.object({
-    id: z.enum(["resources.style.mutate", "resources.knowledge.mutate", "resources.memory.mutate", "resources.skill.mutate", "resources.skill.trial", "resources.skill.prove"]),
+    id: z.enum(["resources.style.mutate", "resources.knowledge.mutate", "resources.memory.mutate", "resources.skill.mutate", "resources.skill.trial", "resources.skill.prove", "resources.author"]),
     version: z.literal("1.0.0"),
-  }).strict()).max(6),
+  }).strict()).max(7),
   workspace_mutations: z.array(z.object({
     id: z.enum(["workspace.write", "workspace.patch", "workspace.mkdir", "workspace.copy", "workspace.move", "workspace.trash", "workspace.restore", "workspace.import", "workspace.export"]),
     version: z.literal("1.0.0"),
   }).strict()).max(9).optional(),
   source_mutations: z.array(z.object({ id: z.enum(["creation.source.adopt","creation.source.refresh","creation.screenplay.revise"]), version: z.literal("1.0.0") }).strict()).max(3).optional(),
-  asset_mutations:z.array(z.object({id:z.enum(["assets.adopt","assets.archive","assets.rebind","assets.export","assets.import","assets.register","assets.promote"]),version:z.literal("1.0.0")}).strict()).max(7).optional(),
+  asset_mutations:z.array(z.object({id:z.enum(["assets.adopt","assets.archive","assets.rebind","assets.export","assets.import","assets.register","assets.promote","assets.copy","assets.edit","assets.restore"]),version:z.literal("1.0.0")}).strict()).max(10).optional(),
   asset_publication:z.object({write_global:z.boolean()}).strict().optional(),
   asset_access:z.object({read_global:z.boolean(),write_global:z.boolean(),read_projects:z.array(z.string().regex(/^project_[a-z0-9]{26}$/u)).max(8).refine(ids=>new Set(ids).size===ids.length).optional()}).strict().optional(),
   quality_mutations: z.array(z.object({id:z.literal("creation.quality.repair"),version:z.literal("1.0.0")}).strict()).max(1).optional(),
@@ -24,7 +24,7 @@ const legacy = z.object({
 const policy=z.discriminatedUnion("schema_version",[legacy,legacy.extend({schema_version:z.literal(2),max_model_calls:z.number().int().min(1).max(128).nullable(),max_tool_calls:z.number().int().min(1).max(128).nullable(),active_time:creationExecutionTimePolicySchema})]).refine(value => new Set(value.resource_mutations.map(ref => ref.id)).size === value.resource_mutations.length, "Duplicate resource mutation grant");
 /** Explicit original host authority; parsing never supplies a missing grant. */
 export const creationLocalToolPolicySchema = z.preprocess((value, ctx) => {
-  const parsed = preflightJsonValue(value, { maxSerializedBytes: 4096, maxStringBytes: 256, maxDepth: 8, maxNodes: 128, maxObjectKeys: 12, maxArrayItems: 9 });
+  const parsed = preflightJsonValue(value, { maxSerializedBytes: 4096, maxStringBytes: 256, maxDepth: 8, maxNodes: 256, maxObjectKeys: 12, maxArrayItems: 16 });
   if (parsed.ok) return parsed.value;
   ctx.addIssue({ code: "custom", message: "Invalid local tool policy" });
   return z.NEVER;
@@ -35,10 +35,10 @@ const hostPolicy = policy.parse({
   schema_version: 2,
   max_model_calls:null,
   active_time:{schema_version:1,max_active_ms:null,max_dispatch_ms:300_000},
-  resource_mutations: ["resources.style.mutate", "resources.knowledge.mutate", "resources.memory.mutate", "resources.skill.mutate", "resources.skill.trial", "resources.skill.prove"].map(id => ({ id, version: "1.0.0" })),
+  resource_mutations: ["resources.style.mutate", "resources.knowledge.mutate", "resources.memory.mutate", "resources.skill.mutate", "resources.skill.trial", "resources.skill.prove", "resources.author"].map(id => ({ id, version: "1.0.0" })),
   workspace_mutations: ["workspace.write", "workspace.patch", "workspace.mkdir", "workspace.copy", "workspace.move", "workspace.trash", "workspace.restore", "workspace.import", "workspace.export"].map(id => ({ id, version: "1.0.0" })),
   source_mutations: [{ id: "creation.source.adopt", version: "1.0.0" },{ id: "creation.source.refresh", version: "1.0.0" },{ id: "creation.screenplay.revise", version: "1.0.0" }],
-  asset_mutations:["assets.adopt","assets.archive","assets.rebind","assets.export","assets.import","assets.register","assets.promote"].map(id=>({id,version:"1.0.0"})),
+  asset_mutations:["assets.adopt","assets.archive","assets.rebind","assets.export","assets.import","assets.register","assets.promote","assets.copy","assets.edit","assets.restore"].map(id=>({id,version:"1.0.0"})),
   asset_access:{read_global:true,write_global:false},
   asset_publication:{write_global:false},
   quality_mutations: [{id:"creation.quality.repair",version:"1.0.0"}],

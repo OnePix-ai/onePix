@@ -1,3 +1,4 @@
+import { ResourceActivityCard } from "./ResourceActivityCard.js";
 import {useTaskConfiguration} from "../../settings/useTaskConfiguration.js";
 import {taskResearchAuthorization} from "./task-research-authorization.js";
 import {creationBudgetExpansion} from "./creation-budget.js";
@@ -5,7 +6,7 @@ import { CreationWork, CreationPreview } from "./CreationWork.js";
 import { CreationIntentSettings, creationIntentAuthorization, useCreationIntentOptions, validCreationIntentOptions } from "./CreationIntentSettings.js";
 import type { AgentModelOverrides } from "@onepix/agent-contracts";
 import type { AgentPlanSummaryV1, TaskSessionDetailViewV1 } from "@onepix/contracts";
-import {currentTaskComposition, type TaskAgentCompositionV1 } from "@onepix/domain";
+import {currentTaskComposition, isCreationResourceMaintenance, type ManagedReference, type ResourceActivity, type TaskAgentCompositionV1 } from "@onepix/domain";
 import {
   Bot,
   LoaderCircle,
@@ -45,7 +46,7 @@ export function AgentTaskConversation({
   operation,
   run,
   streamingReply,
-  utilityReady,onOpenTaskSession,
+  utilityReady,onOpenTaskSession,onOpenResource,
 }: {
   readonly api: OnePixApi;
   readonly detail: TaskSessionDetailViewV1;
@@ -57,6 +58,7 @@ export function AgentTaskConversation({
   readonly streamingReply?: TaskSessionStreamingReply;
   readonly utilityReady: boolean;
   readonly onOpenTaskSession?:((id:string)=>void)|undefined;
+  readonly onOpenResource?:((reference:ManagedReference)=>void)|undefined;
 }): React.JSX.Element {
   const { t } = useI18n();
   const [message, setMessage] = useState("");
@@ -140,7 +142,8 @@ export function AgentTaskConversation({
     const text = message.trim();
     if (!canStart || text.length === 0) return;
     setMessage("");
-    const needsIntent = detail.creation !== undefined && (detail.kind === "manual" || pendingIntent.current !== undefined || compositionChanged || intent.changed ||
+    const management = isCreationResourceMaintenance(text);
+    const needsIntent = !management && detail.creation !== undefined && (detail.kind === "manual" || pendingIntent.current !== undefined || compositionChanged || intent.changed ||
       detail.creation.phase === "completed" || latestCreationStage?.type === "creation.stage" && latestCreationStage.status === "cancelled" || detail.last_outcome === "failed" || detail.last_outcome === "cancelled" ||
       ["model_result_unknown", "cancelled"].includes(detail.creation.recoverable_status.code));
     const result = await run("sending", async current => {
@@ -188,6 +191,14 @@ export function AgentTaskConversation({
         expected_revision:result.revision, idempotency_key:newTaskSessionOperationId()};
       await run("generating", () => api.taskSession.generate(request));
     }
+  };
+
+  const restoreResource = (activity:ResourceActivity):void => {
+    const ref=activity.reference.ref;
+    const kind=activity.reference.kind==="asset"?"素材":({knowledge:"知识",skill:"技能",style:"样式",memory:"记忆"} as const)[activity.reference.ref.kind];
+    const id=activity.reference.kind==="asset"?activity.reference.ref.asset_id:activity.reference.ref.id;
+    const scope=ref.scope.kind==="global"?"全局":`项目 ${ref.scope.project_id}`;
+    void run("sending",current=>api.taskSession.send({schema_version:1,task_session_id:current.task_session_id,expected_revision:current.revision,idempotency_key:newTaskSessionOperationId(),message:t("resourceActivity.restoreRequest",{kind,id,scope})}));
   };
 
   const cancel = (): void => {
@@ -238,7 +249,7 @@ export function AgentTaskConversation({
           const transientReply = streamingReply?.turnSequence === turn.user.sequence
             ? streamingReply
             : undefined;
-          const showAssistant = turn.items.some(item=>item.payload.type==="creation.stage") || turn.activities.length > 0 || turn.reply !== undefined ||
+          const showAssistant = turn.items.some(item=>item.payload.type==="creation.stage" || item.payload.type==="resource.activity") || turn.activities.length > 0 || turn.reply !== undefined ||
             turn.failure !== undefined || turn.notices.length > 0 || transientReply !== undefined ||
             (latest && active);
           return (
@@ -253,6 +264,7 @@ export function AgentTaskConversation({
                     {turn.items.some(item=>item.creation)?null:<TurnProcessDisclosure activities={turn.activities} live={latest && active} />}
                     {turn.items.map(item=>{
                       const payload=item.payload;
+                      if(payload.type==="resource.activity")return <div key={item.event_id}>{payload.activities.map(activity=><ResourceActivityCard key={`${activity.operation_id}:${JSON.stringify(activity.reference)}`} activity={activity} onOpen={onOpenResource} onRestore={restoreResource} busy={composerBusy}/>)}</div>;
                       if(payload.type==="assistant.reply")return <div className="task-session-assistant-reply" key={item.event_id}><AssistantMarkdown>{payload.message}</AssistantMarkdown>{payload.previews?.map(ref=><CreationPreview key={ref.id+ref.digest} api={api.taskSession} detail={detail} artifact={ref} documentRevision={item.creation?.document_revision}/>)}</div>;
                       if(payload.type==="creation.stage")return <section className="creation-stage-card" key={item.event_id} data-stage-status={payload.status}><small>{item.creation?.stage} · 第 {item.creation?.document_revision} 版 · {payload.status}</small><p>{payload.label}</p></section>;
                       if(item.creation&&payload.type==="process.activity")return <TurnProcessDisclosure key={item.event_id} activities={[{kind:payload.kind,status:payload.status,itemCount:payload.item_count}]} live={latest&&active}/>;

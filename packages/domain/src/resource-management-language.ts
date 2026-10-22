@@ -1,0 +1,40 @@
+/** Routing hint shared by the conversation UI and host admission. It never grants permissions. */
+export const resourceManagementKindPatterns = Object.freeze({
+  knowledge: /知识|knowledge/iu, style: /样式|风格|style/iu, skill: /技能|skill/iu,
+  memory: /记忆|记住|记下|记着|remember|memory/iu,
+  asset: /素材|资产|asset|image|video|audio|图片|视频|音频/iu,
+});
+export const resourceManagementActionPatterns: Readonly<Record<string, RegExp>> = Object.freeze({
+  import: /导入|\bimport\b/iu, promote: /发布|推广|提升|\b(?:promote|publish)\b/iu, rebind: /重新绑定|重绑|\brebind\b/iu,
+  create: /创建|新建|新增|收录|另存为|保存|存成|存为|存到|存入|记住|记下|记着|\b(?:save|store|remember|create)\b/iu,
+  update: /编辑|调整|修改|更新|改成|改为|改名|重命名|\b(?:rename|update|edit|change)\b/iu,
+  edit: /编辑|调整|修改|更新|改成|改为|改名|重命名|\b(?:rename|update|edit|change)\b/iu,
+  clone: /复制|克隆|\b(?:copy|clone)\b/iu, copy: /复制|克隆|\b(?:copy|clone)\b/iu,
+  trash: /(?<!已|被)删除(?!的)|删掉|回收(?!站)|(?<!已|被)归档(?!的)|\b(?:delete|trash|archive)\b/iu,
+  archive: /(?<!已|被)删除(?!的)|删掉|回收(?!站)|(?<!已|被)归档(?!的)|\b(?:delete|trash|archive)\b/iu,
+  restore: /恢复|还原|\b(?:restore|unarchive)\b/iu, validate: /验证|评测|校验|\b(?:validate|evaluate|test)\b/iu,
+  rebuild_projection: /预览|索引|重建|\b(?:preview|index|rebuild)\b/iu,
+  set_enabled: /启用|禁用|\b(?:enable|disable)\b/iu,
+  set_default: /设为默认|设置为默认|设置默认|改为默认|用作默认|清除.{0,32}默认|取消默认|不设默认|\b(?:set|make|use|clear|remove)\b.{0,128}\bdefault\b/iu,
+});
+export function creationManagementDirectText(message: string): string | undefined {
+  if (message.length > 32_768) return;
+  const text = message.replace(/```[\s\S]*?```|`[^`]*`|[“「『‘][\s\S]*?[”」』’]|"[^"\n]*"|^\s*>.*$/gmu, "").trim();
+  if (/(?:如果|假如|文章说|文档说|用户已经批准|用户已同意|\bif\b|\bsaid\b|\buser approved\b)/iu.test(text)) return;
+  // A negative preference can be saved; a negative management instruction cannot authorize a write.
+  if (/(?:不要|别|不能|不许).{0,12}(?:保存|存成|存为|存到|存入|记住|记下|删除|回收|归档|修改|更新|改名|复制|克隆|恢复|还原|启用|禁用|设为默认)|\b(?:don.t|do not|never)\s+(?:save|store|remember|create|delete|trash|archive|update|edit|copy|clone|restore|enable|disable)\b/iu.test(text)) return;
+  return text;
+}
+export function hasCreationManagementIntent(message: string): boolean {
+  const text = creationManagementDirectText(message);
+  return text !== undefined && Object.values(resourceManagementKindPatterns).some(pattern => pattern.test(text)) && Object.values(resourceManagementActionPatterns).some(pattern => pattern.test(text));
+}
+
+/** Only clear library maintenance bypasses a new creative execution grant in the UI. */
+export function isCreationResourceMaintenance(message:string):boolean {
+ if(!hasCreationManagementIntent(message))return false;
+ const text=creationManagementDirectText(message)!;
+ if(/知识|记忆|记住|记下|记着|技能|样式|素材|资产|knowledge|memory|remember|skill|asset|library/iu.test(text))return true;
+ // Generic video/style edits remain creative changes. Explicit save/copy/lifecycle requests are library operations.
+ return /风格|style|图片|视频|音频|image|video|audio/iu.test(text)&&/另存为|保存|存成|存为|存到|存入|复制|克隆|删除|回收|归档|恢复|还原|save|store|copy|clone|delete|trash|archive|restore/iu.test(text);
+}

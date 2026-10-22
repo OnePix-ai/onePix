@@ -5712,3 +5712,12 @@ h4 {
   font-size: 12px;
   overflow-wrap: anywhere;
 }
+
+.resource-activity-card { display: grid; gap: 8px; margin-block: 8px; }
+.resource-activity-heading, .resource-activity-status, .resource-activity-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; }
+.resource-activity-heading { justify-content: space-between; }
+.resource-activity-heading strong, .resource-activity-card small, .resource-activity-card code { overflow-wrap: anywhere; min-width: 0; }
+.resource-activity-status, .resource-activity-card small { color: var(--color-text-muted); font-size: 12px; }
+.resource-activity-card details > code, .resource-activity-card details > small { display: block; margin-top: 6px; }
+
+.resource-pinned-preview { white-space: pre-wrap; overflow-wrap: anywhere; max-height: 360px; overflow: auto; }
