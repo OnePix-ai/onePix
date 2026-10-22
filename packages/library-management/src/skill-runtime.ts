@@ -1,7 +1,8 @@
 import { z } from "zod";
+import {readSkillSourceClosure} from "./skill-guidance.js";
 import { workspaceOperationSchema, workspacePathPermissionsSchema, workspacePathAllows, workspaceSubtreeAllows } from "@onepix/agent-contracts";
 import { canonicalCreationValue, ResourceOwnerError, requireOwnerScope, snapshotResourceAccessContext, snapshotResourceOwnerInput, unwrapResource, type ResourceAccessContext, type ResourceResult } from "@onepix/application";
-import { creationResearchActionSchema, resourceRevisionRefSchema, sameResourceRevision, sameResourceScope, toolReferenceSchema, type ResourceRevisionRef } from "@onepix/domain";
+import { creationResearchActionSchema, resourceRevisionRefSchema, sameResourceRevision, toolReferenceSchema, type ResourceRevisionRef } from "@onepix/domain";
 import { SkillRegistry, compiledSkillBundleV2Schema, verifyCompiledSkillBundleV2, type SkillBundleDigestPort, type SkillBundleManifestV2 } from "@onepix/skills";
 import type { SkillEffectiveSource, SkillRuntimePort, SkillRuntimeSnapshot } from "./skill-owner.js";
 
@@ -110,50 +111,17 @@ export class TaskBoundSkillRuntime implements SkillRuntimePort {
     const required = snapshotResourceOwnerInput(rawRequired, requestedSchema);
     for (const ref of required) requireOwnerScope(context, ref.scope);
     const grants = await this.#grants(context);
-    const sources = new Map<string, { source: SkillEffectiveSource; height: number }>();
-    const active = new Set<string>(), identities = new Map<string, string>();
-    const visit = async (ref: ResourceRevisionRef, depth: number): Promise<number> => {
-      if (depth > 32) return fail("Skill dependency closure exceeds 32 levels");
-      const key = canonicalCreationValue(ref);
-      if (active.has(key)) return fail("Skill dependency cycle detected");
-      const previous = sources.get(key);
-      if (previous) {
-        if (depth + previous.height - 1 > 32) return fail("Skill dependency closure exceeds 32 levels");
-        return previous.height;
-      }
-      if (sources.size + active.size >= 128) return fail("Skill dependency closure exceeds 128 nodes");
-      active.add(key);
-      const source = await this.#read(context, ref);
-      requireSkillRuntimeGrants(source.bundle.manifest, grants);
-      const identity = `${source.bundle.manifest.id}@${source.bundle.manifest.version}`;
-      if (identities.has(identity) && identities.get(identity) !== key) return fail("Ambiguous Skill identity/version names different exact sources");
-      identities.set(identity, key);
-      const declared = source.bundle.manifest.dependencies.skills;
-      if (declared.length !== source.resource_dependencies.length) return fail("Every manifest Skill dependency requires an exact source pin");
-      let height = 1;
-      const resolved = new Set<string>();
-      for (const dependency of source.resource_dependencies) {
-        requireOwnerScope(context, dependency.scope);
-        if (dependency.scope.kind !== "global" && !sameResourceScope(source.ref.scope, dependency.scope)) return fail("Skill cannot retain another project's private dependency");
-        height = Math.max(height, 1 + await visit(dependency, depth + 1));
-        const child = sources.get(canonicalCreationValue(dependency))!.source.bundle.manifest;
-        const childIdentity = `${child.id}@${child.version}`;
-        if (resolved.has(childIdentity) || !declared.some(entry => entry.id === child.id && entry.version === child.version)) return fail("Manifest Skill dependency differs from its exact source pin");
-        resolved.add(childIdentity);
-      }
-      active.delete(key);
-      sources.set(key, { source, height });
-      return height;
-    };
-    for (const ref of required) await visit(ref, 1);
-    const skills = [...sources.values()].map(({ source }) => ({ ref: source.ref, bundle: source.bundle }));
+    const guidance=await readSkillSourceClosure(context,required,async ref=>{
+      const source=await this.#read(context,ref);requireSkillRuntimeGrants(source.bundle.manifest,grants);return source;
+    });
+    const skills=guidance.map(source=>({ref:source.ref,bundle:source.bundle}));
     const registry = createRegistry(grants, skills.map(entry => entry.bundle));
     for (const entry of skills) {
       if (registry.resolveRuntime({ id: entry.bundle.manifest.id, version: entry.bundle.manifest.version })?.bundle_digest !== entry.bundle.bundle_digest) return fail("Skill registry resolved different dependency bytes");
     }
     // Re-read original source identity/bytes/effective status, then grants after asynchronous work.
     // This is not a cross-store transaction; actual command use still checks its current authority.
-    for (const { source } of sources.values()) {
+    for (const source of guidance) {
       if (sourceIdentity(await this.#read(context, source.ref)) !== sourceIdentity(source)) return fail("Effective Skill source changed while building runtime");
     }
     const latest = await this.#grants(context);

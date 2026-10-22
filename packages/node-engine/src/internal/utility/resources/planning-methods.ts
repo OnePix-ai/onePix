@@ -3,7 +3,7 @@ import { canonicalCreationValue, ResourceOwnerError, unwrapResource, type Resour
 import { sameResourceIdentity, sameResourceRevision, type ResourceRevisionRef } from "@onepix/domain";
 import { agentPlanningMethodProjectionSchema, agentSkillMetadataSchema, planningSkillSelectionSchema, parseCreationAppliedResources, type PlanningSkillSelectionV1, type AgentPlanningMethodProjectionV1, type AgentSkillMetadataV1, type AgentSkillReferenceV1 } from "@onepix/agent-contracts";
 import { compileSkillBundleV2, createSkillPlanningMetadata, type SkillBundleFileV2 } from "@onepix/skills";
-import { readOwnedResourceBytes, skillResourceBodySchema, SkillResourceOwner, TaskBoundSkillRuntime, ResourceSelectionResolver, CREATION_RESOURCE_DEFAULT_PURPOSE, CreationResourceSourceReader, type SkillRuntimeGrants } from "@onepix/library-management";
+import { readSkillGuidance, readOwnedResourceBytes, skillResourceBodySchema, SkillResourceOwner, TaskBoundSkillRuntime, ResourceSelectionResolver, CREATION_RESOURCE_DEFAULT_PURPOSE, CreationResourceSourceReader, type SkillRuntimeGrants } from "@onepix/library-management";
 import { skillInvocationSources } from "./skill-invocation-sources.js";
 import type { createDesktopCreationResourceSources } from "./sources.js";
 const provenanceSchema = z.object({
@@ -83,6 +83,8 @@ export async function loadPlanningMethods(input: {
     selected: AgentSkillReferenceV1;
     exact?: ResourceRevisionRef;
   }> = [];
+  const guidanceOwner=new SkillResourceOwner({...host.ownerDependencies.skill,files:host.files,bytesDigest:host.bytesDigest,runtime:{snapshot:async()=>{throw Error("Method guidance cannot invoke tools");}}});
+  const guidanceRefs:ResourceRevisionRef[]=[];
   const retainedMethods = input.retained?.projections;
   if (retainedMethods) {
     for (const projection of retainedMethods) {
@@ -101,16 +103,17 @@ export async function loadPlanningMethods(input: {
     for (const choice of skillSelection.choices) {
       const ref = choice.observation.selection?.ref;
       if (!ref) continue;
-      const revision = unwrapResource(await host.repositories.skill.readRevision(access, ref));
-      if (!revision) throw Error("planning_method_source_unavailable");
-      const body = skillResourceBodySchema.parse(revision.body);
-      selectedSources.push({
-        selected: {
-          id: body.manifest.id,
-          version: body.manifest.version
-        },
-        exact: ref
-      });
+      const current=unwrapResource(await host.repositories.skill.get(access,{kind:"skill",id:ref.id,scope:ref.scope}));
+      if(current?.state.status.effective_ref&&sameResourceRevision(current.state.status.effective_ref,ref)){
+        const guidance=await readSkillGuidance(access,[ref],guidanceOwner);
+        for(const source of guidance){guidanceRefs.push(source.ref);selectedSources.push({selected:{id:source.bundle.manifest.id,version:source.bundle.manifest.version},exact:source.ref});}
+        const recheckGuidance=async()=>{await input.check();const latest=await readSkillGuidance(access,[ref],guidanceOwner);if(canonicalCreationValue(latest)!==canonicalCreationValue(guidance))throw Error("planning_method_source_changed");await input.check();};
+        checks.push(recheckGuidance);sourceChecks.push(recheckGuidance);
+      }else{
+        // Existing explicit custom draft preview remains declarative/deferred.
+        const revision=unwrapResource(await host.repositories.skill.readRevision(access,ref));if(!revision)throw Error("planning_method_source_unavailable");
+        const body=skillResourceBodySchema.parse(revision.body);selectedSources.push({selected:{id:body.manifest.id,version:body.manifest.version},exact:ref});
+      }
     }
     selectedSources.push(...input.selected.map(selected => ({
       selected
@@ -266,13 +269,13 @@ export async function loadPlanningMethods(input: {
             const key = canonicalCreationValue(exact);
             if (seen.has(key)) return;
             seen.add(key);
-            const source = unwrapResource(await skillInvocationSources(structural).readEffectiveSource(access, exact));
+            const source = unwrapResource(await skillInvocationSources(structural,{isSystemId:host.inventory.isSystemId,assert:host.readiness.assert}).readEffectiveSource(access, exact));
             if (!source || !sameResourceRevision(source.ref, exact)) throw Error("planning_original_method_source_stale");
             if (sameResourceRevision(exact, ref) && source.bundle.bundle_digest !== bundle.bundle_digest) throw Error("planning_original_method_source_stale");
             const declared = source.bundle.manifest.dependencies.skills;
             if (declared.length !== source.resource_dependencies.length) throw Error("planning_original_method_dependency_conflict");
             for (const dependency of source.resource_dependencies) {
-              const child = unwrapResource(await skillInvocationSources(structural).readEffectiveSource(access, dependency));
+              const child = unwrapResource(await skillInvocationSources(structural,{isSystemId:host.inventory.isSystemId,assert:host.readiness.assert}).readEffectiveSource(access, dependency));
               if (!child || !declared.some(item => item.id === child.bundle.manifest.id && item.version === child.bundle.manifest.version)) throw Error("planning_original_method_dependency_conflict");
               await visit(dependency, depth + 1);
             }
@@ -318,7 +321,7 @@ export async function loadPlanningMethods(input: {
         });
         const runtime = new TaskBoundSkillRuntime({
           bytesDigest: host.bytesDigest,
-          sources: skillInvocationSources(structural),
+          sources: skillInvocationSources(structural,{isSystemId:host.inventory.isSystemId,assert:host.readiness.assert}),
           resolveGrants: async context => {
             await check();
             const grants = await input.original_owner!.grants(context);
@@ -357,7 +360,7 @@ export async function loadPlanningMethods(input: {
               }
             });
           }
-          const sources = skillInvocationSources(structural);
+          const sources = skillInvocationSources(structural,{isSystemId:host.inventory.isSystemId,assert:host.readiness.assert});
           const sourceProofs: {
             ref: ResourceRevisionRef;
             proof: string;
@@ -394,7 +397,7 @@ export async function loadPlanningMethods(input: {
       }
     }
     await check();
-    if (skillSelection.choices.some(choice => choice.observation.selection && sameResourceRevision(choice.observation.selection.ref, ref))) {
+    if (guidanceRefs.some(exact=>sameResourceRevision(exact,ref)) || skillSelection.choices.some(choice => choice.observation.selection && sameResourceRevision(choice.observation.selection.ref, ref))) {
       const reader = new CreationResourceSourceReader({
         toolkit: host.toolkit,
         bytesDigest: host.bytesDigest

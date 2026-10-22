@@ -10,6 +10,6 @@ it("checks invocation body eligibility before the final current effective source
   readEffectiveSource:async()=>{reads.push("effective");return resourceOwnerResult(async()=>undefined);},
  } as unknown as SkillResourceOwner;
  const ref={kind:"skill" as const,id:"current.method",scope:{kind:"global" as const},revision:0,digest:"a".repeat(64)};
- expect(unwrapResource(await skillInvocationSources(owner).readEffectiveSource({actor:"agent",task_scope:{kind:"global"},allow_global:true},ref))).toBeUndefined();
+ expect(unwrapResource(await skillInvocationSources(owner,{isSystemId:()=>false,assert:async()=>{throw Error("not builtin");}}).readEffectiveSource({actor:"agent",task_scope:{kind:"global"},allow_global:true},ref))).toBeUndefined();
  expect(reads).toEqual(["body","effective"]);
 });

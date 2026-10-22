@@ -330,8 +330,9 @@ test.each(["text", "public-research", "source-change", "core-research"] as const
     expect(catalogQueries.some(query => "cursor" in (query as object))).toBe(true);
     expect(captured!.context.knowledge_query).toMatchObject({
       schema_version: 1, catalog: { pages: 2, complete: true },
-      documents: { eligible: 1, queried: 1, indexed: 1, searched: 1, unindexed: 0 }, supplied_count: 1, remaining_hits: 0, remaining_hits_lower_bound: false,
+      documents: { eligible: 7, queried: 7, indexed: 7, searched: 7, unindexed: 0 }, supplied_count: expect.any(Number), remaining_hits: 0, remaining_hits_lower_bound: false,
     });
+    expect(captured!.context.knowledge_query!.supplied_count).toBe(citations.filter(citation=>"kind" in citation&&citation.proof.kind==="indexed_excerpt").length);
     expect(citations.some(citation => !("kind" in citation) && citation.document_id === attachment.document_id)).toBe(true);
     expect(citations.some(citation => !("kind" in citation) && citation.document_id === "old-projection")).toBe(false);
     const candidate = { ...base.candidate, citations: [shared], skill: { id: "script-to-video", version: "1.0.0" },

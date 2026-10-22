@@ -47,7 +47,7 @@ export async function createDesktopCreationResourceHost(options: DesktopCreation
   // This closure is used only after construction; it reads the same actual owner family.
   const skillRuntime: TaskBoundSkillRuntime = new TaskBoundSkillRuntime({
     bytesDigest, resolveGrants: options.resolveSkillGrants,
-    sources: { readEffectiveSource: (context, ref): ReturnType<SkillResourceOwner["readEffectiveSource"]> => skillInvocationSources(owners.skill).readEffectiveSource(context, ref) },
+    sources: { readEffectiveSource: (context, ref): ReturnType<SkillResourceOwner["readEffectiveSource"]> => skillInvocationSources(owners.skill,{isSystemId:sources.inventory.isSystemId,assert:sources.readiness.assert}).readEffectiveSource(context, ref) },
   });
   const owners = Object.freeze({
     knowledge: sources.knowledge,

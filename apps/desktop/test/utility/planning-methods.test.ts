@@ -7,7 +7,7 @@ import { SkillResourceOwner } from "@onepix/library-management";
 import { agentPlanRequestV2Schema } from "@onepix/agent-contracts";
 import { DesktopPlanningResearchPort } from "../../src/utility/agent/planning-research.js";
 import * as methods from "../../src/utility/resources/planning-methods.js";
-test("actual protected packaged primary supplies declarative policy with no availability or invocation grant", async () => {
+test("actual protected packaged primary supplies declarative policy without an invocation grant", async () => {
   const evidence = await installCleanupNativeEvidence("planning-methods");
   await runCleanupOwnerOperation(evidence, async () => {
     try {
@@ -33,7 +33,7 @@ test("actual protected packaged primary supplies declarative policy with no avai
         scope: access.task_scope
       };
       const before = unwrapResource(await host.repositories.skill.get(access, identity))!;
-      expect(before.state.status.effective_ref).toBeNull();
+      expect(before.state.status.effective_ref).toEqual(before.content.metadata.ref);
       await expect(methods.loadPlanningMethods({
         host,
         access,

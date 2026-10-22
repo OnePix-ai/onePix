@@ -81,7 +81,7 @@ expect(search.items[0]?.citation.resource_ref).toEqual(documentRef);
 
 主机内部的 `skillInvocationSources(owner,builtin)` 增加必需参数 `builtin:{isSystemId(kind:ResourceIdentity["kind"],id:string):boolean;assert(ref:ResourceRevisionRef):Promise<void>}`，只从任务 1 的 inventory/readiness 接入。真实内置来源校验通过后，运行资格不再要求 effect example 的试用 controlled_input；自定义来源保留现有验证门槛。同步修改 host.ts、planning-methods.ts 和 creation-resources.ts 的调用，不能传一个无来源证明的 `trusted:true`。
 
-- [ ] **Step 1 — 写 RED 用例。** `builtin integration: selected skill guidance survives missing execution grants` 选择真实内置 effect skill，无网络/写权限时模型上下文仍含其真实 SKILL.md 和精确依赖；diagnostics 说明缺失能力。调用相应真实命令授权入口则拒绝，断言工具派发次数为 0。
+- [x] **Step 1 — 写 RED 用例。** `builtin integration: selected skill guidance survives missing execution grants` 选择真实内置 effect skill，无网络/写权限时模型上下文仍含其真实 SKILL.md 和精确依赖；diagnostics 说明缺失能力。调用相应真实命令授权入口则拒绝，断言工具派发次数为 0。
 
 ```ts
 expect(result.pages.find(page => page.ref.kind === "skill")?.ref).toEqual(selectedSkill);
@@ -91,10 +91,10 @@ expect(collectionPages.some(page => page.source.kind === "knowledge_section")).t
 ```
 
 其中 skillText 是临时库中实际完整读取的小型已选说明文件，collectionPages 来自真实已选集合的加载结果；不得用假方法正文替代。
-- [ ] **Step 2 — 写知识及边界用例并运行。** `builtin integration: selected collection exposes documents and citations` 选择集合后存在集合描述、真实文档页与可继续读取的引用。测试多选、UTF-8 分页、32 层/128 节点技能依赖上限、跨项目引用和上下文溢出；溢出明确 `context_limit`，不能静默删项。运行 `pnpm exec vitest run apps/desktop/test/utility/creation-resources.test.ts packages/library-management/test/skill-guidance.test.ts -t 'builtin integration:'`，确认预期失败。
-- [ ] **Step 3 — 实现指导内容集成。** 对话、初始化和规划选择均使用 readSkillGuidance；正文采用现有资源 reader 的摘要/页范围校验，保持节选标记。集合解析其当前精确文档集合，初始正文按既有上下文边界读取，剩余部分保留分页工具入口。移除内置技能使用前的 creator trial/prove 门槛和 effect example controlled-input 门槛；这些试用机制只服务自定义资源验证，不把“读取说明”视作执行许可。
-- [ ] **Step 4 — 直接回归。** 上述新增用例 PASS；运行 `pnpm exec vitest run packages/library-management/test/skill-runtime.test.ts apps/desktop/test/utility/skill-invocation-sources.test.ts apps/desktop/test/utility/planning-methods.test.ts apps/desktop/test/utility/planning-shared-knowledge.test.ts`。保留执行前权限重检、自定义技能试用及来源变更拒绝覆盖，替换旧内置不可用断言。
-- [ ] **Step 5 — 提交。** `git diff --check` 后提交 `feat: integrate builtin knowledge and skill guidance`。
+- [x] **Step 2 — 写知识及边界用例并运行。** `builtin integration: selected collection exposes documents and citations` 选择集合后存在集合描述、真实文档页与可继续读取的引用。测试多选、UTF-8 分页、32 层/128 节点技能依赖上限、跨项目引用和上下文溢出；溢出明确 `context_limit`，不能静默删项。运行 `pnpm exec vitest run apps/desktop/test/utility/creation-resources.test.ts packages/library-management/test/skill-guidance.test.ts -t 'builtin integration:'`，确认预期失败。
+- [x] **Step 3 — 实现指导内容集成。** 对话、初始化和规划选择均使用 readSkillGuidance；正文采用现有资源 reader 的摘要/页范围校验，保持节选标记。集合解析其当前精确文档集合，初始正文按既有上下文边界读取，剩余部分保留分页工具入口。移除内置技能使用前的 creator trial/prove 门槛和 effect example controlled-input 门槛；这些试用机制只服务自定义资源验证，不把“读取说明”视作执行许可。
+- [x] **Step 4 — 直接回归。** 上述新增用例 PASS；运行 `pnpm exec vitest run packages/library-management/test/skill-runtime.test.ts apps/desktop/test/utility/skill-invocation-sources.test.ts apps/desktop/test/utility/planning-methods.test.ts apps/desktop/test/utility/planning-shared-knowledge.test.ts`。保留执行前权限重检、自定义技能试用及来源变更拒绝覆盖，替换旧内置不可用断言。
+- [x] **Step 5 — 提交。** `git diff --check` 后提交 `feat: integrate builtin knowledge and skill guidance`。
 
 ### Task 3: 样式可用、实际渲染准备与样片缓存解耦
 

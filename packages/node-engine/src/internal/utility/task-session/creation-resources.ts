@@ -2,7 +2,7 @@ import { skillInvocationSources } from "../resources/skill-invocation-sources.js
 import { creationAppliedResourceProof, parseCreationAppliedResources, creationResourceSelectionIntentSchema, type CreationResourceSelectionIntent, type CreationAppliedResourceV1, type CreationResourceContextIssue } from "@onepix/agent-contracts";
 import { ResourceOwnerError, readStyleDependencies, canonicalCreationValue, creationSessionSchema, snapshotResourceOwnerInput, unwrapResource, type CreationSessionV1, type ResourceOwnedRevision, type TaskSessionStore, type ResourceAccessContext } from "@onepix/application";
 import { currentTaskComposition, styleSelectionReferences, type StyleSelection, type TaskSourceSelections, type ResourceScope, type ResourceRevisionRef, sameResourceRevision, taskSessionSchema, type TaskSessionV1, type CreationStage, type CreationResourceSource } from "@onepix/domain";
-import { TaskBoundSkillRuntime, SkillResourceOwner, ResourceSelectionResolver, type SkillRuntimeGrants, CreationResourceSourceReader, CREATION_RESOURCE_DEFAULT_PURPOSE, knowledgeResourceBodySchema } from "@onepix/library-management";
+import { readSkillGuidance, TaskBoundSkillRuntime, SkillResourceOwner, ResourceSelectionResolver, type SkillRuntimeGrants, CreationResourceSourceReader, CREATION_RESOURCE_DEFAULT_PURPOSE, knowledgeResourceBodySchema } from "@onepix/library-management";
 import type { createDesktopCreationResourceSources } from "../resources/sources.js";
 import { z } from "zod";
 import { resourceRevisionRefSchema, sha256Schema, sameResourceScope } from "@onepix/domain";
@@ -231,17 +231,14 @@ export async function loadCreationResourceGuidance(input: {
     if(kind==="style"&&!resolvedRoot&&(request.kind==="default"||request.kind==="exact"&&(explicit.style?.preset&&sameResourceRevision(ref,explicit.style.preset)||neutralStyle&&sameResourceRevision(ref,neutralStyle))))resolvedRoot=ref;
     if(kind==="skill"){
       const structural=new SkillResourceOwner({...host.ownerDependencies.skill,files:host.files,bytesDigest:host.bytesDigest,runtime:{snapshot:async()=>{throw Error("Structural Skill read cannot resolve invocation authority");}}});
-      if(input.purpose==="selection"){
-        if(!unwrapResource(await structural.readEffectiveSource(access,ref)))throw Error("creation_resource_selection_unavailable");
-        selections.push({request,ref});diagnostics.push("skill:method_deferred:method adoption requires authenticated creator runtime");continue;
-      }
-      const runtime=new TaskBoundSkillRuntime({bytesDigest:host.bytesDigest,sources:skillInvocationSources(structural),resolveGrants:input.skillGrants??(async()=>undefined)});
-      try{await runtime.snapshot(access,[ref]);}
-      catch(error){
-        if(!(error instanceof ResourceOwnerError)||error.failure.code!=="validation_failed")throw error;
-        if(request.kind==="exact")throw Error(`creation_resource_skill_unavailable: ${error.message}`);
-        diagnostics.push(error.message==="Effect Skill examples require current controlled inputs"?"skill:default_protocol_unavailable:effect examples require exact controlled inputs":"skill:default_capability_unavailable:actual task grants or exact dependencies are unavailable");
-        continue;
+      let guidance;
+      try{guidance=await readSkillGuidance(access,[ref],structural);}
+      catch(error){if(request.kind==="exact")throw Error(`creation_resource_skill_unavailable: ${error instanceof Error?error.message:"Exact method unavailable"}`);diagnostics.push("skill:default_capability_unavailable:actual task grants or exact dependencies are unavailable");continue;}
+      for(const source of guidance)if(!sameResourceRevision(source.ref,ref)&&!requests.some(request=>request.kind==="exact"&&sameResourceRevision(request.ref,source.ref)))requests.push({kind:"exact",ref:source.ref});
+      if(input.purpose!=="selection"){
+        const runtime=new TaskBoundSkillRuntime({bytesDigest:host.bytesDigest,sources:skillInvocationSources(structural,{isSystemId:host.inventory.isSystemId,assert:host.readiness.assert}),resolveGrants:input.skillGrants??(async()=>undefined)});
+        try{await runtime.snapshot(access,[ref]);}
+        catch(error){if(!(error instanceof ResourceOwnerError)||error.failure.code!=="validation_failed")throw error;diagnostics.push("skill:execution_unavailable:method guidance is readable; actual actions require current task grants");}
       }
       signal.throwIfAborted();await check();
     }
@@ -260,13 +257,15 @@ export async function loadCreationResourceGuidance(input: {
       diagnostics.push(`${kind}:stage_not_applicable:${request.kind} omitted at this stage; use resources.get-default with purpose creation to inspect`);
       continue;
     }
-    const add = async (source: CreationResourceSource, offset: number, limit = 32768) => {
+    const add = async (source: CreationResourceSource, offset: number, limit = 32768, targetRef=ref) => {
       signal.throwIfAborted();
-      const page = unwrapResource(await reader.read(access, { ref, source, offset, limit }));
+      const page = unwrapResource(await reader.read(access, { ref:targetRef, source, offset, limit }));
       signal.throwIfAborted();
-      // Check the exact serialized envelope including mandatory proof metadata, never drop overflow.
+      const previous=pages.find(previous=>sameResourceRevision(previous.ref,page.ref)&&canonicalCreationValue(previous.source)===canonicalCreationValue(page.source)&&previous.offset===page.offset);
+      if(previous){if(canonicalCreationValue(previous)!==canonicalCreationValue(page))throw Error("creation_resource_context_changed");return previous;}
+      // Bound the exact serialized envelope only after identical ranges are deduplicated.
       try { parseCreationAppliedResources([...pages, page]); } catch { throw Error("context_limit"); }
-      if (!pages.some(previous => sameResourceRevision(previous.ref,page.ref) && canonicalCreationValue(previous.source)===canonicalCreationValue(page.source) && previous.offset===page.offset)) pages.push(page);
+      pages.push(page);
       return page;
     };
     const primary = kind === "skill" ? { kind: "skill_file" as const, path: "SKILL.md" } : { kind: "body" as const };
@@ -279,6 +278,23 @@ export async function loadCreationResourceGuidance(input: {
       if (body.subtype === "document") {
         // At most four initial 8 KiB section pages. The body retains every remaining section ref for read tools.
         for (const section of body.sections.slice(0, 4)) await add({ kind: "knowledge_section", section_id: section.id }, 0, 8192);
+      }else{
+        let cursor:import("@onepix/domain").ResourceCatalogCursor|undefined;
+        let catalogPages=0;
+        do{
+          signal.throwIfAborted();if(++catalogPages>16)throw Error("context_limit");
+          const directory=unwrapResource(await reader.discover(access,{scope:access.task_scope,kinds:["knowledge"],query:"",lifecycle:"live",defaults_only:false,limit:64,...(cursor?{cursor}:{})}));
+          for(const item of directory.items){
+            const document=unwrapResource(await host.knowledge.readRevision(access,item.ref));
+            if(document?.body.subtype!=="document"||!sameResourceRevision(document.body.collection,ref))continue;
+            unwrapResource(await reader.select(access,{kind:"exact",ref:item.ref}));
+            let documentPage=await add({kind:"body"},0,32768,item.ref);
+            while(documentPage.next_offset!==undefined)documentPage=await add({kind:"body"},documentPage.next_offset,32768,item.ref);
+            for(const section of document.body.sections.slice(0,4))await add({kind:"knowledge_section",section_id:section.id},0,8192,item.ref);
+            selections.push({request:{kind:"exact",ref:item.ref},ref:item.ref});
+          }
+          cursor=directory.next_cursor;
+        }while(cursor);
       }
     }
     if (!(kind === "style" && request.kind === "exact")) selections.push({ request, ref });
