@@ -187,7 +187,7 @@ expect(externalRequests).toHaveLength(0);
 - [x] **Step 2 — RED→GREEN。** `pnpm exec vitest run apps/desktop/test/utility/builtin-resource-integration.test.ts -t 'builtin flow:'`。若失败，按所属任务修复；不得仅放宽断言、延长超时或伪造 effective_ref。
 - [x] **Step 3 — 最终聚焦验证。** 在最终代码上运行新增文件以及任务 1–5 已确定的直接回归集合一次；`pnpm exec tsc --noEmit --pretty false` 与 `git diff --check` 必须通过。报告实际用例数量及省略全量/E2E/打包/外部模型调用的原因；不运行 `pnpm verify:task`。
 - [x] **Step 4 — 独立审查。** 审查默认生效是否来自真实来源、正文是否进模型、采用是否进管线、权限是否仍有效、自定义资源是否受影响，以及是否误改用户文件。仅针对发现的问题追加验证。
-- [ ] **Step 5 — 集成并核实推送。** 按用户此前授权提交代码，合并至 main 后普通推送；若远端有新提交先整合并重跑受影响单测，禁止 force push。核对远端 main SHA 与本地一致。保留所有用户资料和无关未跟踪文件。
+- [x] **Step 5 — 集成并核实推送。** 按用户此前授权提交代码，合并至 main 后普通推送；若远端有新提交先整合并重跑受影响单测，禁止 force push。核对远端 main SHA 与本地一致。保留所有用户资料和无关未跟踪文件。
 
 ## 自审与执行交接
 
@@ -223,4 +223,4 @@ expect(externalRequests).toHaveLength(0);
 - Task 6: Ruling: update direct-entry source preparation regressions from implicit render counts to authenticated preparation checks, keep original default/cancel/shutdown and immutable-operation assertions; explicit native preview already separately verified — defaults must be usable without preview — cost if wrong: old automatic preview side effects no longer tested or promised.
 - Final: Ruling: reviewer set aside external models/full media/release behavior, old runtime compatibility, and ongoing verification totals — honor user-bounded local verification and unreleased contract policy; report actual scoped results only — cost if wrong: no external-provider or release assurance, incompatible historical runtime remains unsupported.
 
-最终修复验证：贯通及精确绑定 4/4、runner/重启直接回归 2/2、原始执行准入及取消边界 7/7、旧样片回执替换用例 2/2 均通过；严格 TypeScript 与 git diff --check 通过。没有待处理审查项。主干合并与远端 SHA 核实作为最后步骤执行。
+最终修复验证：贯通及精确绑定 4/4、runner/重启直接回归 2/2、原始执行准入及取消边界 7/7、旧样片回执替换用例 2/2 均通过；严格 TypeScript 与 git diff --check 通过。没有待处理审查项。代码提交 `e2257a3be325e1ac6cff9b56adae0c21a3c9f463` 已 fast-forward 合并至 main 并普通推送；git ls-remote 核实远端 main 与本地一致。5 个无关未跟踪计划文件完整保留。
