@@ -1,7 +1,7 @@
 import { z } from "zod";
 import type { AgentCommandDefinition } from "@onepix/agent-execution";
 import { creationManagedResourceDirectorySchema, type CreationManagedResourceDirectory } from "@onepix/agent-contracts";
-import { resourceCatalogCursorSchema } from "@onepix/domain";
+import { resourceCatalogCursorSchema, type CreationStage } from "@onepix/domain";
 import type { CreationResourceExecutionBinding } from "../task-session/creation-runner-factory.js";
 
 export const creationManagedDiscoveryInputSchema = z.object({
@@ -15,7 +15,7 @@ export type CreationManagedDiscoveryInput = z.infer<typeof creationManagedDiscov
 
 export function createCreatorManagedDiscoveryCommands(options: {
   readonly binding: CreationResourceExecutionBinding;
-  readonly discover: (id: string, request: CreationManagedDiscoveryInput, signal: AbortSignal) => Promise<CreationManagedResourceDirectory>;
+  readonly discover: (id: string, request: CreationManagedDiscoveryInput, signal: AbortSignal, stage: CreationStage) => Promise<CreationManagedResourceDirectory>;
 }): readonly AgentCommandDefinition<unknown, unknown>[] {
   return [{
     id: "resources.discover", version: "1.0.0", sideEffect: "local-read", approval: "never", idempotency: "safe",
@@ -24,7 +24,7 @@ export function createCreatorManagedDiscoveryCommands(options: {
     async execute(raw, context) {
       const input = creationManagedDiscoveryInputSchema.parse(raw), owned = await options.binding.resolve(context, "execute");
       await owned.revalidate(); context.signal.throwIfAborted();
-      const result = await options.discover(owned.task_session_id, input, context.signal);
+      const result = await options.discover(owned.task_session_id, input, context.signal, owned.action.stage);
       await owned.revalidate(); context.signal.throwIfAborted();
       return creationManagedResourceDirectorySchema.parse(result);
     },

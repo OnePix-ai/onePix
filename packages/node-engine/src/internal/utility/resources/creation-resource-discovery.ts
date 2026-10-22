@@ -31,7 +31,10 @@ export async function readCreationManagedResourceDirectory(sources:Sources,rawAc
  if(!Number.isSafeInteger(requestedLimit)||requestedLimit<1||requestedLimit>16||options.cursor&&kinds.length!==1)throw Error("creation_discovery_page_invalid");
  const query=(options.query??"").trim();if(new TextEncoder().encode(query).byteLength>2048)throw Error("creation_discovery_query_limit");
  const stopWords=new Set(["please","create","video","using","with","from","make","that","this","film","into","want","have"]);
- const terms=[...new Set((query.match(/[\p{L}\p{N}]+/gu)??[]).filter(word=>word.length>=3&&!stopWords.has(word.toLowerCase())))].sort((a,b)=>b.length-a.length).slice(0,3);
+ // Split common Chinese request/function phrases, never resource-specific vocabulary.
+ // Keep the original phrase first so names containing these words still match exactly.
+ const chunks=query.replace(/(?:请(?:帮我)?|帮我|制作|创作|创建|生成|一(?:个|部|段)|使用|采用|运用|呈现|以及|并且|然后|视频|影片|短片|电影|用|的|和|与)/gu," ");
+ const terms=[...new Set((chunks.match(/[\p{L}\p{N}]+/gu)??[]).filter(word=>(word.length>=3||word.length>=2&&/\p{Script=Han}/u.test(word))&&!stopWords.has(word.toLowerCase())))].sort((a,b)=>b.length-a.length).slice(0,3);
  const searches=!options.kinds&&query?[...new Set([query,...terms,""])]:[query];
  const directory:CreationManagedResourceDirectory={schema_version:1,scope:access.task_scope,items:[],coverage:[],continuation_tool:"resources.discover"};
  const resolver=new ResourceSelectionResolver({catalog:sources.catalog,owners:sources.repositories});

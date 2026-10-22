@@ -2003,7 +2003,7 @@ it("builtin autonomy: empty catalog delta exposes directory and real read bind r
  const item=(await host.inventory.headers()).find(item=>item.metadata.ref.id==="brief.outcome")!,ref=item.metadata.ref,dependencies=item.metadata.dependencies;
  const {createCreatorManagedDiscoveryCommands}=await import("../../../../packages/node-engine/src/internal/utility/resources/managed-discovery-commands.js");
  const binding:factory.CreationResourceExecutionBinding={resolve:(context,phase)=>f.state.binding!.resolve(context,phase),validateInput:(...args)=>f.state.binding!.validateInput(...args),skillGrants:original=>f.state.binding!.skillGrants(original)};
- f.state.commands=[...createCreatorManagedDiscoveryCommands({binding,discover:async(id,request,signal)=>{const task=(await f.metadata.get(id))!;return access.managedDirectory(task,signal,{query:request.query,limit:request.limit,...(request.kind?{kinds:[request.kind]}:{}),...(request.cursor?{cursor:request.cursor}:{})});}}),...await access.commands((await f.entry.sessions.get(f.id))!.session)];
+ f.state.commands=[...createCreatorManagedDiscoveryCommands({binding,discover:async(id,request,signal,stage)=>{const task=(await f.metadata.get(id))!;return access.managedDirectory(task,signal,{query:request.query,limit:request.limit,stage,...(request.kind?{kinds:[request.kind]}:{}),...(request.cursor?{cursor:request.cursor}:{})});}}),...await access.commands((await f.entry.sessions.get(f.id))!.session)];
  let step=0,discovered=false;
  f.state.decide=async turn=>{
   expect(turn.execution_inputs?.managed_resource_directory?.items.length).toBeGreaterThan(0);
