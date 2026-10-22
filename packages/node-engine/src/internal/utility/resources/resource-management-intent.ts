@@ -57,7 +57,8 @@ function authorizedClauses(message:string,request:CreationManagementRequest):str
    else continue;
   }
   const subjects=explicitKinds.length?explicitKinds:priorKinds;
-  if(active.includes(request.action)&&subjects.includes(request.kind))accepted.push(clause);
+  // Targeted compound objects require separate directives; do not combine one kind with another object ID.
+  if(active.includes(request.action)&&subjects.includes(request.kind)&&(!request.target||subjects.length===1))accepted.push(clause);
   priorActions=active;priorKinds=subjects;
  }
  return accepted;
@@ -77,12 +78,8 @@ export function requireCreationManagementIntent(execution: CreationManagementExe
     clauses=clauses.filter(clause=>{const direct=creationManagementDirectText(clause)??"",clearMatch=clear.exec(direct),verb=actions.set_default?.exec(direct),isClear=!!clearMatch&&clearMatch.index===verb?.index;return request.default_mode==="clear"?isClear:request.default_mode==="set"?!!request.target&&!isClear:false;});
     if(!clauses.length)throw new CreationManagementIntentError("creation_management_direction_not_authorized");
   }
-  if (request.scope.kind === "global") {
-    if (!execution.access.allow_global || execution.access.allow_global_write !== true) throw new CreationManagementIntentError("creation_management_global_write_denied");
-    if (evidence.scope.kind !== "global" && !clauses.some(clause=>/全局|global/iu.test(creationManagementDirectText(clause)??""))) throw new CreationManagementIntentError("creation_management_global_scope_not_requested");
-  } else if (!sameResourceScope(request.scope, execution.access.task_scope)) throw new CreationManagementIntentError("creation_management_scope_denied");
   if (request.target) {
-    const named=clauses.some(clause=>{
+    clauses=clauses.filter(clause=>{
       const sourceClause=["copy","clone","update","edit"].includes(request.action)?clause.split(/\bas\b/iu)[0]!:clause;
       const subject=sourceClause.split(/(?:改名为|重命名为|改成|改为|更新为|替换为|复制为|克隆为|命名为|\b(?:to|into)\b|[：:])/iu)[0]!;
       const target=request.target!;
@@ -92,8 +89,25 @@ export function requireCreationManagementIntent(execution: CreationManagementExe
         return new RegExp(`(?<![\\p{L}\\p{N}_])${escaped}(?![\\p{L}\\p{N}_])`,"iu").test(subject)||/[^\x00-\x7f]/u.test(value)&&subject.includes(value);
       });
     });
-    if (!named) throw new CreationManagementIntentError("creation_management_target_not_identified");
+    if (!clauses.length) throw new CreationManagementIntentError("creation_management_target_not_identified");
   }
+  if (request.scope.kind === "global") {
+    if (!execution.access.allow_global || execution.access.allow_global_write !== true) throw new CreationManagementIntentError("creation_management_global_write_denied");
+  } else if (!sameResourceScope(request.scope, execution.access.task_scope)) throw new CreationManagementIntentError("creation_management_scope_denied");
+  // Scope must come from the same directive that identified the target and action.
+  // For copies/clones it is the destination scope; a global source grants no global write.
+  const scoped=clauses.some(clause=>{
+    let direct=creationManagementDirectText(clause)??"";
+    if(request.action==="copy"||request.action==="clone"){
+      const destination=/(?:\b(?:to|into)\b|到|至)/iu.exec(direct);
+      direct=destination?direct.slice(destination.index+destination[0].length):"";
+    }
+    const global=/全局|\bglobal\b/iu.test(direct),project=/项目|\bproject\b/iu.test(direct);
+    if(global&&project)return false; // Ambiguous destination/object scope is never inferred by the model.
+    const requested=global?"global":project?"project":evidence.scope.kind;
+    return request.scope.kind===requested;
+  });
+  if(!scoped)throw new CreationManagementIntentError("creation_management_scope_not_requested");
   return evidence;
 }
 /** Stable across new model actions for the same original human request; payload changes must conflict. */

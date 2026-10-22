@@ -61,3 +61,37 @@ it("requires an explicitly qualified id when an ambiguous name equals that id",(
  expect(()=>requireCreationManagementIntent(execution("copy asset Cup"),{kind:"asset",action:"copy",scope,target})).toThrow(/target/);
  expect(requireCreationManagementIntent(execution("copy asset id: cup"),{kind:"asset",action:"copy",scope,target}).event_id).toBe("event");
 });
+it.each([
+ "Archive knowledge ID alpha in this project; archive knowledge ID beta in global.",
+ "归档当前项目的知识 ID alpha；归档全局知识 ID beta。",
+])("binds target and scope to the same directive: %s",message=>{
+ const original=execution(message,true),target={id:"alpha"};
+ expect(requireCreationManagementIntent(original,{kind:"knowledge",action:"trash",scope,target}).event_id).toBe("event");
+ expect(()=>requireCreationManagementIntent(original,{kind:"knowledge",action:"trash",scope:{kind:"global"},target})).toThrow(/scope/);
+ expect(requireCreationManagementIntent(original,{kind:"knowledge",action:"trash",scope:{kind:"global"},target:{id:"beta"}}).event_id).toBe("event");
+ expect(()=>requireCreationManagementIntent(original,{kind:"knowledge",action:"trash",scope,target:{id:"beta"}})).toThrow(/scope/);
+});
+it.each(["Archive global knowledge ID alpha.","归档全局知识 ID alpha。"])("does not reinterpret an explicit global target in project scope: %s",message=>{
+ const original=execution(message,true),target={id:"alpha"};
+ expect(()=>requireCreationManagementIntent(original,{kind:"knowledge",action:"trash",scope,target})).toThrow(/scope/);
+ expect(requireCreationManagementIntent(original,{kind:"knowledge",action:"trash",scope:{kind:"global"},target}).event_id).toBe("event");
+});
+it.each([
+ ["copy global asset ID alpha to this project","copy"],
+ ["clone global style ID alpha into this project","clone"],
+ ["将全局素材 ID alpha 复制到当前项目","copy"],
+ ["把全局样式 ID alpha 克隆到当前项目","clone"],
+ ["copy global asset ID alpha as beta","copy"],
+])("binds copy and clone authority to destination scope: %s",(message,action)=>{
+ const kind=action==="clone"?"style":"asset",original=execution(message!,true),target={id:"alpha"};
+ expect(requireCreationManagementIntent(original,{kind,action:action!,scope,target}).event_id).toBe("event");
+ expect(()=>requireCreationManagementIntent(original,{kind,action:action!,scope:{kind:"global"},target})).toThrow(/scope/);
+});
+it.each(["copy project asset ID alpha to global","将项目素材 ID alpha 复制到全局"])("requires the explicit global copy destination: %s",message=>{
+ const original=execution(message,true),target={id:"alpha"};
+ expect(requireCreationManagementIntent(original,{kind:"asset",action:"copy",scope:{kind:"global"},target}).event_id).toBe("event");
+ expect(()=>requireCreationManagementIntent(original,{kind:"asset",action:"copy",scope,target})).toThrow(/scope/);
+});
+it.each(["Archive knowledge ID alpha and skill ID beta","归档知识 ID alpha 和技能 ID beta"])("does not mix a kind with another object's identity: %s",message=>{
+ for(const [kind,id]of [["skill","alpha"],["knowledge","beta"]] as const)expect(()=>requireCreationManagementIntent(execution(message),{kind,action:"trash",scope,target:{id}})).toThrow(/management/);
+});
