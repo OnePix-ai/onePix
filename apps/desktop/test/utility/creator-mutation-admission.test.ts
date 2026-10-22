@@ -51,3 +51,12 @@ it("reports a typed target read-scope denial before original mutation admission"
  const f=await setup(),wrapped=wrapCreatorMutationOperation({...f.options,resolveTarget:async()=>{throw new ResourceOwnerError("scope_denied","private path must not escape");}},f.operation);
  expect(await wrapped.execute(update(),f.context)).toMatchObject({status:"error",error:{code:"scope_denied",message:"creation_management_target_access_denied"}});expect(f.mutations()).toBe(0);expect(await readdir(f.root)).toEqual([]);
 });
+it("passes exact clone source scope to authority and persists it for replay",async()=>{
+ const f=await setup("copy global skill ID skill.a to this project");
+ const input={schema_version:1,action:"clone",identity:identity("skill.copy"),source:{...identity("skill.a"),revision:0,digest:"a".repeat(64)},reason:"original"};
+ expect(await f.wrapped.execute(input,f.context)).toMatchObject({status:"error",error:{code:"scope_denied"}});
+ expect(f.mutations()).toBe(0);expect(await readdir(f.root)).toEqual([]);
+ const globalInput={...input,source:{...input.source,scope:{kind:"global"}}};
+ const first=await f.wrapped.execute(globalInput,f.context);expect(first).toMatchObject({status:"ok"});
+ expect(await f.wrapped.execute(globalInput,f.context)).toEqual(first);expect(f.mutations()).toBe(1);
+});

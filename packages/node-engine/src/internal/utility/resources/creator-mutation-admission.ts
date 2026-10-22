@@ -42,7 +42,7 @@ export function wrapCreatorMutationOperation(options:Options,operation:ResourceT
    let authority:CreationManagementRequest={kind:operation.id.split(".")[1] as CreationManagementRequest["kind"],action:intent.action,scope,...(intent.action==="set_enabled"?{enabled:intent.enabled}:{}),...(intent.action==="set_default"?{default_mode:intent.change!.target===null?"clear" as const:"set" as const}:{})};
    try{
     // Check broad original action/direction before resolving any mutable target metadata.
-    requireCreationManagementIntent(execution,{...authority,...(target&&intent.action!=="create"?{target:{id:target.id,name:target.id}}:{})});
+    requireCreationManagementIntent(execution,{...authority,...(target&&intent.action!=="create"?{target:{id:target.id,scope:target.scope,name:target.id}}:{})});
    }catch(error){
     // Name-based target matching is deferred to the authoritative catalog below.
     if(!(error instanceof CreationManagementIntentError)||error.message!=="creation_management_target_not_identified")return error instanceof CreationManagementIntentError?rejection(error):Promise.reject(error);
@@ -50,7 +50,7 @@ export function wrapCreatorMutationOperation(options:Options,operation:ResourceT
    if(target&&intent.action!=="create"){
     let found:Awaited<ReturnType<Options["resolveTarget"]>>;
     try{found=await options.resolveTarget(execution.access,{id:target.id,kind:target.kind,scope:target.scope});}catch(error){if(error instanceof ResourceOwnerError&&error.failure.code==="scope_denied")return rejection(new CreationManagementIntentError("creation_management_target_access_denied"));throw error;}await check();
-    authority={...authority,target:{id:target.id,...(found?{name:found.name,name_ambiguous:found.ambiguous}:{})}};
+    authority={...authority,target:{id:target.id,scope:target.scope,...(found?{name:found.name,name_ambiguous:found.ambiguous}:{})}};
    }
    try{requireCreationManagementIntent(execution,authority);}catch(error){if(error instanceof CreationManagementIntentError)return rejection(error);throw error;}
    await store.admit({schema_version:1,operation_id:op,task_session_id:execution.task_session_id,event_id:evidence.event_id,event_digest:evidence.digest,scope,input_digest:digest,timestamp:execution.action.timestamp,input:JSON.parse(JSON.stringify(input)),authority,sources:[]},check);

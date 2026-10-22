@@ -94,11 +94,11 @@ export async function authorCreationResource(options:ResourceAuthoringOptions,ra
   const scopes=execution.access.task_scope.kind==="global"?[execution.access.task_scope]:[execution.access.task_scope,...(execution.access.allow_global?[{kind:"global" as const}]:[])];
   let count=0,unbounded=false;
   for(const candidateScope of scopes){const page=unwrapResource(await options.host.catalog.list(execution.access,{scope:candidateScope,kinds:[ref.kind],query:name,lifecycle:"all",defaults_only:false,limit:64}));await check();count+=page.items.filter(item=>item.name===name).length;unbounded ||= !!page.next_cursor;}
-  requireCreationManagementIntent(execution,{kind:input.kind,action:target?"update":"clone",scope,target:{id:ref.id,name,name_ambiguous:unbounded||count!==1}});
+  requireCreationManagementIntent(execution,{kind:input.kind,action:target?"update":"clone",scope,target:{id:ref.id,scope:ref.scope,name,name_ambiguous:unbounded||count!==1}});
  };
  if(target)await requireUnambiguous(target.ref,originalTarget!.metadata.name);
  if(target){
-   requireCreationManagementIntent(execution,{kind:input.kind,action:"update",scope,target:{id:target.ref.id,name:originalTarget!.metadata.name}});
+   requireCreationManagementIntent(execution,{kind:input.kind,action:"update",scope,target:{id:target.ref.id,scope:target.ref.scope,name:originalTarget!.metadata.name}});
    if(!protectedTarget&&!sameResourceScope(target.ref.scope,scope))throw new CreationManagementIntentError("resource_authoring_target_scope_mismatch");
    if(protectedTarget&&input.kind!=="style"&&input.kind!=="skill")throw new CreationManagementIntentError("resource_authoring_protected_target");
    if(!admission){const current=unwrapResource<ResourceOwnedCurrent<unknown>|undefined>(await options.host.owners[input.kind].get(execution.access,{id:target.ref.id,kind:target.ref.kind,scope:target.ref.scope}));await check();if(!current||!sameResourceRevision(current.content.metadata.ref,target.ref)||current.state.state_revision!==target.expected_state_revision)throw Error("resource_authoring_revision_conflict");}
@@ -107,7 +107,7 @@ export async function authorCreationResource(options:ResourceAuthoringOptions,ra
   const original=unwrapResource(await options.host.owners.style.readRevision(execution.access,input.clone_source));await check();
   if(!original)throw Error("resource_authoring_clone_source_missing");
   await requireUnambiguous(input.clone_source,original.metadata.name);
-  requireCreationManagementIntent(execution,{kind:"style",action:"clone",scope,target:{id:input.clone_source.id,name:original.metadata.name}});
+  requireCreationManagementIntent(execution,{kind:"style",action:"clone",scope,target:{id:input.clone_source.id,scope:input.clone_source.scope,name:original.metadata.name}});
  }
  if(input.kind==="skill"){
   const paths=input.files.map(file=>file.path.normalize("NFC"));if(new Set(paths).size!==paths.length||paths.some(path=>! /^(assets|references|scripts|templates|tests)\//u.test(path)))throw Error("resource_authoring_skill_path_invalid");
@@ -139,7 +139,7 @@ export async function authorCreationResource(options:ResourceAuthoringOptions,ra
  const cloneSource=(protectedTarget?target!.ref:input.kind==="style"?input.clone_source:undefined);
  let cloned:import("@onepix/application").ResourceOwnedRevision<unknown>|undefined;
  if(cloneSource){
-   if(!protectedTarget){const original=unwrapResource<import("@onepix/application").ResourceOwnedRevision<unknown>|undefined>(await owner.readRevision(execution.access,cloneSource));await check();if(!original)throw Error("resource_authoring_clone_source_missing");await requireUnambiguous(cloneSource,original.metadata.name);requireCreationManagementIntent(execution,{kind:input.kind,action:"clone",scope,target:{id:cloneSource.id,name:original.metadata.name}});}
+   if(!protectedTarget){const original=unwrapResource<import("@onepix/application").ResourceOwnedRevision<unknown>|undefined>(await owner.readRevision(execution.access,cloneSource));await check();if(!original)throw Error("resource_authoring_clone_source_missing");await requireUnambiguous(cloneSource,original.metadata.name);requireCreationManagementIntent(execution,{kind:input.kind,action:"clone",scope,target:{id:cloneSource.id,scope:cloneSource.scope,name:original.metadata.name}});}
    const copy=await mutate("clone",{schema_version:1,action:"clone",identity,source:cloneSource,reason:"Clone original protected or selected resource before editing"});
    cloned=unwrapResource<import("@onepix/application").ResourceOwnedRevision<unknown>|undefined>(await owner.readRevision(execution.access,copy.receipt.resource_ref!));await check();
    if(!cloned)throw Error("resource_authoring_clone_missing");

@@ -137,6 +137,7 @@ it("interprets editing a protected style as a custom clone while preserving the 
  const content=source();content.metadata.origin="system";content.metadata.ref.id="style.builtin";content.metadata.ref.digest=resourceContentDigest(content);
  const ref=content.metadata.ref,system={content,state:{ref,state_revision:0,status:{lifecycle:"live",requested_enabled:true,effective_ref:ref,validation:{ref,state:"passed",issues:[]},projection:{ref,state:"not_required",issues:[]}}}};
  const before=structuredClone(system),app=await setup("修改系统样式 style.builtin",system);
+ expect(ref.scope).toEqual({kind:"global"});expect(app.execution.access.task_scope).toEqual(scope);expect(app.execution.access.allow_global_write).not.toBe(true);
  const saved=await authorCreationResource(app.options,{schema_version:1,kind:"style",fields,target:{ref,expected_state_revision:0},body:content.body,references:[]});
  expect(saved.receipt.resource_ref).toMatchObject({kind:"style",revision:1,scope});expect(saved.receipt.resource_ref!.id).not.toBe(ref.id);
  expect(unwrapResource(await app.style.readRevision(app.execution.access,saved.receipt.resource_ref!))?.metadata).toMatchObject({origin:"agent",derived_from:ref});

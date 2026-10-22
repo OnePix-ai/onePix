@@ -1,3 +1,4 @@
+import {requireAssetManagementIntent} from "../../../../packages/node-engine/src/internal/utility/assets/management-authority.js";
 import { createHash } from "node:crypto";
 import { expect, it } from "vitest";
 import { requireCreationManagementIntent } from "../../../../packages/node-engine/src/internal/utility/resources/resource-management-intent.js";
@@ -83,15 +84,43 @@ it.each([
  ["把全局样式 ID alpha 克隆到当前项目","clone"],
  ["copy global asset ID alpha as beta","copy"],
 ])("binds copy and clone authority to destination scope: %s",(message,action)=>{
- const kind=action==="clone"?"style":"asset",original=execution(message!,true),target={id:"alpha"};
+ const kind=action==="clone"?"style":"asset",original=execution(message!,true),target={id:"alpha",scope:{kind:"global" as const}};
  expect(requireCreationManagementIntent(original,{kind,action:action!,scope,target}).event_id).toBe("event");
  expect(()=>requireCreationManagementIntent(original,{kind,action:action!,scope:{kind:"global"},target})).toThrow(/scope/);
 });
 it.each(["copy project asset ID alpha to global","将项目素材 ID alpha 复制到全局"])("requires the explicit global copy destination: %s",message=>{
- const original=execution(message,true),target={id:"alpha"};
+ const original=execution(message,true),target={id:"alpha",scope};
  expect(requireCreationManagementIntent(original,{kind:"asset",action:"copy",scope:{kind:"global"},target}).event_id).toBe("event");
  expect(()=>requireCreationManagementIntent(original,{kind:"asset",action:"copy",scope,target})).toThrow(/scope/);
 });
 it.each(["Archive knowledge ID alpha and skill ID beta","归档知识 ID alpha 和技能 ID beta"])("does not mix a kind with another object's identity: %s",message=>{
  for(const [kind,id]of [["skill","alpha"],["knowledge","beta"]] as const)expect(()=>requireCreationManagementIntent(execution(message),{kind,action:"trash",scope,target:{id}})).toThrow(/management/);
+});
+it.each(["copy global asset ID alpha to this project","将全局素材 ID alpha 复制到当前项目"])("binds the copy source scope independently of its destination: %s",message=>{
+ const original=execution(message,true);
+ expect(()=>requireCreationManagementIntent(original,{kind:"asset",action:"copy",scope,target:{id:"alpha",scope}})).toThrow(/scope/);
+ expect(requireCreationManagementIntent(original,{kind:"asset",action:"copy",scope,target:{id:"alpha",scope:{kind:"global"}}}).event_id).toBe("event");
+});
+it.each([
+ `archive knowledge ID alpha in project_${"c".repeat(26)}`,
+ `归档项目 project_${"c".repeat(26)} 的知识 ID alpha`,
+ `copy asset ID alpha to project_${"c".repeat(26)}`,
+ `将素材 ID alpha 复制到项目 project_${"c".repeat(26)}`,
+ `copy asset ID alpha from project_${"c".repeat(26)} to this project`,
+])("does not reinterpret an explicit foreign project as the current one: %s",message=>{
+ expect(()=>requireCreationManagementIntent(execution(message,true),{kind:message.includes("asset")||message.includes("素材")?"asset":"knowledge",action:message.includes("copy")||message.includes("复制")?"copy":"trash",scope,target:{id:"alpha",scope}})).toThrow(/scope/);
+});
+it("accepts an explicit exact current project scope",()=>{
+ expect(requireCreationManagementIntent(execution(`archive knowledge ID alpha in ${scope.project_id}`),{kind:"knowledge",action:"trash",scope,target:{id:"alpha",scope}}).event_id).toBe("event");
+});
+
+it("passes the actual asset source scope through the production management authority",()=>{
+ const original=execution("Copy global asset ID alpha to this project",true);
+ const command={operation:"copy",version:{asset_id:"alpha",scope,revision:0,manifest_digest:"a".repeat(64)}} as unknown as import("@onepix/agent-contracts").AssetWorkspaceCommandV1;
+ expect(()=>requireAssetManagementIntent(original,command,{asset_access:{read_global:true,write_global:false}})).toThrow(/scope/);
+ expect(requireAssetManagementIntent(original,{...command,version:{...(command as any).version,scope:{kind:"global"}}} as typeof command,{asset_access:{read_global:true,write_global:false}})?.event_id).toBe("event");
+});
+
+it("allows a readable global copy source when the original has no explicit source scope",()=>{
+ expect(requireCreationManagementIntent(execution("copy asset ID alpha to this project"),{kind:"asset",action:"copy",scope,target:{id:"alpha",scope:{kind:"global"}}}).event_id).toBe("event");
 });

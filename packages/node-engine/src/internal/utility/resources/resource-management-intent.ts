@@ -18,7 +18,7 @@ export interface CreationManagementRequest {
   readonly enabled?: boolean|undefined;
   readonly default_mode?: "set"|"clear"|undefined;
   readonly scope: ResourceScope;
-  readonly target?: { readonly id: string; readonly name?: string|undefined; readonly name_ambiguous?:boolean|undefined }|undefined;
+  readonly target?: { readonly id: string; readonly scope?: ResourceScope|undefined; readonly name?: string|undefined; readonly name_ambiguous?:boolean|undefined }|undefined;
 }
 export interface CreationManagementExecution {
   readonly task_session_id: string;
@@ -63,6 +63,17 @@ function authorizedClauses(message:string,request:CreationManagementRequest):str
  }
  return accepted;
 }
+/** Only explicit global/current-project/exact-project selectors are interpreted as scope. */
+function directiveScope(text:string,taskScope:ResourceScope):ResourceScope|false|undefined {
+  const global=/全局|\bglobal\b/iu.test(text);
+  const projectIds=[...text.matchAll(/\bproject_[a-z0-9]+\b/giu)].map(match=>match[0]);
+  const project=/项目|\bproject\b/iu.test(text)||projectIds.length>0;
+  if(global&&project||new Set(projectIds).size>1||/\b(?:other|another|different)\s+project\b|其他项目|别的项目/iu.test(text))return false;
+  if(global)return {kind:"global"};
+  if(projectIds.length)return {kind:"project",project_id:projectIds[0]!};
+  if(project)return taskScope.kind==="project"?taskScope:false;
+  return undefined;
+}
 export function requireCreationManagementIntent(execution: CreationManagementExecution, request: CreationManagementRequest): CreationManagementEvidence {
   const evidence = execution.management_evidence;
   if (!evidence || evidence.task_session_id !== execution.task_session_id || evidence.digest !== hash(evidence.message) || !sameResourceScope(evidence.scope, execution.access.task_scope)) throw new CreationManagementIntentError("creation_management_original_evidence_required");
@@ -97,15 +108,17 @@ export function requireCreationManagementIntent(execution: CreationManagementExe
   // Scope must come from the same directive that identified the target and action.
   // For copies/clones it is the destination scope; a global source grants no global write.
   const scoped=clauses.some(clause=>{
-    let direct=creationManagementDirectText(clause)??"";
-    if(request.action==="copy"||request.action==="clone"){
-      const destination=/(?:\b(?:to|into)\b|到|至)/iu.exec(direct);
-      direct=destination?direct.slice(destination.index+destination[0].length):"";
-    }
-    const global=/全局|\bglobal\b/iu.test(direct),project=/项目|\bproject\b/iu.test(direct);
-    if(global&&project)return false; // Ambiguous destination/object scope is never inferred by the model.
-    const requested=global?"global":project?"project":evidence.scope.kind;
-    return request.scope.kind===requested;
+    const direct=creationManagementDirectText(clause)??"";
+    const copy=request.action==="copy"||request.action==="clone";
+    const destination=copy?/(?:\b(?:to|into)\b|到|至)/iu.exec(direct):null;
+    const sourceText=copy&&destination?direct.slice(0,destination.index):direct;
+    const destinationText=copy?(destination?direct.slice(destination.index+destination[0].length):""):direct;
+    const destinationScope=directiveScope(destinationText,evidence.scope);
+    if(destinationScope===false||!sameResourceScope(destinationScope??evidence.scope,request.scope))return false;
+    const sourceScope=directiveScope(sourceText,evidence.scope);
+    if(sourceScope===false)return false;
+    // Broad preflight has no target yet; actual source identity is checked before admission.
+    return !request.target||!sourceScope||sameResourceScope(sourceScope,request.target.scope??request.scope);
   });
   if(!scoped)throw new CreationManagementIntentError("creation_management_scope_not_requested");
   return evidence;
