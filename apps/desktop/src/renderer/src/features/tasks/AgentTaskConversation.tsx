@@ -195,9 +195,9 @@ export function AgentTaskConversation({
 
   const restoreResource = (activity:ResourceActivity):void => {
     const ref=activity.reference.ref;
-    const kind=activity.reference.kind==="asset"?"素材":({knowledge:"知识",skill:"技能",style:"样式",memory:"记忆"} as const)[activity.reference.ref.kind];
+    const kind=t(`resourceActivity.kind.${activity.reference.kind==="asset"?"media":activity.reference.ref.kind}`);
     const id=activity.reference.kind==="asset"?activity.reference.ref.asset_id:activity.reference.ref.id;
-    const scope=ref.scope.kind==="global"?"全局":`项目 ${ref.scope.project_id}`;
+    const scope=ref.scope.kind==="global"?t("library.scope.global"):`${t("resourceActivity.project")} ${ref.scope.project_id} `;
     void run("sending",current=>api.taskSession.send({schema_version:1,task_session_id:current.task_session_id,expected_revision:current.revision,idempotency_key:newTaskSessionOperationId(),message:t("resourceActivity.restoreRequest",{kind,id,scope})}));
   };
 
