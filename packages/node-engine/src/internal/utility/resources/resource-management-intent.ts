@@ -91,7 +91,7 @@ export function requireCreationManagementIntent(execution: CreationManagementExe
   }
   if (request.target) {
     clauses=clauses.filter(clause=>{
-      const sourceClause=["copy","clone","update","edit"].includes(request.action)?clause.split(/\bas\b/iu)[0]!:clause;
+      const sourceClause=["copy","clone","promote","update","edit"].includes(request.action)?clause.split(/\bas\b/iu)[0]!:clause;
       const subject=sourceClause.split(/(?:改名为|重命名为|改成|改为|更新为|替换为|复制为|克隆为|命名为|\b(?:to|into)\b|[：:])/iu)[0]!;
       const target=request.target!;
       if(target.name_ambiguous&&target.name?.toLocaleLowerCase()===target.id.toLocaleLowerCase()){const escaped=target.id.replace(/[.*+?^${}()|[\]\\]/gu,"\\$&");return new RegExp(`(?:\\bid\\s*[:=]?\\s+|编号\\s*[:：]?\\s*)${escaped}(?![\\p{L}\\p{N}_])`,"iu").test(subject);}
@@ -106,13 +106,13 @@ export function requireCreationManagementIntent(execution: CreationManagementExe
     if (!execution.access.allow_global || execution.access.allow_global_write !== true) throw new CreationManagementIntentError("creation_management_global_write_denied");
   } else if (!sameResourceScope(request.scope, execution.access.task_scope)) throw new CreationManagementIntentError("creation_management_scope_denied");
   // Scope must come from the same directive that identified the target and action.
-  // For copies/clones it is the destination scope; a global source grants no global write.
+  // Copy/clone/promotion authorize destination writes separately from the original source scope.
   const scoped=clauses.some(clause=>{
     const direct=creationManagementDirectText(clause)??"";
-    const copy=request.action==="copy"||request.action==="clone";
-    const destination=copy?/(?:\b(?:to|into)\b|到|至)/iu.exec(direct):null;
-    const sourceText=copy&&destination?direct.slice(0,destination.index):direct;
-    const destinationText=copy?(destination?direct.slice(destination.index+destination[0].length):""):direct;
+    const separateDestination=["copy","clone","promote"].includes(request.action);
+    const destination=separateDestination?/(?:\b(?:to|into)\b|到|至)/iu.exec(direct):null;
+    const sourceText=separateDestination&&destination?direct.slice(0,destination.index):direct;
+    const destinationText=separateDestination?(destination?direct.slice(destination.index+destination[0].length):""):direct;
     const destinationScope=directiveScope(destinationText,evidence.scope);
     if(destinationScope===false||!sameResourceScope(destinationScope??evidence.scope,request.scope))return false;
     const sourceScope=directiveScope(sourceText,evidence.scope);
