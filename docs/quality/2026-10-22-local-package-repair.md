@@ -13,3 +13,5 @@
 此次只执行相关打包和创作入口回归，没有运行完整 E2E、Release Hardening 或可信发布门禁。本地无签名安装包用于当前机器验证，不是已签名/公证发布版本。最终镜像、应用包摘要、完整性/启动检查和安装回执保存在 `release/local-<commit>/` 的本地产物中。
 
 完整实际包检查继续暴露出 Main 已使用的 `resources/template-sources/catalog.ts` 不在源码清单资源子集中；已精确登记该文件并校验原始摘要，拒绝其它未审阅的资源源码。新增正/负用例先失败后通过。该跟进只改变包验证工具及测试，已经生成的应用和 DMG 字节不变。
+
+包内静态检查通过后，真实启动探针发现它仍预期旧 `library`/`renderStyles` 顶层接口，遗漏当前 `taskSession`、`taskResources` 和 `searchConnectors`。用实际 `createOnePixApi` 构造结果替代旧测试夹具，先确认失败，再同步精确闭合清单；未知接口、坏健康状态、Node 全局暴露和真实用户目录隔离断言均保留。该修正只涉及检查工具，不改变实际 Preload API 或应用包。

@@ -27,6 +27,7 @@ import { parse } from "yaml";
 import { describe, expect, it } from "vitest";
 
 import { productionTemplateCatalog } from "../../resources/template-sources/catalog.js";
+import { createOnePixApi } from "../../apps/desktop/src/preload/api.js";
 // @ts-expect-error Executable package policy intentionally has no declaration file.
 import { PROVIDER_CORE_PROVIDER_SOURCE_ALLOWLIST } from "../../scripts/quality/provider-core/sensitive-source-policy.mjs";
 // @ts-expect-error Executable package policy intentionally has no declaration file.
@@ -1905,23 +1906,10 @@ describe("desktop package configuration", () => {
       version: "1.0.0",
     }));
     const healthyProbe: RendererProbe = {
-      apiKeys: [
-        "agent",
-        "app",
-        "batch",
-        "health",
-        "history",
-        "library",
-        "project",
-        "providers",
-        "renderStyles",
-        "resource",
-        "settings",
-        "storage",
-        "task",
-        "templates",
-        "updates",
-      ],
+      apiKeys: Object.keys(createOnePixApi({
+        invoke: async () => { throw Error("Smoke surface construction must not invoke IPC"); },
+        subscribe: () => () => undefined,
+      })).sort(),
       electron: "undefined",
       health: { ok: true },
       ipcRenderer: "undefined",

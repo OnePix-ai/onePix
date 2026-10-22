@@ -162,21 +162,9 @@ const MAC_FRAMEWORK_LINKS = new Map([
   ["Squirrel.framework/Versions/Current", "A"],
 ]);
 const EXPECTED_API_KEYS = [
-  "agent",
-  "app",
-  "batch",
-  "health",
-  "history",
-  "library",
-  "project",
-  "providers",
-  "renderStyles",
-  "resource",
-  "settings",
-  "storage",
-  "task",
-  "templates",
-  "updates",
+  "agent", "app", "batch", "health", "history", "project", "providers",
+  "resource", "searchConnectors", "settings", "storage", "task",
+  "taskResources", "taskSession", "templates", "updates",
 ];
 const scriptPath = fileURLToPath(import.meta.url);
 const repositoryRoot = resolve(dirname(scriptPath), "..");
