@@ -372,3 +372,48 @@ $ electron-vite build
 
 [native-final.log]
 NATIVE_FS_GUARD_VERIFY_PASS target=darwin-x64
+
+[Main checkout post-integration checks]
+Working tree: /Users/wangyl/Code/onePix
+Tested main commit: 3f2a7162
+Native build: node scripts/native-fs-guard/build.mjs --host
+Native verify: node scripts/native-fs-guard/verify.mjs --target darwin-x64
+Smoke: pnpm exec vitest run --maxWorkers=2 packages/domain/test/creation-work-v2.test.ts packages/agent-contracts/test/creation-view.test.ts packages/persistence/test/agent-record-lease-process.test.ts packages/persistence/test/task-conversation-store.test.ts packages/persistence/test/creation-context-evidence-store.test.ts apps/desktop/test/renderer/material-workbench.test.tsx apps/desktop/test/renderer/series-work.test.tsx apps/desktop/test/utility/production-style-owner.test.ts tests/contract/agent-creation-skills.contract.test.ts
+Typecheck: pnpm typecheck
+Build: pnpm build
+Both post-integration command chains exited 0.
+
+
+[main-native-build.log]
+NATIVE_FS_GUARD_BUILD_PASS target=darwin-x64
+
+[main-native-verify.log]
+NATIVE_FS_GUARD_VERIFY_PASS target=darwin-x64
+
+[main-smoke.log]
+ ✓ packages/persistence/test/agent-record-lease-process.test.ts (3 tests) 7694ms
+ ✓ packages/persistence/test/task-conversation-store.test.ts (4 tests) 2298ms
+ ✓ packages/persistence/test/creation-context-evidence-store.test.ts (2 tests) 742ms
+ ✓ tests/contract/agent-creation-skills.contract.test.ts (6 tests) 908ms
+ ✓ packages/agent-contracts/test/creation-view.test.ts (6 tests) 15ms
+ ✓ apps/desktop/test/renderer/material-workbench.test.tsx (1 test) 83ms
+ ✓ apps/desktop/test/utility/production-style-owner.test.ts (4 tests) 76ms
+ ✓ apps/desktop/test/renderer/series-work.test.tsx (1 test) 61ms
+ ✓ packages/domain/test/creation-work-v2.test.ts (2 tests) 11ms
+ Test Files  9 passed (9)
+      Tests  29 passed (29)
+   Start at  14:20:22
+   Duration  15.21s (transform 8.23s, setup 4.17s, import 10.57s, tests 11.89s, environment 889ms)
+
+[main-types.log]
+$ tsc -p tsconfig.json --noEmit --pretty false
+
+[main-build.log]
+$ pnpm --filter @onepix/desktop build
+$ electron-vite build
+✓ 2413 modules transformed.
+✓ built in 11.62s
+✓ 408 modules transformed.
+✓ built in 1.73s
+✓ 2519 modules transformed.
+✓ built in 3.74s
