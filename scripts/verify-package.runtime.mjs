@@ -105,6 +105,7 @@ const GOVERNED_PROVIDER_SOURCE_PATHS = new Set([
   ...SPEECH_PROVIDERS_PROVIDER_SOURCE_PATHS,
 ]);
 const ALLOWED_MAIN_BUILD_RESOURCE_PATHS = new Set([
+  "resources/template-sources/catalog.ts",
   "resources/knowledge/creative-briefing.v1.json",
   "resources/knowledge/video-storytelling.v1.json",
 ]);

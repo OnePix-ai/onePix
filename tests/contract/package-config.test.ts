@@ -36,7 +36,7 @@ import { DIRECT_MEDIA_PROVIDERS_PROVIDER_SOURCE_PATHS } from "../../scripts/qual
 // @ts-expect-error Executable package policy intentionally has no declaration file.
 import { SPEECH_PROVIDERS_PROVIDER_SOURCE_PATHS } from "../../scripts/quality/speech-providers/provider-source-paths.mjs";
 // @ts-expect-error Executable package verifier intentionally has no declaration file.
-import { assertNoProviderTestMaterial, compareAgentSkillResourceTrees, runtimeImportsFromSource } from "../../scripts/verify-package.runtime.mjs";
+import { assertNoProviderTestMaterial, compareAgentSkillResourceTrees, runtimeImportsFromSource, validateProviderCoreBuildInputManifest } from "../../scripts/verify-package.runtime.mjs";
 
 const execFileAsync = promisify(execFile);
 const repositoryRoot = resolve(dirname(fileURLToPath(import.meta.url)), "../..");
@@ -4439,6 +4439,13 @@ function expectWorkflowBootstrap(steps: readonly WorkflowStep[]): void {
 
 
 describe("local production package integration", () => {
+  it("seals only the reviewed template catalog resource build input",async()=>{
+    const manifest=JSON.parse(await buildInputManifest([],["resources/template-sources/catalog.ts"]));
+    expect(()=>validateProviderCoreBuildInputManifest(Buffer.from(JSON.stringify(manifest)),"fixture")).not.toThrow();
+    const unknown={...manifest,inputs:manifest.inputs.map((input:{path:string;sha256:string})=>input.path==="resources/template-sources/catalog.ts"?{...input,path:"resources/template-sources/unreviewed.ts"}:input)};
+    expect(()=>validateProviderCoreBuildInputManifest(Buffer.from(JSON.stringify(unknown)),"fixture")).toThrow(/build-input manifest is invalid/iu);
+  });
+
   it("governs the exact production capability mappings and builtin creator resources", async () => {
     const fixture = await createArchiveFixture();
     try {
