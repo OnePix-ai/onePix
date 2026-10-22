@@ -45,3 +45,22 @@
 3. 定义素材的新版本编辑、复制、改名、软删除与恢复操作，并统一用户意图、作用范围、版本冲突、回执和失败恢复语义。
 
 上述是本次核实出的能力缺口，本轮界面优化没有将它们记为已实现，也没有绕过原有确定性媒体内核或写入授权。
+
+## 验证与本机交付
+
+应用提交 `33b0321763f569a9bd30d09ebf40fbf394973a84` 已合并推送到主干。最终直接回归：界面 9 个文件 134 项、模型 8 个文件 148 项、资源通路 5 个文件 66 项均通过；正式根 `pnpm typecheck`、`pnpm build`、`git diff --check` 通过。独立 review 未发现可操作的 P1/P2 问题。初次类型检查发现的新项目夹具缺字段、模型测试夹具缺参数和响应字段已补齐，失败运行未计为通过。
+
+实际配置的只读检查确认：`deepseek-v4.1-flash-1017` 从存储中的 `text` 被当前加载目录解释为 `text/json`，默认选择、配置版本和原文件保持不变。没有读取或输出凭据，也没有模型调用。
+
+浅色构建和覆盖后的深色安装版均完成真实 Electron 检查：1440、1280、900、390 窗口宽度没有横向溢出；1280 及以上四个筛选控件同排，390 自动换行；范围控件高 38px、圆角 6px，与其他资源筛选一致。确认跨项目复选框仅在弹层中出现、入口顺序正确、关闭后选择保留，以及推荐默认模式和技能标签无版本数字。截图人工检查通过，自有检查实例正常退出，Renderer 错误为 0。
+
+产物为 `release/local-33b03217/onePix-0.1.0-rc.1-local-33b03217-x64.dmg`。镜像校验及 `node scripts/verify-package.mjs --smoke release/local-33b03217` 通过。旧进程收到正常终止请求后，安装脚本再次检查无运行进程，将旧应用备份到 `release/installed-backup-before-33b03217/onePix.app`，从只读 DMG 覆盖 `/Applications/onePix.app`，逐一核对 635 个文件/链接条目。用户源文件、媒体与配置未由安装器改写，版本仍为 `0.1.0-rc.1`。
+
+- DMG SHA-256：`ea5ec86ecc1d5f4e1d8e49dd2090ffe13bad51727200ae73738f31fd04646bf8`。
+- 安装后 `app.asar` SHA-256：`8bd01e159addd6a3281342762cda6820d9119f989e4ca3e8c99fe666e61ad3e1`。
+- 安装回执及严格启动探针：`release/local-33b03217/installation-receipt.json`、`installed-startup-probe.json`。
+- 深色实际安装版截图/测量：`test-results/asset-task-optimization-installed-33b03217/`；浅色构建截图：`test-results/asset-task-optimization-dev/`。
+
+首个安装位置启动探针未在时限内取得唯一可信 Renderer 目标，未记为通过；结束其他自有检查实例后，使用物理临时 HOME 串行复验，保留原有全部严格断言，确认闭合 Preload、31 个精确模板、Utility 健康及 Node 隔离通过。隔离截图中的规划不可用来自空 Provider 配置，不作为真实配置模型验证；真实配置另由上述只读检查和模型链路回归覆盖。
+
+本次未运行全仓测试、完整 E2E、付费生成、Release Hardening、性能、稳定性或供应链发布证据门禁：范围为局部界面优化、模型目录修复、只读资源能力核实及延续的本地安装验证。产物为未签名/公证的本地开发包，验收不代表可信发布证据。
