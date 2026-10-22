@@ -40,8 +40,8 @@ it.each(["initial","trial-only-refresh"] as const)("shows a proved protected met
   }
   expect(await screen.findByText("可用版本 0")).toBeDefined();
   expect((screen.getByLabelText("说明") as HTMLTextAreaElement).value).toContain("Use the original search result.");
-  expect(await screen.findByText(updated?"试验 closed":"试验 passed")).toBeDefined();
-  expect(screen.getByText("web.search · succeeded")).toBeDefined();
+  expect(await screen.findByText(updated?"试验 已关闭":"试验 已通过")).toBeDefined();
+  expect(screen.getByText("web.search · 已完成")).toBeDefined();
   expect(screen.getByText(updated?"updated_original_action":"original_search_action")).toBeDefined();
   expect(settings.mock.calls.some(([request])=>request.action.kind==="lifecycle"||request.action.kind==="save_skill")).toBe(false);
 });

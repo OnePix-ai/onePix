@@ -36,6 +36,11 @@ extraResources:
     filter:
       - LICENSE.json
       - OFL.txt
+  - from: ../../resources/fonts
+    to: fonts
+    filter:
+      - noto-sans-variable.woff2
+      - noto-sans-sc-variable.woff2
   - from: ../../resources/workflows
     to: workflows
     filter:

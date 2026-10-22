@@ -3,6 +3,7 @@ import { sameResourceRevision, type ResourceDescriptor, type ResourceRevisionRef
 import type { SettingsResourceAction } from "@onepix/contracts";
 import { useI18n } from "../../localization/LocaleProvider.js";
 import { readSettingsBody, settingsCall, type ResourceSettingsProps, type SettingsRecord, type SettingsRow } from "./ResourceSettingsData.js";
+import { ResourceDetailStatus, ResourceDiagnostics, resourceDetailLabel } from "./ResourceDetailStatus.js";
 interface Props extends Pick<ResourceSettingsProps, "api" | "projects"> {
   readonly kind: "memory" | "collection" | "document";
   readonly record?: SettingsRecord;
@@ -231,15 +232,9 @@ export function ResourceSettingsEditor({
     event.preventDefault();
     void save();
   }}>
-    {base ? <div className="library-detail-state"><span>{t("resourceSettings.status", {
-          revision: base.ref.revision,
-          validation: base.status.validation.state,
-          projection: base.status.projection.state
-        })}</span>{base.system_protected&&base.status.effective_ref?<p>{t("resourceSettings.builtinAvailable")}</p>:null}<p>{base.status.effective_ref ? t("resourceSettings.effective", {
-          revision: base.status.effective_ref.revision
-        }) : t("resourceSettings.candidate")}</p><p>{t("resourceSettings.origin", {
-          origin: base.origin
-        })}{record && "basis" in record.body ? ` · ${record.body.basis} · ${record.body.evidence.map(entry => entry.kind).join(", ")}` : ""}</p>{record && "source" in record.body ? <p>{record.body.source.origin.kind} · {record.body.source.usage.state} · {record.body.sections.length} {t("resourceSettings.sections")}</p> : null}{base.status.validation.issues.concat(base.status.projection.issues).map(issue => <p key={issue}>{issue}</p>)}</div> : null}
+    {base ? <ResourceDetailStatus descriptor={base} originDetails={record && "basis" in record.body ? ` · ${resourceDetailLabel(t, "basis", record.body.basis)} · ${record.body.evidence.map(entry => resourceDetailLabel(t, "evidence", entry.kind)).join(", ")}` : ""}>
+      {record && "source" in record.body ? <p>{resourceDetailLabel(t, "knowledgeOrigin", record.body.source.origin.kind)} · {resourceDetailLabel(t, "usage", record.body.source.usage.state)} · {record.body.sections.length} {t("resourceSettings.sections")}</p> : null}
+    </ResourceDetailStatus> : null}
     {!base ? <label>{t(kind === "memory" ? "memory.id" : "knowledge.id")}<input className="library-control" value={id} required onChange={event => changed(() => setId(event.currentTarget.value))} /></label> : null}
     <label>{t("memory.name")}<input className="library-control" value={name} required disabled={locked || busy} onChange={event => changed(() => setName(event.currentTarget.value))} /></label>
     <label>{t(kind === "memory" ? "memory.content" : kind === "collection" ? "knowledge.description" : "knowledge.documentContent")}<textarea rows={9} value={content} required={kind !== "collection"} disabled={locked || busy || loadingText} onChange={event => changed(() => setContent(event.currentTarget.value))} /></label>
@@ -252,7 +247,7 @@ export function ResourceSettingsEditor({
         project_id: event.currentTarget.value.slice(8)
       }))}><option value="global">{t("library.scope.global")}</option>{projects.map(project => <option key={project.project_id} value={`project:${project.project_id}`}>{project.display_name}</option>)}</select></label>
     {kind === "document" ? <label>{t("knowledge.collections")}<select className="library-control" disabled={locked || busy} value={collection ? JSON.stringify(collection) : ""} onChange={event => changed(() => setCollection(event.currentTarget.value ? JSON.parse(event.currentTarget.value) : undefined))}><option value="">{t("resourceSettings.chooseCollection")}</option>{collection && !collections.some(item => JSON.stringify(item.descriptor.ref) === JSON.stringify(collection)) ? <option value={JSON.stringify(collection)}>{collection.id} @{collection.revision}</option> : null}{collections.map(item => <option key={JSON.stringify(item.descriptor.ref)} value={JSON.stringify(item.descriptor.ref)}>{item.descriptor.name} @{item.descriptor.ref.revision}</option>)}</select></label> : null}
-    {error ? <p role="alert">{error}</p> : null}
+    {error ? <div role="alert"><ResourceDiagnostics issues={[error]} /></div> : null}
     {dirty && record && base && (base.ref.digest !== record.descriptor.ref.digest || base.state_revision !== record.descriptor.state_revision) ? <div className="library-conflict" role="alert"><p>{t("resourceSettings.changed")}</p><button className="secondary-button library-control" type="button" onClick={() => setBase(record.descriptor)}>{t("memory.keepDraft")}</button><button className="secondary-button library-control" type="button" onClick={() => {
         dirtyRef.current = false;
         setDirty(false);

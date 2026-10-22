@@ -5,6 +5,7 @@ import { Search } from "lucide-react";
 import { useEffect, useRef } from "react";
 
 import { useI18n } from "../../localization/LocaleProvider.js";
+import { ResourceDiagnostics } from "./ResourceDetailStatus.js";
 
 export interface LibraryWorkbenchProps {
   readonly actions: React.ReactNode;
@@ -94,7 +95,7 @@ export function LibraryWorkbench({
       </div>
       <div className="library-list-region">
         {error !== undefined
-          ? <p className="library-error" role="alert">{error}</p>
+          ? <div className="library-error" role="alert"><ResourceDiagnostics issues={[error]} /></div>
           : loading
           ? <p className="library-state" role="status">{t("common.loading")}</p>
           : list === null

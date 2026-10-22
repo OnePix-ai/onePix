@@ -17,7 +17,7 @@ it("keeps the existing workbench and saves a human draft through actual typed se
 it("preserves conflict drafts and leaves inferred evidence visible", async () => {
  const f=settingsFixture("memory");f.setFailure();renderSettings(MemoryWorkbench,f.api);const user=userEvent.setup();
  const content=await screen.findByLabelText("内容");await user.clear(content);await user.type(content,"保留这份草稿");await user.click(screen.getByRole("button",{name:"保存记忆"}));
- await screen.findByText(/revision_conflict/);expect((content as HTMLTextAreaElement).value).toBe("保留这份草稿");expect(screen.getByText(/inferred/)).toBeTruthy();
+ await screen.findByText("资源已有更新版本，请比较后再保存保留的草稿。");expect(screen.getByText(/revision_conflict/).closest("details")).not.toBeNull();expect((content as HTMLTextAreaElement).value).toBe("保留这份草稿");expect(screen.getByText(/推断偏好 · 推断依据/)).toBeTruthy();
 });
 it("does not disguise clearing a default as setting an unavailable candidate",async()=>{
  const f=settingsFixture("memory");f.descriptor.status.effective_ref=null;renderSettings(MemoryWorkbench,f.api);

@@ -144,6 +144,19 @@ const MAXIMUM_PACKAGE_BYTES = 8 * 1_024 * 1_024 * 1_024;
 const MAXIMUM_PACKAGE_DEPTH = 64;
 const MAXIMUM_AGENT_SKILL_BYTES = 262_144;
 const MAXIMUM_BRAND_ICON_BYTES = 1_048_576;
+// The style loader and font license inventory pin these exact source bytes.
+const REQUIRED_RUNTIME_FONTS = Object.freeze([
+  {
+    file: "noto-sans-variable.woff2",
+    bytes: 35_840,
+    sha256: "086bfcad0e112af1c9ac0cdea1744dfb11dfdda61906ceee1b32439437096add",
+  },
+  {
+    file: "noto-sans-sc-variable.woff2",
+    bytes: 7_779_480,
+    sha256: "a5822f9d6ef83d113dd94741221c16ba7a321f63033a02bd164968188995d547",
+  },
+]);
 const MAC_FRAMEWORK_LINKS = new Map([
   ["Electron Framework.framework/Electron Framework",
     "Versions/Current/Electron Framework"],
@@ -344,6 +357,7 @@ async function validatePackageResourceRoot(resourcesRoot, failures, runtimeTarge
     "electron.icns",
     "elevate.exe",
     "ffmpeg",
+    "fonts",
     "licenses",
     "native",
     "compiled-skills",
@@ -357,6 +371,7 @@ async function validatePackageResourceRoot(resourcesRoot, failures, runtimeTarge
   const required = [
     "app.asar",
     "ffmpeg",
+    "fonts",
     "licenses",
     "native",
     "compiled-skills",
@@ -5511,7 +5526,60 @@ async function readExpectedTemplateIdentities() {
   return identities;
 }
 
+async function hashRuntimeFont(path, expectedBytes) {
+  const assertMetadata = metadata => {
+    if (!metadata.isFile() || metadata.isSymbolicLink() || metadata.nlink !== 1 || metadata.size !== expectedBytes) {
+      throw new Error("Runtime fonts must preserve protected bytes in real single-link files");
+    }
+  };
+  const before = await lstat(path);
+  assertMetadata(before);
+  const handle = await open(path, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0));
+  try {
+    const opened = await handle.stat();
+    assertMetadata(opened);
+    if (!sameAgentSkillFileIdentity(before, opened)) throw new Error("Runtime font identity changed");
+    const hash = createHash("sha256");
+    const buffer = Buffer.allocUnsafe(64 * 1024);
+    let size = 0;
+    while (true) {
+      const { bytesRead } = await handle.read(buffer, 0, Math.min(buffer.length, expectedBytes - size + 1), size);
+      if (bytesRead === 0) break;
+      size += bytesRead;
+      if (size > expectedBytes) throw new Error("Runtime font bytes exceed their protected length");
+      hash.update(buffer.subarray(0, bytesRead));
+    }
+    const [afterOpen, afterPath] = await Promise.all([handle.stat(), lstat(path)]);
+    assertMetadata(afterOpen);
+    assertMetadata(afterPath);
+    if (size !== expectedBytes || !sameAgentSkillFileIdentity(before, afterOpen) || !sameAgentSkillFileIdentity(before, afterPath)) {
+      throw new Error("Runtime font bytes changed during verification");
+    }
+    return hash.digest("hex");
+  } finally {
+    await handle.close();
+  }
+}
+
+async function verifyPackagedRuntimeFonts(packagedResourcesRoot) {
+  const source = await assertPhysicalAgentSkillRoot(repositoryRoot, ["resources", "fonts"], "Runtime fonts source");
+  const packaged = await assertPhysicalAgentSkillRoot(packagedResourcesRoot, ["fonts"], "Runtime fonts");
+  await assertExactRegularFileSet(packaged.root, REQUIRED_RUNTIME_FONTS.map(font => font.file), "Runtime fonts");
+  for (const font of REQUIRED_RUNTIME_FONTS) {
+    const [sourceDigest, packagedDigest] = await Promise.all([
+      hashRuntimeFont(join(source.root, font.file), font.bytes),
+      hashRuntimeFont(join(packaged.root, font.file), font.bytes),
+    ]);
+    if (sourceDigest !== font.sha256 || packagedDigest !== font.sha256) {
+      throw new Error(`Runtime font bytes differ from their protected source: ${font.file}`);
+    }
+  }
+  await recheckPhysicalAgentSkillDirectories(source.identities, "Runtime fonts source");
+  await recheckPhysicalAgentSkillDirectories(packaged.identities, "Runtime fonts");
+}
+
 async function verifyPackagedTask16Resources(packagedResourcesRoot) {
+  await verifyPackagedRuntimeFonts(packagedResourcesRoot);
   await compareResourceTrees(
     join(sourceResourcesRoot, "templates"),
     join(packagedResourcesRoot, "templates"),

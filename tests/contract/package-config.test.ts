@@ -4,6 +4,7 @@ import {
   appendFile,
   cp,
   lstat,
+  link,
   mkdtemp,
   mkdir,
   open,
@@ -630,6 +631,14 @@ async function installPackagedResources(packageRoot: string): Promise<void> {
     join(packagedRoot, "licenses", "fonts"),
     {
       filter: (source) => ["fonts", "LICENSE.json", "OFL.txt"].includes(basename(source)),
+      recursive: true,
+    },
+  );
+  await cp(
+    join(repositoryRoot, "resources", "fonts"),
+    join(packagedRoot, "fonts"),
+    {
+      filter: source => ["fonts", "noto-sans-variable.woff2", "noto-sans-sc-variable.woff2"].includes(basename(source)),
       recursive: true,
     },
   );
@@ -1386,6 +1395,11 @@ describe("desktop package configuration", () => {
         filter: ["LICENSE.json", "OFL.txt"],
         from: "../../resources/fonts",
         to: "licenses/fonts",
+      },
+      {
+        filter: ["noto-sans-variable.woff2", "noto-sans-sc-variable.woff2"],
+        from: "../../resources/fonts",
+        to: "fonts",
       },
       {
         filter: [
@@ -4167,6 +4181,91 @@ ${cleanupScript}
       ).rejects.toMatchObject({
         stderr: expect.stringMatching(/third-party ws|file set|unexpected/iu),
       });
+    } finally {
+      await removeArchiveFixture(fixture);
+    }
+  }, 60_000);
+
+  it("requires the runtime fonts directory even when font licenses are present", async () => {
+    const fixture = await createArchiveFixture();
+    try {
+      await installPackagedResources(fixture.fixtureRoot);
+      await rm(join(packagedResourcesRoot(fixture.fixtureRoot), "fonts"), { recursive: true });
+      await expect(execFileAsync(process.execPath, [verifierPath, fixture.fixtureRoot], { cwd: repositoryRoot }))
+        .rejects.toMatchObject({ stderr: expect.stringMatching(/fonts.*missing package resource root/iu) });
+    } finally {
+      await removeArchiveFixture(fixture);
+    }
+  }, 60_000);
+
+  it.each(["noto-sans-variable.woff2", "noto-sans-sc-variable.woff2"])(
+    "rejects a missing or changed runtime font %s",
+    async name => {
+      const fixture = await createArchiveFixture();
+      try {
+        await installPackagedResources(fixture.fixtureRoot);
+        const font = join(packagedResourcesRoot(fixture.fixtureRoot), "fonts", name);
+        await rm(font);
+        await expect(execFileAsync(process.execPath, [verifierPath, fixture.fixtureRoot], { cwd: repositoryRoot }))
+          .rejects.toMatchObject({ stderr: expect.stringMatching(/runtime fonts.*file set/iu) });
+        await cp(join(repositoryRoot, "resources", "fonts", name), font);
+        const handle = await open(font, "r+");
+        try { await handle.write(Buffer.from("changed"), 0, 7, 100); }
+        finally { await handle.close(); }
+        await expect(execFileAsync(process.execPath, [verifierPath, fixture.fixtureRoot], { cwd: repositoryRoot }))
+          .rejects.toMatchObject({ stderr: expect.stringMatching(/runtime font.*(?:bytes|digest|source)/iu) });
+      } finally {
+        await removeArchiveFixture(fixture);
+      }
+    },
+    60_000,
+  );
+
+  it.each(["extra", "symlink", "hardlink", "directory-symlink"] as const)(
+    "rejects a runtime fonts %s substitution",
+    async substitution => {
+      const fixture = await createArchiveFixture();
+      const externalRoot = await realpath(await mkdtemp(join(tmpdir(), "onepix-linked-font-")));
+      try {
+        await installPackagedResources(fixture.fixtureRoot);
+        const fonts = join(packagedResourcesRoot(fixture.fixtureRoot), "fonts");
+        const font = join(fonts, "noto-sans-variable.woff2");
+        if (substitution === "extra") {
+          await writeFile(join(fonts, "unexpected.woff2"), "extra");
+        } else if (substitution === "directory-symlink") {
+          const target = join(externalRoot, "fonts");
+          await cp(fonts, target, { recursive: true });
+          await rm(fonts, { recursive: true });
+          await symlink(target, fonts, process.platform === "win32" ? "junction" : "dir");
+        } else {
+          const target = join(externalRoot, "font.woff2");
+          await cp(font, target);
+          await rm(font);
+          if (substitution === "hardlink") await link(target, font);
+          else await symlink(target, font);
+        }
+        await expect(execFileAsync(process.execPath, [verifierPath, fixture.fixtureRoot], { cwd: repositoryRoot }))
+          .rejects.toMatchObject({ stderr: expect.stringMatching(/runtime fonts.*(?:file set|physical|single-link)/iu) });
+      } finally {
+        await removeArchiveFixture(fixture);
+        await rm(externalRoot, { recursive: true, force: true });
+      }
+    },
+    60_000,
+  );
+
+  it.each(["LICENSE.json", "OFL.txt"])("requires exact font license bytes for %s", async name => {
+    const fixture = await createArchiveFixture();
+    try {
+      await installPackagedResources(fixture.fixtureRoot);
+      const license = join(packagedResourcesRoot(fixture.fixtureRoot), "licenses", "fonts", name);
+      await rm(license);
+      await expect(execFileAsync(process.execPath, [verifierPath, fixture.fixtureRoot], { cwd: repositoryRoot }))
+        .rejects.toMatchObject({ stderr: expect.stringMatching(/font licenses.*sealed file set/iu) });
+      await cp(join(repositoryRoot, "resources", "fonts", name), license);
+      await appendFile(license, " ");
+      await expect(execFileAsync(process.execPath, [verifierPath, fixture.fixtureRoot], { cwd: repositoryRoot }))
+        .rejects.toMatchObject({ stderr: expect.stringMatching(/font license differs from source/iu) });
     } finally {
       await removeArchiveFixture(fixture);
     }

@@ -1522,7 +1522,7 @@ button:disabled {
   border-top: 1px solid var(--color-border);
   display: grid;
   gap: 10px;
-  grid-template-columns: minmax(150px, 0.8fr) minmax(170px, 1fr) minmax(230px, 1.25fr);
+  grid-template-columns: minmax(0, 0.8fr) minmax(0, 1fr) minmax(0, 1.25fr);
   padding: 12px;
 }
 
@@ -1532,6 +1532,7 @@ button:disabled {
 
 .new-task-context-controls .compact-field {
   margin: 0;
+  min-width: 0;
 }
 
 .new-task-context-controls select {
@@ -1555,8 +1556,9 @@ button:disabled {
 
 .new-task-output-control button {
   min-height: 30px;
+  min-width: 0;
   padding: 0 8px;
-  white-space: nowrap;
+  white-space: normal;
 }
 
 .new-task-context-warning {
@@ -1659,6 +1661,16 @@ button:disabled {
 
 .workspace-root[data-viewport="compact"] .workspace-layout {
   grid-template-columns: minmax(0, 1fr);
+}
+
+.workspace-root[data-viewport="medium"] .workspace-main > .system-band .system-content {
+  flex-wrap: wrap;
+  padding-right: 64px;
+}
+
+.workspace-root[data-viewport="compact"] .workspace-main > .system-band .system-content {
+  flex-wrap: wrap;
+  padding-right: 96px;
 }
 
 .workspace-drawer-backdrop {
