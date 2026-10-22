@@ -1,10 +1,12 @@
 import { expect, it } from "vitest";
-import { mkdtemp, realpath } from "node:fs/promises";
+import { mkdtemp, realpath, readdir } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createHash } from "node:crypto";
 import { canonicalCreationValue, assetPublicationIntentSchema } from "@onepix/application";
 import { assetVersionManifestSchema } from "@onepix/domain";
+import {FileAssetCatalogStore} from "../src/asset-catalog-store.js";
+import {FileAssetReferenceStore} from "../src/asset-reference-store.js";
 import { FileAssetPublicationStore } from "../src/asset-publication-store.js";
 
 const hash = (value: unknown) => createHash("sha256").update(canonicalCreationValue(value)).digest("hex");
@@ -35,4 +37,22 @@ it("resolves publication tasks only through durable original intent bindings", a
  expect((await new FileAssetPublicationStore(root).loadByTask(intent.publication_task_id))?.intent.operation_id).toBe(intent.operation_id);
  await expect(store.createIntent({ ...intent, operation_id: "different_publish" })).rejects.toThrow("asset_publication_task_conflict");
  expect(await store.loadByTask(`task_${"z".repeat(26)}`)).toBeUndefined();
+});
+
+it("retains immutable command proof and receipt outside deletable task histories with read-only lookup",async()=>{
+ const root=await realpath(await mkdtemp(join(tmpdir(),"onepix-asset-command-proof-"))),store=new FileAssetPublicationStore(root),id="a".repeat(64),proof={command:{operation:"copy"},action_digest:"b".repeat(64),output:{status:"published"}};
+ await store.retainCommandEvidence(id,proof,async()=>undefined);
+ const reopened=new FileAssetPublicationStore(root);expect(await reopened.commandEvidence(id)).toEqual(proof);
+ await expect(reopened.retainCommandEvidence(id,{...proof,output:{status:"changed"}},async()=>undefined)).rejects.toThrow("asset_command_identity_conflict");
+ await expect(reopened.retainCommandEvidence("c".repeat(64),proof,async()=>{throw Error("revoked");})).rejects.toThrow("revoked");
+ expect(await reopened.commandEvidence("c".repeat(64))).toBeUndefined();
+});
+
+it("missing publication, catalog and lifecycle lookups create no evidence directories",async()=>{
+ const root=await realpath(await mkdtemp(join(tmpdir(),"onepix-asset-readonly-"))),store=new FileAssetPublicationStore(root),intent=publicationIntent(),before=await readdir(root);
+ expect(await store.load(intent.operation_id)).toBeUndefined();expect(await store.loadByTask(intent.source_task_id)).toBeUndefined();
+ await expect(store.findPublication(intent.version)).rejects.toThrow("asset_publication_missing");
+ expect(await new FileAssetCatalogStore(root).list(intent.version.scope)).toEqual({revision:0,entries:[]});
+ expect(await new FileAssetReferenceStore(root).lifecycle(intent.version)).toEqual({revision:0,archived:false});
+ expect(await readdir(root)).toEqual(before);
 });

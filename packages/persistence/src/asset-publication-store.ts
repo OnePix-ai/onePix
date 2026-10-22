@@ -1,13 +1,14 @@
+import {readOnlyAssetRecord} from "./asset-evidence-read.js";
 import { createHash } from "node:crypto";
 import { z } from "zod";
 import { assetPublicationSchema, taskIdSchema, type AssetPublicationV1 } from "@onepix/domain";
 import {assetCatalogEntrySchema, assetLocationBindingSchema, type AssetLocationBindingV1, assetPublicationIntentSchema, type AssetPublicationIntentV1, type AssetPublicationStore } from "@onepix/application";
 import { canonicalAgentJson, listAgentRecords, withAgentRecordLease, writeAgentRecord } from "./agent-record-file.js";
-import { readCreationContextEvidence } from "./creation-context-evidence-file.js";
 import { FileAssetReferenceStore } from "./asset-reference-store.js";
 import type { ProjectOutputIntentRecordV1 } from "./project-output-intent-store.js";
 const namespace = "asset-publications-v1";
 const evidenceNamespace = "asset-native-evidence-v1";
+const commandEvidenceSchema=z.object({schema_version:z.literal(1),id:z.string().regex(/^command_[a-f0-9]{64}$/u),value:z.json().refine(value=>new TextEncoder().encode(JSON.stringify(value)).byteLength<=1_000_000)}).strict();
 const hash = (value: unknown) => createHash("sha256").update(canonicalAgentJson(value)).digest("hex");
 const stateSchema = z.object({ schema_version: z.literal(1), id: assetPublicationIntentSchema.shape.operation_id, intent: assetPublicationIntentSchema, receipt: assetPublicationSchema.optional() }).strict();
 const taskIndexSchema = z.object({ schema_version: z.literal(1), id: z.string().min(1).max(256), task_id: taskIdSchema, operation_id: assetPublicationIntentSchema.shape.operation_id }).strict();
@@ -24,6 +25,11 @@ function assertProof(intent: AssetPublicationIntentV1, proof: z.infer<typeof nat
 export class FileAssetPublicationStore implements AssetPublicationStore {
  readonly root:string;
  constructor(root:string){this.root=root;}
+ async commandEvidence(id:string){const key=commandEvidenceSchema.shape.id.parse(`command_${id}`);return(await readOnlyAssetRecord(this.root,evidenceNamespace,key,value=>commandEvidenceSchema.parse(value),value=>value.id))?.value;}
+ async retainCommandEvidence(id:string,value:unknown,admit:()=>Promise<void>){
+  const record=commandEvidenceSchema.parse({schema_version:1,id:`command_${id}`,value});
+  await withAgentRecordLease(this.root,evidenceNamespace,record.id,async()=>{const prior=await this.commandEvidence(id);if(prior!==undefined){if(hash(prior)!==hash(record.value))throw Error("asset_command_identity_conflict");return;}await writeAgentRecord(this.root,evidenceNamespace,record.id,record,{check:admit,assertActive:()=>undefined},{createOnly:true});});
+ }
  async listRetained(scope:AssetPublicationV1["version"]["scope"]) {
   const records=await listAgentRecords(this.root,namespace,(raw)=>{
    const id=z.object({id:z.string()}).passthrough().parse(raw).id;
@@ -47,7 +53,7 @@ export class FileAssetPublicationStore implements AssetPublicationStore {
  }
  async loadLocation(version: AssetPublicationV1["version"]): Promise<AssetLocationBindingV1> {
   const publication = await this.findPublication(version), id = `location:${hash(version)}`;
-  const stored = await readCreationContextEvidence(this.root, namespace, id, value => z.object({id:z.string(),location:assetLocationBindingSchema}).strict().parse(value), value => value.id);
+  const stored = await readOnlyAssetRecord(this.root, namespace, id, value => z.object({id:z.string(),location:assetLocationBindingSchema}).strict().parse(value), value => value.id);
   if(stored && canonicalAgentJson(stored.location.version)!==canonicalAgentJson(version))throw Error("asset_location_identity_conflict");
   return stored?.location ?? {schema_version:1,version:publication.version,revision:0,binding:publication.root_binding};
  }
@@ -61,7 +67,7 @@ export class FileAssetPublicationStore implements AssetPublicationStore {
  }
  async load(operationId: string) {
   const id = assetPublicationIntentSchema.shape.operation_id.parse(operationId);
-  const state = await readCreationContextEvidence(this.root, namespace, id, value => stateSchema.parse(value), value => value.id);
+  const state = await readOnlyAssetRecord(this.root, namespace, id, value => stateSchema.parse(value), value => value.id);
   if (!state) return undefined;
   assertIntent(state.intent);
   if (state.id !== state.intent.operation_id) throw Error("asset_publication_identity_conflict");
@@ -70,7 +76,7 @@ export class FileAssetPublicationStore implements AssetPublicationStore {
  }
  async loadByTask(taskId: string) {
   const id = taskIndexId(taskId);
-  const index = await readCreationContextEvidence(this.root, namespace, id, value => taskIndexSchema.parse(value), value => value.id);
+  const index = await readOnlyAssetRecord(this.root, namespace, id, value => taskIndexSchema.parse(value), value => value.id);
   if (!index) return undefined;
   if (index.id !== id || index.task_id !== taskId) throw Error("asset_publication_task_conflict");
   const state = await this.load(index.operation_id);
@@ -83,7 +89,7 @@ export class FileAssetPublicationStore implements AssetPublicationStore {
    const prior = await this.load(intent.operation_id);
    if (prior && canonicalAgentJson(prior.intent) !== canonicalAgentJson(intent)) throw Error("asset_publication_identity_conflict");
    const index = taskIndexSchema.parse({ schema_version: 1, id: taskIndexId(intent.publication_task_id), task_id: intent.publication_task_id, operation_id: intent.operation_id });
-   const existing = await readCreationContextEvidence(this.root, namespace, index.id, value => taskIndexSchema.parse(value), value => value.id);
+   const existing = await readOnlyAssetRecord(this.root, namespace, index.id, value => taskIndexSchema.parse(value), value => value.id);
    if (existing && canonicalAgentJson(existing) !== canonicalAgentJson(index)) throw Error("asset_publication_task_conflict");
    const state = prior ?? stateSchema.parse({ schema_version: 1, id: intent.operation_id, intent });
    if (!prior) await writeAgentRecord(this.root, namespace, state.id, state, undefined, { createOnly: true });
@@ -96,7 +102,7 @@ export class FileAssetPublicationStore implements AssetPublicationStore {
    const state = await this.load(operationId); if (!state) throw Error("asset_publication_intent_missing");
    const record = nativeEvidenceSchema.parse({ schema_version: 1, id: `native_${hash({ operationId, proof: raw })}`, operation_id: operationId, proof: raw });
    assertProof(state.intent, record.proof);
-   const prior = await readCreationContextEvidence(this.root, evidenceNamespace, record.id, value => nativeEvidenceSchema.parse(value), value => value.id);
+   const prior = await readOnlyAssetRecord(this.root, evidenceNamespace, record.id, value => nativeEvidenceSchema.parse(value), value => value.id);
    if (prior && hash(prior) !== hash(record)) throw Error("asset_publication_identity_conflict");
    if (!prior) await writeAgentRecord(this.root, evidenceNamespace, record.id, record, undefined, { createOnly: true });
    return { record_id: record.id, digest: hash(record) };
@@ -105,7 +111,7 @@ export class FileAssetPublicationStore implements AssetPublicationStore {
  private async assertReceipt(intent: AssetPublicationIntentV1, publication: AssetPublicationV1) {
   for (const key of ["operation_id", "publication_task_id", "source_task_id", "source_work", "version", "root_binding", "payload_digest"] as const) if (canonicalAgentJson(publication[key]) !== canonicalAgentJson(intent[key])) throw Error("asset_publication_identity_conflict");
   const ref = publication.receipt.retained_evidence;
-  const evidence = await readCreationContextEvidence(this.root, evidenceNamespace, ref.record_id, value => nativeEvidenceSchema.parse(value), value => value.id);
+  const evidence = await readOnlyAssetRecord(this.root, evidenceNamespace, ref.record_id, value => nativeEvidenceSchema.parse(value), value => value.id);
   if (!evidence || evidence.operation_id !== intent.operation_id || hash(evidence) !== ref.digest) throw Error("asset_publication_evidence_missing");
   assertProof(intent, evidence.proof);
   if (publication.receipt.native_manifest_digest !== intent.payload_digest) throw Error("asset_publication_native_mismatch");
@@ -116,6 +122,7 @@ export class FileAssetPublicationStore implements AssetPublicationStore {
    const prior = await this.load(operationId); if (!prior) throw Error("asset_publication_intent_missing");
    await this.assertReceipt(prior.intent, publication);
    await new FileAssetReferenceStore(this.root).addEdges([publication.source_task_id, publication.publication_task_id].map(taskId => ({ id: `ref_${hash({ operationId, taskId }).slice(0,40)}`, from: { kind: "publication" as const, id: operationId, scope: publication.version.scope, task_id: taskId }, to: publication.version, relation: "publication" as const })));
+   if(prior.intent.manifest.derived_from)await new FileAssetReferenceStore(this.root).addEdges([{id:`ref_${hash({operationId,relation:"derived"}).slice(0,40)}`,from:{kind:"derived-version",id:operationId,scope:publication.version.scope},to:prior.intent.manifest.derived_from,relation:"derived"}]);
    if (prior.receipt) { if (canonicalAgentJson(prior.receipt) !== canonicalAgentJson(publication)) throw Error("asset_publication_identity_conflict"); return prior.receipt; }
    await writeAgentRecord(this.root, namespace, operationId, stateSchema.parse({ ...prior, receipt: publication })); return publication;
   });

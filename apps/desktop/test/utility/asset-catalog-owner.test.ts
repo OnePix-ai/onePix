@@ -53,3 +53,15 @@ it("bounds record enumeration before parsing publication bodies",async()=>{
  await expect(listAgentRecords(t.root,"asset-publications-v1",parse,()=>"unused",undefined,undefined,1)).rejects.toThrow("record_list_limit");
  expect(parse).not.toHaveBeenCalled();
 });
+
+it("only offers current selected revisions and checks exact head atomically before edits",async()=>{
+ const t=await publishedAssetFixture(),store=new FileAssetCatalogStore(t.root);
+ await store.select(t.publication,t.fixture.manifest,0,signal);
+ const manifest={...t.fixture.manifest,asset:{...t.fixture.manifest.asset,revision:2}},publication={...t.publication,operation_id:"edited",version:{...manifest.asset,digest:assetFixtureHash(manifest)}};
+ await store.select(publication,manifest,1,signal,t.publication.version);
+ const owner=new AssetCatalogOwner({store,scopes:async()=>[{kind:"global"}],publication:async version=>version.revision===1?t.publication:publication,status:async()=>({status:"available"}),assessment:async()=>"unassessed"});
+ expect((await new AssetCatalogService(owner).query({schema_version:1,limit:50,cursor:null,required_views:[]},signal)).items.map(item=>item.version.revision)).toEqual([2]);
+ const stale={...manifest,asset:{...manifest.asset,revision:3}},stalePublication={...publication,operation_id:"stale",version:{...stale.asset,digest:assetFixtureHash(stale)}};
+ await expect(store.select(stalePublication,stale,2,signal,t.publication.version)).rejects.toThrow("asset_catalog_head_conflict");
+ expect((await store.list({kind:"global"})).entries.find(entry=>entry.selected)?.version).toEqual(publication.version);
+});

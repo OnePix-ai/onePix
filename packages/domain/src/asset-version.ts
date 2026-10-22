@@ -50,6 +50,8 @@ const evidenceSchema = z.object({
   trust: z.enum(["local-verified", "imported-claim"]),
 }).strict();
 
+export const assetLibraryMetadataSchema = z.object({description:z.string().max(4096).optional(),tags:z.array(z.string().min(1).max(64)).max(32).optional()}).strict();
+
 /** Identity omits its digest: the version ref hashes this complete, immutable manifest. */
 export const assetVersionManifestSchema = z.object({
   schema_version: z.literal(1), asset: assetIdentitySchema, name: z.string().min(1).max(256),
@@ -59,6 +61,7 @@ export const assetVersionManifestSchema = z.object({
   ]),
   entries: z.array(assetEntrySchema).min(1).max(128), evidence: z.array(evidenceSchema).max(128),
   derived_from: assetVersionRefSchema.optional(),
+  metadata: assetLibraryMetadataSchema.optional(),
 }).strict().superRefine((manifest, ctx) => {
   const fail = (message: string) => ctx.addIssue({ code: "custom", message });
   const entries = new Map(manifest.entries.map(entry => [entry.id, entry]));

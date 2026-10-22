@@ -18,3 +18,15 @@ it("promotes only the selected asset closure under a new global identity without
  expect(new TextDecoder().decode(fixture.bytes.definition)).toBe(original);
  expect(source.asset.scope.kind).toBe("project");
 });
+
+it("edits a selected identity into the next immutable revision and updates subject names", async () => {
+ const fixture = assetAdoptionFixture({kind:"global"});
+ const version = {...fixture.manifest.asset,digest:assetFixtureHash(fixture.manifest)};
+ const result = await compileAssetScopeTransform({source:fixture.manifest,source_version:version,target_scope:version.scope,target_asset_id:version.asset_id,revision:version.revision+1,name:"Renamed cup",metadata:{description:"A ceramic cup",tags:["cup"]},definition_bytes:new Map([["definition",fixture.bytes.definition]])});
+ expect(result.manifest.asset.revision).toBe(version.revision+1);
+ expect(result.manifest.name).toBe("Renamed cup");
+ expect(result.manifest.metadata).toEqual({description:"A ceramic cup",tags:["cup"]});
+ expect(JSON.parse(new TextDecoder().decode(result.definition_overrides.get("definition"))).name).toBe("Renamed cup");
+ expect(result.manifest.derived_from).toEqual(version);
+ expect(fixture.manifest.name).toBe("Cup");
+});

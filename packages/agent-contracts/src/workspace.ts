@@ -1,4 +1,4 @@
-import {assetCatalogQuerySchema,assetVersionRefSchema,assetRootBindingSchema,resourceScopeSchema, nativeFileIdentitySchema } from "@onepix/domain";
+import {assetLibraryMetadataSchema,assetCatalogQuerySchema,assetVersionRefSchema,assetRootBindingSchema,resourceScopeSchema, nativeFileIdentitySchema } from "@onepix/domain";
 import { z } from "zod";
 import { resourceRefSchema, taskIdSchema, taskSessionIdSchema } from "@onepix/domain";
 
@@ -140,12 +140,16 @@ export type WorkspaceOutputOwnerRefV1 = z.infer<typeof workspaceOutputOwnerRefSc
 export const assetWorkspaceCommandSchema=z.discriminatedUnion("operation",[
  z.object({schema_version:z.literal(1),operation:z.literal("query"),query:assetCatalogQuerySchema}).strict(),
  z.object({schema_version:z.literal(1),operation:z.literal("adopt"),version:assetVersionRefSchema}).strict(),
- z.object({schema_version:z.literal(1),operation:z.literal("archive"),version:assetVersionRefSchema}).strict(),
+ z.object({schema_version:z.literal(1),operation:z.literal("archive"),version:assetVersionRefSchema,expected_lifecycle_revision:z.number().int().safe().nonnegative()}).strict(),
  z.object({schema_version:z.literal(1),operation:z.literal("rebind"),version:assetVersionRefSchema,expected_revision:z.number().int().safe().nonnegative()}).strict(),
  z.object({schema_version:z.literal(1),operation:z.literal("export"),version:assetVersionRefSchema}).strict(),
  z.object({schema_version:z.literal(1),operation:z.literal("import"),asset_id:assetVersionRefSchema.shape.asset_id,transfer:resourceRefSchema,entries:z.array(z.object({entry_id:assetVersionRefSchema.shape.asset_id,resource:resourceRefSchema}).strict()).min(1).max(128)}).strict(),
  z.object({schema_version:z.literal(1),operation:z.literal("register"),asset_id:assetVersionRefSchema.shape.asset_id,name:z.string().min(1).max(256),resource:resourceRefSchema}).strict(),
  z.object({schema_version:z.literal(1),operation:z.literal("promote"),version:assetVersionRefSchema,asset_id:assetVersionRefSchema.shape.asset_id}).strict(),
+ z.object({schema_version:z.literal(1),operation:z.literal("copy"),version:assetVersionRefSchema,asset_id:assetVersionRefSchema.shape.asset_id,name:z.string().min(1).max(256).optional()}).strict(),
+ z.object({schema_version:z.literal(1),operation:z.literal("edit"),version:assetVersionRefSchema,name:z.string().min(1).max(256).optional(),metadata:assetLibraryMetadataSchema.optional(),replacement:z.object({resource:resourceRefSchema}).strict().optional()}).strict().refine(value=>value.name!==undefined||value.metadata!==undefined||value.replacement!==undefined,"Asset edit requires a change"),
+ z.object({schema_version:z.literal(1),operation:z.literal("restore"),version:assetVersionRefSchema,expected_lifecycle_revision:z.number().int().safe().nonnegative()}).strict(),
+ z.object({schema_version:z.literal(1),operation:z.literal("impact"),version:assetVersionRefSchema}).strict(),
 ]);
 export type AssetWorkspaceCommandV1=z.infer<typeof assetWorkspaceCommandSchema>;
 export const assetWorkspaceAdmissionSchema=z.object({schema_version:z.literal(1),task_session_id:taskSessionIdSchema,task_id:taskIdSchema,action_id:z.string().min(1).max(128).regex(/^[a-zA-Z0-9_-]+$/u),action_digest:digest,request_digest:digest,work:z.object({id:z.string().min(1).max(128),revision:z.number().int().safe().nonnegative(),digest}).strict(),target_scope:resourceScopeSchema,target_root:assetRootBindingSchema,source_scopes:z.array(resourceScopeSchema).max(32),source_root:assetRootBindingSchema.optional(),owner_digest:digest,grant_revision:z.number().int().safe().nonnegative()}).strict();

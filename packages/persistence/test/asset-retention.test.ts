@@ -54,3 +54,27 @@ it("history protection serializes new reference registration across the deletion
  release(); await protectedOperation; await registration;
  expect((await test.references.forTask(test.fixture.request.target_task_id))[0]?.id).toBe("racing_ref");
 });
+
+it("atomically retains lifecycle receipts so a retried archive cannot undo a later restore", async()=>{
+ const t=await publishedAssetFixture(),version=t.publication.version,admit=async()=>undefined;
+ const first=await t.references.transitionLifecycle(version,{operation_id:"archive_one",request_digest:"a".repeat(64),expected_revision:0,archived:true},admit);
+ expect(first).toEqual({before:{revision:0,archived:false},after:{revision:1,archived:true}});
+ await t.references.transitionLifecycle(version,{operation_id:"restore_one",request_digest:"b".repeat(64),expected_revision:1,archived:false},admit);
+ const {FileAssetReferenceStore}=await import("../src/asset-reference-store.js"),reopened=new FileAssetReferenceStore(t.root);
+ expect(await reopened.transitionLifecycle(version,{operation_id:"archive_one",request_digest:"a".repeat(64),expected_revision:0,archived:true},admit)).toEqual(first);
+ expect(await reopened.lifecycleReceipt(version,"archive_one","a".repeat(64))).toEqual(first);
+ expect(await reopened.lifecycle(version)).toMatchObject({revision:2,archived:false});
+ await expect(reopened.transitionLifecycle(version,{operation_id:"already_restored",request_digest:"f".repeat(64),expected_revision:2,archived:false},admit)).rejects.toThrow("asset_lifecycle_state_conflict");
+ await expect(reopened.transitionLifecycle(version,{operation_id:"archive_stale",request_digest:"c".repeat(64),expected_revision:0,archived:true},admit)).rejects.toThrow("asset_lifecycle_revision_conflict");
+ await expect(reopened.transitionLifecycle(version,{operation_id:"archive_one",request_digest:"d".repeat(64),expected_revision:2,archived:true},admit)).rejects.toThrow("asset_lifecycle_operation_conflict");
+ await expect(reopened.transitionLifecycle(version,{operation_id:"revoked",request_digest:"e".repeat(64),expected_revision:2,archived:true},async()=>{throw Error("revoked");})).rejects.toThrow("revoked");
+ expect(await reopened.lifecycle(version)).toMatchObject({revision:2,archived:false});
+});
+
+it("redacts foreign reference details in impact inspection without changing lifecycle",async()=>{
+ const t=await publishedAssetFixture(),version=t.publication.version;
+ await t.references.addEdges([{id:"hidden_reference",from:{kind:"work",id:"secret_work",scope:{kind:"project",project_id:`project_${"z".repeat(26)}`}},to:version,relation:"selected"}]);
+ const lifecycle=new AssetLifecycleService({references:t.references,authorize:async()=>undefined,visibleScope:scope=>scope.kind==="global"});
+ expect(await lifecycle.deletionImpact(version)).toEqual([{kind:"restricted"}]);
+ expect(await t.references.lifecycle(version)).toEqual({revision:0,archived:false});
+});

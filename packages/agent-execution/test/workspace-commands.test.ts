@@ -339,8 +339,18 @@ describe("Agent workspace command boundary", () => {
 
 it("registers bounded asset commands separately from single-root generic workspace copies",()=>{
  const commands=createHostAssetCommandDefinitions({execute:async()=>({schema_version:1}),lookup:async()=>undefined});
- expect(commands.map(command=>command.id)).toEqual(["assets.query","assets.adopt","assets.archive","assets.rebind","assets.export","assets.import","assets.register","assets.promote"]);
+ expect(commands.map(command=>command.id)).toEqual(["assets.query","assets.adopt","assets.archive","assets.rebind","assets.export","assets.import","assets.register","assets.promote","assets.copy","assets.edit","assets.restore","assets.impact"]);
  const query=commands[0]!;expect(query.inputSchema.safeParse({schema_version:1,operation:"query",query:{schema_version:1,limit:51}}).success).toBe(false);
  expect(query.inputSchema.safeParse({schema_version:1,operation:"query",query:{schema_version:1},root_path:"/other-project"}).success).toBe(false);
- expect(commands[1]!.idempotency).toBe("keyed");for(const command of commands.slice(1))expect(command.sideEffect).toBe("local-write");
+ expect(commands[1]!.idempotency).toBe("keyed");for(const command of commands.slice(1).filter(command=>command.id!=="assets.impact"))expect(command.sideEffect).toBe("local-write");
+ expect(commands.find(command=>command.id==="assets.impact")?.sideEffect).toBe("local-read");
+ const edit=commands.find(command=>command.id==="assets.edit")!;expect(edit.inputSchema.safeParse({schema_version:1,operation:"edit",version:{scope:{kind:"global"},asset_id:"cup",revision:1,digest:"a".repeat(64)},root_path:"/tmp"}).success).toBe(false);
+});
+
+it("admits bounded exact current-task replacement media references without native paths",()=>{
+ const edit=createHostAssetCommandDefinitions({execute:async()=>({}),lookup:async()=>undefined}).find(command=>command.id==="assets.edit")!;
+ const ref={schema_version:1,id:"res_"+"a".repeat(26),task_id:"task_"+"a".repeat(26),digest:"a".repeat(64)};
+ const base={schema_version:1,operation:"edit",version:{scope:{kind:"global"},asset_id:"logo",revision:1,digest:"a".repeat(64)}};
+ expect(edit.inputSchema.safeParse({...base,replacement:{resource:ref}}).success).toBe(true);
+ expect(edit.inputSchema.safeParse({...base,replacement:{resource:ref,path:"/tmp/media.png"}}).success).toBe(false);
 });

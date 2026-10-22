@@ -5,6 +5,7 @@ export class AssetCatalogOwner implements AssetCatalogDependencies {
  scopes:AssetCatalogDependencies["scopes"]=(...args)=>this.options.scopes(...args);
  list(scope:ResourceScope){return this.options.store.list(scope);}
  async inspect(entry:AssetCatalogEntryV1,signal:AbortSignal){
+  if(!entry.selected)return undefined;
   let publication:AssetPublicationV1;try{publication=await this.options.publication(entry.version);}catch(error){if(error instanceof Error&&(error.message==="asset_publication_missing"||error.message==="missing_publication"||error.message==="asset_source_scope_denied"))return undefined;throw error;}
   if(canonicalCreationValue(publication.version)!==canonicalCreationValue(entry.version)||publication.operation_id!==entry.publication_operation_id||await this.options.archived?.(entry.version))return undefined;
   const {status}=await this.options.status(entry.version,signal),assessment=await this.options.assessment(entry.version,signal);
