@@ -23,15 +23,23 @@ it("publishes every typed pipeline kind and its required input while keeping uns
   const branches = schema.oneOf as { properties: { kind: { const: string }; input: Record<string, unknown> }; required: string[]; additionalProperties: boolean }[];
   expect(branches.map(branch => branch.properties.kind.const)).toEqual([
     "standard", "asset-based", "digital-human", "image-to-video", "action-transfer", "audio-transcription", "batch",
+    "asset-preparation", "short-drama", "series-production",
   ]);
   for (const branch of branches) {
     expect(branch.required).toEqual(expect.arrayContaining(["kind", "input"]));
     expect(branch.additionalProperties).toBe(false);
     expect(Object.keys(branch.properties.input).length).toBeGreaterThan(0);
   }
-  expect(branches[0]!.properties.input).toMatchObject({ oneOf: expect.arrayContaining([
+  const standardInputs = branches[0]!.properties.input.oneOf as Record<string, unknown>[];
+  const resolvedInputs = standardInputs.map(input => {
+    if (typeof input.$ref !== "string") return input;
+    expect(input.$ref).toMatch(/^#\/\$defs\//u);
+    return input.$ref.slice(2).split("/").reduce<unknown>((node, segment) =>
+      (node as Record<string, unknown>)[segment.replaceAll("~1", "/").replaceAll("~0", "~")], schema);
+  });
+  expect(resolvedInputs).toEqual(expect.arrayContaining([
     expect.objectContaining({ required: expect.arrayContaining(["text", "template", "visual", "speech", "mode"]) }),
-  ]) });
+  ]));
   let reads = 0;
   const unsafe = Object.defineProperty({}, "kind", { enumerable: true, get() { reads++; return "standard"; } });
   expect(() => registry.validateInput({ id: "pipeline.execute", version: "1.0.0" }, unsafe)).toThrow();

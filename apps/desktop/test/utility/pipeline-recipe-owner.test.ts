@@ -1,9 +1,42 @@
-import { templateBundleRefSchema } from "@onepix/domain";
+import { artifactRefSchema, templateBundleRefSchema } from "@onepix/domain";
+import { deriveProductionDocument } from "@onepix/application";
+import { buildAuthoredWork, type AuthoredWorkFacts } from "@onepix/pipelines";
+import { creationSceneText } from "../../src/utility/media/creation-scene-policy.js";
 import { resolve } from "node:path";
 import { expect, it } from "vitest";
 import { ImmutableTemplateBundleLoader, ImmutableTemplateCatalog } from "@onepix/resources/node";
 import * as recipes from "../../src/utility/composition/pipeline-recipe-owner.js";
 const bundle = templateBundleRefSchema.parse({ id: "onepix.1080x1920.video-default", version: "1.0.0", digest: "8d1fceaeacc456fe69592d2e11341c95c02e455ca58eabc9049e1d4dd1a12bfc" });
+it("uses verified empty recipe text to suppress visible titles and captions while preserving work metadata and caption locks", async () => {
+  const resolver = new recipes.PipelineRecipeOwner(new ImmutableTemplateBundleLoader(resolve("resources")));
+  const signal = new AbortController().signal;
+  const directory = await resolver.describe(new ImmutableTemplateCatalog(resolve("resources")), signal);
+  const selected = directory.find(row => row.parameters.title?.type === "string" && row.parameters.text?.type === "string");
+  expect(selected).toBeDefined();
+  if (!selected) throw Error("The exact verified caption recipe is required");
+  const empty = await resolver.prepare({ recipe: { bundle: selected.bundle, parameters: { title: "", text: "" } } }, signal);
+  await resolver.verify(empty[0]!.recipe, signal);
+  const omitted = await resolver.prepare({ recipe: { bundle: selected.bundle, parameters: {} } }, signal);
+  const artifact = artifactRefSchema.parse({ schema_version: 1, id: `art_${"a".repeat(26)}`, kind: "video", task_id: "task_recipe_no_text", digest: "a".repeat(64) });
+  const facts: AuthoredWorkFacts = {
+    taskId: artifact.task_id, title: "Preserve this metadata title", objective: "Pure media", plan: {
+      narration: false, output: { schema_version: 1, width: 1280, height: 720, fps: { numerator: 30, denominator: 1 }, duration_frames: 150, duration_tolerance_frames: 0 },
+      shots: [{ id: "shot", visual_kind: "video", duration_frames: 150 }],
+    },
+    frames: [{ index: 0, narration: "Generated storyboard prose", visual: { artifact }, graphicCaption: true }], sources: [{ artifact }], bgm: { mode: "none", music: null, volume: 0 }, inventory: [],
+  };
+  const fallback = buildAuthoredWork({ ...facts, recipes: omitted });
+  expect(creationSceneText(fallback, fallback.shots[0]!)).toEqual({ title: "Preserve this metadata title", caption: "Generated storyboard prose", roles: ["title", "caption"] });
+  const original = structuredClone(fallback);
+  delete original.shots[0]!.caption;
+  delete original.shots[0]!.recipe;
+  original.shots[0]!.locked.caption = true;
+  const result = deriveProductionDocument(original, buildAuthoredWork({ ...facts, recipes: empty }), "phase_no_text");
+  expect(result.brief.title).toBe("Preserve this metadata title");
+  expect(result.shots[0]).toMatchObject({ locked: { caption: true } });
+  expect(result.shots[0]!.caption).toBeUndefined();
+  expect(creationSceneText(result, result.shots[0]!)).toEqual({ title: null, caption: null, roles: [] });
+});
 it("binds a supported caption recipe to exact packaged content and explicit title/text", async () => {
   const resolver = new recipes.PipelineRecipeOwner(new ImmutableTemplateBundleLoader(resolve("resources")));
   const result = await resolver.prepare({ recipe: { bundle, parameters: { title: "我的标题", text: "真实字幕", brand: "onePix" } } }, new AbortController().signal);

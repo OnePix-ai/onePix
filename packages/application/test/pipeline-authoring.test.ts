@@ -4,6 +4,18 @@ import { resourceRefSchema, templateBundleRefSchema } from "@onepix/domain";
 const template = templateBundleRefSchema.parse({ id: "onepix.1080x1920.image-default", version: "1.0.0", digest: "a".repeat(64) });
 const selection = { provider_id: "provider", profile_id: `provider_profile_${"a".repeat(26)}`, model_id: "model" };
 const draft = { schema_version: 2, mode: "fixed", text: "第一镜头\n第二镜头", text_selection: selection, speech: { mode: "direct", selection }, visual: selection };
+it("keeps canonical style alternatives exclusive while allowing omitted style authoring to inherit", () => {
+  const style = { kind: "style", id: "style_demo", scope: { kind: "global" }, revision: 2, digest: "a".repeat(64) };
+  const style_selection = { schema_version: 1, preset: style, components: { art: null, brand: null, camera: null, layout: null } };
+  const authoring = { schema_version: 1, narration: false, visual_kind: "video" };
+  for (const value of [authoring, { ...authoring, style }, { ...authoring, style_selection }]) {
+    expect(pipelineAuthoringSchema.parse(value)).toEqual(value);
+  }
+  const invalid = pipelineAuthoringSchema.safeParse({ ...authoring, style, style_selection });
+  expect(invalid.success).toBe(false);
+  if (invalid.success) throw Error("Identical references still cannot supply two canonical style alternatives");
+  expect(invalid.error.issues).toMatchObject([{ code: "custom", path: ["style_selection"] }]);
+});
 it("keeps automatic and explicit image templates separate from optional recipes", () => {
   const automatic = createStandardInput(draft, { defaultTemplate: template });
   expect(automatic.authoring).toMatchObject({ schema_version: 1, narration: true, visual_kind: "image" });

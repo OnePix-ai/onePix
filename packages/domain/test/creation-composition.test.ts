@@ -17,6 +17,32 @@ function sound(): domain.VideoCreationDocumentV2 {
 }
 
 describe("creation composition authoring", () => {
+  it.each(["native_video", "still", "image_pan_zoom"] as const)("locates a draft %s strategy without selected media without accepting fabricated completion", kind => {
+    const base = creationFixture();
+    const draft = { ...base, artifacts: [], timeline: { clips: [] }, resource_bindings: [], shots: [
+      { id: "private_rejected_shot", intent: "Rabbit jumps", duration_frames: 90, candidates: [], locked: { visual: false, duration: false, caption: false },
+        visual_requirement: { motion: "required", description: "A clear continuous jump" } },
+    ] };
+    expect(videoCreationDocumentSchema.safeParse(draft).success).toBe(true);
+    const invalid = { ...draft, shots: [{ ...draft.shots[0], visual_motion: kind === "image_pan_zoom" ? motion : { kind } }] };
+    const result = videoCreationDocumentSchema.safeParse(invalid);
+    expect(result.success).toBe(false);
+    if (result.success) throw Error("An unbound visual strategy must remain invalid");
+    expect(result.error.issues).toMatchObject([{ code: "custom", path: ["shots", 0, "visual_motion"], params: { constraint: "visual_motion_requires_selected_visual" } }]);
+  });
+  it.each([
+    ["visual_motion_media_kind_mismatch", { visual_motion: { kind: "native_video" } }, "visual_motion"],
+    ["required_motion_requires_moving_strategy", { visual_motion: { kind: "still" } }, "visual_motion"],
+    ["image_pan_zoom_requires_two_frames", { duration_frames: 1 }, "duration_frames"],
+    ["caption_timing_requires_caption_within_shot", { caption: undefined }, "caption_timing"],
+  ])("retains the selected-media safety constraint %s with a precise field", (constraint, change, field) => {
+    const work = authored();
+    Object.assign(work.shots[0]!, change);
+    const result = videoCreationDocumentSchema.safeParse(work);
+    expect(result.success).toBe(false);
+    if (result.success) throw Error("Invalid completed media must remain invalid");
+    expect(result.error.issues).toContainEqual(expect.objectContaining({ path: ["shots", 0, field], params: { constraint } }));
+  });
   it("accepts required image motion and retains one caption authority", () => {
     const parsed = videoCreationDocumentSchema.parse(authored());
     expect(parsed.shots[0]).toMatchObject({ visual_motion: motion, caption: "你好，世界！ <&> 🎬", caption_timing: { start_frame: 10, duration_frames: 170 } });

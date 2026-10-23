@@ -172,7 +172,7 @@ export {
 } from "./creation-composition.js";
 export {
   creationSourceLinkViewSchema, type CreationSourceLinkView,
-  creationDocumentSchema, creationContinuitySchema, creationShotContinuitySchema, type CreationContinuityV1,
+  creationDocumentSchema, creationDocumentConstraintSchema, creationContinuitySchema, creationShotContinuitySchema, type CreationContinuityV1,
   creationShotRecipeSchema,
   creationAudioTrackSchema,
   type CreationAudioTrack,

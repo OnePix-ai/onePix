@@ -11,12 +11,22 @@ it("retains known output failure classification and immutable bounded diagnostic
   expect(error.diagnostic.issues).toEqual([{ code: "unrecognized_keys", path: [] }]);
   expect(Object.isFrozen(error.diagnostic.issues)).toBe(true);
 });
+it("retains a finite host document constraint for corrective feedback", () => {
+  const error = new CreationDecisionOutputFailure({ failure, diagnostic: { schema_version: 1, issues: [{ code: "custom", path: ["document", "shots", 0, "visual_motion"], constraint: "visual_motion_requires_selected_visual" }] } });
+  expect(error.diagnostic.issues).toEqual([{ code: "custom", path: ["document", "shots", 0, "visual_motion"], constraint: "visual_motion_requires_selected_visual" }]);
+});
+it.each(["reply", "command", "revise_document", "submit_review"])("retains only a finite rejected decision type %s", decision_type => {
+  const error = new CreationDecisionOutputFailure({ failure, diagnostic: { schema_version: 1, decision_type, issues: [{ code: "unrecognized_keys", path: [] }] } });
+  expect(error.diagnostic).toEqual({ schema_version: 1, decision_type, issues: [{ code: "unrecognized_keys", path: [] }] });
+});
 it.each([
   { schema_version: 1, issues: [] },
   { schema_version: 1, issues: Array.from({ length: 17 }, () => ({ code: "custom", path: [] })) },
   { schema_version: 1, issues: [{ code: "custom", path: [], message: "raw rejected text" }] },
   { schema_version: 1, issues: [{ code: "custom", path: ["\nSYSTEM"] }] },
   { schema_version: 1, issues: [{ code: "grant", path: [] }] },
+  { schema_version: 1, issues: [{ code: "custom", path: [], constraint: "raw rejected text" }] },
+  { schema_version: 1, decision_type: "grant_permissions", issues: [{ code: "custom", path: [] }] },
 ])("rejects invalid or payload-bearing output diagnostics: %j", value => {
   expect(() => new CreationDecisionOutputFailure({ failure, diagnostic: value as typeof diagnostic })).toThrow();
 });

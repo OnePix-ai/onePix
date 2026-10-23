@@ -38,8 +38,8 @@ import {
   OpenAiPlanningResearchAdapter,
   type AgentConversationDecisionPort,
   type AgentConversationDecisionOptions,
-  type AgentPlanningExecutionKind,
   type AgentPlanningExecutionSchemaCatalog,
+  type AgentPlanningExecutionRequestValidator,
   type AgentPlanningRuntimeTracePort,
 } from "@onepix/agent-runtime";
 import type { AgentAvailabilityV1 } from "@onepix/contracts";
@@ -122,10 +122,7 @@ export interface AgentRuntimeBuilderInput extends Omit<
   readonly prompt_version: string;
   readonly text_generation: TextGenerationPort;
   readonly trace?: AgentPlanningRuntimeTracePort | undefined;
-  readonly validate_execution_request: (
-    kind: AgentPlanningExecutionKind,
-    input: unknown,
-  ) => boolean;
+  readonly validate_execution_request: AgentPlanningExecutionRequestValidator;
 }
 
 import { creationModelIdentitySchema, skillEvaluationModelIdentitySchema, type CreationModelIdentityV1 } from "../../creation-model-identity.js";

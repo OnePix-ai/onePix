@@ -5732,18 +5732,6 @@ h4 {
 .material-workbench .render-style-toolbar > label { flex: 0 1 120px; }
 .material-workbench .render-style-toolbar > label:first-child { flex: 1 1 180px; }
 
-.provider-capability-control {
-  border-top: 1px solid var(--color-border);
-  padding-top: 12px;
-}
-.provider-capability-control > button { justify-self: start; }
-.provider-capability-control > small,
-.provider-capability-control > [role="status"] {
-  color: var(--color-text-muted);
-  font-size: 12px;
-  overflow-wrap: anywhere;
-}
-
 .resource-activity-card { display: grid; gap: 8px; margin-block: 8px; }
 .resource-activity-heading, .resource-activity-status, .resource-activity-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; }
 .resource-activity-heading { justify-content: space-between; }
@@ -5758,5 +5746,3 @@ h4 {
   font: inherit; margin-inline-start: 0.6em; padding: 0; text-decoration: underline;
 }
 .planning-verification__retry:disabled { cursor: default; opacity: 0.5; }
-.provider-planning-diagnostics { grid-column: 1 / -1; min-width: 0; }
-.provider-planning-diagnostics > summary { color: var(--color-text-muted); cursor: pointer; }

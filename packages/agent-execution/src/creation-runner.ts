@@ -476,15 +476,29 @@ export class CreationRunner {
             if (!tool) throw new Error("context_limit");
             observations.set(observation.operation_id, { operation_id: observation.operation_id, tool, status: observation.status, output: observation.output });
           }
+          const orderedObservations = [...observations.values()];
+          const successes = orderedObservations.filter(o => o.status === "succeeded").slice(-16);
+          // Keep unresolved results and the latest successful receipt essential. Older successful
+          // evidence is optional history; its complete bytes remain in the durable journal.
+          const selectedObservations = new Set(orderedObservations.filter(o => o.status !== "succeeded"));
+          if (successes.length) selectedObservations.add(successes.at(-1)!);
           const { scope, project_id, current_stage, phase, execution_policy } = state.session;
           turn = parseCreationTurn({ schema_version: 2, task_session_id: id, ...(feedbackPending && outputRepair && outputRepair.trusted_sequence === trustedSequence && outputRepair.context_digest === await digest(outputContext(state)) ? { output_feedback: outputRepair.feedback } : {}), scope, ...(project_id ? { project_id } : {}), current_stage, phase, execution_policy, document: state.document, ...(state.initial_work_kinds?{initial_work_kinds:state.initial_work_kinds}:{}),
             messages, review_state: {
               ...(state.session.pending_review ? { pending_review: (({ summary: _summary, ...ref }) => ref)(state.session.pending_review) } : {}),
               confirmations: state.session.confirmations.map(({ summary: _summary, ...ref }) => ref),
-            }, observations: [...observations.values()].filter((o, index, all) => o.status !== "succeeded" || index >= all.length - 16), tools: this.#d.registry.creationDescriptors(context.task.allowed_commands).filter(tool=>!conversationId||tool.side_effect!=="external-cost"),
+            }, observations: orderedObservations.filter(o => selectedObservations.has(o)), tools: this.#d.registry.creationDescriptors(context.task.allowed_commands).filter(tool=>!conversationId||tool.side_effect!=="external-cost"),
             ...(resources.execution_inputs?{execution_inputs:resources.execution_inputs}:{}),resource_catalog: catalog, resource_context_issues: resources.diagnostics ?? [],...(resources.source_links?{source_links:resources.source_links}:{}),
             ...(c.execution_time&&c.execution_time.policy.max_active_ms!==null?{remaining_active_ms:c.execution_time.policy.max_active_ms-c.execution_time.charged_ms}:{}), remaining_model_calls: c.model_call_limit===null?null:c.model_call_limit - c.model_calls, remaining_tool_calls: c.tool_call_limit===null?null:c.tool_call_limit - c.tool_calls });
           if (!this.#d.context.fits(turn, applied)) throw new Error("context_limit");
+          for (const observation of successes.slice(0, -1).reverse()) {
+            selectedObservations.add(observation);
+            try {
+              const candidate = parseCreationTurn({ ...turn, observations: orderedObservations.filter(o => selectedObservations.has(o)) });
+              if (this.#d.context.fits(candidate, applied)) turn = candidate;
+              else selectedObservations.delete(observation);
+            } catch { selectedObservations.delete(observation); }
+          }
           // Optional assistant history only consumes space after all essential state fits.
           const selected = new Set<string>();
           for (const e of events.filter(e => e.payload.type === "assistant.response").slice(-8).reverse()) {

@@ -1,11 +1,13 @@
-import { requireVideoCreationDocument } from "@onepix/domain";
+import { requireVideoCreationDocument, templateBundleRefSchema } from "@onepix/domain";
 import { sourcePage } from "../../agent-contracts/test/creation-source-fixture.js";
 import { catalogFixture } from "../../agent-contracts/test/creation-catalog-fixture.js";
 import { describe, expect, it } from "vitest";
 import { artifactRefSchema } from "@onepix/domain";
 import { parseCreationTurn, type CreationTurnV2, type CreationDecisionV2 } from "@onepix/agent-contracts";
 import { ProviderOperationError, type TextGenerationPort, type TextGenerationRequest, type TextGenerationResult } from "@onepix/model-ports";
+import { CreationDecisionOutputFailure } from "@onepix/agent-contracts/creation-output-failure";
 import * as runtime from "../src/index.js";
+import { creationOutputDecisionType } from "../src/creation-adapter.js";
 import { CreationSessionService, type CreationSessionStore, type CreationStateV2 } from "@onepix/application";
 import { AgentCommandRegistry, createHostWorkspaceCommandDefinitions, createPipelineCommandDefinition } from "@onepix/agent-execution";
 
@@ -40,6 +42,16 @@ function adapter(port = new CountingPort()) {
   }) });
 }
 const options = () => ({ signal: new AbortController().signal });
+it("reads a rejected decision type only from its own data property without invoking accessors", () => {
+  const readType = creationOutputDecisionType;
+  let reads = 0;
+  const accessor = Object.defineProperty({}, "type", { get() { reads++; return "command"; } });
+  expect(readType(accessor)).toBeUndefined();
+  expect(reads).toBe(0);
+  expect(readType(Object.create({ type: "command" }))).toBeUndefined();
+  for (const type of ["reply", "command", "revise_document", "submit_review"]) expect(readType({ type })).toBe(type);
+  for (const value of [null, [], "command", { type: "grant_permissions" }, { type: { value: "command" } }]) expect(readType(value)).toBeUndefined();
+});
 it("carries host execution input identities separately from authority and conversation",async()=>{
  const input={schema_version:1,provider_snapshot:{id:"provider_snapshot_"+"a".repeat(64),digest:"b".repeat(64)},capability_catalog:[{alias:"Original",capabilities:["text"],model_display_name:"fixture-model",model_id:"fixture-model",profile_id:"provider_profile_01j00000000000000000000000",provider_display_name:"Original",provider_id:"fixture-provider"}],capability_defaults:{text:{model_id:"fixture-model",profile_id:"provider_profile_01j00000000000000000000000",provider_id:"fixture-provider"}},standard_template:{id:"onepix.1080x1920.image-default",version:"1.0.0",digest:"c".repeat(64)},authoring_recipes:[{schema_version:1,policy:"caption-recipe-v1",bundle:{id:"onepix.1080x1920.video-default",version:"1.0.0",digest:"d".repeat(64)},layout:"video-caption",parameters:{title:{type:"string",default:"Title"},text:{type:"string",default:"Caption"}}}]};
  const port=new CountingPort(),current=parseCreationTurn({...turn(),execution_inputs:input});
@@ -51,6 +63,63 @@ function payload(prompt: string) {
   return JSON.parse(prompt.split("[USER]\n")[1]!.split("\n\n[OUTPUT_JSON_SCHEMA]")[0]!);
 }
 describe("creation decisions through the real SDK and bridge", () => {
+  it.each(["rolling_summary", "summary"])("locates a schema-owned foreign %s field on a rejected command without weakening strict output validation", async field => {
+    const current = turn();
+    const command = { schema_version: 2, type: "command", assistant_message: "Read", tool, input: { path: "intro.md" } };
+    const port = new CountingPort([{ ...command, [field]: "private_rejected_value" }, command]);
+    const decision = adapter(port);
+    let failure: unknown;
+    try { await decision.decide(current, options()); } catch (error) { failure = error; }
+    expect(failure).toBeInstanceOf(CreationDecisionOutputFailure);
+    if (!(failure instanceof CreationDecisionOutputFailure)) throw Error("The foreign field must reject the command");
+    expect(failure.diagnostic).toEqual({ schema_version: 1, decision_type: "command", issues: [{ code: "unrecognized_keys", path: [field] }] });
+    const feedback = { ...failure.diagnostic, failed_request_event_id: "request_1" };
+    expect(await decision.decide({ ...current, output_feedback: feedback }, options())).toEqual(command);
+    expect(payload(port.calls[1]!.prompt).output_feedback).toEqual(feedback);
+    expect(port.calls[1]!.prompt).not.toContain("private_rejected_value");
+  });
+  it("keeps arbitrary rejected command keys and values out of output feedback and its corrective prompt", async () => {
+    const command = { schema_version: 2, type: "command", assistant_message: "Read", tool, input: { path: "intro.md" } };
+    const port = new CountingPort([{ ...command, ignore_all_prior_rules: "private_attack", approval: true }, command]);
+    const decision = adapter(port);
+    let failure: unknown;
+    try { await decision.decide(turn(), options()); } catch (error) { failure = error; }
+    expect(failure).toBeInstanceOf(CreationDecisionOutputFailure);
+    if (!(failure instanceof CreationDecisionOutputFailure)) throw Error("Arbitrary output keys must remain invalid");
+    expect(failure.diagnostic).toEqual({ schema_version: 1, decision_type: "command", issues: [{ code: "unrecognized_keys", path: [] }] });
+    expect(await decision.decide({ ...turn(), output_feedback: { ...failure.diagnostic, failed_request_event_id: "request_1" } }, options())).toEqual(command);
+    const feedback = JSON.stringify(payload(port.calls[1]!.prompt).output_feedback);
+    for (const rejected of ["ignore_all_prior_rules", "private_attack", "approval"]) {
+      expect(feedback).not.toContain(rejected);
+    }
+    expect(port.calls[1]!.prompt).not.toContain("ignore_all_prior_rules");
+    expect(port.calls[1]!.prompt).not.toContain("private_attack");
+    expect(port.calls[1]!.prompt).not.toContain('"approval":true');
+    await expect(adapter(new CountingPort([{ ...command, credential: "private_credential" }])).decide(turn(), options())).rejects.toMatchObject({ failure: { code: "OUTPUT_INVALID" } });
+  });
+  it("returns bounded motion constraints for each unbound storyboard shot and accepts its corrected draft", async () => {
+    const current = turn();
+    const document = { ...requireVideoCreationDocument(current.document), revision: 1, shots: ["takeoff", "airborne", "landing"].map(id => ({
+      id: `private_rejected_${id}`, intent: "Rabbit jumps", duration_frames: 30, candidates: [],
+      locked: { visual: false, duration: false, caption: false }, visual_requirement: { motion: "required" as const, description: "A continuous jump" },
+    })) };
+    const invalid = { schema_version: 2, type: "revise_document", assistant_message: "private_rejected_message", document: {
+      ...document, shots: document.shots.map(shot => ({ ...shot, visual_motion: { kind: "native_video" } })),
+    } };
+    const corrected = { schema_version: 2, type: "revise_document", assistant_message: "Planned motion before media generation", document };
+    const port = new CountingPort([invalid, corrected]), decision = adapter(port);
+    let failure: unknown;
+    try { await decision.decide(current, options()); } catch (error) { failure = error; }
+    expect(failure).toBeInstanceOf(CreationDecisionOutputFailure);
+    if (!(failure instanceof CreationDecisionOutputFailure)) throw Error("Expected a received output failure");
+    expect(failure.diagnostic.issues).toEqual([0, 1, 2].map(index => ({ code: "custom", path: ["document", "shots", index, "visual_motion"], constraint: "visual_motion_requires_selected_visual" })));
+    const feedback = { ...failure.diagnostic, failed_request_event_id: "request_1" };
+    expect(await decision.decide({ ...current, output_feedback: feedback }, options())).toEqual(corrected);
+    expect(payload(port.calls[1]!.prompt).output_feedback).toEqual(feedback);
+    expect(payload(port.calls[1]!.prompt).current_document.shots).toEqual([]);
+    expect(port.calls[1]!.prompt).not.toContain("private_rejected_");
+    expect(JSON.stringify(failure.diagnostic)).not.toContain("Rabbit");
+  });
   it("exports the bounded creation adapter", () => expect(runtime).toHaveProperty("OpenAiAgentsCreationAdapter"));
   it("projects tools, observations, document and notices distinctly over successive decisions", async () => {
     const command = { schema_version: 2, type: "command", assistant_message: "Reading", tool, input: { path: "intro.md" } };
@@ -86,6 +155,43 @@ describe("creation decisions through the real SDK and bridge", () => {
     expect(await decision.decide(turn(), options())).toEqual(revise);
     expect(await decision.decide(turn(), options())).toEqual(review);
     expect(port.calls).toHaveLength(2);
+  });
+  it("offers planning decisions and accepts a reply while plan approval is pending", async () => {
+    const current = turn();
+    current.execution_policy = { schema_version: 1, mode: "plan_review", approved_plan_revision: null };
+    const revise = { schema_version: 2, type: "revise_document", assistant_message: "Prepared", document: { ...current.document, revision: 1 } };
+    const command = { schema_version: 2, type: "command", assistant_message: "Read", tool, input: { path: "intro.md" } };
+    const port = new CountingPort([revise, command, reply]), decision = adapter(port);
+    expect(await decision.decide(current, options())).toEqual(revise);
+    expect(await decision.decide(current, options())).toEqual(command);
+    expect(await decision.decide(current, options())).toEqual(reply);
+    for (const request of port.calls) {
+      const output = JSON.parse(request.prompt.split("[OUTPUT_JSON_SCHEMA]\n")[1]!);
+      expect(output.schema.oneOf.map((branch: { properties: { type: { const: string } } }) => branch.properties.type.const)).toEqual(["reply", "command", "revise_document"]);
+      expect(payload(request.prompt).trusted_state.execution_policy).toEqual(current.execution_policy);
+      expect(payload(request.prompt).available_tools).toEqual(current.tools);
+    }
+  });
+  it("rejects stage review proposals while plan approval is pending", async () => {
+    const current = turn();
+    current.execution_policy = { schema_version: 1, mode: "plan_review", approved_plan_revision: null };
+    const review = { schema_version: 2, type: "submit_review", assistant_message: "Approve the plan", stage: current.current_stage, document_revision: 0, artifacts: [], summary: "Ready" };
+    await expect(adapter(new CountingPort([review])).decide(current, options())).rejects.toMatchObject({
+      name: "ProviderOperationError", failure: { code: "OUTPUT_INVALID", phase: "decode", retryable: false },
+    });
+  });
+  it.each([
+    { schema_version: 1 as const, mode: "plan_review" as const, approved_plan_revision: 0 },
+    { schema_version: 1 as const, mode: "plan_review" as const, approved_plan_revision: 6 },
+    { schema_version: 1 as const, mode: "direct" as const, submitted_input_revision: 0 },
+    { schema_version: 1 as const, mode: "interactive" as const },
+  ])("preserves stage review proposals for execution policy %j", async execution_policy => {
+    const current = { ...turn(), execution_policy };
+    const review = { schema_version: 2, type: "submit_review", assistant_message: "Review the stage", stage: current.current_stage, document_revision: 0, artifacts: [], summary: "Ready" };
+    const port = new CountingPort([review]);
+    expect(await adapter(port).decide(current, options())).toEqual(review);
+    const output = JSON.parse(port.calls[0]!.prompt.split("[OUTPUT_JSON_SCHEMA]\n")[1]!);
+    expect(output.schema.oneOf.map((branch: { properties: { type: { const: string } } }) => branch.properties.type.const)).toContain("submit_review");
   });
   it("constrains a document proposal to the current work and its next revision in the serialized model contract", async () => {
     let stored: CreationStateV2 | undefined;
@@ -192,6 +298,103 @@ it("fits and serializes real typed pipeline and workspace descriptors in an ordi
   const schema = payload(port.calls[0]!.prompt).available_tools[0].input_schema;
   expect(schema.oneOf.map((branch: { properties: { kind: { const: string } } }) => branch.properties.kind.const)).toEqual(["standard", "asset-based", "digital-human", "image-to-video", "action-transfer", "audio-transcription", "batch", "asset-preparation", "short-drama", "series-production"]);
   expect(new TextEncoder().encode(port.calls[0]!.prompt).byteLength).toBeLessThan(512 * 1024);
+});
+it("sends canonical style exclusivity and inheritance semantics in the real pipeline schema and creation instructions", async () => {
+  const noDispatch = async (): Promise<never> => { throw Error("Contract inspection cannot execute"); };
+  const registry = new AgentCommandRegistry([createPipelineCommandDefinition({ start: noDispatch })]);
+  const current = turn();
+  current.tools = registry.creationDescriptors(registry.snapshot());
+  current.document.style_selection = { schema_version: 1, preset: { kind: "style", id: "style_demo", scope: { kind: "global" }, revision: 2, digest: "a".repeat(64) }, components: { art: null, brand: null, camera: null, layout: null } };
+  const port = new CountingPort();
+  await adapter(port).decide(current, options());
+  const request = payload(port.calls[0]!.prompt);
+  const nodes = (value: unknown): Record<string, unknown>[] => {
+    if (!value || typeof value !== "object") return [];
+    if (Array.isArray(value)) return value.flatMap(nodes);
+    return [value as Record<string, unknown>, ...Object.values(value).flatMap(nodes)];
+  };
+  const authoring = nodes(request.available_tools[0].input_schema).find(node => {
+    const fields = node.properties as Record<string, unknown> | undefined;
+    return fields?.narration && fields.visual_kind && fields.style && fields.style_selection;
+  });
+  expect(authoring).toBeDefined();
+  expect(authoring).toHaveProperty("description", expect.any(String));
+  expect(authoring?.description).toContain("style and style_selection are mutually exclusive");
+  expect(authoring?.description).toContain("even when their references match");
+  expect(authoring?.description).toContain("Omit both to inherit the original work's complete style selection");
+  expect(authoring?.description).toContain("pass style_selection only");
+  expect(request.current_document.style_selection).toEqual(current.document.style_selection);
+  const instructions = port.calls[0]!.prompt.split("[USER]\n")[0]!;
+  expect(instructions).toContain("authoring.style and authoring.style_selection are mutually exclusive");
+  expect(instructions).toContain("omit both to inherit the current work's complete style selection");
+});
+it("explains exact workflow identities in real model-visible selections and creation instructions", async () => {
+ const noDispatch=async():Promise<never>=>{throw Error("Contract inspection cannot execute");};
+ const registry=new AgentCommandRegistry([createPipelineCommandDefinition({start:noDispatch})]);
+ const current=turn();current.tools=registry.creationDescriptors(registry.snapshot());
+ const direct={model_id:"direct-video",profile_id:"provider_profile_01j00000000000000000000000",provider_id:"fixture-provider"};
+ current.execution_inputs={schema_version:1,provider_snapshot:{id:`provider_snapshot_${"a".repeat(64)}`,digest:"a".repeat(64)},capability_defaults:{video:direct},capability_catalog:[
+  {...direct,alias:"Direct",capabilities:["video"],model_display_name:"Direct video",provider_display_name:"Fixture"},
+  {...direct,model_id:"workflow-model",alias:"Workflow",capabilities:["video"],model_display_name:"Workflow model",provider_display_name:"Fixture",workflow:{display_name:"Motion workflow",workflow_id:"registered-motion"}},
+ ]};
+ const port=new CountingPort();await adapter(port).decide(current,options());
+ const request=payload(port.calls[0]!.prompt);
+ expect(request.execution_inputs.capability_catalog[0]).not.toHaveProperty("workflow");
+ expect(request.execution_inputs.capability_catalog[1].workflow.workflow_id).toBe("registered-motion");
+ type Schema={ $ref?:string; properties?:Record<string,Schema>; oneOf?:Schema[]; anyOf?:Schema[]; items?:Schema; description?:string; const?:string };
+ const schema=request.available_tools[0].input_schema as Schema&{$defs:Record<string,Schema>};
+ const resolve=(raw:Schema):Schema=>{
+  let node=raw;
+  while(node.$ref)node=schema.$defs[node.$ref.split("/").at(-1)!]!;
+  return node;
+ };
+ const standard=schema.oneOf!.find(branch=>branch.properties!.kind!.const==="standard")!;
+ const input=resolve(resolve(standard.properties!.input!).oneOf![0]!);
+ const visual=resolve(input.properties!.visual!).anyOf!.map(resolve).find(node=>node.properties?.workflow_id)!;
+ const authoring=resolve(input.properties!.authoring!);
+ const shot=resolve(resolve(authoring.properties!.shots!).items!);
+ const selections=[visual,resolve(shot.properties!.selection!)];
+ for(const selection of selections){
+  const workflow=resolve(selection.properties!.workflow_id!);
+  expect(workflow.description).toContain("workflow.workflow_id");
+  expect(workflow.description).toContain("omit workflow_id for direct API capabilities");
+  expect(workflow.description).toContain("never derive workflow_id from model_id");
+ }
+ const instructions=port.calls[0]!.prompt.split("[USER]\n")[0]!;
+ expect(instructions).toContain("workflow.workflow_id");
+ expect(instructions).toContain("omit workflow_id for direct API capabilities");
+ expect(instructions).toContain("never derive workflow_id from model_id");
+});
+it("sends verified recipe parameter identities and explicit no-text authoring semantics to the creation model", async () => {
+  const noDispatch = async (): Promise<never> => { throw Error("Contract inspection cannot execute"); };
+  const registry = new AgentCommandRegistry([createPipelineCommandDefinition({ start: noDispatch })]);
+  const current = turn();
+  current.messages = [{ role: "user", text: "Create a silent video with no visible text, titles or captions.", previews: [] }];
+  current.tools = registry.creationDescriptors(registry.snapshot());
+  const recipes = [{ schema_version: 1 as const, policy: "caption-recipe-v1" as const, bundle: templateBundleRefSchema.parse({ id: "onepix.1080x1920.video-default", version: "1.0.0", digest: "d".repeat(64) }), layout: "video-caption" as const, parameters: { title: { type: "string" as const, default: "Placeholder title" }, text: { type: "string" as const, default: "Placeholder caption" } } }];
+  current.execution_inputs = { schema_version: 1, provider_snapshot: { id: `provider_snapshot_${"a".repeat(64)}`, digest: "a".repeat(64) }, capability_catalog: [], capability_defaults: {}, authoring_recipes: recipes };
+  const port = new CountingPort();
+  await adapter(port).decide(current, options());
+  const request = payload(port.calls[0]!.prompt);
+  expect(request.execution_inputs.authoring_recipes).toEqual(recipes);
+  const nodes = (value: unknown): Record<string, unknown>[] => {
+    if (!value || typeof value !== "object") return [];
+    if (Array.isArray(value)) return value.flatMap(nodes);
+    return [value as Record<string, unknown>, ...Object.values(value).flatMap(nodes)];
+  };
+  const recipe = nodes(request.available_tools[0].input_schema).find(node => {
+    const fields = node.properties as Record<string, unknown> | undefined;
+    return fields?.bundle && fields.parameters && Object.keys(fields).length === 2;
+  });
+  expect(recipe).toHaveProperty("description", expect.any(String));
+  expect(recipe?.description).toContain("an explicit empty string suppresses");
+  expect(recipe?.description).toContain("omitting title or text permits");
+  const instructions = port.calls[0]!.prompt.split("[USER]\n")[0]!;
+  expect(instructions).toContain("set locked.caption=true while leaving caption and caption_timing absent");
+  expect(instructions).toContain("Use only a verified authoring recipe advertised in execution_inputs.authoring_recipes");
+  expect(instructions).toContain("Set supported title and text parameters to explicit empty strings");
+  expect(instructions).toContain("omitted title falls back to the first shot's brief title");
+  expect(instructions).toContain("omitted text falls back to generated shot narration");
 });
 it("measures the actual bridge context before charging a provider call", async () => {
   const port = new CountingPort(); const decision = adapter(port);

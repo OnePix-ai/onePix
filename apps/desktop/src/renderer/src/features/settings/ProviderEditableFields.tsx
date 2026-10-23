@@ -1,8 +1,11 @@
+import { useId } from "react";
+
 import { useI18n } from "../../localization/LocaleProvider.js";
-import type {
-  ProviderFieldValue,
-  ProviderFieldValues,
-  RendererProviderTemplate,
+import {
+  providerFieldsValid,
+  type ProviderFieldValue,
+  type ProviderFieldValues,
+  type RendererProviderTemplate,
 } from "./provider-form-state.js";
 
 interface ProviderEditableFieldsProps {
@@ -17,6 +20,7 @@ export function ProviderEditableFields({
   values,
 }: ProviderEditableFieldsProps): React.JSX.Element {
   const { t } = useI18n();
+  const fieldId = useId();
   const fieldLabel = (name: string): string => {
     switch (name) {
       case "origin":
@@ -87,10 +91,27 @@ export function ProviderEditableFields({
             </label>
           );
         }
+        const invalidInteger = field.kind === "integer" && !providerFieldsValid(
+          { ...template, editable_fields: [field] },
+          values,
+        );
+        const labelId = `${fieldId}-${field.name}-label`;
+        const errorId = `${fieldId}-${field.name}-error`;
+        const integerError = !invalidInteger || field.kind !== "integer" ? undefined
+          : field.minimum !== undefined && field.maximum !== undefined
+          ? t("providers.error.integerRange", { minimum: field.minimum, maximum: field.maximum })
+          : field.minimum !== undefined
+          ? t("providers.error.integerMinimum", { minimum: field.minimum })
+          : field.maximum !== undefined
+          ? t("providers.error.integerMaximum", { maximum: field.maximum })
+          : t("providers.error.integer");
         return (
           <label className="field-label" key={field.name}>
-            <span>{fieldLabel(field.name)}</span>
+            <span id={labelId}>{fieldLabel(field.name)}</span>
             <input
+              aria-describedby={invalidInteger ? errorId : undefined}
+              aria-invalid={invalidInteger || undefined}
+              aria-labelledby={labelId}
               autoComplete={field.kind === "origin" ? "url" : "off"}
               max={field.kind === "integer" ? field.maximum : undefined}
               maxLength={field.kind === "single-line" ? field.maximum : undefined}
@@ -101,6 +122,9 @@ export function ProviderEditableFields({
               type={field.kind === "integer" ? "number" : field.kind === "origin" ? "url" : "text"}
               value={typeof value === "string" ? value : ""}
             />
+            {integerError === undefined ? null : (
+              <small className="error-text" id={errorId} role="alert">{integerError}</small>
+            )}
           </label>
         );
       })}

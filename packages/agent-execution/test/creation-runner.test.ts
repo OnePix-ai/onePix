@@ -118,6 +118,36 @@ it("stops at essential context limitation without dropping user intent or chargi
   expect((await s.run()).reason).toBe("context_limit"); expect(s.turns).toHaveLength(0);
   expect((await s.journal.readHead(id))!.continuation!.model_calls).toBe(0);
 });
+it("keeps recent research evidence within the actual context budget and retains full journal results", async () => {
+  const command: CreationDecisionV2 = { schema_version: 2, type: "command", assistant_message: "Research", tool, input: { query: "film" } };
+  const s = await setup([{ ...command, input: { query: "" } }, ...[0, 1, 2].map<CreationDecisionV2>(index => ({ ...command, input: { query: `film ${index}` } })), reply()]);
+  let resultNumber = 0;
+  s.dependencies.registry = new AgentCommandRegistry([{ ...tool, approval: "never", description: "Research evidence", idempotency: "safe", sideEffect: "local-read",
+    inputSchema: z.object({ query: z.string().min(2) }).strict(), outputSchema: z.object({ evidence: z.string() }),
+    execute: async () => ({ evidence: `Result ${++resultNumber}: ` + "verified research ".repeat(1000) }),
+  }]);
+  // The host measures the prompt; older successful evidence must not make a short task unrecoverable.
+  const runner = new runnerModule.CreationRunner({ ...s.dependencies, context: {
+    fits: turn => new TextEncoder().encode(JSON.stringify(turn.observations)).byteLength <= 37_000,
+  } });
+  expect(await runner.run({ task_session_id: id, continuation_id: "bounded_research", model_call_limit: 10, tool_call_limit: 10, signal: new AbortController().signal })).toMatchObject({ status: "yielded", reason: "reply" });
+  const finalTurn = s.turns.at(-1)!;
+  expect(finalTurn.observations).toHaveLength(3);
+  expect(finalTurn.observations[0]).toMatchObject({ status: "failed" });
+  expect(finalTurn.observations.filter(o => o.status === "succeeded").map(o => (o.output as { evidence: string }).evidence.slice(0, 8))).toEqual(["Result 2", "Result 3"]);
+  expect(finalTurn.messages.find(m => m.role === "user")?.text).toBe("Research and prepare a film; keep the chosen visuals");
+  const events = (await s.journal.page(id, { limit: 100 })).items;
+  expect(events.filter(e => e.payload.type === "action.observation")).toHaveLength(4);
+  expect((await s.journal.readHead(id))!.continuation!.model_calls).toBe(5);
+});
+it("blocks before another model call when the latest successful result cannot fit", async () => {
+  const s = await setup([{ schema_version: 2, type: "command", assistant_message: "Research", tool, input: { query: "film" } }, reply()]);
+  const runner = new runnerModule.CreationRunner({ ...s.dependencies, context: { fits: turn => turn.observations.length === 0 } });
+  expect(await runner.run({ task_session_id: id, continuation_id: "latest_result_limit", model_call_limit: 10, tool_call_limit: 10, signal: new AbortController().signal })).toMatchObject({ status: "blocked", reason: "context_limit" });
+  expect(s.turns).toHaveLength(1);
+  expect(s.counts().reads).toBe(1);
+  expect((await s.journal.readHead(id))!.continuation!.model_calls).toBe(1);
+});
 it("rejects exhausted tool budget without side effects", async () => {
   const s = await setup([{ schema_version: 2, type: "command", assistant_message: "go", tool, input: { query: "film" } }]);
   expect((await s.run("run_1", 2, 0)).reason).toBe("tool_budget"); expect(s.counts().reads).toBe(0);
@@ -643,7 +673,7 @@ it("corrects one received invalid creation decision through the real SDK and bud
   expect(events.filter(e => e.payload.type === "model.request")).toHaveLength(2);
   expect(events.filter(e => e.payload.type === "model.retry")).toHaveLength(1);
   expect(events.filter(e => e.payload.type === "assistant.response")).toHaveLength(1);
-  expect(s.turns[1]).toHaveProperty("output_feedback", { schema_version: 1, failed_request_event_id: events.find(e => e.payload.type === "model.request")!.event_id, issues: [{ code: "unrecognized_keys", path: [] }] });
+  expect(s.turns[1]).toHaveProperty("output_feedback", { schema_version: 1, decision_type: "reply", failed_request_event_id: events.find(e => e.payload.type === "model.request")!.event_id, issues: [{ code: "unrecognized_keys", path: [] }] });
   expect(s.turns[1]!.messages).toEqual(s.turns[0]!.messages);
   const envelope = JSON.parse(s.requests[1]!.prompt.split("[USER]\n")[1]!.split("\n\n[OUTPUT_JSON_SCHEMA]")[0]!);
   expect(envelope.output_feedback).toEqual((s.turns[1] as CreationTurnV2 & { output_feedback: unknown }).output_feedback);
@@ -665,7 +695,7 @@ it("bounds received creation output correction across restart and new continuati
   expect(s.requests).toHaveLength(5);
   const events = (await s.journal.page(id, { limit: 100 })).items;
   expect(events.filter(e => e.payload.type === "model.retry")).toHaveLength(2);
-  expect(events.filter(e => e.payload.type === "model.failure").at(-1)!.payload).toMatchObject({ output_validation: { issues: [{ code: "unrecognized_keys", path: [] }] } });
+  expect(events.filter(e => e.payload.type === "model.failure").at(-1)!.payload).toMatchObject({ output_validation: { decision_type: "reply", issues: [{ code: "unrecognized_keys", path: [] }] } });
 });
 it.each(["continuation", "parent", "active-time"])("stops received creation output correction at the %s budget before another provider call", async budget => {
   let ticks = 0;
@@ -736,6 +766,19 @@ it("clears creation output feedback after a corrected decision before continuing
   expect((await s.run()).reason).toBe("reply");
   expect(s.requests).toHaveLength(3); expect(s.turns[1]).toHaveProperty("output_feedback");
   expect(s.turns[2]).not.toHaveProperty("output_feedback"); expect(s.counts().reads).toBe(1);
+});
+it("repairs a command with a reply-only field and executes only the corrected command", async () => {
+  const command = { schema_version: 2, type: "command", assistant_message: "Read", tool, input: { query: "film" } };
+  const s = await outputRecovery([{ ...command, rolling_summary: "private_rejected_summary" }, command, reply()]);
+  expect(await s.run()).toMatchObject({ status: "yielded", reason: "reply" });
+  expect(s.requests).toHaveLength(3);
+  expect(s.counts()).toEqual({ reads: 1, submits: 0 });
+  expect(s.turns[1]!.output_feedback).toMatchObject({ decision_type: "command", issues: [{ code: "unrecognized_keys", path: ["rolling_summary"] }] });
+  expect(s.turns[2]).not.toHaveProperty("output_feedback");
+  const events = (await s.journal.page(id, { limit: 100 })).items;
+  expect(events.filter(e => e.payload.type === "model.decision" && e.payload.decision.type === "command")).toHaveLength(1);
+  expect(JSON.stringify(events)).not.toContain("private_rejected_summary");
+  expect(s.requests[1]!.prompt).not.toContain("private_rejected_summary");
 });
 it("settles received invalid model time before reserving the ordinary correction call", async () => {
   let ticks = 0;

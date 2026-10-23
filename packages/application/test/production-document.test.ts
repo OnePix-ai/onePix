@@ -40,6 +40,54 @@ it("preserves authored caption text and timing independently of canonical narrat
  original.shots[0]!.caption="";expect(app.deriveProductionDocument(original,generated,"phase_caption_empty").shots[0]!.caption).toBe("");
 });
 
+it.each([
+ { name: "locked missing caption", locked: true, caption: undefined, expected: undefined },
+ { name: "locked caption text", locked: true, caption: "Keep this caption", expected: "Keep this caption" },
+ { name: "locked empty caption", locked: true, caption: "", expected: "" },
+ { name: "unlocked missing caption", locked: false, caption: undefined, expected: "Generated storyboard caption" },
+])("preserves $name when deriving a generated storyboard", ({ locked, caption, expected }) => {
+ const original=creationFixture(),generated=creationFixture();
+ original.shots[0]!.locked.caption=locked;
+ if(caption===undefined)delete original.shots[0]!.caption;
+ else original.shots[0]!.caption=caption;
+ generated.shots[0]!.caption="Generated storyboard caption";
+ const before=structuredClone(original),candidate=structuredClone(generated);
+ const result=app.deriveProductionDocument(original,generated,"phase_caption_lock");
+ expect(result.shots[0]!.caption).toBe(expected);
+ expect(result.shots[0]!.locked.caption).toBe(locked);
+ expect(original).toEqual(before);expect(generated).toEqual(candidate);
+});
+
+it("keeps generated caption timing out of a shot locked without captions", () => {
+ const original=creationFixture(),generated=creationFixture();
+ original.shots[0]!.locked.caption=true;
+ delete original.shots[0]!.caption;
+ delete original.shots[0]!.caption_timing;
+ generated.shots[0]!.caption="Generated storyboard caption";
+ generated.shots[0]!.caption_timing={start_frame:4,duration_frames:20};
+ const result=app.deriveProductionDocument(original,generated,"phase_caption_timing_lock");
+ expect(result.shots[0]!.caption).toBeUndefined();
+ expect(result.shots[0]!.caption_timing).toBeUndefined();
+ expect(result.shots[0]!.locked.caption).toBe(true);
+});
+
+it.each([
+ { name:"unlocked automatic timing",locked:false,timing:{start_frame:4,duration_frames:20},expected:{start_frame:8,duration_frames:12} },
+ { name:"locked authored timing",locked:true,timing:{start_frame:4,duration_frames:20},expected:{start_frame:4,duration_frames:20} },
+ { name:"locked missing timing",locked:true,timing:undefined,expected:undefined },
+])("preserves $name during automatic caption timing", ({locked,timing,expected}) => {
+ const original=creationFixture(),generated=creationFixture();
+ original.shots[0]!.caption="Original caption";
+ original.shots[0]!.locked.caption=locked;
+ if(timing)original.shots[0]!.caption_timing=timing;
+ else delete original.shots[0]!.caption_timing;
+ generated.shots[0]!.caption="Generated caption";
+ generated.shots[0]!.caption_timing={start_frame:8,duration_frames:12};
+ const result=app.deriveProductionDocument(original,generated,"phase_automatic_caption",[],undefined,undefined,[original.shots[0]!.id]);
+ expect(result.shots[0]!.caption_timing).toEqual(expected);
+ expect(result.shots[0]!.locked.caption).toBe(locked);
+});
+
 it("retains original resource pins when preparation adds its global style",()=>{
  const original=creationFixture(),generated=creationFixture();
  original.resource_bindings=[{ref:{kind:"knowledge",id:"original_knowledge",scope:{kind:"global"},revision:2,digest:"a".repeat(64)}}];

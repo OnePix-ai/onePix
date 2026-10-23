@@ -11,7 +11,6 @@ import { useEffect, useRef, useState } from "react";
 import { useI18n } from "../../localization/LocaleProvider.js";
 import { CREDENTIAL_MASK } from "./credential-mask.js";
 import type { MessageKey } from "../../localization/core.js";
-import { ProviderModelCapabilityControl } from "./ProviderModelCapabilityControl.js";
 import { ProviderEditableFields } from "./ProviderEditableFields.js";
 import {
   canonicalProviderAlias,
@@ -444,43 +443,6 @@ export function ProviderProfileCard({
     });
   };
 
-  const verifyPlanning = async (modelId: string): Promise<void> => {
-    if (busy || !profile.enabled || lacksRequiredCredential(profile, credentialConfigured)) return;
-    await run("test", "providers.verifyingPlanning", async (token) => {
-      try {
-        const result = await api.providers.probeModelCapabilities({
-          schema_version: 1,
-          profile_id: profile.profile_id,
-          model_id: modelId,
-          probe_authorization: { max_calls: 1, allow_unknown_cost: true },
-        });
-        if (!mounted.current || !isOperationCurrent(token)) return;
-        if (result.profile_id !== profile.profile_id || result.model_id !== modelId) throw new Error();
-        if (result.observation.state !== "unknown") {
-          const settings = await api.providers.settings();
-          if (!mounted.current || !isOperationCurrent(token)) return;
-          const updated = settings.profiles.find((entry) => entry.profile_id === profile.profile_id);
-          if (updated === undefined) throw new Error();
-          onChanged(updated, token);
-        }
-        setStatus({
-          kind: result.observation.state === "supported" ? "success" : "error",
-          message: result.observation.state === "supported"
-            ? "providers.planningSupported"
-            : result.observation.state === "unsupported"
-              ? "providers.planningUnsupported"
-              : result.observation.reason === "protocol-unavailable"
-                ? "providers.capabilityProtocolUnavailable"
-                : "providers.capabilityInconclusive",
-        });
-      } catch {
-        if (mounted.current && isOperationCurrent(token)) {
-          setStatus({ kind: "error", message: "providers.capabilityProbeFailed" });
-        }
-      }
-    });
-  };
-
   const refreshModels = async (): Promise<void> => {
     if (busy || !modelRefreshSupported || !profile.enabled && !providerDiscoveredCatalog || lacksRequiredCredential(
       profile,
@@ -704,13 +666,6 @@ export function ProviderProfileCard({
                 ))}</ul>}
               </div>
             )}
-            {template?.invocation_scopes.includes("agent-interactive") ? (
-              <ProviderModelCapabilityControl
-                disabled={busy || !profile.enabled || lacksRequiredCredential(profile, credentialConfigured)}
-                models={availableModels.filter(model => model.capabilities.includes("text"))}
-                onVerify={(modelId) => void verifyPlanning(modelId)}
-              />
-            ) : null}
             {hasEditable(template, "integer", "total_timeout_ms") ? null : (
               <label className="field-label">
                 <span>{t("providers.timeout")}</span>

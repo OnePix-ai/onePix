@@ -121,8 +121,18 @@ function refKey(ref: CreationArtifactRevisionRef): string {
   return JSON.stringify([ref.id, ref.revision]);
 }
 
+/** Fixed host validation facts that can be shared without rejected document values. */
+export const creationDocumentConstraintSchema = z.enum([
+  "visual_motion_requires_selected_visual",
+  "visual_motion_media_kind_mismatch",
+  "required_motion_requires_moving_strategy",
+  "image_pan_zoom_requires_two_frames",
+  "caption_timing_requires_caption_within_shot",
+]);
+
 export const videoCreationDocumentSchema = documentShape.superRefine((doc, ctx) => {
-  const issue = (message: string) => ctx.addIssue({ code: "custom", message });
+  const issue = (message: string, path?: (string | number)[], constraint?: z.infer<typeof creationDocumentConstraintSchema>) =>
+    ctx.addIssue({ code: "custom", message, ...(path ? { path } : {}), ...(constraint ? { params: { constraint } } : {}) });
   const unique = (ids: string[], label: string) => {
     if (new Set(ids).size !== ids.length) {
       issue(`Duplicate ${label} identity`);
@@ -187,25 +197,26 @@ export const videoCreationDocumentSchema = documentShape.superRefine((doc, ctx) 
       }
     }
   }
-  for (const shot of doc.shots) {
+  for (const [shotIndex, shot] of doc.shots.entries()) {
     unique(shot.candidates.map(refKey), "candidate");
     if (shot.caption_timing && (shot.caption === undefined ||
         !Number.isSafeInteger(shot.caption_timing.start_frame + shot.caption_timing.duration_frames) ||
         shot.caption_timing.start_frame + shot.caption_timing.duration_frames > shot.duration_frames)) {
-      issue(`Caption timing outside shot or without caption: ${shot.id}`);
+      issue(`Caption timing outside shot or without caption: ${shot.id}`, ["shots", shotIndex, "caption_timing"], "caption_timing_requires_caption_within_shot");
     }
     const motion = shot.visual_motion;
     const kind = shot.selected_visual && artifacts.get(refKey(shot.selected_visual))?.kind;
     if (motion && ((motion.kind === "native_video" && kind !== "video") ||
         ((motion.kind === "still" || motion.kind === "image_pan_zoom") && kind !== "image"))) {
-      issue(`Visual motion method requires matching selected media: ${shot.id}`);
+      issue(`Visual motion method requires matching selected media: ${shot.id}`, ["shots", shotIndex, "visual_motion"],
+        shot.selected_visual ? "visual_motion_media_kind_mismatch" : "visual_motion_requires_selected_visual");
     }
     const movingPan = motion?.kind === "image_pan_zoom" &&
       (motion.from.center_x !== motion.to.center_x || motion.from.center_y !== motion.to.center_y || motion.from.zoom !== motion.to.zoom);
-    if (motion?.kind === "image_pan_zoom" && shot.duration_frames < 2) issue(`Pan/zoom needs at least two frames: ${shot.id}`);
+    if (motion?.kind === "image_pan_zoom" && shot.duration_frames < 2) issue(`Pan/zoom needs at least two frames: ${shot.id}`, ["shots", shotIndex, "duration_frames"], "image_pan_zoom_requires_two_frames");
     if (shot.visual_requirement?.motion === "required" && shot.selected_visual &&
         motion?.kind !== "native_video" && !movingPan) {
-      issue(`Required motion needs an explicit moving strategy: ${shot.id}`);
+      issue(`Required motion needs an explicit moving strategy: ${shot.id}`, ["shots", shotIndex, "visual_motion"], "required_motion_requires_moving_strategy");
     }
     shot.candidates.forEach((ref) => resolve(ref, ["image", "video"]));
     if (shot.selected_visual) {

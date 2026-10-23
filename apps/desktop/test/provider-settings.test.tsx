@@ -698,6 +698,82 @@ describe("ProviderSettings Token Plan Personal", () => {
     expect(credential).toHaveProperty("placeholder", CREDENTIAL_MASK);
   });
 
+  it.each([
+    ["Concurrency", "5", "concurrency", 5],
+    ["First byte timeout ms", "300000", "first_byte_timeout_ms", 300_000],
+    ["Idle timeout ms", "300000", "idle_timeout_ms", 300_000],
+    ["Timeout (ms)", "600000", "total_timeout_ms", 600_000],
+  ] as const)("saves a legal change to only %s without replacing the credential", async (label, value, limit, expected) => {
+    const fixture = harness([TOKEN_PLAN_PROFILE], [TOKEN_PLAN_TEMPLATE]);
+    render(<ProviderSettings api={fixture.api} onWorkflowCatalogChanged={vi.fn()} />);
+    await userEvent.click(await screen.findByRole("button", { name: /^My Token Plan/u }));
+
+    fireEvent.change(screen.getByLabelText(label), { target: { value } });
+    expect(screen.getByRole("button", { name: "Save Provider" })).toHaveProperty("disabled", false);
+    await userEvent.click(screen.getByRole("button", { name: "Save Provider" }));
+    await screen.findByText("Provider saved");
+    expect(fixture.update).toHaveBeenCalledWith(expect.objectContaining({
+      limits: expect.objectContaining({ [limit]: expected }),
+      profile_id: TOKEN_PLAN_PROFILE.profile_id,
+    }));
+    expect(fixture.setCredential).not.toHaveBeenCalled();
+    expect(screen.getByLabelText("API key")).toHaveProperty("placeholder", CREDENTIAL_MASK);
+  });
+
+  it("explains out-of-range saved timeouts and allows saving after they are corrected", async () => {
+    const fixture = harness([TOKEN_PLAN_PROFILE], [TOKEN_PLAN_TEMPLATE]);
+    render(<ProviderSettings api={fixture.api} onWorkflowCatalogChanged={vi.fn()} />);
+    await userEvent.click(await screen.findByRole("button", { name: /^My Token Plan/u }));
+    for (const [label, value] of [
+      ["Concurrency", "5"],
+      ["First byte timeout ms", "300000"],
+      ["Idle timeout ms", "3000000"],
+      ["Timeout (ms)", "3000000"],
+    ]) {
+      fireEvent.change(screen.getByLabelText(label!), { target: { value } });
+    }
+
+    expect(screen.getByRole("button", { name: "Save Provider" })).toHaveProperty("disabled", true);
+    const idle = screen.getByLabelText("Idle timeout ms");
+    const total = screen.getByLabelText("Timeout (ms)");
+    for (const [input, message] of [
+      [idle, "Enter a whole number from 30000 to 300000."],
+      [total, "Enter a whole number from 60000 to 600000."],
+    ] as const) {
+      expect(input.getAttribute("aria-invalid")).toBe("true");
+      const errorId = input.getAttribute("aria-describedby");
+      expect(errorId).not.toBeNull();
+      expect(document.getElementById(errorId!)?.textContent).toBe(message);
+    }
+    expect(fixture.update).not.toHaveBeenCalled();
+    fireEvent.change(idle, { target: { value: "300000" } });
+    fireEvent.change(total, { target: { value: "600000" } });
+    expect(screen.queryAllByRole("alert")).toHaveLength(0);
+    expect(idle.getAttribute("aria-invalid")).toBeNull();
+    expect(total.getAttribute("aria-invalid")).toBeNull();
+    expect(screen.getByRole("button", { name: "Save Provider" })).toHaveProperty("disabled", false);
+    await userEvent.click(screen.getByRole("button", { name: "Save Provider" }));
+    await screen.findByText("Provider saved");
+    expect(fixture.update).toHaveBeenCalledWith(expect.objectContaining({
+      limits: { concurrency: 5, first_byte_timeout_ms: 300_000, idle_timeout_ms: 300_000, total_timeout_ms: 600_000 },
+      profile_id: TOKEN_PLAN_PROFILE.profile_id,
+    }));
+    expect(fixture.setCredential).not.toHaveBeenCalled();
+  });
+
+  it("explains saved timeout bounds in Simplified Chinese", async () => {
+    const fixture = harness([TOKEN_PLAN_PROFILE], [TOKEN_PLAN_TEMPLATE]);
+    render(<LocaleProvider settings={{
+      get: async () => ({ ui_language: "zh-CN" }),
+      update: async (settings) => settings,
+    }}><ProviderSettings api={fixture.api} onWorkflowCatalogChanged={vi.fn()} /></LocaleProvider>);
+    await userEvent.click(await screen.findByRole("button", { name: /^My Token Plan/u }));
+    fireEvent.change(screen.getByLabelText("超时（毫秒）"), { target: { value: "3000000" } });
+    expect(screen.getByRole("alert").textContent).toBe("请输入 60000 到 600000 之间的整数。");
+    expect(screen.getByRole("button", { name: "保存服务商" })).toHaveProperty("disabled", true);
+    expect(fixture.update).not.toHaveBeenCalled();
+  });
+
   it("configures global defaults and Harness settings atomically above providers", async () => {
     const fixture = harness([TOKEN_PLAN_PROFILE], [TOKEN_PLAN_TEMPLATE]);
     render(<ProviderSettings api={fixture.api} onWorkflowCatalogChanged={vi.fn()} />);

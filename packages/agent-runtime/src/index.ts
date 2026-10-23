@@ -31,6 +31,8 @@ export {
   OpenAiAgentsPlanningAdapter,
   type AgentPlanningExecutionKind,
   type AgentPlanningExecutionSchemaCatalog,
+  type AgentPlanningExecutionRequestValidator,
+  type AgentPlanningValidationIssue,
   type AgentPlanningRuntimeTracePort,
   type AgentPlanningRuntimeTraceV1,
   type OpenAiAgentsPlanningAdapterConfig,

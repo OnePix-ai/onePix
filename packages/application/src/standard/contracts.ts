@@ -172,7 +172,7 @@ const standardDraftShape = z.discriminatedUnion("mode", [
 
 export const standardDraftInputSchema = standardDraftShape.superRefine((value, context) => {
   if (value.authoring?.shots?.some(shot => shot.animation !== undefined)) context.addIssue({ code: "custom", path: ["authoring", "shots"], message: "Image animation strategies require the asset-based pipeline" });
-  if (value.authoring?.narration !== false && !value.speech) context.addIssue({ code: "custom", message: "Narration requires an exact speech selection" });
+  if (value.authoring?.narration !== false && !value.speech) context.addIssue({ code: "custom", path: ["authoring", "narration"], message: "Narration requires an exact speech selection" });
 });
 
 const generateInputSchema = z.object({

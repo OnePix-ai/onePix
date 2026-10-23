@@ -2,7 +2,7 @@ import { z } from "zod";
 import { creationArtifactRevisionRefSchema, artifactRefSchema, creationVisualMotionSchema, outputSpecSchema, resourceRefSchema, resourceRevisionRefSchema, templateBundleRefSchema, styleSelectionSchema } from "@onepix/domain";
 import { capabilitySelectionSchema } from "../capability.js";
 import { standardSafeJsonRecordSchema } from "../standard/safety.js";
-export const pipelineShotRecipeSchema = z.object({ bundle: templateBundleRefSchema, parameters: standardSafeJsonRecordSchema }).strict();
+export const pipelineShotRecipeSchema = z.object({ bundle: templateBundleRefSchema, parameters: standardSafeJsonRecordSchema }).strict().describe("Use an exact verified bundle from execution_inputs.authoring_recipes and only its advertised parameters. Where that verified recipe supports title/text strings, an explicit empty string suppresses that visible title/caption; omitting title or text permits brief-title or narration fallback.");
 const sourceAudio = z.object({ gain: z.number().min(0).max(4), locked: z.boolean() }).strict();
 export const pipelineShotAnimationSchema = z.discriminatedUnion("mode", [
   z.object({ mode: z.literal("none") }).strict(),
@@ -38,7 +38,7 @@ export const pipelineAuthoringSchema = z.object({
   if (value.output && effects.some(track => track.clips.some(clip => clip.start_frame + clip.duration_frames > value.output!.duration_frames))) ctx.addIssue({ code: "custom", message: "Effect clip exceeds authored output" });
   if (value.shots && new Set(value.shots.map(shot => shot.id)).size !== value.shots.length) ctx.addIssue({ code: "custom", message: "Shot identities must be stable and unique" });
   if (value.output && value.shots?.every(shot => shot.duration_frames !== undefined) && value.shots.reduce((sum, shot) => sum + shot.duration_frames!, 0) !== value.output.duration_frames) ctx.addIssue({ code: "custom", message: "Authored shot durations must cover the output clock exactly" });
-});
+}).describe("Authoring style and style_selection are mutually exclusive, even when their references match. Omit both to inherit the original work's complete style selection. To specify the complete canonical selection explicitly, pass style_selection only and omit style.");
 export type PipelineAuthoring = z.infer<typeof pipelineAuthoringSchema>;
 export type PipelineAuthoredShot = z.infer<typeof pipelineAuthoredShotSchema>;
 

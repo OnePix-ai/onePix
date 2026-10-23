@@ -12,6 +12,7 @@ import {
   portableJsonSchemaFromZod,
   type AgentPlanningExecutionKind,
   type AgentPlanningExecutionSchemaCatalog,
+  type AgentPlanningValidationIssue,
 } from "@onepix/agent-runtime";
 
 function deepFreeze<T>(value: T, visited = new WeakSet<object>()): T {
@@ -39,24 +40,23 @@ export const desktopAgentPlanningExecutionSchemas = deepFreeze({
 export function validateDesktopAgentPlanningExecutionRequest(
   kind: AgentPlanningExecutionKind,
   input: unknown,
+  reportIssues?: (issues: readonly AgentPlanningValidationIssue[]) => void,
 ): boolean {
-  switch (kind) {
-    case "series-production":return seriesProductionInputSchema.safeParse(input).success;
-    case "short-drama":return shortDramaPipelineInputSchema.safeParse(input).success;
-    case "asset-preparation":return assetPreparationPipelineInputSchema.safeParse(input).success;
-    case "action-transfer":
-      return actionTransferDraftInputSchema.safeParse(input).success;
-    case "asset-based":
-      return assetBasedDraftInputSchema.safeParse(input).success;
-    case "audio-transcription":
-      return audioTranscriptionInputSchema.safeParse(input).success;
-    case "batch":
-      return desktopBatchCreateInputSchema.safeParse(input).success;
-    case "digital-human":
-      return digitalHumanDraftInputSchema.safeParse(input).success;
-    case "image-to-video":
-      return imageToVideoDraftInputSchema.safeParse(input).success;
-    case "standard":
-      return standardDraftInputSchema.safeParse(input).success;
+  const schemas = {
+    "series-production": seriesProductionInputSchema,
+    "short-drama": shortDramaPipelineInputSchema,
+    "asset-preparation": assetPreparationPipelineInputSchema,
+    "action-transfer": actionTransferDraftInputSchema,
+    "asset-based": assetBasedDraftInputSchema,
+    "audio-transcription": audioTranscriptionInputSchema,
+    batch: desktopBatchCreateInputSchema,
+    "digital-human": digitalHumanDraftInputSchema,
+    "image-to-video": imageToVideoDraftInputSchema,
+    standard: standardDraftInputSchema,
+  };
+  const parsed = schemas[kind].safeParse(input);
+  if (!parsed.success) {
+    reportIssues?.(parsed.error.issues.map(({ code, path }) => ({ code, path })));
   }
+  return parsed.success;
 }
