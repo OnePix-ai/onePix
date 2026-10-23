@@ -6,6 +6,7 @@ afterEach(cleanup);
 it("requires an explicit action, shows bound status, and targets the exact selected model",()=>{
  const verify=vi.fn();
  render(<><ProviderModelCapabilityControl disabled={false} models={[{model_id:"future-model",planning_capability:"unknown"},{model_id:"proven-model",planning_capability:"supported"}]} onVerify={verify}/></>);
+ fireEvent.click(screen.getByText("Planning verification diagnostics (optional)"));
  expect(verify).not.toHaveBeenCalled();
  expect(screen.getByText(/one small model call/i)).toBeTruthy();
  expect(screen.getByRole("status").textContent).toBe("Pending verification");
@@ -18,6 +19,7 @@ it("prevents concurrent verification and follows a removed model selection",()=>
  const verify=vi.fn();
  const ui=(disabled:boolean,models:{model_id:string}[])=><><ProviderModelCapabilityControl disabled={disabled} models={models} onVerify={verify}/></>;
  const view=render(ui(true,[{model_id:"old"}]));
+ fireEvent.click(screen.getByText("Planning verification diagnostics (optional)"));
  expect(screen.getByRole("button",{name:"Verify planning capability"}).hasAttribute("disabled")).toBe(true);
  view.rerender(ui(false,[{model_id:"replacement"}]));
  fireEvent.click(screen.getByRole("button",{name:"Verify planning capability"}));
@@ -39,6 +41,7 @@ it("sends one explicitly authorized exact-model request from the existing saved 
  const changed=vi.fn();
  const api={providers:{probeModelCapabilities:probe,settings}} as unknown as Window["onePix"];
  render(<ProviderProfileCard api={api} beginOperation={()=>1} expanded finishOperation={vi.fn()} isOperationCurrent={()=>true} onChanged={changed} onRemoved={vi.fn()} onToggle={vi.fn()} onWorkflowCatalogChanged={vi.fn()} operation={undefined} profile={before} profiles={[before]} template={rendererProviderTemplateSchema.parse(template)}/>);
+ fireEvent.click(screen.getByText("Planning verification diagnostics (optional)"));
  expect(probe).not.toHaveBeenCalled();
  fireEvent.click(screen.getByRole("button",{name:"Verify planning capability"}));
  await vi.waitFor(()=>expect(changed).toHaveBeenCalledExactlyOnceWith(after,1));

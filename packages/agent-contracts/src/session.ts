@@ -146,6 +146,7 @@ export interface AgentCapabilityCatalogEntryV1 {
   readonly image_configuration?:ImageGenerationConstraints|undefined;
   readonly supports_structured_json?: boolean | undefined;
   readonly planning_capability?: "unknown" | "supported" | "unsupported" | undefined;
+  readonly planning_verification_key?: string | undefined;
   readonly alias: string;
   readonly capabilities: readonly AgentCapability[];
   readonly model_display_name: string;
@@ -179,6 +180,7 @@ const agentCapabilityCatalogEntryParsedSchema: z.ZodType<AgentCapabilityCatalogE
   image_configuration:imageGenerationConstraintsSchema.optional(),
   supports_structured_json: z.boolean().optional(),
   planning_capability: z.enum(["unknown", "supported", "unsupported"]).optional(),
+  planning_verification_key: z.string().regex(/^[a-f0-9]{64}$/u).optional(),
   alias: capabilityCatalogDisplayNameSchema,
   capabilities: agentCapabilityListSchema,
   model_display_name: capabilityCatalogDisplayNameSchema,

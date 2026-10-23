@@ -75,6 +75,7 @@ function referencedContextScopes(
 
 interface AgentPlanningWorkspaceProps {
   readonly api: AgentApi;
+  readonly providers?: OnePixApi["providers"] | undefined;
   readonly executionActive?: boolean;
   readonly executionStopping?: boolean;
   readonly initialDraft?: Extract<TaskCreationDraftV1, { readonly kind: "agent" }>;
@@ -100,6 +101,7 @@ interface AgentPlanningWorkspaceProps {
 
 export function AgentPlanningWorkspace({
   api,
+  providers,
   executionActive = false,
   executionStopping = false,
   initialDraft,
@@ -362,6 +364,8 @@ export function AgentPlanningWorkspace({
           {unresolvedSources?<p role="status" className="inline-status">原技能选择已保留，请重新选择知识或技能参考。</p>:null}
           {controller.availability?.available === true ? (
             <AgentModelSettings
+              providers={providers}
+              onPlanningVerified={controller.refreshAvailability}
               availability={controller.availability}
               disabled={busy || executionActive || showReview}
               onChange={setModelOverrides}

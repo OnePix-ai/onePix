@@ -707,7 +707,7 @@ export function ProviderProfileCard({
             {template?.invocation_scopes.includes("agent-interactive") ? (
               <ProviderModelCapabilityControl
                 disabled={busy || !profile.enabled || lacksRequiredCredential(profile, credentialConfigured)}
-                models={availableModels}
+                models={availableModels.filter(model => model.capabilities.includes("text"))}
                 onVerify={(modelId) => void verifyPlanning(modelId)}
               />
             ) : null}

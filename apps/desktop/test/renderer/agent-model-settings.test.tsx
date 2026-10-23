@@ -135,13 +135,13 @@ describe("AgentModelSettings", () => {
     expect(areAgentModelSelectionsValid(availability, undefined)).toBe(false);
     const onChange = vi.fn();
     const view = render(<AgentModelSettings availability={availability} onChange={onChange} />);
-    expect(view.container.querySelector(".agent-model-settings__chips")?.textContent).toContain("Planning · Planning model · Pending verification");
+    expect(view.container.querySelector(".agent-model-settings__chips")?.textContent).toContain("Planning · Planning model");
     await userEvent.click(screen.getByRole("button", { name: "Model settings" }));
     const planning = screen.getByRole("combobox", { name: /^Planning/ });
     expect(planning).toHaveProperty("value", encodeAgentModelSelection(defaultSelection));
-    expect(within(planning).getByRole("option", { name: "Planning model · Pending verification" })).toHaveProperty("disabled", false);
-    expect(planning.getAttribute("aria-invalid")).toBe("true");
-    expect(screen.getByText("Verify this model in Settings → Model providers before planning.")).toBeDefined();
+    expect(within(planning).getByRole("option", { name: "Planning model" })).toHaveProperty("disabled", false);
+    expect(planning.getAttribute("aria-invalid")).toBeNull();
+    expect(screen.getByText(/first planning selection is verified automatically/i)).toBeDefined();
     expect(onChange).not.toHaveBeenCalled();
   });
 
@@ -411,4 +411,18 @@ describe("AgentModelSettings", () => {
 
     expect(onChange).toHaveBeenLastCalledWith(undefined);
   });
+});
+
+it("keeps the failed Automatic candidate visible without automatically probing every other model",async()=>{
+ const entries=["first","second"].map(model_id=>({...catalog[0]!,model_id,model_display_name:model_id,planning_capability:"unknown" as const,supports_structured_json:false}));
+ const availability={available:true as const,capability_catalog:entries,capability_defaults:{}};
+ const proof={schema_version:1 as const,model_id:"first",profile_id:PROFILE_ID,snapshot_id:`provider_snapshot_${"a".repeat(64)}`,observation:{schema_version:1 as const,feature:"json_object" as const,source:"probe" as const,state:"unsupported" as const,reason:"unsupported-response-format" as const,execution_fingerprint:"a".repeat(64),observed_at:"2026-10-23T00:00:00.000Z"}};
+ const probe=vi.fn(async()=>proof),providers={probeModelCapabilities:probe};
+ const view=render(<AgentModelSettings availability={availability} providers={providers} onChange={vi.fn()}/>);
+ await vi.waitFor(()=>expect(probe).toHaveBeenCalledOnce());
+ await vi.waitFor(()=>expect(screen.getByRole("alert").textContent).toMatch(/JSON/));
+ view.rerender(<AgentModelSettings availability={{...availability,capability_catalog:[{...entries[0]!,planning_capability:"unsupported"},entries[1]!]}} providers={providers} onChange={vi.fn()}/>);
+ await new Promise(resolve=>setTimeout(resolve,30));
+ expect(probe).toHaveBeenCalledOnce();
+ expect(screen.getByRole("alert").textContent).toMatch(/JSON/);
 });

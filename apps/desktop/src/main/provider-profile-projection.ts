@@ -1,6 +1,6 @@
 import { rendererProviderProfileSchema, type RendererProviderProfile } from "@onepix/contracts";
 import type { ProviderTemplate, SafeProviderProfileV4 } from "@onepix/model-ports";
-import { resolveModelCapability } from "@onepix/provider-adapters";
+import { resolveModelCapability, modelCapabilityFingerprint } from "@onepix/provider-adapters";
 
 export function sanitizeProviderProfileForRenderer(
   profile: SafeProviderProfileV4,
@@ -39,6 +39,7 @@ export function sanitizeProviderProfileForRenderer(
     models: profile.models.map(model => ({
       ...model,
       planning_capability: resolveModelCapability(profile, model, "json_object"),
+      planning_verification_key: modelCapabilityFingerprint(profile, model),
     })),
     ...(connectionMode === undefined ? {} : { connection_mode: connectionMode }),
     credential_configured: credentialRef !== undefined,

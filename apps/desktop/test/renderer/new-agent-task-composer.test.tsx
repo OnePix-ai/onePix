@@ -33,8 +33,20 @@ describe("NewAgentTaskComposer", () => {
     renderComposer(composerApi({ createAgent }, true, "unknown"), vi.fn());
     await userEvent.type(await screen.findByRole("textbox", { name: "Describe what you want to create" }), "Create a video");
     expect(screen.getByRole("button", { name: "Start" })).toHaveProperty("disabled", true);
-    expect(screen.getByRole("button", { name: "Model settings" }).textContent).toContain("Planning model · Pending verification");
+    expect(screen.getByRole("button", { name: "Model settings" }).textContent).toContain("Planning · Planning model");
     expect(createAgent).not.toHaveBeenCalled();
+  });
+  it("automatically checks an inherited planning model and enables Start after native proof is refreshed",async()=>{
+    const api=composerApi({},true,"unknown"),initial=await api.agent.current();
+    if(!initial.availability.available)throw Error("Expected available fixture");
+    let verified=false;
+    const ready={...initial,availability:{...initial.availability,capability_catalog:initial.availability.capability_catalog.map(entry=>({...entry,planning_capability:"supported" as const,supports_structured_json:true}))}};
+    api.agent.current=vi.fn(async()=>verified?ready:initial);
+    const probe=vi.fn(async()=>{verified=true;return {schema_version:1,model_id:"planning-model",profile_id:profileId,snapshot_id:`provider_snapshot_${"a".repeat(64)}`,observation:{schema_version:1,feature:"json_object",state:"supported",source:"probe",execution_fingerprint:"a".repeat(64),observed_at:"2026-10-23T00:00:00.000Z",reason:"verified-json-object"}};});
+    renderComposer({...api,providers:{probeModelCapabilities:probe} as unknown as OnePixApi["providers"]},vi.fn());
+    await userEvent.type(await screen.findByRole("textbox",{name:"Describe what you want to create"}),"Create a video");
+    await waitFor(()=>expect(screen.getByRole("button",{name:"Start"})).toHaveProperty("disabled",false));
+    expect(probe).toHaveBeenCalledOnce();
   });
   it("opens the original incomplete initialization without treating get as permission to send or generate",async()=>{
     const createAgent=vi.fn(async()=>{throw {code:"internal_error"};});
@@ -258,7 +270,7 @@ describe("NewAgentTaskComposer", () => {
 });
 
 function renderComposer(
-  api: Pick<OnePixApi, "agent" | "taskResources" | "taskSession">,
+  api: Pick<OnePixApi, "agent" | "taskResources" | "taskSession"> & Partial<Pick<OnePixApi,"providers">>,
   onCreated: (id: Parameters<OnePixApi["taskSession"]["get"]>[0]["task_session_id"]) => void,
   contextControls?: React.ReactNode,
   initialStyleRef?: import("@onepix/domain").StyleRevisionRef,

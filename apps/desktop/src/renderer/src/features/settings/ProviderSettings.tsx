@@ -120,6 +120,7 @@ export function ProviderSettings({
         <GlobalModelSettings
           api={api}
           onSaved={setGlobalModelSettings}
+          onProfilesChanged={(updated) => { setProfiles(updated); onWorkflowCatalogChanged(); }}
           profiles={profiles}
           settings={globalModelSettings}
           templates={templates}

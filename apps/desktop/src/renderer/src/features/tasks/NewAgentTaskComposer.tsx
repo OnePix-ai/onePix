@@ -23,7 +23,7 @@ import {
   newTaskSessionOperationId,
 } from "./task-session-identities.js";
 
-type ComposerApi = Pick<OnePixApi, "agent" | "taskResources" | "taskSession"> & Partial<Pick<OnePixApi,"searchConnectors"|"project">>;
+type ComposerApi = Pick<OnePixApi, "agent" | "taskResources" | "taskSession"> & Partial<Pick<OnePixApi,"searchConnectors"|"project"|"providers">>;
 
 interface PendingAttempt {
   readonly composition: TaskAgentCompositionV1;
@@ -207,6 +207,8 @@ export function NewAgentTaskComposer({
         </label>
         {availability === undefined ? null : (
           <AgentModelSettings
+            providers={api.providers}
+            onPlanningVerified={agent.refreshAvailability}
             availability={availability}
             disabled={settingsLocked}
             onChange={setModelOverrides}

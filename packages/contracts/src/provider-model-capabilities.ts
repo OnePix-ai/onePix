@@ -12,6 +12,7 @@ export const providerModelCapabilityProbeRequestV1Schema = z.object({
     allow_unknown_cost: z.literal(true),
     max_calls: z.literal(1),
   }).strict(),
+  reuse_verified: z.literal(true).optional(),
   model_id: modelIdSchema,
   profile_id: providerProfileIdSchema,
   schema_version: z.literal(1),

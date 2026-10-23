@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { z } from "zod";
-import { resolveModelCapability } from "@onepix/provider-adapters";
+import { resolveModelCapability, modelCapabilityFingerprint } from "@onepix/provider-adapters";
 import { verifyProviderConfigSnapshot } from "@onepix/provider-adapters/snapshot";
 import { isModelCapabilityCandidate, textGenerationRequestSchema, type ProviderConfigSnapshot } from "@onepix/model-ports";
 import { canonicalCreationValue, CreationSessionError } from "@onepix/application";
@@ -997,6 +997,7 @@ function capabilityCatalogFromLease(
       alias: profile.alias,
       ...(capabilities.includes("text") ? {
         planning_capability: planningCapability,
+        planning_verification_key: modelCapabilityFingerprint(profile, pinnedModel),
         supports_structured_json: planningCapability === "supported",
       } : {}),
       capabilities,

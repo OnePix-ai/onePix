@@ -725,9 +725,9 @@ describe("ProviderSettings Token Plan Personal", () => {
     const tokenPlanGroup = planning.querySelector('optgroup[label="My Token Plan"]');
     expect(tokenPlanGroup).not.toBeNull();
     const qwen38 = within(tokenPlanGroup as HTMLOptGroupElement).getByRole("option", {
-      name: "qwen3.8-max · Pending verification",
+      name: "qwen3.8-max",
     }) as HTMLOptionElement;
-    expect(qwen38.textContent).toBe("qwen3.8-max · Pending verification");
+    expect(qwen38.textContent).toBe("qwen3.8-max");
     await userEvent.selectOptions(planning, qwen38.value);
     let harnessTools = await screen.findByRole("group", {
       name: "Provider-managed Harness tools",
@@ -819,7 +819,7 @@ describe("ProviderSettings Token Plan Personal", () => {
 
     const planning = await screen.findByLabelText("Agent planning model");
     expect((planning as HTMLSelectElement).selectedOptions[0]?.textContent)
-      .toBe("qwen3.8-max · Pending verification");
+      .toBe("qwen3.8-max");
     expect((screen.getByLabelText("Text model") as HTMLSelectElement)
       .selectedOptions[0]?.textContent).toBe("deepseek-v4-flash-0731");
     const tools = screen.getByRole("group", { name: "Provider-managed Harness tools" });

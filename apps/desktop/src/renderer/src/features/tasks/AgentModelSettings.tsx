@@ -7,8 +7,10 @@ import {
   type AgentExactModelSelectionV1,
   type AgentModelOverrides,
 } from "@onepix/agent-contracts";
+import { usePlanningModelVerification, type PlanningVerificationApi } from "../../hooks/usePlanningModelVerification.js";
+import { PlanningVerificationStatus } from "../settings/PlanningVerificationStatus.js";
 import { ChevronDown, SlidersHorizontal } from "lucide-react";
-import { useId, useState } from "react";
+import { useId, useMemo, useState } from "react";
 
 import { useI18n } from "../../localization/LocaleProvider.js";
 import {
@@ -34,6 +36,8 @@ type AvailableAgent = Extract<AgentAvailabilityV1, { readonly available: true }>
 
 interface AgentModelSettingsProps {
   readonly availability: AvailableAgent;
+  readonly providers?: PlanningVerificationApi | undefined;
+  readonly onPlanningVerified?: (() => void | Promise<void>) | undefined;
   readonly disabled?: boolean;
   readonly modelOverrides?: AgentModelOverrides;
   readonly onChange: (modelOverrides: AgentModelOverrides | undefined) => void;
@@ -91,6 +95,8 @@ export function areAgentModelSelectionsValid(
 
 export function AgentModelSettings({
   availability,
+  providers,
+  onPlanningVerified,
   disabled = false,
   modelOverrides,
   onChange,
@@ -99,6 +105,23 @@ export function AgentModelSettings({
   const [open, setOpen] = useState(false);
   const panelId = useId();
   const chips = modelSelectionChips(availability, modelOverrides, t);
+  const planningSelection = effectivePlanningSelection(availability, modelOverrides);
+  const candidateIdentity = JSON.stringify(availability.capability_catalog
+    .filter(entry => entry.workflow === undefined && entry.capabilities.includes("text"))
+    .map(entry => [entry.provider_id, entry.profile_id, entry.model_id]));
+  const planningIntent = JSON.stringify(planningSelection ?? null);
+  // Keep one Automatic candidate for this selection intent. Failed proof must
+  // stay visible rather than triggering a paid scan through the model catalog.
+  const automaticCandidate = useMemo(() => availability.capability_catalog
+    .filter(entry => entry.workflow === undefined && entry.capabilities.includes("text") && entry.planning_capability !== "unsupported")
+    .sort((a, b) => Number(b.planning_capability === "supported") - Number(a.planning_capability === "supported"))[0],
+  [candidateIdentity, planningIntent]);
+  const selected = planningSelection ?? automaticCandidate;
+  const entry = findAgentModelCatalogEntry(availability.capability_catalog, selected);
+  const verification = usePlanningModelVerification({
+    api: providers, selection: entry?.workflow === undefined && entry?.capabilities.includes("text") ? entry : undefined,
+    capability: entry?.planning_capability, bindingKey: entry?.planning_verification_key, disabled, onVerified: onPlanningVerified,
+  });
 
   return (
     <div className="agent-model-settings collapsible-settings">
@@ -123,6 +146,7 @@ export function AgentModelSettings({
           size={16}
         />
       </button>
+      <PlanningVerificationStatus status={verification.status} onRetry={providers ? verification.retry : undefined} disabled={disabled} />
       <div
         className="agent-model-settings__fields collapsible-settings__panel"
         hidden={!open}
@@ -252,8 +276,8 @@ function AgentModelSelect({
     <label className="field-label">
       <span>{label}</span>
       <select
-        aria-describedby={selectionValid ? undefined : planningPending ? `${errorId} ${hintId}` : errorId}
-        aria-invalid={!selectionValid || undefined}
+        aria-describedby={planningPending ? hintId : selectionValid ? undefined : errorId}
+        aria-invalid={!selectionValid && !planningPending || undefined}
         disabled={disabled}
         onChange={(event) => {
           const automatic = event.currentTarget.value === AUTOMATIC_MODEL_VALUE;
@@ -283,9 +307,9 @@ function AgentModelSelect({
         ))}
       </select>
       {planningPending ? (
-        <span className="quiet-text" id={hintId}>{t("agent.modelSettings.verifyPlanningHint")}</span>
+        <span className="quiet-text" id={hintId}>{t("providers.planningAutoVerifyNotice")}</span>
       ) : null}
-      {!selectionValid ? (
+      {!selectionValid && !planningPending ? (
         <span className="error-text" id={errorId} role="alert">
           {planning && effective === null
             ? t("agent.modelSettings.planningRequired")
@@ -304,7 +328,7 @@ function planningStatusSuffix(
   entry: { readonly planning_capability?: "unknown" | "supported" | "unsupported" | undefined },
   t: ReturnType<typeof useI18n>["t"],
 ): string {
-  if (entry.planning_capability === "supported") return "";
+  if (entry.planning_capability !== "unsupported") return "";
   return ` · ${t(entry.planning_capability === "unsupported"
     ? "agent.modelSettings.planningUnsupported"
     : "agent.modelSettings.pendingVerification")}`;

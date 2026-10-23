@@ -5721,3 +5721,11 @@ h4 {
 .resource-activity-card details > code, .resource-activity-card details > small { display: block; margin-top: 6px; }
 
 .resource-pinned-preview { white-space: pre-wrap; overflow-wrap: anywhere; max-height: 360px; overflow: auto; }
+
+.planning-verification__retry {
+  background: none; border: 0; color: inherit; cursor: pointer;
+  font: inherit; margin-inline-start: 0.6em; padding: 0; text-decoration: underline;
+}
+.planning-verification__retry:disabled { cursor: default; opacity: 0.5; }
+.provider-planning-diagnostics { grid-column: 1 / -1; min-width: 0; }
+.provider-planning-diagnostics > summary { color: var(--color-text-muted); cursor: pointer; }

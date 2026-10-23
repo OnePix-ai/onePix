@@ -20,7 +20,7 @@ import {
   type SafeProviderProfileV4,
   type VoiceCatalog,
 } from "@onepix/model-ports";
-import { canonicalProviderJson, modelCapabilityFingerprint } from "@onepix/provider-adapters";
+import { canonicalProviderJson, modelCapabilityFingerprint, resolveModelCapability } from "@onepix/provider-adapters";
 
 import type {
   PersistentProviderSettingsServiceContract,
@@ -401,6 +401,7 @@ export class ProviderConfigurationCoordinator {
     profileId: ProviderProfileId,
     modelId: string,
     signal: AbortSignal,
+    reuseVerified = false,
   ): Promise<ProviderModelCapabilityProbeResultV1> {
     return this.#enqueue(async () => {
       signal.throwIfAborted();
@@ -411,6 +412,11 @@ export class ProviderConfigurationCoordinator {
           this.#utility.activeSnapshotId() !== current.snapshot_id ||
           profile === undefined || model === undefined || !profile.enabled) {
         throw providerConfigurationFailure();
+      }
+      if (reuseVerified && resolveModelCapability(profile, model, "json_object") !== "unknown") {
+        const observation = model.capability_observations!.find(entry => entry.feature === "json_object")!;
+        return Object.freeze({ schema_version: 1, profile_id: profileId, model_id: modelId,
+          snapshot_id: current.snapshot_id, observation });
       }
       const result = await (this.#utility.probeModelCapabilities?.(profileId, modelId, signal)
         ?? Promise.reject(providerConfigurationFailure()));

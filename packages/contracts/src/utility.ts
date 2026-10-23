@@ -328,7 +328,7 @@ export const utilityCommandSchema = z.discriminatedUnion("type", [
     .strict(),
   z.object({
     ...providerUtilityEnvelope,
-    ...providerModelCapabilityProbeRequestV1Schema.shape,
+    ...providerModelCapabilityProbeRequestV1Schema.omit({ reuse_verified: true }).shape,
     type: z.literal("provider.model-capability-probe"),
   }).strict(),
   z.object({

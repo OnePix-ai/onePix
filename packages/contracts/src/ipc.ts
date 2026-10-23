@@ -466,6 +466,7 @@ export const rendererProviderProfileSchema = z.object({
   ...providerProfileFields,
   models: z.array(modelDescriptorSchema.extend({
     planning_capability: modelCapabilityStateSchema.optional(),
+    planning_verification_key: z.string().regex(/^[a-f0-9]{64}$/u).optional(),
   })).min(1),
   agent_default: z.object({
     managed_tools: providerManagedToolsSchema.optional(),

@@ -94,3 +94,9 @@ describe("provider model capability probe transport", () => {
     }).success).toBe(false);
   });
 });
+
+it("allows automatic reuse of native proof without accepting caller supplied capability",()=>{
+ const request=ipcContract["provider:model-capability-probe"].request;
+ expect(request.safeParse({...REQUEST,reuse_verified:true}).success).toBe(true);
+ expect(request.safeParse({...REQUEST,reuse_verified:true,planning_capability:"supported"}).success).toBe(false);
+});

@@ -3292,8 +3292,8 @@ describe("registerIpcHandlers", () => {
         reason: "verified-json-object" as const, schema_version: 1 as const, source: "probe" as const, state: "supported" as const,
       },
     };
-    harness.dependencies.providerConfiguration.probeModelCapabilities = async (profileId, modelId, signal) => {
-      calls.push({ profileId, modelId, signal }); return result;
+    harness.dependencies.providerConfiguration.probeModelCapabilities = async (profileId, modelId, signal, reuseVerified) => {
+      calls.push({ profileId, modelId, signal, reuseVerified }); return result;
     };
     registerIpcHandlers(harness.dependencies);
     const probe = handlerFor(harness, ipcChannels.providerModelCapabilityProbe);
@@ -3307,7 +3307,9 @@ describe("registerIpcHandlers", () => {
     await expect(probe({ sender: harness.sender }, request)).resolves.toMatchObject({ ok: false });
     expect(calls).toEqual([]);
     await expect(probe(harness.event, request)).resolves.toEqual({ ok: true, value: result });
-    expect(calls).toEqual([{ profileId: PROVIDER_PROFILE_ID, modelId: "selected-model", signal: expect.any(AbortSignal) }]);
+    expect(calls).toEqual([{ profileId: PROVIDER_PROFILE_ID, modelId: "selected-model", signal: expect.any(AbortSignal), reuseVerified: false }]);
+    await expect(probe(harness.event, { ...request, reuse_verified: true })).resolves.toEqual({ ok: true, value: result });
+    expect(calls.at(-1)).toMatchObject({ reuseVerified: true });
   });
 
   it("aborts an authorized capability probe when its sender navigates and suppresses late proof", async () => {

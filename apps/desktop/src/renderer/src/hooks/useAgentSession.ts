@@ -34,6 +34,7 @@ export interface AgentSessionController {
   readonly errorCode: string | undefined;
   readonly operation: AgentOperation | undefined;
   readonly session: AgentSessionViewV1 | undefined;
+  refreshAvailability(): Promise<void>;
   addDocument(document: AgentDocumentViewV1): void;
   approveAndStart(): Promise<AgentSessionViewV1 | undefined>;
   cancel(): Promise<AgentSessionViewV1 | undefined>;
@@ -537,6 +538,11 @@ export function useAgentSession(
     return true;
   }, [operation]);
 
+  const refreshAvailability = useCallback(async () => {
+    const current = await readCurrent();
+    if (mounted.current) setAvailability(current.availability);
+  }, [readCurrent]);
+
   const active = useMemo(
     () => operation !== undefined || (session !== undefined && activeStatuses.has(session.status)),
     [operation, session],
@@ -557,6 +563,7 @@ export function useAgentSession(
     plan,
     reject,
     removeDocument,
+    refreshAvailability,
     session,
   };
 }

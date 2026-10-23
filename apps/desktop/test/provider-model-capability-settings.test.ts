@@ -145,3 +145,47 @@ it("keeps a manually configured unverified text model selectable before and afte
  expect(h.service.current().profiles[0]!.models[0]!.verified).toBe(false);
  expect(resolveModelCapability(h.service.current().profiles[0]!,h.service.current().profiles[0]!.models[0]!,"json_object")).toBe("unknown");
 });
+
+it("reuses exact conclusive proof for automatic checks while explicit diagnosis can rerun",async()=>{
+ const h=await fixture(),before=h.service.current();
+ h.utility.probeModelCapabilities.mockImplementation(async()=>({schema_version:1,profile_id:id,model_id:"any-future-model",snapshot_id:h.service.current().snapshot_id,observation:h.observation()}));
+ const [first,second]=await Promise.all([h.coordinator.probeModelCapabilities(id,"any-future-model",new AbortController().signal,true),h.coordinator.probeModelCapabilities(id,"any-future-model",new AbortController().signal,true)]);
+ expect(first.observation.state).toBe("supported");expect(second.observation.state).toBe("supported");
+ expect(h.utility.probeModelCapabilities).toHaveBeenCalledOnce();
+ expect(h.service.current().revision).toBe(before.revision+1);
+ await h.coordinator.probeModelCapabilities(id,"any-future-model",new AbortController().signal);
+ expect(h.utility.probeModelCapabilities).toHaveBeenCalledTimes(2);
+});
+it("automatically rechecks when the execution endpoint changes",async()=>{
+ const h=await fixture("azure-openai");
+ h.utility.probeModelCapabilities.mockImplementation(async()=>({schema_version:1,profile_id:id,model_id:"any-future-model",snapshot_id:h.service.current().snapshot_id,observation:h.observation()}));
+ await h.coordinator.probeModelCapabilities(id,"any-future-model",new AbortController().signal,true);
+ await h.coordinator.update({profile_id:id,endpoint:{origin:"https://changed.openai.azure.com"}});
+ await h.coordinator.probeModelCapabilities(id,"any-future-model",new AbortController().signal,true);
+ expect(h.utility.probeModelCapabilities).toHaveBeenCalledTimes(2);
+ expect(resolveModelCapability(h.service.current().profiles[0]!,h.service.current().profiles[0]!.models[0]!,"json_object")).toBe("supported");
+});
+
+it("reuses negative proof without treating a transient result as unsupported",async()=>{
+ const h=await fixture();
+ const observation={...h.observation(),state:"unsupported" as const,reason:"unsupported-response-format" as const};
+ const prepared=await h.service.prepareModelCapability(id,"any-future-model",observation);await h.service.commitPrepared(prepared.prepared_settings_id);
+ const before=h.service.current();
+ const coordinator=new ProviderConfigurationCoordinator({settings:h.service,utility:{...h.utility,activeSnapshotId:()=>before.snapshot_id},initialSnapshotId:before.snapshot_id});
+ const result=await coordinator.probeModelCapabilities(id,"any-future-model",new AbortController().signal,true);
+ expect(result.observation.state).toBe("unsupported");expect(h.utility.probeModelCapabilities).not.toHaveBeenCalled();expect(h.service.current()).toBe(before);
+});
+
+it("projects a safe verification identity that changes with execution config but not display or limits",async()=>{
+ const h=await fixture("azure-openai");
+ const {sanitizeProviderProfileForRenderer}=await import("../src/main/provider-profile-projection.js");
+ const {providerTemplateById}=await import("@onepix/provider-adapters");
+ const profile=h.service.current().profiles[0]!,template=providerTemplateById("azure-openai");
+ const before=sanitizeProviderProfileForRenderer(profile,template).models[0]!;
+ expect(before.planning_verification_key).toMatch(/^[a-f0-9]{64}$/u);
+ const renamed=sanitizeProviderProfileForRenderer({...profile,alias:"Renamed",limits:{...profile.limits,concurrency:8}},template).models[0]!;
+ expect(renamed.planning_verification_key).toBe(before.planning_verification_key);
+ const moved=sanitizeProviderProfileForRenderer({...profile,endpoint:{kind:"https",origin:"https://changed.openai.azure.com",proxy:null}},template).models[0]!;
+ expect(moved.planning_capability).toBe("unknown");
+ expect(moved.planning_verification_key).not.toBe(before.planning_verification_key);
+});

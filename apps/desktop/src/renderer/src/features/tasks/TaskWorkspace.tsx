@@ -843,6 +843,7 @@ export function TaskWorkspace({
           : creationSurface === "agent" ? (
           <AgentPlanningWorkspace
             api={api.agent}
+            providers={api.providers}
             executionActive={agentExecutionActive}
             executionStopping={agentExecutionStopping}
             resourceApi={api.taskResources}

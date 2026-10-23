@@ -16,7 +16,7 @@ export function ProviderModelCapabilityControl({ disabled, models, onVerify }: {
   const model = models.find((entry) => entry.model_id === selection) ?? models[0];
   if (model === undefined) return null;
   const state = model.planning_capability ?? "unknown";
-  return <div className="provider-models provider-capability-control">
+  return <details className="provider-planning-diagnostics"><summary>{t("providers.planningDiagnostics")}</summary><div className="provider-models provider-capability-control">
     <label className="field-label">
       <span>{t("providers.capabilityModel")}</span>
       <select disabled={disabled} value={model.model_id} onChange={(event) => setSelection(event.currentTarget.value)}>
@@ -26,5 +26,5 @@ export function ProviderModelCapabilityControl({ disabled, models, onVerify }: {
     <span role="status">{t(state === "supported" ? "providers.planningSupported" : state === "unsupported" ? "providers.planningUnsupported" : "providers.pendingVerification")}</span>
     <small>{t("providers.capabilityProbeNotice")}</small>
     <button className="secondary-button" disabled={disabled} type="button" onClick={() => onVerify(model.model_id)}>{t("providers.verifyPlanning")}</button>
-  </div>;
+  </div></details>;
 }

@@ -343,6 +343,8 @@ export function AgentTaskConversation({
           {resolvedComposition ? null : <p className="inline-status" role="status">旧上下文已保留。请重新选择或导入知识与技能参考后继续。</p>}
           {availability === undefined ? null : (
             <AgentModelSettings
+              providers={api.providers}
+              onPlanningVerified={agent.refreshAvailability}
               availability={availability}
               disabled={settingsBusy}
               onChange={(next) => void persistComposition({

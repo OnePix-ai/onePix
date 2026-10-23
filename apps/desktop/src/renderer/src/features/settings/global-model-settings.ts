@@ -26,6 +26,7 @@ export interface GlobalModelChoice {
   readonly label: string;
   readonly managed_tools: readonly ManagedToolName[];
   readonly planning_capability?: "unknown" | "supported" | "unsupported" | undefined;
+  readonly planning_verification_key?: string | undefined;
   readonly selection: GlobalModelSelection;
 }
 
@@ -80,7 +81,7 @@ export function globalModelChoices(
           key: globalModelSelectionKey(selection),
           label: model.model_id,
           managed_tools: capability === "planning" ? model.managed_tools ?? [] : [],
-          ...(capability === "planning" ? { planning_capability: model.planning_capability ?? "unknown" } : {}),
+          ...(capability === "planning" ? { planning_capability: model.planning_capability ?? "unknown", planning_verification_key: model.planning_verification_key } : {}),
           selection,
         };
       }))

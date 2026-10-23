@@ -1,3 +1,5 @@
+import { usePlanningModelVerification } from "../../hooks/usePlanningModelVerification.js";
+import { PlanningVerificationStatus } from "./PlanningVerificationStatus.js";
 import { Save } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
 
@@ -22,6 +24,7 @@ type Api = Window["onePix"];
 interface GlobalModelSettingsProps {
   api: Api;
   onSaved(settings: GlobalModelSettingsValue): void;
+  onProfilesChanged?(profiles: readonly RendererProviderProfile[]): void;
   profiles: readonly RendererProviderProfile[];
   settings: GlobalModelSettingsValue;
   templates: readonly RendererProviderTemplate[];
@@ -55,16 +58,19 @@ function ModelSelect({
   label,
   onChange,
   value,
+  children,
 }: {
   choices: readonly GlobalModelChoice[];
   disabled: boolean;
   label: string;
   onChange(value: string): void;
   value: string;
+  children?: React.ReactNode;
 }): React.JSX.Element {
   const { t } = useI18n();
   return (
-    <label className="field-label global-model-settings__field">
+    <div className="field-label global-model-settings__field">
+      <label className="field-label">
       <span>{label}</span>
       <select
         aria-label={label}
@@ -76,14 +82,16 @@ function ModelSelect({
         {[...choicesByAlias(choices)].map(([alias, group]) => (
           <optgroup key={alias} label={alias}>
             {group.map((choice) => (
-              <option key={choice.key} value={choice.key}>{choice.label}{choice.planning_capability === undefined || choice.planning_capability === "supported" ? "" : ` · ${t(choice.planning_capability === "unsupported"
+              <option key={choice.key} value={choice.key}>{choice.label}{choice.planning_capability !== "unsupported" ? "" : ` · ${t(choice.planning_capability === "unsupported"
                   ? "providers.globalModels.planningUnsupported"
                   : "providers.globalModels.pendingVerification")}`}</option>
             ))}
           </optgroup>
         ))}
       </select>
-    </label>
+      </label>
+      {children}
+    </div>
   );
 }
 
@@ -99,6 +107,7 @@ function withoutCapability(
 export function GlobalModelSettings({
   api,
   onSaved,
+  onProfilesChanged,
   profiles,
   settings,
   templates,
@@ -127,6 +136,16 @@ export function GlobalModelSettings({
   [profiles, templates]);
   const planningKey = globalModelSelectionKey(draft.agent_defaults.planning);
   const planningChoice = globalModelChoiceByKey(planningChoices, planningKey);
+  const verification = usePlanningModelVerification({
+    api: api.providers,
+    selection: planningChoice?.selection,
+    capability: planningChoice?.planning_capability,
+    bindingKey: planningChoice?.planning_verification_key,
+    onVerified: async () => {
+      const loaded = await api.providers.settings();
+      onProfilesChanged?.(loaded.profiles);
+    },
+  });
   const availableManagedTools = planningChoice?.managed_tools ?? [];
   const selectedManagedTools = draft.agent_defaults.managed_tools?.tools ?? [];
   const managedToolBudget = draft.agent_defaults.managed_tools?.max_calls ?? 1;
@@ -235,7 +254,10 @@ export function GlobalModelSettings({
           label={t("providers.globalModels.planning")}
           onChange={selectPlanning}
           value={planningKey}
-        />
+        >
+          <small className="quiet-text">{t("providers.planningAutoVerifyNotice")}</small>
+          <PlanningVerificationStatus status={verification.status} onRetry={verification.retry} disabled={saving} />
+        </ModelSelect>
         {CAPABILITIES.map((capability) => (
           <ModelSelect
             choices={capabilityChoices[capability]}
