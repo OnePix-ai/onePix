@@ -1,49 +1,49 @@
-import { ChevronDown, Settings2 } from "lucide-react";
-
 import { useI18n } from "../../localization/LocaleProvider.js";
 
 export function TaskSettingsStatus({
   displayTitle,
   outputPolicy,
   projectLabel,
+  titleControl,
+  projectControl,
+  outputControl,
   children,
 }: {
   readonly displayTitle: string;
   readonly outputPolicy: "global" | "project";
   readonly projectLabel: string;
+  readonly titleControl?: React.ReactNode;
+  readonly projectControl?: React.ReactNode;
+  readonly outputControl?: React.ReactNode;
   readonly children?: React.ReactNode;
 }): React.JSX.Element {
   const { t } = useI18n();
-  const summary = (
+  const TitleField = titleControl === undefined ? "div" : "label";
+  const ProjectField = projectControl === undefined ? "div" : "label";
+  const outputLabel = t(outputPolicy === "project"
+    ? "workspace.newTask.outputProject"
+    : "workspace.newTask.outputGlobal");
+  return (
     <div
       aria-label={t("workspace.newTask.settings")}
-      className="new-task-settings collapsible-settings task-settings-status"
+      className="new-task-settings task-settings-status task-settings-row"
       role="group"
     >
-      <span className="new-task-settings-heading collapsible-settings__heading">
-        <Settings2 aria-hidden="true" size={15} />
-        {t("workspace.newTask.settings")}
-      </span>
-      <span className="new-task-settings-chips collapsible-settings__chips">
-        <span>{displayTitle}</span>
-        <span>{projectLabel}</span>
-        <span>{t(outputPolicy === "project"
-          ? "workspace.newTask.outputProject"
-          : "workspace.newTask.outputGlobal")}</span>
-      </span>
+      <div className="new-task-context-controls">
+        <TitleField className="task-settings-row__field new-task-title-field">
+          <span className="task-settings-row__label">{t("workspace.newTask.title")}</span>
+          {titleControl ?? <span className="task-settings-row__value" title={displayTitle}>{displayTitle}</span>}
+        </TitleField>
+        <ProjectField className="task-settings-row__field new-task-project-field">
+          <span className="task-settings-row__label">{t("workspace.newTask.project")}</span>
+          {projectControl ?? <span className="task-settings-row__value" title={projectLabel}>{projectLabel}</span>}
+        </ProjectField>
+        <div className="task-settings-row__field new-task-output-field">
+          <span className="task-settings-row__label">{t("workspace.newTask.output")}</span>
+          {outputControl ?? <span className="task-settings-row__value" title={outputLabel}>{outputLabel}</span>}
+        </div>
+      </div>
+      {children}
     </div>
   );
-  return children ? (
-    <details className="task-settings-disclosure">
-      <summary>
-        {summary}
-        <ChevronDown
-          aria-hidden="true"
-          className="task-settings-disclosure__chevron collapsible-settings__chevron"
-          size={16}
-        />
-      </summary>
-      <div className="task-settings-disclosure__body">{children}</div>
-    </details>
-  ) : summary;
 }

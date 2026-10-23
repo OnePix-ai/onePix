@@ -1694,16 +1694,15 @@ describe("Standard Quick Create", () => {
     await user.click(await screen.findByRole("button", {
       name: "Create a task in Spring launch",
     }));
-    await user.click(screen.getByRole("button", { name: "Task settings" }));
-    expect(screen.getByRole("combobox", { name: "Project (optional)" }))
+    expect(screen.getByRole("combobox", { name: "Project" }))
       .toHaveProperty("value", PROJECT_WORKSPACE_ID);
     expect(window.location.hash).toBe("#tasks");
 
-    const taskTitle = screen.getByRole("textbox", { name: "Task title" });
+    const taskTitle = screen.getByRole("textbox", { name: "Name" });
     await user.clear(taskTitle);
     await user.type(taskTitle, "Spring campaign short");
     await user.selectOptions(
-      screen.getByRole("combobox", { name: "Project (optional)" }),
+      screen.getByRole("combobox", { name: "Project" }),
       PROJECT_WORKSPACE_ID,
     );
     await selectManualCreation();
@@ -1721,7 +1720,7 @@ describe("Standard Quick Create", () => {
         project_id: PROJECT_WORKSPACE_ID,
       },
     ));
-    expect(screen.getByRole("combobox", { name: "Project (optional)" }))
+    expect(screen.getByRole("combobox", { name: "Project" }))
       .toHaveProperty("disabled", true);
     expect(document.querySelector("#templates")).toBeNull();
     expect(document.querySelector("#history")).toBeNull();

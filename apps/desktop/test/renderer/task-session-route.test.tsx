@@ -568,6 +568,7 @@ describe("TaskSessionRoute", () => {
     renderRoute();
 
     const settings = await screen.findByRole("group", { name: "任务设置" });
+    for (const name of ["名称", "项目", "产出"]) expect(within(settings).getByText(name)).toBeDefined();
     expect(within(settings).getByText("兔子短片")).toBeDefined();
     expect(within(settings).getByText("未选择项目")).toBeDefined();
     expect(within(settings).getByText("全局空间")).toBeDefined();

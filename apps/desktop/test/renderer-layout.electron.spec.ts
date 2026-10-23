@@ -413,7 +413,7 @@ function conversationLayoutDetail() {
     updated_at: "2026-09-02T00:00:00Z",
     agent_attempt_ids: [],
     conversation: Array.from({ length: 40 }, (_, sequence) => ({
-      schema_version: 2,
+      schema_version: 1,
       task_session_id: id,
       event_id: `task_session_event_${String(sequence).padStart(26, "0")}`,
       sequence,
@@ -699,36 +699,76 @@ describe("onePix renderer Electron layout fixture", () => {
     }
   }, 20_000);
 
-  it("uses matching chevrons for editable settings and keeps conversation metadata static", async () => {
+  it.each([
+    { surface: "new Agent", width: 1280 },
+    { surface: "new manual", width: 1280 },
+    { surface: "existing Agent", width: 1280 },
+    { surface: "existing manual", width: 1280 },
+    { surface: "new Agent", width: 390 },
+    { surface: "new manual", width: 390 },
+    { surface: "existing Agent", width: 390 },
+    { surface: "existing manual", width: 390 },
+  ] as const)("keeps task metadata in one persistent row for $surface at $width px", async ({surface, width}) => {
     let runtime: LayoutRuntime | undefined;
     try {
-      runtime = await launchRuntime(900, 800, true, conversationLayoutDetail(), true);
+      const existing = surface.startsWith("existing");
+      const manual = surface.endsWith("manual");
+      const detail = manual && existing
+        ? { ...conversationLayoutDetail(), kind: "manual", phase: "idle", manual_draft: defaultTaskCreationDraft("script") }
+        : conversationLayoutDetail();
+      runtime = await launchRuntime(1280, 800, true, detail, true);
       const { page } = runtime;
-      await navigateCentralSurface(runtime, "New task", 900, 800);
-      await page.getByRole("button", { exact: true, name: "Model settings" }).waitFor();
-      const summary = page.getByRole("button", { exact: true, name: "Task settings" });
-      const graphic = await summary.evaluate(element => {
-        const taskIcon = element.querySelector<SVGElement>(".collapsible-settings__chevron");
-        const modelIcon = document.querySelector<SVGElement>(".agent-model-settings__chevron")!;
-        return taskIcon === null ? null : {
-          width: taskIcon.getBoundingClientRect().width,
-          height: taskIcon.getBoundingClientRect().height,
-          sameGraphic: taskIcon.innerHTML === modelIcon.innerHTML,
-          textMarker: getComputedStyle(element, "::after").content,
-        };
+      if (existing) {
+        await page.getByRole("button", {exact: true, name: detail.display_title}).click();
+        if (manual) await page.getByRole("button", {exact: true, name: "Edit and generate again"}).click();
+      } else {
+        await page.getByRole("button", {name: "Create folder project"}).click();
+        await page.getByRole("dialog", {name: "Create folder project"}).getByRole("button", {name: "Create and open"}).click();
+        await navigateCentralSurface(runtime, "New task", 1280, 800);
+        await page.getByRole("combobox", {exact: true, name: "Project"}).selectOption(`project_${"p".repeat(26)}`);
+      }
+      if (manual) {
+        const toggle = page.getByRole("switch", {exact: true, name: "Manual parameters"});
+        if (await toggle.getAttribute("aria-checked") !== "true") await toggle.click();
+        expect(await toggle.getAttribute("aria-checked")).toBe("true");
+      }
+      await page.setViewportSize({width, height: 800});
+      const settings = page.getByRole("group", {exact: true, name: "Task settings"});
+      await settings.waitFor();
+      expect(await settings.locator("[aria-expanded], details, [hidden]").count()).toBe(0);
+      expect(await settings.getByRole("button", {exact: true, name: "Task settings"}).count()).toBe(0);
+      if (existing) expect(await settings.locator("input, select, button").count()).toBe(0);
+      else {
+        expect(await settings.getByRole("textbox", {exact: true, name: "Name"}).isEditable()).toBe(true);
+        expect(await settings.getByRole("combobox", {exact: true, name: "Project"}).isEnabled()).toBe(true);
+        expect(await settings.getByRole("radiogroup", {exact: true, name: "Output"}).isVisible()).toBe(true);
+        expect(await settings.getByRole("radio").count()).toBe(2);
+      }
+      const geometry = await settings.evaluate(element => {
+        const bounds = element.getBoundingClientRect();
+        const fields = [...element.querySelectorAll<HTMLElement>(".task-settings-row__field")].map(field => {
+          const rect = field.getBoundingClientRect();
+          return {left: rect.left, right: rect.right, top: rect.top, bottom: rect.bottom};
+        });
+        return {fields, left: bounds.left, right: bounds.right, height: bounds.height,
+          overflow: element.scrollWidth > element.clientWidth,
+          documentOverflow: document.documentElement.scrollWidth > document.documentElement.clientWidth};
       });
-      expect(graphic).toEqual({ width: 16, height: 16, sameGraphic: true, textMarker: "none" });
-      await summary.click();
-      await expect.poll(() => summary.locator(".collapsible-settings__chevron").evaluate(icon => getComputedStyle(icon).transform))
-        .toBe("matrix(-1, 0, 0, -1, 0, 0)");
-      await summary.click();
-      await expect.poll(() => summary.locator(".collapsible-settings__chevron").evaluate(icon => getComputedStyle(icon).transform))
-        .toBe("none");
-      await page.getByRole("button", { exact: true, name: "Conversation layout fixture" }).click();
-      const taskStatus = page.getByRole("group", { exact: true, name: "Task settings" });
-      await taskStatus.waitFor();
-      expect(await taskStatus.evaluate(element => element.closest(".task-settings-disclosure") === null)).toBe(true);
-      expect(await taskStatus.locator(".collapsible-settings__chevron").count()).toBe(0);
+      expect(geometry.fields).toHaveLength(3);
+      expect(new Set(geometry.fields.map(field => Math.round(field.top))).size).toBe(1);
+      expect(geometry.height).toBeLessThanOrEqual(width === 390 ? 82 : 60);
+      for (let i = 0; i < geometry.fields.length; i++) {
+        const field = geometry.fields[i]!;
+        expect(field.left).toBeGreaterThanOrEqual(geometry.left);
+        expect(field.right).toBeLessThanOrEqual(geometry.right);
+        if (i > 0) expect(field.left).toBeGreaterThanOrEqual(geometry.fields[i - 1]!.right);
+      }
+      expect(geometry.overflow).toBe(false);
+      expect(geometry.documentOverflow).toBe(false);
+      if (process.env.ONEPIX_LAYOUT_SCREENSHOTS === "true") {
+        await page.locator("main").screenshot({path: join(tmpdir(), `onepix-task-settings-${surface.replaceAll(" ", "-")}-${width}.png`)});
+        await settings.screenshot({path: join(tmpdir(), `onepix-task-settings-${surface.replaceAll(" ", "-")}-${width}-row.png`)});
+      }
     } finally {
       await closeRuntime(runtime);
     }
@@ -751,17 +791,22 @@ describe("onePix renderer Electron layout fixture", () => {
       }
       await page.getByRole("button", { exact: true, name: "Model settings" }).click();
       const lastModel = page.getByRole("combobox", { exact: true, name: "Transcription" });
-      // Begin at the model summary, as when scrolling down from the message.
-      // Wheel in the exposed panel must also reveal fields below the outer
-      // composer viewport, without requiring the user to find a second gutter.
+      // Verification feedback can make the summary taller than the composer
+      // viewport. Scroll an actual model field into view before targeting it.
       const pointer = await page.locator(".agent-composer__body").evaluate(body => {
         const model = body.querySelector<HTMLElement>(".agent-model-settings")!;
-        body.scrollTop += model.getBoundingClientRect().top - body.getBoundingClientRect().top;
         const fields = model.querySelector<HTMLElement>(".agent-model-settings__fields")!;
+        fields.scrollTop = 0;
+        body.scrollTop += fields.getBoundingClientRect().top - body.getBoundingClientRect().top;
         const panel = fields.getBoundingClientRect();
         const viewport = body.getBoundingClientRect();
-        return { x: panel.left + panel.width / 2, y: Math.max(viewport.top, panel.top) + 8, scrollTop: body.scrollTop + fields.scrollTop };
+        const top = Math.max(viewport.top, panel.top), bottom = Math.min(viewport.bottom, panel.bottom);
+        const x = panel.left + panel.width / 2, y = Math.min(top + 8, (top + bottom) / 2);
+        return {x, y, scrollTop: body.scrollTop + fields.scrollTop,
+          fieldsVisible: bottom > top, wheelHitsFields: fields.contains(document.elementFromPoint(x, y))};
       });
+      expect(pointer.fieldsVisible).toBe(true);
+      expect(pointer.wheelHitsFields).toBe(true);
       await page.mouse.move(pointer.x, pointer.y);
       await page.mouse.wheel(0, 10_000);
       await expect.poll(() => page.locator(".agent-composer__body").evaluate(body => {

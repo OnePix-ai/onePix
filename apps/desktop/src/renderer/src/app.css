@@ -1126,6 +1126,16 @@ button:disabled {
   max-height: min(50dvh, 400px);
 }
 
+/* An expanded model panel keeps usable input space; history can yield height. */
+.task-session-route--agent:has(.agent-model-settings__fields:not([hidden])) .task-session-timeline {
+  flex-shrink: 1;
+}
+
+.task-session-route--agent .task-session-composer:has(.agent-model-settings__fields:not([hidden])) {
+  flex-shrink: 0;
+  max-height: min(60dvh, 400px);
+}
+
 .task-session-plan {
   max-height: min(58vh, 680px);
   overflow: auto;
@@ -1453,13 +1463,42 @@ button:disabled {
   width: 100%;
 }
 
-.task-settings-status {
+.task-settings-row {
+  background: var(--color-surface-subtle);
+  border: 1px solid var(--color-border);
+  border-radius: 8px;
+  min-width: 0;
+  overflow: hidden;
+}
+
+.task-settings-row__field {
   align-items: center;
   display: grid;
-  gap: 10px;
-  grid-template-columns: auto minmax(0, 1fr);
-  min-height: 38px;
-  padding: 6px 10px;
+  gap: 6px;
+  grid-template-columns: max-content minmax(0, 1fr);
+  min-width: 0;
+}
+
+.task-settings-row__label {
+  color: var(--color-text-muted);
+  font-size: 12px;
+  font-weight: 650;
+  white-space: nowrap;
+}
+
+.task-settings-row__value {
+  background: var(--color-surface);
+  border: 1px solid var(--color-border);
+  border-radius: 6px;
+  color: var(--color-text-muted);
+  font-size: 12px;
+  height: 32px;
+  line-height: 30px;
+  min-width: 0;
+  overflow: hidden;
+  padding: 0 8px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .collapsible-settings__heading,
@@ -1517,48 +1556,54 @@ button:disabled {
 }
 
 .new-task-context-controls {
-  align-items: end;
-  background: var(--color-surface);
-  border-top: 1px solid var(--color-border);
+  align-items: center;
   display: grid;
-  gap: 10px;
-  grid-template-columns: minmax(0, 0.8fr) minmax(0, 1fr) minmax(0, 1.25fr);
-  padding: 12px;
+  gap: 12px;
+  grid-template-columns: minmax(0, 0.9fr) minmax(0, 0.9fr) minmax(0, 1.4fr);
+  padding: 8px 10px;
 }
 
-.new-task-context-controls[hidden] {
-  display: none;
-}
-
-.new-task-context-controls .compact-field {
-  margin: 0;
-  min-width: 0;
-}
-
-.new-task-context-controls select {
+.task-settings-row :is(input, select) {
   background: var(--color-surface);
   border: 1px solid var(--color-border);
   border-radius: 6px;
+  font-size: 12px;
   height: 32px;
   min-width: 0;
   padding: 0 8px;
   width: 100%;
 }
 
-.new-task-output-control {
-  grid-template-columns: repeat(2, minmax(0, 1fr));
+.task-settings-row .new-task-output-control {
+  grid-template-columns: minmax(0, 1.6fr) minmax(0, 1fr);
+  height: 32px;
   min-height: 32px;
+  min-width: 0;
 }
 
-.new-task-output-control:has(> :only-child) {
+.task-settings-row .new-task-output-control:has(> :only-child) {
   grid-template-columns: minmax(0, 1fr);
 }
 
-.new-task-output-control button {
+.task-settings-row .new-task-output-control button {
+  display: flex;
+  font-size: 12px;
+  gap: 4px;
+  height: 30px;
   min-height: 30px;
   min-width: 0;
-  padding: 0 8px;
-  white-space: normal;
+  padding: 0 6px;
+  white-space: nowrap;
+}
+
+.new-task-output-control button svg {
+  flex: 0 0 auto;
+}
+
+.new-task-output-control button span {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .new-task-context-warning {
@@ -5140,7 +5185,6 @@ h4 {
 }
 
 @media (max-width: 859px) {
-  .new-task-context-controls,
   .template-grid {
     grid-template-columns: minmax(0, 1fr);
   }
@@ -5194,8 +5238,18 @@ h4 {
   }
 
   .new-task-context-controls {
+    gap: 8px;
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) minmax(0, 1.25fr);
+    padding: 8px;
+  }
+
+  .task-settings-row__field {
+    gap: 4px;
     grid-template-columns: minmax(0, 1fr);
-    padding: 12px 16px;
+  }
+
+  .task-settings-row .new-task-output-control button svg {
+    display: none;
   }
 
   .system-content {
@@ -5568,44 +5622,10 @@ h4 {
   width: 16px;
 }
 
-.task-settings-disclosure {
-  min-width: 0;
-}
-
-.task-settings-disclosure > summary {
-  position: relative;
-  display: block;
-  list-style: none;
-  cursor: pointer;
-}
-
-.task-settings-disclosure > summary::-webkit-details-marker {
-  display: none;
-}
-
-.task-settings-disclosure__chevron {
-  position: absolute;
-  top: calc(50% - 8px);
-  right: 10px;
-}
-
-.task-settings-disclosure[open] > summary .collapsible-settings__chevron {
-  transform: rotate(180deg);
-}
-
-.task-settings-disclosure .task-settings-status {
-  padding-right: 32px;
-}
-
-.task-settings-disclosure__body,
 .task-intent-settings {
   display: grid;
   gap: 8px;
   min-width: 0;
-}
-
-.task-settings-disclosure__body {
-  padding: 8px 0 0;
 }
 
 .creation-parameter-row > .creation-checkbox {

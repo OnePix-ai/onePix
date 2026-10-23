@@ -8,7 +8,7 @@ import type {
 import {useTaskConfiguration} from "../../settings/useTaskConfiguration.js";
 import {creationBudgetExpansion} from "./creation-budget.js";
 import type {CreationAuthorizationV1, ManualTaskCreationDraftV1, TaskSessionId } from "@onepix/domain";
-import { ChevronDown, Folder, Globe2, Settings2 } from "lucide-react";
+import { Folder, Globe2 } from "lucide-react";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 
 import type { OnePixApi } from "../../../../preload/api.js";
@@ -72,7 +72,6 @@ export function NewTaskWorkspace({
   const taskConfiguration=useTaskConfiguration();
   const configurationRef=useRef(taskConfiguration);
   useLayoutEffect(()=>{configurationRef.current=taskConfiguration;},[taskConfiguration]);
-  const [settingsOpen, setSettingsOpen] = useState(false);
   const [existingAgentActive, setExistingAgentActive] = useState(false);
   const agentSessionRecoveryScope = useMemo(
     () => createAgentSessionRecoveryScope(),
@@ -128,107 +127,79 @@ export function NewTaskWorkspace({
   };
 
   const editableContextControls = (
-    <div className="new-task-settings collapsible-settings">
-      <button
-        aria-controls="new-task-settings-panel"
-        aria-expanded={settingsOpen}
-        aria-label={t("workspace.newTask.settings")}
-        className="new-task-settings-summary collapsible-settings__summary"
-        onClick={() => setSettingsOpen((open) => !open)}
-        type="button"
-      >
-        <span className="new-task-settings-heading collapsible-settings__heading">
-          <Settings2 aria-hidden="true" size={15} />
-          {t("workspace.newTask.settings")}
-        </span>
-        <span className="new-task-settings-chips collapsible-settings__chips">
-          <span>{selection.display_title.trim() || t("workspace.newTask.untitled")}</span>
-          <span>{selectedProject?.display_name ?? t("workspace.newTask.summaryNoProject")}</span>
-          <span>{selection.output_policy === "project"
-            ? t("workspace.newTask.outputProject")
-            : t("workspace.newTask.outputGlobal")}</span>
-        </span>
-        <ChevronDown
-          aria-hidden="true"
-          className="new-task-settings-chevron collapsible-settings__chevron"
-          size={16}
+    <TaskSettingsStatus
+      displayTitle={selection.display_title.trim() || t("workspace.newTask.untitled")}
+      outputPolicy={selection.output_policy}
+      projectLabel={selectedProject?.display_name ?? t("workspace.newTask.summaryNoProject")}
+      titleControl={(
+        <input
+          aria-label={t("workspace.newTask.title")}
+          disabled={selection.locked}
+          maxLength={256}
+          onChange={(event) => onTitleChanged(event.currentTarget.value)}
+          value={selection.display_title}
         />
-      </button>
-      <div
-        className="new-task-context-controls collapsible-settings__panel"
-        hidden={!settingsOpen}
-        id="new-task-settings-panel"
-      >
-        <label className="compact-field new-task-title-field">
-          <span>{t("workspace.newTask.title")}</span>
-          <input
-            aria-label={t("workspace.newTask.title")}
-            disabled={selection.locked}
-            maxLength={256}
-            onChange={(event) => onTitleChanged(event.currentTarget.value)}
-            value={selection.display_title}
-          />
-        </label>
-        <label className="compact-field new-task-project-field">
-          <span>{t("workspace.newTask.project")}</span>
-          <select
-            aria-label={t("workspace.newTask.project")}
-            disabled={selection.locked}
-            onChange={(event) => {
-              const projectId = event.currentTarget.value;
-              if (projectId.length === 0) {
-                onProjectCleared();
-                return;
-              }
-              onProjectSelected(projectId as RendererProjectSummaryV1["project_id"]);
-              const next = projects.find(({ project_id }) => project_id === projectId);
-              if (next?.availability !== "available") onOutputSelected("global");
-            }}
-            value={selection.project_id ?? ""}
-          >
-            <option value="">{t("workspace.newTask.noProject")}</option>
-            {projects.map((project) => (
-              <option key={project.project_id} value={project.project_id}>
-                {project.display_name}
-                {project.availability === "available"
-                  ? ""
-                  : ` · ${t("workspace.project.unavailable")}`}
-              </option>
-            ))}
-          </select>
-        </label>
-        <div className="compact-field new-task-output-field">
-          <span>{t("workspace.newTask.output")}</span>
-          <div
-            aria-label={t("workspace.newTask.output")}
-            className="segmented-control new-task-output-control"
-            role="radiogroup"
-          >
-            {selection.project_id === undefined ? null : (
-              <button
-                aria-checked={selection.output_policy === "project"}
-                disabled={selection.locked || projectUnavailable}
-                onClick={() => onOutputSelected("project")}
-                role="radio"
-                type="button"
-              >
-                <Folder aria-hidden="true" size={15} />
-                {t("workspace.newTask.outputProject")}
-              </button>
-            )}
+      )}
+      projectControl={(
+        <select
+          aria-label={t("workspace.newTask.project")}
+          disabled={selection.locked}
+          onChange={(event) => {
+            const projectId = event.currentTarget.value;
+            if (projectId.length === 0) {
+              onProjectCleared();
+              return;
+            }
+            onProjectSelected(projectId as RendererProjectSummaryV1["project_id"]);
+            const next = projects.find(({ project_id }) => project_id === projectId);
+            if (next?.availability !== "available") onOutputSelected("global");
+          }}
+          value={selection.project_id ?? ""}
+        >
+          <option value="">{t("workspace.newTask.noProject")}</option>
+          {projects.map((project) => (
+            <option key={project.project_id} value={project.project_id}>
+              {project.display_name}
+              {project.availability === "available"
+                ? ""
+                : ` · ${t("workspace.project.unavailable")}`}
+            </option>
+          ))}
+        </select>
+      )}
+      outputControl={(
+        <div
+          aria-label={t("workspace.newTask.output")}
+          className="segmented-control new-task-output-control"
+          role="radiogroup"
+        >
+          {selection.project_id === undefined ? null : (
             <button
-              aria-checked={selection.output_policy === "global"}
-              disabled={selection.locked}
-              onClick={() => onOutputSelected("global")}
+              aria-checked={selection.output_policy === "project"}
+              disabled={selection.locked || projectUnavailable}
+              onClick={() => onOutputSelected("project")}
               role="radio"
+              title={t("workspace.newTask.outputProject")}
               type="button"
             >
-              <Globe2 aria-hidden="true" size={15} />
-              {t("workspace.newTask.outputGlobal")}
+              <Folder aria-hidden="true" size={15} />
+              <span>{t("workspace.newTask.outputProject")}</span>
             </button>
-          </div>
+          )}
+          <button
+            aria-checked={selection.output_policy === "global"}
+            disabled={selection.locked}
+            onClick={() => onOutputSelected("global")}
+            role="radio"
+            title={t("workspace.newTask.outputGlobal")}
+            type="button"
+          >
+            <Globe2 aria-hidden="true" size={15} />
+            <span>{t("workspace.newTask.outputGlobal")}</span>
+          </button>
         </div>
-      </div>
+      )}
+    >
       {projectUnavailable ? (
         <p className="new-task-context-warning" role="status">
           {t("workspace.newTask.projectUnavailable")}
@@ -242,7 +213,7 @@ export function NewTaskWorkspace({
           {t("workspace.newTask.similarNotice")}
         </p>
       )}
-    </div>
+    </TaskSettingsStatus>
   );
   const contextControls = existingManualSession === undefined
     ? editableContextControls
