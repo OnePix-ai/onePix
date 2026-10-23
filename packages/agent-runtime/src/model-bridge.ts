@@ -253,7 +253,7 @@ class OnePixTextGenerationModel implements Model {
       MAX_OUTPUT_TOKENS,
     );
     const baseRequest = {
-      correlation_id: `correlation_${digest.slice(0, 26)}`,
+      correlation_id: `correlation_${crypto.randomUUID().replaceAll("-", "").slice(0, 26)}`,
       max_output_tokens: maxOutputTokens,
       prompt,
       response_format: "json",
@@ -336,7 +336,7 @@ class OnePixTextGenerationModel implements Model {
       MAX_OUTPUT_TOKENS,
     );
     const generationRequest = textGenerationRequestSchema.safeParse({
-      correlation_id: `correlation_${digest.slice(0, 26)}`,
+      correlation_id: `correlation_${crypto.randomUUID().replaceAll("-", "").slice(0, 26)}`,
       max_output_tokens: maxOutputTokens,
       prompt,
       response_format: "json",

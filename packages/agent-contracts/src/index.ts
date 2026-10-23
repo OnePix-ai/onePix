@@ -154,6 +154,7 @@ export {
   agentCapabilityCatalogEntrySchema,
   agentCapabilityModelIdSchema,
   agentCitationSchema,
+  agentCitationOutputJsonSchema,
   agentCitationIdentity,
   agentContextScopeSchema,
   agentContextV2Schema,

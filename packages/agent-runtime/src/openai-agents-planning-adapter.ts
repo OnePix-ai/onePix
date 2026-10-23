@@ -7,6 +7,7 @@ import {
 import {
   agentContextV2Schema,
   agentPlanCandidateV2Schema,
+  agentCitationOutputJsonSchema,
   agentPlanRequestV2Schema,
   AgentPlanningFailure,
   creativePlanSchema,
@@ -199,18 +200,7 @@ function buildCandidateOutputSchema(
       additionalProperties: false,
       properties: {
         citations: {
-          items: {
-            additionalProperties: false,
-            properties: {
-              chunk_id: { type: "string" },
-              content_digest: { pattern: "^[a-f0-9]{64}$", type: "string" },
-              display_label: { type: "string" },
-              document_id: { type: "string" },
-              scope: { type: "object" },
-            },
-            required: ["chunk_id", "content_digest", "display_label", "document_id", "scope"],
-            type: "object",
-          },
+          items: agentCitationOutputJsonSchema,
           type: "array",
         },
         execution_request: {
@@ -569,6 +559,7 @@ function buildPlanningInstructions(
     "You are the onePix planning adapter. Produce exactly one candidate creative plan as JSON.",
     "You have no executable Tools, handoffs, sessions, MCP servers, sandbox, or external authority.",
     "Use only registered Pipelines, Skills, Tools, citations, budgets, and target artifacts from the trusted snapshots.",
+    "Copy citations only from context_items entries with an explicit citation. Registry and resource-directory metadata are not file-attachment citations. If no citation was supplied, return an empty citations array.",
     "Copy every consumed capability selection exactly from capability_catalog, including profile_id, provider_id, model_id, and workflow identity when present.",
     "For capabilities listed in resolved_model_policy.automatic_execution, choose a matching capability_catalog entry; every other resolved execution selection is locked and must be copied exactly.",
     `For ${executionKind}, each step.stage must be selected from this exact ordered sequence: ${allowedStages.join(", ")}. Preserve that order when using a subset.`,

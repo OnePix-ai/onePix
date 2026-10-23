@@ -1,3 +1,4 @@
+import {z} from "zod";
 import { beforeEach, describe, expect, test, vi } from "vitest";
 
 const sdk = vi.hoisted(() => ({
@@ -607,6 +608,27 @@ describe("OpenAiAgentsPlanningAdapter", () => {
       },
       status: "candidate",
     });
+  });
+
+  test("constrains output citation scopes to the actual context scope contract", async () => {
+    const {adapter,reviewed}=await fixture();sdk.finalOutput=reviewed.candidate;
+    await adapter.plan(reviewed.request,reviewed.context,{signal:new AbortController().signal});
+    const config=sdk.agentConfigs[0] as {outputType:{schema:{properties:{citations:{items:Parameters<typeof z.fromJSONSchema>[0]}}}}};
+    const schema=z.fromJSONSchema(config.outputType.schema.properties.citations.items),citation=reviewed.candidate.citations[0]!;
+    expect(schema.safeParse(citation).success).toBe(true);
+    expect(schema.safeParse({...citation,scope:{kind:"global"}}).success).toBe(false);
+    expect(schema.safeParse({...citation,scope:{kind:"user"}}).success).toBe(false);
+  });
+
+  test("represents current shared resource citations in the model output schema", async () => {
+    const {adapter,reviewed}=await fixture();sdk.finalOutput=reviewed.candidate;
+    await adapter.plan(reviewed.request,reviewed.context,{signal:new AbortController().signal});
+    const config=sdk.agentConfigs[0] as {outputType:{schema:{properties:{citations:{items:Parameters<typeof z.fromJSONSchema>[0]}}}}};
+    const schema=z.fromJSONSchema(config.outputType.schema.properties.citations.items);
+    const citation={kind:"shared_resource",schema_version:1,display_label:"Current facts",scope:{kind:"user",id:"global"},supplied_text:"Original evidence",metadata:{source_digest:"b".repeat(64),origin:{kind:"authored",description:"Actual source"},usage:{state:"unknown"},interpretation:"source_material",evidence:{authority:{level:"unassessed",rationale:""},inference:null,assessments:[],human_reviews:[]},captured_at:"2026-09-30T00:00:00Z",attribution:"Source author"},proof:{kind:"indexed_excerpt",resource_ref:{kind:"knowledge",id:"current-facts",scope:{kind:"global"},revision:1,digest:"a".repeat(64)},section_id:"facts",chunk_id:"current-facts.chunk-0001",chunk_digest:"c".repeat(64),source_digest:"b".repeat(64)}};
+    expect(schema.safeParse(citation).success).toBe(true);
+    const {proof:_proof,...withoutProof}=citation;
+    expect(schema.safeParse(withoutProof).success).toBe(false);
   });
 
   test("drops model-authored citations that are absent from trusted context", async () => {

@@ -1,3 +1,4 @@
+import {createOnePixAgentsModelProvider} from "@onepix/agent-runtime";
 import type {
   AudioTranscriptionPort,
   ProviderRegistryLease,
@@ -435,6 +436,23 @@ describe("TaskResourceUsageRecorder", () => {
     const active=new AgentTaskResourceUsageRecorder({clock:{now:()=>monotonic},epoch_id:`task_usage_epoch_${"d".repeat(26)}`,store});
     active.beginPlanning(session);
     expect(()=>active.restoreAuthenticatedPlan(session,digest)).toThrow("agent_resource_usage_session_unavailable");
+  });
+
+  it.each(["ordinary", "managed"] as const)("counts repeated Agent %s model invocations with the same prompt separately", async kind => {
+    const session=`agt_${"b".repeat(32)}`,digest="c".repeat(64),task=`task_${"d".repeat(26)}`;
+    const provisional=new AgentTaskResourceUsageRecorder({clock:{now:()=>monotonic},epoch_id:`task_usage_epoch_${"f".repeat(26)}`,store:new FsTaskResourceUsageStore(tasksRoot)});
+    const response=()=>{monotonic+=10;return{adapter:{id:"fixture",version:"1.0.0"},diagnostics:[],response:{answer:"plan"},response_format:"json" as const,usage:{input_tokens:7,output_tokens:3,total_tokens:10}};};
+    const raw={generate:async()=>response(),generateManaged:async()=>({...response(),managed_tool_trace:[]})};
+    provisional.beginPlanning(session);
+    const text=provisional.wrapText(session,raw),managed=provisional.wrapManagedText(session,raw);
+    const provider=createOnePixAgentsModelProvider({max_output_tokens:64,model_id:"fixture-model",profile_id:"provider_profile_01j00000000000000000000000",provider_id:"fixture-provider",text_generation:text,managed_text_generation:managed});
+    const model=kind==="ordinary"?provider.getModel():provider.getManagedModel({tools:["web_search"],max_calls:1});
+    const request:Parameters<typeof model.getResponse>[0]={handoffs:[],input:[{type:"message",role:"user",content:[{type:"input_text",text:"Plan the same short video."}]}],modelSettings:{},outputType:{name:"plan",type:"json_schema",strict:true,schema:{type:"object",properties:{answer:{type:"string"}},required:["answer"],additionalProperties:false}},systemInstructions:"Return JSON.",tools:[],tracing:false};
+    monotonic=10;await model.getResponse(request);
+    monotonic=30;await model.getResponse(request);
+    provisional.finishPlanning(session);provisional.capturePlan(session,digest);
+    await provisional.bindBeforeStart(digest,task);await provisional.bindBeforeStart(digest,task);
+    expect(await recorder.load(task)).toMatchObject({generation_requests:2,input_tokens:14,output_tokens:6,token_reporting:"complete"});
   });
 
   it("buffers Agent planning usage by session and binds it only to the approved task", async () => {

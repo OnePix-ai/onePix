@@ -1,3 +1,4 @@
+import {portableJsonSchemaFromZod} from "./portable-json-schema.js";
 import {imageGenerationConstraintsSchema,type ImageGenerationConstraints} from "@onepix/model-ports/image-configuration";
 import {creationAnalysisScopeSchema} from "@onepix/domain";
 import { planningSkillSelectionSchema } from "./creation-resource-selection.js";
@@ -566,6 +567,8 @@ const sharedResourceCitationParsedSchema = z.object({
 });
 const agentCitationParsedSchema = z.union([fileAttachmentCitationParsedSchema,sharedResourceCitationParsedSchema]);
 export const agentCitationSchema = safeSnapshotSchema(agentCitationParsedSchema, 128 * 1_024);
+/** Model output guidance; untrusted citations still enter through agentCitationSchema. */
+export const agentCitationOutputJsonSchema = portableJsonSchemaFromZod(agentCitationParsedSchema);
 /** Distinct file attachments and resource proofs never share synthetic document identities. */
 export function agentCitationIdentity(citation: z.infer<typeof agentCitationSchema>): string {
   return "kind" in citation ? JSON.stringify(citation.proof) : `${citation.document_id}\u0000${citation.chunk_id}\u0000${citation.content_digest}`;

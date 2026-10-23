@@ -130,6 +130,23 @@ function fixture() {
 }
 
 describe("OnePix Agents model bridge", () => {
+  test.each(["ordinary", "streamed", "managed"] as const)("gives repeated %s model calls distinct dispatch identities", async kind => {
+    const result={adapter:{id:"fixture",version:"1.0.0"},diagnostics:[],response:{answer:"plan"},response_format:"json" as const};
+    const port=new FixtureStreamingTextGenerationPort(result,[]),managed=new FixtureManagedTextGenerationPort({...result,managed_tool_trace:[]});
+    const provider=createOnePixAgentsModelProvider({max_output_tokens:128,model_id:"fixture",profile_id:PROFILE_ID,provider_id:"fixture",text_generation:port,managed_text_generation:managed});
+    const model=kind==="managed"?provider.getManagedModel({max_calls:1,tools:["web_search"]}):provider.getModel();
+    const input=request();
+    for(let i=0;i<2;i++){
+      if(kind==="streamed")for await(const _event of model.getStreamedResponse(input))void _event;
+      else await model.getResponse(input);
+    }
+    const sent=kind==="streamed"?port.streamCalls:kind==="managed"?managed.managedCalls:port.calls;
+    expect(sent).toHaveLength(2);
+    expect(new Set(sent.map(call=>call.correlation_id)).size).toBe(2);
+    expect(sent[0]!.prompt).toBe(sent[1]!.prompt);
+    expect(sent[0]!.task_id).toBe(sent[1]!.task_id);
+  });
+
   test("maps bounded text and JSON requests into TextGenerationPort", async () => {
     const { provider, textPort } = fixture();
     const sdkRequest = request();
