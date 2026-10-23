@@ -24,7 +24,7 @@ import { creationJournalEventSchema, defaultCreationLocalToolPolicy, type Creati
 import type { PlanningGenerateOrigin } from "../resources/planning-guidance.js";
 import type { DesktopCreationEntry } from "./creation-entry.js";
 import type { TaskSessionPlannerPort } from "./service.js";
-import { isCreationConversationEvent, projectCreationConversationEvent } from "./creation-conversation.js";
+import { CreationConversationReader } from "./creation-conversation.js";
 const hash = (value: unknown) => createHash("sha256").update(JSON.stringify(value)).digest("hex");
 const completedPublication = (detail: ipc.TaskSessionDetailViewV1) => {
   const run = detail.runs.find(row => row.selected && row.status === "completed" && row.artifact_available);
@@ -1078,9 +1078,11 @@ export class CreationTaskSessionService {
     const verifiedPhasePreview=!unavailablePhase&&state&&phasePreview&&await this.dependencies.entry.dependencies.phasePreview?.(request.task_session_id,state.document.revision,phasePreview,signal??new AbortController().signal)?phasePreview:undefined;
     const events = await this.events(request.task_session_id);
     const sourceViews=state?await creationSourceViews(this.dependencies.entry.dependencies.root,state,events,this.dependencies.entry.dependencies.artifacts):undefined;
-    const replies = events.filter(isCreationConversationEvent).filter(event => event.sequence > (request.conversation_after_sequence ?? -1));
-    const selected = replies.slice(0, request.conversation_page_size ?? 50);
-    const conversation = selected.map(event => projectCreationConversationEvent(event)!);
+    const conversationPage = await new CreationConversationReader({visit:async (_id, visit) => { for (const event of events) visit(event); }}).page(request.task_session_id, {
+      after_sequence: request.conversation_after_sequence ?? -1,
+      limit: request.conversation_page_size ?? 50,
+    });
+    const conversation = conversationPage.items;
     let showPlan = false;
     if (metadata.current_agent_session_id) {
       const bound = await this.dependencies.entry.planning.getBinding(metadata.current_agent_session_id);
@@ -1174,8 +1176,8 @@ export class CreationTaskSessionService {
         current_agent_attempt_id: metadata.current_agent_session_id
       } : {}),
       conversation,
-      ...(selected.length < replies.length ? {
-        conversation_next_cursor: selected.at(-1)!.sequence
+      ...(conversationPage.next_cursor !== undefined ? {
+        conversation_next_cursor: conversationPage.next_cursor
       } : {}),
       runs,
       ...(plan ? {
@@ -1185,7 +1187,7 @@ export class CreationTaskSessionService {
       ...(state ? {
         creation_document: state.document,
         ...(this.dependencies.entry.dependencies.seriesAssessments?{creation_series_assessment:await this.dependencies.entry.dependencies.seriesAssessments.current(request.task_session_id,signal??new AbortController().signal)}:{}),
-        ...(this.dependencies.entry.dependencies.assessments?{creation_assessment:await this.dependencies.entry.dependencies.assessments.current(request.task_session_id,signal??new AbortController().signal)}:{}),
+        ...(!unavailableQuality&&this.dependencies.entry.dependencies.assessments?{creation_assessment:await this.dependencies.entry.dependencies.assessments.current(request.task_session_id,signal??new AbortController().signal)}:{}),
         ...(this.dependencies.entry.dependencies.productionView?{creation_production:await this.dependencies.entry.dependencies.productionView.read(request.task_session_id,signal??new AbortController().signal)}:{}),
         creation: projectCreationCurrentWork(state, {
           ...(verifiedQuality?{verified_quality:verifiedQuality}:{}),

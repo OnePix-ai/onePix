@@ -325,6 +325,10 @@ contextBridge.exposeInMainWorld("onePix", {
     settings: async () => ipcRenderer.invoke(providerFixtureChannel, {
       operation: "settings",
     }),
+    probeModelCapabilities: async (request) => ipcRenderer.invoke(providerFixtureChannel, {
+      operation: "probeModelCapabilities",
+      request,
+    }),
     refreshModels: async (profileId) =>
       ipcRenderer.invoke(providerFixtureChannel, {
         operation: "refreshModels",

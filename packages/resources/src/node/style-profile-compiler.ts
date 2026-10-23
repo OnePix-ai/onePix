@@ -134,9 +134,9 @@ export async function prepareStyleScene(
   const decorations = (placement: "below-media" | "above-media" | "above-text") => {
     for (const item of layout?.decorations ?? []) if (item.placement === placement) {
       const region = item.region, width = scene.output.width, height = scene.output.height;
-      const x = Math.ceil(region.x * width), y = Math.ceil(region.y * height);
-      const rect = { x, y, width: Math.floor((region.x + region.width) * width) - x, height: Math.floor((region.y + region.height) * height) - y };
-      if (rect.width <= 0 || rect.height <= 0) throw new TypeError("Decoration has no visible pixels at this output size");
+      // Keep existing inward rounding; positive subpixel decorations retain one canvas pixel.
+      const x = Math.min(Math.ceil(region.x * width), width - 1), y = Math.min(Math.ceil(region.y * height), height - 1);
+      const rect = { x, y, width: Math.min(width - x, Math.max(1, Math.floor((region.x + region.width) * width) - x)), height: Math.min(height - y, Math.max(1, Math.floor((region.y + region.height) * height) - y)) };
       layers.push({ kind: "shape", id: `style_${scene.shot_id}_${item.id}`, rect, color: color(item.color), opacity: item.opacity, border_color: color(item.border_color), border_width_px: Math.round(item.border_width_px * scale), corner_radius_px: Math.min(Math.round(item.corner_radius_px * scale), Math.floor(Math.min(rect.width, rect.height) / 2)) });
     }
   };

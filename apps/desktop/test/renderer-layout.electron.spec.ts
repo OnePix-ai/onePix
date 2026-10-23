@@ -1,5 +1,5 @@
 import { existsSync, realpathSync } from "node:fs";
-import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import type { ChildProcess } from "node:child_process";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
@@ -913,6 +913,84 @@ describe("onePix renderer Electron layout fixture", () => {
         expect(Math.abs(geometry.textareaWidth - geometry.width)).toBeLessThanOrEqual(1);
         for (const height of geometry.heights) expect(height).toBe(38);
         expect(await overlappingRects(page, [`${selector} > .field-label`])).toEqual([]);
+      }
+    } finally {
+      await closeRuntime(runtime);
+    }
+  }, 30_000);
+
+  it("keeps global model controls aligned with verification feedback above the grid", async () => {
+    let runtime: LayoutRuntime | undefined;
+    try {
+      runtime = await launchRuntime(1_280, 900);
+      const { page } = runtime;
+      await page.evaluate(async () => {
+        const provider = (await window.onePix.providers.list())[0]!;
+        await window.onePix.providers.update({
+          profile_id: provider.profile_id,
+          enabled: true,
+          model_ids: ["layout-planning-model"],
+        });
+        const selection = {
+          profile_id: provider.profile_id,
+          provider_id: provider.provider_id,
+          model_id: "layout-planning-model",
+        };
+        await window.onePix.providers.setGlobalModelSettings({
+          agent_defaults: { planning: selection },
+          defaults: { text: selection },
+        });
+      });
+      await navigateCentralSurface(runtime, "Settings", 1_280, 900);
+      await page.getByRole("combobox", { name: "Interface language" }).selectOption("zh-CN");
+      const t = createTranslate("zh-CN");
+      const heading = page.locator(".global-model-settings__description");
+      await heading.getByRole("button", { name: t("providers.retryPlanningVerification") }).waitFor();
+      for (const width of [1_280, 390]) {
+        await page.setViewportSize({ height: 900, width });
+        await page.evaluate(() => window.dispatchEvent(new Event("resize")));
+        await expect.poll(() => page.locator("main").getAttribute("data-layout"))
+          .toBe(width === 390 ? "compact" : "wide");
+        const geometry = await page.evaluate(() => {
+          const section = document.querySelector<HTMLElement>(".global-model-settings")!;
+          const grid = section.querySelector<HTMLElement>(".global-model-settings__grid")!;
+          const description = section.querySelector<HTMLElement>(".global-model-settings__description")!;
+          const controls = [...grid.querySelectorAll("select")].map(select => {
+            const rect = select.getBoundingClientRect();
+            return { top: rect.top, left: rect.left, height: rect.height, value: select.value };
+          });
+          const feedback = description.querySelector<HTMLElement>('[role="alert"]')!;
+          return {
+            controls,
+            columns: getComputedStyle(grid).gridTemplateColumns.split(/\s+/u).length,
+            feedbackAboveGrid: feedback.getBoundingClientRect().bottom <= grid.getBoundingClientRect().top,
+            retryInDescription: description.contains(section.querySelector(".planning-verification__retry")),
+            documentOverflow: document.documentElement.scrollWidth > document.documentElement.clientWidth,
+            sectionOverflow: section.scrollWidth > section.clientWidth,
+          };
+        });
+        expect(geometry.controls).toHaveLength(8);
+        expect(geometry.controls.map(control => control.height)).toEqual(Array(8).fill(38));
+        expect(geometry.columns).toBe(width === 390 ? 1 : 2);
+        if (width === 1_280) {
+          expect(geometry.controls[0]!.top).toBe(geometry.controls[1]!.top);
+        } else {
+          expect(geometry.controls[0]!.left).toBe(geometry.controls[1]!.left);
+          expect(geometry.controls[1]!.top).toBeGreaterThan(geometry.controls[0]!.top);
+        }
+        expect(geometry.feedbackAboveGrid).toBe(true);
+        expect(geometry.retryInDescription).toBe(true);
+        expect(geometry.documentOverflow).toBe(false);
+        expect(geometry.sectionOverflow).toBe(false);
+        if (process.env.ONEPIX_LAYOUT_SCREENSHOTS === "true") {
+          await page.locator(".global-model-settings").screenshot({
+            path: join(tmpdir(), `onepix-global-model-verification-${width}.png`),
+          });
+          await writeFile(
+            join(tmpdir(), `onepix-global-model-verification-${width}.json`),
+            JSON.stringify({ width, geometry }, null, 2),
+          );
+        }
       }
     } finally {
       await closeRuntime(runtime);

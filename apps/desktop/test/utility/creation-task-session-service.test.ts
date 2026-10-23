@@ -265,6 +265,28 @@ async function desktopFixture() {
     service
   };
 }
+it("reads and paginates the creator conversation after internal application receipts", async () => {
+  const f = await desktopFixture(), service = f.service(), entry = service.dependencies.entry;
+  const id = `task_session_${"r".repeat(26)}`;
+  await service.createAgent({schema_version:1,task_session_id:id,idempotency_key:`task_session_operation_${"r".repeat(26)}`,display_title:"Receipt projection",output_policy:"global"});
+  const payloads = [
+    {type:"user.message",text:"Create a short film"},
+    {type:"application.receipt",continuation_id:"run:1",action_event_id:"action:1",operation_id:"revise:1",receipt_revision:1},
+    {type:"assistant.response",continuation_id:"run:1",decision_event_id:"decision:1",text:"Brief ready for review",verified_previews:[]},
+    {type:"application.receipt",continuation_id:"run:1",action_event_id:"action:2",operation_id:"review:1",receipt_revision:2},
+  ] as const;
+  const {creationJournalEventSchema} = await import("@onepix/agent-contracts");
+  const rows = payloads.map((payload,sequence)=>creationJournalEventSchema.parse({schema_version:2,task_session_id:id,event_id:`receipt-event:${sequence}`,sequence,timestamp:f.now,document_revision:0,stage:"brief",payload}));
+  vi.spyOn(entry.journal,"visit").mockImplementation(async (_id, visit) => { for(const row of rows) visit(row); });
+  const complete = await service.get({schema_version:1,task_session_id:id});
+  expect(complete.conversation.map(event=>event.payload.type)).toEqual(["user.message","assistant.reply"]);
+  const first = await service.get({schema_version:1,task_session_id:id,conversation_page_size:1});
+  expect(first.conversation.map(event=>event.sequence)).toEqual([0]);
+  expect(first.conversation_next_cursor).toBe(0);
+  const next = await service.get({schema_version:1,task_session_id:id,conversation_page_size:1,conversation_after_sequence:first.conversation_next_cursor});
+  expect(next.conversation.map(event=>event.sequence)).toEqual([2]);
+  expect(next.conversation_next_cursor).toBeUndefined();
+});
 it.each(["direct", "interactive", "plan_review"] as const)("acknowledges durable creation messages at the workflow boundary (%s)", async mode => {
   const f = await desktopFixture(), service = f.service();
   const id = `task_session_${"w".repeat(26)}`;
@@ -834,13 +856,14 @@ it("publishes a failed original run even when its prior phase preview is no long
  state.current_quality={report_id:"original_quality",report_digest:"f".repeat(64),document_revision:state.document.revision,output:preview};
  const saved=(await f.entry.sessions.get(admission.task_session_id))!;await f.entry.sessions.store.save({...saved,current_quality:state.current_quality,revision:saved.revision+1},saved.revision);
  f.dependencies.quality={current:quality,completed:async()=>{throw Error("Unexpected quality publication");}};
+ const assessment=vi.fn(async()=>{throw Error("pipeline_quality_original_not_live");});f.dependencies.assessments={current:assessment,record:async()=>{throw Error("Unexpected human assessment");}};
  const service=f.service(),events:unknown[]=[];service.subscribe(event=>events.push(event));
  await expect(service.get({schema_version:1,task_session_id:admission.task_session_id})).rejects.toThrow("pipeline_quality_original_not_live");
  delete f.dependencies.quality;
  await expect(service.get({schema_version:1,task_session_id:admission.task_session_id})).rejects.toThrow("pipeline_storyboard_original_not_live");
  f.runs.set(taskId,{...f.runs.get(taskId)!,status:"failed",error:{code:"WORKFLOW_FAILED",message:"Original media failure",retryable:false}});check.mockClear();quality.mockClear();f.dependencies.quality={current:quality,completed:async()=>{throw Error("Unexpected quality publication");}};
  await service.observeRunOutcome(taskId,"failed");
- expect(events).toHaveLength(1);expect(events[0]).toMatchObject({detail:{runs:[{task_id:taskId,status:"failed"}]}});expect(check).not.toHaveBeenCalled();expect(quality).not.toHaveBeenCalled();expect(events[0]).not.toHaveProperty("detail.creation.quality_report");expect(events[0]).not.toHaveProperty("detail.creation.phase_preview");
+ expect(events).toHaveLength(1);expect(events[0]).toMatchObject({detail:{runs:[{task_id:taskId,status:"failed"}]}});expect(check).not.toHaveBeenCalled();expect(quality).not.toHaveBeenCalled();expect(events[0]).not.toHaveProperty("detail.creation.quality_report");expect(events[0]).not.toHaveProperty("detail.creation.phase_preview");expect(assessment).not.toHaveBeenCalled();expect(events[0]).not.toHaveProperty("detail.creation_assessment");
  await expect(service.get({schema_version:1,task_session_id:admission.task_session_id,creation_preview:{document_revision:state.document.revision,artifact:preview}})).rejects.toThrow("pipeline_storyboard_original_not_live");
 });
 it("isolates stale recovery while restoring unpublished work and reconciling unrelated receipts", async () => {

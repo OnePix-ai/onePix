@@ -31,6 +31,36 @@ it("compiles V2 brand roles into visible decorations and scales typography from 
   expect(css).toContain("font-size:36px");
   expect(defaultStyleBrand.colors.accent).toBe("#FF5A36");
 });
+it.each([
+  { name: "neutral accent at landscape preview size", output: { width: 640, height: 360 }, region: { x: 0.06, y: 0.065, width: 0.18, height: 0.004 }, rect: { x: 39, y: 24, width: 114, height: 1 } },
+  { name: "subpixel positive rectangle on the minimum canvas", output: { width: 16, height: 16 }, region: { x: 0.25, y: 0.35, width: 0.00001, height: 0.00001 }, rect: { x: 4, y: 6, width: 1, height: 1 } },
+  { name: "positive rectangle against right and bottom edges", output: { width: 640, height: 360 }, region: { x: 0.9999, y: 0.9999, width: 0.0001, height: 0.0001 }, rect: { x: 639, y: 359, width: 1, height: 1 } },
+  { name: "an already visible rectangle", output: { width: 640, height: 360 }, region: { x: 0.1, y: 0.2, width: 0.3, height: 0.1 }, rect: { x: 64, y: 72, width: 192, height: 36 } },
+])("keeps a bounded visible pixel for $name", async ({ output, region, rect }) => {
+  const original = source();
+  const body: StyleSourceBody = { schema_version: 2, style_type: "layout", description: "Positive normalized decoration", spec: { ...defaultStyleLayout, decorations: [{ id: "accent-rule", kind: "line", region, color: "accent", opacity: 1, border_color: "accent", border_width_px: 0, corner_radius_px: 0, placement: "above-media" }] } };
+  const profile = { metadata: { ...original.metadata, ref: { ...original.metadata.ref, digest: resourceContentDigest({ metadata: original.metadata, body }) } }, body };
+  const input = { ...scene(), output, title: null, caption: null };
+  const prepared = await prepareStyleScene(context, profile, input, await fonts());
+
+  expect(prepared.layers.find(layer => layer.kind === "shape")).toMatchObject({ rect });
+  expect(rect.x + rect.width).toBeLessThanOrEqual(output.width);
+  expect(rect.y + rect.height).toBeLessThanOrEqual(output.height);
+  expect(profile.body).toEqual(body);
+});
+
+it.each([
+  { x: 0.1, y: 0.1, width: 0, height: 0.1 },
+  { x: 0.1, y: 0.1, width: 0.1, height: 0 },
+  { x: -0.01, y: 0.1, width: 0.1, height: 0.1 },
+  { x: 0.95, y: 0.1, width: 0.1, height: 0.1 },
+])("refuses invalid normalized decorations before pixel quantization: %j", async region => {
+  const original = source();
+  const body: StyleSourceBody = { schema_version: 2, style_type: "layout", description: "Invalid normalized decoration", spec: { ...defaultStyleLayout, decorations: [{ id: "invalid-rule", kind: "line", region, color: "accent", opacity: 1, border_color: "accent", border_width_px: 0, corner_radius_px: 0, placement: "above-media" }] } };
+  const profile = { metadata: { ...original.metadata, ref: { ...original.metadata.ref, digest: resourceContentDigest({ metadata: original.metadata, body }) } }, body };
+  await expect(prepareStyleScene(context, profile, { ...scene(), title: null, caption: null }, await fonts())).rejects.toMatchObject({ failure: { code: "validation_failed" } });
+});
+
 it("renders an exact task brand override without changing the pinned preset source", async () => {
   const owned = (id: string, body: StyleSourceBody) => { const metadata = { ...source().metadata, ref: { ...source().metadata.ref, id } }; metadata.ref.digest = resourceContentDigest({ metadata, body }); return { metadata, body }; };
   const layout = owned("layout", { schema_version: 2, style_type: "layout", description: "", spec: { ...defaultStyleLayout, decorations: [{ id: "rule", kind: "rect", region: { x: 0.1, y: 0.1, width: 0.2, height: 0.01 }, color: "accent", opacity: 1, border_color: "accent", border_width_px: 0, corner_radius_px: 0, placement: "above-media" }] } });

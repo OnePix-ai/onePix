@@ -782,6 +782,81 @@ describe("ProviderSettings Token Plan Personal", () => {
     });
   });
 
+  it("keeps planning verification and retry in the global heading outside the model grid", async () => {
+    const planningSelection = {
+      model_id: "qwen3.8-max",
+      profile_id: TOKEN_PLAN_PROFILE.profile_id,
+      provider_id: TOKEN_PLAN_PROFILE.provider_id,
+    };
+    const fixture = harness(
+      [{
+        ...TOKEN_PLAN_PROFILE,
+        models: TOKEN_PLAN_PROFILE.models.map((model) => ({
+          ...model,
+          planning_capability: "unknown",
+        })),
+      }],
+      [TOKEN_PLAN_TEMPLATE],
+      { agent_defaults: { planning: planningSelection }, defaults: {} },
+    );
+    const retryResponse = deferred<void>();
+    vi.spyOn(fixture.api.providers, "probeModelCapabilities")
+      .mockRejectedValueOnce(new Error("Connection unavailable"))
+      .mockImplementationOnce(async () => {
+        await retryResponse.promise;
+        throw new Error("Connection unavailable");
+      });
+    render(<ProviderSettings api={fixture.api} onWorkflowCatalogChanged={vi.fn()} />);
+
+    const title = await screen.findByRole("heading", { name: "Global model settings" });
+    const description = title.parentElement!;
+    const grid = title.closest("section")!.querySelector<HTMLElement>(
+      ".global-model-settings__grid",
+    )!;
+    const notice = screen.getByText(
+      "The first planning selection is verified automatically with one small request; your provider may charge for it. Results are reused.",
+    );
+    const retry = await screen.findByRole("button", { name: "Retry verification" });
+    expect(description.contains(notice)).toBe(true);
+    expect(description.contains(retry)).toBe(true);
+    expect(grid.contains(notice)).toBe(false);
+    expect(within(grid).queryByRole("alert")).toBeNull();
+    expect(within(grid).queryByRole("button", { name: "Retry verification" })).toBeNull();
+
+    for (const label of [
+      "Agent planning model",
+      "Text model",
+      "Vision model",
+      "Image model",
+      "Video model",
+      "Speech model",
+      "Transcription model",
+      "Realtime speech model",
+    ]) {
+      const select = within(grid).getByRole("combobox", { name: label });
+      const expectedValue = label === "Agent planning model"
+        ? JSON.stringify([planningSelection.provider_id, planningSelection.profile_id, "qwen3.8-max", ""])
+        : "";
+      expect(select).toHaveProperty("value", expectedValue);
+      expect(within(select).getByRole("option", { name: "Automatic" })).toBeDefined();
+      expect(description.contains(select)).toBe(false);
+    }
+    expect(within(grid).getAllByRole("combobox")).toHaveLength(8);
+
+    await userEvent.click(retry);
+    expect(await within(description).findByRole("status")).toHaveProperty(
+      "textContent", "Verifying planning capability…",
+    );
+    expect(within(grid).queryByRole("status")).toBeNull();
+    expect(within(grid).getByRole("combobox", { name: "Agent planning model" }))
+      .toHaveProperty("value", JSON.stringify([
+        planningSelection.provider_id, planningSelection.profile_id, "qwen3.8-max", "",
+      ]));
+    retryResponse.resolve(undefined);
+    expect(await within(description).findByRole("button", { name: "Retry verification" }))
+      .toBeDefined();
+  });
+
   it("disables the global settings save action until a provider exists", async () => {
     const fixture = harness([], []);
     render(<ProviderSettings api={fixture.api} onWorkflowCatalogChanged={vi.fn()} />);

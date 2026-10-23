@@ -5,6 +5,8 @@ import {
   createDigitalHumanInput,
   createImageToVideoInput,
   createStandardInput,
+  defaultProductionPhasePolicy,
+  canonicalCreationValue,
 } from "@onepix/application";
 import { desktopBatchCreateInputSchema } from "@onepix/contracts/batch";
 import { resourceRefSchema, templateBundleRefSchema } from "@onepix/domain";
@@ -113,6 +115,20 @@ describe("Agent deterministic execution request", () => {
   test.each(validRequests)("parses one normalized $kind request", (request) => {
     expect(parseAgentExecutionRequest(request)).toEqual(request);
     expect(agentExecutionRequestSchema.parse(request)).toEqual(request);
+  });
+
+  test.each([
+    { kind: "standard", input: standardInput },
+    { kind: "asset-based", input: assetBasedInput },
+  ] as const)("pins a missing $kind production phase before retaining the Agent execution request", ({ kind, input }) => {
+    const { production_phase: _policy, ...withoutPolicy } = input;
+    const raw = { kind, input: withoutPolicy };
+    const parsed = parseAgentExecutionRequest(raw);
+
+    expect(parsed.input).toHaveProperty("production_phase", defaultProductionPhasePolicy());
+    expect(parsed).toEqual({ kind, input });
+    expect(canonicalCreationValue(parseAgentExecutionRequest(JSON.parse(JSON.stringify(parsed))))).toBe(canonicalCreationValue(parsed));
+    expect(raw.input).not.toHaveProperty("production_phase");
   });
 
   test("rejects unregistered execution modes and multiple-request bags", () => {

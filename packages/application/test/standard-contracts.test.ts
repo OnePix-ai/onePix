@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 
 import {
   createStandardInput,
+  defaultProductionPhasePolicy,
   selectStandardDefaultTemplate,
   standardDraftInputSchema,
   standardGenerateConfigurationSchema,
@@ -433,4 +434,26 @@ describe("Standard Application contracts", () => {
 it("pins original production phase and bounded canonical local remedies before approval", () => {
  const input=createStandardInput(v2Draft({mode:"fixed",text:"First.\nSecond."}),{defaultTemplate:reviewedImageDefaultRef});
  expect(input).toHaveProperty("production_phase",{schema_version:1,policy_version:"production-phase-v1",storyboard_proxy:true,assessment:{mode:"local"},final_generation:true,automatic_repair:{max_attempts_per_input:1,remedies:["text","source-selection","trim","timing","mix"],target_selector:{kind:"original-canonical-shot-set"}},regeneration:[]});
+});
+
+
+it.each(["fixed", "generate"] as const)("normalizes an omitted production phase in direct %s input before execution", mode => {
+  const expected = createStandardInput(v2Draft({ mode, text: "A brief original scene." }), { defaultTemplate: reviewedImageDefaultRef });
+  const { production_phase: _policy, ...request } = expected;
+  const parsed = standardInputSchema.parse(request);
+
+  expect(parsed.production_phase).toEqual(defaultProductionPhasePolicy());
+  expect(parsed).toEqual(expected);
+  expect(standardInputSchema.parse(JSON.parse(JSON.stringify(parsed)))).toEqual(parsed);
+  expect(request).not.toHaveProperty("production_phase");
+  expect(standardDraftInputSchema.parse(v2Draft({ mode, text: "A brief original scene." }))).not.toHaveProperty("production_phase");
+});
+
+it("preserves explicit production policy and refuses invalid direct Standard policies", () => {
+  const input = createStandardInput(v2Draft({ mode: "fixed", text: "An explicit phase policy." }), { defaultTemplate: reviewedImageDefaultRef });
+  const policy = { ...defaultProductionPhasePolicy(), automatic_repair: { ...defaultProductionPhasePolicy().automatic_repair, max_attempts_per_input: 0, remedies: [] } };
+  expect(standardInputSchema.parse({ ...input, production_phase: policy }).production_phase).toEqual(policy);
+  for (const production_phase of [null, {}, { ...policy, storyboard_proxy: false }]) {
+    expect(standardInputSchema.safeParse({ ...input, production_phase }).success).toBe(false);
+  }
 });

@@ -58,19 +58,16 @@ function ModelSelect({
   label,
   onChange,
   value,
-  children,
 }: {
   choices: readonly GlobalModelChoice[];
   disabled: boolean;
   label: string;
   onChange(value: string): void;
   value: string;
-  children?: React.ReactNode;
 }): React.JSX.Element {
   const { t } = useI18n();
   return (
-    <div className="field-label global-model-settings__field">
-      <label className="field-label">
+    <label className="field-label global-model-settings__field">
       <span>{label}</span>
       <select
         aria-label={label}
@@ -89,9 +86,7 @@ function ModelSelect({
           </optgroup>
         ))}
       </select>
-      </label>
-      {children}
-    </div>
+    </label>
   );
 }
 
@@ -233,9 +228,11 @@ export function GlobalModelSettings({
   return (
     <section aria-labelledby="global-model-settings-title" className="global-model-settings">
       <div className="global-model-settings__heading">
-        <div>
+        <div className="global-model-settings__description">
           <h4 id="global-model-settings-title">{t("providers.globalModels.heading")}</h4>
           <p className="quiet-text">{t("providers.globalModels.notice")}</p>
+          <p className="quiet-text">{t("providers.planningAutoVerifyNotice")}</p>
+          <PlanningVerificationStatus status={verification.status} onRetry={verification.retry} disabled={saving} />
         </div>
         <button
           className="action-button"
@@ -254,10 +251,7 @@ export function GlobalModelSettings({
           label={t("providers.globalModels.planning")}
           onChange={selectPlanning}
           value={planningKey}
-        >
-          <small className="quiet-text">{t("providers.planningAutoVerifyNotice")}</small>
-          <PlanningVerificationStatus status={verification.status} onRetry={verification.retry} disabled={saving} />
-        </ModelSelect>
+        />
         {CAPABILITIES.map((capability) => (
           <ModelSelect
             choices={capabilityChoices[capability]}

@@ -5,6 +5,7 @@ import {
   assetBasedInputSchema,
 
   createAssetBasedInput,
+  defaultProductionPhasePolicy,
 
 } from "@onepix/application";
 import {
@@ -295,4 +296,28 @@ it("pins original production phase before dynamic asset scene selection", () => 
  expect(input).toHaveProperty("production_phase.automatic_repair.target_selector.kind","original-canonical-shot-set");
  expect(input).toHaveProperty("production_phase.automatic_repair.max_attempts_per_input",1);
  expect(input).toHaveProperty("production_phase.regeneration",[]);
+});
+
+
+it("normalizes an omitted production phase in direct AssetBased input before execution", () => {
+  const expected = createAssetBasedInput(exactDraft(), { defaultTemplate: template });
+  const { production_phase: _policy, ...request } = expected;
+  const parsed = assetBasedInputSchema.parse(request);
+
+  expect(parsed.production_phase).toEqual(defaultProductionPhasePolicy());
+  expect(parsed).toEqual(expected);
+  expect(assetBasedInputSchema.parse(JSON.parse(JSON.stringify(parsed)))).toEqual(parsed);
+  expect(assetBasedInputSchema.parse(parsed)).toBe(parsed);
+  expect(Object.isFrozen(parsed.production_phase)).toBe(true);
+  expect(request).not.toHaveProperty("production_phase");
+  expect(assetBasedDraftInputSchema.parse(exactDraft())).not.toHaveProperty("production_phase");
+});
+
+it("preserves explicit production policy and refuses invalid direct AssetBased policies", () => {
+  const input = createAssetBasedInput(exactDraft(), { defaultTemplate: template });
+  const policy = { ...defaultProductionPhasePolicy(), automatic_repair: { ...defaultProductionPhasePolicy().automatic_repair, max_attempts_per_input: 0, remedies: [] } };
+  expect(assetBasedInputSchema.parse({ ...input, production_phase: policy }).production_phase).toEqual(policy);
+  for (const production_phase of [null, {}, { ...policy, storyboard_proxy: false }]) {
+    expect(assetBasedInputSchema.safeParse({ ...input, production_phase }).success).toBe(false);
+  }
 });

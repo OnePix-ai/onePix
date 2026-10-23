@@ -2,6 +2,8 @@ import { describe, expect, it } from "vitest";
 
 import {
   agentLearningContextSchema,
+  agentTaskSchema,
+  agentApprovalGrantSchema,
   managerDecisionSchema,
   parseAgentRunRequest,
   type AgentTaskV1,
@@ -198,4 +200,14 @@ describe("Agent execution contracts", () => {
       tools: ["shell"],
     })).toThrow();
   });
+});
+
+it("keeps task and approval command capacity aligned with the bounded creation tool catalog",()=>{
+ const commands=Array.from({length:128},(_,index)=>({id:`resources.read-${index}`,version:"1.0.0" as const}));
+ expect(agentTaskSchema.parse({...task(FIRST_TASK_ID),allowed_commands:commands}).allowed_commands).toHaveLength(128);
+ expect(agentApprovalGrantSchema.parse({...request().approval,approved_commands:commands}).approved_commands).toHaveLength(128);
+ const excess=[...commands,{id:"resources.over-limit",version:"1.0.0"}];
+ expect(()=>agentTaskSchema.parse({...task(FIRST_TASK_ID),allowed_commands:excess})).toThrow();
+ expect(()=>agentApprovalGrantSchema.parse({...request().approval,approved_commands:excess})).toThrow();
+ expect(()=>agentTaskSchema.parse({...task(FIRST_TASK_ID),allowed_commands:[commands[0],commands[0]]})).toThrow(/duplicate/u);
 });

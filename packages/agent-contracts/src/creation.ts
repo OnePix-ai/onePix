@@ -20,6 +20,8 @@ import { z } from "zod";
 import { portableJsonSchemaSchema } from "./json-schema.js";
 import { preflightJsonValue, type JsonValue } from "./safety.js";
 
+export const MAX_CREATION_COMMANDS = 128;
+
 const encoder = new TextEncoder();
 const revision = z.number().int().safe().nonnegative();
 const identifier = z.string().min(1).max(128).regex(/^[a-zA-Z0-9][a-zA-Z0-9._:-]*$/u);
@@ -147,7 +149,7 @@ export const creationTurnSchema = z.object({
     text: text(32_768),
     previews: z.array(artifactRefSchema).max(32),
   }).strict()).max(64),
-  tools: z.array(toolDescriptorSchema).max(128),
+  tools: z.array(toolDescriptorSchema).max(MAX_CREATION_COMMANDS),
   observations: z.array(observationSchema).max(64),
   execution_inputs: creationExecutionInputsSchema.optional(),
   resource_catalog: resourceChangesPageSchema,

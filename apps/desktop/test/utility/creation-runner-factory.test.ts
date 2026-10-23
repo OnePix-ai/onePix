@@ -228,6 +228,17 @@ const claimTrialCommand=(decision:ReturnType<typeof command>,trial:{trial_id:str
  const expected=trial.cases.find(item=>item.example_id===example_id&&item.check_id===check_id);if(!expected)throw Error("fixture original controlled case missing");
  return {...decision,skill_trial:{schema_version:1 as const,trial_id:trial.trial_id,example_id,check_id,input_digest:expected.input_digest}};
 };
+it("starts the first model request with 69 admitted host and research commands",async()=>{
+ const f=await localFixture({research:"search"});try{
+  const {createCreatorResearchCommands}=await import("../../../../packages/node-engine/src/internal/utility/task-session/creation-research-commands.js");
+  const research=createCreatorResearchCommands({} as factory.CreationResourceExecutionBinding,{creator:async()=>{throw Error("No research dispatch in catalog regression");}}).filter(command=>command.id==="web.search");
+  f.state.commands=[...Array.from({length:68},(_,index)=>({id:`resources.read-${index}`,version:"1.0.0" as const,description:"Read authorized resource metadata",sideEffect:"local-read" as const,approval:"never" as const,idempotency:"safe" as const,inputSchema:z.object({}).strict(),outputSchema:z.object({}),execute:async()=>({})})),...research];
+  expect((await f.run()).status).toBe("yielded");
+  expect(f.turns).toHaveLength(1);
+  expect(f.turns[0]!.tools).toHaveLength(69);
+  expect(f.turns[0]!.tools.some(tool=>tool.tool.id==="web.search")).toBe(true);
+ }finally{await f.close();}
+});
 it("discovers and executes a real registered read absent from selected Skill permissions",async()=>{
  const f=await localFixture();try{
   let reads=0;f.state.commands=[{id:"resources.local-read",version:"1.0.0",description:"Read local state",sideEffect:"local-read",approval:"never",idempotency:"safe",inputSchema:z.object({}).strict(),outputSchema:z.object({value:z.string()}),execute:async()=>{reads++;return{value:"original"};}}];

@@ -1,4 +1,4 @@
-import { productionPhasePolicySchema } from "../creation/production-phase-policy.js";
+import { defaultProductionPhasePolicy, productionPhasePolicySchema } from "../creation/production-phase-policy.js";
 import { pipelineAuthoringSchema } from "../creation/pipeline-authoring.js";
 import {
   resourceRefSchema,
@@ -167,7 +167,7 @@ const rawAssetBasedInputSchema = z.object({
   intent: boundedText(maxIntentCodePoints),
   schema_version: z.literal(2),
   authoring: pipelineAuthoringSchema.optional(),
-  production_phase: productionPhasePolicySchema.optional(),
+  production_phase: productionPhasePolicySchema.default(defaultProductionPhasePolicy),
   speech: normalizedSpeechSchema.nullable(),
   target_duration_seconds: z.number().int().min(15).max(120),
   template: templateBundleRefSchema,

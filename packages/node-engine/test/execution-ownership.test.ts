@@ -2,7 +2,7 @@ import { createOnePixUserDataLayoutFromRoot, onePixPathFlavorForPlatform } from 
 import {tmpdir} from "node:os";
 import {mkdtemp,mkdir,realpath,rm} from "node:fs/promises";
 import {resolve,join} from "node:path";
-import {afterEach,expect,it} from "vitest";
+import {afterEach,expect,it,vi} from "vitest";
 const homes:string[]=[];
 afterEach(async()=>{for(const home of homes.splice(0))await rm(home,{recursive:true,force:true});});
 async function temporary(prefix:string){const home=await realpath(await mkdtemp(join(tmpdir(),prefix)));homes.push(home);return home;}
@@ -25,6 +25,7 @@ it("holds actual native ownership per task while an unrelated task remains indep
  let entered!:()=>void,release!:()=>void;const started=new Promise<void>(resolve=>entered=resolve),hold=new Promise<void>(resolve=>release=resolve);
  const running=first.withTask(`task_${"a".repeat(26)}`,signal,async()=>{entered();await hold;});await started;
  try{await expect(second.withTask(`task_${"a".repeat(26)}`,signal,async()=>{throw Error("must not run");})).rejects.toMatchObject({code:"EXECUTION_BUSY"});
+ await expect(second.withTaskControl(`task_${"a".repeat(26)}`,signal,async()=>{throw Error("must not share foreign owner");})).rejects.toMatchObject({code:"EXECUTION_BUSY"});
  expect(await second.withTask(`task_${"b".repeat(26)}`,signal,async()=>"independent")).toBe("independent");}finally{release();await running;}
  expect(await second.withTask(`task_${"a".repeat(26)}`,signal,async()=>"released")).toBe("released");
 });
@@ -85,4 +86,28 @@ it("joins the original local session release without cancelling it or authorizin
   await expect(owner.withSession(session,signal,async()=>{throw Error("must not write");})).rejects.toMatchObject({code:"EXECUTION_BUSY"});
  }finally{nextFinish.resolve();await nextOwner;}
  expect(await owner.withSession(session,signal,async()=>"current owner")).toBe("current owner");
+});
+
+it.each(["task","session"] as const)("shares an in-flight local %s control lease between simultaneous readers",async kind=>{
+ const {NativeExecutionOwnership}=await import("../src/execution-ownership.js");
+ const home=await temporary("onepix-execution-control-race-");await mkdir(createOnePixUserDataLayoutFromRoot(join(home,".onepix"),onePixPathFlavorForPlatform(process.platform)).dataRoot,{recursive:true});
+ const owner=new NativeExecutionOwnership({onePixRoot:join(home,".onepix"),executionMode:"development",nativeFsGuardResourcesRoot:resolve(".cache/native-fs-guard",`${process.platform}-${process.arch}`)}),signal=new AbortController().signal;
+ const id=kind==="task"?`task_${"s".repeat(26)}`:`task_session_${"s".repeat(26)}`,control=kind==="task"?owner.withTaskControl.bind(owner):owner.withSessionControl.bind(owner);
+ const {NativeFsGuardClient}=await import("../src/internal/native-fs-guard/client.js");
+ const acquiring=Promise.withResolvers<void>(),publish=Promise.withResolvers<void>(),finish=Promise.withResolvers<void>(),acquire=NativeFsGuardClient.prototype.acquireExecutionLease;
+ let original=true;
+ const spy=vi.spyOn(NativeFsGuardClient.prototype,"acquireExecutionLease").mockImplementation(async function(this:InstanceType<typeof NativeFsGuardClient>,...args){const lease=await acquire.apply(this,args);if(original){original=false;acquiring.resolve();await publish.promise;}return lease;});
+ const first=control(id,signal,async()=>{await finish.promise;await owner.admission().verify();return "first";});
+ await acquiring.promise;
+ const second=control(id,signal,async()=>{await owner.admission().verify();return "second";});
+ const cancellation=new AbortController(),cancelled=control(id,cancellation.signal,async()=>{throw Error("cancelled control must not run");});
+ cancellation.abort(Error("reader cancelled"));
+ const cancelledCheck=expect(cancelled).rejects.toThrow("reader cancelled");
+ const write=kind==="task"?owner.withTask.bind(owner):owner.withSession.bind(owner);
+ const busyWriteCheck=expect(write(id,signal,async()=>{throw Error("concurrent write must not run");})).rejects.toMatchObject({code:"EXECUTION_BUSY"});
+ publish.resolve();
+ const observed=Promise.allSettled([first,second]);
+ try{await cancelledCheck;await busyWriteCheck;await expect(second).resolves.toBe("second");}finally{finish.resolve();await observed;spy.mockRestore();}
+ expect(await observed).toEqual([{status:"fulfilled",value:"first"},{status:"fulfilled",value:"second"}]);
+ expect(()=>owner.admission()).toThrow("execution_owner_unavailable");
 });

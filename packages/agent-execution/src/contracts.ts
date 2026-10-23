@@ -1,5 +1,6 @@
 import {
   budgetPolicySchema,
+  MAX_CREATION_COMMANDS,
   planningCommandRequestSchema,
   preflightSafeJsonValue,
   type JsonValue,
@@ -72,7 +73,7 @@ export const agentCommandObservationSchema = z.object({
 
 export const agentTaskSchema = z.object({
   allocated_write_paths: z.array(relativeWorkspacePathSchema).max(64),
-  allowed_commands: z.array(toolReferenceSchema).min(1).max(64),
+  allowed_commands: z.array(toolReferenceSchema).min(1).max(MAX_CREATION_COMMANDS),
   depends_on: z.array(taskIdSchema).max(32),
   goal: boundedTextSchema,
   id: taskIdSchema,
@@ -102,7 +103,7 @@ export const agentAutonomyPolicySchema = z.object({
 
 export const agentApprovalGrantSchema = z.object({
   approval_id: z.string().min(1).max(128),
-  approved_commands: z.array(toolReferenceSchema).max(64),
+  approved_commands: z.array(toolReferenceSchema).max(MAX_CREATION_COMMANDS),
   budget: budgetPolicySchema,
   bundle_digest: digestSchema,
 }).strict().superRefine((grant, context) => {

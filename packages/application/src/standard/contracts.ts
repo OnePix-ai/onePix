@@ -1,4 +1,4 @@
-import { productionPhasePolicySchema } from "../creation/production-phase-policy.js";
+import { defaultProductionPhasePolicy, productionPhasePolicySchema } from "../creation/production-phase-policy.js";
 import { pipelineAuthoringSchema } from "../creation/pipeline-authoring.js";
 import {
   resourceRefSchema,
@@ -120,7 +120,7 @@ const normalizedCommonFields = {
   execution: normalizedExecutionSchema,
   schema_version: z.literal(2),
   authoring: pipelineAuthoringSchema.optional(),
-  production_phase: productionPhasePolicySchema.optional(),
+  production_phase: productionPhasePolicySchema.default(defaultProductionPhasePolicy),
   speech: normalizedSpeechSchema.nullable(),
   template: templateBundleRefSchema,
   template_params: standardSafeJsonRecordSchema.nullable(),

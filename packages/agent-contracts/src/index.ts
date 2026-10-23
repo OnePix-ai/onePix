@@ -239,6 +239,7 @@ export {
   type RenderStyleAgentRequestV2,
 } from "@onepix/domain";
 export {
+  MAX_CREATION_COMMANDS,
   creationExecutionInputsSchema, type CreationExecutionInputsV1,
   creationAuthoringRecipeSchema, type CreationAuthoringRecipeV1,
   creationTurnSchema,

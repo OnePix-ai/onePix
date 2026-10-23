@@ -1127,6 +1127,22 @@ ipcMain.handle(providerFixtureChannel, (_event, request) => {
         global_model_settings: providerGlobalModelSettings,
         profiles: providerProfiles,
       });
+    case "probeModelCapabilities":
+      return {
+        schema_version: 1,
+        profile_id: request.request.profile_id,
+        model_id: request.request.model_id,
+        snapshot_id: `provider_snapshot_${"a".repeat(64)}`,
+        observation: {
+          schema_version: 1,
+          feature: "json_object",
+          source: "probe",
+          state: "unknown",
+          execution_fingerprint: "a".repeat(64),
+          observed_at: "2026-10-23T00:00:00.000Z",
+          reason: "timeout",
+        },
+      };
     case "workflowCatalog":
       return [];
     case "voices":
