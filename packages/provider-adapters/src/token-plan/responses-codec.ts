@@ -14,6 +14,7 @@ import {
 } from "@onepix/model-ports";
 import { z } from "zod";
 
+import { resolveTextReasoning, textReasoningEffective } from "../capabilities/reasoning.js";
 import { canonicalProviderJson } from "../core/canonical-json.js";
 import { parseBoundedProviderJson } from "../llm/response.js";
 import { tokenPlanModelBindingForDescriptor } from "./catalog.js";
@@ -99,6 +100,8 @@ const responsesBodySchema = z.object({
 });
 
 export interface AlibabaResponsesRequestBody {
+  readonly reasoning?: { readonly effort: string };
+  readonly text?: { readonly format: { readonly type: "json_object" } };
   readonly input: string;
   readonly max_output_tokens: number;
   readonly model: string;
@@ -115,6 +118,8 @@ export function encodeAlibabaResponsesRequest(
   try {
     const { model, request } = validateAuthority(modelValue, requestValue);
     return deepFreeze({
+      ...resolveTextReasoning(model, request.reasoning, "responses", request.response_format, request.max_output_tokens).parameters,
+      ...(request.response_format === "json" ? { text: { format: { type: "json_object" as const } } } : {}),
       input: request.prompt,
       max_output_tokens: request.max_output_tokens,
       model: model.model_id,
@@ -157,6 +162,7 @@ export function decodeAlibabaResponsesResponse(
     const result = managedTextGenerationResultSchema.parse({
       adapter: model.adapter,
       diagnostics: [],
+      ...(request.reasoning === undefined ? {} : { reasoning_effective: textReasoningEffective(model, request, "responses") }),
       managed_tool_trace: toolTrace,
       response: request.response_format === "json"
         ? strictJsonValueSchema.parse(parseManagedJsonText(text))

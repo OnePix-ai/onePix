@@ -978,7 +978,7 @@ test("validates exact retained shared Knowledge fact and rejects forged excerpt 
  const citation={kind:"shared_resource" as const,schema_version:1 as const,display_label:"Actual current facts",scope:{kind:"user" as const,id:"global"},supplied_text,metadata:{source_digest:"b".repeat(64),origin:{kind:"authored" as const,description:"Actual owner source"},usage:{state:"unknown" as const},interpretation:"source_material" as const,evidence:{authority:{level:"unassessed" as const,rationale:""},inference:null,assessments:[],human_reviews:[]},captured_at:"2026-09-30T00:00:00Z",attribution:"Source author"},proof:{kind:"indexed_excerpt" as const,resource_ref:{kind:"knowledge" as const,id:"current-facts",scope:{kind:"global" as const},revision:1,digest:"a".repeat(64)},section_id:"facts",chunk_id:"current-facts.chunk-0001",chunk_digest:await sha256Utf8(supplied_text),source_digest:"b".repeat(64)}};
  const canonical=(value:unknown):string=>value===null||typeof value!=="object"?JSON.stringify(value):Array.isArray(value)?`[${value.map(canonical).join(",")}]`:`{${Object.entries(value).sort(([a],[b])=>a.localeCompare(b)).map(([k,v])=>`${JSON.stringify(k)}:${canonical(v)}`).join(",")}}`;
  const withCitation=async(next:typeof citation)=>{
-  const content=canonical(next);
+  const content=canonical({schema_version:1,kind:"shared_resource_pointer",display_label:next.display_label,scope:next.scope,proof:next.proof,citation_digest:await canonicalSha256(next)});
   const context=await contextWithCatalog({...validation.context,context_items:[...validation.context.context_items,{citation:next,content,content_digest:await sha256Utf8(content),scope:next.scope,stable_id:"shared-knowledge-current",truncated:false}]},validation.context.capability_catalog);
   return {candidate:{...candidate,citations:[next]},validation:{...validation,context}};
  };
@@ -986,6 +986,10 @@ test("validates exact retained shared Knowledge fact and rejects forged excerpt 
  const validator=new PlanValidator();
  const bundle=await validator.validate(real.candidate,real.validation);
  expect(bundle.citations).toEqual([citation]);
+ for(const changed of [{...citation,supplied_text:"Tampered retained text"},{...citation,metadata:{...citation.metadata,attribution:"Substituted author"}},{...citation,proof:{...citation.proof,resource_ref:{...citation.proof.resource_ref,revision:2}}}]) {
+  const context=await contextWithCatalog({...real.validation.context,context_items:real.validation.context.context_items.map(item=>item.citation&&"kind" in item.citation?{...item,citation:changed}:item)},real.validation.context.capability_catalog);
+  await expect(validator.validate({...real.candidate,citations:[changed]},{...real.validation,context})).rejects.toThrow("Shared resource citation differs from retained context bytes");
+ }
  const forged=await withCitation({...citation,supplied_text:"A model-invented replacement fact."});
  await expect(validator.validate(forged.candidate,forged.validation)).rejects.toThrow("Shared resource citation text does not match its owner proof");
  await expect(validator.validate({...real.candidate,citations:[{...citation,proof:{...citation.proof,offset:0}}]},real.validation)).rejects.toThrow();

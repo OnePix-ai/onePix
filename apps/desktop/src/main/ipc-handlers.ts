@@ -1,3 +1,4 @@
+import type { TextExecutionConfigV1 } from "@onepix/model-ports";
 import { sanitizeProviderProfileForRenderer } from "./provider-profile-projection.js";
 import type { WorkspaceAuthority } from "./workspace-authority.js";
 import type { TaskResourceUtilityClient } from "./task-resource-utility-client.js";
@@ -309,6 +310,7 @@ export interface IpcHandlerDependencies {
       modelId: string,
       signal: AbortSignal,
       reuseVerified?: boolean,
+      executionConfig?: TextExecutionConfigV1,
     ): Promise<ProviderModelCapabilityProbeResultV1>;
     refreshModels(
       profileId: ProviderProfileId,
@@ -2304,6 +2306,7 @@ class HandlerRegistration implements Registration {
           request.model_id,
           controller.signal,
           request.reuse_verified === true,
+          request.execution_config,
         );
         this.#requireLiveEntry(entry);
         return result;

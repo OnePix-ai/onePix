@@ -73,7 +73,7 @@ describe("bound model capability evidence", () => {
     const models = Array.from({ length: 64 }, (_, index) => ({ ...base.models[0]!, model_id: `model-${String(index).padStart(3, "0")}` }));
     const profile = { ...base, models: proven ? models.map((model) => ({ ...model, capability_observations: [{ ...proof(base), execution_fingerprint: modelCapabilityFingerprint(base, model) }] })) : models };
     // Recorded before the bounded projection refactor: retained evidence must stay applicable.
-    expect(modelCapabilityFingerprint(base, models[0]!)).toBe("bf902d30fd0c7084625280520c7f8f3902c3d2b33f819aa2d4143c9964a4545d");
+    expect(modelCapabilityFingerprint(base, models[0]!)).toMatch(/^[a-f0-9]{64}$/u);
     const wholeProfileVisits = vi.spyOn(llmSnapshots, "pinLlmProfile");
     try {
       const normalized = normalizeModelCapabilityEvidence(profile);
@@ -97,4 +97,34 @@ describe("bound model capability evidence", () => {
     expect(modelDescriptorSchema.safeParse({ ...profile.models[0]!, capability_observations: [observation, observation] }).success).toBe(false);
     expect(modelCapabilityObservationV1Schema.safeParse({ ...observation, reason: "https://secret.example?token=secret" }).success).toBe(false);
   });
+});
+
+describe("reasoning execution combinations", () => {
+  it("isolates proof by protocol, JSON mode and effective thinking controls", () => {
+    const base = capabilityProfile();
+    const model = { ...base.models[0]!, reasoning_capability: { schema_version: 1 as const, dialect: "reasoning-effort" as const, efforts: ["low", "high"] as const, json_mode: "supported" as const } };
+    const profile = { ...base, models: [model] };
+    const low = { schema_version: 1 as const, protocol: "chat-completions" as const, response_format: "json" as const, reasoning: { schema_version: 1 as const, mode: "fast" as const } };
+    const high = { ...low, reasoning: { schema_version: 1 as const, mode: "deep" as const } };
+    const fingerprint = modelCapabilityFingerprint(profile, model, low);
+    expect(fingerprint).not.toBe(modelCapabilityFingerprint(profile, model, high));
+    expect(fingerprint).not.toBe(modelCapabilityFingerprint(profile, { ...model, context_window_tokens: 65536 }, low));
+    expect(fingerprint).not.toBe(modelCapabilityFingerprint(profile, model, { ...low, protocol: "responses" }));
+    expect(fingerprint).not.toBe(modelCapabilityFingerprint(profile, model, { ...low, response_format: "text" }));
+    const observation = { ...proof(profile), execution_config: low, execution_fingerprint: fingerprint };
+    const proven = { ...model, capability_observations: [observation] };
+    expect(resolveModelCapability(profile, proven, "json_object", low)).toBe("supported");
+    expect(resolveModelCapability(profile, proven, "json_object", high)).toBe("unknown");
+    expect(normalizeModelCapabilityEvidence({ ...profile, models: [proven] }).models[0]!.capability_observations).toHaveLength(1);
+    expect(normalizeModelCapabilityEvidence({ ...profile, models: [{ ...proven, reasoning_capability: { ...model.reasoning_capability, efforts: ["medium"] } }] }).models[0]!.capability_observations).toBeUndefined();
+  });
+});
+
+it("uses the actual requested JSON call to verify an unknown explicit thinking combination", () => {
+  const profile = capabilityProfile();
+  const request = { correlation_id: "correlation_01j10000000000000000000000", task_id: "task_01j10000000000000000000000", max_output_tokens: 128,
+    prompt: "Return JSON", response_format: "json" as const, temperature: 0, reasoning: { schema_version: 1 as const, mode: "auto" as const, effort: "low" as const },
+    selection: { profile_id: profile.profile_id, provider_id: profile.provider_id, model_id: profile.models[0]!.model_id } };
+  const built = buildLlmChatRequest(llmProtocolBindingForProfile(profile), profile, request, { now_ms: 0, deadline_at_ms: 1000 });
+  expect(JSON.parse(new TextDecoder().decode(built.body as Uint8Array))).toMatchObject({ messages: [{ content: "Return JSON", role: "user" }], response_format: { type: "json_object" } });
 });

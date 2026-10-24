@@ -141,7 +141,20 @@ export function snapshotRetrievalQueryInput(value: unknown): RetrievalQueryV1 {
 
 export function tokenizeRetrievalText(text: string): readonly string[] {
   if (typeof text !== "string") throw retrievalBoundaryError();
-  return Object.freeze(text.toLowerCase().split(/[^\p{L}\p{N}]+/u).filter(Boolean));
+  const words = text.toLowerCase().split(/[^\p{L}\p{N}]+/u).filter(Boolean);
+  // Han text usually has no whitespace word boundaries. Keep exact phrases and
+  // add adjacent pairs so a task sentence can recall a phrase within a source.
+  return Object.freeze(words.flatMap(word => {
+    const pairs: string[] = [];
+    for (const run of word.matchAll(/\p{Script=Han}{2,}/gu)) {
+      const characters = [...run[0]];
+      for (let index = 0; index + 1 < characters.length; index += 1) {
+        const pair = characters[index]! + characters[index + 1]!;
+        if (pair !== word) pairs.push(pair);
+      }
+    }
+    return [word, ...pairs];
+  }));
 }
 
 export function citationForResult(result: RetrievalResultV1): RetrievalCitationV1 {

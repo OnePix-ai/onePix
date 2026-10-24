@@ -1,3 +1,4 @@
+import { readRelevantKnowledge } from "../resources/relevant-knowledge.js";
 import { skillInvocationSources } from "../resources/skill-invocation-sources.js";
 import { creationAppliedResourceProof, parseCreationAppliedResources, creationResourceSelectionIntentSchema, type CreationResourceSelectionIntent, type CreationAppliedResourceV1, type CreationResourceContextIssue } from "@onepix/agent-contracts";
 import { ResourceOwnerError, readStyleDependencies, canonicalCreationValue, creationSessionSchema, snapshotResourceOwnerInput, unwrapResource, type CreationSessionV1, type ResourceOwnedRevision, type TaskSessionStore, type ResourceAccessContext } from "@onepix/application";
@@ -11,6 +12,11 @@ const trialSourceSchema=z.object({trial_id:z.string().min(1).max(128).regex(/^tr
 export interface CreationResourceBoundary {
   /** Trusted pre-runtime pinning never adopts executable method pages. */
   readonly purpose?:"selection"|"adoption"|"context";
+  /** Trusted current task text; enables relevant Knowledge excerpts with original ranges. */
+  readonly query?: string;
+  readonly max_context_bytes?: number;
+  /** Planning supplies indexed citations as its sole Knowledge text channel. */
+  readonly knowledge_content?: "relevant" | "directory";
  /** Planner resolves Skill selection and TaskBound proof with its own original owner. */
  readonly planner_skill_guidance?: boolean;
   /** Authenticated original runner registry/grants; structural reads never invent a fallback. */
@@ -136,7 +142,7 @@ export async function loadCreationResources(input: CreationResourceBoundary & {
     if (!current || current.task_session_id !== task.task_session_id || current.project_id !== task.project_id || canonicalCreationValue(current.agent_composition ?? null) !== canonicalCreationValue(task.agent_composition ?? null)) throw Error("creation_resource_owner_mismatch");
   };
   const scope:ResourceScope=task.project_id ? {kind:"project",project_id:task.project_id} : {kind:"global"};
-  const ordinary=await loadCreationResourceGuidance({sources:input.sources, check, signal, ...(stage ? {stage}:{}), scope, purpose:input.purpose??(input.initializing?"selection":"adoption"),...(input.readiness?{readiness:input.readiness,readinessCommitted:input.readinessCommitted}:{}),...(input.prepareResource?{prepareResource:input.prepareResource}:{}), ...(input.boundResources?{boundResources:input.boundResources}:{}),...(input.boundStyleSelection?{boundStyleSelection:input.boundStyleSelection}:{}), ...(input.skillGrants?{skillGrants:input.skillGrants}:{}), selections:currentTaskComposition(task.agent_composition)!.source_selections});
+  const ordinary=await loadCreationResourceGuidance({...(input.query?{query:input.query}:{}),...(input.max_context_bytes===undefined?{}:{max_context_bytes:input.max_context_bytes}),...(input.knowledge_content?{knowledge_content:input.knowledge_content}:{}),sources:input.sources, check, signal, ...(stage ? {stage}:{}), scope, purpose:input.purpose??(input.initializing?"selection":"adoption"),...(input.readiness?{readiness:input.readiness,readinessCommitted:input.readinessCommitted}:{}),...(input.prepareResource?{prepareResource:input.prepareResource}:{}), ...(input.boundResources?{boundResources:input.boundResources}:{}),...(input.boundStyleSelection?{boundStyleSelection:input.boundStyleSelection}:{}), ...(input.skillGrants?{skillGrants:input.skillGrants}:{}), selections:currentTaskComposition(task.agent_composition)!.source_selections});
   if(!input.trial)return ordinary;
   const trial=snapshotResourceOwnerInput(input.trial,trialSourceSchema);
   if(trial.candidate_ref.scope.kind!=="global"&&!sameResourceScope(scope,trial.candidate_ref.scope))throw Error("skill_trial_scope_mismatch");
@@ -154,11 +160,16 @@ export async function loadCreationResources(input: CreationResourceBoundary & {
   const sameRangeStart=(existing:CreationAppliedResourceV1)=>sameResourceRevision(existing.ref,pinned.ref)&&canonicalCreationValue(existing.source)===canonicalCreationValue(pinned.source)&&existing.offset===pinned.offset;
   // Use the actual authenticated trial bytes/range even if ordinary context truncation differed.
   const pages=ordinary.pages.some(sameRangeStart)?ordinary.pages.map(existing=>sameRangeStart(existing)?pinned:existing):[...ordinary.pages,pinned];
-  return {...ordinary,pages:parseCreationAppliedResources(pages)};
+  const parsedPages = parseCreationAppliedResources(pages);
+  if (new TextEncoder().encode(canonicalCreationValue(parsedPages)).byteLength > (input.max_context_bytes ?? 256 * 1024)) throw Error("context_limit");
+  return {...ordinary,pages:parsedPages};
 }
 /** Shared trusted host loader for creator and planner. Callers bind and recheck the actual workspace. */
 export async function loadCreationResourceGuidance(input: {
  readonly sources: () => ReturnType<typeof createDesktopCreationResourceSources>;
+ readonly query?: string;
+ readonly max_context_bytes?: number;
+ readonly knowledge_content?: "relevant" | "directory";
  readonly check: () => Promise<void>;
  readonly signal: AbortSignal;
  readonly scope: ResourceScope;
@@ -175,6 +186,10 @@ export async function loadCreationResourceGuidance(input: {
  readonly boundStyleSelection?:StyleSelection;
 }): Promise<CreationResolvedResources> {
   const {signal,stage,check}=input;
+  const maximumBytes = input.max_context_bytes ?? 256 * 1024;
+  if (!Number.isSafeInteger(maximumBytes) || maximumBytes < 1 || maximumBytes > 256 * 1024) throw Error("context_limit");
+  const query = input.query?.trim();
+  if (query && new TextEncoder().encode(query).byteLength > 2048) throw Error("creation_resource_query_limit");
   const explicit=structuredClone(input.selections), scope=structuredClone(input.scope);
   signal.throwIfAborted();
   const host = await input.sources();
@@ -274,12 +289,22 @@ export async function loadCreationResourceGuidance(input: {
       const previous=pages.find(previous=>sameResourceRevision(previous.ref,page.ref)&&canonicalCreationValue(previous.source)===canonicalCreationValue(page.source)&&previous.offset===page.offset);
       if(previous){if(canonicalCreationValue(previous)!==canonicalCreationValue(page))throw Error("creation_resource_context_changed");return previous;}
       // Bound the exact serialized envelope only after identical ranges are deduplicated.
-      try { parseCreationAppliedResources([...pages, page]); } catch { throw Error("context_limit"); }
+      try { parseCreationAppliedResources([...pages, page]); if(new TextEncoder().encode(canonicalCreationValue([...pages,page])).byteLength>maximumBytes)throw Error("context_limit"); } catch { throw Error("context_limit"); }
       pages.push(page);
       return page;
     };
+    if (kind === "knowledge" && (query || input.knowledge_content === "directory")) {
+      if (input.knowledge_content !== "directory") {
+        const relevant = await readRelevantKnowledge({ host, access, ref, query: query!, ...(stage ? { stage } : {}), signal, check });
+        for (const page of relevant.pages) await add(page.source, page.offset, Math.max(4, (page.next_offset ?? page.total_bytes) - page.offset), page.ref);
+        for (const documentRef of relevant.refs) if (!selections.some(value => sameResourceRevision(value.ref, documentRef))) selections.push({ request: { kind: "exact", ref: documentRef }, ref: documentRef });
+      }
+      selections.push({ request, ref });
+      continue;
+    }
     const primary = kind === "skill" ? { kind: "skill_file" as const, path: "SKILL.md" } : { kind: "body" as const };
     let page = await add(primary, 0);
+    if (query && (kind === "memory" || kind === "style" || kind === "skill")) while (page.next_offset !== undefined) page = await add(primary, page.next_offset);
     if (kind === "knowledge") {
       // Complete bounded metadata is required to enumerate real sections. Other bodies/methods remain honest excerpts.
       let bodyText = page.text;

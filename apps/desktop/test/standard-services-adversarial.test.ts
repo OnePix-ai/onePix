@@ -315,6 +315,15 @@ function providerBoundaryRunner(
 }
 
 describe("Standard content adversaries", () => {
+  it.each(["auto","fast","deep"] as const)("forwards %s reasoning to pipeline text and accepts non-fatal effective metadata",async mode=>{
+    const requests:Parameters<TextGenerationPort["generate"]>[0][]=[];
+    const service=new StandardContentService({ids:{nextCorrelationId:()=>"correlation_01k00000000000000000000000"},selection:directSelection,reasoning_mode:mode,
+      text:{generate:async request=>{requests.push(request);return {adapter:{id:"provider",version:"1.0.0"},diagnostics:[],reasoning_effective:{schema_version:1,mode,effort:"high",effective:"provider-default",fallback:"provider-default"},response:{prompts:["白兔闻花"]},response_format:"json"};}}});
+    await expect(service.visualPrompts({task_id:"task_standard_original",category:"image",max_words:4,min_words:2,narrations:["兔子闻花"],selection:directSelection,source_text:"草地上的兔子"},new AbortController().signal)).resolves.toEqual(["白兔闻花"]);
+    expect(requests).toHaveLength(1);
+    expect(requests[0]!.reasoning).toEqual({schema_version:1,mode,effort:"high"});
+  });
+
   it("defines CJK visual prompt bounds exactly as the pipeline validator", async () => {
     const generate = vi.fn<TextGenerationPort["generate"]>(async () => ({
       adapter: { id: "provider", version: "1.0.0" },

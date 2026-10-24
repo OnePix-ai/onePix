@@ -1,4 +1,5 @@
-import { resolveModelCapability } from "../capabilities/evidence.js";
+import { isContextWindowRejection } from "../llm/context-window-rejection.js";
+import { textJsonExecutionAllowed, rememberVerifiedTextExecution } from "../capabilities/evidence.js";
 import {
   managedTextGenerationRequestSchema,
   ProviderOperationError,
@@ -119,7 +120,7 @@ export class TokenPlanManagedTextAdapter implements ManagedTextGenerationPort {
         request.selection.profile_id !== this.#profile.profile_id ||
         request.selection.provider_id !== this.#profile.provider_id ||
         request.selection.model_id !== this.#model.model_id ||
-        (request.response_format === "json" && resolveModelCapability(this.#profile, this.#model, "json_object") !== "supported")
+        (request.response_format === "json" && !textJsonExecutionAllowed(this.#profile, this.#model, request, "responses"))
       ) throw invalidAdapter();
       encodeAlibabaResponsesRequest(this.#model, request);
     } catch {
@@ -160,6 +161,12 @@ export class TokenPlanManagedTextAdapter implements ManagedTextGenerationPort {
                 request.selection.model_id,
               );
             }
+            if (isContextWindowRejection(metadata.status, transportResponse)) {
+              throw new ProviderOperationError(createProviderFailure({
+                ...this.#failure("UPSTREAM_REJECTED", request.correlation_id, request.selection.model_id, "submit", false).failure,
+                detail: "context_window_exceeded",
+              }));
+            }
             this.#throwForStatus(
               metadata,
               request.correlation_id,
@@ -170,12 +177,14 @@ export class TokenPlanManagedTextAdapter implements ManagedTextGenerationPort {
               response = snapshotLlmHttpResponse(transportResponse);
               const elapsedMs = this.#dependencies.clock.now() - startedAt;
               const body = parseJson(response.body);
-              return decodeAlibabaResponsesResponse(
+              const result = decodeAlibabaResponsesResponse(
                 this.#model,
                 request,
                 body,
                 elapsedMs,
               );
+              rememberVerifiedTextExecution(this.#profile, this.#model, request, result.response, "responses");
+              return result;
             } catch {
               throw this.#outputInvalid(
                 request.correlation_id,

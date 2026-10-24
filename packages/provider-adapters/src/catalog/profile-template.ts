@@ -473,6 +473,6 @@ function profileMismatch(): TypeError {
 }
 
 function withoutModelEvidence(model: SafeProviderProfileV4["models"][number]): Omit<SafeProviderProfileV4["models"][number], "capability_observations"> {
-  const { capability_observations: _observations, ...descriptor } = model;
+  const { capability_observations: _observations, reasoning_capability: _reasoning, context_window_tokens: _context, ...descriptor } = model;
   return descriptor;
 }

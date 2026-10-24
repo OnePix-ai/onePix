@@ -1,3 +1,4 @@
+import { ReasoningModeSelect } from "../../src/renderer/src/features/settings/ReasoningModeSelect.js";
 // @vitest-environment happy-dom
 
 import { agentAvailabilitySchema } from "@onepix/contracts";
@@ -195,7 +196,7 @@ describe("AgentModelSettings", () => {
     }));
     expect(screen.getByRole("option", { name: "Image model · Portrait workflow" }))
       .toBeDefined();
-    expect(screen.getAllByRole("combobox")).toHaveLength(7);
+    expect(screen.getAllByRole("combobox")).toHaveLength(8);
   });
 
   it("serializes explicit Automatic as V2 and restores inheritance on the exact default", async () => {
@@ -425,4 +426,34 @@ it("keeps the failed Automatic candidate visible without automatically probing e
  await new Promise(resolve=>setTimeout(resolve,30));
  expect(probe).toHaveBeenCalledOnce();
  expect(screen.getByRole("alert").textContent).toMatch(/JSON/);
+});
+
+it("persists task thinking intent inside the existing model settings surface", async () => {
+  const availability = agentAvailabilitySchema.parse({ available: true, capability_catalog: catalog, capability_defaults: {} });
+  if (!availability.available) throw Error("Expected available Agent");
+  const onChange = vi.fn();
+  render(<AgentModelSettings availability={availability} onChange={onChange} />);
+  await userEvent.click(screen.getByRole("button", { name: "Model settings" }));
+  const thinking = screen.getByRole("combobox", { name: "Thinking" });
+  expect(thinking).toHaveProperty("value", "auto");
+  await userEvent.selectOptions(thinking, "deep");
+  expect(onChange).toHaveBeenCalledWith({ schema_version: 2, reasoning_mode: "deep" });
+});
+
+it("shows the effective provider fallback beside a deep thinking intent", async () => {
+  const availability = agentAvailabilitySchema.parse({ available: true, capability_catalog: catalog, capability_defaults: {} });
+  if (!availability.available) throw Error("Expected available Agent");
+  render(<AgentModelSettings availability={availability} modelOverrides={{ schema_version: 2, reasoning_mode: "deep" }} onChange={vi.fn()} />);
+  await userEvent.click(screen.getByRole("button", { name: "Model settings" }));
+  expect(screen.getByText("Thinking is controlled by the provider default.")).toBeDefined();
+});
+
+it("shows the exact automatic, fast and deep declared effort levels", () => {
+  const capability = { schema_version: 1 as const, dialect: "reasoning-effort" as const, json_mode: "supported" as const, efforts: ["none", "minimal", "low", "medium", "high", "xhigh", "max"] as const };
+  const view = render(<ReasoningModeSelect value="auto" capability={capability} onChange={vi.fn()} />);
+  expect(screen.getByText("For planning, request effort: high.")).toBeDefined();
+  view.rerender(<ReasoningModeSelect value="fast" capability={capability} onChange={vi.fn()} />);
+  expect(screen.getByText("For planning, request effort: low.")).toBeDefined();
+  view.rerender(<ReasoningModeSelect value="deep" capability={capability} onChange={vi.fn()} />);
+  expect(screen.getByText("For planning, request effort: max.")).toBeDefined();
 });

@@ -1,3 +1,4 @@
+import type { TextExecutionConfigV1 } from "@onepix/model-ports";
 import {
   providerModelCapabilityProbeRequestV1Schema,
   providerModelCapabilityProbeResultV1Schema,
@@ -886,6 +887,7 @@ export interface ProviderUtilityControl {
     profile_id: ProviderProfileId,
     model_id: string,
     signal: AbortSignal,
+    executionConfig?: TextExecutionConfigV1,
   ): Promise<ProviderModelCapabilityProbeResultV1>;
   refreshModels(
     profile_id: ProviderProfileId,

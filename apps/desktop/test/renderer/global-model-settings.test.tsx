@@ -1,6 +1,6 @@
 // @vitest-environment happy-dom
 
-import { createProfileFromTemplate, parseTokenPlanOpenAiModelCatalog, providerTemplateById } from "@onepix/provider-adapters";
+import { createProfileFromTemplate, listTokenPlanReviewedModelDescriptors, parseTokenPlanOpenAiModelCatalog, providerTemplateById } from "@onepix/provider-adapters";
 import { cleanup, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, expect, it, vi } from "vitest";
@@ -48,4 +48,33 @@ it("automatically verifies only the newly selected planning model and displays a
  await vi.waitFor(()=>expect(screen.getByRole("alert").className).toContain("error-text"));
  expect(screen.getByRole("alert").textContent).toMatch(/JSON/);
  expect(probe).toHaveBeenCalledOnce();
+});
+
+it("removes the last managed tool while preserving thinking intent", async () => {
+  const template = providerTemplateById("aliyun-token-plan-personal");
+  const base = createProfileFromTemplate({ alias: "Studio", profile_id: `provider_profile_${"a".repeat(26)}`, template_id: template.template_id });
+  const descriptor = listTokenPlanReviewedModelDescriptors().find(model => model.managed_tools?.includes("web_search"))!;
+  const renderer = sanitizeProviderProfileForRenderer({ ...base, models: [descriptor], enabled: true, credential_ref: `credential_${"b".repeat(26)}` }, template);
+  const selection = { model_id: descriptor.model_id, profile_id: base.profile_id, provider_id: base.provider_id };
+  const saved = vi.fn(async value => value);
+  const api = { providers: { setGlobalModelSettings: saved } } as unknown as Window["onePix"];
+  render(<GlobalModelSettings api={api} onSaved={vi.fn()} profiles={[renderer]} templates={[template]} settings={{ defaults: {}, agent_defaults: { planning: selection, reasoning_mode: "fast", managed_tools: { max_calls: 1, tools: ["web_search"] } } }} />);
+  const chosen = screen.getAllByRole("checkbox").find(input => (input as HTMLInputElement).checked)!;
+  await userEvent.click(chosen);
+  expect(chosen).toHaveProperty("checked", false);
+  await userEvent.click(screen.getByRole("button", { name: "Save global settings" }));
+  expect(saved).toHaveBeenCalledWith({ defaults: {}, agent_defaults: { planning: selection, reasoning_mode: "fast" } });
+});
+
+it("uses the selected small model window for automatic verification", async () => {
+  const template = providerTemplateById("openai");
+  const base = createProfileFromTemplate({ alias: "Small model", profile_id: `provider_profile_${"a".repeat(26)}`, template_id: template.template_id });
+  const descriptor = { ...base.models[0]!, verified: true, context_window_tokens: 8192, reasoning_capability: { schema_version: 1 as const, dialect: "thinking-budget" as const, json_mode: "supported" as const, minimum_budget_tokens: 1024, maximum_budget_tokens: 16000 } };
+  const renderer = sanitizeProviderProfileForRenderer({ ...base, models: [descriptor], enabled: true, credential_ref: `credential_${"b".repeat(26)}` }, template);
+  const selection = { model_id: descriptor.model_id, profile_id: base.profile_id, provider_id: base.provider_id };
+  const probe = vi.fn(async (_request: Parameters<Window["onePix"]["providers"]["probeModelCapabilities"]>[0]) => ({ schema_version: 1, profile_id: base.profile_id, model_id: descriptor.model_id, snapshot_id: `provider_snapshot_${"a".repeat(64)}`, observation: { schema_version: 1, feature: "json_object", source: "probe", state: "unknown", reason: "timeout", observed_at: "2026-10-24T00:00:00.000Z", execution_fingerprint: renderer.models[0]!.planning_verification_key } }));
+  const api = { providers: { probeModelCapabilities: probe } } as unknown as Window["onePix"];
+  render(<GlobalModelSettings api={api} onSaved={vi.fn()} profiles={[renderer]} templates={[template]} settings={{ defaults: {}, agent_defaults: { planning: selection } }} />);
+  await vi.waitFor(() => expect(probe).toHaveBeenCalledOnce());
+  expect(probe.mock.calls[0]?.[0]).toMatchObject({ execution_config: { max_output_tokens: 2048, reasoning: { schema_version: 1, mode: "auto", effort: "high" } } });
 });

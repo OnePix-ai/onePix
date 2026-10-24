@@ -1,3 +1,5 @@
+import { textOutputTokenAllowance } from "@onepix/model-ports";
+import type { TextExecutionConfigV1 } from "@onepix/model-ports";
 import type {
   PreparedProviderRegistry,
   PreparedProviderWorkflowRefresh,
@@ -20,7 +22,7 @@ import {
   type SafeProviderProfileV4,
   type VoiceCatalog,
 } from "@onepix/model-ports";
-import { canonicalProviderJson, modelCapabilityFingerprint, resolveModelCapability } from "@onepix/provider-adapters";
+import { canonicalProviderJson, modelCapabilityFingerprint } from "@onepix/provider-adapters";
 
 import type {
   PersistentProviderSettingsServiceContract,
@@ -80,6 +82,7 @@ interface ProviderConfigurationUtility {
     profileId: ProviderProfileId,
     modelId: string,
     signal: AbortSignal,
+    executionConfig?: TextExecutionConfigV1,
   ): Promise<ProviderModelCapabilityProbeResultV1>;
   refreshModels?(
     profileId: ProviderProfileId,
@@ -402,6 +405,7 @@ export class ProviderConfigurationCoordinator {
     modelId: string,
     signal: AbortSignal,
     reuseVerified = false,
+    executionConfig?: TextExecutionConfigV1,
   ): Promise<ProviderModelCapabilityProbeResultV1> {
     return this.#enqueue(async () => {
       signal.throwIfAborted();
@@ -413,18 +417,20 @@ export class ProviderConfigurationCoordinator {
           profile === undefined || model === undefined || !profile.enabled) {
         throw providerConfigurationFailure();
       }
-      if (reuseVerified && resolveModelCapability(profile, model, "json_object") !== "unknown") {
-        const observation = model.capability_observations!.find(entry => entry.feature === "json_object")!;
+      if (executionConfig !== undefined) executionConfig = { ...executionConfig, max_output_tokens: textOutputTokenAllowance(executionConfig.max_output_tokens ?? 32768, model.context_window_tokens) };
+      const reusableObservation = model.capability_observations?.find(entry => entry.feature === "json_object" && entry.state !== "unknown" && entry.execution_fingerprint === modelCapabilityFingerprint(profile, model, executionConfig));
+      if (reuseVerified && reusableObservation !== undefined) {
+        const observation = reusableObservation;
         return Object.freeze({ schema_version: 1, profile_id: profileId, model_id: modelId,
           snapshot_id: current.snapshot_id, observation });
       }
-      const result = await (this.#utility.probeModelCapabilities?.(profileId, modelId, signal)
+      const result = await (this.#utility.probeModelCapabilities?.(profileId, modelId, signal, executionConfig)
         ?? Promise.reject(providerConfigurationFailure()));
       signal.throwIfAborted();
       if (result.schema_version !== 1 || result.profile_id !== profileId ||
           result.model_id !== modelId || result.snapshot_id !== current.snapshot_id ||
           result.observation.source !== "probe" || result.observation.feature !== "json_object" ||
-          result.observation.execution_fingerprint !== modelCapabilityFingerprint(profile, model) ||
+          result.observation.execution_fingerprint !== modelCapabilityFingerprint(profile, model, executionConfig) ||
           this.#settings.current().snapshot_id !== current.snapshot_id ||
           this.#utility.activeSnapshotId() !== current.snapshot_id) {
         throw providerConfigurationFailure();

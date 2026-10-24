@@ -1744,3 +1744,17 @@ describe("PersistentProviderSettingsService", () => {
     })).rejects.toMatchObject({ code: "CONFIG_INVALID" });
   });
 });
+
+it("saves explicit thinking declarations and context windows through existing model updates", () => {
+  const template = providerTemplateById("openai");
+  const current = createProfileFromTemplate({ template_id: "openai", alias: "Studio", profile_id: PROFILE_ID });
+  const model = current.models[0]!;
+  const reasoning_capability = { schema_version: 1 as const, dialect: "reasoning-effort" as const, efforts: ["low", "high", "max"] as const, json_mode: "supported" as const };
+  const changed = reconstructEditableProfile(current, template, { profile_id: PROFILE_ID, model_settings: [{ model_id: model.model_id, context_window_tokens: 131072, reasoning_capability }] });
+  expect(changed.models[0]).toMatchObject({ context_window_tokens: 131072, reasoning_capability });
+  const ordinaryEdit = reconstructEditableProfile(changed, template, { profile_id: PROFILE_ID, alias: "Updated" });
+  expect(ordinaryEdit.models[0]).toMatchObject({ context_window_tokens: 131072, reasoning_capability });
+  const cleared = reconstructEditableProfile(changed, template, { profile_id: PROFILE_ID, model_settings: [{ model_id: model.model_id, context_window_tokens: null, reasoning_capability: null }] });
+  expect(cleared.models[0]?.context_window_tokens).toBeUndefined();
+  expect(cleared.models[0]?.reasoning_capability).toBeUndefined();
+});

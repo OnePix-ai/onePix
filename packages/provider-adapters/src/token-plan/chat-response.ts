@@ -1,3 +1,5 @@
+import { rememberVerifiedTextExecution } from "../capabilities/evidence.js";
+import { textReasoningEffective } from "../capabilities/reasoning.js";
 import {
   strictJsonValueSchema,
   textGenerationResultSchema,
@@ -67,9 +69,10 @@ export function parseTokenPlanChatResponse(
       parseBoundedProviderJson(response.body),
     );
     const content = parsed.choices[0]!.message.content;
-    return textGenerationResultSchema.parse({
+    const result = textGenerationResultSchema.parse({
       adapter: authority.profile.adapter,
       diagnostics: [],
+      ...(authority.request.reasoning === undefined ? {} : { reasoning_effective: textReasoningEffective(authority.model, authority.request) }),
       response: authority.request.response_format === "json"
         ? strictJsonValueSchema.parse(parseBoundedProviderJson(
           new TextEncoder().encode(content),
@@ -78,6 +81,8 @@ export function parseTokenPlanChatResponse(
       response_format: authority.request.response_format,
       ...(parsed.usage === undefined ? {} : { usage: parsed.usage }),
     });
+    rememberVerifiedTextExecution(authority.profile, authority.model, authority.request, result.response);
+    return result;
   } catch {
     throw invalidResponse();
   }

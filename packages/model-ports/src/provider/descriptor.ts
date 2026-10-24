@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { modelContextWindowTokensSchema, modelReasoningCapabilityV1Schema, type ModelReasoningCapabilityV1 } from "../generation/reasoning.js";
 
 import {
   adapterIdentitySchema,
@@ -65,6 +66,8 @@ export const providerDescriptorSchema = z.object({
 }).strict();
 
 export interface ModelDescriptor {
+  readonly context_window_tokens?: number | undefined;
+  readonly reasoning_capability?: ModelReasoningCapabilityV1 | undefined;
   readonly catalog_status?: "pending" | "available" | undefined;
   readonly capability_observations?: readonly ModelCapabilityObservationV1[] | undefined;
   readonly adapter: AdapterIdentity;
@@ -90,8 +93,10 @@ export function isModelCapabilityCandidate(
 }
 
 export const modelDescriptorSchema = z.object({
+  context_window_tokens: modelContextWindowTokensSchema.optional(),
+  reasoning_capability: modelReasoningCapabilityV1Schema.optional(),
   catalog_status: z.enum(["pending", "available"]).optional(),
-  capability_observations: z.array(modelCapabilityObservationV1Schema).max(4).readonly().optional(),
+  capability_observations: z.array(modelCapabilityObservationV1Schema).max(32).readonly().optional(),
   adapter: adapterIdentitySchema,
   capabilities: z.array(providerCapabilitySchema).min(1),
   input_modalities: z.array(modelModalitySchema).min(1),
@@ -103,8 +108,8 @@ export const modelDescriptorSchema = z.object({
   verified: z.boolean(),
   version: versionSchema,
 }).strict().superRefine((model, context) => {
-  if (model.capability_observations !== undefined && new Set(model.capability_observations.map(({ feature }) => feature)).size !== model.capability_observations.length) {
-    context.addIssue({ code: z.ZodIssueCode.custom, message: "Capability observations require unique features", path: ["capability_observations"] });
+  if (model.capability_observations !== undefined && new Set(model.capability_observations.map(({ feature, execution_fingerprint }) => `${feature}:${execution_fingerprint}`)).size !== model.capability_observations.length) {
+    context.addIssue({ code: z.ZodIssueCode.custom, message: "Capability observations require unique execution combinations", path: ["capability_observations"] });
   }
   if (
     model.managed_tools !== undefined &&

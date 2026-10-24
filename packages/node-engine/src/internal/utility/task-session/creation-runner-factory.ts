@@ -15,7 +15,7 @@ import { z } from "zod";
 import { FileCreationModelPinStore } from "@onepix/persistence";
 import { creationModelIdentitySchema, type CreationModelLease, type CreationModelIdentityV1 } from "../agent/runtime-factory.js";
 import { createHash } from "node:crypto";
-import { CreationRunner, AgentCommandRegistry, agentTaskSchema, agentApprovalGrantSchema, agentAutonomyPolicySchema, agentCommandRequestSchema, type CreationRunnerDependencies, type AgentCommandDefinition, type AgentCommandRunContext, type CreationRunInput, type AgentCommandExecutionContext } from "@onepix/agent-execution";
+import { createCreationContextCommandDefinitions, CreationRunner, AgentCommandRegistry, agentTaskSchema, agentApprovalGrantSchema, agentAutonomyPolicySchema, agentCommandRequestSchema, type CreationRunnerDependencies, type AgentCommandDefinition, type AgentCommandRunContext, type CreationRunInput, type AgentCommandExecutionContext } from "@onepix/agent-execution";
 import { canonicalCreationValue, snapshotResourceOwnerInput, type ResourceAccessContext, type CreationStateV2 } from "@onepix/application";
 import { creatorResearchActionTimeoutMs, resourceRevisionRefSchema, sameResourceRevision, type ResourceScope, type ResourceChangesPage, type ArtifactRef, type TaskSessionId } from "@onepix/domain";
 import { creationInitializationSchema, creationAdmissionSchema, type CreationInitializationV2, type CreationAdmissionV2, type CreationJournalEventV2 } from "@onepix/agent-contracts";
@@ -131,7 +131,7 @@ export class DesktopCreationRunnerFactory {
       if(pinned) lease=await this.dependencies.runtime.restoreCreation(pinned.model);
       else {
         let previouslyUsed=false;
-        await entry.journal.visit(id,event=>{const p=event.payload;if("continuation_id" in p&&p.continuation_id===requested.continuation_id&&(p.type.startsWith("model.")||p.type==="action.intent"||p.type==="auxiliary.model.reserve"))previouslyUsed=true;});
+        await entry.journal.visit(id,event=>{const p=event.payload;if("continuation_id" in p&&p.continuation_id===requested.continuation_id&&(p.type.startsWith("model.")||p.type.startsWith("context.compaction.")||p.type==="action.intent"||p.type==="auxiliary.model.reserve"))previouslyUsed=true;});
         signal.throwIfAborted();
         if(previouslyUsed)throw Error("creation_original_model_pin_missing");
         lease=await this.dependencies.runtime.beginCreation(metadata.agent_composition?.model_overrides);
@@ -155,7 +155,10 @@ export class DesktopCreationRunnerFactory {
       let resolveSkillGrants:CreationResourceExecutionBinding["skillGrants"]|undefined;
       const executionBinding:CreationResourceExecutionBinding=Object.freeze<CreationResourceExecutionBinding>({validateInput(command,input){return registry.validateInput(command,input);},async resolve(context,phase){if(!resolveExecution)throw Error("creation_resource_execution_not_ready");return resolveExecution(context,phase);},async skillGrants(execution){if(!resolveSkillGrants)throw Error("creation_resource_execution_not_ready");return resolveSkillGrants(execution);}});
       const definitions:readonly AgentCommandDefinition<unknown,unknown>[]=this.dependencies.assemblyDiagnostic?await this.dependencies.assemblyDiagnostic.run("commands",()=>this.dependencies.commands(state,executionBinding)):await this.dependencies.commands(state,executionBinding);
-      const registry:AgentCommandRegistry = this.dependencies.assemblyDiagnostic?await this.dependencies.assemblyDiagnostic.run("registry.snapshot",()=>new AgentCommandRegistry(definitions)):new AgentCommandRegistry(definitions);
+      let registry:AgentCommandRegistry;
+      const contextCommands=createCreationContextCommandDefinitions({task_session_id:id,journal:entry.journal,registry:()=>registry,verify:async()=>{signal.throwIfAborted();if(!executionOpen)throw Error("creation_resource_execution_closed");await verifyOwner((await entry.sessions.get(id))!);}});
+      const allDefinitions=[...definitions,...contextCommands];
+      registry=this.dependencies.assemblyDiagnostic?await this.dependencies.assemblyDiagnostic.run("registry.snapshot",()=>new AgentCommandRegistry(allDefinitions)):new AgentCommandRegistry(allDefinitions);
       const selected = (metadata.agent_composition && "selected_skills" in metadata.agent_composition ? metadata.agent_composition.selected_skills : []);
       const references = selected.length ? selected : [{
         id: "script-to-video",
@@ -389,13 +392,17 @@ export class DesktopCreationRunnerFactory {
             await verifyOwner(current);
             const latest = await entry.dependencies.metadata.get(id);
             if (!latest || latest.project_id !== original.project_id) throw Error("creation_session_missing");
+            const sourceEvents:CreationJournalEventV2[]=[];await entry.journal.visit(id,event=>{if(sourceEvents.length>=10000)throw Error("creation_source_context_limit");sourceEvents.push(event);});
+            const latestUser=sourceEvents.filter(event=>event.payload.type==="user.message").at(-1);
+            const queryText=(latestUser?.payload.type==="user.message"?latestUser.payload.text+" ":"")+current.document.brief.objective;
+            let query="",queryBytes=0;for(const character of queryText){const size=new TextEncoder().encode(character).byteLength;if(queryBytes+size>2048)break;query+=character;queryBytes+=size;}
             const trial=await admittedTrial(current.document.revision);
-            const resolved = await entry.dependencies.resources?.resolve(latest, { purpose:"context",boundResources:current.document.resource_bindings,...(current.document.style_selection?{boundStyleSelection:current.document.style_selection}:{}),signal, original: current.session, stage: current.session.current_stage, skillGrants:readSkillGrants, ...(trial?{trial}:{}) });
+            const resolved = await entry.dependencies.resources?.resolve(latest, { purpose:"context",query,max_context_bytes:128*1024,boundResources:current.document.resource_bindings,...(current.document.style_selection?{boundStyleSelection:current.document.style_selection}:{}),signal, original: current.session, stage: current.session.current_stage, skillGrants:readSkillGrants, ...(trial?{trial}:{}) });
             const scope: ResourceScope = original.project_id ? {kind:"project",project_id:original.project_id} : {kind:"global"};
             const catalog = await this.dependencies.catalogChanges(scope,cursor);
             signal.throwIfAborted();
             await verifyOwner(current);
-            const sourceEvents:CreationJournalEventV2[]=[];await entry.journal.visit(id,event=>{if(sourceEvents.length>=10000)throw Error("creation_source_context_limit");sourceEvents.push(event);});
+
             let template:import("@onepix/domain").TemplateBundleRef|undefined;
             try{template=await this.dependencies.standardTemplate?.();}catch(error){if(!(error instanceof DesktopAgentPlanningTemplateUnavailable))throw error;}
             const authoring_recipes=await this.dependencies.authoringRecipes?.(signal);
@@ -424,7 +431,21 @@ export class DesktopCreationRunnerFactory {
         journal: entry.journal,
         clock: entry.dependencies.clock,
         registry,
-        decisions: {...model.decisions,decide:async(turn,options)=>{
+        decisions: {...model.decisions,
+          ...(model.decisions.measureCompaction?{measureCompaction:(input:import("@onepix/agent-contracts").CreationContextCompactionInputV1)=>model.decisions.measureCompaction!(input)}:{}),
+          ...(model.decisions.summarizeContext?{summarizeContext:async(input:import("@onepix/agent-contracts").CreationContextCompactionInputV1,options:{signal:AbortSignal})=>{
+            const head=await entry.journal.readHead(id),cursor=head?.continuation;
+            const request=cursor?.conversation?.active_compaction??cursor?.active_compaction;
+            if(!request)throw Error("creation_compaction_original_request_missing");
+            options.signal.throwIfAborted();await verifyOwner((await entry.sessions.get(id))!);
+            if(!executionOpen)throw Error("creation_resource_execution_closed");
+            await entry.reserveModelCall({task_session_id:id,call_id:`model_${request.event_id}`,kind:"main",request_digest:digest(input),model_digest:digest(model.identity),estimated_cost:{kind:"unknown"}},original);
+            const summary=await model.decisions.summarizeContext!(input,options);
+            options.signal.throwIfAborted();await verifyOwner((await entry.sessions.get(id))!);
+            if(!executionOpen)throw Error("creation_resource_execution_closed");
+            return summary;
+          }}:{}),
+          decide:async(turn,options)=>{
           const head=await entry.journal.readHead(id),cursor=head?.continuation;
           const request=cursor?.conversation?.active_request??cursor?.active_request??(cursor?.phase_feedback?{event_id:cursor.phase_feedback.request_event_id}:undefined);
           if(!request)throw Error("creation_model_original_request_missing");
@@ -436,7 +457,8 @@ export class DesktopCreationRunnerFactory {
           resolve:(current,active,purpose)=>this.dependencies.assemblyDiagnostic&&purpose.kind==="context"?this.dependencies.assemblyDiagnostic.run("authorization.context",()=>context(current,active,purpose)):context(current,active,purpose)
         },
         context: {
-          fits: (turn, resources) => model.decisions.fitsContext!(turn, resources)
+          fits: (turn, resources) => model.decisions.fitsContext!(turn, resources),
+          ...(model.decisions.measureContext?{measure:(turn,resources)=>model.decisions.measureContext!(turn,resources)}:{})
         },
         resources:this.dependencies.assemblyDiagnostic?{validateDocument:resourcePort.validateDocument!,resolve:(current,after)=>this.dependencies.assemblyDiagnostic!.run("resources.resolve",()=>resourcePort.resolve(current,after))}:resourcePort,
         artifacts: {

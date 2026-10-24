@@ -200,6 +200,16 @@ describe("DeterministicTokenRetriever", () => {
     expect(await retriever.retrieve({ limit: 64, query: "😀!!!", scopes: [PROJECT_P1] })).toEqual([]);
   });
 
+  test("recalls unsegmented Chinese phrases inside longer requests without matching unrelated text", async () => {
+    const store = new InMemoryDocumentStore();
+    await store.put(await document("doc-captions", "请保持简短字幕，并控制每行长度。"));
+    await store.put(await document("doc-mountains", "群山日出，雾气弥漫。"));
+    const results = await new DeterministicTokenRetriever(store).retrieve({
+      limit: 8, query: "生成一个使用简短字幕的产品视频", scopes: [PROJECT_P1],
+    });
+    expect(results.map(item => item.document_id)).toEqual(["doc-captions"]);
+  });
+
   test("applies exact scope filtering and result limits after deterministic scoring", async () => {
     const store = new InMemoryDocumentStore();
     await store.put(await document("doc-a", "quiet sea"));

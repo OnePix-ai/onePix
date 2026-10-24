@@ -164,3 +164,17 @@ it("binds a corrective retry's safe feedback to its active received request", ()
   const failed = reduceCreationJournal(head, event(2, { type: "model.failure", continuation_id: "run:1", request_event_id: "event:1", message: "Invalid" }));
   expect(() => reduceCreationJournal(failed, event(3, { ...retry, output_repair: { ...retry.output_repair, feedback: { ...retry.output_repair.feedback, failed_request_event_id: "event:1" } } }))).toThrow();
 });
+
+it('accounts for compaction calls and rejects completion for the wrong source prefix',()=>{
+  let head=reduceCreationJournal(undefined,start);
+  const original={type:'context.compaction.request',continuation_id:'run:1',through_sequence:0,history_digest:'a'.repeat(64),source_count:1};
+  head=reduceCreationJournal(head,event(1,original));
+  expect(head.continuation!.model_calls).toBe(1);
+  expect(()=>reduceCreationJournal(head,request(2))).toThrow();
+  const summary={schema_version:1,goal:'Keep the film',requirements:['No subtitles'],decisions:[],open_items:[],next_steps:[]};
+  const checkpoint={schema_version:1,through_sequence:0,history_digest:'b'.repeat(64),source_count:1,summary};
+  expect(()=>reduceCreationJournal(head,event(2,{type:'context.compaction.completed',continuation_id:'run:1',request_event_id:'event:1',checkpoint}))).toThrow();
+  head=reduceCreationJournal(head,event(2,{type:'context.compaction.completed',continuation_id:'run:1',request_event_id:'event:1',checkpoint:{...checkpoint,history_digest:'a'.repeat(64)}}));
+  expect(head.continuation!.active_compaction).toBeUndefined();
+  expect(reduceCreationJournal(head,request(3)).continuation!.model_calls).toBe(2);
+});

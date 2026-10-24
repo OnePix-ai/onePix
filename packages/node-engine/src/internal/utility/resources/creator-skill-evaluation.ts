@@ -1,3 +1,6 @@
+import { skillEvaluationReasoning } from "./skill-evaluation-reasoning.js";
+import { creationManagementEvidence, creationManagementOperation } from "./resource-management-intent.js";
+import { resourceManagementMutationSlot } from "./creator-mutation-admission.js";
 import { createHash } from "node:crypto";
 import { z } from "zod";
 import { canonicalCreationValue, resourceLifecycleIntentSchema, resourceOwnerResult, snapshotResourceOwnerInput, unwrapResource } from "@onepix/application";
@@ -32,7 +35,7 @@ export interface CreatorSkillEvaluationOptions extends CreatorEffectEvidencePort
 const contextSchema = z.object({ actor: z.enum(["user", "agent", "system"]), task_scope: resourceScopeSchema, allow_global: z.boolean(), allow_global_write: z.boolean().optional(), operation_id: resourceOperationIdSchema, timestamp: isoDateTimeSchema }).strict();
 const same = (a: unknown, b: unknown) => canonicalCreationValue(a) === canonicalCreationValue(b);
 const digest = (value: unknown) => createHash("sha256").update(canonicalCreationValue(value)).digest("hex");
-const effectSemanticPolicyDigest = digest({version:1,kind:"creator-effect-semantic-judge",require_original_receipts:true,max_prompt_bytes:65536,max_output_tokens:4096});
+const effectSemanticPolicyDigest = digest({version:2,reasoning:{source:"original-model-identity",effort:"high"},kind:"creator-effect-semantic-judge",require_original_receipts:true,max_prompt_bytes:65536,max_output_tokens:4096});
 const effectJudgeSchema=z.object({checks:z.array(z.object({id:z.string().min(1).max(128),passed:z.boolean(),evidence:z.string().trim().min(1).max(2048)}).strict()).min(1).max(8)}).strict();
 const protectedProofInputSchema=z.object({schema_version:z.literal(1),ref:resourceRevisionRefSchema.refine(ref=>ref.kind==="skill"),trial_id:z.string().regex(/^trial_[a-f0-9]{32}$/u)}).strict();
 
@@ -163,8 +166,16 @@ export function createCreatorSkillEvaluation(options: CreatorSkillEvaluationOpti
               const historicalDecision=events.find(event=>event.event_id===historicalPayload.decision_event_id);
               if(historicalDecision?.payload.type!=="model.decision"||historicalDecision.payload.decision.type!=="command")return fail("skill_trial_original_semantic_decision_missing");
               const oldDecision=historicalDecision.payload.decision;
-              const originalOperation=`resource_operation_${createHash("sha256").update(JSON.stringify(["resource-agent-operation-v1",`agtask_${digest(trial.task_session_id).slice(0,32)}`,oldDecision.tool,digest({task_session_id:trial.task_session_id,operation_id:historicalPayload.operation_id})])).digest("hex")}`;
-              if(originalOperation!==admitted.operation_id||oldDecision.tool.id!==(protectedSource?"resources.skill.prove":"resources.skill.mutate"))return fail("skill_trial_original_semantic_operation_mismatch");
+              if(oldDecision.tool.id!==(protectedSource?"resources.skill.prove":"resources.skill.mutate"))return fail("skill_trial_original_semantic_operation_mismatch");
+              const historicalRequestId=historicalDecision.payload.request_event_id;
+              const historicalRequest=events.find(event=>event.event_id===historicalRequestId);
+              if(historicalRequest?.payload.type!=="model.request"||historicalRequest.payload.continuation_id!==trial.continuation_id)return fail("skill_trial_original_semantic_request_missing");
+              const management=creationManagementEvidence(trial.task_session_id,trial.scope,events,historicalRequest.sequence);
+              if(!protectedSource&&!management)return fail("skill_trial_original_semantic_management_missing");
+              const originalOperation=protectedSource
+                ? `resource_operation_${createHash("sha256").update(JSON.stringify(["resource-agent-operation-v1",`agtask_${digest(trial.task_session_id).slice(0,32)}`,oldDecision.tool,digest({task_session_id:trial.task_session_id,operation_id:historicalPayload.operation_id})])).digest("hex")}`
+                : creationManagementOperation(management!,resourceManagementMutationSlot(oldDecision.tool.id,oldDecision.input));
+              if(originalOperation!==admitted.operation_id)return fail("skill_trial_original_semantic_operation_mismatch");
               if(protectedSource){
                 const oldInput=protectedProofInputSchema.parse(oldDecision.input);
                 if(!sameResourceRevision(oldInput.ref,trial.candidate_ref)||oldInput.trial_id!==trial.trial_id)return fail("skill_trial_original_semantic_source_mismatch");
@@ -178,10 +189,11 @@ export function createCreatorSkillEvaluation(options: CreatorSkillEvaluationOpti
               const checkOriginal=async()=>{await current();if(trial.task_session_id!==frame.task_session_id||trial.original_owner_digest!==frame.original.identity_digest||!same(taskRequest.scope,frame.access.task_scope))throw Error("Original semantic task owner differs");};
               const owner=new FileSkillEvaluationTaskOwner({root:options.root,tasksRoot:options.tasksRoot,projects:options.projects,ids:options.ids,parent:{verify:async(ownerContext,candidate,caller)=>{caller.throwIfAborted();if(!same(ownerContext,historicalContext)||!same(candidate,taskRequest))throw Error("Original semantic parent differs");await checkOriginal();}}});
               if(!protectedSource)await verifySkillEvaluationSource({context:historicalContext,request:{...rawRequest,binding:{...rawRequest.binding,operation_id:admitted.operation_id}},sources:options.sources,expectedIntentDigest:digest(oldDecision.input),check:checkOriginal});
+              const originalReasoning=skillEvaluationReasoning(await calls.readOriginalModelIdentity(admitted,signal));
               const cases:Extract<import("@onepix/library-management").SkillEvaluationOutcome,{state:"completed"}>["cases"]=[];
               for(const [index,example]of semantic.entries()){
                 const prompt=promptFor(index);
-                const result=await calls.readOriginalCompleted(admitted,`case_${index}_effect_judge`,{task_id:admitted.task_id,selection:admitted.selection,correlation_id:`correlation_${digest([admitted.operation_id,trial.trial_id,index]).slice(0,26)}`,prompt,response_format:"json",max_output_tokens:4096,temperature:0},new TextEncoder().encode(prompt).byteLength,async(demand,call,caller)=>{
+                const result=await calls.readOriginalCompleted(admitted,`case_${index}_effect_judge`,{task_id:admitted.task_id,selection:admitted.selection,correlation_id:`correlation_${digest([admitted.operation_id,trial.trial_id,index]).slice(0,26)}`,prompt,response_format:"json",reasoning:originalReasoning,max_output_tokens:4096,temperature:0},new TextEncoder().encode(prompt).byteLength,async(demand,call,caller)=>{
                   await checkOriginal();unwrapResource(await owner.verify(historicalContext,taskRequest,admitted.task_id,caller));
                   if(!same(demand.binding,originalBinding)||demand.identity.model_digest!==trial.model_digest)throw Error("Original semantic demand differs");
                   const reservation=creationAuxiliaryModelReservationSchema.parse({schema_version:1,task_session_id:trial.task_session_id,continuation_id:trial.continuation_id,...(historicalPayload.conversation_id?{conversation_id:historicalPayload.conversation_id}:{}),action_event_id:historicalAction.event_id,operation_id:historicalPayload.operation_id,document_revision:historicalAction.document_revision,stage:historicalAction.stage,call:{auxiliary_task_id:admitted.task_id,evaluation_operation_id:admitted.operation_id,call_id:call.id,authorization_digest:admitted.authorization_digest,model_digest:admitted.model_digest,request_digest:call.request.digest}});
@@ -196,7 +208,7 @@ export function createCreatorSkillEvaluation(options: CreatorSkillEvaluationOpti
               await current();return {...rawRequest.binding,state:"completed",cases};
             }
             if(trial.continuation_id!==startPayload.continuation_id)return fail("trial_context_closed: a later continuation cannot make a new semantic judgment");
-            const demand=await resolveDemand(rawRequest,semantic.length,effectSemanticPolicyDigest,"creator-effect-semantic-v1");
+            const demand=await resolveDemand(rawRequest,semantic.length,effectSemanticPolicyDigest,"creator-effect-semantic-v2");
             if(!demand)return fail("Original creator model allowance cannot cover effect judgment");
             const admitted=await calls.admit(demand,signal);
             await trials.bindSemanticReference({schema_version:1,record_kind:"skill-semantic-reference",record_id:`semantic_${trial.trial_id}`,original_trial_id:trial.trial_id,evaluation_operation_id:admitted.operation_id,admission_digest:digest(admitted),validation_action_event_id:action.event_id,validation_action_operation_id:actionPayload.operation_id,...pins});
@@ -204,7 +216,7 @@ export function createCreatorSkillEvaluation(options: CreatorSkillEvaluationOpti
             for(const [index,example] of semantic.entries()){
               const prompt=promptFor(index);
               if(new TextEncoder().encode(prompt).byteLength>65536)return fail("skill_trial_semantic_prompt_limit");
-              const result=await calls.run(admitted,`case_${index}_effect_judge`,{task_id:admitted.task_id,selection:admitted.selection,correlation_id:`correlation_${digest([admitted.operation_id,trial.trial_id,index]).slice(0,26)}`,prompt,response_format:"json",max_output_tokens:4096,temperature:0},new TextEncoder().encode(prompt).byteLength,signal);
+              const result=await calls.run(admitted,`case_${index}_effect_judge`,{task_id:admitted.task_id,selection:admitted.selection,correlation_id:`correlation_${digest([admitted.operation_id,trial.trial_id,index]).slice(0,26)}`,prompt,response_format:"json",reasoning:skillEvaluationReasoning(demand.identity),max_output_tokens:4096,temperature:0},new TextEncoder().encode(prompt).byteLength,signal);
               if(result.status==="pending")return {...rawRequest.binding,state:"pending",progress:"unknown",issues:[`Original semantic judgment ${example.id} remains ${result.reason}`]};
               const parsed=effectJudgeSchema.safeParse(result.result.response_format==="json"?result.result.response:undefined),criteria=example.criteria.filter(criterion=>criterion.assessment==="semantic");
               if(!parsed.success||parsed.data.checks.length!==criteria.length||new Set(parsed.data.checks.map(check=>check.id)).size!==criteria.length||criteria.some(criterion=>!parsed.data.checks.some(check=>check.id===criterion.id)))return fail("skill_trial_semantic_response_invalid");
@@ -215,7 +227,7 @@ export function createCreatorSkillEvaluation(options: CreatorSkillEvaluationOpti
       }
       const evaluator = new DesktopTextSkillEvaluator({ calls, signal, resolveDemand: async (checkedContext, request) => {
         if (!same(checkedContext, context)) throw Error("Creator evaluation context changed");
-        return resolveDemand(request,request.examples.length*2,textSkillEvaluationPolicyDigest,"creator-text-evaluation-v1");
+        return resolveDemand(request,request.examples.length*2,textSkillEvaluationPolicyDigest,"creator-text-evaluation-v2");
       } });
       return unwrapResource(await evaluator.reconcile(context, rawRequest));
     });

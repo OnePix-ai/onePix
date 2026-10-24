@@ -45,3 +45,5 @@ export {
   type RetrievalResultV1,
   type Retriever,
 } from "./retriever.js";
+
+export { HybridRetriever, type HybridRetrievalReport } from "./hybrid-retriever.js";

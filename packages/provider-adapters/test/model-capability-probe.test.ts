@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { type SafeProviderProfileV4 } from "@onepix/model-ports";
+import { type SafeProviderProfileV4, type TextExecutionConfigV1 } from "@onepix/model-ports";
 import { createProfileFromTemplate, parseTokenPlanOpenAiModelCatalog, modelCapabilityFingerprint, resolveModelCapability, ProviderConcurrencyRegistry, verifyModelJsonObjectCapability, type ProviderSemaphoreClock } from "@onepix/provider-adapters";
 import type { ProviderHttpRequestInput, ProviderHttpResponse } from "@onepix/provider-adapters/node";
 
@@ -23,7 +23,7 @@ function harness(profile: SafeProviderProfileV4, reply: (input: ProviderHttpRequ
   const calls: ProviderHttpRequestInput[] = [];
   const dependencies = { clock, concurrency: new ProviderConcurrencyRegistry(clock), snapshot_id: `provider_snapshot_${"b".repeat(64)}` as const,
     http: { request: async (input: ProviderHttpRequestInput, signal: AbortSignal) => { calls.push(input); return reply(input, signal); } } };
-  return { calls, run: (signal = new AbortController().signal) => verifyModelJsonObjectCapability(profile, profile.models[0]!, dependencies, signal) };
+  return { calls, run: (signal = new AbortController().signal, executionConfig?: TextExecutionConfigV1) => verifyModelJsonObjectCapability(profile, profile.models[0]!, dependencies, signal, executionConfig) };
 }
 afterEach(() => vi.useRealTimers());
 
@@ -105,4 +105,28 @@ describe("explicit bounded JSON Object verification", () => {
     const pending = h.run(controller.signal); controller.abort();
     expect(await pending).toMatchObject({ state: "unknown", reason: "cancelled" }); finish?.(); expect(h.calls).toHaveLength(1);
   });
+});
+
+it.each([8192, 16384])("bounds thinking verification to the %s-token model window", async context_window_tokens => {
+  const original = profileFor("openai");
+  const model = { ...original.models[0]!, context_window_tokens, reasoning_capability: { schema_version: 1 as const, dialect: "thinking-budget" as const, json_mode: "supported" as const, minimum_budget_tokens: 1024, maximum_budget_tokens: 16000 } };
+  const profile = { ...original, models: [model] };
+  const { calls, run } = harness(profile, async input => completion(input));
+  const observation = await run();
+  expect(observation.state).toBe("supported");
+  const maximum = Math.floor(context_window_tokens / 4);
+  expect(JSON.parse(new TextDecoder().decode(calls[0]!.body))).toMatchObject({ max_tokens: maximum, thinking: { type: "enabled", budget_tokens: maximum - 1 } });
+  expect(observation.execution_fingerprint).toBe(modelCapabilityFingerprint(profile, model, { schema_version: 1, protocol: "chat-completions", response_format: "json", reasoning: { schema_version: 1, mode: "auto", effort: "high" }, max_output_tokens: maximum }));
+});
+
+it("normalizes an explicit oversized probe configuration before fingerprinting the actual small-window request", async () => {
+  const original = profileFor("openai");
+  const model = { ...original.models[0]!, context_window_tokens: 8192, reasoning_capability: { schema_version: 1 as const, dialect: "thinking-budget" as const, json_mode: "supported" as const, minimum_budget_tokens: 1024, maximum_budget_tokens: 16000 } };
+  const profile = { ...original, models: [model] };
+  const raw = { schema_version: 1 as const, protocol: "chat-completions" as const, response_format: "json" as const, reasoning: { schema_version: 1 as const, mode: "auto" as const, effort: "high" as const }, max_output_tokens: 32768 };
+  const { calls, run } = harness(profile, async input => completion(input));
+  const observation = await run(new AbortController().signal, raw);
+  const actual = { ...raw, max_output_tokens: 2048 };
+  expect(observation).toMatchObject({ state: "supported", execution_config: actual, execution_fingerprint: modelCapabilityFingerprint(profile, model, actual) });
+  expect(JSON.parse(new TextDecoder().decode(calls[0]!.body))).toMatchObject({ max_tokens: 2048, thinking: { type: "enabled", budget_tokens: 2047 } });
 });

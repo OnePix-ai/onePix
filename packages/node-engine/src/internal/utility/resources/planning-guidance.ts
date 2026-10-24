@@ -1,5 +1,5 @@
 import {readCreationResourceDirectory} from "./creation-resource-discovery.js";
-import { parseCreationAppliedResources } from "@onepix/agent-contracts";
+import { parseCreationAppliedResources, type AgentCitationV1, type AgentPlanningMethodProjectionV1, type AgentSkillMetadataV1, type CreationAppliedResourceV1 } from "@onepix/agent-contracts";
 import { createHash } from "node:crypto";
 import { agentPlanRequestHostSchema, taskSessionGenerateHostRequestSchema, type AgentPlanRequestHostV1, type TaskSessionGenerateHostRequestV1 } from "@onepix/contracts";
 import type { FilePlanningAttachmentStore } from "@onepix/persistence";
@@ -12,6 +12,59 @@ import { loadCreationResourceGuidance } from "../task-session/creation-resources
 import type { createDesktopCreationResourceSources } from "./sources.js";
 import { loadPlanningKnowledge } from "./planning-knowledge.js";
 import { loadPlanningMethods } from "./planning-methods.js";
+
+const PLANNING_RESOURCE_BYTES = 128 * 1024;
+/** One envelope charges required method/preference pages and optional Knowledge evidence together. */
+export function mergePlanningResourceContext<TCitation extends AgentCitationV1>(input: {
+  readonly pageGroups: readonly (readonly CreationAppliedResourceV1[])[];
+  readonly citations: readonly TCitation[];
+  readonly max_context_bytes?: number;
+  readonly method_metadata?: readonly AgentSkillMetadataV1[];
+  readonly planning_methods?: readonly Pick<AgentPlanningMethodProjectionV1, "ref" | "role">[];
+}) {
+  const maximum = input.max_context_bytes ?? PLANNING_RESOURCE_BYTES;
+  if (!Number.isSafeInteger(maximum) || maximum < 1 || maximum > 256 * 1024) throw Error("context_limit");
+  const pages: CreationAppliedResourceV1[] = [];
+  const exact = new Map<string, CreationAppliedResourceV1>();
+  for (const group of input.pageGroups) for (const page of group) {
+    const key = canonicalCreationValue([page.ref, page.source, page.offset, page.next_offset ?? page.total_bytes]);
+    const previous = exact.get(key);
+    if (previous) {
+      if (previous.page_digest !== page.page_digest || previous.text !== page.text || previous.total_bytes !== page.total_bytes) throw Error("planning_resource_source_changed");
+      continue;
+    }
+    exact.set(key, page); pages.push(page);
+  }
+  if (pages.length > 32 || new TextEncoder().encode(canonicalCreationValue(pages)).byteLength > maximum) throw Error("context_limit");
+  const required = parseCreationAppliedResources(pages);
+  const metadata = input.method_metadata?.map(entry => {
+    const method = input.planning_methods?.find(projection => projection.role === "method" && projection.ref.id === entry.id);
+    if (!method) return entry;
+    const sources = required.filter(page => canonicalCreationValue(page.ref) === canonicalCreationValue(method.ref) && page.source.kind === "skill_file" && page.source.path === "SKILL.md").sort((left, right) => left.offset - right.offset);
+    let end = 0;
+    for (const source of sources) {
+      if (source.offset !== end) return entry;
+      end = source.next_offset ?? source.total_bytes;
+    }
+    // Replace duplicated prose only when every original entry byte is supplied.
+    if (!sources.length || end !== sources[0]!.total_bytes || sources.map(page => page.text).join("") !== entry.instructions) return entry;
+    return { ...entry, instructions: `Read the exact SKILL.md instructions once in source_guidance, in byte-offset order. Resource: ${canonicalCreationValue(method.ref)}` };
+  });
+  const bytes = (citations: readonly AgentCitationV1[]) => new TextEncoder().encode(canonicalCreationValue({ pages: required, citations, ...(metadata ? { method_metadata: metadata } : {}) })).byteLength;
+  if (bytes([]) > maximum) throw Error("context_limit");
+  const citations: TCitation[] = [];
+  const seen = new Set<string>();
+  let omitted = 0;
+  for (const citation of input.citations) {
+    const key = "kind" in citation ? createHash("sha256").update(citation.supplied_text).digest("hex") : canonicalCreationValue(citation);
+    if (seen.has(key)) continue;
+    seen.add(key);
+    if ("kind" in citation && required.some(page => page.ref.kind === "knowledge" && page.source.kind === "knowledge_section" && page.text.includes(citation.supplied_text))) continue;
+    if (bytes([...citations, citation]) > maximum) { omitted++; continue; }
+    citations.push(citation);
+  }
+  return { pages: required, citations, ...(metadata ? { method_metadata: metadata } : {}), omitted_citations: omitted, remaining_bytes: maximum - bytes(citations) };
+}
 
 /** Constructed only by the existing Utility generate owner, never accepted from IPC. */
 export interface PlanningGenerateOrigin {
@@ -239,6 +292,8 @@ export class DesktopPlanningGuidance {
     }) : undefined;
     const guidance = await loadCreationResourceGuidance({
       purpose: "selection",
+      knowledge_content: "directory",
+      max_context_bytes: PLANNING_RESOURCE_BYTES,
       planner_skill_guidance: Boolean(methods),
       sources: this.dependencies.sources,
       scope: binding.scope,
@@ -252,6 +307,7 @@ export class DesktopPlanningGuidance {
         await check();
       }
     });
+    const requiredContext = mergePlanningResourceContext({ pageGroups: [guidance.pages, methods?.pages ?? []], citations: [], ...(methods ? { method_metadata: methods.metadata, planning_methods: methods.projections } : {}) });
     const knowledge = await loadPlanningKnowledge({
       host: await this.dependencies.sources(),
       access: {
@@ -260,24 +316,28 @@ export class DesktopPlanningGuidance {
         allow_global: true
       },
       goal: goal.goal,
+      selected: goal.source_guidance?.knowledge ?? [],
+      max_context_bytes: Math.max(0, requiredContext.remaining_bytes - 128),
       constraints: goal.constraints,
       signal,
       check: async () => {
         await check();
       }
     });
+    const resources = mergePlanningResourceContext({ pageGroups: [requiredContext.pages], citations: knowledge.citations, ...(requiredContext.method_metadata ? { method_metadata: requiredContext.method_metadata } : {}) });
     const resource_directory=await readCreationResourceDirectory(await this.dependencies.sources(),{actor:"agent",task_scope:binding.scope,allow_global:true},signal);
     await check();
     return {
       resource_directory,
       ...guidance,
       ...(analysisScope?{analysis_scope:analysisScope}:{}),
-      pages: parseCreationAppliedResources([...guidance.pages, ...(methods?.pages ?? [])]),
-      citations: knowledge.citations,
-      knowledge_query: knowledge.report,
+      pages: resources.pages,
+      citations: resources.citations,
+      knowledge_query: { ...knowledge.report, supplied_count: resources.citations.length, remaining_hits: knowledge.report.remaining_hits + resources.omitted_citations },
+      retrieval_mode: knowledge.retrieval_mode,
       admitted_chunks: admittedChunks,
       ...(methods ? {
-        method_metadata: methods.metadata,
+        method_metadata: resources.method_metadata ?? methods.metadata,
         planning_methods: methods.projections,
         planning_skill_selection: methods.skill_selection
       } : {}),

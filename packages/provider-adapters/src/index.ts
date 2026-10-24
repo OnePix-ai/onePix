@@ -15,3 +15,7 @@ export * from "./tts/index.js";
 export * from "./volcengine-ark/index.js";
 export * from "./workflow/index.js";
 export * from "./capabilities/index.js";
+
+export { resolveTextReasoning, type ResolvedTextReasoning } from "./capabilities/reasoning.js";
+
+export { modelPlanningConfigurations } from "./capabilities/evidence.js";

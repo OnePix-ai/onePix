@@ -73,7 +73,7 @@ const PROFILE = withJsonObjectEvidence(safeProviderProfileV4Schema.parse({
   credential_ref: CREDENTIAL_REF,
   enabled: true,
   models: listTokenPlanReviewedModelDescriptors(),
-}));
+}), { schema_version: 1, protocol: "responses", response_format: "json" });
 const MODEL = PROFILE.models.find(({ model_id }) => model_id === "qwen3.8-max")!;
 const REQUEST: ManagedTextGenerationRequest = {
   correlation_id: `correlation_${"m".repeat(26)}`,
@@ -204,6 +204,7 @@ describe("Token Plan managed Text adapter", () => {
       model: "qwen3.8-max",
       parallel_tool_calls: false,
       store: false,
+      text: { format: { type: "json_object" } },
       temperature: 0,
       tools: [{ type: "web_search" }],
     });
@@ -258,4 +259,11 @@ describe("Token Plan managed Text adapter", () => {
     adapterFor(http);
     expect(http.requests).toHaveLength(0);
   });
+});
+
+it("classifies an explicit Token Plan Responses context-window rejection", async () => {
+  const http = new Http(jsonResponse({ error: { code: "context_length_exceeded", message: "private prompt" } }, 413));
+  const { adapter } = adapterFor(http);
+  await expect(adapter.generateManaged(REQUEST, new AbortController().signal)).rejects.toMatchObject({ failure: { code: "UPSTREAM_REJECTED", detail: "context_window_exceeded", retryable: false } });
+  expect(http.requests).toHaveLength(1);
 });

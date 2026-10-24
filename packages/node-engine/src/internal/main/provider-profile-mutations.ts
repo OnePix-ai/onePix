@@ -1,3 +1,4 @@
+import { modelTextSettingsSchema, textReasoningModeSchema, type ModelTextSettings } from "@onepix/model-ports";
 import { z } from "zod";
 
 import { capabilitySelectionSchema } from "@onepix/application";
@@ -53,6 +54,7 @@ export interface ProviderProfileCreateCommand {
   readonly endpoint?: ProviderEditableEndpoint | undefined;
   readonly limits?: ProviderEditableLimits | undefined;
   readonly model_ids?: readonly string[] | undefined;
+  readonly model_settings?: readonly ModelTextSettings[] | undefined;
   readonly template_id: ProviderTemplateId;
 }
 
@@ -64,6 +66,7 @@ export const providerProfileCreateCommandSchema: z.ZodType<
   endpoint: providerEditableEndpointSchema.optional(),
   limits: providerEditableLimitsSchema.optional(),
   model_ids: z.array(modelIdSchema).min(1).max(64).optional(),
+  model_settings: z.array(modelTextSettingsSchema).min(1).max(64).optional(),
   template_id: providerTemplateIdSchema,
 }).strict();
 
@@ -74,6 +77,7 @@ export interface ProviderProfileUpdateCommand {
   readonly endpoint?: ProviderEditableEndpoint | undefined;
   readonly limits?: ProviderEditableLimits | undefined;
   readonly model_ids?: readonly string[] | undefined;
+  readonly model_settings?: readonly ModelTextSettings[] | undefined;
   readonly profile_id: ProviderProfileId;
 }
 
@@ -86,6 +90,7 @@ export const providerProfileUpdateCommandSchema: z.ZodType<
   endpoint: providerEditableEndpointSchema.optional(),
   limits: providerEditableLimitsSchema.optional(),
   model_ids: z.array(modelIdSchema).min(1).max(64).optional(),
+  model_settings: z.array(modelTextSettingsSchema).min(1).max(64).optional(),
   profile_id: providerProfileIdSchema,
 }).strict();
 
@@ -139,6 +144,7 @@ const providerGlobalDefaultsSchema: z.ZodType<ExactProviderCapabilityDefaults> =
 }).strict();
 
 const providerGlobalAgentDefaultsSchema: z.ZodType<ProviderAgentDefaults> = z.object({
+  reasoning_mode: textReasoningModeSchema.optional(),
   managed_tools: providerManagedToolsSchema.optional(),
   planning: capabilitySelectionSchema.optional(),
 }).strict().superRefine((value, context) => {

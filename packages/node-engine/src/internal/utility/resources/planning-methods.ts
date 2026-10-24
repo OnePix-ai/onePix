@@ -402,17 +402,17 @@ export async function loadPlanningMethods(input: {
         toolkit: host.toolkit,
         bytesDigest: host.bytesDigest
       });
-      const page = unwrapResource(await reader.read(access, {
-        ref,
-        source: {
-          kind: "skill_file",
-          path: "SKILL.md"
-        },
-        offset: 0,
-        limit: 32768
-      }));
-      pages.push(page);
-      parseCreationAppliedResources(pages);
+      let offset = 0;
+      for (;;) {
+        const page = unwrapResource(await reader.read(access, {
+          ref, source: { kind: "skill_file", path: "SKILL.md" }, offset, limit: 32768
+        }));
+        pages.push(page);
+        try { parseCreationAppliedResources(pages); } catch { throw Error("context_limit"); }
+        await check();
+        if (page.next_offset === undefined) break;
+        offset = page.next_offset;
+      }
       await check();
     }
     metadata.push(entry);

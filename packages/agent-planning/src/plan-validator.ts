@@ -1,3 +1,4 @@
+import { sharedResourceContextPointer } from "./shared-resource-context.js";
 import {
   creationAppliedResourceProof,
   agentContextV2Schema,
@@ -358,7 +359,7 @@ export class PlanValidator {
     for (const item of validation.context.context_items) {
       const citation = item.citation;
       if (!citation || !("kind" in citation)) continue;
-      if (item.content !== canonicalJson(citation) || await sha256Utf8(item.content) !== item.content_digest) throw Error("Shared resource citation differs from retained context bytes");
+      if (item.content !== await sharedResourceContextPointer(citation) || await sha256Utf8(item.content) !== item.content_digest) throw Error("Shared resource citation differs from retained context bytes");
       const proof = citation.proof;
       if (await sha256Utf8(citation.supplied_text) !== (proof.kind === "indexed_excerpt" ? proof.chunk_digest : proof.page.page_digest)) throw Error("Shared resource citation text does not match its owner proof");
       if (proof.kind === "section_page" && !(validation.context.source_guidance ?? []).some(page => canonicalJson(creationAppliedResourceProof(page)) === canonicalJson(proof.page) && page.text === citation.supplied_text)) throw Error("Shared section citation is absent from retained source guidance");

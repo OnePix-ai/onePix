@@ -1,3 +1,4 @@
+import { textReasoningModeSchema, type TextReasoningMode } from "../generation/reasoning.js";
 import { z } from "zod";
 
 import {
@@ -469,6 +470,7 @@ export interface ExactProviderCapabilityDefaults {
 }
 
 export interface ProviderAgentDefaults {
+  readonly reasoning_mode?: TextReasoningMode | undefined;
   readonly managed_tools?: ProviderManagedTools | undefined;
   readonly planning?: CapabilitySelection | undefined;
 }
@@ -505,6 +507,7 @@ export const providerManagedToolsSchema: z.ZodType<ProviderManagedTools> = z
   });
 
 const providerAgentDefaultsSchema = z.object({
+  reasoning_mode: textReasoningModeSchema.optional(),
   managed_tools: providerManagedToolsSchema.optional(),
   planning: capabilitySelectionSchema.optional(),
 }).strict();

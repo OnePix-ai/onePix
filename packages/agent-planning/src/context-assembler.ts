@@ -1,3 +1,4 @@
+import { sharedResourceContextPointer } from "./shared-resource-context.js";
 import {creationAnalysisScopeSchema} from "@onepix/domain";
 import {
   agentCitationSchema,
@@ -362,7 +363,7 @@ export class ContextAssembler {
         const expected = proof.kind === "indexed_excerpt" ? proof.chunk_digest : proof.page.page_digest;
         if (await sha256Utf8(citation.supplied_text) !== expected) throw Error("Shared resource citation text does not match its owner proof");
         if (proof.kind === "section_page" && !(guidance ?? []).some(page => canonicalJson(creationAppliedResourceProof(page)) === canonicalJson(proof.page) && page.text === citation.supplied_text)) throw Error("Shared section citation is absent from retained source guidance");
-        const content = canonicalJson(citation);
+        const content = await sharedResourceContextPointer(citation);
         sourceItems.push({
           item: {
             citation, content, content_digest: await sha256Utf8(content), scope: citation.scope,

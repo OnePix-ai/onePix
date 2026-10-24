@@ -1,3 +1,5 @@
+import { textOutputTokenAllowance } from "@onepix/model-ports";
+import { ReasoningModeSelect } from "../settings/ReasoningModeSelect.js";
 import type {
   AgentAvailabilityV1,
 } from "@onepix/contracts";
@@ -56,6 +58,8 @@ export function isEffectivePlanningSelectionValid(
   availability: AvailableAgent,
   modelOverrides: AgentModelOverrides | undefined,
 ): boolean {
+  const mode = modelOverrides?.reasoning_mode ?? availability.reasoning_default ?? "auto";
+  availability = { ...availability, capability_catalog: availability.capability_catalog.map(entry => ({ ...entry, ...(entry.planning_configurations?.[mode] ? { planning_capability: entry.planning_configurations[mode].state } : {}) })) };
   const selection = effectivePlanningSelection(availability, modelOverrides);
   if (selection === undefined) {
     return buildAgentModelOptionGroups(
@@ -104,12 +108,14 @@ export function AgentModelSettings({
   const { t } = useI18n();
   const [open, setOpen] = useState(false);
   const panelId = useId();
+  const mode = modelOverrides?.reasoning_mode ?? availability.reasoning_default ?? "auto";
+  availability = { ...availability, capability_catalog: availability.capability_catalog.map(entry => ({ ...entry, ...(entry.planning_configurations?.[mode] ? { planning_capability: entry.planning_configurations[mode].state, planning_verification_key: entry.planning_configurations[mode].execution_fingerprint } : {}) })) };
   const chips = modelSelectionChips(availability, modelOverrides, t);
   const planningSelection = effectivePlanningSelection(availability, modelOverrides);
   const candidateIdentity = JSON.stringify(availability.capability_catalog
     .filter(entry => entry.workflow === undefined && entry.capabilities.includes("text"))
     .map(entry => [entry.provider_id, entry.profile_id, entry.model_id]));
-  const planningIntent = JSON.stringify(planningSelection ?? null);
+  const planningIntent = JSON.stringify([planningSelection ?? null, mode]);
   // Keep one Automatic candidate for this selection intent. Failed proof must
   // stay visible rather than triggering a paid scan through the model catalog.
   const automaticCandidate = useMemo(() => availability.capability_catalog
@@ -118,8 +124,10 @@ export function AgentModelSettings({
   [candidateIdentity, planningIntent]);
   const selected = planningSelection ?? automaticCandidate;
   const entry = findAgentModelCatalogEntry(availability.capability_catalog, selected);
+  const outputAllowance = textOutputTokenAllowance(32768, entry?.context_window_tokens);
   const verification = usePlanningModelVerification({
     api: providers, selection: entry?.workflow === undefined && entry?.capabilities.includes("text") ? entry : undefined,
+    executionConfig: mode === "auto" && outputAllowance === 32768 ? undefined : { schema_version: 1, protocol: "chat-completions", response_format: "json", reasoning: { schema_version: 1, mode, effort: "high" }, max_output_tokens: outputAllowance },
     capability: entry?.planning_capability, bindingKey: entry?.planning_verification_key, disabled, onVerified: onPlanningVerified,
   });
 
@@ -172,6 +180,7 @@ export function AgentModelSettings({
             onChange={onChange}
           />
         ))}
+        <ReasoningModeSelect capability={entry?.reasoning_capability} value={mode} disabled={disabled} onChange={reasoning_mode => onChange(agentModelOverridesV2Schema.parse({ ...modelOverrides, schema_version: 2, reasoning_mode }))} />
       </div>
     </div>
   );
@@ -352,10 +361,11 @@ function updateModelOverrides(
   if (planning) {
     const candidate = {
       schema_version: 2 as const,
+      ...(current?.reasoning_mode === undefined ? {} : { reasoning_mode: current.reasoning_mode }),
       ...(selection === undefined ? {} : { planning: selection }),
       ...(current?.execution === undefined ? {} : { execution: current.execution }),
     };
-    return candidate.planning === undefined && candidate.execution === undefined
+    return candidate.planning === undefined && candidate.execution === undefined && candidate.reasoning_mode === undefined
       ? undefined
       : agentModelOverridesV2Schema.parse(candidate);
   }
@@ -370,10 +380,11 @@ function updateModelOverrides(
   else execution[capability] = selection;
   const candidate = {
     schema_version: 2 as const,
+    ...(current?.reasoning_mode === undefined ? {} : { reasoning_mode: current.reasoning_mode }),
     ...(current?.planning === undefined ? {} : { planning: current.planning }),
     ...(Object.keys(execution).length === 0 ? {} : { execution }),
   };
-  return candidate.planning === undefined && candidate.execution === undefined
+  return candidate.planning === undefined && candidate.execution === undefined && candidate.reasoning_mode === undefined
     ? undefined
     : agentModelOverridesV2Schema.parse(candidate);
 }

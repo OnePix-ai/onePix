@@ -70,6 +70,7 @@ it("shows an admitted exact candidate as trial-only guidance before ordinary act
  const result=await loadCreationResources({taskSession:f.task,sources:async()=>host,metadata:{get:async()=>f.task},trial:{trial_id:"trial_original",candidate_ref:saved.state.ref,state_revision:saved.state.state_revision,page_digest:page.page_digest}});
  expect(result.pages).toMatchObject([{trial_id:"trial_original",ref:saved.state.ref,text:page.text}]);
  expect(saved.state.status.effective_ref).toBeNull();
+ await expect(loadCreationResources({taskSession:f.task,sources:async()=>host,metadata:{get:async()=>f.task},max_context_bytes:128,trial:{trial_id:"trial_original",candidate_ref:saved.state.ref,state_revision:saved.state.state_revision,page_digest:page.page_digest}})).rejects.toThrow("context_limit");
 });
 it("resolves creation purpose only with project override, permitted fallback and intentional null",async()=>{
  const f=await fixture(),g=await f.save("Global");await f.setDefault(g.state.ref,global,"unrelated");expect((await f.load()).pages).toEqual([]);
@@ -117,6 +118,12 @@ it("loads actual SKILL.md and bounded real knowledge sections with honest contin
  const load=()=>loadCreationResources({taskSession:f.task,sources:async()=>host,metadata:{get:async()=>f.task},skillGrants:async()=>({tools:taskTools,commands:[],skills:[],capabilities:["script.edit"],permissions})});
  const effects=[runtimeCalls,evaluations],result=await load();expect([runtimeCalls,evaluations]).toEqual(effects);
  const method=result.pages.find(page=>page.ref.kind==="skill")!;expect(method.source).toEqual({kind:"skill_file",path:"SKILL.md"});expect(markdown.startsWith(method.text)).toBe(true);expect(method.completeness).toBe("partial");expect(method.next_offset).toBe(new TextEncoder().encode(method.text).length);
+ const progressive=await loadCreationResources({taskSession:f.task,sources:async()=>host,metadata:{get:async()=>f.task},query:"Keep facts",skillGrants:async()=>({tools:taskTools,commands:[],skills:[],capabilities:["script.edit"],permissions})});
+ expect(progressive.pages.filter(page=>page.ref.kind==="skill").map(page=>page.text).join("")).toBe(markdown);
+ const {loadPlanningMethods}=await import("../../../../packages/node-engine/src/internal/utility/resources/planning-methods.js");
+ const planning=await loadPlanningMethods({host,access:f.access(),selected:[{id:identity.id,version:"1.0.0"}],selected_refs:[skillRef],primary:[],pipeline:{id:"creation.compose",version:"1.0.0"},registered_tools:[],check:async()=>{}});
+ expect(planning.pages.map(page=>page.text).join("")).toBe(markdown);
+
  const sections=result.pages.filter(page=>page.source.kind==="knowledge_section");expect(sections).toHaveLength(2);expect(sections[0]).toMatchObject({ref:document,completeness:"partial",next_offset:expect.any(Number)});expect(full.startsWith(sections[0]!.text)).toBe(true);expect(sections[1]).toMatchObject({text:second,completeness:"whole"});
  for(const page of result.pages)expect(page.page_digest).toBe(createHash("sha256").update(page.text).digest("hex"));
  const current=unwrapResource(await skill.get(f.access(),identity))!;unwrapResource(await skill.mutate(f.access(),{schema_version:1,action:"set_enabled",identity,expected_revision:0,expected_state_revision:current.state.state_revision,enabled:false,reason:"Stop method"}));
@@ -270,4 +277,47 @@ it("builtin integration: oversized explicit selections report context_limit with
   style:{schema_version:1,preset:styleRef("onepix-neutral"),components:{layout:styleRef("onepix-neutral.layout"),brand:styleRef("onepix-neutral.brand"),art:{...art.metadata.ref,kind:"style"},camera:{...camera.metadata.ref,kind:"style"}}}
  }}});
  await expect(f.load()).rejects.toThrow("context_limit");
+});
+
+
+it("progressive Knowledge loading selects matching later source ranges and keeps unrelated collection documents out", async () => {
+ const f=await fixture(),host=f.host;
+ const fields={name:"Product sources",summary:"Current source",applicability:{stages:[],tags:[],languages:[],condition:""}};
+ const collectionIdentity={kind:"knowledge" as const,id:"progressive.collection",scope:global};
+ const collection=unwrapResource(await host.knowledge.mutate(f.access(),{schema_version:1,action:"create",identity:collectionIdentity,fields,body:{schema_version:1,subtype:"collection",description:"A large source collection"},reason:"Keep source collection"})).receipt.resource_ref!;
+ unwrapResource(await host.knowledge.mutate(f.access(),{schema_version:1,action:"validate",identity:collectionIdentity,expected_revision:0,expected_state_revision:0,reason:"Validate collection"}));
+ const save=async(id:string,texts:string[])=>{
+  const identity={kind:"knowledge" as const,id,scope:global};
+  const sections=[];
+  for(const [index,text] of texts.entries()){const content=unwrapResource(await host.files.put(f.access(),identity,{media_type:"text/plain",bytes:new TextEncoder().encode(text)}));sections.push({id:`section-${index}`,title:`Section ${index}`,format:"text" as const,content});}
+  const ref=unwrapResource(await host.knowledge.mutate(f.access(),{schema_version:1,action:"create",identity,fields,body:{schema_version:1,subtype:"document",collection,source:{origin:{kind:"authored",description:"Original source"},snapshot:sections[0]!.content,captured_at:now,attribution:"",usage:{state:"unknown"}},interpretation:"source_material",evidence:{authority:{level:"unassessed",rationale:""},inference:null,assessments:[],human_reviews:[]},sections},reason:"Save exact source"})).receipt.resource_ref!;
+  unwrapResource(await host.knowledge.mutate(f.access(),{schema_version:1,action:"validate",identity,expected_revision:0,expected_state_revision:0,reason:"Validate source"}));
+  const current=unwrapResource(await host.knowledge.get(f.access(),identity))!;
+  if(!current.state.status.effective_ref)unwrapResource(await host.knowledge.mutate(f.access(),{schema_version:1,action:"rebuild_projection",identity,expected_revision:0,expected_state_revision:current.state.state_revision,reason:"Index exact source"}));
+  return ref;
+ };
+ const wanted=await save("progressive.wanted",["X","猫咪静坐",...Array.from({length:3},()=>"Clouds and mountains."),"Unrelated introduction. ".repeat(800)+"\n\n简短字幕应控制每行长度，并保留产品名称。"]);
+ const unrelated=await save("progressive.unrelated",["The empty valley is quiet. ".repeat(1000)]);
+ f.setTask({...f.task,agent_composition:{schema_version:3,source_selections:{knowledge:[{...collection,kind:"knowledge"},{...wanted,kind:"knowledge"}],skills:[]}}});
+ const result=await loadCreationResources({taskSession:{...f.task,agent_composition:{schema_version:3,source_selections:{knowledge:[{...collection,kind:"knowledge"},{...wanted,kind:"knowledge"}],skills:[]}}},sources:async()=>host,metadata:{get:async()=>({...f.task,agent_composition:{schema_version:3 as const,source_selections:{knowledge:[{...collection,kind:"knowledge" as const},{...wanted,kind:"knowledge" as const}],skills:[]}}})},query:"请生成使用简短字幕的产品视频"});
+ const pages=result.pages.filter(page=>page.source.kind==="knowledge_section");
+ expect(pages.some(page=>page.ref.id===wanted.id&&page.text.includes("简短字幕"))).toBe(true);
+ expect(pages.some(page=>page.offset>8192)).toBe(true);
+ expect(result.pages.some(page=>page.ref.id===unrelated.id)).toBe(false);
+ const promptBytes=new TextEncoder().encode(JSON.stringify(result.pages)).byteLength;
+ expect(promptBytes).toBeLessThan(24*1024);
+ console.info("creation_knowledge_prompt_bytes",{prompt_bytes:promptBytes,pages:result.pages.length});
+ expect(new Set(pages.map(page=>`${page.ref.digest}:${JSON.stringify(page.source)}:${page.offset}`)).size).toBe(pages.length);
+ for(const page of result.pages)expect(page.page_digest).toBe(createHash("sha256").update(page.text).digest("hex"));
+ const shortTask={...f.task,agent_composition:{schema_version:3 as const,source_selections:{knowledge:[{...wanted,kind:"knowledge" as const}],skills:[]}}};
+ const short=await loadCreationResources({taskSession:shortTask,sources:async()=>host,metadata:{get:async()=>shortTask},query:"X"});
+ expect(short.pages.some(page=>page.source.kind==="knowledge_section"&&page.text==="X")).toBe(true);
+ const han=await loadCreationResources({taskSession:shortTask,sources:async()=>host,metadata:{get:async()=>shortTask},query:"猫"});
+ expect(han.pages.some(page=>page.source.kind==="knowledge_section"&&page.text.includes("猫咪"))).toBe(true);
+
+},90000);
+
+it("reports a recoverable context limit instead of dropping required memory constraints", async () => {
+ const f=await fixture(),saved=await f.save("Keep every required brand constraint. ".repeat(100));await f.setDefault(saved.state.ref);
+ await expect(loadCreationResources({taskSession:f.task,sources:async()=>f.host,metadata:{get:async()=>f.task},query:"A product video",max_context_bytes:512})).rejects.toThrow("context_limit");
 });

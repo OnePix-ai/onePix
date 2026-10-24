@@ -498,3 +498,9 @@ it("projects remaining cumulative orchestration allowance without treating revie
  const journal_head=creationJournalHeadSchema.parse({schema_version:2,task_session_id:taskSessionId,revision:8,event_count:8,continuation:{continuation_id:"original",status:"yielded",model_calls:4,model_call_limit:128,tool_calls:6,tool_call_limit:128,execution_time:{policy:{schema_version:1,max_active_ms:1800000,max_dispatch_ms:300000},charged_ms:123000,reservations:[{call_event_id:"original_model",kind:"model",reserved_ms:300000,elapsed_ms:123000,reserved_at:now}]}}});
  expect(projectCreationCurrentWork(state(),{journal_head}).orchestration_budget).toEqual({remaining_model_calls:124,remaining_tool_calls:122,remaining_active_ms:1677000});
 });
+
+it('projects an unresolved compaction reservation as an unknown model result rather than active work',()=>{
+ const current=state();current.session.phase='working';delete current.session.pending_review;
+ const head=creationJournalHeadSchema.parse({schema_version:2,task_session_id:taskSessionId,event_count:3,revision:3,continuation:{continuation_id:'context_run',status:'active',model_call_limit:2,model_calls:1,tool_call_limit:2,tool_calls:0,active_compaction:{event_id:'pending_summary',through_sequence:0,history_digest:'a'.repeat(64),source_count:1,document_revision:4,stage:'script'}}});
+ expect(projectCreationCurrentWork(current,{journal_head:head}).recoverable_status.code).toBe('model_result_unknown');
+});

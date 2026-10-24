@@ -152,3 +152,7 @@ export { createHostAssetCommandDefinitions,createHostWorkspaceCommandDefinitions
 export {type CreationPhaseFeedbackPort,type CreationPhaseFeedbackReceipt} from "./creation-phase-feedback.js";
 
 export { verifyCreationConversationAction } from "./creation-conversation-authority.js";
+
+export {createCreationContextCommandDefinitions} from "./creation-context-commands.js";
+
+export { projectCreationContextHistory } from './creation-context-history.js';

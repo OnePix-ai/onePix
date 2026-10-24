@@ -358,6 +358,7 @@ export function createUtilityStandardServices(
           capabilities: taskCapabilityRegistry,
           content: new StandardContentService({
             ids: dependencies.ids,
+            reasoning_mode: lease.snapshot.agent_defaults.reasoning_mode ?? "auto",
             resolveText(selection) {
               // Explicit development fixtures keep the real task lease and snapshot.
               // Only the two synthetic Text entries exposed by the E2E catalog use

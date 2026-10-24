@@ -681,7 +681,10 @@ test("retains exact shared Knowledge excerpt proof and metadata as a real planni
  const citation={kind:"shared_resource" as const,schema_version:1 as const,display_label:"Current owner facts",scope:{kind:"user" as const,id:"global"},supplied_text,metadata:{source_digest:digestA,origin:{kind:"authored" as const,description:"Actual source"},usage:{state:"unknown" as const},interpretation:"source_material" as const,evidence:{authority:{level:"unassessed" as const,rationale:""},inference:null,assessments:[],human_reviews:[]},captured_at:"2026-09-30T00:00:00Z",attribution:"Source author"},proof:{kind:"indexed_excerpt" as const,resource_ref:{kind:"knowledge" as const,id:"current-facts",scope:{kind:"global" as const},revision:1,digest:digestA},section_id:"fact-section",chunk_id:"current-facts.chunk-0001",chunk_digest:await sha256Utf8(supplied_text),source_digest:digestA}};
  const assembled=await assembler.assemble({...input,source_citations:[citation]});
  expect(assembled.report.knowledge.citations).toContainEqual(citation);
- expect(JSON.parse(assembled.context.context_items.find(item=>item.citation&&"kind" in item.citation)!.content)).toEqual(citation);
+ const item=assembled.context.context_items.find(item=>item.citation&&"kind" in item.citation)!;
+ expect(item.citation).toEqual(citation);
+ expect(JSON.parse(item.content)).toEqual({schema_version:1,kind:"shared_resource_pointer",display_label:citation.display_label,scope:citation.scope,proof:citation.proof,citation_digest:await canonicalSha256(citation)});
+ expect(assembled.serialized_context.split(supplied_text).length-1).toBe(1);
  expect(assembled.serialized_context).toContain(supplied_text);
  await expect(assembler.assemble({...input,source_citations:[{...citation,proof:{...citation.proof,chunk_digest:"e".repeat(64)}}]})).rejects.toThrow("Shared resource citation text does not match its owner proof");
 });

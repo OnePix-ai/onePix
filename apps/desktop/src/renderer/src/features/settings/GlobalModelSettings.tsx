@@ -1,3 +1,5 @@
+import { textOutputTokenAllowance } from "@onepix/model-ports";
+import { ReasoningModeSelect } from "./ReasoningModeSelect.js";
 import { usePlanningModelVerification } from "../../hooks/usePlanningModelVerification.js";
 import { PlanningVerificationStatus } from "./PlanningVerificationStatus.js";
 import { Save } from "lucide-react";
@@ -131,11 +133,15 @@ export function GlobalModelSettings({
   [profiles, templates]);
   const planningKey = globalModelSelectionKey(draft.agent_defaults.planning);
   const planningChoice = globalModelChoiceByKey(planningChoices, planningKey);
+  const mode = draft.agent_defaults.reasoning_mode ?? "auto";
+  const combination = planningChoice?.planning_configurations?.[mode];
+  const outputAllowance = textOutputTokenAllowance(32768, planningChoice?.context_window_tokens);
   const verification = usePlanningModelVerification({
     api: api.providers,
     selection: planningChoice?.selection,
-    capability: planningChoice?.planning_capability,
-    bindingKey: planningChoice?.planning_verification_key,
+    executionConfig: mode === "auto" && outputAllowance === 32768 ? undefined : { schema_version: 1, protocol: "chat-completions", response_format: "json", reasoning: { schema_version: 1, mode, effort: "high" }, max_output_tokens: outputAllowance },
+    capability: combination?.state ?? planningChoice?.planning_capability,
+    bindingKey: combination?.execution_fingerprint ?? planningChoice?.planning_verification_key,
     onVerified: async () => {
       const loaded = await api.providers.settings();
       onProfilesChanged?.(loaded.profiles);
@@ -149,7 +155,7 @@ export function GlobalModelSettings({
     const choice = globalModelChoiceByKey(planningChoices, key);
     setDraft((current) => ({
       ...current,
-      agent_defaults: choice === undefined ? {} : { planning: choice.selection },
+      agent_defaults: { ...(current.agent_defaults.reasoning_mode === undefined ? {} : { reasoning_mode: current.agent_defaults.reasoning_mode }), ...(choice === undefined ? {} : { planning: choice.selection }) },
     }));
     setStatus(undefined);
   };
@@ -181,9 +187,11 @@ export function GlobalModelSettings({
         }
       }
       const tools = availableManagedTools.filter((candidate) => selected.has(candidate));
+      const { managed_tools: _previousTools, ...agentDefaults } = current.agent_defaults;
       return {
         ...current,
         agent_defaults: {
+          ...agentDefaults,
           planning: current.agent_defaults.planning,
           ...(tools.length === 0
             ? {}
@@ -262,6 +270,7 @@ export function GlobalModelSettings({
             value={globalModelSelectionKey(draft.defaults[capability])}
           />
         ))}
+        <ReasoningModeSelect capability={planningChoice?.reasoning_capability} value={mode} disabled={saving} onChange={reasoning_mode => setDraft(current => ({ ...current, agent_defaults: { ...current.agent_defaults, reasoning_mode } }))} />
       </div>
       {availableManagedTools.length === 0 ? null : (
         <fieldset

@@ -311,7 +311,6 @@ describe("Token Plan Text adapter", () => {
     )).resolves.toMatchObject({ response: { ready: true }, response_format: "json" });
     expect(JSON.parse(new TextDecoder().decode(http.requests[0]?.body)))
       .toMatchObject({
-        enable_thinking: false,
         response_format: { type: "json_object" },
       });
   });
@@ -395,7 +394,7 @@ describe("Token Plan Text adapter", () => {
 
     expect(result.response).toEqual({ ready: true });
     expect(JSON.parse(new TextDecoder().decode(http.requests[0]?.body))).toMatchObject({
-      model: "deepseek-v4.1-flash-1017", enable_thinking: false, response_format: { type: "json_object" },
+      model: "deepseek-v4.1-flash-1017", response_format: { type: "json_object" },
     });
   });
 
@@ -493,4 +492,10 @@ describe("Token Plan Text adapter", () => {
         .rejects.toMatchObject({ failure: { code: "OUTPUT_INVALID" } });
     }
   });
+});
+
+it("classifies an explicit Token Plan chat context-window rejection", async () => {
+  const { adapter, http } = adapterFor({ error: { code: "context_length_exceeded", message: "private prompt" } }, 400);
+  await expect(adapter.generate(REQUEST, new AbortController().signal)).rejects.toMatchObject({ failure: { code: "UPSTREAM_REJECTED", detail: "context_window_exceeded", retryable: false } });
+  expect(http.requests).toHaveLength(1);
 });

@@ -215,3 +215,21 @@ it("does not expose product catalog placeholders as available text candidates",a
  expect(await f.factory.availability()).toMatchObject({available:false});
  expect(f.state.generated).toBe(0);
 });
+
+it("pins task thinking intent and context limits while keeping a new combination unknown until its actual request", async () => {
+  const base = fixture([{ id: "declared-model" }], "declared-model").snapshot;
+  const original = base.profiles[0]!;
+  const descriptor = { ...original.models[0]!, context_window_tokens: 65536, reasoning_capability: { schema_version: 1 as const, dialect: "reasoning-effort" as const, efforts: ["low", "high", "max"] as const, json_mode: "supported" as const } };
+  const profile = { ...original, models: [descriptor] };
+  const model = { ...descriptor, capability_observations: [{ schema_version: 1 as const, feature: "json_object" as const, state: "supported" as const, source: "probe" as const, execution_fingerprint: modelCapabilityFingerprint(profile, descriptor), observed_at: "2026-10-22T00:00:00.000Z", reason: "verified-json-object" as const }] };
+  const f = snapshotFixture(createProviderConfigSnapshot({ schema_version: 6, revision: 2, defaults: base.defaults, agent_defaults: base.agent_defaults, profiles: [{ ...profile, models: [model] }] }));
+  const selected = await f.factory.selection({ schema_version: 2, reasoning_mode: "fast" });
+  expect(selected).toMatchObject({ reasoning: { mode: "fast", effort: "high" }, context_window_tokens: 65536, resolved_model_policy: { reasoning_mode: "fast" } });
+  const creator = await f.factory.beginCreation({ schema_version: 2, reasoning_mode: "fast" });
+  expect(creator?.identity.reasoning_mode).toBe("fast");
+  creator?.release();
+  const restored = await f.factory.restoreCreation(creator!.identity);
+  expect(restored.identity.reasoning_mode).toBe("fast");
+  restored.release();
+  expect(f.state.generated).toBe(0);
+});

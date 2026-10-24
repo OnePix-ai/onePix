@@ -1,3 +1,5 @@
+import type { ContextMeasurementV1 } from "./context-budget.js";
+import type { CreationContextCompactionInputV1, CreationContextSummaryV1 } from "./creation-context.js";
 import { z } from "zod";
 import { creationResourceSourcePageSchema, creationResourceSourceProofSchema, type CreationResourceSourceProof } from "@onepix/domain";
 import type { CreationDecisionV2, CreationTurnV2 } from "./creation.js";
@@ -50,6 +52,10 @@ export interface CreationDecisionOptions {
 export interface CreationDecisionPort {
   readonly capabilities: CreationDecisionCapabilitiesV1;
   /** Optional pure measurement; absent means host must supply a trusted adapter-specific measurer. */
+  measureContext?(turn: CreationTurnV2, resources: readonly CreationAppliedResourceV1[]): ContextMeasurementV1;
+  /** Pure complete-envelope sizing before reserving a summary call. */
+  measureCompaction?(input: CreationContextCompactionInputV1): ContextMeasurementV1;
+  summarizeContext?(input: CreationContextCompactionInputV1, options: {signal: AbortSignal}): Promise<CreationContextSummaryV1>;
   fitsContext?(turn: CreationTurnV2, resources: readonly CreationAppliedResourceV1[]): boolean;
   decide(turn: CreationTurnV2, options: CreationDecisionOptions): Promise<CreationDecisionV2>;
 }

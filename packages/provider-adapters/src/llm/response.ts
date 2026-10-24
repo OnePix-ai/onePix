@@ -1,3 +1,5 @@
+import { rememberVerifiedTextExecution } from "../capabilities/evidence.js";
+import { textReasoningEffective } from "../capabilities/reasoning.js";
 import {
   strictJsonValueSchema,
   textGenerationResultSchema,
@@ -128,6 +130,7 @@ export function parseLlmChatResponse(
     const result = {
       adapter: authority.profile.adapter,
       diagnostics: [],
+      ...(authority.request.reasoning === undefined ? {} : { reasoning_effective: textReasoningEffective(authority.model, authority.request) }),
       response: authority.request.response_format === "json"
         ? strictJsonValueSchema.parse(parseModelJsonContent(
           choice.message.content,
@@ -136,7 +139,9 @@ export function parseLlmChatResponse(
       response_format: authority.request.response_format,
       ...(parsed.usage === undefined ? {} : { usage: parsed.usage }),
     };
-    return textGenerationResultSchema.parse(result);
+    const validated = textGenerationResultSchema.parse(result);
+    rememberVerifiedTextExecution(authority.profile, authority.model, authority.request, validated.response);
+    return validated;
   } catch {
     throw invalidResponse();
   }

@@ -1,11 +1,13 @@
+import { resolveTextReasoning } from "../capabilities/reasoning.js";
 import { jsonObjectProbeBody } from "../capabilities/probe-contract.js";
-import { resolveModelCapability } from "../capabilities/evidence.js";
+import { textJsonExecutionAllowed } from "../capabilities/evidence.js";
 import {
   safeProviderProfileV4Schema,
   textGenerationRequestSchema,
   type ModelDescriptor,
   type SafeProviderProfileV4,
   type TextGenerationRequest,
+  type TextExecutionConfigV1,
 } from "@onepix/model-ports";
 
 import { assertProfileMatchesTemplate } from "../catalog/profile-template.js";
@@ -56,7 +58,7 @@ export function validateTokenPlanTextAuthority(
       canonicalProviderJson(model) !== canonicalProviderJson(modelValue) ||
       !model.capabilities.includes("text") ||
       (request.response_format === "json" &&
-        resolveModelCapability(profile, model, "json_object") !== "supported")
+        !textJsonExecutionAllowed(profile, model, request))
     ) {
       throw invalidRequest();
     }
@@ -135,13 +137,13 @@ export function buildTokenPlanChatRequest(
       total_timeout_ms: remainingMs,
     });
     const body = new TextEncoder().encode(JSON.stringify({
+      ...resolveTextReasoning(authority.model, authority.request.reasoning, "chat-completions", authority.request.response_format, authority.request.max_output_tokens).parameters,
       max_completion_tokens: authority.request.max_output_tokens,
       messages: [{ content: authority.request.prompt, role: "user" }],
       model: authority.model.model_id,
       n: 1,
       ...(authority.request.response_format === "json"
         ? {
-            enable_thinking: false,
             response_format: { type: "json_object" },
           }
         : {}),
@@ -203,7 +205,7 @@ function invalidRequest(): TypeError {
 }
 
 /** Token Plan exposes the same bounded chat probe independently of catalog modality hints. */
-export function buildTokenPlanJsonObjectProbeRequest(profileValue: SafeProviderProfileV4, modelId: string, nonce: string, deadlineValue: TokenPlanRequestDeadline): ProviderHttpRequestInput {
+export function buildTokenPlanJsonObjectProbeRequest(profileValue: SafeProviderProfileV4, modelId: string, nonce: string, deadlineValue: TokenPlanRequestDeadline, executionConfig?: TextExecutionConfigV1): ProviderHttpRequestInput {
   const profile = assertTokenPlanProfile(profileValue);
   const models = profile.models.filter((model) => model.model_id === modelId);
   if (profile.credential_ref === undefined || models.length !== 1 || models[0]!.provider_id !== profile.provider_id || models[0]!.adapter.id !== profile.adapter.id || models[0]!.adapter.version !== profile.adapter.version) throw invalidRequest();
@@ -211,7 +213,7 @@ export function buildTokenPlanJsonObjectProbeRequest(profileValue: SafeProviderP
   const remaining = deadline.deadline_at_ms - deadline.now_ms;
   if (remaining <= 0) throw invalidRequest();
   return Object.freeze({
-    body: jsonObjectProbeBody(modelId, nonce, true),
+    body: jsonObjectProbeBody(modelId, nonce, true, executionConfig, resolveTextReasoning(models[0]!, executionConfig?.reasoning, "chat-completions", "json", executionConfig?.max_output_tokens ?? 32768).parameters),
     credential: { credential_ref: profile.credential_ref, placements: [{ kind: "bearer" as const }], purpose: { authorization: "bearer" as const, kind: "provider-http" as const, profile_id: profile.profile_id, provider_id: profile.provider_id } },
     headers: { accept: "application/json", "content-type": "application/json" },
     limits: { connect_timeout_ms: Math.min(profile.limits.connect_timeout_ms, remaining), first_byte_timeout_ms: Math.min(profile.limits.first_byte_timeout_ms, remaining), idle_timeout_ms: Math.min(profile.limits.idle_timeout_ms, remaining), total_timeout_ms: remaining },

@@ -1,3 +1,4 @@
+import type { TextExecutionConfigV1 } from "@onepix/model-ports";
 import type { ProviderModelCapabilityProbeResultV1 } from "@onepix/contracts";
 import { useEffect, useRef, useState } from "react";
 import type { OnePixApi } from "../../../preload/api.js";
@@ -13,13 +14,14 @@ const inflight = new WeakMap<PlanningVerificationApi, Map<string, Promise<Provid
 
 // StrictMode and simultaneous surfaces share a request. Durable evidence is owned
 // by Main, where it is checked against the current execution fingerprint.
-function probe(api: PlanningVerificationApi, selection: Selection, reuse: boolean, key: string) {
+function probe(api: PlanningVerificationApi, selection: Selection, reuse: boolean, key: string, executionConfig?: TextExecutionConfigV1) {
   let requests = inflight.get(api);
   if (!requests) { requests = new Map(); inflight.set(api, requests); }
   const existing = requests.get(key);
   if (existing) return existing;
   const pending = Promise.resolve().then(() => api.probeModelCapabilities({
     schema_version: 1, profile_id: selection.profile_id, model_id: selection.model_id,
+    ...(executionConfig === undefined ? {} : { execution_config: executionConfig }),
     ...(reuse ? { reuse_verified: true as const } : {}),
     probe_authorization: { allow_unknown_cost: true, max_calls: 1 },
   })).then(result => {
@@ -33,15 +35,16 @@ function probe(api: PlanningVerificationApi, selection: Selection, reuse: boolea
   return pending;
 }
 
-export function usePlanningModelVerification({ api, selection, capability = "unknown", bindingKey, disabled = false, onVerified }: {
+export function usePlanningModelVerification({ api, selection, capability = "unknown", bindingKey, executionConfig, disabled = false, onVerified }: {
   readonly api?: PlanningVerificationApi | undefined;
   readonly selection?: Selection | undefined;
   readonly capability?: Capability | undefined;
   readonly bindingKey?: string | undefined;
+  readonly executionConfig?: TextExecutionConfigV1 | undefined;
   readonly disabled?: boolean;
   readonly onVerified?: (() => void | Promise<void>) | undefined;
 }): { readonly status: PlanningVerificationState | undefined; readonly retry: () => void } {
-  const key = selection ? JSON.stringify([selection.profile_id, selection.model_id, bindingKey ?? null]) : "";
+  const key = selection ? JSON.stringify([selection.profile_id, selection.model_id, bindingKey ?? null, bindingKey === undefined ? executionConfig ?? null : null]) : "";
   const [attempt, setAttempt] = useState({ key: "", number: 0 });
   const consumed = useRef(0);
   const [result, setResult] = useState<{ key: string; capability: Capability; status: PlanningVerificationState }>();
@@ -70,7 +73,7 @@ export function usePlanningModelVerification({ api, selection, capability = "unk
       context.current.api === api && context.current.key === key && context.current.capability === capability;
     const [profile_id, model_id] = JSON.parse(key) as [string, string, string | null];
     setResult({ key, capability, status: { phase: "checking" } });
-    void probe(api, { profile_id, model_id }, !manual, key).then(async value => {
+    void probe(api, { profile_id, model_id }, !manual, key, executionConfig).then(async value => {
       if (!live()) return;
       const matches = bindingKey === undefined || value.observation.execution_fingerprint === bindingKey;
       if (value.observation.state !== "unknown" || !matches) await refreshed.current?.();

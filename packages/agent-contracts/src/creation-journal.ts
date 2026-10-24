@@ -1,3 +1,5 @@
+import { creationContextCheckpointSchema } from "./creation-context.js";
+import { contextMeasurementSchema } from "./context-budget.js";
 import { creationOutputDiagnosticSchema, creationOutputRepairSchema } from "./creation-output-feedback.js";
 import {creationExecutionTimePolicySchema} from "./creation-local-tools.js";
 import { phaseFeedbackPayloadSchemas,phaseFeedbackSlotSchema } from "./creation-phase-feedback.js";
@@ -47,7 +49,10 @@ const payload = z.discriminatedUnion("type", [
     (type) => z.object({ type: z.literal(type), ...run, reason: text }).strict(),
   ),
   z.object({ type: z.literal("control.notice"), text }).strict(),
-  z.object({ type: z.literal("model.request"), ...conversational, resource_catalog: resourceChangesPageSchema, resource_context_issues: creationResourceContextIssuesSchema.default([]), applied_resources: creationAppliedResourceProofsSchema(32) }).strict(),
+  z.object({ type:z.literal("context.compaction.request"), ...conversational, through_sequence:integer, history_digest:z.string().regex(/^[a-f0-9]{64}$/u), source_count:integer.min(1) }).strict(),
+  z.object({ type:z.literal("context.compaction.completed"), ...conversational, request_event_id:id, checkpoint:creationContextCheckpointSchema }).strict(),
+  z.object({ type:z.literal("context.compaction.failure"), ...conversational, request_event_id:id, unknown:z.boolean(), reason:z.enum(["request_failed","context_changed","cancelled","invalid_summary","budget_exhausted"]) }).strict(),
+  z.object({ type: z.literal("model.request"), ...conversational, context_measurement:contextMeasurementSchema.optional(), resource_catalog: resourceChangesPageSchema, resource_context_issues: creationResourceContextIssuesSchema.default([]), applied_resources: creationAppliedResourceProofsSchema(32) }).strict(),
   z.object({ type:z.literal("auxiliary.model.reserve"), ...conversational, action_event_id:id, operation_id:id, call:creationAuxiliaryModelCallSchema }).strict(),
   z.object({ type: z.literal("model.decision"), ...conversational, request_event_id: id, decision: creationDecisionSchema }).strict(),
   ...(["model.failure", "model.unknown"] as const).map(
@@ -104,6 +109,7 @@ const decisionRef = z.object({
   ...eventBinding,
 }).strict();
 const conversationCursor = z.object({
+  active_compaction:z.object({event_id:id,through_sequence:integer,history_digest:z.string().regex(/^[a-f0-9]{64}$/u),source_count:integer.min(1),...eventBinding}).strict().optional(),
   conversation_id:id,binding:conversationBinding,revision_receipt:integer.optional(),
   response:z.object({event_id:id,decision_event_id:id,type:z.enum(["reply","command","revise_document","submit_review"])}).strict().optional(),
   active_request:z.object({event_id:id,status:z.literal("unknown"),...eventBinding}).strict().optional(),
@@ -111,6 +117,7 @@ const conversationCursor = z.object({
   active_action:z.object({event_id:id,operation_id:id,decision_event_id:id,...eventBinding}).strict().optional(),
 }).strict();
 export const creationContinuationSchema = z.object({
+  active_compaction:z.object({event_id:id,through_sequence:integer,history_digest:z.string().regex(/^[a-f0-9]{64}$/u),source_count:integer.min(1),...eventBinding}).strict().optional(),
   conversation:conversationCursor.optional(),
   execution_time:z.object({policy:creationExecutionTimePolicySchema,charged_ms:integer,reservations:z.array(z.object({call_event_id:id,kind:z.enum(["model","tool"]),reserved_ms:integer.min(1),reserved_at:z.string().datetime(),elapsed_ms:integer.optional(),retained:z.literal(true).optional()}).strict())}).strict().optional(),
   consumed_conversations:z.array(id).max(1000).default([]),
@@ -126,13 +133,13 @@ export const creationContinuationSchema = z.object({
   if(time&&(time.policy.max_active_ms!==null&&time.charged_ms>time.policy.max_active_ms||time.charged_ms!==time.reservations.reduce((sum,item)=>sum+(item.elapsed_ms??item.reserved_ms),0)||new Set(time.reservations.map(item=>item.call_event_id)).size!==time.reservations.length||time.reservations.some(item=>item.reserved_ms>time.policy.max_dispatch_ms||(item.elapsed_ms??0)>item.reserved_ms)))context.addIssue({code:"custom",message:"Invalid active-time accounting"});
   if (
     value.model_call_limit !== null && value.model_calls > value.model_call_limit || value.tool_call_limit !== null && value.tool_calls > value.tool_call_limit ||
-    (value.active_request && value.active_decision) ||
-    (value.conversation && (value.active_request || value.phase_feedback || (value.conversation.active_request && value.conversation.active_decision) || (value.conversation.active_action && !value.conversation.active_decision))) ||
+    (value.active_request && value.active_decision) || (value.active_compaction && (value.active_request || value.active_decision || value.active_action || value.conversation || value.phase_feedback)) ||
+    (value.conversation && (value.active_request || value.phase_feedback || (value.conversation.active_request && value.conversation.active_decision) || (value.conversation.active_compaction && (value.conversation.active_request || value.conversation.active_decision || value.conversation.active_action)) || (value.conversation.active_action && !value.conversation.active_decision))) ||
     new Set(value.consumed_conversations).size !== value.consumed_conversations.length ||
     (value.active_action && !value.active_decision) ||
     (value.phase_feedback&&value.status==="active"&&(!value.active_action||value.phase_feedback.binding.action_event_id!==value.active_action.event_id||value.phase_feedback.binding.operation_id!==value.active_action.operation_id))||
     new Set(value.consumed_phase_feedback??[]).size!==(value.consumed_phase_feedback??[]).length||
-    (value.status !== "active" && !(value.status==="cancelled"&&value.conversation) && (value.active_request || value.active_action || value.active_decision))
+    (value.status !== "active" && !(value.status==="cancelled"&&value.conversation) && (value.active_request || value.active_action || value.active_decision || value.active_compaction))
   ) context.addIssue({ code: "custom", message: "Invalid continuation cursor or counters" });
 });
 export const creationJournalHeadSchema = z.object({ schema_version: z.literal(2), task_session_id: taskSessionIdSchema, revision: integer.min(1), event_count: integer.min(1), continuation: creationContinuationSchema.optional() }).strict().refine((value) => value.revision === value.event_count);
@@ -168,18 +175,18 @@ export function reduceCreationJournal(previous: CreationJournalHeadV2 | undefine
     const nested = "conversation_id" in p && p.conversation_id !== undefined;
     if(nested && p.type !== "conversation.start") requireTransition(c.conversation?.conversation_id === p.conversation_id);
     const lane = nested && p.type !== "conversation.start" ? c.conversation! : c;
-    const idle = !lane.active_request && !lane.active_decision && !lane.active_action;
+    const idle = !lane.active_request && !lane.active_decision && !lane.active_action && !lane.active_compaction;
     switch (p.type) {
       case "continuation.resume":
         requireTransition(c.status==="yielded"&&idle&&!c.conversation&&!c.phase_feedback);c.status="active";break;
       case "execution.time.reserve": {
         const time=c.execution_time;requireTransition(time&&c.status!=="cancelled"&&!time.reservations.some(item=>item.call_event_id===p.call_event_id));
-        requireTransition((p.kind==="model"?lane.active_request?.event_id??(!nested?c.phase_feedback?.request_event_id:undefined):!nested&&c.phase_feedback?c.phase_feedback.application?.event_id:lane.active_action?.event_id)===p.call_event_id&&p.reserved_ms<=time.policy.max_dispatch_ms&&(time.policy.max_active_ms===null||time.charged_ms+p.reserved_ms<=time.policy.max_active_ms));
+        requireTransition((p.kind==="model"?lane.active_request?.event_id??lane.active_compaction?.event_id??(!nested?c.phase_feedback?.request_event_id:undefined):!nested&&c.phase_feedback?c.phase_feedback.application?.event_id:lane.active_action?.event_id)===p.call_event_id&&p.reserved_ms<=time.policy.max_dispatch_ms&&(time.policy.max_active_ms===null||time.charged_ms+p.reserved_ms<=time.policy.max_active_ms));
         time.charged_ms+=p.reserved_ms;time.reservations.push({call_event_id:p.call_event_id,kind:p.kind,reserved_ms:p.reserved_ms,reserved_at:event.timestamp});break;
       }
       case "execution.time.settle": {
         const time=c.execution_time,reservation=time?.reservations.find(item=>item.call_event_id===p.call_event_id);
-        requireTransition(time&&reservation&&reservation.elapsed_ms===undefined&&!reservation.retained&&p.elapsed_ms<=reservation.reserved_ms&&(reservation.kind==="model"?lane.active_request?.event_id??(!nested?c.phase_feedback?.request_event_id:undefined):!nested&&c.phase_feedback?c.phase_feedback.application?.event_id:lane.active_action?.event_id)===p.call_event_id);
+        requireTransition(time&&reservation&&reservation.elapsed_ms===undefined&&!reservation.retained&&p.elapsed_ms<=reservation.reserved_ms&&(reservation.kind==="model"?lane.active_request?.event_id??lane.active_compaction?.event_id??(!nested?c.phase_feedback?.request_event_id:undefined):!nested&&c.phase_feedback?c.phase_feedback.application?.event_id:lane.active_action?.event_id)===p.call_event_id);
         time.charged_ms-=reservation.reserved_ms-p.elapsed_ms;reservation.elapsed_ms=p.elapsed_ms;break;
       }
       case "conversation.start":
@@ -194,6 +201,7 @@ export function reduceCreationJournal(previous: CreationJournalHeadV2 | undefine
         if(p.type==="continuation.cancel" && c.conversation){c.status="cancelled";break;}
         requireTransition(!c.conversation && (p.type === "continuation.cancel" || idle));
         delete c.active_request;
+        delete c.active_compaction;
         delete c.active_decision;
         delete c.active_action;
         c.status = p.type === "continuation.yield" ? "yielded" : p.type === "continuation.finish" ? "finished" : "cancelled";
@@ -246,6 +254,19 @@ export function reduceCreationJournal(previous: CreationJournalHeadV2 | undefine
           (c.model_call_limit === null || c.model_calls < c.model_call_limit));
         c.model_calls++;
         break;
+      }
+      case "context.compaction.request":
+        requireTransition(idle && (!c.conversation || nested) && p.through_sequence < event.sequence && (c.model_call_limit===null || c.model_calls<c.model_call_limit));
+        c.model_calls++;lane.active_compaction={event_id:event.event_id,through_sequence:p.through_sequence,history_digest:p.history_digest,source_count:p.source_count,...{document_revision:event.document_revision,stage:event.stage}};break;
+      case "context.compaction.completed": {
+        const slot=lane.active_compaction;
+        requireTransition(slot&&slot.event_id===p.request_event_id&&slot.through_sequence===p.checkpoint.through_sequence&&slot.history_digest===p.checkpoint.history_digest&&slot.source_count===p.checkpoint.source_count&&slot.document_revision===event.document_revision&&slot.stage===event.stage);
+        delete lane.active_compaction;break;
+      }
+      case "context.compaction.failure": {
+        requireTransition(lane.active_compaction?.event_id===p.request_event_id);
+        const reservation=c.execution_time?.reservations.find(item=>item.call_event_id===p.request_event_id);if(p.unknown&&reservation)reservation.retained=true;
+        delete lane.active_compaction;break;
       }
       case "model.request":
         requireTransition(idle && (!c.conversation || nested) && (c.model_call_limit === null || c.model_calls < c.model_call_limit));

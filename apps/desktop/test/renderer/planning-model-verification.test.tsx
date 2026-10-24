@@ -129,3 +129,15 @@ it("rechecks a changed execution binding even if both versions have unknown capa
   rerender({ bindingKey: "b".repeat(64) });
   await waitFor(() => expect(call).toHaveBeenCalledTimes(2));
 });
+
+it("shares verification across intents that resolve to the same native execution fingerprint", async () => {
+  const pending = Promise.withResolvers<ProviderModelCapabilityProbeResultV1>();
+  const call = vi.fn(() => pending.promise);
+  const api: PlanningVerificationApi = { probeModelCapabilities: call };
+  const { rerender } = renderHook(({ mode }: { mode: "fast" | "deep" }) => usePlanningModelVerification({ api, selection, bindingKey: "a".repeat(64), executionConfig: { schema_version: 1, protocol: "chat-completions", response_format: "json", reasoning: { schema_version: 1, mode, effort: "high" }, max_output_tokens: 32768 } }), { initialProps: { mode: "fast" } });
+  await waitFor(() => expect(call).toHaveBeenCalledOnce());
+  rerender({ mode: "deep" });
+  await act(async () => { await Promise.resolve(); });
+  expect(call).toHaveBeenCalledOnce();
+  await act(async () => { pending.resolve(response("supported")); await pending.promise; });
+});

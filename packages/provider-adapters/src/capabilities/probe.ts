@@ -1,3 +1,4 @@
+import { textOutputTokenAllowance, textExecutionConfigV1Schema, type TextExecutionConfigV1 } from "@onepix/model-ports";
 import { randomBytes } from "node:crypto";
 
 import { ProviderOperationError, modelCapabilityObservationV1Schema, type ModelCapabilityObservationV1, type ModelCapabilityReason, type ModelCapabilityState, type ModelDescriptor, type SafeProviderProfileV4 } from "@onepix/model-ports";
@@ -23,16 +24,21 @@ const probeWireSchema = z.object({
 });
 
 /** Explicit native-only operation: one fixed chat submission, no retries or managed tools. */
-export async function verifyModelJsonObjectCapability(profileValue: SafeProviderProfileV4, modelValue: ModelDescriptor, dependencies: LlmAdapterDependencies, signal: AbortSignal): Promise<ModelCapabilityObservationV1> {
+export async function verifyModelJsonObjectCapability(profileValue: SafeProviderProfileV4, modelValue: ModelDescriptor, dependencies: LlmAdapterDependencies, signal: AbortSignal, configValue?: TextExecutionConfigV1): Promise<ModelCapabilityObservationV1> {
+  let executionConfig = configValue === undefined ? undefined : textExecutionConfigV1Schema.parse(configValue);
   const originalProfile = pinLlmProfile(profileValue);
   const profile = originalProfile.template_id === "openai-compatible" ? normalizeOpenAiCompatibleProfile(originalProfile) : originalProfile;
   const model = pinLlmModel(modelValue);
   const matches = profile.models.filter((entry) => entry.model_id === model.model_id);
   if (matches.length !== 1 || canonicalProviderJson(matches[0]) !== canonicalProviderJson(model)) throw new TypeError("Capability probe model selection is invalid");
-  const fingerprint = modelCapabilityFingerprint(originalProfile, model);
+  if (executionConfig !== undefined) executionConfig = { ...executionConfig, max_output_tokens: textOutputTokenAllowance(executionConfig.max_output_tokens ?? 32768, model.context_window_tokens) };
+  const outputAllowance = textOutputTokenAllowance(32768, model.context_window_tokens);
+  const wireConfig = executionConfig ?? (outputAllowance < 32768 ? { schema_version: 1 as const, protocol: "chat-completions" as const, response_format: "json" as const, max_output_tokens: outputAllowance } : undefined);
+  const fingerprint = modelCapabilityFingerprint(originalProfile, model, executionConfig);
   const observation = (state: ModelCapabilityState, reason: ModelCapabilityReason): ModelCapabilityObservationV1 => Object.freeze(modelCapabilityObservationV1Schema.parse({
-    schema_version: 1, feature: "json_object", source: "probe", state, reason, execution_fingerprint: fingerprint, observed_at: new Date().toISOString(),
+    schema_version: 1, ...(executionConfig === undefined ? {} : { execution_config: executionConfig }), feature: "json_object", source: "probe", state, reason, execution_fingerprint: fingerprint, observed_at: new Date().toISOString(),
   }));
+  if (executionConfig?.protocol === "responses" || executionConfig?.response_format === "text") return observation("unknown", "protocol-unavailable");
   if (signal.aborted) return observation("unknown", "cancelled");
   const nonce = randomBytes(16).toString("hex");
   const now = dependencies.clock.now();
@@ -41,8 +47,8 @@ export async function verifyModelJsonObjectCapability(profileValue: SafeProvider
   try {
     const requestDeadline = { now_ms: now, deadline_at_ms: deadline };
     input = profile.template_id === "aliyun-token-plan-personal"
-      ? buildTokenPlanJsonObjectProbeRequest(profile, model.model_id, nonce, requestDeadline)
-      : buildLlmJsonObjectProbeRequest(profile.template_id === "openai-compatible" ? openAiCompatibleLlmBinding : llmProtocolBindingForProfile(profile), profile, model.model_id, nonce, requestDeadline);
+      ? buildTokenPlanJsonObjectProbeRequest(profile, model.model_id, nonce, requestDeadline, wireConfig)
+      : buildLlmJsonObjectProbeRequest(profile.template_id === "openai-compatible" ? openAiCompatibleLlmBinding : llmProtocolBindingForProfile(profile), profile, model.model_id, nonce, requestDeadline, wireConfig);
   } catch {
     return observation("unknown", "protocol-unavailable");
   }

@@ -13,7 +13,7 @@ import { SkillResourceOwner, type SkillResourceBody, type SkillEvaluationRequest
 import { ToolRegistry } from "@onepix/tools";
 import { compileSkillBundleV2 } from "@onepix/skills";
 import { createProviderConfigSnapshot } from "@onepix/provider-adapters/snapshot";
-import { type ProviderRegistryLease, type ProviderConfigSnapshot, type TextGenerationRequest, type TextGenerationResult } from "@onepix/model-ports";
+import { type ProviderRegistryLease, type ProviderConfigSnapshot, type TextGenerationRequest, type TextReasoningMode, type TextGenerationResult } from "@onepix/model-ports";
 import { createAgentRuntimeFactory } from "../../src/utility/agent/runtime-factory.js";
 import { DesktopSkillEvaluationCalls, type SkillEvaluationDemand } from "../../src/utility/resources/skill-evaluation-calls.js";
 import { DesktopTextSkillEvaluator, textSkillEvaluationPolicyDigest } from "../../src/utility/resources/text-skill-evaluator.js";
@@ -26,11 +26,11 @@ const digest = (value: unknown) => sha(canonicalCreationValue(value));
 const bytesDigest = { digest: async (bytes: Uint8Array) => sha(bytes) };
 const scope = {kind: "global"} as const;
 const identity = {kind:"skill",id:"writing",scope} as const;
-const context = (name: string): ResourceMutationContext => ({actor:"agent",task_scope:scope,allow_global:true,operation_id:`resource_operation_${name}`,timestamp:"2026-09-09T01:00:00Z"});
+const context = (name: string): ResourceMutationContext => ({actor:"agent",task_scope:scope,allow_global:true,allow_global_write:true,operation_id:`resource_operation_${name}`,timestamp:"2026-09-09T01:00:00Z"});
 function value<T>(result: ResourceResult<T>): T { expect(result.status,JSON.stringify(result)).toBe("ok"); if(result.status!=="ok") throw Error(JSON.stringify(result)); return result.value; }
 const body = (): SkillResourceBody => ({schema_version:1,manifest:{schema_version:2,id:"writing",version:"1.0.0",description:"Preserve facts",capabilities:["text"],dependencies:{commands:[],skills:[]},permissions:{browser:false,scripts:false,credential_slots:[],network_hosts:[],workspace_prefixes:[]},execution:{worker_role:"editor",max_turns:1,max_retries:0,completion_artifact_kinds:["script"]}},markdown:"---\nname: writing\ndescription: Preserve facts\n---\nKeep both facts. Use all supplied references.",files:[],resource_dependencies:[],examples:[{id:"two-facts",execution:{kind:"text"},input:"A is red. B is blue.",criteria:[{id:"facts",instruction:"Retain the colors of A and B."}]}]});
 const createIntent = (input=body()) => ({schema_version:1,action:"create",identity,fields:{name:"Writing",summary:"Keep facts",applicability:{stages:["script"],tags:[],languages:["en"],condition:"Editing text"}},body:input,reason:"Save method"});
-async function fixture() {
+async function fixture(reasoning: { global?: TextReasoningMode; override?: TextReasoningMode } = {}) {
  const root = await mkdtemp(join(tmpdir(),"onepix-text-evaluator-")); roots.push(root);
  const tasksRoot=join(root,"tasks"),tasks=new FsTaskStore(tasksRoot),workspaces=new FsTaskWorkspaceStore(tasksRoot),resources=new TaskResourceStore(tasksRoot);
  const state={generated:0,restored:0,retained:0,puts:0,unknown:false,judge:"pass",missingDemand:false};
@@ -40,7 +40,7 @@ async function fixture() {
  await tasks.saveRun({schema_version:1,task_id:task,pipeline_id:"standard",pipeline_version:"1.0.0",status:"running",provider_invocation_scope:"agent-interactive",created_at:timestamp,updated_at:timestamp});
  await tasks.saveMetadata(task,{task_id:task,status:"running",created_at:timestamp,input:{authorized_operations:["resource_operation_first","resource_operation_second","resource_operation_direct"]}});
   const adapter = { id: "openai-compatible", version: "1.0.0" };
-  const providerSnapshot = createProviderConfigSnapshot({ schema_version: 6, revision: 1, defaults: {}, agent_defaults: { planning: selection }, profiles: [provenEvaluationProfile({ adapter, alias: "Owned", config: {}, credential_kind: "bearer", credential_ref: `credential_${"e".repeat(26)}`, display_name: "Owned", enabled: true, endpoint: { kind: "https", origin: "https://api.example", proxy: null }, limits: { concurrency: 1, connect_timeout_ms: 5000, first_byte_timeout_ms: 30000, idle_timeout_ms: 30000, max_attempts: 1, retry_base_delay_ms: 250, retry_max_delay_ms: 250, total_timeout_ms: 60000 }, models: [{ adapter, capabilities: ["text"], input_modalities: ["text"], output_modalities: ["text", "json"], model_id: selection.model_id, provider_id: selection.provider_id, verified: true, version: "1.0.0", parameter_schema: {} }], profile_id: selection.profile_id, provider_id: selection.provider_id, result_origins: ["https://api.example"], template_id: "openai-compatible", template_version: 1 })] });
+  const providerSnapshot = createProviderConfigSnapshot({ schema_version: 6, revision: 1, defaults: {}, agent_defaults: { planning: selection, ...(reasoning.global === undefined ? {} : { reasoning_mode: reasoning.global }) }, profiles: [provenEvaluationProfile({ adapter, alias: "Owned", config: {}, credential_kind: "bearer", credential_ref: `credential_${"e".repeat(26)}`, display_name: "Owned", enabled: true, endpoint: { kind: "https", origin: "https://api.example", proxy: null }, limits: { concurrency: 1, connect_timeout_ms: 5000, first_byte_timeout_ms: 30000, idle_timeout_ms: 30000, max_attempts: 1, retry_base_delay_ms: 250, retry_max_delay_ms: 250, total_timeout_ms: 60000 }, models: [{ adapter, capabilities: ["text"], input_modalities: ["text"], output_modalities: ["text", "json"], model_id: selection.model_id, provider_id: selection.provider_id, verified: true, version: "1.0.0", parameter_schema: {} }], profile_id: selection.profile_id, provider_id: selection.provider_id, result_origins: ["https://api.example"], template_id: "openai-compatible", template_version: 1 })] });
 
  const unused=():never=>{throw Error("Unrelated capability")};
  function lease(snapshot:ProviderConfigSnapshot):ProviderRegistryLease {
@@ -53,7 +53,7 @@ async function fixture() {
   }}),resolveTranscription:unused,resolveVision:unused,resolveImage:unused,videoInputRoles:unused,resolveVideo:unused,resolveSpeech:unused,resolveWorkflow:unused};
  }
  const runtime=createAgentRuntimeFactory({executionMode:"packaged",providerHost:{retainAgentCurrent:()=>{state.retained++;return lease(providerSnapshot)},restore:async(snapshot,taskId,invocation)=>{expect(snapshot).toEqual(providerSnapshot);expect(taskId).toBe(task);expect(invocation).toBe("agent-interactive");state.restored++;return lease(snapshot)}}});
- const model=(await runtime.beginSkillEvaluation(task))!;model.release();
+ const model=(await runtime.beginSkillEvaluation(task, reasoning.override === undefined ? undefined : { schema_version: 2, reasoning_mode: reasoning.override }))!;model.release();
  const journal=()=>new FileSkillEvaluationAttemptStore(root,()=>timestamp);
  const signal=new AbortController().signal;
  const authorize=async(demand:SkillEvaluationDemand)=>{
@@ -143,4 +143,17 @@ it("preserves an explicit strict text execution marker and keeps old unmarked ex
  expect(schema.parse([example])[0]).not.toHaveProperty("execution");
  expect(schema.safeParse([{...example,execution:{kind:"video"}}]).success).toBe(false);
  expect(schema.safeParse([{...example,execution:{kind:"text", extra:true}}]).success).toBe(false);
+});
+
+it("inherits original skill evaluation thinking before request evidence and reservation", async () => {
+ const f=await fixture({global:"fast",override:"deep"});
+ const request=await f.direct();
+ expect(value(await f.evaluator().reconcile(context("direct"),request)).state).toBe("completed");
+ expect(f.requests).toHaveLength(2);
+ for(const actual of f.requests)expect(actual.reasoning).toEqual({schema_version:1,mode:"deep",effort:"high"});
+ const demand=f.demands.get(context("direct").operation_id)!,admission=(await f.journal().read(demand.binding))!;
+ for(const id of ["case_0_execute","case_0_judge"]){const attempt=(await f.journal().findCall(admission,id))!;const evidence=JSON.parse(new TextDecoder().decode((await f.resources.resolve(attempt.call.request)).bytes));expect(evidence.request.reasoning).toEqual({schema_version:1,mode:"deep",effort:"high"});}
+ const generated=f.state.generated;
+ expect(value(await f.evaluator().reconcile(context("direct"),request)).state).toBe("completed");
+ expect(f.state.generated).toBe(generated);
 });

@@ -1809,6 +1809,7 @@ export function createUtilityRuntime(
                 command.profile_id,
                 command.model_id,
                 controller!.signal,
+                command.execution_config,
               ),
             );
             if (result.profile_id !== command.profile_id || result.model_id !== command.model_id) {

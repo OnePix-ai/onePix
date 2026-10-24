@@ -14,6 +14,7 @@ import {
   type ProviderFailureCode,
   type TextGenerationPort,
   type TextGenerationRequest,
+  type TextReasoningMode,
 } from "@onepix/model-ports";
 import {
   standardCheckpointTitleSchema,
@@ -82,6 +83,7 @@ const providerMessages: Readonly<Record<
 });
 
 export interface StandardContentServiceDependencies {
+  readonly reasoning_mode?: TextReasoningMode;
   readonly ids: {
     nextCorrelationId(): string;
   };
@@ -201,6 +203,7 @@ export class StandardContentService implements StandardContentPort {
       selection,
       task_id: taskId,
       temperature: 0,
+      reasoning: {schema_version:1,mode:this.#dependencies.reasoning_mode??"auto",effort:responseFormat==="json"?"high":"low"},
     };
     let providerResult: unknown;
     try {

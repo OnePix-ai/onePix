@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import { agentCitationSchema, agentKnowledgeQueryReportSchema, type AgentCitationV1, type AgentGoalRequestV1 } from "@onepix/agent-contracts";
 import { canonicalCreationValue, unwrapResource, type ResourceAccessContext } from "@onepix/application";
 import { sameResourceRevision, type ResourceCatalogCursor, type ResourceRevisionRef } from "@onepix/domain";
-import { CreationResourceSourceReader, knowledgeResourceBodySchema } from "@onepix/library-management";
+import { CreationResourceSourceReader, ResourceSelectionResolver, knowledgeResourceBodySchema } from "@onepix/library-management";
 import type { createDesktopCreationResourceSources } from "./sources.js";
 type SharedPlanningCitation = Extract<AgentCitationV1, {
   kind: "shared_resource";
@@ -19,6 +19,9 @@ export async function loadPlanningKnowledge(input: {
   readonly host: Awaited<ReturnType<typeof createDesktopCreationResourceSources>>;
   readonly access: ResourceAccessContext;
   readonly goal: string;
+  /** Nonempty explicit choices exclude every other document except collection members. */
+  readonly selected?: readonly ResourceRevisionRef[];
+  readonly max_context_bytes?: number;
   readonly constraints: AgentGoalRequestV1["constraints"];
   readonly signal: AbortSignal;
   readonly check: () => Promise<void>;
@@ -50,6 +53,20 @@ export async function loadPlanningKnowledge(input: {
     toolkit: host.toolkit,
     bytesDigest: host.bytesDigest
   });
+  const requested = structuredClone(input.selected ?? []);
+  const resolver = new ResourceSelectionResolver({ catalog: host.catalog, owners: host.repositories });
+  const observed = requested.length ? undefined : unwrapResource(await resolver.observe(access, { kind: "default", resource_kind: "knowledge", purpose: "creation" }));
+  const explicit: { ref: ResourceRevisionRef; collection: boolean }[] = [];
+  for (const ref of requested) {
+    if (ref.kind !== "knowledge") throw Error("planning_knowledge_source_changed");
+    unwrapResource(await reader.select(access, { kind: "exact", ref }));
+    const revision = unwrapResource(await host.knowledge.readRevision(access, ref));
+    if (!revision || !sameResourceRevision(revision.metadata.ref, ref)) throw Error("planning_knowledge_source_changed");
+    explicit.push({ ref, collection: revision.body.subtype === "collection" });
+  }
+  await check();
+  const maximumBytes = input.max_context_bytes ?? MAX_CITATION_BYTES;
+  if (!Number.isSafeInteger(maximumBytes) || maximumBytes < 0 || maximumBytes > MAX_CITATION_BYTES) throw Error("context_limit");
   const ranked: {
     citation: SharedPlanningCitation;
     score: number;
@@ -64,7 +81,7 @@ export async function loadPlanningKnowledge(input: {
   let partialIndexes = 0;
   let total = 0;
   let remainingHits = 0;
-  do {
+  if (!observed?.automatic_context_suppressed) do {
     signal.throwIfAborted();
     await check();
     const page = unwrapResource(await reader.discover(access, {
@@ -97,6 +114,10 @@ export async function loadPlanningKnowledge(input: {
       const revision = unwrapResource(await host.knowledge.readRevision(access, ref));
       if (!revision || !sameResourceRevision(revision.metadata.ref, ref)) throw Error("planning_knowledge_source_changed");
       const body = knowledgeResourceBodySchema.parse(revision.body);
+      if (explicit.length && !explicit.some(choice => sameResourceRevision(choice.ref, ref) || choice.collection && body.subtype === "document" && sameResourceRevision(body.collection, choice.ref))) {
+        unavailable += 1;
+        continue;
+      }
       if (body.subtype !== "document") {
         unavailable += 1;
         continue;
@@ -154,6 +175,7 @@ export async function loadPlanningKnowledge(input: {
           }
         });
         if (!("kind" in citation)) throw Error("planning_knowledge_source_changed");
+        if (ranked.some(item => item.citation.supplied_text === citation.supplied_text)) continue;
         ranked.push({
           citation,
           score: hit.score,
@@ -185,12 +207,14 @@ export async function loadPlanningKnowledge(input: {
     }));
     if (!current || !sameResourceRevision(current.ref, ref)) throw Error("planning_knowledge_source_changed");
   }
+  if (observed) unwrapResource(await resolver.recheck(access, observed));
+  for (const choice of explicit) unwrapResource(await reader.select(access, { kind: "exact", ref: choice.ref }));
   await check();
   const citations: SharedPlanningCitation[] = [];
   let retainedBytes = 0;
   for (const item of ranked) {
     const bytes = encoder.encode(item.key).byteLength;
-    if (retainedBytes + bytes > MAX_CITATION_BYTES) {
+    if (retainedBytes + bytes > maximumBytes) {
       remainingHits += 1;
       continue;
     }
@@ -225,7 +249,11 @@ export async function loadPlanningKnowledge(input: {
   return {
     citations,
     report,
+    retrieval_mode: "keyword_only" as const,
     recheck: async () => {
+      signal.throwIfAborted();
+      if (observed) unwrapResource(await resolver.recheck(access, observed));
+      for (const choice of explicit) unwrapResource(await reader.select(access, { kind: "exact", ref: choice.ref }));
       for (const ref of selected) {
         const current = unwrapResource(await reader.select(access, {
           kind: "exact",

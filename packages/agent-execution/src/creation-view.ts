@@ -104,7 +104,11 @@ function recoverableStatus(
   if (state.operations.some((operation) => operation.status === "unknown")) {
     return { code: "execution_result_unknown", label: "Execution result unknown" };
   }
-  if ((head?.continuation?.active_request?.status === "unknown" || head?.continuation?.phase_feedback?.status === "unknown")) {
+  if (head?.continuation?.active_request?.status === "unknown" ||
+      head?.continuation?.phase_feedback?.status === "unknown" ||
+      head?.continuation?.active_compaction ||
+      head?.continuation?.conversation?.active_compaction ||
+      head?.continuation?.conversation?.active_request?.status === "unknown") {
     return { code: "model_result_unknown", label: "Model result unknown" };
   }
   if (state.session.pending_review) {

@@ -454,6 +454,7 @@ implements PersistentProviderSettingsServiceContract {
         ...(command.model_ids === undefined
           ? {}
           : { model_ids: command.model_ids }),
+        ...(command.model_settings === undefined ? {} : { model_settings: command.model_settings }),
         alias,
         profile_id: profileId,
       });
@@ -694,6 +695,7 @@ implements PersistentProviderSettingsServiceContract {
       }
       return this.#prepareCandidate(profile, {
         agent_defaults: {
+          ...(this.#current.agent_defaults.reasoning_mode === undefined ? {} : { reasoning_mode: this.#current.agent_defaults.reasoning_mode }),
           ...(command.managed_tools === undefined
             ? {}
             : { managed_tools: command.managed_tools }),
@@ -986,6 +988,20 @@ export function reconstructEditableProfile(
   }
 
   models = mergeModelCapabilityEvidence(current, models).models;
+  if (command.model_settings !== undefined) {
+    if (new Set(command.model_settings.map(value => value.model_id)).size !== command.model_settings.length) throw new TypeError("Model settings must be unique");
+    for (const settings of command.model_settings) {
+      if (!models.some(model => model.model_id === settings.model_id && model.capabilities.includes("text"))) throw new TypeError("Text model settings require a configured Text model");
+    }
+    models = models.map(model => {
+      const settings = command.model_settings?.find(value => value.model_id === model.model_id);
+      if (!settings) return model;
+      const { context_window_tokens, reasoning_capability, ...baseModel } = model;
+      return { ...baseModel,
+        ...(settings.context_window_tokens === null ? {} : { context_window_tokens: settings.context_window_tokens ?? context_window_tokens }),
+        ...(settings.reasoning_capability === null ? {} : { reasoning_capability: settings.reasoning_capability ?? reasoning_capability }) };
+    });
+  }
   const config = mergeEditableConfig(base.config, current.config, template, command.config);
   const limits = mergeEditableLimits(base.limits, current.limits, template, command.limits);
 
@@ -1353,19 +1369,19 @@ function updateAgentDefaults(
     model.model_id === planning.model_id &&
     isModelCapabilityCandidate(model, "text")
   ) : undefined;
-  if (model === undefined) return {};
+  if (model === undefined) return current.reasoning_mode === undefined ? {} : { reasoning_mode: current.reasoning_mode };
   if (
     current.managed_tools === undefined ||
     current.managed_tools.tools.every((tool) => model.managed_tools?.includes(tool))
   ) return current;
-  return { planning };
+  return { planning, ...(current.reasoning_mode === undefined ? {} : { reasoning_mode: current.reasoning_mode }) };
 }
 
 function clearAgentDefaultsForProfile(
   current: ProviderAgentDefaults,
   profileId: ProviderProfileId,
 ): ProviderAgentDefaults {
-  return current.planning?.profile_id === profileId ? {} : current;
+  return current.planning?.profile_id === profileId ? current.reasoning_mode === undefined ? {} : { reasoning_mode: current.reasoning_mode } : current;
 }
 
 function encodeSnapshotBody(snapshot: ProviderConfigSnapshot): Uint8Array {

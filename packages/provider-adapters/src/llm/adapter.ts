@@ -1,4 +1,5 @@
-import { resolveModelCapability } from "../capabilities/evidence.js";
+import { isContextWindowRejection } from "./context-window-rejection.js";
+import { textJsonExecutionAllowed } from "../capabilities/evidence.js";
 import {
   modelIdSchema,
   providerSnapshotIdSchema,
@@ -371,7 +372,7 @@ export class LlmTextAdapter implements TextGenerationPort {
     }
     if (
       request.response_format === "json" &&
-      resolveModelCapability(this.#profile, this.#model, "json_object") !== "supported"
+      !textJsonExecutionAllowed(this.#profile, this.#model, request)
     ) {
       throw this.#failure(
         "CAPABILITY_UNAVAILABLE",
@@ -416,6 +417,12 @@ export class LlmTextAdapter implements TextGenerationPort {
       metadata = snapshotLlmHttpResponseMetadata(transportResponse);
     } catch {
       throw this.#outputInvalid(request.correlation_id, request.selection.model_id);
+    }
+    if (isContextWindowRejection(metadata.status, transportResponse)) {
+      throw new ProviderOperationError(createProviderFailure({
+        ...this.#failure("UPSTREAM_REJECTED", request.correlation_id, request.selection.model_id, "submit", false).failure,
+        detail: "context_window_exceeded",
+      }));
     }
     this.#throwForStatus(metadata, request.correlation_id, request.selection.model_id);
     let response: ProviderHttpResponse;

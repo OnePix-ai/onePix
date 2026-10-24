@@ -2,6 +2,7 @@ import { z } from "zod";
 
 import {
   modelCapabilityObservationV1Schema,
+  textExecutionConfigV1Schema,
   modelIdSchema,
   providerProfileIdSchema,
   providerSnapshotIdSchema,
@@ -12,6 +13,7 @@ export const providerModelCapabilityProbeRequestV1Schema = z.object({
     allow_unknown_cost: z.literal(true),
     max_calls: z.literal(1),
   }).strict(),
+  execution_config: textExecutionConfigV1Schema.optional(),
   reuse_verified: z.literal(true).optional(),
   model_id: modelIdSchema,
   profile_id: providerProfileIdSchema,

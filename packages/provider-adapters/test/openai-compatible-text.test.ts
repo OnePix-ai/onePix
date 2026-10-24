@@ -9,6 +9,7 @@ import {
 } from "@onepix/model-ports";
 import {
   createOpenAiCompatibleRegistration,
+  resolveModelCapability,
   createProviderConfigSnapshot,
   createProviderFailure,
   ImmutableProviderRegistrySnapshot,
@@ -1068,4 +1069,55 @@ describe("registration and models probe", () => {
       "OpenAI-compatible adapter configuration is invalid",
     ));
   });
+});
+
+it("verifies a new thinking combination with exactly the budgeted actual JSON request", async () => {
+  const declared = { ...MODEL, model_id: "explicit-thinking-fixture", reasoning_capability: { schema_version: 1 as const, dialect: "reasoning-effort" as const, efforts: ["low", "high"] as const, json_mode: "supported" as const } };
+  const profile = { ...PROFILE, models: [declared] };
+  const http = new ScriptedHttp(response({ model: declared.model_id, choices: [{ index: 0, finish_reason: "stop", message: { role: "assistant", content: '{"ok":true}' } }] }));
+  const { adapter } = adapterFor(http, { model: declared, profile });
+  const request = { ...TEXT_REQUEST, response_format: "json" as const, selection: { ...TEXT_REQUEST.selection, model_id: declared.model_id }, reasoning: { schema_version: 1 as const, mode: "auto" as const, effort: "low" as const } };
+  const combination = { schema_version: 1 as const, protocol: "chat-completions" as const, response_format: "json" as const, reasoning: request.reasoning, max_output_tokens: request.max_output_tokens };
+  expect(resolveModelCapability(profile, declared, "json_object", combination)).toBe("unknown");
+  expect(await adapter.generate(request, new AbortController().signal)).toMatchObject({ response: { ok: true }, response_format: "json" });
+  expect(resolveModelCapability(profile, declared, "json_object", combination)).toBe("supported");
+  expect(resolveModelCapability(profile, declared, "json_object", { ...combination, reasoning: { schema_version: 1, mode: "deep" } })).toBe("unknown");
+  expect(http.requests).toHaveLength(1);
+  expect(JSON.parse(new TextDecoder().decode(http.requests[0]!.body))).toMatchObject({ reasoning_effort: "low", messages: [{ role: "user", content: TEXT_REQUEST.prompt }] });
+});
+
+it("keeps effective provider-default thinking metadata separate from failure diagnostics", async () => {
+  const http = new ScriptedHttp(completion('{"ok":true}'));
+  const { adapter } = adapterFor(http, { profile: PROFILE });
+  const result = await adapter.generate({ ...TEXT_REQUEST, response_format: "json", reasoning: { schema_version: 1, mode: "deep" } }, new AbortController().signal);
+  expect(result).toMatchObject({ diagnostics: [], response: { ok: true }, reasoning_effective: { mode: "deep", effective: "provider-default", fallback: "provider-default" } });
+  expect(http.requests).toHaveLength(1);
+});
+
+it.each([400, 413])("classifies an explicit context-window HTTP %s rejection without an adapter retry", async status => {
+  const http = new ScriptedHttp(response({ error: { code: "context_length_exceeded", message: "private prompt" } }, status));
+  const { adapter } = adapterFor(http);
+  await expect(adapter.generate(TEXT_REQUEST, new AbortController().signal)).rejects.toMatchObject({ failure: { code: "UPSTREAM_REJECTED", detail: "context_window_exceeded", retryable: false } });
+  expect(http.requests).toHaveLength(1);
+});
+it("does not infer context rejection from an arbitrary provider message", async () => {
+  const http = new ScriptedHttp(response({ error: { code: "invalid_request_error", message: "context_length_exceeded private prompt" } }, 400));
+  const { adapter } = adapterFor(http);
+  await expect(adapter.generate(TEXT_REQUEST, new AbortController().signal)).rejects.toMatchObject({ failure: { code: "UPSTREAM_REJECTED", detail: "Provider operation failed" } });
+});
+
+it("does not authorize a context retry for conflicting structured error codes", async () => {
+  const http = new ScriptedHttp(response({ code: "context_length_exceeded", error: { code: "invalid_request_error" } }, 400));
+  const { adapter } = adapterFor(http);
+  await expect(adapter.generate(TEXT_REQUEST, new AbortController().signal)).rejects.toMatchObject({ failure: { code: "UPSTREAM_REJECTED", detail: "Provider operation failed" } });
+});
+
+it("does not cache JSON Object proof from a valid JSON array response", async () => {
+  const model = { ...MODEL, model_id: "array-proof-fixture" };
+  const profile = { ...PROFILE, models: [model] };
+  const http = new ScriptedHttp(response({ model: model.model_id, choices: [{ index: 0, finish_reason: "stop", message: { role: "assistant", content: "[1,2]" } }] }));
+  const { adapter } = adapterFor(http, { model, profile });
+  const request = { ...TEXT_REQUEST, response_format: "json" as const, selection: { ...TEXT_REQUEST.selection, model_id: model.model_id }, reasoning: { schema_version: 1 as const, mode: "deep" as const } };
+  await expect(adapter.generate(request, new AbortController().signal)).resolves.toMatchObject({ response: [1, 2] });
+  expect(resolveModelCapability(profile, model, "json_object", { schema_version: 1, protocol: "chat-completions", response_format: "json", reasoning: request.reasoning, max_output_tokens: request.max_output_tokens })).toBe("unknown");
 });

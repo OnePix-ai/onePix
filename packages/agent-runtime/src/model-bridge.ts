@@ -8,6 +8,7 @@ import {
 } from "@openai/agents";
 import {
   AgentPlanningFailure,
+  contextBudgetSchema, measurePromptContext, type ContextBudgetV1, type ContextMeasurementV1,
   agentManagedToolsSchema,
   type AgentManagedToolsV1,
 } from "@onepix/agent-contracts";
@@ -18,12 +19,14 @@ import {
   managedTextGenerationResultSchema,
   strictJsonValueSchema,
   textGenerationRequestSchema,
+  textOutputTokenAllowance,
   textGenerationResultSchema,
   textGenerationStreamEventSchema,
   type ManagedTextGenerationPort,
   type ManagedToolTraceEntry,
   type StrictJsonValue,
   type TextGenerationPort,
+  type TextGenerationRequest,
 } from "@onepix/model-ports";
 
 const MAX_OUTPUT_TOKENS = 32_768;
@@ -40,6 +43,8 @@ function invalidOutputFailure(config: ParsedModelBridgeConfig, correlation_id: s
 }
 
 export interface ModelBridgeConfig {
+  readonly context_window_tokens?: number;
+  readonly reasoning?: TextGenerationRequest["reasoning"];
   readonly managed_text_generation?: ManagedTextGenerationPort | undefined;
   readonly max_output_tokens: number;
   readonly model_id: string;
@@ -49,6 +54,7 @@ export interface ModelBridgeConfig {
 }
 
 interface ParsedModelBridgeConfig extends ModelBridgeConfig {
+  readonly context_budget: ContextBudgetV1;
   readonly max_output_tokens: number;
 }
 
@@ -73,6 +79,8 @@ function parseConfig(value: ModelBridgeConfig): ParsedModelBridgeConfig {
   const keys = Object.keys(descriptors).sort();
   const allowed = new Set([
     "managed_text_generation",
+    "reasoning",
+    "context_window_tokens",
     "max_output_tokens",
     "model_id",
     "profile_id",
@@ -108,11 +116,22 @@ function parseConfig(value: ModelBridgeConfig): ParsedModelBridgeConfig {
   ) {
     throw new Error("agent_model_bridge_config_invalid");
   }
+  const reservedOutputTokens = textOutputTokenAllowance(value.max_output_tokens,value.context_window_tokens);
+  const context_budget = contextBudgetSchema.safeParse({ schema_version: 1,
+    context_window_tokens: value.context_window_tokens ?? 131_072,
+    max_output_tokens: reservedOutputTokens,
+    safety_margin_tokens: Math.min(8192, Math.floor((value.context_window_tokens ?? 131_072) / 8)),
+  });
+  if (!context_budget.success) throw new Error("agent_model_bridge_config_invalid");
+  const reasoning = textGenerationRequestSchema.shape.reasoning.safeParse(value.reasoning);
+  if (!reasoning.success) throw new Error("agent_model_bridge_config_invalid");
   return Object.freeze({
+    context_budget: context_budget.data,
+    ...(reasoning.data ? { reasoning: reasoning.data } : {}),
     ...(value.managed_text_generation === undefined
       ? {}
       : { managed_text_generation: value.managed_text_generation }),
-    max_output_tokens: Math.min(value.max_output_tokens, MAX_OUTPUT_TOKENS),
+    max_output_tokens: reservedOutputTokens,
     model_id: selection.data.model_id,
     profile_id: selection.data.profile_id,
     provider_id: selection.data.provider_id,
@@ -185,7 +204,7 @@ function textFromInputItem(item: AgentInputItem): string {
   throw new Error("agent_input_unsupported");
 }
 
-function buildPrompt(request: Pick<ModelRequest, "input" | "systemInstructions" | "outputType">): string {
+function buildPrompt(request: Pick<ModelRequest, "input" | "systemInstructions" | "outputType">, enforceBytes = true): string {
   const parts: string[] = [];
   if (request.systemInstructions !== undefined) {
     parts.push(`[SYSTEM_INSTRUCTIONS]\n${request.systemInstructions}`);
@@ -197,7 +216,7 @@ function buildPrompt(request: Pick<ModelRequest, "input" | "systemInstructions" 
   }
   parts.push(`[OUTPUT_JSON_SCHEMA]\n${JSON.stringify(request.outputType)}`);
   const prompt = parts.join("\n\n");
-  if (textEncoder.encode(prompt).byteLength > MAX_PROMPT_BYTES) {
+  if (enforceBytes && textEncoder.encode(prompt).byteLength > MAX_PROMPT_BYTES) {
     throw new AgentPlanningFailure({
       code: "invalid_request",
       diagnostic: {
@@ -246,6 +265,10 @@ class OnePixTextGenerationModel implements Model {
     throwIfAborted(signal);
     assertNoAuthorityBearingRequestFields(request);
     const prompt = buildPrompt(request);
+    if (!measurePromptContext(prompt, this.config.context_budget).fits) {
+      throw new AgentPlanningFailure({ code: "invalid_request", retryable: false,
+        diagnostic: { schema_version: 1, reason: "prompt_too_large", stage: "model_planning" } });
+    }
     const digest = await sha256Hex(prompt);
     const maxOutputTokens = Math.min(
       request.modelSettings.maxTokens ?? this.config.max_output_tokens,
@@ -257,6 +280,7 @@ class OnePixTextGenerationModel implements Model {
       max_output_tokens: maxOutputTokens,
       prompt,
       response_format: "json",
+      ...(this.config.reasoning ? { reasoning: this.config.reasoning } : {}),
       selection: {
         model_id: this.config.model_id,
         profile_id: this.config.profile_id,
@@ -329,6 +353,10 @@ class OnePixTextGenerationModel implements Model {
     }
 
     const prompt = buildPrompt(request);
+    if (!measurePromptContext(prompt, this.config.context_budget).fits) {
+      throw new AgentPlanningFailure({ code: "invalid_request", retryable: false,
+        diagnostic: { schema_version: 1, reason: "prompt_too_large", stage: "model_planning" } });
+    }
     const digest = await sha256Hex(prompt);
     const maxOutputTokens = Math.min(
       request.modelSettings.maxTokens ?? this.config.max_output_tokens,
@@ -340,6 +368,7 @@ class OnePixTextGenerationModel implements Model {
       max_output_tokens: maxOutputTokens,
       prompt,
       response_format: "json",
+      ...(this.config.reasoning ? { reasoning: this.config.reasoning } : {}),
       selection: {
         model_id: this.config.model_id,
         profile_id: this.config.profile_id,
@@ -437,6 +466,10 @@ export class OnePixAgentsModelProvider {
       this.#config,
       (value) => this.parseOutput(value),
     );
+  }
+
+  measureContext(request: Pick<ModelRequest, "input" | "systemInstructions" | "outputType">): ContextMeasurementV1 {
+    return measurePromptContext(buildPrompt(request, false), this.#config.context_budget);
   }
 
   getModel(modelName?: string): OnePixTextGenerationModel {

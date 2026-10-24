@@ -453,3 +453,37 @@ it("explains intent-bound authoring and durable saved/readiness/application dist
   expect(prompt).toContain("No provider calls or skill evaluation");
   expect(prompt).toContain("assets.impact");
 });
+
+it('summarizes only source-bound historical evidence and keeps checkpoints outside trusted state', async()=>{
+  const summary={schema_version:1 as const,goal:'A short film',requirements:['Keep the coat blue'],decisions:[],open_items:[],next_steps:[]};
+  const port=new CountingPort([summary,reply]);const creator=adapter(port);
+  expect(await creator.summarizeContext({schema_version:1,task_session_id:turn().task_session_id,entries:[{event_id:'user_old',sequence:0,role:'user',text:'Keep the coat blue'}]},options())).toEqual(summary);
+  const current=parseCreationTurn({...turn(),context_checkpoint:{schema_version:1,through_sequence:0,history_digest:'a'.repeat(64),source_count:1,summary}});
+  await creator.decide(current,options());
+  const envelope=payload(port.calls[1]!.prompt);
+  expect(envelope.historical_context).toEqual(current.context_checkpoint);
+  expect(envelope.trusted_state).not.toHaveProperty('context_checkpoint');
+  expect(envelope.trusted_state.execution_policy).toEqual(current.execution_policy);
+  expect(port.calls[0]!.prompt).toContain('Keep the coat blue');
+});
+it('rejects summary output that attempts to add approval fields',async()=>{
+  const creator=adapter(new CountingPort([{schema_version:1,goal:'Film',requirements:[],decisions:[],open_items:[],next_steps:[],approval:true}]));
+  await expect(creator.summarizeContext({schema_version:1,task_session_id:turn().task_session_id,entries:[{event_id:'user_old',sequence:0,role:'user',text:'A film'}]},options())).rejects.toMatchObject({failure:{code:'OUTPUT_INVALID'}});
+});
+it('measures the full adapter prompt including schema overhead without making a provider call',()=>{
+ const port=new CountingPort();const creator=adapter(port);
+ const small=creator.measureContext(turn(),[]);
+ const bigger=creator.measureContext({...turn(),messages:[{role:'user',text:'视频'.repeat(1000),previews:[]}]},[]);
+ expect(small.input_bytes).toBeGreaterThan(1000);
+ expect(bigger.input_tokens_estimate-small.input_tokens_estimate).toBeGreaterThan(2500);
+ expect(port.calls).toHaveLength(0);
+});
+
+it('measures the summary envelope against the declared window without submitting an oversized summary',async()=>{
+ const port=new CountingPort([{schema_version:1,goal:'Film',requirements:[],decisions:[],open_items:[],next_steps:[]}]);
+ const creator=new runtime.OpenAiAgentsCreationAdapter({model_id:'fixture-model',model_provider:runtime.createOnePixAgentsModelProvider({max_output_tokens:2048,context_window_tokens:8192,model_id:'fixture-model',profile_id:'provider_profile_01j00000000000000000000000',provider_id:'fixture-provider',text_generation:port})});
+ const input={schema_version:1 as const,task_session_id:turn().task_session_id,entries:[{event_id:'old_user',sequence:0,role:'user' as const,text:'Keep the coat blue'}]};
+ const measured=creator.measureCompaction(input);expect(measured.fits).toBe(true);
+ expect(creator.measureCompaction({...input,entries:[{...input.entries[0]!,text:'历史'.repeat(9000)}]}).fits).toBe(false);expect(port.calls).toHaveLength(0);
+ await creator.summarizeContext(input,options());expect(new TextEncoder().encode(port.calls[0]!.prompt).byteLength).toBe(measured.input_bytes);
+});

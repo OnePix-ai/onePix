@@ -77,6 +77,7 @@ type RegisteredDefinition = AgentCommandDefinition<unknown, unknown>;
 
 export class AgentCommandRegistry {
   readonly #commands: ReadonlyMap<string, RegisteredDefinition>;
+  readonly #descriptorSchemas = new Map<string, {schema: PortableJsonSchema;bytes: number}>();
   readonly #keyedResults = new Map<
     string,
     { readonly fingerprint: string; readonly result: Promise<unknown> }
@@ -107,12 +108,16 @@ export class AgentCommandRegistry {
     ));
   }
 
-  creationDescriptors(allowed: readonly { id: string; version: ContractVersion }[]): CreationTurnV2["tools"] {
+  creationDescriptors(allowed: readonly { id: string; version: ContractVersion }[], options: {defer_large_schemas?:boolean} = {}): CreationTurnV2["tools"] {
     return [...this.#commands.values()]
       .filter(command => allowed.some(ref => ref.id === command.id && ref.version === command.version))
-      .map(command => deepFreeze({ tool: { id: command.id, version: command.version },
-        description: command.description, side_effect: command.sideEffect,
-        input_schema: command.inputJsonSchema ?? portableJsonSchemaFromZod(command.inputSchema) }));
+      .map(command => {
+        const key=commandKey(command);let cached=this.#descriptorSchemas.get(key);
+        if(!cached){const schema=command.inputJsonSchema??portableJsonSchemaFromZod(command.inputSchema,{reuseDefinitions:true});cached={schema,bytes:new TextEncoder().encode(JSON.stringify(schema)).byteLength};this.#descriptorSchemas.set(key,cached);}
+        const deferred=options.defer_large_schemas&&cached.bytes>2048;
+        return deepFreeze({tool:{id:command.id,version:command.version},description:command.description,side_effect:command.sideEffect,
+          ...(deferred?{schema_state:"deferred" as const}:{}),input_schema:deferred?{type:"object",description:"Input schema deferred. Request creation.tools.describe for this exact tool before forming inputs. For pipeline.execute select one pipeline_kind."}:cached.schema});
+      });
   }
 
   validateInput(

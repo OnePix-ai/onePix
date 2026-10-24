@@ -917,7 +917,9 @@ describe("ProviderSettings Token Plan Personal", () => {
       expect(within(select).getByRole("option", { name: "Automatic" })).toBeDefined();
       expect(description.contains(select)).toBe(false);
     }
-    expect(within(grid).getAllByRole("combobox")).toHaveLength(8);
+    const controls = within(grid).getAllByRole("combobox");
+    expect(controls).toHaveLength(9);
+    expect(controls.at(-1)).toBe(within(grid).getByRole("combobox", { name: "Thinking" }));
 
     await userEvent.click(retry);
     expect(await within(description).findByRole("status")).toHaveProperty(

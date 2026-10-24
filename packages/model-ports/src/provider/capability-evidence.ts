@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { textExecutionConfigV1Schema } from "../generation/reasoning.js";
 
 import type { ModelDescriptor } from "./descriptor.js";
 
@@ -14,6 +15,7 @@ export const modelCapabilityObservationV1Schema = z.object({
   feature: modelCapabilityFeatureSchema,
   state: modelCapabilityStateSchema,
   source: modelCapabilitySourceSchema,
+  execution_config: textExecutionConfigV1Schema.optional(),
   execution_fingerprint: z.string().regex(/^[a-f0-9]{64}$/u),
   observed_at: z.string().datetime({ offset: true }),
   reason: modelCapabilityReasonSchema,

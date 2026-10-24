@@ -1,3 +1,4 @@
+import type { TextExecutionConfigV1 } from "@onepix/model-ports";
 import {
   utilityCommandSchema,
   providerVoiceCatalogResultSchema,
@@ -426,6 +427,7 @@ export class ProviderUtilityClient implements ProviderUtilityClientContract {
     profileId: ProviderProfileId,
     modelId: string,
     signal: AbortSignal,
+    executionConfig?: TextExecutionConfigV1,
   ): Promise<ProviderModelCapabilityProbeResultV1> {
     if (signal.aborted) throw clientError("CANCELLED");
     let snapshotId: ProviderSnapshotId;
@@ -439,6 +441,7 @@ export class ProviderUtilityClient implements ProviderUtilityClientContract {
       "provider.model-capabilities-probed",
       (metadata) => ({
         ...metadata,
+        ...(executionConfig === undefined ? {} : { execution_config: executionConfig }),
         probe_authorization: { allow_unknown_cost: true, max_calls: 1 },
         model_id: modelId,
         profile_id: profileId,

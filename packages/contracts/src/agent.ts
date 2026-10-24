@@ -1,3 +1,4 @@
+import { textReasoningModeSchema } from "@onepix/model-ports";
 import {taskSourceSelectionsSchema,taskSessionIdSchema} from "@onepix/domain";
 import {
   planningAttachmentOwnerReferenceSchema,
@@ -69,6 +70,7 @@ const availableAgentSchema = z.object({
     capability_defaults: agentExecutionModelSelectionsSchema,
     capability_catalog: agentCapabilityCatalogSchema,
     planning_default: agentExactModelSelectionSchema.optional(),
+    reasoning_default: textReasoningModeSchema.optional(),
   }).strict().superRefine((availability, context) => {
     const matchesCatalog = (
       selection: AgentExactModelSelectionV1,

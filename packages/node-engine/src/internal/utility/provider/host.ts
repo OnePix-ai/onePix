@@ -1,3 +1,4 @@
+import type { TextExecutionConfigV1 } from "@onepix/model-ports";
 import {bindCredentialSnapshot} from "../../../credentials.js";
 import { lookup as resolveHostname } from "node:dns/promises";
 
@@ -168,7 +169,7 @@ export interface UtilityDirectMediaHostDependencies {
 }
 
 interface RegistryBundle {
-  readonly modelCapabilityProbes: ReadonlyMap<string, (modelId: string, signal: AbortSignal) => Promise<ProviderModelCapabilityProbeResultV1>>;
+  readonly modelCapabilityProbes: ReadonlyMap<string, (modelId: string, signal: AbortSignal, executionConfig?: TextExecutionConfigV1) => Promise<ProviderModelCapabilityProbeResultV1>>;
   readonly connectionTests: ReadonlyMap<string, ProviderConnectionCapability>;
   readonly modelRefreshers: ReadonlyMap<
     string,
@@ -299,7 +300,7 @@ export class UtilityProviderHost implements ProviderUtilityControl {
     }
   }
 
-  async probeModelCapabilities(profileId: ProviderProfileId, modelId: string, signal: AbortSignal): Promise<ProviderModelCapabilityProbeResultV1> {
+  async probeModelCapabilities(profileId: ProviderProfileId, modelId: string, signal: AbortSignal, executionConfig?: TextExecutionConfigV1): Promise<ProviderModelCapabilityProbeResultV1> {
     this.#assertAvailable();
     const active = this.#active;
     const probe = active?.modelCapabilityProbes.get(profileId);
@@ -307,7 +308,7 @@ export class UtilityProviderHost implements ProviderUtilityControl {
     const lease = this.#trackLease(active.registry.retain());
     try {
       this.#dependencies.verifyCredentialSnapshot?.(lease.snapshot);
-      const result = await probe(modelId, signal);
+      const result = await probe(modelId, signal, executionConfig);
       if (this.#active !== active) throw new UtilityProviderHostError("CONFIG_INVALID");
       return result;
     } catch (error) { throw normalizeHostError(error, "CONFIG_INVALID"); }
@@ -794,7 +795,7 @@ function buildRegistry(
   const concurrency = new ProviderConcurrencyRegistry(dependencies.clock);
   const http = createHttpTransport(dependencies);
   const connectionTests = new Map<string, ProviderConnectionCapability>();
-  const modelCapabilityProbes = new Map<string, (modelId: string, signal: AbortSignal) => Promise<ProviderModelCapabilityProbeResultV1>>();
+  const modelCapabilityProbes = new Map<string, (modelId: string, signal: AbortSignal, executionConfig?: TextExecutionConfigV1) => Promise<ProviderModelCapabilityProbeResultV1>>();
   const modelRefreshers = new Map<
     string,
     (signal: AbortSignal) => Promise<readonly import("@onepix/model-ports").ModelDescriptor[]>

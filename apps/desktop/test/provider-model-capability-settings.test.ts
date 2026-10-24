@@ -1,16 +1,16 @@
 import {expect,it,vi} from "vitest";
 import {assertProfileMatchesTemplate,createProfileFromTemplate,createProviderConfigSnapshot,modelCapabilityFingerprint,resolveModelCapability} from "@onepix/provider-adapters";
-import type {ProviderConfigSnapshot,ModelCapabilityObservationV1,ProviderProfileId,ProviderSnapshotId,SafeProviderProfileV4} from "@onepix/model-ports";
+import type {ProviderConfigSnapshot,TextExecutionConfigV1,ModelCapabilityObservationV1,ProviderProfileId,ProviderSnapshotId,SafeProviderProfileV4} from "@onepix/model-ports";
 import {mergeModelCapabilityEvidence,PersistentProviderSettingsService} from "../src/main/provider-settings-service.js";
 import {ProviderConfigurationCoordinator} from "../src/main/provider-configuration-coordinator.js";
 const id=`provider_profile_${"p".repeat(26)}` as ProviderProfileId;
 class File {value?:Uint8Array;async readAtomic(){return this.value;}async writeAtomic(value:Uint8Array){this.value=new Uint8Array(value);}async writeNewAtomic(value:Uint8Array){if(this.value)return false;await this.writeAtomic(value);return true;}}
-async function fixture(templateId="oneapi",mediaHint=false){
+async function fixture(templateId="oneapi",mediaHint=false,contextWindowTokens?:number){
  const file=new File();let next=0;
  const service=await PersistentProviderSettingsService.create({file,credentials:{configured:async()=>true},createSnapshot:createProviderConfigSnapshot,nextPreparedSettingsId:()=>`prepared_${++next}`,nextProfileId:()=>id});
  const base=createProfileFromTemplate({alias:"Capability test",profile_id:id,template_id:templateId});
  const {catalog_status:_pending,...configuredModel}=base.models[0]!;
- const profile:SafeProviderProfileV4={...base,...(templateId==="azure-openai"?{endpoint:{kind:"https" as const,origin:"https://northwind.openai.azure.com",proxy:null}}:{}),enabled:true,credential_ref:`credential_${"c".repeat(26)}`,models:[{...configuredModel,model_id:"any-future-model",verified:templateId!=="openai-compatible",...(mediaHint?{capabilities:["image" as const],input_modalities:["text" as const,"image" as const],output_modalities:["image" as const]}:{})}]};
+ const profile:SafeProviderProfileV4={...base,...(templateId==="azure-openai"?{endpoint:{kind:"https" as const,origin:"https://northwind.openai.azure.com",proxy:null}}:{}),enabled:true,credential_ref:`credential_${"c".repeat(26)}`,models:[{...configuredModel,...(contextWindowTokens===undefined?{}:{context_window_tokens:contextWindowTokens,reasoning_capability:{schema_version:1 as const,dialect:"thinking-budget" as const,json_mode:"supported" as const,minimum_budget_tokens:1024,maximum_budget_tokens:16000}}),model_id:"any-future-model",verified:templateId!=="openai-compatible",...(mediaHint?{capabilities:["image" as const],input_modalities:["text" as const,"image" as const],output_modalities:["image" as const]}:{})}]};
  const p=await service.prepareUpsert(profile);await service.commitPrepared(p.prepared_settings_id);
  const active={id:service.current().snapshot_id};const events:string[]=[];
  const utility={activeSnapshotId:()=>active.id,async prepareSnapshot(snapshot:ProviderConfigSnapshot){events.push("prepare");return{prepared_id:"registry",snapshot_id:snapshot.snapshot_id};},async activatePrepared(){events.push("activate");active.id=service.current().snapshot_id;return{snapshot_id:active.id};},async discardPrepared(){},async prepareWorkflowRefresh(){throw Error("unused");},async restartAndApply(snapshot:ProviderConfigSnapshot){active.id=snapshot.snapshot_id;return{snapshot_id:active.id};},probeModelCapabilities:vi.fn(),refreshModels:vi.fn()};
@@ -188,4 +188,15 @@ it("projects a safe verification identity that changes with execution config but
  const moved=sanitizeProviderProfileForRenderer({...profile,endpoint:{kind:"https",origin:"https://changed.openai.azure.com",proxy:null}},template).models[0]!;
  expect(moved.planning_capability).toBe("unknown");
  expect(moved.planning_verification_key).not.toBe(before.planning_verification_key);
+});
+
+it("normalizes an explicit public probe configuration before Native dispatch and proof verification",async()=>{
+ const h=await fixture("oneapi",false,8192),before=h.service.current();
+ const raw:TextExecutionConfigV1={schema_version:1,protocol:"chat-completions",response_format:"json",reasoning:{schema_version:1,mode:"auto",effort:"high"},max_output_tokens:32768};
+ const actual={...raw,max_output_tokens:2048};
+ h.utility.probeModelCapabilities.mockImplementation(async(profileId:string,modelId:string,_signal:AbortSignal,executionConfig?:TextExecutionConfigV1)=>({schema_version:1,profile_id:profileId,model_id:modelId,snapshot_id:before.snapshot_id,observation:{...h.observation(),execution_config:executionConfig,execution_fingerprint:modelCapabilityFingerprint(before.profiles[0]!,before.profiles[0]!.models[0]!,executionConfig)}}));
+ await expect(h.coordinator.probeModelCapabilities(id,"any-future-model",new AbortController().signal,false,raw)).resolves.toMatchObject({observation:{state:"supported",execution_config:actual}});
+ expect(h.utility.probeModelCapabilities.mock.calls[0]?.[3]).toEqual(actual);
+ const profile=h.service.current().profiles[0]!;
+ expect(resolveModelCapability(profile,profile.models[0]!,"json_object",actual)).toBe("supported");
 });

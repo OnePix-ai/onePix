@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { textReasoningRequestV1Schema, textReasoningEffectiveV1Schema } from "./reasoning.js";
 
 import {
   adapterIdentitySchema,
@@ -43,6 +44,7 @@ export const textGenerationRequestSchema = z.object({
   max_output_tokens: z.number().int().positive().max(maxOutputTokens),
   prompt: z.string().min(1).max(MAX_TEXT_GENERATION_PROMPT_CHARACTERS),
   response_format: textResponseFormatSchema,
+  reasoning: textReasoningRequestV1Schema.optional(),
   selection: generationCapabilitySelectionSchema,
   task_id: generationTaskIdSchema,
   temperature: z.number().finite().min(0).max(2),
@@ -53,6 +55,7 @@ const textGenerationResultShape = {
   adapter: adapterIdentitySchema,
   diagnostics: z.array(generationDiagnosticSchema),
   usage: textTokenUsageSchema.optional(),
+  reasoning_effective: textReasoningEffectiveV1Schema.optional(),
 };
 const nonStringJsonValueSchema = strictJsonValueSchema.refine(
   (value): value is Exclude<StrictJsonValue, string> => typeof value !== "string",

@@ -1,3 +1,5 @@
+import { modelTextSettingsSchema, type ModelTextSettings } from "@onepix/model-ports";
+import { ModelCapabilityFields } from "./ModelCapabilityFields.js";
 import {
   ChevronDown,
   KeyRound,
@@ -142,6 +144,8 @@ export function ProviderProfileCard({
 }: ProviderProfileCardProps): React.JSX.Element {
   const { t } = useI18n();
   const [alias, setAlias] = useState(profile.alias);
+  const [modelSettings, setModelSettings] = useState<readonly ModelTextSettings[]>(() => profile.models.filter(model => model.capabilities.includes("text")).map(model => ({ model_id: model.model_id, context_window_tokens: model.context_window_tokens ?? null, reasoning_capability: model.reasoning_capability ?? null })));
+  const [modelSettingsDirty, setModelSettingsDirty] = useState(false);
   const [values, setValues] = useState<ProviderFieldValues>(() =>
     template === undefined ? {} : providerProfileFieldValues(template, profile)
   );
@@ -187,7 +191,8 @@ export function ProviderProfileCard({
       ]),
     ));
     setCredentialConfigured(profile.credential_configured);
-  }, [profile, template]);
+    if (!modelSettingsDirty) setModelSettings(profile.models.filter(model => model.capabilities.includes("text")).map(model => ({ model_id: model.model_id, context_window_tokens: model.context_window_tokens ?? null, reasoning_capability: model.reasoning_capability ?? null })));
+  }, [profile, template, modelSettingsDirty]);
 
   const busy = operation !== undefined;
   const providerDiscoveredCatalog = template?.model_catalog?.descriptor_source === "provider";
@@ -254,6 +259,7 @@ export function ProviderProfileCard({
   };
 
   const save = async (): Promise<void> => {
+    if (modelSettings.some(value => !modelTextSettingsSchema.safeParse(value).success)) { setStatus({ kind: "error", message: "providers.error.editableField" }); return; }
     if (!aliasValid || !fieldsValid || busy || canonicalAlias === undefined) {
       const invalidField = profileEditorTemplate?.editable_fields.find((field) => {
         const selected = values[field.name];
@@ -306,14 +312,15 @@ export function ProviderProfileCard({
             }
           }
         }
-        const committed = await api.providers.update(template === undefined
+        const updateCommand = template === undefined
           ? { alias: canonicalAlias, profile_id: profile.profile_id }
           : providerUpdateCommand(
               template,
               canonicalAlias,
               values,
               profile.profile_id,
-            ));
+            );
+        const committed = await api.providers.update({ ...updateCommand, ...(modelSettingsDirty ? { model_settings: [...modelSettings] } : {}) });
         if (mounted.current && isOperationCurrent(token)) {
           if (aliasRevision.current === capturedAliasRevision) {
             aliasDirty.current = false;
@@ -338,6 +345,7 @@ export function ProviderProfileCard({
               dirtyFields.current.delete(name);
             }
           }
+          setModelSettingsDirty(false);
           onChanged(committed, token);
           setCredentialConfigured(committed.credential_configured);
           setStatus({ kind: "success", message: "providers.saved" });
@@ -407,6 +415,7 @@ export function ProviderProfileCard({
           profile_id: profile.profile_id,
         });
         if (mounted.current && isOperationCurrent(token)) {
+          setModelSettingsDirty(false);
           onChanged(committed, token);
           setStatus({
             kind: "success",
@@ -646,11 +655,12 @@ export function ProviderProfileCard({
               </label>
             )}
             {profileEditorTemplate === undefined ? null : (
-              <ProviderEditableFields
+              <><ProviderEditableFields
                 onChange={updateValue}
                 template={profileEditorTemplate}
                 values={values}
               />
+              <ModelCapabilityFields values={modelSettings} disabled={busy} onChange={values => { setModelSettings(values); setModelSettingsDirty(true); }} /></>
             )}
             {hasEditable(template, "model-id", "model_id") && !modelRefreshSupported ? (
               null

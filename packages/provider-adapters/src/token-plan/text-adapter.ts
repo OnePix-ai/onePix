@@ -1,3 +1,4 @@
+import { isContextWindowRejection } from "../llm/context-window-rejection.js";
 import {
   ProviderOperationError,
   type ModelDescriptor,
@@ -383,6 +384,12 @@ export class TokenPlanTextAdapter implements TextGenerationPort {
                 request.correlation_id,
                 request.selection.model_id,
               );
+            }
+            if (isContextWindowRejection(metadata.status, transportResponse)) {
+              throw new ProviderOperationError(createProviderFailure({
+                ...this.#failure("UPSTREAM_REJECTED", request.correlation_id, request.selection.model_id, "submit", false).failure,
+                detail: "context_window_exceeded",
+              }));
             }
             this.#throwForStatus(
               metadata,

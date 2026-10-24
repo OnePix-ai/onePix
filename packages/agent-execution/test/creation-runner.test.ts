@@ -2,7 +2,7 @@ import { requireVideoCreationDocument } from "@onepix/domain";
 import { createHash } from "node:crypto";
 import { canonicalCreationValue } from "@onepix/application";
 import { sourcePage } from "../../agent-contracts/test/creation-source-fixture.js";
-import { creationAppliedResourceProof } from "@onepix/agent-contracts";
+import { creationJournalEventSchema, reduceCreationJournal, type CreationJournalStore, type CreationJournalEventV2, type CreationJournalHeadV2, creationAppliedResourceProof } from "@onepix/agent-contracts";
 import { catalogFixture } from "../../agent-contracts/test/creation-catalog-fixture.js";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -834,4 +834,156 @@ it.each(["interactive", "plan_review"] as const)("accepts slash-separated model 
   const events = (await s.journal.page(id,{limit:100})).items;
   expect(events.some(e=>e.payload.type==="model.failure"||e.payload.type==="model.retry")).toBe(false);
   expect(events.at(-2)?.payload).toMatchObject({type:"assistant.response",text:received.assistant_message});
+});
+
+// The long-history tests exercise the real reducer without quadratic native helper startup.
+// File persistence of compaction checkpoints is covered in creation-journal-store.test.ts.
+class ContextTestJournal implements CreationJournalStore {
+  events:CreationJournalEventV2[]=[];head:CreationJournalHeadV2|undefined;
+  constructor(events:readonly CreationJournalEventV2[]=[]){for(const event of structuredClone(events)){this.head=reduceCreationJournal(this.head,event);this.events.push(event);}}
+  async readHead(_id?:string){return structuredClone(this.head);}
+  async visit(_id:string,visitor:(event:CreationJournalEventV2)=>void){this.events.forEach(event=>visitor(structuredClone(event)));}
+  async page(_id:string,query:{after_sequence?:number;limit?:number}={}){const all=this.events.filter(e=>e.sequence>(query.after_sequence??-1)),items=all.slice(0,query.limit??64);return {items:structuredClone(items),...(all.length>items.length?{next_cursor:items.at(-1)!.sequence}:{})};}
+  async append(raw:CreationJournalEventV2,expected:number|null){const event=creationJournalEventSchema.parse(raw);if((this.head?.revision??null)!==expected)throw Error('CAS_conflict');this.head=reduceCreationJournal(this.head,event);this.events.push(event);return {appended:true,event:structuredClone(event),head:structuredClone(this.head)};}
+}
+async function contextTestJournal(s:Awaited<ReturnType<typeof setup>>){const events:CreationJournalEventV2[]=[];await s.journal.visit(id,event=>{events.push(event);});const journal=new ContextTestJournal(events);Object.assign(s.dependencies,{journal});return journal;}
+
+it('compacts more than 64 user messages with durable provenance and preserves the latest corrections', async () => {
+  const s = await setup([reply(), reply()]);
+  const journal=await contextTestJournal(s);
+  let summaries = 0;
+  Object.assign(s.dependencies.decisions, { summarizeContext: async (input: {entries: readonly {text:string}[]}) => {
+    summaries++;
+    expect(input.entries[0]!.text).toContain('Research and prepare');
+    return { schema_version: 1, goal: 'Create the film', requirements: ['Keep the chosen visuals'], decisions: [], open_items: [], next_steps: [] };
+  } });
+  for (let n=2;n<=72;n++) await s.runner.message({ task_session_id:id, event_id:`long_user_${n}`,text:n===72?'最终要求：保留人物服装，禁止新增字幕':`Shot note ${n}` });
+  expect(await s.run()).toMatchObject({status:'yielded',reason:'reply'});
+  expect(summaries).toBe(1);
+  const turn=s.turns[0]! as CreationTurnV2 & {context_checkpoint?:{through_sequence:number;summary:{requirements:string[]}}};
+  expect(turn.context_checkpoint?.summary.requirements).toContain('Keep the chosen visuals');
+  expect(turn.messages.at(-1)?.text).toBe('最终要求：保留人物服装，禁止新增字幕');
+  expect(turn.messages.length).toBeLessThanOrEqual(16);
+  const events:import('@onepix/agent-contracts').CreationJournalEventV2[]=[];
+  await journal.visit(id,e=>{events.push(e);});
+  expect(events.filter(e=>e.payload.type==='user.message')).toHaveLength(72);
+  expect((await journal.readHead(id))!.continuation!.model_calls).toBe(2);
+  const restarted=new runnerModule.CreationRunner({...s.dependencies,journal:new ContextTestJournal(journal.events)});
+  await restarted.message({task_session_id:id,event_id:'after_restart',text:'继续，并保留上述服装约束'});
+  expect(await restarted.run({task_session_id:id,continuation_id:'after_restart',model_call_limit:10,tool_call_limit:10,signal:new AbortController().signal})).toMatchObject({status:'yielded',reason:'reply'});
+  expect(summaries).toBe(1);
+  expect((s.turns[1]! as typeof turn).context_checkpoint).toBeDefined();
+});
+
+it('does not replay an uncertain compaction request after restart or submit a creation model call', async () => {
+  const s=await setup([reply()]);const journal=await contextTestJournal(s);let summaries=0;
+  Object.assign(s.dependencies.decisions,{summarizeContext:async()=>{summaries++;throw Error('connection lost');}});
+  for(let n=2;n<=66;n++)await s.runner.message({task_session_id:id,event_id:`uncertain_user_${n}`,text:`Requirement ${n}`});
+  expect(await s.run()).toMatchObject({status:'blocked',reason:'context_compaction_unknown'});
+  const restarted=new runnerModule.CreationRunner({...s.dependencies,journal:new ContextTestJournal(journal.events)});
+  expect(await restarted.run({task_session_id:id,continuation_id:'run_1',model_call_limit:10,tool_call_limit:10,signal:new AbortController().signal})).toMatchObject({status:'blocked',reason:'context_compaction_unknown'});
+  expect(summaries).toBe(1);expect(s.turns).toHaveLength(0);
+  expect((await journal.readHead(id))!.continuation!.model_calls).toBe(1);
+});
+
+it('rejects a compaction completed across a correction arriving during time settlement',async()=>{
+ const s=await setup([reply()]);const journal=await contextTestJournal(s);let summaries=0,corrected=false;
+ Object.assign(s.dependencies,{executionTimePolicy:{schema_version:1,max_active_ms:300000,max_dispatch_ms:60000}});
+ Object.assign(s.dependencies.decisions,{summarizeContext:async()=>({schema_version:1,goal:++summaries===1?'stale-goal':'fresh-goal',requirements:[],decisions:[],open_items:[],next_steps:[]})});
+ for(let n=2;n<=66;n++)await s.runner.message({task_session_id:id,event_id:`race_user_${n}`,text:`Original note ${n}`});
+ const append=journal.append.bind(journal);
+ journal.append=async(event,expected)=>{const result=await append(event,expected);if(!corrected&&event.payload.type==='execution.time.settle'){corrected=true;await s.runner.message({task_session_id:id,event_id:'correction_during_settle',text:'Change the main goal; preserve the blue coat'});}return result;};
+ expect(await s.run()).toMatchObject({status:'yielded',reason:'reply'});
+ expect(summaries).toBe(2);
+ expect(s.turns[0]!.context_checkpoint?.summary.goal).toBe('fresh-goal');
+ expect(s.turns[0]!.messages.at(-1)?.text).toContain('Change the main goal');
+ expect(journal.events.filter(e=>e.payload.type==='context.compaction.completed')).toHaveLength(1);
+});
+
+it('keeps exact earlier prohibitions even when the model summary omits them',async()=>{
+ const s=await setup([reply()]);await contextTestJournal(s);
+ Object.assign(s.dependencies.decisions,{summarizeContext:async()=>({schema_version:1,goal:'A film',requirements:[],decisions:[],open_items:[],next_steps:[]})});
+ await s.runner.message({task_session_id:id,event_id:'original_prohibition',text:'场景是草地。禁止添加字幕，必须保留蓝色外套。'});
+ for(let n=3;n<=66;n++)await s.runner.message({task_session_id:id,event_id:`quote_note_${n}`,text:`拍摄备注 ${n}`});
+ expect(await s.run()).toMatchObject({status:'yielded',reason:'reply'});
+ const checkpoint=s.turns[0]!.context_checkpoint as {quoted_constraints?:{event_id:string;text:string;offset:number}[]};
+ expect(checkpoint.quoted_constraints).toEqual(expect.arrayContaining([expect.objectContaining({event_id:'original_prohibition',text:'禁止添加字幕，必须保留蓝色外套。',offset:18})]));
+ expect(s.turns[0]!.messages.some(message=>message.text.includes('拍摄备注 66'))).toBe(true);
+});
+
+it.each([false,true])('compacts once after an explicit provider context rejection; repeated rejection=%s',async repeated=>{
+ const rejection=()=>new ProviderOperationError({adapter:{id:'provider',version:'1.0.0'},code:'UPSTREAM_REJECTED',phase:'submit',provider_id:'fixture',correlation_id:`correlation_${'a'.repeat(26)}`,retryable:false,detail:'context_window_exceeded'});
+ const s=await setup([async()=>{throw rejection();},repeated?async()=>{throw rejection();}:reply()]);
+ const journal=await contextTestJournal(s);let summaries=0;
+ Object.assign(s.dependencies.decisions,{summarizeContext:async()=>{summaries++;return {schema_version:1,goal:'Film',requirements:['Keep chosen visuals'],decisions:[],open_items:[],next_steps:[]};}});
+ for(let n=2;n<=20;n++)await s.runner.message({task_session_id:id,event_id:`provider_limit_note_${n}`,text:`Shot note ${n}`});
+ expect(await s.run()).toMatchObject(repeated?{status:'blocked',reason:'provider_context_limit'}:{status:'yielded',reason:'reply'});
+ expect(summaries).toBe(1);expect(s.turns).toHaveLength(2);
+ expect(s.turns[1]!.context_checkpoint).toBeDefined();
+ expect((await journal.readHead(id))!.continuation!.model_calls).toBe(3);
+ expect(journal.events.filter(e=>e.payload.type==='model.retry')).toHaveLength(1);
+});
+
+it('pauses the main continuation when compaction fails without replaying the same failed source',async()=>{
+ const s=await setup([reply()]);const journal=await contextTestJournal(s);let summaries=0;
+ Object.assign(s.dependencies.decisions,{summarizeContext:async()=>{summaries++;throw new ProviderOperationError({adapter:{id:'provider',version:'1.0.0'},code:'OUTPUT_INVALID',phase:'submit',provider_id:'fixture',correlation_id:`correlation_${'a'.repeat(26)}`,retryable:false,detail:'invalid_summary'});}});
+ for(let n=2;n<=66;n++)await s.runner.message({task_session_id:id,event_id:`failed_summary_note_${n}`,text:`Shot note ${n}`});
+ expect(await s.run()).toMatchObject({status:'blocked',reason:'context_compaction_failed'});
+ expect((await journal.readHead(id))!.continuation!.status).toBe('yielded');
+ expect(await s.run()).toMatchObject({status:'blocked',reason:'context_compaction_failed'});
+ expect(summaries).toBe(1);expect(s.turns).toHaveLength(0);
+});
+
+it('preserves the latest eight original user messages even when host notices follow them',async()=>{
+ const s=await setup([reply()]);const journal=await contextTestJournal(s);
+ Object.assign(s.dependencies.decisions,{summarizeContext:async()=>({schema_version:1,goal:'Film',requirements:[],decisions:[],open_items:[],next_steps:[]})});
+ for(let n=2;n<=66;n++)await s.runner.message({task_session_id:id,event_id:`original_user_${n}`,text:`Original user requirement ${n}`});
+ for(let n=0;n<8;n++){const head=(await journal.readHead(id))!;await journal.append({schema_version:2,task_session_id:id,event_id:`host_notice_${n}`,sequence:head.event_count,timestamp:clock.now().toISOString(),document_revision:0,stage:'brief',payload:{type:'control.notice',text:`Host update ${n}`}},head.revision);}
+ expect(await s.run()).toMatchObject({status:'yielded',reason:'reply'});
+ expect(s.turns[0]!.messages.map(message=>message.text)).toContain('Original user requirement 59');
+ expect(s.turns[0]!.messages.map(message=>message.text)).toContain('Original user requirement 66');
+});
+
+it('rejects a compaction when a document-only revision arrives during time settlement',async()=>{
+ const s=await setup([reply()]);const journal=await contextTestJournal(s);let summaries=0,edited=false;
+ Object.assign(s.dependencies,{executionTimePolicy:{schema_version:1,max_active_ms:300000,max_dispatch_ms:60000}});
+ Object.assign(s.dependencies.decisions,{summarizeContext:async()=>({schema_version:1,goal:++summaries===1?'stale-document-goal':'fresh-document-goal',requirements:[],decisions:[],open_items:[],next_steps:[]})});
+ for(let n=2;n<=66;n++)await s.runner.message({task_session_id:id,event_id:`document_race_note_${n}`,text:`Original note ${n}`});
+ const append=journal.append.bind(journal);
+ journal.append=async(event,expected)=>{const result=await append(event,expected);if(!edited&&event.payload.type==='execution.time.settle'){edited=true;const state=(await s.sessions.get(id))!;await s.sessions.reviseDocument({task_session_id:id,expected_revision:state.revision,operation_id:'user_document_correction',document:{...state.document,revision:1}});}return result;};
+ expect(await s.run()).toMatchObject({status:'yielded',reason:'reply'});
+ expect(summaries).toBe(2);
+ expect(s.turns[0]!.context_checkpoint?.summary.goal).toBe('fresh-document-goal');
+ expect(journal.events.filter(event=>event.payload.type==='context.compaction.completed')).toHaveLength(1);
+});
+
+it('rechecks a document-only correction after deferred compaction host authorization',async()=>{
+ const s=await setup([reply()]);const journal=await contextTestJournal(s);let summaries=0,checks=0;
+ Object.assign(s.dependencies.decisions,{summarizeContext:async()=>({schema_version:1,goal:++summaries===1?'stale-authority-goal':'fresh-authority-goal',requirements:[],decisions:[],open_items:[],next_steps:[]})});
+ for(let n=2;n<=66;n++)await s.runner.message({task_session_id:id,event_id:`authority_race_note_${n}`,text:`Original note ${n}`});
+ const resolve=s.dependencies.authorization.resolve;
+ s.dependencies.authorization.resolve=async(...args)=>{const result=await resolve(...args);if(++checks===2){const state=(await s.sessions.get(id))!;await s.sessions.reviseDocument({task_session_id:id,expected_revision:state.revision,operation_id:'deferred_host_correction',document:{...state.document,revision:1}});}return result;};
+ expect(await s.run()).toMatchObject({status:'yielded',reason:'reply'});
+ expect(summaries).toBe(2);expect(s.turns[0]!.context_checkpoint?.summary.goal).toBe('fresh-authority-goal');
+ expect(journal.events.filter(event=>event.payload.type==='context.compaction.completed')).toHaveLength(1);
+});
+
+it('does not adopt a compaction after its original host authority is revoked',async()=>{
+ const s=await setup([reply()]);const journal=await contextTestJournal(s);let allowed=true,summaries=0;
+ const resolve=s.dependencies.authorization.resolve;
+ s.dependencies.authorization.resolve=async(...args)=>{if(!allowed)throw Error('original_context_owner_revoked');return resolve(...args);};
+ Object.assign(s.dependencies.decisions,{summarizeContext:async()=>{summaries++;allowed=false;return {schema_version:1,goal:'Unadopted summary',requirements:[],decisions:[],open_items:[],next_steps:[]};}});
+ for(let n=2;n<=66;n++)await s.runner.message({task_session_id:id,event_id:`revoked_owner_note_${n}`,text:`Original note ${n}`});
+ expect((await s.run()).status).toBe('blocked');expect(summaries).toBe(1);
+ expect(journal.events.some(event=>event.payload.type==='context.compaction.completed')).toBe(false);
+ expect(s.turns).toHaveLength(0);
+});
+
+it('sizes compaction batches to the pinned model window rather than only the byte ceiling',async()=>{
+ const s=await setup([reply()]);const journal=await contextTestJournal(s);let summaries=0;
+ Object.assign(s.dependencies.decisions,{measureCompaction:(input:{entries:unknown[]})=>({schema_version:1,input_bytes:input.entries.length*1000,input_tokens_estimate:input.entries.length*500,input_budget_tokens:8000,utilization:input.entries.length/16,fits:input.entries.length<=16,band:input.entries.length<=16?'normal':'overflow',estimation:'utf8-conservative-v1'}),summarizeContext:async(input:{entries:unknown[]})=>{summaries++;expect(input.entries.length).toBeLessThanOrEqual(16);return {schema_version:1,goal:'Incremental film history',requirements:[],decisions:[],open_items:[],next_steps:[]};}});
+ for(let n=2;n<=66;n++)await s.runner.message({task_session_id:id,event_id:`window_batch_${n}`,text:`Original requirement ${n}`});
+ expect(await s.run()).toMatchObject({status:'yielded',reason:'reply'});expect(summaries).toBe(2);
+ expect(s.turns[0]!.context_checkpoint?.source_count).toBe(32);expect(s.turns[0]!.messages.at(-1)?.text).toBe('Original requirement 66');
+ expect((await journal.readHead(id))!.continuation!.model_calls).toBe(3);
 });

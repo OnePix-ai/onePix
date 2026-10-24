@@ -208,3 +208,17 @@ it("freshly verifies history with bounded overlapping reads and joins them befor
   await expect(readFile(path(root,12))).rejects.toMatchObject({code:"ENOENT"});
  }finally{spy.mockRestore();}
 });
+
+
+it('restores source-bound compaction checkpoint and charged model count from real files',async()=>{
+ const {root,store}=await setup();
+ await store.append(message(0,'Keep the coat blue'),null);
+ await store.append(event(1,{type:'continuation.start',continuation_id:'run:1',model_call_limit:3,tool_call_limit:1}),1);
+ await store.append(event(2,{type:'context.compaction.request',continuation_id:'run:1',through_sequence:0,history_digest:'a'.repeat(64),source_count:1}),2);
+ await store.append(event(3,{type:'context.compaction.completed',continuation_id:'run:1',request_event_id:'event:2',checkpoint:{schema_version:1,through_sequence:0,history_digest:'a'.repeat(64),source_count:1,summary:{schema_version:1,goal:'Film',requirements:['Keep the coat blue'],decisions:[],open_items:[],next_steps:[]}}}),3);
+ const restored=new FileCreationJournalStore(root);
+ expect((await restored.readHead(task))!.continuation!.model_calls).toBe(1);
+ const events=(await restored.page(task)).items;
+ expect(events[0]!.payload).toEqual({type:'user.message',text:'Keep the coat blue'});
+ expect(events[3]!.payload).toMatchObject({type:'context.compaction.completed',checkpoint:{summary:{requirements:['Keep the coat blue']}}});
+});

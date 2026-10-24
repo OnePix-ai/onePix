@@ -130,6 +130,14 @@ function fixture() {
 }
 
 describe("OnePix Agents model bridge", () => {
+  test("caps output reservation to leave input capacity for a small declared context window",async()=>{
+    const textPort=new FixtureTextGenerationPort({adapter:{id:"fixture-text",version:"1.0.0"},diagnostics:[],response:{answer:"ok"},response_format:"json"});
+    const provider=createOnePixAgentsModelProvider({max_output_tokens:32768,context_window_tokens:8192,model_id:"explicit-model-id",profile_id:PROFILE_ID,provider_id:"fixture-provider",text_generation:textPort});
+    expect(provider.measureContext(request()).input_budget_tokens).toBe(5120);
+    await provider.getModel().getResponse(request());
+    expect(textPort.calls[0]!.max_output_tokens).toBe(2048);
+  });
+
   test.each(["ordinary", "streamed", "managed"] as const)("gives repeated %s model calls distinct dispatch identities", async kind => {
     const result={adapter:{id:"fixture",version:"1.0.0"},diagnostics:[],response:{answer:"plan"},response_format:"json" as const};
     const port=new FixtureStreamingTextGenerationPort(result,[]),managed=new FixtureManagedTextGenerationPort({...result,managed_tool_trace:[]});

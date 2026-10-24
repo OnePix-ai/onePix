@@ -73,6 +73,12 @@ export class DesktopSkillEvaluationCalls {
     if (identity.task_id !== admission.task_id || identity.model_digest !== admission.model_digest || !same(identity.selection, admission.selection)) throw Error("Evaluation original model differs");
     return snapshotResourceOwnerInput({ binding: bindingOf(admission), identity, budget: budgetOf(admission) }, skillEvaluationDemandSchema);
   }
+  /** Read verified original bytes only. Execution/replay authorization stays in run/readOriginalCompleted. */
+  async readOriginalModelIdentity(rawAdmission: SkillEvaluationAdmission, caller: AbortSignal) {
+    const signal = this.#signal(caller);
+    const admission = snapshotResourceOwnerInput(rawAdmission, skillEvaluationAdmissionSchema);
+    return (await this.#demand(admission, signal)).identity;
+  }
   async read(rawBinding: SkillEvaluationJournalBinding, caller: AbortSignal): Promise<SkillEvaluationAdmission | undefined> {
     const signal = this.#signal(caller); signal.throwIfAborted();
     const admission = await this.#options.store.read(snapshotResourceOwnerInput(rawBinding, skillEvaluationBindingSchema));

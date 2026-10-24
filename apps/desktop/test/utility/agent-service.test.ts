@@ -1325,8 +1325,19 @@ describe("Agent runtime factory", () => {
     });
 
     const availability = await factory.availability();
+    if (!availability.available) throw Error("Expected available Agent");
+    expect(availability.reasoning_default).toBe("auto");
+    const { reasoning_default: _reasoning, ...withoutReasoningDefault } = availability;
+    const catalogShape = { ...withoutReasoningDefault, capability_catalog: availability.capability_catalog.map(entry => {
+      const { planning_configurations, planning_verification_key, ...model } = entry;
+      if (entry.capabilities.includes("text")) {
+        expect(planning_verification_key).toMatch(/^[a-f0-9]{64}$/u);
+        expect(planning_configurations).toEqual(Object.fromEntries(["auto", "fast", "deep"].map(mode => [mode, { state: "supported", execution_fingerprint: planning_verification_key }])));
+      }
+      return model;
+    }) };
 
-    expect(availability).toEqual({
+    expect(catalogShape).toEqual({
       available: true,
       capability_defaults: {
         text: {
@@ -3529,6 +3540,7 @@ describe("DesktopAgentPlanningPreparer", () => {
     const second = await preparer.prepare(goal, SESSION_ID);
 
     expect(first.request.resolved_model_policy).toEqual({
+      reasoning_mode: "auto",
       automatic_execution: [],
       execution,
       planning: production,
@@ -3782,6 +3794,7 @@ describe("DesktopAgentPlanningPreparer", () => {
     expect(runtimeRequests).toEqual([expect.objectContaining({
       model_overrides: { planning: explicitPlanning, schema_version: 1 },
       resolved_model_policy: {
+        reasoning_mode: "auto",
         automatic_execution: ["image", "speech", "transcription", "video", "vision"],
         execution: {
           text: {
@@ -3796,6 +3809,7 @@ describe("DesktopAgentPlanningPreparer", () => {
     })]);
     expect(runtimeContexts).toEqual([expect.objectContaining({
       resolved_model_policy: {
+        reasoning_mode: "auto",
         automatic_execution: ["image", "speech", "transcription", "video", "vision"],
         execution: {
           text: {

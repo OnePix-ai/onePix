@@ -1,3 +1,4 @@
+import { skillEvaluationReasoning } from "./skill-evaluation-reasoning.js";
 import { createHash } from "node:crypto";
 import { z } from "zod";
 import { canonicalCreationValue, requireOwnerScope, resourceOwnerResult, snapshotResourceOwnerInput, type ResourceMutationContext, type ResourceResult } from "@onepix/application";
@@ -9,7 +10,7 @@ import { DesktopSkillEvaluationCalls, skillEvaluationDemandSchema, type SkillEva
 const bytes = (value: string) => new TextEncoder().encode(value).length;
 const sha = (value: string | Uint8Array) => createHash("sha256").update(value).digest("hex");
 const same = (a: unknown, b: unknown) => canonicalCreationValue(a) === canonicalCreationValue(b);
-const policy = Object.freeze({ version: 1, capabilities: ["text"], completion_kinds: ["text", "script"], max_prompt_bytes: 65_536, max_source_bytes: 16_384, max_result_bytes: 8_192, max_output_tokens: 4_096, max_cases: 16 });
+const policy = Object.freeze({ version: 2, reasoning: { source: "original-model-identity", effort: "high" }, capabilities: ["text"], completion_kinds: ["text", "script"], max_prompt_bytes: 65_536, max_source_bytes: 16_384, max_result_bytes: 8_192, max_output_tokens: 4_096, max_cases: 16 });
 /** These deterministic rejections occur before a settings effect control or model task is created. */
 export const textSkillPreDemandIssues = Object.freeze([
   "An explicit text execution marker is required for every case.",
@@ -77,7 +78,7 @@ export class DesktopTextSkillEvaluator implements SkillEvaluationPort {
       const failed=(example:Example,evidence:string)=>({id:example.id,checks:example.criteria.map(criterion=>({id:criterion.id,passed:false,evidence}))});
       const run=async(id:string,prompt:string,response_format:"text"|"json")=>{
         if(bytes(prompt)>policy.max_prompt_bytes)throw Error("Actual serialized evaluation prompt exceeds capacity");
-        return this.#options.calls.run(admission,id,{task_id:admission.task_id,selection:admission.selection,correlation_id:`correlation_${sha(`${admission.operation_id}:${binding.bundle_digest}:${id}`).slice(0,26)}`,prompt,response_format,max_output_tokens:policy.max_output_tokens,temperature:0},bytes(prompt),this.#options.signal);
+        return this.#options.calls.run(admission,id,{task_id:admission.task_id,selection:admission.selection,correlation_id:`correlation_${sha(`${admission.operation_id}:${binding.bundle_digest}:${id}`).slice(0,26)}`,prompt,response_format,reasoning:skillEvaluationReasoning(demand.identity),max_output_tokens:policy.max_output_tokens,temperature:0},bytes(prompt),this.#options.signal);
       };
       for(const [index,example] of examples.entries()){
         const executed=await run(`case_${index}_execute`,prompts[index]!,"text");

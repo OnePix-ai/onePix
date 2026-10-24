@@ -1,5 +1,7 @@
+import type { TextExecutionConfigV1 } from "@onepix/model-ports";
+import { resolveTextReasoning } from "../capabilities/reasoning.js";
 import { jsonObjectProbeBody } from "../capabilities/probe-contract.js";
-import { resolveModelCapability } from "../capabilities/evidence.js";
+import { textJsonExecutionAllowed } from "../capabilities/evidence.js";
 import type {
   CredentialRequest,
   ModelDescriptor,
@@ -82,6 +84,7 @@ function buildLlmChatRequestWithMode(
     const deadline = snapshotDeadline(deadlineValue);
     const common = buildRequestCommon(authority.binding, authority.profile, deadline);
     const body = new TextEncoder().encode(JSON.stringify({
+      ...resolveTextReasoning(authority.model, authority.request.reasoning, "chat-completions", authority.request.response_format, authority.request.max_output_tokens).parameters,
       max_tokens: authority.request.max_output_tokens,
       messages: [{ content: authority.request.prompt, role: "user" }],
       model: authority.request.selection.model_id,
@@ -171,7 +174,7 @@ export function validateLlmRequestAuthority(
     model.adapter.version !== profile.adapter.version ||
     !model.capabilities.includes("text") ||
     (request.response_format === "json" &&
-      resolveModelCapability(profile, model, "json_object") !== "supported")
+      !textJsonExecutionAllowed(profile, model, request))
   ) {
     throw invalidChatRequest();
   }
@@ -382,7 +385,7 @@ function invalidChatRequest(): TypeError {
 }
 
 /** Internal fixed probe bypasses only evidence admission, preserving native route/auth policy. */
-export function buildLlmJsonObjectProbeRequest(bindingValue: LlmProtocolBinding, profileValue: SafeProviderProfileV4, modelId: string, nonce: string, deadlineValue: LlmRequestDeadline): ProviderHttpRequestInput {
+export function buildLlmJsonObjectProbeRequest(bindingValue: LlmProtocolBinding, profileValue: SafeProviderProfileV4, modelId: string, nonce: string, deadlineValue: LlmRequestDeadline, executionConfig?: TextExecutionConfigV1): ProviderHttpRequestInput {
   const binding = pinLlmBinding(bindingValue);
   const profile = pinLlmProfile(profileValue);
   assertBindingMatchesProfile(binding, profile);
@@ -390,7 +393,7 @@ export function buildLlmJsonObjectProbeRequest(bindingValue: LlmProtocolBinding,
   if (models.length !== 1 || models[0]!.provider_id !== profile.provider_id || models[0]!.adapter.id !== profile.adapter.id || models[0]!.adapter.version !== profile.adapter.version) throw invalidChatRequest();
   return Object.freeze({
     ...buildRequestCommon(binding, profile, snapshotDeadline(deadlineValue)),
-    body: jsonObjectProbeBody(modelId, nonce, false), headers: Object.freeze({ accept: "application/json", "content-type": "application/json" }),
+    body: jsonObjectProbeBody(modelId, nonce, false, executionConfig, resolveTextReasoning(models[0]!, executionConfig?.reasoning, "chat-completions", "json", executionConfig?.max_output_tokens ?? 32768).parameters), headers: Object.freeze({ accept: "application/json", "content-type": "application/json" }),
     method: "POST" as const, operation: "non-idempotent-submit" as const, redirectPolicy: "reject" as const,
     target: codecFor(binding).chatTarget(profile),
   });

@@ -1,3 +1,4 @@
+import { creationContextCheckpointSchema } from "./creation-context.js";
 import { creationOutputFeedbackSchema } from "./creation-output-feedback.js";
 import { providerSnapshotIdSchema } from "@onepix/model-ports/provider-snapshot-id";
 import { agentCapabilityCatalogSchema, agentExecutionModelSelectionsSchema } from "./session.js";
@@ -56,6 +57,7 @@ const toolDescriptorSchema = z.object({
   tool: toolReferenceSchema,
   description: text(4096).min(1),
   input_schema: portableJsonSchemaSchema,
+  schema_state: z.enum(["deferred"]).optional(),
   side_effect: z.enum(["none", "local-read", "local-write", "external-cost", "research"]),
 }).strict();
 
@@ -143,6 +145,7 @@ export const creationTurnSchema = z.object({
     pending_review: reviewReferenceSchema.optional(),
     confirmations: z.array(reviewReferenceSchema.extend({ confirmed_at: z.iso.datetime({ offset: true }) }).strict()).max(64),
   }).strict().optional(),
+  context_checkpoint: creationContextCheckpointSchema.optional(),
   messages: z.array(z.object({
     source_evidence:memoryMessageEvidenceSchema.optional(),
     role: z.enum(["user", "assistant"]),

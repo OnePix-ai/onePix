@@ -1,3 +1,4 @@
+import type { ModelReasoningCapabilityV1, PlanningVerificationConfigurations } from "@onepix/model-ports";
 import { isModelCapabilityCandidate } from "@onepix/model-ports";
 import type {
   RendererProviderProfile,
@@ -21,12 +22,15 @@ export type ManagedToolName = NonNullable<
 >[number];
 
 export interface GlobalModelChoice {
+  readonly context_window_tokens?: number | undefined;
+  readonly reasoning_capability?: ModelReasoningCapabilityV1 | undefined;
   readonly alias: string;
   readonly key: string;
   readonly label: string;
   readonly managed_tools: readonly ManagedToolName[];
   readonly planning_capability?: "unknown" | "supported" | "unsupported" | undefined;
   readonly planning_verification_key?: string | undefined;
+  readonly planning_configurations?: PlanningVerificationConfigurations | undefined;
   readonly selection: GlobalModelSelection;
 }
 
@@ -81,7 +85,7 @@ export function globalModelChoices(
           key: globalModelSelectionKey(selection),
           label: model.model_id,
           managed_tools: capability === "planning" ? model.managed_tools ?? [] : [],
-          ...(capability === "planning" ? { planning_capability: model.planning_capability ?? "unknown", planning_verification_key: model.planning_verification_key } : {}),
+          ...(capability === "planning" ? { planning_capability: model.planning_capability ?? "unknown", planning_verification_key: model.planning_verification_key, planning_configurations: model.planning_configurations, context_window_tokens: model.context_window_tokens, reasoning_capability: model.reasoning_capability } : {}),
           selection,
         };
       }))

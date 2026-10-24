@@ -1,3 +1,4 @@
+import { modelContextWindowTokensSchema, modelReasoningCapabilityV1Schema, type ModelReasoningCapabilityV1, textReasoningModeSchema, planningVerificationConfigurationsSchema, type PlanningVerificationConfigurations } from "@onepix/model-ports";
 import {portableJsonSchemaFromZod} from "./portable-json-schema.js";
 import {imageGenerationConstraintsSchema,type ImageGenerationConstraints} from "@onepix/model-ports/image-configuration";
 import {creationAnalysisScopeSchema} from "@onepix/domain";
@@ -144,10 +145,13 @@ export type AgentManagedToolName = z.infer<typeof agentManagedToolNameSchema>;
 export type AgentManagedToolsV1 = z.infer<typeof agentManagedToolsSchema>;
 export type AgentCapability = z.infer<typeof agentCapabilitySchema>;
 export interface AgentCapabilityCatalogEntryV1 {
+  readonly context_window_tokens?: number | undefined;
+  readonly reasoning_capability?: ModelReasoningCapabilityV1 | undefined;
   readonly image_configuration?:ImageGenerationConstraints|undefined;
   readonly supports_structured_json?: boolean | undefined;
   readonly planning_capability?: "unknown" | "supported" | "unsupported" | undefined;
   readonly planning_verification_key?: string | undefined;
+  readonly planning_configurations?: PlanningVerificationConfigurations | undefined;
   readonly alias: string;
   readonly capabilities: readonly AgentCapability[];
   readonly model_display_name: string;
@@ -178,10 +182,13 @@ const agentCapabilityWorkflowSchema = z.object({
   workflow_id: capabilityCatalogWorkflowIdSchema,
 }).strict();
 const agentCapabilityCatalogEntryParsedSchema: z.ZodType<AgentCapabilityCatalogEntryV1> = z.object({
+  context_window_tokens: modelContextWindowTokensSchema.optional(),
+  reasoning_capability: modelReasoningCapabilityV1Schema.optional(),
   image_configuration:imageGenerationConstraintsSchema.optional(),
   supports_structured_json: z.boolean().optional(),
   planning_capability: z.enum(["unknown", "supported", "unsupported"]).optional(),
   planning_verification_key: z.string().regex(/^[a-f0-9]{64}$/u).optional(),
+  planning_configurations: planningVerificationConfigurationsSchema.optional(),
   alias: capabilityCatalogDisplayNameSchema,
   capabilities: agentCapabilityListSchema,
   model_display_name: capabilityCatalogDisplayNameSchema,
@@ -310,6 +317,7 @@ const agentExecutionModelSelectionsParsedSchema = z.object({
 }).strict();
 
 const agentModelOverridesV1ParsedSchema = z.object({
+  reasoning_mode: textReasoningModeSchema.optional(),
   execution: agentExecutionModelSelectionsParsedSchema.optional(),
   planning: agentExactModelSelectionParsedSchema.optional(),
   schema_version: z.literal(1),
@@ -325,6 +333,7 @@ const agentAutomaticExecutionModelSelectionsParsedSchema = z.object({
 }).strict();
 
 const agentModelOverridesV2ParsedSchema = z.object({
+  reasoning_mode: textReasoningModeSchema.optional(),
   execution: agentAutomaticExecutionModelSelectionsParsedSchema.optional(),
   planning: agentExactModelSelectionParsedSchema.nullable().optional(),
   schema_version: z.literal(2),
@@ -336,12 +345,14 @@ const agentModelOverridesParsedSchema = z.discriminatedUnion("schema_version", [
 ]);
 
 const agentResolvedModelPolicyV1ParsedSchema = z.object({
+  reasoning_mode: textReasoningModeSchema.optional(),
   execution: agentExecutionModelSelectionsParsedSchema,
   planning: agentExactModelSelectionParsedSchema,
   schema_version: z.literal(1),
 }).strict();
 
 const agentResolvedModelPolicyV2ParsedSchema = z.object({
+  reasoning_mode: textReasoningModeSchema.optional(),
   automatic_execution: z.array(agentExecutionModelCapabilitySchema).max(6),
   execution: agentExecutionModelSelectionsParsedSchema,
   planning: agentExactModelSelectionParsedSchema,

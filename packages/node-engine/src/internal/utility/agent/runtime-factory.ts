@@ -1,8 +1,8 @@
 import { createHash } from "node:crypto";
 import { z } from "zod";
-import { resolveModelCapability, modelCapabilityFingerprint } from "@onepix/provider-adapters";
+import { resolveModelCapability, modelCapabilityFingerprint, modelPlanningConfigurations } from "@onepix/provider-adapters";
 import { verifyProviderConfigSnapshot } from "@onepix/provider-adapters/snapshot";
-import { isModelCapabilityCandidate, textGenerationRequestSchema, type ProviderConfigSnapshot } from "@onepix/model-ports";
+import { textOutputTokenAllowance, isModelCapabilityCandidate, textGenerationRequestSchema, type ProviderConfigSnapshot, type TextReasoningMode, type TextGenerationRequest } from "@onepix/model-ports";
 import { canonicalCreationValue, CreationSessionError } from "@onepix/application";
 
 import {
@@ -93,6 +93,8 @@ const fixtureDriftCapabilityCatalog = deepFreeze(agentCapabilityCatalogSchema.pa
 const fixtureCapabilityDefaults = fixtureExecutionDefaults(fixtureProfileId);
 const fixtureDriftCapabilityDefaults = fixtureExecutionDefaults(fixtureDriftProfileId);
 export interface AgentRuntimeSelectionV1 {
+  readonly reasoning?: TextGenerationRequest["reasoning"] | undefined;
+  readonly context_window_tokens?: number | undefined;
   readonly capability_catalog: AgentCapabilityCatalogV1;
   readonly model_digest: string;
   readonly model_id: string;
@@ -234,6 +236,7 @@ export function createAgentRuntimeFactory(
     if (executionPolicy === undefined) return undefined;
     const resolvedModelPolicy = deepFreeze(agentResolvedModelPolicyV2Schema.parse({
       ...executionPolicy,
+      ...(overrides?.reasoning_mode === undefined ? {} : { reasoning_mode: overrides.reasoning_mode }),
       planning,
       schema_version: 2,
     }));
@@ -362,6 +365,7 @@ export function createAgentRuntimeFactory(
       selected.model_id,
       selected.snapshot_id,
       request.resolved_model_policy?.execution ?? {},
+      selected.reasoning?.mode,
     );
     const adapter = runtimeBuilder({
       ...selected,
@@ -487,6 +491,8 @@ export function createAgentRuntimeFactory(
         return new OpenAiPlanningResearchAdapter({
           model_id: planning.model_id,
           model_provider: createOnePixAgentsModelProvider({
+            ...(planning.reasoning === undefined ? {} : { reasoning: planning.reasoning }),
+            ...(planning.context_window_tokens === undefined ? {} : { context_window_tokens: planning.context_window_tokens }),
             max_output_tokens: 16_384,
             model_id: planning.model_id,
             profile_id: planning.profile_id,
@@ -519,6 +525,7 @@ export function createAgentRuntimeFactory(
     if (!selected) return undefined;
     return creationModelIdentitySchema.parse({ schema_version: 1,
       selection: { model_id: selected.model_id, profile_id: selected.profile_id, provider_id: selected.provider_id },
+      reasoning_mode: selected.reasoning?.mode ?? "auto",
       provider_snapshot: snapshot, snapshot_id: selected.snapshot_id, model_digest: selected.planning_model_digest });
   };
   const creationLease = (lease: ProviderRegistryLease, resolution: PlanningResolution): CreationModelLease | undefined => {
@@ -529,8 +536,9 @@ export function createAgentRuntimeFactory(
     const inputs=deepFreeze(creationExecutionInputsSchema.parse({schema_version:1,
       provider_snapshot:{id:identity.snapshot_id,digest:identity.snapshot_id.slice("provider_snapshot_".length)},
       capability_catalog:catalog,capability_defaults:capabilityDefaultsFromLease(lease,catalog)}));
+    const contextWindow = lease.snapshot.profiles.find(profile => profile.profile_id === selected.profile_id)?.models.find(model => model.model_id === selected.model_id)?.context_window_tokens;
     const decisions = new OpenAiAgentsCreationAdapter({ model_id: selected.model_id,
-      model_provider: createOnePixAgentsModelProvider({ max_output_tokens: 8192, ...selected, text_generation: lease.resolveText(selected) }) });
+      model_provider: createOnePixAgentsModelProvider({ max_output_tokens: 8192, ...selected, reasoning: { schema_version: 1, mode: identity.reasoning_mode ?? "auto", effort: "high" }, ...(contextWindow === undefined ? {} : { context_window_tokens: contextWindow }), text_generation: lease.resolveText(selected) }) });
     let released = false;
     return Object.freeze({ identity, decisions,
       executionInputs(){if(released)throw Error("creation_model_released");return inputs;},
@@ -578,7 +586,7 @@ export function createAgentRuntimeFactory(
       try {
         lease = await options.providerHost.restore(identity.provider_snapshot, identity.task_id, "agent-interactive");
         if (verifyProviderConfigSnapshot(lease.snapshot).snapshot_id !== identity.snapshot_id || lease.snapshot_id !== identity.snapshot_id) throw Error("skill_evaluation_snapshot_mismatch");
-        const retained = evaluationLease(lease, identity.task_id, { explicit: identity.selection, skip_global: true });
+        const retained = evaluationLease(lease, identity.task_id, { explicit: identity.selection, skip_global: true, reasoning_mode: identity.reasoning_mode });
         if (!retained) throw Error("skill_evaluation_model_unavailable");
         lease = undefined;
         return retained;
@@ -616,6 +624,7 @@ export function createAgentRuntimeFactory(
         );
         return {
           available: true,
+          reasoning_default: lease.snapshot.agent_defaults.reasoning_mode ?? "auto",
           capability_defaults: capabilityDefaultsFromLease(lease, capabilityCatalog),
           capability_catalog: capabilityCatalog,
           ...(planningDefault === undefined
@@ -649,7 +658,7 @@ export function createAgentRuntimeFactory(
       try {
         lease = await options.providerHost.restore(identity.provider_snapshot, undefined, "agent-interactive");
         if (verifyProviderConfigSnapshot(lease.snapshot).snapshot_id !== identity.snapshot_id || lease.snapshot_id !== identity.snapshot_id) throw Error("creation_snapshot_mismatch");
-        const retained = creationLease(lease, { explicit: identity.selection, skip_global: true });
+        const retained = creationLease(lease, { explicit: identity.selection, skip_global: true, reasoning_mode: identity.reasoning_mode });
         if (!retained) throw Error("creation_model_unavailable");
         lease = undefined;
         return retained;
@@ -695,6 +704,8 @@ export function createAgentRuntimeFactory(
             return new OpenAiAgentsConversationAdapter({
               model_id: selected.model_id,
               model_provider: createOnePixAgentsModelProvider({
+                reasoning: { schema_version: 1, mode: selected.reasoning?.mode ?? "auto", effort: "low" },
+                ...(selected.context_window_tokens === undefined ? {} : { context_window_tokens: selected.context_window_tokens }),
                 max_output_tokens: 4_096,
                 model_id: selected.model_id,
                 profile_id: selected.profile_id,
@@ -737,24 +748,29 @@ function resolvePlanningSelectionFromLease(
   resolution: PlanningResolution = { skip_global: false },
   capabilityCatalog: AgentCapabilityCatalogV1 = capabilityCatalogFromLease(lease),
 ): Omit<AgentRuntimeSelectionV1, "resolved_model_policy"> | undefined {
+  const reasoningMode = resolution.reasoning_mode ?? lease.snapshot.agent_defaults.reasoning_mode ?? "auto";
   const selected = resolution.explicit ??
     (resolution.skip_global ? undefined : lease.snapshot.agent_defaults.planning) ??
-    firstAutomaticPlanningSelection(lease, capabilityCatalog);
+    firstAutomaticPlanningSelection(lease, capabilityCatalog, reasoningMode);
   if (selected === undefined || selected.workflow_id !== undefined) return undefined;
   const model = capabilityCatalog.find((candidate) =>
     candidate.profile_id === selected.profile_id &&
     candidate.provider_id === selected.provider_id &&
     candidate.model_id === selected.model_id &&
-    supportsStructuredPlanning(lease, candidate)
+    supportsStructuredPlanning(lease, candidate, reasoningMode)
   );
   if (model === undefined) return undefined;
+  const descriptor = lease.snapshot.profiles.find(profile => profile.profile_id === selected.profile_id)?.models.find(model => model.model_id === selected.model_id);
   return deepFreeze({
+    reasoning: { schema_version: 1, mode: reasoningMode, effort: "high" },
+    ...(descriptor?.context_window_tokens === undefined ? {} : { context_window_tokens: descriptor.context_window_tokens }),
     capability_catalog: capabilityCatalog,
     model_digest: digestSelection(
       selected.profile_id,
       selected.provider_id,
       selected.model_id,
       lease.snapshot_id,
+      {}, reasoningMode,
     ),
     model_id: selected.model_id,
     planning_model_digest: digestSelection(
@@ -762,6 +778,7 @@ function resolvePlanningSelectionFromLease(
       selected.provider_id,
       selected.model_id,
       lease.snapshot_id,
+      {}, reasoningMode,
     ),
     ...(model.managed_tools === undefined
       ? {}
@@ -791,6 +808,7 @@ function resolveRuntimeSelectionFromLease(
   if (executionPolicy === undefined) return undefined;
   const resolvedModelPolicy = deepFreeze(agentResolvedModelPolicyV2Schema.parse({
     ...executionPolicy,
+    reasoning_mode: planning.reasoning?.mode ?? "auto",
     planning: {
       model_id: planning.model_id,
       profile_id: planning.profile_id,
@@ -806,6 +824,7 @@ function resolveRuntimeSelectionFromLease(
       planning.model_id,
       planning.snapshot_id,
       executionPolicy.execution,
+      planning.reasoning?.mode,
     ),
     resolved_model_policy: resolvedModelPolicy,
   });
@@ -854,24 +873,26 @@ function resolveExecutionPolicy(
 }
 
 interface PlanningResolution {
+  readonly reasoning_mode?: TextReasoningMode | undefined;
   readonly explicit?: AgentExactModelSelectionV1 | undefined;
   readonly skip_global: boolean;
 }
 
 function planningResolution(overrides?: AgentModelOverrides): PlanningResolution {
   if (overrides?.schema_version === 2 && overrides.planning === null) {
-    return { skip_global: true };
+    return { skip_global: true, reasoning_mode: overrides.reasoning_mode };
   }
   const explicit = overrides?.planning;
   return {
     ...(explicit === undefined || explicit === null ? {} : { explicit }),
     skip_global: false,
+    reasoning_mode: overrides?.reasoning_mode,
   };
 }
 
 function planningResolutionForRequest(request: AgentPlanRequestV2): PlanningResolution {
   if (request.resolved_model_policy !== undefined) {
-    return { explicit: request.resolved_model_policy.planning, skip_global: true };
+    return { explicit: request.resolved_model_policy.planning, skip_global: true, reasoning_mode: request.resolved_model_policy.reasoning_mode };
   }
   return planningResolution(request.model_overrides);
 }
@@ -879,8 +900,9 @@ function planningResolutionForRequest(request: AgentPlanRequestV2): PlanningReso
 function firstAutomaticPlanningSelection(
   lease: ProviderRegistryLease,
   capabilityCatalog: AgentCapabilityCatalogV1,
+  mode: TextReasoningMode = "auto",
 ): AgentExactModelSelectionV1 | undefined {
-  const entry = capabilityCatalog.find(candidate => supportsStructuredPlanning(lease, candidate));
+  const entry = capabilityCatalog.find(candidate => supportsStructuredPlanning(lease, candidate, mode));
   return entry === undefined
     ? undefined
     : Object.freeze({
@@ -890,11 +912,20 @@ function firstAutomaticPlanningSelection(
       });
 }
 
-function supportsStructuredPlanning(lease: ProviderRegistryLease, entry: AgentCapabilityCatalogV1[number]): boolean {
-  return entry.workflow === undefined && entry.capabilities.includes("text") && entry.planning_capability === "supported" &&
-    lease.snapshot.profiles.some(profile => profile.enabled && profile.profile_id === entry.profile_id &&
-      profile.provider_id === entry.provider_id && profile.models.some(model => model.model_id === entry.model_id &&
-        model.provider_id === entry.provider_id && isModelCapabilityCandidate(model, "text") && resolveModelCapability(profile, model, "json_object") === "supported"));
+function supportsStructuredPlanning(lease: ProviderRegistryLease, entry: AgentCapabilityCatalogV1[number], mode: TextReasoningMode = "auto"): boolean {
+  if (entry.workflow !== undefined || !entry.capabilities.includes("text")) return false;
+  return lease.snapshot.profiles.some(profile => profile.enabled && profile.profile_id === entry.profile_id &&
+    profile.provider_id === entry.provider_id && profile.models.some(model => {
+      if (model.model_id !== entry.model_id || model.provider_id !== entry.provider_id || !isModelCapabilityCandidate(model, "text")) return false;
+      const state = resolveModelCapability(profile, model, "json_object", {
+        schema_version: 1, protocol: "chat-completions", response_format: "json", reasoning: { schema_version: 1, mode, effort: "high" }, max_output_tokens: textOutputTokenAllowance(32768, model.context_window_tokens),
+      });
+      const leasedState = entry.planning_configurations?.[mode].state ?? entry.planning_capability ?? "unknown";
+      if (state === "supported") return leasedState === "supported";
+      // A previously verified JSON model remains a candidate for another declared
+      // thinking combination; its budgeted actual request validates that combination.
+      return state === "unknown" && entry.planning_capability === "supported" && resolveModelCapability(profile, model, "json_object") === "supported";
+    }));
 }
 
 function samePlanningSelection(
@@ -990,11 +1021,19 @@ function capabilityCatalogFromLease(
     const observedState = resolveModelCapability(profile, model, "json_object");
     const pinnedState = resolveModelCapability(profile, pinnedModel, "json_object");
     const planningCapability = observedState === pinnedState ? observedState : "unknown";
+    const planningConfigurations = modelPlanningConfigurations(profile, pinnedModel);
+    const leasedConfigurations = modelPlanningConfigurations(profile, model);
+    for (const mode of ["auto", "fast", "deep"] as const) {
+      if (planningConfigurations[mode].execution_fingerprint !== leasedConfigurations[mode].execution_fingerprint || planningConfigurations[mode].state !== leasedConfigurations[mode].state) planningConfigurations[mode] = { ...planningConfigurations[mode], state: "unknown" };
+    }
     entries.push({
       alias: profile.alias,
       ...(capabilities.includes("text") ? {
         planning_capability: planningCapability,
         planning_verification_key: modelCapabilityFingerprint(profile, pinnedModel),
+        planning_configurations: planningConfigurations,
+        ...(pinnedModel.context_window_tokens === undefined ? {} : { context_window_tokens: pinnedModel.context_window_tokens }),
+        ...(pinnedModel.reasoning_capability === undefined ? {} : { reasoning_capability: pinnedModel.reasoning_capability }),
         supports_structured_json: planningCapability === "supported",
       } : {}),
       capabilities,
@@ -1069,6 +1108,7 @@ function digestSelection(
   modelId: string,
   snapshotId: string,
   execution: AgentExecutionModelSelectionsV1 = {},
+  reasoningMode?: TextReasoningMode,
 ): string {
   const hash = createHash("sha256")
     .update(`${profileId}\u0000${providerId}\u0000${modelId}\u0000${snapshotId}`, "utf8");
@@ -1081,6 +1121,7 @@ function digestSelection(
       "utf8",
     );
   }
+  if (reasoningMode !== undefined && reasoningMode !== "auto") hash.update(`\u0000reasoning:${reasoningMode}`, "utf8");
   return hash.digest("hex");
 }
 
@@ -1089,6 +1130,8 @@ function defaultRuntimeBuilder(input: AgentRuntimeBuilderInput): AgentRuntimePor
     ...(input.managed_text_generation === undefined
       ? {}
       : { managed_text_generation: input.managed_text_generation }),
+    ...(input.reasoning === undefined ? {} : { reasoning: input.reasoning }),
+    ...(input.context_window_tokens === undefined ? {} : { context_window_tokens: input.context_window_tokens }),
     max_output_tokens: 32_768,
     model_id: input.model_id,
     profile_id: input.profile_id,

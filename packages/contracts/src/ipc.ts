@@ -1,3 +1,4 @@
+import { modelTextSettingsSchema, textReasoningModeSchema, planningVerificationConfigurationsSchema } from "@onepix/model-ports";
 import {
   providerModelCapabilityProbeRequestV1Schema,
   providerModelCapabilityProbeResultV1Schema,
@@ -467,6 +468,7 @@ export const rendererProviderProfileSchema = z.object({
   models: z.array(modelDescriptorSchema.extend({
     planning_capability: modelCapabilityStateSchema.optional(),
     planning_verification_key: z.string().regex(/^[a-f0-9]{64}$/u).optional(),
+    planning_configurations: planningVerificationConfigurationsSchema.optional(),
   })).min(1),
   agent_default: z.object({
     managed_tools: providerManagedToolsSchema.optional(),
@@ -553,6 +555,7 @@ const providerCreateRequestSchema = z.object({
   endpoint: providerEditableEndpointSchema.optional(),
   limits: providerEditableLimitsSchema.optional(),
   model_ids: z.array(z.string().min(1).max(128)).min(1).max(64).optional(),
+  model_settings: z.array(modelTextSettingsSchema).min(1).max(64).optional(),
   template_id: providerTemplateIdSchema,
 }).strict();
 const providerUpdateRequestSchema = z.object({
@@ -562,6 +565,7 @@ const providerUpdateRequestSchema = z.object({
   endpoint: providerEditableEndpointSchema.optional(),
   limits: providerEditableLimitsSchema.optional(),
   model_ids: z.array(z.string().min(1).max(128)).min(1).max(64).optional(),
+  model_settings: z.array(modelTextSettingsSchema).min(1).max(64).optional(),
   profile_id: providerProfileIdSchema,
 }).strict();
 const providerSetDefaultRequestSchema = z.object({
@@ -591,6 +595,7 @@ const providerAgentDefaultSetValueSchema = providerAgentDefaultSetRequestSchema.
 }).strict();
 const providerGlobalModelSettingsSchema = z.object({
   agent_defaults: z.object({
+    reasoning_mode: textReasoningModeSchema.optional(),
     managed_tools: providerManagedToolsSchema.optional(),
     planning: capabilitySelectionSchema.optional(),
   }).strict().superRefine((value, context) => {

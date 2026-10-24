@@ -19,9 +19,7 @@ export function mergeModelCapabilityEvidence(
     ...current,
     models: models.map(({ capability_observations: _untrusted, ...model }) => {
       const previous = current.models.find((entry) => entry.model_id === model.model_id);
-      return previous?.capability_observations === undefined
-        ? model
-        : { ...model, capability_observations: previous.capability_observations };
+      return { ...model, ...(previous?.reasoning_capability === undefined ? {} : { reasoning_capability: previous.reasoning_capability }), ...(previous?.context_window_tokens === undefined ? {} : { context_window_tokens: previous.context_window_tokens }), ...(previous?.capability_observations === undefined ? {} : { capability_observations: previous.capability_observations }) };
     }),
   });
   return { ...merged, models: merged.models.map((model) => promoteVerifiedText(merged, model)) };
@@ -38,7 +36,7 @@ export function applyModelCapabilityObservation(
   if (matching.length !== 1 || model === undefined ||
       observation.feature !== "json_object" || observation.source !== "probe" ||
       observation.state === "unknown" ||
-      observation.execution_fingerprint !== modelCapabilityFingerprint(profile, model)) {
+      observation.execution_fingerprint !== modelCapabilityFingerprint(profile, model, observation.execution_config)) {
     throw new TypeError("Provider capability observation is invalid");
   }
   const next = normalizeModelCapabilityEvidence({
@@ -46,7 +44,7 @@ export function applyModelCapabilityObservation(
     models: profile.models.map((entry) => entry.model_id !== modelId ? entry : {
       ...entry,
       capability_observations: [
-        ...(entry.capability_observations ?? []).filter((item) => item.feature !== observation.feature),
+        ...(entry.capability_observations ?? []).filter((item) => item.feature !== observation.feature || item.execution_fingerprint !== observation.execution_fingerprint),
         observation,
       ],
     }),
