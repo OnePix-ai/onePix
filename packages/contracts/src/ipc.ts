@@ -565,7 +565,7 @@ const providerUpdateRequestSchema = z.object({
   endpoint: providerEditableEndpointSchema.optional(),
   limits: providerEditableLimitsSchema.optional(),
   model_ids: z.array(z.string().min(1).max(128)).min(1).max(64).optional(),
-  model_settings: z.array(modelTextSettingsSchema).min(1).max(64).optional(),
+  model_settings: z.array(modelTextSettingsSchema).min(1).max(10_000).optional(),
   profile_id: providerProfileIdSchema,
 }).strict();
 const providerSetDefaultRequestSchema = z.object({

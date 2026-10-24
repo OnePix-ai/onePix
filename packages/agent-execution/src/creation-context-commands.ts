@@ -38,7 +38,7 @@ function specializePipeline(schema:PortableJsonSchema,kind:string):PortableJsonS
 async function sha256(value:Uint8Array):Promise<string>{return [...new Uint8Array(await crypto.subtle.digest('SHA-256',new Uint8Array(value)))].map(b=>b.toString(16).padStart(2,'0')).join('');}
 function readable(event:CreationJournalEventV2):string|undefined{
   const p=event.payload;
-  if(p.type==='user.message'||p.type==='control.notice'||p.type==='assistant.response')return p.text;
+  if(p.type==='user.message'||p.type==='control.notice'||p.type==='assistant.response'||p.type==='phase.feedback.response')return p.text;
   if(p.type==='action.observation')return JSON.stringify({operation_id:p.operation_id,status:p.status,output:p.output});
   return undefined;
 }

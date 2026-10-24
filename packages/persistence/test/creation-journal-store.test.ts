@@ -222,3 +222,19 @@ it('restores source-bound compaction checkpoint and charged model count from rea
  expect(events[0]!.payload).toEqual({type:'user.message',text:'Keep the coat blue'});
  expect(events[3]!.payload).toMatchObject({type:'context.compaction.completed',checkpoint:{summary:{requirements:['Keep the coat blue']}}});
 });
+
+it("retains settled unknown compaction evidence across real store restarts until a fresh continuation", async () => {
+ const { root, store } = await setup();
+ await store.append(message(0, "Keep the coat blue"), null);
+ await store.append(event(1, { type: "continuation.start", continuation_id: "run:1", model_call_limit: 3, tool_call_limit: 1 }), 1);
+ await store.append(event(2, { type: "context.compaction.request", continuation_id: "run:1", through_sequence: 0, history_digest: "a".repeat(64), source_count: 1 }), 2);
+ await store.append(event(3, { type: "context.compaction.failure", continuation_id: "run:1", request_event_id: "event:2", unknown: true, reason: "request_failed" }), 3);
+ await store.append(event(4, { type: "continuation.yield", continuation_id: "run:1", reason: "context_compaction_unknown" }), 4);
+ const restored = new FileCreationJournalStore(root);
+ expect((await restored.readHead(task))!.continuation).toMatchObject({ model_calls: 1, unknown_compaction: { event_id: "event:2", through_sequence: 0, history_digest: "a".repeat(64), source_count: 1 } });
+ await restored.append(event(5, { type: "control.notice", text: "Continue" }), 5);
+ expect((await new FileCreationJournalStore(root).readHead(task))!.continuation!.unknown_compaction).toBeDefined();
+ await restored.append(event(6, { type: "continuation.start", continuation_id: "run:2", model_call_limit: 3, tool_call_limit: 1 }), 6);
+ expect((await new FileCreationJournalStore(root).readHead(task))!.continuation!.unknown_compaction).toBeUndefined();
+ expect((await restored.page(task)).items[3]!.payload).toMatchObject({ type: "context.compaction.failure", unknown: true, request_event_id: "event:2" });
+});

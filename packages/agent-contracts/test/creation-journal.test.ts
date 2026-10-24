@@ -178,3 +178,29 @@ it('accounts for compaction calls and rejects completion for the wrong source pr
   expect(head.continuation!.active_compaction).toBeUndefined();
   expect(reduceCreationJournal(head,request(3)).continuation!.model_calls).toBe(2);
 });
+
+it.each([false, true])("retires only the read-only nested lane after unknown compaction (outer action=%s)", outerAction => {
+ let head=reduceCreationJournal(undefined,event(0,{...start.payload,model_call_limit:10,active_time_policy:{schema_version:1,max_active_ms:10000,max_dispatch_ms:1000}}));
+ const add=(payload:unknown)=>{head=reduceCreationJournal(head,event(head.event_count,payload));};
+ if(outerAction){
+  add(request(head.event_count).payload);
+  add({type:"model.decision",continuation_id:"run:1",request_event_id:"event:1",decision:{schema_version:2,type:"command",assistant_message:"Generate",tool:{id:"test.tool",version:"1.0.0"},input:{}}});
+  add({type:"action.intent",continuation_id:"run:1",decision_event_id:"event:2",operation_id:"outer_media"});
+ }else add({type:"continuation.yield",continuation_id:"run:1",reason:"pending review"});
+ const originalAction=head.continuation!.active_action;
+ const messageSequence=head.event_count,messageId=`event:${messageSequence}`;
+ add({type:"user.message",text:"Explain the preview"});
+ const binding={message_event_id:messageId,message_sequence:messageSequence,message_digest:"a".repeat(64),state_revision:1,work_digest:"a".repeat(64),scope_digest:"a".repeat(64),review_digest:"a".repeat(64),policy_digest:"a".repeat(64),model_digest:"a".repeat(64),phase:"awaiting_review",...(originalAction?{outer_action:{event_id:originalAction.event_id,operation_id:originalAction.operation_id,digest:"a".repeat(64)}}:{})};
+ add({type:"conversation.start",continuation_id:"run:1",conversation_id:"nested",binding});
+ const requestId=`event:${head.event_count}`;
+ add({type:"context.compaction.request",continuation_id:"run:1",conversation_id:"nested",through_sequence:messageSequence,history_digest:"b".repeat(64),source_count:1});
+ add({type:"execution.time.reserve",continuation_id:"run:1",conversation_id:"nested",call_event_id:requestId,kind:"model",reserved_ms:1000});
+ add({type:"context.compaction.failure",continuation_id:"run:1",conversation_id:"nested",request_event_id:requestId,unknown:true,reason:"request_failed"});
+ expect(head.continuation!.conversation).toBeUndefined();
+ expect(head.continuation!.unknown_compaction!.event_id).toBe(requestId);
+ expect(head.continuation!.consumed_conversations).toContain(messageId);
+ expect(head.continuation!.active_action).toEqual(originalAction);
+ expect(head.continuation!.execution_time).toMatchObject({charged_ms:1000,reservations:[{call_event_id:requestId,retained:true}]});
+ if(outerAction)expect(()=>add({...start.payload,continuation_id:"fresh"})).toThrow();
+ else {add({...start.payload,continuation_id:"fresh"});expect(head.continuation!.unknown_compaction).toBeUndefined();}
+});

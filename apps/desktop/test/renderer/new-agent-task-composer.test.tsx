@@ -5,6 +5,7 @@ import { cleanup, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
+import { taskSessionCreateAgentRequestSchema } from "@onepix/contracts";
 import type { OnePixApi } from "../../src/preload/api.js";
 import { NewAgentTaskComposer } from
   "../../src/renderer/src/features/tasks/NewAgentTaskComposer.js";
@@ -15,6 +16,20 @@ const profileId = `provider_profile_${"a".repeat(26)}`;
 afterEach(() => cleanup());
 
 describe("NewAgentTaskComposer", () => {
+  it.each(["fast", "deep"] as const)("creates a task after selecting %s thinking using the actual request contract", async reasoning_mode => {
+    const createAgent = vi.fn(async request => {
+      taskSessionCreateAgentRequestSchema.parse(request);
+      return createdDetail(request.task_session_id);
+    });
+    const send = vi.fn(async request => createdDetail(request.task_session_id, 1));
+    renderComposer(composerApi({ createAgent, send }), vi.fn());
+    await userEvent.click(await screen.findByRole("button", { name: "Model settings" }));
+    await userEvent.selectOptions(screen.getByRole("combobox", { name: "Thinking" }), reasoning_mode);
+    await userEvent.type(screen.getByRole("textbox", { name: "Describe what you want to create" }), "Create a rabbit video");
+    await userEvent.click(screen.getByRole("button", { name: "Start" }));
+    await waitFor(() => expect(send).toHaveBeenCalledOnce());
+    expect(createAgent.mock.calls[0]![0].agent_composition.model_overrides).toEqual({ schema_version: 2, reasoning_mode });
+  });
   it.each(["failed","unknown"] as const)("keeps a %s first creation turn available without starting another model plan",async(status)=>{
     const send=vi.fn(async request=>({...createdDetail(request.task_session_id,7),conversation:[{
       schema_version:1 as const,task_session_id:request.task_session_id,event_id:`task_session_event_${"a".repeat(26)}`,

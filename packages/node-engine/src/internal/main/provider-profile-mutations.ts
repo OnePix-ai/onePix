@@ -90,7 +90,7 @@ export const providerProfileUpdateCommandSchema: z.ZodType<
   endpoint: providerEditableEndpointSchema.optional(),
   limits: providerEditableLimitsSchema.optional(),
   model_ids: z.array(modelIdSchema).min(1).max(64).optional(),
-  model_settings: z.array(modelTextSettingsSchema).min(1).max(64).optional(),
+  model_settings: z.array(modelTextSettingsSchema).min(1).max(10_000).optional(),
   profile_id: providerProfileIdSchema,
 }).strict();
 

@@ -5,9 +5,9 @@ import { createCreationContextCommandDefinitions } from '../src/creation-context
 import { creationJournalEventSchema } from '@onepix/agent-contracts';
 
 const pipeline={id:'pipeline.execute',version:'1.0.0'};
-function fixture(){
+function fixture(payload: unknown = {type:'user.message',text:'保留蓝色外套。'.repeat(20)}){
  let registry:AgentCommandRegistry;
- const event=creationJournalEventSchema.parse({schema_version:2,task_session_id:`task_session_${'a'.repeat(26)}`,event_id:'original_user',sequence:0,timestamp:'2026-10-24T00:00:00Z',document_revision:0,stage:'brief',payload:{type:'user.message',text:'保留蓝色外套。'.repeat(20)}});
+ const event=creationJournalEventSchema.parse({schema_version:2,task_session_id:`task_session_${'a'.repeat(26)}`,event_id:'original_user',sequence:0,timestamp:'2026-10-24T00:00:00Z',document_revision:0,stage:'brief',payload});
  const journal={readHead:async()=>undefined,append:async()=>{throw Error('Read only');},page:async()=>({items:[event]}),visit:async(_id:string,visit:(e:typeof event)=>void)=>{visit(event);}};
  const commands=createCreationContextCommandDefinitions({task_session_id:event.task_session_id,journal,registry:()=>registry,verify:async()=>{}});
  registry=new AgentCommandRegistry([createPipelineCommandDefinition({start:async()=>{throw Error('Do not execute');}}),...commands]);
@@ -40,4 +40,13 @@ it('reads exact original UTF-8 history pages with source identity and continuati
  expect(first.event.page_digest).toMatch(/^[a-f0-9]{64}$/u);
  expect(event.payload).toMatchObject({text:'保留蓝色外套。'.repeat(20)});
  await expect(read.execute({event_sequence:0,offset:1},context)).rejects.toThrow();
+});
+
+it('recovers original stage feedback replies by exact sequence and sequential history reads', async () => {
+ const {commands,context,event}=fixture({type:'phase.feedback.response',continuation_id:'run_1',request_event_id:'stage_request',decision_event_id:'stage_decision',text:'Updated the blue-coat shot.',verified_previews:[]});
+ const read=commands.find(command=>command.id==='creation.history.read')!;
+ for(const input of [{event_sequence:0},{}]){
+  const result=await read.execute(input,context) as {event:{event_id:string;sequence:number;type:string;text:string;offset:number;total_bytes:number}};
+  expect(result.event).toMatchObject({event_id:event.event_id,sequence:0,type:'phase.feedback.response',text:'Updated the blue-coat shot.',offset:0,total_bytes:27});
+ }
 });

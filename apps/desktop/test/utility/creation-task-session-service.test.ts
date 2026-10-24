@@ -2205,3 +2205,31 @@ it.each([false,true])("binds global asset publication to the original explicit u
 it.each([false,true])("retains original initialization while explicitly changing global asset publication on a new intent (%s)",async publish_global=>{
  const f=await desktopFixture(),service=f.service(),id=`task_session_${"n".repeat(26)}`;await service.createAgent({schema_version:1,task_session_id:id,idempotency_key:`task_session_operation_${"n".repeat(26)}`,display_title:"Asset intent",output_policy:"global",creation_authorization:{schema_version:1,execution_policy:{mode:"direct"},capabilities:["asset-preparation"],assets:{publish_global:!publish_global},budget:{max_calls:3,cost_policy:{kind:"unknown_allowed"}}}});const original=await f.entry.initializations.get(id),state=(await f.entry.sessions.get(id))!,operation_id=`task_session_operation_${"o".repeat(26)}`;const result=await service.creationNewIntent({schema_version:1,task_session_id:id,operation_id,expected_revision:state.revision,document_revision:state.document.revision,expected_metadata_revision:0,message:"Update the selected asset permission",agent_composition:{schema_version:3,source_selections:{knowledge:[],skills:[]}},creation_authorization:{schema_version:1,execution_policy:{mode:"interactive"},capabilities:["asset-preparation"],assets:{publish_global},budget:{max_calls:3,cost_policy:{kind:"unknown_allowed"}}}});expect(await f.entry.initializations.get(id)).toEqual(original);expect(result.creation_assets).toEqual({publish_global});expect((await new FileCreationIntentStore(f.entry.dependencies.root).get(operation_id))!.local_tool_policy?.asset_publication?.write_global).toBe(publish_global);expect(f.starts).toEqual([]);
 });
+
+it("activates a fresh user grant after unknown compaction retires a nested review conversation", async () => {
+ const { f, service, id, request, original } = await workingIntentFixture();
+ let state = (await f.entry.sessions.get(id))!;
+ await service.creationPolicy({ schema_version: 1, task_session_id: id, operation_id: `task_session_operation_${"p".repeat(26)}`, expected_revision: state.revision, requested_policy: { mode: "interactive" } });
+ state = (await f.entry.sessions.get(id))!;
+ await f.entry.sessions.submitReview({ task_session_id: id, operation_id: "nested_review", expected_revision: state.revision, document_revision: state.document.revision, stage: state.session.current_stage, artifacts: [], summary: "Inspect the current work" });
+ state = (await f.entry.sessions.get(id))!;
+ const { creationJournalEventSchema } = await import("@onepix/agent-contracts");
+ const append = async (payload: unknown) => {
+  const head = await f.entry.journal.readHead(id), sequence = head?.event_count ?? 0;
+  const event = creationJournalEventSchema.parse({ schema_version: 2, task_session_id: id, event_id: `nested:${sequence}`, sequence, timestamp: f.now, stage: state.session.current_stage, document_revision: state.document.revision, payload });
+  await f.entry.journal.append(event, head?.revision ?? null);
+  return event;
+ };
+ const message = await append({ type: "user.message", text: "Explain the preview" });
+ await append({ type: "continuation.start", continuation_id: "old_review", model_call_limit: 10, tool_call_limit: 10 });
+ await append({ type: "conversation.start", continuation_id: "old_review", conversation_id: "review_chat", binding: { message_event_id: message.event_id, message_sequence: message.sequence, message_digest: "a".repeat(64), state_revision: state.revision, work_digest: "a".repeat(64), scope_digest: "a".repeat(64), review_digest: "a".repeat(64), policy_digest: "a".repeat(64), model_digest: "a".repeat(64), phase: "awaiting_review" } });
+ const compaction = await append({ type: "context.compaction.request", continuation_id: "old_review", conversation_id: "review_chat", through_sequence: message.sequence, history_digest: "b".repeat(64), source_count: 1 });
+ await append({ type: "context.compaction.failure", continuation_id: "old_review", conversation_id: "review_chat", request_event_id: compaction.event_id, unknown: true, reason: "request_failed" });
+ expect((await service.get({ schema_version: 1, task_session_id: id })).creation!.recoverable_status.code).toBe("model_result_unknown");
+ const result = await service.creationNewIntent({ ...request, expected_revision: state.revision, document_revision: state.document.revision, expected_metadata_revision: (await f.metadata.get(id))!.revision });
+ expect(result.creation_budget?.max_calls).toBe(3);
+ expect(await f.entry.initializations.get(id)).toEqual(original);
+ expect((await f.entry.journal.page(id)).items.filter(event => event.payload.type === "context.compaction.request")).toHaveLength(1);
+ const grant = (await new FileCreationIntentStore(f.entry.dependencies.root).get(request.operation_id))!;
+ expect((await f.entry.journal.page(id)).items.some(event => event.payload.type === "control.notice" && event.payload.text.includes(grant.identity_digest))).toBe(true);
+});

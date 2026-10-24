@@ -70,15 +70,18 @@ const taskAgentExecutionModelsV2Schema = z.object(
     taskAgentExactModelSelectionSchema.nullable().optional(),
   ])) as Record<(typeof executionCapabilities)[number], z.ZodOptional<z.ZodNullable<typeof taskAgentExactModelSelectionSchema>>>,
 ).strict();
+const taskReasoningModeSchema = z.enum(["auto", "fast", "deep"]);
 const taskAgentModelOverridesSchema = z.discriminatedUnion("schema_version", [
   z.object({
     execution: taskAgentExecutionModelsV1Schema.optional(),
     planning: taskAgentExactModelSelectionSchema.optional(),
+    reasoning_mode: taskReasoningModeSchema.optional(),
     schema_version: z.literal(1),
   }).strict(),
   z.object({
     execution: taskAgentExecutionModelsV2Schema.optional(),
     planning: taskAgentExactModelSelectionSchema.nullable().optional(),
+    reasoning_mode: taskReasoningModeSchema.optional(),
     schema_version: z.literal(2),
   }).strict(),
 ]);

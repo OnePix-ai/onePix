@@ -1,4 +1,4 @@
-import { creationJournalEventSchema, creationJournalHeadSchema } from "@onepix/agent-contracts";
+import { creationJournalEventSchema, creationJournalHeadSchema, reduceCreationJournal } from "@onepix/agent-contracts";
 import { creationStateSchema, type CreationStateV2 } from "@onepix/application";
 import { artifactRefSchema } from "@onepix/domain";
 import { describe, expect, it } from "vitest";
@@ -503,4 +503,21 @@ it('projects an unresolved compaction reservation as an unknown model result rat
  const current=state();current.session.phase='working';delete current.session.pending_review;
  const head=creationJournalHeadSchema.parse({schema_version:2,task_session_id:taskSessionId,event_count:3,revision:3,continuation:{continuation_id:'context_run',status:'active',model_call_limit:2,model_calls:1,tool_call_limit:2,tool_calls:0,active_compaction:{event_id:'pending_summary',through_sequence:0,history_digest:'a'.repeat(64),source_count:1,document_revision:4,stage:'script'}}});
  expect(projectCreationCurrentWork(current,{journal_head:head}).recoverable_status.code).toBe('model_result_unknown');
+});
+
+it.each([true, false])("projects durable unknown compaction=%s after its active cursor has settled", unknown => {
+ const current=state();current.session.phase="working";delete current.session.pending_review;
+ let head: ReturnType<typeof reduceCreationJournal> | undefined;
+ const add=(payload:unknown)=>{head=reduceCreationJournal(head,event(head?.event_count??0,payload));};
+ add({type:"continuation.start",continuation_id:"context_run",model_call_limit:10,tool_call_limit:10});
+ add({type:"context.compaction.request",continuation_id:"context_run",through_sequence:0,history_digest:"a".repeat(64),source_count:1});
+ add({type:"context.compaction.failure",continuation_id:"context_run",request_event_id:"event:1",unknown,reason:"request_failed"});
+ add({type:"continuation.yield",continuation_id:"context_run",reason:unknown?"context_compaction_unknown":"context_compaction_failed"});
+ const durable=creationJournalHeadSchema.parse(JSON.parse(JSON.stringify(head)));
+ expect(durable.continuation!.active_compaction).toBeUndefined();
+ expect(projectCreationCurrentWork(current,{journal_head:durable}).recoverable_status.code).toBe(unknown?"model_result_unknown":"ready_to_continue");
+ add({type:"control.notice",text:"Continue"});
+ expect(projectCreationCurrentWork(current,{journal_head:head!}).recoverable_status.code).toBe(unknown?"model_result_unknown":"ready_to_continue");
+ add({type:"continuation.start",continuation_id:"new_authorized_intent",model_call_limit:10,tool_call_limit:10});
+ expect(projectCreationCurrentWork(current,{journal_head:head!}).recoverable_status.code).toBe("working");
 });

@@ -2105,3 +2105,88 @@ describe("ProviderSettings aliased profiles", () => {
       .toContain("provider-settings--responsive");
   });
 });
+
+describe("Advanced provider model edits", () => {
+  it("saves renamed model capabilities under the edited model ID", async () => {
+    const fixture = harness([{ ...PROFILES[0]!, credential_configured: true }]);
+    render(<ProviderSettings api={fixture.api} onWorkflowCatalogChanged={vi.fn()} />);
+    await userEvent.click(await screen.findByRole("button", { name: "OpenAI-compatible Text" }));
+    await userEvent.click(screen.getByText("Advanced model capabilities"));
+    fireEvent.change(screen.getByLabelText("Model ID"), { target: { value: "renamed-model" } });
+    fireEvent.change(screen.getByLabelText("Context window (tokens)"), { target: { value: "65536" } });
+    await userEvent.click(screen.getByRole("button", { name: "Save Provider" }));
+    await waitFor(() => expect(fixture.update).toHaveBeenCalledOnce());
+    expect(fixture.update.mock.calls[0]![0]).toMatchObject({ model_ids: ["renamed-model"], model_settings: [{ model_id: "renamed-model", context_window_tokens: 65536 }] });
+  });
+
+  it("retains unsaved capabilities after a provider enablement change", async () => {
+    const configured = { ...PROFILES[0]!, credential_configured: true };
+    const fixture = harness([configured]);
+    render(<ProviderSettings api={fixture.api} onWorkflowCatalogChanged={vi.fn()} />);
+    await userEvent.click(await screen.findByRole("button", { name: "OpenAI-compatible Text" }));
+    await userEvent.click(screen.getByText("Advanced model capabilities"));
+    fireEvent.change(screen.getByLabelText("Context window (tokens)"), { target: { value: "65536" } });
+    await userEvent.click(screen.getByRole("button", { name: "Enable OpenAI-compatible Text" }));
+    await waitFor(() => expect(fixture.update).toHaveBeenCalledOnce());
+    expect(screen.getByLabelText("Context window (tokens)")).toHaveProperty("value", "65536");
+    await userEvent.click(screen.getByRole("button", { name: "Save Provider" }));
+    await waitFor(() => expect(fixture.update).toHaveBeenCalledTimes(2));
+    expect(fixture.update.mock.calls[1]![0].model_settings).toEqual([{ model_id: configured.models[0]!.model_id, context_window_tokens: 65536, reasoning_capability: null }]);
+  });
+
+  it("saves only edited capabilities in a refreshed catalog with over 64 text models", async () => {
+    const base = { ...PROFILES[0]!, credential_configured: true };
+    const configured = { ...base, models: Array.from({ length: 65 }, (_, index) => ({ ...base.models[0]!, model_id: `catalog-model-${index}` })) };
+    const template = { ...PROVIDER_TEMPLATES[0]!, model_catalog: { mode: "refreshable" as const, max_models: 10_000 as const } };
+    const fixture = harness([configured], [template]);
+    render(<ProviderSettings api={fixture.api} onWorkflowCatalogChanged={vi.fn()} />);
+    await userEvent.click(await screen.findByRole("button", { name: "OpenAI-compatible Text" }));
+    await userEvent.click(screen.getByText("Advanced model capabilities"));
+    fireEvent.change(within(screen.getByRole("group", { name: "catalog-model-64" })).getByLabelText("Context window (tokens)"), { target: { value: "65536" } });
+    await userEvent.click(screen.getByRole("button", { name: "Save Provider" }));
+    await waitFor(() => expect(fixture.update).toHaveBeenCalledOnce());
+    expect(fixture.update.mock.calls[0]![0].model_settings).toEqual([{ model_id: "catalog-model-64", context_window_tokens: 65536, reasoning_capability: null }]);
+  });
+});
+
+it("excludes retired capability drafts after refreshing model identities", async () => {
+  const configured = { ...PROFILES[0]!, credential_configured: true, enabled: true };
+  const template = { ...PROVIDER_TEMPLATES[0]!, model_catalog: { mode: "refreshable" as const, max_models: 10_000 as const } };
+  const fixture = harness([configured], [template]);
+  const replacement = { ...configured.models[0]!, model_id: "replacement-model" };
+  fixture.refreshModels.mockResolvedValueOnce({ models: [replacement], profile_id: configured.profile_id, stale: false });
+  render(<ProviderSettings api={fixture.api} onWorkflowCatalogChanged={vi.fn()} />);
+  await userEvent.click(await screen.findByRole("button", { name: "OpenAI-compatible Text" }));
+  await userEvent.click(screen.getByText("Advanced model capabilities"));
+  fireEvent.change(screen.getByLabelText("Context window (tokens)"), { target: { value: "65536" } });
+  await userEvent.click(screen.getByRole("button", { name: "Refresh models" }));
+  await screen.findByText("Models refreshed");
+  await userEvent.click(screen.getByRole("button", { name: "Save Provider" }));
+  await waitFor(() => expect(fixture.update).toHaveBeenCalledOnce());
+  expect(fixture.update.mock.calls[0]![0].model_settings?.some(value => value.model_id === configured.models[0]!.model_id)).not.toBe(true);
+});
+
+it("merges retained capability drafts with newly refreshed model fields", async () => {
+ const base = { ...PROFILES[0]!, credential_configured: true, enabled: true };
+ const retained = { ...base.models[0]!, model_id: "retained-model" };
+ const removed = { ...base.models[0]!, model_id: "removed-model" };
+ const replacement = { ...base.models[0]!, model_id: "replacement-model" };
+ const fixture = harness([{ ...base, models: [retained, removed] }], [{ ...PROVIDER_TEMPLATES[0]!, model_catalog: { mode: "refreshable", max_models: 10_000 } }]);
+ fixture.refreshModels.mockResolvedValueOnce({ models: [retained, replacement], profile_id: base.profile_id, stale: false });
+ render(<ProviderSettings api={fixture.api} onWorkflowCatalogChanged={vi.fn()} />);
+ await userEvent.click(await screen.findByRole("button", { name: "OpenAI-compatible Text" }));
+ await userEvent.click(screen.getByText("Advanced model capabilities"));
+ fireEvent.change(within(screen.getByRole("group", { name: "retained-model" })).getByLabelText("Context window (tokens)"), { target: { value: "65536" } });
+ fireEvent.change(within(screen.getByRole("group", { name: "removed-model" })).getByLabelText("Context window (tokens)"), { target: { value: "32768" } });
+ await userEvent.click(screen.getByRole("button", { name: "Refresh models" }));
+ await screen.findByText("Models refreshed");
+ expect(screen.queryByRole("group", { name: "removed-model" })).toBeNull();
+ expect(within(screen.getByRole("group", { name: "retained-model" })).getByLabelText("Context window (tokens)")).toHaveProperty("value", "65536");
+ fireEvent.change(within(screen.getByRole("group", { name: "replacement-model" })).getByLabelText("Context window (tokens)"), { target: { value: "131072" } });
+ await userEvent.click(screen.getByRole("button", { name: "Save Provider" }));
+ await waitFor(() => expect(fixture.update).toHaveBeenCalledOnce());
+ expect(fixture.update.mock.calls[0]![0].model_settings).toEqual([
+  { model_id: "retained-model", context_window_tokens: 65536, reasoning_capability: null },
+  { model_id: "replacement-model", context_window_tokens: 131072, reasoning_capability: null },
+ ]);
+});

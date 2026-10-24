@@ -1,3 +1,4 @@
+import { projectCreationCurrentWork } from "../src/creation-view.js";
 import { requireVideoCreationDocument } from "@onepix/domain";
 import { createHash } from "node:crypto";
 import { canonicalCreationValue } from "@onepix/application";
@@ -884,6 +885,7 @@ it('does not replay an uncertain compaction request after restart or submit a cr
   expect(await restarted.run({task_session_id:id,continuation_id:'run_1',model_call_limit:10,tool_call_limit:10,signal:new AbortController().signal})).toMatchObject({status:'blocked',reason:'context_compaction_unknown'});
   expect(summaries).toBe(1);expect(s.turns).toHaveLength(0);
   expect((await journal.readHead(id))!.continuation!.model_calls).toBe(1);
+  expect(projectCreationCurrentWork((await s.sessions.get(id))!, { journal_head: (await journal.readHead(id))! })).toMatchObject({ recoverable_status: { code: "model_result_unknown" } });
 });
 
 it('rejects a compaction completed across a correction arriving during time settlement',async()=>{

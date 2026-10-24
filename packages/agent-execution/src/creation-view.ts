@@ -107,6 +107,7 @@ function recoverableStatus(
   if (head?.continuation?.active_request?.status === "unknown" ||
       head?.continuation?.phase_feedback?.status === "unknown" ||
       head?.continuation?.active_compaction ||
+      head?.continuation?.unknown_compaction ||
       head?.continuation?.conversation?.active_compaction ||
       head?.continuation?.conversation?.active_request?.status === "unknown") {
     return { code: "model_result_unknown", label: "Model result unknown" };

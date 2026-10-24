@@ -19,6 +19,12 @@ export async function readRelevantKnowledge(input: {
   const reader = new CreationResourceSourceReader({ toolkit: host.toolkit, bytesDigest: host.bytesDigest });
   const normalizedQuery = input.query.normalize("NFKC").toLocaleLowerCase("und");
   const terms = new Set(tokenizeRetrievalText(normalizedQuery));
+  const scoreText = (text: string) => {
+    const normalized = text.normalize("NFKC").toLocaleLowerCase("und");
+    const matches = new Set(tokenizeRetrievalText(normalized).filter(term => terms.has(term)));
+    const phrase = normalized.includes(normalizedQuery);
+    return { matches, phrase, score: matches.size + Number(phrase) };
+  };
   const refs: ResourceRevisionRef[] = [];
   const root = unwrapResource(await host.knowledge.readRevision(access, ref));
   if (!root || !sameResourceRevision(root.metadata.ref, ref)) throw Error("creation_resource_context_changed");
@@ -61,13 +67,32 @@ export async function readRelevantKnowledge(input: {
     if (!sameResourceRevision(documentRef, ref)) metadata.push(unwrapResource(await reader.read(access, { ref: documentRef, source: { kind: "body" }, offset: 0, limit: 8192 })));
     for (const sectionId of sections) {
       let offset = 0;
+      let previous: CreationAppliedResourceV1 | undefined;
       for (;;) {
         signal.throwIfAborted();
         const page = unwrapResource(await reader.read(access, { ref: documentRef, source: { kind: "knowledge_section", section_id: sectionId }, offset, limit: 8192 }));
-        const normalized = page.text.normalize("NFKC").toLocaleLowerCase("und");
-        const matches = new Set(tokenizeRetrievalText(normalized).filter(term => terms.has(term)));
-        const score = matches.size + (normalized.includes(normalizedQuery) ? 1 : 0);
-        if (score) ranked.push({ page, score, key: canonicalCreationValue([documentRef, sectionId, offset]) });
+        const current = scoreText(page.text);
+        let joined = false;
+        if (previous) {
+          const before = scoreText(previous.text);
+          const together = scoreText(previous.text + page.text);
+          const crossesBoundary = [...together.matches].some(term => !before.matches.has(term) && !current.matches.has(term)) || together.phrase && !before.phrase && !current.phrase;
+          if (crossesBoundary) {
+            // Re-read one exact source range rather than inventing a concatenated
+            // page/proof. Two ordinary pages fit the existing 32 KiB read contract.
+            const limit = new TextEncoder().encode(previous.text + page.text).byteLength;
+            const bridge = unwrapResource(await reader.read(access, { ref: documentRef, source: { kind: "knowledge_section", section_id: sectionId }, offset: previous.offset, limit }));
+            await check();
+            if (bridge.text !== previous.text + page.text || bridge.total_bytes !== page.total_bytes || previous.total_bytes !== page.total_bytes) throw Error("creation_resource_context_changed");
+            const priorKey = canonicalCreationValue([documentRef, sectionId, previous.offset]);
+            const prior = ranked.findIndex(item => item.key === priorKey);
+            if (prior >= 0) ranked.splice(prior, 1);
+            ranked.push({ page: bridge, score: together.score, key: priorKey });
+            joined = true;
+          }
+        }
+        if (!joined && current.score) ranked.push({ page, score: current.score, key: canonicalCreationValue([documentRef, sectionId, offset]) });
+        previous = page;
         if (page.next_offset === undefined) break;
         offset = page.next_offset;
       }

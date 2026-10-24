@@ -675,9 +675,11 @@ export const agentKnowledgeQueryReportSchema = z.object({
   schema_version: z.literal(1),
   query_digest: sha256Schema,
   query_truncated: z.boolean(),
+  /** Exact document choices queried without enumerating the catalog. */
+  direct_documents: z.number().int().min(0).max(32).optional(),
   catalog: z.object({
-    pages: z.number().int().min(0).max(16),
-    scanned: z.number().int().min(0).max(256),
+    pages: z.number().int().min(0).max(Number.MAX_SAFE_INTEGER),
+    scanned: z.number().int().min(0).max(Number.MAX_SAFE_INTEGER),
     total: z.number().int().min(0).max(Number.MAX_SAFE_INTEGER),
     complete: z.boolean(),
     next_cursor: resourceCatalogCursorSchema.optional(),
@@ -687,7 +689,7 @@ export const agentKnowledgeQueryReportSchema = z.object({
     indexed: z.number().int().min(0).max(128),
     searched: z.number().int().min(0).max(128),
     queried: z.number().int().min(0).max(128),
-    ineligible: z.number().int().min(0).max(256),
+    ineligible: z.number().int().min(0).max(Number.MAX_SAFE_INTEGER),
     unindexed: z.number().int().min(0).max(128),
   }).strict(),
   supplied_count: z.number().int().min(0).max(16),
@@ -699,9 +701,9 @@ export const agentKnowledgeQueryReportSchema = z.object({
   if (catalog.scanned > catalog.total || catalog.complete !== (catalog.scanned === catalog.total) ||
       (catalog.complete && catalog.next_cursor !== undefined) ||
       (!catalog.complete && (!catalog.next_cursor || catalog.next_cursor.offset !== catalog.scanned)) ||
-      report.documents.queried > catalog.scanned ||
+      report.documents.queried > catalog.scanned + (report.direct_documents ?? 0) ||
       report.documents.eligible !== report.documents.queried ||
-      report.documents.eligible + report.documents.ineligible !== catalog.scanned ||
+      report.documents.eligible + report.documents.ineligible !== catalog.scanned + (report.direct_documents ?? 0) ||
       report.documents.indexed !== report.documents.queried - report.documents.unindexed ||
       report.documents.searched !== report.documents.indexed ||
       report.remaining_hits_lower_bound !== (!catalog.complete || report.documents.unindexed > 0) ||

@@ -146,6 +146,7 @@ export function ProviderProfileCard({
   const [alias, setAlias] = useState(profile.alias);
   const [modelSettings, setModelSettings] = useState<readonly ModelTextSettings[]>(() => profile.models.filter(model => model.capabilities.includes("text")).map(model => ({ model_id: model.model_id, context_window_tokens: model.context_window_tokens ?? null, reasoning_capability: model.reasoning_capability ?? null })));
   const [modelSettingsDirty, setModelSettingsDirty] = useState(false);
+  const modelSettingsRevisions = useRef(new Map<string, number>());
   const [values, setValues] = useState<ProviderFieldValues>(() =>
     template === undefined ? {} : providerProfileFieldValues(template, profile)
   );
@@ -191,7 +192,18 @@ export function ProviderProfileCard({
       ]),
     ));
     setCredentialConfigured(profile.credential_configured);
-    if (!modelSettingsDirty) setModelSettings(profile.models.filter(model => model.capabilities.includes("text")).map(model => ({ model_id: model.model_id, context_window_tokens: model.context_window_tokens ?? null, reasoning_capability: model.reasoning_capability ?? null })));
+    const incomingModels = profile.models.filter(model => model.capabilities.includes("text")).map(model => ({ model_id: model.model_id, context_window_tokens: model.context_window_tokens ?? null, reasoning_capability: model.reasoning_capability ?? null }));
+    const incomingIds = new Set(incomingModels.map(model => model.model_id));
+    // A refreshed identity is a different model. Retain drafts only for exact
+    // surviving IDs, and expose newly discovered models with their own defaults.
+    for (const modelId of modelSettingsRevisions.current.keys()) {
+      if (!incomingIds.has(modelId)) modelSettingsRevisions.current.delete(modelId);
+    }
+    setModelSettings(current => {
+      const drafts = new Map(current.map(model => [model.model_id, model]));
+      return incomingModels.map(model => modelSettingsRevisions.current.has(model.model_id) ? drafts.get(model.model_id) ?? model : model);
+    });
+    setModelSettingsDirty(modelSettingsRevisions.current.size > 0);
   }, [profile, template, modelSettingsDirty]);
 
   const busy = operation !== undefined;
@@ -297,6 +309,7 @@ export function ProviderProfileCard({
     const capturedAliasRevision = aliasRevision.current;
     const capturedDirtyFields = new Set(dirtyFields.current);
     const capturedFieldRevisions = new Map(fieldRevisions.current);
+    const capturedModelSettingsRevisions = new Map(modelSettingsRevisions.current);
     await run("save", "providers.saving", async (token) => {
       try {
         const credential = credentialForSave(profile, capturedAccessKey, capturedSecret);
@@ -320,7 +333,14 @@ export function ProviderProfileCard({
               values,
               profile.profile_id,
             );
-        const committed = await api.providers.update({ ...updateCommand, ...(modelSettingsDirty ? { model_settings: [...modelSettings] } : {}) });
+        const modelSlots = new Map(profile.models.map((model, index) => [model.model_id, index]));
+        const settings = modelSettings.filter(value => capturedModelSettingsRevisions.has(value.model_id) && modelSlots.has(value.model_id)).map(value => {
+          // Editable model IDs name the replacement model at the same template slot.
+          // Refreshed catalogs omit model_ids and retain exact descriptor identities.
+          const slot = modelSlots.get(value.model_id)!;
+          return { ...value, model_id: updateCommand.model_ids?.[slot] ?? value.model_id };
+        });
+        const committed = await api.providers.update({ ...updateCommand, ...(settings.length ? { model_settings: settings } : {}) });
         if (mounted.current && isOperationCurrent(token)) {
           if (aliasRevision.current === capturedAliasRevision) {
             aliasDirty.current = false;
@@ -345,7 +365,10 @@ export function ProviderProfileCard({
               dirtyFields.current.delete(name);
             }
           }
-          setModelSettingsDirty(false);
+          for (const [modelId, revision] of capturedModelSettingsRevisions) {
+            if (modelSettingsRevisions.current.get(modelId) === revision) modelSettingsRevisions.current.delete(modelId);
+          }
+          setModelSettingsDirty(modelSettingsRevisions.current.size > 0);
           onChanged(committed, token);
           setCredentialConfigured(committed.credential_configured);
           setStatus({ kind: "success", message: "providers.saved" });
@@ -415,7 +438,6 @@ export function ProviderProfileCard({
           profile_id: profile.profile_id,
         });
         if (mounted.current && isOperationCurrent(token)) {
-          setModelSettingsDirty(false);
           onChanged(committed, token);
           setStatus({
             kind: "success",
@@ -660,7 +682,14 @@ export function ProviderProfileCard({
                 template={profileEditorTemplate}
                 values={values}
               />
-              <ModelCapabilityFields values={modelSettings} disabled={busy} onChange={values => { setModelSettings(values); setModelSettingsDirty(true); }} /></>
+              <ModelCapabilityFields values={modelSettings} disabled={busy} onChange={values => {
+                for (const value of values) {
+                  const previous = modelSettings.find(entry => entry.model_id === value.model_id);
+                  if (JSON.stringify(value) !== JSON.stringify(previous)) modelSettingsRevisions.current.set(value.model_id, (modelSettingsRevisions.current.get(value.model_id) ?? 0) + 1);
+                }
+                setModelSettings(values);
+                setModelSettingsDirty(modelSettingsRevisions.current.size > 0);
+              }} /></>
             )}
             {hasEditable(template, "model-id", "model_id") && !modelRefreshSupported ? (
               null

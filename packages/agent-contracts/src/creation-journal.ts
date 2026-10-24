@@ -117,6 +117,7 @@ const conversationCursor = z.object({
   active_action:z.object({event_id:id,operation_id:id,decision_event_id:id,...eventBinding}).strict().optional(),
 }).strict();
 export const creationContinuationSchema = z.object({
+  unknown_compaction:z.object({event_id:id,through_sequence:integer,history_digest:z.string().regex(/^[a-f0-9]{64}$/u),source_count:integer.min(1),...eventBinding}).strict().optional(),
   active_compaction:z.object({event_id:id,through_sequence:integer,history_digest:z.string().regex(/^[a-f0-9]{64}$/u),source_count:integer.min(1),...eventBinding}).strict().optional(),
   conversation:conversationCursor.optional(),
   execution_time:z.object({policy:creationExecutionTimePolicySchema,charged_ms:integer,reservations:z.array(z.object({call_event_id:id,kind:z.enum(["model","tool"]),reserved_ms:integer.min(1),reserved_at:z.string().datetime(),elapsed_ms:integer.optional(),retained:z.literal(true).optional()}).strict())}).strict().optional(),
@@ -266,7 +267,17 @@ export function reduceCreationJournal(previous: CreationJournalHeadV2 | undefine
       case "context.compaction.failure": {
         requireTransition(lane.active_compaction?.event_id===p.request_event_id);
         const reservation=c.execution_time?.reservations.find(item=>item.call_event_id===p.request_event_id);if(p.unknown&&reservation)reservation.retained=true;
-        delete lane.active_compaction;break;
+        // Settling the active cursor is not proof of a received model result.
+        // Keep the original source-bound uncertainty until a fresh continuation.
+        if(p.unknown)c.unknown_compaction=lane.active_compaction;
+        delete lane.active_compaction;
+        if(p.unknown&&nested){
+          // Compaction requires an idle nested lane. Retire this failed read-only
+          // conversation without inventing a reply or releasing outer actions.
+          c.consumed_conversations.push(c.conversation!.binding.message_event_id);
+          delete c.conversation;
+        }
+        break;
       }
       case "model.request":
         requireTransition(idle && (!c.conversation || nested) && (c.model_call_limit === null || c.model_calls < c.model_call_limit));
