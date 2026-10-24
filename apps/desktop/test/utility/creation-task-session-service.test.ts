@@ -566,6 +566,32 @@ it("reads task quality while the same local session has a live generation owner"
  finally{finish.resolve();await live;await owner.settle();}
 });
 
+it("reads a completed manual task assessment inside its original native output lifetime", async () => {
+ const {f,id,owner,service}=await nativeQualityReadFixture();
+ const {NativeProductionAssessments}=await import("../../../../packages/node-engine/src/internal/utility/short-drama/assessments.js");
+ const {videoCreationQualityReportSchema}=await import("@onepix/domain");
+ const {compositionDigest}=await import("../../src/utility/media/creation-composition-authority.js");
+ const state=(await f.entry.sessions.get(id))!,publication=state.current_quality!;
+ const report=videoCreationQualityReportSchema.parse({schema_version:2,subject:"video",id:publication.report_id,task_session_id:id,
+  stage:"final",policy_version:"quality-v2",created_at:f.now,
+  work:{id:state.document.id,revision:state.document.revision,digest:compositionDigest(state.document),render_input_digest:"c".repeat(64)},
+  origin:{operation_id:"old_generation",admission_digest:"d".repeat(64),receipt:{schema_version:1,id:`res_${"r".repeat(26)}`,task_id:publication.output.task_id,digest:"e".repeat(64)}},
+  artifacts:[publication.output],findings:[{id:"visual_unobserved",category:"visual-content",source:"hard-check",status:"not-covered",targets:[{kind:"work",id:state.document.id}],evidence:[],coverage:{kind:"unavailable",reason:"No sampled model observation"},uncertainty:"unknown",explanation:"Visual content has not been assessed",remedies:[]}]});
+ state.current_quality={...publication,report_digest:compositionDigest(report)};state.quality_reports=[state.current_quality];
+ state.session.phase="completed";state.session.current_stage="final";
+ state.operations[0]!.status="succeeded";state.operations[0]!.outcome={status:"succeeded",artifacts:[publication.output]};
+ expect(await f.entry.sessions.store.save({...state,revision:state.revision+1},state.revision)).toBe(true);
+ const read=f.dependencies.quality!.current;
+ f.dependencies.quality!.current=async(task,signal)=>{await read(task,signal);return {status:"current",report,publication:state.current_quality!};};
+ f.dependencies.assessments=new NativeProductionAssessments({entry:()=>service.dependencies.entry});
+ try {
+  const detail=await service.get({schema_version:1,task_session_id:id});
+  expect(detail).toMatchObject({kind:"manual",phase:"idle",last_outcome:"completed",creation_assessment:{current:true,assessment:{subject:{kind:"video",output:publication.output},human:{status:"not-assessed"}}}});
+  expect(f.starts).toEqual([]);
+  expect(()=>owner.admission()).toThrow("execution_owner_unavailable");
+ } finally {await owner.settle();}
+});
+
 it("keeps task quality reads fail closed when the original publication is unavailable",async()=>{
  const {f,id,owner,service}=await nativeQualityReadFixture();
  f.dependencies.quality!.current=async()=>{throw Error("original_publication_missing");};

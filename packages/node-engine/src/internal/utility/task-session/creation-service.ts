@@ -1027,16 +1027,13 @@ export class CreationTaskSessionService {
   async get(raw: ipc.TaskSessionGetRequestV1, signal?: AbortSignal): Promise<ipc.TaskSessionDetailViewV1> {
     return this.readDetail(raw, signal, "read");
   }
-  private async readCurrentQuality(id: TaskSessionId, taskId: TaskId, signal: AbortSignal) {
-    const quality = this.dependencies.entry.dependencies.quality;
-    if (!quality) return undefined;
-    const read = (active: AbortSignal) => quality.current(id, active);
+  private async readCurrentOutput<T>(id: TaskSessionId, taskId: TaskId | undefined, signal: AbortSignal, read: (active: AbortSignal) => Promise<T>): Promise<T> {
     const ownership = this.dependencies.ownership;
-    // A list refresh has no producer lifetime. Retain the exact session and
-    // output task while authenticating its saved publication, including reads
-    // during an existing local generation. All original proof checks still run.
+    // A list refresh has no producer lifetime. Quality and assessment readers
+    // both authenticate the saved publication, so each retains its exact session
+    // and output task, including reads during an existing local generation.
     return ownership
-      ? ownership.withSessionControl(id, signal, active => ownership.withTaskControl(taskId, active, read))
+      ? ownership.withSessionControl(id, signal, active => taskId ? ownership.withTaskControl(taskId, active, read) : read(active))
       : read(signal);
   }
   private async readDetail(raw: ipc.TaskSessionGetRequestV1, signal: AbortSignal | undefined, mode: "read" | "publish" | "snapshot"): Promise<ipc.TaskSessionDetailViewV1> {
@@ -1073,7 +1070,8 @@ export class CreationTaskSessionService {
     // A terminal status remains readable when a prior live-only phase preview
     // cannot be offered. Explicit preview requests above still authenticate it.
     const unavailableQuality=unavailablePhase&&state?.current_quality?.output.task_id===phaseProof?.task_id;
-    const verifiedQuality=state?.current_quality&&!unavailableQuality?await this.readCurrentQuality(request.task_session_id,state.current_quality.output.task_id,signal??new AbortController().signal):undefined;
+    const quality=this.dependencies.entry.dependencies.quality,assessments=this.dependencies.entry.dependencies.assessments;
+    const verifiedQuality=state?.current_quality&&!unavailableQuality&&quality?await this.readCurrentOutput(request.task_session_id,state.current_quality.output.task_id,signal??new AbortController().signal,active=>quality.current(request.task_session_id,active)):undefined;
     const phasePreview=state?.production_phase?.preview;
     const verifiedPhasePreview=!unavailablePhase&&state&&phasePreview&&await this.dependencies.entry.dependencies.phasePreview?.(request.task_session_id,state.document.revision,phasePreview,signal??new AbortController().signal)?phasePreview:undefined;
     const events = await this.events(request.task_session_id);
@@ -1187,7 +1185,7 @@ export class CreationTaskSessionService {
       ...(state ? {
         creation_document: state.document,
         ...(this.dependencies.entry.dependencies.seriesAssessments?{creation_series_assessment:await this.dependencies.entry.dependencies.seriesAssessments.current(request.task_session_id,signal??new AbortController().signal)}:{}),
-        ...(!unavailableQuality&&this.dependencies.entry.dependencies.assessments?{creation_assessment:await this.dependencies.entry.dependencies.assessments.current(request.task_session_id,signal??new AbortController().signal)}:{}),
+        ...(!unavailableQuality&&assessments?{creation_assessment:await this.readCurrentOutput(request.task_session_id,state.current_quality?.output.task_id,signal??new AbortController().signal,active=>assessments.current(request.task_session_id,active))}:{}),
         ...(this.dependencies.entry.dependencies.productionView?{creation_production:await this.dependencies.entry.dependencies.productionView.read(request.task_session_id,signal??new AbortController().signal)}:{}),
         creation: projectCreationCurrentWork(state, {
           ...(verifiedQuality?{verified_quality:verifiedQuality}:{}),

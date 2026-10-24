@@ -161,3 +161,44 @@ it.each(["normal", "cancelled", "authority changed"])("persists a completed down
   const saved=await store.get(owner.grant_id);expect(saved?.usage).toMatchObject({operations:1,network_requests:1,bytes:bytes.length});expect(saved?.operations[0]?.status).toBe("failed");
  }finally{browser.dispose();}
 });
+
+it("persists a confirmed closed browser-open failure instead of leaving the action unknown", async () => {
+ const f = await fixture();
+ const { CreatorResearchAuthority } = await import("../../src/main/creator-research-authority.js");
+ const { CreatorResearchHost, ClosedResearchOpenError } = await import("../../src/main/creator-research-host.js");
+ const { FileCreationResearchStore } = await import("@onepix/persistence");
+ const clock = { now: () => new Date("2026-09-27T00:00:00Z") }, store = new FileCreationResearchStore(f.root, clock);
+ let calls = 0;
+ const host = new CreatorResearchHost({ authority: new CreatorResearchAuthority(f.root), store, clock, search: { pinConnectors: async () => [], searchPinned: async () => { throw Error("not search"); } }, browser: { perform: async context => { context.markDispatched(); calls++; throw new ClosedResearchOpenError(); } } });
+ const result = await host.execute(f.request, new AbortController().signal);
+ expect(result).toEqual({ status: "failed", output: { reason: "research_browser_open_failed" } });
+ expect(await host.lookup(f.request)).toEqual(result);
+ expect(await host.execute(f.request, new AbortController().signal)).toEqual(result);
+ expect(calls).toBe(1);
+});
+
+it.each(["browser.open", "browser.download"])("recovers only an expired closed browser.open, preserving unknown %s effects", async tool => {
+ const observed = { page_id: `page_${"a".repeat(32)}`, snapshot_epoch: 1, viewport_epoch: 1 };
+ const f = await fixture(true, tool, tool === "browser.open" ? { schema_version: 1, url: "https://example.com/" } : { schema_version: 1, observed, element_id: "element_1" });
+ const { CreatorResearchAuthority } = await import("../../src/main/creator-research-authority.js");
+ const { CreatorResearchHost } = await import("../../src/main/creator-research-host.js");
+ const { FileCreationResearchStore } = await import("@onepix/persistence");
+ let now = Date.parse("2026-09-27T00:00:00Z"), calls = 0, closed = false;
+ const clock = { now: () => new Date(now) }, store = new FileCreationResearchStore(f.root, clock), authority = new CreatorResearchAuthority(f.root);
+ const legacy = new CreatorResearchHost({ authority, store, clock, search: { pinConnectors: async () => [], searchPinned: async () => { throw Error("not search"); } }, browser: { perform: async context => { context.markDispatched(); calls++; throw Error("old page outcome unavailable"); } } });
+ expect(await legacy.execute(f.request, new AbortController().signal)).toMatchObject({ status: "unknown" });
+ const reopened = new CreatorResearchHost({ ...legacy.options, browser: { perform: async () => { throw Error("must not repeat the original browser action"); }, originalOpenIsClosed: () => closed } });
+ expect(await reopened.lookup(f.request)).toMatchObject({ status: "unknown" });
+ now += 300001;
+ expect(await reopened.lookup(f.request)).toMatchObject({ status: "unknown" });
+ closed = true;
+ await f.append("retry-user", { type: "user.message", text: "Retry the task" });
+ const originalLedger = await store.get((await authority.resolve(f.request, "lookup")).grant_id);
+ const recovered = await reopened.lookup(f.request);
+ expect(recovered).toMatchObject({ status: tool === "browser.open" ? "failed" : "unknown" });
+ const owner = await authority.resolve(f.request, "lookup");
+ expect(await store.get(owner.grant_id)).toEqual(originalLedger);
+ expect((await store.get(owner.grant_id))!.operations[0]!.status).toBe("reserved");
+ expect(await reopened.lookup(f.request)).toEqual(recovered);
+ expect(calls).toBe(1);
+});

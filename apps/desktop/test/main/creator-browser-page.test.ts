@@ -44,3 +44,29 @@ it("retains committed screenshots after observation loss, rejects the old epoch,
  await expect(browser.perform(context("browser.click",{schema_version:1,observed:first.observed,target:{kind:"element",element_id:"element_1"}}))).rejects.toThrow("stale_observation");expect(actions).toBe(0);
  const refreshed=await browser.perform(context("browser.read",{schema_version:1,observed:first.observed})) as any;expect(refreshed.observed.snapshot_epoch).toBeGreaterThan(first.observed.snapshot_epoch);expect(commits).toBe(1);browser.dispose();
 });
+
+it("reports a failed and closed opening as terminal read failure while retaining pending open ownership", async () => {
+ const { CreatorResearchBrowser } = await import("../../src/main/creator-research-browser.js");
+ let rejectLoad!: (reason: Error) => void;
+ const started = new Promise<never>((_resolve, reject) => { rejectLoad = reject; });
+ const close = vi.fn();
+ const browser = new CreatorResearchBrowser({ clock: { now: () => new Date() }, ids: { nextPageId: () => `page_${"e".repeat(32)}`, nextPartitionId: () => "onepix-research-failed-open" }, resolver: { resolve: async () => [{ address: "93.184.216.34", family: 4 }] }, commit: async () => { throw Error("read must not import"); }, pages: { create: async () => ({ load: async () => started, close, extract: async () => { throw Error("not loaded"); }, awaitUserAction: async () => {} }) } });
+ const context = { owner: { request: { command: { id: "browser.open", version: "1.0.0" }, input: { schema_version: 1, url: "https://example.com/" } }, operation_id: "opening" } as any, grant_id: "grant", signal: new AbortController().signal, deadline: "2099-01-01T00:00:00Z", consume: async () => {}, revalidate: async () => {}, markDispatched() {} };
+ const result = browser.perform(context);
+ await vi.waitFor(() => expect(browser.originalOpenIsClosed?.("grant", "opening")).toBe(false));
+ rejectLoad(Error("page observation failed"));
+ await expect(result).rejects.toMatchObject({ name: "ClosedResearchOpenError" });
+ expect(close).toHaveBeenCalledOnce();
+ expect(browser.originalOpenIsClosed?.("grant", "opening")).toBe(true);
+ browser.dispose();
+});
+
+it("retains an opening with an unacknowledged close as unknown instead of claiming its page is gone", async () => {
+ const { CreatorResearchBrowser } = await import("../../src/main/creator-research-browser.js");
+ const close = vi.fn().mockImplementationOnce(() => { throw Error("close_not_acknowledged"); });
+ const browser = new CreatorResearchBrowser({ clock: { now: () => new Date() }, ids: { nextPageId: () => `page_${"f".repeat(32)}`, nextPartitionId: () => "onepix-research-close-unknown" }, resolver: { resolve: async () => [{ address: "93.184.216.34", family: 4 }] }, commit: async () => { throw Error("read must not import"); }, pages: { create: async () => ({ load: async () => { throw Error("load failed"); }, close, extract: async () => { throw Error("not loaded"); }, awaitUserAction: async () => {} }) } });
+ const context = { owner: { request: { command: { id: "browser.open", version: "1.0.0" }, input: { schema_version: 1, url: "https://example.com/" } }, operation_id: "opening" } as any, grant_id: "grant", signal: new AbortController().signal, deadline: "2099-01-01T00:00:00Z", consume: async () => {}, revalidate: async () => {}, markDispatched() {} };
+ await expect(browser.perform(context)).rejects.toThrow("close_not_acknowledged");
+ expect(browser.originalOpenIsClosed("grant", "opening")).toBe(false);
+ browser.dispose();
+});

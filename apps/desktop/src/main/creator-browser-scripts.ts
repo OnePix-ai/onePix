@@ -13,7 +13,7 @@ const helpers=`
  const key="__onePixResearchObservation";
  const visible=e=>!!e&&e.isConnected&&!e.disabled&&e.getAttribute("aria-hidden")!=="true"&&e.getClientRects().length>0&&getComputedStyle(e).visibility!=="hidden"&&getComputedStyle(e).display!=="none";
  const name=e=>(e.innerText||e.getAttribute("aria-label")||e.getAttribute("placeholder")||"").slice(0,160);
- const safeHref=value=>{try{const u=new URL(value,location.href);return /^https?:$/.test(u.protocol)&&!u.username&&!u.password&&!/(?:delete|remove|purchase|checkout|buy|pay|send|publish|post|upload|logout|signout|unsubscribe)/i.test(u.pathname+u.search);}catch{return false;}};
+ const safeHref=value=>{try{const u=new URL(value,location.href);return u.protocol==="https:"&&!u.username&&!u.password&&!u.hash&&(!u.port||u.port==="443")&&u.toString()===value&&value.length<=2048&&!/(?:delete|remove|purchase|checkout|buy|pay|send|publish|post|upload|logout|signout|unsubscribe)/i.test(u.pathname+u.search);}catch{return false;}};
  const searchForm=e=>{const form=e.closest("form");return !!form&&(form.getAttribute("method")||"get").toLowerCase()==="get"&&safeHref(form.action||location.href)&&(form.getAttribute("role")==="search"||!!form.querySelector('input[type="search"],input[name="q"],input[name="query"],input[name="search"]'));};
  const describe=e=>{
   const tag=e.tagName.toLowerCase(),role=e.getAttribute("role"),type=(e.getAttribute("type")||"").toLowerCase();

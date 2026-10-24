@@ -3,15 +3,19 @@ import { z } from "zod";
 import { browserObservationSchema, browserElementSchema, creatorBrowserInputs, type BrowserObservationV1, type CreatorBrowserTool } from "@onepix/research";
 import { normalizeResearchSnapshot, type BrowserResearchHostDependencies, type ResearchBrowserPage } from "./browser-research-host.js";
 import { validatePublicResearchUrl } from "./browser-research-policy.js";
-import { CommittedResearchResult, RejectedResearchDownload, type CreatorResearchBrowserContext, type CreatorResearchBrowserPort } from "./creator-research-host.js";
+import { ClosedResearchOpenError, CommittedResearchResult, RejectedResearchDownload, type CreatorResearchBrowserContext, type CreatorResearchBrowserPort } from "./creator-research-host.js";
 export interface ResearchImportSource {readonly kind:"screenshot"|"download";readonly source_url:string;readonly observed:BrowserObservationV1["observed"];readonly retrieved_at:string;readonly content_digest:string;readonly content_type:string;readonly rights:"unknown";}
 export interface CreatorResearchBrowserOptions extends BrowserResearchHostDependencies {
  readonly commit:(context:CreatorResearchBrowserContext,bytes:Uint8Array,source:ResearchImportSource)=>Promise<unknown>;
 }
-interface Page {page:ResearchBrowserPage;owner:string;epoch:number;history:string[];observation?:BrowserObservationV1;active?:CreatorResearchBrowserContext;busy:boolean;}
+interface Page {page:ResearchBrowserPage;owner:string;openingOperation:string;epoch:number;history:string[];observation?:BrowserObservationV1;active?:CreatorResearchBrowserContext;busy:boolean;}
 /** Ephemeral page state is owned by original research grant; durable results live in its receipt. */
 export class CreatorResearchBrowser implements CreatorResearchBrowserPort {
  readonly #pages=new Map<string,Page>();
+ readonly #opening=new Set<string>();
+ originalOpenIsClosed(grantId:string,operationId:string){
+  return !this.#opening.has(JSON.stringify([grantId,operationId]))&&![...this.#pages.values()].some(page=>page.owner===grantId&&page.openingOperation===operationId);
+ }
  constructor(readonly options:CreatorResearchBrowserOptions){}
  async perform(context:CreatorResearchBrowserContext):Promise<unknown>{
   await context.revalidate();
@@ -24,15 +28,17 @@ export class CreatorResearchBrowser implements CreatorResearchBrowserPort {
    await validatePublicResearchUrl(request.url,this.options.resolver);
    const id=this.options.ids.nextPageId(),partition=this.options.ids.nextPartitionId();
    if(!/^page_[a-f0-9]{32}$/u.test(id)||this.#pages.has(id)||!/^onepix-research-[a-z0-9-]+$/u.test(partition))throw Error("research_page_identity_invalid");
-   const state:Page={page:undefined as unknown as ResearchBrowserPage,owner:context.grant_id,epoch:0,history:[],active:context,busy:true};
-   state.page=await this.options.pages.create({partition,denyDownloads:true,denyPermissions:true,denyPopups:true,webPreferences:{contextIsolation:true,nodeIntegration:false,sandbox:true,webSecurity:true},acceptResponseBytes:async(bytes)=>{const active=state.active;if(!active)throw Error("research_action_inactive");await active.consume({network_requests:0,bytes});},authorizeUrl:async(url,method="GET",human=false,phase="request")=>{
+   const state:Page={page:undefined as unknown as ResearchBrowserPage,owner:context.grant_id,openingOperation:context.owner.operation_id,epoch:0,history:[],active:context,busy:true};
+   const opening=JSON.stringify([context.grant_id,context.owner.operation_id]);
+   this.#opening.add(opening);
+   try{state.page=await this.options.pages.create({partition,denyDownloads:true,denyPermissions:true,denyPopups:true,webPreferences:{contextIsolation:true,nodeIntegration:false,sandbox:true,webSecurity:true},acceptResponseBytes:async(bytes)=>{const active=state.active;if(!active)throw Error("research_action_inactive");await active.consume({network_requests:0,bytes});},authorizeUrl:async(url,method="GET",human=false,phase="request")=>{
     const active=state.active;if(!active||active.signal.aborted)return false;
     try{await validatePublicResearchUrl(url,this.options.resolver);if(!human&&!["GET","HEAD"].includes(method.toUpperCase()))return false;if(phase==="request")await active.consume({network_requests:1,bytes:0});return true;}catch{return false;}
-   }});
+   }});}catch(error){this.#opening.delete(opening);throw error;}
    this.#pages.set(id,state);
    try{context.markDispatched();await state.page.load(request.url,context.signal);return await this.#observe(id,state,context);}
-   catch(error){this.#pages.delete(id);state.page.close();throw error;}
-   finally{delete state.active;state.busy=false;}
+   catch(error){state.page.close();this.#pages.delete(id);throw new ClosedResearchOpenError(error);}
+   finally{this.#opening.delete(opening);delete state.active;state.busy=false;}
   }
   if(!("observed" in input))throw Error("research_observation_required");
   const state=this.#pages.get(input.observed.page_id);
