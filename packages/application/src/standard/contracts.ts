@@ -16,14 +16,12 @@ const textSelectionSchema = capabilitySelectionSchema.omit({
 }).strict();
 
 function boundedNonBlankText(maximum: number) {
-  return z.string().superRefine((value, context) => {
-    if (value.trim().length === 0) {
-      context.addIssue({ code: "custom", message: "Expected non-whitespace text" });
-    }
-    if ([...value].length > maximum) {
-      context.addIssue({ code: "custom", message: `Expected at most ${maximum} Unicode code points` });
-    }
-  });
+  return z.string().min(1).regex(/\S/u, "Expected non-whitespace text")
+    .superRefine((value, context) => {
+      if ([...value].length > maximum) {
+        context.addIssue({ code: "custom", message: `Expected at most ${maximum} Unicode code points` });
+      }
+    }).describe(`Non-whitespace text, at most ${maximum} Unicode code points.`);
 }
 
 const optionalResourceRefSchema = resourceRefSchema.nullable().optional();

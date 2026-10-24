@@ -20,6 +20,7 @@ import type {
 } from "@onepix/model-ports";
 import { ImmutableTemplateCatalog } from "@onepix/resources/node";
 import { describe, expect, test } from "vitest";
+import { z } from "zod";
 
 import { createAgentCreationReviewedDataset } from "../../../../packages/agent-planning/test/fixtures/agent-creation-cases.js";
 import {
@@ -85,6 +86,31 @@ const closedMissingDefaultFailure = {
 } as const;
 
 describe("Desktop Agent planning default templates", () => {
+  test.each(["generate", "fixed"] as const)(
+    "publishes the nonblank Standard %s title constraint to the planning model",
+    mode => {
+      const published = z.fromJSONSchema(desktopAgentPlanningExecutionSchemas.standard);
+      const draft = {
+        mode,
+        schema_version: 2,
+        speech: { mode: "direct", selection: EXECUTION_SELECTION },
+        text: "原创卡通小兔子在草地上蹦跳。",
+        text_selection: EXECUTION_SELECTION,
+        visual: EXECUTION_SELECTION,
+      };
+      for (const title of ["", " \n\u3000\ufeff"]) {
+        const input = { ...draft, title };
+        expect(validateDesktopAgentPlanningExecutionRequest("standard", input)).toBe(false);
+        expect(published.safeParse(input).success).toBe(false);
+      }
+      for (const input of [draft, { ...draft, title: "🐇".repeat(200) }]) {
+        expect(validateDesktopAgentPlanningExecutionRequest("standard", input)).toBe(true);
+        expect(published.safeParse(input).success).toBe(true);
+      }
+      expect(published.safeParse({ ...draft, text: " \n\u3000" }).success).toBe(false);
+    },
+  );
+
   test("resolves the exact trusted template category used by Standard execution", async () => {
     const resolveTemplateCategory =
       createDesktopAgentPlanningTemplateCategoryResolver(productionTemplateCatalog);

@@ -105,3 +105,22 @@ One resource fixture run failed native storage verification before source loadin
 User-requested visual consistency was checked with actual React components and application CSS in an isolated Electron profile, with network access blocked. At 1180px and 720px in light/dark themes, selects remain 38px high with no horizontal overflow. Existing model order is preserved; advanced fields reuse the provider form/fieldset/checkbox classes. No golden images were refreshed.
 
 Omitted by scope: full repository suites, full E2E, performance/stability/release/supply-chain gates, paid provider/video generation, packaging and installation. Production remains keyword-only until an actual embedding backend is explicitly configured. This task does not merge or push main; preserve the worktree and ignored evidence/profiles.
+
+
+## Follow-up: explicitly authorized real planning diagnosis
+
+On 2026-10-24 the user explicitly approved sending the five-second cartoon-rabbit goal and application planning contract to the saved Aliyun Token Plan `deepseek-v4.1-flash-1017` provider. An isolated Electron home copied only provider configuration/credentials, with no user projects, source files, assets, knowledge or memory. Packaged application schemas and built-in guidance remained available. The plan was never approved and no video generation was dispatched.
+
+The initial real run failed strict execution-request validation after three candidate attempts. A second diagnostic confirmed two consecutive candidates with `execution_request.input.title=""`; the third retained that error and also introduced unrelated invalid shot options. The optional Standard title was validated as nonblank by a custom Zod refinement, while its published JSON schema merely said string. Bounded retry feedback reported only a custom title issue, leaving the actual nonblank requirement undisclosed.
+
+The fix publishes `minLength: 1` and a non-whitespace pattern from the same Standard text/title contract, preserves optional titles and the existing Unicode code-point maximum, and tells the planning adapter to omit an unspecified title. No field default, approval rule, model allowlist, page layout or setting was added. A regression first failed for both generate/fixed modes because the published schema accepted the runtime-invalid blank title; both now reject empty/whitespace values while accepting omitted titles and 200 emoji.
+
+Final verification after the last source edit:
+
+- Standard application contracts, planning adapter and actual desktop planning production bridge: 3 files / 74 tests passed.
+- Repository strict TypeScript check, desktop development build and `git diff --check`: exited 0. Existing bundler dynamic/static-import notices remain non-fatal.
+- Independent read-only review found no actionable issues; a separate all-code-point comparison found no difference between the former trim-based nonblank rule and the new regex.
+- The uninstrumented rebuilt application retried the same isolated, known-failed goal and reached `awaiting_approval` at 2026-10-24 12:23:33 Asia/Shanghai. The accepted bundle specifies one 150-frame video shot at 1280x720 / 30 fps, native video motion, narration disabled, no speech and BGM disabled. Creation readiness is ready with no issues; pipeline run count is zero.
+- The copied provider configuration and encrypted credential file were removed and the isolated Electron app closed. The original user configuration was not changed.
+
+The first two real runs did not pass; the success above applies to the final rebuilt request. Full repository/E2E/release suites, real video generation, packaging, installation, merging and pushing were omitted because this follow-up was a scoped planning-only diagnosis. This is development verification, not release evidence, and does not prove the quality of an executed video.
