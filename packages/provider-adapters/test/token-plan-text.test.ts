@@ -55,7 +55,11 @@ class Clock implements ProviderSemaphoreClock {
 class Http {
   readonly requests: ProviderHttpRequestInput[] = [];
 
-  constructor(readonly responseBody: unknown, readonly status = 200) {}
+  constructor(
+    readonly responseBody: unknown,
+    readonly status = 200,
+    readonly responseHeaders: Readonly<Record<string, string>> = {},
+  ) {}
 
   async request(
     input: ProviderHttpRequestInput,
@@ -64,7 +68,7 @@ class Http {
     this.requests.push(input);
     return {
       body: new TextEncoder().encode(JSON.stringify(this.responseBody)),
-      headers: this.status === 429 ? { "retry-after": "1" } : {},
+      headers: this.status === 429 ? { ...this.responseHeaders, "retry-after": "1" } : this.responseHeaders,
       status: this.status,
     };
   }
@@ -109,9 +113,9 @@ const UNUSED_VISION = {
   } satisfies DirectMediaResourceResolver,
 };
 
-function adapterFor(body: unknown, status = 200) {
+function adapterFor(body: unknown, status = 200, headers: Readonly<Record<string, string>> = {}) {
   const clock = new Clock();
-  const http = new Http(body, status);
+  const http = new Http(body, status, headers);
   const concurrency = new ProviderConcurrencyRegistry(clock);
   const registration = createTokenPlanRegistration({
     clock,
@@ -374,6 +378,31 @@ describe("Token Plan Text adapter", () => {
     const response = structuredClone(fixture.standard) as Record<string, any>; change(response);
     const { adapter } = adapterFor(response);
     await expect(adapter.generate(REQUEST, new AbortController().signal)).rejects.toMatchObject({ failure: { code: "OUTPUT_INVALID", phase: "decode" } });
+  });
+
+  it.each([
+    ["truncated reply", "provider_output_incomplete", (response: Record<string, any>) => { response.choices[0].finish_reason = "length"; }],
+    ["explicit refusal", "provider_output_rejected", (response: Record<string, any>) => { response.choices[0].message.refusal = "private-provider-output"; response.choices[0].message.content = null; }],
+    ["content filter", "provider_output_rejected", (response: Record<string, any>) => { response.choices[0].finish_reason = "content_filter"; response.choices[0].message.content = null; }],
+    ["invalid message contract", "provider_response_contract_invalid", (response: Record<string, any>) => { response.choices[0].message.role = "user"; }],
+    ["unknown finish reason", "provider_response_contract_invalid", (response: Record<string, any>) => { response.choices[0].finish_reason = "private-provider-output"; }],
+    ["inconsistent usage", "provider_response_contract_invalid", (response: Record<string, any>) => { response.usage.total_tokens = 100; }],
+    ["invalid JSON content", "provider_json_content_invalid", (response: Record<string, any>) => { response.choices[0].message.content = '{"private-provider-output":'; }],
+    ["fenced JSON content", "provider_json_content_invalid", (response: Record<string, any>) => { response.choices[0].message.content = '```json\n{"private-provider-output":true}\n```'; }],
+  ])("keeps finite content-free decoder diagnostics for %s", async (_label, detail, change) => {
+    const response = structuredClone(fixture.standard) as Record<string, any>;
+    response.choices[0].message.content = '{"private-provider-output":true}';
+    change(response);
+    const { adapter, http } = adapterFor(response, 200, { "x-synthetic-note": "private-header-value" });
+    const error: unknown = await adapter.generate({ ...REQUEST, prompt: "private-prompt-value", response_format: "json" }, new AbortController().signal).catch((value: unknown) => value);
+
+    expect(error).toBeInstanceOf(ProviderOperationError);
+    expect(error).toMatchObject({ failure: { code: "OUTPUT_INVALID", detail, phase: "decode", retryable: false } });
+    expect(http.requests).toHaveLength(1);
+    const visibleError = `${String(error)} ${JSON.stringify(error)}`;
+    for (const privateValue of ["private-provider-output", "private-header-value", "private-prompt-value"]) {
+      expect(visibleError).not.toContain(privateValue);
+    }
   });
 
   it("uses bound proof for JSON Object output of an arbitrary discovered model with text-only hints", async () => {

@@ -1,4 +1,4 @@
-import { requireVideoCreationDocument } from "@onepix/domain";
+import { currentTaskComposition, requireVideoCreationDocument } from "@onepix/domain";
 import { createOnePixUserDataLayoutFromRoot, onePixPathFlavorForPlatform } from "../../../../packages/node-engine/src/internal/shared/onepix-user-data-layout.js";
 import { installCleanupNativeEvidence, runCleanupOwnerOperation } from "../../../../tests/support/configuration-cleanup-native-evidence.js";
 import { schemaPlanningSelectionFixture } from "../../../../tests/support/configuration-cleanup-planning-fixtures.js";
@@ -1917,6 +1917,21 @@ it.each([
   expect(turns).toHaveLength(1);
 });
 
+it("projects unresolved prior writes as blocking new selection authorization without replaying them",async()=>{
+ const {f,service,id,request,oldHead,turns}=await unknownIntentFixture(false);
+ const state=(await f.entry.sessions.get(id))!,metadata=(await f.metadata.get(id))!;
+ await f.metadata.save({...metadata,revision:metadata.revision+1,agent_composition:request.agent_composition},metadata.revision);
+ await f.entry.journal.append({schema_version:2,task_session_id:id,event_id:"unconfirmed_decision",sequence:oldHead.event_count,timestamp:state.session.updated_at,stage:state.session.current_stage,document_revision:state.document.revision,payload:{type:"model.decision",continuation_id:oldHead.continuation!.continuation_id,request_event_id:oldHead.continuation!.active_request!.event_id,decision:{schema_version:2,type:"command",assistant_message:"Writing",tool:{id:"workspace.write",version:"1.0.0"},input:{}}}},oldHead.revision);
+ const decisionHead=(await f.entry.journal.readHead(id))!;
+ await f.entry.journal.append({schema_version:2,task_session_id:id,event_id:"pending_write",sequence:decisionHead.event_count,timestamp:state.session.updated_at,stage:state.session.current_stage,document_revision:state.document.revision,payload:{type:"action.intent",continuation_id:oldHead.continuation!.continuation_id,decision_event_id:"unconfirmed_decision",operation_id:"original_write"}},decisionHead.revision);
+ const head=await f.entry.journal.readHead(id);
+ const result=await service.get({schema_version:1,task_session_id:id});
+ expect(result.creation_intent_required).toBe(true);
+ expect(result.creation_intent_blocked).toBe("reconciliation_required");
+ await expect(service.creationNewIntent({...request,expected_metadata_revision:metadata.revision+1})).rejects.toThrow("task_session_conflict");
+ expect(await f.entry.journal.readHead(id)).toEqual(head);expect(turns).toHaveLength(1);
+});
+
 it("recovers the original grant after working-work metadata commits before its activation notice", async () => {
   const { f, service, id, authored, original, request } = await workingIntentFixture();
   const interruption = vi.spyOn(service.dependencies.entry.controller, "recordIntent").mockRejectedValueOnce(Error("crash_after_metadata_commit"));
@@ -2058,6 +2073,77 @@ it("authenticates the actual persisted creator owner before readiness and refuse
  await expect(authenticateCreationPreparationOwner(f.entry,f.metadata,task,new AbortController().signal)).rejects.toThrow("identity");get.mockRestore();
  const getMetadata=vi.spyOn(f.metadata,"get").mockResolvedValue({...task,revision:task.revision+1});
  await expect(admitted.check()).rejects.toThrow("changed");getMetadata.mockRestore();
+});
+
+// Mirrors the persisted user task: initialization had automatic neutral Style,
+// then the settings surface saved an explicit preset before the follow-up message.
+async function editedResourceSelectionFixture() {
+ const {authenticateCreationPreparationOwner}=await import("../../src/utility/resources/creation-preparation-owner.js");
+ const f=await desktopFixture(),service=f.service(),id=`task_session_${"p".repeat(26)}`;
+ const neutral={kind:"style" as const,id:"onepix-neutral",scope:{kind:"global" as const},revision:2,digest:"1b5858514a476c490973a3159a891185dbe3238c880a93671f1ea80cb86136a2"};
+ const next={...neutral,id:"onepix.1080x1920.video-default",digest:"8f6dce13f849f46535a1db159fb450840c800c4a64332607820bc3e2be20a248"};
+ const observedRoots:(import("@onepix/domain").ResourceRevisionRef|undefined)[]=[];
+ f.dependencies.resources={
+  observe:async(task,_signal,retained)=>{
+   observedRoots.push(retained);
+   const selected=currentTaskComposition(task.agent_composition)?.source_selections.style?.preset;
+   const root=retained??selected??neutral;
+   const defaults=(["memory","style","skill","knowledge"] as const).map(kind=>({request:{kind:"default" as const,resource_kind:kind,purpose:"creation"},observation:{observations:[{slot:{kind,scope:{kind:"global" as const},purpose:"creation"}}],automatic_context_suppressed:false}}));
+   const neutralPins=[neutral,{...neutral,id:"onepix-neutral.layout",revision:0,digest:"de178f75daaf6b8601637da8fbf0689b5c027575915ed1af4002217ba32febb8"},{...neutral,id:"onepix-neutral.brand",revision:0,digest:"3f4f664ae1de00532081a742a28eaa267a6c641b64e54685d93c6035dbe0ad0f"}];
+   if(!selected&&!retained)return {schema_version:1,choices:defaults,rendering_fallback:neutral,style_root:neutral,style_pins:neutralPins};
+   return {schema_version:1,choices:[{request:{kind:"exact",ref:root},observation:{selection:{ref:root,from:{kind:"exact"}},observations:[],automatic_context_suppressed:false}}],rendering_fallback:null,style_root:root,style_pins:root.id===neutral.id?neutralPins:[root]};
+  },
+  resolve:async task=>{
+   const owner=await authenticateCreationPreparationOwner(f.entry,f.metadata,task,new AbortController().signal);
+   await owner.check();
+   const root=owner.intent!.style_root!;
+   return {pages:[],diagnostics:[],stylePins:owner.intent!.style_pins??[],styleRoot:root,styleSelection:{schema_version:1,preset:{...root,kind:"style"}}};
+  },
+ };
+ const created=await service.createAgent({schema_version:1,task_session_id:id,idempotency_key:`task_session_operation_${"p".repeat(26)}`,display_title:"波西和皮普拍皮球",output_policy:"global",agent_composition:{schema_version:3,source_selections:{knowledge:[],skills:[]}}});
+ const before=(await f.entry.sessions.get(id))!;
+ const authored=videoCreationDocumentSchema.parse({...before.document,revision:before.document.revision+1,shots:[{id:"shot-1",duration_frames:48,intent:"波西和皮普拍皮球",candidates:[],locked:{caption:false,duration:false,visual:false}}]});
+ await f.entry.sessions.reviseDocument({task_session_id:id,operation_id:"authored_characters",expected_revision:before.revision,document:authored});
+ const composition={schema_version:3 as const,source_selections:{knowledge:[],skills:[],style:{schema_version:1 as const,preset:next}}};
+ const edited=await service.update({schema_version:1,task_session_id:id,expected_revision:created.revision,idempotency_key:`task_session_operation_${"q".repeat(26)}`,agent_composition:composition});
+ const original=(await f.entry.initializations.get(id))!;
+ return {f,service,id,created,edited,original,composition,next,neutral,observedRoots,authored};
+}
+it("projects edited resource selections durably while preserving the exact preparation guard",async()=>{
+ const {f,id,created,edited,original}=await editedResourceSelectionFixture();
+ expect(created.creation_intent_required).toBe(false);
+ expect(edited.creation_intent_required).toBe(true);
+ const reloaded=await f.service().get({schema_version:1,task_session_id:id});
+ expect(reloaded.creation_intent_required).toBe(true);
+ const {authenticateCreationPreparationOwner}=await import("../../src/utility/resources/creation-preparation-owner.js");
+ await expect(authenticateCreationPreparationOwner(f.entry,f.metadata,(await f.metadata.get(id))!,new AbortController().signal)).rejects.toThrow("creation_resource_preparation_selection_changed");
+ expect(await f.entry.initializations.get(id)).toEqual(original);
+});
+it("reauthorizes a saved preset against the previous authorized composition instead of retaining the old work root",async()=>{
+ const {f,service,id,edited,composition,next,original,observedRoots,authored}=await editedResourceSelectionFixture();
+ const state=(await f.entry.sessions.get(id))!;
+ const operation_id=`task_session_operation_${"r".repeat(26)}`;
+ const result=await service.creationNewIntent({schema_version:1,task_session_id:id,operation_id,expected_revision:state.revision,document_revision:state.document.revision,expected_metadata_revision:edited.revision,message:"可以不用从官网下载，从搜索引擎或其他图片网站获取波西和皮普的形象，保存为资产，继续以此创作。",agent_composition:composition,creation_authorization:{schema_version:1,execution_policy:{mode:"plan_review"},capabilities:["creation.compose"],budget:{max_calls:8,cost_policy:{kind:"unknown_allowed"}}}});
+ expect(observedRoots.at(-1)).toBeUndefined();
+ expect(result.creation_document!.resource_bindings).toEqual([{ref:next}]);
+ expect(result.creation_document!.style_selection?.preset).toEqual(next);
+ expect(result.creation_intent_required).toBe(false);
+ expect(await f.entry.initializations.get(id)).toEqual(original);
+ expect(await f.entry.sessions.store.getDocument(id,authored.revision)).toEqual(authored);
+ const grant=(await new FileCreationIntentStore(f.root).get(operation_id))!;
+ expect(grant.agent_composition).toEqual(composition);
+ expect(grant.resource_selection_intent!.style_root).toEqual(next);
+ const {authenticateCreationPreparationOwner}=await import("../../src/utility/resources/creation-preparation-owner.js");
+ expect((await authenticateCreationPreparationOwner(f.entry,f.metadata,(await f.metadata.get(id))!,new AbortController().signal)).adopted).toBe(true);
+ expect(f.starts).toEqual([]);
+});
+it("refuses ordinary sends and continue before recording work when selections need a new intent",async()=>{
+ const {f,service,id,edited}=await editedResourceSelectionFixture();
+ const state=(await f.entry.sessions.get(id))!,head=await f.entry.journal.readHead(id);
+ await expect(service.send({schema_version:1,task_session_id:id,expected_revision:edited.revision,idempotency_key:`task_session_operation_${"s".repeat(26)}`,message:"继续制作"})).rejects.toThrow("creation_new_intent_required");
+ await expect(service.creationContinue({schema_version:1,task_session_id:id,operation_id:`task_session_operation_${"t".repeat(26)}`,expected_revision:state.revision,document_revision:state.document.revision})).rejects.toThrow("creation_new_intent_required");
+ expect(await f.entry.journal.readHead(id)).toEqual(head);
+ expect((await f.service().get({schema_version:1,task_session_id:id})).creation_intent_required).toBe(true);
 });
 
 it("publishes the original new intent before readiness and pins its prepared style without changing the grant",async()=>{
@@ -2258,4 +2344,32 @@ it("activates a fresh user grant after unknown compaction retires a nested revie
  expect((await f.entry.journal.page(id)).items.filter(event => event.payload.type === "context.compaction.request")).toHaveLength(1);
  const grant = (await new FileCreationIntentStore(f.entry.dependencies.root).get(request.operation_id))!;
  expect((await f.entry.journal.page(id)).items.some(event => event.payload.type === "control.notice" && event.payload.text.includes(grant.identity_digest))).toBe(true);
+});
+
+it("does not dispatch fresh planning while an original model request is still unknown",async()=>{
+ const {f,service,id}=await unknownIntentFixture();
+ const before=await f.entry.journal.readHead(id),metadata=(await f.metadata.get(id))!;
+ const plan=vi.spyOn(service.dependencies.planner,"plan").mockImplementation(async()=>{throw Error("planning dispatched before reconciliation");});
+ await expect(generateInFixture(service,f.metadata,{schema_version:1,task_session_id:id,expected_revision:metadata.revision,idempotency_key:`task_session_operation_${"d".repeat(26)}`})).rejects.toThrow("task_session_conflict");
+ expect(plan).not.toHaveBeenCalled();expect(await f.entry.journal.readHead(id)).toEqual(before);expect(await f.metadata.get(id)).toEqual(metadata);
+});
+it("requires current authorized selections before fresh planning changes task state",async()=>{
+ const {f,service,id,edited}=await editedResourceSelectionFixture();
+ const before=await f.entry.journal.readHead(id),metadata=await f.metadata.get(id);
+ const plan=vi.spyOn(service.dependencies.planner,"plan").mockImplementation(async()=>{throw Error("planning dispatched before context authorization");});
+ await expect(generateInFixture(service,f.metadata,{schema_version:1,task_session_id:id,expected_revision:edited.revision,idempotency_key:`task_session_operation_${"e".repeat(26)}`})).rejects.toThrow("creation_new_intent_required");
+ expect(plan).not.toHaveBeenCalled();expect(await f.entry.journal.readHead(id)).toEqual(before);expect(await f.metadata.get(id)).toEqual(metadata);
+});
+it.each([false,true])("does not dispatch fresh planning during unresolved compaction (unknown=%s)",async unknown=>{
+ const {f,service,id}=await workingIntentFixture();const state=(await f.entry.sessions.get(id))!;
+ const {creationJournalEventSchema}=await import("@onepix/agent-contracts");
+ const append=async(payload:unknown)=>{const head=await f.entry.journal.readHead(id),sequence=head?.event_count??0;const event=creationJournalEventSchema.parse({schema_version:2,task_session_id:id,event_id:`planning-compaction:${sequence}`,sequence,timestamp:f.now,stage:state.session.current_stage,document_revision:state.document.revision,payload});await f.entry.journal.append(event,head?.revision??null);return event;};
+ const message=await append({type:"user.message",text:"Prepare a short video"});
+ await append({type:"continuation.start",continuation_id:"original-compaction",model_call_limit:10,tool_call_limit:10});
+ const compaction=await append({type:"context.compaction.request",continuation_id:"original-compaction",through_sequence:message.sequence,history_digest:"a".repeat(64),source_count:1});
+ if(unknown)await append({type:"context.compaction.failure",continuation_id:"original-compaction",request_event_id:compaction.event_id,unknown:true,reason:"request_failed"});
+ const before=await f.entry.journal.readHead(id),metadata=(await f.metadata.get(id))!;
+ const plan=vi.spyOn(service.dependencies.planner,"plan").mockImplementation(async()=>{throw Error("planning dispatched before compaction reconciliation");});
+ await expect(generateInFixture(service,f.metadata,{schema_version:1,task_session_id:id,expected_revision:metadata.revision,idempotency_key:`task_session_operation_${"j".repeat(26)}`})).rejects.toThrow("task_session_conflict");
+ expect(plan).not.toHaveBeenCalled();expect(await f.entry.journal.readHead(id)).toEqual(before);expect(await f.metadata.get(id)).toEqual(metadata);
 });

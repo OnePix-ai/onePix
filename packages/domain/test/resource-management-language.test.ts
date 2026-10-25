@@ -14,3 +14,8 @@ it.each(["把视频的字幕样式改成白底黑字", "使用知识 A 重新创
 
 it.each(["创建一个视频剪辑技能", "Create a skill for video editing", "Create a video editing skill", "编辑视频素材 A 的名称", "Edit video asset A metadata", "创建一份如何生成视频的知识", "创建一个视频字幕样式", "保存知识，不要生成视频"])("keeps library authoring and named metadata maintenance in the conversation: %s",async text=>{const {isCreationResourceMaintenance}=await import("../src/resource-management-language.js");expect(isCreationResourceMaintenance(text)).toBe(true);});
 it.each(["Create a video using skill A", "创建使用知识 A 的视频", "创建技能 A 的视频演示", "创建技能A的视频演示", "Create a skill demo video", "创建视频并保存为技能 A", "创建技能 A 然后制作视频", "创建知识 A 再生成视频"])("preserves explicit production even with library nouns: %s",async text=>{const {isCreationResourceMaintenance}=await import("../src/resource-management-language.js");expect(isCreationResourceMaintenance(text)).toBe(false);});
+
+it.each(["可以不用从官网下载，从搜索引擎或其他图片网站获取波西和皮普的形象，保存为资产，继续以此创作。","保存为资产，然后继续创作","Save these images as assets, then continue creating"])("keeps an explicit continuation of creation on the creative path: %s",async text=>{
+ const {isCreationResourceMaintenance}=await import("../src/resource-management-language.js");
+ expect(isCreationResourceMaintenance(text)).toBe(false);
+});

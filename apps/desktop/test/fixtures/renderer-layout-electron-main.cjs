@@ -97,7 +97,7 @@ const historySummary = Object.freeze({
   diagnostic_code: null,
   duration_seconds: 65,
   export_available: true,
-  frame_count: 26,
+  frame_count: process.env.ONEPIX_LAYOUT_HISTORY_VIDEO === "true" ? 2 : 26,
   has_final_video: true,
   persistence_warning: true,
   pipeline_id: "standard",
@@ -130,12 +130,14 @@ const historyFrameMedia = Object.freeze({
   task_id: historyTaskId,
   url: `${origin}/__onepix-test/history-frame.webp`,
 });
-const historyFrames = Object.freeze(Array.from({ length: 26 }, (_, index) =>
+const historyFrames = Object.freeze(Array.from({ length: process.env.ONEPIX_LAYOUT_HISTORY_VIDEO === "true" ? 2 : 26 }, (_, index) =>
   Object.freeze({
     duration_seconds: 2.5,
     index,
-    media: historyFrameMedia,
-    media_kind: "image",
+    media: process.env.ONEPIX_LAYOUT_HISTORY_VIDEO === "true" && index < 2
+      ? { ...historyFinalMedia, purpose: "frame_preview" }
+      : historyFrameMedia,
+    media_kind: process.env.ONEPIX_LAYOUT_HISTORY_VIDEO === "true" && index < 2 ? "video" : "image",
     narration:
       `Frame ${String(index + 1)} narration carries enough production-safe words to wrap at the narrowest supported viewport while preserving a stable media box and readable action flow.`,
     schema_version: 1,
@@ -527,6 +529,8 @@ const webPreferences = Object.freeze({
     ...(process.env.ONEPIX_LAYOUT_AGENT_MODELS === "true" ? ["--onepix-layout-agent-models"] : []),
   ],
   backgroundThrottling: false,
+  // Keep the isolated fullscreen regression independent of macOS Spaces.
+  disableHtmlFullscreenWindowResize: process.env.ONEPIX_LAYOUT_HISTORY_VIDEO === "true",
   contextIsolation: true,
   nodeIntegration: false,
   preload: path.join(__dirname, "renderer-layout-electron-preload.cjs"),

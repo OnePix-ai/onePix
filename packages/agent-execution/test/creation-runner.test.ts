@@ -706,6 +706,16 @@ it.each(["continuation", "parent", "active-time"])("stops received creation outp
   expect((await s.sessions.get(id))!.model_calls).toHaveLength(1);
   if (budget === "active-time") expect((await s.journal.readHead(id))!.continuation!.execution_time!.charged_ms).toBe(100000);
 });
+it.each(["provider_output_incomplete", "provider_output_rejected", "provider_response_contract_invalid", "provider_json_content_invalid", "untrusted response: private prompt and key"])("records only finite provider output diagnostics (%s)", async detail => {
+  const error = new ProviderOperationError({ adapter: { id: "fixture-text", version: "1.0.0" }, code: "OUTPUT_INVALID", correlation_id: `correlation_${"a".repeat(26)}`, detail, phase: "decode", provider_id: "fixture-provider", retryable: false });
+  const s = await outputRecovery([error, reply()]);
+  expect((await s.run()).status).toBe("blocked");expect(s.requests).toHaveLength(1);
+  const events=(await s.journal.page(id,{limit:100})).items;
+  const expected=detail.startsWith("provider_")?`Model request failed: OUTPUT_INVALID (${detail})`:"Model request failed: OUTPUT_INVALID";
+  expect(events.find(event=>event.payload.type==="model.failure")?.payload).toMatchObject({message:expected});
+  expect(JSON.stringify(events)).not.toContain("private prompt and key");
+  expect(events.some(event=>event.payload.type==="model.retry")).toBe(false);
+});
 it.each(["TIMEOUT", "NETWORK_UNAVAILABLE", "SUBMISSION_UNKNOWN", "CANCELLED", "OUTPUT_INVALID"] as const)("does not treat provider %s as a correctable creation decision", async code => {
   const error = new ProviderOperationError({ adapter: { id: "fixture-text", version: "1.0.0" }, code, correlation_id: `correlation_${"a".repeat(26)}`, detail: "Provider outcome", phase: "decode", provider_id: "fixture-provider", retryable: false });
   const s = await outputRecovery([error, reply()]);

@@ -323,7 +323,7 @@ async function closeRuntime(runtime: LayoutRuntime | undefined): Promise<void> {
   }
 }
 
-async function launchRuntime(width: number, height: number, durableTasks = false, conversationDetail?: unknown, agentModels = false): Promise<LayoutRuntime> {
+async function launchRuntime(width: number, height: number, durableTasks = false, conversationDetail?: unknown, agentModels = false, historyVideoPreviews = false): Promise<LayoutRuntime> {
   if (conversationDetail) conversationDetail = taskSessionDetailViewSchema.parse(conversationDetail);
   const userDataDirectory = await mkdtemp(join(tmpdir(), "onepix-renderer-layout-"));
   let application: ElectronApplication | undefined;
@@ -333,7 +333,7 @@ async function launchRuntime(width: number, height: number, durableTasks = false
       chromiumSandbox: true,
       cwd: desktopRoot,
       executablePath: electronExecutable,
-      env: { ...process.env, ONEPIX_LAYOUT_RESOURCES: JSON.stringify(layoutResources), ONEPIX_LAYOUT_DURABLE_TASKS: String(durableTasks), ONEPIX_LAYOUT_AGENT_MODELS: String(agentModels), ...(conversationDetail ? {ONEPIX_LAYOUT_CONVERSATION_DETAIL: JSON.stringify(conversationDetail)} : {}) },
+      env: { ...process.env, ONEPIX_LAYOUT_RESOURCES: JSON.stringify(layoutResources), ONEPIX_LAYOUT_DURABLE_TASKS: String(durableTasks), ONEPIX_LAYOUT_AGENT_MODELS: String(agentModels), ONEPIX_LAYOUT_HISTORY_VIDEO: String(historyVideoPreviews), ...(conversationDetail ? {ONEPIX_LAYOUT_CONVERSATION_DETAIL: JSON.stringify(conversationDetail)} : {}) },
       timeout: electronLaunchTimeout,
     });
     const page = await application.firstWindow({ timeout: electronLaunchTimeout });
@@ -372,7 +372,7 @@ async function launchRuntime(width: number, height: number, durableTasks = false
 
 async function navigateCentralSurface(
   runtime: LayoutRuntime,
-  target: "History task" | "New task" | "Settings",
+  target: "History task" | "New task" | "Settings" | "Assets",
   width: number,
   height: number,
   newTaskLabel = "New task",
@@ -388,6 +388,8 @@ async function navigateCentralSurface(
   if (target === "History task") {
     await page.getByRole("button", { name: "More actions for Current launch reel" }).click();
     await page.getByRole("menuitem", { exact: true, name: "View result" }).click();
+  } else if (target === "Assets") {
+    await page.getByTestId("configuration-nav").getByRole("button", { exact: true, name: "Assets" }).click();
   } else {
     await page.getByRole("button", { exact: true, name: target === "New task" ? newTaskLabel : target }).click();
   }
@@ -1242,8 +1244,9 @@ describe("onePix renderer Electron layout fixture", () => {
         await expect.poll(() =>
           page.getByRole("button", { exact: true, name: "Create" }).isEnabled()
         ).toBe(true);
-        await page.getByRole("button", { exact: true, name: "Rendering styles" }).click();
+        await navigateCentralSurface(runtime, "Assets", width, height);
         await page.getByTestId("render-style-workbench").waitFor();
+        await page.getByRole("button", { name: "Select Editorial", exact: true }).click();
         visitedSurfaces.push("styles");
         expect(await page.locator(".workspace-main .typed-resource-editor").count()).toBe(0);
         if (layout === "wide") {
@@ -1253,9 +1256,9 @@ describe("onePix renderer Electron layout fixture", () => {
           expect(await page.locator(".workspace-context .typed-resource-editor button[type=submit]").count()).toBe(0);
         } else {
           expect(await page.locator(".typed-resource-editor").count()).toBe(0);
-          const styleTrigger = page.getByRole("button", { name: "Open Styles" });
+          const styleTrigger = page.getByRole("button", { name: "Open Assets" });
           await styleTrigger.click();
-          const styleDrawer = page.getByRole("dialog", { name: "Styles" });
+          const styleDrawer = page.getByRole("dialog", { name: "Assets" });
           await styleDrawer.locator(".typed-resource-editor").waitFor();
           expect(await styleDrawer.getByTestId("style-preview-media").count()).toBe(1);
           expect(await styleDrawer.locator(".typed-resource-editor button[type=submit]").count()).toBe(0);
@@ -1267,49 +1270,8 @@ describe("onePix renderer Electron layout fixture", () => {
         }
         await navigateCentralSurface(runtime, "History task", width, height);
         visitedSurfaces.push("history");
-        const historyRow = page.getByRole("button", {
-          name: /Open Current launch reel/u,
-        });
-        let historyListGeometry: {
-          clipped: boolean;
-          height: number;
-          left: number;
-          right: number;
-          selector: string;
-          width: number;
-        }[] = [];
-        if (layout !== "compact") {
-          await historyRow.waitFor();
-          historyListGeometry = await page.evaluate((viewportWidth) => {
-            const selectors = [
-              ".history-toolbar",
-              ".history-stats",
-              ".history-search",
-              ".history-list-pane",
-              ".history-row",
-            ] as const;
-            return selectors.map((selector) => {
-              const element = document.querySelector<HTMLElement>(selector);
-              const rect = element?.getBoundingClientRect();
-              return {
-                clipped: element === null
-                  ? true
-                  : element.scrollWidth > element.clientWidth + 1,
-                height: rect?.height ?? 0,
-                left: rect?.left ?? -1,
-                right: rect?.right ?? viewportWidth + 1,
-                selector,
-                width: rect?.width ?? 0,
-              };
-            });
-          }, width);
-          expect(await overlappingRects(page, [
-            ".history-query-controls > *",
-            ".history-stats > *",
-            ".history-row > *",
-          ])).toEqual([]);
-          await historyRow.click();
-        }
+        expect(await page.locator(".history-toolbar").count()).toBe(0);
+        expect(await page.locator(".history-list-pane").count()).toBe(0);
         await page.locator(".history-detail").waitFor();
         await page.locator(".task-resource-status").waitFor();
         expect(await page.locator(".history-final-media").count()).toBe(0);
@@ -1522,13 +1484,6 @@ describe("onePix renderer Electron layout fixture", () => {
         );
         expect(geometry.contentWidth).toBeCloseTo(geometry.expectedContentWidth, 0);
         expect(geometry.widthMatchesViewport).toBe(true);
-        for (const item of historyListGeometry) {
-          expect(item.width, item.selector).toBeGreaterThan(0);
-          expect(item.height, item.selector).toBeGreaterThan(0);
-          expect(item.left, item.selector).toBeGreaterThanOrEqual(-0.5);
-          expect(item.right, item.selector).toBeLessThanOrEqual(width + 0.5);
-          expect(item.clipped, item.selector).toBe(false);
-        }
         expect(geometry.history.detail?.width).toBeGreaterThan(0);
         expect(geometry.history.detail?.height).toBeGreaterThan(0);
         expect(geometry.history.actions).toBe(4);
@@ -1563,7 +1518,7 @@ describe("onePix renderer Electron layout fixture", () => {
           expect(geometry.history.toolbar).toBeUndefined();
         } else {
           expect(geometry.history.back).toBeUndefined();
-          expect(geometry.history.toolbar?.width).toBeGreaterThan(0);
+          expect(geometry.history.toolbar).toBeUndefined();
         }
         expect(geometry.zeroGeometry).toEqual([]);
         expect(geometry.clipped).toEqual([]);
@@ -2218,4 +2173,83 @@ describe("onePix renderer Electron layout fixture", () => {
       await closeRuntime(runtime);
     }
   }, 20_000);
+
+  it("opens a single task result and fullscreens each individual video through its native control", async () => {
+    let runtime: LayoutRuntime | undefined;
+    try {
+      runtime = await launchRuntime(1512, 800, false, undefined, false, true);
+      const { page } = runtime;
+      const errors: string[] = [];
+      page.on("pageerror", error => errors.push(error.message));
+      await navigateCentralSurface(runtime, "History task", 1512, 800);
+      await page.locator(".history-detail").waitFor();
+      expect(await page.locator(".history-toolbar, .history-list-pane").count()).toBe(0);
+      await page.getByRole("separator", { name: "Resize context panel" }).press("Home");
+      const session = await page.context().newCDPSession(page);
+
+      const nativeFullscreen = async (label: string): Promise<void> => {
+        const player = page.getByLabel(label, { exact: true });
+        await player.hover();
+        const { root } = await session.send("DOM.getDocument", { depth: -1, pierce: true });
+        interface ControlNode {
+          readonly nodeId: number;
+          readonly nodeName: string;
+          readonly attributes?: string[];
+          readonly children?: ControlNode[];
+          readonly shadowRoots?: ControlNode[];
+        }
+        const find = (node: ControlNode, owner = ""): number | undefined => {
+          if (node.nodeName === "VIDEO") {
+            const index = node.attributes?.indexOf("aria-label") ?? -1;
+            owner = index < 0 ? "" : node.attributes?.[index + 1] ?? "";
+          }
+          if (owner === label && node.attributes?.includes("-webkit-media-controls-fullscreen-button") &&
+              !node.attributes.includes("display: none;") && !node.attributes.includes("true")) return node.nodeId;
+          for (const child of [...node.children ?? [], ...node.shadowRoots ?? []]) {
+            const found = find(child, owner);
+            if (found !== undefined) return found;
+          }
+          return undefined;
+        };
+        const nodeId = find(root);
+        expect(nodeId, label).toBeDefined();
+        const { model } = await session.send("DOM.getBoxModel", { nodeId: nodeId! });
+        const x = (model.border[0]! + model.border[4]!) / 2;
+        const y = (model.border[1]! + model.border[5]!) / 2;
+        await page.mouse.click(x, y);
+      };
+
+      for (const label of ["Frame 1 preview", "Frame 2 preview"]) {
+        const player = page.getByLabel(label, { exact: true });
+        await player.evaluate(async (video: HTMLVideoElement) => { video.muted = true; await video.play(); });
+        const original = await player.elementHandle();
+        await nativeFullscreen(label);
+        await expect.poll(() => page.evaluate(() => document.fullscreenElement?.getAttribute("aria-label"))).toBe(label);
+        const fullGeometry = await player.evaluate(video => {
+          const box = video.getBoundingClientRect();
+          return { connected: video.isConnected, height: box.height, width: box.width, viewportHeight: innerHeight, viewportWidth: innerWidth };
+        });
+        expect(fullGeometry.connected).toBe(true);
+        expect(fullGeometry.height).toBe(fullGeometry.viewportHeight);
+        expect(fullGeometry.width).toBe(fullGeometry.viewportWidth);
+        await nativeFullscreen(label);
+        await expect.poll(() => page.evaluate(() => document.fullscreenElement === null)).toBe(true);
+        expect(await original?.evaluate(video => video.isConnected)).toBe(true);
+        expect(await player.evaluate((video, prior) => video === prior, original)).toBe(true);
+        expect(await player.evaluate((video: HTMLVideoElement) => video.readyState >= 2 && !video.paused)).toBe(true);
+      }
+      await page.setViewportSize({ height: 800, width: 800 });
+      await page.getByRole("button", { name: "Back to history" }).click();
+      await page.setViewportSize({ height: 800, width: 1512 });
+      await page.getByRole("searchbox", { name: "Search history" }).waitFor();
+      expect(await page.locator(".history-list-pane").count()).toBe(1);
+      expect(await page.locator(".history-toolbar").evaluate(element => element.scrollWidth <= element.clientWidth + 1)).toBe(true);
+      await page.getByRole("button", { name: /Open Current launch reel/u }).click();
+      await page.locator(".history-detail").waitFor();
+      expect(await page.locator(".history-toolbar, .history-list-pane").count()).toBe(0);
+      expect(errors).toEqual([]);
+    } finally {
+      await closeRuntime(runtime);
+    }
+  }, 30_000);
 });

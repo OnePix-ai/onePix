@@ -96,7 +96,7 @@ function renderRoute(
       get: vi.fn(async () => current),
       send,
       subscribe: vi.fn(() => () => undefined),
-      update: vi.fn(async request => {current={...current, ...(request.agent_composition?{agent_composition:request.agent_composition}:{}), revision:current.revision+1};return current;}),
+      update: vi.fn(async request => {current={...current, ...(request.agent_composition?{agent_composition:request.agent_composition,creation_intent_required:current.creation!==undefined}:{}), revision:current.revision+1};return current;}),
     },
   } as unknown as OnePixApi;
   render(
@@ -201,6 +201,30 @@ describe("TaskSessionRoute", () => {
     const h=renderRoute(vi.fn(),current);expect((await screen.findByRole("textbox")).hasAttribute("disabled")).toBe(true);expect(h.send).not.toHaveBeenCalled();
   });
 
+  it("routes Continue through a fresh intent when reloaded settings differ from the original work authority",async()=>{
+    const {creationFixture}=await import("../../../../packages/domain/test/creation-fixture.js");
+    const current=roughCutWaiting();current.phase="conversing";current.runs=[];current.conversation=[];
+    current.creation_intent_required=true;current.agent_composition={schema_version:3,source_selections:{knowledge:[],skills:[]}};
+    current.creation={...current.creation!,phase:"working",current_stage:"brief",recoverable_status:{code:"ready_to_continue",label:"Ready to continue"},pending_review:undefined};
+    current.creation_document={...creationFixture(),revision:current.creation!.document_revision};
+    const h=renderRoute(vi.fn(),current);h.api.taskSession.creationContinue=vi.fn(async()=>current);
+    const button=await screen.findByRole("button",{name:"继续制作"});
+    await waitFor(()=>expect(button.hasAttribute("disabled")).toBe(false));
+    await userEvent.click(button);
+    await waitFor(()=>expect(h.creationNewIntent).toHaveBeenCalledOnce());
+    expect(h.creationNewIntent.mock.calls[0]![0]).toMatchObject({message:"继续制作",expected_metadata_revision:current.revision,agent_composition:current.agent_composition});
+    expect(h.api.taskSession.creationContinue).not.toHaveBeenCalled();expect(h.send).not.toHaveBeenCalled();
+  });
+  it("preserves ordinary Continue when the selected context already belongs to the work",async()=>{
+    const {creationFixture}=await import("../../../../packages/domain/test/creation-fixture.js");
+    const current=roughCutWaiting();current.phase="conversing";current.runs=[];current.conversation=[];current.creation_intent_required=false;
+    current.creation={...current.creation!,phase:"working",current_stage:"brief",recoverable_status:{code:"ready_to_continue",label:"Ready to continue"},pending_review:undefined};
+    current.creation_document={...creationFixture(),revision:current.creation!.document_revision};
+    const h=renderRoute(vi.fn(),current);h.api.taskSession.creationContinue=vi.fn(async()=>current);
+    await userEvent.click(await screen.findByRole("button",{name:"继续制作"}));
+    await waitFor(()=>expect(h.api.taskSession.creationContinue).toHaveBeenCalledOnce());
+    expect(h.creationNewIntent).not.toHaveBeenCalled();expect(h.send).not.toHaveBeenCalled();
+  });
   it("shows original incomplete resource readiness while permitting an ordinary maintenance send only",async()=>{
     const current=detail();current.creation_readiness={schema_version:1,status:"resource_preparation_pending",issues:["style:preparation_pending:original rendering readiness is unavailable; ordinary maintenance may continue"]};
     const h=renderRoute(vi.fn(),current);h.api.taskSession.approve=vi.fn(async()=>current);

@@ -281,3 +281,43 @@ describe("History Agent process", () => {
       .toBeDefined();
   });
 });
+
+
+describe("History task result route", () => {
+  it("opens only the selected task result, then restores group browsing when leaving it", async () => {
+    const api = historyApi();
+    const callbacks = { onDetailChange: vi.fn(), onTaskSelected: vi.fn() };
+    const { rerender } = render(
+      <HistoryWorkbench
+        api={api}
+        group={{ kind: "other" }}
+        {...callbacks}
+        presentation="task"
+        selectedTaskId={SECOND_TASK}
+        utilityReady
+      />,
+    );
+
+    expect(await screen.findByRole("heading", { name: "Second Agent task" })).toBeDefined();
+    expect(api.get).toHaveBeenCalledWith(SECOND_TASK);
+    expect(api.list).not.toHaveBeenCalled();
+    expect(screen.queryByRole("searchbox", { name: "Search history" })).toBeNull();
+    expect(document.querySelector(".history-toolbar")).toBeNull();
+    expect(document.querySelector(".history-list-pane")).toBeNull();
+    expect(screen.getByRole("button", { name: "Export archive" })).toBeDefined();
+
+    rerender(
+      <HistoryWorkbench
+        api={api}
+        group={{ kind: "other" }}
+        {...callbacks}
+        presentation="group"
+        selectedTaskId={undefined}
+        utilityReady
+      />,
+    );
+    expect(await screen.findByRole("button", { name: "Open First Agent task" })).toBeDefined();
+    expect(screen.getByRole("searchbox", { name: "Search history" })).toBeDefined();
+    expect(api.list).toHaveBeenCalledWith(expect.objectContaining({ group: { kind: "other" } }));
+  });
+});

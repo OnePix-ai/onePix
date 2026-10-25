@@ -130,7 +130,7 @@ export function CreationWork({
   busy,
   reviewBusy = busy,
   apply,
-  onFeedback,workspace,onOpenTaskSession
+  onFeedback,workspace,onOpenTaskSession,onContinue,continueDisabled
 }: {
   api: TaskSessionApi;
   detail: TaskSessionDetailViewV1;
@@ -138,6 +138,8 @@ export function CreationWork({
   reviewBusy?: boolean;
   apply: (action: () => Promise<TaskSessionDetailViewV1>) => void;
   onFeedback: (text: string) => void;
+  onContinue?: (() => void) | undefined;
+  continueDisabled?: boolean | undefined;
   onOpenTaskSession?:((id:string)=>void)|undefined;
   workspace?:Pick<OnePixApi["project"],"onFilesChanged">;
 }) {
@@ -169,7 +171,7 @@ export function CreationWork({
     return ()=>{active=false;unsubscribe?.();};
   },[workspace,detail.task_session_id,detail.project_id,sourceVersions]);
   if(detail.creation_history)return <details className="creation-work" open><summary>{detail.creation_history.title??detail.display_title}</summary><p>{t("creation.work.historyReadOnly")}</p></details>;
-  if(work&&detail.creation_document&&detail.creation_document.work_kind!=="video")return <ProductionWorkSummary api={api} detail={detail} document={detail.creation_document} busy={busy} apply={apply} onOpenTaskSession={onOpenTaskSession}/>;
+  if(work&&detail.creation_document&&detail.creation_document.work_kind!=="video")return <ProductionWorkSummary api={api} detail={detail} document={detail.creation_document} busy={busy} apply={apply} onOpenTaskSession={onOpenTaskSession} onContinue={onContinue} continueDisabled={continueDisabled}/>;
   if (!work || !doc || !doc.shots.length && !doc.artifacts.length && !work.pending_review&&!detail.creation_source_links?.length) return null;
   const base = () => ({
     schema_version: 1 as const,
@@ -186,6 +188,7 @@ export function CreationWork({
     apply(() => api.creationEdit(request));
   };
   const history = (kind: "creationUndo" | "creationRedo" | "creationContinue") => {
+    if(kind==="creationContinue"&&onContinue){onContinue();return;}
     const request = base();
     apply(() => api[kind](request));
   };
@@ -227,7 +230,7 @@ export function CreationWork({
         };
         apply(() => api.creationPolicy(request));
       }}><option value="direct">{t("creation.work.direct")}</option><option value="plan_review">{t("creation.work.plan")}</option><option value="interactive">{t("creation.work.interactive")}</option></select></label>
- <div className="creation-actions"><button disabled={busy} onClick={() => history("creationUndo")}>{t("creation.work.undo")}</button><button disabled={busy} onClick={() => history("creationRedo")}>{t("creation.work.redo")}</button><button disabled={busy} onClick={() => history("creationContinue")}>{t("creation.work.continue")}</button></div>
+ <div className="creation-actions"><button disabled={busy} onClick={() => history("creationUndo")}>{t("creation.work.undo")}</button><button disabled={busy} onClick={() => history("creationRedo")}>{t("creation.work.redo")}</button><button disabled={busy||continueDisabled} onClick={() => history("creationContinue")}>{t("creation.work.continue")}</button></div>
  {work.pending_review ? <section aria-label={t("creation.work.stageReview")}><p>{t("creation.work.reviewNotice",{stage:work.pending_review.stage,revision:work.pending_review.document_revision})}</p><button disabled={reviewBusy} onClick={confirm}>{t("creation.work.confirm")}</button></section> : null}
  {!work.phase_preview&&!work.quality_report&&detail.runs?.some(run=>run.selected&&(run.status==="failed"||run.status==="cancelled"))?<p role="status">{t("creation.phaseUnavailable")}</p>:null}
  {work.phase_preview?<section aria-label={t("creation.work.roughPreview")}><h4>{t("creation.work.roughPreview")}</h4><CreationPreview key={`${work.phase_preview.phase_id}:${work.phase_preview.document_revision}`} api={api} detail={detail} artifact={work.phase_preview.preview} documentRevision={work.phase_preview.document_revision}/></section>:null}
@@ -297,12 +300,12 @@ export function CreationWork({
  </details>;
 }
 
-function ProductionWorkSummary({api,detail,document,busy,apply,onOpenTaskSession}:{api:TaskSessionApi;detail:TaskSessionDetailViewV1;onOpenTaskSession?:((id:string)=>void)|undefined;document:Exclude<NonNullable<TaskSessionDetailViewV1["creation_document"]>,{work_kind:"video"}>;busy:boolean;apply:(action:()=>Promise<TaskSessionDetailViewV1>)=>void}){
+function ProductionWorkSummary({api,detail,document,busy,apply,onOpenTaskSession,onContinue,continueDisabled}:{onContinue?: (()=>void)|undefined;continueDisabled?:boolean|undefined;api:TaskSessionApi;detail:TaskSessionDetailViewV1;onOpenTaskSession?:((id:string)=>void)|undefined;document:Exclude<NonNullable<TaskSessionDetailViewV1["creation_document"]>,{work_kind:"video"}>;busy:boolean;apply:(action:()=>Promise<TaskSessionDetailViewV1>)=>void}){
  const {t}=useI18n(),work=detail.creation;if(!work)return null;
  const base=()=>({schema_version:1 as const,task_session_id:detail.task_session_id,expected_revision:work.aggregate_revision,document_revision:document.revision,operation_id:newTaskSessionOperationId()});
  return <details className="creation-work" open><summary>{t("creation.work.summary",{revision:document.revision,stage:work.current_stage})}</summary>
   <p>{t(document.work_kind==="asset_preparation"?"creation.work.kind.asset":"creation.work.kind.series")}</p>
-  <div className="creation-work-actions"><button disabled={busy} onClick={()=>apply(()=>api.creationUndo(base()))}>{t("creation.work.undo")}</button><button disabled={busy} onClick={()=>apply(()=>api.creationRedo(base()))}>{t("creation.work.redo")}</button><button disabled={busy||work.phase==="awaiting_review"} onClick={()=>apply(()=>api.creationContinue(base()))}>{t("creation.work.continue")}</button>
+  <div className="creation-work-actions"><button disabled={busy} onClick={()=>apply(()=>api.creationUndo(base()))}>{t("creation.work.undo")}</button><button disabled={busy} onClick={()=>apply(()=>api.creationRedo(base()))}>{t("creation.work.redo")}</button><button disabled={busy||continueDisabled||work.phase==="awaiting_review"} onClick={()=>onContinue?onContinue():apply(()=>api.creationContinue(base()))}>{t("creation.work.continue")}</button>
    {work.pending_review?<button disabled={busy} onClick={()=>apply(()=>api.creationConfirmReview({...base(),review_id:work.pending_review!.id,stage:work.pending_review!.stage}))}>{t("creation.work.confirm")}</button>:null}</div>
   <ProductionWorkDetails api={api} detail={detail} onOpenTaskSession={onOpenTaskSession}/>
   <ProductionAssessmentDetails api={api} detail={detail} busy={busy} apply={apply}/>

@@ -324,6 +324,9 @@ export const taskSessionDetailViewSchema = z.object({
   created_at: isoDateTimeSchema,
   creation: creationCurrentWorkViewSchema.optional(),
   creation_readiness:z.object({schema_version:z.literal(1),status:z.enum(["ready","resource_preparation_pending"]),issues:creationResourceContextIssuesSchema}).strict().optional(),
+  /** Edited settings require the existing new-intent admission path; this grants no execution authority. */
+  creation_intent_required: z.boolean().optional(),
+  creation_intent_blocked: z.literal("reconciliation_required").optional(),
   creation_parent_allowance:creationParentAllowanceSchema.optional(),
   creation_budget: creationAuthorizationSchema.shape.budget.optional(),
   creation_capabilities: creationAuthorizationSchema.shape.capabilities.optional(),

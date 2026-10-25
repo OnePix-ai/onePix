@@ -33,6 +33,19 @@ it.each([
  const row=projectCreationConversationEvent(event(2,{type:"model.failure",continuation_id:"run:1",request_event_id:"request:1",message:`Model request failed: ${failure}`}));
  expect(row?.payload).toEqual({type:"assistant.failure",stage:"conversation",code,reason,retryable});
 });
+it.each([
+ ["provider_output_incomplete","WORKFLOW_FAILED","model_output_incomplete"],
+ ["provider_output_rejected","PROVIDER_REJECTED","model_output_rejected"],
+ ["provider_response_contract_invalid","WORKFLOW_FAILED","model_output_schema_mismatch"],
+ ["provider_json_content_invalid","WORKFLOW_FAILED","model_output_invalid_json"],
+])("projects a finite received-output diagnostic %s as an actionable failure",(diagnostic,code,reason)=>{
+ const row=projectCreationConversationEvent(event(2,{type:"model.failure",continuation_id:"run:1",request_event_id:"request:1",message:`Model request failed: OUTPUT_INVALID (${diagnostic})`}));
+ expect(row?.payload).toEqual({type:"assistant.failure",stage:"conversation",code,reason,retryable:false});
+});
+it("does not project unrecognized provider detail as conversation failure text",()=>{
+ const row=projectCreationConversationEvent(event(2,{type:"model.failure",continuation_id:"run:1",request_event_id:"request:1",message:"Model request failed: OUTPUT_INVALID (provider_private: secret prompt)"}));
+ expect(row?.payload).toMatchObject({type:"creation.stage",status:"failed"});expect(JSON.stringify(row)).not.toContain("secret prompt");
+});
 async function setup(project = false) {
  const root = await mkdtemp(join(tmpdir(), "onepix-creation-conversation-")); roots.push(root);
  const journal = new FileCreationJournalStore(root), sessions = new FileTaskSessionStore(root);

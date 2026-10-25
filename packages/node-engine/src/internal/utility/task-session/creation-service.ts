@@ -49,19 +49,30 @@ const requiresOperationReconciliation = (state: CreationStateV2) => state.operat
       !["succeeded", "failed", "cancelled"].includes(outcome?.status ?? "unknown") ||
     operation.provider_calls?.some(call => call.status === "unknown" || call.status === "dispatched");
 });
-const requiresContinuationReconciliation = (cursor: CreationContinuationV1 | undefined, events: readonly CreationJournalEventV2[]) => {
-  if(cursor?.active_action !== undefined || cursor?.phase_feedback !== undefined || cursor?.conversation !== undefined ||
-      cursor?.execution_time?.reservations.some(reservation => reservation.kind === "tool" &&
-        (reservation.retained || reservation.elapsed_ms === undefined)))return true;
-  // Cancellation clears the cursor before an action's original receipt may be
-  // available. Journal evidence also covers owners without a time policy.
-  const pending = new Set<string>();
-  for(const event of events){
-    const payload=event.payload;
-    if(payload.type==="action.intent")pending.add(event.event_id);
-    if(payload.type==="action.observation"&&(payload.status==="succeeded"||payload.status==="failed"))pending.delete(payload.action_event_id);
+/** Original terminal observations resolve uncertainty, not the conservative time
+ * charge. Old journals intentionally retain their exact reservation/head bytes. */
+function originalTerminalActions(events: readonly CreationJournalEventV2[]): ReadonlySet<string> {
+  const actions = new Map<string, CreationJournalEventV2>();
+  const terminal = new Set<string>();
+  for (const event of events) {
+    const payload = event.payload;
+    if (payload.type === "action.intent") actions.set(event.event_id, event);
+    if (payload.type !== "action.observation" || !["succeeded", "failed"].includes(payload.status)) continue;
+    const action = actions.get(payload.action_event_id);
+    if (action?.payload.type === "action.intent" && action.task_session_id === event.task_session_id &&
+        action.sequence < event.sequence && action.payload.continuation_id === payload.continuation_id &&
+        action.payload.operation_id === payload.operation_id) terminal.add(action.event_id);
   }
-  return pending.size>0;
+  return terminal;
+}
+export const requiresContinuationReconciliation = (cursor: CreationContinuationV1 | undefined, events: readonly CreationJournalEventV2[]) => {
+  if (cursor?.active_action !== undefined || cursor?.phase_feedback !== undefined || cursor?.conversation !== undefined) return true;
+  const terminal = originalTerminalActions(events);
+  if (cursor?.execution_time?.reservations.some(reservation => reservation.kind === "tool" &&
+      (reservation.retained || reservation.elapsed_ms === undefined) && !terminal.has(reservation.call_event_id))) return true;
+  // Cancellation clears the cursor before an action's original receipt may be
+  // available. Exact journal evidence also covers owners without a time policy.
+  return events.some(event => event.payload.type === "action.intent" && !terminal.has(event.event_id));
 };
 export interface CreationTaskSessionPlannerPort extends Omit<TaskSessionPlannerPort, "plan"> {
   plan(request: ipc.AgentPlanRequestHostV1, signal?: AbortSignal, origin?: PlanningGenerateOrigin): Promise<Awaited<ReturnType<TaskSessionPlannerPort["plan"]>>>;
@@ -103,6 +114,13 @@ export class CreationTaskSessionService {
       code: "NOT_FOUND"
     });
     return result;
+  }
+  private async requireCurrentCreationIntent(task: TaskSessionV1) {
+    const authority = (await currentCreationIntent(this.dependencies.entry, task.task_session_id))?.grant ??
+      await this.dependencies.entry.initializations.get(task.task_session_id);
+    if (authority && intentDigest(task.agent_composition ?? null) !== intentDigest(authority.agent_composition ?? null)) {
+      throw Error("creation_new_intent_required");
+    }
   }
   private async events(id: TaskSessionId) {
     const events: CreationJournalEventV2[] = [];
@@ -347,7 +365,8 @@ export class CreationTaskSessionService {
       if(active?.status==="yielded"&&!active.active_request&&!active.active_decision&&!active.active_action&&
           !active.conversation&&!active.phase_feedback&&!successorStarted&&continuationSequence>=0&&
           userSequence>continuationSequence&&controlSequence<=continuationSequence&&
-          !active.execution_time?.reservations.some(reservation=>reservation.retained)){
+          !active.execution_time?.reservations.some(reservation=>reservation.kind==="model"&&reservation.retained)&&
+          !requiresContinuationReconciliation(active,await this.events(id))){
         const current=await this.dependencies.entry.sessions.get(id);
         const uncertain=current?.operations.some(operation=>{
           const outcome=operation.late_outcome??operation.outcome;
@@ -425,6 +444,7 @@ export class CreationTaskSessionService {
     requireResolvedCreationSelections(metadata);
     const events = await this.events(request.task_session_id);
     if (metadata.revision !== request.expected_revision && !events.some(event => event.event_id === request.idempotency_key)) throw conflict();
+    await this.requireCurrentCreationIntent(metadata);
     await this.dependencies.entry.controller.send({
       task_session_id: request.task_session_id,
       event_id: request.idempotency_key,
@@ -512,6 +532,10 @@ export class CreationTaskSessionService {
       await this.run(request.task_session_id, request.idempotency_key, signal);
       return this.publish(request.task_session_id);
     }
+    await this.requireCurrentCreationIntent(current);
+    const cursor = (await this.dependencies.entry.journal.readHead(request.task_session_id))?.continuation;
+    if (cursor?.active_request || cursor?.active_decision || cursor?.active_compaction || cursor?.unknown_compaction || requiresOperationReconciliation(state) ||
+        requiresContinuationReconciliation(cursor, await this.events(request.task_session_id))) throw conflict();
     current = await this.invalidatePlanning(current);
     if (current.phase === "planning") throw Error("creation_plan_result_unknown");
     if (current.current_agent_session_id && current.phase === "awaiting_approval") return this.get({
@@ -781,7 +805,12 @@ export class CreationTaskSessionService {
         if(!original||original.task_session_id!==request.task_session_id||original.document.id!==state.document.id)throw Error("creation_intent_owner_missing");
         const selected={...metadata,agent_composition:request.agent_composition};
         requireResolvedCreationSelections(selected);
-        const resource_selection_intent=await entry.dependencies.resources?.observe?.(selected,signal,retainedCreationStyleRoot(metadata,selected,state.document));
+        // Settings can already contain the pending choice. Only the preceding
+        // admitted intent proves which selection owns the current work root.
+        const authority=(await currentCreationIntent(entry,request.task_session_id))?.grant??initial;
+        const {agent_composition:_editedComposition,...metadataOwner}=metadata;
+        const authorizedMetadata={...metadataOwner,...(authority?.agent_composition?{agent_composition:authority.agent_composition}:{})};
+        const resource_selection_intent=await entry.dependencies.resources?.observe?.(selected,signal,retainedCreationStyleRoot(authorizedMetadata,selected,state.document));
         const resources=resource_selection_intent?[]:(await entry.dependencies.resources?.resolve(selected,{purpose:"selection",original_metadata:metadata,original:state.session,stage:state.session.current_stage,...(signal?{signal}:{})}))?.pages??[];
         const policy=request.creation_authorization.execution_policy;
         const analysisScope=await captureCreationAnalysisScope(entry,{task_session_id:request.task_session_id,work_id:state.document.id,scope:state.session.scope==="project"?{kind:"project",project_id:state.session.project_id!}:{kind:"global"},authorization:request.creation_authorization,...(original.analysis_scope?{original:original.analysis_scope}:{})});
@@ -952,6 +981,7 @@ export class CreationTaskSessionService {
   private async creationContinueOwned(raw: ipc.TaskSessionCreationContinueRequestV1, signal?:AbortSignal, accept?: (detail: ipc.TaskSessionDetailViewV1) => void) {
     const request = ipc.taskSessionCreationContinueRequestSchema.parse(raw);
     signal?.throwIfAborted();
+    await this.requireCurrentCreationIntent(await this.required(request.task_session_id));
     const events = await this.events(request.task_session_id);
     const previous = events.find(event => event.event_id === `control_${hash(request.operation_id)}`);
     const text = `Continue creation: ${canonicalJson(request)}`;
@@ -1138,6 +1168,9 @@ export class CreationTaskSessionService {
       }
     }
     const analysisAuthority=activeIntent?.grant??initialization;
+    const creation_intent_required=Boolean(analysisAuthority&&intentDigest(metadata.agent_composition??null)!==intentDigest(analysisAuthority.agent_composition??null));
+    const intentHead=creation_intent_required?await this.dependencies.entry.journal.readHead(request.task_session_id):undefined;
+    const creation_intent_blocked=creation_intent_required&&state&&(requiresOperationReconciliation(state)||requiresContinuationReconciliation(intentHead?.continuation,events))?"reconciliation_required" as const:undefined;
     const originalSelection=analysisAuthority?.resource_selection_intent;
     const expectedStyleBindings=originalSelection?creationStyleBindingsFromIntent(originalSelection):[];
     let initializationReady=expectedStyleBindings.length===0;
@@ -1157,6 +1190,8 @@ export class CreationTaskSessionService {
     const detail = ipc.taskSessionDetailViewSchema.parse({
       ...display,
       creation_readiness,
+      creation_intent_required,
+      ...(creation_intent_blocked?{creation_intent_blocked}:{}),
       ...(sourceViews?{creation_source_links:sourceViews.links,creation_source_links_truncated:sourceViews.truncated}:{}),
       ...(styleProvenance?{creation_style_provenance:styleProvenance}:{}),
       ...(preview?{creation_preview:preview}:{}),

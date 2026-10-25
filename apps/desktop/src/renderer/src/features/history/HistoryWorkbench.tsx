@@ -52,6 +52,7 @@ export interface HistoryWorkbenchProps {
     state: HistoryDetailState,
   ) => void;
   readonly onTaskSelected: (taskId: TaskId | undefined) => void;
+  readonly presentation?: "group" | "task";
   readonly refreshKey?: number | string;
   readonly selectedTaskId: TaskId | undefined;
   readonly utilityReady: boolean;
@@ -65,6 +66,7 @@ export function HistoryWorkbench({
   onCreateSimilar,
   onDetailStateChange,
   onTaskSelected,
+  presentation = "group",
   refreshKey = 0,
   selectedTaskId,
   utilityReady,
@@ -109,7 +111,7 @@ export function HistoryWorkbench({
   }, []);
 
   const loadList = useCallback(async (requestedQuery: HistoryListQueryV1) => {
-    if (!utilityReady) return;
+    if (!utilityReady || presentation === "task") return;
     const generation = listRequests.current.begin();
     if (mounted.current) {
       setListLoading(true);
@@ -129,7 +131,7 @@ export function HistoryWorkbench({
         setListLoading(false);
       }
     }
-  }, [api, utilityReady]);
+  }, [api, presentation, utilityReady]);
 
   const loadDetail = useCallback(async (taskId: TaskId) => {
     if (!utilityReady) return;
@@ -202,8 +204,13 @@ export function HistoryWorkbench({
       setAgentActivityUnavailable(false);
       return;
     }
+    if (presentation === "task") {
+      listRequests.current.invalidate();
+      setListLoading(false);
+      return;
+    }
     void loadList(query);
-  }, [loadList, query, refreshKey, utilityReady]);
+  }, [loadList, presentation, query, refreshKey, utilityReady]);
 
   useEffect(() => {
     if (selectedTaskId === undefined) {
@@ -386,8 +393,8 @@ export function HistoryWorkbench({
     });
   };
 
-  const showList = !compact || selectedTaskId === undefined;
-  const showDetail = !compact || selectedTaskId !== undefined;
+  const showList = presentation === "group" && (!compact || selectedTaskId === undefined);
+  const showDetail = presentation === "task" || !compact || selectedTaskId !== undefined;
   const controlsDisabled = !utilityReady || mutation !== undefined;
   const activityMatchesDetail =
     selectedTaskId !== undefined &&
@@ -396,18 +403,21 @@ export function HistoryWorkbench({
 
   return (
     <section
-      aria-labelledby="history-heading"
+      aria-label={presentation === "task" ? t("history.detail") : undefined}
+      aria-labelledby={presentation === "group" ? "history-heading" : undefined}
       className="workbench-band history-band"
       id="history"
     >
       <div className="band-content history-content">
-        <header className="section-heading history-heading">
-          <div>
-            <p className="section-kicker">{t("history.kicker")}</p>
-            <h2 id="history-heading">{t("history.heading")}</h2>
-          </div>
-          <HistoryIcon aria-hidden="true" className="section-icon" size={20} />
-        </header>
+        {presentation === "group" ? (
+          <header className="section-heading history-heading">
+            <div>
+              <p className="section-kicker">{t("history.kicker")}</p>
+              <h2 id="history-heading">{t("history.heading")}</h2>
+            </div>
+            <HistoryIcon aria-hidden="true" className="section-icon" size={20} />
+          </header>
+        ) : null}
 
         {showList ? (
           <HistoryToolbar
@@ -426,7 +436,11 @@ export function HistoryWorkbench({
           </div>
         )}
 
-        <div className="history-workbench" data-compact={compact ? "true" : "false"}>
+        <div
+          className="history-workbench"
+          data-compact={compact ? "true" : "false"}
+          data-presentation={presentation}
+        >
           {showList ? (
             <div className="history-list-pane">
               <HistoryList

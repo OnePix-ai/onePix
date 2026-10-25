@@ -5,6 +5,7 @@ import type { TaskConversationFailure } from "./task-conversation-turns.js";
 const reasons: Readonly<Record<string, MessageKey>> = {
   model_output_schema_mismatch: "taskSession.failure.reason.modelOutputInvalid",
   model_output_invalid_json: "taskSession.failure.reason.modelOutputInvalid",
+  model_output_incomplete: "taskSession.failure.reason.modelOutputIncomplete",
   model_output_rejected: "taskSession.failure.reason.modelOutputRejected",
   provider_configuration_invalid: "taskSession.failure.reason.configurationInvalid",
   execution_model_unavailable: "taskSession.failure.reason.modelUnavailable",
@@ -22,6 +23,8 @@ export function formatTaskConversationFailure(
 ): { readonly reason: string; readonly action: string } {
   let action: MessageKey = failure.retryable ? "taskSession.failure.retryable" : "taskSession.failure.notRetryable";
   switch (failure.reason) {
+    case "model_output_incomplete":
+      action = "taskSession.failure.action.retryIncompleteOutput"; break;
     case "model_output_schema_mismatch": case "model_output_invalid_json":
     case "model_output_rejected": case "execution_model_unavailable": case "provider_request_rejected":
       action = "taskSession.failure.action.changeModel"; break;

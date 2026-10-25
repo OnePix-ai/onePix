@@ -672,7 +672,10 @@ export class CreationRunner {
                 continue;
               }
             }
-            await append(id, {type:"model.failure",...run,request_event_id:request.event.event_id,message:`Model request failed: ${error.failure.code}`,
+            const decodeReason = error.failure.code === "OUTPUT_INVALID" &&
+              ["provider_output_incomplete", "provider_output_rejected", "provider_response_contract_invalid", "provider_json_content_invalid"].includes(error.failure.detail ?? "")
+              ? ` (${error.failure.detail})` : "";
+            await append(id, {type:"model.failure",...run,request_event_id:request.event.event_id,message:`Model request failed: ${error.failure.code}${decodeReason}`,
               ...(error instanceof CreationDecisionOutputFailure ? { output_validation: error.diagnostic } : {})},request.event);
             if (!conversationId) await append(id,{type:"continuation.yield",...run,reason:"model_request_failed"});
             return {status:"blocked",reason:"model_request_failed"};

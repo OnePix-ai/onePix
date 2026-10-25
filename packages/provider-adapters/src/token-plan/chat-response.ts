@@ -12,6 +12,32 @@ import type { ProviderHttpResponse } from "../http/contracts.js";
 import { parseBoundedProviderJson } from "../llm/response.js";
 import type { TokenPlanTextAuthority } from "./chat-request.js";
 
+type TokenPlanChatResponseFailureDetail =
+  | "provider_output_incomplete"
+  | "provider_output_rejected"
+  | "provider_response_contract_invalid"
+  | "provider_json_content_invalid";
+
+class TokenPlanChatResponseError extends TypeError {
+  readonly #detail: TokenPlanChatResponseFailureDetail;
+
+  constructor(detail: TokenPlanChatResponseFailureDetail) {
+    super("Token Plan Chat response is invalid");
+    this.#detail = detail;
+  }
+
+  static failureDetail(error: unknown): TokenPlanChatResponseFailureDetail {
+    return typeof error === "object" && error !== null && #detail in error
+      ? error.#detail
+      : "provider_response_contract_invalid";
+  }
+}
+
+/** Internal projection: provider data and arbitrary thrown values cannot supply detail text. */
+export function tokenPlanChatResponseFailureDetail(error: unknown): TokenPlanChatResponseFailureDetail {
+  return TokenPlanChatResponseError.failureDetail(error);
+}
+
 const safeTokenCount = z.number().int().safe().nonnegative();
 const usageSchema = z.object({
   completion_tokens: safeTokenCount,
@@ -40,6 +66,18 @@ const chatWireSchema = z.object({
   })).length(1),
   usage: usageSchema.nullish(),
 });
+// Used only after strict rejection, to recognize explicit termination evidence.
+// All other wire constraints remain required; this schema never produces output.
+const terminationWireSchema = chatWireSchema.extend({
+  choices: z.array(chatWireSchema.shape.choices.element.extend({
+    finish_reason: z.string(),
+    message: chatWireSchema.shape.choices.element.shape.message.extend({
+      content: z.string().nullable(),
+      refusal: z.string().nullable().optional(),
+    }),
+  })).length(1),
+});
+
 export const tokenPlanChatCompletionSchema = z.preprocess((value) => {
   const pending: unknown[] = [value];
   while (pending.length) {
@@ -65,29 +103,52 @@ export function parseTokenPlanChatResponse(
 ): TextGenerationResult {
   try {
     if (response.status < 200 || response.status >= 300) throw invalidResponse();
-    const parsed = tokenPlanChatCompletionSchema.parse(
-      parseBoundedProviderJson(response.body),
-    );
-    const content = parsed.choices[0]!.message.content;
+    const wire = parseBoundedProviderJson(response.body);
+    let parsed: z.output<typeof tokenPlanChatCompletionSchema>;
+    try {
+      parsed = tokenPlanChatCompletionSchema.parse(wire);
+    } catch (error) {
+      if (error instanceof TokenPlanChatResponseError) throw error;
+      const termination = terminationWireSchema.safeParse(wire);
+      if (termination.success) {
+        const choice = termination.data.choices[0]!;
+        if (choice.finish_reason === "content_filter" ||
+            (typeof choice.message.refusal === "string" && choice.message.refusal.length > 0)) {
+          throw invalidResponse("provider_output_rejected");
+        }
+        if (choice.finish_reason === "length" && typeof choice.message.content === "string") {
+          throw invalidResponse("provider_output_incomplete");
+        }
+      }
+      throw invalidResponse();
+    }
+    let content: unknown = parsed.choices[0]!.message.content;
+    if (authority.request.response_format === "json") {
+      try {
+        content = strictJsonValueSchema.parse(parseBoundedProviderJson(
+          new TextEncoder().encode(parsed.choices[0]!.message.content),
+        ));
+      } catch {
+        throw invalidResponse("provider_json_content_invalid");
+      }
+    }
     const result = textGenerationResultSchema.parse({
       adapter: authority.profile.adapter,
       diagnostics: [],
       ...(authority.request.reasoning === undefined ? {} : { reasoning_effective: textReasoningEffective(authority.model, authority.request) }),
-      response: authority.request.response_format === "json"
-        ? strictJsonValueSchema.parse(parseBoundedProviderJson(
-          new TextEncoder().encode(content),
-        ))
-        : content,
+      response: content,
       response_format: authority.request.response_format,
       ...(parsed.usage === undefined ? {} : { usage: parsed.usage }),
     });
     rememberVerifiedTextExecution(authority.profile, authority.model, authority.request, result.response);
     return result;
-  } catch {
-    throw invalidResponse();
+  } catch (error) {
+    throw invalidResponse(tokenPlanChatResponseFailureDetail(error));
   }
 }
 
-function invalidResponse(): TypeError {
-  return new TypeError("Token Plan Chat response is invalid");
+function invalidResponse(
+  detail: TokenPlanChatResponseFailureDetail = "provider_response_contract_invalid",
+): TypeError {
+  return new TokenPlanChatResponseError(detail);
 }

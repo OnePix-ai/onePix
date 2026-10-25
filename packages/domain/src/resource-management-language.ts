@@ -37,8 +37,10 @@ function requestsCreativeProduction(text:string):boolean {
  const creation= /创建|新建|新增|生成|制作|创作|\b(?:create|make|generate|produce)\b/iu;
  const production= /(?:生成|制作|创作|创建|新建|重做|重拍|重建|\b(?:render|generate|make|create|recreate|produce)\b).{0,96}(?:视频|短剧|影片|成片|镜头|\b(?:video|film|movie|episode|shot)\b)/iu;
  const videoEdit= /(?:把|将)?(?:视频|短剧|影片|成片).{0,48}(?:改为|改成|调整|修改)|\b(?:change|edit|update)\b.{0,24}\bvideo\b/iu;
+ // A follow-up can refer to the current work without repeating “video”.
+ const continuation=/(?:继续|重新).{0,12}(?:创作|制作|生成)|\bcontinue\s+(?:creating|making|generating|producing|creation)\b/iu;
  return clauses.some(clause=>{
-  if(/^\s*(?:不要|别|不必|不用|do not|don.t|never)/iu.test(clause)||!production.test(clause)&&!videoEdit.test(clause))return false;
+  if(/^\s*(?:不要|别|不必|不用|do not|don.t|never)/iu.test(clause)||!production.test(clause)&&!videoEdit.test(clause)&&!(continuation.test(clause)&&!library.test(clause)))return false;
   const resource=library.exec(clause),create=creation.exec(clause);
   // Editing an explicitly named library record's metadata does not edit the video itself.
   if(resource&&/(?:名称|名字|元数据|标签|描述|改名|重命名|\b(?:name|metadata|tags|description|rename)\b)/iu.test(clause.slice(resource.index)))return false;

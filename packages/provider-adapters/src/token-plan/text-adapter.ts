@@ -40,7 +40,10 @@ import {
   validateTokenPlanTextAuthority,
   type TokenPlanTextAuthority,
 } from "./chat-request.js";
-import { parseTokenPlanChatResponse } from "./chat-response.js";
+import {
+  parseTokenPlanChatResponse,
+  tokenPlanChatResponseFailureDetail,
+} from "./chat-response.js";
 import {
   parseTokenPlanOpenAiModelCatalog,
   TOKEN_PLAN_PENDING_MODEL_ID,
@@ -407,10 +410,11 @@ export class TokenPlanTextAdapter implements TextGenerationPort {
             }
             try {
               return parseTokenPlanChatResponse(authority, response);
-            } catch {
+            } catch (error) {
               throw this.#outputInvalid(
                 request.correlation_id,
                 request.selection.model_id,
+                tokenPlanChatResponseFailureDetail(error),
               );
             }
           },
@@ -527,12 +531,16 @@ export class TokenPlanTextAdapter implements TextGenerationPort {
     );
   }
 
-  #outputInvalid(correlationId: string, modelId: string): ProviderOperationError {
+  #outputInvalid(
+    correlationId: string,
+    modelId: string,
+    detail: ReturnType<typeof tokenPlanChatResponseFailureDetail> = "provider_response_contract_invalid",
+  ): ProviderOperationError {
     return new ProviderOperationError(createProviderFailure({
       adapter: this.#profile.adapter,
       code: "OUTPUT_INVALID",
       correlation_id: correlationId,
-      detail: "Provider output was invalid",
+      detail,
       model_id: modelId,
       phase: "decode",
       provider_id: this.#profile.provider_id,

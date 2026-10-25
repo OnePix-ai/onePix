@@ -437,6 +437,7 @@ function Workbench(): React.JSX.Element {
         onDetailChange={setHistoryDetail}
         onDetailStateChange={onHistoryDetailStateChange}
         onTaskSelected={onHistoryTaskSelected}
+        presentation={workspace.destination.kind === "task" ? "task" : "group"}
         refreshKey={historyRefreshRevision}
         selectedTaskId={selectedTaskId}
         utilityReady={health === "ready"}

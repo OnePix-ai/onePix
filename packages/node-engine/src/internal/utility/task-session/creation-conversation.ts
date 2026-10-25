@@ -18,10 +18,17 @@ const modelFailures: Readonly<Record<string, Pick<ConversationFailure, "code" | 
   OUTPUT_REJECTED: { code: "PROVIDER_REJECTED", reason: "model_output_rejected", retryable: false },
 });
 
+const modelFailurePattern = /^Model request failed: ([A-Z_]+)(?: \((provider_output_incomplete|provider_output_rejected|provider_response_contract_invalid|provider_json_content_invalid)\))?$/u;
+const outputFailures: Readonly<Record<string, Pick<ConversationFailure, "code" | "reason" | "retryable">>> = Object.freeze({
+  provider_output_incomplete: { code: "WORKFLOW_FAILED", reason: "model_output_incomplete", retryable: false },
+  provider_output_rejected: { code: "PROVIDER_REJECTED", reason: "model_output_rejected", retryable: false },
+  provider_response_contract_invalid: { code: "WORKFLOW_FAILED", reason: "model_output_schema_mismatch", retryable: false },
+  provider_json_content_invalid: { code: "WORKFLOW_FAILED", reason: "model_output_invalid_json", retryable: false },
+});
 function modelFailure(message: string): ConversationFailure {
-  const code = message.slice("Model request failed: ".length);
+  const [,code,diagnostic] = modelFailurePattern.exec(message)!;
   return { type: "assistant.failure", stage: "conversation",
-    ...(Object.hasOwn(modelFailures, code) ? modelFailures[code]! : { code: "WORKFLOW_FAILED", reason: "model_request_failed", retryable: false }) };
+    ...(code === "OUTPUT_INVALID" && diagnostic ? outputFailures[diagnostic]! : Object.hasOwn(modelFailures, code!) ? modelFailures[code!]! : { code: "WORKFLOW_FAILED", reason: "model_request_failed", retryable: false }) };
 }
 
 export function isCreationConversationEvent(event: CreationJournalEventV2): boolean {
@@ -40,7 +47,7 @@ export function projectCreationConversationEvent(raw: CreationJournalEventV2, re
   const visible = resourceActivity ?? (payload.type === "user.message" ? { type: "user.message", message: payload.text }
     : payload.type === "assistant.response" || payload.type === "phase.feedback.response" ? { type: "assistant.reply", decision: "continue", message: payload.text, rolling_summary: payload.text, rolling_summary_revision: event.sequence + 1, previews:payload.verified_previews }
     : payload.type === "control.notice" && /^Creation capability unavailable: [a-z0-9_]{1,64}$/u.test(payload.text) ? { type: "system.notice", notice: "process_unavailable", code: payload.text.slice("Creation capability unavailable: ".length) }
-    : payload.type === "model.failure" && /^Model request failed: [A-Z_]+$/u.test(payload.message) ? modelFailure(payload.message)
+    : payload.type === "model.failure" && modelFailurePattern.test(payload.message) ? modelFailure(payload.message)
     : card?.kind === "process" ? {type:"creation.stage",label:card.label,status:card.status,review:card.review !== undefined}
     : undefined);
   if (!visible) return undefined;
