@@ -1,3 +1,4 @@
+import { observeWorkspaceViewport } from "./features/workspace/observe-workspace-viewport.js";
 import type { ManagedReference } from "@onepix/domain";
 import type {
   HistoryDetailV1,
@@ -128,16 +129,13 @@ function Workbench(): React.JSX.Element {
   }, [refreshHealth]);
 
   useEffect(() => {
-    const updateLayout = (): void => {
-      const width = window.innerWidth;
+    return observeWorkspaceViewport((width) => {
       setViewportWidth(width);
       dispatchWorkspace({
         type: "panels.viewport-resized",
         viewport_width: width,
       });
-    };
-    window.addEventListener("resize", updateLayout);
-    return () => window.removeEventListener("resize", updateLayout);
+    });
   }, []);
 
   useEffect(() => {

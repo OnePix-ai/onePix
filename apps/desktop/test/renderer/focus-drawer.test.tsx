@@ -23,6 +23,7 @@ function DrawerHarness(): React.JSX.Element {
         restoreFocusRef={triggerRef}
         side="left"
       >
+        <video aria-label="Preview" />
         <button type="button">First action</button>
         <a href="#next">Next link</a>
       </FocusDrawer>
@@ -134,4 +135,20 @@ describe("FocusDrawer", () => {
       name: "Dynamic action",
     }));
   });
+});
+
+test("lets fullscreen media own Escape without unmounting the player drawer", () => {
+  const previous = Object.getOwnPropertyDescriptor(document, "fullscreenElement");
+  try {
+    render(<DrawerHarness />); fireEvent.click(screen.getByRole("button", { name: "Open drawer" }));
+    const video = screen.getByLabelText("Preview");
+    Object.defineProperty(document, "fullscreenElement", { configurable: true, value: video });
+    expect(fireEvent.keyDown(video, { key: "Escape" })).toBe(true);
+    expect(screen.queryByRole("dialog")).not.toBeNull();
+    Object.defineProperty(document, "fullscreenElement", { configurable: true, value: null });
+    fireEvent.keyDown(video, { key: "Escape" }); expect(screen.queryByRole("dialog")).toBeNull();
+  } finally {
+    if (previous) Object.defineProperty(document, "fullscreenElement", previous);
+    else Reflect.deleteProperty(document, "fullscreenElement");
+  }
 });

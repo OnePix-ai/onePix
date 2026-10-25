@@ -5,18 +5,21 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { afterEach, describe, expect, test, vi } from "vitest";
 
 import { WorkspaceResizeHandle } from "../../src/renderer/src/features/workspace/WorkspaceResizeHandle.js";
 import { WorkspaceShell } from "../../src/renderer/src/features/workspace/WorkspaceShell.js";
 import {
+  workspaceViewport,
   clampWorkspacePanelWidths,
   WORKSPACE_PANEL_DEFAULTS,
   type WorkspacePanel,
   type WorkspacePanelWidths,
   type WorkspaceViewport,
 } from "../../src/renderer/src/features/workspace/workspace-state.js";
+
+import { observeWorkspaceViewport } from "../../src/renderer/src/features/workspace/observe-workspace-viewport.js";
 
 const testDirectory = dirname(fileURLToPath(import.meta.url));
 const rendererDirectory = join(testDirectory, "../../src/renderer/src");
@@ -60,6 +63,7 @@ function ShellHarness({
       context={(
         <div>
           Project files
+          <video data-testid="workspace-video" />
           <button onClick={() => setContextCollapsed(true)} type="button">
             Collapse context
           </button>
@@ -452,4 +456,34 @@ describe("WorkspaceShell", () => {
     expect(onCommit).not.toHaveBeenCalled();
     expect(document.body.classList.contains("workspace-is-resizing")).toBe(false);
   });
+});
+
+function FullscreenViewportHarness(): React.JSX.Element {
+  const [width, setWidth] = useState(window.innerWidth);
+  useEffect(() => observeWorkspaceViewport(setWidth), []);
+  return <ShellHarness viewport={workspaceViewport(width)} viewportWidth={width} />;
+}
+test("retains the fullscreen player when native resize crosses the drawer breakpoint", () => {
+  const originalWidth = Object.getOwnPropertyDescriptor(window, "innerWidth");
+  const originalFullscreen = Object.getOwnPropertyDescriptor(document, "fullscreenElement");
+  let fullscreen: Element | null = null;
+  Object.defineProperty(window, "innerWidth", { configurable: true, value: 1000 });
+  Object.defineProperty(document, "fullscreenElement", { configurable: true, get: () => fullscreen });
+  try {
+    render(<FullscreenViewportHarness />);
+    fireEvent.click(screen.getByRole("button", { name: "Open files" }));
+    const player = screen.getByTestId("workspace-video"); fullscreen = player;
+    Object.defineProperty(window, "innerWidth", { configurable: true, value: 1920 });
+    fireEvent(window, new Event("resize"));
+    expect(screen.getByTestId("workspace-video")).toBe(player);
+    expect(player.isConnected).toBe(true);
+    fullscreen = null; fireEvent(document, new Event("fullscreenchange"));
+    expect(document.querySelector(".workspace-root")?.getAttribute("data-viewport")).toBe("wide");
+  } finally {
+    cleanup();
+    if (originalWidth) Object.defineProperty(window, "innerWidth", originalWidth);
+    else Reflect.deleteProperty(window, "innerWidth");
+    if (originalFullscreen) Object.defineProperty(document, "fullscreenElement", originalFullscreen);
+    else Reflect.deleteProperty(document, "fullscreenElement");
+  }
 });

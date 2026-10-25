@@ -198,6 +198,8 @@ import { resolveHistoryVideoSaveSelection } from
 import { UtilitySupervisor } from "./utility-supervisor.js";
 import { utilityReadinessTimeoutMs } from "./utility-readiness.js";
 import { createNavigationRestoreController } from "./navigation-restore.js";
+import { createRecoverableMainWindowAdapter, type RecoverableWindow } from "./recoverable-main-window.js";
+import { restoreTrustedDocument } from "./restore-trusted-document.js";
 import {
   selectDesktopUpdateAdapter,
   type UpdateSignaturePolicy,
@@ -1712,9 +1714,29 @@ function waitForUtilityReady(
   });
 }
 
-function createElectronBrowserWindow(
-  options: BrowserWindowOptions,
-): MainWindowAdapter {
+interface NativeMainWindow extends RecoverableWindow { readonly nativeWindow: BrowserWindow }
+function createElectronBrowserWindow(options: BrowserWindowOptions): MainWindowAdapter {
+  return createRecoverableMainWindowAdapter<NativeMainWindow>({
+    createWindow: previous => createElectronBrowserWindowInstance(options, previous?.nativeWindow.getBounds()),
+    isShuttingDown: () => shutdownPromise !== undefined,
+    onRendererGone: (reason, exitCode) => logger.error("desktop.renderer_process_gone", { reason, exit_code: exitCode }),
+    onFailure: () => logger.error("desktop.renderer_recovery_failed"),
+    chooseRecovery: async current => {
+      const chinese = app.getLocale().toLowerCase().startsWith("zh");
+      const result = await dialog.showMessageBox(current.nativeWindow, {
+        type: "error", title: "onePix / 一素",
+        message: chinese ? "onePix 界面意外停止" : "The onePix screen stopped unexpectedly",
+        detail: chinese
+          ? "任务数据和生成文件仍已保存。重新加载只恢复界面，不会重复执行生成任务。"
+          : "Task data and generated files remain saved. Reloading restores the screen without repeating generation tasks.",
+        buttons: chinese ? ["重新加载", "关闭窗口"] : ["Reload", "Close window"],
+        defaultId: 0, cancelId: 1, noLink: true,
+      });
+      return result.response === 0 ? "reload" : "close";
+    },
+  });
+}
+function createElectronBrowserWindowInstance(options: BrowserWindowOptions, bounds?: Electron.Rectangle): NativeMainWindow {
   const window = new BrowserWindow({
     autoHideMenuBar: true,
     backgroundColor: "#f5f7f8",
@@ -1724,6 +1746,7 @@ function createElectronBrowserWindow(
     title: "onePix / 一素",
     webPreferences: options.webPreferences,
     width: 1280,
+    ...bounds,
   });
   const webContents = window.webContents;
   const navigationRestore = createNavigationRestoreController({
@@ -1748,6 +1771,12 @@ function createElectronBrowserWindow(
   });
 
   return {
+    nativeWindow: window,
+    onRendererGone: listener => {
+      const handler = (_event: Electron.Event, details: Electron.RenderProcessGoneDetails) => listener(details.reason, details.exitCode);
+      webContents.on("render-process-gone", handler);
+      return createEventDisposer(() => { if (!webContents.isDestroyed()) webContents.removeListener("render-process-gone", handler); });
+    },
     destroy: () => window.destroy(),
     isDestroyed: () => window.isDestroyed(),
     loadURL: async (url) => {
@@ -1787,50 +1816,6 @@ function createElectronBrowserWindow(
       },
     },
   };
-}
-
-async function restoreTrustedDocument(window: BrowserWindow): Promise<void> {
-  if (window.webContents.getURL() !== trustedAppUrl) {
-    await window.loadURL(trustedAppUrl);
-    return;
-  }
-  await new Promise<void>((resolveReload, rejectReload) => {
-    let settled = false;
-    const finish = (error?: Error): void => {
-      if (settled) return;
-      settled = true;
-      window.webContents.removeListener("did-finish-load", didFinishLoad);
-      window.webContents.removeListener("did-fail-load", didFailLoad);
-      window.removeListener("closed", didClose);
-      if (error === undefined) resolveReload();
-      else rejectReload(error);
-    };
-    const didFinishLoad = (): void => {
-      if (window.webContents.getURL() !== trustedAppUrl) {
-        finish(new Error("Trusted navigation restored an unexpected URL"));
-        return;
-      }
-      finish();
-    };
-    const didFailLoad = (
-      _event: Electron.Event,
-      _errorCode: number,
-      _errorDescription: string,
-      _validatedUrl: string,
-      isMainFrame: boolean,
-    ): void => {
-      if (isMainFrame) finish(new Error("Trusted navigation reload failed"));
-    };
-    const didClose = (): void => finish(new Error("Window closed during trusted reload"));
-    window.webContents.once("did-finish-load", didFinishLoad);
-    window.webContents.on("did-fail-load", didFailLoad);
-    window.once("closed", didClose);
-    try {
-      window.webContents.reloadIgnoringCache();
-    } catch (error) {
-      finish(error instanceof Error ? error : new Error("Trusted navigation reload failed"));
-    }
-  });
 }
 
 function createElectronRenderBrowserWindow(

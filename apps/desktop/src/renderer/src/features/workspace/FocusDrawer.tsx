@@ -44,6 +44,8 @@ export function FocusDrawer({
   if (!open) return null;
 
   const handleKeyDown = (event: React.KeyboardEvent<HTMLDivElement>): void => {
+    const fullscreen = document.fullscreenElement;
+    if (fullscreen && event.currentTarget.contains(fullscreen)) return;
     if (event.key === "Escape") {
       event.preventDefault();
       onClose();

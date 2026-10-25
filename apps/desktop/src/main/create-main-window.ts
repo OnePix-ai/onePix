@@ -39,7 +39,7 @@ export interface MainWindowController {
   dispose(): void;
 }
 
-class WindowCleanup {
+export class WindowCleanup {
   #actions: WindowCleanupAction[] = [];
   #running = false;
 
@@ -84,7 +84,7 @@ class WindowCleanup {
 
 const pendingConstructionCleanup = new Set<WindowCleanup>();
 
-function runOrEnrollCleanup(cleanup: WindowCleanup): void {
+export function runOrEnrollCleanup(cleanup: WindowCleanup): void {
   try {
     cleanup.run();
   } catch (error) {
