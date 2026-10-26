@@ -61,7 +61,19 @@ export class CreatorResearchHost {
   const previous=await store.get(owner.grant_id);
   const grant=creationResearchGrantSchema.parse({schema_version:1,id:owner.grant_id,task_session_id:owner.task_session_id,work_id:owner.work_id,scope:owner.scope,...(owner.project_id?{project_id:owner.project_id}:{}),original_owner:owner.owner,request_digest:owner.request_digest,model_digest:owner.model_digest,resource_digest:owner.resource_digest,authorization:owner.authorization,created_at:owner.created_at,connectors:previous?.grant.connectors??(owner.authorization.connectors.length?await this.options.search.pinConnectors(owner.authorization.connectors):[])});
   const action={operation_id:owner.operation_id,action_id:owner.action_event_id,input_digest:owner.input_digest,tool_id:owner.request.command.id,cost:owner.request.command.id==="web.search"?{kind:"unknown" as const}:{kind:"known" as const,microunits:0}};
-  const revalidate=async()=>{signal.throwIfAborted();const current=await this.options.authority.resolve(raw,"dispatch");if(researchDigest(current)!==researchDigest(owner))throw Error("research_authority_changed");};
+  let tail:Promise<void>=Promise.resolve(),queued:ReturnType<CreatorResearchAuthority["resolve"]>|undefined;
+  const freshAuthority=()=>{
+   if(!queued){
+    const next=tail.then(()=>{
+     // Only calls queued before this full read starts share its evidence.
+     // Late callers join the next fresh read; completed owners are never cached.
+     queued=undefined;signal.throwIfAborted();return this.options.authority.resolve(raw,"dispatch");
+    });
+    queued=next;tail=next.then(()=>undefined,()=>undefined);
+   }
+   return queued;
+  };
+  const revalidate=async()=>{signal.throwIfAborted();const current=await freshAuthority();signal.throwIfAborted();if(researchDigest(current)!==researchDigest(owner))throw Error("research_authority_changed");};
   // Navigation can include the same-page human login handoff. These are action
   // limits, clipped by the original task's cumulative remaining time in reserve.
   const timeout=creatorResearchActionTimeoutMs(action.tool_id);

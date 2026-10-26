@@ -65,6 +65,7 @@ describe("Direct media providers production boundaries", () => {
       "packages/provider-adapters/src/direct-media/async-runtime.ts",
       "packages/provider-adapters/src/dashscope/image-adapter.ts",
       "packages/provider-adapters/src/dashscope/video-adapter.ts",
+      "packages/provider-adapters/src/dashscope/video-terminal-failure.ts",
       "packages/provider-adapters/src/dashscope/vision-adapter.ts",
       "packages/provider-adapters/src/openai-image/adapter.ts",
       "packages/provider-adapters/src/volcengine-ark/image-adapter.ts",

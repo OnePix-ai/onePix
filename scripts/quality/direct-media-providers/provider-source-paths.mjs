@@ -5,6 +5,7 @@ export const DIRECT_MEDIA_PROVIDERS_PROVIDER_SOURCE_PATHS = Object.freeze([
   "packages/provider-adapters/src/dashscope/registration.ts",
   "packages/provider-adapters/src/dashscope/schemas.ts",
   "packages/provider-adapters/src/dashscope/video-adapter.ts",
+  "packages/provider-adapters/src/dashscope/video-terminal-failure.ts",
   "packages/provider-adapters/src/dashscope/vision-adapter.ts",
   "packages/provider-adapters/src/direct-media/async-runtime.ts",
   "packages/provider-adapters/src/direct-media/contracts.ts",

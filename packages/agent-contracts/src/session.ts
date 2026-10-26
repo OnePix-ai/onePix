@@ -1,4 +1,4 @@
-import { modelContextWindowTokensSchema, modelReasoningCapabilityV1Schema, type ModelReasoningCapabilityV1, textReasoningModeSchema, planningVerificationConfigurationsSchema, type PlanningVerificationConfigurations } from "@onepix/model-ports";
+import { speechConfigurationSchema, type SpeechConfiguration, type VideoGenerationInput, modelContextWindowTokensSchema, modelReasoningCapabilityV1Schema, type ModelReasoningCapabilityV1, textReasoningModeSchema, planningVerificationConfigurationsSchema, type PlanningVerificationConfigurations } from "@onepix/model-ports";
 import {portableJsonSchemaFromZod} from "./portable-json-schema.js";
 import {imageGenerationConstraintsSchema,type ImageGenerationConstraints} from "@onepix/model-ports/image-configuration";
 import {creationAnalysisScopeSchema} from "@onepix/domain";
@@ -148,6 +148,8 @@ export interface AgentCapabilityCatalogEntryV1 {
   readonly context_window_tokens?: number | undefined;
   readonly reasoning_capability?: ModelReasoningCapabilityV1 | undefined;
   readonly image_configuration?:ImageGenerationConstraints|undefined;
+  readonly speech_configuration?:SpeechConfiguration|undefined;
+  readonly video_input_roles?:readonly VideoGenerationInput["kind"][]|undefined;
   readonly supports_structured_json?: boolean | undefined;
   readonly planning_capability?: "unknown" | "supported" | "unsupported" | undefined;
   readonly planning_verification_key?: string | undefined;
@@ -185,6 +187,8 @@ const agentCapabilityCatalogEntryParsedSchema: z.ZodType<AgentCapabilityCatalogE
   context_window_tokens: modelContextWindowTokensSchema.optional(),
   reasoning_capability: modelReasoningCapabilityV1Schema.optional(),
   image_configuration:imageGenerationConstraintsSchema.optional(),
+  speech_configuration:speechConfigurationSchema.optional(),
+  video_input_roles:z.array(z.enum(["first_frame","last_frame","first_clip","reference_image","reference_video","reference_audio","driving_audio"])).max(7).refine(roles=>new Set(roles).size===roles.length,"Video input roles must be unique").optional(),
   supports_structured_json: z.boolean().optional(),
   planning_capability: z.enum(["unknown", "supported", "unsupported"]).optional(),
   planning_verification_key: z.string().regex(/^[a-f0-9]{64}$/u).optional(),
@@ -199,6 +203,7 @@ const agentCapabilityCatalogEntryParsedSchema: z.ZodType<AgentCapabilityCatalogE
   provider_id: capabilityCatalogProviderIdSchema,
   workflow: agentCapabilityWorkflowSchema.optional(),
 }).strict().superRefine((entry, context) => {
+  if(entry.video_input_roles!==undefined&&(!entry.capabilities.includes("video")||entry.workflow!==undefined))context.addIssue({code:"custom",path:["video_input_roles"],message:"Direct video input roles require a direct video catalog entry"});
   if (
     entry.managed_tools !== undefined &&
     new Set(entry.managed_tools).size !== entry.managed_tools.length

@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import {historicalCompositionTitlePolicy,type HistoricalCompositionParent} from "../composition/historical-scene-policy.js";
 import { z } from "zod";
 import { canonicalCreationValue, compositionExecutionBindingSchema, compositionExecutionIntentSchema, compositionExecutionJournalSchema, type CompositionExecutionAttempt, type CompositionExecutionStage } from "@onepix/application";
 import { artifactRecordSchema, artifactRefSchema, resourceRefSchema, sha256Schema, type ArtifactRecord } from "@onepix/domain";
@@ -9,6 +10,8 @@ import type { ArtifactRef, VideoCreationDocumentV2, ResourceRef, ResourceRevisio
 import type { CompositionScene, CompositionSourceBinding, IntendedArtifact } from "@onepix/media";
 import type { VerifiedFfmpegRuntime } from "@onepix/media/node";
 import type { TaskResourceStore } from "@onepix/persistence";
+import {stylePreviewTaskAdmissionSchema,type StylePreviewTaskAdmission} from "@onepix/library-management";
+import {stylePreviewSourcePolicy} from "./style-representative-owner.js";
 /** Supplied only by the original host owner. This is not a model or IPC request. */
 export interface AuthorizedCompositionExecution {
  readonly owner:{readonly kind:"creation"|"representative"|"pipeline-run";readonly id:string;readonly digest:string};
@@ -26,6 +29,8 @@ export interface AuthorizedCompositionExecution {
  readonly output:IntendedArtifact;
  readonly thumbnail:CompositionThumbnailPolicy;
  readonly budget:CompositionExecutionBudget;
+ /** Existing fixed-sample authority only; never persisted as a caller-selected policy. */
+ readonly representative_admission?:StylePreviewTaskAdmission;
  /** Owner authenticates original receipts; service grants only refs selected by the exact numeric job. */
  resolveBytes(reference:ArtifactRef|ResourceRef,signal:AbortSignal):Promise<Uint8Array|undefined>;
 }
@@ -48,6 +53,25 @@ const canonical=(v:unknown)=>canonicalCreationValue(v);
 const digest=(v:unknown)=>createHash("sha256").update(canonical(v)).digest("hex");
 const byteDigest=(v:Uint8Array)=>createHash("sha256").update(v).digest("hex");
 const same=(a:unknown,b:unknown)=>canonical(a)===canonical(b);
+type VerifiedTitlePolicy=Readonly<{historicalTitleFallback:true}>;
+const verifiedTitlePolicies=new WeakMap<VerifiedCompositionPublication,{readonly digest:string;readonly policy:VerifiedTitlePolicy}>();
+/** A read-only fact from this exact fully verified publication, never a caller
+ * flag. Cloning or changing the publication cannot transfer the producing policy. */
+export function verifiedCompositionTitlePolicy(publication:VerifiedCompositionPublication):VerifiedTitlePolicy|undefined{
+ const proof=verifiedTitlePolicies.get(publication);
+ return proof&&proof.digest===digest(publication)?proof.policy:undefined;
+}
+type PresentationOwner=Pick<AuthorizedCompositionExecution,"owner"|"task_id"|"scope"|"document"|"document_digest"|"variant"|"budget">;
+type PublishedTitleProof=HistoricalCompositionParent|{readonly representative_admission:StylePreviewTaskAdmission};
+/** Fixed library previews explicitly present their packaged sample title. A
+ * representative label or arbitrary brief text alone never selects this path. */
+export function representativeCompositionPresentation(owner:PresentationOwner,raw?:StylePreviewTaskAdmission):Parameters<typeof planComposition>[1]{
+ if(!raw)return{};
+ const admission=stylePreviewTaskAdmissionSchema.parse(raw),policy=stylePreviewSourcePolicy(admission.request.sample),shot=owner.document.shots[0],media=shot?.selected_visual&&owner.document.artifacts.find(value=>value.id===shot.selected_visual!.id&&value.revision===shot.selected_visual!.revision);
+ const budget=admission.request.media_budget;
+ if(owner.owner.kind!=="representative"||owner.owner.id!==admission.operation_id||owner.owner.digest!==digest(admission)||owner.task_id!==admission.task_id||!same(owner.scope,admission.scope)||admission.request.scene_digest!==digest({policy,style:admission.request.style})||!same(owner.variant,{id:"representative",revision:0,purpose:"preview",policy_version:policy.id})||!same(owner.budget,{schema_version:1,id:`style_media_${digest(admission)}`,parent:{id:admission.operation_id,digest:digest(admission)},policy_version:`${policy.id}:media-${budget.policy_version}`,composition:budget.composition,thumbnail:budget.thumbnail})||owner.document_digest!==digest(owner.document)||owner.document.id!==`style_preview_${admission.task_id}`||owner.document.revision!==0||owner.document.brief.title!==policy.title||!same(owner.document.brief.output,{schema_version:1,width:policy.width,height:policy.height,fps:policy.fps,duration_frames:policy.duration_frames,duration_tolerance_frames:0})||owner.document.shots.length!==1||shot?.id!=="representative"||shot.duration_frames!==policy.duration_frames||shot.caption!==policy.caption||shot.recipe||media?.kind!=="image"||media.digest!==policy.source.digest)throw Error("Representative explicit presentation differs from its fixed source policy");
+ return{explicitPresentationTitles:[{shot_id:shot.id,title:policy.title}]};
+}
 const terminalSchema=z.object({schema_version:z.literal(1),execution_id:z.string(),binding_digest:sha256Schema,stage:z.enum(["composition","thumbnail"]),capture_ref:resourceRefSchema,artifact:artifactRefSchema,record:artifactRecordSchema,parent_receipt:resourceRefSchema.optional()}).strict();
 type Terminal=z.infer<typeof terminalSchema>;
 export interface VerifiedCompositionVideo {readonly artifact:ArtifactRef;readonly record:ArtifactRecord;readonly probe:NormalizedProbe;readonly evidence:CompositionEvidence;readonly capture_ref:ResourceRef;readonly receipt_ref:ResourceRef;}
@@ -68,7 +92,7 @@ export class CompositionExecutionService{
  async #prepare(intent:CompositionExecutionIntent,signal:AbortSignal,original?:CompositionExecutionBinding):Promise<Prepared>{
   signal.throwIfAborted();const authorized=await this.#options.authority.resolve(intent,signal,original&&compositionExecutionBindingSchema.parse(original));signal.throwIfAborted();
   if(authorized.owner.kind!==intent.owner.kind||authorized.owner.id!==intent.owner.admission_id||typeof authorized.resolveBytes!=="function")throw Error("Composition original owner differs");
-  const job=planComposition({document:authorized.document,sources:authorized.sources,scenes:authorized.scenes,output:authorized.output});
+  const job=planComposition({document:authorized.document,sources:authorized.sources,scenes:authorized.scenes,output:authorized.output},representativeCompositionPresentation(authorized,authorized.representative_admission));
   if(authorized.document_digest!==digest(job.document)||!same(await this.#json(authorized.work_ref,signal),job.document))throw Error("Composition immutable work differs");
   for(const ref of [...authorized.source_receipts,...authorized.scene_receipts])await this.#json(ref,signal);
   const inputs:(ArtifactRef|ResourceRef)[]=job.sources.map(s=>s.artifact);
@@ -105,9 +129,9 @@ export class CompositionExecutionService{
  async verifyOriginal(intent:CompositionExecutionIntent,raw:CompositionExecutionBinding,ref:ResourceRef,signal:AbortSignal):Promise<VerifiedCompositionPublication>{
   const binding=compositionExecutionBindingSchema.parse(raw),prepared=await this.#prepare(compositionExecutionIntentSchema.parse(intent),signal);
   if(!same(prepared.binding,binding))throw Error("Composition original policy binding differs");
-  return this.verifyPublished(binding,ref,signal);
+  return this.verifyPublished(binding,ref,signal,prepared.authorized.representative_admission?{representative_admission:prepared.authorized.representative_admission}:undefined);
  }
- async verifyPublished(raw:CompositionExecutionBinding,rawRef:ResourceRef,signal:AbortSignal):Promise<VerifiedCompositionPublication>{
+ async verifyPublished(raw:CompositionExecutionBinding,rawRef:ResourceRef,signal:AbortSignal,originalPolicy?:PublishedTitleProof):Promise<VerifiedCompositionPublication>{
   signal.throwIfAborted();
   const binding=compositionExecutionBindingSchema.parse(raw),ref=resourceRefSchema.parse(rawRef);
   if(ref.task_id!==binding.task_id)throw Error("Composition publication belongs to another task");
@@ -115,10 +139,17 @@ export class CompositionExecutionService{
   if(!same(journal.binding,binding))throw Error("Composition execution binding conflict");
   const compositionAttempt=journal.attempts.composition,thumbnailAttempt=journal.attempts.thumbnail;
   if(!compositionAttempt?.terminal_ref||!thumbnailAttempt?.terminal_ref)throw Error("Composition publication is pending");
-  const job=planComposition({document:binding.document,sources:binding.sources,scenes:binding.scenes,output:binding.output});
+  if(originalPolicy&&"record"in originalPolicy){
+   const parent=compositionExecutionJournalSchema.parse(await this.#options.store.get(originalPolicy.binding));
+   if(!same(parent.binding,originalPolicy.binding)||digest(parent)!==originalPolicy.record.parent_journal_digest)throw Error("Original repair protected parent differs");
+  }
+  const sceneReceipts=[];
+  for(const receipt of binding.scene_receipts)sceneReceipts.push(await this.#json(receipt,signal));
+  const producing=originalPolicy&&"representative_admission"in originalPolicy?representativeCompositionPresentation({owner:{kind:binding.intent.owner.kind,id:binding.intent.owner.admission_id,digest:binding.owner_digest},task_id:binding.task_id,scope:binding.scope,document:binding.document,document_digest:binding.document_digest,variant:binding.variant,budget:binding.budget},originalPolicy.representative_admission):historicalCompositionTitlePolicy(binding,sceneReceipts,originalPolicy);
+  const job=planComposition({document:binding.document,sources:binding.sources,scenes:binding.scenes,output:binding.output},producing);
   if(binding.document_digest!==digest(job.document)||!same(await this.#json(binding.work_ref,signal),job.document))throw Error("Composition immutable work differs");
   if(binding.job_digest!==digest(job)||!same(await this.#json(binding.job_ref,signal),job))throw Error("Composition numeric job differs");
-  for(const receipt of [...binding.source_receipts,...binding.scene_receipts])await this.#json(receipt,signal);
+  for(const receipt of binding.source_receipts)await this.#json(receipt,signal);
   const composition=await this.#recover(binding,"composition",job,compositionAttempt,signal,undefined,true);
   if(!composition)throw Error("Composition publication is pending");
   const thumbnailJob=this.#job({binding,job},"thumbnail",composition);
@@ -126,7 +157,9 @@ export class CompositionExecutionService{
   if(!thumbnail)throw Error("Composition publication is pending");
   const expected={schema_version:1,execution_id:binding.intent.execution_id,binding_digest:digest(binding),video_receipt:composition.receipt_ref,thumbnail_receipt:thumbnail.receipt_ref};
   if(!same(await this.#json(ref,signal),expected))throw Error("Composition publication receipt differs");
-  signal.throwIfAborted();return this.#publication(binding,ref,composition,thumbnail);
+  signal.throwIfAborted();const publication=this.#publication(binding,ref,composition,thumbnail);
+  if(producing?.historicalTitleFallback)verifiedTitlePolicies.set(publication,{digest:digest(publication),policy:Object.freeze({historicalTitleFallback:true})});
+  return publication;
  }
  #publication(binding:CompositionExecutionBinding,receipt_ref:ResourceRef,composition:Committed,thumbnail:Committed):VerifiedCompositionPublication{
   if(composition.capture.kind!=="composition"||thumbnail.capture.kind!=="thumbnail")throw Error("Composition stage evidence differs");
@@ -188,7 +221,8 @@ export class CompositionExecutionService{
    active.throwIfAborted();
    if(!await this.#options.store.claimDispatch(binding,stage,reserved.attempt.correlation_id))return this.#recover(binding,stage,job,(await this.#options.store.get(binding)).attempts[stage]!,active,parent);
    active.throwIfAborted();
-   await executor.execute(job,{taskId:binding.task_id,correlationId:reserved.attempt.correlation_id,signal:active});active.throwIfAborted();
+   const presentation=representativeCompositionPresentation(prepared.authorized,prepared.authorized.representative_admission);
+   await executor.execute(job,{taskId:binding.task_id,correlationId:reserved.attempt.correlation_id,signal:active,...(job.kind==="composition"&&presentation?.explicitPresentationTitles?{compositionPresentationTitles:presentation.explicitPresentationTitles}:{})});active.throwIfAborted();
    if(stage==="thumbnail"&&this.#options.authority.verifyDerivative)await this.#revalidate(prepared,stage,active,parent);
    return await this.#recover(binding,stage,job,(await this.#options.store.get(binding)).attempts[stage]!,active,parent);
   }finally{clearTimeout(timer);signal.removeEventListener("abort",abort);}

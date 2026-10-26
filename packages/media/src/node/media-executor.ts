@@ -64,6 +64,8 @@ export interface MediaExecutionContext {
   readonly correlationId: string;
   readonly signal: AbortSignal;
   readonly taskId: TaskId;
+  /** Host-authenticated fixed-sample presentation; never part of a serialized job. */
+  readonly compositionPresentationTitles?:readonly {readonly shot_id:string;readonly title:string}[];
 }
 
 export type MediaExecutionResult =
@@ -850,11 +852,15 @@ function ownContext(context: MediaExecutionContext): MediaExecutionContext {
   ) {
     throw inputError(context.correlationId);
   }
+  const presentation=context.compositionPresentationTitles;
+  if(presentation!==undefined&&(!Array.isArray(presentation)||presentation.length>64||presentation.some(value=>typeof value!=="object"||value===null||typeof value.shot_id!=="string"||!value.shot_id.length||value.shot_id.length>160||typeof value.title!=="string"||!value.title.trim()||value.title.length>20000)))throw inputError(context.correlationId);
+  const titles=presentation&&Object.freeze(presentation.map(value=>Object.freeze({shot_id:value.shot_id,title:value.title})));
   return Object.freeze({
     correlationId: context.correlationId,
     signal: context.signal,
     taskId: context.taskId,
     ...(context.admit?{admit:context.admit}:{}),
+    ...(titles?{compositionPresentationTitles:titles}:{}),
   });
 }
 

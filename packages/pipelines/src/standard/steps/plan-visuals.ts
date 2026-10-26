@@ -86,10 +86,12 @@ export async function planVisuals(
   for (const category of ["image", "video"] as const) {
     const indices = plan.shots.flatMap((shot, index) => shot.visual_kind === category && !shot.source && !shot.source_artifact && !shot.source_work ? [index] : []);
     if (!indices.length) continue;
+    const visualIntents = indices.map(index => ({ shot_id: plan.shots[index]!.id, intent: plan.shots[index]!.visual_intent ?? "" }));
     const generated = standardVisualPromptArraySchema.safeParse(await services.content.visualPrompts({
       task_id: context.task_id,
       category, max_words: context.input.visual.max_prompt_words ?? 0, min_words: context.input.visual.min_prompt_words ?? 0,
       narrations: indices.map(index => context.narrations[index]!), source_text: context.input.text, selection: context.input.text_selection,
+      ...(visualIntents.some(shot => shot.intent.length > 0) ? { visual_intents: visualIntents } : {}),
       ...(stylePlan ? { style_guidance: indices.map(index => ({ shot_id: plan.shots[index]!.id, guidance: stylePlan.shots.find(shot => shot.shot_id === plan.shots[index]!.id)?.guidance ?? "" })) } : {}),
     }, signal));
     if (!generated.success || generated.data.length !== indices.length) throw visualFailure;

@@ -521,3 +521,8 @@ it.each([true, false])("projects durable unknown compaction=%s after its active 
  add({type:"continuation.start",continuation_id:"new_authorized_intent",model_call_limit:10,tool_call_limit:10});
  expect(projectCreationCurrentWork(current,{journal_head:head!}).recoverable_status.code).toBe("working");
 });
+
+it.each([["failed","failed","Creation failed"],["completed","completed","Creation finished"]] as const)("projects continuation finish %s without claiming a failed video completed",(reason,status,label)=>{
+ const original={...event(0,{type:"continuation.finish",continuation_id:"original_native",reason}),stage:"final" as const,document_revision:4};
+ expect(projectCreationJournalPage(taskSessionId,{items:[original]}).items).toEqual([{kind:"process",event_id:original.event_id,sequence:0,stage:"final",document_revision:4,label,status}]);
+});

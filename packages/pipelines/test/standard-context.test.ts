@@ -464,3 +464,24 @@ describe("Standard Pipeline contracts", () => {
     expect(() => new StandardProgress(1.5)).toThrow(new TypeError("Invalid work total"));
   });
 });
+
+it("allows only complete explicitly authored pre-seal silent slots, retaining nonempty model narration contracts",async()=>{
+ const silent=createStandardInput({schema_version:2,mode:"generate",n_scenes:3,narration_min_words:0,narration_max_words:0,text:"Visual source only",speech:null,visual:visualSelection,text_selection:textSelection,authoring:{schema_version:1,narration:false,visual_kind:"image",shots:[{id:"one",visual_kind:"image",duration_frames:30},{id:"two",visual_kind:"image",duration_frames:30},{id:"three",visual_kind:"image",duration_frames:30}]}},{defaultTemplate:template});
+ const raw=contextFixture(silent,{narrations:["","",""],visual_prompts:[null,null,null]});expect(standardContextSchema.safeParse(raw).success).toBe(true);
+ for(const value of [{...raw,narrations:["",""],visual_prompts:[null,null]},{...raw,narrations:["","unexpected",""]},{...raw,narrations:[""," ",""]},{...raw,input:{...silent,authoring:{...silent.authoring,narration:true},speech:{...input.speech}}}])expect(standardContextSchema.safeParse(value).success).toBe(false);
+ const {standardNarrationArraySchema}=await import("../src/standard/safety.js");expect(standardNarrationArraySchema.safeParse([""]).success).toBe(false);
+});
+it("requires exact effective and document silence after sealing even when the original authoring disables narration",async()=>{
+ const {creationFixture}=await import("../../application/test/creation-fixture.js"),{buildProductionPlan,defaultProductionPhasePolicy,productionPhaseTargets,canonicalCreationValue}=await import("@onepix/application"),{createHash}=await import("node:crypto"),hash=(v:unknown)=>createHash("sha256").update(canonicalCreationValue(v)).digest("hex"),prepared=creationFixture();prepared.shots.forEach(shot=>{shot.narration={schema_version:1,parts:[]};});
+ const silent=createStandardInput({schema_version:2,mode:"generate",n_scenes:prepared.shots.length,narration_min_words:0,narration_max_words:0,text:"Visual source only",speech:null,visual:visualSelection,text_selection:textSelection,authoring:{schema_version:1,narration:false,visual_kind:"image",output:prepared.brief.output,shots:prepared.shots.map(shot=>({id:shot.id,visual_kind:"image" as const,duration_frames:shot.duration_frames}))}},{defaultTemplate:template}),policy=defaultProductionPhasePolicy(),canonical={schema_version:1 as const,task_id:taskId,pipeline_id:"standard" as const,context:{},title:prepared.brief.title,objective:prepared.brief.objective,output:prepared.brief.output,narration_requested:false,shots:prepared.shots.map(shot=>({id:shot.id,text:"",narration:{schema_version:1 as const,parts:[]},duration_frames:shot.duration_frames}))};
+ const plan=buildProductionPlan({phase_id:"silent_phase",request_digest:hash("request"),checkpoint_digest:hash("checkpoint"),canonical,prepared,current:prepared,policy,target_seal:{schema_version:1,selector:policy.automatic_repair.target_selector,request_digest:hash("request"),policy_digest:hash(policy),draft_digest:hash(prepared),targets:productionPhaseTargets(prepared)},parent_allowance_digest:hash("allowance"),feedback_event_ids:[]},hash),raw=contextFixture(silent,{narrations:prepared.shots.map(()=>""),visual_prompts:prepared.shots.map(()=>null),production_plan:plan});
+ expect(standardContextSchema.safeParse(raw).success).toBe(true);
+ for(const field of ["effective","document"] as const){const changed=structuredClone(plan);delete changed[field].shots[0]!.narration;expect(standardContextSchema.safeParse({...raw,production_plan:changed}).success).toBe(false);}
+});
+
+it("aligns pre-seal silence to explicit authored shots rather than unused generation scene defaults",()=>{
+ const silent=createStandardInput({schema_version:2,mode:"generate",text:"Visual source only",speech:null,visual:visualSelection,text_selection:textSelection,authoring:{schema_version:1,narration:false,visual_kind:"image",shots:[{id:"one",visual_kind:"image",duration_frames:30},{id:"two",visual_kind:"image",duration_frames:30},{id:"three",visual_kind:"image",duration_frames:30}]}},{defaultTemplate:template});
+ expect(silent).toMatchObject({n_scenes:5});
+ expect(standardContextSchema.safeParse(contextFixture(silent,{narrations:["","",""],visual_prompts:[null,null,null]})).success).toBe(true);
+ expect(standardContextSchema.safeParse(contextFixture(silent,{narrations:["","","","",""],visual_prompts:[null,null,null,null,null]})).success).toBe(false);
+});

@@ -1,16 +1,14 @@
 import type { CreationCompositionAdmission } from "@onepix/application";
-import type { VideoCreationDocumentV2 } from "@onepix/domain";
+import { creationVisibleTitle, type VideoCreationDocumentV2 } from "@onepix/domain";
 import { styleRenderBudgetSchema } from "@onepix/library-management";
 import { mediaLimits } from "@onepix/media";
 import { compositionDigest } from "./creation-composition-authority.js";
 
-// first_visual_shot allocates the brief title. An explicit, verified shot recipe
-// supplies its own title on each selected shot; captions always come from current work.
-const policy = Object.freeze({ id: "creation-style-v2", title: "verified_recipe_or_first_visual_shot", caption: "current_work", layout: "verified_recipe_or_automatic" });
+// Visible titles come from an explicit verified recipe; brief titles remain metadata.
+const policy = Object.freeze({ id: "creation-style-v3", title: "explicit_verified_recipe", caption: "current_work", layout: "verified_recipe_or_automatic" });
 
-export function creationSceneText(document: VideoCreationDocumentV2, shot: VideoCreationDocumentV2["shots"][number]) {
-  const first = document.timeline.clips[0]?.shot_id;
-  const title = (shot.recipe?.title ?? (first === shot.id ? document.brief.title : "")) || null;
+export function creationSceneText(_document: VideoCreationDocumentV2, shot: VideoCreationDocumentV2["shots"][number]) {
+  const title = creationVisibleTitle(shot);
   const caption = shot.caption || null;
   return { title, caption, roles: [...(title ? ["title" as const] : []), ...(caption ? ["caption" as const] : [])] };
 }

@@ -11,7 +11,7 @@ import { DesktopCreationEntry, type DesktopCreationEntryDependencies } from "../
 const roots: string[] = [];
 afterEach(async () => { for (const root of roots.splice(0)) await rm(root, { recursive: true, force: true }); });
 
-it.each(["same preset", "changed preset", "same preset with retained knowledge"] as const)("dispatches another manual generation with the current style closure for a $0", async scenario => {
+it.each(["same preset", "changed preset", "same preset with retained knowledge", "same preset with old shot styles"] as const)("dispatches another manual generation with the current style closure for a $0", async scenario => {
   const root = await mkdtemp(join(tmpdir(), "manual-generation-styles-"));
   roots.push(root);
   const clock = { now: () => new Date("2026-10-19T00:00:00Z") };
@@ -67,13 +67,22 @@ it.each(["same preset", "changed preset", "same preset with retained knowledge"]
     before = (await entry.sessions.get(original.task_session_id))!;
   }
 
+  const observedSelection = scenario === "same preset with old shot styles"
+    ? { ...selection, shots: [{ shot_id: "shot_0", components: { layout: selection.preset } }, { shot_id: "shot_1", components: { layout: selection.preset } }] }
+    : selection;
+  if (scenario === "same preset with old shot styles") {
+    await entry.sessions.reviseDocument({ task_session_id: original.task_session_id, expected_revision: before.revision,
+      operation_id: "preserve_completed_shot_styles", document: { ...before.document, revision: before.document.revision + 1,
+        style_selection: observedSelection } });
+    before = (await entry.sessions.get(original.task_session_id))!;
+  }
   const observed: CreationResourceSelectionIntent = {
-    schema_version: 1, rendering_fallback: null, style_root: nextStyle, style_pins: [nextStyle], style_selection: selection,
+    schema_version: 1, rendering_fallback: null, style_root: nextStyle, style_pins: [nextStyle], style_selection: observedSelection,
     choices: [{ request: { kind: "exact", ref: nextStyle }, observation: { automatic_context_suppressed: false, observations: [], selection: { from: { kind: "exact" }, ref: nextStyle } } }],
   };
   dependencies.resources = {
     observe: async () => observed,
-    resolve: async () => ({ pages: [], diagnostics: [], stylePins: [nextStyle], styleRoot: nextStyle, styleSelection: selection }),
+    resolve: async () => ({ pages: [], diagnostics: [], stylePins: [nextStyle], styleRoot: nextStyle, styleSelection: observedSelection }),
     recheck: async () => {},
   };
   const retry = pipelineRequestSchema.parse({ ...request, input: { ...input, authoring: { ...input.authoring!, style: nextStyle } } });

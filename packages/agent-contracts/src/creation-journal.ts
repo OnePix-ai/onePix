@@ -40,7 +40,7 @@ const payload = z.discriminatedUnion("type", [
   z.object({type:z.literal("direct.submission"),task_id:taskIdSchema,request_digest:z.string().regex(/^[a-f0-9]{64}$/u)}).strict(),
   z.object({
     type: z.literal("continuation.start"), ...run, active_time_policy:creationExecutionTimePolicySchema.optional(),
-    model_call_limit: integer.min(1).nullable(), tool_call_limit: integer.nullable(),
+    model_call_limit: integer.min(1).nullable(), tool_call_limit: integer.nullable(), quota_from_continuation_id:id.optional(),
   }).strict(),
   z.object({type:z.literal("continuation.resume"),...run,reason:text}).strict(),
   z.object({type:z.literal("execution.time.reserve"),...conversational,call_event_id:id,kind:z.enum(["model","tool"]),reserved_ms:integer.min(1).max(300_000)}).strict(),
@@ -61,6 +61,7 @@ const payload = z.discriminatedUnion("type", [
   z.object({ type: z.literal("model.retry"), ...conversational, request_event_id: id, reason: text, output_repair: creationOutputRepairSchema.optional() }).strict(),
   z.object({ type: z.literal("action.intent"), ...conversational, decision_event_id: id, operation_id: id }).strict(),
   z.object({ type: z.literal("action.observation"), ...conversational, action_event_id: id, operation_id: id, status: z.enum(["running", "unknown", "succeeded", "failed"]), output: json }).strict(),
+  z.object({ type: z.literal("action.reconciliation"), ...run, action_event_id: id, decision_event_id: id, operation_id: id, status: z.enum(["succeeded", "failed"]), output: json }).strict(),
   z.object({ type: z.literal("application.receipt"), ...conversational, action_event_id: id, operation_id: id, receipt_revision: integer }).strict(),
   z.object({
     type: z.literal("assistant.response"), ...conversational, decision_event_id: id, text,
@@ -168,16 +169,27 @@ export function reduceCreationJournal(previous: CreationJournalHeadV2 | undefine
   const p = event.payload;
   if (p.type === "continuation.start") {
     requireTransition(!continuation || (continuation.status !== "active" && !continuation.phase_feedback && !continuation.conversation && continuation.continuation_id !== p.continuation_id));
-    continuation = { continuation_id: p.continuation_id, model_call_limit: p.model_call_limit, tool_call_limit: p.tool_call_limit, model_calls: 0, tool_calls: 0, status: "active", consumed_conversations: [], ...(p.active_time_policy?{execution_time:{policy:p.active_time_policy,charged_ms:0,reservations:[]}}:{}) };
+    if(p.quota_from_continuation_id!==undefined){
+      requireTransition(continuation?.status==="finished"&&continuation.continuation_id===p.quota_from_continuation_id&&
+        !continuation.active_request&&!continuation.active_decision&&!continuation.active_action&&!continuation.active_compaction&&!continuation.unknown_compaction&&
+        continuation.model_call_limit===p.model_call_limit&&continuation.tool_call_limit===p.tool_call_limit&&
+        (p.active_time_policy===undefined||p.active_time_policy.schema_version===continuation.execution_time?.policy.schema_version&&p.active_time_policy.max_active_ms===continuation.execution_time.policy.max_active_ms&&p.active_time_policy.max_dispatch_ms===continuation.execution_time.policy.max_dispatch_ms));
+      continuation={...continuation,continuation_id:p.continuation_id,status:"active"};
+    }else continuation = { continuation_id: p.continuation_id, model_call_limit: p.model_call_limit, tool_call_limit: p.tool_call_limit, model_calls: 0, tool_calls: 0, status: "active", consumed_conversations: [], ...(p.active_time_policy?{execution_time:{policy:p.active_time_policy,charged_ms:0,reservations:[]}}:{}) };
   } else if ("continuation_id" in p) {
     requireTransition(continuation !== undefined);
-    requireTransition(continuation.continuation_id === p.continuation_id && (continuation.status === "active" || p.type === "continuation.cancel" || p.type === "continuation.resume" || p.type === "conversation.start" || "conversation_id" in p && p.conversation_id !== undefined));
+    requireTransition(continuation.continuation_id === p.continuation_id && (continuation.status === "active" || p.type === "action.reconciliation" || p.type === "continuation.cancel" || p.type === "continuation.resume" || p.type === "conversation.start" || "conversation_id" in p && p.conversation_id !== undefined));
     const c = continuation;
     const nested = "conversation_id" in p && p.conversation_id !== undefined;
     if(nested && p.type !== "conversation.start") requireTransition(c.conversation?.conversation_id === p.conversation_id);
     const lane = nested && p.type !== "conversation.start" ? c.conversation! : c;
     const idle = !lane.active_request && !lane.active_decision && !lane.active_action && !lane.active_compaction;
     switch (p.type) {
+      case "action.reconciliation":
+        // The journal store verifies original action/decision/operation references.
+        // Cancellation and conservative reservations remain exactly as committed.
+        requireTransition(c.status === "cancelled" && !c.conversation && !c.phase_feedback);
+        break;
       case "continuation.resume":
         requireTransition(c.status==="yielded"&&idle&&!c.conversation&&!c.phase_feedback);c.status="active";break;
       case "execution.time.reserve": {
@@ -240,6 +252,7 @@ export function reduceCreationJournal(previous: CreationJournalHeadV2 | undefine
       }
       case "phase.feedback.failure": {
         const slot=c.phase_feedback;requireTransition(slot&&slot.request_event_id===p.request_event_id&&!slot.application);
+        if(p.decision_event_id!==undefined){requireTransition(slot.status==="decided"&&slot.decision?.event_id===p.decision_event_id&&slot.decision.type!=="reply"&&event.document_revision===slot.binding.work.revision&&event.stage==="rough_cut");slot.status="failed";slot.result_document_revision=event.document_revision;break;}
         c.consumed_phase_feedback=[...(c.consumed_phase_feedback??[]),slot.binding.feedback.event_id];delete c.phase_feedback;break;
       }
       case "phase.feedback.response": {

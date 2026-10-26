@@ -29,6 +29,7 @@ import {
   type ValidatedAgentPlanBundleV1,
 } from "@onepix/agent-planning";
 import { describe, expect, test } from "vitest";
+import { z } from "zod";
 
 const now = "2026-08-05T09:00:00.000Z";
 const sessionId = `agt_${"6".repeat(32)}`;
@@ -206,6 +207,7 @@ function coordinatorFixture(
   preparedContext: PreparedAgentPlanningContext = prepared,
   activityRecord?: (input: unknown) => Promise<void>,
   research?: AgentPlanningResearchPort,
+  recordValidationFailure?: (diagnostic: unknown) => void,
 ) {
   const sessions = new MemorySessionStore();
   const preparer = {
@@ -230,6 +232,7 @@ function coordinatorFixture(
     clock: { now: () => now },
     ids: { nextSessionId: () => sessionId },
     normalizer,
+    ...(recordValidationFailure ? { recordValidationFailure } : {}),
     preparer,
     ...(research === undefined ? {} : { research }),
     runtime,
@@ -445,6 +448,48 @@ describe("AgentPlanningCoordinator", () => {
     expect(runtime.options[1]).toMatchObject({
       validation_retry: "model_output_schema_mismatch",
     });
+  });
+
+  test.each([
+    ["Planning must preserve original locked stable shot identities", "locked_shot_identity_mismatch"],
+    ["Planning must preserve the original locked shot frame clock", "locked_shot_clock_mismatch"],
+    ["Candidate constraints do not match the planning request", "candidate_constraints_mismatch"],
+    ["Candidate Tool is not registered: private-secret-tool@secret", "tool_not_registered"],
+  ])("records only a finite validation guard for %s", async (message, guard) => {
+    const records: unknown[] = [];
+    const fixture = coordinatorFixture(undefined, undefined, undefined, prepared, undefined, undefined, event => records.push(event));
+    fixture.validator.failures.push(Error(message));
+    await expect(fixture.coordinator.plan(goal)).resolves.toMatchObject({ status: "awaiting_approval" });
+    expect(records).toEqual([{ schema_version: 1, agent_session_id: sessionId, attempt: 1, boundary: "validation", kind: "guard", guard }]);
+    expect(JSON.stringify(records)).not.toContain("private-secret");
+  });
+
+  test("records schema-owned paths without Zod messages, arbitrary keys, rejected values or stacks", async () => {
+    const secret = "sk-private-secret-candidate";
+    const records: unknown[] = [];
+    const fixture = coordinatorFixture(undefined, undefined, undefined, prepared, undefined, undefined, event => records.push(event));
+    fixture.validator.failures.push(new z.ZodError([{ code: "custom", path: ["execution_request", "input", "authoring", "shots", 0, secret], message: secret, params: { value: secret } }]));
+    await fixture.coordinator.plan(goal);
+    expect(records).toEqual([{ schema_version: 1, agent_session_id: sessionId, attempt: 1, boundary: "validation", kind: "validation", issues: [{ code: "custom", path: ["execution_request", "input", "authoring", "shots", 0, "field"] }] }]);
+    expect(JSON.stringify(records)).not.toContain(secret);
+  });
+
+  test("records unknown normalizer errors without their secret message and preserves bounded retry", async () => {
+    const records: unknown[] = [];
+    const fixture = coordinatorFixture(undefined, undefined, undefined, prepared, undefined, undefined, event => records.push(event));
+    fixture.normalizer.failure = Error("sk-secret-unknown https://secret.example/token");
+    await expect(fixture.coordinator.plan(goal)).resolves.toMatchObject({ status: "failed", error: { diagnostic: { reason: "model_output_schema_mismatch" } } });
+    expect(records).toEqual([1, 2].map(attempt => ({ schema_version: 1, agent_session_id: sessionId, attempt, boundary: "normalization", kind: "unexpected" })));
+    expect((fixture.runtime as FixtureRuntime).calls).toBe(2);
+    expect(JSON.stringify(records)).not.toContain("secret");
+  });
+
+  test("a failing diagnostic sink cannot change the successful existing validation retry", async () => {
+    let writes = 0;
+    const fixture = coordinatorFixture(undefined, undefined, undefined, prepared, undefined, undefined, () => { writes++; throw Error("diagnostic_store_unavailable"); });
+    fixture.validator.failures.push(Error("Candidate constraints do not match the planning request"));
+    await expect(fixture.coordinator.plan(goal)).resolves.toMatchObject({ status: "awaiting_approval" });
+    expect(writes).toBe(1);
   });
 
   test("does not repeat provider-managed planning tools after deterministic validation rejects", async () => {

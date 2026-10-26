@@ -4,8 +4,9 @@ export async function assertCreationAdmissionNotCancelled(admission: Pick<Creati
   const source = admission.source;
   if (source.kind === "stage" && !journal?.visit) throw Error("creation_original_journal_missing");
   // A journal revision N contains events 0 through N-1. Only an explicit
-  // direct submission grants new progression; a derived batch child cannot.
-  let boundary = source.kind === "direct" && !admission.batch_parent ? (admission.intent_journal_revision ?? 0) - 1 : -1,
+  // root direct submission or plan approval grants new progression; a derived
+  // batch child cannot use its parent's approval as a new user grant.
+  let boundary = (source.kind === "direct" || source.kind === "approved_plan") && !admission.batch_parent ? (admission.intent_journal_revision ?? 0) - 1 : -1,
     latestCancellation = -1;
   await journal?.visit?.(admission.task_session_id, event => {
     if (event.payload.type !== "control.notice") return;

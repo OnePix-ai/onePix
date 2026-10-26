@@ -1,3 +1,5 @@
+import {createAgentRuntimeFactory} from "../src/utility/agent/runtime-factory.js";
+import {provenEvaluationProfile} from "./utility/evaluation-model-capability-fixture.js";
 import {
   ProviderOperationError,
   type CredentialLease,
@@ -954,6 +956,26 @@ describe("UtilityProviderHost", () => {
     agent.release();
     expect(http.requests).toHaveLength(1);
     expect(speechRequests).toHaveLength(1);
+  });
+
+  it("exposes real configured Token Plan speech choices through the retained and restored Creator lease without I/O",async()=>{
+    const created=createProfileFromTemplate({alias:"Creator speech",profile_id:PROFILE_ID,template_id:"aliyun-token-plan-personal"});
+    const reviewed=listTokenPlanReviewedModelDescriptors();
+    const profile=provenEvaluationProfile(assertProfileMatchesTemplate({...created,credential_ref:"credential_01j00000000000000000000000",enabled:true,models:reviewed.filter(model=>model.capabilities.includes("text")||model.capabilities.includes("speech"))}));
+    const text=profile.models.find(model=>model.capabilities.includes("text"))!;
+    const speech=profile.models.find(model=>model.capabilities.includes("speech"))!;
+    const select=(model:typeof text)=>({model_id:model.model_id,profile_id:profile.profile_id,provider_id:profile.provider_id});
+    const configured=createProviderConfigSnapshot({schema_version:6,revision:81,profiles:[profile],agent_defaults:{planning:select(text)},defaults:{speech:select(speech)}});
+    const {host,http}=hostHarness({withTokenPlanDirectMedia:true});await host.applyStartupSnapshot(configured);
+    const catalogue=await host.listVoices(profile.profile_id,speech.model_id);
+    const factory=createAgentRuntimeFactory({executionMode:"development",providerHost:host});
+    const overrides={schema_version:2 as const,execution:{speech:select(speech)}};
+    const creator=(await factory.beginCreation(overrides))!;expect(creator).toBeDefined();
+    const inputs=creator.executionInputs(overrides),identity=creator.identity;
+    expect(inputs.capability_catalog.find(row=>row.model_id===speech.model_id)?.speech_configuration).toMatchObject({voice_ids:catalogue.catalog!.voices.map(row=>row.voice_id),custom_voice_id_allowed:false});
+    expect(inputs.capability_defaults.speech).toEqual(select(speech));expect(inputs.provider_snapshot.id).toBe(configured.snapshot_id);
+    creator.release();const restored=await factory.restoreCreation(identity);
+    expect(restored.executionInputs(overrides)).toEqual(inputs);restored.release();expect(http.requests).toEqual([]);
   });
 
   it("registers a separate built-in voice catalog for every discovered Token Plan TTS model", async () => {

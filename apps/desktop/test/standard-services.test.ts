@@ -36,7 +36,7 @@ import {
   StandardArtifactManifestRegistry,
   StandardMediaService,
 } from "../src/utility/standard/media-service.js";
-import { mapProviderFailure } from
+import { mapProviderFailure, StandardContentService } from
   "../src/utility/standard/content-service.js";
 import {
   createUtilityStandardServices,
@@ -291,6 +291,48 @@ function publishingSpeech(
 }
 
 describe("Utility Standard service assembly", () => {
+  it("gives the visual worker independent per-shot scene constraints without treating them as spoken words",async()=>{
+    const requests:Parameters<TextGenerationPort["generate"]>[0][]=[],text:TextGenerationPort={generate:async request=>{requests.push(request);return{adapter:{id:"fixture-text",version:"1.0.0"},diagnostics:[],response_format:"json",response:{prompts:["The red windmill turns.","A quiet landscape."]}};}};
+    const content=new StandardContentService({ids:{nextCorrelationId:()=>"correlation_01k00000000000000000000000"},selection:fixtureTextSelection,text});
+    const visual_intents=[{shot_id:"windmill",intent:"Rotate the red windmill blades clockwise; keep the camera steady."},{shot_id:"landscape",intent:""}];
+    const request={task_id:taskId,category:"video"as const,min_words:1,max_words:60,narrations:["A spoken line.",""],source_text:"Make the authored two-shot film.",selection:fixtureTextSelection,visual_intents};
+    const before=structuredClone(request);expect(await content.visualPrompts(request,new AbortController().signal)).toHaveLength(2);
+    expect(requests[0]!.prompt).toContain("visual_intents");expect(requests[0]!.prompt).toContain("visual and motion constraints");expect(requests[0]!.prompt).toContain("never use them as narration or on-screen text");
+    expect(JSON.parse(requests[0]!.prompt.split("\nINPUT\n")[1]!)).toEqual(request);expect(requests[0]!.max_output_tokens).toBe(32768);expect(request).toEqual(before);
+    const {visual_intents:_intents,...legacy}=request;await content.visualPrompts(legacy,new AbortController().signal);
+    expect(JSON.parse(requests[1]!.prompt.split("\nINPUT\n")[1]!)).toEqual(legacy);
+  });
+  it.each([
+    ["invalid_request", "invalid request parameters"], ["permission", "access permissions"],
+    ["quota", "quota or account balance"], ["content_policy", "content policy"],
+    ["upstream", "upstream processing failure"], ["unknown", "unknown"],
+  ])("shows only a finite DashScope video terminal category: %s", (category, reason) => {
+    const failure = createProviderFailure({ adapter: { id: "aliyun-token-plan", version: "1.0.0" }, code: "UPSTREAM_REJECTED", correlation_id: "correlation_01k00000000000000000000000", detail: `DASHSCOPE_VIDEO_TERMINAL_FAILURE:${category}`, model_id: "video-model", phase: "poll", provider_id: "token-plan", retryable: false });
+    expect(mapProviderFailure(failure, "Video")).toEqual({ code: "PROVIDER_REJECTED", message: `Video provider rejected the task (reason: ${reason})`, retryable: false });
+  });
+
+  it("does not show unrecognized terminal detail or apply DashScope video categories to other adapters", () => {
+    for (const [adapter, detail] of [["aliyun-token-plan", "DASHSCOPE_VIDEO_TERMINAL_FAILURE:secret-value"], ["other-video", "DASHSCOPE_VIDEO_TERMINAL_FAILURE:content_policy"]]) {
+      const failure = createProviderFailure({ adapter: { id: adapter!, version: "1.0.0" }, code: "UPSTREAM_REJECTED", correlation_id: "correlation_01k00000000000000000000000", detail: detail!, phase: "poll", provider_id: "video-provider", retryable: false });
+      expect(mapProviderFailure(failure, "Video")).toEqual({ code: "PROVIDER_REJECTED", message: "Video provider rejected the request", retryable: false });
+    }
+  });
+
+  it.each([
+    ["invalid_request","invalid request parameters"],["permission","access permissions"],["quota","quota or account balance"],
+    ["content_policy","content policy"],["upstream","upstream processing failure"],["unknown","unknown"],
+  ])("shows a finite Video initial HTTP rejection reason: %s",(category,reason)=>{
+    const failure=createProviderFailure({adapter:{id:"aliyun-token-plan",version:"1.0.0"},code:"UPSTREAM_REJECTED",correlation_id:"correlation_01k00000000000000000000000",detail:`DASHSCOPE_VIDEO_SUBMIT_REJECTION:400:${category}`,phase:"submit",provider_id:"aliyun-token-plan",retryable:false});
+    expect(mapProviderFailure(failure,"Video")).toEqual({code:"PROVIDER_REJECTED",message:`Video provider rejected the request (HTTP 400; reason: ${reason})`,retryable:false});
+  });
+
+  it("never exposes unrecognized submit error details or treats them as another adapter's Video refusal",()=>{
+    for(const [adapter,phase,detail] of [["aliyun-token-plan","submit","DASHSCOPE_VIDEO_SUBMIT_REJECTION:400:private"],["other-video","submit","DASHSCOPE_VIDEO_SUBMIT_REJECTION:400:permission"],["aliyun-token-plan","poll","DASHSCOPE_VIDEO_SUBMIT_REJECTION:400:permission"],["aliyun-token-plan","submit","DASHSCOPE_VIDEO_SUBMIT_REJECTION:999:permission"]] as const){
+      const failure=createProviderFailure({adapter:{id:adapter,version:"1.0.0"},code:"UPSTREAM_REJECTED",correlation_id:"correlation_01k00000000000000000000000",detail,phase,provider_id:"video-provider",retryable:false});
+      expect(mapProviderFailure(failure,"Video").message).toBe("Video provider rejected the request");
+    }
+  });
+
   it("shows a safe HTTP status for a rejected Provider request", () => {
     expect(mapProviderFailure(createProviderFailure({
       adapter: { id: "fixture-image", version: "1.0.0" },

@@ -1,3 +1,4 @@
+import {creationShotRecipeSchema} from "@onepix/domain";
 import { expect,it } from "vitest";
 import * as app from "../src/creation/index.js";
 import { creationFixture } from "./creation-fixture.js";
@@ -61,4 +62,39 @@ it.each([false,true])("keeps rough-cut still motion separate from canonical fina
 
 it("keeps short-drama visual directions separate from canonical spoken dialogue during phase projection",()=>{
  const prepared=creationFixture(),current=structuredClone(prepared),policy=app.defaultProductionPhasePolicy(),request_digest=digest("drama-request"),canonical={schema_version:1 as const,task_id:"task_drama",pipeline_id:"short-drama" as const,context:{},title:prepared.brief.title,objective:prepared.brief.objective,output:prepared.brief.output,narration_requested:false,shots:prepared.shots.map(shot=>({id:shot.id,text:shot.intent,duration_frames:shot.duration_frames}))},result=app.buildProductionPlan({phase_id:"phase_drama",request_digest,checkpoint_digest:digest("checkpoint"),canonical,prepared,current,policy,target_seal:{schema_version:1,selector:policy.automatic_repair.target_selector,request_digest,policy_digest:digest(policy),draft_digest:digest(prepared),targets:app.productionPhaseTargets(prepared)},parent_allowance_digest:digest("allowance"),feedback_event_ids:[]},digest);expect(result.effective.shots.every(shot=>shot.narration===undefined)).toBe(true);expect(result.effective.narration_requested).toBe(false);
+});
+
+it.each([true,false])("keeps original native-video strategy separate from a %s labelled preview panzoom",placeholder=>{
+ const prepared=creationFixture(),current=structuredClone(prepared),policy=app.defaultProductionPhasePolicy(),request_digest=digest("video-request");
+ prepared.shots[0]!.visual_motion={kind:"still"};current.revision++;
+ if(placeholder){for(const document of [prepared,current]){const image=document.artifacts[0]!;if(image.kind!=="image")throw Error("image fixture");image.placeholder={schema_version:1,kind:"storyboard",phase_id:"original_phase"};}}
+ current.shots[0]!.visual_motion={kind:"image_pan_zoom",interpolation:"linear",from:{center_x:0.5,center_y:0.5,zoom:1},to:{center_x:0.5,center_y:0.5,zoom:1.15}};
+ const canonical={schema_version:1 as const,task_id:"task_phase",pipeline_id:"standard" as const,context:{},title:prepared.brief.title,objective:prepared.brief.objective,output:prepared.brief.output,narration_requested:false,shots:prepared.shots.map(shot=>({id:shot.id,text:shot.intent,duration_frames:shot.duration_frames,visual_motion:{kind:"native_video" as const}}))};
+ const result=app.buildProductionPlan({phase_id:"original_phase",request_digest,checkpoint_digest:digest("checkpoint"),canonical,prepared,current,policy,target_seal:{schema_version:1,selector:policy.automatic_repair.target_selector,request_digest,policy_digest:digest(policy),draft_digest:digest(prepared),targets:app.productionPhaseTargets(prepared)},parent_allowance_digest:digest("allowance"),feedback_event_ids:["original_user_feedback"]},digest);
+ expect(result.effective.shots[0]!.visual_motion).toEqual(placeholder?{kind:"native_video"}:current.shots[0]!.visual_motion);
+ expect(result.document.shots[0]!.visual_motion).toEqual(current.shots[0]!.visual_motion);
+});
+
+it("interprets an absent old canonical video motion only from the original typed request while preserving its labelled preview",()=>{
+ const prepared=creationFixture(),current=structuredClone(prepared),policy=app.defaultProductionPhasePolicy(),request_digest=digest("old-video-request");
+ for(const document of [prepared,current]){const image=document.artifacts[0]!;if(image.kind!=="image")throw Error("image fixture");image.placeholder={schema_version:1,kind:"storyboard",phase_id:"old_phase"};}
+ prepared.shots[0]!.visual_motion={kind:"still"};current.revision++;current.shots[0]!.visual_motion={kind:"image_pan_zoom",interpolation:"linear",from:{center_x:0.5,center_y:0.5,zoom:1},to:{center_x:0.5,center_y:0.5,zoom:1.15}};
+ const canonical={schema_version:1 as const,task_id:"task_phase",pipeline_id:"standard" as const,context:{input:{authoring:{schema_version:1,narration:true,visual_kind:"video",shots:prepared.shots.map(shot=>({id:shot.id,visual_kind:"video"}))}}},title:prepared.brief.title,objective:prepared.brief.objective,output:prepared.brief.output,narration_requested:true,shots:prepared.shots.map(shot=>({id:shot.id,text:shot.intent,duration_frames:shot.duration_frames}))};
+ const before=structuredClone(canonical),result=app.buildProductionPlan({phase_id:"old_phase",request_digest,checkpoint_digest:digest("old-checkpoint"),canonical,prepared,current,policy,target_seal:{schema_version:1,selector:policy.automatic_repair.target_selector,request_digest,policy_digest:digest(policy),draft_digest:digest(prepared),targets:app.productionPhaseTargets(prepared)},parent_allowance_digest:digest("allowance"),feedback_event_ids:["explicit_original_feedback"]},digest);
+ expect(result.effective.shots[0]!.visual_motion).toEqual({kind:"native_video"});expect(canonical).toEqual(before);expect(result.document.shots[0]!.visual_motion).toEqual(current.shots[0]!.visual_motion);
+});
+
+
+it.each(["target", "pins", "resources", "locked"] as const)("returns a typed pure projection refusal without weakening %s guards",kind=>{
+ const prepared=creationFixture();prepared.shots[0]!.recipe=creationShotRecipeSchema.parse({schema_version:1,policy:"caption-recipe-v1",bundle:{id:"onepix.1080x1920.fixture",version:"1.0.0",digest:"f".repeat(64)},parameters:{},title:"",layout:{id:"fixture",description:"Measured recipe",regions:{media:{x:0,y:0,width:1,height:1},title:{x:0.1,y:0.1,width:0.8,height:0.2}},layers:["media","title"]},overrides:{}});
+ const current=structuredClone(prepared);current.revision++;
+ if(kind==="target")delete current.shots[0]!.recipe!.title;
+ if(kind==="pins")current.shots[0]!.candidates=[current.shots[0]!.selected_visual!];
+ if(kind==="resources")current.resource_bindings[0]!.ref.revision++;
+ if(kind==="locked"){prepared.shots[0]!.locked.duration=true;current.shots[0]!.locked.duration=true;current.shots[0]!.duration_frames++;current.timeline.clips[0]!.duration_frames++;current.timeline.clips[1]!.start_frame++;current.shots[1]!.duration_frames--;current.timeline.clips[1]!.duration_frames--;}
+ const policy=app.defaultProductionPhasePolicy(),request_digest=digest("typed-request"),canonical={schema_version:1 as const,task_id:"task_phase",pipeline_id:"standard" as const,context:{},title:prepared.brief.title,objective:prepared.brief.objective,output:prepared.brief.output,narration_requested:false,shots:prepared.shots.map(shot=>({id:shot.id,text:shot.intent,duration_frames:shot.duration_frames}))};
+ let failure:unknown;try{app.validateProductionProjection({request_digest,canonical,prepared,current,policy,target_seal:{schema_version:1,selector:policy.automatic_repair.target_selector,request_digest,policy_digest:digest(policy),draft_digest:digest(prepared),targets:app.productionPhaseTargets(prepared)},feedback_event_ids:["actual_feedback"]},digest);}catch(error){failure=error;}
+ const reason=kind==="target"?"production_plan_target_expansion_denied":kind==="pins"?"production_plan_candidate_pins_changed":kind==="resources"?"production_plan_resource_pins_changed":"production_plan_proposal_invalid";
+ expect(failure).toMatchObject({name:"ProductionProjectionViolation",reason});
+ if(kind==="target")expect(app.productionPhaseTargets(current).filter(target=>!app.productionPhaseTargets(prepared).some(before=>digest(before)===digest(target)))).toEqual([{kind:"cue",id:"title:shot_1"}]);
 });

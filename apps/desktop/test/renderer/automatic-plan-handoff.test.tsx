@@ -1,0 +1,201 @@
+// @vitest-environment happy-dom
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { useState } from "react";
+import { afterEach, expect, it, vi } from "vitest";
+import type { TaskSessionDetailViewV1, TaskSessionSubscriptionEventV1 } from "@onepix/contracts";
+import type { TaskSessionId } from "@onepix/domain";
+import type { OnePixApi } from "../../src/preload/api.js";
+import { automaticPlanningClaim } from "../../src/renderer/src/features/tasks/automatic-plan-handoff.js";
+import { TaskSessionRoute } from "../../src/renderer/src/features/tasks/TaskSessionRoute.js";
+import { NewAgentTaskComposer } from "../../src/renderer/src/features/tasks/NewAgentTaskComposer.js";
+import { LocaleProvider } from "../../src/renderer/src/localization/LocaleProvider.js";
+import { creationFixture } from "../../../../packages/domain/test/creation-fixture.js";
+import { taskResourceApi } from "../task-resource-fixtures.js";
+
+vi.mock("../../src/renderer/src/hooks/useAgentSession.js", () => ({ useAgentSession: () => ({ availability: { available: true, capability_catalog: [{ alias: "Studio", capabilities: ["text"], planning_capability: "supported", supports_structured_json: true, model_display_name: "Planning", model_id: "planning-model", profile_id: `provider_profile_${"a".repeat(26)}`, provider_display_name: "Studio", provider_id: "studio" }], capability_defaults: {}, planning_default: { model_id: "planning-model", profile_id: `provider_profile_${"a".repeat(26)}`, provider_id: "studio" } } }) }));
+afterEach(cleanup);
+const ID = `task_session_${"p".repeat(26)}` as TaskSessionId;
+const timestamp = "2026-10-26T00:00:00.000Z";
+function deferred<T>() { let resolve!: (value: T) => void; const promise = new Promise<T>(accept => { resolve = accept; }); return { promise, resolve }; }
+function initial(id = ID): TaskSessionDetailViewV1 {
+  return { schema_version: 1, task_session_id: id, created_at: timestamp, updated_at: timestamp, revision: 1, display_title: "Character film", kind: "agent", phase: "conversing", output_policy: "global", runs: [], agent_attempt_ids: [], agent_composition: { schema_version: 3, source_selections: { knowledge: [], skills: [] } }, creation_intent_required: false, creation_readiness: { schema_version: 1, status: "ready", issues: [] }, creation: { schema_version: 2, task_session_id: id, creation_id: "work_character", aggregate_revision: 2, document_revision: 0, current_stage: "brief", current_mode: "plan_review", phase: "working", recoverable_status: { code: "awaiting_plan_approval", label: "Plan approval required" }, artifact_previews: { items: [], offset: 0, total_count: 0 }, confirmations: { items: [], offset: 0, total_count: 0 } }, conversation: [{ schema_version: 1, task_session_id: id, event_id: `task_session_event_${"a".repeat(26)}`, sequence: 0, timestamp, payload: { type: "user.message", message: "Research the character, save its image and make a five-second video" } }] };
+}
+function ready(current: TaskSessionDetailViewV1): TaskSessionDetailViewV1 {
+  const sequence = Math.max(...current.conversation.map(event => event.sequence), -1) + 1;
+  return { ...current, phase: "conversing", revision: current.revision + 1, conversation: [...current.conversation, { schema_version: 1, task_session_id: current.task_session_id, event_id: `task_session_event_${"b".repeat(26)}`, sequence, timestamp, payload: { type: "assistant.reply", decision: "plan", message: "The character image is saved; the video brief is ready.", rolling_summary: "Character film", rolling_summary_revision: 1 } }] };
+}
+function fixture(value = initial()) {
+  let current = value, sequence = 0;
+  const listeners = new Set<(event: TaskSessionSubscriptionEventV1) => void>();
+  const generate = vi.fn<OnePixApi["taskSession"]["generate"]>(async () => { current = { ...current, phase: "planning", revision: current.revision + 1 }; return current; });
+  const send = vi.fn<OnePixApi["taskSession"]["send"]>(async () => current);
+  const approve = vi.fn();
+  const api = { agent: {}, project: { list: async () => [] }, taskResources: taskResourceApi(), taskSession: { generate, send, approve, get: vi.fn(async () => current), createAgent: vi.fn(async request => { current = { ...initial(request.task_session_id), conversation: [], phase: "draft" }; return current; }), subscribe: vi.fn((_id, listener) => { listeners.add(listener); return () => listeners.delete(listener); }) } } as unknown as OnePixApi;
+  return { api, generate, send, approve, set(next: TaskSessionDetailViewV1) { current = next; }, current: () => current, async publish(next: TaskSessionDetailViewV1) { current = next; await act(async () => { for (const listener of listeners) listener({ schema_version: 1, task_session_id: next.task_session_id, timestamp, sequence: ++sequence, detail: next }); }); } };
+}
+function shell(children: React.ReactNode) { return <LocaleProvider settings={{ get: async () => ({ ui_language: "en-US" }), update: async value => value }} systemLanguages={["en-US"]}>{children}</LocaleProvider>; }
+
+it("hands a durable early acknowledgement to planning only after a later complete ready subscription", async () => {
+  const h = fixture(), ack = deferred<TaskSessionDetailViewV1>(), planning = deferred<TaskSessionDetailViewV1>();
+  h.send.mockImplementation(() => ack.promise); h.generate.mockImplementation(() => planning.promise);
+  render(shell(<TaskSessionRoute api={h.api} taskSessionId={ID} utilityReady />));
+  fireEvent.change(await screen.findByRole("textbox", { name: "Message" }), { target: { value: "Continue with the requested character video" } });
+  await waitFor(() => expect(screen.getByRole("button", { name: "Start" })).toHaveProperty("disabled", false));
+  fireEvent.click(screen.getByRole("button", { name: "Start" })); await waitFor(() => expect(h.send).toHaveBeenCalledOnce());
+  const running = { ...initial(), revision: 2, phase: "running" as const };
+  await act(async () => { h.set(running); ack.resolve(running); });
+  expect(h.generate).not.toHaveBeenCalled();
+  await screen.findByText("Agent is working");
+  expect(screen.queryByText("Generating deliverables")).toBeNull();
+  const completed = ready(running); await h.publish(completed);
+  await waitFor(() => expect(h.generate).toHaveBeenCalledOnce());
+  await h.publish({ ...completed }); await h.publish({ ...completed });
+  expect(h.generate).toHaveBeenCalledOnce(); expect(h.approve).not.toHaveBeenCalled();
+  await act(async () => planning.resolve({ ...completed, phase: "planning" }));
+});
+
+it("shares one original Generate between initial composer, route subscriptions and duplicate ready delivery", async () => {
+  const h = fixture(), reply = deferred<TaskSessionDetailViewV1>(), planning = deferred<TaskSessionDetailViewV1>();
+  h.send.mockImplementation(() => reply.promise); h.generate.mockImplementation(() => planning.promise);
+  function Entry() { const [id, setId] = useState<TaskSessionId>(); return <><NewAgentTaskComposer api={h.api} onCreated={setId} utilityReady workspace={{ display_title: "Character film", output_policy: "global" }} />{id ? <TaskSessionRoute api={h.api} taskSessionId={id} utilityReady /> : null}</>; }
+  render(shell(<Entry />));
+  fireEvent.change(await screen.findByRole("textbox", { name: "Describe what you want to create" }), { target: { value: "Create the requested character video" } });
+  await waitFor(() => expect(screen.getByRole("button", { name: "Start" })).toHaveProperty("disabled", false));
+  fireEvent.click(screen.getByRole("button", { name: "Start" })); await waitFor(() => expect(h.send).toHaveBeenCalledOnce());
+  await screen.findByRole("textbox", { name: "Message" });
+  const completed = ready({ ...h.current(), conversation: initial(h.current().task_session_id).conversation });
+  await h.publish(completed); await waitFor(() => expect(h.generate).toHaveBeenCalledOnce());
+  const original = h.generate.mock.calls[0]![0];
+  await act(async () => reply.resolve(completed));
+  await h.publish({ ...completed });
+  expect(h.generate).toHaveBeenCalledOnce(); expect(h.generate.mock.calls[0]![0]).toEqual(original); expect(h.approve).not.toHaveBeenCalled();
+  await act(async () => planning.resolve({ ...completed, phase: "planning" }));
+});
+
+it("plans an unconsumed ready reply after opening a saved task without resending its message", async () => {
+  const h = fixture(ready(initial()));
+  render(shell(<TaskSessionRoute api={h.api} taskSessionId={ID} utilityReady />));
+  await waitFor(() => expect(h.generate).toHaveBeenCalledOnce());
+  expect(h.send).not.toHaveBeenCalled(); expect(h.approve).not.toHaveBeenCalled();
+});
+
+it.each(["maintenance", "newer-user", "unknown", "cancelled", "later-failure", "rejected-plan", "planning-failure", "direct", "review"])("does not auto-plan a saved %s boundary", async kind => {
+  let current = ready(initial());
+  if (kind === "maintenance") current.conversation[0] = { ...current.conversation[0]!, payload: { type: "user.message", message: "Save this as a global asset" } };
+  if (kind === "newer-user") current.conversation.push({ ...current.conversation[0]!, sequence: 2, event_id: `task_session_event_${"c".repeat(26)}`, payload: { type: "user.message", message: "Which formats are available?" } });
+  if (kind === "unknown") current.creation!.recoverable_status = { code: "model_result_unknown", label: "Model result unknown" };
+  if (kind === "cancelled") current.conversation.push({ ...current.conversation[0]!, sequence: 2, event_id: `task_session_event_${"c".repeat(26)}`, payload: { type: "creation.stage", status: "cancelled", label: "Creation cancelled", review: false } });
+  if (kind === "later-failure") current.conversation.push({ ...current.conversation[0]!, sequence: 2, event_id: `task_session_event_${"c".repeat(26)}`, payload: { type: "assistant.failure", stage: "conversation", code: "WORKFLOW_FAILED", retryable: true } });
+  if (kind === "rejected-plan") current.conversation.push({ ...current.conversation[0]!, sequence: 2, event_id: `task_session_event_${"c".repeat(26)}`, payload: { type: "plan.linked", agent_session_id: `agt_${"c".repeat(32)}`, request_sequence: 1 } });
+  if (kind === "planning-failure") { current.agent_attempt_ids = [`agt_${"c".repeat(32)}`]; current.planning_failure = { schema_version: 1, agent_session_id: current.agent_attempt_ids[0]!, original_request: { schema_version: 1, task_session_id: ID, expected_revision: 1, idempotency_key: `task_session_operation_${"c".repeat(26)}` }, error: { code: "internal_error", retryable: true } }; }
+  if (kind === "direct") current.creation!.current_mode = "direct";
+  if (kind === "review") current.creation!.pending_review = { id: "review_current", stage: "script", document_revision: 0, artifacts: { items: [], offset: 0, total_count: 0 } };
+  const h = fixture(current);
+  render(shell(<TaskSessionRoute api={h.api} taskSessionId={ID} utilityReady />));
+  await screen.findByRole("textbox", { name: "Message" });
+  expect(h.generate).not.toHaveBeenCalled(); expect(h.approve).not.toHaveBeenCalled();
+});
+
+it("does not replan an approved working flow when a current ready reply has no displayed plan pointer", async () => {
+  const current = ready(initial());
+  current.creation!.recoverable_status = { code: "working", label: "Creation in progress" };
+  current.conversation[current.conversation.length - 1] = { ...current.conversation.at(-1)!, creation: { event_id: "native-ready-approved", document_revision: 0, stage: "brief" } };
+  const h = fixture(current);
+  expect(automaticPlanningClaim(h.api.taskSession, current, { expectedTaskSessionId: ID })).toBeUndefined();
+  render(shell(<TaskSessionRoute api={h.api} taskSessionId={ID} utilityReady />));
+  await screen.findByRole("textbox", { name: "Message" });
+  expect(h.generate).not.toHaveBeenCalled();
+  expect(h.approve).not.toHaveBeenCalled();
+});
+
+it("retains deliverable generation status for an actual selected running pipeline", async () => {
+  const current = { ...initial(), phase: "running" as const, runs: [{ task_id: "task_real_pipeline", selected: true, status: "running" as const, ordinal: 1, artifact_available: false, updated_at: timestamp }] } as TaskSessionDetailViewV1;
+  const h = fixture(current);
+  render(shell(<TaskSessionRoute api={h.api} taskSessionId={ID} utilityReady />));
+  await screen.findByText("Generating deliverables");
+  expect(screen.queryByText("Agent is working")).toBeNull();
+});
+
+it("keeps an uncertain automatic claim available only through explicit retry of its exact original request after reopen", async () => {
+  const h = fixture(ready(initial()));
+  h.generate.mockRejectedValueOnce(Error("response lost"));
+  const first = render(shell(<TaskSessionRoute api={h.api} taskSessionId={ID} utilityReady />));
+  await screen.findByRole("button", { name: "重试原操作" });
+  const original = h.generate.mock.calls[0]![0];
+  first.unmount();
+  render(shell(<TaskSessionRoute api={h.api} taskSessionId={ID} utilityReady />));
+  const retry = await screen.findByRole("button", { name: "重试原操作" });
+  expect(h.generate).toHaveBeenCalledOnce();
+  fireEvent.click(retry);
+  await waitFor(() => expect(h.generate).toHaveBeenCalledTimes(2));
+  expect(h.generate.mock.calls[1]![0]).toEqual(original);
+  expect(h.send).not.toHaveBeenCalled(); expect(h.approve).not.toHaveBeenCalled();
+});
+
+it("bounds settled readiness claims while keeping consumed host proofs and uncertain original identities authoritative", async () => {
+  const firstDetail = ready(initial()), h = fixture(firstDetail);
+  const hostRevisions = new Map<string, number>();
+  let providerCalls = 0;
+  h.generate.mockImplementation(async request => {
+    if (request.expected_revision !== (hostRevisions.get(request.task_session_id) ?? 2)) throw Object.assign(Error("conflict"), { code: "conflict" });
+    hostRevisions.set(request.task_session_id, request.expected_revision + 1); providerCalls++;
+    return { ...initial(request.task_session_id), phase: "planning", planning_request: request };
+  });
+  const first = automaticPlanningClaim(h.api.taskSession, firstDetail, { expectedTaskSessionId: ID })!;
+  await first.start();
+  const uncertainDetail = ready(initial(`task_session_${"u".repeat(26)}` as TaskSessionId));
+  h.generate.mockRejectedValueOnce(Error("response lost"));
+  const uncertain = automaticPlanningClaim(h.api.taskSession, uncertainDetail, { expectedTaskSessionId: uncertainDetail.task_session_id })!;
+  await expect(uncertain.start()).rejects.toThrow();
+  for (let index = 0; index < 65; index++) {
+    const current = ready(initial(`task_session_${index.toString(36).padStart(26, "a")}` as TaskSessionId));
+    await automaticPlanningClaim(h.api.taskSession, current, { expectedTaskSessionId: current.task_session_id })!.start();
+  }
+  const evicted = automaticPlanningClaim(h.api.taskSession, firstDetail, { expectedTaskSessionId: ID })!;
+  expect(evicted).not.toBe(first);
+  expect(evicted.request.expected_revision).toBe(firstDetail.revision);
+  const priorProviderCalls = providerCalls;
+  await expect(evicted.start()).rejects.toMatchObject({ code: "conflict" });
+  expect(providerCalls).toBe(priorProviderCalls);
+  expect(automaticPlanningClaim(h.api.taskSession, uncertainDetail, { expectedTaskSessionId: uncertainDetail.task_session_id })).toBe(uncertain);
+  expect(automaticPlanningClaim(h.api.taskSession, { ...firstDetail, phase: "planning", planning_request: first.request }, { expectedTaskSessionId: ID })).toBeUndefined();
+  const consumed = { ...firstDetail, conversation: [...firstDetail.conversation, { ...firstDetail.conversation[0]!, sequence: 2, event_id: `task_session_event_${"c".repeat(26)}`, payload: { type: "plan.linked" as const, agent_session_id: `agt_${"c".repeat(32)}`, request_sequence: 1 } }] };
+  expect(automaticPlanningClaim(h.api.taskSession, consumed, { expectedTaskSessionId: ID })).toBeUndefined();
+  const beforeRetry = h.generate.mock.calls.length;
+  await expect(uncertain.start()).rejects.toThrow();
+  expect(h.generate).toHaveBeenCalledTimes(beforeRetry);
+  await uncertain.retry();
+  expect(h.generate.mock.calls.at(-1)![0]).toEqual(uncertain.request);
+});
+
+it("bounds active claims without evicting unknown original requests or dispatching a replacement", async () => {
+  const h = fixture();
+  const pending = deferred<void>();
+  h.generate.mockImplementation(async request => { await pending.promise; return { ...initial(request.task_session_id), phase: "planning", planning_request: request }; });
+  const firstDetail = ready(initial()), first = automaticPlanningClaim(h.api.taskSession, firstDetail, { expectedTaskSessionId: ID })!;
+  const waiting = [first.start()];
+  for (let index = 0; index < 63; index++) {
+    const current = ready(initial(`task_session_${index.toString(36).padStart(26, "v")}` as TaskSessionId));
+    waiting.push(automaticPlanningClaim(h.api.taskSession, current, { expectedTaskSessionId: current.task_session_id })!.start());
+  }
+  const extra = ready(initial(`task_session_${"z".repeat(26)}` as TaskSessionId));
+  expect(automaticPlanningClaim(h.api.taskSession, extra, { expectedTaskSessionId: extra.task_session_id })).toBeUndefined();
+  expect(automaticPlanningClaim(h.api.taskSession, firstDetail, { expectedTaskSessionId: ID })).toBe(first);
+  await act(async () => pending.resolve(undefined));
+  await Promise.all(waiting);
+  expect(h.generate).toHaveBeenCalledTimes(64);
+});
+
+it.each(["unchanged", "edited document", "changed stage", "inconsistent loaded document"])("binds native readiness to its current creation provenance: %s", async kind => {
+  const current = ready(initial());
+  current.conversation[current.conversation.length - 1] = { ...current.conversation.at(-1)!, creation: { event_id: "native-ready", document_revision: 0, stage: "brief" } };
+  if (kind === "edited document") { current.creation!.document_revision = 1; current.creation_document = { ...creationFixture(), revision: 1 }; }
+  if (kind === "changed stage") current.creation!.current_stage = "script";
+  if (kind === "inconsistent loaded document") current.creation_document = { ...creationFixture(), revision: 1 };
+  const h = fixture(current);
+  render(shell(<TaskSessionRoute api={h.api} taskSessionId={ID} utilityReady />));
+  await screen.findByRole("textbox", { name: "Message" });
+  if (kind === "unchanged") await waitFor(() => expect(h.generate).toHaveBeenCalledOnce());
+  else expect(h.generate).not.toHaveBeenCalled();
+  expect(h.approve).not.toHaveBeenCalled();
+});

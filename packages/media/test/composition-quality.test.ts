@@ -1,10 +1,10 @@
 import {expect,it} from "vitest";
-import {artifactRefSchema,resourceRefSchema,type CreationQualityFindingV2} from "@onepix/domain";
+import {artifactRefSchema,resourceRefSchema,creationShotRecipeSchema,type CreationQualityFindingV2} from "@onepix/domain";
 import {creationFixture} from "../../domain/test/creation-fixture.js";
 import * as media from "../src/index.js";
 const artifact=artifactRefSchema.parse({schema_version:1,id:`art_${"v".repeat(26)}`,task_id:"task_quality",kind:"video",digest:"b".repeat(64)});
 function fixture(){
- const document=creationFixture();document.brief.title="晨光";document.shots.forEach((shot,index)=>shot.caption=`真实字幕${index}`);
+ const document=creationFixture();document.brief.title="晨光";document.shots[0]!.recipe=creationShotRecipeSchema.parse({schema_version:1,policy:"caption-recipe-v1",bundle:{id:"onepix.1080x1920.fixture",version:"1.0.0",digest:"a".repeat(64)},parameters:{title:"晨光"},title:"晨光",layout:{id:"fixture",description:"Explicit measured title",layers:["media","title"],regions:{media:{x:0,y:0,width:1,height:1},title:{x:0.1,y:0.1,width:0.8,height:0.2}}},overrides:{}});document.shots.forEach((shot,index)=>shot.caption=`真实字幕${index}`);
  const evidence:media.CompositionEvidence={schema_version:1,work:{id:document.id,revision:document.revision},video:{width:1080,height:1920,frames:600,fps:{numerator:30,denominator:1}},audio:null,motion:[],sources:[],rasters:[]};
  const scenes:media.CompositionScene[]=document.shots.map((shot,index)=>({shot_id:shot.id,background:"#000000",media:{rect:{x:0,y:0,width:1080,height:1920},fit:"contain",position:"center",corner_radius_px:0},layers:[{kind:"media"},...([...(index===0?["title" as const]:[]),"caption" as const]).map(role=>{
   const raster=artifactRefSchema.parse({...artifact,kind:"image",id:`art_${String(index*2+(role==="title"?0:1)).padStart(26,"0")}`}),measurement_ref=resourceRefSchema.parse({schema_version:1,id:`res_${String(index*2+(role==="title"?0:1)).padStart(26,"0")}`,task_id:artifact.task_id,digest:"c".repeat(64)});
@@ -32,4 +32,13 @@ it("retains contextual example-copy concern, deliberate dark concern and optiona
 it("fails actual output mismatch and visual holes; missing decoded evidence never passes",()=>{
  const input=fixture();input.evidence.video.frames=599;input.document.timeline.clips[1]!.start_frame++;
  const findings=assess(input);expect(findings.find(row=>row.category==="output-profile")?.status).toBe("fail");expect(findings.find(row=>row.category==="timeline")?.status).toBe("fail");expect(findings.find(row=>row.category==="blank-frames")?.status).toBe("not-covered");
+});
+
+it("recomputes original metadata-title findings only with an authenticated host producing policy",()=>{
+ const input=fixture();delete input.document.shots[0]!.recipe;
+ const current=media.assessCompositionQuality(input);expect(current.some(row=>row.id==="text_title_shot_1")).toBe(false);
+ const historical=media.assessCompositionQuality(input,{historicalTitleFallback:true});
+ expect(historical.find(row=>row.id==="text_title_shot_1")).toMatchObject({category:"text-bounds",status:"pass",targets:[{kind:"cue",id:"title:shot_1"}]});
+ expect(historical.filter(row=>row.id!=="text_title_shot_1")).toEqual(current);
+ const plane=input.scenes[0]!.layers.find(row=>row.kind==="raster"&&row.text?.measurement.role==="title");if(plane?.kind!=="raster"||!plane.text)throw Error("fixture");plane.text.measurement.content="forged";expect(()=>media.assessCompositionQuality(input,{historicalTitleFallback:true})).toThrow("quality_text_correspondence_mismatch");
 });

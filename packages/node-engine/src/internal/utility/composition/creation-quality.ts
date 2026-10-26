@@ -1,3 +1,4 @@
+import {verifiedCompositionTitlePolicy} from "../media/composition-execution-service.js";
 import { requireVideoCreationQualityReport, requireVideoCreationDocument, type CreationDocumentV2, type AssetCreationQualityReportV2, type AssetPreparationDocumentV2, type VideoCreationQualityReportV2 } from "@onepix/domain";
 import {creationAssetAnalysisInputSchema,creationAssetAnalysisEvidenceSchema,creationAssetAnalysisOutputSchema,type CreationAssetAnalysisEvidence,type CreationAssetAnalysisOutput} from "@onepix/application";
 import type {CreationAdmissionV2} from "@onepix/agent-contracts";
@@ -37,7 +38,7 @@ export class DesktopCreationQuality {
   if(origin.kind!=="creation"||!creation||creation.task_session_id!==origin.task_session_id||creation.operation_id!==origin.operation_id||owner.id!==ownerId)throw Error("quality_original_publication_mismatch");
   return {publication,document:requireVideoCreationDocument(owner.document),stage:owner.phase.kind==="storyboard"?"rough_cut" as const:"final" as const,task_session_id:origin.task_session_id,operation_id:origin.operation_id,admission_digest:creation.admission_digest,pointer:{kind,owner_id:owner.id,owner_digest:compositionDigest(owner)}};
  }
- private findings(facts:Awaited<ReturnType<DesktopCreationQuality["facts"]>>){return assessCompositionQuality({document:facts.document,artifact:facts.publication.video.artifact,evidence:facts.publication.video.evidence,scenes:facts.publication.binding.scenes.map(scene=>compositionSceneSchema.parse(scene))});}
+ private findings(facts:Awaited<ReturnType<DesktopCreationQuality["facts"]>>){return assessCompositionQuality({document:facts.document,artifact:facts.publication.video.artifact,evidence:facts.publication.video.evidence,scenes:facts.publication.binding.scenes.map(scene=>compositionSceneSchema.parse(scene))},verifiedCompositionTitlePolicy(facts.publication));}
  private combinedFindings(facts:Awaited<ReturnType<DesktopCreationQuality["facts"]>>,analysis:readonly CreationQualityFindingV2[]){
   const sampled=analysis.some(finding=>finding.coverage.kind==="sampled"&&finding.coverage.examined_frames>0);
   return [...this.findings(facts).filter(finding=>!sampled||finding.id!=="visual_content_unavailable"),...analysis];

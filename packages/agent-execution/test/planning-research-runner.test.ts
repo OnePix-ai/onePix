@@ -131,12 +131,21 @@ describe("ManagedPlanningResearchRunner", () => {
         status: "completed",
         tool_call_count: 1,
       });
+    expect(decisions.turns[0]?.required_artifact_kinds).toEqual(["research-dossier"]);
+    expect(decisions.turns[1]?.required_artifact_kinds).toEqual(["research-dossier"]);
     expect(decisions.turns[1]?.observations).toEqual([{
       command_id: commandId,
       output: { result: "found:current fact" },
       schema_version: 1,
       status: "completed",
     }]);
+  });
+
+  it("declares required artifact kinds and rejects empty completion before any command",async()=>{
+    const decisions=new DecisionSequence([{schema_version:1,type:"complete",artifact_ids:[],summary:"Complete"}]);
+    const runner=new ManagedPlanningResearchRunner({artifacts:{async verify(){return true;}},commands:new AgentCommandRegistry([]),decisions});
+    await expect(runner.run(request(),{signal:new AbortController().signal})).rejects.toThrow("required_artifact_missing");
+    expect(decisions.turns[0]?.required_artifact_kinds).toEqual(["research-dossier"]);
   });
 
   it("fails closed when the model requests a command outside the task grant", async () => {

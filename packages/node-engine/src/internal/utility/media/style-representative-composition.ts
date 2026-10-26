@@ -81,6 +81,7 @@ export class StyleRepresentativeCompositionAuthority implements CompositionExecu
       output: { schema_version: 1, id: outputId("video"), task_id: value.admission.task_id, kind: "video" },
       thumbnail: { ...value.source_policy.thumbnail, output: { schema_version: 1, id: outputId("thumbnail"), task_id: value.admission.task_id, kind: "image" } },
       budget, resolveBytes,
+      representative_admission:value.admission,
     };
   }
 }

@@ -24,3 +24,20 @@ it("keeps one identical authenticated source copy reused by two original shots",
  const {finalProductionWork}=await import("../src/final-production-work.js");const result=finalProductionWork(raw,plan);
  expect(result.shots.map(shot=>shot.selected_visual)).toEqual([selected,selected,prepared.shots[2]!.selected_visual]);expect(result.artifacts).toEqual(prepared.artifacts);
 });
+
+it.each(["real video","ordinary still","moving still","labelled storyboard"] as const)("retains canonical required motion only on a verified final native video (%s)",async kind=>{
+ const visual="蓝色小风车立在春日草地，定格卡通质感，叶片缓转，镜头轻推。",prepared=creationFixture(),spoken="风车轻轻转。";
+ prepared.shots[0]!.intent=visual;prepared.shots[0]!.visual_motion={kind:"still"};
+ const preview=prepared.artifacts[0]!;if(preview.kind!=="image")throw Error("image fixture required");preview.placeholder={schema_version:1,kind:"storyboard",phase_id:"phase_required"};
+ const policy=defaultProductionPhasePolicy(),canonical={schema_version:1 as const,task_id:"task_required",pipeline_id:"standard" as const,context:{},title:prepared.brief.title,objective:prepared.brief.objective,output:prepared.brief.output,narration_requested:false,shots:prepared.shots.map((shot,index)=>({id:shot.id,text:index===0?spoken:shot.intent,duration_frames:shot.duration_frames,...(index===0?{visual_intent:visual,visual_requirement:{motion:"required" as const,description:visual},visual_motion:{kind:"native_video" as const}}:{})}))};
+ const plan=buildProductionPlan({phase_id:"phase_required",request_digest:digest("request"),checkpoint_digest:digest("checkpoint"),canonical,prepared,current:prepared,policy,target_seal:{schema_version:1,selector:policy.automatic_repair.target_selector,request_digest:digest("request"),policy_digest:digest(policy),draft_digest:digest(prepared),targets:productionPhaseTargets(prepared)},parent_allowance_digest:digest("allowance"),feedback_event_ids:[]},digest);
+ const raw=structuredClone(prepared);raw.shots[0]!.intent=spoken;
+ const image=raw.artifacts[0]!;if(image.kind!=="image")throw Error("image fixture required");
+ if(kind!=="labelled storyboard")delete image.placeholder;
+ if(kind!=="ordinary still"&&kind!=="moving still"){raw.artifacts[0]={...image,kind:"video",content:{...image.content,kind:"video"}};raw.shots[0]!.visual_motion={kind:"native_video"};}
+ if(kind==="moving still")raw.shots[0]!.visual_motion={kind:"image_pan_zoom",interpolation:"linear",from:{center_x:0.5,center_y:0.5,zoom:1},to:{center_x:0.5,center_y:0.5,zoom:1.15}};
+ const {finalProductionWork}=await import("../src/final-production-work.js");
+ if(kind==="real video")expect(finalProductionWork(raw,plan).shots[0]).toMatchObject({intent:visual,visual_requirement:{motion:"required",description:visual},visual_motion:{kind:"native_video"}});
+ else expect(()=>finalProductionWork(raw,plan)).toThrow();
+ expect(prepared.shots[0]!.visual_requirement).toBeUndefined();expect(canonical.shots[0]!.text).toBe(spoken);
+});

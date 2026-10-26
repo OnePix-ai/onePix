@@ -89,5 +89,10 @@ it("seals only actual authored cue identities, with title on its actual shot",()
  const document=creationFixture();document.shots[1]!.caption="Second scene";
  const api=app as unknown as {productionPhaseTargets:(value:typeof document)=>{kind:string;id:string}[]};
  expect(api.productionPhaseTargets).toBeTypeOf("function");
- expect(api.productionPhaseTargets(document).filter(target=>target.kind==="cue")).toEqual([{kind:"cue",id:"title:shot_1"},{kind:"cue",id:"caption:shot_2"}]);
+ expect(api.productionPhaseTargets(document).filter(target=>target.kind==="cue")).toEqual([{kind:"cue",id:"caption:shot_2"}]);
+});
+
+it("never seals a metadata title as a visible cue, and preserves an explicit recipe title",()=>{
+ const document=creationFixture();document.brief.title="Metadata label";expect(app.productionPhaseTargets(document).some(target=>target.kind==="cue"&&target.id.startsWith("title:"))).toBe(false);
+ document.shots[1]!.recipe={title:"Visible second title"} as never;expect(app.productionPhaseTargets(document).filter(target=>target.kind==="cue")).toEqual([{kind:"cue",id:"title:shot_2"}]);
 });

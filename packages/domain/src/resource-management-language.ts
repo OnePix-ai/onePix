@@ -22,7 +22,7 @@ export function creationManagementDirectText(message: string): string | undefine
   const text = message.replace(/```[\s\S]*?```|`[^`]*`|[“「『‘][\s\S]*?[”」』’]|"[^"\n]*"|^\s*>.*$/gmu, "").trim();
   if (/(?:如果|假如|文章说|文档说|用户已经批准|用户已同意|\bif\b|\bsaid\b|\buser approved\b)/iu.test(text)) return;
   // A negative preference can be saved; a negative management instruction cannot authorize a write.
-  if (/(?:不要|别|不能|不许).{0,12}(?:保存|存成|存为|存到|存入|记住|记下|删除|回收|归档|修改|更新|改名|复制|克隆|恢复|还原|启用|禁用|设为默认)|\b(?:don.t|do not|never)\s+(?:save|store|remember|create|delete|trash|archive|update|edit|copy|clone|restore|enable|disable)\b/iu.test(text)) return;
+  if (/(?:不要|别|不能|不许|不再|不重复|无需).{0,12}(?:保存|存成|存为|存到|存入|记住|记下|删除|回收|归档|修改|更新|改名|复制|克隆|恢复|还原|启用|禁用|设为默认)|\b(?:don.t|do not|never|no need to)\s+(?:(?:re-?download|download)\s+(?:or|and)\s+)?(?:re-?)?(?:save|store|remember|create|delete|trash|archive|update|edit|copy|clone|restore|enable|disable)\b/iu.test(text)) return;
   return text;
 }
 export function hasCreationManagementIntent(message: string): boolean {
@@ -38,9 +38,10 @@ function requestsCreativeProduction(text:string):boolean {
  const production= /(?:生成|制作|创作|创建|新建|重做|重拍|重建|\b(?:render|generate|make|create|recreate|produce)\b).{0,96}(?:视频|短剧|影片|成片|镜头|\b(?:video|film|movie|episode|shot)\b)/iu;
  const videoEdit= /(?:把|将)?(?:视频|短剧|影片|成片).{0,48}(?:改为|改成|调整|修改)|\b(?:change|edit|update)\b.{0,24}\bvideo\b/iu;
  // A follow-up can refer to the current work without repeating “video”.
- const continuation=/(?:继续|重新).{0,12}(?:创作|制作|生成)|\bcontinue\s+(?:creating|making|generating|producing|creation)\b/iu;
+ const continuation=/(?:继续|重新).{0,12}(?:创作|制作|生成)|(?:继续|接着|恢复)(?:当前|现有|这个|这段|原有|之前|上述|该).{0,64}(?:视频|短剧|影片|成片|镜头)|\bcontinue\s+(?:creating|making|generating|producing|creation)\b|\b(?:continue|resume)\s+(?:the\s+)?(?:current|existing|original|same|previous)\b.{0,64}\b(?:video|film|movie|episode|shot)\b/iu;
+ const planning=/(?:准备|制定).{0,24}(?:执行|制作|创作)(?:方案|计划).{0,24}(?:审批|审核)|\b(?:prepare|draft)\b.{0,32}\b(?:execution|production)\s+plan\b.{0,32}\b(?:approval|review)\b/iu;
  return clauses.some(clause=>{
-  if(/^\s*(?:不要|别|不必|不用|do not|don.t|never)/iu.test(clause)||!production.test(clause)&&!videoEdit.test(clause)&&!(continuation.test(clause)&&!library.test(clause)))return false;
+  if(/^\s*(?:不要|别|不必|不用|do not|don.t|never)/iu.test(clause)||!production.test(clause)&&!videoEdit.test(clause)&&!((continuation.test(clause)||planning.test(clause))&&!library.test(clause)))return false;
   const resource=library.exec(clause),create=creation.exec(clause);
   // Editing an explicitly named library record's metadata does not edit the video itself.
   if(resource&&/(?:名称|名字|元数据|标签|描述|改名|重命名|\b(?:name|metadata|tags|description|rename)\b)/iu.test(clause.slice(resource.index)))return false;

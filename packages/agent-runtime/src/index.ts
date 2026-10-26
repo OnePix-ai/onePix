@@ -60,3 +60,7 @@ export {
   type OpenAiAgentsCreationAdapterConfig,
 } from "./creation-adapter.js";
 export {BoundedSeriesScriptAdapter} from "./series-script-adapter.js";
+
+export type {CreationContextMetrics} from "./creation-context-metrics.js";
+
+export type {AgentPlanningContextMetrics} from "./planning-context-budget.js";

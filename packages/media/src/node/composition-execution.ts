@@ -31,7 +31,8 @@ function movieTimescale(job: CompositionJob): string {
 }
 
 export async function executeComposition(job: CompositionJob, io: CompositionIO, store: ArtifactStore, hook?: VerifiedMediaOutputHook) {
-  const expected = planComposition({ document: job.document, sources: job.sources, scenes: job.scenes, output: job.output });
+  const presentation=io.context.compositionPresentationTitles?{explicitPresentationTitles:io.context.compositionPresentationTitles}:undefined;
+  const expected = planComposition({ document: job.document, sources: job.sources, scenes: job.scenes, output: job.output },presentation);
   if (canonical(expected) !== canonical(job)) throw new CompositionError("INVALID", [job.work.id], "Composition numeric fields differ from the admitted document");
   const movieClock = movieTimescale(job);
   const inputs = new Map<string, CompositionInput>(); const freshSources = [];
@@ -45,7 +46,7 @@ export async function executeComposition(job: CompositionJob, io: CompositionIO,
     freshSources.push({ ...source, evidence: inspected.evidence });
     inputs.set(`${source.original.id}@${source.original.revision}`, { path: snapshot.path, ...inspected });
   }
-  planComposition({ document: job.document, sources: freshSources, scenes: job.scenes, output: job.output });
+  planComposition({ document: job.document, sources: freshSources, scenes: job.scenes, output: job.output },presentation);
   if (canonical(freshSources) !== canonical(job.sources)) throw new CompositionError("SOURCE_TIMING", job.sources.map(source => source.original.id), "Source evidence differs from fresh decoded snapshots");
   const rasters = new Map<string, string>(); const rasterEvidence: CompositionEvidence["rasters"][number][] = [];
   for (const scene of job.scenes) for (const plane of scene.layers) {

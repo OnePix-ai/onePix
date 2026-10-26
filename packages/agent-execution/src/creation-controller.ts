@@ -38,6 +38,8 @@ export interface CreationControllerDependencies {
     /** Idempotent local publication after the authentic adoption CAS, including recovery. */
     published?(admission:CreationAdmissionV2):Promise<void>;
     resolve(admission: CreationAdmissionV2, operation: CreationOperationV1, phase?: ProductionPlan): Promise<CreationDocumentV2 | undefined>;
+    /** Host verifies the exact original export owner and committed receipt. */
+    isFinalOutput?(admission: CreationAdmissionV2, operation: CreationOperationV1): Promise<boolean>;
     verifyPhase?(admission: CreationAdmissionV2, operation: CreationOperationV1, state: CreationStateV2): Promise<ProductionPlan>;
   };
   kernel: {
@@ -331,7 +333,10 @@ export class CreationController {
       if ((await this.dependencies.journal.readHead(admission.task_session_id))?.revision !== head?.revision) throw Error("adoption_intent_changed");
     };
     const command={task_session_id:admission.task_session_id,operation_id:receiptId,expected_revision:before.revision,document};
-    if(admission.source.kind==="stage" && !plan) await this.dependencies.sessions.reviseDocument(command,beforeCommit,recovery);
+    const finalComposition = admission.source.kind === "stage" && !plan &&
+      admission.request.pipeline_id === "creation.compose" && admission.request.pipeline_version === "1.0.0" &&
+      await this.dependencies.adoption.isFinalOutput?.(admission, operation) === true;
+    if(admission.source.kind==="stage" && !plan && !finalComposition) await this.dependencies.sessions.reviseDocument(command,beforeCommit,recovery);
     else await this.dependencies.sessions.adoptCompletedDocument({...command,pipeline_operation_id:operation.id},beforeCommit, verifyPhase ? (state, original) => verifyPhase(admission, original, state) : undefined, recovery);
     await checkCreationCommitAdmission(recovery);
     await this.dependencies.adoption.published?.(admission);
@@ -417,7 +422,7 @@ export class CreationController {
     return this.state(input.task_session_id);
   }
   async continue(input: CreationRunInput) {
-    const run: CreationRunInput = {task_session_id:input.task_session_id,continuation_id:input.continuation_id,model_call_limit:input.model_call_limit,tool_call_limit:input.tool_call_limit,signal:input.signal};
+    const run: CreationRunInput = {task_session_id:input.task_session_id,continuation_id:input.continuation_id,model_call_limit:input.model_call_limit,tool_call_limit:input.tool_call_limit,signal:input.signal,...(input.context_retry?{context_retry:input.context_retry}:{})};
     const originalRun=Object.freeze({continuation_id:run.continuation_id,model_call_limit:run.model_call_limit,tool_call_limit:run.tool_call_limit});
     const state = await this.state(run.task_session_id);
     if (!this.dependencies.runners) return {

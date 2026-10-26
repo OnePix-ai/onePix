@@ -1,3 +1,5 @@
+import { createHash } from "node:crypto";
+import { dashScopeVideoTerminalFailureClass, dashScopeVideoSubmitFailureClass, isDashScopeVideoSubmitRefusalBody } from "./video-terminal-failure.js";
 import {
   modelDescriptorSchema,
   ProviderOperationError,
@@ -62,6 +64,26 @@ const CORE_ADAPTER = { id: "provider-core", version: "1.0.0" } as const;
 const CORE_PROVIDER_ID = "provider-core";
 const FALLBACK_CORRELATION_ID = "correlation_00000000000000000000000000";
 const SUBMIT_PATH = "/api/v1/services/aigc/video-generation/video-synthesis";
+const explicitSubmitRejectionStatuses=new Set([400,401,402,403,404,405,413,415,422,429]);
+export interface DashScopeVideoSubmitRejection {
+  readonly schema_version:1;readonly kind:"dashscope-video-submit-rejection";
+  readonly http_status:number;readonly failure_class:ReturnType<typeof dashScopeVideoTerminalFailureClass>;
+  readonly request_digest:string;readonly task_id:VideoGenerationRequest["task_id"];readonly profile_id:string;
+  readonly provider_id:string;readonly model_id:string;readonly correlation_id:string;
+  readonly adapter:ProviderFailure["adapter"];readonly code:ProviderFailureCode;readonly phase:"submit";readonly retryable:boolean;
+}
+const submitRejections=new WeakMap<ProviderOperationError,Readonly<DashScopeVideoSubmitRejection>>();
+/** Only this adapter's received, pre-acceptance HTTP refusal creates evidence.
+ * Serialized error text, another request, and reconstructed errors cannot. */
+export function readDashScopeVideoSubmitRejection(error:unknown,request:unknown):Readonly<DashScopeVideoSubmitRejection>|undefined{
+  if(!(error instanceof ProviderOperationError))return;
+  const proof=submitRejections.get(error);if(!proof)return;
+  try{
+    const parsed=videoGenerationRequestSchema.parse(request);
+    if(createHash("sha256").update(canonicalProviderJson(parsed)).digest("hex")===proof.request_digest)return proof;
+  }catch{/* Untrusted input cannot provide submission evidence. */}
+  return;
+}
 const MATERIALIZER_FAILURE_ALLOWLIST = new Set([
   "DOWNLOAD_FAILED:download:false",
   "DOWNLOAD_FAILED:download:true",
@@ -190,6 +212,7 @@ export class DashScopeVideoAdapter implements VideoGenerationPort {
     const submitBody = recovery === undefined
       ? await this.#requestBody(request, parameters, signal, deadlineAtMs)
       : undefined;
+    let submitRejection:Readonly<DashScopeVideoSubmitRejection>|undefined,submitFailure:ProviderFailure|undefined;
     const materialized = await executeAsyncDirectMedia<DashScopeVideoProviderResult>({
       ...(recovery !== undefined && this.#dependencies.recovery_cancel_mode === "local-only" ? { local_cancel_only: true as const } : {}),
       execution: recovery === undefined ? {
@@ -239,7 +262,17 @@ export class DashScopeVideoAdapter implements VideoGenerationPort {
             request.correlation_id,
             "submit",
           );
-          this.#throwForStatus(response, request.correlation_id, "submit");
+          try{this.#throwForStatus(response, request.correlation_id, "submit");}
+          catch(error){
+            if(error instanceof ProviderOperationError&&explicitSubmitRejectionStatuses.has(response.status)&&!operationSignal.aborted&&isDashScopeVideoSubmitRefusalBody(response.body)){
+              submitFailure=error.failure;
+              submitRejection=Object.freeze({schema_version:1,kind:"dashscope-video-submit-rejection",http_status:response.status,
+                failure_class:dashScopeVideoSubmitFailureClass(response.body),request_digest:createHash("sha256").update(canonicalProviderJson(request)).digest("hex"),
+                task_id:request.task_id,profile_id:this.#profile.profile_id,provider_id:this.#profile.provider_id,model_id:this.#model.model_id,
+                correlation_id:request.correlation_id,adapter:Object.freeze({...error.failure.adapter}),code:error.failure.code,phase:"submit",retryable:error.failure.retryable});
+            }
+            throw error;
+          }
           try {
             const parsed = this.#isTokenPlan()
               ? parseTokenPlanVideoAcceptedResponse(response.body)
@@ -268,7 +301,12 @@ export class DashScopeVideoAdapter implements VideoGenerationPort {
         sleeper: this.#dependencies.sleeper,
       },
       store: this.#dependencies.store,
-    }, signal);
+    }, signal).catch(error=>{
+      // The async lifecycle normalizes errors; bind only its exact unchanged
+      // refusal, never a timeout, cancellation or ambiguous submission result.
+      if(submitRejection&&error instanceof ProviderOperationError&&!signal.aborted&&canonicalProviderJson(error.failure)===canonicalProviderJson(submitFailure))submitRejections.set(error,submitRejection);
+      throw error;
+    });
 
     if (materialized.kind !== "video") {
       throw this.#failure("OUTPUT_INVALID", request.correlation_id, "download", false);
@@ -314,7 +352,10 @@ export class DashScopeVideoAdapter implements VideoGenerationPort {
         case "RUNNING": return { kind: "pending", status: "running" };
         case "SUCCEEDED": return { kind: "succeeded", result: { url: parsed.output.video_url } };
         case "CANCELED": return { failure: this.#failureValue("CANCELLED", correlationId, "poll", false), kind: "failed" };
-        case "FAILED":
+        case "FAILED": {
+          const category = "failure_class" in parsed.output ? parsed.output.failure_class : dashScopeVideoTerminalFailureClass(parsed.output.code);
+          return { failure: { ...this.#failureValue("UPSTREAM_REJECTED", correlationId, "poll", false), detail: `DASHSCOPE_VIDEO_TERMINAL_FAILURE:${category}` }, kind: "failed" };
+        }
         case "UNKNOWN": return { failure: this.#failureValue("UPSTREAM_REJECTED", correlationId, "poll", false), kind: "failed" };
       }
     } catch (value) {
@@ -485,11 +526,13 @@ export class DashScopeVideoAdapter implements VideoGenerationPort {
 
   #throwForStatus(response: ProviderHttpResponse, correlationId: string, phase: ProviderFailurePhase): void {
     if (response.status >= 200 && response.status < 300) return;
-    if (response.status === 401) throw this.#failure("AUTHENTICATION_FAILED", correlationId, phase, false);
-    if (response.status === 403) throw this.#failure("PERMISSION_DENIED", correlationId, phase, false);
-    if (response.status === 429) throw this.#failure("RATE_LIMITED", correlationId, phase, true, retryAfter(response.headers["retry-after"]));
-    if (response.status >= 500 && response.status < 600) throw this.#failure("UPSTREAM_UNAVAILABLE", correlationId, phase, true);
-    throw this.#failure("UPSTREAM_REJECTED", correlationId, phase, false);
+    const error=response.status===401?this.#failure("AUTHENTICATION_FAILED",correlationId,phase,false):
+      response.status===403?this.#failure("PERMISSION_DENIED",correlationId,phase,false):
+      response.status===429?this.#failure("RATE_LIMITED",correlationId,phase,true,retryAfter(response.headers["retry-after"])):
+      response.status>=500&&response.status<600?this.#failure("UPSTREAM_UNAVAILABLE",correlationId,phase,true):this.#failure("UPSTREAM_REJECTED",correlationId,phase,false);
+    if(phase==="submit"&&Number.isInteger(response.status)&&response.status>=400&&response.status<600)
+      throw new ProviderOperationError({...error.failure,detail:`DASHSCOPE_VIDEO_SUBMIT_REJECTION:${response.status}:${dashScopeVideoSubmitFailureClass(response.body)}`});
+    throw error;
   }
 
   #assertConfiguration(): void {
@@ -567,8 +610,8 @@ export class DashScopeVideoAdapter implements VideoGenerationPort {
   }
 
   #parameters(request: VideoGenerationRequest): StrictJsonRecord {
-    const parsed = this.#binding.parameters.parse(this.#protocol() === "token-plan-video-text"
-      ? tokenPlanTextCanvasParameters(request)
+    const parsed = this.#binding.parameters.parse((this.#protocol() === "token-plan-video-text" || this.#protocol() === "token-plan-video-reference")
+      ? tokenPlanCanvasParameters(request)
       : request.parameters);
     if (!Number.isSafeInteger(parsed.duration) || typeof parsed.watermark !== "boolean") throw new TypeError();
     if (this.#protocol() === "dashscope-video-legacy-first-frame" && !["single", "multi"].includes(parsed.shot_type as string)) throw new TypeError();
@@ -1087,7 +1130,7 @@ function mediaConstraints(
     : undefined;
 }
 
-function tokenPlanTextCanvasParameters(request: VideoGenerationRequest): StrictJsonRecord {
+function tokenPlanCanvasParameters(request: VideoGenerationRequest): StrictJsonRecord {
   const canvas = ([
     [1920, 1080, "16:9", "1080P"],
     [1080, 1920, "9:16", "1080P"],

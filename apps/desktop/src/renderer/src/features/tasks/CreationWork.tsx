@@ -130,7 +130,7 @@ export function CreationWork({
   busy,
   reviewBusy = busy,
   apply,
-  onFeedback,workspace,onOpenTaskSession,onContinue,continueDisabled
+  onFeedback,workspace,onOpenTaskSession,onContinue,continueDisabled,continueBusy
 }: {
   api: TaskSessionApi;
   detail: TaskSessionDetailViewV1;
@@ -140,6 +140,7 @@ export function CreationWork({
   onFeedback: (text: string) => void;
   onContinue?: (() => void) | undefined;
   continueDisabled?: boolean | undefined;
+  continueBusy?: boolean | undefined;
   onOpenTaskSession?:((id:string)=>void)|undefined;
   workspace?:Pick<OnePixApi["project"],"onFilesChanged">;
 }) {
@@ -230,7 +231,7 @@ export function CreationWork({
         };
         apply(() => api.creationPolicy(request));
       }}><option value="direct">{t("creation.work.direct")}</option><option value="plan_review">{t("creation.work.plan")}</option><option value="interactive">{t("creation.work.interactive")}</option></select></label>
- <div className="creation-actions"><button disabled={busy} onClick={() => history("creationUndo")}>{t("creation.work.undo")}</button><button disabled={busy} onClick={() => history("creationRedo")}>{t("creation.work.redo")}</button><button disabled={busy||continueDisabled} onClick={() => history("creationContinue")}>{t("creation.work.continue")}</button></div>
+ <div className="creation-actions"><button disabled={busy} onClick={() => history("creationUndo")}>{t("creation.work.undo")}</button><button disabled={busy} onClick={() => history("creationRedo")}>{t("creation.work.redo")}</button><button disabled={(continueBusy??busy)||continueDisabled} onClick={() => history("creationContinue")}>{t("creation.work.continue")}</button></div>
  {work.pending_review ? <section aria-label={t("creation.work.stageReview")}><p>{t("creation.work.reviewNotice",{stage:work.pending_review.stage,revision:work.pending_review.document_revision})}</p><button disabled={reviewBusy} onClick={confirm}>{t("creation.work.confirm")}</button></section> : null}
  {!work.phase_preview&&!work.quality_report&&detail.runs?.some(run=>run.selected&&(run.status==="failed"||run.status==="cancelled"))?<p role="status">{t("creation.phaseUnavailable")}</p>:null}
  {work.phase_preview?<section aria-label={t("creation.work.roughPreview")}><h4>{t("creation.work.roughPreview")}</h4><CreationPreview key={`${work.phase_preview.phase_id}:${work.phase_preview.document_revision}`} api={api} detail={detail} artifact={work.phase_preview.preview} documentRevision={work.phase_preview.document_revision}/></section>:null}

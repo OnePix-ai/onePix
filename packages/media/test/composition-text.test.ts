@@ -30,6 +30,7 @@ async function actualTextInput(capture: Capture) {
   const sourceBytes = imageBytes([25, 45, 60], 192, 96, true); const raw = imagePlan([sourceBytes]);
   raw.document.id = `actual_style_${capture.output.width}x${capture.output.height}`;
   raw.document.brief.title = observed.field === "title" ? observed.content : "";
+  if(observed.field==="title")raw.document.shots[0]!.recipe={schema_version:1,policy:"caption-recipe-v1",bundle:templateBundleRefSchema.parse({id:"onepix.1080x1920.video-default",version:"1.0.0",digest:"a".repeat(64)}),parameters:{title:observed.content},title:observed.content,layout:{id:"fixture",description:"Explicit measured title",layers:["media","title"],regions:{media:{x:0,y:0,width:1,height:1},title:{x:0.1,y:0.1,width:0.8,height:0.2}}},overrides:{}};
   raw.document.brief.output = { ...raw.document.brief.output, ...capture.output };
   raw.document.shots[0]!.id = capture.shot_id; raw.document.timeline.clips[0]!.shot_id = capture.shot_id;
   if (observed.field === "caption") { raw.document.shots[0]!.caption = observed.content; raw.document.shots[0]!.caption_timing = { start_frame: 5, duration_frames: 20 }; }
@@ -114,7 +115,8 @@ it("renders actual Chinese literal markup, quotes, backslash and newline only in
 
 it("rejects changed actual text content, unsafe bounds and mismatched immutable measurement bytes", async () => {
   const { h, input, execution } = await actualTextInput(captures[0]!);
-  const changed = structuredClone(input); changed.document.brief.title = "Different title";
+  const renamed = structuredClone(input);renamed.document.brief.title="Different metadata label";expect(()=>planComposition(renamed)).not.toThrow();
+  const changed = structuredClone(input); changed.document.shots[0]!.recipe!.title = "Different title";
   expect(() => planComposition(changed)).toThrow(expect.objectContaining({ code: "TEXT_EVIDENCE" }));
   const changedStyle = structuredClone(input); changedStyle.document.resource_bindings[0]!.ref.id = "different_style";
   expect(() => planComposition(changedStyle)).toThrow(expect.objectContaining({ code: "TEXT_EVIDENCE" }));

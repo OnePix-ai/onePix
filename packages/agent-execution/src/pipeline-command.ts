@@ -27,7 +27,7 @@ export function createPipelineCommandDefinition(
     z.infer<typeof pipelineCommandOutputSchema>
   > = {
     approval: "always",
-    description: "Execute one typed onePix creation workflow through the deterministic Pipeline boundary.",
+    description: "Execute one typed onePix creation workflow through the deterministic Pipeline boundary. Command input is the outer execution envelope with exactly kind and input; put the selected workflow's fields inside input, never pass its bare input object.",
     async execute(input, context) {
       const idempotencyKey = context.request.idempotency_key;
       if (idempotencyKey === undefined) {

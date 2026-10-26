@@ -401,7 +401,7 @@ it.each([false, true])("derives private scenes from adopted work after caption e
   await expect(new CreationStyleSceneOwner(options).ensure(admitted.id, signal())).rejects.toThrow(/publication/);
   const materialized = await service.materialize(admitted.id, signal());
   const owner = new CreationStyleSceneOwner(options), prepared = await owner.ensure(admitted.id, signal());
-  expect(prepared.budget).toMatchObject({ task_id: consumer.parent.task_id, scope: { kind: "project", project_id: consumer.parent.project_id }, parent: { kind: "creation", id: admitted.id, digest: compositionDigest(admitted) }, max_attempts: withRecipe ? 3 : 2 });
+  expect(prepared.budget).toMatchObject({ task_id: consumer.parent.task_id, scope: { kind: "project", project_id: consumer.parent.project_id }, parent: { kind: "creation", id: admitted.id, digest: compositionDigest(admitted) }, max_attempts: withRecipe ? 3 : 1 });
   expect(JSON.parse(new TextDecoder().decode((await options.resources.resolve(prepared.document_ref)).bytes))).toEqual(document);
   if (withRecipe) {
     const { recipes: _recipes, ...withoutRecipes } = options;
@@ -409,14 +409,15 @@ it.each([false, true])("derives private scenes from adopted work after caption e
   }
   const oldBudgetId = `creation_style_${compositionDigest({ admission: compositionDigest(admitted), policy: { id: "creation-style-v1", title: "first_visual_shot", layout: "automatic" } })}`;
   expect(prepared.budget.id).not.toBe(oldBudgetId);
+  expect(prepared.budget.id).not.toBe(`creation_style_${compositionDigest({admission:compositionDigest(admitted),policy:{id:"creation-style-v2",title:"verified_recipe_or_first_visual_shot",caption:"current_work",layout:"verified_recipe_or_automatic"}})}`);
   const sceneAuthority = owner.sceneAuthority(admitted.id);
   await expect(sceneAuthority.resolve({ budget_id: oldBudgetId, shot_id: "shot_1" }, signal())).rejects.toThrow(/budget/);
   const first = await sceneAuthority.resolve({ budget_id: prepared.budget.id, shot_id: "shot_1" }, signal());
   const second = await sceneAuthority.resolve({ budget_id: prepared.budget.id, shot_id: "shot_2" }, signal());
-  expect(first.scene).toMatchObject({ task_id: consumer.parent.task_id, output: { width: 640, height: 360 }, title: withRecipe ? "原作品配方标题" : "私有项目序章", caption: null, media: materialized.sources.find(source => source.original.id === document.shots.find(shot => shot.id === "shot_1")!.selected_visual!.id && source.original.revision === document.shots.find(shot => shot.id === "shot_1")!.selected_visual!.revision)!.artifact, layout: { kind: withRecipe ? "regions" : "automatic" } });
+  expect(first.scene).toMatchObject({ task_id: consumer.parent.task_id, output: { width: 640, height: 360 }, title: withRecipe ? "原作品配方标题" : null, caption: null, media: materialized.sources.find(source => source.original.id === document.shots.find(shot => shot.id === "shot_1")!.selected_visual!.id && source.original.revision === document.shots.find(shot => shot.id === "shot_1")!.selected_visual!.revision)!.artifact, layout: { kind: withRecipe ? "regions" : "automatic" } });
   expect(second.scene).toMatchObject({ title: withRecipe ? "原作品配方标题" : null, caption: "第二镜的独立字幕" });
   if (withRecipe) {const {colors:_lockedPalette,...layoutOverrides}=document.shots[0]!.recipe!.overrides;expect(second.scene.overrides).toEqual(layoutOverrides);if(content.body.schema_version!==1)throw Error("fixture schema");expect(second.profile.body).toMatchObject({rules:{colors:content.body.rules.colors}});}
-  expect(first.timings).toEqual({ title: { start_frame: 0, duration_frames: 30 } });
+  expect(first.timings).toEqual(withRecipe ? { title: { start_frame: 0, duration_frames: 30 } } : {});
   expect(second.timings).toEqual({ ...(withRecipe ? { title: { start_frame: 0, duration_frames: 30 } } : {}), caption: { start_frame: 5, duration_frames: 20 } });
   expect(first.work.digest).toBe(prepared.document_ref.digest);
   expect(first.context.task_scope).toEqual(admitted.scope);

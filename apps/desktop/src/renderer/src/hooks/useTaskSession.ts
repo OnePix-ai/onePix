@@ -19,7 +19,7 @@ export type TaskSessionOperation =
 
 export interface TaskSessionState {
   readonly detail: TaskSessionDetailViewV1 | undefined;
-  readonly error: { readonly code: string; readonly retryable: boolean } | undefined;
+  readonly error: { readonly code: string; readonly retryable: boolean; readonly operation?: Exclude<TaskSessionOperation,"loading"> } | undefined;
   readonly operation: TaskSessionOperation | undefined;
   readonly refresh: () => Promise<void>;
   readonly run: (
@@ -69,6 +69,7 @@ export function useTaskSession(
   }, []);
 
   const accept = useCallback((next: TaskSessionDetailViewV1): void => {
+    if (next.task_session_id !== taskSessionId) return;
     const current = detailRef.current;
     if (current !== undefined && next.revision < current.revision) return;
     if (current?.creation && next.creation && next.creation.aggregate_revision < current.creation.aggregate_revision) return;
@@ -89,7 +90,7 @@ export function useTaskSession(
         updateStreamingReply(undefined);
       }
     }
-  }, [updateStreamingReply]);
+  }, [taskSessionId, updateStreamingReply]);
 
   const refreshComplete = useCallback((): Promise<void> => {
     if (!utilityReady) return Promise.resolve();
@@ -120,7 +121,7 @@ export function useTaskSession(
 
   const acceptSubscription = useCallback((event: TaskSessionSubscriptionEventV1): void => {
     if ("detail" in event) {
-      if (hasPages(event.detail)) {
+      if (hasTaskSessionPages(event.detail)) {
         const lifecycle = generation.current;
         void refreshComplete().catch(candidate => {
           if (generation.current === lifecycle) setError(refreshRequiredRef.current
@@ -273,23 +274,26 @@ export function useTaskSession(
     setError(undefined);
     try {
       const next = await invoke(current);
-      if (generation.current === lifecycle && operationGeneration.current === request) {
-        if (hasPages(next)) {
-          try {
-            await refreshComplete();
-          } catch {
-            // The mutation is already committed. Recover by reading, never invoking it again.
-            if (generation.current === lifecycle && operationGeneration.current === request) {
-              setError({ code: "refresh_required", retryable: true });
-            }
+      if (generation.current !== lifecycle || operationGeneration.current !== request) return undefined;
+      if (next.task_session_id !== current.task_session_id) throw Error("task_session_refresh_identity_mismatch");
+      if (hasTaskSessionPages(next)) {
+        try {
+          await refreshComplete();
+        } catch {
+          // The mutation is already committed. Recover by reading, never invoking it again.
+          if (generation.current === lifecycle && operationGeneration.current === request) {
+            setError({ code: "refresh_required", retryable: true });
+            return next;
           }
-        } else accept(next);
-      }
-      return next;
+          return undefined;
+        }
+      } else accept(next);
+      if (generation.current !== lifecycle || operationGeneration.current !== request) return undefined;
+      return detailRef.current;
     } catch (candidate) {
       if (generation.current === lifecycle && operationGeneration.current === request) {
         if(publicError(candidate).code === "conflict") await refreshComplete().catch(() => undefined);
-        setError(publicError(candidate));
+        setError({...publicError(candidate),operation:nextOperation});
       }
       return undefined;
     } finally {
@@ -302,7 +306,7 @@ export function useTaskSession(
   return { detail, error, operation: operation ?? (refreshRequired ? "loading" : undefined), refresh, run, streamingReply };
 }
 
-function hasPages(detail: TaskSessionDetailViewV1): boolean {
+export function hasTaskSessionPages(detail: TaskSessionDetailViewV1): boolean {
   return detail.conversation_next_cursor !== undefined ||
     detail.creation?.artifact_previews.next_cursor !== undefined ||
     detail.creation?.confirmations.next_cursor !== undefined ||
@@ -330,14 +334,17 @@ function terminalAfterTurn(
   return undefined;
 }
 
-async function loadCompleteTaskSession(
+export async function loadCompleteTaskSession(
   api: TaskSessionApi,
   taskSessionId: TaskSessionId,
   current: () => boolean,
 ): Promise<TaskSessionDetailViewV1> {
+  let pagesRead = 0;
   const read = async (request: Parameters<TaskSessionApi["get"]>[0]) => {
+    if (pagesRead++ >= 1000) throw Error("task_session_refresh_page_limit");
     if (!current()) throw Error("task_session_refresh_superseded");
     const page = await api.get(request);
+    if (page.task_session_id !== taskSessionId) throw Error("task_session_refresh_identity_mismatch");
     if (!current()) throw Error("task_session_refresh_superseded");
     return page;
   };

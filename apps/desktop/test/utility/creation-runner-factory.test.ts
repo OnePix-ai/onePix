@@ -33,7 +33,7 @@ import { FileTaskSessionStore } from "@onepix/persistence";
 import { videoCreationDocumentSchema, taskSessionSchema, templateBundleRefSchema } from "@onepix/domain";
 import { DesktopCreationEntry } from "../../src/utility/task-session/creation-entry.js";
 import * as factory from "../../src/utility/task-session/creation-runner-factory.js";
-it.each(["ready","missing","storage","digest"] as const)("opens the real creator runner with the actual leased decision port and releases once: %s", async availability => {
+it.each(["ready","missing","storage","digest","later_metadata"] as const)("opens the real creator runner with the actual leased decision port and releases once: %s", async availability => {
   const root = await mkdtemp(join(tmpdir(), "desktop-creator-"));
   try {
     const clock = {
@@ -148,6 +148,7 @@ it.each(["ready","missing","storage","digest"] as const)("opens the real creator
       display_title: "Film",
       output_policy: "global",
       agent_session_ids: [],
+      ...(availability==="later_metadata"?{agent_composition:{schema_version:3,source_selections:{knowledge:[],skills:[]},model_overrides:{schema_version:2,planning:{model_id:"model-a",profile_id:`provider_profile_${"a".repeat(26)}`,provider_id:"openai-compatible"},execution:{text:{model_id:"model-a",profile_id:`provider_profile_${"a".repeat(26)}`,provider_id:"openai-compatible"}}}}}:{}),
       run_task_ids: []
     }), null);
     const skill = await loadCurrentScriptToVideoSkill();
@@ -191,7 +192,11 @@ it.each(["ready","missing","storage","digest"] as const)("opens the real creator
     if(availability==="storage"||availability==="digest"){expect(result.status).toBe("blocked");expect(calls).toBe(0);return;}
     expect(result.status).toBe("yielded");
     expect(calls).toBe(1);
-    expect(executionTurns[0]?.execution_inputs).toMatchObject({schema_version:1,...(availability==="ready"?{standard_template:template}:{standard_template_issue:"kernel_template_unavailable"}),capability_defaults:{}});
+    expect(executionTurns[0]?.execution_inputs).toMatchObject({schema_version:1,...(["ready","later_metadata"].includes(availability)?{standard_template:template}:{standard_template_issue:"kernel_template_unavailable"}),capability_defaults:{}});
+    if(availability==="later_metadata"){
+      expect(executionTurns[0]?.execution_inputs?.capability_defaults).toEqual({});
+      expect(executionTurns[0]?.execution_inputs?.resolved_model_policy?.planning.model_id).toBe("model-b");
+    }
     expect(executionTurns[0]?.execution_inputs?.authoring_recipes).toMatchObject([{policy:"caption-recipe-v1",layout:"video-caption",parameters:{title:{type:"string"},text:{type:"string"}}}]);
     expect(executionTurns[0]?.execution_inputs?.capability_catalog.map(row=>row.model_id)).toEqual(["model-a","model-b"]);
     expect(releases).toBe(1);
@@ -2077,3 +2082,16 @@ it('accounts a native compaction under the original model owner before the subse
   expect(events.filter(event=>event.payload.type==='user.message')).toHaveLength(10);
  }finally{await f.close();}
 },90000);
+
+
+it("projects an unknown model failure through the factory with finite model-stage facts",async()=>{
+ const {ProviderOperationError}=await import("@onepix/model-ports");
+ const f=await localFixture();try{
+  const records:unknown[]=[];
+  f.state.decide=async()=>{throw new ProviderOperationError({adapter:{id:"fixture-text",version:"1.0.0"},code:"NETWORK_UNAVAILABLE",correlation_id:`correlation_${"a".repeat(26)}`,detail:"private provider payload and prompt",phase:"submit",provider_id:"private-provider",retryable:true});};
+  f.entry.controller.dependencies.runners=new factory.DesktopCreationRunnerFactory({entry:f.entry,runtime:f.model.runtime,skills:{resolve:()=>f.state.skill},recordFailure:record=>records.push(record),catalogChanges:async(scope,after)=>unwrapResource(await new FileResourceCatalog({root:f.root,describe:describeResource}).changes({actor:"agent",task_scope:scope,allow_global:true},{scope,after_revision:after,limit:64})),verifyArtifact:async()=>{throw Error("unexpected preview");},commands:async()=>[]});
+  expect(await f.run()).toMatchObject({status:"unknown",reason:"model_reply_unknown"});
+  expect(records).toEqual([{schema_version:1,task_session_id:f.id,stage:"model",kind:"provider",code:"NETWORK_UNAVAILABLE",phase:"submit",retryable:true}]);
+  expect(JSON.stringify(records)).not.toMatch(/private|prompt|correlation|fixture-text/);expect(f.turns).toHaveLength(1);
+ }finally{await f.close();}
+});

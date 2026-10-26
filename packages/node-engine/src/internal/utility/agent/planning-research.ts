@@ -1,3 +1,4 @@
+import { planningResearchFailureDiagnostic, type PlanningResearchFailureDiagnostic } from "./planning-research-diagnostic.js";
 import { createHash } from "node:crypto";
 
 import {
@@ -51,6 +52,7 @@ const connectorSkillIds = new Set([
 
 export class DesktopPlanningResearchPort implements AgentPlanningResearchPort {
   readonly #captures = new WeakMap<AgentPlanningResearchDecisionPort, PlanningResearchCapture>();
+  readonly #recordFailure: ((event: PlanningResearchFailureDiagnostic) => void) | undefined;
   readonly #browser: BrowserResearchPort;
   readonly #search: WebSearchPort & {
     searchAdmitted?(
@@ -63,7 +65,9 @@ export class DesktopPlanningResearchPort implements AgentPlanningResearchPort {
   constructor(dependencies: {
     readonly browser: BrowserResearchPort;
     readonly search: WebSearchPort;
+    readonly recordFailure?: (event: PlanningResearchFailureDiagnostic) => void;
   }) {
+    this.#recordFailure = dependencies.recordFailure;
     this.#browser = dependencies.browser;
     this.#search = dependencies.search;
   }
@@ -159,7 +163,16 @@ export class DesktopPlanningResearchPort implements AgentPlanningResearchPort {
     return capture;
   }
 
-  async run(
+  async run(prepared: PreparedAgentPlanningContext, options: { readonly signal: AbortSignal }) {
+    try { return await this.#run(prepared, options); }
+    catch (error) {
+      try { const diagnostic = planningResearchFailureDiagnostic(error, prepared.request.agent_session_id); if (diagnostic) this.#recordFailure?.(diagnostic); }
+      catch { /* Observation must preserve the original research failure. */ }
+      throw error;
+    }
+  }
+
+  async #run(
     prepared: PreparedAgentPlanningContext,
     options: { readonly signal: AbortSignal },
   ) {

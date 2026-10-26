@@ -1,3 +1,4 @@
+import { dashScopeVideoTerminalFailureClassSchema, safeDashScopeVideoTerminalFailureClass } from "./dashscope-video-failure.js";
 import { createHash } from "node:crypto";
 
 import type { ArtifactStore, Clock, EventJournalPort } from "@onepix/application";
@@ -35,6 +36,7 @@ const safeFailureAttributesSchema = z.object({
   binding_digest: z.string().regex(SHA256_PATTERN),
   code: providerFailureSchema.shape.code,
   event_type: z.literal(SAFE_FAILURE_EVENT),
+  failure_class: dashScopeVideoTerminalFailureClassSchema.optional(),
   model_id: z.string().min(1).max(128).nullable(),
   observation_digest: z.string().regex(SHA256_PATTERN),
   phase: providerFailureSchema.shape.phase,
@@ -87,12 +89,14 @@ implements DirectMediaTaskTerminalObservationVerifier {
       if (!(timestamp instanceof Date) || !Number.isFinite(timestamp.getTime())) {
         throw terminalObservationFailure();
       }
+      const terminalClass = safeDashScopeVideoTerminalFailureClass(failure);
       const body = Object.freeze({
         adapter_id: failure.adapter.id,
         adapter_version: failure.adapter.version,
         binding_digest: recovery.binding_digest,
         code: failure.code,
         event_type: SAFE_FAILURE_EVENT,
+        ...(terminalClass === undefined ? {} : { failure_class: terminalClass }),
         model_id: failure.model_id ?? null,
         phase: failure.phase,
         provider_id: failure.provider_id,
@@ -308,6 +312,7 @@ function withoutObservationDigest(
     binding_digest: attributes.binding_digest,
     code: attributes.code,
     event_type: attributes.event_type,
+    ...(attributes.failure_class === undefined ? {} : { failure_class: attributes.failure_class }),
     model_id: attributes.model_id,
     phase: attributes.phase,
     provider_id: attributes.provider_id,

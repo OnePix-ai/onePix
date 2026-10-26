@@ -1,3 +1,4 @@
+import {explicitSilentNarrations} from "./silence.js";
 import {pipelineCompositionThumbnailSchema} from "../full-pipeline-composition.js";
 import {styleLocalEffectsReportSchema,continuityGenerationOutcomeSchema, resolvedStylePlanSchema} from "@onepix/application";
 import {productionPlanSchema} from "@onepix/application";
@@ -308,7 +309,9 @@ export const standardContextSchema = z.object({
       });
     }
   }
-  for(const [index,text] of value.narrations.entries())if(text===""&&(value.production_plan?.effective.shots[index]?.narration?.parts.length!==0||value.production_plan.document.shots[index]?.narration?.parts.length!==0))context.addIssue({code:"custom",message:"Empty narration requires the exact explicit sealed silence"});
+  const silentSlots=explicitSilentNarrations(value.input);
+  const unsealedSilence=value.production_plan===undefined&&silentSlots!==undefined&&silentSlots.length===value.narrations.length&&(value.input.authoring?.shots===undefined||value.input.authoring.shots.length===silentSlots.length)&&value.narrations.every(text=>text==="");
+  for(const [index,text] of value.narrations.entries())if(text===""&&!unsealedSilence&&(value.production_plan?.effective.shots[index]?.narration?.parts.length!==0||value.production_plan.document.shots[index]?.narration?.parts.length!==0))context.addIssue({code:"custom",message:"Empty narration requires explicit aligned authoring or the exact sealed silence"});
   if (value.narrations.length !== value.visual_prompts.length) {
     context.addIssue({ code: "custom", message: "Narrations and visual prompts must have equal lengths" });
   }

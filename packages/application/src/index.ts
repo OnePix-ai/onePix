@@ -418,3 +418,7 @@ export {productionRevisionRequestSchema,productionRevisionAttemptSchema,producti
 export {seriesImpactChangeSchema,seriesImpactChangesSchema,forecastSeriesImpact,type SeriesImpactChangesV1,type SeriesImpactBaselineV1} from "./series/impact-proposal.js";
 
 export {synchronizeWordingCaptions,screenplayWordingChangesSchema,reviseScreenplayWording,changedScreenplayUtterances,type ScreenplayWordingChanges} from "./creation/screenplay-wording.js";
+
+export { creationShotVisualIntent, inheritPipelineVisualIntent } from "./creation/visual-intent.js";
+
+export {ProductionProjectionViolation,type ProductionProjectionViolationReason} from "./creation/production-projection-violation.js";

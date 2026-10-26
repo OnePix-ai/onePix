@@ -244,3 +244,33 @@ it("routes the real controlled browser handler through the bounded fixture forwa
  await expect(handler!(new Request("https://127.0.0.1/entry"))).rejects.toThrow("research_network_not_authorized");expect(received).toHaveLength(1);
  await page.close();expect(session.protocol.unhandle).toHaveBeenCalledWith("https");
 });
+
+function controlledFixture(forward: (request: Request) => Promise<Response>, consume: (bytes: number) => Promise<void> = async () => {}) {
+ const f=fixture();let handler!: (request: Request) => Promise<Response>;
+ const isolated=Object.assign(f.session,{fetch:vi.fn(),protocol:{handle:(_scheme:string,next:typeof handler)=>{handler=next;},unhandle:vi.fn()}});
+ const factory=new ElectronResearchBrowserPageFactory({createView:()=>f.view,sessionFromPartition:()=>isolated,forwardRequest:(_session,request)=>forward(request)});
+ return {...f,handler:(request:Request)=>handler(request),create:()=>factory.create({...secureOptions,authorizeUrl:async()=>true,acceptResponseBytes:consume})};
+}
+
+it("keeps a loaded public page observable when an optional login subresource redirect fails",async()=>{
+ const f=controlledFixture(async request=>{if(new URL(request.url).pathname==="/optional-login")throw Error("Redirect was cancelled");return new Response("Public reference");});
+ const page=await f.create();await page.load("https://example.com/reference",new AbortController().signal);
+ expect(await (await f.handler(new Request("https://example.com/reference"))).text()).toBe("Public reference");
+ await expect(f.handler(new Request("https://example.com/optional-login"))).rejects.toThrow("Redirect was cancelled");
+ await expect(page.settle!(new AbortController().signal)).resolves.toBeUndefined();
+ await page.close();
+});
+
+it("retains byte-accounting failures even after an unrelated transport failure",async()=>{
+ const f=controlledFixture(async request=>{if(new URL(request.url).pathname==="/optional-login")throw Error("Redirect was cancelled");return new Response("Public reference");},async()=>{throw Error("research_byte_budget_exhausted");});
+ const page=await f.create();const response=await f.handler(new Request("https://example.com/reference"));
+ await expect(response.text()).rejects.toThrow("research_byte_budget_exhausted");
+ await expect(f.handler(new Request("https://example.com/optional-login"))).rejects.toThrow("Redirect was cancelled");
+ await expect(page.settle!(new AbortController().signal)).rejects.toThrow("research_byte_budget_exhausted");
+ await page.close();
+});
+
+it("still rejects a failed main document load",async()=>{
+ const f=controlledFixture(async()=>new Response(""));f.webContents.loadURL.mockRejectedValue(Error("main_document_unavailable"));
+ const page=await f.create();await expect(page.load("https://example.com/reference",new AbortController().signal)).rejects.toThrow("main_document_unavailable");await page.close();
+});

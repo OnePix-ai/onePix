@@ -1,3 +1,7 @@
+import {inheritFailedContinueMotion} from "./creation-failed-continue-motion.js";
+import {creationStageTaskId} from "./cancelled-pipeline-recovery.js";
+import {failedContinueExecutionRoot} from "./creation-failed-continue.js";
+import {prepareCreationExecutionRequest} from "./creation-execution-policy.js";
 import { requireVideoCreationDocument } from "@onepix/domain";
 import {resolveCreationDocumentSource} from "./creation-document-source.js";
 import {creationAssetAnalysisCommandSchema,creationAssetAnalysisInputSchema,creationAssetAnalysisOutputSchema} from "@onepix/application";
@@ -10,7 +14,7 @@ import { selectedCompositionArtifacts } from "@onepix/application";
 import { FileProducerCheckpointStore } from "@onepix/persistence";
 import type { AgentCommandDefinition } from "@onepix/agent-execution";
 import { createHash } from "node:crypto";
-import { canonicalCreationValue, CreationOperationService, type CreationStateV2, type CreationOperationLookup } from "@onepix/application";
+import { canonicalCreationValue, inheritPipelineVisualIntent, CreationOperationService, type CreationStateV2, type PrepareCreationOperationInput, type CreationOperationLookup } from "@onepix/application";
 import { agentExecutionRequestSchema } from "@onepix/agent-planning";
 import { creationAdmissionSchema, creationAdmissionIdentity, creationAdmissionAuthorization, creationAppliedResourceProof, type CreationAdmissionV2, type CreationJournalEventV2 } from "@onepix/agent-contracts";
 import { pipelineRequestSchema } from "@onepix/domain";
@@ -23,7 +27,7 @@ const same = (a: unknown, b: unknown) => canonicalCreationValue(a) === canonical
 
 /** Original JSON stage admission is also the immutable preparation record. No second effect ledger. */
 export class DesktopCreationLiveStage {
- constructor(readonly entry: DesktopCreationEntry, readonly model: CreationModelIdentityV1, readonly continuationId?:string) {}
+ constructor(readonly entry: DesktopCreationEntry, readonly model: CreationModelIdentityV1, readonly continuationId?:string, readonly executionInputs?:()=>Promise<import("@onepix/agent-contracts").CreationExecutionInputsV1>) {}
  async authorization(state: CreationStateV2, analysis = false) {
   const intent=await currentCreationIntent(this.entry,state.session.task_session_id,this.continuationId);
   const initial = intent?.grant ?? await this.entry.initializations.get(state.session.task_session_id);
@@ -37,8 +41,7 @@ export class DesktopCreationLiveStage {
   let original: CreationAdmissionV2 | undefined;
   if(policy.mode==="plan_review") {
    if(policy.approved_plan_revision===null&&(!analysis||!initial.analysis_scope))throw Error("creation_stage_plan_not_approved");
-   for(const operation of state.operations){const admission=await this.entry.admissions.get(operation.id);if(admission?.source.kind==="approved_plan"&&admission.source.plan_revision===policy.approved_plan_revision){if(original)throw Error("creation_stage_plan_ambiguous");original=admission;}}
-   if(policy.approved_plan_revision!==null&&!original)throw Error("creation_stage_plan_original_missing");
+   if(policy.approved_plan_revision!==null)original=await this.approvedPlan(state,policy.approved_plan_revision,intent?.activation.sequence);
   }
   const root=await this.entry.initializations.get(state.session.task_session_id)??(intent?.grant.original_owner.source==="admission"?await this.entry.admissions.get(intent.grant.original_owner.operation_id):undefined);
   if(!root||root.identity_digest!==owner.original_sha256)throw Error("creation_allowance_original_missing");
@@ -47,6 +50,33 @@ export class DesktopCreationLiveStage {
   return { initial, owner, original, grant: {...(analysis&&initial.analysis_scope&&policy.mode==="plan_review"&&policy.approved_plan_revision===null?{preplan_analysis:true as const}:{}),parent_allowance,allowance_owner_digest:parent_allowance.owner_id,...(intent?{grant_digest:intent.grant.identity_digest}:{}),scope:initial.scope,...(initial.project_id?{project_id:initial.project_id}:{}),capabilities:analysis&&policy.mode==="plan_review"&&policy.approved_plan_revision===null?["asset.analysis"]:original && !("kind" in original.request) ? [original.request.pipeline_id,...(original.analysis_scope?["asset.analysis"]:[])] : initial.creation_authorization.capabilities,input_revision:policy.mode==="direct"?policy.submitted_input_revision:state.document.revision,approved_plan_revision:policy.mode==="plan_review"?policy.approved_plan_revision:null,...budget},
    source:{kind:intent?"intent" as const:original?"approved_plan" as const:"initialization" as const,operation_id:intent?.grant.operation_id??original?.operation_id??initial.operation_id,identity_digest:intent?.grant.identity_digest??original?.identity_digest??initial.identity_digest,approved_plan_revision:policy.mode==="plan_review"?policy.approved_plan_revision:null} };
  }
+ private async approvedPlan(state:CreationStateV2,revision:number,intentSequence:number|undefined){
+  const metadata=await this.entry.dependencies.metadata.get(state.session.task_session_id),agent=metadata?.current_agent_session_id;
+  const binding=agent?await this.entry.planning.getBinding(agent):undefined;
+  if(!metadata||metadata.task_session_id!==state.session.task_session_id||metadata.output_policy!==state.session.scope||metadata.project_id!==state.session.project_id||!agent||!binding||binding.agent_session_id!==agent||binding.attempt.task_session_id!==state.session.task_session_id||binding.attempt.scope!==state.session.scope||binding.attempt.project_id!==state.session.project_id||binding.attempt.document.id!==state.document.id||intentSequence!==undefined&&(binding.attempt.journal_revision??0)<=intentSequence)throw Error("creation_stage_plan_binding_mismatch");
+  let original:CreationAdmissionV2|undefined,selectedApproval=-1,lastApproval=-1;
+  for(const operation of state.operations){
+   const admission=await this.entry.admissions.get(operation.id);
+   if(admission?.source.kind!=="approved_plan"||admission.source.plan_revision!==revision)continue;
+   const approvalOperation=`approve_${digest(admission.operation_id)}`,receipt=state.receipts.find(row=>row.operation_id===approvalOperation),approvalIdentity=digest({kind:"set_policy",task_session_id:state.session.task_session_id,operation_id:approvalOperation,execution_policy:state.session.execution_policy});
+   const afterIntent=intentSequence===undefined||(admission.intent_journal_revision??0)>intentSequence;
+   if(afterIntent&&receipt?.command_identity===approvalIdentity)lastApproval=Math.max(lastApproval,receipt.revision);
+   if(admission.source.bundle.agent_session_id!==agent)continue;
+   const bundle=admission.source.bundle;
+   if(!afterIntent||admission.task_session_id!==state.session.task_session_id||admission.scope!==state.session.scope||admission.project_id!==state.session.project_id||admission.document.id!==state.document.id||admission.identity_digest!==digest(creationAdmissionIdentity(admission))||admission.input_digest!==digest(admission.request)||bundle.plan_id!==binding.plan_id||bundle.bundle_digest!==binding.bundle_digest||bundle.context_digest!==binding.context_digest||!same(admission.document,binding.attempt.document)||admission.input_revision!==binding.attempt.input_revision||"kind" in admission.request||bundle.execution_request.kind!==admission.request.pipeline_id||!same(bundle.execution_request.input,admission.request.input)||operation.input_digest!==admission.input_digest||operation.input_revision!==admission.input_revision||operation.document_revision!==admission.document.revision||operation.capability!==admission.request.pipeline_id||!same(operation.resource_versions,admission.document.resource_bindings)||!same(operation.authorization,creationAdmissionAuthorization(admission))||!receipt||receipt.command_identity!==approvalIdentity||receipt.document_revision!==admission.document.revision)throw Error("creation_stage_plan_binding_mismatch");
+   if(original)throw Error("creation_stage_plan_ambiguous");original=admission;selectedApproval=receipt.revision;
+  }
+  if(!original)throw Error("creation_stage_plan_original_missing");
+  if(selectedApproval!==lastApproval)throw Error("creation_stage_plan_binding_mismatch");
+  return original;
+ }
+ async approvedExecutionRequest(state:CreationStateV2){
+  if(state.session.execution_policy.mode!=="plan_review"||state.session.execution_policy.approved_plan_revision===null)return;
+  const {original}=await this.authorization(state);
+  if(!original||original.source.kind!=="approved_plan"||"kind" in original.request)throw Error("creation_stage_plan_original_missing");
+  return {agent_session_id:original.source.bundle.agent_session_id,plan_id:original.source.bundle.plan_id,plan_revision:original.source.plan_revision,bundle_digest:original.source.bundle.bundle_digest,input_digest:original.input_digest,request:{kind:original.request.pipeline_id,input:original.request.input}};
+ }
+ async requireExecutionInputs(){if(!this.executionInputs)throw Error("creation_execution_inputs_unavailable");return this.executionInputs();}
  async verify(admission: CreationAdmissionV2, fresh: boolean) {
   if(admission.source.kind!=="stage" || admission.input_digest!==digest(admission.request) || admission.identity_digest!==digest(creationAdmissionIdentity(admission)))throw Error("creation_stage_identity_mismatch");
   const state=await this.entry.sessions.get(admission.task_session_id);
@@ -67,10 +97,24 @@ export class DesktopCreationLiveStage {
   const analysis=command.tool.id==="creation.asset.analyze"&&command.tool.version==="1.0.0";
   const local=command.tool.id==="creation.compose"&&command.tool.version==="1.0.0";
   if(!local&&!analysis&&(command.tool.id!=="pipeline.execute"||command.tool.version!=="1.0.0"))throw Error("creation_media_command_unsupported");
-  const task_id=`task_${digest({task_session_id:state.session.task_session_id,operation_id:binding.operation_id}).slice(0,26)}`;
+  const task_id=creationStageTaskId(state.session.task_session_id,binding.operation_id);
   const auth=await this.authorization(state,analysis);
-  const typed=analysis?{kind:"asset.analysis" as const,input:await this.analysis(command.input,state,auth,binding.action.timestamp)}:local?{kind:"creation.compose" as const,input:await this.compose(command.input,state,task_id,binding.operation_id)}:agentExecutionRequestSchema.parse(command.input);
+  let typed=analysis?{kind:"asset.analysis" as const,input:await this.analysis(command.input,state,auth,binding.action.timestamp)}:local?{kind:"creation.compose" as const,input:await this.compose(command.input,state,task_id,binding.operation_id)}:auth.original?agentExecutionRequestSchema.parse(command.input):await prepareCreationExecutionRequest(command.input,await this.requireExecutionInputs());
   if(typed.kind==="batch")throw Error("creation_stage_batch_unsupported");
+  if(!auth.original&&(typed.kind==="standard"||typed.kind==="asset-based")&&state.document.work_kind==="video"){
+   const authoring=inheritPipelineVisualIntent(typed.input.authoring,state.document.shots);
+   if(authoring)typed=typed.kind==="standard"?{kind:"standard",input:{...typed.input,authoring}}:{kind:"asset-based",input:{...typed.input,authoring}};
+  }
+  if(!local&&!analysis&&state.document.work_kind==="video"){
+   const previousId=state.production_phase?.proof.pipeline_operation_id;
+   const previous=previousId?state.operations.find(operation=>operation.id===previousId):undefined;
+   if(previousId&&previous?.authorization.grant_digest===auth.grant.grant_digest){
+    const continued=await failedContinueExecutionRoot(this.entry,state.session.task_session_id,binding.continuation_id,previousId);
+    if(continued&&typed.kind!=="asset.analysis"&&typed.kind!=="creation.compose"){
+     typed=inheritFailedContinueMotion(typed,{document:requireVideoCreationDocument(continued.original.document),request:pipelineRequestSchema.parse(continued.original.request),production:continued.production},state.document);
+    }
+   }
+  }
   const request=pipelineRequestSchema.parse({schema_version:1,pipeline_id:typed.kind,pipeline_version:"1.0.0",input:typed.input});
   const existing=await this.entry.admissions.get(binding.operation_id);
   if(existing){await this.verify(existing,true);if(existing.source.kind!=="stage"||!same(existing.request,request)||existing.source.model_digest!==digest(this.model)||existing.source.command_input_digest!==digest(command.input))throw Error("creation_stage_preparation_conflict");await this.entry.admissions.save(existing);await this.bind(existing);return this.prepared(existing);}
@@ -79,7 +123,7 @@ export class DesktopCreationLiveStage {
   const metadata=await this.entry.dependencies.metadata.get(state.session.task_session_id);
   if(!metadata)throw Error("creation_session_missing");
   const resources=auth.original?[]:(await this.entry.dependencies.resources?.resolve(metadata,{original:state.session,stage:state.session.current_stage}))?.pages??[];
-  const oldSnapshot=analysis&&auth.initial.analysis_scope?.snapshot?providerConfigSnapshotSchema.parse(auth.initial.analysis_scope.snapshot.value):local?undefined:await this.entry.dependencies.savedSnapshots?.loadForTask(auth.original?.task_id??task_id);
+  const oldSnapshot=analysis&&auth.initial.analysis_scope?.snapshot?providerConfigSnapshotSchema.parse(auth.initial.analysis_scope.snapshot.value):local?undefined:(await this.entry.dependencies.savedSnapshots?.loadForTask(auth.original?.task_id??task_id))??(!auth.original?this.model.provider_snapshot:undefined);
   if(auth.original&&!local&&!analysis&&(!oldSnapshot||oldSnapshot.snapshot_id!==auth.original.provider_snapshot?.id||digest(oldSnapshot)!==auth.original.provider_snapshot.digest))throw Error("creation_stage_approved_snapshot_missing");
   const retained=local?undefined:await this.entry.dependencies.snapshots.retainForTasks([task_id],"agent-interactive",oldSnapshot?{recoverySnapshot:oldSnapshot}:undefined);
   try {
@@ -163,6 +207,30 @@ export class DesktopCreationLiveStage {
   const prepared=await preparation.prepare({schema_version:1,id:`compose_${digest(operation_id).slice(0,40)}`,task_id,task_session_id:state.session.task_session_id,operation_id,scope:state.session.scope==="global"?{kind:"global"}:{kind:"project",project_id:state.session.project_id},document:state.document,variant:{id:"authored",revision:0,kind:"authored",purpose:input.purpose,policy_version:"composition-v1",title_policy:"first_visual_shot"},styles:state.document.resource_bindings.filter(item=>item.ref.kind==="style").map(item=>({ref:item.ref,...(item.target_shot_id?{target_shot_id:item.target_shot_id}:{}),selection:{kind:"authored"}})),origins});
   return prepared.input;
  }
+ /** A fresh explicit intent can replace a terminal producer pointer, not its
+  * immutable owner or ledger. The operation service commits this proof atomically. */
+ private async executionRoot(state:Readonly<CreationStateV2>,input:Readonly<PrepareCreationOperationInput>){
+  if(!["standard","asset-based","short-drama"].includes(input.capability))return;
+  const phase=state.production_phase?.proof,stage=state.pipeline_stage_review,previousId=phase?.pipeline_operation_id??stage?.operation_id;
+  if(!previousId||previousId===input.operation_id)return;
+  const admission=await this.entry.admissions.get(input.operation_id);
+  if(!admission||admission.source.kind!=="stage"||admission.operation_id!==input.operation_id||admission.task_session_id!==state.session.task_session_id||"kind"in admission.request||admission.request.pipeline_id!==input.capability||admission.identity_digest!==input.admission_digest||admission.input_digest!==input.input_digest||admission.source.command_input_digest!==input.command_input_digest||!same(admission.document,state.document))throw Error("creation_stage_execution_root_mismatch");
+  await this.verify(admission,true);
+  const auth=await this.authorization(state),grant=auth.grant.grant_digest;
+  const previous=state.operations.find(row=>row.id===previousId);
+  if(auth.source.kind!=="intent"||admission.source.authorization.kind!=="intent"||!grant||grant!==admission.source.authorization.identity_digest||previous?.authorization.grant_digest===grant){
+   const continued=await failedContinueExecutionRoot(this.entry,state.session.task_session_id,admission.source.continuation_id,previousId);
+   if(!continued||!same(auth.source,admission.source.authorization))throw Error("creation_stage_execution_requires_new_intent");
+   return{kind:"explicit_failed_continue" as const,previous_operation_id:continued.previous_operation_id,admission_digest:admission.identity_digest,...(grant?{grant_digest:grant}:{})};
+  }
+  const task=phase?.task_id??stage?.task_id;
+  if(!previous||!["succeeded","failed"].includes(previous.status)||previous.cancel_requested_at||!task||(phase?.request_digest??stage?.request_digest)!==previous.input_digest||phase&&phase.original_document_revision!==previous.document_revision||previous.authorization.grant_digest===grant||state.operations.some(row=>["prepared","dispatched","running","unknown"].includes(row.status)||row.provider_calls?.some(call=>call.status==="unknown"||call.status==="dispatched")||["standard","asset-based","short-drama"].includes(row.capability)&&row.authorization.grant_digest===grant))throw Error("creation_stage_previous_execution_unsettled");
+  const original=await this.entry.originalAdmission(task);
+  if(!original||original.operation_id!==previousId||original.task_id!==task||original.task_session_id!==state.session.task_session_id||original.scope!==state.session.scope||original.project_id!==state.session.project_id||original.document.id!==state.document.id||original.document.revision!==previous.document_revision||original.input_digest!==previous.input_digest||previous.provider_id!=="desktop_pipeline"||previous.provider_receipt!==task)throw Error("creation_stage_previous_execution_mismatch");
+  const result=await this.entry.lookup(original);
+  if(!["succeeded","failed"].includes(result.status)||result.status!==previous.status||result.provider_receipt!==task||!same(result,previous.outcome))throw Error("creation_stage_previous_execution_unknown");
+  return {previous_operation_id:previousId,admission_digest:admission.identity_digest,grant_digest:grant};
+ }
  private prepared(admission:CreationAdmissionV2){if(admission.source.kind!=="stage")throw Error("creation_stage_required");return{capability:"kind" in admission.request?admission.request.kind:admission.request.pipeline_id,input_revision:admission.input_revision,input_digest:admission.input_digest,admission_digest:admission.identity_digest,command_input_digest:admission.source.command_input_digest,estimated_cost:admission.estimated_cost};}
  operations() {
   const resolve=async(key:CreationOperationLookup)=>{
@@ -170,7 +238,7 @@ export class DesktopCreationLiveStage {
    if(!admission||!("provider_receipt" in key)&&admission.task_session_id!==key.task_session_id)throw Error("creation_stage_original_missing");
    return this.verify(admission,false);
   };
-  return new CreationOperationService({store:this.entry.sessions.store,clock:this.entry.dependencies.clock,authorization:{resolve:async id=>{const state=await this.entry.sessions.get(id);return state?(await this.authorization(state,true)).grant:undefined;}},port:{id:"desktop_pipeline",supports_idempotency_lookup:true,
+  return new CreationOperationService({store:this.entry.sessions.store,clock:this.entry.dependencies.clock,executionRoot:(state,input)=>this.executionRoot(state,input),authorization:{resolve:async id=>{const state=await this.entry.sessions.get(id);return state?(await this.authorization(state,true)).grant:undefined;}},port:{id:"desktop_pipeline",supports_idempotency_lookup:true,
    submit:async({task_session_id,operation})=>{const admission=await resolve({task_session_id,operation_id:operation.id});await this.verify(admission,true);if(operation.admission_digest!==admission.identity_digest||operation.input_digest!==admission.input_digest||operation.command_input_digest!==(admission.source.kind==="stage"?admission.source.command_input_digest:undefined)||!same(operation.authorization,creationAdmissionAuthorization(admission)))throw Error("creation_stage_operation_mismatch");return this.entry.controller.dependencies.kernel.submit(admission);},
    lookup:async key=>this.entry.lookup(await resolve(key)),cancel:async key=>{const admission=await resolve(key);await this.entry.dependencies.kernel.cancel(admission.task_id);return this.entry.lookup(admission);}
   }});

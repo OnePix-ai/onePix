@@ -1474,7 +1474,8 @@ describe("DashScope Video adapter", () => {
       }),
     );
     const nestedAdapter = adapterFor(selectedModel, nested);
-    await failure(nestedAdapter.adapter.generate(request(selectedModel), new AbortController().signal), "UPSTREAM_REJECTED");
+    const terminal = await failure(nestedAdapter.adapter.generate(request(selectedModel), new AbortController().signal), "UPSTREAM_REJECTED");
+    expect(terminal.failure).toMatchObject({ detail: "DASHSCOPE_VIDEO_TERMINAL_FAILURE:invalid_request", retryable: false, phase: "poll" });
     expect(nestedAdapter.observeFailure).toHaveBeenCalledOnce();
     expect(nestedAdapter.store.completions).toHaveLength(1);
 

@@ -46,3 +46,38 @@ it("publishes every typed pipeline kind and its required input while keeping uns
   expect(reads).toBe(0);
   expect(() => registry.validateInput({ id: "pipeline.execute", version: "1.0.0" }, { kind: "video" })).toThrow();
 });
+
+const schemaBytes=(schema:unknown)=>new TextEncoder().encode(JSON.stringify(schema)).byteLength;
+function descriptorPressureFixture(){
+ const commands=Array.from({length:24},(_,index)=>({...definition,id:`test.small${String(index).padStart(2,"0")}`,inputJsonSchema:{type:"object",description:"Exact bounded input ".repeat(65),properties:{query:{type:"string"}},required:["query"],additionalProperties:false}}));
+ const bootstrap={...definition,id:"creation.tools.describe",inputJsonSchema:{type:"object",description:"Bootstrap exact selector ".repeat(60),properties:{tool:{type:"object"}},required:["tool"],additionalProperties:false}};
+ return [...commands,bootstrap];
+}
+it("bounds cumulative small schemas after reserving a last-registered describe contract independently of registration order",()=>{
+ const definitions=descriptorPressureFixture(),allowed=definitions.map(({id,version})=>({id,version})),registry=new AgentCommandRegistry(definitions);
+ const full=registry.creationDescriptors(allowed),projected=registry.creationDescriptors(allowed,{defer_large_schemas:true});
+ expect(full.every(row=>schemaBytes(row.input_schema)<2048)).toBe(true);expect(full.reduce((sum,row)=>sum+schemaBytes(row.input_schema),0)).toBeGreaterThan(32768);
+ expect(projected.some(row=>row.schema_state==="deferred")).toBe(true);
+ expect(projected.filter(row=>row.schema_state!=="deferred").reduce((sum,row)=>sum+schemaBytes(row.input_schema),0)).toBeLessThanOrEqual(16*1024);
+ expect(projected.at(-1)).toEqual(full.at(-1));
+ expect(projected.map(({input_schema:_schema,schema_state:_state,...metadata})=>metadata)).toEqual(full.map(({input_schema:_schema,...metadata})=>metadata));
+ const reordered=new AgentCommandRegistry([...definitions].reverse()).creationDescriptors([...allowed].reverse(),{defer_large_schemas:true});
+ const byId=(rows:typeof projected)=>Object.fromEntries(rows.map(row=>[row.tool.id,row]));expect(byId(reordered)).toEqual(byId(projected));
+ expect(registry.creationDescriptors(allowed)).toEqual(full);expect(registry.validateInput(allowed[0]!,{query:"valid"})).toEqual({query:"valid"});
+ expect(()=>registry.validateInput(allowed[0]!,{wrong:true})).toThrow();
+});
+it("allows bootstrap-only projection without poisoning full schemas or expanding the exact allowed references",()=>{
+ const definitions=descriptorPressureFixture(),registry=new AgentCommandRegistry(definitions),allowed=definitions.map(({id,version})=>({id,version}));
+ const full=registry.creationDescriptors(allowed),bootstrap=registry.creationDescriptors(allowed,{defer_large_schemas:true,inline_schema_budget_bytes:0});
+ expect(bootstrap.filter(row=>row.schema_state!=="deferred")).toEqual([full.at(-1)]);expect(registry.creationDescriptors(allowed)).toEqual(full);
+ const subset=registry.creationDescriptors([allowed[0]!,allowed.at(-1)!],{defer_large_schemas:true,inline_schema_budget_bytes:0});
+ expect(subset.map(row=>row.tool)).toEqual([allowed[0],allowed.at(-1)]);
+ expect(registry.creationDescriptors([{...allowed[0]!,version:"2.0.0"},allowed.at(-1)!],{defer_large_schemas:true,inline_schema_budget_bytes:0}).map(row=>row.tool)).toEqual([allowed.at(-1)]);
+});
+it("retains complete contracts without an allowed registered describe bootstrap and rejects invalid progressive budgets",()=>{
+ const definitions=descriptorPressureFixture(),registry=new AgentCommandRegistry(definitions),allowed=definitions.slice(0,-1).map(({id,version})=>({id,version}));
+ const full=registry.creationDescriptors(allowed);
+ expect(registry.creationDescriptors(allowed,{defer_large_schemas:true,inline_schema_budget_bytes:0})).toEqual(full);
+ expect(registry.creationDescriptors([...allowed,{id:"creation.tools.describe",version:"2.0.0"}],{defer_large_schemas:true,inline_schema_budget_bytes:0})).toEqual(full);
+ for(const inline_schema_budget_bytes of [-1,NaN,Infinity,1.5,16385])expect(()=>registry.creationDescriptors([...allowed,{id:"creation.tools.describe",version:"1.0.0"}],{defer_large_schemas:true,inline_schema_budget_bytes})).toThrow();
+});

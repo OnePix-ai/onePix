@@ -1,3 +1,4 @@
+import { safeDashScopeVideoTerminalFailureClass, safeDashScopeVideoSubmitRejection, videoProviderFailureReasons } from "../provider/dashscope-video-failure.js";
 import {
   type CapabilitySelection,
 } from "@onepix/application";
@@ -228,6 +229,9 @@ export function mapProviderFailure(
   capability: "Speech" | "Text" | "Transcription" | "Video" | "Vision" = "Text",
 ): OnePixErrorRecord {
   const code = providerCodeMap[failure.code];
+  const videoTerminalClass = capability === "Video" ? safeDashScopeVideoTerminalFailureClass(failure) : undefined;
+  const videoSubmitRejection=capability==="Video"?safeDashScopeVideoSubmitRejection(failure):undefined;
+  const videoTerminalReasons = videoProviderFailureReasons;
   const safeHttpStatus = /^HTTP [1-5][0-9]{2}$/u.test(failure.detail)
     ? ` (${failure.detail})`
     : "";
@@ -248,7 +252,11 @@ export function mapProviderFailure(
   const visualPhase = capability === "Video" || capability === "Vision"
     ? failure.phase
     : undefined;
-  const baseMessage = failure.code === "CONFIG_INVALID" && visualPhase !== undefined
+  const baseMessage = videoSubmitRejection!==undefined
+    ? `Video provider rejected the request (HTTP ${videoSubmitRejection.status}; reason: ${videoTerminalReasons[videoSubmitRejection.failure_class]})`
+    : videoTerminalClass !== undefined
+    ? `Video provider rejected the task (reason: ${videoTerminalReasons[videoTerminalClass]})`
+    : failure.code === "CONFIG_INVALID" && visualPhase !== undefined
     ? `${capability} provider configuration or request is invalid (phase: ${visualPhase})`
     : imageMaterialization !== undefined
     ? `${capability} result download or validation failed (host: ${imageMaterialization.hostname}${
@@ -427,9 +435,9 @@ function prompt(
   request: object,
 ): string {
   const outputContract = operation === "STANDARD_NARRATIONS_V1"
-    ? 'Return an object with exactly one key named "narrations". Its value must be an array with exactly n_scenes non-empty strings; keep each narration between min_words and max_words.'
+    ? 'Return an object with exactly one key named "narrations". Its value must be an array with exactly n_scenes non-empty strings; keep each narration between min_words and max_words. source_text is a creation brief, not a script to read aloud. Return only the actual spoken story or dialogue. Preserve explicitly requested quoted dialogue; do not narrate video specifications, generation requests, research, asset registration, file saving, or other production instructions, unless explicitly requested as story or dialogue content.'
     : operation === "STANDARD_VISUAL_PROMPTS_V1"
-    ? 'Return an object with exactly one key named "prompts". Its value must be an array with exactly one non-empty visual prompt per narration; keep each prompt between min_words and max_words. For these bounds, count each Han, Hiragana, Katakana, or Hangul character as one word; count each remaining letter or number token as one word, and do not count punctuation.'
+    ? 'Return an object with exactly one key named "prompts". Its value must be an array with exactly one non-empty visual prompt per narration; keep each prompt between min_words and max_words. Use source_text for the requested subjects, scene, actions and camera intent. When visual_intents is present, its entries align with narrations by position and name each stable shot_id. Treat nonempty intent values as that shot\'s visual and motion constraints; never use them as narration or on-screen text. Empty intents retain the source_text and narration fallback. When requested as delivery requirements, research, asset registration, file saving and publishing are production operations, not things to draw as text, icons or a final frame. Depict them only when explicitly requested as the story or an on-screen demonstration. Depict only the intended scene; never claim an operation is completed by depicting it. For these bounds, count each Han, Hiragana, Katakana, or Hangul character as one word; count each remaining letter or number token as one word, and do not count punctuation.'
     : "Return only one concise title line without quotes, Markdown, or explanation.";
   return `${operation}\n${outputContract}\nINPUT\n${JSON.stringify(request)}`;
 }

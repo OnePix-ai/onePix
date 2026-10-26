@@ -410,10 +410,30 @@ describe("Standard planning stages", () => {
       category: "video",
       max_words: 60,
       min_words: 30,
-      narrations: ["A dancer moves."],
+      narrations: [""],
       selection: textSelection,
       source_text: "A short source.",
     }]);
+  });
+
+  it("keeps authored visual intent aligned with generated shot IDs while preserving spoken narration",async()=>{
+    const fixture=planningFixture({n_scenes:4,generatedNarrations:["Spoken first.","Spoken second.","Spoken third.","Spoken fourth."]});
+    const requests:Parameters<StandardContentPort["visualPrompts"]>[0][]=[];
+    const services:StandardServices={...fixture.services,content:{...fixture.services.content,visualPrompts:async request=>{requests.push(request);return request.narrations.map(()=>"A clear visual");}}};
+    const input=createStandardInput({...fixture.input,authoring:{schema_version:1,narration:true,visual_kind:"video",shots:[
+      {id:"windmill",visual_kind:"video",visual_intent:"A red windmill turns clockwise as the camera follows its blades."},
+      {id:"pond",visual_kind:"image",visual_intent:"A still pond reflects the red windmill."},
+      {id:"hills",visual_kind:"video"},
+      {id:"retained",visual_kind:"image",source:referenceAudio,visual_intent:"Keep the retained image unchanged."},
+    ]}},{defaultTemplate:template});
+    const original=structuredClone(input);
+    let context=await setupEnvironment(input,services,signal,fixture.runtime);
+    context=await generateContent(context,services,signal);context=await determineTitle(context,services,signal);
+    const narrations=[...context.narrations];context=await planVisuals(context,services,signal);
+    expect(requests).toHaveLength(2);
+    expect(requests[0]).toMatchObject({category:"image",narrations:["Spoken second."],visual_intents:[{shot_id:"pond",intent:"A still pond reflects the red windmill."}]});
+    expect(requests[1]).toMatchObject({category:"video",narrations:["Spoken first.","Spoken third."],visual_intents:[{shot_id:"windmill",intent:"A red windmill turns clockwise as the camera follows its blades."},{shot_id:"hills",intent:""}]});
+    expect(context.narrations).toEqual(narrations);expect(context.visual_prompts).toEqual(["A clear visual","A clear visual","A clear visual",null]);expect(input).toEqual(original);
   });
 
   it("keeps obsolete template prefixes out of authored provider prompts", async () => {
@@ -903,4 +923,39 @@ it("accepts the actual controlled interactive two-shot response under its unchan
  const prompts=controlledVisualPrompts(true),current=planningFixture({generatedVisualPrompts:prompts});
  expect((await planVisuals(context,current.services,signal)).visual_prompts).toEqual(prompts);
  expect(controlledVisualPrompts(false)).toEqual([original.response[0]]);
+});
+
+it("plans three explicitly silent shots without a narration model and preserves their visual intent and clock",async()=>{
+ const fixture=planningFixture({n_scenes:3,generatedVisualPrompts:["A clear opening visual","A clear middle visual","A clear ending visual"]});
+ fixture.services.content.narrations=async()=>{throw Error("silent narration model must not run");};
+ const intents=["A red ball bounces in a green park.","Two characters catch the same red ball.","The two characters laugh together."],ids=["opening","catch","ending"];
+ const input=createStandardInput({...fixture.input,mode:"generate",n_scenes:3,narration_min_words:0,narration_max_words:0,title:"Silent",speech:null,visual:{...visualSelection,min_prompt_words:0,max_prompt_words:60},authoring:{schema_version:1,narration:false,visual_kind:"video",output:{schema_version:1,width:1080,height:1920,fps:{numerator:30,denominator:1},duration_frames:144,duration_tolerance_frames:0},shots:ids.map((id,index)=>({id,visual_kind:"video" as const,duration_frames:48,visual_intent:intents[index]!}))}},{defaultTemplate:alternateTemplate});
+ const original=structuredClone(input);let context=await setupEnvironment(input,fixture.services,signal,fixture.runtime);context=await generateContent(context,fixture.services,signal);
+ expect(context.narrations).toEqual(["","",""]);expect(fixture.calls.narrations).toEqual([]);context=await determineTitle(context,fixture.services,signal);context=await planVisuals(context,fixture.services,signal);context=await initializeStoryboard(context,fixture.runtime);
+ expect(fixture.calls.visualPrompts[0]).toMatchObject({narrations:["","",""],source_text:input.text,visual_intents:ids.map((shot_id,index)=>({shot_id,intent:intents[index]}))});expect(context.storyboard!.frames.map(frame=>frame.narration)).toEqual(["","",""]);
+ const {pipelineProductionDraft}=await import("../src/production-phase.js"),draft=pipelineProductionDraft("standard",context);
+ expect(draft.narration_requested).toBe(false);expect(draft.shots.map(shot=>({id:shot.id,text:shot.text,narration:shot.narration,duration:shot.duration_frames,intent:shot.visual_intent}))).toEqual(ids.map((id,index)=>({id,text:"",narration:{schema_version:1,parts:[]},duration:48,intent:intents[index]})));expect(input).toEqual(original);
+});
+it("keeps fixed-mode authored silence separate from the visual source text",async()=>{
+ const fixture=planningFixture({mode:"fixed",text:"Visual instructions only. No spoken words."});
+ const input=createStandardInput({...fixture.input,mode:"fixed",speech:null,authoring:{schema_version:1,narration:false,visual_kind:"image",shots:[{id:"first",visual_kind:"image",duration_frames:30},{id:"second",visual_kind:"image",duration_frames:30}]}},{defaultTemplate:template});
+ const context=await generateContent(await setupEnvironment(input,fixture.services,signal,fixture.runtime),fixture.services,signal);
+ expect(context.narrations).toEqual(["",""]);expect(context.input.text).toBe(input.text);expect(fixture.calls.narrations).toEqual([]);
+});
+
+it("rejects silent generation beyond compositor capacity before any narration model call",async()=>{
+ const fixture=planningFixture({n_scenes:100});let called=false;fixture.services.content.narrations=async()=>{called=true;return ["fake"]};
+ const input=createStandardInput({...fixture.input,mode:"generate",n_scenes:100,speech:null,authoring:{schema_version:1,narration:false,visual_kind:"image"}},{defaultTemplate:template});
+ await expect(generateContent(await setupEnvironment(input,fixture.services,signal,fixture.runtime),fixture.services,signal)).rejects.toMatchObject({code:"WORKFLOW_FAILED",message:"Narration planning failed"});expect(called).toBe(false);
+});
+
+it("uses three authoritative silent shots when narration scene metadata defaults to five and the title is omitted",async()=>{
+ const fixture=planningFixture({generatedTitle:"Silent ball game",generatedVisualPrompts:["A clear opening visual","A clear middle visual","A clear ending visual"]}),ids=["opening","catch","ending"],intents=["The red ball bounces.","The same two characters catch it.","Both characters laugh."];
+ fixture.services.content.narrations=async()=>{throw Error("Silent narration model must not run");};
+ const input=createStandardInput({schema_version:2,mode:"generate",text:"Visual intent only",text_selection:textSelection,speech:null,visual:{...visualSelection,min_prompt_words:0,max_prompt_words:60},authoring:{schema_version:1,narration:false,visual_kind:"video",output:{schema_version:1,width:1080,height:1920,fps:{numerator:30,denominator:1},duration_frames:144,duration_tolerance_frames:0},shots:ids.map((id,index)=>({id,visual_kind:"video" as const,duration_frames:48,visual_intent:intents[index]!}))}},{defaultTemplate:template}),original=structuredClone(input);
+ expect(input).toMatchObject({n_scenes:5,narration_min_words:5,narration_max_words:20});expect(input.title).toBeUndefined();
+ let context=await generateContent(await setupEnvironment(input,fixture.services,signal,fixture.runtime),fixture.services,signal);expect(context.narrations).toEqual(["","",""]);
+ context=await determineTitle(context,fixture.services,signal);context=await planVisuals(context,fixture.services,signal);context=await initializeStoryboard(context,fixture.runtime);
+ const {pipelineProductionDraft}=await import("../src/production-phase.js"),draft=pipelineProductionDraft("standard",context);
+ expect(fixture.calls.title).toHaveLength(1);expect(fixture.calls.narrations).toEqual([]);expect(context.storyboard!.frames).toHaveLength(3);expect(draft.output.duration_frames).toBe(144);expect(draft.shots.map(row=>[row.id,row.duration_frames,row.visual_intent,row.narration?.parts])).toEqual(ids.map((id,index)=>[id,48,intents[index],[]]));expect(input).toEqual(original);
 });

@@ -212,6 +212,38 @@ describe("Agent-ready planning contracts", () => {
     expect(preflightSafeJsonValue({ note: "raw provider response: private" }, composedSafetyOptions).ok).toBe(false);
   });
 
+  test.each([
+    "https://dashscope-result.oss-cn-hangzhou.aliyuncs.com",
+    "https://customer-storage.regional-results.cloudassets.example/preview.png",
+    "Source: https://dashscope-result.oss-cn-hangzhou.aliyuncs.com/image.png",
+  ])("retains public URL hostnames with long labels in safe JSON: %s", url => {
+    expect(preflightSafeJsonValue({ result_origin: url }, composedSafetyOptions)).toMatchObject({ ok: true, value: { result_origin: url } });
+  });
+
+  test("keeps compact JWTs and provider credentials blocked across URL components", () => {
+    const jwt = "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjMifQ.dGVzdHNpZ25hdHVyZQ";
+    for (const secret of [
+      jwt,
+      "aaaaaaaa.bbbbbbbb.cccccccc",
+      `https://public.example/${jwt}`,
+      `https://public.example/?download=${jwt}`,
+      `https://public.example/#${jwt}`,
+      `https://${jwt}.example/reference`,
+      `https://public-server.${jwt}.example/reference`,
+      `https://${jwt}@public.example/reference`,
+      `https://sk-${"a".repeat(20)}.example/reference`,
+      "https://user:private-password@public.example/reference",
+      "https://dashscope-result.oss-cn-hangzhou.aliyuncs.com/image?token=private-value",
+      `https://dashscope-result.oss-cn-hangzhou.aliyuncs.com/image ${jwt}`,
+    ]) {
+      expect(preflightSafeJsonValue({ source: secret }, composedSafetyOptions).ok, secret).toBe(false);
+    }
+  });
+
+  test.each(["a".repeat(64), `${"a-".repeat(512)}aaaaaaaa`])("does not exempt oversized DNS labels from compact-token checks", label => {
+    expect(preflightSafeJsonValue({ source: `https://${label}.bbbbbbbb.cccccccc` }, composedSafetyOptions).ok).toBe(false);
+  });
+
   test("rejects prototype-pollution keys in the composed snapshot", () => {
     const value = Object.create(null) as Record<string, unknown>;
     Object.defineProperty(value, "__proto__", { enumerable: true, value: "pollute" });

@@ -3,8 +3,17 @@ import { describe, expect, it } from "vitest";
 import { videoCreationDocumentSchema } from "@onepix/domain";
 
 import { parseCreationDecision, parseCreationTurn } from "../src/creation.js";
+import { agentCapabilityCatalogEntrySchema } from "../src/session.js";
 
 const tool = { id: "workspace.read-text", version: "1.0.0" };
+it("retains finite exact video input roles without granting reference counts or arbitrary roles", () => {
+  const entry = { alias: "Retained", capabilities: ["video"], model_display_name: "Saved model", model_id: "saved-video", profile_id: `provider_profile_${"a".repeat(26)}`, provider_display_name: "Saved provider", provider_id: "saved-provider" };
+  expect(agentCapabilityCatalogEntrySchema.parse({ ...entry, video_input_roles: ["reference_image", "reference_video"] })).toMatchObject({ video_input_roles: ["reference_image", "reference_video"] });
+  expect(agentCapabilityCatalogEntrySchema.parse({ ...entry, video_input_roles: [] })).toMatchObject({ video_input_roles: [] });
+  expect(agentCapabilityCatalogEntrySchema.safeParse({ ...entry, video_input_roles: ["upload_secret"] }).success).toBe(false);
+  expect(agentCapabilityCatalogEntrySchema.safeParse({ ...entry, video_input_roles: ["reference_image", "reference_image"] }).success).toBe(false);
+  expect(agentCapabilityCatalogEntrySchema.safeParse({ ...entry, capabilities: ["text"], video_input_roles: ["reference_image"] }).success).toBe(false);
+});
 function document() {
   return videoCreationDocumentSchema.parse({
     schema_version: 2, work_kind: "video", id: "work-demo", revision: 0,
@@ -31,6 +40,13 @@ function turn() {
 }
 
 describe("creation decision contract", () => {
+  it("offers explicit planning readiness without making ordinary replies ready", () => {
+    const ordinary = { schema_version: 2, type: "reply", assistant_message: "A question", rolling_summary: "" };
+    expect(parseCreationDecision(ordinary)).not.toHaveProperty("planning_intent");
+    expect(parseCreationDecision({ ...ordinary, planning_intent: "ready" })).toMatchObject({ planning_intent: "ready" });
+    expect(parseCreationDecision({ ...ordinary, planning_intent: "none" })).toMatchObject({ planning_intent: "none" });
+    expect(() => parseCreationDecision({ ...ordinary, planning_intent: "approved" })).toThrow();
+  });
   it.each([
     { type: "reply", assistant_message: "请确认脚本。", rolling_summary: "脚本已生成" },
     { type: "command", assistant_message: "先读取素材。", tool, input: { path: "素材/介绍.md" } },

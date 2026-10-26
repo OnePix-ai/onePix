@@ -382,6 +382,7 @@ describe("Token Plan Text adapter", () => {
 
   it.each([
     ["truncated reply", "provider_output_incomplete", (response: Record<string, any>) => { response.choices[0].finish_reason = "length"; }],
+    ["thinking-only truncated reply", "provider_output_incomplete", (response: Record<string, any>) => { response.choices[0].finish_reason = "length"; response.choices[0].message.content = null; }],
     ["explicit refusal", "provider_output_rejected", (response: Record<string, any>) => { response.choices[0].message.refusal = "private-provider-output"; response.choices[0].message.content = null; }],
     ["content filter", "provider_output_rejected", (response: Record<string, any>) => { response.choices[0].finish_reason = "content_filter"; response.choices[0].message.content = null; }],
     ["invalid message contract", "provider_response_contract_invalid", (response: Record<string, any>) => { response.choices[0].message.role = "user"; }],

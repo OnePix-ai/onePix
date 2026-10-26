@@ -52,6 +52,7 @@ const modelCapabilitySourcePaths = [
   "packages/provider-adapters/src/capabilities/index.ts",
   "packages/provider-adapters/src/capabilities/probe.ts",
   "packages/provider-adapters/src/capabilities/probe-contract.ts",
+  "packages/provider-adapters/src/capabilities/reasoning.ts",
 ] as const;
 
 function staticConcatenation(value: string, association: "left" | "right") {
@@ -404,6 +405,7 @@ describe("PROVIDER_CORE production package contract", () => {
       "packages/provider-adapters/src/llm/adapter.ts",
       "packages/provider-adapters/src/llm/binding.ts",
       "packages/provider-adapters/src/llm/catalog.ts",
+      "packages/provider-adapters/src/llm/context-window-rejection.ts",
       "packages/provider-adapters/src/llm/index.ts",
       "packages/provider-adapters/src/llm/openai-compatible-binding.ts",
       "packages/provider-adapters/src/llm/provider-codecs/azure-openai-v1.ts",

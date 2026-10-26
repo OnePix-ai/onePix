@@ -378,3 +378,8 @@ export function lockedNarrationShotIds(document:VideoCreationDocumentV2):readonl
 export function requireVideoCreationDocument(document:CreationDocumentV2|undefined):VideoCreationDocumentV2 {
  if(!document||document.work_kind!=="video")throw Error("video_creation_document_required");return document;
 }
+
+/** Brief titles label the work. Only an explicit recipe title is visible copy. */
+export function creationVisibleTitle(shot:VideoCreationDocumentV2["shots"][number]):string|null {
+ return shot.recipe?.title||null;
+}

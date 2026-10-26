@@ -112,6 +112,7 @@ export const planningWorkerDecisionSchema = z.discriminatedUnion("type", [
 ]);
 
 export const planningResearchTurnSchema = z.object({
+  required_artifact_kinds: z.array(z.string().regex(/^[a-z][a-z0-9.-]*$/u)).max(32),
   allowed_commands: z.array(toolReferenceSchema).max(64),
   artifacts: z.array(planningArtifactCandidateSchema).max(32),
   goal: boundedText(16_384),

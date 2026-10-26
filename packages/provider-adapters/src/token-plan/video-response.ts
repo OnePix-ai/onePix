@@ -1,3 +1,4 @@
+import { dashScopeVideoTerminalFailureClass } from "../dashscope/video-terminal-failure.js";
 import { z } from "zod";
 
 import { parseDashScopeProviderJson } from "../dashscope/schemas.js";
@@ -39,6 +40,7 @@ const pollResponseSchema = z.object({
     z.object({
       task_id: taskIdSchema,
       task_status: z.enum(["CANCELED", "FAILED", "UNKNOWN"]),
+      code: z.unknown().optional(),
     }).strip(),
   ]),
 }).strip();
@@ -48,5 +50,11 @@ export function parseTokenPlanVideoAcceptedResponse(body: Uint8Array) {
 }
 
 export function parseTokenPlanVideoPollResponse(body: Uint8Array) {
-  return pollResponseSchema.parse(parseDashScopeProviderJson(body));
+  const parsed = pollResponseSchema.parse(parseDashScopeProviderJson(body));
+  const output = parsed.output;
+  if (output.task_status === "FAILED" || output.task_status === "CANCELED" || output.task_status === "UNKNOWN") {
+    const { code, ...safeOutput } = output;
+    return { ...parsed, output: { ...safeOutput, failure_class: dashScopeVideoTerminalFailureClass(code) } };
+  }
+  return { ...parsed, output };
 }

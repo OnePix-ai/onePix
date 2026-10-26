@@ -1,9 +1,9 @@
-import {artifactRefSchema,pipelineCheckpointSchema} from "@onepix/domain";
+import {artifactRecordSchema,artifactRefSchema,pipelineCheckpointSchema} from "@onepix/domain";
 import {standardContextSchema} from "@onepix/pipelines";
-import {CompositionExecutionService} from "../../../../packages/node-engine/src/internal/utility/media/composition-execution-service.js";
+import {CompositionExecutionService,type VerifiedCompositionThumbnail} from "../../../../packages/node-engine/src/internal/utility/media/composition-execution-service.js";
 import {digest} from "./final-production-timing-fixture.js";
 import {expect,it,vi} from "vitest";
-import {FileCreationJournalStore,FileLocalCompositionRepairStore,FilePipelineRunCompositionStore} from "@onepix/persistence";
+import {FileCreationJournalStore,FileLocalCompositionRepairStore,FilePipelineRunCompositionStore,FileCompositionExecutionStore} from "@onepix/persistence";
 import {localCompositionRepairFixture} from "./local-composition-repair-fixture.js";
 import {assertLocalRepairBinding,assertLocalRepairParent} from "../../../../packages/node-engine/src/internal/utility/composition/local-composition-repair.js";
 it("revalidates the real cancellation journal outside the later repair record lease",async()=>{const f=await localCompositionRepairFixture();try{const journal=new FileCreationJournalStore(f.root);f.intent.mockImplementation(async()=>{await journal.visit(f.admission.task_session_id,()=>{});});await expect(f.port.admitLocalRepair(f.taskId,new AbortController().signal)).resolves.toBeUndefined();expect(await new FileLocalCompositionRepairStore(f.root).get(f.owner.id)).toBeDefined();expect(await f.executions.get(f.binding)).toEqual(f.journal);}finally{await f.finish();}});
@@ -25,11 +25,18 @@ it("refuses changed caps, output identities and parent evidence before allowing 
  expect(await f.executions.get(f.binding)).toEqual(f.journal);
  }finally{await f.finish();}});
 
-it.each(["completed-work","quality","finalize"] as const)("selects the authenticated child in %s instead of treating its digest as the parent",async reader=>{const f=await localCompositionRepairFixture();let publication;try{
+it.each(["completed-work","quality","finalize"] as const)("selects the authenticated child in %s instead of treating its digest as the parent",async reader=>{const f=await localCompositionRepairFixture();let publication,committedRead;try{
  await f.port.admitLocalRepair(f.taskId,new AbortController().signal);f.run.status="running";await expect(f.port.compose(f.request,new AbortController().signal)).rejects.toThrow(/pending/);
  const record=(await new FileLocalCompositionRepairStore(f.root).get(f.owner.id))!,child=(await f.executions.lookup(record.child_intent))!,ref=f.resource({unit_boundary:"committed-common-publication"},"q"),video=artifactRefSchema.parse({...child.binding.output,digest:"f".repeat(64)}),result={binding:child.binding,receipt_ref:ref,video:{artifact:video,record:{schema_version:1,task_id:f.taskId,path:child.binding.output_path,kind:"video",sha256:video.digest,size:999,created_at:f.run.created_at},probe:{format:{duration:8.567,format_name:"mov,mp4"},streams:[{codec_type:"video",codec_name:"h264",width:1080,height:1920}]}}};
+ const thumbnailArtifact=artifactRefSchema.parse({...child.binding.thumbnail.output,digest:"a".repeat(64)}),thumbnail:VerifiedCompositionThumbnail={artifact:thumbnailArtifact,record:artifactRecordSchema.parse({schema_version:1,task_id:f.taskId,path:child.binding.thumbnail_path,kind:"image",sha256:thumbnailArtifact.digest,size:99,created_at:f.run.created_at}),image:{width:child.binding.thumbnail.width,height:child.binding.thumbnail.height,hasAlpha:false},capture_ref:ref,receipt_ref:ref};
  // Unit boundary: full common native capture/publication verification is covered separately; this checks the typed owner selector.
- publication=vi.spyOn(CompositionExecutionService.prototype,"verifyPublished").mockResolvedValue(result as never);
+ const originalLookup=FileCompositionExecutionStore.prototype.lookup;
+ committedRead=vi.spyOn(FileCompositionExecutionStore.prototype,"lookup").mockImplementation(async function(this:FileCompositionExecutionStore,intent){
+  if(digest(intent)!==digest(child.binding.intent))return originalLookup.call(this,intent);
+  const attempt=child.attempts.composition!;
+  return{...child,attempts:{composition:{...attempt,capture_ref:ref,terminal_ref:ref},thumbnail:{dispatch:"dispatched" as const,correlation_id:`correlation_${"t".repeat(26)}`,started_at:attempt.started_at,deadline_at:attempt.started_at+child.binding.budget.thumbnail.max_duration_ms,capture_ref:ref,terminal_ref:ref}}};
+ });
+ publication=vi.spyOn(CompositionExecutionService.prototype,"verifyPublished").mockResolvedValue({...result,thumbnail} as never);
  await new FilePipelineRunCompositionStore(f.root).complete({schema_version:1,id:f.owner.id,owner_digest:digest(f.owner),receipt_ref:ref,local_repair:{schema_version:1,repair_id:record.id,repair_digest:digest(record),execution_id:record.child_intent.execution_id,binding_digest:digest(child.binding)}});
  if(reader==="finalize"){
   const context=standardContextSchema.parse({...f.owner.checkpoint.context,final_video:video,final_probe:result.video.probe,composition:{document:f.owner.document,owner_id:f.owner.id,receipt_ref:ref,work_ref:child.binding.work_ref},inventory:[...(f.owner.checkpoint.context.inventory as unknown[]),{artifact:video,frame_index:null,operation:"final",path:child.binding.output_path,size_bytes:999}],progress:{completed_work:1,total_work:1}}),checkpoint=pipelineCheckpointSchema.parse({...f.owner.checkpoint,context,completed_stage:"post_production",next_stage:"finalize"});f.options.checkpoints.load=async()=>checkpoint;f.run.status="failed";
@@ -37,4 +44,4 @@ it.each(["completed-work","quality","finalize"] as const)("selects the authentic
  }else{f.run.status="completed";f.state.operations[0]!.status="succeeded";delete f.state.production_phase;f.options.checkpoints.load=async()=>undefined;
   if(reader==="completed-work")await expect(f.port.readCompletedWork(f.taskId,new AbortController().signal)).resolves.toEqual(f.owner.document);else await expect(f.port.readQualityPublication(f.owner.id,new AbortController().signal)).resolves.toMatchObject({owner:f.owner});
  }expect(publication).toHaveBeenCalled();expect(await f.executions.get(f.binding)).toEqual(f.journal);
- }finally{publication?.mockRestore();await f.finish();}});
+ }finally{publication?.mockRestore();committedRead?.mockRestore();await f.finish();}});

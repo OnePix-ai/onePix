@@ -2,28 +2,33 @@
 import { afterEach, expect, it, vi } from "vitest";
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import type { TaskSessionDetailViewV1 } from "@onepix/contracts";
+import {creationFixture} from "../../../../packages/domain/test/creation-fixture.js";
+import {agentPlanSummarySchema} from "@onepix/contracts/agent";
+import { isCreationResourceMaintenance } from "@onepix/domain";
 import type { OnePixApi } from "../../src/preload/api.js";
 import {SettingsProvider} from "../../src/renderer/src/settings/SettingsProvider.js";
 import { AgentTaskConversation } from "../../src/renderer/src/features/tasks/AgentTaskConversation.js";
+const availabilityState=vi.hoisted(()=>({available:true}));
 const profileId=`provider_profile_${"a".repeat(26)}`;
-vi.mock("../../src/renderer/src/hooks/useAgentSession.js", () => ({useAgentSession: () => ({availability:{available:true,capability_catalog:[{alias:"Studio",capabilities:["text"],planning_capability:"supported",supports_structured_json:true,model_display_name:"Planning",model_id:"planning-model",profile_id:`provider_profile_${"a".repeat(26)}`,provider_display_name:"Studio",provider_id:"studio"}],capability_defaults:{},planning_default:{model_id:"planning-model",profile_id:`provider_profile_${"a".repeat(26)}`,provider_id:"studio"}}})}));
+vi.mock("../../src/renderer/src/hooks/useAgentSession.js", () => ({useAgentSession: () => ({availability:!availabilityState.available?{available:false,reason:"no_planning_provider"}:{available:true,capability_catalog:[{alias:"Studio",capabilities:["text"],planning_capability:"supported",supports_structured_json:true,model_display_name:"Planning",model_id:"planning-model",profile_id:`provider_profile_${"a".repeat(26)}`,provider_display_name:"Studio",provider_id:"studio"}],capability_defaults:{},planning_default:{model_id:"planning-model",profile_id:`provider_profile_${"a".repeat(26)}`,provider_id:"studio"}}})}));
 vi.mock("../../src/renderer/src/features/tasks/TaskSourceControls.js", () => ({TaskSourceControls: () => null}));
-vi.mock("../../src/renderer/src/features/tasks/CreationWork.js", () => ({CreationWork:()=>null}));
 vi.mock("../../src/renderer/src/localization/LocaleProvider.js", async () => {
   const {createTranslate} = await import("../../src/renderer/src/localization/core.js");
   return {useI18n: () => ({t:createTranslate("zh-CN")})};
 });
-afterEach(cleanup);
+afterEach(()=>{cleanup();availabilityState.available=true;});
 function fixture(extra:Partial<TaskSessionDetailViewV1>={}) {
-  return {schema_version:1,task_session_id:`task_session_${"a".repeat(26)}`,revision:1,display_title:"Film",kind:"agent",phase:"idle",output_policy:"global",conversation:[],runs:[],agent_composition:{schema_version:2,source_selections:{knowledge:[],skills:[]}},creation:{aggregate_revision:2,document_revision:3,phase:"completed",recoverable_status:{code:"completed"}},...extra} as TaskSessionDetailViewV1;
+  const current={schema_version:1,task_session_id:`task_session_${"a".repeat(26)}`,revision:1,display_title:"Film",kind:"agent",phase:"idle",output_policy:"global",conversation:[],runs:[],agent_composition:{schema_version:2,source_selections:{knowledge:[],skills:[]}},creation:{aggregate_revision:2,document_revision:3,phase:"completed",recoverable_status:{code:"completed"}},...extra} as TaskSessionDetailViewV1;
+  if(current.creation)current.creation={...current.creation,artifact_previews:current.creation.artifact_previews??{items:[],offset:0,total_count:0},confirmations:current.creation.confirmations??{items:[],offset:0,total_count:0}};
+  return current;
 }
 function mount(detail=fixture(),configuration:import("@onepix/contracts").TaskConfigurationV1={schema_version:1,max_calls:null,cost_policy:{kind:"unknown_allowed"}}) {
- const creationNewIntent=vi.fn(async(_request:unknown)=>detail),creationBudgetExpand=vi.fn(async(_request:unknown)=>detail),send=vi.fn(async()=>detail),generate=vi.fn(async(_request:unknown)=>detail),approve=vi.fn(async()=>detail);
- const api={agent:{},project:{list:async()=>[]},taskSession:{creationNewIntent,creationBudgetExpand,send,generate,approve}} as unknown as OnePixApi;
+ const creationNewIntent=vi.fn(async(_request:unknown)=>detail),creationBudgetExpand=vi.fn(async(_request:unknown)=>detail),send=vi.fn(async()=>detail),creationContinue=vi.fn(async(_request:unknown)=>detail),generate=vi.fn(async(_request:unknown)=>detail),approve=vi.fn(async()=>detail),reject=vi.fn(async()=>detail);
+ const api={agent:{},project:{list:async()=>[]},taskSession:{creationNewIntent,creationBudgetExpand,send,creationContinue,generate,approve,reject}} as unknown as OnePixApi;
  const settings={get:async()=>({task_configuration:configuration}),update:async (value:Readonly<Record<string,unknown>>)=>({...value})};
  const view=(current:TaskSessionDetailViewV1)=><SettingsProvider settings={settings}><AgentTaskConversation api={api} detail={current} utilityReady run={async(_op,action)=>{try{return await action(current);}catch{return undefined;}}}/></SettingsProvider>;
  const rendered=render(view(detail));
- return {creationNewIntent,creationBudgetExpand,send,generate,approve,rerender:(next:TaskSessionDetailViewV1)=>rendered.rerender(view(next))};
+ return {creationNewIntent,creationBudgetExpand,send,creationContinue,generate,approve,reject,rerender:(next:TaskSessionDetailViewV1)=>rendered.rerender(view(next))};
 }
 async function start(message="调整字幕") { fireEvent.change(screen.getByLabelText("对话消息"),{target:{value:message}});await waitFor(()=>expect((screen.getByRole("button",{name:"开始"}) as HTMLButtonElement).disabled).toBe(false));await act(async()=>{fireEvent.click(screen.getByRole("button",{name:"开始"}));}); }
 it("keeps limits in settings and puts the three compact task choices before context",async()=>{
@@ -59,6 +64,11 @@ it("preserves exact capabilities, narrow analysis and the current model when sta
  await start("观察保留的图片");await waitFor(()=>expect(h.creationNewIntent).toHaveBeenCalledOnce());
  expect(h.creationNewIntent.mock.calls[0]![0]).toMatchObject({agent_composition:{model_overrides:{planning:selection}},creation_authorization:{capabilities:["standard","asset.analysis"],analysis}});
 });
+it.each(["running","conversing"] as const)("shows unknown-model recovery only after the current owner stops: %s",phase=>{
+ mount(fixture({phase,creation:{aggregate_revision:2,document_revision:3,phase:"working",recoverable_status:{code:"model_result_unknown"}} as TaskSessionDetailViewV1["creation"]}));
+ const warning=screen.queryByText(/上一轮模型结果无法确认/);
+ expect(Boolean(warning)).toBe(phase==="conversing");
+});
 it("starts a new explicit intent from the same composer after an unknown model result",async()=>{
  const h=mount(fixture({phase:"conversing",creation:{aggregate_revision:2,document_revision:3,phase:"working",recoverable_status:{code:"model_result_unknown"}} as TaskSessionDetailViewV1["creation"]}));
  await start("换模型后继续创建");await waitFor(()=>expect(h.creationNewIntent).toHaveBeenCalledOnce());expect(h.send).not.toHaveBeenCalled();
@@ -76,8 +86,32 @@ it("starts a new intent after cancellation instead of sending into the cancelled
  await start("取消后重新开始");await waitFor(()=>expect(h.creationNewIntent).toHaveBeenCalledOnce());expect(h.send).not.toHaveBeenCalled();
 });
 
+it.each(["latest-stage", "last-outcome", "recoverable"] as const)("reauthorizes pure maintenance after %s cancellation without planning or approval", async evidence => {
+ const current=unplannedReviewFixture();
+ if(evidence==="latest-stage")current.conversation.push({...current.conversation[0]!,event_id:`task_session_event_${"f".repeat(26)}`,sequence:2,payload:{type:"creation.stage",label:"Creation cancelled",status:"cancelled",review:false}});
+ if(evidence==="last-outcome")current.last_outcome="cancelled";
+ if(evidence==="recoverable")current.creation!.recoverable_status={code:"cancelled",label:"Cancelled"} as unknown as NonNullable<TaskSessionDetailViewV1["creation"]>["recoverable_status"];
+ const h=mount(current);h.creationNewIntent.mockResolvedValueOnce(completedPlanningReply(unplannedReviewFixture(),"continue"));
+ const message="保存为全局资产";expect(isCreationResourceMaintenance(message)).toBe(true);
+ await start(message);await waitFor(()=>expect(h.creationNewIntent).toHaveBeenCalledOnce());
+ expect(h.creationNewIntent.mock.calls[0]![0]).toMatchObject({message,creation_authorization:{execution_policy:{mode:"plan_review"}}});
+ expect(h.send).not.toHaveBeenCalled();expect(h.generate).not.toHaveBeenCalled();expect(h.approve).not.toHaveBeenCalled();
+});
+
+it.each(["latest-stage", "last-outcome", "recoverable"] as const)("reauthorizes Continue creation after %s cancellation", async evidence => {
+ const current=unplannedReviewFixture();current.creation_document={...creationFixture(),revision:2};
+ if(evidence==="latest-stage")current.conversation.push({...current.conversation[0]!,event_id:`task_session_event_${"f".repeat(26)}`,sequence:2,payload:{type:"creation.stage",label:"Creation cancelled",status:"cancelled",review:false}});
+ if(evidence==="last-outcome")current.last_outcome="cancelled";
+ if(evidence==="recoverable")current.creation!.recoverable_status={code:"cancelled",label:"Cancelled"} as unknown as NonNullable<TaskSessionDetailViewV1["creation"]>["recoverable_status"];
+ const h=mount(current);h.creationNewIntent.mockResolvedValueOnce(completedPlanningReply(unplannedReviewFixture(),"continue"));
+ const button=await screen.findByRole("button",{name:"继续制作"});await waitFor(()=>expect(button).toHaveProperty("disabled",false));
+ fireEvent.click(button);await waitFor(()=>expect(h.creationNewIntent).toHaveBeenCalledOnce());
+ expect(h.creationContinue).not.toHaveBeenCalled();expect(h.send).not.toHaveBeenCalled();expect(h.generate).not.toHaveBeenCalled();expect(h.approve).not.toHaveBeenCalled();
+});
+
 it.each(["direct","plan_review","interactive"] as const)("preserves the selected %s workflow on the existing submit action",async mode=>{
- const h=mount(fixture({creation:{aggregate_revision:2,document_revision:3,phase:"completed",current_mode:mode,recoverable_status:{code:"completed"}} as TaskSessionDetailViewV1["creation"]}));
+ const current=fixture({creation:{aggregate_revision:2,document_revision:3,phase:"completed",current_mode:mode,recoverable_status:{code:"completed"}} as TaskSessionDetailViewV1["creation"]}),h=mount(current);
+ if(mode==="plan_review")h.creationNewIntent.mockResolvedValueOnce(completedPlanningReply(unplannedReviewFixture()));
  await start();await waitFor(()=>expect(h.creationNewIntent).toHaveBeenCalledOnce());
  expect(h.creationNewIntent.mock.calls[0]![0]).toMatchObject({creation_authorization:{execution_policy:{mode}}});
  if(mode==="plan_review")await waitFor(()=>expect(h.generate).toHaveBeenCalledOnce());else expect(h.generate).not.toHaveBeenCalled();
@@ -161,6 +195,12 @@ it("keeps maintenance on the original conversation when its selected context is 
  expect(h.creationNewIntent).not.toHaveBeenCalled();expect(h.generate).not.toHaveBeenCalled();
 });
 
+it("keeps ordinary maintenance on the original conversation after a known failure without cancellation",async()=>{
+ const h=mount({...unplannedReviewFixture(),last_outcome:"failed"});
+ await start("保存为全局资产");await waitFor(()=>expect(h.send).toHaveBeenCalledOnce());
+ expect(h.creationNewIntent).not.toHaveBeenCalled();expect(h.generate).not.toHaveBeenCalled();expect(h.approve).not.toHaveBeenCalled();
+});
+
 function unplannedReviewFixture() {
  const id=`task_session_${"a".repeat(26)}`,timestamp="2026-10-25T00:00:00.000Z";
  return fixture({phase:"conversing",creation_intent_required:false,creation_readiness:{schema_version:1,status:"ready",issues:[]},
@@ -169,74 +209,271 @@ function unplannedReviewFixture() {
    {schema_version:1,task_session_id:id,event_id:`task_session_event_${"c".repeat(26)}`,sequence:1,timestamp,payload:{type:"assistant.reply",decision:"continue",message:"已整理要求，请生成方案后审批执行。",rolling_summary:"角色短片",rolling_summary_revision:1}}],
   creation:{schema_version:2,task_session_id:id,creation_id:"work_review",aggregate_revision:7,document_revision:2,current_stage:"brief",current_mode:"plan_review",phase:"working",recoverable_status:{code:"awaiting_plan_approval",label:"Plan approval required"},artifact_previews:{items:[],offset:0,total_count:0},confirmations:{items:[],offset:0,total_count:0}}});
 }
-it("offers an explicit Generate plan action for existing review work without a plan",async()=>{
- const current=unplannedReviewFixture(),h=mount(current);
- const button=await screen.findByRole("button",{name:"生成方案"});
- await waitFor(()=>expect((button as HTMLButtonElement).disabled).toBe(false));
- fireEvent.click(button);await waitFor(()=>expect(h.generate).toHaveBeenCalledOnce());
- expect(h.generate.mock.calls[0]![0]).toMatchObject({schema_version:1,task_session_id:current.task_session_id,expected_revision:current.revision,idempotency_key:expect.stringMatching(/^task_session_operation_/)});
- expect(h.send).not.toHaveBeenCalled();expect(h.creationNewIntent).not.toHaveBeenCalled();expect(h.approve).not.toHaveBeenCalled();
-});
-it("keeps explicit planning reachable after an ordinary successful follow-up",async()=>{
- const h=mount(unplannedReviewFixture());await start("继续");await waitFor(()=>expect(h.send).toHaveBeenCalledOnce());
+function completedPlanningReply(current:TaskSessionDetailViewV1, decision:"continue"|"plan"="plan"):TaskSessionDetailViewV1 {
+ const previous=current.conversation[0]!;
+ return {...current,...(current.creation?{creation:{...current.creation}}:{}),revision:current.revision+1,conversation:[...current.conversation,
+  {...previous,event_id:`task_session_event_${"d".repeat(26)}`,sequence:2,payload:{type:"user.message" as const,message:"继续"}},
+  {...previous,event_id:`task_session_event_${"e".repeat(26)}`,sequence:3,payload:{type:"assistant.reply" as const,decision,message:decision==="plan"?"要求已完整，正在准备审批方案。":"需要继续讨论。",rolling_summary:"角色短片",rolling_summary_revision:2}},
+ ]};
+}
+it("automatically hands a ready ordinary continuation to planning without adding a composer action",async()=>{
+ const current=unplannedReviewFixture(),h=mount(current),result=completedPlanningReply(current);
  expect(h.generate).not.toHaveBeenCalled();
- fireEvent.click(await screen.findByRole("button",{name:"生成方案"}));
- await waitFor(()=>expect(h.generate).toHaveBeenCalledOnce());expect(h.approve).not.toHaveBeenCalled();
+ h.send.mockResolvedValueOnce(result);await start("继续");
+ await waitFor(()=>expect(h.generate).toHaveBeenCalledOnce());
+ expect(h.generate.mock.calls[0]![0]).toMatchObject({schema_version:1,task_session_id:current.task_session_id,expected_revision:result.revision,idempotency_key:expect.stringMatching(/^task_session_operation_/)});
+ expect(screen.queryByRole("button",{name:"生成方案"})).toBeNull();
+ expect(h.send).toHaveBeenCalledOnce();expect(h.creationNewIntent).not.toHaveBeenCalled();expect(h.approve).not.toHaveBeenCalled();
 });
-it.each(["pending-context","unresolved-operation","unknown-model","unknown-execution","unknown-action","unprepared-resource","pending-review","unsent-message","changed-options"] as const)("keeps explicit planning behind the existing %s boundary",async kind=>{
- const current=unplannedReviewFixture();
- if(kind==="pending-context")current.creation_intent_required=true;
- if(kind==="unresolved-operation")current.creation_intent_blocked="reconciliation_required";
- if(kind==="unknown-model")current.creation!.recoverable_status={code:"model_result_unknown",label:"Model result unknown"};
- if(kind==="unknown-execution")current.creation!.recoverable_status={code:"execution_result_unknown",label:"Execution result unknown"};
- if(kind==="unknown-action")current.conversation.push({...current.conversation[0]!,sequence:2,event_id:`task_session_event_${"d".repeat(26)}`,payload:{type:"creation.stage",label:"Action result unknown",status:"unknown",review:false}});
- if(kind==="unprepared-resource")current.creation_readiness={schema_version:1,status:"resource_preparation_pending",issues:["style:preparation_pending:original rendering readiness is unavailable; ordinary maintenance may continue"]};
- if(kind==="pending-review")current.creation!.pending_review={id:"old_review",stage:"brief",document_revision:2,artifacts:{items:[],offset:0,total_count:0}};
- const h=mount(current);
- if(kind==="unsent-message")fireEvent.change(screen.getByLabelText("对话消息"),{target:{value:"尚未发送的新要求"}});
- if(kind==="changed-options")fireEvent.click(screen.getByLabelText("研究探索"));
- const button=await screen.findByRole("button",{name:"生成方案"});
- expect((button as HTMLButtonElement).disabled).toBe(true);fireEvent.click(button);
+it("automatically plans a ready reauthorized creation turn",async()=>{
+ const current={...unplannedReviewFixture(),creation_intent_required:true},h=mount(current);
+ h.creationNewIntent.mockResolvedValueOnce(completedPlanningReply({...current,creation_intent_required:false}));
+ await start("继续创作");await waitFor(()=>expect(h.generate).toHaveBeenCalledOnce());
+ expect(h.creationNewIntent).toHaveBeenCalledOnce();expect(h.send).not.toHaveBeenCalled();expect(h.approve).not.toHaveBeenCalled();
+});
+it.each(["这个风格有什么特点？","做个视频","继续"])("keeps questions and clarification replies conversational: %s",async message=>{
+ const current=unplannedReviewFixture(),h=mount(current);h.send.mockResolvedValueOnce(completedPlanningReply(current,"continue"));
+ await start(message);await waitFor(()=>expect(h.send).toHaveBeenCalledOnce());
  expect(h.generate).not.toHaveBeenCalled();expect(h.approve).not.toHaveBeenCalled();
 });
-it.each(["direct","interactive"] as const)("keeps the explicit planning action outside the %s workflow",async mode=>{
+it("does not plan from an older ready reply when the latest turn still needs clarification",async()=>{
+ const current=completedPlanningReply(unplannedReviewFixture());current.conversation.push({...current.conversation[0]!,event_id:`task_session_event_${"f".repeat(26)}`,sequence:4,payload:{type:"user.message",message:"新要求还没定"}});const h=mount(current);
+ h.send.mockResolvedValueOnce({...current,revision:3});
+ await start("新要求还没定");expect(h.generate).not.toHaveBeenCalled();
+});
+it("keeps pure resource maintenance outside automatic planning even if a reply requests a plan",async()=>{
+ const current=unplannedReviewFixture(),h=mount(current);h.send.mockResolvedValueOnce(completedPlanningReply(current));
+ await start("保存为全局资产");expect(h.send).toHaveBeenCalledOnce();expect(h.generate).not.toHaveBeenCalled();expect(h.approve).not.toHaveBeenCalled();
+});
+it.each(["incomplete-pages","pending-context","unresolved-operation","unknown-model","unknown-execution","unknown-action","unknown-action-before-ready","failed-action","unprepared-resource","pending-review","failed-turn","unavailable-turn","historical-work"] as const)("keeps automatic planning behind the returned %s boundary",async kind=>{
+ const current=unplannedReviewFixture(),result=completedPlanningReply(current);
+ if(kind==="incomplete-pages")result.conversation_next_cursor=3;
+ if(kind==="pending-context")result.creation_intent_required=true;
+ if(kind==="unresolved-operation")result.creation_intent_blocked="reconciliation_required";
+ if(kind==="unknown-model")result.creation!.recoverable_status={code:"model_result_unknown",label:"Model result unknown"};
+ if(kind==="unknown-execution")result.creation!.recoverable_status={code:"execution_result_unknown",label:"Execution result unknown"};
+ if(kind==="unknown-action-before-ready"){const ready=result.conversation.pop()!;result.conversation.push({...result.conversation[0]!,sequence:3,event_id:`task_session_event_${"f".repeat(26)}`,payload:{type:"creation.stage",label:"Asset publication result unknown",status:"unknown",review:false}},{...ready,sequence:4});}
+ if(kind==="failed-action")result.conversation.push({...result.conversation[0]!,sequence:4,event_id:`task_session_event_${"f".repeat(26)}`,payload:{type:"creation.stage",label:"Browser operation failed",status:"failed",review:false}});
+ if(kind==="unknown-action")result.conversation.push({...result.conversation[0]!,sequence:4,event_id:`task_session_event_${"f".repeat(26)}`,payload:{type:"creation.stage",label:"Action result unknown",status:"unknown",review:false}});
+ if(kind==="unprepared-resource")result.creation_readiness={schema_version:1,status:"resource_preparation_pending",issues:["style:preparation_pending:original rendering readiness is unavailable; ordinary maintenance may continue"]};
+ if(kind==="pending-review")result.creation!.pending_review={id:"old_review",stage:"brief",document_revision:2,artifacts:{items:[],offset:0,total_count:0}};
+ if(kind==="failed-turn")result.conversation.push({...result.conversation[0]!,sequence:4,event_id:`task_session_event_${"f".repeat(26)}`,payload:{type:"assistant.failure",code:"WORKFLOW_FAILED",stage:"conversation",retryable:false}});
+ if(kind==="unavailable-turn")result.conversation.push({...result.conversation[0]!,sequence:4,event_id:`task_session_event_${"f".repeat(26)}`,payload:{type:"system.notice",notice:"process_unavailable"}});
+ if(kind==="historical-work")result.creation_history={schema_version:1,status:"read-only",resume_allowed:false};
+ const h=mount(current);h.send.mockResolvedValueOnce(result);await start("继续");
+ expect(h.send).toHaveBeenCalledOnce();expect(h.generate).not.toHaveBeenCalled();expect(h.approve).not.toHaveBeenCalled();
+});
+it.each(["direct","interactive"] as const)("keeps automatic plan generation outside the %s workflow",async mode=>{
  const current=unplannedReviewFixture();current.creation!.current_mode=mode;const h=mount(current);
+ h.send.mockResolvedValueOnce(completedPlanningReply(current));await start("继续");
  expect(screen.queryByRole("button",{name:"生成方案"})).toBeNull();expect(h.generate).not.toHaveBeenCalled();
 });
-it("reuses the original explicit planning request after an uncertain response",async()=>{
- const h=mount(unplannedReviewFixture());h.generate.mockRejectedValueOnce(Error("response lost"));
- const button=await screen.findByRole("button",{name:"生成方案"});await waitFor(()=>expect((button as HTMLButtonElement).disabled).toBe(false));
- fireEvent.click(button);await waitFor(()=>expect(h.generate).toHaveBeenCalledOnce());
- fireEvent.click(button);await waitFor(()=>expect(h.generate).toHaveBeenCalledTimes(2));
- expect(h.generate.mock.calls[1]![0]).toEqual(h.generate.mock.calls[0]![0]);expect(h.approve).not.toHaveBeenCalled();
+it("reuses the original automatic planning request through the existing retry surface after an uncertain response",async()=>{
+ const current=unplannedReviewFixture(),h=mount(current);h.send.mockResolvedValueOnce(completedPlanningReply(current));h.generate.mockRejectedValueOnce(Error("response lost"));
+ await start("继续");await waitFor(()=>expect(h.generate).toHaveBeenCalledOnce());
+ fireEvent.click(await screen.findByRole("button",{name:"重试原操作"}));await waitFor(()=>expect(h.generate).toHaveBeenCalledTimes(2));
+ expect(h.generate.mock.calls[1]![0]).toEqual(h.generate.mock.calls[0]![0]);expect(h.send).toHaveBeenCalledOnce();expect(h.approve).not.toHaveBeenCalled();
 });
-
-it.each(["message","new-intent"] as const)("starts a fresh explicit planning request after a successful same-task %s",async kind=>{
- const current=unplannedReviewFixture(),h=mount(current);h.generate.mockRejectedValueOnce(Error("response lost"));
- const button=await screen.findByRole("button",{name:"生成方案"});await waitFor(()=>expect((button as HTMLButtonElement).disabled).toBe(false));
- await act(async()=>{fireEvent.click(button);});await waitFor(()=>expect(h.generate).toHaveBeenCalledOnce());
+it("starts a fresh planning request after a newly accepted ready turn",async()=>{
+ const current=unplannedReviewFixture(),h=mount(current);h.send.mockResolvedValueOnce(completedPlanningReply(current));h.generate.mockRejectedValueOnce(Error("response lost"));
+ await start("继续");await waitFor(()=>expect(h.generate).toHaveBeenCalledOnce());
  const previous=h.generate.mock.calls[0]![0] as {idempotency_key:string};
- const message=kind==="new-intent"?"保存为全局资产":"保留红球并使用公园场景";
- const updated={...current,conversation:[...current.conversation,{...current.conversation[0]!,event_id:`task_session_event_${"d".repeat(26)}`,sequence:2,payload:{type:"user.message" as const,message}}]};
- if(kind==="new-intent"){
-  h.rerender({...current,creation_intent_required:true});h.creationNewIntent.mockResolvedValueOnce(updated);
-  await start(message);await waitFor(()=>expect(h.creationNewIntent).toHaveBeenCalledOnce());
- }else{
-  h.send.mockResolvedValueOnce(updated);await start(message);await waitFor(()=>expect(h.send).toHaveBeenCalledOnce());
- }
- h.rerender(updated);
- await waitFor(()=>expect((screen.getByRole("button",{name:"生成方案"}) as HTMLButtonElement).disabled).toBe(false));
- fireEvent.click(screen.getByRole("button",{name:"生成方案"}));await waitFor(()=>expect(h.generate).toHaveBeenCalledTimes(2));
+ const result={...completedPlanningReply(current),revision:3};result.conversation=result.conversation.map(event=>event.sequence===2?{...event,event_id:`task_session_event_${"f".repeat(26)}`} :event.sequence===3?{...event,event_id:`task_session_event_${"g".repeat(26)}`} :event);h.send.mockResolvedValueOnce(result);await start("保留红球并使用公园场景");await waitFor(()=>expect(h.generate).toHaveBeenCalledTimes(2));
  expect((h.generate.mock.calls[1]![0] as {idempotency_key:string}).idempotency_key).not.toBe(previous.idempotency_key);
- expect(h.generate.mock.calls[1]![0]).toMatchObject({task_session_id:current.task_session_id,expected_revision:current.revision});
- expect(h.approve).not.toHaveBeenCalled();
+ expect(h.generate.mock.calls[1]![0]).toMatchObject({task_session_id:current.task_session_id,expected_revision:3});expect(h.approve).not.toHaveBeenCalled();
 });
 it("preserves the original planning retry when a follow-up message was not accepted",async()=>{
- const h=mount(unplannedReviewFixture());h.generate.mockRejectedValueOnce(Error("response lost"));
- const button=await screen.findByRole("button",{name:"生成方案"});await waitFor(()=>expect((button as HTMLButtonElement).disabled).toBe(false));
- await act(async()=>{fireEvent.click(button);});await waitFor(()=>expect(h.generate).toHaveBeenCalledOnce());
+ const current=unplannedReviewFixture(),h=mount(current);h.send.mockResolvedValueOnce(completedPlanningReply(current));h.generate.mockRejectedValueOnce(Error("response lost"));
+ await start("继续");await waitFor(()=>expect(h.generate).toHaveBeenCalledOnce());
  h.send.mockRejectedValueOnce(Error("message rejected"));await start("尚未提交的新要求");
  await waitFor(()=>expect((screen.getByLabelText("对话消息") as HTMLTextAreaElement).value).toBe("尚未提交的新要求"));
- fireEvent.change(screen.getByLabelText("对话消息"),{target:{value:""}});fireEvent.click(screen.getByRole("button",{name:"生成方案"}));
- await waitFor(()=>expect(h.generate).toHaveBeenCalledTimes(2));expect(h.generate.mock.calls[1]![0]).toEqual(h.generate.mock.calls[0]![0]);
+ fireEvent.click(await screen.findByRole("button",{name:"重试原操作"}));await waitFor(()=>expect(h.generate).toHaveBeenCalledTimes(2));
+ expect(h.generate.mock.calls[1]![0]).toEqual(h.generate.mock.calls[0]![0]);
+});
+it("hands the existing Continue creation control to planning after its ready response",async()=>{
+ const current=unplannedReviewFixture();current.creation_document={...creationFixture(),revision:2};
+ const h=mount(current),result=completedPlanningReply(current);h.creationContinue.mockResolvedValueOnce(result);
+ const button=await screen.findByRole("button",{name:"继续制作"});await waitFor(()=>expect((button as HTMLButtonElement).disabled).toBe(false));
+ fireEvent.click(button);await waitFor(()=>expect(h.generate).toHaveBeenCalledOnce());
+ expect(h.creationContinue).toHaveBeenCalledWith(expect.objectContaining({schema_version:1,task_session_id:current.task_session_id,expected_revision:7,document_revision:2,operation_id:expect.stringMatching(/^task_session_operation_/)}));
+ expect(h.send).not.toHaveBeenCalled();expect(h.creationNewIntent).not.toHaveBeenCalled();expect(h.approve).not.toHaveBeenCalled();
+});
+it("does not plan from a ready reply left over before Continue creation",async()=>{
+ const current=completedPlanningReply(unplannedReviewFixture());current.creation_document={...creationFixture(),revision:2};current.conversation.push({...current.conversation[0]!,sequence:4,event_id:`task_session_event_${"f".repeat(26)}`,payload:{type:"user.message",message:"先确认现有要求"}});
+ const h=mount(current);h.creationContinue.mockResolvedValueOnce(current);
+ const button=await screen.findByRole("button",{name:"继续制作"});await waitFor(()=>expect((button as HTMLButtonElement).disabled).toBe(false));
+ fireEvent.click(button);await waitFor(()=>expect(h.creationContinue).toHaveBeenCalledOnce());expect(h.generate).not.toHaveBeenCalled();
+});
+it("reauthorizes changed context from Continue creation before automatically planning",async()=>{
+ const current={...unplannedReviewFixture(),creation_intent_required:true};current.creation_document={...creationFixture(),revision:2};
+ const h=mount(current);h.creationNewIntent.mockResolvedValueOnce(completedPlanningReply({...current,creation_intent_required:false}));
+ const button=await screen.findByRole("button",{name:"继续制作"});await waitFor(()=>expect((button as HTMLButtonElement).disabled).toBe(false));
+ fireEvent.click(button);await waitFor(()=>expect(h.generate).toHaveBeenCalledOnce());
+ expect(h.creationNewIntent).toHaveBeenCalledOnce();expect(h.creationContinue).not.toHaveBeenCalled();expect(h.approve).not.toHaveBeenCalled();
+});
+it("preserves the original Continue creation request and its planning handoff after an uncertain response",async()=>{
+ const current=unplannedReviewFixture();current.creation_document={...creationFixture(),revision:2};
+ const h=mount(current);h.creationContinue.mockRejectedValueOnce(Error("response lost"));h.creationContinue.mockResolvedValueOnce(completedPlanningReply(current));
+ const button=await screen.findByRole("button",{name:"继续制作"});await waitFor(()=>expect((button as HTMLButtonElement).disabled).toBe(false));
+ fireEvent.click(button);await waitFor(()=>expect(h.creationContinue).toHaveBeenCalledOnce());
+ fireEvent.click(await screen.findByRole("button",{name:"重试原操作"}));await waitFor(()=>expect(h.generate).toHaveBeenCalledOnce());
+ expect(h.creationContinue.mock.calls[1]![0]).toEqual(h.creationContinue.mock.calls[0]![0]);expect(h.approve).not.toHaveBeenCalled();
+});
+it("plans after Continue creation recovers a failure from an earlier continuation in the same turn",async()=>{
+ const current=unplannedReviewFixture();current.creation_document={...creationFixture(),revision:2};
+ current.conversation.push({...current.conversation[0]!,sequence:2,event_id:`task_session_event_${"f".repeat(26)}`,payload:{type:"assistant.failure",code:"WORKFLOW_FAILED",stage:"conversation",retryable:false}});
+ const ready=completedPlanningReply(unplannedReviewFixture()).conversation.at(-1)!;
+ const result={...current,revision:2,conversation:[...current.conversation,ready]};
+ const h=mount(current);h.creationContinue.mockResolvedValueOnce(result);
+ const button=await screen.findByRole("button",{name:"继续制作"});await waitFor(()=>expect((button as HTMLButtonElement).disabled).toBe(false));
+ fireEvent.click(button);await waitFor(()=>expect(h.generate).toHaveBeenCalledOnce());expect(h.approve).not.toHaveBeenCalled();
+});
+it.each(["message","continue"] as const)("plans a %s after an explicit ready reply supersedes a handled research failure",async kind=>{
+ const current=unplannedReviewFixture();current.creation_document={...creationFixture(),revision:2};
+ const result=completedPlanningReply(current),ready=result.conversation.pop()!;
+ if(kind==="continue")result.conversation=result.conversation.filter(event=>event.sequence<2);
+ result.conversation.push({...result.conversation[0]!,sequence:3,event_id:`task_session_event_${"f".repeat(26)}`,payload:{type:"creation.stage",label:"Browser open failed; search fallback succeeded",status:"failed",review:false}}, {...ready,sequence:4});
+ const h=mount(current);
+ if(kind==="message") {h.send.mockResolvedValueOnce(result);await start("继续制作");}
+ else {h.creationContinue.mockResolvedValueOnce(result);const button=await screen.findByRole("button",{name:"继续制作"});await waitFor(()=>expect((button as HTMLButtonElement).disabled).toBe(false));fireEvent.click(button);}
+ await waitFor(()=>expect(h.generate).toHaveBeenCalledOnce());expect(h.approve).not.toHaveBeenCalled();
+});
+it.each(["assistant.failure","process_unavailable"] as const)("allows a fresh ready reply to supersede handled %s in the same turn",async kind=>{
+ const current=unplannedReviewFixture(),result=completedPlanningReply(current),ready=result.conversation.pop()!;
+ result.conversation.push({...result.conversation[0]!,sequence:3,event_id:`task_session_event_${"f".repeat(26)}`,payload:kind==="assistant.failure"?{type:"assistant.failure",code:"WORKFLOW_FAILED",stage:"conversation",retryable:true}:{type:"system.notice",notice:"process_unavailable"}}, {...ready,sequence:4});
+ const h=mount(current);h.send.mockResolvedValueOnce(result);await start("继续制作");
+ await waitFor(()=>expect(h.generate).toHaveBeenCalledOnce());expect(h.approve).not.toHaveBeenCalled();
+});
+it.each(["continue","plan"] as const)("requires fresh Agent readiness for a rejected creation plan with a %s revision reply",async decision=>{
+ const current=unplannedReviewFixture();current.phase="awaiting_approval";current.plan=reviewedPlan();
+ const h=mount(current),rejected={...current,revision:2,phase:"conversing" as const};h.reject.mockResolvedValueOnce(rejected);
+ fireEvent.click(await screen.findByRole("button",{name:"修改"}));await waitFor(()=>expect(h.reject).toHaveBeenCalledOnce());h.rerender(rejected);
+ const result=completedPlanningReply(rejected,decision);delete result.plan;h.send.mockResolvedValueOnce(result);await start("还需要补充什么要求？");
+ if(decision==="plan")await waitFor(()=>expect(h.generate).toHaveBeenCalledOnce());else expect(h.generate).not.toHaveBeenCalled();
+ expect(h.approve).not.toHaveBeenCalled();
+});
+it.each(["direct","interactive"] as const)("continues pinned %s work when the current global Agent provider is unavailable",async mode=>{
+ availabilityState.available=false;
+ const current=unplannedReviewFixture();current.creation!.current_mode=mode;current.creation_document={...creationFixture(),revision:2};
+ const h=mount(current);const button=await screen.findByRole("button",{name:"继续制作"});
+ expect((button as HTMLButtonElement).disabled).toBe(false);fireEvent.click(button);await waitFor(()=>expect(h.creationContinue).toHaveBeenCalledOnce());
+ expect(h.creationNewIntent).not.toHaveBeenCalled();expect(h.generate).not.toHaveBeenCalled();
+});
+it("keeps changed context behind new-intent authorization when the global Agent provider is unavailable",async()=>{
+ availabilityState.available=false;
+ const current={...unplannedReviewFixture(),creation_intent_required:true};current.creation_document={...creationFixture(),revision:2};
+ const h=mount(current);const button=await screen.findByRole("button",{name:"继续制作"});
+ expect((button as HTMLButtonElement).disabled).toBe(true);fireEvent.click(button);expect(h.creationContinue).not.toHaveBeenCalled();expect(h.creationNewIntent).not.toHaveBeenCalled();
+});
+function reviewedPlan(){return agentPlanSummarySchema.parse({approval_points:[],budget:{max_approval_points:3,max_cost_microunits:5000000,max_time_ms:300000,max_tool_calls:3},bundle_digest:"a".repeat(64),context_digest:"b".repeat(64),plan_id:`pln_${"a".repeat(32)}`,capability_selections:[],capability_requirements:[],citations:[],estimates:{approval_points:0,cost_microunits:0,time_ms:1,tool_calls:1},output_kinds:["video"],pipeline:{id:"standard",version:"1.0.0"},skill:{id:"script-to-video",version:"1.0.0"},steps:[{description:"Original visible plan",id:"render",stage:"finalize",tools:[{id:"media.render",version:"1.0.0"}]}],warnings:[]});}
+
+it("shows a task-bound planning failure and starts only an explicit fresh planning attempt",async()=>{
+ const current=planningFailureDetail(),h=mount(current);
+ expect((await screen.findByRole("alert")).textContent).toContain("上下文整理");expect(screen.getByRole("alert").textContent).toContain("unexpected_internal_failure");
+ expect(h.generate).not.toHaveBeenCalled();
+ const button=screen.getByRole("button",{name:"重新规划"});await waitFor(()=>expect((button as HTMLButtonElement).disabled).toBe(false));fireEvent.click(button);await waitFor(()=>expect(h.generate).toHaveBeenCalledOnce());
+ await waitFor(()=>expect(screen.queryByRole("button",{name:"重试原操作"})).toBeNull());
+ expect(screen.getByRole("button",{name:"重新规划"})).toBeTruthy();
+ expect(h.generate.mock.calls[0]![0]).toMatchObject({task_session_id:current.task_session_id,expected_revision:current.revision});
+ expect((h.generate.mock.calls[0]![0] as {idempotency_key:string}).idempotency_key).not.toBe(current.planning_failure!.original_request.idempotency_key);
+ expect(h.send).not.toHaveBeenCalled();expect(h.creationNewIntent).not.toHaveBeenCalled();expect(h.approve).not.toHaveBeenCalled();
+});
+it("retains the exact new planning request after its transport result is uncertain",async()=>{
+ const h=mount(planningFailureDetail());h.generate.mockRejectedValueOnce(Error("response lost"));
+ const button=await screen.findByRole("button",{name:"重新规划"});await waitFor(()=>expect((button as HTMLButtonElement).disabled).toBe(false));fireEvent.click(button);await waitFor(()=>expect(h.generate).toHaveBeenCalledOnce());
+ expect(screen.queryByRole("button",{name:"重新规划"})).toBeNull();fireEvent.click(await screen.findByRole("button",{name:"重试原操作"}));await waitFor(()=>expect(h.generate).toHaveBeenCalledTimes(2));
+ expect(h.generate.mock.calls[1]![0]).toEqual(h.generate.mock.calls[0]![0]);expect(h.send).not.toHaveBeenCalled();
+});
+function planningFailureDetail():TaskSessionDetailViewV1{
+ const current=unplannedReviewFixture();current.revision=7;current.agent_attempt_ids=[`agt_${"c".repeat(32)}`];
+ current.planning_failure={schema_version:1,agent_session_id:current.agent_attempt_ids[0]!,original_request:{schema_version:1,task_session_id:current.task_session_id,expected_revision:1,idempotency_key:`task_session_operation_${"d".repeat(26)}`},error:{code:"internal_error",retryable:true,diagnostic:{schema_version:1,stage:"context_assembly",reason:"unexpected_internal_failure"}}};
+ return current;
+}
+
+function modelUnknownActivityFixture(proof:boolean) {
+ const current=unplannedReviewFixture() as TaskSessionDetailViewV1 & {creation_model_retry_available?:true;creation_model_unknown_stopped?:true};
+ current.phase="idle";
+ current.last_outcome="failed";
+ current.creation!.current_mode="interactive";
+ current.creation!.recoverable_status={code:"model_result_unknown",label:"Model result unknown"};
+ current.creation_document={...creationFixture(),revision:2};
+ current.conversation.push({...current.conversation[0]!,event_id:`task_session_event_${"m".repeat(26)}`,sequence:2,payload:{type:"process.activity",kind:"decision",status:"running",item_count:0}});
+ if(proof){current.creation_model_retry_available=true;current.creation_model_unknown_stopped=true;}
+ return current;
+}
+it("allows explicit Send with host proof of a stopped main-model request and preserves its original grant",async()=>{
+ const current=modelUnknownActivityFixture(true),h=mount(current);
+ expect(screen.getByText(/可继续制作或重新发送；此前调用仍计入累计限额/)).toBeTruthy();
+ await start("继续原定纸船创作");
+ await waitFor(()=>expect(h.send).toHaveBeenCalledOnce());
+ expect(h.send).toHaveBeenCalledWith(expect.objectContaining({task_session_id:current.task_session_id,expected_revision:current.revision,message:"继续原定纸船创作"}));
+ expect(h.creationNewIntent).not.toHaveBeenCalled();expect(h.creationBudgetExpand).not.toHaveBeenCalled();expect(h.creationContinue).not.toHaveBeenCalled();expect(h.generate).not.toHaveBeenCalled();expect(h.approve).not.toHaveBeenCalled();
+});
+it("allows explicit Continue with host proof of a stopped main-model request without automatic dispatch",async()=>{
+ const current=modelUnknownActivityFixture(true),h=mount(current);
+ expect(h.creationContinue).not.toHaveBeenCalled();expect(h.generate).not.toHaveBeenCalled();
+ const button=await screen.findByRole("button",{name:"继续制作"});
+ await waitFor(()=>expect(button).toHaveProperty("disabled",false));
+ fireEvent.click(button);await waitFor(()=>expect(h.creationContinue).toHaveBeenCalledOnce());
+ expect(h.creationContinue).toHaveBeenCalledWith(expect.objectContaining({task_session_id:current.task_session_id,expected_revision:current.creation!.aggregate_revision,document_revision:2}));
+ expect(h.creationNewIntent).not.toHaveBeenCalled();expect(h.creationBudgetExpand).not.toHaveBeenCalled();expect(h.send).not.toHaveBeenCalled();expect(h.generate).not.toHaveBeenCalled();expect(h.approve).not.toHaveBeenCalled();
+});
+it.each(["unproven-model","live-owner","execution-unknown"] as const)("keeps stale activities blocked for %s without the exact stopped-model proof",async kind=>{
+ const current=modelUnknownActivityFixture(kind!=="unproven-model");
+ if(kind==="live-owner")current.phase="running";
+ if(kind==="execution-unknown")current.creation!.recoverable_status={code:"execution_result_unknown",label:"Execution result unknown"};
+ const h=mount(current);
+ const button=await screen.findByRole("button",{name:"继续制作"});expect(button).toHaveProperty("disabled",true);
+ fireEvent.click(button);
+ expect(screen.queryByRole("button",{name:"开始"})).toBeNull();
+ expect(h.creationContinue).not.toHaveBeenCalled();expect(h.creationNewIntent).not.toHaveBeenCalled();expect(h.send).not.toHaveBeenCalled();expect(h.generate).not.toHaveBeenCalled();expect(h.approve).not.toHaveBeenCalled();
+});
+
+it("allows a new intent after stopped-model context changes without reusing the old grant",async()=>{
+ const current=modelUnknownActivityFixture(true);
+ delete current.creation_model_retry_available;
+ current.creation_intent_required=true;
+ current.agent_composition={schema_version:3,source_selections:{knowledge:[],skills:[]},model_overrides:{schema_version:2,planning:{model_id:"planning-model",provider_id:"studio",profile_id:profileId}}};
+ const h=mount(current);
+ expect(screen.getByText(/可调整模型后重新发送，开始新一轮创作/)).toBeTruthy();
+ expect(screen.queryByText(/可继续制作或重新发送/)).toBeNull();
+ await start("按修改后的模型设置继续制作");
+ await waitFor(()=>expect(h.creationNewIntent).toHaveBeenCalledOnce());
+ expect(h.send).not.toHaveBeenCalled();expect(h.creationContinue).not.toHaveBeenCalled();expect(h.generate).not.toHaveBeenCalled();expect(h.approve).not.toHaveBeenCalled();
+});
+
+it("reauthorizes Continue when a host-proven stopped model no longer matches the current document",async()=>{
+ const current=modelUnknownActivityFixture(true);
+ delete current.creation_model_retry_available;
+ current.creation_intent_required=false;
+ current.creation!.document_revision=3;
+ current.creation_document={...current.creation_document!,revision:3};
+ const h=mount(current),button=await screen.findByRole("button",{name:"继续制作"});
+ await waitFor(()=>expect(button).toHaveProperty("disabled",false));
+ fireEvent.click(button);await waitFor(()=>expect(h.creationNewIntent).toHaveBeenCalledOnce());
+ expect(h.creationNewIntent).toHaveBeenCalledWith(expect.objectContaining({document_revision:3,message:"继续制作"}));
+ expect(h.creationContinue).not.toHaveBeenCalled();expect(h.send).not.toHaveBeenCalled();expect(h.generate).not.toHaveBeenCalled();expect(h.approve).not.toHaveBeenCalled();
+});
+
+it("enables only the existing Continue control for a host-proved confirmed paused original",async()=>{
+ const document=creationFixture();document.revision=3;
+ const current=fixture({phase:"running",creation_resume_available:true,creation_document:document,runs:[{task_id:"task_original",ordinal:1,selected:true,status:"awaiting_review",artifact_available:false,updated_at:"2026-09-02T00:00:00Z"}],creation:{schema_version:2,creation_id:document.id,task_session_id:`task_session_${"a".repeat(26)}`,aggregate_revision:7,document_revision:3,current_stage:"final",current_mode:"interactive",phase:"working",recoverable_status:{code:"ready_to_continue",label:"Ready to continue"},artifact_previews:{items:[],offset:0,total_count:0},confirmations:{items:[],offset:0,total_count:0}}});
+ const h=mount(current);
+ await waitFor(()=>expect((screen.getByRole("button",{name:"继续制作"}) as HTMLButtonElement).disabled).toBe(false));
+ expect((screen.getByLabelText("对话消息") as HTMLTextAreaElement).disabled).toBe(true);
+ await act(async()=>fireEvent.click(screen.getByRole("button",{name:"继续制作"})));
+ expect(h.creationContinue).toHaveBeenCalledOnce();expect(h.creationNewIntent).not.toHaveBeenCalled();expect(h.send).not.toHaveBeenCalled();expect(h.generate).not.toHaveBeenCalled();expect(h.approve).not.toHaveBeenCalled();
+});
+it.each([false,true])("keeps a paused-looking or genuinely active run busy without a matching host resume proof (%s)",async activeRun=>{
+ const document=creationFixture();document.revision=3;
+ mount(fixture({phase:"running",...(activeRun?{creation_resume_available:true}:{}),creation_document:document,runs:[{task_id:"task_original",ordinal:1,selected:true,status:activeRun?"running":"awaiting_review",artifact_available:false,updated_at:"2026-09-02T00:00:00Z"}],creation:{schema_version:2,creation_id:document.id,task_session_id:`task_session_${"a".repeat(26)}`,aggregate_revision:7,document_revision:3,current_stage:"final",current_mode:"interactive",phase:"working",recoverable_status:{code:"ready_to_continue",label:"Ready to continue"},artifact_previews:{items:[],offset:0,total_count:0},confirmations:{items:[],offset:0,total_count:0}}}));
+ expect((screen.getByRole("button",{name:"继续制作"}) as HTMLButtonElement).disabled).toBe(true);
+});
+
+it("starts a fresh grant for a failed video continuation that forbids saving the retained assets again",async()=>{
+ const current=fixture({last_outcome:"failed",creation:{aggregate_revision:2,document_revision:3,phase:"working",current_mode:"plan_review",recoverable_status:{code:"ready_to_continue"}} as TaskSessionDetailViewV1["creation"]}),h=mount(current);
+ const message="继续当前三镜头视频。保留已绑定的参考图，不重复下载或保存资产。请准备新的执行方案供审批，批准后完成真实视频。";
+ await start(message);await waitFor(()=>expect(h.creationNewIntent).toHaveBeenCalledOnce());
+ expect(h.creationNewIntent.mock.calls[0]![0]).toMatchObject({message,creation_authorization:{execution_policy:{mode:"plan_review"}}});
+ expect(h.send).not.toHaveBeenCalled();expect(h.approve).not.toHaveBeenCalled();
 });

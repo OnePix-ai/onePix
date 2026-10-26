@@ -80,7 +80,7 @@ export function TaskSessionRoute({
     onEditManual?.(current, preset, surface);
   };
   const latestConversationEvent = detail.conversation.at(-1);
-  const failureOwnedByConversation = detail.kind === "agent" &&
+  const failureOwnedByConversation = state.error?.operation==="sending" && detail.kind === "agent" &&
     latestConversationEvent?.payload.type === "assistant.failure";
   return (
     <section

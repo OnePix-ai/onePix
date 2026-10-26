@@ -238,3 +238,17 @@ it("retains settled unknown compaction evidence across real store restarts until
  expect((await new FileCreationJournalStore(root).readHead(task))!.continuation!.unknown_compaction).toBeUndefined();
  expect((await restored.page(task)).items[3]!.payload).toMatchObject({ type: "context.compaction.failure", unknown: true, request_event_id: "event:2" });
 });
+
+it("appends a terminal cancelled-action reconciliation without changing prior records or reserved accounting",async()=>{
+ const {root,store}=await setup(),run={continuation_id:"run:cancel"};
+ const payloads=[{type:"continuation.start",...run,model_call_limit:2,tool_call_limit:1,active_time_policy:{schema_version:1,max_active_ms:10000,max_dispatch_ms:10000}},{type:"model.request",...run,resource_catalog:catalogFixture(0),applied_resources:[]},{type:"model.decision",...run,request_event_id:"event:1",decision:{schema_version:2,type:"command",assistant_message:"Open",tool:{id:"browser.open",version:"1.0.0"},input:{url:"https://example.org/"}}},{type:"action.intent",...run,decision_event_id:"event:2",operation_id:"original_operation"},{type:"execution.time.reserve",...run,call_event_id:"event:3",kind:"tool",reserved_ms:10000},{type:"continuation.cancel",...run,reason:"user_cancelled"}];
+ for(const [index,payload] of payloads.entries())await store.append(event(index,payload),index===0?null:index);
+ const cancelled=await store.readHead(task),old=await Promise.all(payloads.map((_,index)=>readFile(path(root,index))));
+ const reconciliation=event(6,{type:"action.reconciliation",...run,action_event_id:"event:3",decision_event_id:"event:2",operation_id:"original_operation",status:"failed",output:{reason:"research_browser_session_unavailable"}});
+ const result=await store.append(reconciliation,6);
+ expect(result.head.continuation).toEqual(cancelled!.continuation);
+ expect(await Promise.all(payloads.map((_,index)=>readFile(path(root,index))))).toEqual(old);
+ expect((await new FileCreationJournalStore(root).readHead(task))?.revision).toBe(7);
+ expect((await store.append(reconciliation,6)).appended).toBe(false);
+ for(const change of [{action_event_id:"foreign"},{decision_event_id:"event:1"},{operation_id:"foreign"},{}])await expect(store.append(event(7,{...reconciliation.payload,...change},`bad:${Object.keys(change)[0]??"duplicate"}`),7)).rejects.toThrow();
+});

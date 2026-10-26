@@ -129,11 +129,20 @@ implements ResearchBrowserPageFactory {
           if(!response.body){pendingNetwork.delete(token);return new Response(null,{status:response.status,statusText:response.statusText,headers});}
           const reader=response.body.getReader();let total=0;
           const body=new ReadableStream<Uint8Array>({
-            async pull(controller){try{const {done,value}=await reader.read();if(done){pendingNetwork.delete(token);controller.close();reader.releaseLock();return;}total+=value.byteLength;if(total>128*1024*1024)throw Error("research_response_size_limit");await options.acceptResponseBytes!(value.byteLength);controller.enqueue(value);}catch(error){accountingError=error;pendingNetwork.delete(token);await reader.cancel().catch(()=>undefined);controller.error(error);}},
+            async pull(controller){try{
+              const {done,value}=await reader.read();if(done){pendingNetwork.delete(token);controller.close();reader.releaseLock();return;}
+              total+=value.byteLength;
+              try{if(total>128*1024*1024)throw Error("research_response_size_limit");await options.acceptResponseBytes!(value.byteLength);}
+              catch(error){accountingError??=error;throw error;}
+              controller.enqueue(value);
+            }catch(error){pendingNetwork.delete(token);await reader.cancel().catch(()=>undefined);controller.error(error);}},
             async cancel(reason){pendingNetwork.delete(token);await reader.cancel(reason).catch(()=>undefined);}
           });
           return new Response(body,{status:response.status,statusText:response.statusText,headers});
-        }catch(error){accountingError=error;pendingNetwork.delete(token);throw error;}
+        // A failed optional resource (for example an automatic login redirect)
+        // is not a failed byte ledger. Chromium still rejects that resource;
+        // loadURL remains authoritative for the main document's load result.
+        }catch(error){pendingNetwork.delete(token);throw error;}
       });
     }
     const beforeRequest: BeforeRequestListener = (details, callback) => {

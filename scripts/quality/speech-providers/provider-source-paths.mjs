@@ -27,5 +27,6 @@ export const SPEECH_PROVIDERS_PROVIDER_SOURCE_PATHS = Object.freeze([
   "packages/provider-adapters/src/tts/request.ts",
   "packages/provider-adapters/src/tts/response.ts",
   "packages/provider-adapters/src/tts/runtime-snapshot.ts",
+  "packages/provider-adapters/src/tts/speech-configuration.ts",
   "packages/provider-adapters/src/tts/voice-catalog.ts",
 ]);

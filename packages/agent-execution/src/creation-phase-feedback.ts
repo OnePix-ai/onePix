@@ -1,3 +1,5 @@
+import {CreationPhaseFeedbackRejection,recordPhaseFeedbackRejection} from "./phase-feedback-rejection.js";
+export {CreationPhaseFeedbackRejection} from "./phase-feedback-rejection.js";
 import {creationAppliedResourceProof,creationJournalEventSchema,phaseFeedbackBindingSchema,phaseFeedbackDecisionSchema,parseCreationAppliedResources,parseCreationTurn,type CreationJournalEventV2,type CreationJournalStore,type CreationDecisionPort,type CreationTurnV2,type CreationAppliedResourceV1,type PhaseFeedbackBinding,type PhaseFeedbackDecision} from "@onepix/agent-contracts";
 import {CreationSessionError,canonicalCreationValue,type CreationSessionService,type CreationStateV2} from "@onepix/application";
 import {artifactRefSchema,type ArtifactRef,type TaskSessionId} from "@onepix/domain";
@@ -8,6 +10,8 @@ export interface CreationPhaseFeedbackPort {
  /** Authenticate original owner, retained model/resources, exact current review and actual user event. */
  prepare(input:{state:CreationStateV2;action:Event;decision:Event;feedback:Event;signal:AbortSignal}):Promise<{binding:PhaseFeedbackBinding;turn:CreationTurnV2;applied_resources:readonly CreationAppliedResourceV1[]}|undefined>;
  verify(binding:PhaseFeedbackBinding,signal:AbortSignal):Promise<void>;
+ /** Pure candidate check before reserving any application or effects. */
+ validateCandidate?(input:{binding:PhaseFeedbackBinding;decision:PhaseFeedbackDecision;signal:AbortSignal}):Promise<void>;
  apply(input:{task_session_id:TaskSessionId;binding:PhaseFeedbackBinding;decision:PhaseFeedbackDecision;operation_id:string;signal:AbortSignal}):Promise<CreationPhaseFeedbackReceipt>;
  /** Read only exact committed receipt. Missing or unknown never authorizes resubmission. */
  lookup(input:{task_session_id:TaskSessionId;binding:PhaseFeedbackBinding;decision:PhaseFeedbackDecision;operation_id:string;signal:AbortSignal}):Promise<CreationPhaseFeedbackReceipt|undefined>;
@@ -94,12 +98,25 @@ export class CreationPhaseFeedbackRunner {
     if(await exhausted())return {status:"blocked",reason:"active_time_budget_exhausted"};
     const head=await d.journal.readHead(id);if(head!.continuation!.tool_call_limit!==null&&head!.continuation!.tool_calls>=head!.continuation!.tool_call_limit)return {status:"blocked",reason:"phase_feedback_tool_budget"};
     await d.port.verify(binding,input.signal);
+    try {await d.port.validateCandidate?.({binding,decision,signal:input.signal});}
+    catch(error) {
+      if(!(error instanceof CreationPhaseFeedbackRejection))throw error;
+      await d.port.verify(binding,input.signal);
+      await recordPhaseFeedbackRejection({journal:d.journal,sessions:d.sessions,clock:d.clock,task_session_id:id,continuation_id:c.continuation_id,request_event_id:slot.request_event_id,decision_event_id:event.event_id,expected_head_revision:head!.revision,binding,rejection:error,signal:input.signal});
+      return {status:"awaiting_review",reason:"phase_feedback_candidate_rejected"};
+    }
     const saved=await append({type:"phase.feedback.application",...request,decision_event_id:event.event_id,operation_id:crypto.randomUUID()},binding.work.revision,head!.revision);application=saved.head.continuation!.phase_feedback!.application!;fresh=true;
    }
    const timing=fresh?await reserve(application.event_id,"tool",binding.work.revision):undefined;
    const applicationInput={task_session_id:id,binding,decision,operation_id:application.operation_id,signal:timing?.signal??input.signal};
    try{receipt=fresh?await d.port.apply(applicationInput):await d.port.lookup(applicationInput);if(receipt)await timing?.settle();}
-   catch{if(slot.status!=="applied"&&slot.status!=="failed")await append({type:"phase.feedback.unknown",...request,message:"Original local application outcome requires exact receipt reconciliation"},binding.work.revision);return {status:"unknown",reason:"phase_feedback_application_unknown"};}
+   catch(error){
+    if(error instanceof CreationPhaseFeedbackRejection){
+      await timing?.settle();
+      await recordPhaseFeedbackRejection({journal:d.journal,sessions:d.sessions,clock:d.clock,task_session_id:id,continuation_id:c.continuation_id,request_event_id:slot.request_event_id,decision_event_id:event.event_id,operation_id:application.operation_id,binding,rejection:error,signal:input.signal});
+      return {status:"awaiting_review",reason:"phase_feedback_candidate_rejected"};
+    }
+    if(slot.status!=="applied"&&slot.status!=="failed")await append({type:"phase.feedback.unknown",...request,message:"Original local application outcome requires exact receipt reconciliation"},binding.work.revision);return {status:"unknown",reason:"phase_feedback_application_unknown"};}
    if(!receipt)return {status:"unknown",reason:"phase_feedback_application_unknown"};
    if(slot.status!=="applied")await append({type:"phase.feedback.observation",...request,operation_id:application.operation_id,status:"succeeded",receipt_revision:receipt.receipt_revision},receipt.document_revision);
    else if(receipt.receipt_revision!==application.receipt_revision||receipt.document_revision!==slot.result_document_revision)throw Error("phase_feedback_receipt_mismatch");

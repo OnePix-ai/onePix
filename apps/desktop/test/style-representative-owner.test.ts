@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import { mkdir, mkdtemp, readFile, realpath, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
-import { afterEach, expect, it } from "vitest";
+import { afterEach, expect, it,vi } from "vitest";
 import { canonicalCreationValue, unwrapResource, type ResourceMutationContext } from "@onepix/application";
 import { resourceRefSchema, styleProfileBodySchema } from "@onepix/domain";
 import { StyleResourceOwner } from "@onepix/library-management";
@@ -16,10 +16,11 @@ import { TemplateRenderService } from "../src/utility/media/template-render-serv
 import { planComposition, renderTextMeasurementsSchema } from "@onepix/media";
 import { FfmpegRuntimeResolver } from "@onepix/media/node";
 import { StyleRepresentativeProjectionService } from "../src/utility/media/style-representative-projection.js";
+import * as executionPolicy from "../src/utility/media/composition-execution-service.js";
 
 const roots: string[] = [];
 afterEach(async () => { await Promise.all(roots.splice(0).map(root => rm(root, { recursive: true, force: true }))); });
-const context = (id: string): ResourceMutationContext => ({ actor: "agent", task_scope: { kind: "global" }, allow_global: true, operation_id: `resource_operation_${id}`, timestamp: "2026-09-08T00:00:00Z" });
+const context = (id: string): ResourceMutationContext => ({ actor: "agent", task_scope: { kind: "global" }, allow_global: true, allow_global_write:true, operation_id: `resource_operation_${id}`, timestamp: "2026-09-08T00:00:00Z" });
 const hash = (value: unknown) => createHash("sha256").update(canonicalCreationValue(value)).digest("hex");
 
 async function setup() {
@@ -116,7 +117,16 @@ it("grants composition only from the real representative task, pinned source and
   expect(authorized.document_digest).toBe(hash(prepared.document));
   expect(authorized.budget).toMatchObject({ parent: { id: prepared.admission.operation_id, digest: hash(prepared.admission) }, composition: prepared.admission.request.media_budget.composition, thumbnail: prepared.admission.request.media_budget.thumbnail });
   expect(authorized.sources[0]?.evidence).toMatchObject({ kind: "image", width: 1280, height: 720 });
-  const job = planComposition({ document: authorized.document, sources: [...authorized.sources], scenes: [...authorized.scenes], output: authorized.output });
+  const numeric={ document: authorized.document, sources: [...authorized.sources], scenes: [...authorized.scenes], output: authorized.output };
+  expect(()=>planComposition(numeric)).toThrow(expect.objectContaining({code:"TEXT_EVIDENCE"}));
+  const presentation=executionPolicy.representativeCompositionPresentation(authorized,authorized.representative_admission);
+  const job = planComposition(numeric,presentation);
+  expect(presentation).toEqual({explicitPresentationTitles:[{shot_id:"representative",title:prepared.source_policy.title}]});
+  const changed=structuredClone({...authorized,resolveBytes:undefined});changed.document.brief.title="Unapproved sample title";
+  expect(()=>executionPolicy.representativeCompositionPresentation(changed as never,authorized.representative_admission)).toThrow();
+  expect(()=>executionPolicy.representativeCompositionPresentation({...authorized,owner:{...authorized.owner,kind:"creation"}},authorized.representative_admission)).toThrow();
+  const forgedPolicy=structuredClone(authorized.representative_admission!);forgedPolicy.request.scene_digest="f".repeat(64);
+  expect(()=>executionPolicy.representativeCompositionPresentation(authorized,forgedPolicy)).toThrow();
   expect(job.scenes[0]?.layers.map(layer => layer.kind)).toEqual(["media", "raster", "raster"]);
   expect(authorized.thumbnail).toMatchObject({ frame: 0, width: 360, height: 640, fit: "contain" });
   const expectation = await test.resources.resolve(authorized.source_receipts[0]!);
@@ -136,7 +146,15 @@ it("grants composition only from the real representative task, pinned source and
   const { resolveBytes: _secondResolver, ...secondBinding } = restarted;
   expect(secondBinding).toEqual(firstBinding);
   expect(renders).toBe(2);
-}, 30_000);
+  const store=new FileCompositionExecutionStore(test.root),runtime=await new FfmpegRuntimeResolver().resolve({isPackaged:false,repositoryRoot:resolve(".")});
+  const service=new executionPolicy.CompositionExecutionService({authority,store,runtime,utilityRoot:test.root,resources:test.resources,artifacts:test.artifacts});
+  const publication=await service.reconcile(intent,new AbortController().signal);if(publication.status!=="ready")throw Error("Original representative publication missing");
+  const denied=vi.fn(async():Promise<never>=>{throw Error("readonly_representative_effect");});
+  const refs=[publication.binding.work_ref,publication.binding.job_ref,...publication.binding.source_receipts,...publication.binding.scene_receipts];
+  const readonlyService=new executionPolicy.CompositionExecutionService({authority:{resolve:async()=>authorized},store:{get:store.get.bind(store),admit:denied,reserve:denied,claimDispatch:denied,capture:denied,complete:denied},runtime:{} as never,utilityRoot:"/never_execute",artifacts:{get:test.artifacts.get.bind(test.artifacts),getVerified:test.artifacts.getVerified.bind(test.artifacts),list:test.artifacts.list.bind(test.artifacts),put:denied},resources:{resolve:test.resources.resolve.bind(test.resources),putJson:async(task,value)=>{for(const ref of refs){if(ref.task_id!==task)continue;const saved=await test.resources.resolve(ref);if(canonicalCreationValue(JSON.parse(new TextDecoder().decode(saved.bytes)))===canonicalCreationValue(value))return ref;}return denied();}}});
+  expect(await readonlyService.verifyOriginal(intent,publication.binding,publication.receipt_ref,new AbortController().signal)).toEqual(publication);
+  expect(denied).not.toHaveBeenCalled();expect(renders).toBe(2);
+}, 60_000);
 
 it("keeps both interrupted preview planes pending and unavailable as a default without redispatching either original draw", async () => {
   const test = await setup(), owner = new StyleRepresentativeSceneOwner(test.options);

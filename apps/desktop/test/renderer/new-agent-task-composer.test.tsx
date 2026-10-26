@@ -5,7 +5,7 @@ import { cleanup, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { taskSessionCreateAgentRequestSchema } from "@onepix/contracts";
+import { taskSessionCreateAgentRequestSchema, type TaskSessionDetailViewV1 } from "@onepix/contracts";
 import type { OnePixApi } from "../../src/preload/api.js";
 import { NewAgentTaskComposer } from
   "../../src/renderer/src/features/tasks/NewAgentTaskComposer.js";
@@ -75,7 +75,7 @@ describe("NewAgentTaskComposer", () => {
   });
   it.each(["plan_review","interactive","direct"] as const)("connects the selected %s entry after the original message settles",async(mode)=>{
     const createAgent=vi.fn(async request=>createdDetail(request.task_session_id));
-    const send=vi.fn(async request=>createdDetail(request.task_session_id,7));
+    const send=vi.fn(async request=>readyDetail(request.task_session_id,7));
     const generate=vi.fn(async request=>createdDetail(request.task_session_id,8));
     renderComposer(composerApi({createAgent,send,generate}),vi.fn());
     await userEvent.selectOptions(await screen.findByRole("combobox",{name:"Creation mode"}),mode);
@@ -88,6 +88,68 @@ describe("NewAgentTaskComposer", () => {
       expect(generate).toHaveBeenCalledWith({schema_version:1,task_session_id:send.mock.calls[0]![0].task_session_id,expected_revision:7,idempotency_key:expect.any(String)});
       expect(generate.mock.calls[0]![0].idempotency_key).not.toBe(send.mock.calls[0]![0].idempotency_key);
     }else expect(generate).not.toHaveBeenCalled();
+  });
+  it.each([
+    {message:"Which video formats are available?",decision:"continue" as const},
+    {message:"Make a video",decision:"continue" as const},
+    {message:"Save this as a global asset",decision:"plan" as const},
+  ])("opens the initial conversation without planning a question, ambiguity or maintenance: $message",async({message,decision})=>{
+    const send=vi.fn(async request=>readyDetail(request.task_session_id,7,decision));
+    const generate=vi.fn(),onCreated=vi.fn();
+    renderComposer(composerApi({createAgent:vi.fn(async request=>createdDetail(request.task_session_id)),send,generate}),onCreated);
+    await userEvent.type(await screen.findByRole("textbox",{name:"Describe what you want to create"}),message);
+    await userEvent.click(screen.getByRole("button",{name:"Start"}));
+    await waitFor(()=>expect(send).toHaveBeenCalledOnce());
+    await waitFor(()=>expect(screen.queryByRole("button",{name:"Cancel task"})).toBeNull());
+    expect(onCreated).toHaveBeenCalledOnce();expect(generate).not.toHaveBeenCalled();
+  });
+  it.each(["pending-context","unresolved-operation","unknown-model","unknown-execution","unknown-action-before-ready","failed-action","unprepared-resource","pending-review","failed-turn","unavailable-turn","stale-reply"] as const)("keeps initial planning behind the returned %s boundary",async kind=>{
+    const createAgent=vi.fn(async request=>kind==="stale-reply"?readyDetail(request.task_session_id):createdDetail(request.task_session_id));
+    const send=vi.fn(async request=>{
+      const result=readyDetail(request.task_session_id,7);
+      if(kind==="pending-context")result.creation_intent_required=true;
+      if(kind==="unresolved-operation")result.creation_intent_blocked="reconciliation_required";
+      if(kind==="unknown-model")result.creation!.recoverable_status={code:"model_result_unknown",label:"Model result unknown"};
+      if(kind==="unknown-execution")result.creation!.recoverable_status={code:"execution_result_unknown",label:"Execution result unknown"};
+      if(kind==="unprepared-resource")result.creation_readiness={schema_version:1,status:"resource_preparation_pending",issues:[]};
+      if(kind==="pending-review")result.creation!.pending_review={id:"review",stage:"brief",document_revision:0,artifacts:{items:[],offset:0,total_count:0}};
+      if(kind==="unknown-action-before-ready")result.conversation.splice(1,0,{...result.conversation[0]!,event_id:`task_session_event_${"c".repeat(26)}`,sequence:1,payload:{type:"creation.stage",label:"Asset publication result unknown",status:"unknown",review:false}});
+      if(kind==="failed-action")result.conversation.push({...result.conversation[0]!,event_id:`task_session_event_${"c".repeat(26)}`,sequence:3,payload:{type:"creation.stage",label:"Browser operation failed",status:"failed",review:false}});
+      if(kind==="failed-turn"||kind==="unavailable-turn")result.conversation.push({...result.conversation[0]!,event_id:`task_session_event_${"c".repeat(26)}`,sequence:3,payload:kind==="failed-turn"?{type:"assistant.failure",code:"WORKFLOW_FAILED",stage:"conversation",retryable:false}:{type:"system.notice",notice:"process_unavailable"}});
+      return result;
+    });
+    const generate=vi.fn();renderComposer(composerApi({createAgent,send,generate}),vi.fn());
+    await userEvent.type(await screen.findByRole("textbox",{name:"Describe what you want to create"}),"Create a five-second rabbit video");
+    await userEvent.click(screen.getByRole("button",{name:"Start"}));
+    await waitFor(()=>expect(send).toHaveBeenCalledOnce());
+    await waitFor(()=>expect(screen.queryByRole("button",{name:"Cancel task"})).toBeNull());
+    expect(generate).not.toHaveBeenCalled();
+  });
+  it.each(["creation.stage","assistant.failure","process_unavailable"] as const)("plans initial creation when an explicit ready reply supersedes handled %s",async kind=>{
+    const send=vi.fn(async request=>{
+      const result=readyDetail(request.task_session_id,7);
+      result.conversation.splice(1,0,{...result.conversation[0]!,event_id:`task_session_event_${"c".repeat(26)}`,sequence:1,payload:kind==="creation.stage"?{type:"creation.stage",label:"Browser open failed; search fallback succeeded",status:"failed",review:false}:kind==="assistant.failure"?{type:"assistant.failure",code:"WORKFLOW_FAILED",stage:"conversation",retryable:true}:{type:"system.notice",notice:"process_unavailable"}});
+      return result;
+    });
+    const generate=vi.fn();renderComposer(composerApi({createAgent:vi.fn(async request=>createdDetail(request.task_session_id)),send,generate}),vi.fn());
+    await userEvent.type(await screen.findByRole("textbox",{name:"Describe what you want to create"}),"Create a five-second rabbit video using the researched characters");
+    await userEvent.click(screen.getByRole("button",{name:"Start"}));
+    await waitFor(()=>expect(generate).toHaveBeenCalledOnce());
+  });
+  it.each(["ready","failed","unknown"] as const)("reads all initial conversation pages before the %s planning handoff",async outcome=>{
+    let latest:TaskSessionDetailViewV1;
+    const send=vi.fn(async request=>{
+      latest=readyDetail(request.task_session_id,7);
+      const user=latest.conversation[0]!,reply=latest.conversation[1]!;
+      latest.conversation=[user,...Array.from({length:59},(_,index)=>({...user,event_id:`task_session_event_${(index+1).toString(36).padStart(26,"0")}`,sequence:index+1,payload:{type:"creation.stage" as const,label:"Research progress",status:"completed" as const,review:false}})),{...reply,sequence:60}];
+      if(outcome!=="ready")latest.conversation.push({...user,event_id:`task_session_event_${"f".repeat(26)}`,sequence:61,payload:{type:"creation.stage",label:"Later operation",status:outcome,review:false}});
+      return {...latest,conversation:latest.conversation.slice(0,50),conversation_next_cursor:49};
+    });
+    const get=vi.fn<OnePixApi["taskSession"]["get"]>(async request=>request.conversation_after_sequence===undefined?{...latest,conversation:latest.conversation.slice(0,50),conversation_next_cursor:49}:{...latest,conversation:latest.conversation.slice(50)});
+    const generate=vi.fn();renderComposer(composerApi({createAgent:vi.fn(async request=>createdDetail(request.task_session_id)),send,get,generate}),vi.fn());
+    await userEvent.type(await screen.findByRole("textbox",{name:"Describe what you want to create"}),"Create a five-second rabbit video");await userEvent.click(screen.getByRole("button",{name:"Start"}));
+    if(outcome==="ready")await waitFor(()=>expect(generate).toHaveBeenCalledOnce());else{await waitFor(()=>expect(get).toHaveBeenCalledTimes(2));await waitFor(()=>expect(screen.queryByRole("button",{name:"Cancel task"})).toBeNull());expect(generate).not.toHaveBeenCalled();}
+    expect(send).toHaveBeenCalledOnce();expect(get).toHaveBeenCalledWith(expect.objectContaining({task_session_id:send.mock.calls[0]![0].task_session_id,conversation_after_sequence:49,conversation_page_size:100}));
   });
   it("keeps mode and checked material/research choices before context in the bottom toolbar, without local budget fields", async () => {
     const createAgent=vi.fn(async request=>createdDetail(request.task_session_id));
@@ -364,4 +426,12 @@ function createdDetail(taskSessionId: string, revision = 0) {
     task_session_id: taskSessionId as ReturnType<typeof import("../../src/renderer/src/features/tasks/task-session-identities.js")["newTaskSessionId"]>,
     updated_at: "2026-09-03T00:00:00.000Z",
   };
+}
+
+function readyDetail(taskSessionId:string,revision=0,decision:"continue"|"plan"="plan"):TaskSessionDetailViewV1 {
+ const current=createdDetail(taskSessionId,revision);
+ return {...current,phase:"conversing",creation_intent_required:false,creation_readiness:{schema_version:1,status:"ready",issues:[]},
+  creation:{schema_version:2,task_session_id:current.task_session_id,creation_id:"work_initial",aggregate_revision:2,document_revision:0,current_stage:"brief",current_mode:"plan_review",phase:"working",recoverable_status:{code:"awaiting_plan_approval",label:"Plan approval required"},artifact_previews:{items:[],offset:0,total_count:0},confirmations:{items:[],offset:0,total_count:0}},
+  conversation:[{schema_version:1,task_session_id:current.task_session_id,event_id:`task_session_event_${"a".repeat(26)}`,sequence:0,timestamp:current.created_at,payload:{type:"user.message",message:"Create a five-second rabbit video"}},
+   {schema_version:1,task_session_id:current.task_session_id,event_id:`task_session_event_${"b".repeat(26)}`,sequence:2,timestamp:current.created_at,payload:{type:"assistant.reply",decision,message:"Ready for the next step",rolling_summary:"Rabbit video",rolling_summary_revision:1}}]};
 }

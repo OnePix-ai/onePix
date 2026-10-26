@@ -1,4 +1,5 @@
 import {currentCreationIntent} from "./creation-intent.js";
+import {safeVideoProviderRejection} from "../provider/dashscope-video-failure.js";
 import { requireVideoCreationDocument } from "@onepix/domain";
 import type {NativeExecutionOwnership} from "../../../execution-ownership.js";
 import { canAdvanceCreationStage, creationAuthorizationSchema, type CreationAuthorizationV1 } from "@onepix/domain";
@@ -26,6 +27,7 @@ const hash = (value: unknown) => createHash("sha256").update(canonicalJson(value
 export interface DesktopCreationEntryDependencies {
   ownership?:Pick<NativeExecutionOwnership,"withTask"|"withSession"|"withTaskControl"|"withSessionControl"|"untilAccepted"|"retain"|"admission">;
   root: string;
+  cancelledResearchLookup?:import("./cancelled-research-recovery.js").CancelledResearchLookup;
   series?:{resumeRoot?(root:CreationAdmissionV2,signal:AbortSignal):Promise<void>;prepare(rootTaskId:string,plan:ResourceRef,nodeId:string,signal:AbortSignal):Promise<{root:CreationAdmissionV2;input:import("@onepix/agent-contracts").CreationDirectInput;policy:import("@onepix/domain").ExecutionPolicyV1;initialize():Promise<void>}>;verify(admission:CreationAdmissionV2,signal:AbortSignal):Promise<CreationAdmissionV2>};
   analysis?: {
     source?(taskSessionId:string,artifact:import("@onepix/domain").ArtifactRef,signal:AbortSignal):Promise<import("@onepix/application").CreationProductionAnalysisSource|undefined>;
@@ -57,6 +59,7 @@ export interface DesktopCreationEntryDependencies {
   localProductionRecovery?: {resumeOwner(admission:CreationAdmissionV2,signal:AbortSignal):Promise<void>};
   producerStageResume?: (sessionId:import("@onepix/domain").TaskSessionId,state:import("@onepix/application").CreationStateV2,signal:AbortSignal)=>Promise<void>;
   phaseResume?: (sessionId:import("@onepix/domain").TaskSessionId,state:import("@onepix/application").CreationStateV2,signal:AbortSignal)=>Promise<void>;
+  phaseFeedbackReconcile?: (sessionId:import("@onepix/domain").TaskSessionId,signal:AbortSignal)=>Promise<boolean>;
   phasePreview?: (sessionId:import("@onepix/domain").TaskSessionId,revision:number,artifact:ArtifactRef,signal:AbortSignal)=>Promise<boolean>;
   quality?:Pick<import("../composition/creation-quality.js").DesktopCreationQuality,"completed"|"current">&Partial<Pick<import("../composition/creation-quality.js").DesktopCreationQuality,"analysisSource"|"verifyAnalysisSource"|"publishAnalysis">>;
   completedWork?: (taskId:TaskId, signal:AbortSignal)=>Promise<import("@onepix/domain").CreationDocumentV2>;
@@ -141,6 +144,7 @@ export class DesktopCreationEntry {
       }},
       adoption: {
         published:async admission=>{await d.quality?.completed(admission,d.resources?.signal??new AbortController().signal);},
+        isFinalOutput: async admission => (await this.completedComposition(admission))?.variant.purpose === "export",
         verifyPhase: async (admission, operation, state) => {
           if (!d.productionPhase || operation.id !== admission.operation_id) throw Error("creation_terminal_phase_authority_unavailable");
           return d.productionPhase.verify(admission, state, "terminal", d.resources?.signal ?? new AbortController().signal);
@@ -297,9 +301,11 @@ export class DesktopCreationEntry {
       status: "unknown",
       provider_receipt: admission.task_id
     };
+    const provider_rejection=run.status==="failed"&&run.error?safeVideoProviderRejection(run.error):undefined;
     if (run.status !== "completed") return {
       status: run.status === "pending" || run.status === "awaiting_review" ? "running" : run.status,
-      provider_receipt: admission.task_id
+      provider_receipt: admission.task_id,
+      ...(run.status === "failed" && run.error ? {error:{code:run.error.code,retryable:run.error.retryable,...(provider_rejection?{provider_rejection}:{})}} : {})
     };
     if (await this.completedAnalysis(admission)||await this.completedTranscription(admission)) return {
       status: "succeeded",
@@ -370,19 +376,26 @@ export class DesktopCreationEntry {
     for(const ref of refs){const record=records.find(item=>item.task_id===ref.task_id&&item.kind===ref.kind&&item.sha256===ref.digest);if(!record||ref.task_id!==admission.task_id)return undefined;const bytes=await this.dependencies.artifacts.get(admission.task_id,record.path);if(!bytes||bytes.byteLength!==record.size||createHash("sha256").update(bytes).digest("hex")!==ref.digest)return undefined;}
     return refs;
   }
-  private async completedVideo(admission: CreationAdmissionV2) {
-    if ("kind" in admission.request) return undefined;
+  private async completedComposition(admission: CreationAdmissionV2) {
+    if (!this.isLocal(admission) || !this.dependencies.composition) return undefined;
     const events = await this.dependencies.events?.read(admission.task_id);
     const completed = events?.findLast(event => event.kind === "pipeline" && event.event.type === "pipeline.completed");
     if (completed?.kind !== "pipeline" || completed.event.type !== "pipeline.completed") return undefined;
-    if (isCreationCompositionPipeline(admission.request.pipeline_id, admission.request.pipeline_version)) {
-      if (!this.dependencies.composition) return undefined;
-      const parsed = creationCompositionOutputSchema.safeParse(completed.event.output);
-      if (!parsed.success || parsed.data.task_id !== admission.task_id) return undefined;
-      const verified = creationCompositionOutputSchema.parse(await this.dependencies.composition.verify(admission, parsed.data, new AbortController().signal));
-      if (hash(verified) !== hash(parsed.data)) throw Error("creation_completed_publication_differs");
-      return completedCreationVideo(admission.request.pipeline_id, verified);
+    const parsed = creationCompositionOutputSchema.safeParse(completed.event.output);
+    if (!parsed.success || parsed.data.task_id !== admission.task_id) return undefined;
+    const verified = creationCompositionOutputSchema.parse(await this.dependencies.composition.verify(admission, parsed.data, new AbortController().signal));
+    if (hash(verified) !== hash(parsed.data)) throw Error("creation_completed_publication_differs");
+    return verified;
+  }
+  private async completedVideo(admission: CreationAdmissionV2) {
+    if ("kind" in admission.request) return undefined;
+    if (this.isLocal(admission)) {
+      const verified = await this.completedComposition(admission);
+      return verified ? completedCreationVideo(admission.request.pipeline_id, verified) : undefined;
     }
+    const events = await this.dependencies.events?.read(admission.task_id);
+    const completed = events?.findLast(event => event.kind === "pipeline" && event.event.type === "pipeline.completed");
+    if (completed?.kind !== "pipeline" || completed.event.type !== "pipeline.completed") return undefined;
     if(admission.request.pipeline_id==="short-drama"){if(!this.dependencies.production?.verifyDrama)throw Error("creation_drama_delivery_authority_missing");await this.dependencies.production.verifyDrama(admission,completed.event.output,new AbortController().signal);}
     const output = completedCreationVideo(admission.request.pipeline_id, completed.event.output);
     if (!output || output.ref.task_id !== admission.task_id) return undefined;
@@ -759,7 +772,7 @@ export class DesktopCreationEntry {
       }
       const current=phase?.derivations?.at(-1)?.proof.to??(proof?{revision:proof.prepared_document_revision,digest:proof.prepared_document_digest}:undefined);
       const confirmed=state&&phase&&(canAdvanceCreationStage(state.session.execution_policy,phase.review.stage,state.document.revision)||state.session.confirmations.some(value=>value.id===phase.review.id&&value.stage===phase.review.stage&&value.document_revision===phase.review.document_revision));
-      if(!state||!proof||!review||!confirmed||state.session.pending_review||proof.task_id!==taskId||proof.pipeline_operation_id!==admission.operation_id||proof.request_digest!==admission.input_digest||proof.phase_id!==review.phase_id||review.stage!==phase.review.stage||proof.checkpoint_digest!==review.checkpoint_digest||proof.request_digest!==review.request_digest||state.document.revision!==current?.revision||originalDigest(state.document)!==current?.digest||review.work.id!==state.document.id||review.work.revision!==current?.revision||!operation?.dispatched_at||!["running","dispatched"].includes(operation.status)||operation.cancel_requested_at||await this.cancelled(admission))throw Error("creation_phase_confirmation_required");
+      if(!state||!proof||!review||!confirmed||state.session.pending_review||proof.task_id!==taskId||proof.pipeline_operation_id!==admission.operation_id||proof.request_digest!==admission.input_digest||proof.phase_id!==review.phase_id||review.stage!==phase.review.stage||proof.checkpoint_digest!==review.checkpoint_digest||proof.request_digest!==review.request_digest||state.document.revision!==current?.revision||originalDigest(state.document)!==current?.digest||review.work.id!==state.document.id||review.work.revision!==proof.prepared_document_revision||!operation?.dispatched_at||!["running","dispatched"].includes(operation.status)||operation.cancel_requested_at||await this.cancelled(admission))throw Error("creation_phase_confirmation_required");
       if(!this.dependencies.phaseResume)throw Error("creation_phase_resume_authority_unavailable");
       await this.dependencies.phaseResume(admission.task_session_id,state,new AbortController().signal);
       if(!this.dependencies.kernel.resume)throw Error("creation_original_resume_unavailable");
@@ -923,7 +936,7 @@ export class DesktopCreationEntry {
         request_digest: hash(request),
         document_revision: prior ? prior.document_revision - 1 : existing.document.revision,
         ...(styleDocument ? { style: {
-          bindings: styleDocument.resource_bindings,
+          bindings: styleDocument.resource_bindings.filter(binding => binding.ref.kind === "style" && binding.target_shot_id === undefined),
           ...(styleDocument.style_selection ? { selection: styleDocument.style_selection } : {}),
         } } : {}),
       }, () => checkCreationCommitAdmission(this.recoveryAdmission()));

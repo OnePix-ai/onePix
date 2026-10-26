@@ -1,4 +1,6 @@
+import {creationVisibleTitle} from "@onepix/domain";
 import {shortDramaPipelineInputSchema} from "@onepix/application";
+import type {HistoricalCompositionParent} from "./historical-scene-policy.js";
 import {assertLocalRepairParent,assertLocalRepairOriginalBinding,localRepairAuthorized,assertLocalRepairBinding,localRepairLink} from "./local-composition-repair.js";
 import {FileLocalCompositionRepairStore} from "@onepix/persistence";
 import {deriveLocalCompositionRepair,type LocalCompositionRepairV1,type CompositionExecutionJournal,type PipelineRunCompositionPublication} from "@onepix/application";
@@ -79,7 +81,7 @@ export interface DesktopPipelineRunCompositionPortOptions extends Omit<Compositi
   readonly workspaces: Pick<TaskWorkspaceStore, "load">;
   readonly checkpoints: CheckpointStore;
   /** Required only for a run with real creation provenance. */
-  readonly creationAuthority?: Pick<DesktopCreationCompositionAuthority, "resolveProducerOwner"> & Partial<Pick<DesktopCreationCompositionAuthority, "readOriginalSource" | "originalSourceSelection" | "verifyProducerPhaseIntent">>;
+  readonly creationAuthority?: Pick<DesktopCreationCompositionAuthority, "resolveProducerOwner"> & Partial<Pick<DesktopCreationCompositionAuthority, "readOriginalSource" | "originalSourceSelection" | "verifyProducerPhaseIntent" | "resolveRetainedStoryboardOwner">>;
   readonly sessions?: import("@onepix/application").CreationSessionStore;
   readonly feedbackAuthority?:Pick<import("./phase-feedback-authority.js").DesktopPhaseFeedbackAuthority,"verify">;
 }
@@ -108,7 +110,7 @@ export class DesktopPipelineRunCompositionPort implements FullPipelineCompositio
     if(!same(original.document,owner.document)||!same(original.checkpoint,owner.checkpoint))throw Error("pipeline_local_finalization_owner_mismatch");
     const proof=await verifyCompletedProduction(this.options,taskId,signal,original.produced_checkpoint),execution=await this.#publicationExecution(owner,terminal,signal);
     if(!execution||!same(execution.binding.document,owner.document)||execution.binding.document_digest!==compositionDigest(owner.document))throw Error("pipeline_local_finalization_binding_mismatch");
-    const common=new CompositionExecutionService({...this.options,store:this.#executions,authority:{resolve:async()=>{throw Error("local_finalization_verification_is_readonly");}}}),publication=await this.#publication(owner,await common.verifyPublished(execution.binding,terminal.receipt_ref,signal),signal);
+    const common=new CompositionExecutionService({...this.options,store:this.#executions,authority:{resolve:async()=>{throw Error("local_finalization_verification_is_readonly");}}}),publication=await this.#publication(owner,await common.verifyPublished(execution.binding,terminal.receipt_ref,signal,execution.originalPolicy),signal);
     const expected={...original.checkpoint,completed_stage:"post_production",next_stage:"finalize",updated_at:active.updated_at,context:{...owner.checkpoint.context,final_probe:publication.probe,final_video:publication.artifact,composition:{...(publication.style_effects?{style_effects:publication.style_effects}:{}),document:owner.document,owner_id:publication.owner_id,receipt_ref:publication.receipt_ref,work_ref:publication.work_ref},inventory:[...(owner.checkpoint.context.inventory as unknown[]),{artifact:publication.artifact,frame_index:null,operation:"final",path:publication.path,size_bytes:publication.size}],progress:{completed_work:1,total_work:1}}};
     if(!same(active,expected)||!same(active,await this.options.checkpoints.load(taskId)))throw Error("pipeline_local_finalization_checkpoint_mismatch");
     return {...proof,checkpoint_digest:compositionDigest(active),context_digest:compositionDigest(active.context)};
@@ -142,7 +144,7 @@ export class DesktopPipelineRunCompositionPort implements FullPipelineCompositio
     },after:verify});
   }
   async #repairRecord(owner:PipelineRunCompositionRecord,signal:AbortSignal){const record=await this.#repairs.get(owner.id);if(!record)return undefined;const parent=await this.#repairParent(owner,signal);assertLocalRepairParent(record,owner,parent);return {record,parent};}
-  async #publicationExecution(owner:PipelineRunCompositionRecord,terminal:PipelineRunCompositionPublication,signal:AbortSignal){
+  async #publicationExecution(owner:PipelineRunCompositionRecord,terminal:PipelineRunCompositionPublication,signal:AbortSignal):Promise<(CompositionExecutionJournal&{readonly originalPolicy?:HistoricalCompositionParent})|undefined>{
     if(terminal.owner_digest!==compositionDigest(owner))throw Error("pipeline_composition_original_terminal_mismatch");
     if(!terminal.local_repair){
       const original=await this.#executions.lookup(intentOf(owner));
@@ -152,7 +154,10 @@ export class DesktopPipelineRunCompositionPort implements FullPipelineCompositio
     if(owner.phase.kind!=="final")throw Error("local_repair_final_owner_required");
     const owned=await this.#repairRecord(owner,signal);if(!owned)throw Error("local_repair_publication_authority_missing");
     const child=await this.#executions.lookup(owned.record.child_intent);if(!child)throw Error("local_repair_child_missing");
-    assertLocalRepairBinding(owned.record,owned.parent.binding,child.binding);if(!same(terminal.local_repair,localRepairLink(owned.record,child.binding)))throw Error("local_repair_publication_link_changed");return child;
+    if(!child.attempts.composition?.terminal_ref||!child.attempts.thumbnail?.terminal_ref||!same(terminal.local_repair,localRepairLink(owned.record,child.binding)))throw Error("local_repair_publication_link_changed");
+    // Exact allowed child differences are verified by the committed reader with
+    // its parent's original scene policy, never by a fresh execution compiler.
+    return{...child,originalPolicy:{record:owned.record,binding:owned.parent.binding}};
   }
   async #repairAuthority(owner:PipelineRunCompositionRecord,owned:{record:LocalCompositionRepairV1;parent:CompositionExecutionJournal},request:FullPipelineCompositionRequest,signal:AbortSignal){
     this.options.localProductionFence?.assertActive(owner.run.task_id);if(!this.options.localProductionFence)throw Error("local_only_fence_missing");
@@ -197,7 +202,7 @@ export class DesktopPipelineRunCompositionPort implements FullPipelineCompositio
     if (!workspace || !stat.isDirectory() || stat.isSymbolicLink() || resolved !== path) throw Error("pipeline_composition_workspace_missing");
     return { workspace, root_digest: compositionDigest({ path: resolved, dev: stat.dev, ino: stat.ino }) };
   }
-  async #original(request: FullPipelineCompositionRequest, signal: AbortSignal, mustExist = false, historical = false, freshDerivative = false) {
+  async #original(request: FullPipelineCompositionRequest, signal: AbortSignal, mustExist = false, historical = false, freshDerivative = false, retainedRead = false) {
     signal.throwIfAborted();
     const requestContext=z.record(z.string(),z.json()).parse(request.context);
     const run = await this.options.tasks.loadRun(request.task_id);
@@ -216,7 +221,7 @@ export class DesktopPipelineRunCompositionPort implements FullPipelineCompositio
       this.#owners.get(id),
       this.#workspace(run.task_id),
       Promise.resolve().then(() => origin.kind === "creation"
-        ? this.options.creationAuthority?.resolveProducerOwner(origin.operation_id, signal, historical)
+        ? retainedRead?this.options.creationAuthority?.resolveRetainedStoryboardOwner?.(origin.operation_id,signal):this.options.creationAuthority?.resolveProducerOwner(origin.operation_id, signal, historical)
         : undefined),
     ]);
     signal.throwIfAborted();
@@ -322,7 +327,7 @@ export class DesktopPipelineRunCompositionPort implements FullPipelineCompositio
     const { owner, run } = await this.#original(request, signal);
     if (allowStopped&&!original)throw Error("local_repair_original_binding_required");
     if (!(allowStopped&&["failed","interrupted"].includes(run.status))&&run.status !== "running" && !(run.status==="awaiting_review"&&owner.phase.kind==="storyboard"&&owner.phase.feedback_derivation)) throw Error("pipeline_composition_execution_not_running");
-    const styled = owner.styles.length > 0 || Boolean(owner.document.brief.title) || owner.document.shots.some(shot => shot.caption);
+    const styled = owner.styles.length > 0 || owner.document.shots.some(shot => creationVisibleTitle(shot) || shot.caption);
     if (styled && !this.options.styleScenes) throw Error("pipeline_composition_original_style_service_required");
     if (original && (!same(original.intent, intentOf(owner)) || original.owner_digest !== compositionDigest(owner) || original.source_receipts.length !== owner.sources.length || original.scene_receipts.length !== owner.document.shots.length)) throw Error("pipeline_composition_original_validation_binding_mismatch");
     const preparedScenes = styled ? await this.options.styleScenes!.prepare(owner, async active => {
@@ -385,15 +390,15 @@ export class DesktopPipelineRunCompositionPort implements FullPipelineCompositio
     const terminal=await this.#owners.getPublication(owner.id),execution=terminal&&await this.#publicationExecution(owner,terminal,signal);
     if(!terminal||!execution||!same(original.owner,owner)||terminal.owner_digest!==compositionDigest(owner)||!same(execution.binding.document,owner.document)||execution.binding.document_digest!==compositionDigest(owner.document))throw Error("pipeline_completed_work_binding_mismatch");
     const common=new CompositionExecutionService({...this.options,store:this.#executions,authority:{resolve:async()=>{throw Error("completed_work_is_readonly");}}});
-    await common.verifyPublished(execution.binding,terminal.receipt_ref,signal);
+    await common.verifyPublished(execution.binding,terminal.receipt_ref,signal,execution.originalPolicy);
     return videoCreationDocumentSchema.parse(owner.document);
   }
   /** Read a retained storyboard through its immutable original owner, including completed history. */
-  async readStoryboardPublication(ownerId:string,signal:AbortSignal,mode:"current"|"accepted-recovery"="current"){
+  async readStoryboardPublication(ownerId:string,signal:AbortSignal,mode:"current"|"accepted-recovery"|"retained-read"="current"){
     const owner=await this.#owners.get(ownerId),terminal=owner&&await this.#owners.getPublication(ownerId);
     if(!owner||owner.phase.kind!=="storyboard"||!terminal)throw Error("pipeline_storyboard_publication_missing");
-    const original=await this.#original({phase:"storyboard",...(owner.phase.feedback_derivation?{feedback_derivation:owner.phase.feedback_derivation}:{}),task_id:owner.run.task_id,pipeline_id:owner.run.pipeline_id,context:owner.checkpoint.context,document:owner.document},signal,true,true);
-    const stoppedRecovery=mode==="accepted-recovery"&&original.run.origin?.kind==="creation"&&["failed","interrupted"].includes(original.run.status);
+    const original=await this.#original({phase:"storyboard",...(owner.phase.feedback_derivation?{feedback_derivation:owner.phase.feedback_derivation}:{}),task_id:owner.run.task_id,pipeline_id:owner.run.pipeline_id,context:owner.checkpoint.context,document:owner.document},signal,true,true,false,mode==="retained-read");
+    const stoppedRecovery=(mode==="accepted-recovery"||mode==="retained-read")&&original.run.origin?.kind==="creation"&&["failed","interrupted"].includes(original.run.status);
     if((!stoppedRecovery&&!["running","awaiting_review","completed"].includes(original.run.status))||terminal.owner_digest!==compositionDigest(owner))throw Error("pipeline_storyboard_original_not_live");
     const execution=await this.#executions.lookup(intentOf(owner));
     if(!execution||execution.binding.owner_digest!==compositionDigest(owner)||!same(execution.binding.document,owner.document))throw Error("pipeline_storyboard_binding_mismatch");
@@ -414,12 +419,15 @@ export class DesktopPipelineRunCompositionPort implements FullPipelineCompositio
         state.document.artifacts.filter(item => item.id === artifact.id && item.revision === artifact.revision).length !== 1) throw Error("pipeline_retained_storyboard_membership_mismatch");
     const run = await this.options.tasks.loadRun(ref.task_id);
     if (!run || run.task_id !== ref.task_id || run.origin?.kind !== "creation" || run.origin.task_session_id !== sessionId ||
-        !["running", "awaiting_review", "completed"].includes(run.status)) throw Error("pipeline_retained_storyboard_run_mismatch");
+        !["running", "awaiting_review", "completed", "failed"].includes(run.status)) throw Error("pipeline_retained_storyboard_run_mismatch");
     const origin = run.origin;
     const operations = state.operations.filter(operation => operation.id === origin.operation_id);
     const [operation] = operations;
+    const failedRead = run.status === "failed" && operation?.status === "failed" && operation.outcome?.status === "failed" &&
+      operation.outcome.provider_receipt === run.task_id && operation.outcome.error?.retryable === false && run.error?.retryable === false &&
+      operation.outcome.error.code === run.error.code && !operation.provider_calls?.some(call => call.status !== "succeeded" && call.status !== "failed");
     if (operations.length !== 1 || !operation || operation.cancel_requested_at ||
-        !["dispatched", "running", "succeeded"].includes(operation.status) || run.status === "completed" && operation.status !== "succeeded") throw Error("pipeline_retained_storyboard_operation_mismatch");
+        (run.status === "failed" ? !failedRead : !["dispatched", "running", "succeeded"].includes(operation.status) || run.status === "completed" && operation.status !== "succeeded")) throw Error("pipeline_retained_storyboard_operation_mismatch");
     const identity = pipelineRunCompositionIdentitySchema.parse({task_id: run.task_id, created_at: run.created_at, pipeline_id: run.pipeline_id,
       pipeline_version: run.pipeline_version, provider_invocation_scope: run.provider_invocation_scope, origin: run.origin});
     const ownerId = `pipeline_${compositionDigest(identity)}_storyboard`, owner = await this.#owners.get(ownerId);
@@ -432,11 +440,11 @@ export class DesktopPipelineRunCompositionPort implements FullPipelineCompositio
         producing.artifacts.filter(item => same(item, artifact)).length !== 1) throw Error("pipeline_retained_storyboard_document_mismatch");
     const logical = {id: artifact.id, revision: artifact.revision};
     const maps = owner.phase.source_map.filter(row => same(row.source, logical));
-    const [map] = maps;
     const sources = owner.sources.filter(source => same(source.artifact, ref));
     const [source] = sources;
-    if (maps.length !== 1 || !map || map.treatment !== "labelled-placeholder" ||
-        owner.document.shots.filter(shot => shot.id === map.shot_id && same(shot.selected_visual, logical)).length !== 1 ||
+    if (!maps.length || new Set(maps.map(map => map.shot_id)).size !== maps.length ||
+        maps.some(map => map.treatment !== "labelled-placeholder" || owner.document.shots.filter(shot => shot.id === map.shot_id && same(shot.selected_visual, logical)).length !== 1) ||
+        owner.document.shots.filter(shot => same(shot.selected_visual, logical)).length !== maps.length ||
         sources.length !== 1 || !source || !same(source.original, {...logical, digest: artifact.digest}) ||
         artifact.digest !== ref.digest) throw Error("pipeline_retained_storyboard_source_mismatch");
     const records = (await this.options.artifacts.list(ref.task_id)).filter(record => record.path === source.record.path);
@@ -444,14 +452,16 @@ export class DesktopPipelineRunCompositionPort implements FullPipelineCompositio
     const request = {phase: "storyboard" as const, task_id: run.task_id, pipeline_id: owner.run.pipeline_id, context: owner.checkpoint.context, document: owner.document};
     // The existing historical resolver preserves completed media after future-progression cancellation,
     // but still rejects a cancelled/unknown original operation, foreign scope or changed workspace root.
-    const original = await this.#original(request, signal, true, true);
+    const original = await this.#original(request, signal, true, true, false, failedRead);
     if (!same(original.owner, owner) || !same(original.run, run)) throw Error("pipeline_retained_storyboard_original_mismatch");
     const terminal = await this.#owners.getPublication(ownerId);
-    const publication = await this.readStoryboardPublication(ownerId, signal);
+    // A definite failed producer may retain its already published labelled preview.
+    // The original owner, receipt and bytes still prove this read; no producer effect is granted.
+    const publication = await this.readStoryboardPublication(ownerId, signal, failedRead ? "retained-read" : "current");
     if (!terminal || terminal.owner_digest !== compositionDigest(owner) || publication.owner_id !== ownerId ||
         !same(publication.receipt_ref, terminal.receipt_ref)) throw Error("pipeline_retained_storyboard_publication_mismatch");
     await verifiedCompositionBytes(this.options.artifacts, ref, source.record, signal);
-    const checked = await this.#original(request, signal, true, true);
+    const checked = await this.#original(request, signal, true, true, false, failedRead);
     const [current, historical, currentTerminal] = await Promise.all([
       sessions.get(sessionId), sessions.getDocument(sessionId, owner.document.revision), this.#owners.getPublication(ownerId),
     ]);
@@ -469,7 +479,7 @@ export class DesktopPipelineRunCompositionPort implements FullPipelineCompositio
     const execution=await this.#publicationExecution(owner,terminal,signal);
     if(!execution||terminal.owner_digest!==compositionDigest(owner)||!same(execution.binding.document,owner.document)||execution.binding.document_digest!==compositionDigest(owner.document))throw Error("quality_original_binding_mismatch");
     const common=new CompositionExecutionService({...this.options,store:this.#executions,authority:{resolve:async()=>{throw Error("quality_publication_is_readonly");}}});
-    return {owner,publication:await common.verifyPublished(execution.binding,terminal.receipt_ref,signal)};
+    return {owner,publication:await common.verifyPublished(execution.binding,terminal.receipt_ref,signal,execution.originalPolicy)};
   }
   async verifyPublication(request: Omit<FullPipelineCompositionRequest, "context"> & { readonly publication: FullPipelineCompositionPublication }, signal: AbortSignal): Promise<void> {
     signal.throwIfAborted();
@@ -481,7 +491,7 @@ export class DesktopPipelineRunCompositionPort implements FullPipelineCompositio
     const execution = await this.#publicationExecution(owner,terminal,signal);
     if (!execution || terminal.owner_digest !== compositionDigest(owner)) throw Error("pipeline_composition_original_terminal_missing");
     const common = new CompositionExecutionService({ ...this.options, store: this.#executions, authority: { resolve: async () => { throw Error("pipeline_publication_verification_is_readonly"); } } });
-    const verified = await this.#publication(owner, await common.verifyPublished(execution.binding, terminal.receipt_ref, signal),signal);
+    const verified = await this.#publication(owner, await common.verifyPublished(execution.binding, terminal.receipt_ref, signal,execution.originalPolicy),signal);
     if (!same(verified, request.publication)) throw Error("pipeline_composition_publication_mismatch");
   }
   async compose(request: FullPipelineCompositionRequest, signal: AbortSignal): Promise<FullPipelineCompositionPublication> {
@@ -499,7 +509,7 @@ export class DesktopPipelineRunCompositionPort implements FullPipelineCompositio
     if (terminal) {
       const original = await this.#publicationExecution(owner,terminal,signal);
       if (!original || terminal.owner_digest !== compositionDigest(owner)) throw Error("pipeline_composition_original_terminal_missing");
-      return this.#publication(owner, await common.verifyPublished(original.binding, terminal.receipt_ref, signal),signal);
+      return this.#publication(owner, await common.verifyPublished(original.binding, terminal.receipt_ref, signal,original.originalPolicy),signal);
     }
     const repair=await this.#repairRecord(owner,signal);
     const executor=repair?new CompositionExecutionService({...this.options,store:this.#executions,authority:{resolve:async(requested,active,original)=>{if(!same(requested,repair.record.child_intent))throw Error("local_repair_child_intent_changed");const authorized=await this.#repairAuthority(owner,repair,request,active);if(original)assertLocalRepairBinding(repair.record,repair.parent.binding,original);return authorized;},verifyDerivative:async(binding,active)=>{await this.#repairAuthority(owner,repair,request,active);assertLocalRepairBinding(repair.record,repair.parent.binding,binding);}}}):common;

@@ -348,6 +348,24 @@ it("reserves concurrent budgets atomically and releases undispatched cancellatio
     code: "BUDGET_EXCEEDED"
   });
 });
+it("allows only finite typed error fields on confirmed failed creation outcomes",async()=>{
+ const {creationOperationOutcomeSchema}=await import("../src/creation/contracts.js");
+ const error={code:"CONFIG_MISSING",retryable:false};
+ expect(creationOperationOutcomeSchema.safeParse({status:"failed",error}).success).toBe(true);
+ for(const status of ["running","unknown","cancelled","succeeded"]){expect(creationOperationOutcomeSchema.safeParse({status,error,...(status==="succeeded"?{artifacts:[]}:{})}).success).toBe(false);}
+ for(const extra of [{message:"upstream secret"},{stack:"private stack"},{path:"/private/response.json"},{capability:"speech"}])expect(creationOperationOutcomeSchema.safeParse({status:"failed",error:{...error,...extra}}).success).toBe(false);
+ expect(creationOperationOutcomeSchema.safeParse({status:"failed",error:{code:"PROVIDER_BODY_TEXT",retryable:false}}).success).toBe(false);
+});
+it("accepts only finite vendor-neutral provider refusal metadata on failed provider outcomes",async()=>{
+ const {creationOperationOutcomeSchema}=await import("../src/creation/contracts.js"),error={code:"PROVIDER_REJECTED",retryable:false};
+ for(const category of ["invalid_request","permission","quota","content_policy","upstream","unknown"]){
+  expect(creationOperationOutcomeSchema.safeParse({status:"failed",error:{...error,provider_rejection:{category,http_status:403}}}).success).toBe(true);
+  expect(creationOperationOutcomeSchema.safeParse({status:"failed",error:{...error,provider_rejection:{category}}}).success).toBe(true);
+ }
+ for(const provider_rejection of [{category:"raw-provider-code"},{category:"permission",message:"secret"},{category:"permission",http_status:99},{category:"permission",http_status:600},{category:"permission",http_status:400.5},{category:"permission",http_status:"403"}])expect(creationOperationOutcomeSchema.safeParse({status:"failed",error:{...error,provider_rejection}}).success).toBe(false);
+ for(const status of ["unknown","running","cancelled"])expect(creationOperationOutcomeSchema.safeParse({status,error:{...error,provider_rejection:{category:"permission"}}}).success).toBe(false);
+ expect(creationOperationOutcomeSchema.safeParse({status:"failed",error:{code:"WORKFLOW_FAILED",retryable:false,provider_rejection:{category:"permission"}}}).success).toBe(false);
+});
 it("records honest over-estimate costs and preserves call charges for failures", async () => {
   const x = await setup({
     submit: async () => ({

@@ -31,6 +31,7 @@ export {
 export type { SkillCatalogPort } from "@onepix/skills";
 export {
   AgentExecutionModelUnavailableError,
+  assertExecutionSelectionsMatchPolicy,
   PlanValidator,
   type PlanValidationContext,
   type ValidatedAgentPlanBundleV1,
@@ -72,3 +73,9 @@ export type {
   AgentTraceStore,
   PreparedAgentPlanningContext,
 } from "./ports.js";
+
+export { creationPlanningWorkSnapshot } from "./creation-work-authoring.js";
+
+export type { PlanningValidationFailureDiagnostic } from "./planning-validation-diagnostic.js";
+
+export {CreationExecutionInputFailure,executionInputValidationDiagnostic} from "./execution-input-validation.js";

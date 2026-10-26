@@ -106,7 +106,7 @@ const draftCommonFields = {
   production_phase: productionPhasePolicySchema.optional(),
   speech: draftSpeechSchema.nullable().optional(),
   template: templateBundleRefSchema.optional(),
-  template_params: standardSafeJsonRecordSchema.optional(),
+  template_params: standardSafeJsonRecordSchema.nullable().optional(),
   text: boundedNonBlankText(100_000),
   text_selection: textSelectionSchema,
   title: boundedNonBlankText(200).optional(),

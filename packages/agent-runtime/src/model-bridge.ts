@@ -472,6 +472,9 @@ export class OnePixAgentsModelProvider {
     return measurePromptContext(buildPrompt(request, false), this.#config.context_budget);
   }
 
+  /** Pure numeric snapshot; callers cannot mutate the pinned execution budget. */
+  contextBudget(): Readonly<ContextBudgetV1> { return Object.freeze({...this.#config.context_budget}); }
+
   getModel(modelName?: string): OnePixTextGenerationModel {
     if (modelName !== undefined && modelName !== this.#config.model_id) {
       throw new Error("agent_model_id_mismatch");

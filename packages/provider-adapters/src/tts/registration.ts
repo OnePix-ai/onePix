@@ -1,5 +1,4 @@
-import {initialCatalog} from "./voice-catalog.js";
-import {speechConfigurationSchema} from "@onepix/model-ports";
+import {retainedSpeechConfiguration} from "./speech-configuration.js";
 import type {
   ModelDescriptor,
   SafeProviderProfileV4,
@@ -64,8 +63,7 @@ export function createDirectTtsRegistration(
     const profileJson = canonicalProviderJson(profile);
     const pinnedModelJson = canonicalProviderJson(model);
 
-    const voices=initialCatalog(profile,model,binding),speed=binding.request_codec==="gemini-tts"||binding.request_codec==="mimo-audio-chat"?{min:1,max:1}:binding.request_codec==="elevenlabs"?{min:0.7,max:1.2}:{min:0.5,max:2};
-    const configuration=speechConfigurationSchema.parse({voice_ids:voices.catalog?.voices.map(voice=>voice.voice_id)??null,custom_voice_id_allowed:voices.custom_voice_id_allowed,speed,reference_audio:false});
+    const configuration=retainedSpeechConfiguration(profile,model,binding);
     return Object.freeze({
       speech_configurations:{[model.model_id]:configuration},
       connection: Object.freeze({ mode: "local-validation" as const }),

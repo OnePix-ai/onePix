@@ -1,3 +1,8 @@
+import {cancelledUnadmittedPipeline} from "./cancelled-pipeline-recovery.js";
+import {failedCreationContinue} from "./creation-failed-continue.js";
+import {confirmedCreationResume} from "./creation-confirmed-resume.js";
+import {finishNativeCreationCompletion} from "./creation-native-completion.js";
+import {lookupCancelledResearchAction} from "./cancelled-research-recovery.js";
 import {creationAssetPolicy} from "./creation-asset-policy.js";
 import { requireVideoCreationDocument } from "@onepix/domain";
 import type {NativeExecutionOwnership} from "../../../execution-ownership.js";
@@ -15,7 +20,7 @@ import {currentTaskComposition} from "@onepix/domain";
 import { creationStyleBindingsCoverIntent, creationStyleBindingsFromIntent, creationStyleBindings, rebindCreationStyles, retainedCreationStyleRoot, requireResolvedCreationSelections } from "./creation-resources.js";
 import { creationAppliedResourceProof } from "@onepix/agent-contracts";
 import { createHash } from "node:crypto";
-import { canonicalJson } from "@onepix/agent-planning";
+import { canonicalJson, creationPlanningWorkSnapshot } from "@onepix/agent-planning";
 import * as ipc from "@onepix/contracts";
 import { artifactRefSchema, creationDocumentSchema, taskSessionSchema, type TaskId, type TaskSessionId, type TaskSessionV1 } from "@onepix/domain";
 import { batchCreateOutputSchema, type BatchCreateOutputV1, type CreationStateV2, type TaskSessionStore } from "@onepix/application";
@@ -49,6 +54,16 @@ const requiresOperationReconciliation = (state: CreationStateV2) => state.operat
       !["succeeded", "failed", "cancelled"].includes(outcome?.status ?? "unknown") ||
     operation.provider_calls?.some(call => call.status === "unknown" || call.status === "dispatched");
 });
+/** Both projections use current canonical execution state; list reads do not
+ * need the conversation, resource evidence, or media to derive these fields. */
+function projectTaskSessionPhase(metadata: TaskSessionV1, state: CreationStateV2 | undefined, latestRun: ipc.TaskSessionRunSummaryV1 | undefined, activeContinuation: boolean, showPlan: boolean) {
+  const batchRun = metadata.manual_draft?.kind === "batch" ? latestRun : undefined;
+  const active = activeContinuation || batchRun?.status === "running" || state?.operations.some(op => ["prepared", "dispatched", "running", "unknown"].includes(op.status));
+  const terminal = state?.operations.at(-1)?.status;
+  const terminalOutcome = terminal === "succeeded" ? "completed" as const : terminal === "failed" || terminal === "cancelled" ? terminal : undefined;
+  const phase = active ? "running" as const : metadata.phase === "planning" || metadata.phase === "awaiting_approval" && showPlan ? metadata.phase : state?.session.phase === "completed" || terminalOutcome !== undefined || batchRun && ["completed", "cancelled", "failed"].includes(batchRun.status) ? "idle" as const : metadata.kind === "agent" ? "conversing" as const : "draft" as const;
+  return { phase, terminalOutcome };
+}
 /** Original terminal observations resolve uncertainty, not the conservative time
  * charge. Old journals intentionally retain their exact reservation/head bytes. */
 function originalTerminalActions(events: readonly CreationJournalEventV2[]): ReadonlySet<string> {
@@ -57,11 +72,11 @@ function originalTerminalActions(events: readonly CreationJournalEventV2[]): Rea
   for (const event of events) {
     const payload = event.payload;
     if (payload.type === "action.intent") actions.set(event.event_id, event);
-    if (payload.type !== "action.observation" || !["succeeded", "failed"].includes(payload.status)) continue;
+    if ((payload.type !== "action.observation" && payload.type !== "action.reconciliation") || !["succeeded", "failed"].includes(payload.status)) continue;
     const action = actions.get(payload.action_event_id);
     if (action?.payload.type === "action.intent" && action.task_session_id === event.task_session_id &&
         action.sequence < event.sequence && action.payload.continuation_id === payload.continuation_id &&
-        action.payload.operation_id === payload.operation_id) terminal.add(action.event_id);
+        action.payload.operation_id === payload.operation_id && (payload.type!=="action.reconciliation"||payload.decision_event_id===action.payload.decision_event_id)) terminal.add(action.event_id);
   }
   return terminal;
 }
@@ -98,6 +113,9 @@ export class CreationTaskSessionService {
   readonly #sequences = new Map<string, number>();
   readonly #publishedCompletions = new Map<string, string>();
   readonly #continuations = new Map<TaskSessionId, Promise<unknown>>();
+  readonly #activeContinuations = new Set<TaskSessionId>();
+  readonly #resuming = new Set<TaskSessionId>();
+  readonly #planningRuns = new Map<TaskSessionId,{operation_id:string;request:ipc.TaskSessionGenerateHostRequestV1;origin:PlanningGenerateOrigin;controller:AbortController;finished:ReturnType<typeof Promise.withResolvers<void>>}>();
   readonly #batchActivities = new Map<TaskId, ipc.BatchActivityV1>();
   readonly dependencies: CreationTaskSessionServiceDependencies;
   constructor(dependencies: CreationTaskSessionServiceDependencies) { this.dependencies = dependencies; }
@@ -308,7 +326,70 @@ export class CreationTaskSessionService {
     const owner=this.dependencies.ownership?.currentSignal();if(owner)signal=signal?AbortSignal.any([signal,owner]):owner;
     return this.schedule(id,()=>this.continueCurrent(id,operation,signal));
   }
-  private async continueCurrent(id: TaskSessionId, operation: string, signal?: AbortSignal) {
+  /** Read-only proof for the explicit Continue/Send controls. A cursor alone is
+   * insufficient: model.request is already marked unknown while it is in flight. */
+  async canRetryUnknownModel(id:TaskSessionId):Promise<boolean>{
+    return (await this.unknownModelRecoveryStatus(id)).retry_available===true;
+  }
+  async unknownModelRecoveryStatus(id:TaskSessionId):Promise<{stopped?:true;retry_available?:true}>{
+    const proof=await this.unknownModelRetryCandidate(id);
+    return proof?{stopped:true,...(proof.currentContext?{retry_available:true as const}:{})}:{};
+  }
+  private async unknownModelRetryCandidate(id:TaskSessionId){
+    if(this.#activeContinuations.has(id)||this.#resuming.has(id)||this.#planningRuns.has(id))return;
+    const entry=this.dependencies.entry,metadata=await this.required(id),state=await entry.sessions.get(id),head=await entry.journal.readHead(id),cursor=head?.continuation;
+    if(metadata.phase==="planning"||!state||state.session.phase!=="working"||state.session.pending_review||state.pipeline_stage_review||
+        !cursor||cursor.status!=="active"||!cursor.active_request||cursor.active_decision||cursor.active_action||cursor.conversation||cursor.phase_feedback||cursor.active_compaction||cursor.unknown_compaction||
+        requiresOperationReconciliation(state))return;
+    const events=await this.events(id);
+    if(requiresContinuationReconciliation(cursor,events))return;
+    const intent=await currentCreationIntent(entry,id),originalIntent=await currentCreationIntent(entry,id,cursor.continuation_id);
+    if(intent?.grant.identity_digest!==originalIntent?.grant.identity_digest)return;
+    const original=intent?.grant??await entry.initializations.get(id);
+    if(!original||original.scope!==state.session.scope||original.project_id!==state.session.project_id||original.document.id!==state.document.id||
+        metadata.output_policy!==state.session.scope||metadata.project_id!==state.session.project_id)return;
+    if(events.some(event=>event.sequence>(intent?.activation.sequence??-1)&&event.payload.type==="control.notice"&&event.payload.text==="The user cancelled future progression."))return;
+    const request=events.find(event=>event.event_id===cursor.active_request!.event_id);
+    const unknown=events.findLast(event=>event.payload.type==="model.unknown"&&event.payload.request_event_id===request?.event_id&&
+      event.payload.continuation_id===cursor.continuation_id&&event.payload.conversation_id===undefined);
+    if(!request||request.payload.type!=="model.request"||request.payload.conversation_id!==undefined||request.payload.continuation_id!==cursor.continuation_id||
+        !unknown||unknown.sequence<=request.sequence||
+        unknown.document_revision!==request.document_revision||unknown.stage!==request.stage||
+        cursor.active_request.document_revision!==request.document_revision||cursor.active_request.stage!==request.stage)return;
+    const currentContext=request.document_revision===state.document.revision&&request.stage===state.session.current_stage&&
+      intentDigest(metadata.agent_composition??null)===intentDigest(original.agent_composition??null);
+    return {state,head:head!,cursor,events,request,unknown,currentContext};
+  }
+  private runExplicitModelRecovery(id:TaskSessionId,operation:string,grant:{event_id:string;type:"user.message"|"control.notice";text:string},signal?:AbortSignal){
+    const owner=this.dependencies.ownership?.currentSignal();if(owner)signal=signal?AbortSignal.any([signal,owner]):owner;
+    return this.schedule(id,async()=>{
+      signal?.throwIfAborted();
+      const proof=await this.unknownModelRetryCandidate(id);
+      if(proof?.currentContext){
+        const event=proof.events.find(event=>event.event_id===grant.event_id),event_id=`explicit_model_retry_${intentDigest(grant.event_id).slice(0,40)}`;
+        // One durable user grant can recover only the unknown that preceded it.
+        // Messages accepted before a late model failure cannot retry that failure.
+        if(event?.payload.type===grant.type&&event.payload.text===grant.text&&event.sequence>proof.unknown.sequence&&
+            event.document_revision===proof.state.document.revision&&event.stage===proof.state.session.current_stage&&
+            !proof.events.some(event=>event.event_id===event_id)){
+          const admission=this.dependencies.ownership?.currentSignal()?this.dependencies.entry.recoveryAdmission():undefined;
+          await admission?.verify();admission?.signal.throwIfAborted();admission?.assertActive?.();signal?.throwIfAborted();
+          const current=await this.dependencies.entry.sessions.get(id);
+          if(!current||current.revision!==proof.state.revision)throw conflict();
+          await this.dependencies.entry.journal.append(creationJournalEventSchema.parse({schema_version:2,task_session_id:id,event_id,
+            sequence:proof.head.event_count,timestamp:this.dependencies.clock.now().toISOString(),document_revision:proof.request.document_revision,stage:proof.request.stage,
+            payload:{type:"model.retry",continuation_id:proof.cursor.continuation_id,request_event_id:proof.request.event_id,reason:"explicit_user_model_retry"}}),proof.head.revision);
+        }
+      }
+      return this.continueCurrent(id,operation,signal,grant);
+    });
+  }
+  private async continueCurrent(id: TaskSessionId, operation: string, signal?: AbortSignal,contextRetry?:{event_id:string;type:"user.message"|"control.notice";text:string}) {
+    this.#activeContinuations.add(id);
+    try { await this.publish(id); return await this.progressCurrent(id,operation,signal,contextRetry); }
+    finally { this.#activeContinuations.delete(id); }
+  }
+  private async progressCurrent(id: TaskSessionId, operation: string, signal?: AbortSignal,contextRetry?:{event_id:string;type:"user.message"|"control.notice";text:string}) {
     const intent=await currentCreationIntent(this.dependencies.entry,id);
     let cancelled=false;
     await this.dependencies.entry.journal.visit(id,event=>{if(event.payload.type==="control.notice"&&event.payload.text==="The user cancelled future progression."&&event.sequence>(intent?.activation.sequence??-1))cancelled=true;});
@@ -339,6 +420,22 @@ export class CreationTaskSessionService {
       cursor=head!.continuation;
     }
     let active=cursor&&(sameIntent||intent)?cursor:undefined;
+    if(active?.status==="finished"&&sameIntent&&contextRetry?.type==="control.notice"){
+      const proof=await failedCreationContinue(this.dependencies.entry,id,contextRetry,signal);
+      if(proof){
+        const current=await this.dependencies.entry.sessions.get(id);
+        if(current?.revision!==proof.state.revision||head?.revision!==proof.head.revision)throw conflict();
+        const saved=await this.dependencies.entry.journal.append(creationJournalEventSchema.parse({
+          schema_version:2,task_session_id:id,event_id:`failed_continue_${intentDigest(contextRetry.event_id).slice(0,40)}`,
+          sequence:proof.head.event_count,timestamp:this.dependencies.clock.now().toISOString(),
+          document_revision:proof.state.document.revision,stage:proof.state.session.current_stage,
+          payload:{type:"continuation.start",continuation_id:successorId,
+            quota_from_continuation_id:proof.cursor.continuation_id,
+            model_call_limit:proof.cursor.model_call_limit,tool_call_limit:proof.cursor.tool_call_limit},
+        }),proof.head.revision);
+        head=saved.head;active=saved.head.continuation;
+      }
+    }
     if(!active || active.status!=="active"&&!active.conversation){
       let userSequence=-1,answered=false,continuationSequence=-1,controlSequence=-1,successorStarted=false;
       const requests=new Map<string,number>(),decisions=new Map<string,number>();
@@ -384,7 +481,8 @@ export class CreationTaskSessionService {
       continuation_id: active?.continuation_id??successorId,
       model_call_limit: active?active.model_call_limit:(policy?.schema_version===2?policy.max_model_calls:8),
       tool_call_limit: active?active.tool_call_limit:(policy?.schema_version===2?policy.max_tool_calls:8),
-      signal: signal ?? new AbortController().signal
+      signal: signal ?? new AbortController().signal,
+      ...(contextRetry?{context_retry:contextRetry}:{})
     });
     if (result.status === "blocked") {
       const reason = /^[a-z0-9_]{1,64}$/u.test(result.reason) ? result.reason : "creator_unavailable";
@@ -444,6 +542,9 @@ export class CreationTaskSessionService {
     requireResolvedCreationSelections(metadata);
     const events = await this.events(request.task_session_id);
     if (metadata.revision !== request.expected_revision && !events.some(event => event.event_id === request.idempotency_key)) throw conflict();
+    await this.reconcileRejectedFeedback(request.task_session_id,signal);
+    await this.reconcileCancelledResearch(request.task_session_id,signal);
+    await this.finishNativeCompletion(request.task_session_id,signal);
     await this.requireCurrentCreationIntent(metadata);
     await this.dependencies.entry.controller.send({
       task_session_id: request.task_session_id,
@@ -454,7 +555,7 @@ export class CreationTaskSessionService {
     await this.dependencies.metadata.updateLatestUserMessage(request.task_session_id, request.message);
     await this.acceptCreationProgress(request.task_session_id,accept);
     await this.retryPendingResources(request.task_session_id,signal);
-    await this.run(request.task_session_id, request.idempotency_key, signal);
+    await this.runExplicitModelRecovery(request.task_session_id,request.idempotency_key,{event_id:request.idempotency_key,type:"user.message",text:request.message},signal);
     return this.publish(request.task_session_id);
   }
   /** Only a fresh explicit message retries its original readiness; reads and startup never prepare. */
@@ -482,18 +583,21 @@ export class CreationTaskSessionService {
     }
   }
   private async acceptCreationProgress(id: TaskSessionId, accept?: (detail: ipc.TaskSessionDetailViewV1) => void) {
-    if(!accept)return;
-    const state=await this.dependencies.entry.sessions.get(id);
-    // Plan review needs the completed conversational reply before generating its
-    // plan. Other policies acknowledge durable intent while the owner joins all
-    // continuation/child work during cancellation and shutdown.
-    if(state?.session.execution_policy.mode!=="plan_review")accept(await this.publish(id));
+    // Durable intent is acknowledged independently of its later model reply.
+    // Only the original reply can declare planning readiness.
+    if(accept)accept(await this.publish(id));
   }
+
   async generate(raw: ipc.TaskSessionGenerateHostRequestV1, signal?:AbortSignal) {
     const ownership=this.dependencies.ownership;
-    return ownership?ownership.withSession(raw.task_session_id,new AbortController().signal,ownerSignal=>this.generateOwned(raw,signal?AbortSignal.any([signal,ownerSignal]):ownerSignal)):this.generateOwned(raw,signal);
+    if(!ownership)return this.generateOwned(raw,signal);
+    return ownership.untilAccepted<ipc.TaskSessionDetailViewV1>(async accept=>{
+      const previous=await this.dependencies.entry.planning.getAttempt(raw.idempotency_key);
+      const run=async(ownerSignal:AbortSignal)=>{const result=await this.generateOwned(raw,signal?AbortSignal.any([signal,ownerSignal]):ownerSignal,accept);accept(result);};
+      return previous?ownership.withSessionControl(raw.task_session_id,new AbortController().signal,run):ownership.withSession(raw.task_session_id,new AbortController().signal,run);
+    });
   }
-  private async generateOwned(raw: ipc.TaskSessionGenerateHostRequestV1, signal?:AbortSignal) {
+  private async generateOwned(raw: ipc.TaskSessionGenerateHostRequestV1, signal?:AbortSignal, accept?: (detail:ipc.TaskSessionDetailViewV1)=>void) {
     const hostRequest = ipc.taskSessionGenerateHostRequestSchema.parse(raw);
     const {
       host_selection,
@@ -506,8 +610,19 @@ export class CreationTaskSessionService {
       if (previous.task_session_id !== request.task_session_id) throw Error("creation_plan_identity_conflict");
       const origin = this.planningGenerateOrigin(previous, hostRequest);
       const planned = await this.dependencies.planner.recoverGenerate(hostRequest, signal, origin);
-      const result = await this.dependencies.entry.planning.getResult(request.idempotency_key);
+      let result = await this.dependencies.entry.planning.getResult(request.idempotency_key);
+      if (!result && planned.status === "awaiting_approval" && planned.plan) {
+        await origin.check();
+        result = {
+          schema_version: 2, attempt: previous, agent_session_id: planned.agent_session_id,
+          plan_id: planned.plan.plan_id, bundle_digest: planned.plan.bundle_digest,
+          context_digest: planned.plan.context_digest, created_at: previous.created_at,
+        };
+      }
       if (!result) {
+        if(!planned.plan&&["idle","planning","preparing"].includes(planned.status??"")&&current.phase==="planning"&&current.current_planning_operation_id===previous.operation_id){
+          await origin.check();const claimed=await this.publish(request.task_session_id);accept?.(claimed);return claimed;
+        }
         if (planned.plan || !["failed", "cancelled", "rejected", "stale"].includes(planned.status ?? "")) {
           throw Error("creation_plan_result_unknown");
         }
@@ -556,6 +671,7 @@ export class CreationTaskSessionService {
     if(state.parent_allowance&&state.parent_allowance.owner_id!==parentOwner)throw Error("creation_plan_parent_budget_owner_changed");
     const planCalls=Math.min(MAX_TOOL_CALLS,original.budget.max_calls??MAX_TOOL_CALLS,state.parent_allowance?.max_calls??MAX_TOOL_CALLS);
     await owner.check();
+    const planningWork = creationPlanningWorkSnapshot(state.document);
     const submittedRequest: ipc.AgentPlanningSubmittedRequestV1 = {
       task_session_id: current.task_session_id,
       request: {
@@ -569,7 +685,8 @@ export class CreationTaskSessionService {
         },
         capability_requirements: ["video-generation"],
         constraints: {
-          language: "zh-CN"
+          language: "zh-CN",
+          ...(planningWork ? { creation_work: planningWork } : {}),
         },
         context_scopes: current.project_id ? [{
           id: current.project_id,
@@ -610,7 +727,7 @@ export class CreationTaskSessionService {
       input_revision: state.document.revision,
       aggregate_revision: state.revision,
       model_call_count:state.model_calls?.length??0,
-      metadata_revision: current.revision,
+      metadata_revision: request.expected_revision,
       resource_catalog_revision: state.session.resource_catalog_revision,
       journal_revision: planHead?.revision ?? null,
       request_digest: createHash("sha256").update(canonicalJson({
@@ -625,10 +742,15 @@ export class CreationTaskSessionService {
     });
     if (!(await this.dependencies.entry.planningOriginCurrent(attempt))) throw Error("creation_plan_intent_changed");
     const origin = this.planningGenerateOrigin(attempt, hostRequest);
+    const active={operation_id:attempt.operation_id,request:hostRequest,origin,controller:new AbortController(),finished:Promise.withResolvers<void>()};
+    this.#planningRuns.set(request.task_session_id,active);
+    try {
+    await origin.check();
+    accept?.(await this.publish(request.task_session_id));
     const planned = await this.dependencies.planner.plan({
       ...submittedRequest,
       host_selection
-    }, signal, origin);
+    }, signal?AbortSignal.any([signal,active.controller.signal]):active.controller.signal, origin);
     await origin.check();
     if (!planned.plan) {
       const latest = await this.required(current.task_session_id);
@@ -639,7 +761,7 @@ export class CreationTaskSessionService {
           phase: "conversing"
         } : {})
       });
-      return this.publish(current.task_session_id);
+      return await this.publish(current.task_session_id);
     }
     const binding = await this.dependencies.entry.planning.saveBinding({
       schema_version: 2,
@@ -648,9 +770,19 @@ export class CreationTaskSessionService {
       plan_id: planned.plan.plan_id,
       bundle_digest: planned.plan.bundle_digest,
       context_digest: planned.plan.context_digest,
-      created_at: this.dependencies.clock.now().toISOString()
+      // The original admission time also makes an exact concurrent recovery identical.
+      created_at: attempt.created_at
     });
-    return this.publishPlanningResult(binding, planned);
+    return await this.publishPlanningResult(binding, planned);
+    } catch(error) {
+      if(!active.controller.signal.aborted)throw error;
+      const latest=await this.required(request.task_session_id);
+      if(latest.current_planning_operation_id===attempt.operation_id)await this.save(latest,{phase:"conversing",current_planning_operation_id:undefined});
+      return await this.publish(request.task_session_id);
+    } finally {
+      if(this.#planningRuns.get(request.task_session_id)===active)this.#planningRuns.delete(request.task_session_id);
+      active.finished.resolve();
+    }
   }
 
   private planningGenerateOrigin(attempt: CreationPlanningAttemptV2, trigger: ipc.TaskSessionGenerateHostRequestV1): PlanningGenerateOrigin {
@@ -708,6 +840,17 @@ export class CreationTaskSessionService {
     signal?.throwIfAborted();
     const current = await this.required(request.task_session_id);
     if (current.revision !== request.expected_revision) throw conflict();
+    const active=this.#planningRuns.get(request.task_session_id);
+    if(active){
+      let original:Awaited<ReturnType<CreationTaskSessionPlannerPort["recoverGenerate"]>>|undefined;
+      try{original=await this.dependencies.planner.recoverGenerate(active.request,signal,active.origin);}catch{signal?.throwIfAborted();}
+      active.controller.abort(Error("planning_cancelled_by_user"));
+      if(original)await this.dependencies.planner.cancel(original.agent_session_id,signal);
+      await active.finished.promise;
+      if(!original){try{original=await this.dependencies.planner.recoverGenerate(active.request,signal,active.origin);}catch{signal?.throwIfAborted();}if(original)await this.dependencies.planner.cancel(original.agent_session_id,signal);}
+      const latest=await this.required(request.task_session_id);
+      if(original&&!latest.agent_session_ids.includes(original.agent_session_id))await this.save(latest,{agent_session_ids:[...latest.agent_session_ids,original.agent_session_id]});
+    }
     await this.dependencies.entry.controller.cancel({
       task_session_id: request.task_session_id,
       operation_id: request.idempotency_key
@@ -792,11 +935,15 @@ export class CreationTaskSessionService {
     const request=ipc.taskSessionCreationNewIntentRequestSchema.parse(raw);
     signal?.throwIfAborted();
     return this.schedule(request.task_session_id,async()=>{
+      await this.reconcileRejectedFeedback(request.task_session_id,signal);
+      await this.reconcileCancelledResearch(request.task_session_id,signal);
+      await this.finishNativeCompletion(request.task_session_id,signal);
       const entry=this.dependencies.entry,store=new FileCreationIntentStore(entry.dependencies.root);
       let grant=await store.get(request.operation_id);
       if(grant&&grant.request_digest!==intentDigest(request))throw conflict();
       let metadata=await this.required(request.task_session_id);
       if(!grant){
+        await this.reconcileCancelledPipeline(request,signal);
         const state=await this.creationDocumentCommand(request);
         if(metadata.revision!==request.expected_metadata_revision||requiresOperationReconciliation(state)||
             requiresContinuationReconciliation((await entry.journal.readHead(request.task_session_id))?.continuation,await this.events(request.task_session_id)))throw conflict();
@@ -836,7 +983,7 @@ export class CreationTaskSessionService {
       if(activation){
         const current=await currentCreationIntent(entry,request.task_session_id);
         const cancelled=journal.some(event=>event.sequence>activation.sequence&&event.payload.type==="control.notice"&&event.payload.text==="The user cancelled future progression.");
-        if(!cancelled&&current?.grant.identity_digest===grant.identity_digest){await this.acceptCreationProgress(request.task_session_id,accept);await this.prepareIntentResources(grant,signal);await this.continueCurrent(request.task_session_id,request.operation_id);}
+        if(!cancelled&&current?.grant.identity_digest===grant.identity_digest){await this.invalidatePlanning(await this.required(request.task_session_id));await this.acceptCreationProgress(request.task_session_id,accept);await this.prepareIntentResources(grant,signal);await this.continueCurrent(request.task_session_id,request.operation_id);}
         return this.publish(request.task_session_id);
       }
       const recoveryState=await entry.sessions.get(request.task_session_id);
@@ -880,8 +1027,9 @@ export class CreationTaskSessionService {
       if(!originalMetadataCurrent(metadata)&&!activatedMetadataCurrent(metadata))throw conflict();
       if(needsMetadataSave&&originalMetadataCurrent(metadata))metadata=await this.save(grant.original_metadata,metadataChanges);
       await entry.controller.recordIntent({task_session_id:request.task_session_id,operation_id:`intent_${request.operation_id}`,text:intentNotice(grant)});
+      await this.invalidatePlanning(await this.required(request.task_session_id));
       const accepted=await this.publish(request.task_session_id);
-      if(grant.execution_policy.mode!=="plan_review")accept?.(accepted);
+      accept?.(accepted);
       await this.prepareIntentResources(grant,signal);
       await this.continueCurrent(request.task_session_id,request.operation_id);
       return this.publish(request.task_session_id);
@@ -971,6 +1119,68 @@ export class CreationTaskSessionService {
     else await this.run(command.task_session_id, command.operation_id);
     return this.publish(command.task_session_id);
   }
+  private async confirmedResume(id:TaskSessionId,signal?:AbortSignal) {
+    if(this.#activeContinuations.has(id)||this.#resuming.has(id)||this.#planningRuns.has(id))return;
+    return confirmedCreationResume(this.dependencies.entry,id,signal);
+  }
+  private async resumeConfirmed(id:TaskSessionId,signal?:AbortSignal) {
+    const task=await this.schedule(id,async()=>{
+      const original=await this.confirmedResume(id,signal);
+      if(original)this.#resuming.add(id);
+      return original;
+    });
+    if(!task)return false;
+    // The native coordinator awaits its terminal observer, which uses this
+    // session queue. Hold the original lifetime, never that observer's queue.
+    try {await this.publish(id);await this.dependencies.entry.resume(task,id);return true;}
+    finally {this.#resuming.delete(id);await this.finishNativeCompletion(id);await this.publish(id);}
+  }
+  private async reconcileRejectedFeedback(id:TaskSessionId,signal?:AbortSignal) {
+    if(this.#activeContinuations.has(id)||this.#resuming.has(id)||this.#planningRuns.has(id))return false;
+    return await this.dependencies.entry.dependencies.phaseFeedbackReconcile?.(id,signal??new AbortController().signal)??false;
+  }
+  private async finishNativeCompletion(id:TaskSessionId,signal?:AbortSignal) {
+    if(this.#activeContinuations.has(id)||this.#resuming.has(id)||this.#planningRuns.has(id))return false;
+    return finishNativeCreationCompletion(this.dependencies.entry,id,()=>this.dependencies.clock.now().toISOString(),signal);
+  }
+  /** A new intent may close a pipeline action that never reached immutable admission. */
+  private async reconcileCancelledPipeline(request:ipc.TaskSessionCreationNewIntentRequestV1,signal?:AbortSignal){
+    const id=request.task_session_id;
+    if(this.#activeContinuations.has(id)||this.#resuming.has(id)||this.#planningRuns.has(id))return;
+    const state=await this.creationDocumentCommand(request),metadata=await this.required(id);
+    if(metadata.revision!==request.expected_metadata_revision)throw conflict();
+    const candidate=await cancelledUnadmittedPipeline(this.dependencies.entry,id);if(!candidate)return;
+    if(candidate.state.revision!==state.revision)throw conflict();
+    signal?.throwIfAborted();const owner=this.dependencies.entry.dependencies.ownership?.admission();await owner?.verify();
+    const final=await cancelledUnadmittedPipeline(this.dependencies.entry,id);
+    if(!final||final.head.revision!==candidate.head.revision||final.state.revision!==candidate.state.revision)throw conflict();
+    signal?.throwIfAborted();await owner?.verify();
+    const action=final.action;if(action.payload.type!=="action.intent")throw conflict();
+    await this.dependencies.entry.journal.append(creationJournalEventSchema.parse({schema_version:2,task_session_id:id,event_id:`reconcile_${intentDigest(action.event_id).slice(0,40)}`,sequence:final.head.event_count,timestamp:this.dependencies.clock.now().toISOString(),document_revision:action.document_revision,stage:action.stage,
+      payload:{type:"action.reconciliation",continuation_id:action.payload.continuation_id,action_event_id:action.event_id,decision_event_id:action.payload.decision_event_id,operation_id:action.payload.operation_id,status:"failed",output:{reason:"creation_pipeline_not_admitted"}}}),final.head.revision);
+  }
+  /** Explicit commands may observe an original receipt; reads never call this recovery. */
+  private async reconcileCancelledResearch(id:TaskSessionId,signal:AbortSignal=new AbortController().signal) {
+    const entry=this.dependencies.entry;
+    if(!entry.dependencies.cancelledResearchLookup||this.#activeContinuations.has(id)||this.#resuming.has(id))return;
+    const head=await entry.journal.readHead(id),cursor=head?.continuation;
+    if(cursor?.status!=="cancelled"||cursor.conversation||cursor.phase_feedback)return;
+    const state=await entry.sessions.get(id);
+    if(!state||requiresOperationReconciliation(state))return;
+    const events=await this.events(id),terminal=originalTerminalActions(events);
+    const pending=events.filter(event=>event.payload.type==="action.intent"&&event.payload.continuation_id===cursor.continuation_id&&event.payload.conversation_id===undefined&&!terminal.has(event.event_id));
+    if(pending.length!==1)return;
+    const action=pending[0]!;
+    if(action.payload.type!=="action.intent")return;
+    const decision=events.find(event=>event.event_id===(action.payload.type==="action.intent"?action.payload.decision_event_id:undefined));
+    if(!decision)return;
+    const result=await lookupCancelledResearchAction(entry.dependencies.cancelledResearchLookup,action,decision,signal);
+    if(!result)return;
+    const latest=await entry.journal.readHead(id),current=await entry.sessions.get(id);
+    if(latest?.revision!==head!.revision||current?.revision!==state.revision)throw conflict();
+    await entry.journal.append(creationJournalEventSchema.parse({schema_version:2,task_session_id:id,event_id:`reconcile_${intentDigest(action.event_id).slice(0,40)}`,sequence:latest.event_count,timestamp:this.dependencies.clock.now().toISOString(),document_revision:action.document_revision,stage:action.stage,
+      payload:{type:"action.reconciliation",continuation_id:action.payload.continuation_id,action_event_id:action.event_id,decision_event_id:action.payload.decision_event_id,operation_id:action.payload.operation_id,status:result.status,output:result.output}}),latest.revision);
+  }
   async creationContinue(raw: ipc.TaskSessionCreationContinueRequestV1, signal?:AbortSignal) {
     const ownership=this.dependencies.ownership;
     return ownership?ownership.untilAccepted<ipc.TaskSessionDetailViewV1>(accept=>ownership.withSessionControl(raw.task_session_id,new AbortController().signal,async ownerSignal=>{
@@ -981,6 +1191,9 @@ export class CreationTaskSessionService {
   private async creationContinueOwned(raw: ipc.TaskSessionCreationContinueRequestV1, signal?:AbortSignal, accept?: (detail: ipc.TaskSessionDetailViewV1) => void) {
     const request = ipc.taskSessionCreationContinueRequestSchema.parse(raw);
     signal?.throwIfAborted();
+    await this.reconcileRejectedFeedback(request.task_session_id,signal);
+    await this.reconcileCancelledResearch(request.task_session_id,signal);
+    await this.finishNativeCompletion(request.task_session_id,signal);
     await this.requireCurrentCreationIntent(await this.required(request.task_session_id));
     const events = await this.events(request.task_session_id);
     const previous = events.find(event => event.event_id === `control_${hash(request.operation_id)}`);
@@ -992,7 +1205,7 @@ export class CreationTaskSessionService {
       await this.dependencies.entry.controller.recordIntent({task_session_id:request.task_session_id,operation_id:request.operation_id,text});
     }
     await this.acceptCreationProgress(request.task_session_id,accept);
-    await this.run(request.task_session_id,request.operation_id);
+    if(!await this.resumeConfirmed(request.task_session_id,signal))await this.runExplicitModelRecovery(request.task_session_id,request.operation_id,{event_id:`control_${hash(request.operation_id)}`,type:"control.notice",text},signal);
     return this.publish(request.task_session_id);
   }
   private completionPending(state: CreationStateV2, operation: CreationStateV2["operations"][number]): boolean {
@@ -1054,6 +1267,15 @@ export class CreationTaskSessionService {
       throw error;
     }
   }
+  private async planningFailure(metadata:TaskSessionV1,signal?:AbortSignal):Promise<ipc.TaskSessionDetailViewV1["planning_failure"]> {
+    if(metadata.phase==="planning"||metadata.current_planning_operation_id)return;
+    const id=metadata.agent_session_ids.at(-1);if(!id)return;
+    const result=await this.dependencies.planner.get(id,signal),original=result?.original_generate;
+    if(result?.agent_session_id!==id||result.status!=="failed"||!result.error||!original||original.task_session_id!==metadata.task_session_id)return;
+    const attempt=await this.dependencies.entry.planning.getAttempt(original.idempotency_key);
+    if(!attempt||attempt.task_session_id!==metadata.task_session_id||attempt.metadata_revision!==original.expected_revision||!await this.dependencies.entry.planningOriginCurrent(attempt))return;
+    return {schema_version:1,agent_session_id:id,original_request:original,error:result.error};
+  }
   async get(raw: ipc.TaskSessionGetRequestV1, signal?: AbortSignal): Promise<ipc.TaskSessionDetailViewV1> {
     return this.readDetail(raw, signal, "read");
   }
@@ -1066,12 +1288,78 @@ export class CreationTaskSessionService {
       ? ownership.withSessionControl(id, signal, active => taskId ? ownership.withTaskControl(taskId, active, read) : read(active))
       : read(signal);
   }
+  private async readSessionState(metadata: TaskSessionV1) {
+    const historical = await this.dependencies.entry.sessions.store.getHistorical?.(metadata.task_session_id);
+    const state = historical ? undefined : await this.dependencies.entry.sessions.get(metadata.task_session_id);
+    if (state && (state.session.task_session_id !== metadata.task_session_id || state.session.scope !== metadata.output_policy || state.session.project_id !== metadata.project_id)) throw Error("task_session_original_scope_mismatch");
+    return { historical, state };
+  }
+  private async readRunSummary(metadata: TaskSessionV1, index: number): Promise<ipc.TaskSessionRunSummaryV1> {
+    const task_id = metadata.run_task_ids[index]!;
+    const run = await this.dependencies.entry.dependencies.tasks.loadRun(task_id);
+    if (run && (run.task_id !== task_id || run.origin?.kind === "creation" && run.origin.task_session_id !== metadata.task_session_id)) throw Error("task_session_original_run_mismatch");
+    const activity = metadata.manual_draft?.kind === "batch" ? this.#batchActivities.get(task_id) : undefined;
+    const rawSummary = !run && !activity && metadata.manual_draft?.kind === "batch" ? await this.dependencies.batches?.load(task_id) : undefined;
+    const summary = rawSummary ? batchCreateOutputSchema.parse(rawSummary) : undefined;
+    if (summary && summary.batch_id !== task_id) throw Error("task_session_original_batch_mismatch");
+    const batchStatus = activity ? activity.phase === "cancelling" ? "running" as const : activity.phase : summary ? summary.counts.cancelled + summary.counts.not_started > 0 ? "cancelled" as const : "completed" as const : undefined;
+    return {
+      task_id,
+      ordinal: index + 1,
+      selected: index === metadata.run_task_ids.length - 1,
+      status: run?.status === "interrupted" ? "failed" : run?.status === "pending" ? "queued" : run?.status ?? batchStatus ?? "queued",
+      artifact_available: run?.status === "completed",
+      updated_at: metadata.updated_at,
+    };
+  }
+  private async showCurrentPlan(metadata: TaskSessionV1, state: CreationStateV2 | undefined, activeIntent: Awaited<ReturnType<typeof currentCreationIntent>>): Promise<boolean> {
+    if (!metadata.current_agent_session_id) return false;
+    // Journal revisions count events, including the current intent activation.
+    const currentIntentPlan = (revision: number | null | undefined) => !activeIntent || (revision ?? 0) > activeIntent.activation.sequence;
+    const bound = await this.dependencies.entry.planning.getBinding(metadata.current_agent_session_id);
+    if (bound !== undefined && bound.attempt.task_session_id === metadata.task_session_id && currentIntentPlan(bound.attempt.journal_revision) && await this.dependencies.entry.planningOriginCurrent(bound.attempt)) return true;
+    for (const op of state?.operations ?? []) {
+      const admission = await this.dependencies.entry.admissions.get(op.id);
+      if (admission?.task_session_id === metadata.task_session_id && admission.source.kind === "approved_plan" && admission.source.bundle.agent_session_id === metadata.current_agent_session_id && currentIntentPlan(bound?.attempt.journal_revision ?? admission.intent_journal_revision)) return true;
+    }
+    return false;
+  }
+  private async readSummary(metadata: TaskSessionV1, signal?: AbortSignal): Promise<ipc.TaskSessionSummaryViewV1> {
+    signal?.throwIfAborted();
+    const { state } = await this.readSessionState(metadata);
+    const latestRun = metadata.run_task_ids.length ? await this.readRunSummary(metadata, metadata.run_task_ids.length - 1) : undefined;
+    const active = this.#activeContinuations.has(metadata.task_session_id)||this.#resuming.has(metadata.task_session_id);
+    const initialPhase = projectTaskSessionPhase(metadata, state, latestRun, active, false);
+    // Only a dormant approval row depends on fresh original plan authority.
+    const showPlan = metadata.phase === "awaiting_approval" && initialPhase.phase !== "running"
+      ? await this.showCurrentPlan(metadata, state, await currentCreationIntent(this.dependencies.entry, metadata.task_session_id)) : false;
+    const { phase, terminalOutcome } = projectTaskSessionPhase(metadata, state, latestRun, this.#activeContinuations.has(metadata.task_session_id)||this.#resuming.has(metadata.task_session_id), showPlan);
+    signal?.throwIfAborted();
+    return ipc.taskSessionSummaryViewSchema.parse({
+      schema_version: 1,
+      task_session_id: metadata.task_session_id,
+      kind: metadata.kind,
+      phase,
+      revision: metadata.revision,
+      created_at: metadata.created_at,
+      updated_at: metadata.updated_at,
+      display_title: metadata.display_title,
+      output_policy: metadata.output_policy,
+      ...(metadata.project_id ? { project_id: metadata.project_id } : {}),
+      ...(terminalOutcome ?? metadata.last_outcome ? { last_outcome: terminalOutcome ?? metadata.last_outcome } : {}),
+      run_count: metadata.run_task_ids.length,
+      // A completed run alone cannot prove downloadable media. Detail keeps the
+      // full authenticated publication/preview path; the sidebar omits the hint.
+      ...(latestRun && latestRun.status !== "completed" ? { latest_run: latestRun } : {}),
+    });
+  }
   private async readDetail(raw: ipc.TaskSessionGetRequestV1, signal: AbortSignal | undefined, mode: "read" | "publish" | "snapshot"): Promise<ipc.TaskSessionDetailViewV1> {
     const request = ipc.taskSessionGetRequestSchema.parse(raw);
     signal?.throwIfAborted();
     let metadata = await this.required(request.task_session_id);
-    const historical=await this.dependencies.entry.sessions.store.getHistorical?.(request.task_session_id);
-    let state = historical?undefined:await this.dependencies.entry.sessions.get(request.task_session_id);
+    const originalState = await this.readSessionState(metadata);
+    const historical = originalState.historical;
+    let state = originalState.state;
     const reconciled = !historical && mode !== "snapshot" && await this.reconcileCompleted(metadata, state, signal);
     if (reconciled) {
       metadata = await this.required(request.task_session_id);
@@ -1099,7 +1387,16 @@ export class CreationTaskSessionService {
     }
     // A terminal status remains readable when a prior live-only phase preview
     // cannot be offered. Explicit preview requests above still authenticate it.
-    const unavailableQuality=unavailablePhase&&state?.current_quality?.output.task_id===phaseProof?.task_id;
+    let unavailableQuality=false;
+    const qualityTask=state?.current_quality?.output.task_id;
+    if(state&&qualityTask){
+      const qualityRun=qualityTask===phaseProof?.task_id?phaseRun:await this.dependencies.entry.dependencies.tasks.loadRun(qualityTask);
+      if(qualityRun&&["failed","cancelled","interrupted"].includes(qualityRun.status)){
+        const admission=await this.dependencies.entry.originalAdmission(qualityTask);
+        if(!admission||admission.task_id!==qualityTask||admission.task_session_id!==request.task_session_id||admission.scope!==state.session.scope||admission.project_id!==state.session.project_id||admission.document.id!==state.document.id||qualityRun.task_id!==qualityTask||qualityRun.origin?.kind!=="creation"||qualityRun.origin.task_session_id!==request.task_session_id||qualityRun.origin.operation_id!==admission.operation_id)throw Error("creation_quality_original_owner_mismatch");
+        unavailableQuality=true;
+      }
+    }
     const quality=this.dependencies.entry.dependencies.quality,assessments=this.dependencies.entry.dependencies.assessments;
     const verifiedQuality=state?.current_quality&&!unavailableQuality&&quality?await this.readCurrentOutput(request.task_session_id,state.current_quality.output.task_id,signal??new AbortController().signal,active=>quality.current(request.task_session_id,active)):undefined;
     const phasePreview=state?.production_phase?.preview;
@@ -1111,35 +1408,12 @@ export class CreationTaskSessionService {
       limit: request.conversation_page_size ?? 50,
     });
     const conversation = conversationPage.items;
-    let showPlan = false;
-    if (metadata.current_agent_session_id) {
-      const bound = await this.dependencies.entry.planning.getBinding(metadata.current_agent_session_id);
-      showPlan = bound !== undefined && (await this.dependencies.entry.planningOriginCurrent(bound.attempt));
-      if (!showPlan) for (const op of state?.operations ?? []) {
-        const admission = await this.dependencies.entry.admissions.get(op.id);
-        if (admission?.source.kind === "approved_plan" && admission.source.bundle.agent_session_id === metadata.current_agent_session_id) {
-          showPlan = true;
-          break;
-        }
-      }
-    }
+    const activeIntent=await currentCreationIntent(this.dependencies.entry,request.task_session_id);
+    const showPlan = await this.showCurrentPlan(metadata, state, activeIntent);
     const plan = showPlan && metadata.current_agent_session_id ? (await this.dependencies.planner.get(metadata.current_agent_session_id, signal))?.plan : undefined;
-    const runs = await Promise.all(metadata.run_task_ids.map(async (task_id, index) => {
-      const run = await this.dependencies.entry.dependencies.tasks.loadRun(task_id);
-      const activity = metadata.manual_draft?.kind === "batch" ? this.#batchActivities.get(task_id) : undefined;
-      const rawSummary = !run && !activity && metadata.manual_draft?.kind === "batch" ? await this.dependencies.batches?.load(task_id) : undefined;
-      const summary = rawSummary ? batchCreateOutputSchema.parse(rawSummary) : undefined;
-      if (summary && summary.batch_id !== task_id) throw Error("task_session_original_batch_mismatch");
-      const batchStatus = activity ? activity.phase === "cancelling" ? "running" as const : activity.phase : summary ? summary.counts.cancelled + summary.counts.not_started > 0 ? "cancelled" as const : "completed" as const : undefined;
-      return {
-        task_id,
-        ordinal: index + 1,
-        selected: index === metadata.run_task_ids.length - 1,
-        status: run?.status === "interrupted" ? "failed" as const : run?.status === "pending" ? "queued" as const : run?.status ?? batchStatus ?? "queued" as const,
-        artifact_available: run?.status === "completed",
-        updated_at: metadata.updated_at
-      };
-    }));
+    const pendingPlanning=!historical&&metadata.phase==="planning"&&metadata.current_planning_operation_id?await this.dependencies.entry.planning.getAttempt(metadata.current_planning_operation_id):undefined;
+    const planning_failure=!historical&&!plan?await this.planningFailure(metadata,signal):undefined;
+    const runs = await Promise.all(metadata.run_task_ids.map((_task_id, index) => this.readRunSummary(metadata, index)));
     const {
       creation_intent_activation: _activation,
       agent_session_ids: _agents,
@@ -1148,12 +1422,8 @@ export class CreationTaskSessionService {
       run_task_ids: _runs,
       ...display
     } = metadata;
-    const batchRun = metadata.manual_draft?.kind === "batch" ? runs.at(-1) : undefined;
-    const active = batchRun?.status === "running" || state?.operations.some(op => ["prepared", "dispatched", "running", "unknown"].includes(op.status));
-    const terminal = state?.operations.at(-1)?.status;
-    const terminalOutcome = terminal === "succeeded" ? "completed" : terminal === "failed" || terminal === "cancelled" ? terminal : undefined;
-    const phase = active ? "running" : metadata.phase === "planning" || metadata.phase === "awaiting_approval" && showPlan ? metadata.phase : state?.session.phase === "completed" || terminalOutcome !== undefined || batchRun && ["completed", "cancelled", "failed"].includes(batchRun.status) ? "idle" : metadata.kind === "agent" ? "conversing" : "draft";
-    const activeIntent=await currentCreationIntent(this.dependencies.entry,request.task_session_id),initialization=await this.dependencies.entry.initializations.get(request.task_session_id);
+    const { phase, terminalOutcome } = projectTaskSessionPhase(metadata, state, runs.at(-1), this.#activeContinuations.has(request.task_session_id)||this.#resuming.has(request.task_session_id), showPlan);
+    const initialization=await this.dependencies.entry.initializations.get(request.task_session_id);
     const originalBudget=state?.parent_allowance ?? activeIntent?.grant.budget ?? initialization?.budget ?? (state?.operations.at(-1) ? (await this.dependencies.entry.admissions.get(state.operations.at(-1)!.id))?.budget : undefined);
     let originalCapabilities=activeIntent?.grant.creation_authorization.capabilities??initialization?.creation_authorization?.capabilities;
     let originalAnalysis=(activeIntent?.grant??initialization)?.analysis_scope;
@@ -1168,9 +1438,12 @@ export class CreationTaskSessionService {
       }
     }
     const analysisAuthority=activeIntent?.grant??initialization;
-    const creation_intent_required=Boolean(analysisAuthority&&intentDigest(metadata.agent_composition??null)!==intentDigest(analysisAuthority.agent_composition??null));
-    const intentHead=creation_intent_required?await this.dependencies.entry.journal.readHead(request.task_session_id):undefined;
-    const creation_intent_blocked=creation_intent_required&&state&&(requiresOperationReconciliation(state)||requiresContinuationReconciliation(intentHead?.continuation,events))?"reconciliation_required" as const:undefined;
+    const intentHead=await this.dependencies.entry.journal.readHead(request.task_session_id);
+    const cancelledIntent=events.some(event=>event.payload.type==="control.notice"&&event.payload.text==="The user cancelled future progression."&&event.sequence>(activeIntent?.activation.sequence??-1));
+    const creation_intent_required=Boolean(cancelledIntent||analysisAuthority&&intentDigest(metadata.agent_composition??null)!==intentDigest(analysisAuthority.agent_composition??null));
+    const needsIntentReconciliation=creation_intent_required&&state&&(requiresOperationReconciliation(state)||requiresContinuationReconciliation(intentHead?.continuation,events));
+    const unadmittedPipeline=needsIntentReconciliation&&!historical&&!this.#activeContinuations.has(request.task_session_id)&&!this.#resuming.has(request.task_session_id)&&!this.#planningRuns.has(request.task_session_id)?await cancelledUnadmittedPipeline(this.dependencies.entry,request.task_session_id):undefined;
+    const creation_intent_blocked=needsIntentReconciliation&&!unadmittedPipeline?"reconciliation_required" as const:undefined;
     const originalSelection=analysisAuthority?.resource_selection_intent;
     const expectedStyleBindings=originalSelection?creationStyleBindingsFromIntent(originalSelection):[];
     let initializationReady=expectedStyleBindings.length===0;
@@ -1187,8 +1460,13 @@ export class CreationTaskSessionService {
     const styleObservation=originalSelection?.choices.find(choice=>choice.request.kind==="exact"?choice.request.ref.kind==="style":choice.request.resource_kind==="style")?.observation;
     const styleRef=styleObservation?.selection?.ref??originalSelection?.rendering_fallback;
     const styleProvenance=styleRef&&state?.document.resource_bindings.some(binding=>canonicalJson(binding.ref)===canonicalJson(styleRef))?{ref:styleRef,source:styleObservation?.selection?(styleObservation.selection.from.kind==="exact"?"explicit" as const:"default" as const):"product_fallback" as const,automatic_context_suppressed:styleObservation?.automatic_context_suppressed??false}:undefined;
+    const modelRecovery=!historical?await this.unknownModelRecoveryStatus(request.task_session_id):undefined;
+    const confirmedResume=!historical?await this.confirmedResume(request.task_session_id,signal):undefined;
     const detail = ipc.taskSessionDetailViewSchema.parse({
       ...display,
+      ...(confirmedResume?{creation_resume_available:true}:{}),
+      ...(modelRecovery?.stopped?{creation_model_unknown_stopped:true}:{}),
+      ...(modelRecovery?.retry_available?{creation_model_retry_available:true}:{}),
       creation_readiness,
       creation_intent_required,
       ...(creation_intent_blocked?{creation_intent_blocked}:{}),
@@ -1213,6 +1491,8 @@ export class CreationTaskSessionService {
         conversation_next_cursor: conversationPage.next_cursor
       } : {}),
       runs,
+      ...(phase==="planning"&&pendingPlanning?{planning_request:{schema_version:1,task_session_id:pendingPlanning.task_session_id,expected_revision:pendingPlanning.metadata_revision,idempotency_key:pendingPlanning.operation_id},planning_status:this.#planningRuns.get(request.task_session_id)?.operation_id===pendingPlanning.operation_id?"running":"recovery_required"}:{}),
+      ...(planning_failure?{planning_failure}:{}),
       ...(plan ? {
         plan
       } : {}),
@@ -1220,7 +1500,7 @@ export class CreationTaskSessionService {
       ...(state ? {
         creation_document: state.document,
         ...(this.dependencies.entry.dependencies.seriesAssessments?{creation_series_assessment:await this.dependencies.entry.dependencies.seriesAssessments.current(request.task_session_id,signal??new AbortController().signal)}:{}),
-        ...(!unavailableQuality&&assessments?{creation_assessment:await this.readCurrentOutput(request.task_session_id,state.current_quality?.output.task_id,signal??new AbortController().signal,active=>assessments.current(request.task_session_id,active))}:{}),
+        ...(state.current_quality&&!unavailableQuality&&assessments?{creation_assessment:await this.readCurrentOutput(request.task_session_id,state.current_quality?.output.task_id,signal??new AbortController().signal,active=>assessments.current(request.task_session_id,active))}:{}),
         ...(this.dependencies.entry.dependencies.productionView?{creation_production:await this.dependencies.entry.dependencies.productionView.read(request.task_session_id,signal??new AbortController().signal)}:{}),
         creation: projectCreationCurrentWork(state, {
           ...(verifiedQuality?{verified_quality:verifiedQuality}:{}),
@@ -1251,7 +1531,7 @@ export class CreationTaskSessionService {
     const limit = request.page_size ?? 50;
     const items: ipc.TaskSessionSummaryViewV1[] = [];
     let cursor = request.cursor;
-    // Page metadata by stable scope/search keys, then filter the same current projection as get().
+    // Page stable scope/search keys, then filter the shared current phase projection.
     do {
       signal?.throwIfAborted();
       const page = await this.dependencies.metadata.list({
@@ -1270,32 +1550,9 @@ export class CreationTaskSessionService {
         } : {})
       });
       for (const metadata of page.items) {
-        const detail = await this.get({
-          schema_version: 1,
-          task_session_id: metadata.task_session_id
-        }, signal);
-        if (request.phase !== undefined && detail.phase !== request.phase) continue;
-        items.push(ipc.taskSessionSummaryViewSchema.parse({
-          schema_version: 1,
-          task_session_id: detail.task_session_id,
-          kind: detail.kind,
-          phase: detail.phase,
-          revision: detail.revision,
-          created_at: detail.created_at,
-          updated_at: detail.updated_at,
-          display_title: detail.display_title,
-          output_policy: detail.output_policy,
-          ...(detail.project_id ? {
-            project_id: detail.project_id
-          } : {}),
-          ...(detail.last_outcome ? {
-            last_outcome: detail.last_outcome
-          } : {}),
-          run_count: detail.runs.length,
-          ...(detail.runs.at(-1) ? {
-            latest_run: detail.runs.at(-1)
-          } : {})
-        }));
+        const summary = await this.readSummary(metadata, signal);
+        if (request.phase !== undefined && summary.phase !== request.phase) continue;
+        items.push(summary);
         if (items.length > limit) return {
           schema_version: 1,
           items: items.slice(0, limit),
@@ -1351,6 +1608,7 @@ export class CreationTaskSessionService {
             if(admission?.task_id!==taskId)continue;
             const recovered=await entry.controller.recover(current.task_session_id,op.id,entry.recoveryAdmission());
             if(admission.source.kind!=="stage"||!["succeeded","failed"].includes(recovered.status))continue;
+            await this.finishNativeCompletion(current.task_session_id);
             const latest=await entry.sessions.get(current.task_session_id),cursor=(await entry.journal.readHead(current.task_session_id))?.continuation;
             if(latest?.session.phase!=="working"||latest.session.pending_review||cursor?.status!=="active"||cursor.continuation_id!==admission.source.continuation_id||cursor.active_action?.operation_id!==op.id)continue;
             const source=admission.source;let actionSequence=-1,controlSequence=-1;

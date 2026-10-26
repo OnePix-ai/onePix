@@ -245,3 +245,32 @@ describe("task session desktop contracts", () => {
     })).toThrow(/revision/i);
   });
 });
+
+it("accepts only sanitized planning failures belonging to the exact task and attempt history",()=>{
+ const original={schema_version:1 as const,task_session_id:taskSessionId,expected_revision:1,idempotency_key:`task_session_operation_${"b".repeat(26)}`};
+ const failure={schema_version:1 as const,agent_session_id:`agt_${"c".repeat(32)}`,original_request:original,error:{code:"internal_error" as const,retryable:true,diagnostic:{schema_version:1 as const,stage:"context_assembly" as const,reason:"unexpected_internal_failure" as const}}};
+ const detail={schema_version:1,task_session_id:taskSessionId,agent_attempt_ids:[failure.agent_session_id],conversation:[],created_at:"2026-09-02T00:00:00.000Z",updated_at:"2026-09-02T00:00:00.000Z",display_title:"Film",kind:"agent",output_policy:"global",phase:"conversing",revision:2,runs:[],planning_failure:failure};
+ expect(taskSessionDetailViewSchema.parse(detail).planning_failure).toEqual(failure);
+ expect(taskSessionDetailViewSchema.safeParse({...detail,planning_failure:{...failure,original_request:{...original,task_session_id:`task_session_${"d".repeat(26)}`}}}).success).toBe(false);
+ expect(taskSessionDetailViewSchema.safeParse({...detail,agent_attempt_ids:[]}).success).toBe(false);
+ expect(taskSessionDetailViewSchema.safeParse({...detail,planning_failure:{...failure,error:{...failure.error,raw_detail:"secret"}}}).success).toBe(false);
+});
+
+it("binds a pending planning claim to its exact task and planning phase without host authority",()=>{
+ const request={schema_version:1,task_session_id:taskSessionId,expected_revision:2,idempotency_key:`task_session_operation_${"b".repeat(26)}`};
+ const detail={schema_version:1,task_session_id:taskSessionId,agent_attempt_ids:[],conversation:[],created_at:"2026-09-02T00:00:00.000Z",updated_at:"2026-09-02T00:00:00.000Z",display_title:"Planning",kind:"agent",output_policy:"global",phase:"planning",revision:3,runs:[],planning_request:request};
+ expect(taskSessionDetailViewSchema.parse(detail).planning_request).toEqual(request);
+ expect(taskSessionDetailViewSchema.safeParse({...detail,phase:"conversing"}).success).toBe(false);
+ expect(taskSessionDetailViewSchema.safeParse({...detail,planning_request:{...request,task_session_id:`task_session_${"d".repeat(26)}`}}).success).toBe(false);
+ expect(taskSessionDetailViewSchema.safeParse({...detail,planning_request:{...request,owner_token:"foreign"}}).success).toBe(false);
+});
+
+
+it.each(["running","recovery_required"] as const)("binds finite planning status %s to its original pending request",status=>{
+ const base={schema_version:1,task_session_id:taskSessionId,kind:"agent",phase:"planning",revision:3,display_title:"Film",output_policy:"global",created_at:"2026-10-26T00:00:00Z",updated_at:"2026-10-26T00:00:00Z",agent_attempt_ids:[],conversation:[],runs:[]};
+ const request={schema_version:1,task_session_id:taskSessionId,expected_revision:2,idempotency_key:`task_session_operation_${"p".repeat(26)}`};
+ expect(taskSessionDetailViewSchema.parse({...base,planning_request:request,planning_status:status}).planning_status).toBe(status);
+ expect(taskSessionDetailViewSchema.safeParse({...base,planning_status:status}).success).toBe(false);
+ expect(taskSessionDetailViewSchema.safeParse({...base,phase:"conversing",planning_request:request,planning_status:status}).success).toBe(false);
+ expect(taskSessionDetailViewSchema.safeParse({...base,planning_request:{...request,task_session_id:`task_session_${"b".repeat(26)}`},planning_status:status}).success).toBe(false);
+});

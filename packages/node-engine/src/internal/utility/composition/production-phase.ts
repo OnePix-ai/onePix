@@ -112,6 +112,7 @@ export class DesktopProductionPhaseService implements ProductionPhasePort {
 
    for(const [index,shot] of draft.shots.entries()){
     if(input.shots[index]!.narration)shot.narration=input.shots[index]!.narration;
+    if(input.shots[index]!.visual_intent)shot.intent=input.shots[index]!.visual_intent!;
     const placeholder=!input.shots[index]!.source,artifact=draft.artifacts.find(artifact=>artifact.id===shot.selected_visual?.id&&artifact.revision===shot.selected_visual.revision)!;
     if(placeholder&&artifact.kind==="image"){artifact.placeholder={schema_version:1,kind:"storyboard",phase_id};}
 

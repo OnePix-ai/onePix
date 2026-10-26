@@ -1,3 +1,4 @@
+import {retainedSpeechConfiguration} from "../tts/speech-configuration.js";
 import {
   providerSnapshotIdSchema,
   type ModelDescriptor,
@@ -291,7 +292,9 @@ export function createTokenPlanRegistration(
     const profileCapabilities = new Set(profile.models.flatMap(
       ({ capabilities }) => capabilities,
     ));
+    const speech_configurations=Object.fromEntries(profile.models.filter(model=>input.speech!==undefined&&model.verified&&model.capabilities.includes("speech")).map(model=>[model.model_id,retainedSpeechConfiguration(profile,model,directTtsProtocolBindingForProfile(profile))]));
     const registration = {
+      speech_configurations,
       connection,
       createText(modelValue: ModelDescriptor, context: ProviderAdapterContext) {
         const model = assertOperationalContext(

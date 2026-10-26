@@ -642,3 +642,11 @@ test("pins the exact batch default template into the approved normalized input",
  const result=await normalizer().normalize(candidateWith({kind:"batch",input:batch.draft}),validationFor("standard",["batch"]));
  expect(result.execution_request).toMatchObject({kind:"batch",input:{configuration:{template:defaultTemplate}}});
 });
+
+ test("inherits authenticated stable-shot visual conditions before a formal bundle can be sealed without changing fixed narration",async()=>{
+  const visual="蓝色小风车立于春日草地，定格卡通质感，叶片缓转，镜头推进。",validation=validationFor("standard");
+  validation.request.constraints.creation_work={schema_version:1,id:"work_visual",revision:2,output:{schema_version:1,width:720,height:1280,fps:{numerator:30,denominator:1},duration_frames:150,duration_tolerance_frames:0},shots:[{id:"windmill",duration_frames:150,locked:{visual:false,duration:true,caption:true},continuity_locked:false,visual_intent:visual,visual_requirement:{motion:"required",description:visual}}]};
+  const result=await normalizer().normalize(candidateWith({kind:"standard",input:{schema_version:2,mode:"fixed",text:"风车轻轻转。",text_selection:selection,visual:selection,speech:{mode:"direct",selection,voice_id:"longanhuan_v3.6"},authoring:{schema_version:1,narration:true,visual_kind:"video",shots:[{id:"windmill",visual_kind:"video",duration_frames:150}]}}}),validation);
+  const execution=parseAgentExecutionRequest(result.execution_request);
+  expect(execution).toMatchObject({kind:"standard",input:{text:"风车轻轻转。",authoring:{shots:[{id:"windmill",visual_intent:visual,visual_requirement:{motion:"required",description:visual}}]}}});
+ });

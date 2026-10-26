@@ -42,6 +42,7 @@ class NetworkProbe implements TextGenerationPort {
 }
 
 const turn: PlanningResearchTurnV1 = {
+  required_artifact_kinds: [],
   allowed_commands: [{ id: "web.search", version: "1.0.0" }],
   artifacts: [],
   goal: "Research a current fact for a video.",

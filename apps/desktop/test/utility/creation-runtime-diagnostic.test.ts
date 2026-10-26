@@ -1,0 +1,39 @@
+import {expect,it} from "vitest";
+import {z} from "zod";
+import {creationRuntimeFailureDiagnostic} from "../../../../packages/node-engine/src/internal/utility/task-session/creation-runtime-diagnostic.js";
+const id=`task_session_${"a".repeat(26)}`;
+it("records only finite known runtime guards and never an arbitrary error message or name",()=>{
+ expect(creationRuntimeFailureDiagnostic(Error("creation_model_unavailable"),id,"model_lease")).toMatchObject({task_session_id:id,stage:"model_lease",kind:"guard",guard:"creation_model_unavailable"});
+ const error=Object.assign(Error("Bearer synthetic-private-prompt"),{name:"private-model-name"});const record=creationRuntimeFailureDiagnostic(error,id,"run");
+ expect(record).toMatchObject({kind:"unexpected",error_type:"Other"});expect(JSON.stringify(record)).not.toMatch(/synthetic|private|Bearer/);
+});
+it("keeps bounded schema-owned runtime validation paths without values, messages or arbitrary keys",()=>{
+ const error=new z.ZodError([{code:"invalid_type",expected:"string",path:["provider_snapshot","profiles",0,"synthetic-secret-key"],message:"synthetic-secret-value"}]);
+ const record=creationRuntimeFailureDiagnostic(error,id,"model_pin");expect(record).toMatchObject({kind:"validation",issues:[{code:"invalid_type",path:["provider_snapshot","profiles",0,"field"]}]});expect(JSON.stringify(record)).not.toContain("synthetic");
+});
+it.each([false,true])("observes an original runner failure without changing the outcome when the observer throws=%s",async throws=>{
+ const {CreationRunner}=await import("@onepix/agent-execution");const original=Error("original runner failure");let observed:unknown;
+ const runner=new CreationRunner({journal:{readHead:async()=>{throw original;}},recordFailure:(error:unknown)=>{observed=error;if(throws)throw Error("diagnostic unavailable");}} as unknown as ConstructorParameters<typeof CreationRunner>[0]);
+ await expect(runner.run({task_session_id:id,continuation_id:"original",model_call_limit:1,tool_call_limit:1,signal:new AbortController().signal})).resolves.toEqual({status:"blocked",reason:original.message});expect(observed).toBe(original);
+});
+it("records the actual factory open failure stage without changing the rejected original",async()=>{
+ const {DesktopCreationRunnerFactory}=await import("../../src/utility/task-session/creation-runner-factory.js");const original=Error("private owner failure");const records:unknown[]=[];
+ const factory=new DesktopCreationRunnerFactory({entry:{dependencies:{metadata:{get:async()=>{throw original;}}}},recordFailure:(record:unknown)=>records.push(record)} as unknown as ConstructorParameters<typeof DesktopCreationRunnerFactory>[0]);
+ await expect(factory.open({session:{task_session_id:id}} as Parameters<typeof factory.open>[0],new AbortController().signal,{continuation_id:"original",model_call_limit:1,tool_call_limit:1})).rejects.toBe(original);
+ expect(records).toMatchObject([{task_session_id:id,stage:"ownership",kind:"unexpected",error_type:"Error"}]);expect(JSON.stringify(records)).not.toContain("private owner failure");
+});
+it("does not let an arbitrary runtime error getter escape classification",()=>{
+ const error=Error();Object.defineProperty(error,"message",{get(){throw Error("private getter failure");}});expect(creationRuntimeFailureDiagnostic(error,id,"run")).toMatchObject({kind:"unexpected",error_type:"Other"});
+});
+it("does not classify or read error getters when the factory has no diagnostic observer",async()=>{
+ const {DesktopCreationRunnerFactory}=await import("../../src/utility/task-session/creation-runner-factory.js");let reads=0;const error=Error();Object.defineProperty(error,"message",{get(){reads++;throw Error("private getter failure");}});
+ const factory=new DesktopCreationRunnerFactory({entry:{dependencies:{metadata:{get:async()=>{throw error;}}}}} as unknown as ConstructorParameters<typeof DesktopCreationRunnerFactory>[0]);
+ await expect(factory.open({session:{task_session_id:id}} as Parameters<typeof factory.open>[0],new AbortController().signal,{continuation_id:"original",model_call_limit:1,tool_call_limit:1})).rejects.toBe(error);expect(reads).toBe(0);
+});
+it("reports only finite summary output termination categories without raw provider data",async()=>{
+ const {ProviderOperationError}=await import("@onepix/model-ports");
+ for(const [detail,category]of [["provider_output_incomplete","output_limit"],["provider_output_rejected","output_rejected"],["provider_json_content_invalid","invalid_json"],["Bearer synthetic-private-prompt","invalid_output"]]as const){
+  const error=new ProviderOperationError({adapter:{id:"provider",version:"1.0.0"},code:"OUTPUT_INVALID",phase:"decode",provider_id:"fixture",correlation_id:`correlation_${"a".repeat(26)}`,retryable:false,detail});
+  const record=creationRuntimeFailureDiagnostic(error,id,"compaction");expect(record).toMatchObject({stage:"compaction",kind:"provider",code:"OUTPUT_INVALID",category});expect(JSON.stringify(record)).not.toMatch(/Bearer|synthetic|private-prompt/);
+ }
+});

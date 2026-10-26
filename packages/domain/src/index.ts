@@ -287,7 +287,7 @@ export {creationAnalysisScopeSchema,type CreationAnalysisScopeV1} from "./creati
 export {assetAnalysisPipelineStages} from "./pipeline.js";
 export {creationQualityReportSchema,creationQualityFindingSchema,creationQualityCoverageSchema,creationQualityIntervalSchema,creationQualityTargetSchema,creationQualityRemedySchema,type CreationQualityReportV2,type CreationQualityFindingV2,type CreationQualityTargetV2,type CreationQualityRemedyV2} from "./creation-quality.js";
 
-export {creationShotNarrationSchema,lockedNarrationShotIds} from "./creation.js";
+export {creationShotNarrationSchema,lockedNarrationShotIds,creationVisibleTitle} from "./creation.js";
 
 export {NativeRootAcquisitionUnavailable} from "./native-file-identity.js";
 

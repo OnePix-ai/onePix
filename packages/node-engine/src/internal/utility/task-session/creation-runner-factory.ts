@@ -1,3 +1,5 @@
+import {creationRuntimeFailureDiagnostic,type CreationRuntimeFailureDiagnostic,type CreationRuntimeFailureStage} from "./creation-runtime-diagnostic.js";
+import {lookupCancelledResearchAction} from "./cancelled-research-recovery.js";
 import {resourceManagementMutationSlot} from "../resources/creator-mutation-admission.js";
 import { creationManagementEvidence, creationManagementOperation, hasCreationManagementIntent, type CreationManagementEvidence } from "../resources/resource-management-intent.js";
 import { DesktopAgentPlanningTemplateUnavailable } from "../agent/planning-defaults.js";
@@ -5,6 +7,7 @@ import { creationExecutionInputsSchema } from "@onepix/agent-contracts";
 import {DesktopMemoryEvidence} from "../resources/memory-evidence.js";
 import {CreationConversationReader,projectCreationConversationEvent} from "./creation-conversation.js";
 import {creationSourceViews} from "./creation-source-views.js";
+import {creationDurableActionEvidence} from "./creation-durable-action-evidence.js";
 import { assertSkillTrialCaseInput, type TrialCommandInputValidator } from "../resources/skill-trial-bindings.js";
 import { currentCreationIntent, intentDigest } from "./creation-intent.js";
 import { FileCreationIntentStore, FileSkillEvaluationTrialStore } from "@onepix/persistence";
@@ -49,6 +52,7 @@ export interface CreationResourceExecutionBinding {
 const executionDataSchema=z.object({task:agentTaskSchema,approval:agentApprovalGrantSchema,autonomy:agentAutonomyPolicySchema,request:agentCommandRequestSchema}).strict();
 const freezeCopy=<T>(value:T):T=>{const copy=structuredClone(value);const freeze=(node:unknown):void=>{if(node&&typeof node==="object"){Object.values(node).forEach(freeze);Object.freeze(node);}};freeze(copy);return copy;};
 export interface DesktopCreationRunnerFactoryDependencies {
+  recordFailure?(record:CreationRuntimeFailureDiagnostic):void;
   entry: DesktopCreationEntry;
   authoringRecipes?(signal:AbortSignal):Promise<import("@onepix/agent-contracts").CreationAuthoringRecipeV1[]>;
   standardTemplate?():Promise<import("@onepix/domain").TemplateBundleRef>;
@@ -72,7 +76,16 @@ export class DesktopCreationRunnerFactory {
   constructor(dependencies: DesktopCreationRunnerFactoryDependencies) {
     this.dependencies = dependencies;
   }
+  private recordFailure(error:unknown,id:string,stage:CreationRuntimeFailureStage){
+    if(!this.dependencies.recordFailure)return;
+    try{const record=creationRuntimeFailureDiagnostic(error,id,stage);if(record)this.dependencies.recordFailure?.(record);}catch{/* Observation only. */}
+  }
   async open(state: CreationStateV2, signal: AbortSignal, originalRun: Readonly<Pick<CreationRunInput,"continuation_id"|"model_call_limit"|"tool_call_limit">>) {
+    let stage:CreationRuntimeFailureStage="ownership";
+    try{return await this.openOwned(state,signal,originalRun,value=>{stage=value;});}
+    catch(error){this.recordFailure(error,state.session.task_session_id,stage);throw error;}
+  }
+  private async openOwned(state: CreationStateV2, signal: AbortSignal, originalRun: Readonly<Pick<CreationRunInput,"continuation_id"|"model_call_limit"|"tool_call_limit">>,mark:(stage:CreationRuntimeFailureStage)=>void) {
     const requested=z.object({continuation_id:z.string().min(1).max(128).regex(/^[a-zA-Z0-9][a-zA-Z0-9._:-]*$/u),model_call_limit:z.number().int().safe().min(1).nullable(),tool_call_limit:z.number().int().safe().min(0).nullable()}).strict().parse(originalRun);
     signal.throwIfAborted();
     const {
@@ -97,6 +110,7 @@ export class DesktopCreationRunnerFactory {
     if (!metadata || !ownership) throw Error("creation_initialization_required");
     requireResolvedCreationSelections(metadata);
     const original = ownership;
+    const originalComposition="agent_composition" in original?original.agent_composition:source==="admission"?metadata.agent_composition:undefined;
     const originalBytes = canonicalCreationValue(original);
     const verifyOwner = async (current: CreationStateV2) => {
       const latest = await entry.dependencies.metadata.get(id);
@@ -126,15 +140,17 @@ export class DesktopCreationRunnerFactory {
     let lease:CreationModelLease|undefined;
     let executionOpen=true;
     try {
+      mark("model_pin");
       const pinned=await pins.get(binding);
       signal.throwIfAborted();
+      mark("model_lease");
       if(pinned) lease=await this.dependencies.runtime.restoreCreation(pinned.model);
       else {
         let previouslyUsed=false;
         await entry.journal.visit(id,event=>{const p=event.payload;if("continuation_id" in p&&p.continuation_id===requested.continuation_id&&(p.type.startsWith("model.")||p.type.startsWith("context.compaction.")||p.type==="action.intent"||p.type==="auxiliary.model.reserve"))previouslyUsed=true;});
         signal.throwIfAborted();
         if(previouslyUsed)throw Error("creation_original_model_pin_missing");
-        lease=await this.dependencies.runtime.beginCreation(metadata.agent_composition?.model_overrides);
+        lease=await this.dependencies.runtime.beginCreation(originalComposition?.model_overrides);
         if(!lease)throw Error("creator_model_unavailable");
         signal.throwIfAborted();
         await verifyOwner((await entry.sessions.get(id))!);
@@ -154,11 +170,14 @@ export class DesktopCreationRunnerFactory {
       let resolveExecution:CreationResourceExecutionBinding["resolve"]|undefined;
       let resolveSkillGrants:CreationResourceExecutionBinding["skillGrants"]|undefined;
       const executionBinding:CreationResourceExecutionBinding=Object.freeze<CreationResourceExecutionBinding>({validateInput(command,input){return registry.validateInput(command,input);},async resolve(context,phase){if(!resolveExecution)throw Error("creation_resource_execution_not_ready");return resolveExecution(context,phase);},async skillGrants(execution){if(!resolveSkillGrants)throw Error("creation_resource_execution_not_ready");return resolveSkillGrants(execution);}});
+      mark("commands");
       const definitions:readonly AgentCommandDefinition<unknown,unknown>[]=this.dependencies.assemblyDiagnostic?await this.dependencies.assemblyDiagnostic.run("commands",()=>this.dependencies.commands(state,executionBinding)):await this.dependencies.commands(state,executionBinding);
       let registry:AgentCommandRegistry;
       const contextCommands=createCreationContextCommandDefinitions({task_session_id:id,journal:entry.journal,registry:()=>registry,verify:async()=>{signal.throwIfAborted();if(!executionOpen)throw Error("creation_resource_execution_closed");await verifyOwner((await entry.sessions.get(id))!);}});
       const allDefinitions=[...definitions,...contextCommands];
+      mark("registry");
       registry=this.dependencies.assemblyDiagnostic?await this.dependencies.assemblyDiagnostic.run("registry.snapshot",()=>new AgentCommandRegistry(allDefinitions)):new AgentCommandRegistry(allDefinitions);
+      mark("runner");
       const selected = (metadata.agent_composition && "selected_skills" in metadata.agent_composition ? metadata.agent_composition.selected_skills : []);
       const references = selected.length ? selected : [{
         id: "script-to-video",
@@ -172,7 +191,12 @@ export class DesktopCreationRunnerFactory {
       const allowed = available.filter(command=>command.side_effect!=="research"||researchCommands.has(command.id)).map(({ id, version }) => ({ id, version }));
       if (!allowed.length) throw Error("creator_commands_unavailable");
       const policy = original.local_tool_policy;
-      const stages = new DesktopCreationLiveStage(entry, lease.identity, requested.continuation_id);
+      const stages = new DesktopCreationLiveStage(entry, lease.identity, requested.continuation_id,async()=>{
+        await verifyOwner((await entry.sessions.get(id))!);
+        const inputs=lease!.executionInputs(originalComposition?.model_overrides);
+        const template=await this.dependencies.standardTemplate?.();
+        return creationExecutionInputsSchema.parse({...inputs,...(template?{standard_template:template}:{})});
+      });
       const approved = available.filter(command => command.side_effect === "local-write" && command.approval === "conditional" && command.idempotency === "keyed" &&
         [...(policy?.resource_mutations ?? []), ...(policy?.workspace_mutations ?? []), ...(policy?.source_mutations ?? []), ...(policy?.quality_mutations ?? []),...(policy?.asset_mutations ?? [])].some(ref => ref.id === command.id && ref.version === command.version)).map(({ id, version }) => ({ id, version }));
       if ("creation_authorization" in original && original.creation_authorization) approved.push(...available.filter(command => ["pipeline.execute","creation.compose","creation.asset.analyze"].includes(command.id) && command.version === "1.0.0").map(({id,version})=>({id,version})));
@@ -408,13 +432,17 @@ export class DesktopCreationRunnerFactory {
             const authoring_recipes=await this.dependencies.authoringRecipes?.(signal);
             const managedDirectory=await entry.dependencies.resources?.managedDirectory?.(latest,signal,{query:current.document.brief.objective.slice(0,512),stage:current.session.current_stage});
             const directory=managedDirectory?undefined:await entry.dependencies.resources?.directory?.(scope,signal);
-            const execution_inputs=creationExecutionInputsSchema.parse({...model.executionInputs(),...(managedDirectory?{managed_resource_directory:managedDirectory}:{}),...(directory?{resource_directory:directory}:{}),...(authoring_recipes?{authoring_recipes}:{}),...(template?{standard_template:template}:{standard_template_issue:"kernel_template_unavailable"})});
+            const approved_execution_request=await stages.approvedExecutionRequest(current);
+            const execution_inputs=creationExecutionInputsSchema.parse({...(approved_execution_request?{approved_execution_request}:{}),...model.executionInputs(originalComposition?.model_overrides),...(managedDirectory?{managed_resource_directory:managedDirectory}:{}),...(directory?{resource_directory:directory}:{}),...(authoring_recipes?{authoring_recipes}:{}),...(template?{standard_template:template}:{standard_template_issue:"kernel_template_unavailable"})});
             const sources=await creationSourceViews(entry.dependencies.root,current,sourceEvents,entry.dependencies.artifacts);
-            return {execution_inputs,catalog,applied_resources:resolved?.pages ?? [],diagnostics:resolved?.diagnostics ?? [],source_links:{items:sources.links,truncated:sources.truncated}};
+            const durable_observations=await creationDurableActionEvidence({root:entry.dependencies.root,state:current,events:sourceEvents,sessions:entry.sessions.store,artifacts:entry.dependencies.artifacts,...(entry.dependencies.inputs?{verifyResource:entry.dependencies.inputs.verify.bind(entry.dependencies.inputs)}:{})});
+            return {execution_inputs,catalog,applied_resources:resolved?.pages ?? [],diagnostics:resolved?.diagnostics ?? [],source_links:{items:sources.links,truncated:sources.truncated},durable_observations};
           }
         };
       const memoryEvidence=new DesktopMemoryEvidence({sessions:entry.dependencies.metadata,conversations:new CreationConversationReader(entry.journal)});
       const runner = new CreationRunner({
+        recordFailure:(error,stage)=>this.recordFailure(error,id,stage??"run"),
+        lookupCancelledAction:(action,decision,signal)=>lookupCancelledResearchAction(entry.dependencies.cancelledResearchLookup,action,decision,signal),
         messageEvidence:async(current,events)=>{
           await verifyOwner(current);
           const projected=events.flatMap(event=>{if(event.payload.type!=="user.message"||event.task_session_id!==id)throw Error("creation_message_evidence_mismatch");const item=projectCreationConversationEvent(event);return item?[item]:[];});

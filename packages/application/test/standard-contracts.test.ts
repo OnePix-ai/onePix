@@ -14,6 +14,21 @@ import { resourceRefSchema, templateBundleRefSchema } from "@onepix/domain";
 
 const taskId = "task_standard";
 const digest = "a".repeat(64);
+it.each([
+ "视频字幕安全区 / A cinematic frame with a disciplined caption-safe zone.",
+ "Title / Caption / Credits",
+ "Landscape \n / \n Portrait",
+])("preserves an isolated slash separator inside ordinary nonempty prose: %s",value=>{
+ expect(standardSafeJsonRecordSchema.safeParse({summary:value}).success).toBe(true);
+});
+it.each([
+ "/"," / ","/ private"," / private","Title /","/ Caption","'/ private'",
+ "open /private/input.json","cache:/private/input.json","Title / Caption /private/input.json",
+ "Title / Caption '/private/input.json'","Title / C:\\private\\input.json","Title / \\\\server\\share\\input.json",
+ "Title / api_key=sk-private-value","Title / https://example.com/?token=private",
+])("still rejects actual paths, roots and secrets around prose separators: %s",value=>{
+ expect(standardSafeJsonRecordSchema.safeParse({summary:value}).success).toBe(false);
+});
 const reviewedImageDefaultRef = templateBundleRefSchema.parse({
   digest,
   id: "onepix.1080x1920.image-default",
@@ -456,4 +471,10 @@ it("preserves explicit production policy and refuses invalid direct Standard pol
   for (const production_phase of [null, {}, { ...policy, storyboard_proxy: false }]) {
     expect(standardInputSchema.safeParse({ ...input, production_phase }).success).toBe(false);
   }
+});
+
+it("accepts canonical Standard null template overrides through the same draft normalization without changing the input",()=>{
+ const canonical=createStandardInput(v2Draft({mode:"generate",text:"A precise scene",template:reviewedImageDefaultRef}),{defaultTemplate:reviewedImageDefaultRef});
+ expect(canonical.template_params).toBeNull();expect(standardDraftInputSchema.safeParse(canonical).success).toBe(true);
+ expect(createStandardInput(canonical,{defaultTemplate:reviewedImageDefaultRef})).toEqual(canonical);
 });

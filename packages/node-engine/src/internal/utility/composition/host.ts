@@ -12,7 +12,7 @@ import { resolveCreationResearchArtifact } from "../task-session/creation-resear
 import { PipelineRecipeOwner } from "./pipeline-recipe-owner.js";
 import { DesktopPipelineRunCompositionPort } from "./full-pipeline-port.js";
 import { PipelineRunStyleScenes } from "./pipeline-run-style-owner.js";
-import { FileCreationJournalStore } from "@onepix/persistence";
+import { FileCreationInitializationStore, FileCreationJournalStore } from "@onepix/persistence";
 import { CreationCompositionService, type ResourceAttachmentStore, type ResourceCatalogPort, type ResourceOwnerRepository } from "@onepix/application";
 import type { StyleSourceBody } from "@onepix/domain";
 import type { CompositionSourceEvidence } from "@onepix/media";
@@ -98,6 +98,7 @@ export function createDesktopCompositionHost(options: DesktopCompositionHostOpti
     workspaceSource: (sessionId,ref) => resolveCreationWorkspaceArtifact(options,sessionId,ref),
     researchSource: (sessionId,ref) => resolveCreationResearchArtifact(options,sessionId,ref),
     admissions: options.admissions, sessions: options.sessions, tasks: options.tasks, journal: new FileCreationJournalStore(options.root),
+    retainedIntent:{root:options.root,initializations:new FileCreationInitializationStore(options.root)},
     workspaces, checkpoints: options.checkpoints, artifacts: options.artifacts,
     styles: options.styles, catalog: options.catalog, producerCheckpoints: new FileProducerCheckpointStore(options.root),
   });

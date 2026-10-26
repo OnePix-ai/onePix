@@ -3,6 +3,8 @@ import { AgentCommandRegistry, type AgentCommandExecutionContext } from '../src/
 import { createPipelineCommandDefinition } from '../src/pipeline-command.js';
 import { createCreationContextCommandDefinitions } from '../src/creation-context-commands.js';
 import { creationJournalEventSchema } from '@onepix/agent-contracts';
+import {createStandardInput,createAssetBasedInput} from '@onepix/application';
+import {templateBundleRefSchema} from '@onepix/domain';
 
 const pipeline={id:'pipeline.execute',version:'1.0.0'};
 function fixture(payload: unknown = {type:'user.message',text:'保留蓝色外套。'.repeat(20)}){
@@ -17,15 +19,36 @@ function fixture(payload: unknown = {type:'user.message',text:'保留蓝色外�
 it('publishes metadata first and retrieves only a requested pipeline schema without weakening dispatch validation',async()=>{
  const {registry,commands,context}=fixture();
  const full=registry.creationDescriptors([pipeline])[0]!;
- const metadata=registry.creationDescriptors([pipeline],{defer_large_schemas:true})[0]!;
+ const metadata=registry.creationDescriptors(context.task.allowed_commands,{defer_large_schemas:true,inline_schema_budget_bytes:0}).find(row=>row.tool.id===pipeline.id)!;
  expect(metadata.schema_state).toBe('deferred');
  expect(JSON.stringify(metadata).length).toBeLessThan(4000);
  const describe=commands.find(command=>command.id==='creation.tools.describe')!;
  const result=await describe.execute({tool:pipeline,pipeline_kind:'standard'},context) as {descriptor:{input_schema:{oneOf:{properties:{kind:{const:string}}}[]}}};
  expect(result.descriptor.input_schema.oneOf.map(branch=>branch.properties.kind.const)).toEqual(['standard']);
+ expect(registry.creationDescriptors([pipeline])[0]).toEqual(full);
  expect(JSON.stringify(result).length).toBeLessThan(JSON.stringify(full).length/2);
  expect(()=>registry.validateInput(pipeline,{kind:'standard',input:{}})).toThrow();
  await expect(describe.execute({tool:{id:'secret.command',version:'1.0.0'}},context)).rejects.toThrow();
+});
+it.each(['standard','asset-based'] as const)('keeps the %s describe envelope explicit and rejects the bare workflow input',async kind=>{
+ const {registry,commands,context}=fixture(),describe=commands.find(command=>command.id==='creation.tools.describe')!;
+ const result=await describe.execute({tool:pipeline,pipeline_kind:kind},context) as {descriptor:{description:string;input_schema:{description:string;oneOf:{required:string[];properties:{kind:{const:string};input:unknown}}[]}}};
+ expect(result.descriptor.description).toContain('outer execution envelope');
+ expect(result.descriptor.description).toContain(`kind must be "${kind}"`);
+ expect(result.descriptor.input_schema.description).toContain('pipeline_kind does not supply or remove');
+ expect(result.descriptor.description).toContain('image_size is only for image generation');
+ expect(result.descriptor.description).toContain('authoring.output');
+ if(kind==='standard')expect(result.descriptor.description).toContain('fixed omits generate-only n_scenes, narration_min_words and narration_max_words');
+ expect(result.descriptor.input_schema.oneOf[0]!.required).toEqual(expect.arrayContaining(['kind','input']));
+ expect(result.descriptor.input_schema.oneOf[0]!.properties.kind.const).toBe(kind);
+ const selection={profile_id:`provider_profile_${'a'.repeat(26)}`,provider_id:'fixture-provider',model_id:'fixture-model'},template=templateBundleRefSchema.parse({id:'onepix.640x360.envelope-test',version:'1.0.0',digest:'f'.repeat(64)});
+ const common={schema_version:2 as const,text_selection:selection,authoring:{schema_version:1 as const,narration:false,visual_kind:'image' as const}};
+ const input=kind==='standard'?createStandardInput({...common,mode:'fixed',text:'A real creation brief',visual:selection},{defaultTemplate:template}):createAssetBasedInput({...common,analysis_selection:selection,assets:[{display_name:'reference.png',kind:'image',resource:{schema_version:1,id:`res_${'a'.repeat(26)}`,task_id:'task_envelope',digest:'a'.repeat(64)}}]},{defaultTemplate:template});
+ expect(registry.validateInput(pipeline,{kind,input})).toEqual({kind,input});
+ expect(()=>registry.validateInput(pipeline,input)).toThrow();
+ expect(()=>registry.validateInput(pipeline,{kind,...input})).toThrow();
+ if(kind==='standard')expect(()=>registry.validateInput(pipeline,{kind,input:{...input,n_scenes:1,narration_min_words:5,narration_max_words:10}})).toThrow();
+ expect(()=>registry.validateInput(pipeline,{kind,input:{...input,authoring:{...input.authoring,visual_kind:'video',shots:[{id:'video_shot',visual_kind:'video',image_size:{width:640,height:360}}]}}})).toThrow();
 });
 it('reads exact original UTF-8 history pages with source identity and continuation offsets',async()=>{
  const {commands,context,event}=fixture();

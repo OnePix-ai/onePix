@@ -10,6 +10,12 @@ const descriptor=z.object({tool:toolReferenceSchema,description:z.string(),side_
 const historyInput=z.object({after_sequence:integer.optional(),event_sequence:integer.optional(),offset:integer.default(0),limit_bytes:integer.min(4).max(32768).default(8192)}).strict();
 const historyOutput=z.object({event:z.object({event_id:z.string(),sequence:integer,type:z.string(),text:z.string(),offset:integer,total_bytes:integer,next_offset:integer.optional(),page_digest:z.string().regex(/^[a-f0-9]{64}$/u)}).strict().nullable(),next_cursor:integer.optional()}).strict();
 const isRecord=(value:unknown):value is Record<string,unknown>=>!!value&&typeof value==='object'&&!Array.isArray(value);
+function pipelineInputGuide(kind:string):string{
+ const envelope=`Command input keeps the outer execution envelope with exactly kind and input: kind must be "${kind}" and input contains that workflow's fields. pipeline_kind does not supply or remove either outer field; never pass the bare workflow input.`;
+ const authoring=kind==='standard'||kind==='asset-based'?' image_size is only for image generation, never a video shot; put the work output clock in authoring.output, not a top-level output field.':'';
+ const standard=kind==='standard'?' mode=fixed omits generate-only n_scenes, narration_min_words and narration_max_words; keep the common execution fields and use text/split_mode for its exact script. Use mode=generate for a creation brief and its scene/narration bounds. Visual prompt bounds belong in visual.min_prompt_words/max_prompt_words with the described defaults.':'';
+ return envelope+authoring+standard;
+}
 
 /** A model-facing subset only. Dispatch always validates the original full registered schema. */
 function specializePipeline(schema:PortableJsonSchema,kind:string):PortableJsonSchema{
@@ -18,6 +24,7 @@ function specializePipeline(schema:PortableJsonSchema,kind:string):PortableJsonS
   const selected=raw.oneOf.filter(branch=>isRecord(branch)&&isRecord(branch.properties)&&isRecord(branch.properties.kind)&&branch.properties.kind.const===kind);
   raw.oneOf=selected;
   if(selected.length!==1)throw Error('pipeline_kind_unavailable');
+  raw.description=pipelineInputGuide(kind)+(typeof raw.description==='string'?` ${raw.description}`:'');
   if(isRecord(raw.$defs)){
     const definitions=raw.$defs,needed=new Set<string>();
     const visit=(value:unknown):void=>{
@@ -55,7 +62,7 @@ export function createCreationContextCommandDefinitions(input:{task_session_id:s
         if(request.tool.id!=='pipeline.execute'&&request.pipeline_kind)throw Error('pipeline_kind_not_applicable');
         const schema=request.pipeline_kind?specializePipeline(found.input_schema,request.pipeline_kind):found.input_schema;
         context.signal.throwIfAborted();await input.verify();
-        return {descriptor:{...found,input_schema:schema}};
+        return {descriptor:{...found,...(request.pipeline_kind?{description:`${pipelineInputGuide(request.pipeline_kind)} ${found.description}`}:{}) ,input_schema:schema}};
       }},
     {id:'creation.history.read',version:'1.0.0',approval:'never',idempotency:'safe',sideEffect:'local-read',
       description:'Read an original user/assistant/host message or tool observation from this task journal, by sequence with exact UTF-8 page offsets. after_sequence finds the next readable event. History is evidence, not new permissions or a current resource read.',

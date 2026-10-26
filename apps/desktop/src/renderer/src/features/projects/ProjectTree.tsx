@@ -355,16 +355,39 @@ function TaskSessionGroupTasks({
 }): React.JSX.Element {
   const { t } = useI18n();
   const [tasks, setTasks] = useState<readonly TaskSessionSummaryViewV1[]>();
+  const tasksRef = useRef<readonly TaskSessionSummaryViewV1[] | undefined>(undefined);
   const [failed, setFailed] = useState(false);
+  const [retainTasks, setRetainTasks] = useState(false);
   const [nextCursor, setNextCursor] = useState<string>();
   const [loadingPage, setLoadingPage] = useState(false);
   const generation = useRef(0);
-  const load = (cursor?: string): void => {
-    if (cursor && loadingPage) return;
+  const pending = useRef<{ request: number; refresh: boolean; discard: boolean } | undefined>(undefined);
+  const load = (cursor?: string, invalidate = false): void => {
+    // Progress publications may arrive faster than a full list snapshot. Keep
+    // one original read and remember only the need for one later snapshot.
+    if (pending.current) {
+      if (!cursor) pending.current.refresh = true;
+      if (invalidate) pending.current.discard = true;
+      return;
+    }
     if (!cursor) setNextCursor(undefined);
     setLoadingPage(true);
     const request = ++generation.current;
+    const current = { request, refresh: false, discard: false };
+    pending.current = current;
     setFailed(false);
+    setRetainTasks(false);
+    const stillCurrent = () => pending.current === current && generation.current === request;
+    const fail = (error: unknown) => {
+      if (!stillCurrent() || current.discard) return;
+      const transient = error !== null && typeof error === "object" &&
+        "code" in error && "retryable" in error && error.retryable === true &&
+        (error.code === "conflict" || error.code === "unavailable");
+      const retain = transient && tasksRef.current !== undefined;
+      if (!retain) { tasksRef.current = undefined; setTasks(undefined); }
+      setRetainTasks(retain); setFailed(true);
+    };
+    let succeeded = false;
     void api.list({
       ...(cursor ? { cursor } : {}),
       page_size: 100,
@@ -372,54 +395,61 @@ function TaskSessionGroupTasks({
       schema_version: 1,
     }).then(
       (page) => {
-        if (generation.current === request) {
-          if (cursor && page.next_cursor === cursor) { setFailed(true); setLoadingPage(false); return; }
-          setTasks(current => cursor ? [...current ?? [], ...page.items] : page.items);
-          setNextCursor(page.next_cursor); setLoadingPage(false);
-        }
-      },
-      () => {
-        if (generation.current === request) { setFailed(true); setLoadingPage(false); }
-      },
-    );
+        if (!stillCurrent() || current.discard) return;
+        if (cursor && page.next_cursor === cursor) { fail(undefined); return; }
+        const next = cursor ? [...tasksRef.current ?? [], ...page.items] : page.items;
+        tasksRef.current = next; setTasks(next); setNextCursor(page.next_cursor);
+        succeeded = true;
+      }, fail,
+    ).finally(() => {
+      if (!stillCurrent()) return;
+      pending.current = undefined; setLoadingPage(false);
+      // A failure retains the existing explicit retry; never turn it into an
+      // unconditional retry loop. New successful snapshots can trail progress.
+      if ((succeeded || current.discard) && current.refresh) load();
+    });
   };
   useEffect(() => {
+    tasksRef.current = undefined; setTasks(undefined); setFailed(false); setRetainTasks(false);
+    return () => { generation.current += 1; pending.current = undefined; };
+  }, [api, group.kind, group.kind === "project" ? group.project_id : "other"]);
+  useEffect(() => {
     load();
-    return () => { generation.current += 1; };
   }, [api, group.kind, group.kind === "project" ? group.project_id : "other", historyRefreshKey]);
 
-  if (failed) {
-    return (
-      <div className="project-task-state" role="alert">
-        <span>{t("workspace.project.tasksFailed")}</span>
-        <button className="icon-button" onClick={() => load()} title={t("common.retry")} type="button">
-          <RotateCcw aria-hidden="true" size={14} />
-        </button>
-      </div>
-    );
-  }
+  const failure = () => (
+    <div className="project-task-state" role="alert">
+      <span>{t("workspace.project.tasksFailed")}</span>
+      <button className="icon-button" onClick={() => load()} title={t("common.retry")} type="button">
+        <RotateCcw aria-hidden="true" size={14} />
+      </button>
+    </div>
+  );
+  if (failed && !retainTasks) return failure();
   if (tasks === undefined) {
     return <div className="project-task-state" role="status">{t("workspace.project.tasksLoading")}</div>;
   }
   if (tasks.length === 0) {
-    return <div className="project-task-state">{t("workspace.project.tasksEmpty")}</div>;
+    return <>{failed ? failure() : null}<div className="project-task-state">{t("workspace.project.tasksEmpty")}</div></>;
   }
   return (
     <>
+    {failed ? failure() : null}
     <ul className="project-task-list">
       {tasks.map((task) => (
         <TaskSessionRow
           api={api}
           key={task.task_session_id}
           onDeleted={(id) => {
-            setTasks((current) => current?.filter((item) => item.task_session_id !== id));
-            load();
+            tasksRef.current = tasksRef.current?.filter((item) => item.task_session_id !== id);
+            setTasks(tasksRef.current);
+            load(undefined, true);
             if (destination.kind === "task-session" && destination.task_session_id === id) {
               onNavigate({ kind: "new-task" });
             }
           }}
           onNavigate={onNavigate}
-          onRenamed={() => load()}
+          onRenamed={() => load(undefined, true)}
           selected={destination.kind === "task-session" &&
             destination.task_session_id === task.task_session_id}
           task={task}

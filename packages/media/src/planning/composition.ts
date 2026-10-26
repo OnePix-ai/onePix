@@ -1,3 +1,4 @@
+import {creationVisibleTitle} from "@onepix/domain";
 import { z } from "zod";
 import { sameResourceRevision, creationClipHandles, videoCreationDocumentSchema, creationTransitionWindow } from "@onepix/domain";
 import { compositionJobFields, compositionLimits, compositionSampleBoundary, CompositionError, type CompositionScene, type CompositionSourceBinding } from "../contracts/composition.js";
@@ -29,10 +30,16 @@ export function videoCoverage(source: CompositionSourceBinding): { duration_tick
   return { duration_ticks: String(end - start), time_base };
 }
 
-export function planComposition(raw: unknown): CompositionJob {
+/** Host-only compiler facts, absent from portable/model inputs. Historical title
+ * fallback requires a committed original policy and never authorizes dispatch;
+ * explicit titles come from the separately authenticated fixed-sample owner. */
+export function planComposition(raw: unknown, options?:{readonly historicalTitleFallback?:true;readonly explicitPresentationTitles?:readonly {readonly shot_id:string;readonly title:string}[]}): CompositionJob {
   const parsed = inputSchema.safeParse(raw);
   if (!parsed.success) return fail("INVALID", [], "Invalid composition input");
   const { document, sources, output } = parsed.data;
+  const presentation=options?.explicitPresentationTitles??[];
+  if(presentation.length>64||new Set(presentation.map(value=>value.shot_id)).size!==presentation.length||presentation.some(value=>!document.shots.some(shot=>shot.id===value.shot_id)||!value.title.trim()||value.title.length>20000))fail("INVALID",[],"Explicit presentation titles differ from the authored shot inventory");
+  const visibleTitle=(shot:typeof document.shots[number])=>shot.recipe?.title??presentation.find(value=>value.shot_id===shot.id)?.title??creationVisibleTitle(shot);
   const { width, height, fps, duration_frames } = document.brief.output;
   const output_spec = { width, height, fps, duration_frames };
   if (!compositionJobFields.output_spec.safeParse(output_spec).success || document.timeline.clips.length > compositionLimits.maxClips) fail("LIMIT", [document.id], "Composition exceeds frame, clip or canvas capacity");
@@ -92,7 +99,9 @@ export function planComposition(raw: unknown): CompositionJob {
   }));
   const scenes: CompositionScene[] = parsed.data.scenes ?? document.shots.map(shot => ({ shot_id: shot.id, background: "#000000", media: { rect: { x: 0, y: 0, width, height }, fit: "contain", position: "center", corner_radius_px: 0 }, layers: [{ kind: "media" }] }));
   if (new Set(scenes.map(scene => scene.shot_id)).size !== scenes.length || scenes.length !== document.shots.length) fail("INVALID", [], "Every shot requires one scene plane definition");
-  let titleMeasured = document.brief.title.length === 0;
+  const firstShot = document.shots.find(shot => shot.id === clips[0]?.shot_id);
+  // Only a verified read-only original producing policy may replay old metadata fallback.
+  let titleMeasured = !(options?.historicalTitleFallback ? firstShot?.recipe?.title ?? document.brief.title : firstShot && visibleTitle(firstShot));
   const planeIds = new Set<string>();
   for (const scene of scenes) {
     const shot = document.shots.find(shot => shot.id === scene.shot_id);
@@ -100,7 +109,7 @@ export function planComposition(raw: unknown): CompositionJob {
     const rect = scene.media.rect;
     if (rect.x + rect.width > width || rect.y + rect.height > height || scene.media.corner_radius_px > Math.min(rect.width, rect.height) / 2) fail("LIMIT", [scene.shot_id], "Media geometry is outside output canvas");
     let captionMeasured = !shot!.caption;
-    let recipeTitleMeasured = !shot!.recipe?.title;
+    let recipeTitleMeasured = !visibleTitle(shot!);
     for (const plane of scene.layers) {
       if (plane.kind === "media") continue;
       if (plane.kind === "shape" || plane.kind === "image") {
@@ -117,7 +126,7 @@ export function planComposition(raw: unknown): CompositionJob {
       if (plane.artifact.task_id !== output.task_id || plane.start_frame + plane.duration_frames > (plane.coordinate_space === "scene" ? shot!.duration_frames : duration_frames)) fail("INVALID", [plane.id], "Raster ownership or visibility is invalid");
       if (!plane.text) continue;
       const { measurement: m, measurement_ref } = plane.text;
-      const expected = m.role === "title" ? shot!.recipe?.title ?? document.brief.title : shot!.caption;
+      const expected = m.role === "title" ? options?.historicalTitleFallback ? shot!.recipe?.title ?? document.brief.title : visibleTitle(shot!) : shot!.caption;
       const safe = m.safe_area;
       if (!document.resource_bindings.some(binding => sameResourceRevision(binding.ref, m.style) && (binding.target_shot_id === undefined || binding.target_shot_id === shot!.id))) fail("TEXT_EVIDENCE", [plane.id], "Measured text style differs from the authored shot resource binding");
       if (measurement_ref.task_id !== output.task_id || m.raster_digest !== plane.artifact.digest || m.work.id !== document.id || m.work.revision !== document.revision || m.shot_id !== shot!.id || m.content !== expected || m.width !== width || m.height !== height || safe.x + safe.width > width || safe.y + safe.height > height || m.bounds.some(bound => bound.x < safe.x || bound.y < safe.y || bound.x + bound.width > safe.x + safe.width || bound.y + bound.height > safe.y + safe.height)) fail("TEXT_EVIDENCE", [plane.id], "Text measurement does not match current work, raster or safe area");

@@ -14,6 +14,19 @@ const task = `task_session_${"a".repeat(26)}`;
 const timestamp = "2026-09-09T00:00:00Z";
 const access = { actor: "agent" as const, task_scope: { kind: "global" as const }, allow_global: true };
 const event = (sequence: number, payload: unknown) => creationJournalEventSchema.parse({ schema_version: 2, task_session_id: task, event_id: `original:${sequence}`, sequence, timestamp, document_revision: 1, stage: "brief", payload });
+it("projects only original explicit Agent readiness into automatic planning, including later pages",async()=>{
+ const f=await setup();
+ const rows=[event(0,{type:"user.message",text:"Continue making the video"}),event(1,{type:"continuation.start",continuation_id:"run:1",model_call_limit:4,tool_call_limit:4}),event(2,{type:"model.request",continuation_id:"run:1",resource_catalog:{schema_version:1,scope:{kind:"global"},system_inventory_digest:"a".repeat(64),after_revision:0,through_revision:0,catalog_revision:0,items:[]},applied_resources:[]}),event(3,{type:"model.decision",continuation_id:"run:1",request_event_id:"original:2",decision:{schema_version:2,type:"reply",assistant_message:"Ready for planning",rolling_summary:"Brief is ready",planning_intent:"ready"}}),event(4,{type:"assistant.response",continuation_id:"run:1",decision_event_id:"original:3",text:"Ready for planning",verified_previews:[]})];
+ for(const row of rows)await f.journal.append(row,row.sequence===0?null:row.sequence);
+ const page=await f.reader.page(task,{after_sequence:2});
+ expect(page.items.find(item=>item.payload.type==="assistant.reply")?.payload).toMatchObject({type:"assistant.reply",decision:"plan"});
+});
+it.each(["id","continuation","revision","stage","nested","ordinary","none"])("does not infer planning readiness from unrelated %s evidence",mismatch=>{
+ const decision=event(2,{type:"model.decision",continuation_id:"run:1",request_event_id:"original:1",decision:{schema_version:2,type:"reply",assistant_message:"Ready for planning",rolling_summary:"",...(mismatch==="ordinary"?{}:{planning_intent:mismatch==="none"?"none":"ready"})}});
+ const response=event(3,{type:"assistant.response",continuation_id:mismatch==="continuation"?"other":"run:1",decision_event_id:mismatch==="id"?"different":"original:2",text:"Ready for planning",verified_previews:[],...(mismatch==="nested"?{conversation_id:"review-conversation"}:{})});
+ const bound=mismatch==="revision"?{...decision,document_revision:0}:mismatch==="stage"?{...decision,stage:"research" as const}:decision;
+ expect(projectCreationConversationEvent(response,undefined,bound)?.payload).toMatchObject({type:"assistant.reply",decision:"continue"});
+});
 it("shows a durable model failure as an actionable conversation failure while preserving unknown results",()=>{
  const failed=projectCreationConversationEvent(event(2,{type:"model.failure",continuation_id:"run:1",request_event_id:"request:1",message:"Model request failed: UPSTREAM_REJECTED"}));
  expect(failed?.payload).toMatchObject({type:"assistant.failure",stage:"conversation",code:"PROVIDER_REJECTED",reason:"provider_request_rejected",retryable:false});
@@ -131,4 +144,10 @@ it("pages actual restricted feedback process and response previews through the s
  const reader=new CreationConversationReader({visit:async(_id,visit)=>{for(const row of rows)visit(row);}});
  const first=await reader.page(task,{limit:3});expect(first.items.map(row=>row.payload.type)).toEqual(["creation.stage","creation.stage","creation.stage"]);expect(first.items.map(row=>"status" in row.payload?row.payload.status:undefined)).toEqual(["running","unknown","failed"]);
  const last=await reader.page(task,{after_sequence:first.next_cursor!,limit:3});expect(last.items).toHaveLength(1);expect(last.items[0]!.payload).toMatchObject({type:"assistant.reply",message:"The revised storyboard is ready",previews:[preview]});expect(last.items[0]!.creation).toMatchObject({event_id:rows[3]!.event_id,document_revision:1});
+});
+
+it.each([["failed","failed","Creation failed"],["completed","completed","Creation finished"]] as const)("preserves truthful %s terminal status in the public conversation",(reason,status,label)=>{
+ const original={...event(116,{type:"continuation.finish",continuation_id:"original_native",reason}),stage:"final" as const,document_revision:4};
+ const projected=projectCreationConversationEvent(original);
+ expect(projected).toMatchObject({creation:{event_id:original.event_id,document_revision:4,stage:"final"},payload:{type:"creation.stage",label,status,review:false}});
 });

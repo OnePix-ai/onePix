@@ -17,7 +17,7 @@ const providerCredentialPattern =
 const uriUserinfoCredentialPattern =
   /(?:\b[a-z][a-z0-9+.-]*:)?\/\/[^/\s:@?#]+:[^/\s@?#]+@/iu;
 const posixAbsolutePathPattern =
-  /(^|[\s'"(=]|:(?!\/\/))\/[^\s,;|'"<>]*/u;
+  /(^|[\s'"(=]|:(?!\/\/))\/[^\s,;|'"<>]*/gu;
 const windowsAbsolutePathPattern =
   /(^|[\s'"(=:])(?:[a-z]:[\\/]|\\\\)[^\s,;|'"<>]*/iu;
 const uriShapePattern =
@@ -128,6 +128,19 @@ function containsDisallowedUriShape(value: string): boolean {
   return false;
 }
 
+function containsPosixAbsolutePath(value:string):boolean{
+  const first=value.search(/\S/u),last=value.trimEnd().length-1;
+  for(const match of value.matchAll(posixAbsolutePathPattern)){
+    const prefix=match[1]??"",slash=match.index!+prefix.length;
+    // A bilingual/prose separator has no path component and has nonempty text
+    // on both sides. Roots, leading/quoted paths and later real paths still fail.
+    if(match[0].length===prefix.length+1&&first<slash&&last>slash&&
+        /\s/u.test(value[slash-1]??"")&&/\s/u.test(value[slash+1]??""))continue;
+    return true;
+  }
+  return false;
+}
+
 function unsafeString(value: string): boolean {
   const cached = unsafeStringCache.get(value);
   if (cached !== undefined) return cached;
@@ -159,7 +172,7 @@ function unsafeString(value: string): boolean {
       uriUserinfoCredentialPattern.test(value)
     ) ||
     (value.includes("://") && containsDisallowedUriShape(value)) ||
-    (hasSlash && posixAbsolutePathPattern.test(value)) ||
+    (hasSlash && containsPosixAbsolutePath(value)) ||
     (
       (value.includes("\\") || (hasSlash && value.includes(":"))) &&
       windowsAbsolutePathPattern.test(value)

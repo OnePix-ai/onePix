@@ -16,7 +16,7 @@ import { CreationSessionService, CreationOperationService } from "@onepix/applic
 import { FileCreationSessionStore } from "../../persistence/src/creation-session-store.js";
 import { FileCreationJournalStore } from "../../persistence/src/creation-journal-store.js";
 import { creationFixture } from "../../application/test/creation-fixture.js";
-import type { CreationDecisionV2, CreationTurnV2 } from "@onepix/agent-contracts";
+import type { CreationAppliedResourceV1, CreationDecisionV2, CreationTurnV2 } from "@onepix/agent-contracts";
 import type { ExecutionPolicyV1 } from "@onepix/domain";
 import { AgentCommandRegistry, type AgentCommandDefinition, type AgentCommandRunContext } from "../src/command-registry.js";
 import * as runnerModule from "../src/creation-runner.js";
@@ -54,7 +54,7 @@ async function setup(decisions: Array<CreationDecisionV2 | ((turn: CreationTurnV
     authorization: { resolve: authorization },
     decisions: { capabilities: { structured_json: true, native_tool_calls: false, vision: false }, decide: async (turn: CreationTurnV2) => { turns.push(turn); const next = decisions.shift(); if (!next) throw Error("missing model response"); return typeof next === "function" ? next(turn) : next; } },
     resources: { resolve: async (_state?: unknown, after = 0) => ({ catalog: catalogFixture(resourceRevision,after), applied_resources: [sourcePage("Exact method")] }) },
-    context: { fits: () => true },
+    context: { fits: (_turn:CreationTurnV2,_resources:readonly CreationAppliedResourceV1[]) => true },
     artifacts: { verify: async (_task: string, ref: unknown) => ref },
     generation: { prepare: async (command: Extract<CreationDecisionV2,{type:"command"}>) => ({ input_digest: createHash("sha256").update(canonicalCreationValue(command.input)).digest("hex"), capability: "image", input_revision: 0, estimated_cost: { kind: "known" as const, microunits: 1 } }) },
   };
@@ -203,6 +203,19 @@ it("uses durable generation operations and preserves pipeline dispatch as runnin
   await s.store.save(restored, tampered.revision);
   expect((await s.run()).status).toBe("unknown"); expect(s.counts().submits).toBe(1); expect(s.turns).toHaveLength(1);
 });
+it.each([undefined,{category:"permission" as const,http_status:403}])("retains a finite original kernel failure in the next model observation after restart without resubmitting (%j)",async provider_rejection=>{
+ const s=await setup([{schema_version:2,type:"command",assistant_message:"Generate",tool,input:{query:"film"}},reply()]);
+ s.dependencies.registry=new AgentCommandRegistry([{...tool,approval:"always",description:"Original pipeline",idempotency:"keyed",sideEffect:"external-cost",inputSchema:z.object({query:z.string()}),outputSchema:z.unknown(),execute:async()=>{throw Error("must not redispatch");}}]);
+ expect((await s.run()).status).toBe("running");
+ const state=(await s.sessions.get(id))!,operation=state.operations[0]!,outcome={status:"failed" as const,provider_receipt:operation.provider_receipt!,error:{code:"PROVIDER_REJECTED" as const,retryable:false,...(provider_rejection?{provider_rejection}:{})}};
+ await s.dependencies.operations.recordOutcome({task_session_id:id,operation_id:operation.id,expected_revision:state.revision,outcome});
+ const restarted=new runnerModule.CreationRunner({...s.dependencies,journal:new FileCreationJournalStore(s.root),sessions:new CreationSessionService({store:new FileCreationSessionStore(s.root),clock})});
+ expect(await restarted.run({task_session_id:id,continuation_id:"run_1",model_call_limit:10,tool_call_limit:10,signal:new AbortController().signal})).toMatchObject({status:"yielded",reason:"reply"});
+ expect(s.turns.at(-1)!.observations).toContainEqual(expect.objectContaining({status:"failed",output:outcome}));
+ const rows=(await new FileCreationJournalStore(s.root).page(id,{limit:100})).items;
+ expect(rows).toContainEqual(expect.objectContaining({payload:expect.objectContaining({type:"action.observation",status:"failed",output:outcome})}));
+ expect(s.counts().submits).toBe(1);
+});
 it("retains a completed review decision when response publication crashes and publishes its preview on restart", async () => {
   const s = await setup([review()]); const append = s.journal.append.bind(s.journal); let crashed = false;
   s.journal.append = async (event, revision) => { if (event.payload.type === "assistant.response" && !crashed) { crashed = true; throw Error("crash before response"); } return append(event, revision); };
@@ -318,6 +331,47 @@ it.each(["revise_document", "submit_review"] as const)("rechecks same-revision u
   expect(state.receipts).toEqual([]);
   expect((await s.journal.page(id)).items.some(e => e.payload.type === "model.decision" && e.payload.decision.type === type)).toBe(true);
 });
+it("records a real late success after cancellation without an illegal settlement or another dispatch",async()=>{
+ const s=await setup([{schema_version:2,type:"command",assistant_message:"Read",tool,input:{query:"film"}}]);
+ const gate=deferredBoundary();let effects=0;
+ s.dependencies.registry=new AgentCommandRegistry([{...tool,approval:"never",description:"Read",idempotency:"safe",sideEffect:"local-read",inputSchema:z.object({query:z.string()}),outputSchema:z.json(),execute:async()=>{effects++;await gate.wait();return {evidence:"Original completed read"};}}]);
+ const runner=new runnerModule.CreationRunner({...s.dependencies,executionTimePolicy:{schema_version:1,max_active_ms:60000,max_dispatch_ms:10000}});
+ const running=runner.run({task_session_id:id,continuation_id:"run_1",model_call_limit:10,tool_call_limit:10,signal:new AbortController().signal});
+ await gate.reached;await hostControl(s,"continuation.cancel");
+ const before=(await s.journal.readHead(id))!.continuation!;
+ gate.release();expect(await running).toMatchObject({status:"cancelled"});
+ const events=(await s.journal.page(id)).items;
+ expect(events.some(event=>event.payload.type==="action.reconciliation"&&event.payload.status==="succeeded")).toBe(true);
+ expect((await s.journal.readHead(id))!.continuation).toEqual(before);
+ expect(effects).toBe(1);expect(s.turns).toHaveLength(1);
+});
+
+it.each([false,true])("requires the original terminal lookup before treating a late cancelled failure as known (known=%s)",async known=>{
+ const s=await setup([{schema_version:2,type:"command",assistant_message:"Read",tool,input:{query:"film"}}]),gate=deferredBoundary();let effects=0,lookups=0;
+ s.dependencies.registry=new AgentCommandRegistry([{...tool,approval:"never",description:"Read",idempotency:"safe",sideEffect:"local-read",inputSchema:z.object({query:z.string()}),outputSchema:z.json(),execute:async()=>{effects++;await gate.wait();throw Error("Original result was lost");}}]);
+ const runner=new runnerModule.CreationRunner({...s.dependencies,executionTimePolicy:{schema_version:1,max_active_ms:60000,max_dispatch_ms:10000},lookupCancelledAction:async(action,decision)=>{lookups++;expect(action.payload.type).toBe("action.intent");expect(decision.payload.type).toBe("model.decision");return known?{status:"failed",output:{reason:"Original stored failure"}}:undefined;}});
+ const running=runner.run({task_session_id:id,continuation_id:"run_1",model_call_limit:10,tool_call_limit:10,signal:new AbortController().signal});
+ await gate.reached;await hostControl(s,"continuation.cancel");const before=(await s.journal.readHead(id))!.continuation;
+ gate.release();expect(await running).toMatchObject({status:"cancelled",reason:known?"cancelled":"reconciliation_pending"});
+ const events=(await s.journal.page(id)).items;
+ expect(events.filter(event=>event.payload.type==="action.reconciliation")).toHaveLength(known?1:0);
+ expect((await s.journal.readHead(id))!.continuation).toEqual(before);
+ expect(effects).toBe(1);expect(lookups).toBe(1);expect(s.turns).toHaveLength(1);
+});
+
+it("supplies the original cancelled action's reconciled result to the next authorized model context",async()=>{
+ const s=await setup([{schema_version:2,type:"command",assistant_message:"Read",tool,input:{query:"film"}},reply()]),gate=deferredBoundary();
+ s.dependencies.registry=new AgentCommandRegistry([{...tool,approval:"never",description:"Read",idempotency:"safe",sideEffect:"local-read",inputSchema:z.object({query:z.string()}),outputSchema:z.json(),execute:async()=>{await gate.wait();throw Error("Original response lost");}}]);
+ const runner=new runnerModule.CreationRunner({...s.dependencies,lookupCancelledAction:async()=>({status:"failed",output:{reason:"Original owner confirmed failure"}})});
+ const running=runner.run({task_session_id:id,continuation_id:"run_1",model_call_limit:10,tool_call_limit:10,signal:new AbortController().signal});
+ await gate.reached;await hostControl(s,"continuation.cancel");gate.release();await running;
+ await runner.message({task_session_id:id,event_id:"new_authorized_intent",text:"Continue using the original confirmed result"});
+ const state=(await s.sessions.get(id))!,head=(await s.journal.readHead(id))!;
+ await s.journal.append({schema_version:2,task_session_id:id,event_id:"new_authorized_run",sequence:head.event_count,timestamp:clock.now().toISOString(),document_revision:state.document.revision,stage:state.session.current_stage,payload:{type:"continuation.start",continuation_id:"run_2",model_call_limit:10,tool_call_limit:10}},head.revision);
+ expect(await runner.run({task_session_id:id,continuation_id:"run_2",model_call_limit:10,tool_call_limit:10,signal:new AbortController().signal})).toMatchObject({status:"yielded"});
+ expect(s.turns[1]!.observations).toContainEqual(expect.objectContaining({tool,status:"failed",output:{reason:"Original owner confirmed failure"}}));
+});
+
 it("honors journal cancellation during deferred generation preparation before creating or submitting work", async () => {
   const s = await setup([{ schema_version: 2, type: "command", assistant_message: "Generate", tool, input: { query: "film" } }]);
   s.dependencies.registry = new AgentCommandRegistry([{ ...tool, approval: "always", description: "Generate", idempotency: "keyed", sideEffect: "external-cost", inputSchema: z.object({ query: z.string() }), outputSchema: z.unknown(), execute: async () => {} }]);
@@ -639,8 +693,8 @@ it("resumes the original cumulative continuation only for new user intent or con
 });
 
 
-async function outputRecovery(responses: unknown[], config: { parentCalls?: number; afterResponse?: (count: number) => Promise<void>; activeTime?: { max: number; ticks: () => number } } = {}) {
-  const s = await setup([]), requests: TextGenerationRequest[] = [], turns: CreationTurnV2[] = [];
+async function outputRecovery(responses: unknown[], config: { policy?:ExecutionPolicyV1; parentCalls?: number; afterResponse?: (count: number) => Promise<void>; activeTime?: { max: number; ticks: () => number } } = {}) {
+  const s = await setup([],config.policy), requests: TextGenerationRequest[] = [], turns: CreationTurnV2[] = [];
   const port: TextGenerationPort = { async generate(request) {
     requests.push(request);
     const response = responses.shift();
@@ -681,6 +735,18 @@ it("corrects one received invalid creation decision through the real SDK and bud
   expect(envelope.trusted_state).not.toHaveProperty("output_feedback");
   expect(s.requests[1]!.prompt).not.toContain("private rejected output");
   expect(s.requests[1]!.prompt).not.toContain('"approval":true');
+});
+
+it("corrects missing plan-review readiness through the existing budgeted output repair without media execution",async()=>{
+  const s=await outputRecovery([{...reply(),rolling_summary:"已附 planning_intent=ready"},{...reply(),planning_intent:"ready"}],{policy:{schema_version:1,mode:"plan_review",approved_plan_revision:null}});
+  expect(await s.run()).toMatchObject({status:"yielded",reason:"reply"});
+  expect(s.requests).toHaveLength(2);expect((await s.sessions.get(id))!.model_calls).toHaveLength(2);
+  expect(s.counts()).toEqual({reads:0,submits:0});expect((await s.sessions.get(id))!.session.execution_policy).toMatchObject({mode:"plan_review",approved_plan_revision:null});
+  const events=(await s.journal.page(id,{limit:100})).items;
+  expect(events.filter(event=>event.payload.type==="model.retry")).toHaveLength(1);
+  expect(events.filter(event=>event.payload.type==="assistant.response")).toHaveLength(1);
+  expect(s.turns[1]!.output_feedback).toMatchObject({decision_type:"reply",issues:[{path:["planning_intent"]}]});
+  expect(events.find(event=>event.payload.type==="model.decision")?.payload).toMatchObject({decision:{type:"reply",planning_intent:"ready"}});
 });
 
 const invalidCreationOutput = () => ({ schema_version: 2, type: "reply", assistant_message: "Rejected", rolling_summary: "", approval: true });
@@ -834,7 +900,7 @@ it("builtin autonomy: a host binding failure prevents original document CAS",asy
 
 // A live provider returned this valid narrative shape; a slash is prose, not a filesystem grant.
 it.each(["interactive", "plan_review"] as const)("accepts slash-separated model prose without a failed request in %s creation", async mode => {
-  const received = { ...reply(), assistant_message: "两个人物 / 一个场景 / 三个镜头", rolling_summary: "需求 / 规划" };
+  const received = { ...reply(), ...(mode==="plan_review"?{planning_intent:"none" as const}:{}), assistant_message: "两个人物 / 一个场景 / 三个镜头", rolling_summary: "需求 / 规划" };
   const s = await outputRecovery([received]);
   if (mode === "plan_review") {
     const state = (await s.sessions.get(id))!;
@@ -858,6 +924,33 @@ class ContextTestJournal implements CreationJournalStore {
   async append(raw:CreationJournalEventV2,expected:number|null){const event=creationJournalEventSchema.parse(raw);if((this.head?.revision??null)!==expected)throw Error('CAS_conflict');this.head=reduceCreationJournal(this.head,event);this.events.push(event);return {appended:true,event:structuredClone(event),head:structuredClone(this.head)};}
 }
 async function contextTestJournal(s:Awaited<ReturnType<typeof setup>>){const events:CreationJournalEventV2[]=[];await s.journal.visit(id,event=>{events.push(event);});const journal=new ContextTestJournal(events);Object.assign(s.dependencies,{journal});return journal;}
+
+it("keeps bounded imported and published facts essential at high utilization across unrelated commands, compaction and restart",async()=>{
+ const browserTool={id:"browser.read",version:"1.0.0"};
+ const command=(ref:typeof tool,query:string):CreationDecisionV2=>({schema_version:2,type:"command",assistant_message:"After this I will save the other reference",tool:ref,input:{query}});
+ const s=await setup([command(browserTool,"first"),command(browserTool,"second"),command(tool,"unrelated"),reply(),reply()]);
+ const journal=await contextTestJournal(s);let epoch=0;
+ const page=()=>({schema_version:1,page:{schema_version:1,page_id:`page_${"a".repeat(32)}`,canonical_url:"https://example.org/references",content_digest:"a".repeat(64),retrieved_at:clock.now().toISOString(),links:[],text:"Latest complete browser page",title:"References"},observed:{page_id:`page_${"a".repeat(32)}`,snapshot_epoch:++epoch,viewport_epoch:epoch},viewport:{width:800,height:600,device_scale_factor:1},elements:[]});
+ s.dependencies.registry=new AgentCommandRegistry([{...browserTool,approval:"never",description:"Observe current browser page",idempotency:"safe",sideEffect:"local-read",inputSchema:z.object({query:z.string()}),outputSchema:z.unknown(),execute:async()=>page()},{...tool,approval:"never",description:"Unrelated read",idempotency:"safe",sideEffect:"local-read",inputSchema:z.object({query:z.string()}),outputSchema:z.unknown(),execute:async()=>({evidence:"Later discovery"})}]);
+ const authorization=s.dependencies.authorization.resolve;s.dependencies.authorization.resolve=async()=>{const context=await authorization();return {...context,task:{...context.task,allowed_commands:[tool,browserTool]}};};
+ const facts:CreationTurnV2["observations"]=[{operation_id:"original_import",tool:{id:"browser.download",version:"1.0.0"},status:"succeeded",output:{status:"imported",resource:{schema_version:1,id:`res_${"a".repeat(26)}`,task_id:"task_original_import",digest:"a".repeat(64)},source_url:"https://example.org/reference-b.png",receipt_digest:"b".repeat(64)}},{operation_id:"original_publication",tool:{id:"assets.register",version:"1.0.0"},status:"succeeded",output:{status:"published",version:{asset_id:"reference-a",revision:1,scope:{kind:"global"},digest:"c".repeat(64)},receipt_digest:"d".repeat(64)}}];
+ const resources=s.dependencies.resources.resolve;s.dependencies.resources.resolve=async(...args)=>({...await resources(...args),durable_observations:{items:facts,truncated:true}});
+ Object.assign(s.dependencies.context,{measure:()=>({schema_version:1,input_bytes:160000,input_tokens_estimate:80000,input_budget_tokens:90000,utilization:.9,fits:true,band:"compact",estimation:"utf8-conservative-v1"})});
+ const check=(turn:CreationTurnV2)=>{for(const fact of facts)expect(turn.observations).toContainEqual(fact);expect(turn.observations).toContainEqual(expect.objectContaining({tool:browserTool,output:expect.objectContaining({observed:{page_id:`page_${"a".repeat(32)}`,snapshot_epoch:2,viewport_epoch:2}})}));expect(turn.observations).toContainEqual(expect.objectContaining({output:expect.objectContaining({kind:"durable_action_evidence",truncated:true,history_tool:"creation.history.read"})}));};
+ expect(await s.run()).toMatchObject({status:"yielded",reason:"reply"});check(s.turns.at(-1)!);
+ expect(s.turns.at(-1)!.observations.some(row=>JSON.stringify(row.output).includes('"snapshot_epoch":1'))).toBe(false);
+ let summaries=0;Object.assign(s.dependencies.decisions,{summarizeContext:async()=>{summaries++;return {schema_version:1,goal:"Original work",requirements:[],decisions:[],open_items:[],next_steps:[]};}});
+ for(let n=0;n<60;n++)await s.runner.message({task_session_id:id,event_id:`bounded_evidence_note_${n}`,text:`Keep original completed resources, note ${n}`});
+ const restarted=new runnerModule.CreationRunner({...s.dependencies,journal:new ContextTestJournal(journal.events)});
+ expect(await restarted.run({task_session_id:id,continuation_id:"after_evidence_restart",model_call_limit:10,tool_call_limit:10,signal:new AbortController().signal})).toMatchObject({status:"yielded",reason:"reply"});
+ expect(summaries).toBeGreaterThan(0);expect(s.turns.at(-1)!.context_checkpoint).toBeDefined();check(s.turns.at(-1)!);expect(s.counts().submits).toBe(0);
+});
+it("blocks before a model call rather than dropping essential completed evidence that cannot fit",async()=>{
+ const s=await setup([reply()]);await contextTestJournal(s);
+ const resources=s.dependencies.resources.resolve;s.dependencies.resources.resolve=async(...args)=>({...await resources(...args),durable_observations:{items:[{operation_id:"completed_import",tool:{id:"browser.download",version:"1.0.0"},status:"succeeded",output:{status:"imported",receipt_digest:"a".repeat(64)}}],truncated:false}});
+ Object.assign(s.dependencies.context,{fits:(turn:CreationTurnV2)=>turn.observations.length===0});
+ expect(await s.run()).toMatchObject({status:"blocked",reason:"context_limit"});expect(s.turns).toHaveLength(0);expect(s.counts().submits).toBe(0);
+});
 
 it('compacts more than 64 user messages with durable provenance and preserves the latest corrections', async () => {
   const s = await setup([reply(), reply()]);
@@ -886,6 +979,30 @@ it('compacts more than 64 user messages with durable provenance and preserves th
   expect((s.turns[1]! as typeof turn).context_checkpoint).toBeDefined();
 });
 
+it.each([true,false])("adapts only an overflowing conversation prefix while preserving latest authority and exact evidence (overflow=%s)",async overflow=>{
+ const browserTool={id:"browser.read",version:"1.0.0"};
+ const command:CreationDecisionV2={schema_version:2,type:"command",assistant_message:"Read current source",tool:browserTool,input:{query:"current"}};
+ const s=await setup([command,reply(),reply()]),journal=await contextTestJournal(s);
+ const browser={schema_version:1,page:{schema_version:1,page_id:`page_${"a".repeat(32)}`,canonical_url:"https://example.org/reference",content_digest:"a".repeat(64),retrieved_at:clock.now().toISOString(),links:[],text:"Exact browser cursor survives compaction",title:"Reference"},observed:{page_id:`page_${"a".repeat(32)}`,snapshot_epoch:7,viewport_epoch:8},viewport:{width:800,height:600,device_scale_factor:1},elements:[]};
+ s.dependencies.registry=new AgentCommandRegistry([{...browserTool,approval:"never",description:"Read exact browser",idempotency:"safe",sideEffect:"local-read",inputSchema:z.object({query:z.string()}),outputSchema:z.unknown(),execute:async()=>browser}]);
+ const authorize=s.dependencies.authorization.resolve;s.dependencies.authorization.resolve=async()=>{const value=await authorize();return {...value,task:{...value.task,allowed_commands:[browserTool]}};};
+ const facts:CreationTurnV2["observations"]=[{operation_id:"verified_import",tool:{id:"browser.download",version:"1.0.0"},status:"succeeded",output:{kind:"research_import",resource:{schema_version:1,id:`res_${"a".repeat(26)}`,task_id:"task_original",digest:"a".repeat(64)},receipt_digest:"b".repeat(64)}},{operation_id:"verified_publication",tool:{id:"assets.register",version:"1.0.0"},status:"succeeded",output:{status:"published",version:{asset_id:"reference",revision:1,scope:{kind:"global"},digest:"c".repeat(64)},receipt_digest:"d".repeat(64)}}];
+ const resources=s.dependencies.resources.resolve;s.dependencies.resources.resolve=async(...args)=>({...await resources(...args),durable_observations:{items:facts,truncated:false}});
+ expect(await s.run()).toMatchObject({status:"yielded",reason:"reply"});
+ for(let n=2;n<=9;n++)await s.runner.message({task_session_id:id,event_id:`adaptive_note_${n}`,text:n===9?"最新请求：保留现有资源和镜头，不重复下载，准备审批方案":"必须保留角色衣服和已验证参考图 "+n});
+ const latest=(await journal.readHead(id))!.event_count-1,originalCount=journal.events.length,originalPrefix=structuredClone(journal.events),summaries:{role:string;text:string}[][]=[];
+ Object.assign(s.dependencies.decisions,{summarizeContext:async(input:{entries:{role:string;text:string}[]})=>{summaries.push(input.entries);return {schema_version:1,goal:"Original film",requirements:["Keep the chosen visuals"],decisions:[],open_items:[],next_steps:[]};}});
+ const fits=(turn:CreationTurnV2)=>!overflow||turn.messages.length===1;
+ Object.assign(s.dependencies.context,{fits,measure:(turn:CreationTurnV2)=>({schema_version:1,input_bytes:fits(turn)?160000:180532,input_tokens_estimate:fits(turn)?80000:90266,input_budget_tokens:90112,utilization:fits(turn) ? .9 : 90266/90112,fits:fits(turn),band:fits(turn)?"compact":"overflow",estimation:"utf8-conservative-v1"})});
+ expect(await s.run("after_context_overflow")).toMatchObject({status:"yielded",reason:"reply"});
+ expect(summaries).toHaveLength(1);expect(summaries[0]!.filter(entry=>entry.role==="user")).toHaveLength(overflow?8:1);
+ const turn=s.turns.at(-1)!;expect(turn.messages).toHaveLength(overflow?1:8);expect(turn.messages.at(-1)!.text).toContain("最新请求");
+ expect(turn.context_checkpoint!.through_sequence).toBeLessThan(latest);expect((turn.context_checkpoint!.quoted_constraints??[]).some(quote=>quote.text.includes("keep the chosen visuals"))).toBe(true);
+ for(const fact of facts)expect(turn.observations).toContainEqual(fact);expect(turn.observations).toContainEqual(expect.objectContaining({tool:browserTool,output:browser}));
+ expect(turn.document).toEqual((await s.sessions.get(id))!.document);expect(s.counts().submits).toBe(0);
+ expect(journal.events.slice(0,originalCount)).toEqual(originalPrefix);
+ expect((await journal.readHead(id))!.continuation!.model_calls).toBe(2);
+});
 it('does not replay an uncertain compaction request after restart or submit a creation model call', async () => {
   const s=await setup([reply()]);const journal=await contextTestJournal(s);let summaries=0;
   Object.assign(s.dependencies.decisions,{summarizeContext:async()=>{summaries++;throw Error('connection lost');}});
@@ -998,4 +1115,146 @@ it('sizes compaction batches to the pinned model window rather than only the byt
  expect(await s.run()).toMatchObject({status:'yielded',reason:'reply'});expect(summaries).toBe(2);
  expect(s.turns[0]!.context_checkpoint?.source_count).toBe(32);expect(s.turns[0]!.messages.at(-1)?.text).toBe('Original requirement 66');
  expect((await journal.readHead(id))!.continuation!.model_calls).toBe(3);
+});
+
+it.each(["creation_execution_model_unavailable:video","creation_speech_voice_unavailable"] as const)("returns pre-admission %s as finite correction feedback and continues without a media dispatch",async reason=>{
+ const selected={model_id:"saved-model",profile_id:`provider_profile_${"a".repeat(26)}`,provider_id:"configured-provider"};
+ const execution_inputs={schema_version:1 as const,provider_snapshot:{id:`provider_snapshot_${"a".repeat(64)}`,digest:"a".repeat(64)},capability_defaults:{video:selected,speech:selected},capability_catalog:[{...selected,alias:"Saved",model_display_name:"Saved model",provider_display_name:"Configured",capabilities:["speech" as const,"video" as const],speech_configuration:{voice_ids:["saved-voice"],custom_voice_id_allowed:false,speed:{min:0.5,max:2},reference_audio:false}}]};
+ const s=await setup([{schema_version:2,type:"command",assistant_message:"Create with chosen settings",tool,input:{query:"Create"}},async turn=>{
+  expect(turn.observations).toContainEqual(expect.objectContaining({tool,status:"failed",output:{reason}}));
+  expect(turn.execution_inputs).toMatchObject({capability_defaults:{video:selected},capability_catalog:[{speech_configuration:{voice_ids:["saved-voice"]}}]});
+  return reply();
+ }]);
+ s.dependencies.registry=new AgentCommandRegistry([{...tool,approval:"always",description:"Admitted media",idempotency:"keyed",sideEffect:"external-cost",inputSchema:z.object({query:z.string()}),outputSchema:z.unknown(),execute:async()=>{throw Error("Registry media bypass");}}]);
+ const resolve=s.dependencies.resources.resolve;
+ s.dependencies.resources.resolve=async(...args)=>({...await resolve(...args),execution_inputs});
+ s.dependencies.generation.prepare=async()=>{throw Error(reason);};
+ expect(await s.run()).toMatchObject({status:"yielded",reason:"reply"});
+ expect(s.counts().submits).toBe(0);expect((await s.sessions.get(id))!.operations).toHaveLength(0);expect(s.turns).toHaveLength(2);
+ const events=(await s.journal.page(id,{limit:100})).items;
+ expect(events).toContainEqual(expect.objectContaining({payload:expect.objectContaining({type:"action.observation",status:"failed",output:{reason}})}));
+ expect(events.some(event=>event.payload.type==="action.observation"&&event.payload.status==="unknown")).toBe(false);
+});
+
+it("retains finite pre-admission execution input paths in the next model observation without dispatch",async()=>{
+ const {CreationExecutionInputFailure}=await import("@onepix/agent-planning");
+ const s=await setup([{schema_version:2,type:"command",assistant_message:"Generate",tool,input:{query:"film"}},reply()]);await contextTestJournal(s);
+ s.dependencies.registry=new AgentCommandRegistry([{...tool,approval:"always",description:"Original pipeline",idempotency:"keyed",sideEffect:"external-cost",inputSchema:z.object({query:z.string()}),outputSchema:z.unknown(),execute:async()=>{throw Error("must not dispatch");}}]);
+ const validation={schema_version:1 as const,issues:[{code:"invalid_type" as const,path:["input","n_scenes"]}]};
+ s.dependencies.generation.prepare=async()=>{throw new CreationExecutionInputFailure(validation);};
+ expect(await s.run()).toMatchObject({status:"yielded",reason:"reply"});
+ expect(s.turns.at(-1)!.observations).toContainEqual(expect.objectContaining({status:"failed",output:{reason:"creation_execution_input_invalid",validation}}));
+ expect(s.counts().submits).toBe(0);expect((await s.sessions.get(id))!.operations).toEqual([]);
+});
+it("keeps an existing dispatched ledger unknown when finite input correction facts arrive during recovery",async()=>{
+ const {CreationExecutionInputFailure}=await import("@onepix/agent-planning");
+ const s=await setup([{schema_version:2,type:"command",assistant_message:"Generate",tool,input:{query:"film"}}]);
+ s.dependencies.registry=new AgentCommandRegistry([{...tool,approval:"always",description:"Original pipeline",idempotency:"keyed",sideEffect:"external-cost",inputSchema:z.object({query:z.string()}),outputSchema:z.unknown(),execute:async()=>{throw Error("must not dispatch");}}]);
+ expect((await s.run()).status).toBe("running");
+ const validation={schema_version:1 as const,issues:[{code:"custom" as const,path:["input","template_params"]}]};
+ s.dependencies.operations.execute=async()=>{throw new CreationExecutionInputFailure(validation);};
+ expect(await s.run()).toMatchObject({status:"unknown",reason:"operation_pending"});
+ const events=(await s.dependencies.journal.page(id,{limit:100})).items;
+ expect(events).toContainEqual(expect.objectContaining({payload:expect.objectContaining({type:"action.observation",status:"unknown",output:{reason:"creation_execution_input_invalid",validation}})}));
+ expect(s.counts().submits).toBe(1);expect(s.turns).toHaveLength(1);expect((await s.sessions.get(id))!.operations[0]!.status).toBe("running");
+});
+
+
+it.each([
+ {input:{schema_version:1,text:"private rejected prompt",n_scenes:1,template_params:{"private dictionary name":"private dictionary value"}},path:["kind"]},
+ {input:{kind:"standard"},path:["input"]},
+])("returns finite command envelope validation at $path before admission and lets the model correct it",async({input,path})=>{
+ const {createPipelineCommandDefinition}=await import("../src/pipeline-command.js");
+ const pipeline={id:"pipeline.execute",version:"1.0.0"};
+ const s=await setup([{schema_version:2,type:"command",assistant_message:"Generate",tool:pipeline,input:JSON.parse(JSON.stringify(input))},reply()]);await contextTestJournal(s);
+ s.dependencies.registry=new AgentCommandRegistry([createPipelineCommandDefinition({start:async()=>{throw Error("registry must not dispatch");}})]);
+ const original=s.dependencies.authorization.resolve;
+ s.dependencies.authorization.resolve=async()=>{const context=await original();return {...context,task:{...context.task,allowed_commands:[pipeline]},approval:{...context.approval,approved_commands:[pipeline]}};};
+ s.dependencies.generation.prepare=async()=>{throw Error("must reject before generation admission");};
+ expect(await s.run()).toMatchObject({status:"yielded",reason:"reply"});
+ const validation={schema_version:1,issues:[{code:"custom",path}]};
+ expect(s.turns.at(-1)!.observations).toContainEqual(expect.objectContaining({status:"failed",output:{reason:"creation_execution_input_invalid",validation}}));
+ const output=s.turns.at(-1)!.observations[0]!.output;
+ expect(JSON.stringify(output)).not.toMatch(/private rejected prompt|private dictionary|Invalid input|ZodError/);
+ expect(s.counts().submits).toBe(0);expect((await s.sessions.get(id))!.operations).toEqual([]);expect(s.turns).toHaveLength(2);
+});
+
+
+it.each([false,true])("observes an unknown model failure without changing its reservation or retry authority when observer throws=%s",async throws=>{
+ let ticks=0;
+ const original=new ProviderOperationError({adapter:{id:"fixture-text",version:"1.0.0"},code:"NETWORK_UNAVAILABLE",correlation_id:`correlation_${"a".repeat(26)}`,detail:"private provider payload and prompt",phase:"submit",provider_id:"fixture-provider",retryable:true});
+ const s=await setup([async()=>{ticks=1000;throw original;},reply()]);await contextTestJournal(s);
+ const observed:{error:unknown;stage:unknown}[]=[];
+ const runner=new runnerModule.CreationRunner({...s.dependencies,executionTimePolicy:{schema_version:1,max_active_ms:null,max_dispatch_ms:300000},activeTimeClock:{now:()=>ticks},recordFailure:(error,stage)=>{observed.push({error,stage});if(throws)throw Error("private observer failure");}});
+ const run=()=>runner.run({task_session_id:id,continuation_id:"run_1",model_call_limit:10,tool_call_limit:10,signal:new AbortController().signal});
+ expect(await run()).toEqual({status:"unknown",reason:"model_reply_unknown"});
+ expect(observed).toEqual([{error:original,stage:"model"}]);
+ const before=await s.dependencies.journal.readHead(id);
+ expect(before!.continuation).toMatchObject({model_calls:1,execution_time:{charged_ms:300000,policy:{max_active_ms:null,max_dispatch_ms:300000},reservations:[{reserved_ms:300000}]}});
+ expect(before!.continuation!.execution_time!.reservations[0]).not.toHaveProperty("elapsed_ms");expect(before!.continuation!.active_request).toBeDefined();
+ expect(await run()).toEqual({status:"unknown",reason:"model_reply_unknown"});
+ expect(await s.dependencies.journal.readHead(id)).toEqual(before);expect(s.turns).toHaveLength(1);expect(observed).toHaveLength(1);expect(s.counts()).toEqual({reads:0,submits:0});
+ const events=(await s.dependencies.journal.page(id,{limit:100})).items;
+ expect(events.filter(event=>event.payload.type==="model.unknown")).toHaveLength(1);expect(events.some(event=>event.payload.type==="model.failure"||event.payload.type==="model.retry"||event.payload.type==="execution.time.settle")).toBe(false);expect(JSON.stringify(events)).not.toMatch(/private provider|private observer/);
+});
+
+it.each(["user","continue"] as const)("retries a known failed identical summary only once after a fresh durable %s grant",async kind=>{
+ const s=await setup([reply()]),journal=await contextTestJournal(s);let summaries=0;const failures:{stage:string|undefined}[]=[];
+ Object.assign(s.dependencies,{recordFailure:(_error:unknown,stage?:string)=>failures.push({stage})});
+ Object.assign(s.dependencies.decisions,{summarizeContext:async()=>{summaries++;throw new ProviderOperationError({adapter:{id:"provider",version:"1.0.0"},code:"OUTPUT_INVALID",phase:"decode",provider_id:"fixture",correlation_id:`correlation_${"a".repeat(26)}`,retryable:false,detail:"provider_output_incomplete"});}});
+ for(let n=2;n<=66;n++)await s.runner.message({task_session_id:id,event_id:`summary_grant_note_${n}`,text:`Shot note ${n}`});
+ expect(await s.run()).toMatchObject({status:"blocked",reason:"context_compaction_failed"});
+ expect(summaries).toBe(1);
+ const head=journal.head!,state=(await s.sessions.get(id))!,event=creationJournalEventSchema.parse({schema_version:2,task_session_id:id,event_id:"fresh_summary_grant",sequence:head.event_count,timestamp:clock.now().toISOString(),stage:state.session.current_stage,document_revision:state.document.revision,payload:kind==="user"?{type:"user.message",text:"Continue the original task"}:{type:"control.notice",text:"Continue creation: exact original user command"}});
+ await journal.append(event,head.revision);
+ const run={task_session_id:id,continuation_id:"run_1",model_call_limit:10,tool_call_limit:10,signal:new AbortController().signal,...(kind==="continue"?{context_retry:{event_id:event.event_id,type:"control.notice" as const,text:event.payload.type==="control.notice"?event.payload.text:""}}:{})};
+ expect(await s.runner.run(run)).toMatchObject({status:"blocked",reason:"context_compaction_failed"});expect(summaries).toBe(2);
+ expect(await s.runner.run(run)).toMatchObject({status:"blocked",reason:"context_compaction_failed"});expect(summaries).toBe(2);
+ expect(failures).toEqual([{stage:"compaction"},{stage:"compaction"}]);
+ expect(journal.events.filter(event=>event.payload.type==="context.compaction.request")).toHaveLength(2);expect(journal.head!.continuation!.model_calls).toBe(2);expect(s.turns).toHaveLength(0);
+});
+it("does not let a fresh explicit grant replay an unknown summary or an automatic notice replay a known failed summary",async()=>{
+ for(const unknown of [true,false]){
+  const s=await setup([reply()]),journal=await contextTestJournal(s);let summaries=0;
+  Object.assign(s.dependencies.decisions,{summarizeContext:async()=>{summaries++;if(unknown)throw Error("connection lost");throw new ProviderOperationError({adapter:{id:"provider",version:"1.0.0"},code:"OUTPUT_INVALID",phase:"decode",provider_id:"fixture",correlation_id:`correlation_${"a".repeat(26)}`,retryable:false,detail:"invalid_summary"});}});
+  for(let n=2;n<=66;n++)await s.runner.message({task_session_id:id,event_id:`unknown_summary_note_${n}`,text:`Note ${n}`});
+  await s.run();const head=journal.head!,state=(await s.sessions.get(id))!;
+  const event=creationJournalEventSchema.parse({schema_version:2,task_session_id:id,event_id:"later_summary_event",sequence:head.event_count,timestamp:clock.now().toISOString(),stage:state.session.current_stage,document_revision:state.document.revision,payload:unknown?{type:"user.message",text:"Please continue now"}:{type:"control.notice",text:"Creation capability unavailable: context_compaction_failed"}});await journal.append(event,head.revision);
+  await s.runner.run({task_session_id:id,continuation_id:"run_1",model_call_limit:10,tool_call_limit:10,signal:new AbortController().signal,...(unknown?{context_retry:{event_id:event.event_id,type:"user.message" as const,text:"Please continue now"}}:{})});
+  expect(summaries).toBe(1);expect((await journal.readHead(id))!.continuation!.model_calls).toBe(1);
+ }
+});
+
+it.each([false,true])("relieves measured essential tool-schema pressure before compaction without replaying calls, unknown=%s",async unknown=>{
+ const s=await setup([{schema_version:2,type:"command",assistant_message:"Read exact schema",tool,input:{query:"contract"}},async()=>{if(unknown)throw Error("lost original model result");return reply();}]);
+ const journal=await contextTestJournal(s),describe={id:"creation.tools.describe",version:"1.0.0"};let reads=0,summaries=0;
+ const exact={exact_schema:"Current exact contract ".repeat(850)};
+ const definitions=[{...tool,approval:"never" as const,description:"Read exact contract",idempotency:"safe" as const,sideEffect:"local-read" as const,inputSchema:z.object({query:z.string()}),outputSchema:z.unknown(),execute:async()=>{reads++;return exact;}},
+  {id:describe.id,version:describe.version,approval:"never" as const,description:"Describe allowed inputs",idempotency:"safe" as const,sideEffect:"local-read" as const,inputSchema:z.object({tool:z.string()}),outputSchema:z.unknown(),execute:async()=>{throw Error("No speculative schema lookup");}}];
+ s.dependencies.registry=new AgentCommandRegistry(definitions);const authorize=s.dependencies.authorization.resolve;
+ s.dependencies.authorization.resolve=async()=>{const current=await authorize();return {...current,task:{...current.task,allowed_commands:[tool,describe]}};};
+ const fits=(turn:CreationTurnV2)=>!turn.observations.length||turn.tools.every(row=>row.tool.id===describe.id||row.schema_state==="deferred");
+ s.dependencies.context.fits=fits;
+ Object.assign(s.dependencies.context,{measure:(turn:CreationTurnV2)=>({schema_version:1,input_bytes:fits(turn)?120000:184000,input_tokens_estimate:fits(turn)?60000:92000,input_budget_tokens:90112,utilization:fits(turn)?.67:1.02,fits:fits(turn),band:fits(turn)?"normal":"overflow",estimation:"utf8-conservative-v1"})});
+ Object.assign(s.dependencies.decisions,{summarizeContext:async()=>{summaries++;throw Error("Schema pressure must not charge a summary");}});
+ expect(await s.run()).toMatchObject(unknown?{status:"unknown"}:{status:"yielded",reason:"reply"});
+ expect(s.turns).toHaveLength(2);expect(reads).toBe(1);expect(summaries).toBe(0);expect(s.counts().submits).toBe(0);
+ expect(s.turns[1]!.observations).toContainEqual(expect.objectContaining({tool,status:"succeeded",output:exact}));
+ expect(s.turns[1]!.document).toEqual(s.turns[0]!.document);expect(s.turns[1]!.resource_catalog).toEqual(s.turns[0]!.resource_catalog);
+ expect(s.turns[1]!.tools.find(row=>row.tool.id===tool.id)?.schema_state).toBe("deferred");expect(s.turns[1]!.tools.find(row=>row.tool.id===describe.id)?.schema_state).toBeUndefined();
+ expect(s.turns[1]!.remaining_model_calls).toBe(9);expect(journal.events.some(event=>event.payload.type==="context.compaction.request")).toBe(false);
+ if(unknown){expect((await s.run()).status).toBe("unknown");expect(s.turns).toHaveLength(2);expect(reads).toBe(1);}
+});
+it.each([false,true])("fails closed when essential context still overflows without dropping authority, describe=%s",async hasDescribe=>{
+ const s=await setup([reply()]),journal=await contextTestJournal(s),describe={id:"creation.tools.describe",version:"1.0.0"};
+ if(hasDescribe){
+  s.dependencies.registry=new AgentCommandRegistry([tool,describe].map(ref=>({...ref,approval:"never" as const,description:"Original allowed command",idempotency:"safe" as const,sideEffect:"local-read" as const,inputSchema:z.object({query:z.string()}),outputSchema:z.unknown(),execute:async()=>{throw Error("Context measurement cannot execute");}})));
+  const authorize=s.dependencies.authorization.resolve;s.dependencies.authorization.resolve=async()=>{const current=await authorize();return {...current,task:{...current.task,allowed_commands:[tool,describe]}};};
+ }
+ const seen:CreationTurnV2[]=[];let summaries=0;
+ Object.assign(s.dependencies.context,{fits:()=>false,measure:(turn:CreationTurnV2)=>{seen.push(turn);return {schema_version:1,input_bytes:200000,input_tokens_estimate:100000,input_budget_tokens:90112,utilization:1.1,fits:false,band:"overflow",estimation:"utf8-conservative-v1"};}});
+ Object.assign(s.dependencies.decisions,{summarizeContext:async()=>{summaries++;throw Error("No older eligible history");}});
+ expect(await s.run()).toMatchObject({status:"blocked",reason:"context_limit"});expect(s.turns).toHaveLength(0);expect(summaries).toBe(0);expect(s.counts().submits).toBe(0);
+ expect(journal.head!.continuation!.model_calls).toBe(0);expect(seen).toHaveLength(hasDescribe?2:1);expect(seen.at(-1)!.document).toEqual(seen[0]!.document);expect(seen.at(-1)!.messages).toEqual(seen[0]!.messages);
+ expect(seen.at(-1)!.tools.find(row=>row.tool.id===tool.id)?.schema_state).toBe(hasDescribe?"deferred":undefined);
 });

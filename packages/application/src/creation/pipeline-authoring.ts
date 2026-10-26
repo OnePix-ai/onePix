@@ -1,8 +1,8 @@
 import { z } from "zod";
-import { creationArtifactRevisionRefSchema, artifactRefSchema, creationVisualMotionSchema, outputSpecSchema, resourceRefSchema, resourceRevisionRefSchema, templateBundleRefSchema, styleSelectionSchema } from "@onepix/domain";
+import { creationArtifactRevisionRefSchema, artifactRefSchema, creationVisualMotionSchema, creationVisualRequirementSchema, outputSpecSchema, resourceRefSchema, resourceRevisionRefSchema, templateBundleRefSchema, styleSelectionSchema } from "@onepix/domain";
 import { capabilitySelectionSchema } from "../capability.js";
 import { standardSafeJsonRecordSchema } from "../standard/safety.js";
-export const pipelineShotRecipeSchema = z.object({ bundle: templateBundleRefSchema, parameters: standardSafeJsonRecordSchema }).strict().describe("Use an exact verified bundle from execution_inputs.authoring_recipes and only its advertised parameters. Where that verified recipe supports title/text strings, an explicit empty string suppresses that visible title/caption; omitting title or text permits brief-title or narration fallback.");
+export const pipelineShotRecipeSchema = z.object({ bundle: templateBundleRefSchema, parameters: standardSafeJsonRecordSchema }).strict().describe("Use an exact verified bundle from execution_inputs.authoring_recipes and only its advertised parameters. Where that verified recipe supports title/text strings, an explicit empty string suppresses that visible title/caption; omitting title keeps the work title as metadata; omitting text permits narration fallback.");
 const sourceAudio = z.object({ gain: z.number().min(0).max(4), locked: z.boolean() }).strict();
 export const pipelineShotAnimationSchema = z.discriminatedUnion("mode", [
   z.object({ mode: z.literal("none") }).strict(),
@@ -12,8 +12,11 @@ const effectTrackSchema = z.object({
   id: z.string().min(1).max(128), locked: z.boolean(),
   clips: z.array(z.object({ id: z.string().min(1).max(128), source: resourceRefSchema, start_frame: z.number().int().nonnegative(), duration_frames: z.number().int().positive(), source_in_frame: z.number().int().nonnegative(), gain: z.number().min(0).max(4) }).strict()).min(1).max(32),
 }).strict();
+export const pipelineVisualIntentSchema = z.string().min(1).max(20000).refine(value=>value.trim().length>0,"Visual intent must contain scene content");
 export const pipelineAuthoredShotSchema = z.object({
   id: z.string().min(1).max(128), visual_kind: z.enum(["image", "video", "graphic"]),
+  visual_intent: pipelineVisualIntentSchema.optional().describe("Subject, scene, action and camera intent for this shot; separate from spoken narration and visible text."),
+  visual_requirement: creationVisualRequirementSchema.optional(),
   duration_frames: z.number().int().positive().max(3600).optional(), source_in_frame: z.number().int().nonnegative().optional(),
   source_work: creationArtifactRevisionRefSchema.optional(), source: resourceRefSchema.optional(), source_artifact: artifactRefSchema.refine(ref => ref.kind === "video").optional(), selection: capabilitySelectionSchema.optional(), visual_motion: creationVisualMotionSchema.optional(),
   image_size:z.object({width:z.number().int().positive().max(16384),height:z.number().int().positive().max(16384)}).strict().optional(),

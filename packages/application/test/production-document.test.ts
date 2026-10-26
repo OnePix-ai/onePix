@@ -1,4 +1,5 @@
 import { expect,it } from "vitest";
+import { z } from "zod";
 import * as app from "../src/creation/index.js";
 import { creationFixture } from "./creation-fixture.js";
 import { applyResolvedStylePlan, buildResolvedStylePlan } from "../src/creation/resolved-style-plan.js";
@@ -95,4 +96,18 @@ it("retains original resource pins when preparation adds its global style",()=>{
  expect(app.deriveProductionDocument(original,generated,"phase_resources").resource_bindings).toEqual([...original.resource_bindings,...generated.resource_bindings]);
  original.resource_bindings.push({...generated.resource_bindings[0]!,ref:{...generated.resource_bindings[0]!.ref,digest:"c".repeat(64)}});
  expect(()=>app.deriveProductionDocument(original,generated,"phase_changed_pin")).toThrow("resource_pin");
+});
+
+it("keeps a locked absent caption and timing JSON-persistable through production preparation", () => {
+ const original=creationFixture(),generated=creationFixture();
+ original.shots[0]!.locked.caption=true;
+ delete original.shots[0]!.caption;
+ delete original.shots[0]!.caption_timing;
+ generated.shots[0]!.caption="Generated narration must not create a caption";
+ generated.shots[0]!.caption_timing={start_frame:4,duration_frames:20};
+ const result=app.deriveProductionDocument(original,generated,"phase_persistable_caption");
+ expect(()=>z.json().parse(result)).not.toThrow();
+ expect(Object.hasOwn(result.shots[0]!,"caption")).toBe(false);
+ expect(Object.hasOwn(result.shots[0]!,"caption_timing")).toBe(false);
+ expect(result.shots[0]!.locked.caption).toBe(true);
 });

@@ -120,6 +120,25 @@ describe("retained Skill evaluation model", () => {
 
 
 describe("original creator model lease", () => {
+  it("binds execution defaults to the original task policy and exposes only retained speech choices", async () => {
+    const f=fixture();const {snapshot_id:_id,...body}=f.state.current;
+    f.state.current=createProviderConfigSnapshot({...body,defaults:{video:selected("model-a")},profiles:body.profiles.map(profile=>({...profile,models:profile.models.map(model=>({...model,capabilities:["text","speech","video"]}))}))});
+    const voices={voice_ids:["saved-voice"],custom_voice_id_allowed:false,speed:{min:0.5,max:2},reference_audio:false};
+    const acquire=f.providerHost.retainAgentCurrent;
+    f.providerHost.retainAgentCurrent=()=>({...acquire(),speechConfiguration:()=>voices});
+    const original={schema_version:2 as const,execution:{video:selected("model-b")}};
+    const creator=(await f.factory.beginCreation(original))!;
+    const inputs=creator.executionInputs(original);
+    expect(inputs.capability_defaults.video).toEqual(selected("model-b"));
+    expect(inputs.resolved_model_policy?.execution.video).toEqual(selected("model-b"));
+    expect(inputs.capability_catalog.find(row=>row.model_id==="model-b")?.speech_configuration).toEqual(voices);
+    expect(f.state.generates).toBe(0);
+    const retained=structuredClone(inputs);voices.voice_ids[0]="changed-current-voice";
+    expect(creator.executionInputs(original)).toEqual(retained);
+    expect(()=>creator.executionInputs({schema_version:2,execution:{video:selected("not-registered")}})).toThrow("creation_execution_policy_unavailable");
+    creator.release();
+  });
+
   it("projects execution inputs from the same original creator lease without invoking or retaining providers", async () => {
     const f=fixture();const {snapshot_id:_id,...body}=f.state.current;f.state.current=createProviderConfigSnapshot({...body,defaults:{text:selected("model-a")},profiles:body.profiles.map(profile=>({...profile,models:profile.models.map(model=>({...model,capabilities:["text","image"]}))}))});
     const creator=(await f.factory.beginCreation())!,original=structuredClone(f.state.current);

@@ -13,8 +13,8 @@ import { creationModelIdentitySchema } from "../../src/creation-model-identity.j
 import { catalogFixture } from "../../../../packages/agent-contracts/test/creation-catalog-fixture.js";
 const roots:string[]=[];afterEach(async()=>{for(const root of roots.splice(0))await rm(root,{recursive:true,force:true});});
 const authorization={schema_version:1 as const,allowed_actions:["browser.open" as const,"browser.download" as const,"browser.screenshot" as const],connectors:[],network_policy:"public_only" as const,budget:{max_operations:32,max_network_requests:128,max_bytes:16777216,max_time_ms:300000,cost_policy:{kind:"bounded" as const,max_cost_microunits:0}}};
-async function fixture(authorized=true,tool="browser.open",requestedInput:unknown={url:"https://example.com/"}){
- const root=await realpath(await mkdtemp(join(tmpdir(),"main-research-authority-")));roots.push(root);const clock={now:()=>new Date("2026-09-27T00:00:00Z")},id=`task_session_${"d".repeat(26)}`;
+async function fixture(authorized=true,tool="browser.open",requestedInput:unknown={url:"https://example.com/"},scope:{root?:string;id?:string}={}){
+ const root=scope.root??await realpath(await mkdtemp(join(tmpdir(),"main-research-authority-")));if(!scope.root)roots.push(root);const clock={now:()=>new Date("2026-09-27T00:00:00Z")},id=scope.id??`task_session_${"d".repeat(26)}`;
  const metadata=new FileTaskSessionStore(root);
  const entry=new DesktopCreationEntry({root,clock,metadata,workspaces:{load:async()=>undefined},tasks:{loadRun:async()=>undefined,loadMetadata:async()=>undefined},artifacts:{list:async()=>[],get:async()=>undefined},kernel:{cancel:async()=>{},startWithAcceptance(){throw Error("unexpected paid call");}},snapshots:{retainForTasks:async()=>{throw Error("unexpected provider pin");}}});
  const document=videoCreationDocumentSchema.parse({schema_version:2, work_kind: "video",id:"research-work",revision:0,brief:{title:"Research",objective:"Research",language:"zh-CN",output:{schema_version:1,width:64,height:64,fps:{numerator:30,denominator:1},duration_frames:1,duration_tolerance_frames:0}},shots:[],artifacts:[],timeline:{clips:[]},audio_tracks:[],resource_bindings:[]});
@@ -73,6 +73,59 @@ it("Main rechecks a changed user boundary immediately before browser network dis
  }}});
  expect(await host.execute(f.request,new AbortController().signal)).toMatchObject({status:"failed"});expect(network).toBe(0);
  expect(await host.lookup(f.request)).toMatchObject({status:"failed"});
+});
+
+it("shares only a not-yet-started research validation cohort while accounting every concurrent request and byte",async()=>{
+ const f=await fixture();const {CreatorResearchAuthority}=await import("../../src/main/creator-research-authority.js"),{CreatorResearchHost}=await import("../../src/main/creator-research-host.js"),{FileCreationResearchStore}=await import("@onepix/persistence");
+ const clock={now:()=>new Date("2026-09-27T00:00:00Z")},authority=new CreatorResearchAuthority(f.root),resolve=vi.spyOn(authority,"resolve"),store=new FileCreationResearchStore(f.root,clock);let concurrentCalls=0;const serialCalls:number[]=[];
+ const host=new CreatorResearchHost({authority,store,clock,search:{pinConnectors:async()=>[],searchPinned:async()=>{throw Error("not search");}},browser:{perform:async context=>{
+  const before=resolve.mock.calls.length;
+  await Promise.all(Array.from({length:6},()=>context.consume({network_requests:1,bytes:24})));
+  concurrentCalls=resolve.mock.calls.length-before;
+  await context.revalidate();serialCalls.push(resolve.mock.calls.length-before);
+  await context.revalidate();serialCalls.push(resolve.mock.calls.length-before);
+  return {text:"Original concurrent evidence"};
+ }}});
+ expect(await host.execute(f.request,new AbortController().signal)).toMatchObject({status:"succeeded"});
+ expect(concurrentCalls).toBe(1);expect(serialCalls).toEqual([2,3]);
+ const owner=await authority.resolve(f.request,"lookup");expect((await store.get(owner.grant_id))?.usage).toMatchObject({operations:1,network_requests:6,bytes:144});
+});
+it.each(["user boundary","cancellation"] as const)("starts a fresh queued cohort for late research checks after final reads and rejects changed %s",async change=>{
+ const f=await fixture();const {CreatorResearchAuthority}=await import("../../src/main/creator-research-authority.js"),{CreatorResearchHost}=await import("../../src/main/creator-research-host.js"),{FileCreationResearchStore}=await import("@onepix/persistence");
+ const clock={now:()=>new Date("2026-09-27T00:00:00Z")},authority=new CreatorResearchAuthority(f.root),store=new FileCreationResearchStore(f.root,clock),original=authority.resolve.bind(authority),afterFinalReads=Promise.withResolvers<void>(),release=Promise.withResolvers<void>();
+ let armed=false,probes=0;let results:PromiseSettledResult<void>[]=[];
+ const resolve=vi.spyOn(authority,"resolve").mockImplementation(async(raw,phase)=>{
+  if(!armed||phase!=="dispatch")return original(raw,phase);
+  const n=++probes,result=await original(raw,phase);
+  // Both final head/state checks have completed; only publication of their Promise is held.
+  if(n===1){afterFinalReads.resolve();await release.promise;}
+  return result;
+ });
+ const host=new CreatorResearchHost({authority,store,clock,search:{pinConnectors:async()=>[],searchPinned:async()=>{throw Error("not search");}},browser:{perform:async context=>{
+  armed=true;const first=context.consume({network_requests:1,bytes:11});
+  await afterFinalReads.promise;
+  const late=Array.from({length:3},()=>context.consume({network_requests:1,bytes:17}));
+  const settled=Promise.allSettled([first,...late]);
+  try{await f.append("changed-after-final-check",change==="user boundary"?{type:"user.message",text:"Stop researching"}:{type:"continuation.cancel",continuation_id:"research-run",reason:"user_cancelled"});}finally{release.resolve();}
+  results=await settled;
+  const failure=results[1];if(failure?.status!=="rejected")return {text:"No refusal"};throw failure.reason;
+ }}});
+ try{await host.execute(f.request,new AbortController().signal);}finally{release.resolve();resolve.mockRestore();}
+ expect(results.map(result=>result.status)).toEqual(["fulfilled","rejected","rejected","rejected"]);expect(probes).toBe(2);
+ const owner=await original(f.request,"lookup");expect((await store.get(owner.grant_id))?.usage).toMatchObject({operations:1,network_requests:1,bytes:11});
+});
+it("keeps simultaneous validation cohorts isolated between original research actions",async()=>{
+ const a=await fixture(),b=await fixture(true,"browser.open",{url:"https://example.org/"},{root:a.root,id:`task_session_${"e".repeat(26)}`});
+ const {CreatorResearchAuthority}=await import("../../src/main/creator-research-authority.js"),{CreatorResearchHost}=await import("../../src/main/creator-research-host.js"),{FileCreationResearchStore}=await import("@onepix/persistence");
+ const clock={now:()=>new Date("2026-09-27T00:00:00Z")},authority=new CreatorResearchAuthority(a.root),original=authority.resolve.bind(authority),both=Promise.withResolvers<void>(),contexts:import("../../src/main/creator-research-host.js").CreatorResearchBrowserContext[]=[],calls=new Map<string,number>();let armed=false;
+ vi.spyOn(authority,"resolve").mockImplementation(async(raw,phase)=>{const task=(raw as typeof a.request).task_session_id;if(armed&&phase==="dispatch")calls.set(task,(calls.get(task)??0)+1);return original(raw,phase);});
+ const host=new CreatorResearchHost({authority,store:new FileCreationResearchStore(a.root,clock),clock,search:{pinConnectors:async()=>[],searchPinned:async()=>{throw Error("not search");}},browser:{perform:async context=>{
+  contexts.push(context);if(contexts.length===2){armed=true;both.resolve();}await both.promise;
+  await Promise.all([context.revalidate(),context.revalidate()]);return {text:context.owner.task_session_id};
+ }}});
+ const results=await Promise.all([host.execute(a.request,new AbortController().signal),host.execute(b.request,new AbortController().signal)]);
+ expect(results.map(result=>result.status)).toEqual(["succeeded","succeeded"]);
+ expect(calls).toEqual(new Map([[a.id,1],[b.id,1]]));
 });
 
 it("keeps a dispatched effect with lost observation unknown and never repeats it",async()=>{

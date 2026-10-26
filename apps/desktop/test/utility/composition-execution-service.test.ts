@@ -6,6 +6,7 @@ import { afterEach, expect, it, vi } from "vitest";
 import { canonicalCreationValue, type ArtifactStore, type CompositionExecutionBinding } from "@onepix/application";
 import { FsArtifactStore, FsTaskStore, FsTaskWorkspaceStore, TaskResourceStore, FileCompositionExecutionStore } from "@onepix/persistence";
 import { CompositionExecutionService, type AuthorizedCompositionExecution } from "../../src/utility/media/composition-execution-service.js";
+import * as publicationPolicy from "../../src/utility/media/composition-execution-service.js";
 import { harness,imagePlan,imageBytes,digest,taskId } from "../../../../packages/media/test/composition-fixture.js";
 const roots:string[]=[];const signal=()=>new AbortController().signal;
 const hash=(v:unknown)=>createHash("sha256").update(canonicalCreationValue(v)).digest("hex");
@@ -203,6 +204,25 @@ it("reads a completed original publication without any mutation, authorization o
  expect(result.video.evidence.video.frames).toBe(30);
  expect(await persistedBytes(f.h.root)).toEqual(before); expect(f.counts()).toEqual(counts);
 }, 30000);
+it("binds historical title assessment only to an exact fully verified publication object",async()=>{
+ const current=await setup(),fresh=await new CompositionExecutionService(current.options).reconcile(current.intent,signal());if(fresh.status!=="ready")throw Error("current publication");
+ expect(publicationPolicy.verifiedCompositionTitlePolicy(fresh)).toBeUndefined();
+ expect(publicationPolicy.verifiedCompositionTitlePolicy(await readonlyService(current).verifyPublished(fresh.binding,fresh.receipt_ref,signal()))).toBeUndefined();
+ const f=await setup(),document=structuredClone(f.auth.document),owner={kind:"pipeline-run" as const,id:"original_pipeline",digest:"b".repeat(64)},style={id:"original_style",kind:"style" as const,scope:{kind:"global" as const},revision:1,digest:"c".repeat(64)};
+ document.resource_bindings=[{ref:style}];const work_ref=await f.resources.putJson(taskId,document),scene=f.auth.scenes[0]!;
+ const scene_ref=await f.resources.putJson(taskId,{schema_version:1,budget_id:`pipeline_style_${owner.digest}`,work:{id:document.id,revision:document.revision,digest:hash(document)},style,media_source:f.auth.sources[0]!.artifact,output:{width:document.brief.output.width,height:document.brief.output.height},scene,planes:[]});
+ const authorized={...f.auth,owner,document,document_digest:hash(document),work_ref,styles:[style],scene_receipts:[scene_ref],budget:{...f.auth.budget,id:`pipeline_media_${hash(owner.id)}`,parent:{id:owner.id,digest:"d".repeat(64)},policy_version:"pipeline-composition-v1"}};
+ const intent={execution_id:"original_pipeline_execution",owner:{kind:"pipeline-run" as const,admission_id:owner.id,task_id:taskId,run_created_at:"2026-09-08T00:00:00Z",request_digest:"e".repeat(64)}};
+ const ready=await new CompositionExecutionService({...f.options,authority:{resolve:async()=>authorized}}).reconcile(intent,signal());if(ready.status!=="ready")throw Error("original publication");
+ expect(publicationPolicy.verifiedCompositionTitlePolicy(ready)).toBeUndefined();
+ const verified=await readonlyService(f).verifyPublished(ready.binding,ready.receipt_ref,signal());
+ expect(publicationPolicy.verifiedCompositionTitlePolicy(verified)).toEqual({historicalTitleFallback:true});
+ expect(Object.isFrozen(publicationPolicy.verifiedCompositionTitlePolicy(verified))).toBe(true);
+ expect(publicationPolicy.verifiedCompositionTitlePolicy(structuredClone(verified))).toBeUndefined();
+ const digest=verified.video.artifact.digest;verified.video.artifact.digest="f".repeat(64);
+ expect(publicationPolicy.verifiedCompositionTitlePolicy(verified)).toBeUndefined();verified.video.artifact.digest=digest;
+ expect(publicationPolicy.verifiedCompositionTitlePolicy(verified)).toEqual({historicalTitleFallback:true});
+},30000);
 
 it("rejects changed protected binding, forged receipts, and changed original output bytes while reading", async () => {
  const f = await setup(), ready = await new CompositionExecutionService(f.options).reconcile(f.intent, signal());

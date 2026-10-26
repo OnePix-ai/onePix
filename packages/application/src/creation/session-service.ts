@@ -1,3 +1,4 @@
+import {beginCreationExecution} from "./execution-lifecycle.js";
 import {creationApplicableStages,lockedNarrationShotIds} from "@onepix/domain";
 import type { ProductionPlan } from "./production-plan.js";
 import type { CreationOperationV1 } from "./contracts.js";
@@ -321,7 +322,10 @@ export class CreationSessionService {
       if (state.document.revision !== input.document_revision) throw new CreationSessionError("REVISION_CONFLICT");
       if(state.document.work_kind!=="video")throw new CreationSessionError("INVALID_STATE");
       const { continuity: _continuity, production: _production, style_selection: previousSelection, ...original } = state.document;
-      const selection = input.style ? input.style.selection : previousSelection;
+      const selected = input.style ? input.style.selection : previousSelection;
+      // The next generation creates a new shot graph; old per-shot pins have no owner in it.
+      const selection = selected ? { ...selected } : undefined;
+      if (selection) delete selection.shots;
       const bindings = original.resource_bindings.filter(binding => binding.target_shot_id === undefined &&
         (input.style === undefined || binding.ref.kind !== "style"));
       replaceDocument(state, creationDocumentSchema.parse({
@@ -416,7 +420,7 @@ export class CreationSessionService {
   /** Host-only start of a distinct authorized operation. Existing results, policy and allowance remain intact. */
   async beginExecution(raw:CreationHistoryInput&{document_revision:number;pipeline_operation_id:string},admission?:CreationCommitAdmission){
     const input=parse(creationHistoryInputSchema.extend({document_revision:z.number().int().safe().nonnegative(),pipeline_operation_id:z.string().min(1).max(128)}),raw);
-    return this.mutate("begin_execution",input,state=>{if(!["working","completed"].includes(state.session.phase)||state.session.pending_review)throw new CreationSessionError("INVALID_STATE");if(state.document.revision!==input.document_revision)throw new CreationSessionError("REVISION_CONFLICT");if(state.operations.some(row=>row.id===input.pipeline_operation_id)||state.receipts.some(row=>row.operation_id===input.pipeline_operation_id))throw new CreationSessionError("OPERATION_ID_REUSED");const previous=state.production_phase?.proof.pipeline_operation_id??state.pipeline_stage_review?.operation_id;if(previous){const operation=state.operations.find(row=>row.id===previous);if(!operation||!["succeeded","failed","cancelled"].includes(operation.status))throw new CreationSessionError("ACTIVE_OPERATION");}delete state.production_phase;delete state.pipeline_stage_review;state.session.phase="working";},undefined,admission);
+    return this.mutate("begin_execution",input,state=>beginCreationExecution(state,input),undefined,admission);
   }
   async setPolicy(raw: SetCreationPolicyInput, admission?: CreationCommitAdmission) {
     const input = parse(setCreationPolicyInputSchema, raw);

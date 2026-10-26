@@ -106,6 +106,7 @@ export class ManagedPlanningResearchRunner {
     for (let turnNumber = 1; turnNumber <= request.max_model_turns; turnNumber += 1) {
       options.signal.throwIfAborted();
       const turn = planningResearchTurnSchema.parse({
+        required_artifact_kinds: request.required_artifact_kinds,
         allowed_commands: request.task.allowed_commands,
         artifacts,
         goal: request.goal,

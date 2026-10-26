@@ -418,7 +418,9 @@ function projectJournalEvent(
     case "continuation.yield":
       return processCard(event, "Creation paused", "yielded");
     case "continuation.finish":
-      return processCard(event, "Creation finished", "completed");
+      return payload.reason === "failed"
+        ? processCard(event, "Creation failed", "failed")
+        : processCard(event, "Creation finished", "completed");
     case "continuation.cancel":
       return processCard(event, "Creation cancelled", "cancelled");
     case "phase.feedback.request":

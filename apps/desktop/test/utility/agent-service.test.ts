@@ -4440,3 +4440,48 @@ it("creates the real creator decision adapter under a retained provider lease",a
  expect(attempt).toBeDefined();expect(attempt?.decisions.capabilities).toMatchObject({native_tool_calls:false,vision:false});
  expect(releases).toBe(0);attempt!.release();expect(releases).toBe(1);expect(calls).toBe(0);
 });
+
+
+it("projects task planning failure and its exact original Generate request without owner tokens or effects", async () => {
+ const generate = { schema_version: 1 as const, task_session_id: `task_session_${"d".repeat(26)}`, idempotency_key: `task_session_operation_${"e".repeat(26)}`, expected_revision: 7 };
+ const original = { kind: "task_session_generate" as const, schema_version: 1 as const, workspace: { display_title: "Original task", output_policy: "global" as const }, generate };
+ const error = { code: "internal_error" as const, diagnostic: { schema_version: 1 as const, stage: "context_assembly" as const, reason: "unexpected_internal_failure" as const }, retryable: true };
+ let stored = agentSessionSchema.parse({ ...internalSession(), status: "failed", error, planning_admission: {
+  schema_version: 1, original_request: original, submitted_goal: GOAL, submitted_goal_digest: "a".repeat(64),
+  host_selection: { schema_version: 1, owner_id: "planning_draft_original", plan_operation_id: generate.idempotency_key, original_request_digest: "b".repeat(64), scope: { kind: "global" }, task_session_id: generate.task_session_id, receipts: [], host_request: original, selection_digest: "c".repeat(64) },
+ } });
+ const forbidden = async (): Promise<never> => { throw Error("Task planning read cannot cause effects"); };
+ const service = new AgentUtilityService({
+  clock: { now: () => NOW }, coordinator: { claimPlanningSession: forbidden, refuseClaimedPlanningSession: forbidden, planClaimed: forbidden, approveAndStart: forbidden, cancel: forbidden, plan: forbidden, reject: forbidden, replay: forbidden, dispose() {} },
+  documents: { deleteDocument: forbidden }, execution: { dispose() {} }, nextOwnerToken: () => { throw Error("Task read must not mint an owner token"); }, publish() { throw Error("Task read must not publish global current state"); },
+  runtime: { availability: forbidden }, sessions: { get: async id => id === SESSION_ID ? stored : undefined, list: forbidden, save: forbidden }, workspace: { capturePlan() { throw Error("Task read must not capture a plan"); } },
+ });
+ const projected = await service.getForTask(SESSION_ID);
+ expect(projected).toMatchObject({ agent_session_id: SESSION_ID, status: "failed", failure_code: "unexpected_internal_failure", error, original_generate: generate });
+ expect(projected).not.toHaveProperty("owner_token");
+ expect(projected).not.toHaveProperty("planning_admission");
+ const { planning_admission: _admission, ...standalone } = stored;
+ stored = agentSessionSchema.parse(standalone);
+ expect(await service.getForTask(SESSION_ID)).not.toHaveProperty("original_generate");
+ expect(await service.getForTask(`agt_${"f".repeat(32)}`)).toBeUndefined();
+});
+
+
+it.each([false,true])("projects unique public capability identities across authored shots while retaining every original shot (distinct=%s)",async distinct=>{
+ const {parseAgentExecutionRequest,projectAgentExecutionCapabilities}=await import("@onepix/agent-planning");
+ const seed=reviewedSession("repeated-video","video"),request=parseAgentExecutionRequest(seed.bundle!.execution_request);
+ if(request.kind!=="standard")throw Error("standard fixture required");
+ const input={...request.input,authoring:{...request.input.authoring!,shots:[0,1,2].map(index=>({id:`shot-${index+1}`,visual_kind:"video" as const,duration_frames:48,...(distinct&&index===1?{selection:{...FIXTURE_SELECTION,model_id:"different-video"}}:{})}))}};
+ const session=agentSessionSchema.parse({...seed,bundle:{...seed.bundle,execution_request:{kind:"standard",input}}}),original=structuredClone(session.bundle);
+ const perShot=projectAgentExecutionCapabilities(parseAgentExecutionRequest(session.bundle!.execution_request));
+ expect(perShot).toHaveLength(5);
+ const projected=projectAgentSessionView(session,OWNER_TOKEN);
+ expect(projected.plan?.capability_selections).toEqual([
+  {...FIXTURE_SELECTION,model_id:"repeated-video",purpose:"text"},
+  {...FIXTURE_SELECTION,model_id:"repeated-video",purpose:"speech"},
+  {...FIXTURE_SELECTION,model_id:"repeated-video",purpose:"visual"},
+  ...(distinct?[{...FIXTURE_SELECTION,model_id:"different-video",purpose:"visual"}]:[]),
+ ]);
+ expect(session.bundle).toEqual(original);expect(projectAgentExecutionCapabilities(parseAgentExecutionRequest(session.bundle!.execution_request))).toEqual(perShot);
+ expect(agentStatusEventSchema.parse({schema_version:1,sequence:0,session:projected,timestamp:NOW}).session).toEqual(projected);
+});

@@ -1,3 +1,5 @@
+import {CreationPhaseFeedbackRejection,recordPhaseFeedbackRejection} from "@onepix/agent-execution";
+import {validateFeedbackCandidate} from "../composition/phase-feedback-candidate.js";
 import {readProductionCanonicalDraft} from "../composition/production-canonical-draft.js";
 import { requireVideoCreationDocument } from "@onepix/domain";
 import {verifyPipelineSpeechRequest} from "../composition/pipeline-speech-request.js";
@@ -65,23 +67,106 @@ export class DesktopCreationPhaseFeedback {
     return {binding,turn,applied_resources:resolved.applied_resources};
    },
    verify:async(binding,signal)=>{await this.current(binding,runtime,signal);},
+   validateCandidate:async({binding,decision,signal})=>{
+    const {state,phase}=await this.current(binding,runtime,signal);
+    const owner=await this.options.authority.options.owners.get(phase.proof.owner_id);
+    if(!owner||compositionDigest(owner)!==phase.proof.owner_digest)throw Error("phase_feedback_original_storyboard_missing");
+    const current=requireVideoCreationDocument(decision.type==="revise_document"?decision.document:{...state.document,revision:state.document.revision+1});
+    const policy=productionPhasePolicySchema.parse(owner.request.input.production_phase);
+    const target_seal=productionPhaseTargetSealSchema.parse({schema_version:1,selector:policy.automatic_repair.target_selector,request_digest:owner.request_digest,policy_digest:compositionDigest(policy),draft_digest:owner.document_digest,targets:productionPhaseTargets(owner.document)});
+    const canonical=await readProductionCanonicalDraft(owner,this.options.phase.dramaPreparation,signal);
+    validateFeedbackCandidate({request_digest:owner.request_digest,canonical,prepared:owner.document,current,policy,target_seal,feedback_event_ids:[...(phase.derivations??[]).map(row=>row.proof.feedback_event_id),binding.feedback.event_id]});
+    await this.current(binding,runtime,signal);
+   },
    apply:async input=>{const result=await this.apply(input,false);if(!result)throw Error("phase_feedback_publication_missing");return result;},lookup:input=>this.apply(input,true),
   };
  }
- private async proof(input:Application){
-  const parent=await this.options.phase.creationAuthority!.resolveProducerOwner(input.binding.operation_id,input.signal);
-  if(parent.parent.task_session_id!==input.task_session_id)throw Error("phase_feedback_session_mismatch");
-  const state=await this.options.phase.sessions.get(input.task_session_id),phase=state?.production_phase;
+ /** Explicit command recovery only. Reads never call this original rejection finisher. */
+ async reconcileRejected(id:import("@onepix/domain").TaskSessionId,signal:AbortSignal):Promise<boolean> {
+  const state=await this.options.phase.sessions.get(id),head=await this.options.journal.readHead(id),cursor=head?.continuation,slot=cursor?.phase_feedback;
+  if(!state||!head||!cursor||cursor.status!=="active"||cursor.active_request||cursor.active_compaction||cursor.unknown_compaction||cursor.conversation||!slot?.decision||!(slot.application?["unknown","failed"]:["decided","failed"]).includes(slot.status))return false;
+  const stateSnapshot=canonicalCreationValue(state),headRevision=head.revision;
+  const events=await this.events(id),event=events.find(row=>row.event_id===slot.decision!.event_id);
+  if(event?.payload.type!=="phase.feedback.decision"||event.payload.decision.type==="reply")return false;
+  const applicationInput={task_session_id:id,binding:slot.binding,decision:event.payload.decision,signal};
+  const proof=slot.application?await this.proof({...applicationInput,operation_id:slot.application.operation_id}):await this.proofForDecision({...applicationInput,request_event_id:slot.request_event_id,decision_event_id:event.event_id});
+  let rejection:CreationPhaseFeedbackRejection;
+  try {
+   if(slot.application)await this.options.authority.verify(phaseFeedbackStoryboardProofSchema.parse(proof),"read",signal);else await this.options.authority.verifyPreflight(proof,signal);
+   return false;
+  } catch(error) {
+   if(!(error instanceof CreationPhaseFeedbackRejection))return false;
+   rejection=error;
+  }
+  if(canonicalCreationValue(await this.options.phase.sessions.get(id))!==stateSnapshot||(await this.options.journal.readHead(id))?.revision!==headRevision)throw Error("phase_feedback_rejection_binding_changed");
+  await recordPhaseFeedbackRejection({journal:this.options.journal,sessions:this.options.phase.sessions,clock:this.options.phase.clock,task_session_id:id,continuation_id:cursor.continuation_id,request_event_id:slot.request_event_id,decision_event_id:event.event_id,...(slot.application?{operation_id:slot.application.operation_id}:{}),expected_head_revision:headRevision,binding:slot.binding,rejection,signal});
+  return true;
+ }
+ private async proof(input:Application) {
+  return phaseFeedbackStoryboardProofSchema.parse(await this.proofForDecision(input));
+ }
+ private async proofForDecision(input:Omit<Application,"operation_id">&{
+  operation_id?:string;request_event_id?:string;decision_event_id?:string;
+ }) {
+  const resolved=await this.options.phase.creationAuthority!.resolveProducerOwner(input.binding.operation_id,input.signal);
+  const parent=resolved.parent;
+  if(parent.task_session_id!==input.task_session_id)throw Error("phase_feedback_session_mismatch");
+
+  const state=await this.options.phase.sessions.get(input.task_session_id);
+  const phase=state?.production_phase;
   if(!state||!phase?.checkpoint)throw Error("phase_feedback_original_phase_missing");
-  const owner=await this.options.authority.options.owners.get(phase.proof.owner_id);if(!owner)throw Error("phase_feedback_original_storyboard_missing");
-  const events=await this.events(input.task_session_id),application=events.find(event=>event.payload.type==="phase.feedback.application"&&event.payload.operation_id===input.operation_id);
-  if(!application||application.payload.type!=="phase.feedback.application")throw Error("phase_feedback_application_missing");
-  const requestId=application.payload.request_event_id,request=events.find(event=>event.event_id===requestId),decisionId=application.payload.decision_event_id,decision=events.find(event=>event.event_id===decisionId);
-  if(!request||request.payload.type!=="phase.feedback.request"||!same(request.payload.binding,input.binding)||!decision||decision.payload.type!=="phase.feedback.decision"||!same(decision.payload.decision,input.decision)||parent.parent.source.kind!=="stage")throw Error("phase_feedback_saved_decision_mismatch");
-  const from=await this.options.phase.sessions.getDocument(input.task_session_id,input.binding.work.revision);if(!from)throw Error("phase_feedback_from_work_missing");
-  const proposed=creationDocumentSchema.parse(input.decision.type==="revise_document"?input.decision.document:{...from,revision:from.revision+1});
-  const policy=productionPhasePolicySchema.parse(owner.request.input.production_phase),seal=productionPhaseTargetSealSchema.parse({schema_version:1,selector:policy.automatic_repair.target_selector,request_digest:owner.request_digest,policy_digest:compositionDigest(policy),draft_digest:owner.document_digest,targets:productionPhaseTargets(owner.document)});
-  return phaseFeedbackStoryboardProofSchema.parse({schema_version:1,parent_operation_id:parent.parent.operation_id,admission_digest:compositionDigest(parent.parent),original:{phase_id:phase.proof.phase_id,phase_proof_digest:compositionDigest(phase.proof),owner_id:owner.id,owner_digest:compositionDigest(owner),request_digest:phase.proof.request_digest,policy_digest:compositionDigest(policy),target_seal_digest:compositionDigest(seal),checkpoint:phase.checkpoint,checkpoint_digest:compositionDigest(phase.checkpoint)},binding:input.binding,continuation_id:request.payload.continuation_id,original_decision_event_id:parent.parent.source.decision_event_id,request_event_id:request.event_id,decision:{event_id:decision.event_id,digest:compositionDigest(decision)},application:{event_id:application.event_id,operation_id:input.operation_id},proposed:{id:proposed.id,revision:proposed.revision,digest:compositionDigest(proposed)}});
+  const owner=await this.options.authority.options.owners.get(phase.proof.owner_id);
+  if(!owner)throw Error("phase_feedback_original_storyboard_missing");
+
+  const events=await this.events(input.task_session_id);
+  const savedApplication=input.operation_id===undefined?undefined:events.find(event=>
+   event.payload.type==="phase.feedback.application"&&event.payload.operation_id===input.operation_id);
+  const applicationPayload=savedApplication?.payload;
+  const application=savedApplication&&applicationPayload?.type==="phase.feedback.application"
+   ? {event_id:savedApplication.event_id,payload:applicationPayload}
+   : undefined;
+  if(input.operation_id!==undefined&&!application)throw Error("phase_feedback_application_missing");
+
+  const requestId=application?.payload.request_event_id??input.request_event_id;
+  const decisionId=application?.payload.decision_event_id??input.decision_event_id;
+  const request=events.find(event=>event.event_id===requestId);
+  const decision=events.find(event=>event.event_id===decisionId);
+  if(!request||request.payload.type!=="phase.feedback.request"||
+     !same(request.payload.binding,input.binding)||
+     !decision||decision.payload.type!=="phase.feedback.decision"||
+     !same(decision.payload.decision,input.decision)||parent.source.kind!=="stage") {
+   throw Error("phase_feedback_saved_decision_mismatch");
+  }
+  const requestPayload=request.payload;
+  const source=parent.source;
+  const from=await this.options.phase.sessions.getDocument(input.task_session_id,input.binding.work.revision);
+  if(!from)throw Error("phase_feedback_from_work_missing");
+  const proposed=creationDocumentSchema.parse(input.decision.type==="revise_document"
+   ? input.decision.document : {...from,revision:from.revision+1});
+  const policy=productionPhasePolicySchema.parse(owner.request.input.production_phase);
+  const seal=productionPhaseTargetSealSchema.parse({
+   schema_version:1,selector:policy.automatic_repair.target_selector,
+   request_digest:owner.request_digest,policy_digest:compositionDigest(policy),
+   draft_digest:owner.document_digest,targets:productionPhaseTargets(owner.document),
+  });
+  return {
+   schema_version:1 as const,parent_operation_id:parent.operation_id,
+   admission_digest:compositionDigest(parent),
+   original:{
+    phase_id:phase.proof.phase_id,phase_proof_digest:compositionDigest(phase.proof),
+    owner_id:owner.id,owner_digest:compositionDigest(owner),
+    request_digest:phase.proof.request_digest,policy_digest:compositionDigest(policy),
+    target_seal_digest:compositionDigest(seal),checkpoint:phase.checkpoint,
+    checkpoint_digest:compositionDigest(phase.checkpoint),
+   },
+   binding:input.binding,continuation_id:requestPayload.continuation_id,
+   original_decision_event_id:source.decision_event_id,request_event_id:request.event_id,
+   decision:{event_id:decision.event_id,digest:compositionDigest(decision)},
+   ...(application?{application:{
+    event_id:application.event_id,operation_id:application.payload.operation_id,
+   }}:{}),
+   proposed:{id:proposed.id,revision:proposed.revision,digest:compositionDigest(proposed)},
+  };
  }
  private async apply(input:Application,lookup:boolean){
   const proof=await this.proof(input),result=lookup?await this.options.storyboards.lookup(proof,input.signal):await this.options.storyboards.render(proof,input.signal);

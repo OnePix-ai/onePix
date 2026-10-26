@@ -321,3 +321,9 @@ it("preserves explicit production policy and refuses invalid direct AssetBased p
     expect(assetBasedInputSchema.safeParse({ ...input, production_phase }).success).toBe(false);
   }
 });
+
+it("accepts canonical asset-based null template overrides through the same draft normalization without changing the input",()=>{
+ const canonical=createAssetBasedInput(exactDraft(),{defaultTemplate:template});
+ expect(canonical.template_params).toBeNull();expect(assetBasedDraftInputSchema.safeParse(canonical).success).toBe(true);
+ expect(createAssetBasedInput(canonical,{defaultTemplate:template})).toEqual(canonical);
+});

@@ -1,3 +1,4 @@
+import type { PlanningValidationFailureDiagnostic } from "./planning-validation-diagnostic.js";
 import type {
   AgentContextV2,
   AgentGoalRequestV1,
@@ -140,6 +141,7 @@ export interface AgentPlanningCoordinatorDependencies {
   readonly ids: AgentIdGenerator;
   readonly normalizer: AgentExecutionRequestNormalizerPort;
   readonly onTransition?: (session: AgentSessionV1) => void;
+  readonly recordValidationFailure?: (diagnostic: PlanningValidationFailureDiagnostic) => void;
   readonly preparer: AgentPlanningPreparerPort;
   readonly research?: AgentPlanningResearchPort | undefined;
   readonly runtime: AgentRuntimePortV2;

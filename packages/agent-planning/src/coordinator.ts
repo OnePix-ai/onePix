@@ -1,3 +1,4 @@
+import { planningValidationFailureDiagnostic, type PlanningValidationFailureDiagnostic } from "./planning-validation-diagnostic.js";
 import {
   agentApprovalDecisionV1Schema,
   agentGoalRequestSchema,
@@ -341,16 +342,24 @@ export class AgentPlanningCoordinator {
         });
 
         let bundle;
+        let validationBoundary: PlanningValidationFailureDiagnostic["boundary"] = "normalization";
         try {
           const normalized = await this.#dependencies.normalizer.normalize(
             result.candidate,
             prepared.validation,
           );
+          validationBoundary = "validation";
           bundle = await this.#dependencies.validator.validate(
             normalized,
             prepared.validation,
           );
         } catch (error) {
+          try {
+            if (this.#dependencies.recordValidationFailure) {
+              const diagnostic = planningValidationFailureDiagnostic(error, agentSessionId, validationAttempt, validationBoundary);
+              if (diagnostic) this.#dependencies.recordValidationFailure(diagnostic);
+            }
+          } catch { /* Diagnostic observation cannot change validation, retries or admission. */ }
           const failure: AgentPublicErrorV1 = error instanceof AgentExecutionModelUnavailableError
             ? {
                 capability: error.capability,

@@ -1,4 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
+import * as providerAdapters from "../src/index.js";
+import { ProviderOperationError } from "@onepix/model-ports";
 
 import {
   videoGenerationRequestSchema,
@@ -18,6 +20,7 @@ import {
   tokenPlanVideoParameterValidator,
   transitionDirectMediaTaskRecovery,
   type DirectMediaMaterializationRequest,
+  type AsyncDirectMediaFailureObservationInput,
   type DirectMediaResourceResolver,
   type DirectMediaTaskBindInput,
   type DirectMediaTaskBindingStore,
@@ -308,6 +311,7 @@ function adapterFor(
   const selectedBinding = binding(selected);
   const clock = new Clock();
   const store = new Store(persisted);
+  const observeFailure = vi.fn(async ({ recovery }: AsyncDirectMediaFailureObservationInput) => ({ digest: "f".repeat(64), kind: "safe-failure" as const, task_id: recovery.identity.task_id }));
   const materialize = vi.fn(async (input: DirectMediaMaterializationRequest) =>
     directMediaMaterializedResultSchema.parse({
       artifact: {
@@ -336,7 +340,7 @@ function adapterFor(
         control: http,
         materializer: { materialize },
         media: http,
-        observe_failure: vi.fn(),
+        observe_failure: observeFailure,
         poll_interval_ms: 1,
         ...(persisted === undefined ? {} : { recovery: persisted }),
         resources,
@@ -346,6 +350,7 @@ function adapterFor(
       },
     ),
     binding: selectedBinding,
+    observeFailure,
     materialize,
     profile: selectedProfile,
     store,
@@ -353,6 +358,82 @@ function adapterFor(
 }
 
 describe("Token Plan Video adapter", () => {
+  it.each([
+    ["InvalidParameter", "invalid_request"], ["InvalidParameter.DataInspection", "invalid_request"],
+    ["AccessDenied", "permission"], ["InvalidApiKey", "permission"],
+    ["Arrearage", "quota"], ["AllocationQuota.FreeTierOnly", "quota"],
+    ["DataInspectionFailed", "content_policy"], ["IPInfringementSuspect", "content_policy"],
+    ["InternalError", "upstream"], ["ServiceUnavailable", "upstream"],
+    ["private-secret-code", "unknown"], [undefined, "unknown"], [42, "unknown"],
+  ])("retains only a finite terminal failure class for %s without retrying", async (code, category) => {
+    const selected = model("happyhorse-1.1-t2v");
+    const http = new Http(accepted(), reply({ output: { task_id: "provider-video-task", task_status: "FAILED", code, message: "sk-private-message https://private.example/prompt" } }));
+    const f = adapterFor(selected, http);
+    const error = await f.adapter.generate(request(selected), new AbortController().signal).catch(error => error);
+    expect(error).toMatchObject({ failure: { code: "UPSTREAM_REJECTED", phase: "poll", retryable: false, detail: `DASHSCOPE_VIDEO_TERMINAL_FAILURE:${category}` } });
+    expect(f.observeFailure.mock.calls[0]?.[0].failure).toMatchObject({ detail: `DASHSCOPE_VIDEO_TERMINAL_FAILURE:${category}` });
+    expect(f.store.events.at(-1)).toBe("complete");
+    expect(http.requests).toHaveLength(2);
+    expect(f.materialize).not.toHaveBeenCalled();
+    expect(JSON.stringify(error)).not.toMatch(/private|https:|prompt/u);
+  });
+
+  it.each([
+    [400,"InvalidParameter","invalid_request","UPSTREAM_REJECTED",false],
+    [403,"AccessDenied","permission","PERMISSION_DENIED",false],
+    [400,"Arrearage","quota","UPSTREAM_REJECTED",false],
+    [400,"DataInspectionFailed","content_policy","UPSTREAM_REJECTED",false],
+    [429,"Throttling.AllocationQuota","quota","RATE_LIMITED",true],
+    [400,"private-unknown-code","unknown","UPSTREAM_REJECTED",false],
+  ] as const)("retains only bounded submit HTTP %s/%s evidence without redispatch",async(status,code,category,failureCode,retryable)=>{
+    const selected:ModelDescriptor={...model("happyhorse-1.1-t2v"),model_id:"wan3.0-video"};
+    const http=new Http({...reply({code,message:"sk-private-body https://private.example/result",request_id:"private-request-id"}),status});
+    const f=adapterFor(selected,http),original=request(selected,{width:720,height:1280});
+    const error=await f.adapter.generate(original,new AbortController().signal).catch(error=>error);
+    expect(error).toMatchObject({failure:{code:failureCode,phase:"submit",retryable,detail:`DASHSCOPE_VIDEO_SUBMIT_REJECTION:${status}:${category}`}});
+    expect(http.requests).toHaveLength(1);expect(f.store.events).toEqual([]);expect(f.observeFailure).not.toHaveBeenCalled();expect(f.materialize).not.toHaveBeenCalled();
+    expect(http.requests[0]!.json).toEqual({model:"wan3.0-video",input:{prompt:"motion"},parameters:{duration:5,prompt_extend:true,ratio:"9:16",resolution:"720P",watermark:false}});
+    const proof=providerAdapters.readDashScopeVideoSubmitRejection(error,original);
+    expect(proof).toMatchObject({schema_version:1,kind:"dashscope-video-submit-rejection",http_status:status,failure_class:category,task_id:original.task_id,profile_id:original.selection.profile_id,provider_id:original.selection.provider_id,model_id:original.selection.model_id,correlation_id:original.correlation_id,code:failureCode,phase:"submit",retryable});
+    expect(proof?.request_digest).toMatch(/^[a-f0-9]{64}$/u);expect(Object.isFrozen(proof)).toBe(true);
+    expect(providerAdapters.readDashScopeVideoSubmitRejection(new ProviderOperationError(error.failure),original)).toBeUndefined();
+    for(const changed of [{...original,prompt:"changed"},{...original,correlation_id:"correlation_01jv1111111111111111111111"},{...original,width:1280,height:720},{...original,selection:{...original.selection,profile_id:"provider_profile_01jv1111111111111111111111"}}])expect(providerAdapters.readDashScopeVideoSubmitRejection(error,changed)).toBeUndefined();
+    expect(JSON.stringify({error,proof})).not.toMatch(/private|https:|motion/u);
+  });
+
+  it.each([
+    ['{"code":"AccessDenied","code":"InvalidParameter"}',false],
+    ['{"code":"AccessDenied","message":',false],
+    [JSON.stringify({code:{private:"secret"},message:"private"}),true],
+    [JSON.stringify({code:"AccessDenied",message:"x".repeat(16*1024)}),false],
+  ]as const)("drops untrusted or oversized submit error fields",async(body,proven)=>{
+    const selected=model("happyhorse-1.1-t2v"),http=new Http({status:400,headers:{},body:new TextEncoder().encode(body)}),f=adapterFor(selected,http),original=request(selected);
+    const error=await f.adapter.generate(original,new AbortController().signal).catch(error=>error);
+    expect(error.failure.detail).toBe("DASHSCOPE_VIDEO_SUBMIT_REJECTION:400:unknown");
+    const proof=providerAdapters.readDashScopeVideoSubmitRejection(error,original);
+    if(proven)expect(proof).toMatchObject({failure_class:"unknown",http_status:400});else expect(proof).toBeUndefined();
+    expect(JSON.stringify(error)).not.toMatch(/AccessDenied|InvalidParameter|private|secret/u);expect(http.requests).toHaveLength(1);
+  });
+
+  it.each([
+    {task_id:"accepted-task"}, {output:{task_id:"accepted-task",task_status:"PENDING"}},
+    {task_status:"PENDING"},{output:{task_status:"RUNNING"}},
+    {status:"accepted"},{output:{status:"SUCCEEDED"}},
+    {accepted:true},{output:{accepted:true}},
+  ])("keeps contradictory received HTTP refusals unproven when task acceptance is present: %j",async evidence=>{
+    const selected=model("happyhorse-1.1-t2v"),http=new Http({...reply({code:"InvalidParameter",...evidence}),status:400}),f=adapterFor(selected,http),original=request(selected);
+    const error=await f.adapter.generate(original,new AbortController().signal).catch(error=>error);
+    expect(error.failure.detail).toBe("DASHSCOPE_VIDEO_SUBMIT_REJECTION:400:invalid_request");
+    expect(providerAdapters.readDashScopeVideoSubmitRejection(error,original)).toBeUndefined();
+    expect(http.requests).toHaveLength(1);expect(f.store.events).toEqual([]);expect(f.observeFailure).not.toHaveBeenCalled();
+  });
+
+  it.each([408,409,500])("never proves an ambiguous submit HTTP %s terminal",async status=>{
+    const selected=model("happyhorse-1.1-t2v"),http=new Http({...reply({code:"InvalidParameter"}),status}),f=adapterFor(selected,http),original=request(selected);
+    const error=await f.adapter.generate(original,new AbortController().signal).catch(error=>error);
+    expect(providerAdapters.readDashScopeVideoSubmitRejection(error,original)).toBeUndefined();expect(http.requests).toHaveLength(1);expect(f.store.events).toEqual([]);
+  });
+
   it("projects the manual portrait canvas into provider video parameters", async () => {
     const selected: ModelDescriptor = {
       ...model("happyhorse-1.1-t2v"),
@@ -390,6 +471,27 @@ describe("Token Plan Video adapter", () => {
     });
   });
 
+  it.each([
+    [1920,1080,"16:9","1080P"],[1080,1920,"9:16","1080P"],
+    [1280,720,"16:9","720P"],[720,1280,"9:16","720P"],
+  ] as const)("projects reference video canvas %ix%i as %s at %s without changing reference inputs",async(width,height,ratio,resolution)=>{
+    const selected=model("happyhorse-1.1-r2v"),http=new Http(accepted(),succeeded()),fixture=adapterFor(selected,http);
+    await fixture.adapter.generate(request(selected,{width,height,inputs:[resource("reference_image"),resource("reference_video")]}),new AbortController().signal);
+    expect(http.requests[0]?.json).toMatchObject({model:selected.model_id,input:{media:[{type:"reference_image"},{type:"reference_video"}]},parameters:{ratio,resolution,duration:5,watermark:false}});
+    expect(http.requests.filter(call=>call.method==="POST")).toHaveLength(1);
+  });
+  it.each([
+    {ratio:"16:9"},{resolution:"720P"},
+  ])("rejects reference canvas conflicts before submission: %j",async parameters=>{
+    const selected=model("happyhorse-1.1-r2v"),http=new Http(),fixture=adapterFor(selected,http);
+    await expect(fixture.adapter.generate(request(selected,{width:1080,height:1920,inputs:[resource("reference_image")],parameters}),new AbortController().signal)).rejects.toMatchObject({failure:{code:"CONFIG_INVALID",phase:"configure"}});
+    expect(http.requests).toHaveLength(0);expect(fixture.materialize).not.toHaveBeenCalled();
+  });
+  it("preserves explicit reference-video parameters consistent with the authored canvas",async()=>{
+    const selected=model("happyhorse-1.1-r2v"),http=new Http(accepted(),succeeded()),fixture=adapterFor(selected,http);
+    await fixture.adapter.generate(request(selected,{width:1080,height:1920,inputs:[resource("reference_image")],parameters:{duration:7,prompt_extend:false,ratio:"9:16",resolution:"1080P"}}),new AbortController().signal);
+    expect(http.requests[0]?.json).toMatchObject({parameters:{duration:7,prompt_extend:false,ratio:"9:16",resolution:"1080P",watermark:false}});
+  });
   it("preserves explicit parameters consistent with the requested dimensions", async () => {
     const selected = model("happyhorse-1.1-t2v");
     const http = new Http(accepted(), succeeded());

@@ -161,3 +161,25 @@ describe("UtilityTaskSessionHost", () => {
     });
   });
 });
+
+it.each(["EXECUTION_BUSY","UNRECOGNIZED_EXECUTION_BUSY"] as const)("maps only the exact documented ownership busy code to finite conflict: %s",async code=>{
+ const posted:UtilityEvent[]=[];const host=new UtilityTaskSessionHost({clock:{now:()=>new Date("2026-09-02T00:00:00Z")},post:event=>posted.push(event),service:{list:async()=>{throw Object.assign(Error("do not expose diagnostic content"),{code});}} as never});
+ await host.handle(utilityCommandSchema.parse({schema_version:1,request_id:"task_session_request_busy",timestamp:"2026-09-02T00:00:00Z",type:"task-session.list",request:{schema_version:1,page_size:100,project_id:null}}));
+ expect(posted.at(-1)).toMatchObject({type:"task-session.failed",error:{code:code==="EXECUTION_BUSY"?"conflict":"internal_error",retryable:true}});
+ expect(JSON.stringify(posted)).not.toContain("do not expose diagnostic content");
+});
+it.each([["quality_view_publication_mismatch","quality_snapshot_changed"],["Bearer synthetic-read-private-content","unknown"]] as const)("records finite read-failure diagnostics without raw data: %s",async(message,reason)=>{
+ const records:unknown[]=[],posted:UtilityEvent[]=[];
+ const host=new UtilityTaskSessionHost({clock:{now:()=>new Date("2026-09-02T00:00:00Z")},post:(event:UtilityEvent)=>posted.push(event),recordReadFailure:(record:unknown)=>records.push(record),service:{get:async()=>{throw Error(message);}}} as never);
+ await host.handle(utilityCommandSchema.parse({schema_version:1,request_id:"task_session_request_diagnostic",timestamp:"2026-09-02T00:00:00Z",type:"task-session.get",request:{schema_version:1,task_session_id:taskSessionId}}));
+ expect(records).toEqual([{schema_version:1,operation:"get",code:"internal_error",retryable:true,reason}]);expect(JSON.stringify(records)).not.toContain(message);expect(posted.at(-1)).toMatchObject({error:{code:"internal_error"}});
+});
+it.each(["__proto__","constructor"])("keeps inherited diagnostic keys finite and unknown: %s",async message=>{
+ const records:unknown[]=[],posted:UtilityEvent[]=[];const host=new UtilityTaskSessionHost({clock:{now:()=>new Date("2026-09-02T00:00:00Z")},post:(event:UtilityEvent)=>posted.push(event),recordReadFailure:(record:unknown)=>records.push(record),service:{get:async()=>{throw Error(message);}}} as never);
+ await host.handle(utilityCommandSchema.parse({schema_version:1,request_id:"task_session_request_proto",timestamp:"2026-09-02T00:00:00Z",type:"task-session.get",request:{schema_version:1,task_session_id:taskSessionId}}));expect(records).toMatchObject([{reason:"unknown"}]);expect(posted.at(-1)).toMatchObject({error:{code:"internal_error"}});
+});
+it.each([false,true])("isolates diagnostic message getters and does not read them without an observer: %s",async observer=>{
+ let reads=0;const error=Error();Object.defineProperty(error,"message",{get(){reads++;throw Error("private getter failure");}});const posted:UtilityEvent[]=[];
+ const host=new UtilityTaskSessionHost({clock:{now:()=>new Date("2026-09-02T00:00:00Z")},post:(event:UtilityEvent)=>posted.push(event),...(observer?{recordReadFailure:()=>{}}:{}),service:{get:async()=>{throw error;}}} as never);
+ await expect(host.handle(utilityCommandSchema.parse({schema_version:1,request_id:"task_session_request_getter",timestamp:"2026-09-02T00:00:00Z",type:"task-session.get",request:{schema_version:1,task_session_id:taskSessionId}}))).resolves.toBeUndefined();expect(posted.at(-1)).toMatchObject({type:"task-session.failed",error:{code:"internal_error"}});expect(reads).toBe(observer?1:0);
+});

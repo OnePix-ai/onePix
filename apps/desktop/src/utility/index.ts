@@ -1,6 +1,6 @@
 import {createNodeCreationHost} from "@onepix/node-engine/host";
 import {createUtilityRuntime,type UtilityPort} from "./runtime.js";
-import {UtilityTaskSessionHost} from "./task-session/host.js";
+import {UtilityTaskSessionHost,type TaskSessionReadFailureDiagnostic} from "./task-session/host.js";
 import {UtilityRenderBridgeClient,type UtilityBridgeMessagePort} from "./media/preview-service.js";
 import {ProviderCredentialBridgeClient} from "./provider/index.js";
 import {WorkspaceBridgeClient} from "./agent/workspace-client.js";
@@ -28,6 +28,6 @@ const host=await createNodeCreationHost({installation:{onePixRoot,resourcesRoot,
  async adapters({providerRemovals}){credentialBridge=new ProviderCredentialBridgeClient({nextRequestId:()=>`credential_request_${randomBytes(13).toString("hex")}`,removalReservations:providerRemovals,requestTimeoutMs:5000,timer});return{render:renderBridge,credentials:credentialBridge,workspace:creatorWorkspace,browser:browserResearch,search:externalSearch};}});
 createUtilityRuntime(utilityPort,host.clock,{...host.runtimeOptions,browserResearch,credentialBridge:credentialBridge!,externalSearch,renderBridge,
  workspace:{attach(command,port){const parsed=workspaceBridgeCommandSchema.parse(command);creatorWorkspace.attach(parsed.request_id,port);},dispose(){creatorWorkspace.dispose();}},
- taskSessionService:new UtilityTaskSessionHost({clock:host.clock,post:event=>utilityPort.postMessage(utilityEventSchema.parse(event)),service:host.taskSessionService}),
+ taskSessionService:new UtilityTaskSessionHost({...(executionMode==="development"?{recordReadFailure:(record:TaskSessionReadFailureDiagnostic)=>console.error(JSON.stringify({event:"task-session.read_failed",...record}))}:{}),clock:host.clock,post:event=>utilityPort.postMessage(utilityEventSchema.parse(event)),service:host.taskSessionService}),
  onShutdown(originalDrain){void host.close(originalDrain).then(()=>process.exit(0),()=>process.exit(1));},
 });

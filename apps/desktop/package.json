@@ -8,7 +8,7 @@
   "type": "module",
   "main": "out/main/index.js",
   "scripts": {
-    "build": "electron-vite build",
+    "build": "electron-vite build && node ../../scripts/check-desktop-javascript.mjs",
     "dev": "electron-vite dev -- --force-color-profile=srgb",
     "package": "electron-builder --config ../../electron-builder.yml --publish never",
     "package:release:mac:arm64": "node ../../scripts/release/package-policy.mjs --package darwin-arm64",

@@ -1,3 +1,6 @@
+import type {CreationContextMetrics,AgentPlanningContextMetrics} from "@onepix/agent-runtime";
+import {type CreationRuntimeFailureDiagnostic} from "./task-session/creation-runtime-diagnostic.js";
+import { createBoundedDevelopmentDiagnosticWriter, createBoundedPlanningResearchDiagnosticWriter } from "./agent/planning-research-diagnostic.js";
 import { createManagedAssetDirectory } from "./resources/managed-asset-directory.js";
 import { createCreatorManagedDiscoveryCommands } from "./resources/managed-discovery-commands.js";
 import {NativeSeriesImpactOwner,NativeSeriesImpactReader} from "./series/impact-owner.js";
@@ -1129,7 +1132,7 @@ const coordinator=new OwnedTaskCoordinator({ownership:executionOwnership,coordin
 const taskSessions = new FileTaskSessionStore(agentRoot);
 const workspaceAssetAnalysis=new NativeWorkspaceAssetAnalysisSources({root:agentRoot,entry:()=>creationEntry,resources:taskResourceStore,artifacts:artifactStore});
 const seriesAssessments=new NativeSeriesAssessments({entry:()=>creationEntry,current:(id,signal)=>seriesHost.currentAssessment(id,signal)});
-const creationEntry = new DesktopCreationEntry({seriesAssessments,ownership:executionOwnership,series:{resumeRoot:(...args)=>seriesHost.resumeRoot(...args),prepare:(...args)=>seriesHost.children.prepare(...args),verify:(...args)=>seriesHost.children.verify(...args)},assessments:productionAssessments,production:{singleAcceptance:(root,signal)=>productionAssessments.assertSingleAccepted(root,signal),verifySeries:(...args)=>seriesHost.verify(...args),verifyDrama:(admission,output,signal)=>dramaDelivery.verify(admission,output,signal),verifyAsset:(admission,output,signal)=>assetDelivery.verify(admission,output,signal)},analysis:{source:async(id,artifact,signal)=>await productionWorkView.analysisSource(id,artifact,signal)??workspaceAssetAnalysis.source(id,artifact,signal),verifySource:async(admission,source,signal,mode)=>await workspaceAssetAnalysis.source(admission.task_session_id,source.artifact,signal)?workspaceAssetAnalysis.verify(admission,source,signal,mode):productionWorkView.verifyAnalysisSource(admission,source,signal,mode),verify:(admission,output)=>verifyCreationAnalysis({entry:()=>creationEntry,resources:taskResourceStore},admission,output)},
+const creationEntry = new DesktopCreationEntry({cancelledResearchLookup:(request,signal)=>browserResearch.creator(request,"lookup",signal),seriesAssessments,ownership:executionOwnership,series:{resumeRoot:(...args)=>seriesHost.resumeRoot(...args),prepare:(...args)=>seriesHost.children.prepare(...args),verify:(...args)=>seriesHost.children.verify(...args)},assessments:productionAssessments,production:{singleAcceptance:(root,signal)=>productionAssessments.assertSingleAccepted(root,signal),verifySeries:(...args)=>seriesHost.verify(...args),verifyDrama:(admission,output,signal)=>dramaDelivery.verify(admission,output,signal),verifyAsset:(admission,output,signal)=>assetDelivery.verify(admission,output,signal)},analysis:{source:async(id,artifact,signal)=>await productionWorkView.analysisSource(id,artifact,signal)??workspaceAssetAnalysis.source(id,artifact,signal),verifySource:async(admission,source,signal,mode)=>await workspaceAssetAnalysis.source(admission.task_session_id,source.artifact,signal)?workspaceAssetAnalysis.verify(admission,source,signal,mode):productionWorkView.verifyAnalysisSource(admission,source,signal,mode),verify:(admission,output)=>verifyCreationAnalysis({entry:()=>creationEntry,resources:taskResourceStore},admission,output)},
   analysisSnapshot:async()=>{const lease=providerHost.retainCurrent();try{return lease.snapshot;}finally{lease.release();}},root:agentRoot,sourceTasksRoot:tasksRoot,clock,metadata:taskSessions,workspaces:taskWorkspaceStore,tasks:taskStore,artifacts:artifactStore,events:eventJournal,inputs:{async verify(ref){await taskResourceResolver.resolve(ref,new AbortController().signal);}},savedSnapshots:providerSnapshotStore,resources:{managedDirectory:(task,signal,request)=>creationResourceAccess.managedDirectory(task,signal,request),directory:(scope,signal)=>creationResourceAccess.directory(scope,signal),validateBindings:(...args)=>creationResourceAccess.validateBindings(...args),get signal(){return creatorResourcePublication.signal;},observe(taskSession,signal,style,document){return creationResourceAccess.observe(taskSession,signal,style,document);},resolve(taskSession,boundary){return creationResourceAccess.resolve(taskSession,boundary);},recheck(taskSession,boundary){return creationResourceAccess.recheck(taskSession,boundary);}},kernel:coordinator,snapshots:execution});
 creationEntry.dependencies.providerRecovery = providerRecovery;
 if(fixtureCapabilities)appendFileSync(join(layout.cacheRoot,"product-entry-runtime-bindings.jsonl"),JSON.stringify({
@@ -1180,6 +1183,7 @@ creationEntry.dependencies.quality = creationCompositionHost.quality;
  creationCompositionHost.quality.options.readAnalysis=createQualityAnalysisReader(creationEntry);
 creationEntry.dependencies.productionPhase = {verifyVoice:(admission,state,input,signal)=>creationCompositionHost.phaseFeedback.verifyVoice(admission,state,input,signal),verify:(admission,state,mode,signal)=>creationCompositionHost.phaseFeedback.verifyProduction(admission,state,mode,signal)};
 creationEntry.dependencies.phaseResume = (id,state,signal)=>creationCompositionHost.phaseFeedback.verifyResume(id,state,signal);
+creationEntry.dependencies.phaseFeedbackReconcile = (id,signal)=>creationCompositionHost.phaseFeedback.reconcileRejected(id,signal);
 creationEntry.dependencies.phasePreview = (id,revision,artifact,signal)=>creationCompositionHost.phaseFeedback.verifyPreview(id,revision,artifact,signal);
 creationEntry.dependencies.completedWork = (taskId,signal)=>creationCompositionHost.fullPipeline.readCompletedWork(taskId,signal);
 creationEntry.dependencies.compositionPreparation = creationCompositionHost.preparation;
@@ -1316,6 +1320,8 @@ const agentFixtureEnabled = readUtilityAgentFixtureSetting(
   process.env.ONEPIX_AGENT_CREATION_FIXTURE,
 );
 const agentRuntime = createAgentRuntimeFactory({
+  ...(executionMode==="development"?{recordPlanningContextMetrics:createBoundedDevelopmentDiagnosticWriter<AgentPlanningContextMetrics>(join(layout.cacheRoot,"planning-context-metrics.jsonl"))}:{}),
+  ...(executionMode==="development"?{recordCreationContextMetrics:createBoundedDevelopmentDiagnosticWriter<CreationContextMetrics>(join(layout.cacheRoot,"creation-context-metrics.jsonl"))}:{}),
   reservePlanningCall:async(agentSessionId,raw)=>{
     const session=await agentSessions.get(agentSessionId),admission=session?.planning_admission,task=admission?.host_selection.task_session_id;
     if(!task)return;
@@ -1342,6 +1348,7 @@ const agentRuntime = createAgentRuntimeFactory({
 const settingsResourcePublication = new AbortController();
 const planningGuidance=new DesktopPlanningGuidance({analysisScope:id=>originalCreationAnalysisScope(creationEntry,id),attachments:new FilePlanningAttachmentStore(agentRoot),documents:agentDocuments,sessions:agentSessions,sources:()=>creationResourceAccess.sources(),tasks:taskSessions,projectExists:async id=>Boolean(await projectRepository.get(id)),signal:creatorResourcePublication.signal});
 const agentPlanningResearch = new DesktopPlanningResearchPort({
+  ...(executionMode === "development" ? { recordFailure: createBoundedPlanningResearchDiagnosticWriter(join(layout.cacheRoot, "planning-research-failures.jsonl")) } : {}),
   browser: browserResearch,
   search: externalSearch,
 });
@@ -1409,6 +1416,7 @@ const agentCoordinator = new AgentPlanningCoordinator({
     nextSessionId: () => `agt_${randomBytes(16).toString("hex")}`,
   },
   normalizer: agentNormalizer,
+  ...(executionMode === "development" ? { recordValidationFailure: createBoundedPlanningResearchDiagnosticWriter(join(layout.cacheRoot, "planning-validation-failures.jsonl")) } : {}),
   onTransition: (session) => agentServiceRef?.publishTransition(session),
   preparer: agentPreparer,
   research: agentPlanningResearch,
@@ -1469,6 +1477,7 @@ agentServiceRef = agentService;
 
 // Original response evidence may settle after its caller cancels; storage lives with the utility.
 creationEntry.controller.dependencies.runners = new DesktopCreationRunnerFactory({
+  ...(executionMode==="development"?{recordFailure:createBoundedDevelopmentDiagnosticWriter<CreationRuntimeFailureDiagnostic>(join(layout.cacheRoot,"creation-runtime-failures.jsonl"))}:{}),
   ...(productEntryAssemblyDiagnostic?{assemblyDiagnostic:productEntryAssemblyDiagnostic}:{}),
   standardTemplate:()=>createDesktopAgentPlanningDefaultTemplateResolver(templateCatalog)("standard"),
   authoringRecipes:signal=>new PipelineRecipeOwner(bundleLoader).describe(templateCatalog,signal),

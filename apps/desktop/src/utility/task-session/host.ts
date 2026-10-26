@@ -1,3 +1,4 @@
+import {z} from "zod";
 import {
   utilityEventSchema,
   type BatchActivityV1,
@@ -11,7 +12,13 @@ import type { CreationTaskSessionService as UtilityTaskSessionService } from "./
 
 type TaskSessionCommand = Extract<UtilityCommand, { type: `task-session.${string}` }>;
 
+export interface TaskSessionReadFailureDiagnostic {
+  readonly schema_version:1;readonly operation:"get"|"list";
+  readonly code:TaskSessionDesktopErrorV1["code"];readonly retryable:boolean;
+  readonly reason:"execution_busy"|"quality_snapshot_changed"|"phase_snapshot_changed"|"source_authority_changed"|"view_cursor_changed"|"journal_owner_mismatch"|"schema_invalid"|"unknown";
+}
 export interface UtilityTaskSessionHostDependencies {
+  readonly recordReadFailure?:(record:TaskSessionReadFailureDiagnostic)=>void;
   readonly clock: { now(): Date };
   readonly post: (event: UtilityEvent) => void;
   readonly service: Pick<UtilityTaskSessionService,"creationPolicy"|"creationContinue"|"creationEdit"|"creationUndo"|"creationRedo"|"creationConfirmReview"|"creationAssessment"|"creationBudgetExpand"|"creationNewIntent"|"initialize"|"subscribe"|"observeBatchActivity"|"observeRunOutcome"|"approve"|"cancel"|"createAgent"|"createManual"|"delete"|"generate"|"get"|"list"|"reject"|"send"|"update">;
@@ -140,6 +147,13 @@ export class UtilityTaskSessionHost {
       }
     } catch (error) {
       const normalized = normalizeFailure(error);
+      if(this.#dependencies.recordReadFailure&&(command.type==="task-session.get"||command.type==="task-session.list")){
+        try{
+          const reasons=new Map<string,TaskSessionReadFailureDiagnostic["reason"]>([["quality_view_publication_mismatch","quality_snapshot_changed"],["phase_preview_projection_mismatch","phase_snapshot_changed"],["source_view_authority_changed","source_authority_changed"],["Creation view cursor revision mismatch","view_cursor_changed"],["Creation journal ownership mismatch","journal_owner_mismatch"]]);
+          const reason=error!==null&&typeof error==="object"&&"code" in error&&error.code==="EXECUTION_BUSY"?"execution_busy":error instanceof z.ZodError?"schema_invalid":error instanceof Error?reasons.get(error.message)??"unknown":"unknown";
+          this.#dependencies.recordReadFailure({schema_version:1,operation:command.type==="task-session.get"?"get":"list",code:normalized.code,retryable:normalized.retryable,reason});
+        }catch{/* Classification and observation never change the original failure. */}
+      }
       this.#postFailure(command.request_id, normalized.code, normalized.retryable);
     }
   }
@@ -188,6 +202,7 @@ function normalizeFailure(error: unknown): TaskSessionDesktopErrorV1 {
     ? Reflect.get(error, "code")
     : undefined;
   if (typeof code === "string") {
+    if (code === "EXECUTION_BUSY") return { code: "conflict", retryable: true };
     if (code === "TASK_CANCELLED") return { code: "cancelled", retryable: true };
     if (code.includes("CONFLICT")) return { code: "conflict", retryable: true };
     if (code.includes("NOT_FOUND")) return { code: "not_found", retryable: false };

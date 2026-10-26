@@ -155,3 +155,10 @@ it("binds promotion source identity before a new published name",()=>{
  expect(()=>requireCreationManagementIntent(original,{kind:"asset",action:"promote",scope:{kind:"global"},target:{id:"B",scope}})).toThrow(/target/);
  expect(requireCreationManagementIntent(original,{kind:"asset",action:"promote",scope:{kind:"global"},target:{id:"A",scope}}).event_id).toBe("event");
 });
+
+it.each(["不重复下载或保存资产", "无需重复保存资产", "Do not download or save these assets again", "Don't re-download or re-save these assets", "No need to save these assets again"])("refuses actual asset mutation authority from no-repeat instructions: %s",message=>{
+ expect(()=>requireCreationManagementIntent(execution(message),{kind:"asset",action:"create",scope})).toThrow(/management/);
+});
+it.each(["保存为资产，然后继续当前视频", "Save these images as assets, then continue the current video"])("preserves explicit asset-save authority alongside a new production intent: %s",message=>{
+ expect(requireCreationManagementIntent(execution(message),{kind:"asset",action:"create",scope}).event_id).toBe("event");
+});

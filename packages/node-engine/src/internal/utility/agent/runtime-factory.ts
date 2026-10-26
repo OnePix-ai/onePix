@@ -1,3 +1,4 @@
+import type {CreationContextMetrics,AgentPlanningContextMetrics} from "@onepix/agent-runtime";
 import { createHash } from "node:crypto";
 import { z } from "zod";
 import { resolveModelCapability, modelCapabilityFingerprint, modelPlanningConfigurations } from "@onepix/provider-adapters";
@@ -54,6 +55,7 @@ import { taskIdSchema, type TaskId } from "@onepix/domain";
 import type { UtilityExecutionMode } from "../../utility-execution-mode.js";
 import {
   desktopAgentPlanningExecutionSchemas,
+  desktopAgentPlanningCompactExecutionSchemas,
   validateDesktopAgentPlanningExecutionRequest,
 } from "./planning-schemas.js";
 
@@ -120,6 +122,8 @@ export interface AgentRuntimeBuilderInput extends Omit<
   "planning_model_digest" | "resolved_model_policy"
 > {
   readonly execution_request_schemas: AgentPlanningExecutionSchemaCatalog;
+  readonly compact_execution_request_schemas?: Partial<AgentPlanningExecutionSchemaCatalog>;
+  readonly recordContextMetrics?:(record:AgentPlanningContextMetrics)=>void;
   readonly managed_text_generation?: ManagedTextGenerationPort | undefined;
   readonly prompt_version: string;
   readonly text_generation: TextGenerationPort;
@@ -132,7 +136,7 @@ export { creationModelIdentitySchema, skillEvaluationModelIdentitySchema, type C
 export interface CreationModelLease {
   readonly identity: CreationModelIdentityV1;
   readonly decisions: CreationDecisionPort;
-  executionInputs(): Omit<CreationExecutionInputsV1,"standard_template"|"standard_template_issue">;
+  executionInputs(overrides?: AgentModelOverrides): Omit<CreationExecutionInputsV1,"standard_template"|"standard_template_issue">;
   evaluationIdentity(taskId: TaskId): SkillEvaluationModelIdentityV1;
   release(): void;
 }
@@ -164,6 +168,8 @@ export interface AgentRuntimeFactory {
 }
 
 export interface AgentRuntimeFactoryOptions {
+  readonly recordCreationContextMetrics?:(record:CreationContextMetrics)=>void;
+  readonly recordPlanningContextMetrics?:(record:AgentPlanningContextMetrics)=>void;
   readonly reservePlanningCall?:(agentSessionId:string,request:unknown)=>Promise<void>;
   readonly executionMode: UtilityExecutionMode;
   readonly fixtureCatalogDrifted?: (() => boolean) | undefined;
@@ -370,6 +376,8 @@ export function createAgentRuntimeFactory(
     const adapter = runtimeBuilder({
       ...selected,
       execution_request_schemas: desktopAgentPlanningExecutionSchemas,
+      compact_execution_request_schemas: desktopAgentPlanningCompactExecutionSchemas,
+      ...(options.recordPlanningContextMetrics?{recordContextMetrics:options.recordPlanningContextMetrics}:{}),
       ...(managedText === undefined
         ? {}
         : { managed_text_generation: managedText }),
@@ -533,15 +541,23 @@ export function createAgentRuntimeFactory(
     if (!identity) return undefined;
     const selected = identity.selection;
     const catalog=capabilityCatalogFromLease(lease);
+    const defaults=capabilityDefaultsFromLease(lease,catalog);
     const inputs=deepFreeze(creationExecutionInputsSchema.parse({schema_version:1,
       provider_snapshot:{id:identity.snapshot_id,digest:identity.snapshot_id.slice("provider_snapshot_".length)},
-      capability_catalog:catalog,capability_defaults:capabilityDefaultsFromLease(lease,catalog)}));
+      capability_catalog:catalog,capability_defaults:defaults}));
     const contextWindow = lease.snapshot.profiles.find(profile => profile.profile_id === selected.profile_id)?.models.find(model => model.model_id === selected.model_id)?.context_window_tokens;
+    // Share planning's completion reserve; the bridge bounds it by the pinned model context.
     const decisions = new OpenAiAgentsCreationAdapter({ model_id: selected.model_id,
-      model_provider: createOnePixAgentsModelProvider({ max_output_tokens: 8192, ...selected, reasoning: { schema_version: 1, mode: identity.reasoning_mode ?? "auto", effort: "high" }, ...(contextWindow === undefined ? {} : { context_window_tokens: contextWindow }), text_generation: lease.resolveText(selected) }) });
+      ...(options.recordCreationContextMetrics?{recordContextMetrics:options.recordCreationContextMetrics}:{}),
+      model_provider: createOnePixAgentsModelProvider({ max_output_tokens: 32_768, ...selected, reasoning: { schema_version: 1, mode: identity.reasoning_mode ?? "auto", effort: "high" }, ...(contextWindow === undefined ? {} : { context_window_tokens: contextWindow }), text_generation: lease.resolveText(selected) }) });
     let released = false;
     return Object.freeze({ identity, decisions,
-      executionInputs(){if(released)throw Error("creation_model_released");return inputs;},
+      executionInputs(overrides?:AgentModelOverrides){
+        if(released)throw Error("creation_model_released");
+        const policy=resolveExecutionPolicy(catalog,defaults,overrides?.execution);
+        if(!policy)throw Error("creation_execution_policy_unavailable");
+        return deepFreeze(creationExecutionInputsSchema.parse({...inputs,capability_defaults:policy.execution,resolved_model_policy:{schema_version:2,planning:selected,...policy}}));
+      },
       evaluationIdentity(taskId: TaskId) { return skillEvaluationModelIdentitySchema.parse({ ...identity, task_id: taskId }); },
       release() { if (released) return; released = true; lease.release(); },
     });
@@ -1026,6 +1042,11 @@ function capabilityCatalogFromLease(
     for (const mode of ["auto", "fast", "deep"] as const) {
       if (planningConfigurations[mode].execution_fingerprint !== leasedConfigurations[mode].execution_fingerprint || planningConfigurations[mode].state !== leasedConfigurations[mode].state) planningConfigurations[mode] = { ...planningConfigurations[mode], state: "unknown" };
     }
+    let videoInputRoles:ReturnType<ProviderRegistryLease["videoInputRoles"]>|undefined;
+    if(capabilities.includes("video")){
+      try{videoInputRoles=lease.videoInputRoles({profile_id:profileId,provider_id:model.provider_id,model_id:model.model_id});}
+      catch{ /* Missing retained protocol evidence stays unknown; never infer roles from a model name. */ }
+    }
     entries.push({
       alias: profile.alias,
       ...(capabilities.includes("text") ? {
@@ -1041,6 +1062,8 @@ function capabilityCatalogFromLease(
         ? {}
         : { managed_tools: [...model.managed_tools] }),
       ...(capabilities.includes("image")&&lease.imageConfiguration?.({profile_id:profileId,provider_id:model.provider_id,model_id:model.model_id})?{image_configuration:lease.imageConfiguration!({profile_id:profileId,provider_id:model.provider_id,model_id:model.model_id})!}:{}),
+      ...(capabilities.includes("speech")&&lease.speechConfiguration?.({profile_id:profileId,provider_id:model.provider_id,model_id:model.model_id})?{speech_configuration:lease.speechConfiguration!({profile_id:profileId,provider_id:model.provider_id,model_id:model.model_id})!}:{}),
+      ...(videoInputRoles===undefined?{}:{video_input_roles:[...videoInputRoles]}),
       model_display_name: model.model_id,
       model_id: model.model_id,
       profile_id: profile.profile_id,
@@ -1140,6 +1163,8 @@ function defaultRuntimeBuilder(input: AgentRuntimeBuilderInput): AgentRuntimePor
   });
   return new OpenAiAgentsPlanningAdapter({
     execution_request_schemas: input.execution_request_schemas,
+    ...(input.compact_execution_request_schemas?{compact_execution_request_schemas:input.compact_execution_request_schemas}:{}),
+    ...(input.recordContextMetrics?{recordContextMetrics:input.recordContextMetrics}:{}),
     model_id: input.model_id,
     model_provider: modelProvider,
     prompt_version: input.prompt_version,

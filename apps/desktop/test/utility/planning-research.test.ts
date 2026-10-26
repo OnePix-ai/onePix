@@ -1,5 +1,7 @@
 import { canonicalCreationValue } from "@onepix/application";
 import { createHash } from "node:crypto";
+import { z } from "zod";
+import { ProviderOperationError } from "@onepix/model-ports";
 import { describe, expect, it } from "vitest";
 
 import {
@@ -378,4 +380,27 @@ describe("planning research composition", () => {
       validation: { context: both, expected_model_digest: digest, request },
     }, { signal: new AbortController().signal })).rejects.toThrow("decision reached");
   });
+});
+
+
+it("reports finite research failures while preserving the original error and excluding rejected content", async () => {
+ const jwtLikePrivateText = "private_rejected_provider_content";
+ const validation = z.object({ request: z.object({ command: z.object({ id: z.string() }).strict() }).strict() }).safeParse({ request: { command: { id: 42, [jwtLikePrivateText]: jwtLikePrivateText } } });
+ if (validation.success) throw Error("Expected a malformed decision");
+ const provider = new ProviderOperationError({ adapter: { id: "test-provider", version: "1.0.0" }, provider_id: "test-provider", correlation_id: `correlation_${"c".repeat(26)}`, code: "OUTPUT_INVALID", phase: "decode", retryable: false, detail: "provider_output_incomplete" });
+ for (const [error, expected] of [
+  [provider, { kind: "provider", code: "OUTPUT_INVALID", phase: "decode", retryable: false, detail: "provider_output_incomplete" }],
+  [new ProviderOperationError({ ...provider.failure, detail: jwtLikePrivateText }), { kind: "provider", code: "OUTPUT_INVALID", phase: "decode", retryable: false }],
+  [validation.error, { kind: "validation", issues: [{ code: "invalid_type", path: ["request", "command", "id"] }, { code: "unrecognized_keys", path: ["request", "command"] }] }],
+  [Error(jwtLikePrivateText), { kind: "unexpected", error_type: "Error" }],
+ ] as const) {
+  const records: unknown[] = [], original = context(), request = agentPlanRequestV2Schema.parse({ agent_session_id: original.agent_session_id, budget: { max_approval_points: 0, max_cost_microunits: 0, max_time_ms: 60000, max_tool_calls: 1 }, capability_requirements: ["research.web"], constraints: {}, context_scopes: [], goal: "Research a public source", pipeline: { id: "standard", version: "1.0.0" }, prompt_version: "1.0.0", schema_version: 2, skill_set_version: "1.0.0", target_artifacts: [{ kind: "video", path: "agent/output.mp4" }] });
+  const forbidden = async (): Promise<never> => { throw Error("No external tool work in diagnostic regression"); };
+  const research = new DesktopPlanningResearchPort({ recordFailure: record => records.push(record), browser: { open: forbidden, read: forbidden, find: forbidden, follow: forbidden, close: forbidden }, search: { search: forbidden } });
+  const capture = research.capture(request, ["exa"], { assertActive() {}, researchDecisions: () => ({ decide: async () => { throw error; } }) }, { kind: "global" }, async () => undefined)!;
+  const prepared = { context: original, expected_model_digest: digest, request, research_decisions: capture.decisions, research_connectors: ["exa"] as const, validation: { context: original, expected_model_digest: digest, request } };
+  await expect(research.run(prepared, { signal: new AbortController().signal })).rejects.toBe(error);
+  expect(records).toEqual([{ schema_version: 1, agent_session_id: original.agent_session_id, ...expected }]);
+  expect(JSON.stringify(records)).not.toContain(jwtLikePrivateText);
+ }
 });

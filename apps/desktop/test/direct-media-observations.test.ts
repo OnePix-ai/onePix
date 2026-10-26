@@ -267,6 +267,24 @@ describe("UtilityDirectMediaTerminalObservationService output verification", () 
 });
 
 describe("UtilityDirectMediaTerminalObservationService safe failures", () => {
+  it.each(["invalid_request", "permission", "quota", "content_policy", "upstream", "unknown"])("persists a finite DashScope terminal failure class without raw details: %s", async category => {
+    const { artifacts, events } = await stores();
+    const observations = service(artifacts, events);
+    const observation = await observations.observeFailure({ failure: { ...failure(), code: "UPSTREAM_REJECTED", detail: `DASHSCOPE_VIDEO_TERMINAL_FAILURE:${category}` }, recovery: recovery() });
+    expect((await events.read(TASK_ID))[0]).toMatchObject({ event: { attributes: { failure_class: category, code: "UPSTREAM_REJECTED", phase: "poll", retryable: false } } });
+    expect(JSON.stringify(await events.read(TASK_ID))).not.toContain("DASHSCOPE_VIDEO_TERMINAL_FAILURE");
+    await expect(observations.isDurable(observation)).resolves.toBe(true);
+  });
+
+  it("does not persist an unknown raw terminal code or message as a failure class", async () => {
+    const { artifacts, events } = await stores();
+    const observations = service(artifacts, events);
+    await observations.observeFailure({ failure: { ...failure(), code: "UPSTREAM_REJECTED", detail: "DASHSCOPE_VIDEO_TERMINAL_FAILURE:private-code" }, recovery: recovery() });
+    const records = await events.read(TASK_ID);
+    expect(records[0]).not.toMatchObject({ event: { attributes: { failure_class: expect.anything() } } });
+    expect(JSON.stringify(records)).not.toContain("private-code");
+  });
+
   it("persists a bounded task-owned digest-pinned event before returning its observation", async () => {
     const { artifacts, events } = await stores();
     const observations = service(artifacts, events);

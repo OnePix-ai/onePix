@@ -68,6 +68,8 @@ type AssistantFailureStage = "cancellation" | "context" | "conversation" | "plan
 
 export interface TaskSessionPlanningResult {
   readonly agent_session_id: string;
+  readonly error?: import("@onepix/agent-contracts").AgentPublicErrorV1;
+  readonly original_generate?: import("@onepix/contracts").TaskSessionGenerateRequestV1;
   readonly failure_code?: string;
   readonly pipeline_task_id?: TaskId;
   readonly plan?: AgentPlanSummaryV1;

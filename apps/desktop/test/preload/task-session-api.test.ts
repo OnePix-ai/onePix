@@ -48,6 +48,22 @@ class FakePort implements IpcRendererPort {
 }
 
 describe("closed task session Preload API", () => {
+  it("preserves safe async error fields across the isolated-world clone boundary", async () => {
+    const api = createTaskSessionApi(new FakePort());
+    const failure = await api.get({ schema_version: 1, task_session_id: "invalid" } as never)
+      .then(() => undefined, (error: unknown) => structuredClone(error));
+    expect(failure).toEqual({ name: "TaskSessionApiError", message: "Task session request failed", code: "invalid_request", retryable: false });
+  });
+
+  it("transports a retryable availability failure without the private IPC exception", async () => {
+    const port = new FakePort();
+    port.invoke = async () => { throw Error("private upstream body and credentials"); };
+    const failure = await createTaskSessionApi(port).get({ schema_version: 1, task_session_id: taskSessionId })
+      .then(() => undefined, (error: unknown) => structuredClone(error));
+    expect(failure).toEqual({ name: "TaskSessionApiError", message: "Task session request failed", code: "unavailable", retryable: true });
+    expect(JSON.stringify(failure)).not.toContain("private");
+  });
+
   it("validates requests and responses for named task operations", async () => {
     const port = new FakePort();
     const api = createTaskSessionApi(port);

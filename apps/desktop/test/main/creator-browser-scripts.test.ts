@@ -23,7 +23,7 @@ function coordinateResult(kind: "link" | "expand" | "role-canvas") {
   const context = {
     document: {
       title: "Fixture", body: { innerText: "Chart" }, elementFromPoint: () => canvas,
-      querySelectorAll: (selector: string) => selector === 'a[href],button,input,select,canvas,[role="button"]' ? elements : selector === 'a[href]' && ancestor?.tagName === "A" ? [ancestor] : [],
+      querySelectorAll: (selector: string) => selector === 'a[href],img,button,input,select,canvas,[role="button"],[role="tab"]' ? elements : selector === 'a[href]' && ancestor?.tagName === "A" ? [ancestor] : [],
       getElementById: () => ({}),
     },
     location: { href: "https://fixture.example/" }, URL, innerWidth: 800, innerHeight: 600,
@@ -47,7 +47,7 @@ it("keeps fragment and non-HTTPS links from invalidating the complete browser ob
  const { browserElementSchema } = await import("@onepix/research");
  const links = ["https://fixture.example/#content", "http://fixture.example/article", "https://fixture.example/article", "https://user:password@fixture.example/", "https://fixture.example:444/article"];
  const elements = links.map(href => ({ tagName: "A", href, isConnected: true, disabled: false, innerText: "Source", getAttribute: () => null, hasAttribute: () => false, getClientRects: () => [1], closest: () => null }));
- const context = { document: { title: "Source", body: { innerText: "Visible research" }, querySelectorAll: (selector: string) => selector === 'a[href],button,input,select,canvas,[role="button"]' || selector === 'a[href]' ? elements : [] }, location: { href: "https://fixture.example/" }, URL, innerWidth: 800, innerHeight: 600, devicePixelRatio: 1, scrollX: 0, scrollY: 0, getComputedStyle: () => ({ visibility: "visible", display: "block" }), MutationObserver: class { observe() {} disconnect() {} }, addEventListener() {}, removeEventListener() {} };
+ const context = { document: { title: "Source", body: { innerText: "Visible research" }, querySelectorAll: (selector: string) => selector === 'a[href],img,button,input,select,canvas,[role="button"],[role="tab"]' || selector === 'a[href]' ? elements : [] }, location: { href: "https://fixture.example/" }, URL, innerWidth: 800, innerHeight: 600, devicePixelRatio: 1, scrollX: 0, scrollY: 0, getComputedStyle: () => ({ visibility: "visible", display: "block" }), MutationObserver: class { observe() {} disconnect() {} }, addEventListener() {}, removeEventListener() {} };
  const observed = runInNewContext(CREATOR_OBSERVE_SCRIPT, context) as { elements: unknown[] };
  expect(observed.elements.map(item => browserElementSchema.safeParse(item).success)).toEqual(links.map(() => true));
  expect(observed.elements.filter(item => (item as { research_action: string }).research_action === "navigate")).toEqual([{ element_id: "element_3", name: "Source", role: "link", research_action: "navigate", href: "https://fixture.example/article" }]);

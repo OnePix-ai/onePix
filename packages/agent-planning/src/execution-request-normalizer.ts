@@ -1,3 +1,6 @@
+import {normalizeCreationPlanningWorkAuthoring} from "./creation-work-authoring.js";
+import {z} from "zod";
+import {executionInputValidationFailure} from "./execution-input-validation.js";
 import {
   AgentPlanningFailure,
   agentPlanCandidateV2Schema,
@@ -17,6 +20,8 @@ import {
 } from "@onepix/application";
 import { desktopBatchCreateInputSchema } from "@onepix/contracts/batch";
 import type { TemplateBundleRef } from "@onepix/domain";
+
+import { parseAgentExecutionRequest, type AgentExecutionRequestV1 } from "./execution-request.js";
 
 import type {
   AgentExecutionRequestNormalizerPort,
@@ -155,13 +160,26 @@ export class DeterministicAgentExecutionRequestNormalizer
     validation: PlanValidationContext,
   ): Promise<AgentPlanCandidateV2> {
     try {
-      const candidate = agentPlanCandidateV2Schema.parse(rawCandidate);
-      const executionRequest = candidateExecutionRequest(
-        candidate.execution_request,
-      );
-      const kind = expectedExecutionKind(validation);
-      if (executionRequest.kind !== kind) throw schemaMismatch();
+      const candidate=agentPlanCandidateV2Schema.parse(rawCandidate);
+      if(candidateExecutionRequest(candidate.execution_request).kind!==expectedExecutionKind(validation))throw schemaMismatch();
+      let execution=await this.normalizeExecutionRequest(candidate.execution_request);
+      if(validation.request.constraints.creation_work!==undefined&&(execution.kind==="standard"||execution.kind==="asset-based")){
+       const authoring=normalizeCreationPlanningWorkAuthoring(validation.request.constraints.creation_work,execution.input.authoring);
+       if(authoring)execution=execution.kind==="standard"?{kind:"standard",input:{...execution.input,authoring}}:{kind:"asset-based",input:{...execution.input,authoring}};
+      }
+      return agentPlanCandidateV2Schema.parse({...candidate,execution_request:execution});
+    } catch(error) {
+      if(error instanceof AgentPlanningFailure)throw error;
+      throw schemaMismatch();
+    }
+  }
 
+  /** Shared host normalization before either formal approval or direct command admission. */
+  async normalizeExecutionRequest(raw: JsonValue): Promise<AgentExecutionRequestV1> {
+    let inputOnly=true;
+    try {
+      const executionRequest=candidateExecutionRequest(raw);
+      const kind=executionRequest.kind;
       let input;
       switch (kind) {
         case "series-production":input=seriesProductionInputSchema.parse(executionRequest.input);break;
@@ -218,14 +236,13 @@ export class DeterministicAgentExecutionRequestNormalizer
           input=desktopBatchCreateInputSchema.parse({...batch,configuration:{...batch.configuration,template:batch.configuration.template??await resolveDefaultTemplate(this.dependencies,"standard")}});
           break;
         }
+        default: throw schemaMismatch();
       }
 
-      return agentPlanCandidateV2Schema.parse({
-        ...candidate,
-        execution_request: { input, kind },
-      });
+      inputOnly=false;return parseAgentExecutionRequest({input,kind});
     } catch (error) {
       if (error instanceof AgentPlanningFailure) throw error;
+      if(error instanceof z.ZodError)throw executionInputValidationFailure(error,inputOnly?["input"]:[]);
       throw schemaMismatch();
     }
   }

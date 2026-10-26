@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import * as media from "../src/index.js";
 import { creationFixture } from "../../domain/test/creation-fixture.js";
+import { templateBundleRefSchema } from "@onepix/domain";
 
 function input() {
   const document = creationFixture();
@@ -103,4 +104,41 @@ it("keeps strict finite source rejection outside an exact whole bound narration 
 it("keeps every canonical dialogue sample once and pads only the last fractional frame",()=>{
  const raw=wholeNarrationInput(),track=raw.document.audio_tracks[0]!,clip=track.clips[0]!;track.role="dialogue" as never;Reflect.deleteProperty(clip,"narration_binding");Object.assign(clip,{dialogue_binding:{schema_version:1,utterance_id:"line_A",role_id:"A",binding_digest:"b".repeat(64)}});
  const job=media.planComposition(raw);expect(job.audio).toHaveLength(1);expect(job.audio[0]!.source_samples).toBe(84000);expect(job.audio[0]!.source_start_sample).toBe(0);expect(job.audio[0]!.terminal_adjustment_samples).toBe(800);
+});
+
+function captionRecipe(title?:string) {
+ return {schema_version:1 as const,policy:"caption-recipe-v1" as const,
+  bundle:templateBundleRefSchema.parse({id:"onepix.1080x1920.video-default",version:"1.0.0",digest:"a".repeat(64)}),parameters:{...(title===undefined?{}:{title}),text:""},
+  ...(title===undefined?{}:{title}),caption:"",
+  layout:{id:"video-caption",description:"Verified caption recipe fixture",layers:["media" as const],regions:{media:{x:0,y:0,width:1,height:1}}},overrides:{}};
+}
+it("keeps a metadata title without demanding a raster when the first shot explicitly suppresses its visible recipe title",()=>{
+ const raw=input();raw.document.brief.title="Work metadata title";
+ raw.document.shots.forEach(shot=>{shot.recipe=captionRecipe("");shot.locked.caption=true;delete shot.caption;delete shot.caption_timing;});
+ const before=structuredClone(raw),job=media.planComposition(raw);
+ expect(job.document.brief.title).toBe("Work metadata title");
+ expect(job.scenes.every(scene=>scene.layers.every(layer=>layer.kind==="media"))).toBe(true);
+ expect(job.document.shots.every(shot=>shot.recipe?.title===""&&shot.caption===undefined&&shot.locked.caption)).toBe(true);
+ expect(raw).toEqual(before);
+});
+it.each(["Visible recipe title"])("still requires measured title evidence when the first recipe title is %j",title=>{
+ const raw=input();raw.document.brief.title="Work metadata title";
+ raw.document.shots[0]!.recipe=captionRecipe(title);
+ expect(()=>media.planComposition(raw)).toThrow(expect.objectContaining({code:"TEXT_EVIDENCE"}));
+});
+it("still requires each later shot's explicit visible recipe title when the first title is suppressed",()=>{
+ const raw=input();raw.document.brief.title="Work metadata title";
+ raw.document.shots[0]!.recipe=captionRecipe("");raw.document.shots[1]!.recipe=captionRecipe("Visible second-shot title");
+ expect(()=>media.planComposition(raw)).toThrow(expect.objectContaining({code:"TEXT_EVIDENCE",affected_ids:[raw.document.shots[1]!.id]}));
+});
+
+it("keeps a generated metadata title out of every shot without explicit visible presentation",()=>{
+ const raw=input();raw.document.brief.title="Pip与Posy公园拍球";const original=structuredClone(raw);
+ const job=media.planComposition(raw);expect(job.document.brief.title).toBe(raw.document.brief.title);expect(job.scenes.every(scene=>scene.layers.every(layer=>layer.kind==="media"))).toBe(true);expect(raw).toEqual(original);
+});
+
+it("keeps omitted recipe title metadata-only and replays old title policy only through the host option",()=>{
+ const raw=input();raw.document.brief.title="Work metadata title";raw.document.shots[0]!.recipe=captionRecipe();
+ expect(media.planComposition(raw).scenes.every(scene=>scene.layers.every(layer=>layer.kind==="media"))).toBe(true);
+ expect(()=>media.planComposition(raw,{historicalTitleFallback:true})).toThrow(expect.objectContaining({code:"TEXT_EVIDENCE"}));
 });

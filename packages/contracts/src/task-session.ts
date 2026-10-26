@@ -4,7 +4,7 @@ import {productionWorkViewSchema} from "./production-work.js";
 import { creationParentAllowanceSchema, resourceRevisionRefSchema } from "@onepix/domain";
 import { creationResearchAuthorizationSchema, creationAuthorizationSchema } from "@onepix/domain";
 import {
-  agentConversationDecisionSchema,
+  agentConversationDecisionSchema, agentPublicErrorSchema,
   creationCurrentWorkViewSchema, creationResourceContextIssuesSchema,
   creationViewPageCursorSchema,
   creationReviewArtifactPageCursorSchema,
@@ -350,6 +350,12 @@ export const taskSessionDetailViewSchema = z.object({
   persistence_warning: z.boolean().optional(),
   phase: taskSessionPhaseSchema,
   plan: agentPlanSummarySchema.optional(),
+  planning_request: taskSessionGenerateRequestSchema.optional(),
+  planning_status: z.enum(["running","recovery_required"]).optional(),
+  creation_model_retry_available: z.literal(true).optional(),
+  creation_model_unknown_stopped: z.literal(true).optional(),
+  creation_resume_available: z.literal(true).optional(),
+  planning_failure: z.object({schema_version:z.literal(1),agent_session_id:taskSessionAgentAttemptIdSchema,original_request:taskSessionGenerateRequestSchema,error:agentPublicErrorSchema}).strict().optional(),
   project_id: projectIdSchema.optional(),
   revision: expectedRevisionSchema,
   runs: z.array(taskSessionRunSummarySchema).max(256),
@@ -357,6 +363,9 @@ export const taskSessionDetailViewSchema = z.object({
   task_session_id: taskSessionIdSchema,
   updated_at: isoDateTimeSchema,
 }).strict().superRefine((detail, context) => {
+  if(detail.planning_request&&(detail.planning_request.task_session_id!==detail.task_session_id||detail.phase!=="planning"))context.addIssue({code:"custom",message:"Planning claim ownership mismatch",path:["planning_request"]});
+  if(detail.planning_status&&!detail.planning_request)context.addIssue({code:"custom",message:"Planning status requires original claim",path:["planning_status"]});
+  if(detail.planning_failure&&(detail.planning_failure.original_request.task_session_id!==detail.task_session_id||!detail.agent_attempt_ids.includes(detail.planning_failure.agent_session_id)))context.addIssue({code:"custom",message:"Planning failure ownership mismatch",path:["planning_failure"]});
   if (
     detail.creation !== undefined &&
     detail.creation.task_session_id !== detail.task_session_id

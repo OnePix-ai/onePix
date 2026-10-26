@@ -1,3 +1,4 @@
+import {creationVisibleTitle} from "@onepix/domain";
 import type {ArtifactRef,CreationDocumentV2,VideoCreationDocumentV2,CreationQualityFindingV2,CreationQualityTargetV2} from "@onepix/domain";
 import {canonicalCreationValue} from "./contracts.js";
 const same=(a:unknown,b:unknown)=>canonicalCreationValue(a)===canonicalCreationValue(b);
@@ -33,7 +34,7 @@ export function qualityRepairInput(document:CreationDocumentV2,category:Creation
  const shotId=target.kind==="cue"?target.id.replace(/^(?:caption|title):/u,""):clip?.shot_id??target.id;
  const shot=document.shots.find(shot=>shot.id===shotId);if(!shot)throw Error("quality_target_missing");
  const styles=document.resource_bindings.filter(binding=>!binding.target_shot_id||binding.target_shot_id===shot.id);
- const text=target.id.startsWith("title:")?(shot.recipe?.title??(document.shots[0]?.id===shot.id?document.brief.title:"")):shot.caption??"";
+ const text=target.id.startsWith("title:")?(creationVisibleTitle(shot)??""):shot.caption??"";
  // Authored-copy rules inspect this cue's text only; the reservation also pins the original repair policy.
  // Layout, other cue content and locks still affect current authority, not this text-only failure identity.
  if(category==="placeholder-copy")return {category,target,text};

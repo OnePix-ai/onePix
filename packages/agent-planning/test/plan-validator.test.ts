@@ -405,6 +405,31 @@ describe("Agent PlanValidator", () => {
     await expect(validator.revalidateBundle(first, validation)).resolves.toEqual(first);
   });
 
+  test.each(["identity", "duration", "fps", "omitted", "oversized"] as const)("rejects %s drift from the original work before approval", async drift => {
+    const { candidate, validation } = await fixture();
+    const output = { schema_version: 1 as const, width: 720, height: 1280, fps: { numerator: 30, denominator: 1 }, duration_frames: 150, duration_tolerance_frames: 0 };
+    const originalShot = { id: "shot_1", duration_frames: 150, locked: { visual: false, duration: true, caption: false } };
+    const work = { schema_version: 1, id: "work_original", revision: 2, output,
+      shots: drift === "oversized" ? Array.from({ length: 65 }, (_, index) => ({ ...originalShot, id: `shot_${index}` })) : [originalShot] };
+    const constraints = { ...validation.request.constraints, creation_work: work };
+    const authoring = { schema_version: 1 as const, narration: true, visual_kind: "image" as const,
+      output: drift === "fps" ? { ...output, fps: { numerator: 24, denominator: 1 } } : drift === "duration" ? { ...output, duration_frames: 149 } : output,
+      shots: [{ id: drift === "identity" ? "shot-01" : "shot_1", visual_kind: "image" as const, duration_frames: drift === "duration" ? 149 : 150 }] };
+    const input = { ...standardInput, ...(drift === "omitted" ? {} : { authoring }) };
+    await expect(new PlanValidator().validate({ ...candidate, plan: { ...candidate.plan, constraints }, execution_request: { kind: "standard", input } },
+      { ...validation, request: { ...validation.request, constraints } })).rejects.toThrow(drift === "identity" || drift === "omitted" ? /stable shot identities/u : drift === "duration" || drift === "fps" ? /locked shot frame clock/u : undefined);
+  });
+
+  test("accepts exact original shot identity and locked frame clock", async () => {
+    const { candidate, validation } = await fixture();
+    const output = { schema_version: 1 as const, width: 720, height: 1280, fps: { numerator: 30, denominator: 1 }, duration_frames: 150, duration_tolerance_frames: 0 };
+    const work = { schema_version: 1, id: "work_original", revision: 2, output, shots: [{ id: "shot_1", duration_frames: 150, locked: { visual: false, duration: true, caption: false } }] };
+    const constraints = { ...validation.request.constraints, creation_work: work };
+    const input = { ...standardInput, authoring: { schema_version: 1, narration: true, visual_kind: "image", output, shots: [{ id: "shot_1", visual_kind: "image", duration_frames: 150 }] } };
+    await expect(new PlanValidator().validate({ ...candidate, plan: { ...candidate.plan, constraints }, execution_request: { kind: "standard", input } },
+      { ...validation, request: { ...validation.request, constraints } })).resolves.toMatchObject({ status: "awaiting_approval", execution_request: { input: { authoring: { shots: [{ id: "shot_1", duration_frames: 150 }] } } } });
+  });
+
   test("persists external research context in the approval bundle for exact replay", async () => {
     const { candidate, validation } = await fixture();
     const content = JSON.stringify({ schema_version: 1, type: "external-research-source" });

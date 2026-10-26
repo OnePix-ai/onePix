@@ -322,15 +322,19 @@ it.each(["direct", "interactive", "plan_review"] as const)("acknowledges durable
   void sent.then(() => { settled = true; }, () => { settled = true; });
   try {
     await entered.promise;
-    if (mode === "plan_review") expect(settled).toBe(false);
-    else {
-      const result = await Promise.race([sent, new Promise<never>((_, reject) => setTimeout(() => reject(Error("durable_message_ack_waited_for_generation")), 300))]);
-      expect(result.conversation.some(event => event.payload.type === "user.message" && event.payload.message === message)).toBe(true);
-      expect((await f.metadata.list({ search: message })).items.map(task => task.task_session_id)).toContain(id);
-      expect(lifetimes).toHaveLength(1);
-    }
+    const result = await Promise.race([sent, new Promise<never>((_, reject) => setTimeout(() => reject(Error("durable_message_ack_waited_for_generation")), 300))]);
+    expect(settled).toBe(true);
+    expect(result.conversation.some(event => event.payload.type === "user.message" && event.payload.message === message)).toBe(true);
+    expect(result.conversation.some(event=>event.payload.type==="assistant.reply"&&event.payload.decision==="plan")).toBe(false);
+    expect((await f.metadata.list({ search: message })).items.map(task => task.task_session_id)).toContain(id);
+    expect(lifetimes).toHaveLength(1);
+    const progress=changes.filter((event):event is Extract<typeof event,{detail:unknown}>=>"detail" in event);
+    expect(progress.at(-1)?.detail.phase).toBe("running");
+    expect(progress.at(-1)?.detail.conversation.some(event=>event.payload.type==="user.message"&&event.payload.message===message)).toBe(true);
+    expect(progress.at(-1)?.detail.conversation.some(event=>event.payload.type==="assistant.reply"&&event.payload.decision==="plan")).toBe(false);
   } finally { finish.resolve(); await sent; await Promise.all(lifetimes); }
-  expect(changes.length).toBe(mode === "plan_review" ? 1 : 2);
+  expect(changes.length).toBe(3);
+  expect(changes.at(-1)).toMatchObject({detail:{phase:"conversing"}});
 });
 it("accepts new feedback under the original live native session and serializes its loop", async () => {
   const f = await desktopFixture(), service = f.service(), id = `task_session_${"v".repeat(26)}`;
@@ -395,19 +399,17 @@ it.each(["direct", "interactive", "plan_review"] as const)("accepts durable init
   void pending.then(() => { settled = true; }, () => { settled = true; });
   try {
     await Promise.race([entered.promise, pending.then(() => new Promise<never>(() => {}))]);
-    if (mode === "plan_review") expect(settled).toBe(false);
-    else {
-      const accepted = await expectDurableAcceptance(pending);
-      expect(accepted.conversation.some(event => event.payload.type === "user.message" && event.payload.message === "Create using the project sources")).toBe(true);
-      expect(await f.entry.initializations.get(id)).toBeDefined(); expect(lifetimes).toHaveLength(1);
-    }
+    const accepted = await expectDurableAcceptance(pending);
+    expect(settled).toBe(true);
+    expect(accepted.conversation.some(event => event.payload.type === "user.message" && event.payload.message === "Create using the project sources")).toBe(true);
+    expect(await f.entry.initializations.get(id)).toBeDefined(); expect(lifetimes).toHaveLength(1);
   } finally { finish.resolve(); await pending; await Promise.all(lifetimes); }
 });
-it.each(["confirm", "continue"] as const)("accepts durable stage progression before the next blocked loop (%s)", async command => {
+it.each(["confirm", "continue", "plan-review continue"] as const)("accepts durable stage progression before the next blocked loop (%s)", async command => {
   const f = await desktopFixture(), service = f.service(), id = `task_session_${"p".repeat(26)}`;
   await service.createAgent({ schema_version: 1, task_session_id: id,
     idempotency_key: `task_session_operation_${"p".repeat(26)}`, display_title: "Stage progression", output_policy: "global",
-    creation_authorization: { schema_version: 1, execution_policy: { mode: "interactive" }, capabilities: ["creation.compose"],
+    creation_authorization: { schema_version: 1, execution_policy: { mode: command==="plan-review continue"?"plan_review":"interactive" }, capabilities: ["creation.compose"],
       budget: { max_calls: 8, cost_policy: { kind: "unknown_allowed" } } } });
   let state = (await f.entry.sessions.get(id))!;
   if (command === "confirm") {
@@ -448,14 +450,12 @@ it.each(["interactive", "plan_review"] as const)("accepts durable new intent at 
   void pending.then(() => { settled = true; }, () => { settled = true; });
   try {
     await Promise.race([entered.promise, pending.then(() => new Promise<never>(() => {}))]);
-    if (mode === "plan_review") expect(settled).toBe(false);
-    else {
-      const accepted = await expectDurableAcceptance(pending);
-      expect(accepted.creation?.current_mode).toBe(mode);
-      expect(await new FileCreationIntentStore(f.root).get(operation_id)).toBeDefined();
-      expect(accepted.conversation.some(event => event.payload.type === "user.message" && event.payload.message === "Refine this work")).toBe(true);
-      expect(lifetimes).toHaveLength(1);
-    }
+    const accepted = await expectDurableAcceptance(pending);
+    expect(settled).toBe(true);
+    expect(accepted.creation?.current_mode).toBe(mode);
+    expect(await new FileCreationIntentStore(f.root).get(operation_id)).toBeDefined();
+    expect(accepted.conversation.some(event => event.payload.type === "user.message" && event.payload.message === "Refine this work")).toBe(true);
+    expect(lifetimes).toHaveLength(1);
   } finally { finish.resolve(); await pending; await Promise.all(lifetimes); }
 });
 async function priorGenerationFixture(kind: "manual" | "agent" = "manual") {
@@ -675,11 +675,14 @@ it("projects the original live Batch activity into a cancellable session and rea
  const activity={schema_version:1,batch_id:batch,phase:"running",total:1,completed:0,active_index:0,items:[{index:0,status:"running",task_id:"task_original_child"}]};
  await observe.call(service,activity);
  expect(await service.get({schema_version:1,task_session_id:id})).toMatchObject({phase:"running",runs:[{task_id:batch,status:"running",artifact_available:false}]});
+ expect((await service.list({schema_version:1,phase:"running"})).items).toMatchObject([{task_session_id:id,phase:"running",run_count:1,latest_run:{status:"running"}}]);
  await observe.call(service,{...activity,batch_id:"task_foreign_batch"});
  expect((await service.get({schema_version:1,task_session_id:id})).runs[0]?.task_id).toBe(batch);
  summary={schema_version:1,batch_id:batch,counts:{total:1,succeeded:0,failed:0,cancelled:1,not_started:0},items:[{index:0,topic:"Original child",status:"cancelled",task_id:"task_original_child",error:{code:"TASK_CANCELLED",message:"Cancelled",retryable:false}}]};
  await observe.call(service,{...activity,phase:"cancelled",completed:1,active_index:null,items:[{index:0,status:"cancelled",task_id:"task_original_child",error:{code:"TASK_CANCELLED",message:"Cancelled",retryable:false}}]});
  expect(await create().get({schema_version:1,task_session_id:id})).toMatchObject({phase:"idle",runs:[{task_id:batch,status:"cancelled",artifact_available:false}]});
+ expect((await create().list({schema_version:1,phase:"idle"})).items).toMatchObject([{task_session_id:id,phase:"idle",latest_run:{status:"cancelled"}}]);
+ expect((await create().list({schema_version:1,phase:"running"})).items).toEqual([]);
  expect(f.starts).toEqual([]);
 });
 it.each(["manual", "agent"] as const)("begins a fresh manual video version while preserving %s work history and original Agent locks", async kind => {
@@ -691,7 +694,7 @@ it.each(["manual", "agent"] as const)("begins a fresh manual video version while
  else expect(admission.document).toEqual(document);
  const current=(await f.entry.sessions.get(id))!;
  expect(current.production_phase).toBeUndefined(); // A new execution detaches the old live phase; Agent locks and history remain above/below.
- expect(current.current_quality===undefined).toBe(kind==="manual");
+ expect(current.current_quality).toBeUndefined();
  expect(current.quality_reports).toHaveLength(1);expect(current.operations[0]!.provider_calls).toHaveLength(1);
  expect(await f.entry.sessions.store.getDocument(id,0)).toEqual(document);
  await f.entry.start("task_new_manual_version",request,id);expect(f.starts).toEqual(["task_new_manual_version"]);
@@ -869,6 +872,56 @@ it.each(["failed","cancelled"] as const)("does not resume a reconciled terminal 
  const resume=vi.fn(async()=>{});f.dependencies.kernel.resume=resume;
  await expect(new DesktopCreationEntry(f.dependencies).resume(taskId,admission.task_session_id)).rejects.toThrow(/not_resumable/);
  expect(resume).not.toHaveBeenCalled();
+});
+it("preserves only finite confirmed kernel failure evidence across original lookup and restart",async()=>{
+ const f=await desktopFixture(),taskId="task_finite_original_failure";
+ f.dependencies.kernel.startWithAcceptance=(id,request,options)=>{f.starts.push(id);f.runs.set(id,{schema_version:1,task_id:id,pipeline_id:request.pipeline_id,pipeline_version:request.pipeline_version,status:"running",created_at:f.now,updated_at:f.now,provider_invocation_scope:"direct",origin:options!.origin!});return {accepted:Promise.resolve(),completion:Promise.resolve()};};
+ await f.entry.start(taskId,{schema_version:1,pipeline_id:"standard",pipeline_version:"1.0.0",input:{topic:"Original"}});
+ const admission=(await f.entry.originalAdmission(taskId))!,run=f.runs.get(taskId)!,error={code:"CONFIG_MISSING" as const,retryable:false};
+ f.runs.set(taskId,{...run,status:"failed",error:{...error,message:"Sensitive upstream detail and /private/provider-response.log"}});
+ const restarted=new DesktopCreationEntry(f.dependencies),outcome={status:"failed",provider_receipt:taskId,error};
+ expect(await restarted.lookup(admission)).toEqual(outcome);
+ await restarted.controller.recover(admission.task_session_id,admission.operation_id);
+ const saved=(await new DesktopCreationEntry(f.dependencies).sessions.get(admission.task_session_id))!;
+ expect(saved.operations[0]).toMatchObject({status:"failed",outcome});
+ expect(JSON.stringify(saved.operations[0])).not.toMatch(/Sensitive upstream|provider-response/);
+ await restarted.controller.recover(admission.task_session_id,admission.operation_id);
+ expect(f.starts).toEqual([taskId]);
+ f.runs.set(taskId,{...run,status:"failed",origin:{kind:"creation",operation_id:"foreign",task_session_id:admission.task_session_id},error:{...error,message:"Foreign refusal"}});
+ await expect(restarted.lookup(admission)).rejects.toThrow("creation_original_origin_mismatch");
+ expect(f.starts).toEqual([taskId]);
+});
+it("projects only exact finite Video refusal causes from the authenticated original failed run",async()=>{
+ const f=await desktopFixture(),taskId="task_finite_video_refusal";
+ f.dependencies.kernel.startWithAcceptance=(id,request,options)=>{f.starts.push(id);f.runs.set(id,{schema_version:1,task_id:id,pipeline_id:request.pipeline_id,pipeline_version:request.pipeline_version,status:"running",created_at:f.now,updated_at:f.now,provider_invocation_scope:"direct",origin:options!.origin!});return{accepted:Promise.resolve(),completion:Promise.resolve()};};
+ await f.entry.start(taskId,{schema_version:1,pipeline_id:"standard",pipeline_version:"1.0.0",input:{topic:"Original"}});
+ const admission=(await f.entry.originalAdmission(taskId))!,run=f.runs.get(taskId)!,entry=new DesktopCreationEntry(f.dependencies),error={code:"PROVIDER_REJECTED" as const,retryable:false};
+ for(const [category,reason]of [["invalid_request","invalid request parameters"],["permission","access permissions"],["quota","quota or account balance"],["content_policy","content policy"],["upstream","upstream processing failure"],["unknown","unknown"]]as const){
+  f.runs.set(taskId,{...run,status:"failed",error:{...error,message:`Video provider rejected the request (HTTP 403; reason: ${reason})`}});
+  expect(await entry.lookup(admission)).toEqual({status:"failed",provider_receipt:taskId,error:{...error,provider_rejection:{category,http_status:403}}});
+ }
+ for(const message of ["AccessDenied private provider response","DASHSCOPE_VIDEO_SUBMIT_REJECTION:403:permission","Video provider rejected the request (HTTP 403; reason: private-secret)","Video provider rejected the request (HTTP 200; reason: access permissions)","Video provider rejected the request (HTTP 999; reason: access permissions)","Video provider rejected the request (HTTP 403; reason: access permissions) sk-private-tail"]){
+  f.runs.set(taskId,{...run,status:"failed",error:{...error,message}});expect(await entry.lookup(admission)).toEqual({status:"failed",provider_receipt:taskId,error});
+ }
+ f.runs.set(taskId,{...run,status:"failed",error:{...error,message:"Video provider rejected the task (reason: quota or account balance)"}});
+ expect(await entry.lookup(admission)).toEqual({status:"failed",provider_receipt:taskId,error:{...error,provider_rejection:{category:"quota"}}});
+ await entry.controller.recover(admission.task_session_id,admission.operation_id);
+ const saved=(await new DesktopCreationEntry(f.dependencies).sessions.get(admission.task_session_id))!;
+ expect(saved.operations[0]!.outcome).toMatchObject({status:"failed",error:{...error,provider_rejection:{category:"quota"}}});
+ expect(JSON.stringify(saved.operations[0])).not.toMatch(/private|message|HTTP/u);expect(f.starts).toEqual([taskId]);
+});
+it.each(["retryable","local","interrupted","missing"] as const)("keeps %s kernel evidence unknown without another submission",async mode=>{
+ const f=await desktopFixture(),taskId="task_still_unknown_failure";
+ f.dependencies.kernel.startWithAcceptance=(id,request,options)=>{f.starts.push(id);f.runs.set(id,{schema_version:1,task_id:id,pipeline_id:request.pipeline_id,pipeline_version:request.pipeline_version,status:"running",created_at:f.now,updated_at:f.now,provider_invocation_scope:"direct",origin:options!.origin!});return {accepted:Promise.resolve(),completion:Promise.resolve()};};
+ const request:Parameters<DesktopCreationEntry["start"]>[1]=mode==="local"?{schema_version:1 as const,pipeline_id:"creation.compose",pipeline_version:"1.0.0",input:{schema_version:1,intent:{execution_id:"original_execution",owner:{kind:"creation",admission_id:"original_composition"}},expected_owner_digest:"a".repeat(64)}}:{schema_version:1 as const,pipeline_id:"standard",pipeline_version:"1.0.0",input:{topic:"Original"}};
+ await f.entry.start(taskId,request);
+ const admission=(await f.entry.originalAdmission(taskId))!,run=f.runs.get(taskId)!;
+ if(mode==="missing")f.runs.delete(taskId);else f.runs.set(taskId,{...run,status:mode==="interrupted"?"interrupted":"failed",error:{code:"CONFIG_MISSING",message:"No terminal refusal may be invented",retryable:mode==="retryable"}});
+ const restarted=new DesktopCreationEntry(f.dependencies);
+ expect(await restarted.lookup(admission)).toEqual({status:"unknown",provider_receipt:taskId});
+ await restarted.controller.recover(admission.task_session_id,admission.operation_id);
+ expect((await restarted.sessions.get(admission.task_session_id))?.operations[0]?.outcome).toEqual({status:"unknown",provider_receipt:taskId});
+ expect(f.starts).toEqual([taskId]);
 });
 it("publishes a failed original run even when its prior phase preview is no longer live",async()=>{
  const f=await desktopFixture(),taskId="task_failed_phase_projection";
@@ -1115,6 +1168,90 @@ it.each(["completed", "succeeded", "adopted", "concurrent", "two-gets", "paginat
   expect(f.starts).toEqual([taskId]);
   } finally { releaseForeign?.(); await foreignOwner; }
 });
+it("lists seven sidebar rows without full details, journals, or model and media projections", async () => {
+  const f=await desktopFixture(),service=f.service(),id=`task_session_${"a".repeat(26)}`;
+  await service.createAgent({schema_version:1,task_session_id:id,idempotency_key:`task_session_operation_${"a".repeat(26)}`,display_title:"Sidebar 0",output_policy:"global"});
+  const first=(await f.metadata.get(id))!;
+  for(const digit of ["b","c","d","e","f","g"]) await f.metadata.save({...first,task_session_id:`task_session_${digit.repeat(26)}`,display_title:`Sidebar ${digit}`},null);
+  const metadataBefore=await f.metadata.list({limit:10});
+  const fullDetail=vi.spyOn(service,"get").mockRejectedValue(Error("full_detail_is_not_a_sidebar_summary"));
+  const journal=vi.spyOn(service.dependencies.entry.journal,"visit").mockRejectedValue(Error("sidebar_must_not_replay_conversation"));
+  const head=vi.spyOn(service.dependencies.entry.journal,"readHead").mockRejectedValue(Error("sidebar_must_not_project_current_work"));
+  const initialization=vi.spyOn(service.dependencies.entry.initializations,"get").mockRejectedValue(Error("sidebar_must_not_project_source_authority"));
+  const plan=vi.spyOn(f.planner,"get").mockRejectedValue(Error("sidebar_must_not_project_full_plan"));
+  const page=await service.list({schema_version:1,project_id:null,page_size:10});
+  expect(page.items).toHaveLength(7);
+  expect(page.items.map(row=>row.task_session_id)).toEqual(metadataBefore.items.map(row=>row.task_session_id));
+  expect(page.items.every(row=>row.phase==="conversing"&&row.run_count===0)).toBe(true);
+  expect(page.items[0]).toMatchObject({display_title:"Sidebar 0",kind:"agent",output_policy:"global",revision:first.revision});
+  for(const heavy of [fullDetail,journal,head,initialization,plan]) expect(heavy).not.toHaveBeenCalled();
+  expect(await f.metadata.list({limit:10})).toEqual(metadataBefore);
+  expect(f.starts).toEqual([]);
+});
+it("reads only the latest linked run for a sidebar summary and omits unverified completed media availability", async () => {
+  const f=await desktopFixture(),service=f.service(),id=`task_session_${"s".repeat(26)}`;
+  await f.metadata.save({schema_version:1,task_session_id:id,kind:"manual",phase:"draft",revision:0,created_at:f.now,updated_at:f.now,display_title:"Film history",output_policy:"global",agent_session_ids:[],run_task_ids:["task_old_film","task_new_film"]},null);
+  const load=vi.spyOn(service.dependencies.entry.dependencies.tasks,"loadRun").mockImplementation(async task_id=>{
+    if(task_id!=="task_new_film")throw Error("sidebar_must_not_load_older_runs");
+    return {schema_version:1,task_id,pipeline_id:"standard",pipeline_version:"1.0.0",provider_invocation_scope:"direct",status:"completed",created_at:f.now,updated_at:f.now};
+  });
+  const row=(await service.list({schema_version:1})).items[0]!;
+  expect(row).toMatchObject({task_session_id:id,run_count:2});
+  expect(row.latest_run).toBeUndefined();
+  expect(load).toHaveBeenCalledExactlyOnceWith("task_new_film");
+  expect(f.starts).toEqual([]);
+});
+it.each(["run id","run origin","session id","session scope"] as const)("rejects a sidebar row with a foreign %s", async mismatch=>{
+  const f=await desktopFixture(),service=f.service(),id=`task_session_${"v".repeat(26)}`,foreign=`task_session_${"w".repeat(26)}`;
+  await service.createAgent({schema_version:1,task_session_id:id,idempotency_key:`task_session_operation_${"v".repeat(26)}`,display_title:"Bound sidebar",output_policy:"global"});
+  const metadata=(await f.metadata.get(id))!,state=(await service.dependencies.entry.sessions.get(id))!;
+  await f.metadata.save({...metadata,revision:metadata.revision+1,run_task_ids:["task_sidebar_original"]},metadata.revision);
+  if(mismatch==="run id"||mismatch==="run origin"){
+    f.runs.set("task_sidebar_original",{schema_version:1,task_id:mismatch==="run id"?"task_foreign_run":"task_sidebar_original",pipeline_id:"standard",pipeline_version:"1.0.0",provider_invocation_scope:"direct",status:"running",created_at:f.now,updated_at:f.now,...(mismatch==="run origin"?{origin:{kind:"creation",task_session_id:foreign,operation_id:"foreign_operation"}}:{})});
+  } else vi.spyOn(service.dependencies.entry.sessions,"get").mockResolvedValue({...state,session:{...state.session,...(mismatch==="session id"?{task_session_id:foreign}:{scope:"project",project_id:`project_${"x".repeat(26)}`})}});
+  await expect(service.list({schema_version:1})).rejects.toThrow(mismatch.startsWith("run")?"task_session_original_run_mismatch":"task_session_original_scope_mismatch");
+  expect(f.starts).toEqual([]);
+});
+it("keeps sidebar reads passive while an original completed kernel result awaits canonical reconciliation", async()=>{
+  const f=await desktopFixture(),task_id="task_sidebar_abandoned_completion";
+  await f.entry.start(task_id,{schema_version:1,pipeline_id:"standard",pipeline_version:"1.0.0",input:{topic:"Completed elsewhere"}});
+  const admission=(await f.entry.originalAdmission(task_id))!,id=admission.task_session_id;
+  const current=(await f.entry.sessions.get(id))!;
+  const unknown={...current,revision:current.revision+1,operations:current.operations.map(op=>op.id===admission.operation_id?{...op,status:"unknown" as const,outcome:{status:"unknown" as const}}:op)};
+  expect(await f.entry.sessions.store.save(unknown,current.revision)).toBe(true);
+  f.runs.set(task_id,{schema_version:1,task_id,pipeline_id:"standard",pipeline_version:"1.0.0",provider_invocation_scope:"direct",status:"completed",origin:{kind:"creation",operation_id:admission.operation_id,task_session_id:id},created_at:f.now,updated_at:f.now});
+  const service=f.service(),lookup=vi.fn(async()=>({status:"succeeded" as const,provider_receipt:task_id,artifacts:[]}));
+  service.dependencies.entry.controller.dependencies.kernel.lookup=lookup;
+  // This phase fixture has a terminal kernel receipt and no media publication.
+  service.dependencies.entry.controller.dependencies.adoption={resolve:async()=>undefined};
+  const metadata=(await f.metadata.get(id))!;
+  expect((await service.list({schema_version:1,phase:"running"})).items).toMatchObject([{task_session_id:id,phase:"running",run_count:1}]);
+  expect(lookup).not.toHaveBeenCalled();
+  expect(await f.entry.sessions.get(id)).toEqual(unknown);
+  expect(await f.metadata.get(id)).toEqual(metadata);
+  expect((await service.get({schema_version:1,task_session_id:id})).phase).toBe("idle");
+  expect(lookup).toHaveBeenCalledOnce();
+  expect((await service.list({schema_version:1,phase:"idle"})).items.map(row=>row.task_session_id)).toEqual([id]);
+  expect((await service.list({schema_version:1,phase:"running"})).items).toEqual([]);
+  expect(f.starts).toEqual([task_id]);
+});
+it("reads a fresh sidebar owner after awaiting dormant approval authority", async()=>{
+  const f=await desktopFixture(),service=f.service(),id=`task_session_${"q".repeat(26)}`;
+  const result={agent_session_id:`agt_${"1".repeat(32)}`,status:"awaiting_approval",plan:summary("1")};
+  f.planner.plan=async()=>result;f.planner.get=async()=>result;
+  const created=await service.createAgent({schema_version:1,task_session_id:id,idempotency_key:`task_session_operation_${"a".repeat(26)}`,display_title:"Fresh sidebar owner",output_policy:"global",initial_message:"Prepare the original plan"});
+  const planned=await generateInFixture(service,f.metadata,{schema_version:1,task_session_id:id,expected_revision:created.revision,idempotency_key:`task_session_operation_${"b".repeat(26)}`});
+  const bindingEntered=Promise.withResolvers<void>(),bindingGate=Promise.withResolvers<void>(),bodyEntered=Promise.withResolvers<void>(),bodyGate=Promise.withResolvers<void>();
+  const store=service.dependencies.entry.planning,getBinding=store.getBinding.bind(store);
+  const binding=vi.spyOn(store,"getBinding").mockImplementationOnce(async key=>{bindingEntered.resolve();await bindingGate.promise;return getBinding(key);});
+  const continuation=vi.spyOn(service.dependencies.entry.controller,"continue").mockImplementationOnce(async()=>{bodyEntered.resolve();await bodyGate.promise;return {status:"yielded",reason:"reply"};});
+  const listing=service.list({schema_version:1});
+  await bindingEntered.promise;
+  const sending=service.send({schema_version:1,task_session_id:id,expected_revision:planned.revision,idempotency_key:`task_session_operation_${"c".repeat(26)}`,message:"Revise while the sidebar reads the previous plan"});
+  await bodyEntered.promise;
+  try{bindingGate.resolve();expect((await listing).items).toMatchObject([{task_session_id:id,phase:"running"}]);}
+  finally{bindingGate.resolve();bodyGate.resolve();await sending;binding.mockRestore();continuation.mockRestore();}
+});
 it("filters and paginates authoritative phases for completed failed cancelled and non-video work", async () => {
   const f = await desktopFixture();
   const video = (await import("@onepix/domain")).artifactRefSchema.parse({
@@ -1261,6 +1398,56 @@ function summary(digit: string) {
     warnings: []
   };
 }
+it("projects a live conversational owner as running without treating an abandoned cursor as live", async () => {
+  const f=await desktopFixture(),service=f.service(),id=`task_session_${"l".repeat(26)}`;
+  const created=await service.createAgent({schema_version:1,task_session_id:id,idempotency_key:`task_session_operation_${"a".repeat(26)}`,display_title:"Live plan review",output_policy:"global",initial_message:"Prepare the work",creation_authorization:{schema_version:1,execution_policy:{mode:"plan_review"},capabilities:["standard"],budget:{max_calls:8,cost_policy:{kind:"unknown_allowed"}}}});
+  let entered!:()=>void,release!:()=>void;
+  const reached=new Promise<void>(resolve=>{entered=resolve;}),gate=new Promise<void>(resolve=>{release=resolve;});
+  const continuation=vi.spyOn(service.dependencies.entry.controller,"continue").mockImplementationOnce(async()=>{entered();await gate;return {status:"yielded",reason:"reply"};});
+  const sending=service.send({schema_version:1,task_session_id:id,expected_revision:created.revision,idempotency_key:`task_session_operation_${"b".repeat(26)}`,message:"Continue preparing the plan"});
+  await reached;
+  try{expect((await service.get({schema_version:1,task_session_id:id})).phase).toBe("running");expect((await service.list({schema_version:1,phase:"running"})).items.map(row=>row.task_session_id)).toEqual([id]);}finally{release();await sending;continuation.mockRestore();}
+  expect((await service.get({schema_version:1,task_session_id:id})).phase).toBe("conversing");
+  const state=(await f.entry.sessions.get(id))!,head=await f.entry.journal.readHead(id);
+  await f.entry.journal.append({schema_version:2,task_session_id:id,event_id:"abandoned_cursor",sequence:head?.event_count??0,timestamp:f.now,document_revision:state.document.revision,stage:state.session.current_stage,payload:{type:"continuation.start",continuation_id:"abandoned_owner",model_call_limit:8,tool_call_limit:8}},head?.revision??null);
+  expect((await f.service().get({schema_version:1,task_session_id:id})).phase).toBe("conversing");
+  expect((await f.service().list({schema_version:1,phase:"conversing"})).items.map(row=>row.task_session_id)).toEqual([id]);
+  expect((await f.service().list({schema_version:1,phase:"running"})).items).toEqual([]);
+});
+
+it("publishes ready new-intent and budget-control results after real conversational progression has ended",async()=>{
+ const f=await desktopFixture(),service=f.service(),id=`task_session_${"m".repeat(26)}`;
+ await service.createAgent({schema_version:1,task_session_id:id,idempotency_key:`task_session_operation_${"a".repeat(26)}`,display_title:"Ready planning",output_policy:"global",agent_composition:{schema_version:3,source_selections:{knowledge:[],skills:[]}},creation_authorization:{schema_version:1,execution_policy:{mode:"plan_review"},capabilities:["standard"],budget:{max_calls:8,cost_policy:{kind:"unknown_allowed"}}}});
+ const {creationJournalEventSchema}=await import("@onepix/agent-contracts");
+ const append=async(payload:unknown)=>{const state=(await f.entry.sessions.get(id))!,head=await f.entry.journal.readHead(id),sequence=head?.event_count??0;const event=creationJournalEventSchema.parse({schema_version:2,task_session_id:id,event_id:`ready:${sequence}`,sequence,timestamp:f.now,stage:state.session.current_stage,document_revision:state.document.revision,payload});await f.entry.journal.append(event,head?.revision??null);return event;};
+ const continuation=vi.spyOn(service.dependencies.entry.controller,"continue").mockImplementationOnce(async input=>{
+   const run={continuation_id:input.continuation_id};
+   await append({type:"continuation.start",...run,model_call_limit:8,tool_call_limit:8});
+   const request=await append({type:"model.request",...run,resource_catalog:catalogFixture(0),applied_resources:[]});
+   const decision=await append({type:"model.decision",...run,request_event_id:request.event_id,decision:{schema_version:2,type:"reply",assistant_message:"Ready to plan",rolling_summary:"Ready",planning_intent:"ready"}});
+   await append({type:"assistant.response",...run,decision_event_id:decision.event_id,text:"Ready to plan",verified_previews:[]});
+   await append({type:"continuation.yield",...run,reason:"reply"});
+   return {status:"yielded",reason:"reply"};
+ });
+ const published:import("@onepix/contracts").TaskSessionDetailViewV1[]=[];
+ service.subscribe(event=>{if("detail" in event)published.push(event.detail);});
+ const lifetimes=retainFixtureOwnership(service);
+ const state=(await f.entry.sessions.get(id))!,metadata=(await f.metadata.get(id))!;
+ const accepted=await service.creationNewIntent({schema_version:1,task_session_id:id,operation_id:`task_session_operation_${"b".repeat(26)}`,expected_revision:state.revision,document_revision:state.document.revision,expected_metadata_revision:metadata.revision,message:"Make a fresh plan",agent_composition:{schema_version:3,source_selections:{knowledge:[],skills:[]}},creation_authorization:{schema_version:1,execution_policy:{mode:"plan_review"},capabilities:["standard"],budget:{max_calls:8,cost_policy:{kind:"unknown_allowed"}}}});
+ expect(accepted.conversation.some(event=>event.payload.type==="assistant.reply"&&event.payload.decision==="plan")).toBe(false);
+ await Promise.all(lifetimes);
+ continuation.mockRestore();
+ const result=await service.get({schema_version:1,task_session_id:id});
+ expect(result.phase).toBe("conversing");
+ const ready=published.filter(detail=>detail.conversation.some(event=>event.payload.type==="assistant.reply"&&event.payload.decision==="plan"));
+ expect(ready.length).toBeGreaterThan(0);expect(ready.every(detail=>detail.phase!=="running")).toBe(true);
+ const initial=(await f.entry.initializations.get(id))!,current=(await f.entry.sessions.get(id))!;
+ await f.entry.sessions.store.save({...current,revision:current.revision+1,parent_allowance:{schema_version:1,owner_id:initial.identity_digest,version:0,...initial.budget}},current.revision);
+ const owner=(await f.entry.sessions.get(id))!;
+ const expanded=await service.creationBudgetExpand({schema_version:1,task_session_id:id,operation_id:`task_session_operation_${"c".repeat(26)}`,expected_revision:owner.revision,expected_allowance_version:0,max_calls:9,cost_policy:{kind:"unknown_allowed"}});
+ expect(expanded.phase).toBe("conversing");
+});
+
 it("creates a new plan for corrected intent and keeps the old bundle as history", async () => {
   const f = await desktopFixture();
   let calls = 0;
@@ -1294,6 +1481,7 @@ it("creates a new plan for corrected intent and keeps the old bundle as history"
     idempotency_key: `task_session_operation_${"b".repeat(26)}`
   });
   expect(first.plan?.bundle_digest).toBe("1".repeat(64));
+  expect((await service.list({schema_version:1,phase:"awaiting_approval"})).items.map(row=>row.task_session_id)).toEqual([id]);
   const corrected = await service.send({
     schema_version: 1,
     task_session_id: id,
@@ -1302,6 +1490,8 @@ it("creates a new plan for corrected intent and keeps the old bundle as history"
     message: "Change to a documentary"
   });
   expect(corrected.plan).toBeUndefined();
+  expect((await service.list({schema_version:1,phase:"awaiting_approval"})).items).toEqual([]);
+  expect((await service.list({schema_version:1,phase:"conversing"})).items.map(row=>row.task_session_id)).toEqual([id]);
   const second = await generateInFixture(service, f.metadata, {
     schema_version: 1,
     task_session_id: id,
@@ -1323,6 +1513,77 @@ it("creates a new plan for corrected intent and keeps the old bundle as history"
     task_session_id: id
   })).plan?.bundle_digest).toBe("2".repeat(64));
 });
+it.each(["new activation", "already activated", "already activated with failed replacement"] as const)("retires an executed failed plan for a %s while retaining its immutable history", async recovery => {
+  const f=await desktopFixture(), service=f.service(), id=`task_session_${"x".repeat(26)}`;
+  const created=await service.createAgent({schema_version:1,task_session_id:id,idempotency_key:`task_session_operation_${"a".repeat(26)}`,display_title:"Failed approved work",output_policy:"global",agent_composition:{schema_version:3,source_selections:{knowledge:[],skills:[]}},initial_message:"Create the original work",creation_authorization:{schema_version:1,execution_policy:{mode:"plan_review"},capabilities:["standard"],budget:{max_calls:8,cost_policy:{kind:"unknown_allowed"}}}});
+  let calls=0;
+  const plans=new Map<string,import("../../src/utility/task-session/service.js").TaskSessionPlanningResult>();
+  f.planner.plan=async submitted=>{
+    const digit=String(++calls),agent_session_id=`agt_${digit.repeat(32)}`;
+    if(calls===2&&recovery==="already activated with failed replacement"){
+      const original=submitted.host_selection.host_request;
+      if(original.kind!=="task_session_generate")throw Error("Missing original Generate");
+      const result={agent_session_id,status:"failed",error:{code:"provider_error" as const,retryable:true,diagnostic:{schema_version:1 as const,stage:"model_planning" as const,reason:"provider_request_failed" as const}},original_generate:original.generate};
+      plans.set(agent_session_id,result);return result;
+    }
+    const result={agent_session_id,status:"awaiting_approval",plan:summary(digit)};plans.set(agent_session_id,result);return result;
+  };
+  f.planner.get=async agent=>plans.get(agent);
+  const first=await generateInFixture(service,f.metadata,{schema_version:1,task_session_id:id,expected_revision:created.revision,idempotency_key:`task_session_operation_${"b".repeat(26)}`});
+  const oldId=first.current_agent_attempt_id!, oldBinding=await f.entry.planning.getBinding(oldId);
+  const request={schema_version:1 as const,pipeline_id:"standard",pipeline_version:"1.0.0" as const,input:{topic:"Original approved work"}};
+  const input=await f.entry.prepareApproved({task_id:"task_original_failed_plan",operation_id:"original_failed_plan",task_session_id:id,request,budget:{max_calls:3,max_cost_microunits:0,cost_policy:{kind:"unknown_allowed"}},estimated_cost:{kind:"unknown"}});
+  const {agentPlanBundleSchema}=await import("@onepix/agent-contracts");
+  const planSummary=summary("1"),bundle=agentPlanBundleSchema.parse({schema_version:1,agent_session_id:oldId,plan_id:planSummary.plan_id,bundle_digest:planSummary.bundle_digest,context_digest:planSummary.context_digest,model_digest:"d".repeat(64),prompt_digest:"e".repeat(64),registry_digest:"f".repeat(64),skill_set_digest:"a".repeat(64),skill:planSummary.skill,citations:[],status:"awaiting_approval",execution_request:{kind:"standard",input:request.input},plan:{schema_version:1,pipeline:planSummary.pipeline,budget:planSummary.budget,capability_requirements:[],constraints:{},approval_points:[],max_steps:1,estimates:planSummary.estimates,steps:planSummary.steps.map(step=>({...step,version:"1.0.0"})),target_artifacts:[{kind:"video",path:"agent/original.mp4"}]}});
+  const {intentDigest}=await import("../../src/utility/task-session/creation-intent.js");
+  const source={kind:"approved_plan" as const,plan_revision:1,bundle,approval_id:"approval_original",approved_at:f.now};
+  const admission=await f.entry.admissions.save({...input,schema_version:2,source,input_digest:intentDigest(request),identity_digest:intentDigest({...input,source}),admitted_at:f.now,intent_journal_revision:(await f.entry.journal.readHead(id))?.revision??null});
+  const before=(await f.entry.sessions.get(id))!;
+  const operation={id:input.operation_id,stage:"brief" as const,document_revision:before.document.revision,input_revision:before.document.revision,input_digest:admission.input_digest,capability:"standard",resource_versions:[],estimated_cost:{kind:"unknown" as const},provider_id:"desktop_pipeline",authorization:{input_revision:before.document.revision,approved_plan_revision:1,max_calls:3,max_cost_microunits:0,cost_policy:{kind:"unknown_allowed" as const}},status:"failed" as const,created_at:f.now,updated_at:f.now,dispatched_at:f.now,outcome:{status:"failed" as const}};
+  await f.entry.sessions.store.save({...before,revision:before.revision+1,operations:[...before.operations,operation]},before.revision);
+  f.runs.set(input.task_id,{schema_version:1,task_id:input.task_id,pipeline_id:"standard",pipeline_version:"1.0.0",origin:{kind:"creation",task_session_id:id,operation_id:input.operation_id},provider_invocation_scope:"agent-interactive",status:"failed",created_at:f.now,updated_at:f.now});
+  expect((await service.get({schema_version:1,task_session_id:id})).plan?.bundle_digest).toBe(planSummary.bundle_digest);
+  const state=(await f.entry.sessions.get(id))!, metadata=(await f.metadata.get(id))!;
+  const newIntent={schema_version:1 as const,task_session_id:id,operation_id:`task_session_operation_${"c".repeat(26)}`,expected_revision:state.revision,document_revision:state.document.revision,expected_metadata_revision:metadata.revision,message:"Revise the failed work under a new intent",agent_composition:{schema_version:3 as const,source_selections:{knowledge:[],skills:[]}},creation_authorization:{schema_version:1 as const,execution_policy:{mode:"plan_review" as const},capabilities:["standard" as const],budget:{max_calls:8,cost_policy:{kind:"unknown_allowed" as const}}}};
+  const activated=await service.creationNewIntent(newIntent);
+  if(recovery==="new activation"){
+    expect(activated.plan).toBeUndefined();
+    expect((await f.metadata.get(id))!.current_agent_session_id).toBeUndefined();
+  }else{
+    // Reproduce already persisted activations produced before this repair.
+    const current=(await f.metadata.get(id))!;
+    await f.metadata.save({...current,revision:current.revision+1,current_agent_session_id:oldId,phase:"awaiting_approval"},current.revision);
+    const stale=(await f.metadata.get(id))!, journal=await f.entry.journal.readHead(id);
+    expect((await f.service().get({schema_version:1,task_session_id:id})).plan).toBeUndefined();
+    expect(await f.metadata.get(id)).toEqual(stale);
+    expect(await f.entry.journal.readHead(id)).toEqual(journal);
+    if(recovery!=="already activated with failed replacement"){
+      await f.service().creationNewIntent(newIntent);
+      expect((await f.metadata.get(id))!.current_agent_session_id).toBeUndefined();
+    }
+  }
+  expect(await f.entry.admissions.get(input.operation_id)).toEqual(admission);
+  expect(await f.entry.planning.getBinding(oldId)).toEqual(oldBinding);
+  expect((await f.entry.sessions.get(id))!.operations).toContainEqual(operation);
+  expect(await f.entry.sessions.store.getDocument(id,before.document.revision)).toEqual(before.document);
+  const current=(await f.metadata.get(id))!;
+  const generate={schema_version:1 as const,task_session_id:id,expected_revision:current.revision,idempotency_key:`task_session_operation_${"d".repeat(26)}`};
+  const next=await generateInFixture(f.service(),f.metadata,generate);
+  if(recovery==="already activated with failed replacement"){
+    expect(next.plan).toBeUndefined();
+    expect(next.planning_failure).toMatchObject({agent_session_id:`agt_${"2".repeat(32)}`,original_request:generate});
+    expect((await f.entry.planning.getAttempt(generate.idempotency_key))!.metadata_revision).toBe(generate.expected_revision);
+    f.planner.recoverGenerate=async(_request,_signal,origin)=>{await origin?.check();return plans.get(`agt_${"2".repeat(32)}`)!;};
+    expect((await generateInFixture(f.service(),f.metadata,generate)).planning_failure).toEqual(next.planning_failure);
+  }else{
+    expect(next.plan?.bundle_digest).toBe("2".repeat(64));
+    await generateInFixture(f.service(),f.metadata,generate);
+  }
+  expect(calls).toBe(2);
+  expect((await f.metadata.get(id))!.agent_session_ids).toEqual([oldId,`agt_${"2".repeat(32)}`]);
+  expect(f.starts).toEqual([]);
+});
+
 it.each([1,3,8])("binds a fresh exact plan request to its original finite %i-call authorization without widening old grants",async calls=>{
  const f=await desktopFixture(),service=f.service(),id=`task_session_${"z".repeat(26)}`;
  const initial=await service.createAgent({schema_version:1,task_session_id:id,idempotency_key:`task_session_operation_${"a".repeat(26)}`,display_title:"Authorized pipeline",output_policy:"global",initial_message:"Create one silent scene",creation_authorization:{schema_version:1,execution_policy:{mode:"plan_review"},capabilities:["standard"],budget:{max_calls:calls,cost_policy:{kind:"unknown_allowed"}}}});
@@ -1585,6 +1846,9 @@ it("sends current exact guidance and its real task binding to the live planner w
  await generateInFixture(service, f.metadata, {schema_version:1,task_session_id:id,expected_revision:selected.revision,idempotency_key:`task_session_operation_${"b".repeat(26)}`});
  expect(captured).toMatchObject({task_session_id:id,request:{source_guidance:source_selections}});
  expect(captured!.request.selected_skills).toBeUndefined();
+ const document=(await f.entry.sessions.get(id))!.document;
+ expect(captured!.request.constraints.creation_work).toEqual({schema_version:1,id:document.id,revision:document.revision,output:requireVideoCreationDocument(document).brief.output,shots:[]});
+ expect(JSON.stringify(captured!.request.constraints.creation_work)).not.toContain("artifacts");
 });
 
 it.each([
@@ -1750,7 +2014,7 @@ async function workingIntentFixture(unchangedComposition = false) {
   return { f, service, id, authored, original, request };
 }
 
-async function unknownIntentFixture(timePolicy = true) {
+async function unknownIntentFixture(timePolicy = true, recovery: {dispatch_ms?:number; unknown_calls?:number} = {}) {
   const fixture = await workingIntentFixture();
   const { service, f, id, request } = fixture, entry = service.dependencies.entry;
   const turns: import("@onepix/agent-contracts").CreationTurnV2[] = [];
@@ -1763,14 +2027,14 @@ async function unknownIntentFixture(timePolicy = true) {
   entry.controller.dependencies.runners = { open: async () => ({ release() {}, runner: new CreationRunner({
     sessions: entry.sessions, journal: entry.journal, operations, clock: f.clock,
     registry: new AgentCommandRegistry([]), conversationModelDigest: "a".repeat(64),
-    ...(timePolicy ? { executionTimePolicy: { schema_version: 1 as const, max_active_ms: 60000, max_dispatch_ms: 10000 } } : {}),
+    ...(timePolicy ? { executionTimePolicy: { schema_version: 1 as const, max_active_ms: recovery.dispatch_ms?recovery.dispatch_ms*3:60000, max_dispatch_ms: recovery.dispatch_ms??10000 } } : {}),
     authorization: { resolve: async (_state, signal) => ({
       task: { id: `agtask_${"a".repeat(32)}`, allowed_commands: [], allocated_write_paths: [], depends_on: [], goal: "Create", max_retries: 0, max_turns: 10, required_artifact_kinds: [], skill: { id: "test.creator", version: "1.0.0" }, worker_role: "text" },
       signal, approval: { approval_id: "grant", approved_commands: [], bundle_digest: "a".repeat(64), budget: { max_cost_microunits: 0, max_tool_calls: 8, max_time_ms: 60000, max_approval_points: 0 } } as import("@onepix/agent-execution").AgentCommandRunContext["approval"], autonomy: { allow_safe_local_reads: true, allow_safe_local_writes: true, max_parallel_workers: 1 },
     }) },
     decisions: { capabilities: { structured_json: true, native_tool_calls: false, vision: false }, decide: async turn => {
       turns.push(turn);
-      if (turns.length === 1) throw Error("original_reply_lost");
+      if (turns.length <= (recovery.unknown_calls??1)) throw Error("original_reply_lost");
       return { schema_version: 2, type: "reply", assistant_message: "New intent replied", rolling_summary: "" };
     } },
     resources: { resolve: async (_state, after) => ({ catalog: catalogFixture(after, after), applied_resources: [] }) },
@@ -1789,6 +2053,104 @@ async function unknownIntentFixture(timePolicy = true) {
   else expect(oldHead.continuation?.execution_time).toBeUndefined();
   return { ...fixture, turns, oldHead };
 }
+
+it.each(["continue","send"] as const)("retries only an explicit %s after a real model unknown and preserves the original time reservation",async trigger=>{
+ const {f,service,id,turns,oldHead}=await unknownIntentFixture(true,{dispatch_ms:300000});
+ const original=await service.dependencies.entry.initializations.get(id),before=await service.dependencies.entry.sessions.get(id),beforeEvents=await service.dependencies.entry.journal.page(id,{limit:100});
+ const restarted=new adapter.CreationTaskSessionService(service.dependencies),operation_id=`task_session_operation_${"c".repeat(26)}`;
+ expect(await restarted.canRetryUnknownModel(id)).toBe(true);
+ const state=(await f.entry.sessions.get(id))!,metadata=(await f.metadata.get(id))!;
+ const execution=vi.spyOn(restarted.dependencies.entry.controller,"continue");
+ const invoke=()=>trigger==="continue"?restarted.creationContinue({schema_version:1,task_session_id:id,operation_id,expected_revision:state.revision,document_revision:state.document.revision}):restarted.send({schema_version:1,task_session_id:id,idempotency_key:operation_id,expected_revision:metadata.revision,message:"Continue the same original work"});
+ await invoke();await invoke();
+ expect(turns).toHaveLength(2);
+ const head=(await f.entry.journal.readHead(id))!,events=(await f.entry.journal.page(id,{limit:100})).items;
+ expect(head.continuation!.continuation_id).toBe(oldHead.continuation!.continuation_id);
+ expect(head.continuation!.model_calls).toBe(2);expect(head.continuation!.execution_time!.reservations[0]).toEqual(oldHead.continuation!.execution_time!.reservations[0]);
+ expect(head.continuation!.model_call_limit).toBe(oldHead.continuation!.model_call_limit);expect(head.continuation!.tool_call_limit).toBe(oldHead.continuation!.tool_call_limit);
+ expect(head.continuation!.execution_time!.policy).toEqual(oldHead.continuation!.execution_time!.policy);expect(head.continuation!.execution_time!.charged_ms).toBeGreaterThanOrEqual(300000);
+ expect(oldHead.continuation!.execution_time!.reservations[0]).toMatchObject({reserved_ms:300000,retained:true});
+ const contextGrant=execution.mock.calls[0]?.[0].context_retry;
+ expect(contextGrant).toBeDefined();expect(events.some(event=>event.event_id===contextGrant!.event_id&&event.payload.type===contextGrant!.type&&"text" in event.payload&&event.payload.text===contextGrant!.text)).toBe(true);
+ expect(events.filter(event=>event.payload.type==="model.retry")).toHaveLength(1);
+ expect(events.filter(event=>event.payload.type==="model.request")).toHaveLength(2);
+ expect(events.filter(event=>event.payload.type==="model.unknown")).toEqual(beforeEvents.items.filter(event=>event.payload.type==="model.unknown"));
+ expect(await f.entry.initializations.get(id)).toEqual(original);expect(await f.entry.sessions.get(id)).toEqual(before);expect(f.starts).toEqual([]);
+});
+
+it("does not let an old explicit recovery grant consume a later model unknown",async()=>{
+ const {f,service,id,turns}=await unknownIntentFixture(true,{dispatch_ms:300000,unknown_calls:2});
+ const state=(await f.entry.sessions.get(id))!,operation_id=`task_session_operation_${"c".repeat(26)}`;
+ const request={schema_version:1 as const,task_session_id:id,operation_id,expected_revision:state.revision,document_revision:state.document.revision};
+ await service.creationContinue(request);expect(turns).toHaveLength(2);
+ await service.creationContinue(request);expect(turns).toHaveLength(2);
+ await service.creationContinue({...request,operation_id:`task_session_operation_${"d".repeat(26)}`});expect(turns).toHaveLength(3);
+ expect((await f.entry.journal.page(id,{limit:100})).items.filter(event=>event.payload.type==="model.retry")).toHaveLength(2);
+});
+
+it("keeps startup and repeated reads passive for a recoverable main model unknown",async()=>{
+ const {f,service,id,turns}=await unknownIntentFixture();
+ const head=await f.entry.journal.readHead(id),metadata=await f.metadata.get(id),state=await f.entry.sessions.get(id);
+ const restarted=new adapter.CreationTaskSessionService(service.dependencies);await restarted.initialize();
+ expect(await restarted.canRetryUnknownModel(id)).toBe(true);await restarted.get({schema_version:1,task_session_id:id});await restarted.get({schema_version:1,task_session_id:id});
+ await expect(restarted.creationContinue({schema_version:1,task_session_id:id,operation_id:`task_session_operation_${"s".repeat(26)}`,expected_revision:state!.revision+1,document_revision:state!.document.revision})).rejects.toThrow("task_session_conflict");
+ expect(await f.entry.journal.readHead(id)).toEqual(head);expect(await f.metadata.get(id)).toEqual(metadata);expect(await f.entry.sessions.get(id)).toEqual(state);expect(turns).toHaveLength(1);
+});
+
+it.each(["document","composition","cancelled","media"] as const)("does not explicitly retry a main model unknown with changed %s authority",async boundary=>{
+ const {f,service,id,turns}=await unknownIntentFixture(),entry=service.dependencies.entry;
+ let state=(await entry.sessions.get(id))!;
+ if(boundary==="document")await entry.sessions.reviseDocument({task_session_id:id,operation_id:"edit_after_unknown",expected_revision:state.revision,document:{...state.document,revision:state.document.revision+1}});
+ if(boundary==="cancelled")await entry.controller.cancel({task_session_id:id,operation_id:"cancel_unknown"});
+ if(boundary==="composition"){const metadata=(await f.metadata.get(id))!;await f.metadata.save({...metadata,revision:metadata.revision+1,agent_composition:{schema_version:3,source_selections:{knowledge:[],skills:[]}}},metadata.revision);}
+ if(boundary==="media"){
+  const operation:import("@onepix/application").CreationOperationV1={id:"uncertain_media",stage:state.session.current_stage,document_revision:state.document.revision,input_revision:0,input_digest:"a".repeat(64),capability:"standard",resource_versions:state.document.resource_bindings,estimated_cost:{kind:"unknown"},provider_id:"kernel",status:"unknown",created_at:f.now,updated_at:f.now,dispatched_at:f.now,authorization:{input_revision:0,approved_plan_revision:null,max_calls:3,max_cost_microunits:0,cost_policy:{kind:"unknown_allowed"}},outcome:{status:"unknown"}};
+  await entry.sessions.store.save({...state,revision:state.revision+1,operations:[operation]},state.revision);
+ }
+ state=(await entry.sessions.get(id))!;expect(await service.canRetryUnknownModel(id)).toBe(false);
+ expect(await service.unknownModelRecoveryStatus(id)).toEqual(boundary==="document"||boundary==="composition"?{stopped:true}:{});
+ const continued=service.creationContinue({schema_version:1,task_session_id:id,operation_id:`task_session_operation_${"c".repeat(26)}`,expected_revision:state.revision,document_revision:state.document.revision});
+ if(boundary==="composition")await expect(continued).rejects.toThrow("creation_new_intent_required");else await continued;
+ expect(turns).toHaveLength(1);expect((await entry.journal.page(id,{limit:100})).items.filter(event=>event.payload.type==="model.retry")).toEqual([]);expect(f.starts).toEqual([]);
+});
+
+it("never treats a persisted model request without its actual unknown event as explicit retry authority",async()=>{
+ const {f,service,id}=await workingIntentFixture(),entry=service.dependencies.entry,state=(await entry.sessions.get(id))!;
+ const append=async(event_id:string,payload:import("@onepix/agent-contracts").CreationJournalEventV2["payload"])=>{const head=await entry.journal.readHead(id);return entry.journal.append({schema_version:2,task_session_id:id,event_id,sequence:head?.event_count??0,timestamp:f.now,document_revision:state.document.revision,stage:state.session.current_stage,payload},head?.revision??null);};
+ await append("model_without_response",{type:"continuation.start",continuation_id:"unsettled_read",model_call_limit:8,tool_call_limit:8});
+ await append("original_pending_read",{type:"model.request",continuation_id:"unsettled_read",resource_catalog:catalogFixture(0,0),resource_context_issues:[],applied_resources:[]});
+ expect(await service.unknownModelRecoveryStatus(id)).toEqual({});
+ await service.creationContinue({schema_version:1,task_session_id:id,operation_id:`task_session_operation_${"c".repeat(26)}`,expected_revision:state.revision,document_revision:state.document.revision});
+ expect((await entry.journal.readHead(id))!.continuation!.active_request!.event_id).toBe("original_pending_read");
+ expect((await entry.journal.page(id,{limit:100})).items.filter(event=>event.payload.type==="model.retry")).toEqual([]);expect(f.starts).toEqual([]);
+});
+
+it("replays the same explicit grant after interruption following its durable model retry",async()=>{
+ const {f,service,id,turns}=await unknownIntentFixture(),state=(await f.entry.sessions.get(id))!;
+ const request={schema_version:1 as const,task_session_id:id,operation_id:`task_session_operation_${"c".repeat(26)}`,expected_revision:state.revision,document_revision:state.document.revision};
+ const interruption=vi.spyOn(service.dependencies.entry.controller,"continue").mockRejectedValueOnce(Error("after_retry_interrupted"));
+ await expect(service.creationContinue(request)).rejects.toThrow("after_retry_interrupted");interruption.mockRestore();expect(turns).toHaveLength(1);
+ await new adapter.CreationTaskSessionService(service.dependencies).creationContinue(request);
+ expect(turns).toHaveLength(2);expect((await f.entry.journal.page(id,{limit:100})).items.filter(event=>event.payload.type==="model.retry")).toHaveLength(1);
+});
+
+it.each([false,true])("only retries a queued explicit grant accepted after the real model unknown (after=%s)",async after=>{
+ const {f,service,id,turns}=await unknownIntentFixture(true,{dispatch_ms:300000,unknown_calls:2}),entry=service.dependencies.entry,state=(await f.entry.sessions.get(id))!;
+ const entered=Promise.withResolvers<void>(),release=Promise.withResolvers<void>(),append=entry.journal.append.bind(entry.journal);
+ const blocked=vi.spyOn(entry.journal,"append").mockImplementation(async(event,expected)=>{
+  if(event.payload.type!=="model.unknown")return append(event,expected);
+  if(after){const result=await append(event,expected);entered.resolve();await release.promise;return result;}
+  entered.resolve();await release.promise;return append(event,expected);
+ });
+ const first=service.creationContinue({schema_version:1,task_session_id:id,operation_id:`task_session_operation_${"c".repeat(26)}`,expected_revision:state.revision,document_revision:state.document.revision});
+ await entered.promise;expect(await service.canRetryUnknownModel(id)).toBe(false);
+ const metadata=(await f.metadata.get(id))!,event_id=`task_session_operation_${"d".repeat(26)}`;
+ const sent=Promise.withResolvers<void>(),send=entry.controller.send.bind(entry.controller);
+ const observed=vi.spyOn(entry.controller,"send").mockImplementation(async request=>{const result=await send(request);sent.resolve();return result;});
+ const second=service.send({schema_version:1,task_session_id:id,idempotency_key:event_id,expected_revision:metadata.revision,message:"Continue after the observed failure"});
+ await sent.promise;release.resolve();await Promise.all([first,second]);blocked.mockRestore();observed.mockRestore();
+ expect(turns).toHaveLength(after?3:2);expect((await entry.journal.page(id,{limit:100})).items.filter(event=>event.payload.type==="model.retry")).toHaveLength(after?2:1);
+});
 
 it.each([false, true])("runs a separately authorized intent after an unknown model reply (cancelled=%s)", async cancelled => {
   const { service, f, id, request, turns, oldHead, authored } = await unknownIntentFixture();
@@ -2307,6 +2669,9 @@ it("shows authenticated V1 history read-only without resuming or rewriting its o
  const detail=await service.get({schema_version:1,task_session_id:id});
  expect(detail.creation_history).toMatchObject({status:"read-only",resume_allowed:false,title:original.brief.title});
  expect(detail.creation_document).toBeUndefined();expect(detail.creation).toBeUndefined();
+ const fullDetail=vi.spyOn(service,"get").mockRejectedValue(Error("history_sidebar_must_not_use_full_detail"));
+ expect((await service.list({schema_version:1,phase:detail.phase})).items.map(row=>row.task_session_id)).toEqual([id]);
+ expect(fullDetail).not.toHaveBeenCalled();
  expect(await readAgentRecord(f.root,"creation-sessions-v1",id,v=>v,()=>id)).toEqual(historical);
  await expect(service.dependencies.entry.sessions.get(id)).rejects.toThrow("historical_creation_read_only");
 });
@@ -2372,4 +2737,280 @@ it.each([false,true])("does not dispatch fresh planning during unresolved compac
  const plan=vi.spyOn(service.dependencies.planner,"plan").mockImplementation(async()=>{throw Error("planning dispatched before compaction reconciliation");});
  await expect(generateInFixture(service,f.metadata,{schema_version:1,task_session_id:id,expected_revision:metadata.revision,idempotency_key:`task_session_operation_${"j".repeat(26)}`})).rejects.toThrow("task_session_conflict");
  expect(plan).not.toHaveBeenCalled();expect(await f.entry.journal.readHead(id)).toEqual(before);expect(await f.metadata.get(id)).toEqual(metadata);
+});
+
+it("projects the latest persisted planning failure with its exact task request without rerunning it on reads",async()=>{
+ const f=await desktopFixture(),service=f.service(),id=`task_session_${"p".repeat(26)}`;
+ const created=await service.createAgent({schema_version:1,task_session_id:id,idempotency_key:`task_session_operation_${"a".repeat(26)}`,display_title:"Failed planning",output_policy:"global",initial_message:"Create a film"});
+ const error={code:"internal_error" as const,retryable:true,diagnostic:{schema_version:1 as const,stage:"context_assembly" as const,reason:"unexpected_internal_failure" as const}};
+ let calls=0;let result:import("../../src/utility/task-session/service.js").TaskSessionPlanningResult|undefined;
+ f.planner.plan=async request=>{calls++;const original=request.host_selection.host_request;if(original.kind!=="task_session_generate")throw Error("Missing original generate");result={agent_session_id:`agt_${"1".repeat(32)}`,status:"failed",error,original_generate:original.generate};return result;};
+ f.planner.get=async()=>result;
+ const original={schema_version:1 as const,task_session_id:id,expected_revision:created.revision,idempotency_key:`task_session_operation_${"b".repeat(26)}`};
+ const failed=await generateInFixture(service,f.metadata,original);
+ expect(failed.planning_failure).toEqual({schema_version:1,agent_session_id:`agt_${"1".repeat(32)}`,original_request:original,error});
+ expect((await f.service().get({schema_version:1,task_session_id:id})).planning_failure).toEqual(failed.planning_failure);expect(calls).toBe(1);
+ let release!:(value:NonNullable<typeof result>)=>void;
+ f.planner.plan=async()=>{calls++;return new Promise(resolve=>{release=resolve;});};
+ const pending=generateInFixture(service,f.metadata,{...original,expected_revision:failed.revision,idempotency_key:`task_session_operation_${"c".repeat(26)}`});
+ while(!release)await new Promise(resolve=>setTimeout(resolve,1));
+ expect((await service.get({schema_version:1,task_session_id:id})).planning_failure).toBeUndefined();
+ release({agent_session_id:`agt_${"2".repeat(32)}`,status:"awaiting_approval",plan:summary("2")});await pending;expect(calls).toBe(2);
+});
+
+it.each(["continue","send","newIntent"] as const)("reconciles a cancelled original browser action only on explicit %s and preserves unknown accounting",async trigger=>{
+ const f=await desktopFixture(),service=f.service(),id=`task_session_${"r".repeat(26)}`;
+ const created=await service.createAgent({schema_version:1,task_session_id:id,idempotency_key:`task_session_operation_${"a".repeat(26)}`,display_title:"Cancelled research",output_policy:"global",agent_composition:{schema_version:3,source_selections:{knowledge:[],skills:[]}},creation_authorization:{schema_version:1,execution_policy:{mode:"plan_review"},capabilities:["standard"],budget:{max_calls:8,cost_policy:{kind:"unknown_allowed"}}}});
+ const state=(await f.entry.sessions.get(id))!,run={continuation_id:"original_browser"};
+ const append=async(payload:unknown)=>{const head=await f.entry.journal.readHead(id),sequence=head?.event_count??0;const event=creationJournalEventSchema.parse({schema_version:2,task_session_id:id,event_id:`original:${sequence}`,sequence,timestamp:f.now,stage:state.session.current_stage,document_revision:state.document.revision,payload});await f.entry.journal.append(event,head?.revision??null);return event;};
+ const {creationJournalEventSchema,reduceCreationJournal}=await import("@onepix/agent-contracts");
+ await append({type:"continuation.start",...run,model_call_limit:8,tool_call_limit:8,active_time_policy:{schema_version:1,max_active_ms:60000,max_dispatch_ms:10000}});
+ const request=await append({type:"model.request",...run,resource_catalog:catalogFixture(0),applied_resources:[]});
+ const decision=await append({type:"model.decision",...run,request_event_id:request.event_id,decision:{schema_version:2,type:"command",assistant_message:"Open",tool:{id:"browser.open",version:"1.0.0"},input:{url:"https://example.org/reference"}}});
+ const action=await append({type:"action.intent",...run,decision_event_id:decision.event_id,operation_id:"original_browser_operation"});
+ await append({type:"execution.time.reserve",...run,call_event_id:action.event_id,kind:"tool",reserved_ms:10000});
+ await service.cancel({schema_version:1,task_session_id:id,expected_revision:created.revision,idempotency_key:`task_session_operation_${"b".repeat(26)}`});
+ let known=false;const lookup=vi.fn(async(_request:import("@onepix/contracts").CreatorResearchRequestV1,_signal:AbortSignal)=>known?{status:"failed" as const,output:{reason:"research_browser_session_unavailable"}}:{status:"unknown" as const,output:{reason:"original_research_reply_unavailable"}});
+ f.dependencies.cancelledResearchLookup=lookup;
+ const cancelled=(await f.entry.journal.readHead(id))!;
+ await service.get({schema_version:1,task_session_id:id});expect(lookup).not.toHaveBeenCalled();expect(await f.entry.journal.readHead(id)).toEqual(cancelled);
+ const continueRequest={schema_version:1 as const,task_session_id:id,operation_id:`task_session_operation_${"c".repeat(26)}`,expected_revision:state.revision,document_revision:state.document.revision};
+ const invoke=async(operation_id:string)=>{
+   if(trigger==="continue")return service.creationContinue({...continueRequest,operation_id});
+   const metadata=(await f.metadata.get(id))!;
+   if(trigger==="send")return service.send({schema_version:1,task_session_id:id,expected_revision:metadata.revision,idempotency_key:operation_id,message:"Continue the original work"});
+   const current=(await f.entry.sessions.get(id))!;
+   return service.creationNewIntent({schema_version:1,task_session_id:id,operation_id,expected_revision:current.revision,document_revision:current.document.revision,expected_metadata_revision:metadata.revision,message:"Continue under a fresh explicit intent",agent_composition:{schema_version:3,source_selections:{knowledge:[],skills:[]}},creation_authorization:{schema_version:1,execution_policy:{mode:"plan_review"},capabilities:["standard"],budget:{max_calls:8,cost_policy:{kind:"unknown_allowed"}}}});
+ };
+ if(trigger==="newIntent")await expect(invoke(continueRequest.operation_id)).rejects.toThrow("task_session_conflict");
+ else await invoke(continueRequest.operation_id);
+ expect(lookup).toHaveBeenCalledTimes(1);
+ expect(adapter.requiresContinuationReconciliation((await f.entry.journal.readHead(id))?.continuation,(await f.entry.journal.page(id,{limit:100})).items)).toBe(true);
+ known=true;
+ await invoke(`task_session_operation_${"d".repeat(26)}`);
+ expect(lookup).toHaveBeenCalledTimes(2);
+ expect(lookup.mock.calls[1]?.[0]).toEqual({schema_version:1,task_session_id:id,action_event_id:action.event_id,command:{id:"browser.open",version:"1.0.0"},input:{url:"https://example.org/reference"}});
+ const after=(await f.entry.journal.readHead(id))!,events=(await f.entry.journal.page(id,{limit:100})).items;
+ let originalHead:import("@onepix/agent-contracts").CreationJournalHeadV2|undefined;
+ for(const event of events.filter(event=>event.sequence<cancelled.event_count))originalHead=reduceCreationJournal(originalHead,event);
+ expect(originalHead?.continuation).toEqual(cancelled.continuation);
+ expect(adapter.requiresContinuationReconciliation(after.continuation,events)).toBe(false);
+ expect(events.filter(event=>event.payload.type==="action.reconciliation")).toHaveLength(1);
+ const recoveredHead=await f.entry.journal.readHead(id);
+ await service.get({schema_version:1,task_session_id:id});expect(lookup).toHaveBeenCalledTimes(2);expect(await f.entry.journal.readHead(id)).toEqual(recoveredHead);
+ expect(f.starts).toEqual([]);
+});
+
+it.each(["ready","failed","cancelled"] as const)("accepts a durable exact Generate claim before its delayed %s planner settles",async terminal=>{
+ const f=await desktopFixture(),service=f.service(),id=`task_session_${"g".repeat(26)}`;
+ const created=await service.createAgent({schema_version:1,task_session_id:id,idempotency_key:`task_session_operation_${"a".repeat(26)}`,display_title:"Slow planner",output_policy:"global",initial_message:"Create one short video",creation_authorization:{schema_version:1,execution_policy:{mode:"plan_review"},capabilities:["standard"],budget:{max_calls:8,cost_policy:{kind:"unknown_allowed"}}}});
+ const lifetimes=retainFixtureOwnership(service),entered=Promise.withResolvers<void>(),finish=Promise.withResolvers<void>();
+ let calls=0,recovered=0,cancelled=false,providerSettled=false,current:import("../../src/utility/task-session/service.js").TaskSessionPlanningResult|undefined;
+ f.planner.plan=async(submitted,signal)=>{
+   calls++;const original=submitted.host_selection.host_request;if(original.kind!=="task_session_generate")throw Error("Missing original Generate");
+   current={agent_session_id:`agt_${"1".repeat(32)}`,status:"planning",original_generate:original.generate};
+   signal?.addEventListener("abort",()=>{cancelled=true;finish.resolve();},{once:true});entered.resolve();await finish.promise;
+   current=cancelled?{...current,status:"cancelled"}:terminal==="ready"?{...current,status:"awaiting_approval",plan:summary("1")}:{...current,status:"failed",error:{code:"provider_error",retryable:true,diagnostic:{schema_version:1,stage:"model_planning",reason:"provider_request_failed"}}};
+   providerSettled=true;if(terminal==="cancelled"&&cancelled)throw Error("Original provider aborted during cancellation");return current;
+ };
+ f.planner.get=async()=>current;
+ f.planner.recoverGenerate=async(_request,_signal,origin)=>{recovered++;await origin?.check();return current!;};
+ f.planner.cancel=async agent=>{expect(agent).toBe(`agt_${"1".repeat(32)}`);cancelled=true;current={...current!,status:"cancelled"};finish.resolve();await Promise.resolve();return current;};
+ const published:import("@onepix/contracts").TaskSessionDetailViewV1[]=[];service.subscribe(event=>{if("detail" in event)published.push(event.detail);});
+ const request={schema_version:1 as const,task_session_id:id,expected_revision:created.revision,idempotency_key:`task_session_operation_${"b".repeat(26)}`};
+ const pending=generateInFixture(service,f.metadata,request);
+ try{
+   await entered.promise;
+   const accepted=await expectDurableAcceptance(pending);
+   expect(accepted.phase).toBe("planning");expect(accepted.planning_request).toEqual(request);expect(accepted.planning_status).toBe("running");
+   expect((await f.entry.planning.getAttempt(request.idempotency_key))!.metadata_revision).toBe(request.expected_revision);
+   expect((await f.metadata.get(id))!.current_planning_operation_id).toBe(request.idempotency_key);
+   expect((await service.get({schema_version:1,task_session_id:id})).planning_request).toEqual(request);
+   const duplicate=await Promise.race([generateInFixture(service,f.metadata,request),new Promise<never>((_,reject)=>setTimeout(()=>reject(Error("exact_claim_recovery_waited_for_provider")),5000))]);
+   expect(duplicate.phase).toBe("planning");expect(duplicate.planning_request).toEqual(request);expect(calls).toBe(1);
+   if(terminal==="cancelled"){
+     await service.cancel({schema_version:1,task_session_id:id,expected_revision:(await f.metadata.get(id))!.revision,idempotency_key:`task_session_operation_${"c".repeat(26)}`});
+     expect(providerSettled).toBe(true);
+     expect((await f.metadata.get(id))!.agent_session_ids).toContain(`agt_${"1".repeat(32)}`);
+   }else finish.resolve();
+   await Promise.all(lifetimes);
+   const final=await service.get({schema_version:1,task_session_id:id});
+   expect(final.planning_request).toBeUndefined();expect(final.phase).not.toBe("planning");
+   if(terminal==="ready")expect(final.plan?.bundle_digest).toBe("1".repeat(64));
+   if(terminal==="failed"){
+     expect(final.planning_failure).toMatchObject({agent_session_id:`agt_${"1".repeat(32)}`,original_request:request});
+     expect((await generateInFixture(service,f.metadata,request)).planning_failure).toEqual(final.planning_failure);
+   }
+   expect(published.some(detail=>detail.phase==="planning"&&detail.planning_request?.idempotency_key===request.idempotency_key)).toBe(true);
+   expect(published.at(-1)?.phase).not.toBe("planning");expect(calls).toBe(1);expect(recovered).toBeGreaterThan(0);expect(f.starts).toEqual([]);
+ }finally{finish.resolve();await pending;await Promise.allSettled(lifetimes);}
+});
+
+it.each(["initial","send","newIntent"] as const)("early-acknowledges pure resource maintenance during plan review (%s)",async command=>{
+ const f=await desktopFixture(),service=f.service(),id=`task_session_${"h".repeat(26)}`,message="把这些图片保存为资产";
+ const create={schema_version:1 as const,task_session_id:id,idempotency_key:`task_session_operation_${"a".repeat(26)}`,display_title:"Resource maintenance",output_policy:"global" as const,agent_composition:{schema_version:3 as const,source_selections:{knowledge:[],skills:[]}},creation_authorization:{schema_version:1 as const,execution_policy:{mode:"plan_review" as const},capabilities:["standard" as const],budget:{max_calls:8,cost_policy:{kind:"unknown_allowed" as const}}}};
+ if(command!=="initial")await service.createAgent(create);
+ const lifetimes=retainFixtureOwnership(service),entered=Promise.withResolvers<void>(),finish=Promise.withResolvers<void>();
+ vi.spyOn(service.dependencies.entry.controller,"continue").mockImplementation(async()=>{entered.resolve();await finish.promise;return {status:"yielded",reason:"reply"};});
+ const metadata=await f.metadata.get(id),state=await f.entry.sessions.get(id);
+ const pending=command==="initial"?service.createAgent({...create,initial_message:message}):command==="send"?service.send({schema_version:1,task_session_id:id,expected_revision:metadata!.revision,idempotency_key:`task_session_operation_${"b".repeat(26)}`,message}):service.creationNewIntent({schema_version:1,task_session_id:id,operation_id:`task_session_operation_${"b".repeat(26)}`,expected_revision:state!.revision,document_revision:state!.document.revision,expected_metadata_revision:metadata!.revision,message,agent_composition:create.agent_composition,creation_authorization:create.creation_authorization});
+ try{await entered.promise;const accepted=await expectDurableAcceptance(pending);expect(accepted.conversation.some(event=>event.payload.type==="user.message"&&event.payload.message===message)).toBe(true);expect(f.starts).toEqual([]);}finally{finish.resolve();await pending;await Promise.all(lifetimes);}
+});
+
+
+it("recovers an original ready plan after its post-persist projection failed before binding publication without planning again",async()=>{
+ const f=await desktopFixture(),service=f.service(),id=`task_session_${"p".repeat(26)}`;
+ const created=await service.createAgent({schema_version:1,task_session_id:id,idempotency_key:`task_session_operation_${"a".repeat(26)}`,display_title:"Three-shot film",output_policy:"global",initial_message:"Prepare three shots for original approval"});
+ const request={schema_version:1 as const,task_session_id:id,expected_revision:created.revision,idempotency_key:`task_session_operation_${"b".repeat(26)}`};
+ const known={agent_session_id:`agt_${"7".repeat(32)}`,status:"awaiting_approval",plan:summary("7")};let calls=0,recovered=0;
+ f.planner.plan=async()=>{calls++;throw Error("original result persisted before transition projection failed");};
+ await expect(generateInFixture(service,f.metadata,request)).rejects.toThrow("transition projection failed");
+ const attempt=await f.entry.planning.getAttempt(request.idempotency_key),before=await f.entry.sessions.get(id);
+ expect(await f.entry.planning.getResult(request.idempotency_key)).toBeUndefined();
+ const orphanMetadata=await f.metadata.get(id);
+ const orphan=await service.get({schema_version:1,task_session_id:id});expect(orphan.planning_request).toEqual(request);expect(orphan.planning_status).toBe("recovery_required");expect(await f.metadata.get(id)).toEqual(orphanMetadata);
+ f.planner.get=async()=>known;
+ f.planner.recoverGenerate=async(trigger,_signal,origin)=>{expect(trigger.idempotency_key).toBe(request.idempotency_key);expect(trigger.expected_revision).toBe(request.expected_revision);await origin.check();recovered++;return known;};
+ const recoveredService=f.service(),result=await generateInFixture(recoveredService,f.metadata,request);
+ expect(result.phase).toBe("awaiting_approval");expect(result.plan?.bundle_digest).toBe(known.plan.bundle_digest);expect(result.planning_request).toBeUndefined();expect(result.planning_status).toBeUndefined();
+ const binding=await f.entry.planning.getResult(request.idempotency_key);
+ expect(binding).toMatchObject({attempt,agent_session_id:known.agent_session_id,bundle_digest:known.plan.bundle_digest,context_digest:known.plan.context_digest,plan_id:known.plan.plan_id});
+ expect((await generateInFixture(f.service(),f.metadata,request)).plan).toEqual(result.plan);expect(await f.entry.planning.getResult(request.idempotency_key)).toEqual(binding);
+ expect(await f.entry.sessions.get(id)).toEqual(before);expect(await f.entry.planning.getAttempt(request.idempotency_key)).toEqual(attempt);expect(f.starts).toEqual([]);expect(calls).toBe(1);expect(recovered).toBe(2);
+});
+
+
+it("projects retry proof only after the actual model owner clears and keeps eligible GET read-only",async()=>{
+ const {f,service,id,turns}=await unknownIntentFixture(true,{dispatch_ms:300000,unknown_calls:2});
+ const entry=service.dependencies.entry,before=await f.metadata.get(id),head=await entry.journal.readHead(id),restarted=new adapter.CreationTaskSessionService(service.dependencies);
+ const eligible=await restarted.get({schema_version:1,task_session_id:id});expect(eligible.creation_model_retry_available).toBe(true);expect(eligible.creation_model_unknown_stopped).toBe(true);
+ expect(await f.metadata.get(id)).toEqual(before);expect(await entry.journal.readHead(id)).toEqual(head);
+ const details:import("@onepix/contracts").TaskSessionDetailViewV1[]=[];restarted.subscribe(event=>{if("detail" in event)details.push(event.detail);});
+ const state=(await entry.sessions.get(id))!;
+ await restarted.creationContinue({schema_version:1,task_session_id:id,operation_id:`task_session_operation_${"c".repeat(26)}`,expected_revision:state.revision,document_revision:state.document.revision});
+ expect(turns).toHaveLength(2);expect(details.some(detail=>detail.phase==="running"&&detail.creation_model_retry_available===undefined&&detail.creation_model_unknown_stopped===undefined)).toBe(true);expect(details.at(-1)?.creation_model_retry_available).toBe(true);expect(details.at(-1)?.creation_model_unknown_stopped).toBe(true);expect(f.starts).toEqual([]);
+});
+
+it("keeps confirmed paused recovery passive on reads and resumes only its original run on explicit Continue",async()=>{
+ const f=await desktopFixture(),service=f.service(),entry=service.dependencies.entry,id=`task_session_${"v".repeat(26)}`,task=`task_${"w".repeat(26)}`;
+ await service.createAgent({schema_version:1,task_session_id:id,idempotency_key:`task_session_operation_${"a".repeat(26)}`,display_title:"Confirmed original",output_policy:"global",creation_authorization:{schema_version:1,execution_policy:{mode:"interactive"},capabilities:["standard"],budget:{max_calls:8,cost_policy:{kind:"unknown_allowed"}}}});
+ const metadata=(await f.metadata.get(id))!;await f.metadata.save({...metadata,revision:metadata.revision+1,run_task_ids:[task]},metadata.revision);
+ const proof=await import("../../../../packages/node-engine/src/internal/utility/task-session/creation-confirmed-resume.js");let paused=true;
+ const read=vi.spyOn(proof,"confirmedCreationResume").mockImplementation(async(_entry,session)=>session===id&&paused?task:undefined);
+ const resume=vi.spyOn(entry,"resume").mockImplementation(async original=>{expect(original).toBe(task);paused=false;await service.observeRunOutcome(task,"completed");});
+ const model=vi.spyOn(entry.controller,"continue").mockImplementation(async()=>{throw Error("No model is needed to resume the confirmed original");});
+ try{
+  const before=await entry.journal.readHead(id),detail=await service.get({schema_version:1,task_session_id:id});
+  expect(detail.creation_resume_available).toBe(true);expect(resume).not.toHaveBeenCalled();expect(model).not.toHaveBeenCalled();expect(await entry.journal.readHead(id)).toEqual(before);
+  const current=(await entry.sessions.get(id))!;
+  let finished=false;
+  const continuing=service.creationContinue({schema_version:1,task_session_id:id,operation_id:`task_session_operation_${"b".repeat(26)}`,expected_revision:current.revision,document_revision:current.document.revision}).then(()=>{finished=true;});
+  await vi.waitFor(()=>expect(finished,"The original kernel terminal observer must not wait on its own resume queue").toBe(true),{timeout:5000});
+  await continuing;
+  expect(resume).toHaveBeenCalledExactlyOnceWith(task,id);expect(model).not.toHaveBeenCalled();expect(f.starts).toEqual([]);
+  expect((await service.get({schema_version:1,task_session_id:id})).creation_resume_available).toBeUndefined();
+ }finally{read.mockRestore();resume.mockRestore();model.mockRestore();}
+});
+
+it.each(["send","continue","new-intent"] as const)("reconciles an original phase rejection before adding the next explicit %s grant while reads stay passive",async command=>{
+ const f=await desktopFixture(),service=f.service(),id=`task_session_${"y".repeat(26)}`,operation=`task_session_operation_${"z".repeat(26)}`;
+ const created=await service.createAgent({schema_version:1,task_session_id:id,idempotency_key:`task_session_operation_${"y".repeat(26)}`,display_title:"Explicit feedback recovery",output_policy:"global",creation_authorization:{schema_version:1,execution_policy:{mode:"interactive"},capabilities:["creation.compose"],budget:{max_calls:8,cost_policy:{kind:"unknown_allowed"}}}});
+ let reconciled=0;
+ f.dependencies.phaseFeedbackReconcile=async actual=>{
+  expect(actual).toBe(id);reconciled++;
+  const events=(await service.dependencies.entry.journal.page(id,{limit:100})).items;
+  expect(events.some(event=>event.event_id===operation||event.payload.type==="control.notice"&&event.payload.text.startsWith("Continue creation:"))).toBe(false);
+  expect(await new FileCreationIntentStore(f.root).get(operation)).toBeUndefined();
+  return false;
+ };
+ await service.get({schema_version:1,task_session_id:id});expect(reconciled).toBe(0);
+ vi.spyOn(service.dependencies.entry.controller,"continue").mockResolvedValue({status:"yielded",reason:"reply"});
+ const state=(await service.dependencies.entry.sessions.get(id))!;
+ if(command==="send")await service.send({schema_version:1,task_session_id:id,expected_revision:created.revision,idempotency_key:operation,message:"Preserve preview pins and refine final motion"});
+ else if(command==="continue")await service.creationContinue({schema_version:1,task_session_id:id,operation_id:operation,expected_revision:state.revision,document_revision:state.document.revision});
+ else await service.creationNewIntent({schema_version:1,task_session_id:id,operation_id:operation,expected_revision:state.revision,document_revision:state.document.revision,expected_metadata_revision:created.revision,message:"Preserve preview pins and refine final motion",agent_composition:{schema_version:3,source_selections:{knowledge:[],skills:[]}},creation_authorization:{schema_version:1,execution_policy:{mode:"interactive"},capabilities:["creation.compose"],budget:{max_calls:8,cost_policy:{kind:"unknown_allowed"}}}});
+ expect(reconciled).toBe(1);expect(f.starts).toEqual([]);
+});
+
+it.each(["failed","cancelled","interrupted"] as const)("publishes a new pipeline started view when retired quality belongs to an exact %s producer",async status=>{
+ const f=await desktopFixture(),oldTask="task_retired_quality_original",newTask="task_started_after_retired_quality";
+ f.dependencies.kernel.startWithAcceptance=(id,request,options)=>{f.starts.push(id);f.runs.set(id,{schema_version:1,task_id:id,pipeline_id:request.pipeline_id,pipeline_version:request.pipeline_version,status:"running",created_at:f.now,updated_at:f.now,provider_invocation_scope:"direct",origin:options!.origin!});return{accepted:Promise.resolve(),completion:Promise.resolve()};};
+ const request={schema_version:1 as const,pipeline_id:"standard",pipeline_version:"1.0.0",input:{topic:"Fresh actual video"}};await f.entry.start(oldTask,request);const admission=(await f.entry.originalAdmission(oldTask))!;
+ let state=(await f.entry.sessions.get(admission.task_session_id))!;state.operations[0]!.status="failed";state.operations[0]!.outcome={status:"failed",provider_receipt:oldTask,error:{code:"WORKFLOW_FAILED",retryable:false}};state.revision++;await f.entry.sessions.store.save(state,state.revision-1);f.runs.set(oldTask,{...f.runs.get(oldTask)!,status,error:{code:"WORKFLOW_FAILED",message:"Original producer stopped",retryable:false}});
+ await f.entry.start(newTask,request,admission.task_session_id);state=(await f.entry.sessions.get(admission.task_session_id))!;expect(state.production_phase).toBeUndefined();
+ const output=artifactRefSchema.parse({schema_version:1,task_id:oldTask,id:`art_${"a".repeat(26)}`,kind:"video",digest:"a".repeat(64)}),publication={report_id:"retired_original_quality",report_digest:"b".repeat(64),document_revision:admission.document.revision,output};state.current_quality=publication;state.quality_reports=[publication];state.revision++;expect(await f.entry.sessions.store.save(state,state.revision-1)).toBe(true);
+ const before=await f.entry.sessions.get(admission.task_session_id),quality=vi.fn(async()=>{throw Error("original_retired_quality_is_not_live");}),assessment=vi.fn(async()=>{throw Error("original_retired_assessment_is_not_live");});f.dependencies.quality={current:quality,completed:async()=>{throw Error("No completion allowed");}};f.dependencies.assessments={current:assessment,record:async()=>{throw Error("No assessment write allowed");}};
+ const service=f.service(),published:unknown[]=[];service.subscribe(event=>published.push(event));
+ const {PipelineRunner}=await import("@onepix/pipelines"),{pipelineStages}=await import("@onepix/domain"),{z}=await import("zod");let stages=0;
+ const runner=new PipelineRunner({clock:{now:()=>new Date(f.now)},checkpointStore:{load:async()=>undefined,save:async()=>{},remove:async()=>{}},requestHasher:{hash:async()=>"a".repeat(64)},sleeper:{sleep:async()=>{}},traceSink:{emit:async()=>{}},pipelineEventSink:{emit:async event=>{if(event.type==="pipeline.started")await service.observeRunState(newTask);}}});
+ await runner.run({taskId:newTask,signal:new AbortController().signal,services:{},input:{topic:"Fresh actual video"},definition:{id:"standard",version:"1.0.0",inputSchema:z.object({topic:z.string()}),contextSchema:z.object({ready:z.literal(true)}),outputSchema:z.object({ready:z.literal(true)}),createContext:async()=>({ready:true as const}),buildResult:async()=>({ready:true as const}),steps:pipelineStages.map(id=>({id,version:"1.0.0",retryPolicy:{decide:()=>({retry:false})},execute:async context=>{if(id==="setup_environment")stages++;return context;}}))}});
+ expect(stages).toBe(1);
+ expect(published).toHaveLength(1);expect(published[0]).toMatchObject({detail:{phase:"running",runs:[{task_id:oldTask,status:status==="interrupted"?"failed":status},{task_id:newTask,status:"running"}]}});expect(published[0]).not.toHaveProperty("detail.creation.quality_report");expect(published[0]).not.toHaveProperty("detail.creation_assessment");expect(quality).not.toHaveBeenCalled();expect(assessment).not.toHaveBeenCalled();expect(await f.entry.sessions.get(admission.task_session_id)).toEqual(before);expect(f.starts).toEqual([oldTask,newTask]);
+ if(status==="failed"){
+  const oldRun=f.runs.get(oldTask)!;
+  f.runs.set(oldTask,{...oldRun,status:"running"});await expect(service.observeRunState(newTask)).rejects.toThrow("original_retired_quality_is_not_live");expect(quality).toHaveBeenCalledTimes(1);
+  f.runs.delete(oldTask);await expect(service.observeRunState(newTask)).rejects.toThrow("original_retired_quality_is_not_live");expect(quality).toHaveBeenCalledTimes(2);f.runs.set(oldTask,oldRun);
+  const observedEntry=service.dependencies.entry,original=observedEntry.originalAdmission.bind(observedEntry);let defect="";
+  const read=vi.spyOn(observedEntry,"originalAdmission").mockImplementation(async task=>{const value=await original(task);if(task!==oldTask||!value)return value;return {...value,...(defect==="scope"?{scope:"project",project_id:`project_${"z".repeat(26)}`}:{document:{...value.document,id:"foreign_work"}})} as never;});
+  for(defect of ["scope","work"]){quality.mockClear();await expect(service.observeRunState(newTask)).rejects.toThrow("creation_quality_original_owner_mismatch");expect(quality).not.toHaveBeenCalled();}read.mockRestore();
+  f.runs.set(oldTask,{...oldRun,origin:{kind:"creation",operation_id:"foreign_operation",task_session_id:admission.task_session_id}});quality.mockClear();await expect(service.observeRunState(newTask)).rejects.toThrow();expect(quality).not.toHaveBeenCalled();
+ }
+});
+
+it("starts one quota-inheriting model successor for an exact explicit failed Continue and never resumes native work",async()=>{
+ const f=await desktopFixture(),service=f.service(),entry=service.dependencies.entry,id=`task_session_${"u".repeat(26)}`;
+ await service.createAgent({schema_version:1,task_session_id:id,idempotency_key:`task_session_operation_${"i".repeat(26)}`,display_title:"Explicit failure continuation",output_policy:"global",creation_authorization:{schema_version:1,execution_policy:{mode:"interactive"},capabilities:["standard"],budget:{max_calls:8,cost_policy:{kind:"unknown_allowed"}}}});
+ const state=(await entry.sessions.get(id))!,{creationJournalEventSchema}=await import("@onepix/agent-contracts"),{catalogFixture}=await import("../../../../packages/agent-contracts/test/creation-catalog-fixture.js");
+ const append=async(payload:import("@onepix/agent-contracts").CreationJournalEventV2["payload"])=>{const head=await entry.journal.readHead(id);return entry.journal.append(creationJournalEventSchema.parse({schema_version:2,task_session_id:id,event_id:`routing_${head?.event_count??0}`,sequence:head?.event_count??0,timestamp:f.now,document_revision:state.document.revision,stage:state.session.current_stage,payload}),head?.revision??null);};
+ await append({type:"continuation.start",continuation_id:"closed_original",model_call_limit:3,tool_call_limit:2,active_time_policy:{schema_version:1,max_active_ms:20000,max_dispatch_ms:1000}});
+ const original=await append({type:"model.request",continuation_id:"closed_original",resource_catalog:catalogFixture(0),resource_context_issues:[],applied_resources:[]});
+ await append({type:"execution.time.reserve",continuation_id:"closed_original",call_event_id:original.event.event_id,kind:"model",reserved_ms:1000});
+ await append({type:"execution.time.settle",continuation_id:"closed_original",call_event_id:original.event.event_id,elapsed_ms:400});
+ await append({type:"model.failure",continuation_id:"closed_original",request_event_id:original.event.event_id,message:"Known local failure"});await append({type:"continuation.finish",continuation_id:"closed_original",reason:"failed"});
+ const failed=await import("../../../../packages/node-engine/src/internal/utility/task-session/creation-failed-continue.js"),proof=vi.spyOn(failed,"failedCreationContinue").mockImplementation(async()=>{const head=await entry.journal.readHead(id);return head?.continuation?.status==="finished"?{state:(await entry.sessions.get(id))!,head,cursor:head.continuation,admission:{} as never}:undefined;});
+ let models=0;const resume=vi.spyOn(entry,"resume").mockImplementation(async()=>{throw Error("Never reexecute native failure");});
+ const run=vi.spyOn(entry.controller,"continue").mockImplementation(async input=>{expect(input.continuation_id).not.toBe("closed_original");expect(input.model_call_limit).toBe(3);const head=await entry.journal.readHead(id);if(!head?.continuation?.active_request){models++;const request=await append({type:"model.request",continuation_id:input.continuation_id,resource_catalog:catalogFixture(0),resource_context_issues:[],applied_resources:[]});await append({type:"model.unknown",continuation_id:input.continuation_id,request_event_id:request.event.event_id,message:"Original request unknown"});}return{status:"unknown",reason:"original_model_request_unknown"};});
+ try{
+  const request={schema_version:1 as const,task_session_id:id,operation_id:`task_session_operation_${"j".repeat(26)}`,expected_revision:state.revision,document_revision:state.document.revision};
+  await service.creationContinue(request);await service.creationContinue(request);
+  const head=(await entry.journal.readHead(id))!;expect(head.continuation).toMatchObject({model_calls:2,tool_calls:0,model_call_limit:3,tool_call_limit:2,execution_time:{charged_ms:400}});expect(models).toBe(1);expect(resume).not.toHaveBeenCalled();expect(f.starts).toEqual([]);
+  const events=(await entry.journal.page(id,{limit:100})).items;expect(events.filter(event=>event.payload.type==="continuation.start")).toHaveLength(2);expect(events.some(event=>event.payload.type==="model.retry")).toBe(false);
+ }finally{proof.mockRestore();run.mockRestore();resume.mockRestore();}
+});
+
+
+it.each(["absent","admitted","workspace","run","metadata","operation","dispatch","later-user"] as const)("projects and explicitly closes only a cancelled unadmitted pipeline action (%s)",async defect=>{
+ const f=await desktopFixture(),service=f.service(),id=`task_session_${"u".repeat(26)}`;
+ await service.createAgent({schema_version:1,task_session_id:id,idempotency_key:`task_session_operation_${"a".repeat(26)}`,display_title:"Cancelled pipeline",output_policy:"global",agent_composition:{schema_version:3,source_selections:{knowledge:[],skills:[]}},creation_authorization:{schema_version:1,execution_policy:{mode:"plan_review"},capabilities:["standard"],budget:{max_calls:8,cost_policy:{kind:"unknown_allowed"}}}});
+ const entry=service.dependencies.entry,state=(await entry.sessions.get(id))!,initial=(await entry.initializations.get(id))!;
+ const {creationJournalEventSchema,reduceCreationJournal}=await import("@onepix/agent-contracts"),{FileWorkspaceOwnerStore}=await import("@onepix/persistence");
+ const owner=vi.spyOn(FileWorkspaceOwnerStore.prototype,"get").mockResolvedValue({session_id:id,original_sha256:initial.identity_digest,source:"initialization",source_operation_id:initial.operation_id,scope:{kind:"global"},revoked:false} as never);
+ const run={continuation_id:"cancelled_pipeline"},append=async(payload:unknown)=>{const head=await entry.journal.readHead(id),sequence=head?.event_count??0;const event=creationJournalEventSchema.parse({schema_version:2,task_session_id:id,event_id:`pipeline:${sequence}`,sequence,timestamp:f.now,stage:state.session.current_stage,document_revision:state.document.revision,payload});await entry.journal.append(event,head?.revision??null);return event;};
+ await append({type:"continuation.start",...run,model_call_limit:8,tool_call_limit:8,active_time_policy:{schema_version:1,max_active_ms:null,max_dispatch_ms:10000}});
+ const request=await append({type:"model.request",...run,resource_catalog:catalogFixture(0),applied_resources:[]});
+ const decision=await append({type:"model.decision",...run,request_event_id:request.event_id,decision:{schema_version:2,type:"command",assistant_message:"Execute",tool:{id:"pipeline.execute",version:"1.0.0"},input:{kind:"standard",input:{text:"Original"}}}});
+ const action=await append({type:"action.intent",...run,decision_event_id:decision.event_id,operation_id:"never_admitted"});
+ if(defect==="dispatch")await append({type:"execution.time.reserve",...run,call_event_id:action.event_id,kind:"tool",reserved_ms:10000});
+ const metadata=(await f.metadata.get(id))!;await service.cancel({schema_version:1,task_session_id:id,expected_revision:metadata.revision,idempotency_key:`task_session_operation_${"b".repeat(26)}`});
+ if(defect==="later-user")await append({type:"user.message",text:"An intervening grant"});
+ const cancelled=(await entry.journal.readHead(id))!,beforeState=await entry.sessions.get(id);
+ const workspaces=vi.spyOn(f.dependencies.workspaces,"load").mockResolvedValue(defect==="workspace"?{task_id:"foreign"} as never:undefined);
+ const admission=vi.spyOn(entry.admissions,"get").mockImplementation(async op=>op==="never_admitted"&&defect==="admitted"?{} as never:undefined);
+ const taskRun=vi.spyOn(f.dependencies.tasks,"loadRun").mockResolvedValue(defect==="run"?{} as never:undefined);
+ const taskMetadata=vi.spyOn(f.dependencies.tasks,"loadMetadata").mockResolvedValue(defect==="metadata"?{} as never:undefined);
+ if(defect==="operation")vi.spyOn(entry.sessions,"get").mockImplementation(async()=>({...state,operations:[{id:"never_admitted",stage:state.session.current_stage,document_revision:state.document.revision,input_revision:0,input_digest:"a".repeat(64),capability:"standard",resource_versions:state.document.resource_bindings,estimated_cost:{kind:"unknown"},provider_id:"kernel",status:"unknown",created_at:f.now,updated_at:f.now,dispatched_at:f.now,authorization:{input_revision:0,approved_plan_revision:null,max_calls:8,max_cost_microunits:0,cost_policy:{kind:"unknown_allowed"}},outcome:{status:"unknown"}}]} as never));
+ try{
+  const detail=await service.get({schema_version:1,task_session_id:id});
+  expect(detail.creation_intent_required).toBe(true);expect(detail.creation_intent_blocked).toBe(defect==="absent"?undefined:"reconciliation_required");expect(await entry.journal.readHead(id)).toEqual(cancelled);
+  const current=(await entry.sessions.get(id))!,task=(await f.metadata.get(id))!;
+  const next={schema_version:1 as const,task_session_id:id,operation_id:`task_session_operation_${"c".repeat(26)}`,expected_revision:current.revision,document_revision:current.document.revision,expected_metadata_revision:task.revision,message:"Create the next video",agent_composition:{schema_version:3 as const,source_selections:{knowledge:[],skills:[]}},creation_authorization:{schema_version:1 as const,execution_policy:{mode:"plan_review" as const},capabilities:["standard" as const],budget:{max_calls:8,cost_policy:{kind:"unknown_allowed" as const}}}};
+  if(defect!=="absent"){await expect(service.creationNewIntent(next)).rejects.toThrow("task_session_conflict");expect(await entry.journal.readHead(id)).toEqual(cancelled);return;}
+  await service.creationNewIntent(next);
+  await service.creationNewIntent(next); // Lost ACK replays the exact saved grant and original CAS.
+  const events=(await entry.journal.page(id,{limit:100})).items,reconciled=events.filter(event=>event.payload.type==="action.reconciliation");
+  expect(reconciled).toHaveLength(1);expect(reconciled[0]?.payload).toMatchObject({status:"failed",operation_id:"never_admitted",output:{reason:"creation_pipeline_not_admitted"}});
+  let original:import("@onepix/agent-contracts").CreationJournalHeadV2|undefined;for(const event of events.filter(event=>event.sequence<cancelled.event_count))original=reduceCreationJournal(original,event);expect(original).toEqual(cancelled);
+  expect((await entry.sessions.get(id))?.operations).toEqual(beforeState?.operations);expect(f.starts).toEqual([]);
+  const reread=await entry.journal.readHead(id);await service.get({schema_version:1,task_session_id:id});expect(await entry.journal.readHead(id)).toEqual(reread);
+ }finally{owner.mockRestore();workspaces.mockRestore();admission.mockRestore();taskRun.mockRestore();taskMetadata.mockRestore();vi.restoreAllMocks();}
 });

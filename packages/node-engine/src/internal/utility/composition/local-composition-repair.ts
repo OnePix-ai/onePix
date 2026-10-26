@@ -15,8 +15,8 @@ export function localRepairAuthorized(record:LocalCompositionRepairV1,original:A
  return {...original,owner:{kind:"pipeline-run",id:record.id,digest:digest(record)},output:record.output,thumbnail:record.thumbnail,budget:record.budget};
 }
 /** Allowed differences are entirely derived: execution owner, finite allowance and new output identities. */
-export function assertLocalRepairBinding(record:LocalCompositionRepairV1,parent:CompositionExecutionBinding,raw:CompositionExecutionBinding){
- const binding=compositionExecutionBindingSchema.parse(raw),job=planComposition({document:parent.document,sources:parent.sources.map(value=>{const source=value as Record<string,unknown>;return {original:source.original,artifact:source.artifact,evidence:compositionSourceEvidenceSchema.parse(source.evidence)};}) as never,scenes:parent.scenes.map(value=>compositionSceneSchema.parse(value)),output:record.output});
+export function assertLocalRepairBinding(record:LocalCompositionRepairV1,parent:CompositionExecutionBinding,raw:CompositionExecutionBinding,originalPolicy?:Parameters<typeof planComposition>[1]){
+ const binding=compositionExecutionBindingSchema.parse(raw),job=planComposition({document:parent.document,sources:parent.sources.map(value=>{const source=value as Record<string,unknown>;return {original:source.original,artifact:source.artifact,evidence:compositionSourceEvidenceSchema.parse(source.evidence)};}) as never,scenes:parent.scenes.map(value=>compositionSceneSchema.parse(value)),output:record.output},originalPolicy);
  const expected={...parent,intent:record.child_intent,owner_digest:digest(record),output:record.output,thumbnail:record.thumbnail,budget:record.budget,output_path:`media/${record.output.id}.mp4`,thumbnail_path:`media/${record.thumbnail.output.id}.png`,job_ref:binding.job_ref,job_digest:digest(job)};
  if(!same(expected,binding))throw Error("local_repair_child_binding_changed");return binding;
 }

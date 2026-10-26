@@ -1,6 +1,7 @@
 import { toolReferenceSchema, type ContractVersion } from "@onepix/domain";
 import { portableJsonSchemaFromZod, portableJsonSchemaSchema, preflightSafeJsonValue, type CreationTurnV2, type JsonValue, type PortableJsonSchema } from "@onepix/agent-contracts";
 import { z, type ZodType } from "zod";
+import { CreationExecutionInputFailure } from "@onepix/agent-planning";
 
 import {
   agentCommandRequestSchema,
@@ -108,16 +109,29 @@ export class AgentCommandRegistry {
     ));
   }
 
-  creationDescriptors(allowed: readonly { id: string; version: ContractVersion }[], options: {defer_large_schemas?:boolean} = {}): CreationTurnV2["tools"] {
-    return [...this.#commands.values()]
-      .filter(command => allowed.some(ref => ref.id === command.id && ref.version === command.version))
-      .map(command => {
-        const key=commandKey(command);let cached=this.#descriptorSchemas.get(key);
-        if(!cached){const schema=command.inputJsonSchema??portableJsonSchemaFromZod(command.inputSchema,{reuseDefinitions:true});cached={schema,bytes:new TextEncoder().encode(JSON.stringify(schema)).byteLength};this.#descriptorSchemas.set(key,cached);}
-        const deferred=options.defer_large_schemas&&cached.bytes>2048;
-        return deepFreeze({tool:{id:command.id,version:command.version},description:command.description,side_effect:command.sideEffect,
-          ...(deferred?{schema_state:"deferred" as const}:{}),input_schema:deferred?{type:"object",description:"Input schema deferred. Request creation.tools.describe for this exact tool before forming inputs. For pipeline.execute select one pipeline_kind."}:cached.schema});
-      });
+  creationDescriptors(allowed: readonly { id: string; version: ContractVersion }[], options: {defer_large_schemas?:boolean;inline_schema_budget_bytes?:number} = {}): CreationTurnV2["tools"] {
+    const commands=[...this.#commands.values()].filter(command=>allowed.some(ref=>ref.id===command.id&&ref.version===command.version));
+    // Without the allowed bootstrap command every original input contract stays complete.
+    const progressive=options.defer_large_schemas===true&&commands.some(command=>command.id==="creation.tools.describe");
+    const ceiling=options.inline_schema_budget_bytes??16*1024;
+    if(progressive&&(!Number.isSafeInteger(ceiling)||ceiling<0||ceiling>16*1024))throw Error("creation_schema_budget_invalid");
+    const schemas=new Map(commands.map(command=>{
+      const key=commandKey(command);let cached=this.#descriptorSchemas.get(key);
+      if(!cached){const schema=command.inputJsonSchema??portableJsonSchemaFromZod(command.inputSchema,{reuseDefinitions:true});cached={schema,bytes:new TextEncoder().encode(JSON.stringify(schema)).byteLength};this.#descriptorSchemas.set(key,cached);}
+      return [key,cached] as const;
+    }));
+    const inline=new Set(commands.filter(command=>command.id==="creation.tools.describe").map(command=>commandKey(command)));
+    let remaining=Math.max(0,ceiling-[...inline].reduce((sum,key)=>sum+schemas.get(key)!.bytes,0));
+    // Stable selection avoids registration order starving a last-registered bootstrap.
+    for(const command of [...commands].sort((left,right)=>commandKey(left).localeCompare(commandKey(right)))){
+      const key=commandKey(command),bytes=schemas.get(key)!.bytes;
+      if(!inline.has(key)&&bytes<=2048&&bytes<=remaining){inline.add(key);remaining-=bytes;}
+    }
+    return commands.map(command=>{
+      const key=commandKey(command),deferred=progressive&&!inline.has(key);
+      return deepFreeze({tool:{id:command.id,version:command.version},description:command.description,side_effect:command.sideEffect,
+        ...(deferred?{schema_state:"deferred" as const}:{}),input_schema:deferred?{type:"object",description:"Input schema deferred. Request creation.tools.describe for this exact tool before forming inputs. For pipeline.execute select one pipeline_kind."}:schemas.get(key)!.schema});
+    });
   }
 
   validateInput(
@@ -127,8 +141,9 @@ export class AgentCommandRegistry {
     const reference = toolReferenceSchema.parse(rawReference);
     const definition = this.#commands.get(commandKey(reference));
     if (definition === undefined) throw new Error("Unknown Agent command");
-    const normalized = definition.inputSchema.parse(input);
-    return deepFreeze(agentCommandRequestSchema.shape.input.parse(normalized));
+    const parsed = definition.inputSchema.safeParse(input);
+    if (!parsed.success) throw CreationExecutionInputFailure.fromZod(parsed.error);
+    return deepFreeze(agentCommandRequestSchema.shape.input.parse(parsed.data));
   }
 
   authorize(rawRequest: AgentCommandRequestV1, context: AgentCommandRunContext): AgentCommandRequestV1 {

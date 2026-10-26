@@ -3,11 +3,11 @@ import {expect,it,vi} from "vitest";
 import {z} from "zod";
 import {creationAdmissionIdentity} from "@onepix/agent-contracts";
 import {pipelineRunCompositionIdentitySchema} from "@onepix/application";
-import {artifactRefSchema,pipelineCheckpointSchema} from "@onepix/domain";
+import {artifactRecordSchema,artifactRefSchema,pipelineCheckpointSchema} from "@onepix/domain";
 import {standardContextSchema} from "@onepix/pipelines";
 import {standardAuthoredWork} from "@onepix/pipelines/composition-sources";
 import {FileCompositionExecutionStore,FilePipelineRunCompositionStore} from "@onepix/persistence";
-import {CompositionExecutionService} from "../../../../packages/node-engine/src/internal/utility/media/composition-execution-service.js";
+import {CompositionExecutionService,type VerifiedCompositionThumbnail} from "../../../../packages/node-engine/src/internal/utility/media/composition-execution-service.js";
 import {DesktopPipelineRunCompositionPort} from "../../../../packages/node-engine/src/internal/utility/composition/full-pipeline-port.js";
 import {verifyFinalProductionTiming} from "../../../../packages/node-engine/src/internal/utility/composition/final-production-timing.js";
 import {finalTimingFixture,digest} from "./final-production-timing-fixture.js";
@@ -44,11 +44,13 @@ it.each(["cleared","replaced"] as const)("reads an original completed timing rec
 it("rejects a historical timing receipt without its exact immutable final owner",async()=>{const f=await retained();try{f.run.status="completed";f.state.operations[0]!.status="succeeded";delete f.state.production_phase;f.finalOwner.document_digest="e".repeat(64);await expect(verifyFinalProductionTiming(f.options,f.timing,f.verified.checkpoint.context,signal(),true)).rejects.toBeDefined();}finally{await f.close();}});
 it.each(["valid","changed-context","changed-publication"] as const)("authenticates a %s finalize checkpoint from the retained produced owner",async defect=>{const f=await retained();let lookup,terminal,publication;try{
  const final=artifactRefSchema.parse({schema_version:1,task_id:f.taskId,id:`art_${"f".repeat(26)}`,kind:"video",digest:"f".repeat(64)}),ref=f.resource({kind:"final-publication"},"q"),work=f.resource(f.verified.document,"w"),probe={format:{duration:8.567,format_name:"mov,mp4"},streams:[{codec_type:"video",codec_name:"h264",width:1080,height:1920}]},record={...f.records[1]!,path:`assets/${final.id}.mp4`,size:999,sha256:final.digest};
+ const thumbnailArtifact=artifactRefSchema.parse({schema_version:1,task_id:f.taskId,id:`art_${"h".repeat(26)}`,kind:"image",digest:"a".repeat(64)});
+ const thumbnail:VerifiedCompositionThumbnail={artifact:thumbnailArtifact,record:artifactRecordSchema.parse({...record,kind:"image",path:`assets/${thumbnailArtifact.id}.png`,sha256:thumbnailArtifact.digest}),image:{width:1080,height:1920,hasAlpha:false},capture_ref:ref,receipt_ref:ref};
  const context=standardContextSchema.parse({...f.verified.checkpoint.context,final_video:final,final_probe:probe,composition:{document:f.verified.document,owner_id:f.finalOwner.id,receipt_ref:ref,work_ref:work},inventory:[...(f.verified.checkpoint.context.inventory as unknown[]),{artifact:final,frame_index:null,operation:"final",path:record.path,size_bytes:record.size}],progress:{completed_work:1,total_work:1}}),active=pipelineCheckpointSchema.parse({...f.verified.checkpoint,completed_stage:"post_production",next_stage:"finalize",context});
  f.options.checkpoints.load=async()=>active;f.run.status="failed";
  if(defect==="changed-context")active.context.title="Injected";
  const binding={owner_digest:digest(f.finalOwner),document:f.finalOwner.document,document_digest:digest(f.finalOwner.document),work_ref:work};
- lookup=vi.spyOn(FileCompositionExecutionStore.prototype,"lookup").mockResolvedValue({binding} as never);terminal=vi.spyOn(FilePipelineRunCompositionStore.prototype,"getPublication").mockResolvedValue({schema_version:1,id:f.finalOwner.id,owner_digest:digest(f.finalOwner),receipt_ref:ref} as never);publication=vi.spyOn(CompositionExecutionService.prototype,"verifyPublished").mockImplementation(async()=>{if(defect==="changed-publication")throw Error("changed final bytes");return {binding,video:{artifact:final,record,probe},receipt_ref:ref} as never;});
+ lookup=vi.spyOn(FileCompositionExecutionStore.prototype,"lookup").mockResolvedValue({binding} as never);terminal=vi.spyOn(FilePipelineRunCompositionStore.prototype,"getPublication").mockResolvedValue({schema_version:1,id:f.finalOwner.id,owner_digest:digest(f.finalOwner),receipt_ref:ref} as never);publication=vi.spyOn(CompositionExecutionService.prototype,"verifyPublished").mockImplementation(async()=>{if(defect==="changed-publication")throw Error("changed final bytes");return {binding,video:{artifact:final,record,probe},thumbnail,receipt_ref:ref} as never;});
  const result=f.port.verifyCompletedProduction(f.taskId,signal());if(defect==="valid"){await expect(result).resolves.toMatchObject({checkpoint_digest:digest(active)});expect(publication).toHaveBeenCalledOnce();}else await expect(result).rejects.toBeDefined();
  }finally{lookup?.mockRestore();terminal?.mockRestore();publication?.mockRestore();await f.close();}});
 it("keeps public completed-work and quality reads available after a later manual generation clears its phase",async()=>{

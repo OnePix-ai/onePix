@@ -43,18 +43,22 @@ it("keeps a successful paged mutation busy until its complete authoritative revi
  await waitFor(() => expect(result.current.detail?.creation?.aggregate_revision).toBe(1));
  const mutation = vi.fn(async () => partial(latest));
  let pending!: ReturnType<typeof result.current.run>;
+ let returned:TaskSessionDetailViewV1|undefined;
  await act(async () => { pending = result.current.run("updating", mutation); });
  await waitFor(() => expect(get).toHaveBeenCalledTimes(3));
  try {
   expect(result.current.operation).toBe("updating");
   expect(mutation).toHaveBeenCalledTimes(1);
  } finally {
-  await act(async () => { tail.resolve({ ...latest, conversation: latest.conversation.slice(50) }); await pending; });
+  await act(async () => { tail.resolve({ ...latest, conversation: latest.conversation.slice(50) }); returned=await pending; });
  }
  await waitFor(() => expect(result.current.operation).toBeUndefined());
  expect(result.current.detail?.creation?.aggregate_revision).toBe(2);
  expect(result.current.detail?.conversation).toHaveLength(101);
  expect(new Set(result.current.detail?.conversation.map(event => event.event_id)).size).toBe(101);
+ expect(returned).toBe(result.current.detail);
+ expect(returned?.conversation).toHaveLength(101);
+ expect(returned?.conversation_next_cursor).toBeUndefined();
 });
 
 it("coalesces paged subscription bursts and follows the dirty latest revision with one inflight load", async () => {
@@ -218,4 +222,43 @@ it("stops an old terminal refresh when another task replaces the current view", 
  expect(result.current.detail?.task_session_id).toBe(nextId);
  expect(dispose).toHaveBeenCalledTimes(1);
  expect(vi.getTimerCount()).toBe(0);
+});
+
+it("does not return an old mutation result after the task changes",async()=>{
+ const old=deferred<TaskSessionDetailViewV1>(),nextId=`task_session_${"b".repeat(26)}`;
+ const get=vi.fn<TaskSessionApi["get"]>().mockResolvedValueOnce(detail()).mockResolvedValue({...detail(3),task_session_id:nextId});
+ const api={get,subscribe:()=>()=>undefined} as unknown as TaskSessionApi;
+ const {result,rerender}=renderHook(({id})=>useTaskSession(api,id,true),{initialProps:{id:ID}});
+ await waitFor(()=>expect(result.current.operation).toBeUndefined());
+ let pending!:ReturnType<typeof result.current.run>;await act(async()=>{pending=result.current.run("sending",()=>old.promise);});
+ rerender({id:nextId});await waitFor(()=>expect(result.current.detail?.task_session_id).toBe(nextId));
+ let returned:TaskSessionDetailViewV1|undefined;await act(async()=>{old.resolve(detail(2));returned=await pending;});
+ expect(returned).toBeUndefined();expect(result.current.detail?.task_session_id).toBe(nextId);expect(get).toHaveBeenCalledTimes(2);
+});
+it("returns the current accepted detail when an older mutation response arrives after a subscription",async()=>{
+ const response=deferred<TaskSessionDetailViewV1>();let receive!:(event:TaskSessionSubscriptionEventV1)=>void;
+ const api={get:vi.fn(async()=>detail()),subscribe:(_id:string,next:typeof receive)=>{receive=next;return()=>undefined;}} as unknown as TaskSessionApi;
+ const {result}=renderHook(()=>useTaskSession(api,ID,true));await waitFor(()=>expect(result.current.operation).toBeUndefined());
+ let pending!:ReturnType<typeof result.current.run>;await act(async()=>{pending=result.current.run("sending",()=>response.promise);});
+ await act(async()=>{receive({schema_version:1,task_session_id:ID,detail:detail(3)} as TaskSessionSubscriptionEventV1);});
+ let returned:TaskSessionDetailViewV1|undefined;await act(async()=>{response.resolve(detail(2));returned=await pending;});
+ expect(returned).toBe(result.current.detail);expect(returned?.creation?.aggregate_revision).toBe(3);
+});
+it("rejects a page from another task before accepting its details",async()=>{
+ const get=vi.fn(async()=>({...detail(),task_session_id:`task_session_${"b".repeat(26)}`}));
+ const api={get,subscribe:()=>()=>undefined} as unknown as TaskSessionApi;
+ const {result}=renderHook(()=>useTaskSession(api,ID,true));await waitFor(()=>expect(result.current.error?.code).toBe("refresh_required"));
+ expect(result.current.detail).toBeUndefined();expect(result.current.error?.code).toBe("refresh_required");expect(get).toHaveBeenCalledOnce();
+});
+it("rejects a repeated conversation cursor without accepting a partial snapshot",async()=>{
+ const get=vi.fn<TaskSessionApi["get"]>().mockResolvedValue(partial(detail()));
+ const api={get,subscribe:()=>()=>undefined} as unknown as TaskSessionApi;
+ const {result}=renderHook(()=>useTaskSession(api,ID,true));await waitFor(()=>expect(result.current.error?.code).toBe("refresh_required"));
+ expect(result.current.detail).toBeUndefined();expect(result.current.error?.code).toBe("refresh_required");expect(get).toHaveBeenCalledTimes(2);
+});
+it("restarts a paged read when its aggregate revision changes",async()=>{
+ const latest=detail(2),get=vi.fn<TaskSessionApi["get"]>().mockResolvedValueOnce(partial(detail())).mockResolvedValueOnce({...latest,conversation:latest.conversation.slice(50)}).mockResolvedValueOnce(partial(latest)).mockResolvedValueOnce({...latest,conversation:latest.conversation.slice(50)});
+ const api={get,subscribe:()=>()=>undefined} as unknown as TaskSessionApi;
+ const {result}=renderHook(()=>useTaskSession(api,ID,true));await waitFor(()=>expect(result.current.operation).toBeUndefined());
+ expect(result.current.detail?.creation?.aggregate_revision).toBe(2);expect(result.current.detail?.conversation).toHaveLength(101);expect(get).toHaveBeenCalledTimes(4);
 });

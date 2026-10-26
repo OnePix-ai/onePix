@@ -80,6 +80,7 @@ it.each([{ styled: false, lostResponse: false, reusedSpeech: false }, { styled: 
       const context = { actor: "system" as const, task_scope: { kind: "global" as const }, allow_global: true, timestamp: clock.now().toISOString(), operation_id: "resource_operation_pipeline_style" };
       const command: ResourceOwnerCommit<typeof content.body> = { schema_version: 1, action: "create", primary: { kind: "content", expected_revision: null, expected_state_revision: null, content, state: { ref, state_revision: 0, status: { lifecycle: "live", requested_enabled: true, effective_ref: ref, validation: { state: "passed", ref, issues: [] }, projection: { state: "ready", ref, issues: [] } } } }, default_changes: [] };
       expect((await styles.commit({ ...context, command_digest: resourceOwnerCommandDigest(command, context) }, command)).status).toBe("ok");
+      plan.document.shots[0]!.caption = "光影之间，看见故事。"; // Explicit cue retains the measured-plane security regression.
       plan.document.brief.title = "山河 · 一素"; plan.document.brief.output.width = 1080; plan.document.brief.output.height = 1920; plan.document.resource_bindings = [{ ref }];
     }
     const repositoryRoot = new URL("../../../..", import.meta.url).pathname;
@@ -176,6 +177,7 @@ it.each([{ styled: false, lostResponse: false, reusedSpeech: false }, { styled: 
         expect(reads.mock.calls.filter(([ref]) => prepared.receipts.some(receipt => receipt.digest === ref.digest))).toHaveLength(0);
       } finally { reads.mockRestore(); }
       const manifest = JSON.parse(new TextDecoder().decode((await resources.resolve(prepared.receipts[0]!)).bytes));
+      expect(prepared.scenes.every(scene=>scene.layers.every(layer=>layer.kind!=="raster"||layer.text?.measurement.role!=="title"))).toBe(true);
       const raster = prepared.scenes[0]!.layers.find(layer => layer.kind === "raster")!;
       if (raster.kind !== "raster" || !raster.text) throw Error("Original measured raster missing");
       const jsonPath = (digest: string) => join(tasksRoot, taskId, "resources", `j${digest.slice(0, 58)}.json`);

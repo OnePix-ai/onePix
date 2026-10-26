@@ -1,3 +1,4 @@
+import { automaticPlanningClaim, type AutomaticPlanningClaim } from "./automatic-plan-handoff.js";
 import { ResourceActivityCard } from "./ResourceActivityCard.js";
 import {useTaskConfiguration} from "../../settings/useTaskConfiguration.js";
 import {taskResearchAuthorization} from "./task-research-authorization.js";
@@ -17,6 +18,7 @@ import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 
 import type { OnePixApi } from "../../../../preload/api.js";
 import { useAgentSession } from "../../hooks/useAgentSession.js";
+import {hasTaskSessionPages} from "../../hooks/useTaskSession.js";
 import type {
   TaskSessionOperation,
   TaskSessionStreamingReply,
@@ -28,12 +30,20 @@ import { TaskSourceControls } from "./TaskSourceControls.js";
 import {buildTaskComposition} from "./task-source-composition.js";
 import { newTaskSessionOperationId } from "./task-session-identities.js";
 import { formatTaskConversationFailure } from "./task-failure-format.js";
+import {agentDiagnosticFailureLabel} from "./agent-failure-format.js";
 import { TaskSettingsStatus } from "./TaskSettingsStatus.js";
 import {
   projectTaskConversation,
   type TaskConversationActivity,
   type TaskConversationFailure,
 } from "./task-conversation-turns.js";
+
+interface ConversationAction {
+  readonly operation: Exclude<TaskSessionOperation, "loading">;
+  readonly invoke: () => Promise<TaskSessionDetailViewV1>;
+  readonly retryInvoke?: () => Promise<TaskSessionDetailViewV1>;
+  readonly onSuccess?: (detail: TaskSessionDetailViewV1) => Promise<void>;
+}
 
 const emptyComposition: TaskAgentCompositionV1 = {
   context_documents: [],
@@ -63,8 +73,18 @@ export function AgentTaskConversation({
   const { t } = useI18n();
   const [message, setMessage] = useState("");
   const [revisePlanAfterMessage, setRevisePlanAfterMessage] = useState(false);
-  const [retryAction,setRetryAction]=useState<(()=>Promise<TaskSessionDetailViewV1>)>();
-  const creationApply=(action:()=>Promise<TaskSessionDetailViewV1>)=>{setRetryAction(()=>action);void run("updating",action).then(result=>{if(result)setRetryAction(undefined);});};
+  const [retryAction, setRetryAction] = useState<ConversationAction>();
+  const applyAction = async (action: ConversationAction): Promise<void> => {
+    setRetryAction(action.retryInvoke ? { ...action, invoke: action.retryInvoke } : action);
+    const result = await run(action.operation, action.invoke);
+    if (result !== undefined) {
+      setRetryAction(undefined);
+      await action.onSuccess?.(result);
+    }
+  };
+  const creationApply = (action: () => Promise<TaskSessionDetailViewV1>): void => {
+    void applyAction({operation: "updating", invoke: action});
+  };
 
   const [composition, setComposition] = useState<TaskAgentCompositionV1>(
     detail.agent_composition ?? emptyComposition,
@@ -73,9 +93,9 @@ export function AgentTaskConversation({
   const [savingComposition,setSavingComposition]=useState(false);
   const intent = useCreationIntentOptions(detail);
   const taskConfiguration=useTaskConfiguration();
+  const automaticClaim = useRef<AutomaticPlanningClaim | undefined>(undefined);
   const pendingBudget=useRef<Parameters<OnePixApi["taskSession"]["creationBudgetExpand"]>[0]|undefined>(undefined);
   const pendingIntent = useRef<Parameters<OnePixApi["taskSession"]["creationNewIntent"]>[0] | undefined>(undefined);
-  const pendingGenerate = useRef<Parameters<OnePixApi["taskSession"]["generate"]>[0] | undefined>(undefined);
   const [selectedSkillsValid, setSelectedSkillsValid] = useState(true);
   const timelineRef = useRef<HTMLDivElement>(null);
   const followLatest = useRef(true);
@@ -83,6 +103,8 @@ export function AgentTaskConversation({
   const agent = useAgentSession(api.agent, utilityReady, { recoverExistingSession: false });
   const turns = useMemo(() => projectTaskConversation(detail.conversation), [detail.conversation]);
   const latestCreationStage = detail.conversation.findLast(event => event.payload.type === "creation.stage")?.payload;
+  const cancelledCreation = latestCreationStage?.type === "creation.stage" && latestCreationStage.status === "cancelled" ||
+    detail.last_outcome === "cancelled" || ["cancelled"].includes(detail.creation?.recoverable_status.code ?? "");
   const availability = agent.availability?.available === true ? agent.availability : undefined;
   const modelOverrides = composition.model_overrides as AgentModelOverrides | undefined;
   const review = detail.creation?.pending_review;
@@ -94,21 +116,23 @@ export function AgentTaskConversation({
   const waitingForCurrentReview = matchingReview &&
     detail.runs.some(run => run.selected && run.status === "awaiting_review") &&
     !detail.runs.some(run => run.status === "running" || run.status === "queued");
+  const canResumeConfirmed = detail.creation_resume_available === true && detail.creation?.task_session_id === detail.task_session_id &&
+    detail.creation.phase === "working" && !detail.creation.pending_review && detail.creation_document?.revision === detail.creation.document_revision &&
+    detail.runs.some(run=>run.selected&&run.status==="awaiting_review") && !detail.runs.some(run=>run.status==="running"||run.status==="queued");
+  const planningRecovery=detail.phase==="planning"&&detail.planning_status==="recovery_required"?detail.planning_request:undefined;
+  const stoppedUnknownModel = detail.creation_model_unknown_stopped === true &&
+    ["conversing", "idle", "draft"].includes(detail.phase) && detail.creation?.recoverable_status.code === "model_result_unknown";
+  const canRetryUnknownModel = stoppedUnknownModel && detail.creation_model_retry_available === true;
   const active = operation === "sending" || operation === "generating" ||
-    operation === "cancelling" || detail.phase === "planning" || (detail.phase === "running" && !waitingForCurrentReview) ||
-    turns.at(-1)?.activities.some(({ status }) => status === "running") === true;
+    operation === "cancelling" || (detail.phase === "planning" && !planningRecovery) || (detail.phase === "running" && !waitingForCurrentReview) ||
+    !stoppedUnknownModel && turns.at(-1)?.activities.some(({ status }) => status === "running") === true;
   const composerBusy = savingComposition || operation !== undefined || active || detail.phase === "awaiting_approval";
   const settingsBusy = composerBusy || detail.phase === "running";
   const canSubmit = detail.creation_intent_blocked === undefined && (pendingIntent.current!==undefined || taskConfiguration.ready) && resolvedComposition !== undefined && (!detail.creation || validCreationIntentOptions(intent.value)) && !composerBusy && selectedSkillsValid &&
     availability !== undefined && areAgentModelSelectionsValid(availability, modelOverrides);
   const canStart = canSubmit && message.trim().length > 0;
-  const showGeneratePlan = detail.creation?.current_mode === "plan_review" && detail.creation.phase === "working" && detail.plan === undefined && detail.creation_history === undefined;
-  const unknownCreationResult = ["model_result_unknown", "execution_result_unknown"].includes(detail.creation?.recoverable_status.code ?? "") ||
-    latestCreationStage?.type === "creation.stage" && latestCreationStage.status === "unknown";
-  const canGeneratePlan = showGeneratePlan && canSubmit && !detail.creation_intent_required && !intent.changed &&
-    pendingIntent.current === undefined && pendingBudget.current === undefined && !unknownCreationResult &&
-    detail.creation_readiness?.status !== "resource_preparation_pending" && detail.creation?.pending_review === undefined &&
-    message.trim().length === 0 && detail.conversation.some(event => event.payload.type === "user.message");
+  const planningFailure=retryAction?.operation==="generating"||operation==="generating"||detail.phase==="planning"?undefined:detail.planning_failure;
+  const continueNeedsIntent = detail.creation_intent_required || pendingIntent.current !== undefined || intent.changed || cancelledCreation || stoppedUnknownModel && !canRetryUnknownModel;
   const invoke = (
     nextOperation: Exclude<TaskSessionOperation, "loading">,
     method: (revision: number) => Promise<TaskSessionDetailViewV1>,
@@ -117,7 +141,7 @@ export function AgentTaskConversation({
   useEffect(() => {
     setComposition(detail.agent_composition ?? emptyComposition);
   }, [detail.agent_composition, detail.task_session_id]);
-  useEffect(() => { setRevisePlanAfterMessage(false); pendingIntent.current = undefined; pendingBudget.current=undefined; pendingGenerate.current=undefined; }, [detail.task_session_id]);
+  useEffect(() => { setRevisePlanAfterMessage(false); automaticClaim.current = undefined; pendingIntent.current = undefined; pendingBudget.current=undefined; setRetryAction(undefined); }, [detail.task_session_id]);
 
   useLayoutEffect(() => {
     const timeline = timelineRef.current;
@@ -149,9 +173,9 @@ export function AgentTaskConversation({
     if (!canSubmit || text.length === 0) return;
     if (fromComposer) setMessage("");
     const management = isCreationResourceMaintenance(text);
-    const needsIntent = detail.creation !== undefined && (detail.creation_intent_required === true || pendingIntent.current !== undefined || !management && (detail.kind === "manual" || intent.changed ||
-      detail.creation.phase === "completed" || latestCreationStage?.type === "creation.stage" && latestCreationStage.status === "cancelled" || detail.last_outcome === "failed" || detail.last_outcome === "cancelled" ||
-      ["model_result_unknown", "cancelled"].includes(detail.creation.recoverable_status.code)));
+    const needsIntent = detail.creation !== undefined && (detail.creation_intent_required === true || pendingIntent.current !== undefined || cancelledCreation || !management && (detail.kind === "manual" || intent.changed ||
+      !canRetryUnknownModel && (detail.creation.phase === "completed" || detail.last_outcome === "failed" ||
+        detail.creation.recoverable_status.code === "model_result_unknown")));
     const result = await run("sending", async current => {
       if (needsIntent && current.creation && resolvedComposition) {
         intent.submitted();
@@ -186,31 +210,79 @@ export function AgentTaskConversation({
     });
     if (result !== undefined && needsIntent) { pendingIntent.current = undefined; pendingBudget.current=undefined; intent.committed(); }
     if (result === undefined) { if (fromComposer) setMessage(text); return; }
-    pendingGenerate.current=undefined;
-    if (revisePlanAfterMessage || needsIntent && !management && intent.value.mode === "plan_review" && (() => {
-      const turn = projectTaskConversation(result.conversation).at(-1);
-      return !turn?.failure && !turn?.notices.some(notice => notice.notice === "process_unavailable") &&
-        !turn?.items.some(item => item.payload.type === "creation.stage" && ["failed", "unknown"].includes(item.payload.status));
-    })()) {
-      setRevisePlanAfterMessage(false);
-      const request = {schema_version:1 as const, task_session_id:result.task_session_id,
-        expected_revision:result.revision, idempotency_key:newTaskSessionOperationId()};
-      await run("generating", () => api.taskSession.generate(request));
-    }
+    setRetryAction(undefined);
+    await handoffPlan(result, {
+      afterSequence: detail.conversation.reduce((sequence, event) => Math.max(sequence, event.sequence), -1),
+      management,
+      revise: revisePlanAfterMessage,
+    });
   };
 
-  const generatePlan = async (): Promise<void> => {
-    if (!canGeneratePlan) return;
-    const result = await run("generating", async current => {
-      pendingGenerate.current ??= {schema_version:1,task_session_id:current.task_session_id,
-        expected_revision:current.revision,idempotency_key:newTaskSessionOperationId()};
-      try { return await api.taskSession.generate(pendingGenerate.current); }
-      catch (error) {
-        if (typeof error === "object" && error !== null && "code" in error && error.code === "conflict") pendingGenerate.current=undefined;
-        throw error;
-      }
+  const handoffPlan = async (
+    result: TaskSessionDetailViewV1,
+    {afterSequence, management = false, revise = false}: {afterSequence: number; management?: boolean; revise?: boolean},
+  ): Promise<void> => {
+    if (result.creation) {
+      const claim = automaticPlanningClaim(api.taskSession, result, { expectedTaskSessionId: detail.task_session_id, afterSequence, management });
+      if (!claim) return;
+      automaticClaim.current = claim;
+      setRevisePlanAfterMessage(false);
+      await applyAction({ operation: "generating", invoke: () => claim.start(), retryInvoke: () => claim.retry() });
+      return;
+    }
+    const turn = projectTaskConversation(result.conversation).at(-1);
+    const freshEvents = turn?.items.filter(event => event.sequence > afterSequence) ?? [];
+    const reply = freshEvents.findLast(event => event.payload.type === "assistant.reply");
+    const readySequence = reply?.payload.type === "assistant.reply" && reply.payload.decision === "plan"
+      ? reply.sequence : afterSequence;
+    if (hasTaskSessionPages(result) || management || result.creation_history !== undefined || result.creation_intent_required || result.creation_intent_blocked ||
+      result.creation_readiness?.status === "resource_preparation_pending" ||
+      result.phase === "awaiting_approval" || result.phase === "planning" || result.phase === "running" ||
+      freshEvents.some(({payload, sequence}) =>
+        payload.type === "creation.stage" && ["unknown", "cancelled"].includes(payload.status) ||
+        sequence > readySequence && (payload.type === "assistant.failure" ||
+          payload.type === "system.notice" && payload.notice === "process_unavailable" ||
+          payload.type === "creation.stage" && payload.status === "failed"))) return;
+    if (!revise) return;
+    setRevisePlanAfterMessage(false);
+    const request = {schema_version: 1 as const, task_session_id: result.task_session_id,
+      expected_revision: result.revision, idempotency_key: newTaskSessionOperationId()};
+    await applyAction({operation: "generating", invoke: () => api.taskSession.generate(request)});
+  };
+
+  useEffect(() => {
+    if (!utilityReady || operation !== undefined || savingComposition || intent.changed) return;
+    const claim = automaticPlanningClaim(api.taskSession, detail, { expectedTaskSessionId: detail.task_session_id });
+    if (!claim || automaticClaim.current === claim || claim.status === "succeeded") return;
+    automaticClaim.current = claim;
+    if (claim.status === "uncertain") {
+      setRetryAction({ operation: "generating", invoke: () => claim.retry() });
+      return;
+    }
+    void applyAction({ operation: "generating", invoke: () => claim.start(), retryInvoke: () => claim.retry() }).finally(() => {
+      if (claim.status === "idle" && automaticClaim.current === claim) automaticClaim.current = undefined;
     });
-    if (result !== undefined) pendingGenerate.current=undefined;
+  }, [api.taskSession, detail, operation, savingComposition, intent.changed, utilityReady]);
+
+  const retryPlanning = async (): Promise<void> => {
+    if(!planningFailure||!canSubmit||intent.changed||detail.creation_intent_required||detail.creation?.pending_review||detail.creation_readiness?.status==="resource_preparation_pending")return;
+    const request={schema_version:1 as const,task_session_id:detail.task_session_id,expected_revision:detail.revision,idempotency_key:newTaskSessionOperationId()};
+    await applyAction({operation:"generating",invoke:()=>api.taskSession.generate(request)});
+  };
+
+  const continueCreation = async (): Promise<void> => {
+    if ((settingsBusy && !canResumeConfirmed) || !utilityReady || !detail.creation || !detail.creation_document || detail.creation_history) return;
+    if (continueNeedsIntent) {
+      if (!canSubmit) return;
+      await send(t("creation.work.continue"), false);
+      return;
+    }
+    const afterSequence = detail.conversation.reduce((sequence, event) => Math.max(sequence, event.sequence), -1);
+    const request = {schema_version: 1 as const, task_session_id: detail.task_session_id,
+      expected_revision: detail.creation.aggregate_revision, document_revision: detail.creation_document.revision,
+      operation_id: newTaskSessionOperationId()};
+    await applyAction({operation: "updating", invoke: () => api.taskSession.creationContinue(request),
+      onSuccess: result => handoffPlan(result, {afterSequence})});
   };
 
   const restoreResource = (activity:ResourceActivity):void => {
@@ -232,7 +304,7 @@ export function AgentTaskConversation({
 
   const linkedPlanTurn = [...turns].reverse().find((turn) => turn.planLinks.length > 0);
   const operationStatus = operation ?? (detail.phase === "running"
-    ? "running"
+    ? detail.runs.some(run => run.selected && ["queued", "running"].includes(run.status)) ? "running" : "working"
     : detail.phase === "planning" ? "generating" : "sending");
   const approvePlan = (): void => {
     void invoke("approving", (revision) => api.taskSession.approve({
@@ -329,9 +401,12 @@ export function AgentTaskConversation({
             </div>
           );
         })}
-        {retryAction?<button disabled={settingsBusy} onClick={()=>creationApply(retryAction)}>重试原操作</button>:null}
+        {planningRecovery?<button className="secondary-button" disabled={operation!==undefined} onClick={()=>{void applyAction({operation:"generating",invoke:()=>api.taskSession.generate(planningRecovery)});}} type="button">{t("taskSession.action.recoverPlanning")}</button>:null}
+        {planningFailure?<div className="task-session-turn-failure" role="alert"><strong>{t("agent.status.failed")}</strong><p>{agentDiagnosticFailureLabel(planningFailure.error,t)??planningFailure.error.code}</p><button className="secondary-button" disabled={!canSubmit||intent.changed||detail.creation_intent_required||detail.creation?.pending_review!==undefined||detail.creation_readiness?.status==="resource_preparation_pending"} onClick={()=>{void retryPlanning();}} type="button">{t("taskSession.action.retryPlanning")}</button></div>:null}
+        {retryAction?<button className="secondary-button" disabled={settingsBusy} onClick={()=>{void applyAction(retryAction);}} type="button">重试原操作</button>:null}
         {detail.creation_readiness?.status==="resource_preparation_pending"?<p role="status">{t("taskSession.resourcePreparationPending")}</p>:null}
-        <CreationWork onContinue={detail.creation_intent_required?()=>{void send(t("creation.work.continue"),false);}:undefined} continueDisabled={detail.creation_intent_required&&!canSubmit} onOpenTaskSession={onOpenTaskSession} workspace={api.project} api={api.taskSession} detail={detail} busy={settingsBusy} reviewBusy={composerBusy || (review !== undefined && !matchingReview)} apply={creationApply} onFeedback={text => {pendingIntent.current = undefined; setMessage(text);}}/>
+        {canResumeConfirmed ? <p role="status">{t("taskSession.confirmedResume")}</p> : null}
+        <CreationWork continueBusy={canResumeConfirmed ? savingComposition || operation !== undefined : settingsBusy} onContinue={()=>{void continueCreation();}} continueDisabled={continueNeedsIntent && !canSubmit} onOpenTaskSession={onOpenTaskSession} workspace={api.project} api={api.taskSession} detail={detail} busy={settingsBusy} reviewBusy={composerBusy || (review !== undefined && !matchingReview)} apply={creationApply} onFeedback={text => {pendingIntent.current = undefined; setMessage(text);}}/>
       </div>
       {detail.plan === undefined || linkedPlanTurn !== undefined ? null : (
         <TaskSessionPlanReview
@@ -347,7 +422,7 @@ export function AgentTaskConversation({
         <div className="agent-composer__body">
           <TaskSettingsSummary detail={detail} projectApi={api.project}/>
           {detail.creation_intent_blocked === "reconciliation_required" ? <p className="quiet-text" role="status">{t("taskSession.intentReconciliationRequired")}</p> : detail.creation_intent_required ? <p className="quiet-text" role="status">{t("taskSession.intentRequired")}</p> : null}
-          {detail.creation?.recoverable_status.code === "model_result_unknown" ? <p className="quiet-text" role="status">{t("taskSession.modelUnknown")}</p> : null}
+          {detail.phase !== "running" && detail.phase !== "planning" && detail.creation?.recoverable_status.code === "model_result_unknown" ? <p className="quiet-text" role="status">{t(canRetryUnknownModel?"taskSession.modelUnknownRetry":"taskSession.modelUnknown")}</p> : null}
           {revisePlanAfterMessage ? <p role="status">{t("taskSession.planRevisionRequested")}</p> : null}
           <label className="field-label" htmlFor="task-session-message">
             <span>{t("taskSession.message.label")}</span>
@@ -380,7 +455,6 @@ export function AgentTaskConversation({
           <div className="agent-composer-toolbar">
             {detail.creation?<CreationIntentSettings projectApi={api.project} currentProject={detail.project_id} value={intent.value} disabled={settingsBusy} onChange={next=>{pendingIntent.current=undefined;pendingBudget.current=undefined;intent.update(next);}}/>:null}
             <TaskSourceControls api={api.taskResources} target={{kind:"task",task_session_id:detail.task_session_id}} selected={resolvedComposition?.source_selections??{knowledge:[],skills:[]}} disabled={settingsBusy} onChange={selected=>persistComposition(buildTaskComposition(selected,modelOverrides))} onValidityChange={setSelectedSkillsValid}/>
-            {showGeneratePlan?<button className="secondary-button" disabled={!canGeneratePlan} onClick={()=>{void generatePlan();}} type="button"><Play aria-hidden="true" size={15}/>{t("taskSession.action.generate")}</button>:null}
 
           </div>
           <button

@@ -18,6 +18,7 @@ const manifestSchema = z.object({
   images:z.array(z.object({file:resourceAttachmentRefSchema,record:artifactRecordSchema}).strict()).max(1).optional(),
   planes: z.array(z.object({ id: z.string().min(1).max(128), record: artifactRecordSchema, host_receipt_ref: resourceRefSchema, request_ref: resourceRefSchema }).strict()).max(2),
 }).strict();
+export {manifestSchema as styleSceneManifestSchema};
 export type StyleSceneIntent = z.infer<typeof intentSchema>;
 export interface AuthorizedStyleScene extends Omit<AuthorizedStylePlane, "role" | "timing"> { readonly timings: z.infer<typeof timingsSchema> }
 export interface StyleSceneRenderServiceOptions extends Omit<StylePlaneRenderServiceOptions, "authority"> {

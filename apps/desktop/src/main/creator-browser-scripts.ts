@@ -2,7 +2,7 @@ import { z } from "zod";
 /** Fixed trusted programs run only in a private isolated world; no model code. */
 export const creatorPageActionSchema=z.discriminatedUnion("type",[
  z.object({type:z.literal("check")}).strict(),
- z.object({type:z.literal("target"),element_id:z.string().regex(/^element_[1-9][0-9]{0,2}$/u)}).strict(),
+ z.object({type:z.literal("target"),element_id:z.string().regex(/^element_[1-9][0-9]{0,2}$/u),purpose:z.literal("download").optional()}).strict(),
  z.object({type:z.literal("click"),target:z.discriminatedUnion("kind",[z.object({kind:z.literal("element"),element_id:z.string().regex(/^element_[1-9][0-9]{0,2}$/u)}).strict(),z.object({kind:z.literal("point"),x:z.number().nonnegative().max(16384),y:z.number().nonnegative().max(16384)}).strict()])}).strict(),
  z.object({type:z.literal("fill"),element_id:z.string().regex(/^element_[1-9][0-9]{0,2}$/u),value:z.string().max(4096)}).strict(),
  z.object({type:z.literal("select"),element_id:z.string().regex(/^element_[1-9][0-9]{0,2}$/u),value:z.string().max(1024)}).strict(),
@@ -12,15 +12,23 @@ export type CreatorPageAction=z.infer<typeof creatorPageActionSchema>;
 const helpers=`
  const key="__onePixResearchObservation";
  const visible=e=>!!e&&e.isConnected&&!e.disabled&&e.getAttribute("aria-hidden")!=="true"&&e.getClientRects().length>0&&getComputedStyle(e).visibility!=="hidden"&&getComputedStyle(e).display!=="none";
- const name=e=>(e.innerText||e.getAttribute("aria-label")||e.getAttribute("placeholder")||"").slice(0,160);
+ const name=e=>(e.innerText||e.getAttribute("aria-label")||e.getAttribute("alt")||e.getAttribute("placeholder")||"").slice(0,160);
  const safeHref=value=>{try{const u=new URL(value,location.href);return u.protocol==="https:"&&!u.username&&!u.password&&!u.hash&&(!u.port||u.port==="443")&&u.toString()===value&&value.length<=2048&&!/(?:delete|remove|purchase|checkout|buy|pay|send|publish|post|upload|logout|signout|unsubscribe)/i.test(u.pathname+u.search);}catch{return false;}};
+ // Only the static WordPress uploads directory is exempt from the upload
+ // action term; loading an image never authorizes replaying action URLs.
+ const safeResourceHref=value=>{try{const u=new URL(value),path=decodeURIComponent(u.pathname),actionPath=path.startsWith("/wp-content/uploads/")?path.slice("/wp-content/uploads".length):path;return u.protocol==="https:"&&!u.username&&!u.password&&!u.hash&&(!u.port||u.port==="443")&&u.toString()===value&&value.length<=2048&&!/(?:delete|remove|purchase|checkout|buy|pay|send|publish|post|upload|logout|signout|unsubscribe)/i.test(actionPath+decodeURIComponent(u.search))&&![...u.searchParams.keys()].some(key=>/(?:token|secret|password|credential|signature|authorization|^(?:auth|key|api[_-]?key|session(?:id)?|sid|sig)$)/i.test(key));}catch{return false;}};
  const searchForm=e=>{const form=e.closest("form");return !!form&&(form.getAttribute("method")||"get").toLowerCase()==="get"&&safeHref(form.action||location.href)&&(form.getAttribute("role")==="search"||!!form.querySelector('input[type="search"],input[name="q"],input[name="query"],input[name="search"]'));};
  const describe=e=>{
   const tag=e.tagName.toLowerCase(),role=e.getAttribute("role"),type=(e.getAttribute("type")||"").toLowerCase();
   if(tag==="a"&&safeHref(e.href))return {role:"link",research_action:"navigate",href:e.href};
+  if(tag==="img"&&e.complete&&e.naturalWidth>0&&safeResourceHref(e.currentSrc))return {role:"link",research_action:"navigate",href:e.currentSrc};
   if(tag==="input"&&["search","text",""] .includes(type)&&searchForm(e)&&!/pass|email|user|card|token|address|phone/i.test(e.name||e.autocomplete||""))return {role:"search",research_action:"search"};
   if(tag==="select"&&searchForm(e))return {role:"select",research_action:"filter"};
   if(tag==="canvas")return {role:"canvas",research_action:"inspect_local"};
+  if(role==="tab"){
+   if(tag==="button"&&!e.form&&!e.closest("form")&&["true","false"].includes(e.getAttribute("aria-selected"))&&e.getAttribute("aria-controls")&&document.getElementById(e.getAttribute("aria-controls"))?.getAttribute("role")==="tabpanel")return {role:"button",research_action:"expand"};
+   return {role:"other",research_action:"human_only"};
+  }
   if(tag==="button"||role==="button"||tag==="input"&&type==="submit"){
    if(searchForm(e)&&(tag!=="button"||!type||type==="submit"))return {role:"button",research_action:"search"};
    if(e.hasAttribute("aria-expanded")&&e.getAttribute("aria-controls")&&document.getElementById(e.getAttribute("aria-controls"))&&!e.closest("form"))return {role:"button",research_action:"expand"};
@@ -38,7 +46,7 @@ export const CREATOR_OBSERVE_SCRIPT=`(()=>{
  addEventListener("resize",invalidate);addEventListener("scroll",invalidate,true);
  state.cleanup=()=>{removeEventListener("resize",invalidate);removeEventListener("scroll",invalidate,true);};
  const elements=[];
- for(const e of document.querySelectorAll('a[href],button,input,select,canvas,[role="button"]')){
+ for(const e of document.querySelectorAll('a[href],img,button,input,select,canvas,[role="button"],[role="tab"]')){
   if(!visible(e))continue;if(elements.length===256)break;
   const description=describe(e);const item={element_id:"element_"+(elements.length+1),name:name(e),...description};elements.push(item);state.elements.push({element:e,item});
  }
@@ -61,7 +69,11 @@ export function creatorActionScript(raw:CreatorPageAction):string{
   selected=state.elements.find(item=>item.element===hit)||state.elements.find(item=>item.element.contains(hit));
  }else if(action.type!=="scroll")selected=state.elements.find(item=>item.item.element_id===(action.element_id||action.target?.element_id));
  if(action.type!=="scroll"&&(!selected||!visible(selected.element)||JSON.stringify(describe(selected.element))!==JSON.stringify((({element_id,name,...rest})=>rest)(selected.item))))throw Error("research_stale_element");
- if(action.type==="target")return selected.item;
+ if(action.type==="target"){
+  if(selected.element.tagName.toLowerCase()==="img"&&action.purpose!=="download")throw Error("research_action_not_authorized");
+  return selected.item;
+ }
+ if(selected?.element.tagName.toLowerCase()==="img")return {status:"human_required"};
  if(action.type==="click"&&action.target.kind==="point"){
   if(action.target.x>=innerWidth||action.target.y>=innerHeight)throw Error("research_stale_viewport");
   if(selected.item.research_action==="human_only"&&!hitCanvas)return {status:"human_required"};

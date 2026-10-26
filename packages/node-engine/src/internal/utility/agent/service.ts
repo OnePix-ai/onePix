@@ -132,6 +132,8 @@ export interface AgentUtilityServiceDependencies {
 export interface AgentTaskSessionPlanningResult {
   readonly agent_session_id: string;
   readonly failure_code?: string;
+  readonly error?: import("@onepix/agent-contracts").AgentPublicErrorV1;
+  readonly original_generate?: import("@onepix/contracts").TaskSessionGenerateRequestV1;
   readonly pipeline_task_id?: TaskId;
   readonly plan?: NonNullable<AgentSessionViewV1["plan"]>;
   readonly status: AgentSessionV1["status"];
@@ -1381,6 +1383,12 @@ export function projectAgentSessionView(
   const execution = bundle === undefined
     ? undefined
     : parseAgentExecutionRequest(bundle.execution_request);
+  const capabilitySelections = execution === undefined ? undefined : [...new Map(
+    projectAgentExecutionCapabilities(execution).map(({purpose,selection}) => {
+      const value = {...selection,purpose};
+      return [canonicalJson(value),value] as const;
+    }),
+  ).values()];
   return agentSessionViewSchema.parse({
     agent_session_id: session.agent_session_id,
     created_at: session.created_at,
@@ -1404,9 +1412,7 @@ export function projectAgentSessionView(
             approval_points: bundle.plan.approval_points,
             budget: bundle.plan.budget,
             bundle_digest: bundle.bundle_digest,
-            capability_selections: projectAgentExecutionCapabilities(
-              execution!,
-            ).map(({ purpose, selection }) => ({ ...selection, purpose })),
+            capability_selections: capabilitySelections!,
             capability_requirements: bundle.plan.capability_requirements,
             citations: bundle.citations,
             context_digest: bundle.context_digest,
@@ -1447,6 +1453,10 @@ function taskSessionPlanningResult(
     ...(session.error === undefined
       ? {}
       : { failure_code: session.error.diagnostic?.reason ?? session.error.code }),
+    ...(projected.error === undefined ? {} : { error: projected.error }),
+    ...(session.planning_admission?.original_request.kind === "task_session_generate"
+      ? { original_generate: session.planning_admission.original_request.generate }
+      : {}),
     ...(session.pipeline_task_id === undefined
       ? {}
       : { pipeline_task_id: session.pipeline_task_id }),

@@ -1,5 +1,7 @@
 import {AssetProjectReads} from "./AssetProjectReads.js";
-import { DEFAULT_CREATION_ANALYSIS_LIMITS } from "@onepix/domain";
+import { DEFAULT_CREATION_ANALYSIS_LIMITS, isCreationResourceMaintenance } from "@onepix/domain";
+import {projectTaskConversation} from "./task-conversation-turns.js";
+import {automaticPlanningClaim} from "./automatic-plan-handoff.js";
 import { TaskCreationControls } from "./TaskCreationControls.js";
 import { taskResearchAuthorization } from "./task-research-authorization.js";
 import { useTaskConfiguration } from "../../settings/useTaskConfiguration.js";
@@ -7,7 +9,8 @@ import type { AgentModelOverrides } from "@onepix/agent-contracts";
 import type { TaskWorkspaceSelectionV1 } from "@onepix/contracts";
 import type { CreationResearchAuthorizationV1, CreationAuthorizationV1, TaskAgentCompositionV1, TaskSessionId, TaskSourceSelections } from "@onepix/domain";
 import { Play, Square } from "lucide-react";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
+import {hasTaskSessionPages, loadCompleteTaskSession} from "../../hooks/useTaskSession.js";
 
 import type { OnePixApi } from "../../../../preload/api.js";
 import { useAgentSession } from "../../hooks/useAgentSession.js";
@@ -70,6 +73,7 @@ export function NewAgentTaskComposer({
   const [creating, setCreating] = useState(false);
   const [pendingAttempt, setPendingAttempt] = useState<PendingAttempt>();
   const [activeAttempt, setActiveAttempt] = useState<ActiveAttempt>();
+  const activeAttemptToken = useRef<object | undefined>(undefined);
   const [modelOverrides, setModelOverrides] = useState<AgentModelOverrides>();
   const [sourceSelections, setSourceSelections] = useState<TaskSourceSelections>({knowledge:[],skills:[],...(initialStyleRef?{style:{schema_version:1,preset:initialStyleRef}}:{})});
   useEffect(() => { if (initialStyleRef) setSourceSelections(current => ({...current,style:{schema_version:1,preset:initialStyleRef}})); }, [initialStyleRef]);
@@ -142,39 +146,45 @@ export function NewAgentTaskComposer({
     setCreating(false);
     setPendingAttempt(undefined);
     if(recovered&&created.creation_readiness?.status!=="ready"){onCreated(created.task_session_id);return;}
+    const token = {};
+    activeAttemptToken.current = token;
+    const current = () => activeAttemptToken.current === token;
     setActiveAttempt({ revision: created.revision, taskSessionId: created.task_session_id });
     onCreated(created.task_session_id);
     try {
-      const sent = await api.taskSession.send({
+      const sentPage = await api.taskSession.send({
         expected_revision: created.revision,
         idempotency_key: attempt.sendIdempotencyKey,
         message: attempt.message,
         schema_version: 1,
         task_session_id: created.task_session_id,
       });
-      const lastResult = [...sent.conversation].reverse().find(event =>
-        event.payload.type === "assistant.reply" || event.payload.type === "assistant.failure" ||
-        event.payload.type === "creation.stage" && ["failed","unknown"].includes(event.payload.status) ||
-        event.payload.type === "system.notice" && event.payload.notice === "process_unavailable");
-      if (lastResult && lastResult.payload.type !== "assistant.reply") return;
-      if (attempt.creationAuthorization.execution_policy.mode === "plan_review") {
-        await api.taskSession.generate({
-          schema_version: 1,
-          task_session_id: sent.task_session_id,
-          expected_revision: sent.revision,
-          idempotency_key: newTaskSessionOperationId(),
-        });
+      if (!current()) return;
+      if (sentPage.task_session_id !== created.task_session_id) throw Error("task_session_refresh_identity_mismatch");
+      setActiveAttempt({revision: sentPage.revision, taskSessionId: sentPage.task_session_id});
+      const sent = hasTaskSessionPages(sentPage)
+        ? await loadCompleteTaskSession(api.taskSession, created.task_session_id, current) : sentPage;
+      if (!current()) return;
+      const afterSequence = created.conversation.reduce((sequence, event) => Math.max(sequence, event.sequence), -1);
+      const freshEvents = projectTaskConversation(sent.conversation).at(-1)?.items.filter(event => event.sequence > afterSequence) ?? [];
+      const reply = freshEvents.findLast(event => event.payload.type === "assistant.reply");
+      const readySequence = reply?.payload.type === "assistant.reply" && reply.payload.decision === "plan" ? reply.sequence : afterSequence;
+      if (freshEvents.some(({ payload, sequence }) => payload.type === "creation.stage" && ["unknown", "cancelled"].includes(payload.status) || sequence > readySequence && (payload.type === "assistant.failure" || payload.type === "creation.stage" && payload.status === "failed" || payload.type === "system.notice" && payload.notice === "process_unavailable"))) return;
+      if (attempt.creationAuthorization.execution_policy.mode === "plan_review" && !isCreationResourceMaintenance(attempt.message)) {
+        const claim = automaticPlanningClaim(api.taskSession, sent, { expectedTaskSessionId: created.task_session_id, afterSequence });
+        if (claim) await claim.start();
       }
       setMessage("");
     } catch {
       // The durable task route owns and renders the persisted per-turn failure.
     } finally {
-      setActiveAttempt(undefined);
+      if (current()) {activeAttemptToken.current = undefined; setActiveAttempt(undefined);}
     }
   };
 
   const cancel = async (): Promise<void> => {
     if (activeAttempt === undefined) return;
+    activeAttemptToken.current = undefined;
     try {
       await api.taskSession.cancel({
         expected_revision: activeAttempt.revision,

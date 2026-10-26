@@ -1,3 +1,4 @@
+import {beginCreationExecution} from "./execution-lifecycle.js";
 import { z } from "zod";
 import {creationProviderReservedCost} from "./allowance-ledger.js";
 import type { TaskSessionId } from "@onepix/domain";
@@ -152,7 +153,11 @@ async function assertBudget(state: CreationStateV2, grant: CreationOperationAuth
   }
   if (grant.max_calls !== null && calls > BigInt(grant.max_calls) || costPolicy?.kind !== "unknown_allowed" && cost > BigInt(costPolicy?.kind === "bounded" ? costPolicy.max_cost_microunits : grant.max_cost_microunits)) throw new CreationSessionError("BUDGET_EXCEEDED");
 }
+/** Finite original-host proof only; never supplied by a command/model argument. */
+interface CreationExecutionRootProof {previous_operation_id:string;admission_digest:string;grant_digest?:string;kind?:"explicit_failed_continue";}
+type CreationExecutionRootResolver=(state:Readonly<CreationStateV2>,input:Readonly<PrepareCreationOperationInput>)=>Promise<CreationExecutionRootProof|undefined>;
 export class CreationOperationService {
+  private readonly executionRoot:CreationExecutionRootResolver|undefined;
   private readonly admission: CreationCommitAdmission | undefined;
   private readonly store: CreationSessionStore;
   private readonly clock: {
@@ -163,6 +168,7 @@ export class CreationOperationService {
   private readonly verifyProviderPhase: ((state:CreationStateV2,operation:CreationOperationV1)=>Promise<import("./production-plan.js").ProductionPlan>)|undefined;
   constructor(dependencies: {
     admission?: CreationCommitAdmission | undefined;
+    executionRoot?:CreationExecutionRootResolver;
     store: CreationSessionStore;
     clock: {
       now(): Date;
@@ -171,6 +177,7 @@ export class CreationOperationService {
     authorization: CreationOperationAuthorizationPort;
     verifyProviderPhase?: (state:CreationStateV2,operation:CreationOperationV1)=>Promise<import("./production-plan.js").ProductionPlan>;
   }) {
+    this.executionRoot=dependencies.executionRoot;
     this.store = dependencies.store;
     this.admission = dependencies.admission;
     this.clock = dependencies.clock;
@@ -377,6 +384,26 @@ export class CreationOperationService {
       state.parent_allowance=grant.parent_allowance??{schema_version:1,owner_id:first.allowance_owner_digest??grant.allowance_owner_digest??state.session.task_session_id,version:0,max_calls:first.max_calls,max_cost_microunits:first.max_cost_microunits,...(first.cost_policy?{cost_policy:first.cost_policy}:{})};
     }
     await assertBudget(state, grant, input);
+    const root=await this.executionRoot?.(state,input);
+    if(root){
+      const previousId=state.production_phase?.proof.pipeline_operation_id??state.pipeline_stage_review?.operation_id,previous=state.operations.find(row=>row.id===previousId);
+      const continued=root.kind==="explicit_failed_continue";
+      const authorized=continued
+        ? previous?.status==="failed"&&previous.outcome?.status==="failed"&&previous.outcome.error?.retryable===false&&
+          grant.grant_digest===previous.authorization.grant_digest&&root.grant_digest===grant.grant_digest
+        : !!grant.grant_digest&&grant.grant_digest===root.grant_digest&&previous?.authorization.grant_digest!==root.grant_digest;
+      if(this.port.id!=="desktop_pipeline"||!["standard","asset-based","short-drama"].includes(input.capability)||
+         !input.command_input_digest||input.admission_digest!==root.admission_digest||!authorized||
+         previousId!==root.previous_operation_id||!previous||previous.provider_id!=="desktop_pipeline"||
+         !["succeeded","failed"].includes(previous.status)||previous.outcome?.status!==previous.status||previous.cancel_requested_at||
+         (state.production_phase?.proof.request_digest??state.pipeline_stage_review?.request_digest)!==previous.input_digest||
+         state.production_phase&&state.production_phase.proof.original_document_revision!==previous.document_revision||
+         state.operations.some(row=>row.provider_calls?.some(call=>call.status==="unknown"||call.status==="dispatched")||
+          !continued&&["standard","asset-based","short-drama"].includes(row.capability)&&row.authorization.grant_digest===root.grant_digest)) {
+        throw new CreationSessionError("AUTHORIZATION_DENIED");
+      }
+      beginCreationExecution(state,{document_revision:input.document_revision,pipeline_operation_id:input.operation_id});
+    }
     const now = this.clock.now().toISOString();
     const op: CreationOperationV1 = {
       id: input.operation_id,

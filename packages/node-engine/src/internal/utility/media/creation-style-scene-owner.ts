@@ -1,3 +1,4 @@
+import {creationVisibleTitle} from "@onepix/domain";
 import {resolveCaptionRecipeOverrides} from "@onepix/application";
 import { creationSceneBudget, creationSceneText } from "./creation-scene-policy.js";
 import type { PipelineRecipeOwner } from "../composition/pipeline-recipe-owner.js";
@@ -53,8 +54,7 @@ export class CreationStyleSceneOwner {
       await options.sources.restore(admission, publication, signal);
       sources.push({ original: pin.original, artifact: publication.artifact, evidence, publication, receipt: probe });
     }
-    const first = [...admission.document.timeline.clips].sort((a, b) => a.start_frame - b.start_frame)[0];
-    const titleShot = admission.document.brief.title ? first?.shot_id : undefined;
+    const titleShot = admission.document.shots.find(shot=>creationVisibleTitle(shot))?.id;
     for (const shot of admission.document.shots) {
       if (!shot.recipe) continue;
       if (!options.recipes) throw new Error("creation_original_recipe_service_missing");

@@ -75,25 +75,31 @@ export class TaskSessionApiError extends Error {
   }
 }
 
+// Electron drops custom Error properties across contextBridge promise rejections.
+// Keep the public retry contract as cloneable scalars, without private IPC details.
+function bridgeFailure(code: string, retryable: boolean): Readonly<Pick<TaskSessionApiError, "name" | "message" | "code" | "retryable">> {
+  return Object.freeze({ name: "TaskSessionApiError", message: "Task session request failed", code, retryable });
+}
+
 export function createTaskSessionApi(port: IpcRendererPort): TaskSessionApi {
   const invoke = async (
     channel: TaskSessionIpcChannel,
     request: unknown,
   ): Promise<unknown> => {
     const parsedRequest = ipcContract[channel].request.safeParse(request);
-    if (!parsedRequest.success) throw new TaskSessionApiError("invalid_request", false);
+    if (!parsedRequest.success) throw bridgeFailure("invalid_request", false);
     let reply: unknown;
     try {
       reply = await port.invoke(channel, parsedRequest.data);
     } catch {
-      throw new TaskSessionApiError("unavailable", true);
+      throw bridgeFailure("unavailable", true);
     }
     const parsedResponse = ipcContract[channel].response.safeParse(reply);
     if (!parsedResponse.success) {
-      throw new TaskSessionApiError("invalid_response", false);
+      throw bridgeFailure("invalid_response", false);
     }
     if (!parsedResponse.data.ok) {
-      throw new TaskSessionApiError(
+      throw bridgeFailure(
         parsedResponse.data.error.code,
         parsedResponse.data.error.retryable,
       );

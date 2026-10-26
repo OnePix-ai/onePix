@@ -1,8 +1,9 @@
-import {creationQualityFindingSchema,type ArtifactRef,type VideoCreationDocumentV2,type CreationQualityFindingV2,type CreationQualityTargetV2} from "@onepix/domain";
+import {creationVisibleTitle,creationQualityFindingSchema,type ArtifactRef,type VideoCreationDocumentV2,type CreationQualityFindingV2,type CreationQualityTargetV2} from "@onepix/domain";
 import {compositionEvidenceSchema,compositionSceneSchema,type CompositionEvidence,type CompositionScene} from "../contracts/composition.js";
 
-/** Facts from an authenticated composition publication. This does not authenticate receipts or call providers. */
-export function assessCompositionQuality(input:{document:VideoCreationDocumentV2;artifact:ArtifactRef;evidence:CompositionEvidence;scenes:readonly CompositionScene[]}):CreationQualityFindingV2[]{
+/** Facts from an authenticated composition publication. The host-only historical
+ * option must come from its verified original producing policy, never current defaults. */
+export function assessCompositionQuality(input:{document:VideoCreationDocumentV2;artifact:ArtifactRef;evidence:CompositionEvidence;scenes:readonly CompositionScene[]},options?:{readonly historicalTitleFallback?:true}):CreationQualityFindingV2[]{
  const {document,artifact}=input,evidence=compositionEvidenceSchema.parse(input.evidence),scenes=input.scenes.map(scene=>compositionSceneSchema.parse(scene));
  if(evidence.work.id!==document.id||evidence.work.revision!==document.revision||artifact.kind!=="video")throw Error("quality_composition_work_mismatch");
  const findings:CreationQualityFindingV2[]=[],spec=document.brief.output,whole={kind:"work" as const,id:document.id},clock={numerator:spec.fps.denominator,denominator:spec.fps.numerator};
@@ -26,11 +27,11 @@ export function assessCompositionQuality(input:{document:VideoCreationDocumentV2
    add({...fact(`decoded_interval_${index}`,"blank-frames","concern",`${interval.classification} decoded interval under decoded-luminance-v1. Intentional darkness or transitions can explain this observation.`,targets.length?targets:[whole]),interval:{time_base:decoded.time_base,start_pts:interval.start_pts,end_pts:interval.end_pts},coverage,uncertainty:"limited"});
   }
  }
- const first=document.timeline.clips[0]?.shot_id;
+ const first=options?.historicalTitleFallback?document.timeline.clips[0]?.shot_id:undefined;
  for(const shot of document.shots){
   const clip=document.timeline.clips.find(value=>value.shot_id===shot.id),scene=scenes.find(value=>value.shot_id===shot.id);
   for(const role of ["title","caption"] as const){
-   const content=role==="title"?(shot.recipe?.title??(first===shot.id?document.brief.title:"")):(shot.caption??"");if(!content)continue;
+   const content=role==="title"?(options?.historicalTitleFallback?(shot.recipe?.title??(first===shot.id?document.brief.title:"")):creationVisibleTitle(shot)):(shot.caption??"");if(!content)continue;
    const cue=`${role}:${shot.id}`,target={kind:"cue" as const,id:cue},timing=role==="caption"?(shot.caption_timing??{start_frame:0,duration_frames:shot.duration_frames}):{start_frame:0,duration_frames:shot.duration_frames};
    const planes=scene?.layers.filter(layer=>layer.kind==="raster"&&layer.text?.measurement.role===role)??[];
    const plane=planes[0],text=plane?.kind==="raster"?plane.text:undefined;

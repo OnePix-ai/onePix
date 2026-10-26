@@ -35,7 +35,17 @@ export function deriveProductionDocument(before:VideoCreationDocumentV2,raw:Vide
   bindings.push(binding);
  }
  const result=videoCreationDocumentSchema.parse({...generated,...(before.continuity?{continuity:before.continuity}:{}),resource_bindings:bindings,id:before.id,revision:before.revision+1,artifacts:[...before.artifacts,...additions],
-  shots:generated.shots.map(shot=>{const previous=before.shots.find(value=>value.id===shot.id),candidates=[...(previous?.candidates??[]),...shot.candidates.map(map)];return {...shot,...(previous?.continuity?{continuity:previous.continuity}:{}),...(previous&&(previous.locked.caption||previous.caption!==undefined)?{caption:previous.caption}:{}),...(previous&&(previous.locked.caption||previous.caption_timing&&!automaticCaptionTiming.includes(shot.id))?{caption_timing:previous.caption_timing}:{}),...(previous?.recipe?{recipe:previous.recipe}:{}),locked:previous?.locked??shot.locked,candidates:candidates.filter((ref,index)=>candidates.findIndex(value=>key(value)===key(ref))===index),selected_visual:shot.selected_visual?map(shot.selected_visual):null};}),
+  shots:generated.shots.map(shot=>{
+   const previous=before.shots.find(value=>value.id===shot.id),candidates=[...(previous?.candidates??[]),...shot.candidates.map(map)];
+   const selected=generated.artifacts.find(artifact=>shot.selected_visual&&key(artifact)===key(shot.selected_visual));
+   const placeholder=selected&&"placeholder" in selected&&selected.placeholder?.kind==="storyboard";
+   const derived={...shot,...(!placeholder&&previous?.visual_requirement?{visual_requirement:previous.visual_requirement}:{}),...(previous?.continuity?{continuity:previous.continuity}:{}),...(previous&&(previous.locked.caption||previous.caption!==undefined)?{caption:previous.caption}:{}),...(previous&&(previous.locked.caption||previous.caption_timing&&!automaticCaptionTiming.includes(shot.id))?{caption_timing:previous.caption_timing}:{}),...(previous?.recipe?{recipe:previous.recipe}:{}),locked:previous?.locked??shot.locked,candidates:candidates.filter((ref,index)=>candidates.findIndex(value=>key(value)===key(ref))===index),selected_visual:shot.selected_visual?map(shot.selected_visual):null};
+   // A locked absence must remove the generated field, not retain undefined in
+   // the JSON document that will be sealed by the production owner store.
+   if(derived.caption===undefined)delete derived.caption;
+   if(derived.caption_timing===undefined)delete derived.caption_timing;
+   return derived;
+  }),
   timeline:{...generated.timeline,clips:generated.timeline.clips.map(clip=>({...clip,artifact:map(clip.artifact)}))},
   audio_tracks:finalNarration?mergeFinalNarration(before.audio_tracks,audio,finalNarration,namespace):[...before.audio_tracks.map(track=>audio.find(value=>value.id===track.id)??track),...audio.filter(track=>!before.audio_tracks.some(value=>value.id===track.id))],
  });

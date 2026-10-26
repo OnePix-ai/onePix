@@ -81,9 +81,9 @@ function renderRoute(
     return current;
   });
   const creationNewIntent = vi.fn<OnePixApi["taskSession"]["creationNewIntent"]>(async () => ({...current, revision:current.revision+1}));
-  const generate = vi.fn(async () => current);
+  const generate = vi.fn<OnePixApi["taskSession"]["generate"]>(async () => current);
   const reject = vi.fn(async () => { current={...current,phase:"conversing",revision:current.revision+1};return current; });
-  const cancel = vi.fn(async () => ({ ...current, last_outcome: "cancelled" as const }));
+  const cancel = vi.fn<OnePixApi["taskSession"]["cancel"]>(async () => ({ ...current, last_outcome: "cancelled" as const }));
   const api = {
     agent: availableAgentApi(),
 
@@ -1063,6 +1063,18 @@ describe("TaskSessionRoute", () => {
     await waitFor(() => expect(cancel).toHaveBeenCalledTimes(1));
   });
 
+  it("restores cancellation for a background creation continuation before plan approval", async () => {
+    const current = roughCutWaiting();
+    current.phase = "running";
+    current.runs = [];
+    current.creation = {...current.creation!,phase:"working",current_mode:"plan_review",recoverable_status:{code:"awaiting_plan_approval",label:"Plan approval required"}};
+    delete current.creation.pending_review;
+    const {cancel} = renderRoute(vi.fn(),current);
+    await userEvent.click(await screen.findByRole("button",{name:"取消任务"}));
+    await waitFor(()=>expect(cancel).toHaveBeenCalledOnce());
+    expect(cancel.mock.calls[0]?.[0]).toMatchObject({task_session_id:ID,expected_revision:current.revision});
+  });
+
   it("restores every persisted conversation page", async () => {
     const events = Array.from({ length: 101 }, (_, sequence) => ({
       event_id: `task_session_event_${sequence.toString(36).padStart(26, "0")}`,
@@ -1226,4 +1238,49 @@ it("offers read-only recovery after a saved send cannot refresh its paged state"
  await userEvent.click(retry);
  await waitFor(() => expect(screen.queryByRole("button", { name: "重新读取状态" })).toBeNull());
  expect(send).toHaveBeenCalledTimes(1);
+});
+
+it.each(["ready","failed","unknown"] as const)("uses the completed saved conversation pages for a %s planning handoff",async outcome=>{
+ const initial=detail();initial.agent_composition={schema_version:3,source_selections:{knowledge:[],skills:[]}};
+ initial.creation={schema_version:2,task_session_id:ID,creation_id:"work_paged",aggregate_revision:1,document_revision:0,current_stage:"brief",current_mode:"plan_review",phase:"working",recoverable_status:{code:"awaiting_plan_approval",label:"Plan approval required"},artifact_previews:{items:[],offset:0,total_count:0},confirmations:{items:[],offset:0,total_count:0}};
+ const h=renderRoute(vi.fn(),initial);const input=await screen.findByRole("textbox",{name:"对话消息"});await waitFor(()=>expect(input.hasAttribute("disabled")).toBe(false));
+ const user=initial.conversation[0]!,reply=initial.conversation[2]!;
+ const latest={...initial,revision:2,creation:{...initial.creation,aggregate_revision:2},conversation:[...initial.conversation,...Array.from({length:57},(_,index)=>({...user,event_id:`task_session_event_${(index+3).toString(36).padStart(26,"0")}`,sequence:index+3,payload:{type:"creation.stage" as const,label:"Research progress",status:"completed" as const,review:false}})),{...user,event_id:`task_session_event_${"g".repeat(26)}`,sequence:60,payload:{type:"user.message" as const,message:"继续制作"}},{...reply,event_id:`task_session_event_${"h".repeat(26)}`,sequence:61,payload:{type:"assistant.reply" as const,decision:"plan" as const,message:"已完成新的创作要求",rolling_summary:"Ready",rolling_summary_revision:2}}]};
+ if(outcome!=="ready")latest.conversation.push({...user,event_id:`task_session_event_${"i".repeat(26)}`,sequence:62,payload:{type:"creation.stage",label:"Later operation",status:outcome,review:false}});
+ const first={...latest,conversation:latest.conversation.slice(0,50),conversation_next_cursor:49};
+ h.send.mockResolvedValueOnce(first);h.generate.mockResolvedValueOnce(latest);
+ vi.mocked(h.api.taskSession.get).mockImplementation(async request=>request.conversation_after_sequence===undefined?first:{...latest,conversation:latest.conversation.slice(50)});
+ await userEvent.type(input,"继续制作");await userEvent.click(screen.getByRole("button",{name:"开始"}));
+ await screen.findByText("已完成新的创作要求");
+ if(outcome==="ready"){await waitFor(()=>expect(h.generate).toHaveBeenCalledOnce());expect(h.generate).toHaveBeenCalledWith(expect.objectContaining({task_session_id:ID,expected_revision:2}));}
+ else{await waitFor(()=>expect(screen.queryByRole("button",{name:"取消任务"})).toBeNull());expect(h.generate).not.toHaveBeenCalled();}
+ expect(h.send).toHaveBeenCalledOnce();
+});
+
+it("keeps a planning retry error visible beside historical conversation failures and retries its exact request",async()=>{
+ const current=detail();current.agent_composition={schema_version:3,source_selections:{knowledge:[],skills:[]}};current.agent_attempt_ids=[`agt_${"c".repeat(32)}`];
+ current.planning_failure={schema_version:1,agent_session_id:current.agent_attempt_ids[0]!,original_request:{schema_version:1,task_session_id:ID,expected_revision:0,idempotency_key:`task_session_operation_${"d".repeat(26)}`},error:{code:"internal_error",retryable:true,diagnostic:{schema_version:1,stage:"context_assembly",reason:"unexpected_internal_failure"}}};
+ current.conversation.push({...current.conversation[0]!,event_id:`task_session_event_${"f".repeat(26)}`,sequence:3,payload:{type:"assistant.failure",code:"WORKFLOW_FAILED",stage:"conversation",retryable:true}});
+ const h=renderRoute(vi.fn(),current);h.generate.mockRejectedValueOnce({code:"internal_error",retryable:true});
+ const retry=await screen.findByRole("button",{name:"重新规划"});await waitFor(()=>expect((retry as HTMLButtonElement).disabled).toBe(false));await userEvent.click(retry);
+ await waitFor(()=>expect(h.generate).toHaveBeenCalledOnce());await waitFor(()=>expect(screen.getAllByRole("alert").some(alert=>alert.textContent?.includes("internal_error"))).toBe(true));
+ await userEvent.click(await screen.findByRole("button",{name:"重试原操作"}));await waitFor(()=>expect(h.generate).toHaveBeenCalledTimes(2));
+ expect(h.generate.mock.calls[1]![0]).toEqual(h.generate.mock.calls[0]![0]);expect((h.generate.mock.calls[0]![0] as {idempotency_key:string}).idempotency_key).not.toBe(current.planning_failure.original_request.idempotency_key);
+ expect(h.send).not.toHaveBeenCalled();expect(h.creationNewIntent).not.toHaveBeenCalled();
+});
+
+
+it("recovers an orphaned original planning operation with its saved request instead of creating a new claim",async()=>{
+ const current=detail(4);current.phase="planning";current.planning_status="recovery_required";
+ current.planning_request={schema_version:1,task_session_id:ID,expected_revision:2,idempotency_key:`task_session_operation_${"p".repeat(26)}`};
+ const h=renderRoute(vi.fn(),current);h.generate.mockRejectedValueOnce({code:"internal_error",retryable:true});
+ const recover=await screen.findByRole("button",{name:"恢复原规划"});expect((recover as HTMLButtonElement).disabled).toBe(false);expect(screen.queryByRole("button",{name:"取消任务"})).toBeNull();
+ await userEvent.click(recover);await waitFor(()=>expect(h.generate).toHaveBeenCalledOnce());expect(h.generate).toHaveBeenLastCalledWith(current.planning_request);
+ await userEvent.click(await screen.findByRole("button",{name:"重试原操作"}));await waitFor(()=>expect(h.generate).toHaveBeenCalledTimes(2));expect(h.generate.mock.calls[1]![0]).toEqual(current.planning_request);
+ expect(h.send).not.toHaveBeenCalled();expect(h.creationNewIntent).not.toHaveBeenCalled();
+});
+
+it("keeps a genuinely owned planning operation cancellable without offering recovery",async()=>{
+ const current=detail(4);current.phase="planning";current.planning_status="running";current.planning_request={schema_version:1,task_session_id:ID,expected_revision:2,idempotency_key:`task_session_operation_${"p".repeat(26)}`};
+ const h=renderRoute(vi.fn(),current);await screen.findByRole("button",{name:"取消任务"});expect(screen.queryByRole("button",{name:"恢复原规划"})).toBeNull();expect(h.generate).not.toHaveBeenCalled();
 });

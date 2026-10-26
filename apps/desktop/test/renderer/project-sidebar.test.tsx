@@ -559,3 +559,53 @@ describe("ProjectSidebar", () => {
     expect(screen.queryByText("失联目录")).toBeNull();
   });
 });
+
+function liveTaskPage(title:string){return {schema_version:1 as const,items:[taskSessionSummaryViewSchema.parse({schema_version:1,task_session_id:`task_session_${"e".repeat(26)}`,kind:"agent",phase:"running",revision:1,created_at:"2026-08-14T02:00:00.000Z",updated_at:"2026-08-14T02:00:00.000Z",display_title:title,output_policy:"global",run_count:0})]};}
+it("coalesces frequent group refreshes into one in-flight list and one trailing read without starving snapshots",async()=>{
+ const {api}=harness({projects:[]}),current=deferred<ReturnType<typeof liveTaskPage>>(),trailing=deferred<ReturnType<typeof liveTaskPage>>();
+ vi.mocked(api.taskSession.list).mockResolvedValueOnce(liveTaskPage("初始任务")).mockReturnValueOnce(current.promise).mockReturnValueOnce(trailing.promise);
+ const mounted=renderSidebar(api,{historyRefreshRevision:0});await screen.findByText("初始任务");
+ mounted.rerenderSidebar({historyRefreshRevision:1});await waitFor(()=>expect(api.taskSession.list).toHaveBeenCalledTimes(2));
+ mounted.rerenderSidebar({historyRefreshRevision:2});mounted.rerenderSidebar({historyRefreshRevision:3});
+ expect(api.taskSession.list).toHaveBeenCalledTimes(2);
+ await act(async()=>current.resolve(liveTaskPage("已读取的中间快照")));
+ await screen.findByText("已读取的中间快照");expect(api.taskSession.list).toHaveBeenCalledTimes(3);
+ await act(async()=>trailing.resolve(liveTaskPage("最新任务")));await screen.findByText("最新任务");expect(api.taskSession.list).toHaveBeenCalledTimes(3);
+});
+it.each(["conflict","unavailable"] as const)("keeps existing group tasks visible after finite retryable %s and uses the existing explicit retry",async code=>{
+ const {api}=harness({projects:[]});vi.mocked(api.taskSession.list).mockResolvedValueOnce(liveTaskPage("保留的任务")).mockRejectedValueOnce({code,retryable:true}).mockResolvedValueOnce(liveTaskPage("刷新后的任务"));
+ const mounted=renderSidebar(api,{historyRefreshRevision:0});await screen.findByText("保留的任务");mounted.rerenderSidebar({historyRefreshRevision:1});await screen.findByRole("alert");
+ expect(screen.getByText("保留的任务")).toBeDefined();expect(api.taskSession.list).toHaveBeenCalledTimes(2);
+ await userEvent.setup().click(screen.getByRole("button",{name:"重试"}));await screen.findByText("刷新后的任务");expect(screen.queryByRole("alert")).toBeNull();expect(api.taskSession.list).toHaveBeenCalledTimes(3);
+});
+it.each([{code:"denied",retryable:false},{code:"untrusted_sender",retryable:false},{code:"internal_error",retryable:true},{code:"conflict",retryable:false}])("keeps permanent or unclassified refresh errors visible and clears stale task access: $code/$retryable",async error=>{
+ const {api}=harness({projects:[]});vi.mocked(api.taskSession.list).mockResolvedValueOnce(liveTaskPage("先前的任务")).mockRejectedValueOnce(error);
+ const mounted=renderSidebar(api,{historyRefreshRevision:0});await screen.findByText("先前的任务");mounted.rerenderSidebar({historyRefreshRevision:1});await screen.findByRole("alert");expect(screen.queryByText("先前的任务")).toBeNull();
+});
+it("discards an old API scope response and its queued refresh after replacing the task source",async()=>{
+ const first=harness({projects:[]}),second=harness({projects:[]}),old=deferred<ReturnType<typeof liveTaskPage>>(),fresh=deferred<ReturnType<typeof liveTaskPage>>();
+ vi.mocked(first.api.taskSession.list).mockReturnValueOnce(old.promise);vi.mocked(second.api.taskSession.list).mockReturnValueOnce(fresh.promise);
+ const mounted=renderSidebar(first.api,{historyRefreshRevision:0});await waitFor(()=>expect(first.api.taskSession.list).toHaveBeenCalledOnce());mounted.rerenderSidebar({historyRefreshRevision:1});
+ mounted.rerenderSidebar({api:second.api});await waitFor(()=>expect(second.api.taskSession.list).toHaveBeenCalledOnce());
+ await act(async()=>old.resolve(liveTaskPage("外来旧来源任务")));expect(screen.queryByText("外来旧来源任务")).toBeNull();expect(first.api.taskSession.list).toHaveBeenCalledOnce();
+ await act(async()=>fresh.resolve(liveTaskPage("当前来源任务")));await screen.findByText("当前来源任务");
+});
+it("does not start a queued list refresh after its group unmounts",async()=>{
+ const {api}=harness({projects:[]}),pending=deferred<ReturnType<typeof liveTaskPage>>();vi.mocked(api.taskSession.list).mockReturnValueOnce(pending.promise);
+ const mounted=renderSidebar(api,{historyRefreshRevision:0});await waitFor(()=>expect(api.taskSession.list).toHaveBeenCalledOnce());mounted.rerenderSidebar({historyRefreshRevision:1});
+ await userEvent.setup().click(screen.getByRole("button",{name:"收起其他"}));await act(async()=>pending.resolve(liveTaskPage("卸载后的任务")));
+ expect(screen.queryByText("卸载后的任务")).toBeNull();expect(api.taskSession.list).toHaveBeenCalledOnce();
+});
+it.each(["success","failure"] as const)("never restores a deleted row from a pending %s snapshot and still performs one trailing read",async outcome=>{
+ const {api}=harness({projects:[]}),pending=Promise.withResolvers<ReturnType<typeof liveTaskPage>>(),trailing=deferred<ReturnType<typeof liveTaskPage>>();
+ const before=liveTaskPage("待删除任务");before.items[0]!.phase="idle";
+ vi.mocked(api.taskSession.list).mockResolvedValueOnce(before).mockReturnValueOnce(pending.promise).mockReturnValueOnce(trailing.promise);
+ api.taskSession.delete=vi.fn<OnePixApi["taskSession"]["delete"]>(async request=>({removed:true as const,task_session_id:request.task_session_id}));
+ const mounted=renderSidebar(api,{historyRefreshRevision:0});await screen.findByText("待删除任务");mounted.rerenderSidebar({historyRefreshRevision:1});await waitFor(()=>expect(api.taskSession.list).toHaveBeenCalledTimes(2));
+ const user=userEvent.setup();await user.click(screen.getByRole("button",{name:"待删除任务更多操作"}));await user.click(screen.getByRole("menuitem",{name:"删除任务"}));
+ await user.click(within(screen.getByRole("dialog")).getByRole("button",{name:"删除任务"}));await waitFor(()=>expect(screen.queryByText("待删除任务")).toBeNull());
+ if(outcome==="success")await act(async()=>pending.resolve(before));
+ else await act(async()=>pending.reject({code:"unavailable",retryable:true}));
+ expect(screen.queryByText("待删除任务")).toBeNull();expect(api.taskSession.list).toHaveBeenCalledTimes(3);
+ await act(async()=>trailing.resolve({schema_version:1,items:[]}));expect(screen.queryByText("待删除任务")).toBeNull();
+});

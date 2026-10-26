@@ -472,12 +472,40 @@ export function isSecretBearingKey(key: string): boolean {
   );
 }
 
+/** Long DNS labels can resemble compact tokens; only hostname spans get that exception. */
+function hasCompactJwt(value: string): boolean {
+  if (!compactJwtPattern.test(value)) return false;
+  const hostnames: { start: number; end: number }[] = [];
+  for (const match of value.matchAll(/https?:\/\/([^/?#\s<>"'`]+)/giu)) {
+    try {
+      const url = new URL(match[0]), authority = match[1]!;
+      if (url.username || url.password || url.hostname.length > 253 ||
+          url.hostname.replace(/\.$/u, "").split(".").some(label => label.length === 0 || label.length > 63) ||
+          authority.slice(0, url.hostname.length).toLowerCase() !== url.hostname.toLowerCase() ||
+          !/^(?::[0-9]+)?$/u.test(authority.slice(url.hostname.length))) continue;
+      const start = match.index + match[0].length - authority.length;
+      hostnames.push({ start, end: start + url.hostname.length });
+    } catch { /* Unrecognized URL text retains the conservative token check. */ }
+  }
+  // Overlapping triples retain tokens after a long hostname prefix.
+  for (const match of value.matchAll(new RegExp(`(?=(${compactJwtPattern.source}))`, "gu"))) {
+    const token = match[1]!;
+    if (!hostnames.some(host => match.index >= host.start && match.index + token.length <= host.end)) return true;
+    // Real JWT headers are JSON objects, including when a token is placed in a hostname.
+    try {
+      const header = JSON.parse(atob(token.split(".")[0]!.replaceAll("-", "+").replaceAll("_", "/"))) as unknown;
+      if (header !== null && typeof header === "object" && !Array.isArray(header)) return true;
+    } catch { /* Ordinary DNS labels are not encoded JSON token headers. */ }
+  }
+  return false;
+}
+
 export function isSecretBearingString(value: string): boolean {
   return (
     authorizationValuePattern.test(value) ||
     standaloneCredentialPattern.test(value) ||
     credentialAssignmentPattern.test(value) ||
-    compactJwtPattern.test(value) ||
+    hasCompactJwt(value) ||
     providerCredentialPattern.test(value) ||
     uriUserinfoCredentialPattern.test(value) ||
     secretQueryParameterPattern.test(value) ||

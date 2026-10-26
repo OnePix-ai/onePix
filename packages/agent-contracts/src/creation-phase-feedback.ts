@@ -17,7 +17,7 @@ export const phaseFeedbackPayloadSchemas=[
  z.object({type:z.literal("phase.feedback.observation"),...request,operation_id:id,status:z.enum(["succeeded","failed","unknown"]),receipt_revision:integer.optional(),message:text.optional()}).strict().refine(value=>value.status!=="succeeded"||value.receipt_revision!==undefined,"phase_feedback_receipt_required"),
  z.object({type:z.literal("phase.feedback.response"),...request,decision_event_id:id,text,verified_previews:z.array(artifactRefSchema).max(32)}).strict(),
  z.object({type:z.literal("phase.feedback.unknown"),...request,message:text}).strict(),
- z.object({type:z.literal("phase.feedback.failure"),...request,message:text}).strict(),
+ z.object({type:z.literal("phase.feedback.failure"),...request,decision_event_id:id.optional(),message:text}).strict(),
 ] as const;
 export const phaseFeedbackSlotSchema=z.object({
  request_event_id:id,binding:phaseFeedbackBindingSchema,status:z.enum(["unknown","decided","applying","applied","failed"]),
@@ -25,7 +25,7 @@ export const phaseFeedbackSlotSchema=z.object({
  application:z.object({operation_id:id,event_id:id,receipt_revision:integer.optional()}).strict().optional(),
  result_document_revision:integer.optional(),
 }).strict().superRefine((value,ctx)=>{
- if(value.status!=="unknown"&&!value.decision||value.application&&!value.decision||["applying","applied","failed"].includes(value.status)&&!value.application||value.status==="applied"&&(value.application?.receipt_revision===undefined||value.result_document_revision===undefined))ctx.addIssue({code:"custom",message:"phase_feedback_slot_invalid"});
+ if(value.status!=="unknown"&&!value.decision||value.application&&!value.decision||["applying","applied"].includes(value.status)&&!value.application||value.status==="failed"&&!value.application&&value.result_document_revision!==value.binding.work.revision||value.status==="applied"&&(value.application?.receipt_revision===undefined||value.result_document_revision===undefined))ctx.addIssue({code:"custom",message:"phase_feedback_slot_invalid"});
 });
 export type PhaseFeedbackBinding=z.infer<typeof phaseFeedbackBindingSchema>;
 export type PhaseFeedbackDecision=z.infer<typeof phaseFeedbackDecisionSchema>;

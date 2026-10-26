@@ -25,6 +25,7 @@ function providerFixture(planning: string | undefined = "model-b") {
       catalog: value.profiles.flatMap(profile => profile.models.map(model => ({ alias: profile.alias, profile_id: profile.profile_id, model: state.noText ? { ...model, capabilities: ["image"] } : model }))),
       release: () => { state.releases++; }, retain: unused,
       resolveText: selection => { state.resolved.push(selection); if (state.resolveFailure) throw Error("Port unavailable"); return { generate: async () => { state.generates++; return { response_format: "text", response: "Controlled transport response", adapter: { id: "openai-compatible", version: "1.0.0" }, diagnostics: [] }; } }; },
+      speechConfiguration: selection => value.profiles.some(profile=>profile.profile_id===selection.profile_id&&profile.provider_id===selection.provider_id&&profile.models.some(model=>model.model_id===selection.model_id&&model.capabilities.includes("speech")))?{voice_ids:["zh-CN-YunjianNeural"],custom_voice_id_allowed:false,speed:{min:0.5,max:2},reference_audio:false}:undefined,
       resolveTranscription: unused, resolveVision: unused, resolveImage: unused, videoInputRoles: unused, resolveVideo: unused, resolveSpeech: unused, resolveWorkflow: unused,
     };
     leases.push(result); return result;
@@ -44,7 +45,7 @@ function providerFixture(planning: string | undefined = "model-b") {
 export function creationModelFixture(decisions:CreationDecisionPort,onRelease:()=>void=()=>{}) {
  const f=providerFixture();
  const wrap=(lease:CreationModelLease):CreationModelLease=>({...lease,decisions,release(){lease.release();onRelease();}});
- return {state:f.state,changeModel(){f.state.current=snapshot("model-a",2);},runtime:{
+ return {state:f.state,configureSpeech(){const {snapshot_id:_snapshot,...body}=f.state.current;f.state.current=createProviderConfigSnapshot({...body,profiles:body.profiles.map(profile=>({...profile,models:profile.models.map(model=>({...model,capabilities:[...new Set([...model.capabilities,"speech" as const])]}))}))});},changeModel(){f.state.current=snapshot("model-a",2);},runtime:{
   async beginCreation(...args:Parameters<typeof f.factory.beginCreation>){const lease=await f.factory.beginCreation(...args);return lease?wrap(lease):undefined;},
   restoreSkillEvaluation: f.factory.restoreSkillEvaluation,
   async restoreCreation(...args:Parameters<typeof f.factory.restoreCreation>){return wrap(await f.factory.restoreCreation(...args));}

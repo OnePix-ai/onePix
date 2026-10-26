@@ -25,6 +25,7 @@ import { z } from "zod";
 import { createAgentCreationReviewedDataset } from "../../../../packages/agent-planning/test/fixtures/agent-creation-cases.js";
 import {
   desktopAgentPlanningExecutionSchemas,
+  desktopAgentPlanningCompactExecutionSchemas,
   validateDesktopAgentPlanningExecutionRequest,
 } from "../../src/utility/agent/planning-schemas.js";
 import {
@@ -337,4 +338,20 @@ describe("Desktop Agent planning production bridge", () => {
       },
     });
   });
+});
+
+
+test("admits the compact formal schema through the real Runner at the same pinned budget and original Zod validator",async()=>{
+ const dataset=await createAgentCreationReviewedDataset(),reviewed=dataset.valid_cases.find(row=>row.id==="standard-valid")!;
+ const input={mode:"fixed",schema_version:2,text:"A rabbit crosses a sunny meadow.",text_selection:EXECUTION_SELECTION,visual:EXECUTION_SELECTION,speech:null,authoring:{schema_version:1,narration:false,visual_kind:"video"}};
+ const candidate={...reviewed.candidate,execution_request:{kind:"standard",input}};
+ const calls:TextGenerationRequest[]=[];const port:TextGenerationPort={async generate(request){calls.push(request);return {adapter:{id:"fixture-text",version:"1.0.0"},diagnostics:[],response:strictJsonRecordSchema.parse(calls.length===1?{...candidate,execution_request:{kind:"standard",input:{...input,mode:"direct"}}}:candidate),response_format:"json"};}};
+ const provider=createOnePixAgentsModelProvider({max_output_tokens:32768,context_window_tokens:49152,model_id:EXECUTION_SELECTION.model_id,profile_id:EXECUTION_SELECTION.profile_id,provider_id:EXECUTION_SELECTION.provider_id,text_generation:port});
+ const measurements:{full:{fits:boolean;input_bytes:number};compact?:{fits:boolean;input_bytes:number}}[]=[];
+ const adapter=new OpenAiAgentsPlanningAdapter({execution_request_schemas:desktopAgentPlanningExecutionSchemas,compact_execution_request_schemas:desktopAgentPlanningCompactExecutionSchemas,model_id:EXECUTION_SELECTION.model_id,model_provider:provider,prompt_version:"1.0.0",validate_execution_request:validateDesktopAgentPlanningExecutionRequest,recordContextMetrics:record=>measurements.push(record)});
+ expect(await adapter.plan(reviewed.request,reviewed.context,{signal:new AbortController().signal})).toMatchObject({status:"candidate",candidate});
+ expect(calls).toHaveLength(2);expect(calls.every(call=>call.max_output_tokens===12288)).toBe(true);expect(measurements).toHaveLength(2);
+ expect(measurements.every(row=>!row.full.fits&&row.compact?.fits&&row.full.input_bytes-row.compact.input_bytes>20000)).toBe(true);
+ expect(calls[1]!.prompt).toContain('"path":["execution_request","input","mode"]');expect(calls[1]!.prompt).toContain('[VALIDATION_ISSUES]');
+ expect(validateDesktopAgentPlanningExecutionRequest("standard",{...input,mode:"direct"})).toBe(false);expect(validateDesktopAgentPlanningExecutionRequest("standard",input)).toBe(true);
 });

@@ -116,7 +116,7 @@ export function parseTokenPlanChatResponse(
             (typeof choice.message.refusal === "string" && choice.message.refusal.length > 0)) {
           throw invalidResponse("provider_output_rejected");
         }
-        if (choice.finish_reason === "length" && typeof choice.message.content === "string") {
+        if (choice.finish_reason === "length") {
           throw invalidResponse("provider_output_incomplete");
         }
       }

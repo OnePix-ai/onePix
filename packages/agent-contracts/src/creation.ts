@@ -1,7 +1,7 @@
 import { creationContextCheckpointSchema } from "./creation-context.js";
 import { creationOutputFeedbackSchema } from "./creation-output-feedback.js";
 import { providerSnapshotIdSchema } from "@onepix/model-ports/provider-snapshot-id";
-import { agentCapabilityCatalogSchema, agentExecutionModelSelectionsSchema } from "./session.js";
+import { agentCapabilityCatalogSchema, agentResolvedModelPolicySchema, agentExecutionModelSelectionsSchema } from "./session.js";
 import { creationResourceContextIssuesSchema } from "./creation-port.js";
 import {
   templateBundleRefSchema,
@@ -118,6 +118,8 @@ export const creationExecutionInputsSchema = z.object({
   provider_snapshot:z.object({id:providerSnapshotIdSchema,digest:z.string().regex(/^[a-f0-9]{64}$/u)}).strict(),
   capability_catalog:agentCapabilityCatalogSchema,
   capability_defaults:agentExecutionModelSelectionsSchema,
+  resolved_model_policy:agentResolvedModelPolicySchema.optional(),
+  approved_execution_request:z.object({agent_session_id:z.string().regex(/^agt_[a-f0-9]{32}$/u),plan_id:z.string().regex(/^pln_[a-f0-9]{32}$/u),plan_revision:z.number().int().nonnegative(),bundle_digest:z.string().regex(/^[a-f0-9]{64}$/u),input_digest:z.string().regex(/^[a-f0-9]{64}$/u),request:z.object({kind:z.string().min(1).max(128),input:z.record(z.string(),z.json())}).strict()}).strict().optional(),
   resource_directory:resourceCatalogPageSchema.refine(page=>page.items.length<=16,"Resource directory exceeds 16 items").optional(),
   managed_resource_directory:creationManagedResourceDirectorySchema.optional(),
   authoring_recipes:z.array(creationAuthoringRecipeSchema).max(8).optional(),
@@ -189,6 +191,7 @@ export const creationDecisionSchema = z.discriminatedUnion("type", [
     ...decisionFields,
     type: z.literal("reply"),
     rolling_summary: text(32_768),
+    planning_intent: z.enum(["ready", "none"]).optional(),
   }).strict(),
   z.object({
     ...decisionFields,

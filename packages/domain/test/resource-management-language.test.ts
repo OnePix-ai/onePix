@@ -19,3 +19,21 @@ it.each(["可以不用从官网下载，从搜索引擎或其他图片网站获�
  const {isCreationResourceMaintenance}=await import("../src/resource-management-language.js");
  expect(isCreationResourceMaintenance(text)).toBe(false);
 });
+
+it.each([
+ "继续当前三镜头视频。保留现有视觉要求和已绑定参考图，不重复下载或保存资产。请准备新的执行方案供审批，批准后完成真实视频。",
+ "继续当前蓝色风车视频，保存现有画面为资产。",
+ "保存为资产，然后继续当前三镜头视频。",
+ "Save these images as assets, then continue the current video.",
+ "Resume the current video. Do not download or save the assets again. Prepare a new execution plan for approval.",
+ "Save these assets, then prepare a new execution plan for approval.",
+ "保存现有资产，请准备新的执行方案供审批。",
+])("keeps an existing video or approval-plan continuation out of pure resource maintenance: %s",async text=>{
+ const {isCreationResourceMaintenance}=await import("../src/resource-management-language.js");expect(isCreationResourceMaintenance(text)).toBe(false);
+});
+it.each(["不重复下载或保存资产", "不再下载或保存资产", "无需重复保存资产", "Do not download or save these assets again", "Don't re-download or re-save these assets", "No need to save these assets again"])("does not derive write authority from a no-repeat instruction: %s",text=>{
+ expect(creationManagementDirectText(text)).toBeUndefined();expect(hasCreationManagementIntent(text)).toBe(false);
+});
+it.each(["继续保存当前视频资产", "Continue to edit video asset metadata", "保存知识，不要继续制作视频", "Save the assets; do not continue the video"])("preserves actual resource maintenance and negated production: %s",async text=>{
+ const {isCreationResourceMaintenance}=await import("../src/resource-management-language.js");expect(isCreationResourceMaintenance(text)).toBe(true);
+});

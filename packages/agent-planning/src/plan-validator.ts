@@ -1,3 +1,4 @@
+import { assertCreationPlanningWorkAuthoring } from "./creation-work-authoring.js";
 import { sharedResourceContextPointer } from "./shared-resource-context.js";
 import {
   creationAppliedResourceProof,
@@ -121,9 +122,11 @@ function sameExactSelection(
     left.workflow_id === right.workflow_id;
 }
 
+type ExecutionPolicyContext = Pick<AgentContextV2,"capability_catalog"|"resolved_model_policy">;
+
 function unavailableCapability(
   use: AgentExecutionCapabilityProjection,
-  context: AgentContextV2,
+  context: ExecutionPolicyContext,
   candidates: ReadonlySet<AgentExecutionModelCapability> = new Set(),
 ): AgentExecutionModelCapability {
   const policy = context.resolved_model_policy?.execution;
@@ -139,7 +142,7 @@ function unavailableCapability(
 
 function assertCapabilityPolicy(
   use: AgentExecutionCapabilityProjection,
-  context: AgentContextV2,
+  context: ExecutionPolicyContext,
 ): void {
   const catalogCapabilities = new Set<AgentExecutionModelCapability>();
   for (const entry of context.capability_catalog) {
@@ -173,9 +176,9 @@ function assertCapabilityPolicy(
   );
 }
 
-function assertExecutionSelectionsMatchPolicy(
+export function assertExecutionSelectionsMatchPolicy(
   execution: AgentExecutionRequestV1,
-  context: AgentContextV2,
+  context: ExecutionPolicyContext,
 ): void {
   const uses = projectAgentExecutionCapabilities(execution);
   if (context.resolved_model_policy === undefined) {
@@ -293,6 +296,9 @@ export class PlanValidator {
     }
 
     const execution = parseAgentExecutionRequest(candidate.execution_request);
+    if (validation.request.constraints.creation_work !== undefined && (execution.kind === "standard" || execution.kind === "asset-based")) {
+      assertCreationPlanningWorkAuthoring(validation.request.constraints.creation_work, execution.input.authoring);
+    }
     assertExecutionSelectionsMatchPolicy(execution, validation.context);
     const expectedPipelineId = pipelineForExecution(execution);
     if (

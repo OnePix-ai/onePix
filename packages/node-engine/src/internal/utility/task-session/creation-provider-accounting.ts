@@ -1,4 +1,5 @@
-import {workflowSubmitRequestSchema,workflowSubmissionSchema} from "@onepix/model-ports";
+import {workflowSubmitRequestSchema,workflowSubmissionSchema,providerFailureSchema,providerProfileIdSchema} from "@onepix/model-ports";
+import {readDashScopeVideoSubmitRejection} from "@onepix/provider-adapters";
 import {speechSynthesisResultSchema,videoGenerationResultSchema,imageGenerationResultSchema} from "@onepix/model-ports";
 import {artifactRecordSchema,artifactRefSchema,historyJsonValueSchema} from "@onepix/domain";
 import {assertCreationBatchChildRequest} from "./creation-batch-proof.js";
@@ -23,6 +24,13 @@ const hash=(value:unknown)=>createHash("sha256").update(canonicalCreationValue(v
 const same=(a:unknown,b:unknown)=>canonicalCreationValue(a)===canonicalCreationValue(b);
 const requestOwner=z.object({task_id:taskIdSchema,correlation_id:z.string().min(1).max(256),selection:z.object({profile_id:z.string(),provider_id:z.string(),model_id:z.string(),workflow_id:z.string().optional()}).strict()});
 const resultSchema=z.object({schema_version:z.literal(1),kind:z.literal("creation-provider-result"),call_id:z.string(),request_digest:z.string(),provider_task_id:taskIdSchema,provider_snapshot_digest:z.string(),output:z.json()}).strict();
+const submitRejectionSchema=providerFailureSchema.omit({detail:true,retry_after_ms:true}).extend({
+ schema_version:z.literal(1),kind:z.literal("dashscope-video-submit-rejection"),
+ http_status:z.union([z.literal(400),z.literal(401),z.literal(402),z.literal(403),z.literal(404),z.literal(405),z.literal(413),z.literal(415),z.literal(422),z.literal(429)]),
+ failure_class:z.enum(["invalid_request","permission","quota","content_policy","upstream","unknown"]),
+ request_digest:z.string().regex(/^[a-f0-9]{64}$/u),task_id:taskIdSchema,profile_id:providerProfileIdSchema,model_id:z.string().min(1).max(128),phase:z.literal("submit"),
+}).strict();
+const submitFailureReceiptSchema=resultSchema.omit({output:true,kind:true}).extend({kind:z.literal("creation-provider-submit-failure"),rejection:submitRejectionSchema}).strict();
 async function verifiedOriginalArtifact(store:NonNullable<CreationProviderAccountingOptions["originalArtifacts"]>["store"],capability:string,raw:unknown,taskId:string,before?:readonly import("@onepix/domain").ArtifactRecord[]){
  const speech=capability==="speech"?speechSynthesisResultSchema.parse(raw):undefined;
  const output=speech??(capability==="image"?imageGenerationResultSchema.parse(raw):videoGenerationResultSchema.parse(raw)),artifact=artifactRefSchema.parse(output.artifact);
@@ -180,7 +188,19 @@ export function createCreationProviderAccounting(options:CreationProviderAccount
    const proof=resultSchema.parse({schema_version:1,kind:"creation-provider-result",call_id:callId,request_digest:identity.request_digest,provider_task_id:run.task_id,provider_snapshot_digest:snapshotDigest,output});
    const result_ref=await options.resources.putJson(run.task_id,proof);
    await service.settleProviderCall({...settlement,status:"succeeded",result_ref});return output;
-  }catch(error){await service.settleProviderCall({...settlement,status:"unknown"}).catch(()=>undefined);throw error;}finally{recovered?.close();}
+  }catch(error){
+   let failed=false;
+   if(input.capability==="video"&&!recovered)try{
+    const rejection=hash(input.request)===identity.request_digest?readDashScopeVideoSubmitRejection(error,input.request):undefined;
+    if(rejection){
+     const receipt=submitFailureReceiptSchema.parse({schema_version:1,kind:"creation-provider-submit-failure",call_id:callId,request_digest:identity.request_digest,provider_task_id:run.task_id,provider_snapshot_digest:snapshotDigest,rejection});
+     const result_ref=await options.resources.putJson(run.task_id,receipt);
+     await service.settleProviderCall({...settlement,status:"failed",result_ref});failed=true;
+    }
+   }catch{/* Missing durable original refusal evidence must retain uncertainty. */}
+   if(!failed)await service.settleProviderCall({...settlement,status:"unknown"}).catch(()=>undefined);
+   throw error;
+  }finally{recovered?.close();}
  }};
 }
 

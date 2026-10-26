@@ -14,6 +14,8 @@ import {
   type BeginDirectGenerationInput,
 } from "../src/creation/index.js";
 import { creationFixture } from "./creation-fixture.js";
+import { stylePlanInputFixture, stylePlanDigest } from "./style-plan-fixture.js";
+import { buildResolvedStylePlan } from "../src/creation/resolved-style-plan.js";
 export const id = `task_session_${"a".repeat(26)}`;
 export const clock = {
   now: () => new Date("2026-09-07T00:00:00.000Z")
@@ -101,6 +103,31 @@ describe("new direct generation", () => {
     expect(await begin(service, next)).toEqual(receipt);
     await expect(begin(service, { ...next, style: { ...next.style, bindings: [{ ref, dependencies: [obsolete] }] } }))
       .rejects.toMatchObject({ code: "OPERATION_ID_REUSED" });
+  });
+  it.each(["inherited", "rebound"] as const)("clears old shot styles when resetting the graph with a %s task selection", async source => {
+    const { service, store } = await setup({ schema_version: 1, mode: "direct", submitted_input_revision: 0 });
+    const styleInput = stylePlanInputFixture(), ref = { ...styleInput.root, kind: "style" as const }, layout = { ...styleInput.neutral, kind: "style" as const };
+    const taskSelection = { schema_version: 1 as const, preset: ref, components: { layout, art: null, camera: null } };
+    const selection = { ...taskSelection, shots: [{ shot_id: "shot_0", components: { layout } }, { shot_id: "shot_1", components: { layout, art: null } }] };
+    const shots = [{ id: "shot_0", kind: "video" as const, existing: false, locked: false }];
+    expect(() => buildResolvedStylePlan({ ...styleInput, selection, shots }, stylePlanDigest)).toThrow("Style override references an unknown stable shot");
+    const original = requireVideoCreationDocument((await service.get(id))!.document);
+    original.shots = original.shots.slice(0, 2).map((shot, index) => ({ ...shot, id: `shot_${index}` }));
+    original.timeline.clips = original.timeline.clips.slice(0, 2).map((clip, index) => ({ ...clip, shot_id: `shot_${index}` }));
+    original.brief.output.duration_frames = 400;
+    original.style_selection = selection;
+    store.state!.document = videoCreationDocumentSchema.parse(original);
+    store.documents.set(0, videoCreationDocumentSchema.parse(original));
+    const next = { ...request, ...(source === "rebound" ? { style: { bindings: [{ ref }], selection } } : {}) };
+
+    const receipt = await begin(service, next);
+    const state = (await service.get(id))!;
+    expect(state.document.style_selection).toEqual(taskSelection);
+    expect(buildResolvedStylePlan({ ...styleInput, selection: state.document.style_selection!, shots }, stylePlanDigest).shots.map(shot => shot.shot_id)).toEqual(["shot_0"]);
+    expect(requireVideoCreationDocument(state.document).shots).toEqual([]);
+    expect(state.document.artifacts).toEqual(original.artifacts);
+    expect(await store.getDocument(id, 0)).toEqual(original);
+    expect(await begin(service, next)).toEqual(receipt);
   });
   it("starts a fresh editable version while preserving the original work and immutable source history", async () => {
     const { service, store } = await setup({ schema_version: 1, mode: "direct", submitted_input_revision: 0 });

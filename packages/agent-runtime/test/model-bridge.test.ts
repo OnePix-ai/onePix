@@ -376,3 +376,9 @@ describe("OnePix Agents model bridge", () => {
     expect(port.calls).toHaveLength(1);
   });
 });
+
+test("exposes diagnostic budget facts as an immutable copy of the actual pinned context allowance",()=>{
+ const provider=createOnePixAgentsModelProvider({max_output_tokens:32768,context_window_tokens:8192,model_id:"fixture-model",profile_id:"provider_profile_01j00000000000000000000000",provider_id:"fixture-provider",text_generation:{generate:async()=>{throw Error("No diagnostic provider execution");}}});
+ const budget=provider.contextBudget();expect(budget).toMatchObject({context_window_tokens:8192,max_output_tokens:2048});expect(Object.isFrozen(budget)).toBe(true);
+ expect(Reflect.set(budget,"context_window_tokens",999999)).toBe(false);expect(provider.contextBudget()).toEqual(budget);expect(provider.contextBudget()).not.toBe(budget);
+});

@@ -1,6 +1,6 @@
 import { z } from "zod";
 import { canonicalCreationValue, compositionAdmissionSchema, compositionExecutionBudgetSchema, compositionExecutionIntentSchema, snapshotResourceOwnerInput, type ArtifactStore, type CompositionExecutionIntent } from "@onepix/application";
-import { resourceRefSchema, type ArtifactRef, type ResourceRef } from "@onepix/domain";
+import { creationVisibleTitle, resourceRefSchema, type ArtifactRef, type ResourceRef } from "@onepix/domain";
 import type { CompositionScene } from "@onepix/media";
 import type { TaskResourceStore } from "@onepix/persistence";
 import { compositionDigest, verifiedCompositionBytes } from "./creation-composition-authority.js";
@@ -63,7 +63,7 @@ export class CreationCompositionExecutionAuthority implements CompositionExecuti
           rasterGrants.push({ plane: structuredClone(plane), record: structuredClone(receipt.record) });
         }
       } else {
-        if (shot.caption || prepared.title_shot_id === shot.id) throw new Error("Creation text requires an explicitly admitted and rendered style");
+        if (shot.caption || creationVisibleTitle(shot)) throw new Error("Creation text requires an explicitly admitted and rendered style");
         const scene: CompositionScene = { shot_id: shot.id, background: "#000000", media: { rect: { x: 0, y: 0, width: admission.output.width, height: admission.output.height }, fit: "contain", position: "center", corner_radius_px: 0 }, layers: [{ kind: "media" }] };
         scenes.push(scene);
         sceneReceipts.push(await options.resources.putJson(admission.task_id, { schema_version: 1, kind: "creation-unstyled-scene", policy_version: "composition-v1", admission_id: admission.id, admission_digest: digest, scene }, signal));

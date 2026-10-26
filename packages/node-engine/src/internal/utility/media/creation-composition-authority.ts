@@ -1,3 +1,4 @@
+import {resolveActivatedCreationIntent} from "../../creation-intent-authority.js";
 import {shortDramaSourceInventoryItemSchema} from "@onepix/pipelines/composition-sources";
 import { requireVideoCreationDocument } from "@onepix/domain";
 import {assertProductionPhaseIntent} from "../composition/production-phase-intent.js";
@@ -9,7 +10,7 @@ import { creationArtifactSourceSelectionSchema, type CreationArtifactSourceSelec
 import { creationAdmissionSchema, type CreationAdmissionStore, type CreationAdmissionV2, type CreationResearchImportV1 } from "@onepix/agent-contracts";
 import { sameResourceScope, type ArtifactRecord, type ArtifactRef, type PipelineCheckpointV1, type ResourceScope } from "@onepix/domain";
 import { compositionLimits } from "@onepix/media";
-import type { TaskWorkspaceStore } from "@onepix/persistence";
+import type { FileCreationInitializationStore, TaskWorkspaceStore } from "@onepix/persistence";
 import { assetBasedArtifactInventoryItemSchema, standardArtifactInventoryItemSchema } from "@onepix/pipelines/composition-sources";
 
 export const compositionDigest = (value: unknown) => createHash("sha256").update(canonicalCreationValue(value)).digest("hex");
@@ -32,6 +33,7 @@ export interface DesktopCreationCompositionAuthorityOptions {
   readonly researchSource?: (sessionId: string, ref: ArtifactRef) => Promise<CreationResearchImportV1 | undefined>;
   readonly admissions: CreationAdmissionStore;
   readonly journal?: CreationJournalStore;
+  readonly retainedIntent?:{readonly root:string;readonly initializations:Pick<FileCreationInitializationStore,"get">};
   readonly sessions: CreationSessionStore;
   readonly tasks: Pick<TaskStore, "loadRun">;
   readonly workspaces: Pick<TaskWorkspaceStore, "load">;
@@ -46,6 +48,13 @@ export class DesktopCreationCompositionAuthority implements CreationCompositionA
   readonly options: DesktopCreationCompositionAuthorityOptions;
   constructor(options: DesktopCreationCompositionAuthorityOptions) { this.options = options; }
   async resolveProducerOwner(operationId: string, signal: AbortSignal, historicalSource = false) {
+    return this.#resolveProducerOwner(operationId,signal,historicalSource,false);
+  }
+  /** Read existing labelled storyboard evidence under a new exact user intent; never producer authority. */
+  async resolveRetainedStoryboardOwner(operationId:string,signal:AbortSignal){
+    return this.#resolveProducerOwner(operationId,signal,true,true);
+  }
+  async #resolveProducerOwner(operationId:string,signal:AbortSignal,historicalSource:boolean,retainedRead:boolean){
     signal.throwIfAborted();
     const raw = await this.options.admissions.get(operationId); if (!raw) return fail("composition_parent_missing");
     const parent = creationAdmissionSchema.parse(raw);
@@ -62,11 +71,29 @@ export class DesktopCreationCompositionAuthority implements CreationCompositionA
     if (!state || !snapshot || !workspace || !run || !operation?.dispatched_at || operation.status === "cancelled" || operation.cancel_requested_at || !same(snapshot, parent.document) || state.session.scope !== parent.scope || state.session.project_id !== parent.project_id || operation.input_digest !== parent.input_digest || parent.source.kind === "stage" && operation.admission_digest !== parent.identity_digest || operation.document_revision !== parent.document.revision || operation.input_revision !== parent.input_revision || operation.capability !== parent.request.pipeline_id || !same(operation.resource_versions, parent.document.resource_bindings) || !same(operation.authorization, creationAdmissionAuthorization(parent))) return fail("composition_operation_authority_mismatch");
     if (run.origin?.kind !== "creation" || run.origin.operation_id !== parent.operation_id || run.origin.task_session_id !== parent.task_session_id) return fail("composition_original_origin_mismatch");
     if (parent.source.kind === "stage" && !this.options.journal) return fail("composition_original_journal_missing");
-    if (!(historicalSource && run.status === "completed" && operation.status === "succeeded")) {
+    if(retainedRead){
+      if(run.status!=="failed"||operation.status!=="failed"||operation.outcome?.status!=="failed"||operation.outcome.provider_receipt!==run.task_id||operation.outcome.error?.retryable!==false||run.error?.retryable!==false||operation.outcome.error.code!==run.error.code||operation.provider_calls?.some(call=>call.status!=="succeeded"&&call.status!=="failed"))return fail("composition_retained_source_not_terminal");
+      await this.#verifyRetainedIntent(parent,state,signal);
+    }else if (!(historicalSource && run.status === "completed" && operation.status === "succeeded")) {
       await assertCreationAdmissionNotCancelled(parent,this.options.journal);
     }
     if (workspace.task_id !== parent.task_id || (workspace.project_id ? "project" : "global") !== parent.scope || workspace.project_id !== parent.project_id || run.task_id !== parent.task_id || run.pipeline_id !== parent.request.pipeline_id || run.pipeline_version !== parent.request.pipeline_version || run.status === "cancelled") return fail("composition_workspace_scope_mismatch");
     signal.throwIfAborted(); return { parent, run };
+  }
+  async #verifyRetainedIntent(parent:CreationAdmissionV2,state:import("@onepix/application").CreationStateV2,signal:AbortSignal){
+    const journal=this.options.journal,evidence=this.options.retainedIntent;
+    if(!journal?.visit||!evidence)throw Error("composition_retained_intent_required");
+    const head=await journal.readHead(parent.task_session_id);
+    const intent=await resolveActivatedCreationIntent({...evidence,journal:{visit:journal.visit.bind(journal)},admissions:this.options.admissions},parent.task_session_id);
+    if(!head||!intent)throw Error("composition_retained_intent_required");
+    const {grant,activation,user}=intent;
+    let cancelled=-1;await journal.visit(parent.task_session_id,event=>{if(event.payload.type==="control.notice"&&event.payload.text==="The user cancelled future progression.")cancelled=event.sequence;});
+    if(activation.sequence<=cancelled)throw Error("creation_original_cancelled");
+    const snapshot=await this.options.sessions.getDocument(parent.task_session_id,grant.document.revision);
+    if(grant.scope!==state.session.scope||grant.project_id!==state.session.project_id||grant.document.id!==state.document.id||grant.document.revision>state.document.revision||!same(snapshot,grant.document)||activation.document_revision!==grant.document.revision||user.document_revision!==grant.document.revision)throw Error("composition_retained_intent_binding_mismatch");
+    signal.throwIfAborted();
+    const [freshHead,freshState]=await Promise.all([journal.readHead(parent.task_session_id),this.options.sessions.get(parent.task_session_id)]);
+    if(!same(head,freshHead)||!same(state,freshState))throw Error("composition_retained_intent_changed");
   }
   /** Fresh final derivatives reuse the original phase journal, never a cached intent grant. */
   async verifyProducerPhaseIntent(parent:CreationAdmissionV2,state:import("@onepix/application").CreationStateV2,signal:AbortSignal){

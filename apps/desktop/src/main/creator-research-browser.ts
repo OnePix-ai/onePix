@@ -63,7 +63,7 @@ export class CreatorResearchBrowser implements CreatorResearchBrowserPort {
      if(!state.page.capture)throw Error("research_screenshot_unavailable");state.page.show?.();bytes=await state.page.capture();content_type="image/png";await state.page.act({type:"check"});await context.consume({network_requests:0,bytes:bytes.byteLength});
     }else{
      const download=creatorBrowserInputs["browser.download"].parse(input);
-     const target=browserElementSchema.parse(await state.page.act({type:"target",element_id:download.element_id}));
+     const target=browserElementSchema.parse(await state.page.act({type:"target",element_id:download.element_id,purpose:"download"}));
      if(target.role!=="link"||target.research_action!=="navigate"||!target.href||!state.page.download)throw Error("research_download_not_authorized");
      await validatePublicResearchUrl(target.href,this.options.resolver);await context.revalidate();
      delete state.observation;context.markDispatched();

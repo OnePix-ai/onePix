@@ -152,7 +152,7 @@ export const assetBasedDraftInputSchema = z.object({
   speech: draftSpeechSchema.nullable().optional(),
   target_duration_seconds: z.number().int().min(15).max(120).optional(),
   template: templateBundleRefSchema.optional(),
-  template_params: standardSafeJsonRecordSchema.optional(),
+  template_params: standardSafeJsonRecordSchema.nullable().optional(),
   text_selection: textSelectionSchema,
   title: boundedText(maxTitleCodePoints).optional(),
   video_fps: z.literal(30).optional(),

@@ -204,3 +204,17 @@ it.each([false, true])("retires only the read-only nested lane after unknown com
  if(outerAction)expect(()=>add({...start.payload,continuation_id:"fresh"})).toThrow();
  else {add({...start.payload,continuation_id:"fresh"});expect(head.continuation!.unknown_compaction).toBeUndefined();}
 });
+
+it("inherits only exact finished continuation quota, charges and context into an explicit successor",()=>{
+ let head=reduceCreationJournal(undefined,event(0,{...start.payload,active_time_policy:{schema_version:1,max_active_ms:10000,max_dispatch_ms:1000}}));
+ head=reduceCreationJournal(head,request(1));
+ head=reduceCreationJournal(head,event(2,{type:"execution.time.reserve",continuation_id:"run:1",call_event_id:"event:1",kind:"model",reserved_ms:1000}));
+ head=reduceCreationJournal(head,event(3,{type:"execution.time.settle",continuation_id:"run:1",call_event_id:"event:1",elapsed_ms:400}));
+ head=reduceCreationJournal(head,event(4,{type:"model.failure",continuation_id:"run:1",request_event_id:"event:1",message:"Known failure"}));
+ head=reduceCreationJournal(head,event(5,{type:"continuation.finish",continuation_id:"run:1",reason:"failed"}));
+ const next=reduceCreationJournal(head,event(6,{...start.payload,continuation_id:"explicit_successor",quota_from_continuation_id:"run:1"}));
+ expect(next.continuation).toEqual({...head.continuation,continuation_id:"explicit_successor",status:"active"});
+ expect(()=>reduceCreationJournal(head,event(6,{...start.payload,continuation_id:"bad",quota_from_continuation_id:"foreign"}))).toThrow();
+ expect(()=>reduceCreationJournal(head,event(6,{...start.payload,continuation_id:"bad",model_call_limit:8,quota_from_continuation_id:"run:1"}))).toThrow();
+ expect(()=>reduceCreationJournal(head,event(6,{...start.payload,continuation_id:"bad",active_time_policy:{schema_version:1,max_active_ms:20000,max_dispatch_ms:1000},quota_from_continuation_id:"run:1"}))).toThrow();
+});

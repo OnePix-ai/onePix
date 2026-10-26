@@ -763,6 +763,14 @@ test("binds original bounded analysis scope into host planning context",async()=
  const plain=await assembler.assemble(input),result=await assembler.assemble({...input,analysis_scope});
  expect(result.context.analysis_scope).toEqual(analysis_scope);expect(result.context.context_digest).not.toBe(plain.context.context_digest);
 });
+test("retains original analysis authority with a public provider result origin during context assembly", async () => {
+ const { assembler, input } = await fixture(false);
+ const analysis_scope = { schema_version: 1 as const, task_session_id: `task_session_${"a".repeat(26)}`, work_id: "work_source", scope: { kind: "global" as const }, source_policy: "current-work-committed-snapshots" as const, modes: ["document" as const], limits: DEFAULT_CREATION_ANALYSIS_LIMITS, selections: {},
+  snapshot: { id: `provider_snapshot_${"b".repeat(64)}`, digest: "c".repeat(64), value: { profiles: [{ result_origins: ["https://dashscope-result.oss-cn-hangzhou.aliyuncs.com"] }] } } };
+ const assembled = await assembler.assemble({ ...input, analysis_scope });
+ expect(assembled.context.analysis_scope).toEqual(analysis_scope);
+ expect(JSON.parse(assembled.serialized_context).analysis_scope.snapshot.value.profiles[0].result_origins).toEqual(["https://dashscope-result.oss-cn-hangzhou.aliyuncs.com"]);
+});
 test("builtin autonomy: planning directory survives context assembly without granting capabilities",async()=>{
  const {assembler,input}=await fixture(false),plain=await assembler.assemble(input);
  const directory={schema_version:1 as const,scope:{kind:"global" as const},query_digest:"a".repeat(64),system_inventory_digest:"b".repeat(64),catalog_revision:0,offset:0,total_count:0,items:[]};

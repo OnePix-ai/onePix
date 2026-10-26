@@ -72,6 +72,7 @@ export interface StandardTitlePlanRequest {
 
 export interface StandardVisualPromptPlanRequest {
   readonly style_guidance?: readonly { readonly shot_id: string; readonly guidance: string }[];
+  readonly visual_intents?: readonly { readonly shot_id: string; readonly intent: string }[];
   readonly task_id: TaskId;
   readonly category: "image" | "video";
   readonly max_words: number;

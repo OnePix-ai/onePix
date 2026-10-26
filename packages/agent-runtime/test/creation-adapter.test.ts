@@ -161,16 +161,37 @@ describe("creation decisions through the real SDK and bridge", () => {
     current.execution_policy = { schema_version: 1, mode: "plan_review", approved_plan_revision: null };
     const revise = { schema_version: 2, type: "revise_document", assistant_message: "Prepared", document: { ...current.document, revision: 1 } };
     const command = { schema_version: 2, type: "command", assistant_message: "Read", tool, input: { path: "intro.md" } };
-    const port = new CountingPort([revise, command, reply]), decision = adapter(port);
+    const planningReply={...reply,planning_intent:"ready" as const};
+    const port = new CountingPort([revise, command, planningReply]), decision = adapter(port);
     expect(await decision.decide(current, options())).toEqual(revise);
     expect(await decision.decide(current, options())).toEqual(command);
-    expect(await decision.decide(current, options())).toEqual(reply);
+    expect(await decision.decide(current, options())).toEqual(planningReply);
     for (const request of port.calls) {
       const output = JSON.parse(request.prompt.split("[OUTPUT_JSON_SCHEMA]\n")[1]!);
       expect(output.schema.oneOf.map((branch: { properties: { type: { const: string } } }) => branch.properties.type.const)).toEqual(["reply", "command", "revise_document"]);
       expect(payload(request.prompt).trusted_state.execution_policy).toEqual(current.execution_policy);
       expect(payload(request.prompt).available_tools).toEqual(current.tools);
     }
+  });
+  it("repairs an omitted plan-review intent even when prose falsely claims the marker exists",async()=>{
+    const current={...turn(),execution_policy:{schema_version:1 as const,mode:"plan_review" as const,approved_plan_revision:null}};
+    const omitted={...reply,rolling_summary:"已附 planning_intent=ready"};
+    const ready={...reply,planning_intent:"ready" as const};
+    const port=new CountingPort([omitted,ready]),decision=adapter(port);
+    let failure:unknown;try{await decision.decide(current,options());}catch(error){failure=error;}
+    expect(failure).toBeInstanceOf(CreationDecisionOutputFailure);
+    if(!(failure instanceof CreationDecisionOutputFailure))throw Error("Missing intent must use existing corrective feedback");
+    expect(failure.diagnostic).toMatchObject({schema_version:1,decision_type:"reply",issues:[{path:["planning_intent"]}]});
+    const output=JSON.parse(port.calls[0]!.prompt.split("[OUTPUT_JSON_SCHEMA]\n")[1]!);
+    expect(output.schema.oneOf[0].required).toContain("planning_intent");
+    expect(output.schema.oneOf[0].properties.planning_intent.enum).toEqual(["ready","none"]);
+    expect(await decision.decide({...current,output_feedback:{...failure.diagnostic,failed_request_event_id:"request_1"}},options())).toEqual(ready);
+    expect(port.calls).toHaveLength(2);
+  });
+  it("accepts explicit none for a plan-review question without inventing readiness",async()=>{
+    const current={...turn(),execution_policy:{schema_version:1 as const,mode:"plan_review" as const,approved_plan_revision:null}};
+    const question={...reply,assistant_message:"Which character should appear?",planning_intent:"none" as const};
+    expect(await adapter(new CountingPort([question])).decide(current,options())).toEqual(question);
   });
   it("rejects stage review proposals while plan approval is pending", async () => {
     const current = turn();
@@ -296,6 +317,11 @@ it("fits and serializes real typed pipeline and workspace descriptors in an ordi
   expect(decision.fitsContext(current, [])).toBe(true);
   expect(await decision.decide(current, options())).toEqual(reply);
   const schema = payload(port.calls[0]!.prompt).available_tools[0].input_schema;
+  const instructions=port.calls[0]!.prompt.split("[USER]\n")[0]!;
+  expect(instructions).toContain("pipeline.execute command input always keeps the outer execution envelope");
+  expect(instructions).toContain('input.kind="standard"');
+  expect(instructions).toContain("input.input");
+  expect(instructions).toContain("pipeline_kind only selects the describe schema");
   expect(schema.oneOf.map((branch: { properties: { kind: { const: string } } }) => branch.properties.kind.const)).toEqual(["standard", "asset-based", "digital-human", "image-to-video", "action-transfer", "audio-transcription", "batch", "asset-preparation", "short-drama", "series-production"]);
   expect(new TextEncoder().encode(port.calls[0]!.prompt).byteLength).toBeLessThan(512 * 1024);
 });
@@ -388,13 +414,13 @@ it("sends verified recipe parameter identities and explicit no-text authoring se
   });
   expect(recipe).toHaveProperty("description", expect.any(String));
   expect(recipe?.description).toContain("an explicit empty string suppresses");
-  expect(recipe?.description).toContain("omitting title or text permits");
+  expect(recipe?.description).toContain("omitting title keeps the work title as metadata");
   const instructions = port.calls[0]!.prompt.split("[USER]\n")[0]!;
   expect(instructions).toContain("set locked.caption=true while leaving caption and caption_timing absent");
-  expect(instructions).toContain("Use only a verified authoring recipe advertised in execution_inputs.authoring_recipes");
-  expect(instructions).toContain("Set supported title and text parameters to explicit empty strings");
-  expect(instructions).toContain("omitted title falls back to the first shot's brief title");
-  expect(instructions).toContain("omitted text falls back to generated shot narration");
+  expect(instructions).toContain("use its verified authoring recipe advertised in execution_inputs.authoring_recipes");
+  expect(instructions).toContain("setting the corresponding parameter to an explicit empty string");
+  expect(instructions).toContain("A missing recipe title produces no title overlay");
+  expect(instructions).toContain("omitted recipe text may fall back to generated shot narration");
 });
 it("measures the actual bridge context before charging a provider call", async () => {
   const port = new CountingPort(); const decision = adapter(port);
@@ -486,4 +512,61 @@ it('measures the summary envelope against the declared window without submitting
  const measured=creator.measureCompaction(input);expect(measured.fits).toBe(true);
  expect(creator.measureCompaction({...input,entries:[{...input.entries[0]!,text:'历史'.repeat(9000)}]}).fits).toBe(false);expect(port.calls).toHaveLength(0);
  await creator.summarizeContext(input,options());expect(new TextEncoder().encode(port.calls[0]!.prompt).byteLength).toBe(measured.input_bytes);
+});
+
+it.each([
+ {max_output_tokens:32768,context_window_tokens:131072,expected:32768},
+ {max_output_tokens:1024,context_window_tokens:8192,expected:1024},
+ {max_output_tokens:32768,context_window_tokens:8192,expected:2048},
+])("uses the measured pinned summary output allowance without changing reasoning: %j",async({max_output_tokens,context_window_tokens,expected})=>{
+ const summary={schema_version:1 as const,goal:"Retain the original film",requirements:[],decisions:[],open_items:[],next_steps:[]},port=new CountingPort([summary]);
+ const reasoning={schema_version:1 as const,mode:"auto" as const,effort:"high" as const};
+ const creator=new runtime.OpenAiAgentsCreationAdapter({model_id:"fixture-model",model_provider:runtime.createOnePixAgentsModelProvider({max_output_tokens,context_window_tokens,reasoning,model_id:"fixture-model",profile_id:"provider_profile_01j00000000000000000000000",provider_id:"fixture-provider",text_generation:port})});
+ const input={schema_version:1 as const,task_session_id:turn().task_session_id,entries:[{event_id:"original_requirement",sequence:0,role:"user" as const,text:"Keep the original blue coat"}]};
+ const measured=creator.measureCompaction(input);expect(measured.fits).toBe(true);expect(port.calls).toHaveLength(0);
+ expect(await creator.summarizeContext(input,options())).toEqual(summary);
+ expect(port.calls).toHaveLength(1);expect(port.calls[0]).toMatchObject({max_output_tokens:expected,reasoning});
+ expect(new TextEncoder().encode(port.calls[0]!.prompt).byteLength).toBe(measured.input_bytes);
+});
+
+it("observes only bounded finite overflow field sizes without exposing text, keys or tool identities",()=>{
+ const secret="private-context-seed",port=new CountingPort(),records:unknown[]=[];
+ const provider=runtime.createOnePixAgentsModelProvider({max_output_tokens:1024,context_window_tokens:8192,model_id:"fixture-model",profile_id:"provider_profile_01j00000000000000000000000",provider_id:"fixture-provider",text_generation:port});
+ const creator=new runtime.OpenAiAgentsCreationAdapter({model_id:"fixture-model",model_provider:provider,recordContextMetrics:record=>records.push(record)});
+ const current=parseCreationTurn({...turn(),observations:[{operation_id:"original",tool:{id:"vendor.private-context-tool",version:"1.0.0"},status:"succeeded",output:{"private-context-key":secret.repeat(1200)}}]});
+ const measured=creator.measureContext(current,[]);expect(measured.fits).toBe(false);creator.measureContext(current,[]);
+ expect(records).toHaveLength(1);const record=records[0] as {fields:Record<string,number>};
+ expect(record).toMatchObject({schema_version:1,task_session_id:current.task_session_id,prompt_bytes:measured.input_bytes,input_tokens_estimate:measured.input_tokens_estimate,input_budget_tokens:measured.input_budget_tokens,budget:{context_window_tokens:8192,max_output_tokens:1024},tools:{count:1,deferred_count:0},observations:{count:1,largest:[{kind:"other",status:"succeeded"}]}});
+ expect(record.fields.evidence).toBeGreaterThan(10000);expect(new TextEncoder().encode(JSON.stringify(record)).byteLength).toBeLessThan(4096);
+ expect(JSON.stringify(record)).not.toMatch(/private-context|Bearer|query|intro.md|example.org/);expect(port.calls).toHaveLength(0);
+});
+it("keeps overflow measurement identical when the optional metrics observer throws",()=>{
+ const port=new CountingPort(),provider=runtime.createOnePixAgentsModelProvider({max_output_tokens:1024,context_window_tokens:8192,model_id:"fixture-model",profile_id:"provider_profile_01j00000000000000000000000",provider_id:"fixture-provider",text_generation:port});
+ const current=parseCreationTurn({...turn(),messages:[{role:"user",text:"Long original evidence ".repeat(1300),previews:[]}]});
+ const plain=new runtime.OpenAiAgentsCreationAdapter({model_id:"fixture-model",model_provider:provider});
+ let calls=0;const observed=new runtime.OpenAiAgentsCreationAdapter({model_id:"fixture-model",model_provider:provider,recordContextMetrics:()=>{calls++;throw Error("private observer failure");}});
+ expect(observed.measureContext(current,[])).toEqual(plain.measureContext(current,[]));expect(observed.fitsContext(current,[])).toBe(false);expect(calls).toBe(1);expect(port.calls).toHaveLength(0);
+});
+
+it("measures a deferred-tool diagnostic copy while preserving the exact actual tool contract",async()=>{
+ const port=new CountingPort(),records:runtime.CreationContextMetrics[]=[];
+ const provider=runtime.createOnePixAgentsModelProvider({max_output_tokens:1024,context_window_tokens:32768,model_id:"fixture-model",profile_id:"provider_profile_01j00000000000000000000000",provider_id:"fixture-provider",text_generation:port});
+ const creator=new runtime.OpenAiAgentsCreationAdapter({model_id:"fixture-model",model_provider:provider,recordContextMetrics:record=>records.push(record)});
+ const self={...turn().tools[0]!,tool:{id:"creation.tools.describe",version:"1.0.0"},input_schema:{type:"object",description:"Exact describe selector",properties:{tool_id:{type:"string"}}}};
+ const current=parseCreationTurn({...turn(),tools:[self,{...turn().tools[0]!,input_schema:{type:"object",description:"original exact contract ".repeat(2400)}}]});
+ const before=JSON.stringify(current);const measured=creator.measureContext(current,[]);
+ expect(measured.fits).toBe(false);expect(port.calls).toHaveLength(0);expect(JSON.stringify(current)).toBe(before);
+ expect(records[0]!.counterfactual_deferred_tools).toMatchObject({fits:true,input_budget_tokens:measured.input_budget_tokens});
+ expect(records[0]!.counterfactual_deferred_tools.prompt_bytes).toBeLessThan(measured.input_bytes-40000);
+ // A subsequent actual request still carries its complete provided schema.
+ const actual=parseCreationTurn({...turn(),tools:[self,{...turn().tools[0]!,input_schema:{type:"object",description:"original exact contract"}}]});
+ await creator.decide(actual,options());expect(port.calls).toHaveLength(1);expect(payload(port.calls[0]!.prompt).available_tools).toEqual(actual.tools);
+});
+
+it("preserves and fully measures the exact host-bound approved execution request without trimming it",async()=>{
+ const port=new CountingPort(),provider=runtime.createOnePixAgentsModelProvider({max_output_tokens:2048,context_window_tokens:131072,model_id:"fixture-model",profile_id:"provider_profile_01j00000000000000000000000",provider_id:"fixture-provider",text_generation:port}),creator=new runtime.OpenAiAgentsCreationAdapter({model_id:"fixture-model",model_provider:provider});
+ const inputs={schema_version:1 as const,provider_snapshot:{id:`provider_snapshot_${"a".repeat(64)}`,digest:"a".repeat(64)},capability_catalog:[],capability_defaults:{}},approved={agent_session_id:`agt_${"a".repeat(32)}`,plan_id:`pln_${"a".repeat(32)}`,plan_revision:4,bundle_digest:"b".repeat(64),input_digest:"c".repeat(64),request:{kind:"standard",input:{text:"Original approved words",title:"",n_scenes:5}}};
+ const base=parseCreationTurn({...turn(),execution_policy:{schema_version:1,mode:"plan_review",approved_plan_revision:4},execution_inputs:inputs}),current=parseCreationTurn({...base,execution_inputs:{...inputs,approved_execution_request:approved}}),before=JSON.stringify(current);
+ expect(creator.measureContext(current,[]).input_bytes).toBeGreaterThan(creator.measureContext(base,[]).input_bytes);await creator.decide(current,options());expect(payload(port.calls[0]!.prompt).execution_inputs.approved_execution_request).toEqual(approved);expect(port.calls[0]!.prompt).toContain("approved_execution_request.request");expect(JSON.stringify(current)).toBe(before);
+ const oversized=parseCreationTurn({...current,execution_inputs:{...inputs,approved_execution_request:{...approved,request:{...approved.request,input:{text:"Exact original approved data ".repeat(18000)}}}}});expect(creator.measureContext(oversized,[]).fits).toBe(false);await expect(creator.decide(oversized,options())).rejects.toThrow();expect(port.calls).toHaveLength(1);
 });

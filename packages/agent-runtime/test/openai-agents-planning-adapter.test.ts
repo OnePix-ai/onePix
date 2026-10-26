@@ -288,6 +288,8 @@ describe("OpenAiAgentsPlanningAdapter", () => {
     expect(instructions).toContain('"capability_catalog"');
     expect(instructions).toContain('"profile_id":"provider_profile_01j00000000000000000000000"');
     expect(instructions).toContain("Copy every consumed capability selection exactly");
+    expect(instructions).toContain("constraints.creation_work");
+    expect(instructions).toContain("Never invent a replacement identity for a locked shot");
     expect(instructions).toContain(
       "capabilities listed in resolved_model_policy.automatic_execution",
     );
@@ -846,4 +848,25 @@ describe("OpenAiAgentsPlanningAdapter", () => {
     expect(sdk.runnerConfigs).toHaveLength(0);
     expect(sdk.runCalls).toHaveLength(0);
   });
+});
+
+
+test.each([false,true])("measures the entire pinned formal prompt and uses an equivalent compact output without observer side effects, throws=%s",async observerThrows=>{
+ const {reviewed,executionSchemas,networkProbe}=await fixture();
+ const {standardDraftInputSchema}=await import("@onepix/application");const {portableJsonSchemaFromZod}=await import("@onepix/agent-contracts");
+ const provider=createOnePixAgentsModelProvider({max_output_tokens:32768,context_window_tokens:49152,model_id:"fixture-model",profile_id:"provider_profile_01j00000000000000000000000",provider_id:"fixture-provider",text_generation:networkProbe});
+ const records:unknown[]=[];const adapter=new OpenAiAgentsPlanningAdapter({model_id:"fixture-model",model_provider:provider,prompt_version:"1.0.0",execution_request_schemas:{...executionSchemas,standard:portableJsonSchemaFromZod(standardDraftInputSchema)},compact_execution_request_schemas:{standard:portableJsonSchemaFromZod(standardDraftInputSchema,{reuseDefinitions:true})},recordContextMetrics:record=>{records.push(record);if(observerThrows)throw Error("private observer secret");}});
+ sdk.finalOutput=reviewed.candidate;await adapter.plan(reviewed.request,reviewed.context,{signal:new AbortController().signal});
+ expect(sdk.runCalls).toHaveLength(1);expect(networkProbe.calls).toBe(0);expect(records).toHaveLength(1);
+ expect(records[0]).toMatchObject({schema_version:1,agent_session_id:reviewed.request.agent_session_id,full:{fits:false},compact:{fits:true},budget:{context_window_tokens:49152,max_output_tokens:12288}});
+ expect(new TextEncoder().encode(JSON.stringify(records[0])).byteLength).toBeLessThan(4096);expect(JSON.stringify(records)).not.toContain(reviewed.request.goal);expect(JSON.stringify(records)).not.toContain("private observer secret");
+ const agent=sdk.agentConfigs[0] as {instructions:string;outputType:unknown};expect(agent.instructions).toContain(reviewed.request.goal);
+ expect(provider.measureContext({input:String(sdk.runCalls[0]!.input),systemInstructions:agent.instructions,outputType:agent.outputType as Parameters<typeof provider.measureContext>[0]["outputType"]}).fits).toBe(true);
+});
+test("fails closed before SDK or provider calls when the formal prompt still cannot fit the pinned budget",async()=>{
+ const {reviewed,executionSchemas,networkProbe}=await fixture();const provider=createOnePixAgentsModelProvider({max_output_tokens:1024,context_window_tokens:8192,model_id:"fixture-model",profile_id:"provider_profile_01j00000000000000000000000",provider_id:"fixture-provider",text_generation:networkProbe});
+ const records:unknown[]=[];const schema={type:"object",description:"Exact unavailable space ".repeat(1000)};
+ const adapter=new OpenAiAgentsPlanningAdapter({model_id:"fixture-model",model_provider:provider,prompt_version:"1.0.0",execution_request_schemas:{...executionSchemas,standard:schema},compact_execution_request_schemas:{standard:schema},recordContextMetrics:record=>records.push(record)});
+ await expect(adapter.plan(reviewed.request,reviewed.context,{signal:new AbortController().signal})).rejects.toMatchObject({code:"invalid_request",diagnostic:{reason:"prompt_too_large"},retryable:false});
+ expect(sdk.runCalls).toHaveLength(0);expect(sdk.agentConfigs).toHaveLength(0);expect(networkProbe.calls).toBe(0);expect(records[0]).toMatchObject({full:{fits:false},compact:{fits:false}});
 });

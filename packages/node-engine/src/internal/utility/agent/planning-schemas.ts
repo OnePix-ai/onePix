@@ -26,16 +26,20 @@ function deepFreeze<T>(value: T, visited = new WeakSet<object>()): T {
   return Object.freeze(value);
 }
 
-export const desktopAgentPlanningExecutionSchemas = deepFreeze({
-  "series-production":portableJsonSchemaFromZod(seriesProductionInputSchema),"short-drama":portableJsonSchemaFromZod(shortDramaPipelineInputSchema),"asset-preparation":portableJsonSchemaFromZod(assetPreparationPipelineInputSchema),
-  "action-transfer": portableJsonSchemaFromZod(actionTransferDraftInputSchema),
-  "asset-based": portableJsonSchemaFromZod(assetBasedDraftInputSchema),
-  "audio-transcription": portableJsonSchemaFromZod(audioTranscriptionInputSchema),
-  batch: portableJsonSchemaFromZod(desktopBatchCreateInputSchema),
-  "digital-human": portableJsonSchemaFromZod(digitalHumanDraftInputSchema),
-  "image-to-video": portableJsonSchemaFromZod(imageToVideoDraftInputSchema),
-  standard: portableJsonSchemaFromZod(standardDraftInputSchema),
-}) satisfies AgentPlanningExecutionSchemaCatalog;
+function executionSchemaCatalog(options:{readonly reuseDefinitions?:boolean}={}) {return {
+  "series-production":portableJsonSchemaFromZod(seriesProductionInputSchema,options),"short-drama":portableJsonSchemaFromZod(shortDramaPipelineInputSchema,options),"asset-preparation":portableJsonSchemaFromZod(assetPreparationPipelineInputSchema,options),
+  "action-transfer": portableJsonSchemaFromZod(actionTransferDraftInputSchema,options),
+  "asset-based": portableJsonSchemaFromZod(assetBasedDraftInputSchema,options),
+  "audio-transcription": portableJsonSchemaFromZod(audioTranscriptionInputSchema,options),
+  batch: portableJsonSchemaFromZod(desktopBatchCreateInputSchema,options),
+  "digital-human": portableJsonSchemaFromZod(digitalHumanDraftInputSchema,options),
+  "image-to-video": portableJsonSchemaFromZod(imageToVideoDraftInputSchema,options),
+  standard: portableJsonSchemaFromZod(standardDraftInputSchema,options),
+} satisfies AgentPlanningExecutionSchemaCatalog;}
+
+export const desktopAgentPlanningExecutionSchemas=deepFreeze(executionSchemaCatalog());
+/** Same authoritative Zod contracts; definition reuse is model-facing guidance only. */
+export const desktopAgentPlanningCompactExecutionSchemas=deepFreeze(executionSchemaCatalog({reuseDefinitions:true}));
 
 export function validateDesktopAgentPlanningExecutionRequest(
   kind: AgentPlanningExecutionKind,

@@ -20,8 +20,7 @@ export function deriveCreationRepairDocument(raw:VideoCreationDocumentV2,rawTarg
   if(shot.locked.caption)throw Error("repair_target_locked");
   if(match[1]==="caption")next=applyCreationEdit(document,{type:"set_caption",shot_id:shot.id,expected_revision,caption:change.text});
   else{next=structuredClone(document);const selected=next.shots.find(row=>row.id===shot.id)!;
-   if(selected.recipe)selected.recipe.title=change.text;
-   else if(document.timeline.clips[0]?.shot_id===shot.id)next.brief.title=change.text;
+   if(selected.recipe){selected.recipe.title=change.text;selected.recipe.parameters.title=change.text;}
    else throw Error("repair_title_target_missing");
    next.revision++;
   }

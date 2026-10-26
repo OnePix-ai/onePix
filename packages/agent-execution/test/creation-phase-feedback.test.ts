@@ -92,3 +92,28 @@ it("charges direct rough-cut feedback locally and retains an UNKNOWN application
  expect(h.counts()).toEqual({calls:1,applications:1});
  expect(h.head().continuation!.execution_time!.charged_ms).toBe(80000);
 });
+
+it.each(["production_plan_candidate_pins_changed","production_plan_target_expansion_denied"] as const)("rejects pure feedback before an application and responds before the next correction: %s",async reason=>{
+ const h=await setup(),before=structuredClone(h.get().document),action=h.head().continuation!.active_action;
+ h.options.port.validateCandidate=async()=>{throw new module.CreationPhaseFeedbackRejection(reason);};
+ await h.append({type:"user.message",text:"Keep blue and final native motion"});
+ expect(await h.run()).toMatchObject({status:"awaiting_review",reason:"phase_feedback_candidate_rejected"});
+ expect(h.get().document).toEqual(before);expect(h.counts()).toEqual({calls:1,applications:0});
+ expect(h.head().continuation).toMatchObject({active_action:action,model_calls:2,tool_calls:1});
+ expect(h.head().continuation!.phase_feedback).toBeUndefined();expect(h.events.some(event=>event.payload.type==="phase.feedback.application")).toBe(false);
+ expect(h.events.at(-1)!.payload).toMatchObject({type:"phase.feedback.response",verified_previews:[]});
+ h.options.port.validateCandidate=async()=>{};await h.append({type:"user.message",text:"Preserve original preview pins while keeping final motion required"});
+ expect((await h.run())?.status).toBe("awaiting_review");expect(h.counts()).toEqual({calls:2,applications:1});
+});
+it.each([false,true])("records only an authenticated typed local rejection as failed, lookup=%s",async lookup=>{
+ const h=await setup(true),before=structuredClone(h.get().document),action=h.head().continuation!.active_action;
+ const reject=async()=>{throw new module.CreationPhaseFeedbackRejection("production_plan_candidate_pins_changed");};
+ if(lookup){h.options.port.apply=async()=>{throw Error("unknown original renderer");};await h.append({type:"user.message",text:"Change motion"});expect((await h.run())?.status).toBe("unknown");h.options.port.lookup=reject;}
+ else{h.options.port.apply=reject;await h.append({type:"user.message",text:"Change motion"});}
+ expect(await h.run()).toMatchObject({status:"awaiting_review",reason:"phase_feedback_candidate_rejected"});
+ expect(h.get().document).toEqual(before);expect(h.head().continuation!.active_action).toEqual(action);expect(h.head().continuation!.phase_feedback).toBeUndefined();
+ expect(h.events.filter(event=>event.payload.type==="phase.feedback.observation")).toMatchObject([{payload:{status:"failed"}}]);
+ const response=h.events.at(-1)!.payload;expect(response).toMatchObject({type:"phase.feedback.response",verified_previews:[]});expect('text' in response&&response.text).toContain("not applied");
+ expect(h.head().continuation!.model_calls).toBe(2);expect(h.head().continuation!.tool_calls).toBe(2);
+ if(lookup)expect(h.head().continuation!.execution_time!.reservations.at(-1)!.retained).toBe(true);
+});

@@ -290,7 +290,7 @@ function ExistingManualTaskComposer({api, taskSessionId, onActiveChange, onOpene
 }) {
   const {t} = useI18n();
   const state = useTaskSession(api.taskSession, taskSessionId, utilityReady, api.task);
-  const active = state.operation !== undefined || state.detail?.phase === "running" || state.detail?.phase === "planning";
+  const active = state.operation !== undefined || state.detail?.phase === "running" || (state.detail?.phase === "planning" && state.detail.planning_status !== "recovery_required");
   useEffect(() => {onActiveChange(active);}, [active, onActiveChange]);
   useEffect(() => () => onActiveChange(false), [onActiveChange]);
   const run = useCallback(async (operation: Exclude<TaskSessionOperation, "loading">, action: (detail: TaskSessionDetailViewV1) => Promise<TaskSessionDetailViewV1>) => {

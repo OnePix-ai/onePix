@@ -26,7 +26,7 @@ it("uses verified empty recipe text to suppress visible titles and captions whil
     frames: [{ index: 0, narration: "Generated storyboard prose", visual: { artifact }, graphicCaption: true }], sources: [{ artifact }], bgm: { mode: "none", music: null, volume: 0 }, inventory: [],
   };
   const fallback = buildAuthoredWork({ ...facts, recipes: omitted });
-  expect(creationSceneText(fallback, fallback.shots[0]!)).toEqual({ title: "Preserve this metadata title", caption: "Generated storyboard prose", roles: ["title", "caption"] });
+  expect(creationSceneText(fallback, fallback.shots[0]!)).toEqual({ title: null, caption: "Generated storyboard prose", roles: ["caption"] });
   const original = structuredClone(fallback);
   delete original.shots[0]!.caption;
   delete original.shots[0]!.recipe;
@@ -61,4 +61,10 @@ it("prepares the real short-drama caption bundle through the shared original com
  const {DesktopPipelineRunCompositionPort}=await import("../../src/utility/composition/full-pipeline-port.js"),{dramaProductionHostFixture}=await import("./drama-production-host-fixture.js"),{productionDigest}=await import("../../../../packages/node-engine/src/internal/utility/short-drama/files.js"),f=await dramaProductionHostFixture(),admission=f.f.f.admission;if("kind"in admission.request)throw Error("pipeline");admission.request.input.template=bundle;admission.input_digest=productionDigest(admission.request);
  const style={kind:"style",scope:{kind:"global"},id:"controlled-rendering-style",revision:1,digest:"b".repeat(64)},checkpoint={task_id:admission.task_id,pipeline_id:"short-drama",request_sha256:admission.input_digest,original_request:admission.request},port=new DesktopPipelineRunCompositionPort({checkpoints:{load:async()=>checkpoint},recipes:new recipes.PipelineRecipeOwner(new ImmutableTemplateBundleLoader(resolve("resources"))),stylePreparation:{prepare:async()=>({style})}} as never);
  expect(await port.prepare(admission.task_id,new AbortController().signal)).toMatchObject({style,recipes:[{target_shot_id:null,recipe:{bundle,policy:"caption-recipe-v1"}}]});
+});
+
+it("does not opt a work metadata title into visible text when no presentation recipe was selected",()=>{
+ const document={brief:{title:"Pip与Posy公园拍球"},timeline:{clips:[{shot_id:"first"}]},shots:[{id:"first"},{id:"second"}]} as never;
+ expect(creationSceneText(document,{id:"first"} as never)).toEqual({title:null,caption:null,roles:[]});
+ expect(creationSceneText(document,{id:"second"} as never)).toEqual({title:null,caption:null,roles:[]});
 });

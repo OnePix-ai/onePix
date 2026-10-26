@@ -9,7 +9,7 @@ import { creationParentAllowanceSchema, creationCostPolicySchema } from "@onepix
 import {creationQualityPublicationSchema} from "./quality-contracts.js";
 import { z } from "zod";
 import {
-  artifactRefSchema, resourceRefSchema, taskIdSchema,
+  artifactRefSchema, resourceRefSchema, taskIdSchema, onePixErrorCodeSchema,
   creationArtifactRevisionRefSchema,
   creationDocumentSchema,
   creationCommonWorkSchema,
@@ -45,10 +45,12 @@ const observationFields = {
   provider_receipt: z.string().min(1).max(65536).optional(),
   actual_cost_microunits: revision.optional()
 };
+const providerRejectionSchema=z.object({category:z.enum(["invalid_request","permission","quota","content_policy","upstream","unknown"]),http_status:z.number().int().min(100).max(599).optional()}).strict();
+const creationOutcomeErrorSchema=z.object({code:onePixErrorCodeSchema,retryable:z.boolean(),provider_rejection:providerRejectionSchema.optional()}).strict().refine(error=>!error.provider_rejection||["PROVIDER_REJECTED","AUTH_FAILED","PROVIDER_RATE_LIMITED","PROVIDER_TRANSIENT"].includes(error.code),"provider_rejection_requires_provider_error");
 export const creationOperationOutcomeSchema = z.discriminatedUnion("status", [
   z.object({ ...observationFields, status: z.literal("succeeded"), artifacts: z.array(artifactRefSchema),results:z.array(resourceRefSchema).max(128).optional() }).strict(),
   z.object({ ...observationFields, status: z.literal("running") }).strict(),
-  z.object({ ...observationFields, status: z.literal("failed") }).strict(),
+  z.object({ ...observationFields, status: z.literal("failed"), error: creationOutcomeErrorSchema.optional() }).strict(),
   z.object({ ...observationFields, status: z.literal("cancelled") }).strict(),
   z.object({ ...observationFields, status: z.literal("unknown") }).strict()
 ]);
