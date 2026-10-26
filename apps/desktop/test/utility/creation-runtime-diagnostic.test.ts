@@ -37,3 +37,20 @@ it("reports only finite summary output termination categories without raw provid
   const record=creationRuntimeFailureDiagnostic(error,id,"compaction");expect(record).toMatchObject({stage:"compaction",kind:"provider",code:"OUTPUT_INVALID",category});expect(JSON.stringify(record)).not.toMatch(/Bearer|synthetic|private-prompt/);
  }
 });
+
+it.each([
+ {caller_aborted:false,dispatch_aborted:false,source:"adapter_or_internal"},
+ {caller_aborted:false,dispatch_aborted:true,source:"dispatch_timer"},
+ {caller_aborted:true,dispatch_aborted:true,source:"caller"},
+])("records finite model abort provenance: $source",facts=>{
+ const record=creationRuntimeFailureDiagnostic(new DOMException("Bearer synthetic-private-reason","AbortError"),id,"model",facts);
+ expect(record).toMatchObject({kind:"unexpected",error_type:"AbortError",signals:facts});
+ expect(JSON.stringify(record)).not.toMatch(/Bearer|synthetic|private-reason/);
+ expect(creationRuntimeFailureDiagnostic(Error("private"),id,"run",facts)).not.toHaveProperty("signals");
+});
+
+it.each(["owner_verification","budget_reservation","adapter"] as const)("limits model substage diagnostics to finite host facts: %s",model_stage=>{
+ const record=creationRuntimeFailureDiagnostic(new DOMException("Bearer private native reason","AbortError"),id,"model",{caller_aborted:false,dispatch_aborted:false},{model_stage,native_admission_aborted:true});
+ expect(record).toMatchObject({model_stage,native_admission_aborted:true,signals:{source:"adapter_or_internal"}});
+ expect(JSON.stringify(record)).not.toMatch(/Bearer|private native reason/);
+});

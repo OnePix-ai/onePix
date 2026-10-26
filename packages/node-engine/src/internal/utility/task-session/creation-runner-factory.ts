@@ -1,4 +1,4 @@
-import {creationRuntimeFailureDiagnostic,type CreationRuntimeFailureDiagnostic,type CreationRuntimeFailureStage} from "./creation-runtime-diagnostic.js";
+import {creationRuntimeFailureDiagnostic,type CreationRuntimeFailureDiagnostic,type CreationRuntimeFailureStage,type CreationRuntimeSignalFacts,type CreationRuntimeModelFailureFacts} from "./creation-runtime-diagnostic.js";
 import {lookupCancelledResearchAction} from "./cancelled-research-recovery.js";
 import {resourceManagementMutationSlot} from "../resources/creator-mutation-admission.js";
 import { creationManagementEvidence, creationManagementOperation, hasCreationManagementIntent, type CreationManagementEvidence } from "../resources/resource-management-intent.js";
@@ -76,9 +76,9 @@ export class DesktopCreationRunnerFactory {
   constructor(dependencies: DesktopCreationRunnerFactoryDependencies) {
     this.dependencies = dependencies;
   }
-  private recordFailure(error:unknown,id:string,stage:CreationRuntimeFailureStage){
+  private recordFailure(error:unknown,id:string,stage:CreationRuntimeFailureStage,signals?:CreationRuntimeSignalFacts,modelFacts?:CreationRuntimeModelFailureFacts){
     if(!this.dependencies.recordFailure)return;
-    try{const record=creationRuntimeFailureDiagnostic(error,id,stage);if(record)this.dependencies.recordFailure?.(record);}catch{/* Observation only. */}
+    try{const record=creationRuntimeFailureDiagnostic(error,id,stage,signals,modelFacts);if(record)this.dependencies.recordFailure?.(record);}catch{/* Observation only. */}
   }
   async open(state: CreationStateV2, signal: AbortSignal, originalRun: Readonly<Pick<CreationRunInput,"continuation_id"|"model_call_limit"|"tool_call_limit">>) {
     let stage:CreationRuntimeFailureStage="ownership";
@@ -440,8 +440,9 @@ export class DesktopCreationRunnerFactory {
           }
         };
       const memoryEvidence=new DesktopMemoryEvidence({sessions:entry.dependencies.metadata,conversations:new CreationConversationReader(entry.journal)});
+      const modelFailures=new WeakMap<object,CreationRuntimeModelFailureFacts>();
       const runner = new CreationRunner({
-        recordFailure:(error,stage)=>this.recordFailure(error,id,stage??"run"),
+        recordFailure:(error,stage,signals)=>this.recordFailure(error,id,stage??"run",signals,typeof error==="object"&&error!==null?modelFailures.get(error):undefined),
         lookupCancelledAction:(action,decision,signal)=>lookupCancelledResearchAction(entry.dependencies.cancelledResearchLookup,action,decision,signal),
         messageEvidence:async(current,events)=>{
           await verifyOwner(current);
@@ -474,12 +475,24 @@ export class DesktopCreationRunnerFactory {
             return summary;
           }}:{}),
           decide:async(turn,options)=>{
-          const head=await entry.journal.readHead(id),cursor=head?.continuation;
-          const request=cursor?.conversation?.active_request??cursor?.active_request??(cursor?.phase_feedback?{event_id:cursor.phase_feedback.request_event_id}:undefined);
-          if(!request)throw Error("creation_model_original_request_missing");
-          await verifyOwner((await entry.sessions.get(id))!);
-          await entry.reserveModelCall({task_session_id:id,call_id:`model_${request.event_id}`,kind:"main",request_digest:digest(turn),model_digest:digest(model.identity),estimated_cost:{kind:"unknown"}},original);
-          return model.decisions.decide(turn,options);
+          let modelStage:CreationRuntimeModelFailureFacts["model_stage"]="owner_verification";
+          try {
+            const head=await entry.journal.readHead(id),cursor=head?.continuation;
+            const request=cursor?.conversation?.active_request??cursor?.active_request??(cursor?.phase_feedback?{event_id:cursor.phase_feedback.request_event_id}:undefined);
+            if(!request)throw Error("creation_model_original_request_missing");
+            await verifyOwner((await entry.sessions.get(id))!);
+            modelStage="budget_reservation";
+            await entry.reserveModelCall({task_session_id:id,call_id:`model_${request.event_id}`,kind:"main",request_digest:digest(turn),model_digest:digest(model.identity),estimated_cost:{kind:"unknown"}},original);
+            modelStage="adapter";
+            return await model.decisions.decide(turn,options);
+          } catch(error) {
+            if(this.dependencies.recordFailure&&typeof error==="object"&&error!==null)try {
+              let aborted:boolean|undefined;
+              try {aborted=entry.recoveryAdmission()?.signal.aborted;} catch {/* Admission itself may be unavailable. */}
+              modelFailures.set(error,{model_stage:modelStage,...(typeof aborted==="boolean"?{native_admission_aborted:aborted}:{})});
+            } catch {/* Observation only. */}
+            throw error;
+          }
         }},
         authorization: {
           resolve:(current,active,purpose)=>this.dependencies.assemblyDiagnostic&&purpose.kind==="context"?this.dependencies.assemblyDiagnostic.run("authorization.context",()=>context(current,active,purpose)):context(current,active,purpose)

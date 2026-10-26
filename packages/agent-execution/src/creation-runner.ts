@@ -46,7 +46,7 @@ export interface CreationContextBudgetPort {
 }
 export interface CreationRunnerDependencies {
   /** Trusted observational port; failures cannot alter the original run outcome. */
-  recordFailure?(error:unknown,stage?:"model"|"compaction"):void;
+  recordFailure?(error:unknown,stage?:"model"|"compaction",signals?:{readonly caller_aborted:boolean;readonly dispatch_aborted:boolean}):void;
   lookupCancelledAction?(action:CreationJournalEventV2,decision:CreationJournalEventV2,signal:AbortSignal):Promise<AgentCommandReconciliation|undefined>;
   messageEvidence?(state:CreationStateV2,events:readonly CreationJournalEventV2[]):Promise<ReadonlyMap<string,NonNullable<CreationTurnV2["messages"][number]["source_evidence"]>>>;
   phaseFeedback?:CreationPhaseFeedbackPort;
@@ -746,7 +746,7 @@ export class CreationRunner {
             if (!conversationId) await append(id,{type:"continuation.yield",...run,reason:"model_request_failed"});
             return {status:"blocked",reason:"model_request_failed"};
           }
-          try{this.#d.recordFailure?.(error,"model");}catch{/* Observation only. */}
+          try{this.#d.recordFailure?.(error,"model",{caller_aborted:input.signal.aborted,dispatch_aborted:timing?.signal.aborted??false});}catch{/* Observation only. */}
           await append(id, { type: "model.unknown", ...run, request_event_id: request.event.event_id, message: "Model reply unavailable; explicit host recovery required" }, request.event);
           return { status: "unknown", reason: "model_reply_unknown" };
         }

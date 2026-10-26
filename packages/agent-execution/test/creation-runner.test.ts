@@ -1258,3 +1258,15 @@ it.each([false,true])("fails closed when essential context still overflows witho
  expect(journal.head!.continuation!.model_calls).toBe(0);expect(seen).toHaveLength(hasDescribe?2:1);expect(seen.at(-1)!.document).toEqual(seen[0]!.document);expect(seen.at(-1)!.messages).toEqual(seen[0]!.messages);
  expect(seen.at(-1)!.tools.find(row=>row.tool.id===tool.id)?.schema_state).toBe(hasDescribe?"deferred":undefined);
 });
+
+it.each(["caller","dispatch_timer","adapter_or_internal"] as const)("observes %s abort flags without changing an unknown model reservation",async source=>{
+ const caller=new AbortController();
+ const s=await setup([async()=>{if(source==="caller")caller.abort();if(source==="dispatch_timer")await new Promise(resolve=>setTimeout(resolve,10));throw new DOMException("private model abort reason","AbortError");}]);
+ const journal=await contextTestJournal(s),observed:unknown[]=[];
+ const runner=new runnerModule.CreationRunner({...s.dependencies,executionTimePolicy:{schema_version:1,max_active_ms:null,max_dispatch_ms:source==="dispatch_timer"?1:300000},recordFailure:(error,stage,facts)=>observed.push({error,stage,facts})});
+ expect(await runner.run({task_session_id:id,continuation_id:"run_1",model_call_limit:10,tool_call_limit:10,signal:caller.signal})).toEqual({status:"unknown",reason:"model_reply_unknown"});
+ expect(observed).toMatchObject([{stage:"model",facts:{caller_aborted:source==="caller",dispatch_aborted:source!=="adapter_or_internal"}}]);
+ expect(journal.head!.continuation).toMatchObject({status:"active",model_calls:1,active_request:{status:"unknown"},execution_time:{charged_ms:source==="dispatch_timer"?1:300000}});
+ expect(journal.events.some(event=>["model.retry","model.failure","execution.time.settle","continuation.finish"].includes(event.payload.type))).toBe(false);
+ expect(JSON.stringify(journal.events)).not.toContain("private model abort reason");
+});

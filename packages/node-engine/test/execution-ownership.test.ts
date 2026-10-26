@@ -111,3 +111,55 @@ it.each(["task","session"] as const)("shares an in-flight local %s control lease
  expect(await observed).toEqual([{status:"fulfilled",value:"first"},{status:"fulfilled",value:"second"}]);
  expect(()=>owner.admission()).toThrow("execution_owner_unavailable");
 });
+
+
+it.each(["task", "session"] as const)("keeps a fresh %s control admission independent of the cancelled original caller", async kind => {
+ const {NativeExecutionOwnership}=await import("../src/execution-ownership.js");
+ const home=await temporary("onepix-execution-control-signal-");
+ await mkdir(createOnePixUserDataLayoutFromRoot(join(home,".onepix"),onePixPathFlavorForPlatform(process.platform)).dataRoot,{recursive:true});
+ const owner=new NativeExecutionOwnership({onePixRoot:join(home,".onepix"),executionMode:"development",nativeFsGuardResourcesRoot:resolve(".cache/native-fs-guard",`${process.platform}-${process.arch}`)});
+ const id=kind==="task"?`task_${"u".repeat(26)}`:`task_session_${"u".repeat(26)}`;
+ const run=kind==="task"?owner.withTask.bind(owner):owner.withSession.bind(owner);
+ const control=kind==="task"?owner.withTaskControl.bind(owner):owner.withSessionControl.bind(owner);
+ const caller=new AbortController(),controlCaller=new AbortController(),entered=Promise.withResolvers<void>(),finish=Promise.withResolvers<void>();
+ let original:ReturnType<typeof owner.admission>|undefined;
+ const running=run(id,caller.signal,async()=>{original=owner.admission();entered.resolve();await finish.promise;});
+ await entered.promise;
+ caller.abort(new DOMException("Original request ended","AbortError"));
+ try {
+  await control(id,controlCaller.signal,async active=>{
+   expect(active.aborted).toBe(false);
+   expect(original!.signal.aborted).toBe(true);
+   await expect(original!.verify()).rejects.toMatchObject({name:"AbortError"});
+   expect(owner.currentSignal()?.aborted).toBe(false);
+   const fresh=owner.admission();
+   expect(fresh.signal.aborted).toBe(false);
+   await fresh.verify();
+   if(kind==="task")await owner.verifyTask(id);
+   if(kind==="session")await owner.withTask(`task_${"v".repeat(26)}`,active,async()=>{await owner.admission().verify();});
+   controlCaller.abort(new DOMException("Fresh control ended","AbortError"));
+   expect(fresh.signal.aborted).toBe(true);
+   await expect(fresh.verify()).rejects.toMatchObject({name:"AbortError"});
+  });
+ } finally {finish.resolve();await running;}
+ await expect(original!.verify()).rejects.toThrow("execution_owner_expired");
+});
+
+
+it("uses the nested same-key cancellation view without reviving or cancelling the outer admission",async()=>{
+ const {NativeExecutionOwnership}=await import("../src/execution-ownership.js");
+ const home=await temporary("onepix-execution-reentrant-signal-");
+ await mkdir(createOnePixUserDataLayoutFromRoot(join(home,".onepix"),onePixPathFlavorForPlatform(process.platform)).dataRoot,{recursive:true});
+ const owner=new NativeExecutionOwnership({onePixRoot:join(home,".onepix"),executionMode:"development",nativeFsGuardResourcesRoot:resolve(".cache/native-fs-guard",`${process.platform}-${process.arch}`)}),task=`task_${"w".repeat(26)}`;
+ await owner.withTask(task,new AbortController().signal,async()=>{
+  const outer=owner.admission(),nestedCaller=new AbortController();
+  await owner.withTask(task,nestedCaller.signal,async active=>{
+   const nested=owner.admission();nestedCaller.abort(new DOMException("Nested caller ended","AbortError"));
+   expect(active.aborted).toBe(true);expect(owner.currentSignal()?.aborted).toBe(true);expect(nested.signal.aborted).toBe(true);
+   await expect(nested.verify()).rejects.toMatchObject({name:"AbortError"});
+   await expect(owner.verifyTask(task)).rejects.toMatchObject({name:"AbortError"});
+   expect(outer.signal.aborted).toBe(false);await outer.verify();
+  });
+  expect(owner.currentSignal()?.aborted).toBe(false);await outer.verify();
+ });
+});

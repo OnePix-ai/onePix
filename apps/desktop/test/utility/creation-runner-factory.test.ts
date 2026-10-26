@@ -2084,14 +2084,22 @@ it('accounts a native compaction under the original model owner before the subse
 },90000);
 
 
-it("projects an unknown model failure through the factory with finite model-stage facts",async()=>{
+it.each(["owner_verification","budget_reservation","adapter"] as const)("projects an unknown model failure through the factory with finite substage %s",async model_stage=>{
  const {ProviderOperationError}=await import("@onepix/model-ports");
  const f=await localFixture();try{
   const records:unknown[]=[];
-  f.state.decide=async()=>{throw new ProviderOperationError({adapter:{id:"fixture-text",version:"1.0.0"},code:"NETWORK_UNAVAILABLE",correlation_id:`correlation_${"a".repeat(26)}`,detail:"private provider payload and prompt",phase:"submit",provider_id:"private-provider",retryable:true});};
+  const failure=new ProviderOperationError({adapter:{id:"fixture-text",version:"1.0.0"},code:"NETWORK_UNAVAILABLE",correlation_id:`correlation_${"a".repeat(26)}`,detail:"private provider payload and prompt",phase:"submit",provider_id:"private-provider",retryable:true});
+  f.state.decide=async()=>{throw failure;};
+  const native=new AbortController();if(model_stage==="budget_reservation")native.abort();
+  projectionVi.spyOn(f.entry,"recoveryAdmission").mockReturnValue({signal:native.signal,verify:async()=>{}});
+  if(model_stage==="owner_verification"){
+   const get=f.metadata.get.bind(f.metadata);
+   projectionVi.spyOn(f.metadata,"get").mockImplementation(async id=>{if((await f.entry.journal.readHead(id))?.continuation?.active_request)throw failure;return get(id);});
+  }else if(model_stage==="budget_reservation")projectionVi.spyOn(f.entry,"reserveModelCall").mockRejectedValue(failure);
   f.entry.controller.dependencies.runners=new factory.DesktopCreationRunnerFactory({entry:f.entry,runtime:f.model.runtime,skills:{resolve:()=>f.state.skill},recordFailure:record=>records.push(record),catalogChanges:async(scope,after)=>unwrapResource(await new FileResourceCatalog({root:f.root,describe:describeResource}).changes({actor:"agent",task_scope:scope,allow_global:true},{scope,after_revision:after,limit:64})),verifyArtifact:async()=>{throw Error("unexpected preview");},commands:async()=>[]});
   expect(await f.run()).toMatchObject({status:"unknown",reason:"model_reply_unknown"});
-  expect(records).toEqual([{schema_version:1,task_session_id:f.id,stage:"model",kind:"provider",code:"NETWORK_UNAVAILABLE",phase:"submit",retryable:true}]);
-  expect(JSON.stringify(records)).not.toMatch(/private|prompt|correlation|fixture-text/);expect(f.turns).toHaveLength(1);
- }finally{await f.close();}
+  expect(records).toEqual([{schema_version:1,task_session_id:f.id,stage:"model",kind:"provider",code:"NETWORK_UNAVAILABLE",phase:"submit",retryable:true,signals:{caller_aborted:false,dispatch_aborted:false,source:"adapter_or_internal"},model_stage,native_admission_aborted:native.signal.aborted}]);
+  expect(JSON.stringify(records)).not.toMatch(/private|prompt|correlation|fixture-text/);expect(f.turns).toHaveLength(model_stage==="adapter"?1:0);
+  expect((await f.entry.sessions.get(f.id))?.model_calls??[]).toHaveLength(model_stage==="adapter"?1:0);
+ }finally{projectionVi.restoreAllMocks();await f.close();}
 });
