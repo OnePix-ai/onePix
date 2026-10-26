@@ -272,7 +272,16 @@ function createContent(
       const providerRequest = textGenerationRequestSchema.parse({
         correlation_id: ids.nextCorrelationId(),
         max_output_tokens: 32_768,
-        prompt: `ASSET_BASED_SCRIPT_V1\n${JSON.stringify(request)}`,
+        prompt: [
+          "ASSET_BASED_SCRIPT_V1",
+          "Return only a JSON object with this exact structure:",
+          '{"scenes":[{"scene_number":1,"asset_path":"res_exact_asset_id","narrations":["Short narration"],"duration":5}]}',
+          "Use only asset_id values from INPUT_JSON for asset_path. Do not use filenames or invent assets.",
+          "Scene numbers must start at 1 and be contiguous. Each scene needs 1 to 5 short narrations and a positive duration in seconds; all durations must sum to target_duration_seconds.",
+          "Follow the user's intent using the supplied asset descriptions. No Markdown, extra fields, or commentary.",
+          "INPUT_JSON",
+          JSON.stringify(request),
+        ].join("\n"),
         response_format: "json",
         selection,
         task_id: request.task_id,

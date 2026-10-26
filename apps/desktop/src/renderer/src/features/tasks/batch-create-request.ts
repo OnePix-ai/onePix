@@ -6,6 +6,7 @@ import type { DraftSpeechInput, CapabilitySelection } from "@onepix/application"
 
 import {
   assertProviderSelectionAvailable,
+  resolveSpeechSpeedForSelection,
   type RendererCapabilityCatalogEntry,
 } from "../providers/provider-option.js";
 import {
@@ -33,13 +34,15 @@ export function createBatchInput(
   assertProviderSelectionAvailable(draft.catalog, draft.speech.selection, ["speech"]);
   assertSpeechVoiceAuthority(draft.catalog, draft.speech, draft.voiceAuthority);
   assertProviderSelectionAvailable(draft.catalog, draft.visual, ["image", "video"]);
+  const speed = resolveSpeechSpeedForSelection(draft.catalog, draft.speech.selection, draft.speech.speed);
+  const speech = { ...draft.speech, ...(speed === undefined ? {} : { speed }) };
   const titlePrefix = draft.titlePrefix.trim();
   const input = desktopBatchCreateInputSchema.parse({
     configuration: {
       n_scenes: draft.nScenes,
       narration_max_words: draft.narrationMaxWords,
       narration_min_words: draft.narrationMinWords,
-      speech: draft.speech,
+      speech,
       text_selection: draft.textSelection,
       visual: { ...draft.visual },
     },

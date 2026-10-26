@@ -131,3 +131,11 @@ describe("Batch Create request", () => {
     })).toThrow();
   });
 });
+
+
+it("uses the selected speech codec's fixed rate for batch children", () => {
+  const result = createBatchInput({ catalog: catalog.map(e => e.capability === "speech" ? { ...e, speech_speed: { default: 1, minimum: 1, maximum: 1 } } : e),
+    narrationMaxWords: 24, narrationMinWords: 8, nScenes: 1, speech: { mode: "direct", selection: speech.selection, speed: 1.2, voice_id: "voice-a" },
+    text: "Alpha", textSelection: text.selection, titlePrefix: "", visual: { ...image.selection, max_prompt_words: 60, min_prompt_words: 30 }, voiceAuthority });
+  expect(result.configuration.speech?.speed).toBe(1);
+});

@@ -6,6 +6,7 @@ import {
   type ModelModality,
   type ProviderCapability,
   type ProviderTemplate,
+  type SafeProviderProfileV4,
 } from "@onepix/model-ports";
 import { z } from "zod";
 
@@ -227,6 +228,25 @@ export function listTokenPlanModelBindings(): readonly TokenPlanModelBinding[] {
 
 export function listTokenPlanReviewedModelDescriptors(): readonly ModelDescriptor[] {
   return Object.freeze(tokenPlanModelBindings.map(descriptor));
+}
+
+/** Refresh application-owned protocol schemas when loading editable settings.
+ * Retained task snapshots are immutable and must not pass through this boundary.
+ */
+export function normalizeTokenPlanModelParameterSchemas(
+  profile: SafeProviderProfileV4,
+): SafeProviderProfileV4 {
+  if (profile.adapter.id !== TOKEN_PLAN_ADAPTER.id ||
+    profile.adapter.version !== TOKEN_PLAN_ADAPTER.version ||
+    profile.provider_id !== TOKEN_PLAN_PROVIDER_ID) return profile;
+  return {
+    ...profile,
+    models: profile.models.map(model => model.verified &&
+      model.capabilities.some(capability =>
+        capability === "video" || capability === "image" || capability === "speech")
+      ? { ...model, parameter_schema: parameterSchemaFor(tokenPlanModelBindingForDescriptor(model)) }
+      : model),
+  };
 }
 
 export function tokenPlanModelBindingFor(modelId: string): TokenPlanModelBinding {

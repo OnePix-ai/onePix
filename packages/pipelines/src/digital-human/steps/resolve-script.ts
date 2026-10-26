@@ -25,6 +25,8 @@ export async function resolveDigitalHumanScript(
 ): Promise<DigitalHumanContextV1> {
   const context = parseDigitalHumanSetupContext(contextValue, runtime);
   throwIfCancelled(signal);
+  await services.capabilities.validateVideo(context.input.video.selection, signal);
+  throwIfCancelled(signal);
   let resolved = context.input.script;
   if (context.input.mode === "product" && resolved.length === 0) {
     let generated: unknown;

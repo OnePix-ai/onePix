@@ -107,13 +107,14 @@ it.each(["prepared","failed"] as const)("completed owner rejects %s operations d
  await expect(f.create().completedOriginal(done)).rejects.toThrow();
 });
 
-it.each(["standard", "asset-based"] as const)("initializes %s from the actual standalone request and rejects unknown recovery or mismatched metadata", async pipeline => {
- const {createStandardInput,createAssetBasedInput}=await import("@onepix/application");
+it.each(["standard", "asset-based", "image-to-video", "action-transfer"] as const)("initializes %s from the actual standalone request and rejects unknown recovery or mismatched metadata", async pipeline => {
+ const {createStandardInput,createAssetBasedInput,createImageToVideoInput,createActionTransferInput}=await import("@onepix/application");
  const {templateBundleRefSchema,pipelineRequestSchema,pipelineCheckpointSchema}=await import("@onepix/domain");
  const {FsCheckpointStore}=await import("@onepix/persistence");
  const root=await mkdtemp(join(tmpdir(),"full-pipeline-initialize-"));roots.push(root);const tasksRoot=join(root,"tasks"),tasks=new FsTaskStore(tasksRoot),workspaces=new FsTaskWorkspaceStore(tasksRoot),checkpoints=new FsCheckpointStore(tasksRoot),task_id=`task_${"n".repeat(26)}`;
  const selection={provider_id:"fixture",profile_id:`provider_profile_${"a".repeat(26)}`,model_id:"fixture"},bundle=templateBundleRefSchema.parse({id:"onepix.1080x1920.video-default",version:"1.0.0",digest:"a".repeat(64)});
- const input=pipeline==="standard"?createStandardInput({schema_version:2,mode:"fixed",text:"Original",text_selection:selection,visual:{mode:"none"},authoring:{schema_version:1,narration:false,visual_kind:"graphic"}},{defaultTemplate:bundle}):createAssetBasedInput({schema_version:2,intent:"Original",assets:[{kind:"image",display_name:"source.png",resource:{schema_version:1,task_id,id:`res_${"a".repeat(26)}`,digest:"b".repeat(64)}}],analysis_selection:selection,text_selection:selection,authoring:{schema_version:1,narration:false,visual_kind:"image"}},{defaultTemplate:bundle});
+ const image={schema_version:1 as const,task_id,id:`res_${"a".repeat(26)}`,digest:"b".repeat(64)};
+ const input=pipeline==="image-to-video"?createImageToVideoInput({schema_version:2,images:[image],prompt:"Original motion",selection}):pipeline==="action-transfer"?createActionTransferInput({schema_version:2,character_image:image,reference_video:{...image,id:`res_${"b".repeat(26)}`,digest:"c".repeat(64)},prompt:"Original motion",selection}):pipeline==="standard"?createStandardInput({schema_version:2,mode:"fixed",text:"Original",text_selection:selection,visual:{mode:"none"},authoring:{schema_version:1,narration:false,visual_kind:"graphic"}},{defaultTemplate:bundle}):createAssetBasedInput({schema_version:2,intent:"Original",assets:[{kind:"image",display_name:"source.png",resource:{schema_version:1,task_id,id:`res_${"a".repeat(26)}`,digest:"b".repeat(64)}}],analysis_selection:selection,text_selection:selection,authoring:{schema_version:1,narration:false,visual_kind:"image"}},{defaultTemplate:bundle});
  const request=pipelineRequestSchema.parse({schema_version:1,pipeline_id:pipeline,pipeline_version:"1.0.0",input}),run={schema_version:1 as const,task_id,pipeline_id:pipeline,pipeline_version:"1.0.0",origin:{kind:"standalone" as const},provider_invocation_scope:"direct" as const,status:"running" as const,created_at:clock.now().toISOString(),updated_at:clock.now().toISOString()};
  await workspaces.create({schema_version:1,task_id,display_title:"Original",output_policy:"global",created_at:run.created_at,updated_at:run.created_at});await tasks.saveRun(run);
  const owner=new DesktopCreationTaskInitializer({root,tasksRoot}),resources=new TaskResourceStore(tasksRoot);
@@ -145,4 +146,22 @@ it.each(["asset-preparation","short-drama"] as const)("initializes the exact ori
  const {assetHostFixture}=await import("./asset-preparation-host-fixture.js"),{productionAuthoringFixture}=await import("../../../../packages/application/test/production-authoring-fixture.js"),asset=await assetHostFixture(),document=pipeline==="asset-preparation"?asset.f.admission.document:creationFixture(),input=pipeline==="asset-preparation"?asset.input:productionAuthoringFixture();input.work={id:document.id,revision:document.revision,digest:hash(document)};
  const request=pipelineRequestSchema.parse({schema_version:1,pipeline_id:pipeline,pipeline_version:"1.0.0",input}),f=await fixture(document,true,false,request),resources=new TaskResourceStore(f.tasksRoot);
  await expect(resources.putJson(f.run.task_id,{original:true})).rejects.toThrow();expect(await f.create().prepare({run:f.run,request})).toEqual(request);expect(await f.tasks.loadMetadata(f.run.task_id)).toMatchObject({input:request.input,created_at:f.run.created_at});await expect(resources.putJson(f.run.task_id,{original:true})).resolves.toBeDefined();await f.operations.cancel({task_session_id:f.admission.task_session_id,operation_id:f.admission.operation_id,expected_revision:2});await expect(f.create().prepare({run:f.run,request})).rejects.toThrow();
+});
+
+it.each(["image-to-video", "action-transfer"] as const)("initializes the exact admitted %s input and rejects cancelled reentry", async pipeline => {
+  const { createImageToVideoInput, createActionTransferInput } = await import("@onepix/application");
+  const task_id = `task_${"a".repeat(26)}`;
+  const image = { schema_version: 1 as const, task_id, id: `res_${"a".repeat(26)}`, digest: "b".repeat(64) };
+  const selection = { provider_id: "fixture", profile_id: `provider_profile_${"a".repeat(26)}`, model_id: "fixture" };
+  const input = pipeline === "image-to-video"
+    ? createImageToVideoInput({ schema_version: 2, images: [image], prompt: "Original motion", selection })
+    : createActionTransferInput({ schema_version: 2, character_image: image,
+      reference_video: { ...image, id: `res_${"b".repeat(26)}`, digest: "c".repeat(64) }, prompt: "Original motion", selection });
+  const request = pipelineRequestSchema.parse({ schema_version: 1, pipeline_id: pipeline, pipeline_version: "1.0.0", input });
+  const f = await fixture(creationFixture(), true, false, request);
+  expect(await f.create().prepare({ run: f.run, request })).toEqual(request);
+  expect(await f.tasks.loadMetadata(task_id)).toMatchObject({ input: request.input, created_at: f.run.created_at });
+  const state = (await f.sessions.get(f.admission.task_session_id))!;
+  await f.operations.cancel({ task_session_id: f.admission.task_session_id, operation_id: f.admission.operation_id, expected_revision: state.revision });
+  await expect(f.create().prepare({ run: f.run, request })).rejects.toThrow();
 });

@@ -25,6 +25,42 @@ async function setup() {
   const port = new NativeProviderBindingCommitLease({ tasksRoot, ownership: owner, ...options });
   return { tasksRoot, owner, port, options };
 }
+
+it("commits a provider receipt while two session/task lifetimes remain active", async () => {
+  const { owner, port, tasksRoot } = await setup();
+  const controller = new AbortController(), release = Promise.withResolvers<void>();
+  const firstReady = Promise.withResolvers<void>(), secondReady = Promise.withResolvers<void>();
+  const committed = Promise.withResolvers<void>();
+  const first = owner.withSession(`task_session_${"s".repeat(26)}`, controller.signal, () =>
+    owner.withTask(`task_${"s".repeat(26)}`, controller.signal, async () => {
+      firstReady.resolve();
+      await secondReady.promise;
+      await port.withLease(tasksRoot, "direct-media-task-bindings", port.capture(), async guard => {
+        await guard.verify();
+        committed.resolve();
+      });
+      await release.promise;
+    }));
+  const second = owner.withSession(`task_session_${"t".repeat(26)}`, controller.signal, () =>
+    owner.withTask(`task_${"t".repeat(26)}`, controller.signal, async () => {
+      secondReady.resolve();
+      await release.promise;
+    }));
+  // Observe all owned promises even when the deadline proves a liveness failure.
+  const settled = Promise.allSettled([first, second]);
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    await Promise.all([firstReady.promise, secondReady.promise]);
+    await Promise.race([committed.promise, new Promise<never>((_resolve, reject) => {
+      timer = setTimeout(() => reject(Error("receipt commit starved by execution owners")), 5_000);
+    })]);
+  } finally {
+    clearTimeout(timer);
+    controller.abort();
+    release.resolve();
+    await settled;
+  }
+}, 20_000);
 function binding(kind: "workflow" | "direct", taskId: string, index: number) {
   if (kind === "workflow") return {
     adapter: { id: "workflow-test", version: "1.0.0" }, client_id: "client_onepix",

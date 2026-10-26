@@ -26,12 +26,16 @@ import {
 } from "./resolver.js";
 
 const DEFAULT_PERMIT_LIMIT = 4;
+// Execution owners live across provider waits. Their bounded pool must not
+// consume the short mutation permits required to save accepted job receipts.
+const DEFAULT_EXECUTION_PERMIT_LIMIT = 64;
 const DEFAULT_IDLE_TIMEOUT_MS = 2_000;
 const DEFAULT_KEEPALIVE_INTERVAL_MS = 500;
 const DEFAULT_TOTAL_TIMEOUT_MS = 10 * 60 * 1_000;
 const DEFAULT_SHUTDOWN_GRACE_MS = 1_000;
 const DEFAULT_MAX_STDERR_BYTES = 64 * 1_024;
 let activeNativeHelpers = 0;
+let activeExecutionHelpers = 0;
 
 export type NativeFsGuardClientErrorCode =
   | "NATIVE_FS_GUARD_ACKNOWLEDGMENT_FAILED"
@@ -236,7 +240,9 @@ export class NativeFsGuardClient {
   }
   async acquireLease(request: NativeFsGuardAcquireLeaseRequest): Promise<ProjectMutationLease> { return this.#acquireLease(request,"lease"); }
   async #acquireLease(request: NativeFsGuardAcquireLeaseRequest, command:"lease"|"execution"): Promise<ProjectMutationLease> {
-    const releasePermit = reservePermit(this.#configuration().permitLimit);
+    const releasePermit = command === "execution"
+      ? reservePermit(DEFAULT_EXECUTION_PERMIT_LIMIT, "execution")
+      : reservePermit(this.#configuration().permitLimit);
     let process: RunningNativeProcess | undefined;
     try {
       if (!isIdentifier(request.projectId)) throw failed();
@@ -873,16 +879,19 @@ function isIdentifier(value: string): boolean {
   return /^[A-Za-z0-9_-]{1,255}$/u.test(value);
 }
 
-function reservePermit(limit: number): () => void {
-  if (!Number.isInteger(limit) || limit <= 0 || activeNativeHelpers >= limit) {
+function reservePermit(limit: number, pool: "mutation" | "execution" = "mutation"): () => void {
+  const active = pool === "execution" ? activeExecutionHelpers : activeNativeHelpers;
+  if (!Number.isInteger(limit) || limit <= 0 || active >= limit) {
     throw new NativeFsGuardClientError("NATIVE_FS_GUARD_BUSY");
   }
-  activeNativeHelpers += 1;
+  if (pool === "execution") activeExecutionHelpers += 1;
+  else activeNativeHelpers += 1;
   let released = false;
   return () => {
     if (released) return;
     released = true;
-    activeNativeHelpers -= 1;
+    if (pool === "execution") activeExecutionHelpers -= 1;
+    else activeNativeHelpers -= 1;
   };
 }
 

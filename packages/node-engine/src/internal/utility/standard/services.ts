@@ -738,10 +738,11 @@ function createAssets(dependencies: {
     },
     generateImage: (request, signal) =>
       dependencies.visual.generateImage(request, signal),
-    async generateVideo(request, signal) {
+    async generateVideo(request, signal, options) {
       const published = await dependencies.visual.generateVideo(
         request,
         signal,
+        options,
       );
       return Object.freeze({
         ...published,

@@ -11,6 +11,7 @@ export {
 export {
   listTokenPlanModelBindings,
   listTokenPlanReviewedModelDescriptors,
+  normalizeTokenPlanModelParameterSchemas,
   TOKEN_PLAN_ADAPTER,
   TOKEN_PLAN_CHAT_BASE_PATH,
   TOKEN_PLAN_CATALOG_VERSION,

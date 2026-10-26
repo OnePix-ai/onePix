@@ -275,7 +275,8 @@ test("runs Asset Create happy, cancel, and interrupted resume paths offline", as
     );
 
     await page.getByRole("switch", { exact: true, name: "Manual parameters" }).click();
-    await page.getByRole("button", { name: "Assets" }).click();
+    await page.getByRole("group", { name: "Source type" })
+      .getByRole("button", { exact: true, name: "Assets" }).click();
     await waitForAssetForm(page);
     await selectAssetPair(page);
     await replaceDirection(page, "Create a measured story from these assets.");

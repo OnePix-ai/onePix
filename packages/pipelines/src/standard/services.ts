@@ -164,6 +164,7 @@ export interface StandardAssetPort {
   generateVideo(
     request: StandardVideoGenerationRequest,
     signal: AbortSignal,
+    options?: { readonly dimensions: "provider" },
   ): Promise<StandardMeasuredPublishedArtifact>;
   publishStatic(
     request: StandardStaticPublicationRequest,

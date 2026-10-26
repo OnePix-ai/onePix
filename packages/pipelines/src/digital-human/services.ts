@@ -24,11 +24,17 @@ export interface ProductScriptRequest {
   readonly temperature: 0;
 }
 
-export interface DigitalHumanContentServices {
+export interface DigitalHumanCapabilityServices {
+  readonly capabilities: {
+    validateVideo(selection: DigitalHumanInputV2["video"]["selection"], signal: AbortSignal): Promise<void>;
+  };
+}
+
+export interface DigitalHumanContentServices extends DigitalHumanCapabilityServices {
   readonly content: DigitalHumanServices["content"];
 }
 
-export interface DigitalHumanSetupServices {
+export interface DigitalHumanSetupServices extends DigitalHumanCapabilityServices {
   readonly workspace: StandardWorkspacePort;
 }
 
@@ -69,7 +75,7 @@ export interface GenerateTalkingVideoRequest {
   readonly user_direction: string;
 }
 
-export interface DigitalHumanServices {
+export interface DigitalHumanServices extends DigitalHumanCapabilityServices {
   readonly assets: {
     composePresenter(
       request: ComposePresenterRequest,

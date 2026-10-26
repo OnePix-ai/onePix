@@ -11,6 +11,7 @@ import {
 } from "@onepix/domain";
 import {
   assertProviderSelectionAvailable,
+  resolveSpeechSpeedForSelection,
   type RendererCapabilityCatalogEntry,
 } from "../providers/provider-option.js";
 import {
@@ -67,11 +68,13 @@ export function createDigitalHumanPipelineRequest(
     draft.videoSelection,
     ["video"],
   );
+  const speed = resolveSpeechSpeedForSelection(draft.catalog, speechSelection, draft.speech.speed);
   const shared = {
     character: draft.character,
     schema_version: 2 as const,
     speech: {
       ...draft.speech,
+      ...(speed === undefined ? {} : { speed }),
       reference_audio: draft.referenceAudio ?? null,
       selection: speechSelection,
     },

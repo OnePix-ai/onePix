@@ -19,6 +19,7 @@ import {
 } from "./state.js";
 
 type TalkingVideoServices = {
+  readonly capabilities: DigitalHumanServices["capabilities"];
   readonly assets: Pick<
     DigitalHumanServices["assets"],
     "generateTalkingVideo"
@@ -32,6 +33,8 @@ export async function generateDigitalHumanTalkingVideo(
   runtime: PipelineStepRuntime,
 ): Promise<DigitalHumanContextV1> {
   const context = parseDigitalHumanNarratedContext(contextValue, runtime);
+  throwIfCancelled(signal);
+  await services.capabilities.validateVideo(context.input.video.selection, signal);
   if (
     context.intended === null ||
     context.presenter === null ||

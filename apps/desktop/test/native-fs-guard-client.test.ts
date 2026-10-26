@@ -652,6 +652,29 @@ describe("native filesystem guard protocol", () => {
 });
 
 describe("global permit and acknowledgment", () => {
+  it("bounds execution owners independently and leaves mutation permits available", async () => {
+    testSpawn.factory = () => new ObservableLeaseChild() as unknown as ChildProcessWithoutNullStreams;
+    const target = await client();
+    const owners: Awaited<ReturnType<NativeFsGuardClient["acquireExecutionLease"]>>[] = [];
+    const mutations: Awaited<ReturnType<NativeFsGuardClient["acquireLease"]>>[] = [];
+    try {
+      for (let index = 0; index < 64; index += 1) {
+        owners.push(await target.acquireExecutionLease(`task_${index.toString(36).padStart(26, "0")}`));
+      }
+      const spawns = testSpawn.calls.length;
+      await expect(target.acquireExecutionLease(`task_${"z".repeat(26)}`)).rejects.toMatchObject({ code: "NATIVE_FS_GUARD_BUSY" });
+      expect(testSpawn.calls).toHaveLength(spawns);
+      for (let index = 0; index < 4; index += 1) mutations.push(await target.acquireLease({ projectId: `mutation-${index}` }));
+      await expect(target.acquireLease({ projectId: "mutation-overflow" })).rejects.toMatchObject({ code: "NATIVE_FS_GUARD_BUSY" });
+      await owners.pop()!.release();
+      owners.push(await target.acquireExecutionLease(`task_${"z".repeat(26)}`));
+      await mutations.pop()!.release();
+      mutations.push(await target.acquireLease({ projectId: "mutation-recovered" }));
+    } finally {
+      await Promise.all([...owners, ...mutations].map(lease => lease.release()));
+    }
+  });
+
   it("keeps N+1 busy after kill failure and post-spawn error until actual exit", async () => {
     const children: ErrorBeforeExitChild[] = [];
     testSpawn.factory = () => {

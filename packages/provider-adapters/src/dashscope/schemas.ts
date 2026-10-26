@@ -230,6 +230,7 @@ export const dashScopeQwenImageSyncResponseSchema = z.object({
       message: z.object({
         content: z.array(z.object({
           image: dashScopeImageUrlSchema,
+          type: z.literal("image").optional(),
         }).strict()).length(1),
         role: z.literal("assistant"),
       }).strict(),

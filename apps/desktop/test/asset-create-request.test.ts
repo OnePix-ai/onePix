@@ -147,3 +147,10 @@ describe("Asset Create request", () => {
     })).toThrow();
   });
 });
+
+
+it("uses the selected speech codec's fixed rate for asset narration", () => {
+  const result = createAssetPipelineRequest({ ...exactDraft(), catalog: CATALOG.map(e => e.capability === "speech" ? { ...e, speech_speed: { default: 1, minimum: 1, maximum: 1 } } : e),
+    assets: [{ display_name: "source.png", kind: "image", resource: resource(1) }], intent: "Original", targetDurationSeconds: 15, template, title: "Original" });
+  expect(result.input).toMatchObject({ speech: { speed: 1 } });
+});

@@ -2,7 +2,11 @@ import {
   providerConfigSnapshotBodySchema,
   type ProviderConfigSnapshotBody,
 } from "@onepix/model-ports";
-import { assertProfileMatchesTemplate, normalizeModelCapabilityEvidence } from "@onepix/provider-adapters";
+import {
+  assertProfileMatchesTemplate,
+  normalizeModelCapabilityEvidence,
+  normalizeTokenPlanModelParameterSchemas,
+} from "@onepix/provider-adapters";
 
 type ProfileAuthority = (
   profile: ProviderConfigSnapshotBody["profiles"][number],
@@ -25,7 +29,9 @@ function templateConsistentBody(
 ): ProviderConfigSnapshotBody {
   return providerConfigSnapshotBodySchema.parse({
     ...body,
-    profiles: body.profiles.map(value => normalizeModelCapabilityEvidence(assertProfile(value))),
+    profiles: body.profiles.map(value => normalizeModelCapabilityEvidence(
+      normalizeTokenPlanModelParameterSchemas(assertProfile(value)),
+    )),
   }) as ProviderConfigSnapshotBody;
 }
 

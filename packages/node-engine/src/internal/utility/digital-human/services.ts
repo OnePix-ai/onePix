@@ -4,6 +4,7 @@ import { createHash } from "node:crypto";
 import {
 
   type ArtifactStore,
+  type CapabilitySelection,
 } from "@onepix/application";
 import {
   artifactRecordSchema,
@@ -105,6 +106,21 @@ export function createUtilityDigitalHumanTaskServiceFactory(
       });
       const services: DigitalHumanServices = Object.freeze({
         assets: createAssets(dependencies, standard.services),
+        capabilities: Object.freeze({
+          async validateVideo(selection: CapabilitySelection, signal: AbortSignal) {
+            signal.throwIfAborted();
+            const roles = selection.workflow_id === undefined
+              ? lease.videoInputRoles(selection)
+              : (await workflowDescriptor("video", selection, standard.services, signal)).input_roles ?? [];
+            if (!roles.includes("first_frame") || !roles.includes("driving_audio")) {
+              throw Object.freeze(onePixErrorRecordSchema.parse({
+                code: "CONFIG_MISSING",
+                message: "Digital Human requires video generation with first-frame and driving-audio inputs",
+                retryable: false,
+              }));
+            }
+          },
+        }),
         clock: standard.services.clock,
         content: createContent(lease, dependencies.ids),
         media,

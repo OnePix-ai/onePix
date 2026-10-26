@@ -164,3 +164,10 @@ describe("Digital Human renderer request", () => {
     })).toThrow();
   });
 });
+
+
+it("uses the selected speech codec's fixed rate for avatar narration", () => {
+  const result = createDigitalHumanPipelineRequest({ ...exactDraft(), catalog: CATALOG.map(e => e.capability === "speech" ? { ...e, speech_speed: { default: 1, minimum: 1, maximum: 1 } } : e),
+    character, mode: "custom", productName: "", script: "Original narration" });
+  expect(result.input).toMatchObject({ speech: { speed: 1 } });
+});

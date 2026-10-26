@@ -18,7 +18,7 @@ import {
   parseDigitalHumanScriptedContext,
 } from "./state.js";
 
-type PresenterServices = Pick<DigitalHumanServices, "assets">;
+type PresenterServices = Pick<DigitalHumanServices, "assets" | "capabilities">;
 
 export async function composeDigitalHumanPresenter(
   contextValue: unknown,
@@ -27,6 +27,8 @@ export async function composeDigitalHumanPresenter(
   runtime: PipelineStepRuntime,
 ): Promise<DigitalHumanContextV1> {
   const context = parseDigitalHumanScriptedContext(contextValue, runtime);
+  throwIfCancelled(signal);
+  await services.capabilities.validateVideo(context.input.video.selection, signal);
   if (context.intended === null || context.resolved_script === null) {
     throw digitalHumanAssetStateFailure;
   }

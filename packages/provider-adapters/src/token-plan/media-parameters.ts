@@ -36,6 +36,14 @@ const videoParameters = createDirectMediaParameterValidator({
   },
   watermark: { default: false, kind: "boolean" },
 });
+// First-frame models derive their aspect from the image; text-video ratio and
+// prompt-extension defaults are not part of this input protocol.
+const firstFrameVideoParameters = createDirectMediaParameterValidator({
+  duration: { default: 5, kind: "integer", maximum: 10, minimum: 5 },
+  resolution: { default: "1080P", kind: "enum", values: ["720P", "1080P"] },
+  watermark: { default: false, kind: "boolean" },
+});
+
 const ttsParameters = createDirectMediaParameterValidator({
   format: { default: "mp3", kind: "enum", values: ["mp3"] },
   sample_rate: { default: 24_000, kind: "enum", values: [24_000] },
@@ -101,7 +109,7 @@ export function tokenPlanVideoParameterValidator(
     : [] as const;
   return Object.freeze({
     input_roles: Object.freeze(inputRoles),
-    parameters: videoParameters,
+    parameters: inputRoles.some(role => role === "first_frame") ? firstFrameVideoParameters : videoParameters,
   });
 }
 

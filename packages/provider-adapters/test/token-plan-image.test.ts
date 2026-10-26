@@ -63,6 +63,7 @@ class Http implements ProviderMediaHttpTransport {
             message: {
               content: [{
                 image: "http://result-tokenplan.oss-cn-beijing.aliyuncs.com/image.png",
+                type: "image",
               }],
               role: "assistant",
             },

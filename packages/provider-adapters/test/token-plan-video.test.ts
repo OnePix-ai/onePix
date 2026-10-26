@@ -532,15 +532,16 @@ describe("Token Plan Video adapter", () => {
     const http = new Http(accepted(), succeeded());
     const { adapter } = adapterFor(selected, http);
 
+    const parameters = modelId === "happyhorse-1.1-i2v" ? { resolution: "1080P" } : { ratio: "1:1", resolution: "1080P" };
     await adapter.generate(request(selected, {
       width: 1440,
       height: 1440,
       inputs,
-      parameters: { ratio: "1:1", resolution: "1080P" },
+      parameters,
     }), new AbortController().signal);
 
     expect(http.requests[0]?.json).toMatchObject({
-      parameters: { ratio: "1:1", resolution: "1080P" },
+      parameters,
     });
   });
 
@@ -718,7 +719,7 @@ describe("Token Plan Video adapter", () => {
 
   it.each([
     ["happyhorse-1.1-i2v", [resource("first_frame")], {
-      img_url: "data:image/png;base64,AQ==",
+      media: [{ type: "first_frame", url: "data:image/png;base64,AQ==" }],
       prompt: "motion",
     }],
     ["happyhorse-1.1-r2v", [
@@ -811,4 +812,20 @@ describe("Token Plan Video adapter", () => {
     ]);
     expect(store.events).toEqual(["require", "state:polling", "complete"]);
   });
+});
+
+
+it("uses first-frame media and a resolution tier without text-video aspect parameters", async () => {
+  const selected = model("happyhorse-1.1-i2v"), http = new Http(accepted(), succeeded()), f = adapterFor(selected, http);
+  await f.adapter.generate(request(selected, { width: 1280, height: 720, inputs: [resource("first_frame")] }), new AbortController().signal);
+  expect(http.requests[0]!.json).toMatchObject({ input: { media: [{ type: "first_frame", url: "data:image/png;base64,AQ==" }] } });
+  expect(http.requests[0]!.json!.parameters).toEqual({ duration: 5, resolution: "720P", watermark: false });
+});
+
+
+it("rejects text-video ratio parameters for source-aspect first-frame generation before submit", async () => {
+  const selected = model("happyhorse-1.1-i2v"), http = new Http(accepted(), succeeded()), f = adapterFor(selected, http);
+  await expect(f.adapter.generate(request(selected, { inputs: [resource("first_frame")], parameters: { ratio: "1:1" } }), new AbortController().signal))
+    .rejects.toMatchObject({ failure: { code: "CONFIG_INVALID" } });
+  expect(http.requests).toHaveLength(0);
 });

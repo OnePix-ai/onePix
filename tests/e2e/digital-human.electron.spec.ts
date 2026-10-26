@@ -468,8 +468,8 @@ test("runs Digital Human product, custom, cancellation, and recovery offline", a
     await replaceText(page, "Narration", "[onepix-fixture-delay-once] Cancel avatar.");
     const startsBeforeCancel = (await diagnostics(app)).taskStarts.length;
     await page.getByRole("button", { exact: true, name: "Create" }).click();
-    await expect(page.getByRole("button", { name: "Cancel task" })).toBeVisible();
     await waitForInitializedTask(app, profilePath, startsBeforeCancel + 1);
+    await expect(page.getByRole("button", { name: "Cancel task" })).toBeVisible();
     await expect.poll(async () => (await diagnostics(app)).taskStarts.length)
       .toBe(startsBeforeCancel + 1);
     await selectGeneratedVersion(page, 2);
@@ -484,8 +484,8 @@ test("runs Digital Human product, custom, cancellation, and recovery offline", a
     await replaceText(page, "Narration", "[onepix-fixture-delay-once] Resume avatar.");
     const startsBeforeCrash = (await diagnostics(app)).taskStarts.length;
     await page.getByRole("button", { exact: true, name: "Create" }).click();
-    await expect(page.getByRole("button", { name: "Cancel task" })).toBeVisible();
     await waitForInitializedTask(app, profilePath, startsBeforeCrash + 1);
+    await expect(page.getByRole("button", { name: "Cancel task" })).toBeVisible();
     await expect.poll(async () => (await diagnostics(app)).taskStarts.length)
       .toBe(startsBeforeCrash + 1);
     await selectGeneratedVersion(page, 3);

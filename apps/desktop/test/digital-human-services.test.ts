@@ -326,6 +326,7 @@ function createHarness(options: { abortCollect?: AbortController } = {}) {
       resolve: vi.fn(async (request) => ({
         adapter: { id: "runninghub", version: "1.0.0" },
         execution: "workflow",
+        input_roles: ["first_frame", "driving_audio"],
         media_kind: request.media_kind,
         registry_identity: request.registry_identity,
         runninghub_eligible: true,
@@ -359,6 +360,7 @@ function createHarness(options: { abortCollect?: AbortController } = {}) {
     }),
     snapshot,
     snapshot_id: snapshot.snapshot_id,
+    videoInputRoles: vi.fn(() => ["first_frame", "driving_audio"] as const),
   };
   const dependencies = {
     artifactManifest,
@@ -789,4 +791,26 @@ describe("Utility Digital Human services", () => {
       /task context is invalid/i,
     );
   });
+});
+
+
+it("preflights exact audio-driving roles without invoking any provider", async () => {
+  const h = createHarness(), services = h.factory.create(h.lease as never).services;
+  const selection = { model_id: "wan2.7-r2v-2026-06-12", profile_id: MEDIA_PROFILE_ID, provider_id: "dashscope" };
+  await expect(services.capabilities.validateVideo(selection, SIGNAL)).resolves.toBeUndefined();
+  expect(h.lease.videoInputRoles).toHaveBeenCalledWith(selection);
+  h.lease.videoInputRoles.mockReturnValue(["first_frame"] as never);
+  await expect(services.capabilities.validateVideo(selection, SIGNAL)).rejects.toMatchObject({ code: "CONFIG_MISSING" });
+  const workflow = { model_id: "workflow-runtime", profile_id: WORKFLOW_PROFILE_ID, provider_id: "runninghub", workflow_id: "talking-video" };
+  await expect(services.capabilities.validateVideo(workflow, SIGNAL)).resolves.toBeUndefined();
+  h.standardServices.capabilities.resolve.mockImplementation(async request => ({
+    adapter: { id: "runninghub", version: "1.0.0" }, execution: "workflow", input_roles: ["first_frame"],
+    media_kind: request.media_kind, registry_identity: request.registry_identity, runninghub_eligible: true,
+    selection: request.selection, supports_cancel: true,
+  }));
+  await expect(services.capabilities.validateVideo(workflow, SIGNAL)).rejects.toMatchObject({ code: "CONFIG_MISSING" });
+  expect(h.generateText).not.toHaveBeenCalled();
+  expect(h.generateImage).not.toHaveBeenCalled();
+  expect(h.synthesizeSpeech).not.toHaveBeenCalled();
+  expect(h.generateVideo).not.toHaveBeenCalled();
 });

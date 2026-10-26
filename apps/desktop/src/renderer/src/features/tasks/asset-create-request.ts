@@ -13,6 +13,7 @@ import {
 } from "@onepix/domain";
 import {
   assertProviderSelectionAvailable,
+  resolveSpeechSpeedForSelection,
   type RendererCapabilityCatalogEntry,
 } from "../providers/provider-option.js";
 import {
@@ -61,6 +62,8 @@ export function createAssetPipelineRequest(
     ["text"],
   );
   const narration = draft.narrationEnabled ?? true;
+  const speed = draft.speech ? resolveSpeechSpeedForSelection(draft.catalog, draft.speech.selection, draft.speech.speed) : undefined;
+  const speech = draft.speech ? { ...draft.speech, ...(speed === undefined ? {} : { speed }) } : draft.speech;
   if (narration) {
     if (!draft.speech) throw Error("Narration requires an exact speech selection");
     assertProviderSelectionAvailable(draft.catalog, draft.speech.selection, ["speech"]);
@@ -74,7 +77,7 @@ export function createAssetPipelineRequest(
     intent: draft.intent,
     schema_version: 2,
     authoring: { schema_version: 1, narration, visual_kind: "image" },
-    speech: narration ? draft.speech : null,
+    speech: narration ? speech : null,
     target_duration_seconds: draft.targetDurationSeconds,
     ...(draft.templateParams === undefined
       ? {}

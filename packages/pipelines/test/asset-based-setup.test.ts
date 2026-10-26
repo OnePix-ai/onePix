@@ -156,8 +156,8 @@ describe("AssetBased setup stages", () => {
       {
         correlation_id: "correlation_000000000000000000000000an",
         inputs: [{ kind: "image", resource: resource(1) }],
-        max_output_tokens: 1_024,
-        prompt: "Describe this image asset for short-form video scene planning.",
+        max_output_tokens: 4_096,
+        prompt: "Describe this image asset for short-form video scene planning. Respond in at most 120 words; describe the visible subject, appearance, action, and setting.",
         response_format: "text",
         selection: value.input.analysis_selection,
         task_id: taskId,
@@ -166,8 +166,8 @@ describe("AssetBased setup stages", () => {
       {
         correlation_id: "correlation_000000000000000000000001an",
         inputs: [{ kind: "video", resource: resource(2) }],
-        max_output_tokens: 1_024,
-        prompt: "Describe this video asset for short-form video scene planning.",
+        max_output_tokens: 4_096,
+        prompt: "Describe this video asset for short-form video scene planning. Respond in at most 120 words; describe the visible subject, appearance, action, and setting.",
         response_format: "text",
         selection: value.input.analysis_selection,
         task_id: taskId,

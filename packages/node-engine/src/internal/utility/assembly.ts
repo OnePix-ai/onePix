@@ -1,3 +1,4 @@
+import {createRetainedImageConfigurationReader} from "./composition/retained-image-configuration.js";
 import type {CreationContextMetrics,AgentPlanningContextMetrics} from "@onepix/agent-runtime";
 import {type CreationRuntimeFailureDiagnostic} from "./task-session/creation-runtime-diagnostic.js";
 import { createBoundedDevelopmentDiagnosticWriter, createBoundedPlanningResearchDiagnosticWriter } from "./agent/planning-research-diagnostic.js";
@@ -1163,6 +1164,7 @@ const systemStylePreparation = new DesktopSystemStylePreparation({
 });
 const systemKnowledgePreparation = new DesktopSystemKnowledgePreparation({root:agentRoot,sources:compositionSources,clock});
 const creationCompositionHost = createDesktopCompositionHost({revision:{prepare:(...args)=>voiceRevisions.prepare(...args)},
+  retainedImageConfiguration: createRetainedImageConfigurationReader({snapshots:providerSnapshotStore,tasks:taskStore,providers:providerHost}),
   dramaPreparation:dramaEvidence.preparation,dramaFinal:dramaEvidence.final,
   manualMetadata:taskSessions,localProductionFence,nativeAdmission:()=>creationEntry.recoveryAdmission(),stylePreparation: systemStylePreparation, recipeBundles: bundleLoader,
   root: agentRoot, tasksRoot, utilityRoot: mediaRoot, tasks: taskStore, workspaces: taskWorkspaceStore,
@@ -1195,7 +1197,7 @@ if (defaultBatchTemplateCandidate === undefined) {
 }
 const batchSummaryStore = new FsBatchSummaryStore(batchesRoot);
 const batchService = createUtilityBatchService({
-  creation: {cancel:(id)=>creationEntry.cancel(id),prepare:(ids,snapshot,scope,batchId,budgetContext)=>creationEntry.prepareBatchChildren(ids,snapshot,scope,batchId,budgetContext),start:(id,input,grant)=>creationEntry.startBatchChild(id,input,grant)},
+  creation: {hasAdmission:async(id)=>Boolean(await creationEntry.originalAdmission(id)),cancel:(id)=>creationEntry.cancel(id),prepare:(ids,snapshot,scope,batchId,budgetContext)=>creationEntry.prepareBatchChildren(ids,snapshot,scope,batchId,budgetContext),start:(id,input,grant)=>creationEntry.startBatchChild(id,input,grant)},
   coordinator,
   defaultTemplate: templateBundleRefSchema.parse({
     digest: defaultBatchTemplateCandidate.digest,

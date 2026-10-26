@@ -57,8 +57,13 @@ const requiresOperationReconciliation = (state: CreationStateV2) => state.operat
 /** Both projections use current canonical execution state; list reads do not
  * need the conversation, resource evidence, or media to derive these fields. */
 function projectTaskSessionPhase(metadata: TaskSessionV1, state: CreationStateV2 | undefined, latestRun: ipc.TaskSessionRunSummaryV1 | undefined, activeContinuation: boolean, showPlan: boolean) {
-  const batchRun = metadata.manual_draft?.kind === "batch" ? latestRun : undefined;
-  const active = activeContinuation || batchRun?.status === "running" || state?.operations.some(op => ["prepared", "dispatched", "running", "unknown"].includes(op.status));
+  const manualRun = metadata.kind === "manual" ? latestRun : undefined;
+  const batchRun = metadata.manual_draft?.kind === "batch" ? manualRun : undefined;
+  // A newly accepted manual run can precede its journal operation. The previous
+  // generation's terminal operation must not hide this run's cancel control.
+  const active = activeContinuation || manualRun?.status === "running" ||
+    manualRun?.status === "queued" && metadata.phase === "running" ||
+    state?.operations.some(op => ["prepared", "dispatched", "running", "unknown"].includes(op.status));
   const terminal = state?.operations.at(-1)?.status;
   const terminalOutcome = terminal === "succeeded" ? "completed" as const : terminal === "failed" || terminal === "cancelled" ? terminal : undefined;
   const phase = active ? "running" as const : metadata.phase === "planning" || metadata.phase === "awaiting_approval" && showPlan ? metadata.phase : state?.session.phase === "completed" || terminalOutcome !== undefined || batchRun && ["completed", "cancelled", "failed"].includes(batchRun.status) ? "idle" as const : metadata.kind === "agent" ? "conversing" as const : "draft" as const;

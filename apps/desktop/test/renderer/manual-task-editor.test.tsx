@@ -28,6 +28,15 @@ const detail = {
 afterEach(() => cleanup());
 
 describe("ManualTaskEditor", () => {
+  it("shows run-only results without reporting an unavailable draft as a task failure", () => {
+    const {manual_draft: _draft, ...runOnly} = detail;
+    render(<LocaleProvider settings={{get:async()=>({ui_language:"zh-CN"}),update:async value=>value}} systemLanguages={["zh-CN"]}>
+      <ManualTaskEditor api={{taskSession:{}} as Pick<OnePixApi,"taskSession">} detail={{...runOnly,runs:[{task_id:"task_generated_child",ordinal:1,selected:true,status:"completed",artifact_available:true,updated_at:"2026-10-27T00:00:00.000Z"}]}} run={vi.fn()}/>
+    </LocaleProvider>);
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(screen.getByText("此任务可在右侧预览或保存生成结果。")).toBeTruthy();
+    expect(screen.queryByRole("textbox")).toBeNull();
+  });
   it.each(["saved", "failed"] as const)("saves the changed draft before opening the shared editor and only opens after a %s save", async outcome => {
     const current: TaskSessionDetailViewV1 = {...detail, revision: 6, creation: {
       schema_version: 2, task_session_id: detail.task_session_id, creation_id: "work_manual", aggregate_revision: 2, document_revision: 3,

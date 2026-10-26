@@ -15,6 +15,7 @@ import {
   type TemplateBundleRef,
 } from "@onepix/domain";
 import { describe, expect, it } from "vitest";
+import {createProviderConfigSnapshot} from "@onepix/provider-adapters";
 
 import {
   createUtilityBatchFixturePolicy,
@@ -108,6 +109,17 @@ function progressObserver(entries: unknown[]): UtilityBatchProgressObserver {
 }
 
 describe("Utility Batch service", () => {
+  it.each(["completed", "failed", "cancelled"] as const)("retains original child snapshots after a %s batch for history and local timing verification", async status => {
+    const runs = new Map<TaskId, TaskRunV1>(), releases: unknown[] = [];
+    const service = createUtilityBatchService({
+      defaultTemplate, coordinator: { cancel: async () => {}, start: async taskId => { runs.set(taskId, run(taskId, status)); } },
+      providerSnapshots: { retainForTasks: () => ({ release: options => { releases.push(options); } }) },
+      runIndex: { put: async () => {} }, summaries: new RecordingSummaries(), taskStore: { loadRun: async taskId => runs.get(taskId) },
+    });
+    await service.execute({ batchId: "task_batch", childTaskIds: ["task_first"], input: input(["first"]) }, new AbortController().signal, progressObserver([]));
+    expect(releases).toEqual([{ preserveSnapshots: true }]);
+  });
+
   it("pins one provider snapshot for every child before serial execution starts", async () => {
     const timeline: string[] = [];
     const runs = new Map<TaskId, TaskRunV1>();
@@ -459,22 +471,22 @@ describe("Utility Batch service", () => {
     });
   });
 
-  it("cancels only the active child and starts no later child", async () => {
+  it.each(["unused","admitted","existing-run","missing-method"] as const)("cancels only the active child and cleans snapshots conservatively (%s)", async sibling => {
     const started = Promise.withResolvers<void>();
     const released = Promise.withResolvers<void>();
     const cancelled: TaskId[] = [];
     const runs = new Map<TaskId, TaskRunV1>();
+    if(sibling==="existing-run")runs.set("task_second",run("task_second","completed"));
+    const snapshot=createProviderConfigSnapshot({schema_version:6,revision:1,profiles:[],defaults:{},agent_defaults:{}}), snapshots=new Set<TaskId>(),cleaned:TaskId[]=[];
+    const startChild=async(taskId:TaskId)=>{started.resolve();await released.promise;runs.set(taskId,run(taskId,"cancelled"));},cancelChild=async(taskId:TaskId)=>{cancelled.push(taskId);};
     const service = createUtilityBatchService({
-      coordinator: {
-        cancel: async (taskId) => { cancelled.push(taskId); },
-        start: async (taskId) => {
-          started.resolve();
-          await released.promise;
-          runs.set(taskId, run(taskId, "cancelled"));
-        },
-      },
+      coordinator: {cancel:cancelChild,start:startChild},
+      creation:{prepare:()=>({}),...(sibling==="missing-method"?{}:{hasAdmission:async(id:TaskId)=>sibling==="admitted"&&id==="task_second"}),start:startChild,cancel:cancelChild},
       defaultTemplate,
-      providerSnapshots: noOpProviderSnapshots,
+      providerSnapshots: {
+        retainForTasks(taskIds) { return { snapshot, async activate(){for(const id of taskIds)snapshots.add(id);}, release(options){if(!options?.preserveSnapshots)snapshots.clear();} }; },
+        async removeForTasks(taskIds,expected){expect(expected).toBe(snapshot.snapshot_id);for(const id of taskIds){expect(runs.has(id)).toBe(false);snapshots.delete(id);cleaned.push(id);}},
+      },
       runIndex: { put: async () => undefined },
       summaries: new RecordingSummaries(),
       taskStore: { loadRun: async (taskId) => runs.get(taskId) },
@@ -498,6 +510,8 @@ describe("Utility Batch service", () => {
       "not_started",
       "not_started",
     ]);
+    expect([...snapshots]).toEqual(sibling==="missing-method"?["task_first","task_second","task_third"]:sibling==="unused"?["task_first"]:["task_first","task_second"]);
+    expect(cleaned).toEqual(sibling==="missing-method"?[]:sibling==="unused"?["task_second","task_third"]:["task_third"]);
   });
 
   it("maps missing and non-terminal runs to fixed failures and continues", async () => {

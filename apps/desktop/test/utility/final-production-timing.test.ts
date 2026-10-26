@@ -2,9 +2,66 @@ import { requireVideoCreationDocument } from "@onepix/domain";
 import {z} from "zod";
 import {standardContextSchema} from "@onepix/pipelines";
 import {verifyFinalProductionTiming} from "../../../../packages/node-engine/src/internal/utility/composition/final-production-timing.js";
-import {expect,it} from "vitest";
+import {expect,it,vi} from "vitest";
+import {FileCreationJournalStore} from "@onepix/persistence";
 import {DesktopPipelineRunCompositionPort} from "../../../../packages/node-engine/src/internal/utility/composition/full-pipeline-port.js";
 import {finalTimingFixture,digest} from "./final-production-timing-fixture.js";
+
+it("keeps an automatic image clock unchanged when every narration already fits its own shot",async()=>{
+ const f=await finalTimingFixture({visualKind:"image"});try{
+  const context=standardContextSchema.parse(f.checkpoint.context);context.inventory.find(item=>item.operation==="speech")!.probe!.format.duration=1.083;
+  Object.assign(f.options,{retainedImageConfiguration:async()=>{throw Error("unneeded image capability lookup");}});
+  await expect(new DesktopPipelineRunCompositionPort(f.options).resolveFinalTiming({task_id:f.taskId,pipeline_id:"standard",context:JSON.parse(JSON.stringify(context))},new AbortController().signal)).resolves.toBeUndefined();
+  expect(f.native).not.toHaveBeenCalled();expect(f.probe).not.toHaveBeenCalled();expect(f.puts).not.toHaveBeenCalled();
+ }finally{await f.close();}
+});
+
+it("refuses a cancelled batch root before measuring or issuing a child timing receipt",async()=>{
+ const f=await finalTimingFixture({visualKind:"image",batch:true});
+ const visit=vi.spyOn(FileCreationJournalStore.prototype,"visit").mockImplementation(async(_id,consume)=>{await consume({payload:{type:"control.notice",text:"The user cancelled future progression."}} as never);});
+ try{
+  await expect(new DesktopPipelineRunCompositionPort(f.options).resolveFinalTiming({task_id:f.taskId,pipeline_id:"standard",context:f.checkpoint.context},new AbortController().signal)).rejects.toThrow("final_timing_batch_owner_denied");
+  expect(f.probe).not.toHaveBeenCalled();expect(f.puts).not.toHaveBeenCalled();
+ }finally{visit.mockRestore();await f.close();}
+});
+
+it("extends a manual batch child's still clock without changing its original calls or budget owner",async()=>{
+ const f=await finalTimingFixture({visualKind:"image",batch:true});try{
+  const before=structuredClone(f.state.operations),owner=structuredClone(f.admission.batch_budget_owner),signal=new AbortController().signal;
+  const timing=await new DesktopPipelineRunCompositionPort(f.options).resolveFinalTiming({task_id:f.taskId,pipeline_id:"standard",context:f.checkpoint.context},signal);
+  expect(timing!.sources[0]!.visual.artifact.kind).toBe("image");expect(f.state.operations).toEqual(before);expect(f.admission.batch_budget_owner).toEqual(owner);
+  f.batchMetadata!.run_task_ids=["task_other_batch"];
+  await expect(verifyFinalProductionTiming(f.options,timing!,z.record(z.string(),z.json()).parse({...f.checkpoint.context,final_timing:timing}),signal)).rejects.toThrow("final_timing_batch_owner_denied");
+ }finally{await f.close();}
+});
+
+it.each(["image-bytes","request-digest","configuration","unknown-call","frame-index"])("refuses changed %s before measuring an automatic image clock",async defect=>{
+ const f=await finalTimingFixture({visualKind:"image"});try{
+  if(defect==="image-bytes")f.bytesById.set(`art_${"v".repeat(26)}`,new Uint8Array([9]));
+  if(defect==="request-digest")f.state.operations[0]!.provider_calls!.find(call=>call.capability==="image")!.request_digest="f".repeat(64);
+  if(defect==="configuration")Object.assign(f.options,{retainedImageConfiguration:async()=>({schema_version:1,id:"changed",version:"1",dimensions:{kind:"sizes",sizes:[{width:512,height:512}]}})});
+  if(defect==="unknown-call")f.state.operations[0]!.provider_calls!.find(call=>call.capability==="image")!.status="unknown";
+  if(defect==="frame-index")(f.checkpoint.context.inventory as {frame_index:number}[])[1]!.frame_index=1;
+  await expect(new DesktopPipelineRunCompositionPort(f.options).resolveFinalTiming({task_id:f.taskId,pipeline_id:"standard",context:f.checkpoint.context},new AbortController().signal)).rejects.toBeDefined();
+  expect(f.probe).not.toHaveBeenCalled();expect(f.puts).not.toHaveBeenCalled();
+ }finally{await f.close();}
+});
+
+it("extends automatic still images from exact speech samples using the retained image configuration",async()=>{
+ const imageConfiguration={schema_version:1 as const,id:"original-image",version:"1",dimensions:{kind:"sizes" as const,sizes:[{width:1024,height:1920}]}};
+ const f=await finalTimingFixture({visualKind:"image",imageConfiguration});try{
+  const before=structuredClone(f.checkpoint),signal=new AbortController().signal,port=new DesktopPipelineRunCompositionPort(f.options);
+  const timing=await port.resolveFinalTiming({task_id:f.taskId,pipeline_id:"standard",context:f.checkpoint.context},signal);
+  expect(timing).toBeDefined();expect(timing!.sources[0]!.visual.artifact.kind).toBe("image");expect(timing!.sources[0]!.visual.timing).toBeUndefined();
+  const verified=await verifyFinalProductionTiming(f.options,timing!,z.record(z.string(),z.json()).parse({...f.checkpoint.context,final_timing:timing}),signal);
+  expect(verified.document.brief.output.duration_frames).toBe(257);
+  expect(verified.document.timeline.clips.map(clip=>[clip.start_frame,clip.duration_frames])).toEqual([[0,257]]);
+  expect(verified.document.audio_tracks[0]!.clips[0]!.duration_frames).toBe(257);expect(f.checkpoint).toEqual(before);
+  const finalOwner={...f.owner,phase:{kind:"final"},checkpoint:verified.checkpoint,checkpoint_digest:digest(verified.checkpoint),document:verified.document,document_digest:digest(verified.document)};f.ownerRead.mockImplementation(async id=>(id.endsWith("_storyboard")?f.owner:finalOwner) as never);
+  f.run.status="completed";f.state.operations[0]!.status="succeeded";f.state.document=verified.document;f.state.session.phase="completed";
+  await expect(verifyFinalProductionTiming(f.options,timing!,verified.checkpoint.context,signal,true)).resolves.toMatchObject({document:verified.document});
+ }finally{await f.close();}
+});
 
 it("issues measured final timing only from original result proofs and verified native sources",async()=>{
  const f=await finalTimingFixture();try{
@@ -57,10 +114,9 @@ it("uses only the measured video clock when the source contains unselected audio
   const timing=await new DesktopPipelineRunCompositionPort(f.options).resolveFinalTiming({task_id:f.taskId,pipeline_id:"standard",context:f.checkpoint.context},new AbortController().signal);expect(timing!.sources[0]!.visual.timing!.duration_ticks).toBe("150");
  }finally{await f.close();}
 });
-it.each(["image","workflow-speech","workflow-visual","explicit"] as const)("leaves %s on its existing composition path",async mode=>{
+it.each(["workflow-speech","workflow-visual","explicit"] as const)("leaves %s on its existing composition path",async mode=>{
  const f=await finalTimingFixture();try{
   const context=standardContextSchema.parse(f.checkpoint.context);
-  if(mode==="image")context.input.authoring!.visual_kind="image";
   if(mode==="workflow-visual"&&!("mode" in context.input.visual))context.input.visual.workflow_id="workflow.original";
   if(mode==="workflow-speech")context.input.speech={mode:"workflow",selection:{profile_id:`provider_profile_${"a".repeat(26)}`,provider_id:"original",model_id:"original",workflow_id:"workflow.original"},reference_audio:null,speed:1,voice_id:"original"} as never;
   if(mode==="explicit")context.input.authoring!.output=requireVideoCreationDocument(f.state.document).brief.output;

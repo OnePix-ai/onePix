@@ -497,6 +497,24 @@ async function nativeQualityReadFixture() {
  return {f,id,owner,service};
 }
 
+it.each(["pending", "running"] as const)("keeps a manual rerun cancellable before its journal operation is published (%s)", async status => {
+  const { f, id } = await priorGenerationFixture();
+  const current = (await f.metadata.get(id))!;
+  const taskId = `task_${"z".repeat(26)}` as const;
+  f.runs.set(taskId, {
+    schema_version: 1, task_id: taskId, pipeline_id: "digital-human", pipeline_version: "1.0.0",
+    status, created_at: f.now, updated_at: f.now, provider_invocation_scope: "direct",
+  });
+  expect(await f.metadata.save({ ...current, phase: "running", revision: current.revision + 1,
+    run_task_ids: [...current.run_task_ids, taskId] }, current.revision)).toBe(true);
+  const service = f.service();
+  const detail = await service.get({ schema_version: 1, task_session_id: id });
+  expect(detail.runs.at(-1)).toMatchObject({ task_id: taskId, selected: true });
+  expect(detail.phase).toBe("running");
+  const list = await service.list({ schema_version: 1, page_size: 20 });
+  expect(list.items.find(row => row.task_session_id === id)?.phase).toBe("running");
+});
+
 it.each(["absent","incomplete","already-deleted"] as const)("task session deletion skips earlier attempts without a saved run (%s)",async mode=>{
  const {f,id}=await priorGenerationFixture(),service=f.service(),tasksRoot=join(f.root,"tasks");
  const earlier=`task_${"e".repeat(26)}` as const,last=`task_${"f".repeat(26)}` as const,store=new FsTaskStore(tasksRoot);

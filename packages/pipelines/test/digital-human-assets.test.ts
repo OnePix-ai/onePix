@@ -165,6 +165,7 @@ function runtime(): PipelineStepRuntime {
 
 function assetServices(overrides: Partial<DigitalHumanServices["assets"]> = {}) {
   return {
+    capabilities: { validateVideo: vi.fn(async () => {}) },
     assets: {
       composePresenter: vi.fn(async () => PRESENTER),
       generateTalkingVideo: vi.fn(async () => { throw new Error("unused"); }),
@@ -174,6 +175,17 @@ function assetServices(overrides: Partial<DigitalHumanServices["assets"]> = {}) 
     },
   };
 }
+
+it("revalidates talking-video support before resumed presenter and speech work", async () => {
+  const services = assetServices();
+  const failure = { code: "CONFIG_MISSING", message: "Audio-driven video unavailable", retryable: false };
+  services.capabilities.validateVideo.mockRejectedValue(failure);
+  const signal = new AbortController().signal;
+  await expect(composeDigitalHumanPresenter(scripted(input({ mode: "product" })), services, signal, runtime())).rejects.toBe(failure);
+  await expect(synthesizeDigitalHumanSpeech(presented(), services, signal, runtime())).rejects.toBe(failure);
+  expect(services.assets.composePresenter).not.toHaveBeenCalled();
+  expect(services.assets.synthesizeSpeech).not.toHaveBeenCalled();
+});
 
 describe("Digital Human presenter composition", () => {
   it("materializes only the character for custom narration", async () => {

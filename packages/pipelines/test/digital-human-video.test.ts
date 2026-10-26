@@ -160,6 +160,7 @@ function runtime(): PipelineStepRuntime {
 
 function videoServices(publication: unknown = VIDEO) {
   return {
+    capabilities: { validateVideo: vi.fn(async () => {}) },
     assets: {
       generateTalkingVideo: vi.fn(async (
         _request: GenerateTalkingVideoRequest,

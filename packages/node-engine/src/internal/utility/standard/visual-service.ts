@@ -206,7 +206,10 @@ export class StandardVisualService {
   async generateVideo(
     request: Parameters<StandardAssetPort["generateVideo"]>[0],
     signal: AbortSignal,
+    options?: Parameters<StandardAssetPort["generateVideo"]>[2],
   ): Promise<StandardPublishedArtifact> {
+    const retainProviderDimensions = options?.dimensions === "provider";
+    if (retainProviderDimensions && (request.inputs.length !== 1 || request.inputs[0]?.kind !== "first_frame")) throw capabilityMissing;
     const registration = this.#registry.registration({
       media_kind: "video",
       registry_identity: null,
@@ -238,8 +241,7 @@ export class StandardVisualService {
       result.adapter.id !== registration.descriptor.adapter.id ||
       result.adapter.version !== registration.descriptor.adapter.version ||
       result.task_id !== boundRequest.task_id ||
-      result.width !== boundRequest.width ||
-      result.height !== boundRequest.height ||
+      (!retainProviderDimensions && (result.width !== boundRequest.width || result.height !== boundRequest.height)) ||
       result.diagnostics.length !== 0
     ) {
       throw generationFailure;

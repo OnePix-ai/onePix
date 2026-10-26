@@ -30,8 +30,8 @@ function correlationId(index: number): string {
 
 function analysisPrompt(kind: "image" | "video"): string {
   return kind === "image"
-    ? "Describe this image asset for short-form video scene planning."
-    : "Describe this video asset for short-form video scene planning.";
+    ? "Describe this image asset for short-form video scene planning. Respond in at most 120 words; describe the visible subject, appearance, action, and setting."
+    : "Describe this video asset for short-form video scene planning. Respond in at most 120 words; describe the visible subject, appearance, action, and setting.";
 }
 
 async function analyzeAsset(
@@ -45,7 +45,7 @@ async function analyzeAsset(
   const request: Parameters<AssetBasedAnalysisPort["analyze"]>[0] = Object.freeze({
     correlation_id: correlationId(index),
     inputs: [{ kind: asset.kind, resource: asset.resource }],
-    max_output_tokens: 1_024,
+    max_output_tokens: 4_096,
     prompt: analysisPrompt(asset.kind),
     response_format: "text",
     selection: input.analysis_selection,

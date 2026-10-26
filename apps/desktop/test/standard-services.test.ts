@@ -11,6 +11,7 @@ import type {
 } from "@onepix/application";
 import {
   artifactRecordSchema,
+  artifactRefSchema,
   resourceRefSchema,
   templateBundleRefSchema,
   type ArtifactRecord,
@@ -1870,4 +1871,27 @@ it("rejects conflicting records occupying one canonical Speech identity",async()
   return {adapter:{id:"fixture",version:"1.0.0"},artifact:{schema_version:1,id,kind:"audio",task_id:request.task_id,digest:record.sha256},channels:1,diagnostics:[],duration_seconds:0.25,format:"wav",sample_rate:24000};
  }});
  await expect(fixture.taskServices.create(lease.lease).services.assets.synthesizeSpeech(speechRequest("Conflicting metadata",lease.speechSelection),new AbortController().signal)).rejects.toThrow("Artifact manifest correlation failed");
+});
+
+it.each([[false, true], [true, true], [true, false]] as const)("keeps requested video dimensions strict unless source dimensions are explicitly retained (%s, first-frame=%s)", async (retain, firstFrame) => {
+  const store = memoryArtifacts({ now: () => new Date("2026-10-27T00:00:00Z") });
+  const adapter = { id: "fixture-direct", version: "1.0.0" };
+  const selection = { model_id: "source-video", profile_id: "provider_profile_01j00000000000000000000000", provider_id: "fixture-direct" };
+  const visual = new StandardVisualService({ artifactStore: store, artifactManifest: new StandardArtifactManifestRegistry(),
+    registry: new UtilityStandardCapabilityRegistry([{ profile_id: selection.profile_id,
+      descriptor: { adapter, execution: "direct", media_kind: "video", registry_identity: null, runninghub_eligible: false,
+        selection, supports_cancel: false, input_roles: ["first_frame"] },
+      video: { async generate(request) {
+        const record = await store.put({ task_id: taskId, kind: "video", path: "provider/source.mp4", bytes: Uint8Array.of(1, 2, 3) });
+        return { adapter, artifact: artifactRefSchema.parse({ schema_version: 1, task_id: taskId, id: `art_${"a".repeat(26)}`, digest: record.sha256, kind: "video" }),
+          diagnostics: [], task_id: request.task_id, width: 720, height: 1280, duration_seconds: 5, mime_type: "video/mp4" };
+      } },
+    }]),
+  });
+  const result = visual.generateVideo({ correlation_id: `correlation_${"a".repeat(26)}`, task_id: taskId, width: 1280, height: 720,
+    prompt: "First-frame motion", selection, parameters: {}, inputs: firstFrame ? [{ kind: "first_frame", resource: resourceRefSchema.parse({ schema_version: 1, task_id: taskId, id: `res_${"a".repeat(26)}`, digest: "a".repeat(64) }) }] : [] },
+    new AbortController().signal, retain ? { dimensions: "provider" } : undefined);
+  if (retain && firstFrame) await expect(result).resolves.toMatchObject({ artifact: { kind: "video" } });
+  else await expect(result).rejects.toMatchObject({ code: firstFrame ? "WORKFLOW_FAILED" : "CONFIG_MISSING" });
+  if (!firstFrame) expect(await store.list(taskId)).toEqual([]);
 });

@@ -601,6 +601,7 @@ describe("Utility AssetBased services", () => {
       provider_id: "fixture",
     });
     expect(generateText).toHaveBeenCalledWith(expect.objectContaining({
+      prompt: expect.stringMatching(/JSON.*scene_number.*asset_path.*narrations.*duration/su),
       selection: {
         model_id: "text-model",
         profile_id: stagingProfileId,

@@ -612,6 +612,8 @@ export class DashScopeVideoAdapter implements VideoGenerationPort {
   #parameters(request: VideoGenerationRequest): StrictJsonRecord {
     const parsed = this.#binding.parameters.parse((this.#protocol() === "token-plan-video-text" || this.#protocol() === "token-plan-video-reference")
       ? tokenPlanCanvasParameters(request)
+      : this.#protocol() === "token-plan-video-first-frame"
+      ? { ...request.parameters, resolution: request.parameters.resolution ?? (Math.min(request.width, request.height) <= 720 ? "720P" : "1080P") }
       : request.parameters);
     if (!Number.isSafeInteger(parsed.duration) || typeof parsed.watermark !== "boolean") throw new TypeError();
     if (this.#protocol() === "dashscope-video-legacy-first-frame" && !["single", "multi"].includes(parsed.shot_type as string)) throw new TypeError();
@@ -821,7 +823,7 @@ const builders: Readonly<Record<DashScopeVideoProtocol, DashScopeVideoBuilder>> 
   "dashscope-video-reference": buildReferenceVideo,
   "dashscope-video-text": buildTextVideo,
   "dashscope-video-wan-media": buildWanMedia,
-  "token-plan-video-first-frame": buildLegacyFirstFrame,
+  "token-plan-video-first-frame": buildTokenPlanFirstFrame,
   "token-plan-video-reference": buildReferenceVideo,
   "token-plan-video-text": buildTokenPlanTextVideo,
 });
@@ -848,6 +850,17 @@ function buildTextVideo(
     ...(audio.length === 0 ? {} : { audio_url: audio[0]!.url }),
     prompt,
   }, parameters);
+}
+
+function buildTokenPlanFirstFrame(
+  modelId: string,
+  prompt: string,
+  inputs: readonly PreparedVideoInput[],
+  parameters: StrictJsonRecord,
+): StrictJsonRecord {
+  const frame = exactlyOne(inputs, "first_frame");
+  if (inputs.length !== 1) throw new TypeError();
+  return providerBody(modelId, { media: [{ type: "first_frame", url: frame.url }], prompt }, parameters);
 }
 
 function buildLegacyFirstFrame(

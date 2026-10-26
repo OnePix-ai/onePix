@@ -149,7 +149,7 @@ describe("Token Plan TTS", () => {
   it("publishes the same real voice configuration through registration as its built-in catalogue without I/O",()=>{
     const current=fixture();
     const catalogue=createTtsVoiceCatalogSource(profile,model,directTtsProtocolBindingForProfile(profile),{clock:new Clock(),concurrency:new ProviderConcurrencyRegistry(new Clock()),http:{request:vi.fn()},snapshot_id:SNAPSHOT_ID}).list();
-    expect(current.registration.speech_configurations?.[model.model_id]).toEqual({voice_ids:catalogue.catalog!.voices.map(row=>row.voice_id),custom_voice_id_allowed:catalogue.custom_voice_id_allowed,speed:{min:0.5,max:2},reference_audio:false});
+    expect(current.registration.speech_configurations?.[model.model_id]).toEqual({voice_ids:catalogue.catalog!.voices.map(row=>row.voice_id),custom_voice_id_allowed:catalogue.custom_voice_id_allowed,speed:{min:1,max:1},reference_audio:false});
     expect(current.llmRequest).not.toHaveBeenCalled();expect(current.speechRequests).toEqual([]);expect(current.finalize).not.toHaveBeenCalled();
   });
 

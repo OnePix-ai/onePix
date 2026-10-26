@@ -36,6 +36,17 @@ function resource(index: number, taskId = TASK_ID) {
   });
 }
 
+it("rejects an incompatible talking-video selection before workspace or paid preparation", async () => {
+  const failure = { code: "CONFIG_MISSING", message: "Audio-driven video is unavailable", retryable: false };
+  const prepare = vi.fn();
+  const validateVideo = vi.fn(async () => { throw failure; });
+  await expect(setupDigitalHumanEnvironment(initial(input({ mode: "product" })), {
+    capabilities: { validateVideo }, workspace: { prepare },
+  }, new AbortController().signal, { taskId: TASK_ID })).rejects.toBe(failure);
+  expect(validateVideo).toHaveBeenCalledWith(VIDEO_SELECTION, expect.any(AbortSignal));
+  expect(prepare).not.toHaveBeenCalled();
+});
+
 function input(options: {
   mode?: "custom" | "product";
   productName?: string;
@@ -101,7 +112,7 @@ describe("Digital Human setup", () => {
     const prepare = vi.fn(async () => undefined);
     const result = await setupDigitalHumanEnvironment(
       initial(),
-      { workspace: { prepare } },
+      { capabilities: { validateVideo: async () => {} }, workspace: { prepare } },
       new AbortController().signal,
       { taskId: TASK_ID },
     );
@@ -124,7 +135,7 @@ describe("Digital Human setup", () => {
     };
     await expect(setupDigitalHumanEnvironment(
       foreign,
-      { workspace: { prepare } },
+      { capabilities: { validateVideo: async () => {} }, workspace: { prepare } },
       new AbortController().signal,
       { taskId: TASK_ID },
     )).rejects.toEqual(digitalHumanPlanningStateFailure);
@@ -133,7 +144,7 @@ describe("Digital Human setup", () => {
     controller.abort();
     await expect(setupDigitalHumanEnvironment(
       initial(),
-      { workspace: { prepare } },
+      { capabilities: { validateVideo: async () => {} }, workspace: { prepare } },
       controller.signal,
       { taskId: TASK_ID },
     )).rejects.toMatchObject({ code: "TASK_CANCELLED" });
@@ -149,7 +160,7 @@ describe("Digital Human script resolution", () => {
     const productScript = vi.fn(async () => "unused");
     const result = await resolveDigitalHumanScript(
       setup(inputValue),
-      { content: { productScript } },
+      { capabilities: { validateVideo: async () => {} }, content: { productScript } },
       new AbortController().signal,
       { taskId: TASK_ID },
     );
@@ -169,7 +180,7 @@ describe("Digital Human script resolution", () => {
 
     const result = await resolveDigitalHumanScript(
       setup(inputValue),
-      { content: { productScript } },
+      { capabilities: { validateVideo: async () => {} }, content: { productScript } },
       new AbortController().signal,
       { taskId: TASK_ID },
     );
@@ -199,7 +210,7 @@ describe("Digital Human script resolution", () => {
   ])("rejects %s generated output", async (_label, generated) => {
     await expect(resolveDigitalHumanScript(
       setup(input({ mode: "product" })),
-      { content: { productScript: async () => generated } },
+      { capabilities: { validateVideo: async () => {} }, content: { productScript: async () => generated } },
       new AbortController().signal,
       { taskId: TASK_ID },
     )).rejects.toEqual(digitalHumanPlanningStateFailure);
@@ -210,6 +221,7 @@ describe("Digital Human script resolution", () => {
     const pending = resolveDigitalHumanScript(
       setup(input({ mode: "product" })),
       {
+        capabilities: { validateVideo: async () => {} },
         content: {
           productScript: async () => {
             controller.abort();

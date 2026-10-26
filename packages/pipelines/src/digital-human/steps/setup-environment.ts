@@ -24,6 +24,8 @@ export async function setupDigitalHumanEnvironment(
 ): Promise<DigitalHumanContextV1> {
   const context = parseDigitalHumanInitialContext(contextValue, runtime);
   throwIfCancelled(signal);
+  await services.capabilities.validateVideo(context.input.video.selection, signal);
+  throwIfCancelled(signal);
   try {
     await services.workspace.prepare(runtime.taskId, signal);
     throwIfCancelled(signal);

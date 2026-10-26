@@ -1,3 +1,4 @@
+import {verifyAutomaticBatchOwner} from "./automatic-batch-owner.js";
 import { requireVideoCreationDocument } from "@onepix/domain";
 import {createHash} from "node:crypto";
 import {lstat,realpath} from "node:fs/promises";
@@ -6,7 +7,7 @@ import {z} from "zod";
 import {checkCreationCommitAdmission,canonicalCreationValue,compileStylePrompt,finalProductionTimingContext,finalProductionTimingSchema,deriveFinalProductionClock,pipelineRunCompositionIdentitySchema,productionPlanSchema,productionPhaseResultSchema,type FinalProductionTimingV1,type JsonObject} from "@onepix/application";
 import {creationAdmissionIdentity} from "@onepix/agent-contracts";
 import {pipelineCheckpointSchema,resourceRefSchema,artifactRecordSchema,type PipelineCheckpointV1} from "@onepix/domain";
-import {speechRequestSchema,videoGenerationRequestSchema} from "@onepix/model-ports";
+import {speechRequestSchema,videoGenerationRequestSchema,imageGenerationRequestSchema,selectImageGenerationSize} from "@onepix/model-ports";
 import {standardContextSchema} from "@onepix/pipelines";
 import {standardAuthoredWork} from "@onepix/pipelines/composition-sources";
 import {compositionSourceEvidenceSchema} from "@onepix/media";
@@ -56,14 +57,15 @@ async function readCompletedProductionBody(options:DesktopPipelineRunComposition
  const sealed=historical&&retained&&historicalTiming?await readHistoricalSeal(options,taskId,retained,historicalTiming,signal):await readSealedProductionPlan(options,taskId,signal),{run,plan}=sealed;
  const original=run.origin?.kind==="creation"?await options.creationAuthority?.resolveProducerOwner(run.origin.operation_id,signal,historical):undefined;
  const state=sealed.creation?.state,admission=original&&original.parent,operation=state?.operations.find(value=>value.id===admission?.operation_id);
- if(!admission||!state||!operation||!options.creationAuthority?.verifyProducerPhaseIntent||"kind" in admission.request||admission.source.kind==="approved_plan"||admission.batch_parent||admission.batch_budget_owner||
+ if(!admission||!state||!operation||!options.creationAuthority?.verifyProducerPhaseIntent||"kind" in admission.request||admission.source.kind==="approved_plan"||admission.batch_parent||
   admission.task_id!==taskId||admission.request.pipeline_id!=="standard"||admission.identity_digest!==hash(creationAdmissionIdentity(admission))||admission.input_digest!==hash(admission.request)||requireVideoCreationDocument(admission.document).shots.length||requireVideoCreationDocument(admission.document).timeline.clips.length||admission.document.artifacts.length||requireVideoCreationDocument(admission.document).audio_tracks.length||
   operation.cancel_requested_at||operation.provider_receipt!==taskId||!operation.dispatched_at||(!historical&&(!same(state.document,plan.document)||state.session.phase!=="working"||state.session.pending_review))||!same(plan.work,{id:plan.document.id,revision:plan.document.revision,digest:hash(plan.document)}))fail();
+ if(admission.batch_budget_owner)await verifyAutomaticBatchOwner(options,admission,signal,historical);
  if(!historical)await options.creationAuthority.verifyProducerPhaseIntent(admission,state,signal);
  const checkpoint=retained??await options.checkpoints.load(taskId);
  if(!checkpoint||checkpoint.task_id!==taskId||checkpoint.pipeline_id!=="standard"||checkpoint.completed_stage!=="produce_assets"||checkpoint.next_stage!=="post_production"||checkpoint.request_sha256!==admission.input_digest||!same(checkpoint.original_request,admission.request)||!same(checkpoint.context.production_plan,plan))fail();
  const context=standardContextSchema.parse(checkpoint.context);
- if(context.task_id!==taskId||context.input.authoring?.output||context.input.authoring?.shots?.some(shot=>shot.duration_frames!==undefined)||!context.production_preparation||!context.storyboard||!context.input.authoring?.narration||context.input.authoring.visual_kind!=="video"||!context.input.speech||context.input.speech.mode!=="direct"||"mode" in context.input.visual||plan.document.continuity||plan.source_overrides.length||!same(finalProductionTimingContext(checkpoint.context),checkpoint.context))fail();
+ if(context.task_id!==taskId||context.input.authoring?.output||context.input.authoring?.shots?.some(shot=>shot.duration_frames!==undefined)||!context.production_preparation||!context.storyboard||!context.input.authoring?.narration||!["video","image"].includes(context.input.authoring.visual_kind)||!context.input.speech||context.input.speech.mode!=="direct"||"mode" in context.input.visual||plan.document.continuity||plan.source_overrides.length||!same(finalProductionTimingContext(checkpoint.context),checkpoint.context))fail();
  const calls=operation.provider_calls??[],all=state.operations.flatMap(row=>row.provider_calls??[]).filter(call=>call.provider_task_id===taskId);
  if(!calls.length||calls.length!==all.length||calls.some(call=>call.provider_task_id!==taskId||call.status!=="succeeded"||!call.result_ref||call.provider_snapshot_digest!==admission.provider_snapshot?.digest)||new Set(calls.map(call=>call.id)).size!==calls.length)fail();
  for(const call of calls){
@@ -76,13 +78,16 @@ async function readCompletedProductionBody(options:DesktopPipelineRunComposition
  const inventory=context.inventory;assertInventoryArtifactIdentity(inventory,taskId,"final_timing_inventory_identity");
  if(inventory.length!==plan.effective.shots.length*2||context.storyboard.frames.length!==plan.effective.shots.length)fail();
  const records=await options.artifacts.list(taskId),sources=[] as {artifact:typeof inventory[number]["artifact"];record:typeof records[number];provider_proof:Awaited<ReturnType<typeof readCreationProducedProviderResult>>;verified_bytes:{sha256:string;size:number}}[];
- for(const [index,shot]of plan.effective.shots.entries())for(const capability of ["speech","video"] as const){
+ const visualCapability=context.input.authoring.visual_kind;
+ if(visualCapability!=="image"&&visualCapability!=="video")fail();
+ const imageConfiguration=visualCapability==="image"?await (options.retainedImageConfiguration??fail())(taskId,context.input.visual,admission.provider_snapshot!,signal):undefined;
+ for(const [index,shot]of plan.effective.shots.entries())for(const capability of ["speech",visualCapability] as const){
   const rows=inventory.filter(row=>row.frame_index===index&&row.operation===(capability==="speech"?"speech":"visual")),item=rows[0];
-  if(rows.length!==1||!item||item.artifact.kind!==(capability==="speech"?"audio":"video"))fail();
+  if(rows.length!==1||!item||item.artifact.kind!==(capability==="speech"?"audio":visualCapability))fail();
   const matches=records.filter(record=>record.task_id===taskId&&record.kind===item.artifact.kind&&record.path===item.path&&record.sha256===item.artifact.digest&&record.size===item.size_bytes);
   if(matches.length!==1)fail();const record=matches[0]!,bytes=await verifiedCompositionBytes(options.artifacts,item.artifact,record,signal);
-  const speech=context.input.speech!,selection=context.input.visual;if("mode" in selection||speech.mode!=="direct")fail();const correlation_id=`correlation_${index.toString(36).padStart(24,"0")}${capability==="speech"?"sp":"vi"}`;
-  const request=capability==="speech"?{...speechRequestSchema.parse({task_id:taskId,correlation_id,budget:{max_duration_seconds:3600,max_text_characters:20000},format:"wav",speed:speech.speed,text:context.storyboard.frames[index]!.narration,voice:speech.voice_id,...(speech.reference_audio?{reference_audio:speech.reference_audio}:{})}),selection:speech.selection}:videoGenerationRequestSchema.parse({task_id:taskId,correlation_id,height:plan.effective.output.height,width:plan.effective.output.width,inputs:[],parameters:{},prompt:compileStylePrompt(shot.visual_prompt!,context.resolved_style_plan,shot.id),selection:{profile_id:selection.profile_id,provider_id:selection.provider_id,model_id:selection.model_id}});
+  const speech=context.input.speech!,selection=context.input.visual;if("mode" in selection||speech.mode!=="direct")fail();const correlation_id=`correlation_${index.toString(36).padStart(24,"0")}${capability==="speech"?"sp":capability==="image"?"im":"vi"}`;
+  const request=capability==="speech"?{...speechRequestSchema.parse({task_id:taskId,correlation_id,budget:{max_duration_seconds:3600,max_text_characters:20000},format:"wav",speed:speech.speed,text:context.storyboard.frames[index]!.narration,voice:speech.voice_id,...(speech.reference_audio?{reference_audio:speech.reference_audio}:{})}),selection:speech.selection}:(capability==="image"?imageGenerationRequestSchema:videoGenerationRequestSchema).parse({task_id:taskId,correlation_id,...(capability==="image"?selectImageGenerationSize({width:plan.effective.output.width,height:plan.effective.output.height},imageConfiguration,context.input.authoring?.shots?.[index]?.image_size):{height:plan.effective.output.height,width:plan.effective.output.width}),inputs:[],parameters:{},prompt:compileStylePrompt(shot.visual_prompt!,context.resolved_style_plan,shot.id),selection:{profile_id:selection.profile_id,provider_id:selection.provider_id,model_id:selection.model_id}});
   const relevant=all.filter(call=>call.capability===capability&&call.id===`provider_${hash({task_id:taskId,capability,correlation_id}).slice(0,48)}`);if(relevant.length!==1)fail();
   const provider_proof=await readCreationProducedProviderResult({parent:admission,state,request,capability,artifact:item.artifact,resources:options.resources},signal);await json(options,provider_proof.result_ref,signal);
   sources.push({artifact:item.artifact,record,provider_proof,verified_bytes:{sha256:createHash("sha256").update(bytes).digest("hex"),size:bytes.byteLength}});
@@ -103,7 +108,8 @@ async function measured(options:DesktopPipelineRunCompositionPortOptions,read:Aw
  const facts=read.sources.map(({artifact,record,provider_proof},index)=>({artifact,record,provider_proof,evidence:evidence[index]!}));
  const sources=read.sealed.plan.effective.shots.map((shot,index)=>{
   const speech=facts[index*2]!,visual=facts[index*2+1]!;
-  if(speech.evidence.kind!=="audio"||visual.evidence.kind!=="video")fail();
+  if(speech.evidence.kind!=="audio"||visual.evidence.kind!==visual.artifact.kind||!(visual.evidence.kind==="image"||visual.evidence.kind==="video"))fail();
+  if(visual.evidence.kind==="image")return {shot_id:shot.id,speech:{artifact:speech.artifact as FinalProductionTimingV1["sources"][number]["visual"]["artifact"],...speech.evidence.audio},visual:{artifact:visual.artifact as FinalProductionTimingV1["sources"][number]["visual"]["artifact"]}};
   const frames=visual.evidence.frames,first=frames[0],last=frames.at(-1);if(!first||!last)fail();
   return {shot_id:shot.id,speech:{artifact:speech.artifact as FinalProductionTimingV1["sources"][number]["visual"]["artifact"],...speech.evidence.audio},visual:{artifact:visual.artifact as FinalProductionTimingV1["sources"][number]["visual"]["artifact"],timing:{schema_version:1 as const,stream_index:0,duration_ticks:String(BigInt(last.pts)+BigInt(last.duration)-BigInt(first.pts)),time_base:visual.evidence.time_base}}};
  });
@@ -117,7 +123,13 @@ async function measured(options:DesktopPipelineRunCompositionPortOptions,read:Aw
 export async function resolveFinalProductionTiming(options:DesktopPipelineRunCompositionPortOptions,request:{task_id:string;pipeline_id:"standard";context:JsonObject},signal:AbortSignal){return verifiedFactsScope(options,()=>resolveFinalProductionTimingBody(options,request,signal));}
 async function resolveFinalProductionTimingBody(options:DesktopPipelineRunCompositionPortOptions,request:{task_id:string;pipeline_id:"standard";context:JsonObject},signal:AbortSignal){
  const context=standardContextSchema.parse(request.context);
- if(!context.input.authoring?.narration||context.input.authoring.visual_kind!=="video"||context.input.speech?.mode!=="direct"||"mode" in context.input.visual||context.input.visual.workflow_id||context.production_plan?.document.continuity||context.input.authoring.output||context.input.authoring.shots?.some(shot=>shot.duration_frames!==undefined)||!context.production_plan||!context.production_preparation)return undefined;
+ if(!context.input.authoring?.narration||!["video","image"].includes(context.input.authoring.visual_kind)||context.input.speech?.mode!=="direct"||"mode" in context.input.visual||context.input.visual.workflow_id||context.production_plan?.document.continuity||context.input.authoring.output||context.input.authoring.shots?.some(shot=>shot.duration_frames!==undefined)||!context.production_plan||!context.production_preparation)return undefined;
+ // A still that already covers its narration needs no clock change or new proof.
+ // Existing composition continues to verify its original bytes and sealed clock.
+ if(context.input.authoring.visual_kind==="image"&&context.production_plan.effective.shots.every((shot,index)=>{
+  const rows=context.inventory.filter(item=>item.frame_index===index&&item.operation==="speech"),duration=rows[0]?.probe?.format.duration,fps=context.production_plan!.effective.output.fps;
+  return rows.length===1&&duration!==undefined&&duration>0&&Math.ceil(duration*fps.numerator/fps.denominator)<=shot.duration_frames;
+ }))return undefined;
  const run=await options.tasks.loadRun(request.task_id);if(!run?.origin||run.origin.kind!=="creation")return undefined;
  const parent=await options.creationAuthority?.resolveProducerOwner(run.origin.operation_id,signal);
  if(!parent||parent.parent.identity_digest!==hash(creationAdmissionIdentity(parent.parent)))fail();

@@ -31,7 +31,9 @@ export function ManualTaskEditor({
   const { t } = useI18n();
   const [draft, setDraft] = useState<ManualTaskCreationDraftV1 | undefined>(detail.manual_draft);
   useEffect(() => setDraft(detail.manual_draft), [detail.manual_draft]);
-  if (draft === undefined) return <p role="alert">{t("taskSession.manual.unavailable")}</p>;
+  if (draft === undefined) return detail.runs.length > 0
+    ? <p>{t("taskSession.manual.runOnly")}</p>
+    : <p role="alert">{t("taskSession.manual.unavailable")}</p>;
   const textField = manualPrimaryText(draft);
   const saveDraft = () => run("sending", (current) => api.taskSession.update({
     draft,

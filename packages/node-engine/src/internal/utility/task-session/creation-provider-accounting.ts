@@ -207,7 +207,7 @@ export function createCreationProviderAccounting(options:CreationProviderAccount
 /** Read-only input provenance after the original source owner has verified current phase/shot authority. */
 export async function readCreationProducedProviderResult(input:{
  parent:CreationAdmissionV2;state:import("@onepix/application").CreationStateV2;
- request:unknown;capability:"speech"|"video";artifact:import("@onepix/domain").ArtifactRef;
+ request:unknown;capability:"speech"|"video"|"image";artifact:import("@onepix/domain").ArtifactRef;
  resources:Pick<TaskResourceStore,"resolve">;
 },signal:AbortSignal):Promise<Extract<import("@onepix/application").PipelineProducedInputEvidence["proof"],{kind:"provider-result"}>>{
  signal.throwIfAborted();const request=requestOwner.parse(input.request),parent=input.parent;
@@ -219,7 +219,7 @@ export async function readCreationProducedProviderResult(input:{
  if(calls.length!==1||!call||call.status!=="succeeded"||!call.result_ref||call.capability!==input.capability||call.provider_task_id!==request.task_id||call.request_digest!==requestDigest||call.provider_snapshot_digest!==parent.provider_snapshot.digest||call.result_ref.task_id!==request.task_id)throw Error("creation_produced_provider_result_unavailable");
  const resolved=await input.resources.resolve(call.result_ref,signal),proof=resultSchema.parse(JSON.parse(new TextDecoder().decode(resolved.bytes)));
  if(proof.call_id!==callId||proof.request_digest!==requestDigest||proof.provider_task_id!==request.task_id||proof.provider_snapshot_digest!==parent.provider_snapshot.digest)throw Error("creation_produced_provider_result_mismatch");
- const output=input.capability==="speech"?speechSynthesisResultSchema.parse(proof.output):videoGenerationResultSchema.parse(proof.output);
+ const output=input.capability==="speech"?speechSynthesisResultSchema.parse(proof.output):input.capability==="image"?imageGenerationResultSchema.parse(proof.output):videoGenerationResultSchema.parse(proof.output);
  if(!same(output.artifact,input.artifact)||output.diagnostics.length!==0)throw Error("creation_produced_provider_artifact_mismatch");
  signal.throwIfAborted();return {kind:"provider-result",call_id:callId,result_ref:call.result_ref,request:historyJsonValueSchema.parse(input.request),request_digest:requestDigest,provider_snapshot_digest:proof.provider_snapshot_digest};
 }

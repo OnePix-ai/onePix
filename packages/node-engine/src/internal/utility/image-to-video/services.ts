@@ -211,6 +211,7 @@ async function generateDirect(
       width: request.width,
     }),
     signal,
+    { dimensions: "provider" },
   );
   return artifactRefSchema.parse(publication.artifact);
 }

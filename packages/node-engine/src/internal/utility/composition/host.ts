@@ -31,6 +31,7 @@ import { DesktopCreationCompositionPipelinePort } from "./pipeline-port.js";
 import { DesktopCompositionPreparation } from "./preparation.js";
 
 export interface DesktopCompositionHostOptions {
+  readonly retainedImageConfiguration?: import("./full-pipeline-port.js").DesktopPipelineRunCompositionPortOptions["retainedImageConfiguration"];
   readonly revision?:import("./pipeline-port.js").DesktopCreationCompositionPipelinePortOptions["revision"];
   readonly dramaFinal?:Pick<import("../short-drama/final-sources.js").NativeDramaFinalSources,"read">;
   readonly dramaPreparation?:Pick<import("../short-drama/phase-sources.js").NativeDramaPhaseSources,"read">;
@@ -135,6 +136,7 @@ export function createDesktopCompositionHost(options: DesktopCompositionHostOpti
   const phaseOwners=new FilePipelineRunCompositionStore(options.root),phaseJournal=new FileCreationJournalStore(options.root);
   const feedbackAuthority=new DesktopPhaseFeedbackAuthority({...options.dramaPreparation?{dramaPreparation:options.dramaPreparation}:{},owners:phaseOwners,sessions:options.sessions,journal:phaseJournal,checkpoints:options.checkpoints,creationAuthority:sourceAuthority});
   const fullPipeline = new DesktopPipelineRunCompositionPort({
+    ...(options.retainedImageConfiguration ? { retainedImageConfiguration: options.retainedImageConfiguration } : {}),
     ...(options.dramaFinal?{dramaFinal:options.dramaFinal}:{}),
     ...(options.dramaPreparation?{dramaPreparation:options.dramaPreparation}:{}),
     feedbackAuthority,...(options.manualMetadata?{manualMetadata:options.manualMetadata}:{}),...(options.localProductionFence?{localProductionFence:options.localProductionFence}:{}),...(options.nativeAdmission?{nativeAdmission:options.nativeAdmission}:{}),

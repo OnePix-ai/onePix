@@ -119,7 +119,7 @@ export interface UtilityBatchPreparedExecution {
 }
 
 export interface UtilityBatchServiceDependencies {
-  readonly creation?: {prepare(taskIds:readonly TaskId[],snapshot:ProviderConfigSnapshot|undefined,scope:ProviderInvocationScope,batchId?:TaskId,budgetContext?:{task_session_id:string;creation_authorization?:import("@onepix/domain").CreationAuthorizationV1}):object;start(taskId:TaskId,request:PipelineRequestV1,grant:object):Promise<void>;cancel?(taskId:TaskId):Promise<void>};
+  readonly creation?: {hasAdmission?(taskId:TaskId):Promise<boolean>;prepare(taskIds:readonly TaskId[],snapshot:ProviderConfigSnapshot|undefined,scope:ProviderInvocationScope,batchId?:TaskId,budgetContext?:{task_session_id:string;creation_authorization?:import("@onepix/domain").CreationAuthorizationV1}):object;start(taskId:TaskId,request:PipelineRequestV1,grant:object):Promise<void>;cancel?(taskId:TaskId):Promise<void>};
   readonly coordinator: Pick<TaskCoordinator, "cancel" | "start">;
   readonly defaultTemplate: TemplateBundleRef;
   readonly fixturePolicy?: UtilityBatchFixturePolicy;
@@ -171,7 +171,7 @@ export function createUtilityBatchService(
       ): Promise<BatchCreateOutputV1> {
         if (consumed) throw inputError;
         consumed = true;
-        let completed = false;
+        const attemptedTaskIds = new Set<TaskId>();
         const ids = new SeededBatchIds([
         request.batchId,
         ...request.childTaskIds,
@@ -182,6 +182,7 @@ export function createUtilityBatchService(
       const child = {
         cancel: (taskId: TaskId) => dependencies.creation?.cancel ? dependencies.creation.cancel(taskId) : dependencies.coordinator.cancel(taskId),
         run: async (taskId: TaskId, draft: unknown): Promise<BatchChildOutcome> => {
+          attemptedTaskIds.add(taskId);
           const index = childIndexes.get(taskId);
           if (index === undefined) throw inputError;
           const operation = async (): Promise<BatchChildOutcome> => {
@@ -276,13 +277,22 @@ export function createUtilityBatchService(
           },
           summaries: dependencies.summaries,
         }).execute(request.input, signal);
-        completed = true;
         return result;
       } finally {
         await release({
-          preserveSnapshots:
-            !completed && request.providerInvocationScope === "agent-interactive",
+          // Final timing and history bind the original child snapshot after completion.
+          // Releasing the live lease must not delete that durable evidence.
+          preserveSnapshots: true,
         });
+        if (retained.snapshot && dependencies.providerSnapshots.removeForTasks) {
+          const unused: TaskId[] = [];
+          for (const taskId of request.childTaskIds) {
+            if (attemptedTaskIds.has(taskId) || await dependencies.taskStore.loadRun(taskId)) continue;
+            if (dependencies.creation && (!dependencies.creation.hasAdmission || await dependencies.creation.hasAdmission(taskId))) continue;
+            unused.push(taskId);
+          }
+          if (unused.length) await dependencies.providerSnapshots.removeForTasks(unused, retained.snapshot.snapshot_id);
+        }
       }
       },
       release,
