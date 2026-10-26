@@ -124,11 +124,13 @@ function isTrustedFullscreenRequest(
   requestingOrigin: string,
   details: PermissionDetails | undefined,
 ): boolean {
+  // Hash routes share the same trusted document, including the product history
+  // page. Navigation policy remains separate from fullscreen permission.
+  const requestingDocument = details?.requestingUrl?.split("#", 1)[0];
   return permission === "fullscreen" &&
     requestingOrigin === trustedAppOrigin &&
     details?.isMainFrame === true &&
-    details.requestingUrl !== undefined &&
-    isTrustedNavigationUrl(details.requestingUrl);
+    requestingDocument === trustedAppUrl;
 }
 
 export function installSessionPolicy(session: SessionPolicyAdapter): Dispose {

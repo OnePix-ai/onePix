@@ -329,6 +329,38 @@ describe("main security policy", () => {
     dispose();
   });
 
+  it.each(["history", "assets", "knowledge", "memory", "skills", "history?task=selected"])(
+    "allows native media fullscreen on the trusted app's #%s route",
+    (route) => {
+      const session = new FakeSession();
+      const dispose = installSessionPolicy(session);
+      const details = { isMainFrame: true, requestingUrl: `${trustedAppUrl}#${route}` };
+      expect(session.permissionCheckHandler?.({}, "fullscreen", trustedAppOrigin, details)).toBe(true);
+      const decisions: boolean[] = [];
+      session.permissionRequestHandler?.({}, "fullscreen", allowed => decisions.push(allowed), details);
+      expect(decisions).toEqual([true]);
+      dispose();
+    },
+  );
+
+  it.each([
+    "onepix://app/other.html#history",
+    "onepix://app/index.html?foreign=true#history",
+    "onepix://other/index.html#history",
+    "https://app/index.html#history",
+    "onepix://user@app/index.html#history",
+    "onepix://app/index.html/extra#history",
+  ])("does not grant fullscreen to a different document %s", (requestingUrl) => {
+    const session = new FakeSession();
+    const dispose = installSessionPolicy(session);
+    const details = { isMainFrame: true, requestingUrl };
+    expect(session.permissionCheckHandler?.({}, "fullscreen", trustedAppOrigin, details)).toBe(false);
+    const decisions: boolean[] = [];
+    session.permissionRequestHandler?.({}, "fullscreen", allowed => decisions.push(allowed), details);
+    expect(decisions).toEqual([false]);
+    dispose();
+  });
+
   it("allows frame navigation only within the exact trusted app origin", () => {
     const session = new FakeSession();
     installSessionPolicy(session);
