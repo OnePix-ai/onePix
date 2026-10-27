@@ -665,13 +665,19 @@ export class DesktopCreationEntry {
     finally{this.#ownedPins.delete(input.task_id);await retained.release({preserveSnapshots:true});}
     };if(d.ownership)await d.ownership.withTask(input.task_id,signal,operate);else await operate();
   }
-  async reserveModelCall(input:Parameters<CreationOperationService["reserveModelCall"]>[0], original:import("@onepix/agent-contracts").CreationInitializationV2|import("@onepix/agent-contracts").CreationIntentGrantV2|CreationAdmissionV2, budget=original.budget):Promise<void> {
-    if(input.task_session_id!==original.task_session_id)throw Error("creation_model_budget_owner_mismatch");
+  private callAccountingService(taskSessionId:string,original:import("@onepix/agent-contracts").CreationInitializationV2|import("@onepix/agent-contracts").CreationIntentGrantV2|CreationAdmissionV2,budget=original.budget):CreationOperationService {
     const owner_id="original_owner" in original?original.original_owner.identity_digest:original.identity_digest;
-    const service=new CreationOperationService({store:this.sessions.store,clock:this.dependencies.clock,
-      authorization:{resolve:async()=>{const state=await this.sessions.get(input.task_session_id);if(!state||state.session.scope!==original.scope||state.session.project_id!==original.project_id)throw Error("creation_model_budget_scope_mismatch");return {scope:original.scope,...(original.project_id?{project_id:original.project_id}:{}),capabilities:[],input_revision:state.document.revision,approved_plan_revision:state.session.execution_policy.mode==="plan_review"?state.session.execution_policy.approved_plan_revision:null,parent_allowance:state.parent_allowance??{schema_version:1 as const,owner_id,version:0,...original.budget},allowance_owner_digest:owner_id,...("request_digest" in original?{grant_digest:original.identity_digest}:{}),...budget};}},
+    return new CreationOperationService({store:this.sessions.store,clock:this.dependencies.clock,
+      authorization:{resolve:async()=>{const state=await this.sessions.get(taskSessionId);if(!state||state.session.scope!==original.scope||state.session.project_id!==original.project_id)throw Error("creation_model_budget_scope_mismatch");return {scope:original.scope,...(original.project_id?{project_id:original.project_id}:{}),capabilities:[],input_revision:state.document.revision,approved_plan_revision:state.session.execution_policy.mode==="plan_review"?state.session.execution_policy.approved_plan_revision:null,parent_allowance:state.parent_allowance??{schema_version:1 as const,owner_id,version:0,...original.budget},allowance_owner_digest:owner_id,...("request_digest" in original?{grant_digest:original.identity_digest}:{}),...budget};}},
       port:{id:"desktop_pipeline",supports_idempotency_lookup:false,submit:async()=>{throw Error("creation_model_accounting_transport_forbidden");},lookup:async()=>({status:"unknown"})}});
-    await service.reserveModelCall(input);
+  }
+  async reserveModelCall(input:Parameters<CreationOperationService["reserveModelCall"]>[0],original:import("@onepix/agent-contracts").CreationInitializationV2|import("@onepix/agent-contracts").CreationIntentGrantV2|CreationAdmissionV2,budget=original.budget):Promise<void>{
+    if(input.task_session_id!==original.task_session_id)throw Error("creation_model_budget_owner_mismatch");
+    await this.callAccountingService(input.task_session_id,original,budget).reserveModelCall(input);
+  }
+  async reserveToolCall(input:Parameters<CreationOperationService["reserveToolCall"]>[0],original:import("@onepix/agent-contracts").CreationInitializationV2|import("@onepix/agent-contracts").CreationIntentGrantV2|CreationAdmissionV2):Promise<void>{
+    if(input.task_session_id!==original.task_session_id)throw Error("creation_tool_budget_owner_mismatch");
+    await this.callAccountingService(input.task_session_id,original).reserveToolCall(input);
   }
   prepareBatchChildren(taskIds: readonly TaskId[], snapshot: ProviderConfigSnapshot | undefined, scope: ProviderInvocationScope, batchId?: TaskId,budgetContext?:{task_session_id:string;creation_authorization?:CreationAuthorizationV1}): object {
     const grant = Object.freeze({});

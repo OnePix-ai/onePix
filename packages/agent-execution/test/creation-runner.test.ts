@@ -8,7 +8,7 @@ import { catalogFixture } from "../../agent-contracts/test/creation-catalog-fixt
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, expect, it } from "vitest";
+import { afterEach, expect, it, vi } from "vitest";
 import { z } from "zod";
 import { ProviderOperationError, type TextGenerationPort, type TextGenerationRequest } from "@onepix/model-ports";
 import { OpenAiAgentsCreationAdapter, createOnePixAgentsModelProvider } from "@onepix/agent-runtime";
@@ -32,6 +32,24 @@ it("executes research with explicit unrestricted continuation calls and exposes 
  const result=await s.runner.run({task_session_id:id,continuation_id:"unrestricted",model_call_limit:null,tool_call_limit:null,signal:new AbortController().signal});
  expect(result).toMatchObject({status:"yielded",reason:"reply"});expect(s.counts().reads).toBe(1);
  expect(s.turns[1]).toMatchObject({remaining_model_calls:null,remaining_tool_calls:null});
+});
+it("does not reset the shared task tool budget in a new continuation",async()=>{
+ const command={schema_version:2 as const,type:"command" as const,assistant_message:"Read",tool,input:{query:"film"}};
+ const s=await setup([command,reply(),command,reply()]);
+ const operations=new CreationOperationService({store:s.store,clock,authorization:{resolve:async()=>({scope:"global",capabilities:[],input_revision:0,approved_plan_revision:null,max_calls:null,max_tool_calls:1,max_cost_microunits:0,cost_policy:{kind:"unknown_allowed"}})},port:{id:"unused",supports_idempotency_lookup:true,submit:async()=>({status:"unknown"}),lookup:async()=>({status:"unknown"})}});
+ const runner=new runnerModule.CreationRunner({...s.dependencies,operations});
+ const run=(continuation_id:string)=>runner.run({task_session_id:id,continuation_id,model_call_limit:null,tool_call_limit:null,signal:new AbortController().signal});
+ expect(await run("budget_first")).toMatchObject({status:"yielded",reason:"reply"});
+ await runner.message({task_session_id:id,event_id:"user_next",text:"Read another source"});
+ expect(await run("budget_second")).toMatchObject({status:"blocked",reason:"tool_budget"});
+ expect(s.counts().reads).toBe(1);expect((await s.store.get(id))!.tool_calls).toHaveLength(1);
+});
+it("does not debit a document revision as an additional tool execution",async()=>{
+ const document=creationFixture();document.revision=1;document.shots[0]!.caption="A valid revision";
+ const s=await setup([{schema_version:2,type:"revise_document",assistant_message:"Revised",document},reply()]);
+ const reserveToolCall=vi.fn(async()=>{}),runner=new runnerModule.CreationRunner({...s.dependencies,reserveToolCall});
+ expect(await runner.run({task_session_id:id,continuation_id:"revision_without_tool",model_call_limit:null,tool_call_limit:null,signal:new AbortController().signal})).toMatchObject({reason:"reply"});
+ expect(reserveToolCall).not.toHaveBeenCalled();
 });
 async function setup(decisions: Array<CreationDecisionV2 | ((turn: CreationTurnV2) => Promise<CreationDecisionV2>)>, policy: ExecutionPolicyV1 = { schema_version: 1, mode: "interactive" }) {
   const root = await mkdtemp(join(tmpdir(), "creator-runner-")); roots.push(root);

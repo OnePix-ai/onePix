@@ -63,6 +63,7 @@ export interface CreationRunnerDependencies {
   artifacts: { verify(taskSessionId: TaskSessionId, reference: ArtifactRef): Promise<unknown> };
   generation: { project?(operationId:string):Promise<unknown>; prepare(command: Command, state: CreationStateV2, binding: { operation_id: string; continuation_id: string; action: Event; decision: Event }): Promise<Pick<PrepareCreationOperationInput, "capability" | "input_revision" | "estimated_cost" | "input_digest" | "command_input_digest" | "admission_digest">> };
   clock: { now(): Date };
+  reserveToolCall?(input:{task_session_id:TaskSessionId;call_id:string;request_digest:string}):Promise<void>;
 }
 export interface CreationRunInput {
   task_session_id: TaskSessionId; continuation_id: string;
@@ -75,6 +76,7 @@ export interface CreationRunResult {
   status: "awaiting_review" | "completed" | "yielded" | "unknown" | "running" | "blocked" | "cancelled";
   reason: string;
 }
+function minimumRemaining(local:number|null,total:number|null):number|null{return local===null?total:total===null?local:Math.min(local,total);}
 function canonical(value: unknown): string {
   if (Array.isArray(value)) return `[${value.map(canonical).join(",")}]`;
   if (value && typeof value === "object") return `{${Object.entries(value).sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0).map(([k,v]) => `${JSON.stringify(k)}:${canonical(v)}`).join(",")}}`;
@@ -269,7 +271,7 @@ export class CreationRunner {
       if (this.#d.conversationModelDigest !== binding.model_digest || await digest(state.document) !== binding.work_digest ||
           await digest({scope:state.session.scope,project_id:state.session.project_id??null}) !== binding.scope_digest ||
           await digest(state.session.pending_review??null) !== binding.review_digest || await digest(state.session.execution_policy) !== binding.policy_digest ||
-          state.revision !== binding.state_revision+(state.model_calls?.length??0)-(binding.model_call_count??0) || state.session.phase !== binding.phase ||
+          state.revision !== binding.state_revision+(state.model_calls?.length??0)-(binding.model_call_count??0)+(state.tool_calls?.length??0)-(binding.tool_call_count??0) || state.session.phase !== binding.phase ||
           !(decision.type === "command" && metadata && metadata.side_effect !== "external-cost" || decision.type === "revise_document" && binding.phase === "awaiting_review" && !continuation!.active_action)) throw new CreationActionAdmissionError("stale_candidate");
     }
     input.signal.throwIfAborted();
@@ -470,7 +472,7 @@ export class CreationRunner {
           if(!head?.continuation) {await this.append(id,{type:"continuation.start",continuation_id:input.continuation_id,model_call_limit:input.model_call_limit,tool_call_limit:input.tool_call_limit,...(this.#d.executionTimePolicy?{active_time_policy:this.#d.executionTimePolicy}:{})});head=await this.#d.journal.readHead(id);}
           if(head!.continuation!.continuation_id!==input.continuation_id)return {status:"blocked",reason:"original_conversation_continuation_required"};
           conversationId=crypto.randomUUID();
-          await this.append(id,{type:"conversation.start",continuation_id:input.continuation_id,conversation_id:conversationId,binding:{...(head!.continuation!.active_action?{outer_action:{event_id:head!.continuation!.active_action!.event_id,operation_id:head!.continuation!.active_action!.operation_id,digest:await digest(records.find(event=>event.event_id===head!.continuation!.active_action!.event_id))}}:{}),message_event_id:message.event_id,message_sequence:message.sequence,message_digest:await digest(message),state_revision:state.revision,model_call_count:state.model_calls?.length??0,work_digest:await digest(state.document),scope_digest:await digest({scope:state.session.scope,project_id:state.session.project_id??null}),review_digest:await digest(state.session.pending_review??null),policy_digest:await digest(state.session.execution_policy),model_digest:this.#d.conversationModelDigest,phase:state.session.phase}});
+          await this.append(id,{type:"conversation.start",continuation_id:input.continuation_id,conversation_id:conversationId,binding:{...(head!.continuation!.active_action?{outer_action:{event_id:head!.continuation!.active_action!.event_id,operation_id:head!.continuation!.active_action!.operation_id,digest:await digest(records.find(event=>event.event_id===head!.continuation!.active_action!.event_id))}}:{}),message_event_id:message.event_id,message_sequence:message.sequence,message_digest:await digest(message),state_revision:state.revision,model_call_count:state.model_calls?.length??0,tool_call_count:state.tool_calls?.length??0,work_digest:await digest(state.document),scope_digest:await digest({scope:state.session.scope,project_id:state.session.project_id??null}),review_digest:await digest(state.session.pending_review??null),policy_digest:await digest(state.session.execution_policy),model_digest:this.#d.conversationModelDigest,phase:state.session.phase}});
           head=await this.#d.journal.readHead(id);
         }
       }
@@ -539,6 +541,13 @@ export class CreationRunner {
           const previous = lane.active_action && events.find(e => e.event_id === lane.active_action!.event_id);
           const action = previous ?? (await append(id, { type: "action.intent", ...run, decision_event_id: event.event_id, operation_id: crypto.randomUUID() }, event)).event;
           if (action.payload.type !== "action.intent") throw new Error("action_missing");
+          if(event.payload.decision.type==="command")try{
+            const reservation={task_session_id:id,call_id:`tool_${action.event_id}`,request_digest:await digest(event.payload.decision)};
+            if(this.#d.reserveToolCall)await this.#d.reserveToolCall(reservation);else await this.#d.operations.reserveToolCall(reservation);
+          }catch(error){
+            if(error instanceof CreationSessionError&&error.code==="BUDGET_EXCEEDED")return{status:"blocked",reason:"tool_budget"};
+            throw error;
+          }
           let outcome: AgentCommandReconciliation;
           const paid=event.payload.decision.type==="command"&&this.#d.registry.snapshot().some(tool=>event.payload.type==="model.decision"&&event.payload.decision.type==="command"&&tool.id===event.payload.decision.tool.id&&tool.version===event.payload.decision.tool.version&&tool.side_effect==="external-cost");
           const timing=!previous&&!paid?await this.reserveTime(execution,action,"tool"):undefined;
@@ -648,7 +657,7 @@ export class CreationRunner {
               confirmations: state.session.confirmations.map(({ summary: _summary, ...ref }) => ref),
             }, observations: orderedObservations.filter(o => selectedObservations.has(o)), tools: this.#d.registry.creationDescriptors(context.task.allowed_commands,{defer_large_schemas:context.task.allowed_commands.some(ref=>ref.id==="creation.tools.describe")}).filter(tool=>!conversationId||tool.side_effect!=="external-cost"),
             ...(resources.execution_inputs?{execution_inputs:resources.execution_inputs}:{}),resource_catalog: catalog, resource_context_issues: resources.diagnostics ?? [],...(resources.source_links?{source_links:resources.source_links}:{}),
-            ...(c.execution_time&&c.execution_time.policy.max_active_ms!==null?{remaining_active_ms:c.execution_time.policy.max_active_ms-c.execution_time.charged_ms}:{}), remaining_model_calls: c.model_call_limit===null?null:c.model_call_limit - c.model_calls, remaining_tool_calls: c.tool_call_limit===null?null:c.tool_call_limit - c.tool_calls });
+            ...(c.execution_time&&c.execution_time.policy.max_active_ms!==null?{remaining_active_ms:c.execution_time.policy.max_active_ms-c.execution_time.charged_ms}:{}), remaining_model_calls: c.model_call_limit===null?null:c.model_call_limit - c.model_calls, remaining_tool_calls: minimumRemaining(c.tool_call_limit===null?null:c.tool_call_limit-c.tool_calls,state.parent_allowance?.max_tool_calls==null?null:Math.max(0,state.parent_allowance.max_tool_calls-(state.tool_calls?.length??0))) });
           let measured=this.#d.context.measure?.(turn,applied);
           if(measured&&!measured.fits&&turn.tools.some(row=>row.tool.id==="creation.tools.describe"&&row.schema_state!=="deferred")){
             // Before paying for history compaction, remove only optional inline contracts.

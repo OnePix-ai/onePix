@@ -18,7 +18,7 @@ const id = z.string().min(1).max(128).regex(/^[a-zA-Z0-9][a-zA-Z0-9._:-]*$/u);
 const text = z.string().max(256 * 1024);
 const run = { continuation_id: id };
 const conversational = { ...run, conversation_id: id.optional() };
-const conversationBinding = z.object({outer_action:z.object({event_id:id,operation_id:id,digest:z.string().regex(/^[a-f0-9]{64}$/u)}).strict().optional(),message_event_id:id,message_sequence:integer,message_digest:z.string().regex(/^[a-f0-9]{64}$/u),state_revision:integer,model_call_count:integer.optional(),work_digest:z.string().regex(/^[a-f0-9]{64}$/u),scope_digest:z.string().regex(/^[a-f0-9]{64}$/u),review_digest:z.string().regex(/^[a-f0-9]{64}$/u),policy_digest:z.string().regex(/^[a-f0-9]{64}$/u),model_digest:z.string().regex(/^[a-f0-9]{64}$/u),phase:z.enum(["awaiting_review","completed"])}).strict();
+const conversationBinding = z.object({outer_action:z.object({event_id:id,operation_id:id,digest:z.string().regex(/^[a-f0-9]{64}$/u)}).strict().optional(),message_event_id:id,message_sequence:integer,message_digest:z.string().regex(/^[a-f0-9]{64}$/u),state_revision:integer,model_call_count:integer.optional(),tool_call_count:integer.optional(),work_digest:z.string().regex(/^[a-f0-9]{64}$/u),scope_digest:z.string().regex(/^[a-f0-9]{64}$/u),review_digest:z.string().regex(/^[a-f0-9]{64}$/u),policy_digest:z.string().regex(/^[a-f0-9]{64}$/u),model_digest:z.string().regex(/^[a-f0-9]{64}$/u),phase:z.enum(["awaiting_review","completed"])}).strict();
 const eventBinding = { document_revision: integer, stage: creationStageSchema };
 const json = z.unknown().transform((value, context): JsonValue => {
   const result = preflightJsonValue(value, {

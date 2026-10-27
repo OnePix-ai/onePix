@@ -65,6 +65,8 @@ const fields = {
   }).strict()).max(32),
   budget: z.object({
     max_calls: revision.min(1).nullable(),
+    max_tool_calls: revision.min(1).nullable().optional(),
+    max_no_progress_retries: z.number().int().min(0).max(10).optional(),
     cost_policy: creationCostPolicySchema.optional(),
     max_cost_microunits: revision
   }).strict(),

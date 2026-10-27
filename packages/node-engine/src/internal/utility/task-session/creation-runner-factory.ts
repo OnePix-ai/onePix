@@ -353,7 +353,7 @@ export class DesktopCreationRunnerFactory {
         const expected=registry.authorize({schema_version:1,command_id:`cmd_${action.event_id.replaceAll("-","")}`,task_id:author.task.id,command:decision.payload.decision.tool,input:decision.payload.decision.input,...(keyed?{idempotency_key:digest({task_session_id:id,operation_id:action.payload.operation_id})}:{})},author);
         if(canonicalCreationValue(owned.request)!==canonicalCreationValue(expected))throw Error("creation_resource_command_mismatch");
         if(phase!=="lookup"&&(current.document.revision!==action.document_revision||current.session.current_stage!==action.stage||(!nested&&current.session.phase!=="working")))throw Error("creation_resource_original_work_changed");
-        if(nested&&phase!=="lookup"&&(current.revision!==nested.binding.state_revision+(current.model_calls?.length??0)-(nested.binding.model_call_count??0)||digest(current.document)!==nested.binding.work_digest||digest(current.session.pending_review??null)!==nested.binding.review_digest||digest(current.session.execution_policy)!==nested.binding.policy_digest||digest({scope:current.session.scope,project_id:current.session.project_id??null})!==nested.binding.scope_digest||current.session.phase!==nested.binding.phase||descriptor?.side_effect==="external-cost"))throw Error("creation_conversation_work_changed");
+        if(nested&&phase!=="lookup"&&(current.revision!==nested.binding.state_revision+(current.model_calls?.length??0)-(nested.binding.model_call_count??0)+(current.tool_calls?.length??0)-(nested.binding.tool_call_count??0)||digest(current.document)!==nested.binding.work_digest||digest(current.session.pending_review??null)!==nested.binding.review_digest||digest(current.session.execution_policy)!==nested.binding.policy_digest||digest({scope:current.session.scope,project_id:current.session.project_id??null})!==nested.binding.scope_digest||current.session.phase!==nested.binding.phase||descriptor?.side_effect==="external-cost"))throw Error("creation_conversation_work_changed");
         executionSignal.throwIfAborted();
         const latest=await entry.journal.readHead(id);
         const finalLane=nested?latest?.continuation?.conversation:latest?.continuation;
@@ -456,6 +456,7 @@ export class DesktopCreationRunnerFactory {
         ...(policy?.schema_version===2?{executionTimePolicy:policy.active_time}:{}),
         ...(this.dependencies.phaseFeedback?{phaseFeedback:this.dependencies.phaseFeedback.forRunner({modelDigest:digest(model.identity),verify:async(current,active)=>{active.throwIfAborted();await verifyOwner(current);if(!executionOpen)throw Error("creation_resource_execution_closed");},resources:resourcePort.resolve})}:{}),
         sessions: entry.sessions,
+        reserveToolCall:async input=>{await verifyOwner((await entry.sessions.get(id))!);await entry.reserveToolCall(input,original);},
         operations,
         journal: entry.journal,
         clock: entry.dependencies.clock,

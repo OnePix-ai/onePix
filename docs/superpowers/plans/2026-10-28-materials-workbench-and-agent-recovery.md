@@ -49,11 +49,11 @@
 
 **Interfaces:** Extend task configuration and original authorization with `max_tool_calls: number|null` and `max_no_progress_retries: number` (0–10, default 2). Preserve shared parent-owner model/cost accounting; persist each unique new tool reservation by task/action identity.
 
-- [ ] Add failing settings/default/validation tests and task-budget tests for cumulative unique tool reservations, unlimited defaults, concurrent cap enforcement and replay without double charging.
-- [ ] Run `pnpm exec vitest run apps/desktop/test/renderer/task-configuration-settings.test.tsx` plus the affected operation-service budget tests. Expected: new assertions fail.
-- [ ] Implement versioned contracts, propagation through original admissions, host-authoritative task reservations, existing-setting controls, and explicit continuation expansion without clearing usage. Keep safety ceilings distinct from user budget.
-- [ ] Run direct settings, allowance, creation-budget and task admission regressions, then typecheck. Expected: selected tests/types pass.
-- [ ] Commit shared budgets and record evidence.
+- [x] Add failing settings/default/validation tests and task-budget tests for cumulative unique tool reservations, unlimited defaults, concurrent cap enforcement and replay without double charging.
+- [x] Run `pnpm exec vitest run apps/desktop/test/renderer/task-configuration-settings.test.tsx` plus the affected operation-service budget tests. Expected: new assertions fail.
+- [x] Implement versioned contracts, propagation through original admissions, host-authoritative task reservations, existing-setting controls, and explicit continuation expansion without clearing usage. Keep safety ceilings distinct from user budget.
+- [x] Run direct settings, allowance, creation-budget and task admission regressions, then typecheck. Expected: selected tests/types pass.
+- [x] Commit shared budgets and record evidence.
 
 ### Task 3: Bounded Agent failure recovery
 

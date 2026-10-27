@@ -5,6 +5,8 @@ import type { TaskSessionDetailViewV1 } from "@onepix/contracts";
 import {creationFixture} from "../../../../packages/domain/test/creation-fixture.js";
 import {agentPlanSummarySchema} from "@onepix/contracts/agent";
 import { isCreationResourceMaintenance } from "@onepix/domain";
+import {DEFAULT_TASK_CONFIGURATION} from "@onepix/contracts/settings";
+import {creationBudgetExpansion} from "../../src/renderer/src/features/tasks/creation-budget.js";
 import type { OnePixApi } from "../../src/preload/api.js";
 import {SettingsProvider} from "../../src/renderer/src/settings/SettingsProvider.js";
 import { AgentTaskConversation } from "../../src/renderer/src/features/tasks/AgentTaskConversation.js";
@@ -22,7 +24,7 @@ function fixture(extra:Partial<TaskSessionDetailViewV1>={}) {
   if(current.creation)current.creation={...current.creation,artifact_previews:current.creation.artifact_previews??{items:[],offset:0,total_count:0},confirmations:current.creation.confirmations??{items:[],offset:0,total_count:0}};
   return current;
 }
-function mount(detail=fixture(),configuration:import("@onepix/contracts").TaskConfigurationV1={schema_version:1,max_calls:null,cost_policy:{kind:"unknown_allowed"}}) {
+function mount(detail=fixture(),configuration:import("@onepix/contracts").TaskConfigurationV2=DEFAULT_TASK_CONFIGURATION) {
  const creationNewIntent=vi.fn(async(_request:unknown)=>detail),creationBudgetExpand=vi.fn(async(_request:unknown)=>detail),send=vi.fn(async()=>detail),creationContinue=vi.fn(async(_request:unknown)=>detail),generate=vi.fn(async(_request:unknown)=>detail),approve=vi.fn(async()=>detail),reject=vi.fn(async()=>detail);
  const api={agent:{},project:{list:async()=>[]},taskSession:{creationNewIntent,creationBudgetExpand,send,creationContinue,generate,approve,reject}} as unknown as OnePixApi;
  const settings={get:async()=>({task_configuration:configuration}),update:async (value:Readonly<Record<string,unknown>>)=>({...value})};
@@ -44,9 +46,13 @@ it("keeps limits in settings and puts the three compact task choices before cont
  expect(h.send).not.toHaveBeenCalled();
 });
 it("uses a persisted finite setting on a new explicit creation round",async()=>{
- const h=mount(fixture(),{schema_version:1,max_calls:17,cost_policy:{kind:"bounded",max_cost_microunits:1250000}});
+ const h=mount(fixture(),{...DEFAULT_TASK_CONFIGURATION,max_calls:17,cost_policy:{kind:"bounded",max_cost_microunits:1250000}});
  await start();await waitFor(()=>expect(h.creationNewIntent).toHaveBeenCalledOnce());
  expect(h.creationNewIntent.mock.calls[0]![0]).toMatchObject({creation_authorization:{budget:{max_calls:17,cost_policy:{kind:"bounded",max_cost_microunits:1250000}}}});
+});
+it("offers explicit tool-only expansion without clearing the task budget",()=>{
+ const parent={schema_version:1 as const,owner_id:"a".repeat(64),version:2,max_calls:23,max_tool_calls:3,max_cost_microunits:0,cost_policy:{kind:"unknown_allowed" as const}};
+ expect(creationBudgetExpansion(fixture({creation_parent_allowance:parent}),{max_calls:23,max_tool_calls:30,cost_policy:parent.cost_policy})).toMatchObject({max_calls:23,max_tool_calls:30});
 });
 it("uses the same explicit submit action to expand a saved ceiling when global limits are relaxed",async()=>{
  const parent={schema_version:1 as const,owner_id:"a".repeat(64),version:2,max_calls:23,max_cost_microunits:0,cost_policy:{kind:"unknown_allowed" as const}};

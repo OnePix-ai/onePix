@@ -38,7 +38,7 @@ export const creationCostPolicySchema = z.discriminatedUnion("kind", [
   z.object({ kind: z.literal("bounded"), max_cost_microunits: revisionSchema }).strict(),
 ]);
 /** Host-issued original ceiling; a new action or grant never creates a replacement pool. */
-export const creationParentAllowanceSchema=z.object({schema_version:z.literal(1),owner_id:z.string().min(1).max(128).regex(/^[a-zA-Z0-9_-]+$/u),version:revisionSchema,max_calls:revisionSchema.nullable(),max_cost_microunits:revisionSchema,cost_policy:creationCostPolicySchema.optional()}).strict();
+export const creationParentAllowanceSchema=z.object({schema_version:z.literal(1),owner_id:z.string().min(1).max(128).regex(/^[a-zA-Z0-9_-]+$/u),version:revisionSchema,max_calls:revisionSchema.nullable(),max_tool_calls:revisionSchema.min(1).nullable().optional(),max_no_progress_retries:z.number().int().min(0).max(10).optional(),max_cost_microunits:revisionSchema,cost_policy:creationCostPolicySchema.optional()}).strict();
 export type CreationParentAllowanceV1=z.infer<typeof creationParentAllowanceSchema>;
 export const creationAuthorizationSchema = z.object({
   schema_version: z.literal(1), execution_policy: z.discriminatedUnion("mode", [
@@ -49,7 +49,7 @@ export const creationAuthorizationSchema = z.object({
   analysis:creationAnalysisRequestAuthorizationSchema.optional(),
   assets:z.object({publish_global:z.boolean(),read_project_ids:z.array(projectIdSchema).max(8).refine(ids=>new Set(ids).size===ids.length).optional()}).strict().optional(),
   capabilities: z.array(z.enum(["standard", "asset-based", "digital-human", "image-to-video", "action-transfer", "audio-transcription", "creation.compose", "asset.analysis", "asset-preparation", "short-drama", "series-production"])).min(1).max(11),
-  budget: z.object({ max_calls: z.number().int().safe().min(1).nullable(), cost_policy: creationCostPolicySchema }).strict(),
+  budget: z.object({ max_calls: z.number().int().safe().min(1).nullable(),max_tool_calls:z.number().int().safe().min(1).nullable().optional(),max_no_progress_retries:z.number().int().min(0).max(10).optional(), cost_policy: creationCostPolicySchema }).strict(),
 }).strict().refine(value=>value.capabilities.includes("asset.analysis") === (value.analysis!==undefined),"analysis_authorization_required");
 export type CreationAuthorizationV1 = z.infer<typeof creationAuthorizationSchema>;
 

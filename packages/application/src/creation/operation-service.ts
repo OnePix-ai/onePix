@@ -223,6 +223,23 @@ export class CreationOperationService {
     return grant;
   }
   /** Model transport and batch children reserve against the same CAS owner as actual media calls. */
+  async reserveToolCall(raw:{task_session_id:TaskSessionId;call_id:string;request_digest:string}):Promise<void>{
+    const input=z.object({task_session_id:z.string(),call_id:z.string().min(1).max(128),request_digest:z.string().regex(/^[a-f0-9]{64}$/u)}).strict().parse(raw);
+    for(let attempt=0;attempt<8;attempt++){
+      const state=await this.state(input.task_session_id),grant=parse(creationOperationAuthorizationSchema,await this.authorization.resolve(input.task_session_id));
+      if(grant.scope!==state.session.scope||grant.project_id!==state.session.project_id||state.parent_allowance&&grant.allowance_owner_digest&&state.parent_allowance.owner_id!==grant.allowance_owner_digest)throw new CreationSessionError("AUTHORIZATION_DENIED");
+      const prior=state.tool_calls?.find(call=>call.call_id===input.call_id);
+      if(prior){if(prior.request_digest!==input.request_digest)throw new CreationSessionError("OPERATION_ID_REUSED");return;}
+      if(!state.parent_allowance)state.parent_allowance=grant.parent_allowance??{schema_version:1,owner_id:grant.allowance_owner_digest??state.session.task_session_id,version:0,max_calls:grant.max_calls,max_cost_microunits:grant.max_cost_microunits,...(grant.max_tool_calls!==undefined?{max_tool_calls:grant.max_tool_calls}:{}),...(grant.cost_policy?{cost_policy:grant.cost_policy}:{})};
+      const limit=state.parent_allowance.max_tool_calls===undefined?grant.max_tool_calls??null:state.parent_allowance.max_tool_calls;
+      if(limit!==null&&(state.tool_calls?.length??0)>=limit)throw new CreationSessionError("BUDGET_EXCEEDED");
+      state.tool_calls=[...(state.tool_calls??[]),{call_id:input.call_id,request_digest:input.request_digest,created_at:this.clock.now().toISOString()}];
+      const expected=state.revision;state.revision++;state.session.updated_at=this.clock.now().toISOString();
+      await checkCreationCommitAdmission(this.admission);
+      if(await this.store.save(parse(creationStateSchema,state),expected,this.admission))return;
+    }
+    throw new CreationSessionError("REVISION_CONFLICT");
+  }
   async reserveModelCall(raw:z.infer<typeof creationModelCallInputSchema>):Promise<void>{
     const input=parse(creationModelCallInputSchema,raw),{task_session_id,...identity}=input;
     for(let attempt=0;attempt<8;attempt++){
@@ -230,7 +247,7 @@ export class CreationOperationService {
       if(prior){const {created_at:_time,...saved}=prior;if(canonicalCreationValue(saved)!==canonicalCreationValue(identity))throw new CreationSessionError("OPERATION_ID_REUSED");return;}
       const grant=parse(creationOperationAuthorizationSchema,await this.authorization.resolve(task_session_id));
       if(grant.scope!==state.session.scope||grant.project_id!==state.session.project_id)throw new CreationSessionError("AUTHORIZATION_DENIED");
-      if(!state.parent_allowance)state.parent_allowance=grant.parent_allowance??{schema_version:1,owner_id:grant.allowance_owner_digest??state.session.task_session_id,version:0,max_calls:grant.max_calls,max_cost_microunits:grant.max_cost_microunits,...(grant.cost_policy?{cost_policy:grant.cost_policy}:{})};
+      if(!state.parent_allowance)state.parent_allowance=grant.parent_allowance??{schema_version:1,owner_id:grant.allowance_owner_digest??state.session.task_session_id,version:0,max_calls:grant.max_calls,max_cost_microunits:grant.max_cost_microunits,...(grant.max_tool_calls!==undefined?{max_tool_calls:grant.max_tool_calls}:{}),...(grant.cost_policy?{cost_policy:grant.cost_policy}:{})};
       state.model_calls=[...(state.model_calls??[]),{...identity,created_at:this.clock.now().toISOString()}];
       await assertBudget(state,grant);
       const expected=state.revision;state.revision++;state.session.updated_at=this.clock.now().toISOString();
@@ -417,6 +434,8 @@ export class CreationOperationService {
         input_revision: grant.input_revision,
         approved_plan_revision: grant.approved_plan_revision,
         max_calls: grant.max_calls,
+        ...(grant.max_tool_calls!==undefined?{max_tool_calls:grant.max_tool_calls}:{}),
+        ...(grant.max_no_progress_retries!==undefined?{max_no_progress_retries:grant.max_no_progress_retries}:{}),
         max_cost_microunits: grant.max_cost_microunits,
         ...(grant.cost_policy ? { cost_policy: grant.cost_policy } : {})
       },

@@ -312,7 +312,7 @@ export { progressEventSchema, type ProgressEvent } from "./progress-event.js";
 export {
   taskConfigurationSchema,
   DEFAULT_TASK_CONFIGURATION,
-  type TaskConfigurationV1,
+  type TaskConfigurationV2,
   themePreferenceSchema,
   workspacePanelPreferencesSchema,
   type ThemePreference,

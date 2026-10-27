@@ -176,7 +176,7 @@ describe("NewAgentTaskComposer", () => {
   it("uses persisted task limits and only grants configured enabled search connectors",async()=>{
     const createAgent=vi.fn(async request=>createdDetail(request.task_session_id));
     const api={...composerApi({createAgent,send:vi.fn(async request=>createdDetail(request.task_session_id,1))}),searchConnectors:{get:vi.fn(async()=>({schema_version:1,connectors:[{id:"exa",enabled:true,configured:true,primary:true},{id:"tavily",enabled:false,configured:true,primary:false}]}))}};
-    renderComposer(api as Parameters<typeof renderComposer>[0],vi.fn(),undefined,undefined,{schema_version:1,max_calls:17,cost_policy:{kind:"bounded",max_cost_microunits:1250000}});
+    renderComposer(api as Parameters<typeof renderComposer>[0],vi.fn(),undefined,undefined,{schema_version:2,max_calls:17,max_tool_calls:null,max_no_progress_retries:2,cost_policy:{kind:"bounded",max_cost_microunits:1250000}});
     await userEvent.type(await screen.findByRole("textbox",{name:"Describe what you want to create"}),"Create within the configured limits");
     await userEvent.click(screen.getByRole("button",{name:"Start"}));
     await waitFor(()=>expect(createAgent).toHaveBeenCalledOnce());
@@ -351,7 +351,7 @@ function renderComposer(
   onCreated: (id: Parameters<OnePixApi["taskSession"]["get"]>[0]["task_session_id"]) => void,
   contextControls?: React.ReactNode,
   initialStyleRef?: import("@onepix/domain").StyleRevisionRef,
-  taskConfiguration?: import("@onepix/contracts").TaskConfigurationV1,
+  taskConfiguration?: import("@onepix/contracts").TaskConfigurationV2,
 ): void {
   render(
     <LocaleProvider
