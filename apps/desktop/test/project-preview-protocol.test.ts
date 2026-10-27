@@ -92,6 +92,14 @@ describe("ProjectPreviewProtocol", () => {
     return { current, reference };
   }
 
+  it("serves bounded audio material grants with exact MIME and byte ranges",async()=>{
+    const bytes=Buffer.from("RIFF0000WAVEfmt "+"x".repeat(64));const audio=join(projectRoot,"sound.wav");await writeFile(audio,bytes);const file=await open(audio,"r");
+    try{const identity=await nativeSource.inspect({root:projectRoot,rootIdentity,relativePath:"sound.wav",kind:"file",original:file}),metadata=await file.stat(),current=protocol();
+      const ref=await current.grant({digest:createHash("sha256").update(bytes).digest("hex"),identity:metadata,native_identity:identity,media_type:"audio/wav",node_id:"project_node_01k00000000000000000000000",relative_path:"sound.wav",scope:{kind:"project",project_id:PROJECT_ID},scope_revision:0,size:bytes.length});
+      const response=await current.handle({url:ref.url});expect(response.status).toBe(200);expect(response.headers.get("content-type")).toBe("audio/wav");expect(Buffer.from(await response.arrayBuffer())).toEqual(bytes);
+    }finally{await file.close();}
+  });
+
   it("serves exact granted bytes with bounded media headers and no path", async () => {
     const { current, reference } = await grant();
 

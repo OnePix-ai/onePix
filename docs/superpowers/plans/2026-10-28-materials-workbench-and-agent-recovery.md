@@ -73,11 +73,11 @@
 
 **Interfaces:** Typed material request/response contracts for scoped list/detail/create/import/edit/replace/operation status. List uses stable asset identities and exact versions, bounded search/type/source filters and real pagination. Mutations carry operation ID, request digest and expected head. Native picker returns an opaque import handle; preview/open requests use version/entry IDs rather than renderer paths.
 
-- [ ] Add application/host tests for text creation, native media import, rename/description/replacement versioning, expected-head conflict, foreign scope rejection, original file preservation and interrupted original-operation recovery.
-- [ ] Run the new focused material service/host tests. Expected: APIs missing or new behavior assertions fail.
-- [ ] Implement host-issued manual admissions reusing the existing publication/catalog/payload reader; no synthetic Agent task/session. Add text media support only within bounded native source contracts, preserving all existing callers.
-- [ ] Run new tests plus asset publication/catalog/adoption direct regressions and affected IPC/type checks. Expected: all pass.
-- [ ] Commit manual material service and record evidence.
+- [x] Add application/host tests for text creation, native media import, rename/description/replacement versioning, expected-head conflict, foreign scope rejection, original file preservation and interrupted original-operation recovery.
+- [x] Run the new focused material service/host tests. Expected: APIs missing or new behavior assertions fail.
+- [x] Implement host-issued manual admissions reusing the existing publication/catalog/payload reader; no synthetic Agent task/session. Add text media support only within bounded native source contracts, preserving all existing callers.
+- [x] Run new tests plus asset publication/catalog/adoption direct regressions and affected IPC/type checks. Expected: all pass.
+- [x] Commit manual material service and record evidence.
 
 ### Task 5: Real deletion under reference protection
 

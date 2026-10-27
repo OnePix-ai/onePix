@@ -32,13 +32,13 @@ const metadataSchema = z.discriminatedUnion("kind", [
 ]);
 export const assetEntrySchema = z.object({
   id, path: assetEntryPathSchema, digest: sha256Schema, byte_count: positive,
-  media_type: z.enum(["application/json", "application/pdf", "application/vnd.openxmlformats-officedocument.wordprocessingml.document", "image/png", "image/jpeg", "image/webp", "audio/wav", "audio/mpeg", "audio/mp4", "video/mp4"]),
+  media_type: z.enum(["application/json", "text/plain", "application/pdf", "application/vnd.openxmlformats-officedocument.wordprocessingml.document", "image/png", "image/jpeg", "image/webp", "audio/wav", "audio/mpeg", "audio/mp4", "video/mp4"]),
   role: z.enum(["definition", "view", "variant", "media", "evidence", "reproduction"]),
   required: z.boolean(), metadata: metadataSchema,
 }).strict().superRefine((entry, ctx) => {
   const kind = entry.metadata.kind;
   const expected = kind === "json" ? entry.media_type === "application/json" : kind === "document"
-    ? ["application/pdf", "application/vnd.openxmlformats-officedocument.wordprocessingml.document"].includes(entry.media_type)
+    ? ["text/plain", "application/pdf", "application/vnd.openxmlformats-officedocument.wordprocessingml.document"].includes(entry.media_type)
     : entry.media_type.startsWith(`${kind}/`);
   const maximum = kind === "json" ? 1_000_000 : kind === "image" ? 16 * 1024 * 1024 : kind === "audio" ? 64 * 1024 * 1024 : kind === "video" ? 512 * 1024 * 1024 : 20 * 1024 * 1024;
   if (!expected || entry.byte_count > maximum) ctx.addIssue({ code: "custom", message: "asset_entry_media_boundary" });

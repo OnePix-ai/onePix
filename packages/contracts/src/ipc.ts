@@ -1,3 +1,4 @@
+import {materialFileRequestSchema,materialFileValueSchema} from "./materials.js";
 import { modelTextSettingsSchema, textReasoningModeSchema, planningVerificationConfigurationsSchema } from "@onepix/model-ports";
 import {
   providerModelCapabilityProbeRequestV1Schema,
@@ -167,6 +168,7 @@ export const ipcChannels = {
   workspaceFilesChanged: "workspace-files:changed",
   projectFilesList: "project-files:list",
   projectFolderOpen: "project-folder:open",
+  materialFiles: "materials:files",
   projectList: "project:list",
   projectPickFolder: "project:pick-folder",
   projectRelocate: "project:relocate",
@@ -1163,6 +1165,7 @@ const coreIpcContract = {
     request: projectFileListRequestSchema,
     response: responseSchema(projectFilePageSchema),
   },
+  [ipcChannels.materialFiles]: {request:materialFileRequestSchema,response:responseSchema(materialFileValueSchema)},
   [ipcChannels.projectFolderOpen]: {
     request: projectFolderOpenRequestSchema,
     response: responseSchema(emptyValueSchema),

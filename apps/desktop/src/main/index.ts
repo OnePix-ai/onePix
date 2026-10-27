@@ -1,3 +1,4 @@
+import {MaterialFileHost} from "../../../../packages/node-engine/src/internal/main/material-files.js";
 import {createProductEntryAssemblyDiagnostic} from "../../../../packages/node-engine/src/internal/utility/product-entry-assembly-diagnostic.js";
 import {createProductEntryResearchFetch,createProductEntryBrowserForward} from "./product-entry-research-transport-fixture.js";
 import { NativeSourceClient } from "../../../../packages/node-engine/src/internal/native-fs-guard/source-client.js";
@@ -1293,6 +1294,7 @@ async function bootstrap(): Promise<void> {
     nextTaskId,
     playbackAccess,
     previewAccess,
+    materialFiles:new MaterialFileHost({root:layout.agentRoot,artifacts:new FsArtifactStore(tasksRoot,{now:()=>new Date()}),native:nativeSource,files:projectFiles,picker:dialog,clock:{now:()=>new Date()},preview:projectPreviewProtocol,shell}),
     project: projectService,
     workspace: workspaceAuthority,
     projectInformation,

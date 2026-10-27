@@ -536,6 +536,7 @@ fn valid_namespace(value: &str) -> bool {
             | "workspace-operations-v1"
             | "workspace-imports-v1"
             | "creation-source-adoptions-v1"
+            | "manual-materials-v1"
             | "series-runs-v1"
             | "asset-references-v1"
             | "asset-adoptions-v1"

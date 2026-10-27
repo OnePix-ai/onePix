@@ -107,7 +107,7 @@ describe("desktop IPC contract exports", () => {
       | "create"
       | "list"
       | "listFiles"
-      | "getWorkspaceGrant"
+      | "materialFiles" | "getWorkspaceGrant"
       | "updateWorkspaceGrant"
       | "onFilesChanged"
       | "openFolder"

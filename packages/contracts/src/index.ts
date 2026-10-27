@@ -385,3 +385,5 @@ export {assetFileSummarySchema,summarizeAssetManifest,type AssetFileSummaryV1} f
 export {productionWorkViewSchema,type ProductionWorkViewV1} from "./production-work.js";
 
 export {productionContentSchema,seriesWorkViewSchema} from "./production-work.js";
+
+export * from "./materials.js";

@@ -164,6 +164,7 @@ export interface SenderLifecycleAdapter {
 }
 
 export interface IpcHandlerDependencies {
+  materialFiles?:Pick<import("../../../../packages/node-engine/src/internal/main/material-files.js").MaterialFileHost,"execute">;
   cacheService?: {
     clear(): Promise<{
       readonly cleared: boolean;
@@ -630,6 +631,7 @@ const projectFailureChannels = new Set<IpcChannel>([
   ipcChannels.batchStart,
   ipcChannels.projectCreate,
   ipcChannels.projectFilesList,
+  ipcChannels.materialFiles,
   ipcChannels.projectFolderOpen,
   ipcChannels.projectFilePreview,
   ipcChannels.projectFileReference,
@@ -1344,6 +1346,9 @@ class HandlerRegistration implements Registration {
           frame,
           send,
         );
+      }
+      case ipcChannels.materialFiles: {
+        return this.#runProjectRequest(sender,frame,send,async()=>{if(!this.#dependencies.materialFiles)throw Error("material_files_unavailable");return this.#dependencies.materialFiles.execute(request as IpcRequest<typeof ipcChannels.materialFiles>);});
       }
       case ipcChannels.projectFolderOpen: {
         const projectRequest = request as IpcRequest<

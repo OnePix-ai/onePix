@@ -171,6 +171,7 @@ export {FileStylePreviewCaseStore,type StylePreviewCaseCacheRecord} from "./styl
 
 export {FileLocalCompositionRepairStore} from "./local-composition-repair-store.js";
 export { FileAssetPublicationStore } from "./asset-publication-store.js";
+export {FileMaterialManagementStore,materialSourceOwnerId,materialImportRecordSchema,type MaterialImportRecordV1,type ManualMaterialOperationV1} from "./material-management-store.js";
 export { FileAssetAdoptionStore } from "./asset-adoption-store.js";
 export { FileAssetReferenceStore } from "./asset-reference-store.js";
 

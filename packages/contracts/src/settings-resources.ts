@@ -1,3 +1,4 @@
+import {materialActionSchema,materialValueSchema} from "@onepix/application";
 import { z } from "zod";
 import {assetVersionRefSchema,assetVersionManifestSchema} from "@onepix/domain";
 import { projectIdSchema, resourceIdSchema, sameResourceRevision, resourceIdentitySchema, resourceRevisionRefSchema, resourceMutableFieldsSchema, resourceCatalogCursorSchema, resourceCatalogPageSchema, resourceDescriptorSchema, resourceChangesCursorSchema, resourceChangesPageSchema, resourceDefaultBindingSchema,   resourceOperationIdSchema, resourceCommitReceiptSchema, taskIdSchema } from "@onepix/domain";
@@ -26,7 +27,7 @@ const lifecycle = {
   expected_revision: revision,
   expected_state_revision: revision
 };
-export const settingsResourceActionSchema = z.discriminatedUnion("kind", [z.object({kind:z.literal("read_asset"),version:assetVersionRefSchema}).strict(),z.object({kind:z.literal("upgrade_style"),ref:resourceRevisionRefSchema.extend({kind:z.literal("style")}).strict()}).strict(),z.object({kind:z.literal("prepare_style_preview"),ref:resourceRevisionRefSchema.extend({kind:z.literal("style")}).strict(),sample:stylePreviewCaseSchema}).strict(),z.object({kind:z.literal("prepare_system"),ref:resourceRevisionRefSchema.extend({kind:z.enum(["style","knowledge"])}).strict()}).strict(),   z.object({
+export const settingsResourceActionSchema = z.discriminatedUnion("kind", [z.object({kind:z.literal("material"),action:materialActionSchema}).strict(),z.object({kind:z.literal("read_asset"),version:assetVersionRefSchema}).strict(),z.object({kind:z.literal("upgrade_style"),ref:resourceRevisionRefSchema.extend({kind:z.literal("style")}).strict()}).strict(),z.object({kind:z.literal("prepare_style_preview"),ref:resourceRevisionRefSchema.extend({kind:z.literal("style")}).strict(),sample:stylePreviewCaseSchema}).strict(),z.object({kind:z.literal("prepare_system"),ref:resourceRevisionRefSchema.extend({kind:z.enum(["style","knowledge"])}).strict()}).strict(),   z.object({
   kind: z.literal("list"),
   resource_kind: resourceKind,
   query: z.string().max(2048),
@@ -146,7 +147,7 @@ export const skillTrialStatusSchema = z.object({
   evidence:z.array(z.object({action_event_id:z.string().min(1).max(128),command:z.string().min(1).max(128),status:z.enum(["running","succeeded","failed","unknown"])}).strict()).max(16),
 }).strict();
 export type SkillTrialStatus = z.infer<typeof skillTrialStatusSchema>;
-export const settingsResourceValueSchema = z.discriminatedUnion("kind", [z.object({kind:z.literal("read_asset"),version:assetVersionRefSchema,manifest:assetVersionManifestSchema,current_version:assetVersionRefSchema.nullable(),lifecycle_revision:revision,archived:z.boolean(),files_verified:z.literal(false)}).strict(),z.object({kind:z.literal("style_preview_preparation"),ref:resourceRevisionRefSchema.extend({kind:z.literal("style")}).strict(),sample:stylePreviewCaseSchema,state:z.enum(["ready","pending"]),issues:z.array(z.string().max(2048)).max(32)}).strict(),z.object({kind:z.literal("style_preview_unavailable"),state:z.enum(["missing","pending"]),issues:z.array(z.string().max(2048)).max(32)}).strict(),z.object({kind:z.literal("system_preparation"),ref:resourceRevisionRefSchema.extend({kind:z.enum(["style","knowledge"])}).strict(),state:z.enum(["ready","failed","pending"]),issues:z.array(z.string().max(2048)).max(32)}).strict(),  z.object({
+export const settingsResourceValueSchema = z.discriminatedUnion("kind", [z.object({kind:z.literal("material"),value:materialValueSchema}).strict(),z.object({kind:z.literal("read_asset"),version:assetVersionRefSchema,manifest:assetVersionManifestSchema,current_version:assetVersionRefSchema.nullable(),lifecycle_revision:revision,archived:z.boolean(),files_verified:z.literal(false)}).strict(),z.object({kind:z.literal("style_preview_preparation"),ref:resourceRevisionRefSchema.extend({kind:z.literal("style")}).strict(),sample:stylePreviewCaseSchema,state:z.enum(["ready","pending"]),issues:z.array(z.string().max(2048)).max(32)}).strict(),z.object({kind:z.literal("style_preview_unavailable"),state:z.enum(["missing","pending"]),issues:z.array(z.string().max(2048)).max(32)}).strict(),z.object({kind:z.literal("system_preparation"),ref:resourceRevisionRefSchema.extend({kind:z.enum(["style","knowledge"])}).strict(),state:z.enum(["ready","failed","pending"]),issues:z.array(z.string().max(2048)).max(32)}).strict(),  z.object({
   kind: z.literal("list"),
   page: resourceCatalogPageSchema
 }).strict(), z.object({
@@ -212,5 +213,6 @@ export type SettingsResourceRequest = z.infer<typeof settingsResourceRequestSche
 export type SettingsResourceAction = z.infer<typeof settingsResourceActionSchema>;
 export type SettingsResourceValue = z.infer<typeof settingsResourceValueSchema>;
 export function isSettingsResourceMutation(action: SettingsResourceAction): boolean {
+  if(action.kind==="material")return ["create","import","edit","delete"].includes(action.action.kind);
   return ["upgrade_style", "prepare_style_preview", "prepare_system", "save_memory", "save_collection", "save_document", "save_skill", "save_style", "lifecycle", "set_enabled", "clone", "restore_version", "set_default"].includes(action.kind);
 }
