@@ -44,7 +44,25 @@ export async function resolveCreationWorkspaceArtifact(options:Parameters<typeof
 }
 export function createCreatorSourceCommands(options:CreationSourceCommandOptions):readonly AgentCommandDefinition<unknown,unknown>[] {
  const {entry,binding,resources,artifacts}=options,root=entry.dependencies.root,store=new FileCreationSourceAdoptionStore(root);
- const commands:AgentCommandDefinition<unknown,unknown>[]=[{id:"creation.source.adopt",version:"1.0.0",sideEffect:"local-write",approval:"conditional",idempotency:"keyed",description:"Adopt the exact committed workspace.import operation into an immutable work artifact. Supply only its original operation_id. Changed source bytes require a new import. Use the returned artifact in revise_document; source snapshots remain stable.",inputSchema:creationSourceAdoptInputSchema,outputSchema:z.json(),
+ const commands:AgentCommandDefinition<unknown,unknown>[]=[{id:"creation.source.adopt",version:"1.0.0",sideEffect:"local-write",approval:"conditional",idempotency:"keyed",description:"Adopt the exact committed workspace.import operation into an immutable work artifact. Supply only its original operation_id. A browser.download operation is not a workspace import: use its returned media.artifact directly in revise_document. Changed workspace source bytes require a new import. Source snapshots remain stable.",inputSchema:creationSourceAdoptInputSchema,outputSchema:z.json(),
+  async preflight(raw,context,recovering){
+   const input=creationSourceAdoptInputSchema.parse(raw),owned=await binding.resolve(context,recovering?"lookup":"execute");
+   if(!recovering)await owned.revalidate();
+   const id=`adoption_${digest({import_operation_id:input.import_operation_id,work_id:owned.original.document.id,task_session_id:owned.task_session_id}).slice(0,26)}`;
+   // Reservation precedes every adoption effect. An existing reservation is always reconciled.
+   if(await store.get(id,context.signal))return undefined;
+   let sourceAction:CreationJournalEventV2|undefined;const decisions=new Map<string,CreationJournalEventV2>();let count=0;
+   await entry.journal.visit(owned.task_session_id,event=>{
+    if(++count>10000)throw Error("source_adoption_journal_limit");
+    if(event.payload.type==="model.decision")decisions.set(event.event_id,event);
+    if(event.payload.type==="action.intent"&&digest({task_session_id:owned.task_session_id,operation_id:event.payload.operation_id})===input.import_operation_id)sourceAction=event;
+   });
+   const sourceDecision=sourceAction?.payload.type==="action.intent"?decisions.get(sourceAction.payload.decision_event_id):undefined;
+   if(sourceDecision?.payload.type==="model.decision"&&sourceDecision.payload.decision.type==="command"&&sourceDecision.payload.decision.tool.id==="workspace.import"&&sourceDecision.payload.decision.tool.version==="1.0.0")return undefined;
+   context.signal.throwIfAborted();
+   if(await store.get(id,context.signal))return undefined;
+   return{code:"source_adoption_workspace_import_required",retryable:true,message:"creation.source.adopt requires the original committed workspace.import operation_id. For browser.download, use its returned media.artifact directly in revise_document; do not pass the download operation_id here."};
+  },
   async execute(raw,context){
    const input=creationSourceAdoptInputSchema.parse(raw),owned=await binding.resolve(context,"execute");await owned.revalidate();
    const request={session_id:owned.task_session_id,action_id:owned.action.event_id,import_operation_id:input.import_operation_id};

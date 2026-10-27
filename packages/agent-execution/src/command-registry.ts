@@ -41,6 +41,13 @@ export interface AgentCommandExecutionContext {
 
 export type AgentCommandRunContext = Omit<AgentCommandExecutionContext, "request">;
 
+/** Trusted command-owner proof of rejection before any original effect reservation. */
+export interface AgentCommandPreflightRejection {
+  readonly code: string;
+  readonly message: string;
+  readonly retryable: boolean;
+}
+
 export interface AgentCommandDefinition<I, O> {
   readonly approval: "always" | "conditional" | "never";
   readonly description: string;
@@ -53,6 +60,8 @@ export interface AgentCommandDefinition<I, O> {
   readonly outputSchema: ZodType<O>;
   readonly sideEffect: "external-cost" | "research" | "local-read" | "local-write" | "none";
   readonly version: ContractVersion;
+  /** Read-only, also on recovery. Missing/unreadable receipts alone are not proof of rejection. */
+  preflight?(input: I, context: AgentCommandExecutionContext, recovering: boolean): Promise<AgentCommandPreflightRejection | undefined>;
   /** Read only the original durable receipt; absence must never execute or repair. */
   lookup?(input: I, context: AgentCommandExecutionContext): Promise<AgentCommandReconciliation | undefined>;
   /** Owner must persist keyed receipts and reconcile without blind resubmission. */
@@ -187,6 +196,11 @@ export class AgentCommandRegistry {
     const request = this.authorize(raw, context);
     const definition = this.#commands.get(commandKey(request.command))!;
     if (definition.sideEffect === "external-cost") throw new Error("creation_operation_required");
+    const rejection = await definition.preflight?.(definition.inputSchema.parse(request.input), {...context,request}, recovering);
+    if (rejection !== undefined) {
+      const proof = z.object({code:z.string().min(1).max(128),message:z.string().min(1).max(2048),retryable:z.boolean()}).strict().parse(rejection);
+      return {status:"failed",output:{...proof,reason:proof.code,applied:false,phase:"preflight"}};
+    }
     if (definition.sideEffect === "local-write" || definition.idempotency === "keyed") {
       if (!definition.reconcile || definition.idempotency !== "keyed") throw new Error("durable_reconciliation_required");
       if (recovering || definition.sideEffect === "research") {
@@ -284,6 +298,7 @@ function validateDefinition(rawDefinition: RegisteredDefinition): RegisteredDefi
     "outputSchema",
     "reconcile",
     "lookup",
+    "preflight",
     "sideEffect",
     "version",
   ]);
@@ -298,6 +313,7 @@ function validateDefinition(rawDefinition: RegisteredDefinition): RegisteredDefi
     typeof rawDefinition.execute !== "function" ||
     (rawDefinition.lookup !== undefined && typeof rawDefinition.lookup !== "function") ||
     (rawDefinition.reconcile !== undefined && typeof rawDefinition.reconcile !== "function") ||
+    (rawDefinition.preflight !== undefined && typeof rawDefinition.preflight !== "function") ||
     typeof rawDefinition.description !== "string" ||
     rawDefinition.description.length === 0 ||
     rawDefinition.description.length > 1_024 ||
