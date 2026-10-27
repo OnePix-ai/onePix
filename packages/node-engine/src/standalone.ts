@@ -51,7 +51,7 @@ export async function createStandaloneCreationHost(raw:unknown,options:{credenti
   const projects=new FsProjectRepository(layout.projectsRoot),documents=new FileDocumentStore(layout.agentRoot);
   const resolver=new NativeFsGuardResolver({executionMode:installation.executionMode,platform:process.platform,resourcesRoot:installation.nativeFsGuardResourcesRoot,target:nativeFsGuardTarget(process.platform,process.arch)});
   const nativeSource=new NativeSourceClient(resolver);
-  const globalRootIdentity=await initializeNativeGlobalWorkspace(layout.agentRoot,layout.workspaceRoot,expected=>nativeSource.root(layout.workspaceRoot,expected));
+  const globalRootIdentity=await initializeNativeGlobalWorkspace(layout.agentRoot,layout.workspaceRoot,expected=>nativeSource.root(layout.workspaceRoot,expected),process.platform==="darwin"?{fingerprint:expected=>nativeSource.rootContinuity(layout.workspaceRoot,expected)}:undefined);
   const preview=new ProjectPreviewProtocol({nativeSource,globalRootIdentity,clock:context.clock,globalWorkspaceRoot:layout.workspaceRoot,nextPreviewId:()=>id("project_preview"),projects});
   files=new ProjectFileService({nativeSource,globalRootIdentity,agentDocuments:{deleteIfOwned:receipt=>documents.deleteIfOwned(receipt as DocumentCreationReceipt),ingest:input=>ingestProjectAgentDocument(documents,input)},globalWorkspaceRoot:layout.workspaceRoot,previewProtocol:preview,projects,resources:context.taskResourceStore,shell:{openPath:refuse}});
   const native=new NativeWorkspaceClient({leaseRoot:layout.projectLeasesRoot,resolver});

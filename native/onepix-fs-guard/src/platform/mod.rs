@@ -57,6 +57,10 @@ pub use linux::rename_no_replace;
 pub(crate) use linux::{block_next_rename_inside_adapter, fail_next_rename_unsupported};
 #[cfg(target_os = "macos")]
 pub use macos::rename_no_replace;
+#[cfg(target_os = "macos")]
+pub use macos::directory_continuity;
+#[cfg(not(target_os = "macos"))]
+pub fn directory_continuity(_file: &File) -> Result<String, NativeError> { Err(NativeError::Unsupported) }
 #[cfg(all(test, target_os = "macos"))]
 pub(crate) use macos::{block_next_rename_inside_adapter, fail_next_rename_unsupported};
 

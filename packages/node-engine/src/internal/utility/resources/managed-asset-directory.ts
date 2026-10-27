@@ -6,7 +6,8 @@ import { AssetCatalogOwner } from "../assets/catalog-owner.js";
 import { AssetLocationOwner } from "../assets/location-owner.js";
 import type { NativeAssetPackageReader } from "../assets/package-reader.js";
 
-const admissionSchema = z.object({ task_session_id: taskSessionIdSchema, source_scopes: z.array(resourceScopeSchema).max(32), authority_digest: sha256Schema, source_root: assetRootBindingSchema.optional() }).strict();
+const admissionSchema = z.object({ task_session_id: taskSessionIdSchema, source_scopes: z.array(resourceScopeSchema).max(32), authority_digest: sha256Schema, source_root: assetRootBindingSchema.optional(), source_root_unavailable: z.literal(true).optional() }).strict();
+class AssetDirectoryRootUnavailable extends Error {}
 /** Query the existing native asset owners using read-only original-work admissions. No action is synthesized. */
 export function createManagedAssetDirectory(options: {
   readonly root: string;
@@ -17,7 +18,7 @@ export function createManagedAssetDirectory(options: {
   const admit = async (id: string, signal: AbortSignal, version?: AssetVersionRefV1) => {
     signal.throwIfAborted();
     const proof = admissionSchema.parse(await options.admit({ session_id: id, ...(version ? { read_version: version } : {}) }, signal));
-    if (proof.task_session_id !== id || version && (!proof.source_root || !proof.source_scopes.some(scope => sameResourceScope(scope, version.scope)) || !sameResourceScope(proof.source_root.scope, version.scope))) throw Error("asset_directory_admission_mismatch");
+    if (proof.task_session_id !== id || proof.source_root && proof.source_root_unavailable || version && (!proof.source_scopes.some(scope => sameResourceScope(scope, version.scope)) || !proof.source_root && !proof.source_root_unavailable || proof.source_root && !sameResourceScope(proof.source_root.scope, version.scope))) throw Error("asset_directory_admission_mismatch");
     signal.throwIfAborted(); return proof;
   };
   return Object.freeze({
@@ -30,12 +31,23 @@ export function createManagedAssetDirectory(options: {
         if (canonicalCreationValue(proof.source_scopes) !== canonicalCreationValue(initial.source_scopes)) throw Error("asset_directory_scope_changed");
         return proof;
       };
-      const location = new AssetLocationService(new AssetLocationOwner({ publications, reader: options.packages, authorize: async version => (await check(version)).source_root! }));
+      const location = new AssetLocationService(new AssetLocationOwner({ publications, reader: options.packages, authorize: async version => {
+        const proof = await check(version);
+        if (proof.source_root_unavailable) throw new AssetDirectoryRootUnavailable();
+        return proof.source_root!;
+      } }));
       for (const scope of initial.source_scopes) { await check(); await catalog.rebuild(scope, await publications.listRetained(scope), signal); }
       const result = await new AssetCatalogService(new AssetCatalogOwner({ store: catalog,
         scopes: async () => (await check()).source_scopes,
         publication: async version => { await check(version); return publications.findPublication(version); },
-        status: (version, active) => location.verify(version, active),
+        status: async (version, active) => {
+          try { return await location.verify(version, active); }
+          catch (error) {
+            active.throwIfAborted();
+            if (error instanceof AssetDirectoryRootUnavailable) return { version, status: "root-unbound" as const };
+            throw error;
+          }
+        },
         archived: async version => (await references.lifecycle(version)).archived,
         assessment: async version => {
           const publication = await publications.findPublication(version), state = await publications.load(publication.operation_id);

@@ -483,7 +483,8 @@ async function bootstrap(): Promise<void> {
   }));
   ownership.nativeSource = nativeSource;
   const globalRootIdentity = await initializeNativeGlobalWorkspace(layout.agentRoot,globalWorkspaceRoot,
-    expected => nativeSource.root(globalWorkspaceRoot,expected));
+    expected => nativeSource.root(globalWorkspaceRoot,expected),
+    process.platform==="darwin"?{fingerprint:expected=>nativeSource.rootContinuity(globalWorkspaceRoot,expected)}:undefined);
   const projectPreviewProtocol = new ProjectPreviewProtocol({nativeSource,globalRootIdentity,
     clock: { now: () => new Date() },
     globalWorkspaceRoot,

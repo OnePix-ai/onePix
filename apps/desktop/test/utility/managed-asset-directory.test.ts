@@ -23,3 +23,20 @@ it("queries verified current media through fresh native scope admissions and rej
     await expect(host.query(id, { schema_version: 1, limit: 4, cursor: null, required_views: [] }, active)).rejects.toThrow("asset_source_scope_denied");
   } finally { await rm(fixture.root, { recursive: true, force: true }); }
 });
+
+it("reports an admitted asset with an unavailable root without blocking the directory", async () => {
+  const fixture = await publishedAssetFixture();
+  try {
+    const signal = new AbortController().signal;
+    await new FileAssetCatalogStore(fixture.root).select(fixture.publication, fixture.fixture.manifest, 0, signal);
+    const host = directory.createManagedAssetDirectory({
+      root: fixture.root, packages: fixture.reader,
+      admit: async request => ({
+        task_session_id: request.session_id, source_scopes: [{ kind: "global" }], authority_digest: "a".repeat(64),
+        ...(request.read_version ? { source_root_unavailable: true } : {}),
+      }),
+    });
+    expect(await host.query(`task_session_${"d".repeat(26)}`, { schema_version: 1, limit: 4, cursor: null, required_views: [] }, signal))
+      .toMatchObject({ items: [{ version: fixture.publication.version, availability: "root-unbound", adoptable: false }] });
+  } finally { await fixture.native.nativeSource.dispose(); await rm(fixture.root, { recursive: true, force: true }); }
+});

@@ -16,6 +16,8 @@ pub enum Frame {
     Read{schema_version:u32,offset:u64,length:u32},
     #[serde(rename="verify")]
     Verify{schema_version:u32},
+    #[serde(rename="continuity")]
+    Continuity{schema_version:u32},
     #[serde(rename="keepalive")]
     Keepalive{schema_version:u32},
     #[serde(rename="release")]
@@ -28,7 +30,7 @@ impl Session {
     pub fn new(path:&Path,original:File)->Self {Self{path:path.into(),original,opened:None,released:false,metadata_entries:0}}
     pub fn released(&self)->bool {self.released}
     pub fn handle(&mut self,frame:Frame)->Result<Option<Value>,&'static str> {
-        let version=match &frame{Frame::Open{schema_version,..}|Frame::Entry{schema_version,..}|Frame::Read{schema_version,..}|Frame::Verify{schema_version}|Frame::Keepalive{schema_version}|Frame::Release{schema_version}=>*schema_version};
+        let version=match &frame{Frame::Open{schema_version,..}|Frame::Entry{schema_version,..}|Frame::Read{schema_version,..}|Frame::Verify{schema_version}|Frame::Continuity{schema_version}|Frame::Keepalive{schema_version}|Frame::Release{schema_version}=>*schema_version};
         if version!=2||self.released{return Err("source_protocol_invalid")}
         if let Frame::Open{root_identity,path,max_bytes,metadata_only,entry_kind,..}=frame {
             if self.opened.is_some()||max_bytes>1073741824||(!metadata_only&&entry_kind.is_some())||(metadata_only&&path.is_none()&&entry_kind.as_deref()!=Some("directory"))||(metadata_only&&(max_bytes!=0||!matches!(entry_kind.as_deref(),Some("file"|"directory")))){return Err("source_protocol_invalid")}
@@ -63,6 +65,13 @@ impl Session {
         }
         self.stable()?;
         match frame {
+            Frame::Continuity{..}=>{
+                let opened=self.opened.as_ref().ok_or("source_not_open")?;
+                if opened.is_file || !opened.links.is_empty() || opened.id!=opened.root {return Err("source_authority_invalid")}
+                let digest=platform::directory_continuity(&opened.file).map_err(|_|"source_continuity_unavailable")?;
+                self.stable()?;
+                Ok(Some(json!({"schema_version":2,"type":"continuity","root_identity":platform::opaque(opened.root),"digest":digest})))
+            },
             Frame::Entry{name,entry_kind,..}=>{
                 let opened=self.opened.as_ref().ok_or("source_not_open")?;
                 if opened.is_file || !valid_path(&name) || name.contains('/') || !matches!(entry_kind.as_str(),"file"|"directory"){return Err("source_authority_invalid")}

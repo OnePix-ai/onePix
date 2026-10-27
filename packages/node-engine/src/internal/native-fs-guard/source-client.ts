@@ -6,7 +6,7 @@ import { z } from "zod";
 import type { NativeFsGuardResolver, ResolvedNativeFsGuardChild } from "./resolver.js";
 const observation = z.object({schema_version:z.literal(2),type:z.enum(["opened","verified"]),root_identity:nativeFileIdentitySchema,identity:nativeFileIdentitySchema,byte_count:z.number().int().min(0).max(Number.MAX_SAFE_INTEGER),sha256:z.string().regex(/^[a-f0-9]{64}$/u).nullable()}).strict();
 const entryObservation=z.object({schema_version:z.literal(2),type:z.literal("entry"),name:z.string().min(1).max(255),entry_kind:z.enum(["file","directory"]),identity:nativeFileIdentitySchema,byte_count:z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER)}).strict();
-const frameSchema=z.union([observation,entryObservation,z.object({schema_version:z.literal(2),type:z.literal("chunk"),offset:z.number().int().nonnegative(),data_base64:z.string().max(349528)}).strict(),z.object({schema_version:z.literal(2),type:z.literal("released")}).strict(),z.object({schema_version:z.literal(2),type:z.literal("error"),code:z.string().max(64)}).strict()]);
+const frameSchema=z.union([observation,entryObservation,z.object({schema_version:z.literal(2),type:z.literal("continuity"),root_identity:nativeFileIdentitySchema,digest:z.string().regex(/^[a-f0-9]{64}$/u)}).strict(),z.object({schema_version:z.literal(2),type:z.literal("chunk"),offset:z.number().int().nonnegative(),data_base64:z.string().max(349528)}).strict(),z.object({schema_version:z.literal(2),type:z.literal("released")}).strict(),z.object({schema_version:z.literal(2),type:z.literal("error"),code:z.string().max(64)}).strict()]);
 type Frame=z.infer<typeof frameSchema>;
 type Observation=z.infer<typeof observation>;
 export interface NativeSourceReader {
@@ -46,6 +46,18 @@ export class NativeSourceClient {
     if(error.code==="source_identity_changed")throw new NativeRootAcquisitionUnavailable("identity-changed");
     if(error.code==="source_root_missing")throw new NativeRootAcquisitionUnavailable("missing");
    }throw error;
+  }finally{await handle.close();}
+ }
+ /** Read-only continuity evidence; the caller must first pin the current native root. */
+ async rootContinuity(path:string,expected:NativeFileIdentity):Promise<string|undefined>{
+  const handle=await open(path,constants.O_RDONLY|(constants.O_DIRECTORY??0)|(constants.O_NOFOLLOW??0));
+  try{return await this.#withSession(path,handle,undefined,expected,0,new AbortController().signal,async session=>{
+   const frame=await session.exchange({schema_version:2,type:"continuity"});
+   if(frame.type!=="continuity"||frame.root_identity!==expected)throw Error("source_protocol_invalid");
+   return frame.digest;
+  });}catch(error){
+   if(error instanceof NativeSourceReplyError&&error.code==="source_continuity_unavailable")return undefined;
+   throw error;
   }finally{await handle.close();}
  }
  async inspect(request:Omit<NativeSourceOpenRequest,"maxBytes"|"relativePath">&{relativePath?:string;kind:"file"|"directory"}):Promise<NativeFileIdentity>{

@@ -12,7 +12,7 @@ import { classifyCreationSourceBytes, creationSourceAffectedShots, creationSourc
 import { taskSessionIdSchema, taskIdSchema, type TaskSessionId } from "@onepix/domain";
 import { reduceCreationJournal, creationInitializationSchema, creationAdmissionSchema, workspaceCommandSchema, workspaceMutationReceiptSchema, workspacePrefixContains, workspacePathAllows, workspaceGrantPathPolicy, type WorkspacePathPermissionV1, type CreationJournalEventV2, type CreationJournalHeadV2, type CreationInitializationV2, type CreationAdmissionV2, type CreationIntentGrantV2, type WorkspaceOperation, type WorkspaceCommandV1 } from "@onepix/agent-contracts";
 import { FileCreationModelPinStore, FileCreationSourceAdoptionStore, FileWorkspaceOperationStore, FileSkillEvaluationTrialStore, FileCreationInitializationStore, FileCreationAdmissionStore, FileCreationJournalStore, FileCreationSessionStore, FileTaskSessionStore, FileWorkspaceOwnerStore, FsTaskStore, FsTaskWorkspaceStore, type WorkspaceOwnerV1 } from "@onepix/persistence";
-import type { ProjectFileService } from "./project-file-service.js";
+import { ProjectFileServiceError, type ProjectFileService } from "./project-file-service.js";
 import type { WorkspaceHostBinding, WorkspaceHostRequest, NativeWorkspaceHistoryProof,NativeWorkspaceSetupDescriptor,NativeWorkspaceSetupGuard,NativeWorkspaceSetupProof } from "./workspace-host.js";
 
 const hash = (value: unknown) => createHash("sha256").update(canonicalCreationValue(value)).digest("hex");
@@ -302,15 +302,21 @@ export class WorkspaceAuthority {
     const policy=(activated?.grant??original).local_tool_policy,scopes:ResourceScope[]=owner.scope.kind!=="global"||policy?.asset_access?.read_global?[owner.scope]:[];
     for(const project_id of policy?.asset_access?.read_projects??[])if(owner.scope.kind!=="project"||owner.scope.project_id!==project_id)scopes.push({kind:"project",project_id});
     if(policy?.asset_access?.read_global&&owner.scope.kind!=="global")scopes.push({kind:"global"});
-    let sourceRoot:import("@onepix/domain").AssetPublicationV1["root_binding"]|undefined;
+    let sourceRoot:import("@onepix/domain").AssetPublicationV1["root_binding"]|undefined, sourceRootUnavailable = false;
     if(request.read_version){const ref=assetVersionRefSchema.parse(request.read_version);if(!scopes.some(scope=>sameResourceScope(scope,ref.scope)))throw Error("asset_source_scope_denied");
-      const publications=new FileAssetPublicationStore(this.options.root),publication=await publications.findPublication(ref),location=await publications.loadLocation(ref),source=await this.options.files.workspaceRoot(ref.scope);
+      const publications=new FileAssetPublicationStore(this.options.root),publication=await publications.findPublication(ref),location=await publications.loadLocation(ref);
       if(sameResourceScope(owner.scope,ref.scope)){const manifest=(await publications.load(publication.operation_id))?.intent.manifest,path=`onepix-output/${publication.publication_task_id}/media/${publication.publication_task_id}`;if(!manifest||![`${path}/asset-manifest.v1.json`,...manifest.entries.map(entry=>`${path}/${entry.path}`)].every(file=>workspacePathAllows(this.#pathPolicy(owner),file,"read")))throw Error("asset_source_scope_denied");}
-      sourceRoot={...location.binding,identity:source.root_identity,revision:source.revision};
+      try {
+        const source=await this.options.files.workspaceRoot(ref.scope);
+        sourceRoot={...location.binding,identity:source.root_identity,revision:source.revision};
+      } catch (error) {
+        if (!(error instanceof ProjectFileServiceError) || error.code !== "PROJECT_FILE_UNAVAILABLE") throw error;
+        sourceRootUnavailable = true;
+      }
     }
     const current=await this.#sourceOwner(id),latest=await this.#journal.readHead(id),work=await this.#sessions.get(id);signal.throwIfAborted();
     if(hash(current)!==hash(owner)||latest?.revision!==head?.revision||work?.revision!==state.revision)throw Error("asset_authority_changed");
-    return{task_session_id:id,source_scopes:scopes,authority_digest:hash({owner,execution:(activated?.grant??original).identity_digest,head_revision:head?.revision,state_revision:state.revision}),...(sourceRoot?{source_root:sourceRoot}:{})};
+    return{task_session_id:id,source_scopes:scopes,authority_digest:hash({owner,execution:(activated?.grant??original).identity_digest,head_revision:head?.revision,state_revision:state.revision}),...(sourceRoot?{source_root:sourceRoot}:sourceRootUnavailable?{source_root_unavailable:true as const}:{})};
   }
   /** An asset action derives both scopes from the original work and original journal decision. */
   async assetAdmission(request:{session_id:string;action_id:string;command:AssetWorkspaceCommandV1;read_version?:AssetVersionRefV1|undefined},signal:AbortSignal){
