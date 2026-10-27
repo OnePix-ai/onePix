@@ -101,8 +101,14 @@
 - [x] Run `pnpm exec vitest run apps/desktop/test/renderer/material-workbench.test.tsx`. Expected: new default/table/CRUD assertions fail.
 - [x] Implement compact table and right-pane maintenance matching approved draft. Unsupported kinds have no failed-preview UI; real supported-file read failures remain retryable. Scope CSS to assets.
 - [x] Run affected renderer/IPC/preview tests and typecheck; inspect the asset page in dark/light and a narrow viewport using local fixtures. Run build only if production assembly/import changes require it. Expected: selected checks pass, no unrelated layout changes.
-- [ ] Commit UI, review whole branch, fix material findings with focused regressions, update plan/ledger, merge into current main and push without force.
+- [x] Commit UI, review whole branch, fix material findings with focused regressions, update plan/ledger, merge into current main and push without force.
 
 ## Plan self-review
 
 The six tasks cover the approved design sections including source error, all three current creation modes, task totals/recovery, manual records/versioning, real reference-safe deletion and asset-only layout. Shared interfaces are task 1 failure classification → task 3, task 2 authority → task 3, task 4 versioned maintenance → tasks 5–6, and task 5 impact/delete → task 6. No broad test gate is required merely because these are multiple modules.
+
+## Completed validation
+
+Implemented all six tasks and fixed the important findings from one fresh branch review. Final affected deletion/publication/reference/history/UI checks passed (35 tests); restart recovery, original nonce replay and interface checks also passed (13 and 11 tests in their focused sets). The creator maintenance/source/recovery/settings direct regression passed (15 tests). TypeScript, the production desktop build and 18 emitted JavaScript checks passed. Actual asset components were inspected in light/dark at 1440px and dark at 940px, with no document overflow or browser errors.
+
+Verification used local fixtures and native media only. Full suites, E2E, packaging/release gates and paid/external model calls were intentionally omitted under the requested verification scope. Development checks are not trusted release evidence.
