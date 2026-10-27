@@ -4,7 +4,7 @@ import { assertProfileMatchesTemplate } from "../../catalog/profile-template.js"
 import { canonicalProviderJson } from "../../core/canonical-json.js";
 import { normalizeOpenAiCompatibleProfile } from "../../openai-compatible/binding.js";
 import type { LlmProtocolBinding } from "../binding.js";
-import { listLlmProtocolBindings } from "../catalog.js";
+import { llmProtocolBindingForProfile } from "../catalog.js";
 import { openAiCompatibleLlmBinding } from "../openai-compatible-binding.js";
 import { pinLlmBinding, pinLlmProfile } from "../runtime-snapshot.js";
 import { azureOpenAiV1Codec } from "./azure-openai-v1.js";
@@ -33,10 +33,7 @@ function createCodecFor(bindingValue: LlmProtocolBinding): LlmProviderCodec {
   const binding = pinLlmBinding(bindingValue);
   const expected = binding.template_id === "openai-compatible"
     ? openAiCompatibleLlmBinding
-    : listLlmProtocolBindings().find((candidate) =>
-        candidate.template_id === binding.template_id &&
-        candidate.template_version === binding.template_version
-      );
+    : llmProtocolBindingForProfile(binding);
   if (
     expected === undefined ||
     canonicalProviderJson(expected) !== canonicalProviderJson(binding)

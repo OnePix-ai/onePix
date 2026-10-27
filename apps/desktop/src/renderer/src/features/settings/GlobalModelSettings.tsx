@@ -109,7 +109,7 @@ export function GlobalModelSettings({
   settings,
   templates,
 }: GlobalModelSettingsProps): React.JSX.Element {
-  const { t } = useI18n();
+  const { t, locale } = useI18n();
   const [draft, setDraft] = useState(settings);
   const [saving, setSaving] = useState(false);
   const [status, setStatus] = useState<
@@ -121,16 +121,16 @@ export function GlobalModelSettings({
   }, [settings]);
 
   const planningChoices = useMemo(
-    () => globalModelChoices(profiles, templates, "planning"),
-    [profiles, templates],
+    () => globalModelChoices(profiles, templates, "planning", locale),
+    [profiles, templates, locale],
   );
   const capabilityChoices = useMemo(() => Object.fromEntries(
     CAPABILITIES.map((capability) => [
       capability,
-      globalModelChoices(profiles, templates, capability),
+      globalModelChoices(profiles, templates, capability, locale),
     ]),
   ) as Readonly<Record<GlobalModelCapability, readonly GlobalModelChoice[]>>,
-  [profiles, templates]);
+  [profiles, templates, locale]);
   const planningKey = globalModelSelectionKey(draft.agent_defaults.planning);
   const planningChoice = globalModelChoiceByKey(planningChoices, planningKey);
   const mode = draft.agent_defaults.reasoning_mode ?? "auto";

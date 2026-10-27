@@ -1,0 +1,116 @@
+import { ProviderOperationError, type ModelDescriptor, type SafeProviderProfileV4 } from "@onepix/model-ports";
+import { assertProfileMatchesTemplate } from "../catalog/profile-template.js";
+import { canonicalProviderJson } from "../core/canonical-json.js";
+import { createProviderFailure } from "../core/failure.js";
+import type { ProviderAdapterContext, ProviderAdapterRegistration } from "../core/registry.js";
+import { createDirectMediaModelBinding, createDirectMediaProtocolBinding, directMediaModelBindingKey, type DirectMediaModelBinding } from "../direct-media/index.js";
+import { LlmTextAdapter, snapshotLlmAdapterDependencies, type LlmAdapterDependencies } from "../llm/adapter.js";
+import { llmProtocolBindingForProfile } from "../llm/catalog.js";
+import { buildLlmChatRequest } from "../llm/request.js";
+import { SeedreamImageAdapter, type SeedreamImageAdapterDependencies } from "../volcengine-ark/image-adapter.js";
+import { SeedanceVideoAdapter, type SeedanceVideoAdapterDependencies } from "../volcengine-ark/video-adapter.js";
+import { ARK_AGENT_PLAN_ID } from "./catalog.js";
+import { agentPlanImageParameterValidator } from "./image-contracts.js";
+import { agentPlanVideoParameterValidator } from "./video-contracts.js";
+
+export interface ArkAgentPlanRegistrationDependencies extends LlmAdapterDependencies {
+  readonly image?: Omit<SeedreamImageAdapterDependencies, "clock" | "concurrency" | "snapshot_id">;
+  readonly video?: Omit<SeedanceVideoAdapterDependencies, "clock" | "concurrency">;
+}
+
+function assertPlanProfile(profile: SafeProviderProfileV4): SafeProviderProfileV4 {
+  const pinned = assertProfileMatchesTemplate(profile);
+  if (pinned.provider_id !== ARK_AGENT_PLAN_ID || pinned.adapter.id !== ARK_AGENT_PLAN_ID) throw invalidRegistration();
+  return pinned;
+}
+
+export function createArkAgentPlanBindings(value: SafeProviderProfileV4): readonly DirectMediaModelBinding[] {
+  const profile = assertPlanProfile(value);
+  return Object.freeze(profile.models.flatMap(model => {
+    const capability = model.capabilities.includes("image") ? "image" : model.capabilities.includes("video") ? "video" : undefined;
+    if (capability === undefined) return [];
+    const image = capability === "image";
+    return [createDirectMediaModelBinding({
+      model, profile_id: profile.profile_id,
+      parameters: image ? agentPlanImageParameterValidator : agentPlanVideoParameterValidator(model.model_id),
+      protocol: createDirectMediaProtocolBinding({
+        adapter: profile.adapter, capability, input_roles: image ? ["reference_image"] : ["first_frame", "last_frame", "reference_image", "reference_audio"],
+        model_id: model.model_id, model_version: model.version, provider_id: profile.provider_id,
+        operation: image ? "ark-image" : "ark-video", output_policy: image ? "base64-only" : "ark-managed",
+        protocol: image ? "ark-agent-plan-image-v3-sync" : "ark-agent-plan-video-v3-async",
+        submission: image ? "synchronous" : "async-task", supports_cancel: !image, version: "1.0.0",
+      }),
+    })];
+  }));
+}
+
+export function createArkAgentPlanRegistration(
+  value: SafeProviderProfileV4,
+  bindingValues: readonly DirectMediaModelBinding[],
+  dependencyValues: ArkAgentPlanRegistrationDependencies,
+): ProviderAdapterRegistration {
+  const dependencies = Object.freeze({ ...dependencyValues,
+    ...(dependencyValues.image === undefined ? {} : { image: Object.freeze({ ...dependencyValues.image }) }),
+    ...(dependencyValues.video === undefined ? {} : { video: Object.freeze({ ...dependencyValues.video }) }),
+  });
+  const profile = assertPlanProfile(value);
+  const bindings = createArkAgentPlanBindings(profile);
+  // Rebuild from authority; caller-provided bindings cannot swap validators or protocols.
+  if (bindings.length !== bindingValues.length || bindings.some((expected, i) => {
+    const supplied = bindingValues[i];
+    return supplied === undefined || directMediaModelBindingKey(expected) !== directMediaModelBindingKey(supplied) || expected.parameters !== supplied.parameters || canonicalProviderJson(expected.protocol) !== canonicalProviderJson(supplied.protocol);
+  })) throw invalidRegistration();
+  const binding = llmProtocolBindingForProfile(profile);
+  const textModel = profile.models.find(model => model.capabilities.includes("text"))!;
+  const textDependencies = snapshotLlmAdapterDependencies({ clock: dependencies.clock, concurrency: dependencies.concurrency, http: dependencies.http, snapshot_id: dependencies.snapshot_id });
+  const probe = async (signal: AbortSignal): Promise<void> => {
+    const correlation_id = "correlation_00000000000000000000000000";
+    const now = dependencies.clock.now();
+    const deadline_at_ms = now + Math.min(30_000, profile.limits.total_timeout_ms);
+    const request = buildLlmChatRequest(binding, profile, {
+      correlation_id, max_output_tokens: 8, prompt: "Reply OK.", response_format: "text", temperature: 0,
+      selection: { profile_id: profile.profile_id, provider_id: profile.provider_id, model_id: textModel.model_id }, task_id: "task_00000000000000000000000000",
+    }, { now_ms: now, deadline_at_ms });
+    // A successful bounded chat response proves access, even when the tiny output
+    // budget truncates a model's reasoning. No undocumented /models call is made.
+    const response = await textDependencies.concurrency.run(`${dependencies.snapshot_id}:${profile.profile_id}:text`, profile.limits.concurrency,
+      { deadline_at_ms, signal }, () => textDependencies.http.request(request, signal));
+    if (response.status < 200 || response.status >= 300) throw new ProviderOperationError(createProviderFailure({
+      adapter: profile.adapter, correlation_id, model_id: textModel.model_id, provider_id: profile.provider_id,
+      code: response.status === 401 || response.status === 403 ? "AUTHENTICATION_FAILED" : response.status === 429 ? "RATE_LIMITED" : "UPSTREAM_REJECTED",
+      detail: "Agent Plan connection test failed", phase: "submit", retryable: false,
+    }));
+  };
+  const operational = (model: ModelDescriptor, context: ProviderAdapterContext, capability: "text" | "image" | "video") => {
+    if (!profile.enabled || canonicalProviderJson(context.profile) !== canonicalProviderJson(profile) || context.snapshot_id !== dependencies.snapshot_id ||
+      !model.capabilities.includes(capability) || !profile.models.some(entry => canonicalProviderJson(entry) === canonicalProviderJson(model))) throw invalidRegistration();
+    return { clock: dependencies.clock, concurrency: context.concurrency, snapshot_id: context.snapshot_id };
+  };
+  const mediaBinding = (model: ModelDescriptor) => {
+    const selected = bindings.find(entry => entry.protocol.model_id === model.model_id);
+    if (selected === undefined) throw invalidRegistration();
+    return selected;
+  };
+  return Object.freeze({
+    connection: profile.enabled ? Object.freeze({ mode: "remote-safe" as const, probe }) : Object.freeze({ mode: "local-validation" as const }),
+    descriptor: Object.freeze({ adapter: profile.adapter, capabilities: Object.freeze(["text", "image", "video"] as const), config_schema_version: 1 as const, display_name: profile.display_name, provider_id: profile.provider_id, transport_kinds: Object.freeze(["https"] as const) }),
+    directMediaBindings: bindings, models: profile.models, profile_id: profile.profile_id,
+    createText(model: ModelDescriptor, context: ProviderAdapterContext) {
+      const deps = operational(model, context, "text");
+      return new LlmTextAdapter(profile, model, binding, { ...deps, http: context.http });
+    },
+    createImage(model: ModelDescriptor, context: ProviderAdapterContext) {
+      const deps = operational(model, context, "image");
+      if (dependencies.image === undefined) throw invalidRegistration();
+      return new SeedreamImageAdapter(profile, model, mediaBinding(model), { ...dependencies.image, ...deps });
+    },
+    createVideo(model: ModelDescriptor, context: ProviderAdapterContext) {
+      const deps = operational(model, context, "video");
+      if (dependencies.video === undefined || dependencies.video.snapshot.snapshot_id !== deps.snapshot_id) throw invalidRegistration();
+      return new SeedanceVideoAdapter(profile, model, mediaBinding(model), { ...dependencies.video, clock: deps.clock, concurrency: deps.concurrency });
+    },
+    dispose() {},
+  });
+}
+
+function invalidRegistration(): TypeError { return new TypeError("Ark Agent Plan registration configuration is invalid"); }

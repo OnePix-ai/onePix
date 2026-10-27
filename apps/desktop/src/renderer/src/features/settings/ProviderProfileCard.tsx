@@ -11,6 +11,7 @@ import {
 import { useEffect, useRef, useState } from "react";
 
 import { useI18n } from "../../localization/LocaleProvider.js";
+import { localizedProviderAlias, localizedProviderName } from "../../localization/provider-names.js";
 import { CREDENTIAL_MASK } from "./credential-mask.js";
 import type { MessageKey } from "../../localization/core.js";
 import { ProviderEditableFields } from "./ProviderEditableFields.js";
@@ -142,7 +143,7 @@ export function ProviderProfileCard({
   profiles,
   template,
 }: ProviderProfileCardProps): React.JSX.Element {
-  const { t } = useI18n();
+  const { t, locale } = useI18n();
   const [alias, setAlias] = useState(profile.alias);
   const [modelSettings, setModelSettings] = useState<readonly ModelTextSettings[]>(() => profile.models.filter(model => model.capabilities.includes("text")).map(model => ({ model_id: model.model_id, context_window_tokens: model.context_window_tokens ?? null, reasoning_capability: model.reasoning_capability ?? null })));
   const [modelSettingsDirty, setModelSettingsDirty] = useState(false);
@@ -604,9 +605,9 @@ export function ProviderProfileCard({
   ))].sort((left, right) =>
     capabilityOrder.indexOf(left) - capabilityOrder.indexOf(right)
   );
-  const triggerName = profile.alias === profile.display_name
-    ? profile.alias
-    : `${profile.alias} ${profile.display_name}`;
+  const providerName = localizedProviderName(profile, locale);
+  const profileLabel = localizedProviderAlias(profile, locale);
+  const triggerName = profileLabel === providerName ? profileLabel : `${profileLabel} ${providerName}`;
 
   return (
     <li className="provider-row" data-provider-row>
@@ -618,8 +619,8 @@ export function ProviderProfileCard({
         type="button"
       >
         <span className="provider-row__identity" title={triggerName}>
-          <strong>{profile.alias}</strong>
-          {profile.alias === profile.display_name ? null : <small>{profile.display_name}</small>}
+          <strong>{profileLabel}</strong>
+          {profileLabel === providerName ? null : <small>{providerName}</small>}
         </span>
         <span className="provider-row__summary" aria-hidden="true">
           {profile.enabled ? t("providers.enabledStatus") : t("providers.disabledStatus")}
@@ -647,6 +648,9 @@ export function ProviderProfileCard({
               timeout: profile.limits.total_timeout_ms,
             })}</span>
           </div>
+          {profile.template_id === "volcengine-agent-plan" ? (
+            <p className="quiet-text provider-status">{t("providers.arkAgentPlanNotice")}</p>
+          ) : null}
           <div className="provider-editor__fields">
             <label className="field-label">
               <span>{t("providers.alias")}</span>
@@ -671,7 +675,7 @@ export function ProviderProfileCard({
                   autoComplete="url"
                   readOnly
                   type="url"
-                  value={profile.endpoint.origin}
+                  value={profile.template_id === "volcengine-agent-plan" ? `${profile.endpoint.origin}/api/plan/v3` : profile.endpoint.origin}
                 />
                 <small id={fixedOriginHintId}>{t("providers.fixedOriginHint")}</small>
               </label>
@@ -869,7 +873,7 @@ export function ProviderProfileCard({
               </button>
             ) : null}
             <button
-              aria-label={t(isRemoteSafe(profile) ? "providers.testNamed" : "providers.validateNamed", { provider: profile.alias })}
+              aria-label={t(isRemoteSafe(profile) ? "providers.testNamed" : "providers.validateNamed", { provider: profileLabel })}
               className="secondary-button provider-test-button"
               disabled={busy || lacksRequiredCredential(profile, credentialConfigured)}
               onClick={() => void testProvider()}
@@ -882,7 +886,7 @@ export function ProviderProfileCard({
               <Save aria-hidden="true" size={17} /> {t("providers.save")}
             </button>
             <button
-              aria-label={t(profile.enabled ? "providers.disableNamed" : "providers.enableNamed", { provider: profile.alias })}
+              aria-label={t(profile.enabled ? "providers.disableNamed" : "providers.enableNamed", { provider: profileLabel })}
               className="secondary-button"
               disabled={busy || (!profile.enabled && lacksRequiredCredential(
                 profile,
@@ -894,7 +898,7 @@ export function ProviderProfileCard({
               {t(profile.enabled ? "providers.disable" : "providers.enable")}
             </button>
             <button
-              aria-label={t(confirmingRemove ? "providers.confirmRemoveNamed" : "providers.removeNamed", { provider: profile.alias })}
+              aria-label={t(confirmingRemove ? "providers.confirmRemoveNamed" : "providers.removeNamed", { provider: profileLabel })}
               className="secondary-button provider-remove-button"
               disabled={busy}
               onClick={() => void remove()}

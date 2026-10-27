@@ -235,7 +235,7 @@ describe("Renderer task localization", () => {
     const main = await screen.findByRole("main", { name: "onePix 工作台" });
     expect(main).toBeDefined();
     expect(screen.getByTestId("project-sidebar")).toBeDefined();
-    expect(screen.getByText("项目")).toBeDefined();
+    expect(within(screen.getByTestId("project-sidebar")).getByText("项目")).toBeDefined();
     expect(screen.getByRole("button", { name: "新任务" })).toBeDefined();
     expect(screen.getByRole("button", { name: "记忆" })).toBeDefined();
     expect(await screen.findByRole("heading", { name: "执行服务" })).toBeDefined();

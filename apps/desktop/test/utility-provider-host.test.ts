@@ -12,6 +12,8 @@ import {
   assertProfileMatchesTemplate,
   createProfileFromTemplate,
   createTokenPlanRegistration,
+  createArkAgentPlanRegistration,
+  createArkAgentPlanBindings,
   createDirectMediaModelBinding,
   createDirectMediaParameterValidator,
   createDirectMediaProtocolBinding,
@@ -371,6 +373,7 @@ function hostHarness(options: {
   removalReservations?: ProviderRemovalReservationBarrier;
   withTokenPlanDirectMedia?: boolean;
   workflows?:UtilityProviderHostDependencies["workflows"];
+  directMedia?: UtilityProviderHostDependencies["directMedia"];
 } = {}) {
   const clock = options.clock ?? new ManualClock();
   const http = options.http ?? new ScriptedHttp();
@@ -430,6 +433,7 @@ function hostHarness(options: {
           },
         }
       : {}),
+    ...(options.directMedia === undefined ? {} : { directMedia: options.directMedia }),
     ...(directSpeech === undefined ? {} : { directSpeech }),
     ...(options.directRealtime === undefined
       ? {}
@@ -502,6 +506,32 @@ function directHostHarness() {
 }
 
 describe("UtilityProviderHost", () => {
+  it("resolves Agent Plan text in direct and Agent leases through combined supplier composition", async () => {
+    const created = createProfileFromTemplate({ alias: "Plan", profile_id: PROFILE_ID, template_id: "volcengine-agent-plan" });
+    const profile = { ...created, enabled: true, credential_ref: "credential_01j00000000000000000000000" };
+    const model = profile.models[0]!;
+    const selection = { profile_id: PROFILE_ID, provider_id: profile.provider_id, model_id: model.model_id };
+    const snapshot = createProviderConfigSnapshot({ schema_version: 6, revision: 88, profiles: [profile], defaults: {}, agent_defaults: {} });
+    const clock = new ManualClock();
+    const http = new ScriptedHttp();
+    http.operation = async () => ({ status: 200, headers: {}, body: new TextEncoder().encode(JSON.stringify({ model: model.model_id, choices: [{ index: 0, finish_reason: "stop", message: { role: "assistant", content: "Plan ready" } }] })) });
+    const { host } = hostHarness({ clock, http, directMedia: {
+      createRegistration(input) { return createArkAgentPlanRegistration(input.profile, createArkAgentPlanBindings(input.profile), { clock, concurrency: input.concurrency, http: input.http, snapshot_id: input.snapshot.snapshot_id }); },
+      async recover() { return undefined; }, validate() {},
+    } });
+    await host.applyStartupSnapshot(snapshot);
+    expect(http.requests).toHaveLength(0);
+    const direct = host.retainCurrent();
+    expect(direct.resolveText(selection)).toBeDefined();
+    direct.release();
+    const agent = host.retainAgentCurrent();
+    try {
+      await expect(agent.resolveText(selection).generate({ correlation_id: "correlation_00000000000000000000000000", task_id: "task_00000000000000000000000000", selection, prompt: "Status", max_output_tokens: 128, temperature: 0, response_format: "text" }, new AbortController().signal)).resolves.toMatchObject({ response: "Plan ready" });
+      expect(http.requests).toHaveLength(1);
+      expect("target" in http.requests[0]! && String(http.requests[0].target)).toBe("https://ark.cn-beijing.volces.com/api/plan/v3/chat/completions");
+    } finally { agent.release(); host.dispose(); }
+  });
+
   it("exposes only the reviewed validation factory beside the strict LLM registration factory", () => {
     expect(Object.keys(publicProviderAdapters).filter((name) =>
       name.includes("Llm") && name.endsWith("Registration")

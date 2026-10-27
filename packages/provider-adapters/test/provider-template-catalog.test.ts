@@ -72,6 +72,7 @@ describe("provider template catalog", () => {
       "pollinations",
       "runninghub",
       "siliconflow-speech",
+      "volcengine-agent-plan",
       "volcengine-ark",
       "volcengine-ark-media",
       "xai",
@@ -263,7 +264,7 @@ describe("provider template catalog", () => {
       }
       expect(base.limits.concurrency, template.template_id).toBeGreaterThanOrEqual(1);
       expect(base.limits.concurrency, template.template_id).toBeLessThanOrEqual(64);
-      expect(base.limits.total_timeout_ms, template.template_id).toBe(60_000);
+      expect(base.limits.total_timeout_ms, template.template_id).toBe(template.template_id === "volcengine-agent-plan" ? 600_000 : 60_000);
     }
   });
 

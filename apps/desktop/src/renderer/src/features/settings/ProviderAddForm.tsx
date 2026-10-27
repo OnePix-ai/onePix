@@ -1,6 +1,7 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 
 import { useI18n } from "../../localization/LocaleProvider.js";
+import { localizedProviderName } from "../../localization/provider-names.js";
 import { ProviderEditableFields } from "./ProviderEditableFields.js";
 import {
   canonicalProviderAlias,
@@ -33,7 +34,8 @@ export function ProviderAddForm({
   profiles,
   templates,
 }: ProviderAddFormProps): React.JSX.Element {
-  const { t } = useI18n();
+  const { t, locale } = useI18n();
+  const aliasDirty = useRef(false);
   const capabilities = useMemo(() => [...new Set(templates.flatMap(
     ({ capabilities: value }) => value,
   ))].sort(), [templates]);
@@ -49,7 +51,7 @@ export function ProviderAddForm({
   ) ?? filteredTemplates[0];
   const [alias, setAlias] = useState(() => selectedTemplate === undefined
     ? ""
-    : suggestedProviderAlias(selectedTemplate, profiles));
+    : suggestedProviderAlias(selectedTemplate, profiles, locale));
   const [values, setValues] = useState<ProviderFieldValues>(() =>
     selectedTemplate === undefined ? {} : initialProviderFieldValues(selectedTemplate)
   );
@@ -59,10 +61,15 @@ export function ProviderAddForm({
   useEffect(() => {
     if (selectedTemplate === undefined) return;
     setTemplateId(selectedTemplate.template_id);
-    setAlias(suggestedProviderAlias(selectedTemplate, profiles));
+    aliasDirty.current = false;
+    setAlias(suggestedProviderAlias(selectedTemplate, profiles, locale));
     setValues(initialProviderFieldValues(selectedTemplate));
     setError(undefined);
   }, [selectedTemplate?.template_id]);
+
+  useEffect(() => {
+    if (selectedTemplate !== undefined && !aliasDirty.current) setAlias(suggestedProviderAlias(selectedTemplate, profiles, locale));
+  }, [locale]);
 
   const canonicalAlias = canonicalProviderAlias(alias);
   const collision = selectedTemplate !== undefined && canonicalAlias !== undefined &&
@@ -136,7 +143,7 @@ export function ProviderAddForm({
           >
             {filteredTemplates.map((template) => (
               <option key={template.template_id} value={template.template_id}>
-                {template.display_name}
+                {localizedProviderName(template, locale)}
               </option>
             ))}
           </select>
@@ -147,6 +154,7 @@ export function ProviderAddForm({
             autoComplete="off"
             maxLength={64}
             onChange={(event) => {
+              aliasDirty.current = true;
               setAlias(event.currentTarget.value);
               setError(undefined);
             }}
@@ -166,6 +174,9 @@ export function ProviderAddForm({
         <p className="quiet-text provider-status">
           {t("providers.agentOnlyNotice")}
         </p>
+      ) : null}
+      {selectedTemplate?.template_id === "volcengine-agent-plan" ? (
+        <p className="quiet-text provider-status">{t("providers.arkAgentPlanNotice")}</p>
       ) : null}
       {collision ? (
         <p className="error-text provider-status" role="alert">

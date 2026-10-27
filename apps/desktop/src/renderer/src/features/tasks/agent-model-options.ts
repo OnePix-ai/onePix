@@ -5,6 +5,8 @@ import {
   type AgentCapabilityCatalogV1,
   type AgentExactModelSelectionV1,
 } from "@onepix/agent-contracts";
+import type { AppLocale } from "../../localization/core.js";
+import { localizedProviderAlias } from "../../localization/provider-names.js";
 
 export interface AgentModelOption {
   readonly label: string;
@@ -36,13 +38,14 @@ export function buildAgentModelOptionGroups(
   catalog: AgentCapabilityCatalogV1,
   capability: AgentCapability,
   planning = false,
+  locale: AppLocale = "en-US",
 ): readonly AgentModelOptionGroup[] {
   const groups = new Map<string, AgentModelOption[]>();
   for (const entry of catalog) {
     if (!entry.capabilities.includes(capability) || (planning && entry.workflow !== undefined)) {
       continue;
     }
-    const groupLabel = entry.alias.trim() || entry.provider_display_name;
+    const groupLabel = localizedProviderAlias({ ...entry, display_name: entry.provider_display_name }, locale);
     const options = groups.get(groupLabel) ?? [];
     const selection = selectionForEntry(entry);
     options.push({

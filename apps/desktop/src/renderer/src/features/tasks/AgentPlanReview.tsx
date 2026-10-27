@@ -17,6 +17,7 @@ import {
 import { useId } from "react";
 
 import { useI18n } from "../../localization/LocaleProvider.js";
+import { localizedProviderAlias, localizedProviderName } from "../../localization/provider-names.js";
 
 interface AgentPlanReviewProps {
   readonly busy: boolean;
@@ -42,7 +43,7 @@ export function AgentPlanReview({
   session,
   statusText,
 }: AgentPlanReviewProps): React.JSX.Element | null {
-  const { t } = useI18n();
+  const { t, locale } = useI18n();
   const headingId = useId();
   const plan = session.plan;
   if (plan === undefined) return null;
@@ -116,8 +117,10 @@ export function AgentPlanReview({
               <span>{entry === undefined
                 ? t("agent.review.profileUnavailable")
                 : [
-                    entry.alias,
-                    entry.provider_display_name,
+                    ...new Set([
+                      localizedProviderAlias({ ...entry, display_name: entry.provider_display_name }, locale),
+                      localizedProviderName({ ...entry, display_name: entry.provider_display_name }, locale),
+                    ]),
                     entry.model_display_name,
                     entry.workflow?.display_name,
                   ].filter((value): value is string => value !== undefined).join(" — ")}</span>

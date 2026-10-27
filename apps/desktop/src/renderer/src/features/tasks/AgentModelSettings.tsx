@@ -243,7 +243,7 @@ function AgentModelSelect({
   onChange,
   planning = false,
 }: AgentModelSelectProps): React.JSX.Element {
-  const { t } = useI18n();
+  const { t, locale } = useI18n();
   const explicit = planning
     ? modelOverrides?.planning
     : modelOverrides?.execution?.[capability];
@@ -273,7 +273,7 @@ function AgentModelSelect({
   const value = effective === null
     ? AUTOMATIC_MODEL_VALUE
     : encodeAgentModelSelection(effective);
-  const groups = buildAgentModelOptionGroups(availability.capability_catalog, capability, planning);
+  const groups = buildAgentModelOptionGroups(availability.capability_catalog, capability, planning, locale);
   const errorId = `agent-model-${planning ? "planning" : capability}-error`;
   const effectiveEntry = findAgentModelCatalogEntry(availability.capability_catalog, effective ?? undefined);
   const planningPending = planning && effectiveEntry !== undefined && effectiveEntry.workflow === undefined &&

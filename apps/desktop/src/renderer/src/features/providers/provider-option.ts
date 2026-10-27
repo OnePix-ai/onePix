@@ -4,6 +4,8 @@ import {
 } from "@onepix/application";
 import type { RendererCapabilityCatalogEntry } from "@onepix/contracts";
 import type { ProviderCapability } from "@onepix/model-ports";
+import type { AppLocale } from "../../localization/core.js";
+import { localizedProviderAlias } from "../../localization/provider-names.js";
 
 export type { RendererCapabilityCatalogEntry } from "@onepix/contracts";
 
@@ -32,8 +34,9 @@ export function providerOptionSelection(
 
 export function providerOptionGroupLabel(
   entry: RendererCapabilityCatalogEntry,
+  locale: AppLocale = "en-US",
 ): string {
-  return entry.alias.trim() || entry.provider_display_name;
+  return localizedProviderAlias({ ...entry, display_name: entry.provider_display_name }, locale);
 }
 
 export function providerOptionModelLabel(
@@ -69,6 +72,7 @@ export interface ProviderOptionGroup {
 export function groupEligibleProviderOptions(
   entries: readonly RendererCapabilityCatalogEntry[],
   capability: ProviderCapability | readonly ProviderCapability[],
+  locale: AppLocale = "en-US",
 ): readonly ProviderOptionGroup[] {
   const groups = new Map<string, {
     label: string;
@@ -78,7 +82,7 @@ export function groupEligibleProviderOptions(
     const current = groups.get(entry.profile_id);
     if (current === undefined) {
       groups.set(entry.profile_id, {
-        label: providerOptionGroupLabel(entry),
+        label: providerOptionGroupLabel(entry, locale),
         options: [entry],
       });
     } else {

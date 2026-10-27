@@ -50,7 +50,7 @@ const singularInputKinds = new Set([
 export const videoGenerationRequestSchema = z.object({
   correlation_id: correlationIdSchema,
   height: dimensionSchema,
-  inputs: z.array(videoGenerationInputSchema).max(16),
+  inputs: z.array(videoGenerationInputSchema).max(50),
   parameters: directMediaParametersSchema,
   prompt: z.string().min(1).max(maxPromptCharacters),
   selection: generationCapabilitySelectionSchema,

@@ -93,6 +93,17 @@ const validVideoRequest = {
   width: 1_024,
 };
 
+describe("bounded multimodal video references", () => {
+  const references = (count: number) => Array.from({ length: count }, (_, i) => ({
+    kind: "reference_image" as const,
+    resource: { ...resource(), id: `res_${String(i).padStart(26, "0")}` },
+  }));
+  it("accepts the 50-reference shared container while rejecting 51", () => {
+    expect(videoGenerationRequestSchema.safeParse({ ...validVideoRequest, inputs: references(50) }).success).toBe(true);
+    expect(videoGenerationRequestSchema.safeParse({ ...validVideoRequest, inputs: references(51) }).success).toBe(false);
+  });
+});
+
 const validImageResult = {
   adapter: { id: "runninghub", version: "1.0.0" },
   artifact: artifact("image"),
