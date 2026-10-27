@@ -182,6 +182,8 @@ export class AgentCommandRegistry {
   async lookupCreation(raw: AgentCommandRequestV1, context: AgentCommandRunContext): Promise<AgentCommandReconciliation | undefined> {
     const request = this.authorize(raw, context);
     const definition = this.#commands.get(commandKey(request.command))!;
+    const rejected=await this.preflightCreation(definition,request,context,true);
+    if(rejected)return rejected;
     if (!definition.lookup) return undefined;
     const result = await definition.lookup(definition.inputSchema.parse(request.input), { ...context, request });
     context.signal.throwIfAborted();
@@ -196,11 +198,8 @@ export class AgentCommandRegistry {
     const request = this.authorize(raw, context);
     const definition = this.#commands.get(commandKey(request.command))!;
     if (definition.sideEffect === "external-cost") throw new Error("creation_operation_required");
-    const rejection = await definition.preflight?.(definition.inputSchema.parse(request.input), {...context,request}, recovering);
-    if (rejection !== undefined) {
-      const proof = z.object({code:z.string().min(1).max(128),message:z.string().min(1).max(2048),retryable:z.boolean()}).strict().parse(rejection);
-      return {status:"failed",output:{...proof,reason:proof.code,applied:false,phase:"preflight"}};
-    }
+    const rejected=await this.preflightCreation(definition,request,context,recovering);
+    if(rejected)return rejected;
     if (definition.sideEffect === "local-write" || definition.idempotency === "keyed") {
       if (!definition.reconcile || definition.idempotency !== "keyed") throw new Error("durable_reconciliation_required");
       if (recovering || definition.sideEffect === "research") {
@@ -216,6 +215,15 @@ export class AgentCommandRegistry {
       if (definition.idempotency === "keyed") return { status: "unknown", output: { reason: "durable_command_reply_unknown" } };
       throw error;
     }
+  }
+
+  private async preflightCreation(definition:RegisteredDefinition,request:AgentCommandRequestV1,context:AgentCommandRunContext,recovering:boolean):Promise<AgentCommandReconciliation|undefined>{
+    const rejection = await definition.preflight?.(definition.inputSchema.parse(request.input), {...context,request}, recovering);
+    if (rejection !== undefined) {
+      const proof = z.object({code:z.string().min(1).max(128),message:z.string().min(1).max(2048),retryable:z.boolean()}).strict().parse(rejection);
+      return {status:"failed",output:{...proof,reason:proof.code,applied:false,phase:"preflight"}};
+    }
+    return undefined;
   }
 
   async execute(rawRequest: AgentCommandRequestV1, context: AgentCommandRunContext): Promise<unknown> {

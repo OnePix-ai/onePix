@@ -453,6 +453,7 @@ export class DesktopCreationRunnerFactory {
           return new Map(sources.map(source=>[projected.find(event=>event.event_id===source.event_id)!.creation!.event_id,source]));
         },
         conversationModelDigest:digest(model.identity),
+        maxNoProgressRetries:original.budget.max_no_progress_retries??2,
         ...(policy?.schema_version===2?{executionTimePolicy:policy.active_time}:{}),
         ...(this.dependencies.phaseFeedback?{phaseFeedback:this.dependencies.phaseFeedback.forRunner({modelDigest:digest(model.identity),verify:async(current,active)=>{active.throwIfAborted();await verifyOwner(current);if(!executionOpen)throw Error("creation_resource_execution_closed");},resources:resourcePort.resolve})}:{}),
         sessions: entry.sessions,

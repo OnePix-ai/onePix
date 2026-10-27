@@ -1,0 +1,61 @@
+import type {CreationJournalEventV2} from "@onepix/agent-contracts";
+
+type Chain={stage:string;revision:number;tool:string;attempts:number;retryable:boolean;manual:boolean;failure_sequence:number};
+const record=(value:unknown):Record<string,unknown>|undefined=>value!==null&&typeof value==="object"&&!Array.isArray(value)?value as Record<string,unknown>:undefined;
+const cannotRecover=/AUTHORIZATION_DENIED|BUDGET_EXCEEDED|AUTHENTICATION_FAILED|PERMISSION_DENIED|QUOTA_EXCEEDED|CONFIG_INVALID|not_authorized|scope_denied|action_not_owned|cancelled|invalid_credentials/iu;
+function retryable(output:unknown):boolean{
+ const value=record(output),rejection=record(value?.rejection);return value?.retryable!==false&&!cannotRecover.test(`${value?.code??""} ${value?.reason??""} ${record(value?.failure)?.code??""} ${rejection?.code??""} ${rejection?.reason??""}`);
+}
+function unapplied(output:unknown):boolean{const value=record(output);return value?.applied===false||value?.saved===false||value?.rejection!==undefined;}
+function downloadedMedia(output:unknown):boolean{
+ const value=record(output),imported=record(value?.imported),media=record(imported?.media??value?.media),artifact=record(media?.artifact);
+ return typeof artifact?.digest==="string"&&typeof artifact?.task_id==="string"&&typeof artifact?.id==="string";
+}
+
+/** A streaming projection of original journal events, independent of context compaction and continuations. */
+export class CreationRecoveryTracker {
+ #chain:Chain|undefined;
+ readonly #decisions=new Map<string,string>();
+ readonly #actions=new Map<string,string>();
+ accept(event:CreationJournalEventV2):void{
+  const p=event.payload;
+  if(p.type==="user.message"){if(this.#chain&&!this.#chain.retryable)this.#chain.manual=true;return;}
+  if(p.type==="model.request"){
+   if(this.#chain&&this.#chain.stage===event.stage&&this.#chain.revision===event.document_revision)this.#chain.attempts++;
+   else this.#chain=undefined;
+   return;
+  }
+  if(p.type==="model.decision"){
+   this.#decisions.set(event.event_id,p.decision.type==="command"?p.decision.tool.id:"creation.application");
+   if(this.#decisions.size>128)this.#decisions.delete(this.#decisions.keys().next().value!);
+   return;
+  }
+  if(p.type==="action.intent"){
+   this.#actions.set(p.operation_id,this.#decisions.get(p.decision_event_id)??"unknown");
+   if(this.#actions.size>128)this.#actions.delete(this.#actions.keys().next().value!);
+   return;
+  }
+  if(p.type==="application.receipt"){this.#chain=undefined;return;}
+  if(p.type==="model.retry"){
+   if(!this.#chain)this.#chain={stage:event.stage,revision:event.document_revision,tool:"model",attempts:0,retryable:true,manual:false,failure_sequence:event.sequence};
+   return;
+  }
+  if(p.type!=="action.observation"&&p.type!=="action.reconciliation")return;
+  const tool=this.#actions.get(p.operation_id)??"unknown";
+  const value=record(p.output),ownerRejected=(tool.startsWith("assets.")||tool.startsWith("resources."))&&unapplied(p.output)&&record(value?.rejection)!==undefined;
+  const skillFailed=tool.startsWith("resources.skill.")&&["failed","unavailable"].includes(String(value?.state))&&Array.isArray(value?.issues);
+  if(p.status==="failed"||p.status==="succeeded"&&(ownerRejected||skillFailed)){
+   if(!this.#chain||this.#chain.stage!==event.stage||this.#chain.revision!==event.document_revision)this.#chain={stage:event.stage,revision:event.document_revision,tool,attempts:0,retryable:retryable(p.output),manual:false,failure_sequence:event.sequence};
+   else{this.#chain.tool=tool;this.#chain.retryable=retryable(p.output);this.#chain.manual=false;this.#chain.failure_sequence=event.sequence;}
+  }else if(p.status==="succeeded"&&!unapplied(p.output)&&this.#chain&&this.#chain.stage===event.stage&&(tool===this.#chain.tool&&tool!=="unknown"||downloadedMedia(p.output))){
+   this.#chain=undefined;
+  }
+  if(p.status==="succeeded"||p.status==="failed")this.#actions.delete(p.operation_id);
+ }
+ snapshot(stage:string,revision:number,maxRetries:number){
+  const chain=this.#chain?.stage===stage&&this.#chain.revision===revision?this.#chain:undefined;
+  const forbidden=chain&&!chain.retryable&&!chain.manual;
+  const exhausted=chain&&chain.attempts>=maxRetries;
+  return{attempts:chain?.attempts??0,failure_sequence:chain?.failure_sequence??-1,blocked:Boolean(forbidden||exhausted),reason:forbidden?"recovery_not_allowed" as const:exhausted?"recovery_exhausted" as const:undefined};
+ }
+}

@@ -61,11 +61,11 @@
 
 **Interfaces:** Consume Task 1 trusted failure observations and Task 2 original limits. Produce persistent failure-chain recovery state derived from task journal; actual model/tool retries use original allowances.
 
-- [ ] Add runner tests: known invalid action adjusts then succeeds; initial failure plus two no-progress retries stops; zero disables; restart/continue/tool-name changes cannot reset; successful verified progress resets; unknown actions reconcile only; authorization/cost/cancel stop.
-- [ ] Run `pnpm exec vitest run packages/agent-execution/test/creation-runner.test.ts -t recovery`. Expected: new recovery cases fail.
-- [ ] Implement bounded recovery and structured observations without replaying unknown keyed effects or changing one-click/plan/interactive confirmation policies. Prevent transport and Agent recovery from multiplying hidden retries.
-- [ ] Run affected runner/journal and source-chain direct regressions. Expected: all selected cases pass.
-- [ ] Commit recovery changes and record evidence.
+- [x] Add runner tests: known invalid action adjusts then succeeds; initial failure plus two no-progress retries stops; zero disables; restart/continue/tool-name changes cannot reset; successful verified progress resets; unknown actions reconcile only; authorization/cost/cancel stop.
+- [x] Run `pnpm exec vitest run packages/agent-execution/test/creation-runner.test.ts -t recovery`. Expected: new recovery cases fail.
+- [x] Implement bounded recovery and structured observations without replaying unknown keyed effects or changing one-click/plan/interactive confirmation policies. Prevent transport and Agent recovery from multiplying hidden retries.
+- [x] Run affected runner/journal and source-chain direct regressions. Expected: all selected cases pass.
+- [x] Commit recovery changes and record evidence.
 
 ### Task 4: Manual material maintenance using existing catalog
 

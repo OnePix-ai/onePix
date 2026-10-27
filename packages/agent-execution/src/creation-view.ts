@@ -416,7 +416,7 @@ function projectJournalEvent(
     case "continuation.start":
       return processCard(event, "Creation continued", "running");
     case "continuation.yield":
-      return processCard(event, "Creation paused", "yielded");
+      return processCard(event, payload.reason==="recovery_exhausted"?"Automatic recovery paused after no progress":payload.reason==="recovery_not_allowed"?"Creation paused: permission, configuration or budget requires attention":"Creation paused", "yielded");
     case "continuation.finish":
       return payload.reason === "failed"
         ? processCard(event, "Creation failed", "failed")
@@ -446,14 +446,18 @@ function projectJournalEvent(
       };
     case "action.intent":
       return processCard(event, "Action started", "running");
-    case "action.observation":
+    case "action.observation": {
+      const output=payload.output;
+      const rejected=output!==null&&typeof output==="object"&&!Array.isArray(output)&&output.applied===false&&output.rejection!==null&&typeof output.rejection==="object";
+      const status=payload.status==="succeeded"&&rejected?"failed":payload.status;
       return processCard(
         event,
-        payload.status === "succeeded" ? "Action completed" :
-          payload.status === "failed" ? "Action failed" :
-          payload.status === "unknown" ? "Action result unknown" : "Action running",
-        payload.status === "succeeded" ? "completed" : payload.status,
+        status === "succeeded" ? "Action completed" :
+          status === "failed" ? "Action failed" :
+          status === "unknown" ? "Action result unknown" : "Action running",
+        status === "succeeded" ? "completed" : status,
       );
+    }
     case "application.receipt":
       return undefined;
   }

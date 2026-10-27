@@ -379,6 +379,11 @@ describe("creation request preconditions", () => {
 });
 
 describe("creation journal projection", () => {
+  it.each(["succeeded","unknown"] as const)("shows an unapplied owner rejection honestly while preserving %s authority",status=>{
+    const page=projectCreationJournalPage(taskSessionId,{items:[event(0,{type:"action.observation",continuation_id:"continuation:1",action_event_id:"event:intent",operation_id:"operation:1",status,output:{saved:false,applied:false,rejection:{code:"scope_denied",reason:"private internal reason"}}})]});
+    expect(page.items[0]).toMatchObject({kind:"process",status:status==="succeeded"?"failed":"unknown",label:status==="succeeded"?"Action failed":"Action result unknown"});
+    expect(JSON.stringify(page)).not.toContain("private internal reason");
+  });
   it("uses verified previews, omits internal payloads, and preserves historical bindings and pagination", () => {
     const rawPath = "/private/tmp/raw-provider-output";
     const credential = "SENTINEL_API_KEY";

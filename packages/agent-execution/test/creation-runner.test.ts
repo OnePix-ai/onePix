@@ -51,14 +51,14 @@ it("does not debit a document revision as an additional tool execution",async()=
  expect(await runner.run({task_session_id:id,continuation_id:"revision_without_tool",model_call_limit:null,tool_call_limit:null,signal:new AbortController().signal})).toMatchObject({reason:"reply"});
  expect(reserveToolCall).not.toHaveBeenCalled();
 });
-async function setup(decisions: Array<CreationDecisionV2 | ((turn: CreationTurnV2) => Promise<CreationDecisionV2>)>, policy: ExecutionPolicyV1 = { schema_version: 1, mode: "interactive" }) {
+async function setup(decisions: Array<CreationDecisionV2 | ((turn: CreationTurnV2) => Promise<CreationDecisionV2>)>, policy: ExecutionPolicyV1 = { schema_version: 1, mode: "interactive" },execute?:(input:unknown)=>Promise<{evidence:string}>) {
   const root = await mkdtemp(join(tmpdir(), "creator-runner-")); roots.push(root);
   const store = new FileCreationSessionStore(root); const sessions = new CreationSessionService({ store, clock });
   await sessions.create({ task_session_id: id, scope: "global", document: creationFixture(), execution_policy: policy, resource_catalog_revision: 0 });
   const journal = new FileCreationJournalStore(root);
   const turns: CreationTurnV2[] = []; let reads = 0; let submits = 0;
   let resourceRevision = 0;
-  const definition: AgentCommandDefinition<unknown, unknown> = { ...tool, approval: "never", description: "Research evidence", idempotency: "safe", sideEffect: "local-read", inputSchema: z.object({ query: z.string().min(2) }).strict(), outputSchema: z.object({ evidence: z.string() }), execute: async () => { reads++; resourceRevision++; return { evidence: "Verified source: https://example.org/source" }; } };
+  const definition: AgentCommandDefinition<unknown, unknown> = { ...tool, approval: "never", description: "Research evidence", idempotency: "safe", sideEffect: "local-read", inputSchema: z.object({ query: z.string().min(2) }).strict(), outputSchema: z.object({ evidence: z.string() }), execute: async input => { reads++; resourceRevision++; return execute?execute(input):{ evidence: "Verified source: https://example.org/source" }; } };
   const registry = new AgentCommandRegistry([definition]);
   const authorization = async (): Promise<AgentCommandRunContext> => ({
     task: { id: `agtask_${"a".repeat(32)}`, allowed_commands: [tool], allocated_write_paths: [], depends_on: [], goal: "Create", max_retries: 0, max_turns: 10, required_artifact_kinds: [], skill: { id: "test.creator", version: "1.0.0" }, worker_role: "text" },
@@ -81,6 +81,54 @@ async function setup(decisions: Array<CreationDecisionV2 | ((turn: CreationTurnV
   await runner.message({ task_session_id: id, event_id: "user_1", text: "Research and prepare a film; keep the chosen visuals" });
   return { root, store, sessions, journal, dependencies, runner, run, turns, counts: () => ({ reads, submits }) };
 }
+it("recovery stops after two additional no-progress attempts and survives restart and continue",async()=>{
+ const command={schema_version:2 as const,type:"command" as const,assistant_message:"Try input",tool,input:{query:"film"}};
+ const s=await setup([command,command,command,command,reply()],undefined,async()=>{throw Error("invalid_input");});
+ expect(await s.run()).toMatchObject({status:"blocked",reason:"recovery_exhausted"});expect(s.turns).toHaveLength(3);expect(s.counts().reads).toBe(3);
+ await s.runner.message({task_session_id:id,event_id:"retry_message",text:"continue"});
+ const restarted=new runnerModule.CreationRunner(s.dependencies);
+ expect(await restarted.run({task_session_id:id,continuation_id:"after_restart",model_call_limit:null,tool_call_limit:null,signal:new AbortController().signal})).toMatchObject({reason:"recovery_exhausted"});expect(s.turns).toHaveLength(3);
+});
+it("recovery can be disabled without another model request after failure",async()=>{
+ const command={schema_version:2 as const,type:"command" as const,assistant_message:"Try input",tool,input:{query:"film"}};
+ const s=await setup([command,reply()],undefined,async()=>{throw Error("invalid_input");});
+ const runner=new runnerModule.CreationRunner({...s.dependencies,maxNoProgressRetries:0});
+ expect(await runner.run({task_session_id:id,continuation_id:"no_recovery",model_call_limit:null,tool_call_limit:null,signal:new AbortController().signal})).toMatchObject({reason:"recovery_exhausted"});expect(s.turns).toHaveLength(1);
+});
+it("recovery adjusts a known failed action and continues after verified tool success",async()=>{
+ const command={schema_version:2 as const,type:"command" as const,assistant_message:"Try input",tool,input:{query:"film"}};
+ const s=await setup([command,{...command,input:{query:"corrected film"}},reply()],undefined,async input=>{if((input as {query:string}).query==="film")throw Error("invalid_input");return{evidence:"Corrected source"};});
+ expect(await s.run()).toMatchObject({reason:"reply"});expect(s.counts().reads).toBe(2);
+ expect(s.turns[1]!.observations.at(-1)).toMatchObject({status:"failed"});
+});
+it("recovery stops for a permission rejection without asking the model to bypass it",async()=>{
+ const command={schema_version:2 as const,type:"command" as const,assistant_message:"Read",tool,input:{query:"film"}};
+ const s=await setup([command,reply()],undefined,async()=>{throw Error("workspace_not_authorized");});
+ expect(await s.run()).toMatchObject({status:"blocked",reason:"recovery_not_allowed"});expect(s.turns).toHaveLength(1);
+});
+it("recovery closes failed review maintenance while allowing a new explicit explanation request",async()=>{
+ const command={schema_version:2 as const,type:"command" as const,assistant_message:"Read",tool,input:{query:"film"}};
+ const s=await setup([review(),command,reply()],undefined,async()=>{throw Error("invalid_input");});await s.run();
+ const runner=new runnerModule.CreationRunner({...s.dependencies,maxNoProgressRetries:0});
+ await runner.message({task_session_id:id,event_id:"maintenance_failed",text:"Read the source before review"});
+ const run=()=>runner.run({task_session_id:id,continuation_id:"run_1",model_call_limit:null,tool_call_limit:null,signal:new AbortController().signal});
+ expect(await run()).toMatchObject({reason:"recovery_exhausted"});expect((await s.journal.readHead(id))?.continuation?.conversation).toBeUndefined();
+ await runner.message({task_session_id:id,event_id:"explain_failed",text:"Explain the failure without executing another tool"});
+ expect(await run()).toMatchObject({reason:"reply"});expect(s.turns).toHaveLength(3);expect(s.counts().reads).toBe(1);
+ expect((await s.sessions.get(id))!.session.phase).toBe("awaiting_review");
+});
+it("recovery backs off an explicit temporary model rejection using a new budgeted request",async()=>{
+ const s=await setup([async()=>{throw new ProviderOperationError({adapter:{id:"onepix.llm",version:"1.0.0"},code:"RATE_LIMITED",correlation_id:`correlation_${"a".repeat(26)}`,detail:"Temporarily rate limited",phase:"submit",provider_id:"ollama",retryable:true});},reply()]);
+ const sleepForRecovery=vi.fn(async()=>{}),runner=new runnerModule.CreationRunner({...s.dependencies,sleepForRecovery});
+ expect(await runner.run({task_session_id:id,continuation_id:"temporary_rejection",model_call_limit:null,tool_call_limit:null,signal:new AbortController().signal})).toMatchObject({reason:"reply"});
+ expect(s.turns).toHaveLength(2);expect(sleepForRecovery).toHaveBeenCalledOnce();expect((await s.journal.readHead(id))!.continuation!.model_calls).toBe(2);
+});
+it.each([0,2])("recovery bounds repeated model rejections with %s additional attempts",async maxNoProgressRetries=>{
+ const rejection=async()=>{throw new ProviderOperationError({adapter:{id:"onepix.llm",version:"1.0.0"},code:"RATE_LIMITED",correlation_id:`correlation_${"a".repeat(26)}`,detail:"Temporarily rate limited",phase:"submit",provider_id:"ollama",retryable:true});};
+ const s=await setup([rejection,rejection,rejection,reply()]),sleepForRecovery=vi.fn(async()=>{}),runner=new runnerModule.CreationRunner({...s.dependencies,maxNoProgressRetries,sleepForRecovery});
+ expect(await runner.run({task_session_id:id,continuation_id:"rejected_models",model_call_limit:null,tool_call_limit:null,signal:new AbortController().signal})).toMatchObject({status:"blocked",reason:maxNoProgressRetries?"recovery_exhausted":"model_request_failed"});
+ expect(s.turns).toHaveLength(maxNoProgressRetries+1);expect(sleepForRecovery).toHaveBeenCalledTimes(maxNoProgressRetries);
+});
 it("research evidence and resource notices enter next turn, then proposal commits and verified review yields without another model call", async () => {
   const proposal = creationFixture(); proposal.revision = 1; proposal.shots[2]!.caption = "Edited third shot";
   const s = await setup([{ schema_version: 2, type: "command", assistant_message: "Researching", tool, input: { query: "film" } }, { schema_version: 2, type: "revise_document", assistant_message: "Updated", document: proposal }, review(1)]);
@@ -611,7 +659,10 @@ it("answers maintenance at an unchanged pending review through the original cumu
   await s.run("run_1");
   expect(s.turns).toHaveLength(3);
   expect(s.turns[2]!.observations).toContainEqual(expect.objectContaining({status:"succeeded",output:{evidence:"Verified source: https://example.org/source"}}));
-  expect(await s.sessions.get(id)).toEqual(before);
+  const after=(await s.sessions.get(id))!;
+  const {revision:_afterRevision,tool_calls:_tools,parent_allowance:_allowance,...afterWork}=after;
+  const {revision:_beforeRevision,tool_calls:_priorTools,parent_allowance:_priorAllowance,...beforeWork}=before;
+  expect(afterWork).toEqual(beforeWork);expect(after.revision).toBe(before.revision+1);expect(after.tool_calls).toHaveLength(1);
   expect(s.counts()).toEqual({ reads: 1, submits: 0 });
   expect((await s.journal.readHead(id))!.continuation).toMatchObject({ continuation_id: counters.continuation_id, model_calls: counters.model_calls + 2, tool_calls: counters.tool_calls + 1 });
   expect((await s.journal.page(id)).items.at(-1)!.payload).toMatchObject({type:"conversation.finish"});

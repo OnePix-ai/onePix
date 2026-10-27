@@ -207,7 +207,7 @@ export function reduceCreationJournal(previous: CreationJournalHeadV2 | undefine
         requireTransition(c.active_action ? p.binding.outer_action?.event_id===c.active_action.event_id&&p.binding.outer_action.operation_id===c.active_action.operation_id : p.binding.outer_action===undefined);
         c.conversation={conversation_id:p.conversation_id,binding:p.binding}; break;
       case "conversation.finish":
-        requireTransition(idle && c.conversation && c.conversation.response && ["reply","revise_document"].includes(c.conversation.response.type));
+        requireTransition(idle && c.conversation && c.conversation.response && (["reply","revise_document"].includes(c.conversation.response.type)||["recovery_exhausted","recovery_not_allowed"].includes(p.reason)));
         if(p.resume_work){requireTransition(c.conversation.binding.phase==="awaiting_review"&&c.conversation.revision_receipt!==undefined&&!c.active_action&&!c.active_decision&&!c.active_request);c.status="active";}
         c.consumed_conversations.push(c.conversation.binding.message_event_id);delete c.conversation;break;
       case "continuation.yield": case "continuation.finish": case "continuation.cancel":
