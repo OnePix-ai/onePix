@@ -28,7 +28,7 @@ export class NativeMaterialFileCleanup {
     for(const record of await this.options.artifacts.list(materialSourceOwnerId(id)))await observe("artifacts",`${record.task_id}/${record.path}`,record.sha256,record.size,{path:this.options.tasksRoot,identity:artifactIdentity});
    }
   }
-  return materialDeletionPlanSchema.parse({artifact_root_identity:artifactIdentity,files});
+  return materialDeletionPlanSchema.parse({artifact_root_identity:artifactIdentity,source_operations:rows.filter(row=>row.publication.operation_id.startsWith("material_publication_")).map(row=>row.publication.operation_id.replace("material_publication_","material_operation_")),files});
  }
  async remove(plan:MaterialDeletionPlanV1,scope:ResourceScope,operationId:string,signal:AbortSignal,check:()=>Promise<void>){
   const workspace=await this.options.locate(scope),artifactIdentity=await this.options.source.root(this.options.tasksRoot);if(artifactIdentity!==plan.artifact_root_identity)throw Error("material_cleanup_root_changed");

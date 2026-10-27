@@ -29,7 +29,7 @@ it("publishes user text and immutable revisions without creating Agent sessions,
  const edit={kind:"edit" as const,operation_id:op(2),version:saved.version,name:"Renamed",description:"two"};const renamed=await service.execute(edit,context,signal,check);if(renamed.kind!=="saved")throw Error("edit missing");expect(renamed.version.revision).toBe(2);
  expect(await new NativeManualMaterialService(options).execute(create,context,signal,check)).toEqual(saved);
  expect(await service.execute({kind:"read",version:saved.version},context,signal,check)).toMatchObject({text:create.text,row:{name:"Guide"},current_version:renamed.version});
- await expect(service.execute({...edit,operation_id:op(3)},context,signal,check)).rejects.toThrow("head_conflict");
+ expect(await service.execute({...edit,operation_id:op(3)},context,signal,check)).toEqual({kind:"rejected",reason:"revision_conflict",applied:false});
  await expect(service.execute({...edit,operation_id:op(4)}, {...context,task_scope:{kind:"project",project_id:`project_${"a".repeat(26)}`}},signal,check)).rejects.toThrow("scope");
  const replacement=await service.execute({...edit,version:renamed.version,operation_id:op(5),text:"Replacement"},context,signal,check);expect(replacement).toMatchObject({kind:"saved",version:{revision:3}});
  const page=await service.execute({kind:"list",filter:{query:"Renamed",kind:"all",source:"all",page_size:20}},context,signal,check);expect(page).toMatchObject({kind:"page",total_count:1,items:[{name:"Renamed"}]});
@@ -40,14 +40,21 @@ it("publishes user text and immutable revisions without creating Agent sessions,
  expect((await new FileTaskSessionStore(t.root).list()).items).toEqual([]);
  const ownerId=materialSourceOwnerId(op(1));expect(await t.tasks.loadRun(ownerId)).toBeUndefined();
  const publication=await t.publications.findPublication(saved.version);const bytes=await readFile(join(t.scopeRoot,`onepix-output/${publication.publication_task_id}/media/${publication.publication_task_id}/material.txt`));expect(bytes.toString()).toBe(create.text);
+ const currentHead=(replacement as {kind:"saved";version:typeof saved.version}).version,selectHead=service.catalog.select.bind(service.catalog);service.catalog.select=async()=>{throw Error("simulated catalog CAS conflict");};
+ await expect(service.execute({kind:"edit",operation_id:op(99),version:currentHead,name:"Unindexed candidate",description:""},context,signal,check)).rejects.toThrow("catalog CAS conflict");service.catalog.select=selectHead;
+ const unindexed=(await store.operation(op(99)))!.intent!.version,unindexedTask=`task_${"w".repeat(26)}`;await t.references.addEdges([{id:"unindexed_consumer",from:{kind:"work",id:"candidate_work",scope:binding.scope,task_id:unindexedTask},to:unindexed,relation:"selected"}]);
+ await expect(t.references.beginDeletion(currentHead,"unindexed_delete",check,async()=>true)).rejects.toThrow("asset_referenced");await t.references.unregisterTask(unindexedTask);
  const current=(replacement as {kind:"saved";version:typeof saved.version}).version,deleteAction={kind:"delete" as const,operation_id:op(8),version:current};
  await t.references.addEdges([{id:"old_material_live",from:{kind:"work",id:"original_work",scope:binding.scope,task_id:t.fixture.request.target_task_id},to:saved.version,relation:"selected"}]);
  expect(await lifecycle.execute(deleteAction,context,signal,check)).toMatchObject({kind:"impact",deletable:false,blocking_task_count:1});expect(await t.reader.open(publication,signal)).toBeDefined();
  await t.references.unregisterTask(t.fixture.request.target_task_id);interrupt=true;await expect(lifecycle.execute(deleteAction,context,signal,check)).rejects.toThrow("interrupted");
  await expect(t.references.addEdges([{id:"late_material_reference",from:{kind:"work",id:"late_work",scope:binding.scope,task_id:`task_${"z".repeat(26)}`},to:saved.version,relation:"selected"}])).rejects.toThrow("deleted");
+ const restartedLifecycle=new NativeMaterialLifecycle(lifecycle.options),restartedService=new NativeManualMaterialService({...options,deletion:restartedLifecycle.execute,recoverPending:(scope,active,recheck)=>restartedLifecycle.recoverPending(scope,active,recheck)});
+ await restartedService.execute({kind:"list",filter:{query:"Renamed",kind:"all",source:"all",page_size:20}},context,signal,check);expect(await restartedService.execute({kind:"operation",operation_id:deleteAction.operation_id},context,signal,check)).toMatchObject({kind:"deleted",asset_id:current.asset_id});
  expect(await lifecycle.execute(deleteAction,context,signal,check)).toMatchObject({kind:"deleted",asset_id:current.asset_id});expect(await lifecycle.execute(deleteAction,context,signal,check)).toMatchObject({kind:"deleted"});
  await expect(readFile(join(t.scopeRoot,`onepix-output/${publication.publication_task_id}/media/${publication.publication_task_id}/material.txt`))).rejects.toThrow();
  expect((await service.execute({kind:"list",filter:{query:"Renamed",kind:"all",source:"all",page_size:20}},context,signal,check))).toMatchObject({total_count:0});
+ const {readOnlyAssetRecord}=await import("../../../../packages/persistence/src/asset-evidence-read.js");const retired=await readOnlyAssetRecord(t.root,"manual-materials-v1",op(1),raw=>raw as {id:string;action?:unknown},raw=>raw.id);expect(retired).not.toHaveProperty("action");expect(await service.execute({kind:"operation",operation_id:op(1)},context,signal,check)).toMatchObject({kind:"deleted",asset_id:current.asset_id});expect(await service.execute(create,context,signal,check)).toMatchObject({kind:"deleted",asset_id:current.asset_id});await expect(service.execute({...create,text:"Changed nonce payload"},context,signal,check)).rejects.toThrow("operation_conflict");
  expect((await t.reader.open(t.publication,signal)).asset.asset_id).toBe("cup");expect(new TextDecoder().decode(await t.artifacts.getVerified(record))).toBe("Imported source");
  }finally{await rm(t.root,{recursive:true,force:true});}
 },180_000);

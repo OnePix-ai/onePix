@@ -31,3 +31,12 @@ it("serializes deletion with an in-flight publication and rechecks a new consume
  await entered;let settled=false;const deletion=t.references.beginDeletion(t.publication.version,"delete_race",async()=>undefined).then(()=>{settled=true;return"deleted";},error=>{settled=true;return(error as Error).message;});await new Promise(r=>setTimeout(r,25));expect(settled).toBe(false);release();await active;expect(await deletion).toBe("asset_referenced");expect(await t.references.deletion(t.publication.version)).toBeUndefined();
  }finally{await rm(t.root,{recursive:true,force:true});}
 },60_000);
+it("keeps unresolved original publication intents as deletion blockers even before a receipt is committed",async()=>{
+ const t=await publishedAssetFixture();try{
+ const {NativeMaterialLifecycle}=await import("../../node-engine/src/internal/utility/assets/material-lifecycle.js"),{FileMaterialManagementStore}=await import("../src/material-management-store.js"),{assetFixtureHash}=await import("../../application/test/asset-adoption-fixture.js");
+ const signal=new AbortController().signal,catalog=new FileAssetCatalogStore(t.root);await catalog.select(t.publication,t.fixture.manifest,0,signal);const state=(await t.publications.load(t.publication.operation_id))!,request={schema_version:1 as const,operation_id:"unresolved_publication",source_task_id:t.publication.source_task_id,source_work:t.publication.source_work,manifest:t.fixture.manifest,target_scope:t.publication.version.scope,expected_catalog_revision:1};
+ await t.publications.createIntent({...state.intent,operation_id:request.operation_id,publication_task_id:`task_${"7".repeat(26)}`,expected_catalog_revision:1,request_digest:assetFixtureHash(request)});
+ const lifecycle=new NativeMaterialLifecycle({root:t.root,store:new FileMaterialManagementStore(t.root),packages:t.reader,workspaces:t.workspaces,rootBinding:async()=>t.publication.root_binding,cleanup:{prepare:async()=>{throw Error("must not clean pending publication");},remove:async()=>{throw Error("must not clean pending publication");}}});
+ expect(await lifecycle.impact({kind:"global"},t.publication.version.asset_id,signal)).toMatchObject({deletable:false,dependency_count:1});
+ }finally{await rm(t.root,{recursive:true,force:true});}
+},60_000);

@@ -1,3 +1,4 @@
+import {FileAssetPublicationStore} from "./asset-publication-store.js";
 import {taskSessionDeletionReceiptSchema} from "./task-session-deletion-receipt.js";
 import {taskSessionIdSchema,taskSessionSchema} from "@onepix/domain";
 import {readOnlyAssetRecord} from "./asset-evidence-read.js";
@@ -40,14 +41,17 @@ export class FileAssetReferenceStore implements AssetReferenceStore {
    // Graph rows retain provenance. The committed retirement is the authoritative activity fence.
   });
  }
+ async withDeletionProtection<T>(operation:()=>Promise<T>):Promise<T>{return withAgentRecordLease(this.root,"asset-publications-v1","asset-delete",()=>withAgentRecordLease(this.root,namespace,"references",operation));}
  async beginDeletion(version:AssetVersionRefV1,operationId:string,check:()=>Promise<void>,independent?:(edge:AssetReferenceEdgeV1)=>Promise<boolean>){
-  return withAgentRecordLease(this.root,"asset-publications-v1","asset-delete",()=>withAgentRecordLease(this.root,namespace,"references",async()=>{
+  return this.withDeletionProtection(async()=>{
    await check();const prior=await this.deletion(version);if(prior){if(prior.operation_id!==operationId||hash(prior.version)!==hash(version))throw Error("asset_deletion_conflict");return prior;}
-   const catalog=await new FileAssetCatalogStore(this.root).list(version.scope),versions=catalog.entries.filter(r=>r.version.asset_id===version.asset_id).map(r=>r.version);
+   const catalog=await new FileAssetCatalogStore(this.root).list(version.scope),originals=(await new FileAssetPublicationStore(this.root).listOriginals(version.scope)).filter(row=>row.intent.version.asset_id===version.asset_id);
+   if(originals.some(row=>!row.receipt))throw Error("asset_publication_pending");
+   const versions=[...new Map([...catalog.entries.filter(r=>r.version.asset_id===version.asset_id).map(r=>r.version),...originals.map(row=>row.intent.version)].map(ref=>[hash(ref),ref])).values()];
    if(!versions.some(row=>hash(row)===hash(version)))throw Error("asset_catalog_head_conflict");
    for(const ref of versions)for(const edge of await this.forVersion(ref))if(edge.relation!=="publication"&&!(edge.relation==="derived"&&independent&&await independent(edge)))throw Error("asset_referenced");
    const id=`deleted:${hash({scope:version.scope,asset_id:version.asset_id})}`,value=deletionSchema.parse({schema_version:1,id,version,operation_id:operationId});await writeAgentRecord(this.root,namespace,id,value,{check,assertActive:()=>undefined},{createOnly:true});return value;
-  }));
+  });
  }
  private async active(edges:readonly AssetReferenceEdgeV1[]){const rows=[];for(const edge of edges)if(edge.relation==="publication"||!edge.from.task_id||!await this.retired(edge.from.task_id))rows.push(edge);return rows;}
  private async graph(id: string) {

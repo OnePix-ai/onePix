@@ -25,10 +25,11 @@ export const materialActionSchema=z.discriminatedUnion("kind",[
  z.object({kind:z.literal("delete"),operation_id:materialOperationIdSchema,version:assetVersionRefSchema}).strict(),
 ]);
 export type MaterialActionV1=z.infer<typeof materialActionSchema>;
-export const materialPageSchema=z.object({kind:z.literal("page"),scope:resourceScopeSchema,catalog_revision:count,offset:count,items:z.array(materialRowSchema).max(100),total_count:count,next_cursor:materialCursorSchema.optional()}).strict();
-export const materialDeletionImpactSchema=z.object({kind:z.literal("impact"),asset_id:id,current_version:assetVersionRefSchema.nullable(),deletable:z.boolean(),blocking_task_count:count,restricted_count:count,dependency_count:count,tasks:z.array(z.object({task_id:id,task_session_id:id.optional(),display_title:materialNameSchema}).strict()).max(2048)}).strict();
+export const materialPageSchema=z.object({kind:z.literal("page"),scope:resourceScopeSchema,catalog_revision:count,offset:count,items:z.array(materialRowSchema).max(100),total_count:count,pending_delete_count:count.optional(),next_cursor:materialCursorSchema.optional()}).strict();
+export const materialDeletionImpactSchema=z.object({kind:z.literal("impact"),asset_id:id,current_version:assetVersionRefSchema.nullable(),deletable:z.boolean(),blocking_task_count:count,restricted_count:count,dependency_count:count,pending_publication_count:count,tasks:z.array(z.object({task_id:id,task_session_id:id.optional(),display_title:materialNameSchema}).strict()).max(2048)}).strict();
 export const materialValueSchema=z.discriminatedUnion("kind",[
  materialPageSchema,
+ z.object({kind:z.literal("rejected"),reason:z.enum(["revision_conflict","validation_failed","scope_denied"]),applied:z.literal(false)}).strict(),
  z.object({kind:z.literal("detail"),row:materialRowSchema,manifest:assetVersionManifestSchema,current_version:assetVersionRefSchema.nullable(),versions:z.array(assetVersionRefSchema).max(2048),text:materialTextSchema.nullable()}).strict(),
  z.object({kind:z.literal("saved"),operation_id:materialOperationIdSchema,version:assetVersionRefSchema}).strict(),
  z.object({kind:z.literal("pending"),operation_id:materialOperationIdSchema}).strict(),

@@ -7,7 +7,7 @@ import type {NativeAssetPackageReader} from "./package-reader.js";
 import type {ProjectOutputPublisher} from "../project-output-publisher.js";
 const same=(a:unknown,b:unknown)=>productionDigest(a)===productionDigest(b);
 const publicationId=(id:string)=>id.replace("material_operation_","material_publication_");
-interface Options {deletion?:MaterialManagementPort;root:string;store:FileMaterialManagementStore;artifacts:ArtifactStore;workspaces:Pick<TaskWorkspaceStore,"load"|"create">;clock:{now():Date};publisher:Pick<ProjectOutputPublisher,"complete">;intents:Pick<ProjectOutputIntentStore,"load">;packages:NativeAssetPackageReader;rootBinding(scope:ResourceScope):Promise<AssetPublicationV1["root_binding"]>;inspect(artifact:import("@onepix/domain").ArtifactRef,record:import("@onepix/domain").ArtifactRecord,signal:AbortSignal):Promise<AssetVersionEntryV1["metadata"]>;}
+interface Options {recoverPending?:(scope:ResourceScope,signal:AbortSignal,check:()=>Promise<void>)=>Promise<number>;deletion?:MaterialManagementPort;root:string;store:FileMaterialManagementStore;artifacts:ArtifactStore;workspaces:Pick<TaskWorkspaceStore,"load"|"create">;clock:{now():Date};publisher:Pick<ProjectOutputPublisher,"complete">;intents:Pick<ProjectOutputIntentStore,"load">;packages:NativeAssetPackageReader;rootBinding(scope:ResourceScope):Promise<AssetPublicationV1["root_binding"]>;inspect(artifact:import("@onepix/domain").ArtifactRef,record:import("@onepix/domain").ArtifactRecord,signal:AbortSignal):Promise<AssetVersionEntryV1["metadata"]>;}
 /** Explicit user admissions; publication storage owners are not Agent tasks or sessions. */
 export class NativeManualMaterialService {
  readonly publications:FileAssetPublicationStore;readonly catalog:FileAssetCatalogStore;readonly references:FileAssetReferenceStore;
@@ -63,19 +63,21 @@ export class NativeManualMaterialService {
  readonly execute:MaterialManagementPort=async(raw,context,signal,check)=>{
   const action=materialActionSchema.parse(raw),scope=context.task_scope;signal.throwIfAborted();await check();
   if("version"in action&&!sameResourceScope(action.version.scope,scope))throw Error("material_scope_denied");
-  if(action.kind==="operation"){const row=await this.options.store.operation(action.operation_id);if(row&&!sameResourceScope(row.scope,scope))throw Error("material_scope_denied");return row?.result??{kind:row?"pending":"missing",operation_id:action.operation_id};}
+  if(action.kind==="operation"){const row=await this.options.store.status(action.operation_id);if(row&&!sameResourceScope(row.scope,scope))throw Error("material_scope_denied");return row?.result??{kind:row?"pending":"missing",operation_id:action.operation_id};}
   if(action.kind==="delete_impact"||action.kind==="delete"){if(!this.options.deletion)throw Error("material_deletion_unavailable");return this.options.deletion(action,context,signal,check);}
+  const pendingDeletes=action.kind==="list"?await this.options.recoverPending?.(scope,signal,check)??0:0;
   const catalog=await this.catalog.list(scope);
-  if(action.kind==="list"){const rows=[];for(const row of catalog.entries)if(row.selected&&!await this.references.deletion(row.version)&&!(await this.references.lifecycle(row.version)).archived)rows.push(await this.row(row.version));await check();return selectMaterialPage(scope,catalog.revision,rows,action.filter);}
+  if(action.kind==="list"){const rows=[];for(const row of catalog.entries)if(row.selected&&!await this.references.deletion(row.version)&&!(await this.references.lifecycle(row.version)).archived)rows.push(await this.row(row.version));await check();const page=await selectMaterialPage(scope,catalog.revision,rows,action.filter);return pendingDeletes?{...page,pending_delete_count:pendingDeletes}:page;}
   if(action.kind==="read"){
    const publication=await this.publications.findPublication(action.version),manifest=await this.options.packages.open(publication,signal);let text:string|null=null;
    const entry=manifest.content.kind==="media"?manifest.entries.find(e=>manifest.content.kind==="media"&&e.id===manifest.content.entry_id):undefined;
    if(entry?.media_type==="text/plain"&&entry.byte_count<=262144)text=new TextDecoder("utf-8",{fatal:true}).decode(await this.options.packages.readEntry(publication,entry,signal));await check();
    return materialValueSchema.parse({kind:"detail",row:await this.row(action.version),manifest,text,versions:catalog.entries.filter(r=>r.version.asset_id===action.version.asset_id).map(r=>r.version),current_version:catalog.entries.find(r=>r.selected&&r.version.asset_id===action.version.asset_id)?.version??null});
   }
+  const completed=await this.options.store.resultFor(action,scope);if(completed)return completed;
   const previous=await this.options.store.operation(action.operation_id);
   if(previous&&(!same(previous.action,action)||!same(previous.scope,scope)))throw Error("material_operation_conflict");if(previous?.result)return previous.result;
-  if(!previous&&action.kind==="edit"&&!catalog.entries.some(r=>r.selected&&same(r.version,action.version)))throw Error("material_catalog_head_conflict");
+  if(!previous&&action.kind==="edit"&&!catalog.entries.some(r=>r.selected&&same(r.version,action.version)))return{kind:"rejected",reason:"revision_conflict",applied:false};
   const original=await this.options.store.reserve({id:action.operation_id,scope,root_binding:await this.options.rootBinding(scope),action,user_operation_id:context.operation_id,created_at:context.timestamp},check),compiled=await this.compiled(original,signal);
   const request={schema_version:1 as const,operation_id:publicationId(original.id),source_task_id:materialSourceOwnerId(original.id),source_work:{id:original.id,revision:0,digest:original.request_digest},manifest:compiled.manifest,target_scope:scope,expected_catalog_revision:original.intent?.expected_catalog_revision??catalog.revision};
   const intent=assetPublicationIntentSchema.parse({schema_version:1,operation_id:request.operation_id,source_task_id:request.source_task_id,source_work:request.source_work,manifest:request.manifest,expected_catalog_revision:request.expected_catalog_revision,version:{...compiled.manifest.asset,digest:productionDigest(compiled.manifest)},publication_task_id:`task_${productionDigest(["manual-publication",original.id]).slice(0,26)}`,root_binding:original.root_binding,request_digest:productionDigest(request),payload_digest:nativeAssetPayloadDigest(compiled.manifest),source_authorization_digest:original.request_digest,target_admission_digest:productionDigest(original.root_binding)});

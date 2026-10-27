@@ -30,7 +30,7 @@ export class FileAssetPublicationStore implements AssetPublicationStore {
   const record=commandEvidenceSchema.parse({schema_version:1,id:`command_${id}`,value});
   await withAgentRecordLease(this.root,evidenceNamespace,record.id,async()=>{const prior=await this.commandEvidence(id);if(prior!==undefined){if(hash(prior)!==hash(record.value))throw Error("asset_command_identity_conflict");return;}await writeAgentRecord(this.root,evidenceNamespace,record.id,record,{check:admit,assertActive:()=>undefined},{createOnly:true});});
  }
- async listRetained(scope:AssetPublicationV1["version"]["scope"]) {
+ async listOriginals(scope:AssetPublicationV1["version"]["scope"]) {
   const records=await listAgentRecords(this.root,namespace,(raw)=>{
    const id=z.object({id:z.string()}).passthrough().parse(raw).id;
    if(id.startsWith("catalog:")){z.object({schema_version:z.literal(1),id:z.string(),revision:z.number().int().safe().nonnegative(),entries:z.array(assetCatalogEntrySchema).max(2048)}).strict().parse(raw);return{id};}
@@ -40,10 +40,11 @@ export class FileAssetPublicationStore implements AssetPublicationStore {
   },record=>record.id,undefined,undefined,8192);
   if(records.length>8192)throw Error("asset_catalog_capacity");
   const result=[];
-  for(const record of records){if(!("state"in record)||!record.state||!record.state.receipt||canonicalAgentJson(record.state.receipt.version.scope)!==canonicalAgentJson(scope))continue;
-   const state=await this.load(record.id);if(state?.receipt)result.push({publication:state.receipt,manifest:state.intent.manifest});
+  for(const record of records){if(!("state"in record)||!record.state||canonicalAgentJson(record.state.intent.version.scope)!==canonicalAgentJson(scope))continue;
+   const state=await this.load(record.id);if(state)result.push(state);
   }return result;
  }
+ async listRetained(scope:AssetPublicationV1["version"]["scope"]){return(await this.listOriginals(scope)).flatMap(state=>state.receipt?[{publication:state.receipt,manifest:state.intent.manifest}]:[]);}
  async withPublication<T>(request:import("@onepix/application").AssetPublishRequestV1,operation:()=>Promise<T>):Promise<T>{return withAgentRecordLease(this.root,namespace,request.operation_id,operation);}
  async findPublication(version: AssetPublicationV1["version"]): Promise<AssetPublicationV1> {
   await new FileAssetReferenceStore(this.root).assertAvailable(version);
