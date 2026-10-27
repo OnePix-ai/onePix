@@ -1546,6 +1546,32 @@ mod implementation {
         }
     }
 
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct OwnedFile {path:String,identity:String,sha256:String,byte_count:u64}
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct RemoveOwnedFiles {schema_version:u32,#[serde(rename="type")]kind:String,root_identity:String,lease_id:String,operation_id:String,files:Vec<OwnedFile>}
+    fn remove_owned_files(lease:&Path,path:&Path,raw:Value)->Result<Value,E>{
+        let request:RemoveOwnedFiles=serde_json::from_value(raw).map_err(|_|E::InvalidEntry)?;
+        if request.schema_version!=2||request.kind!="remove_owned_files"||!hex(&request.operation_id)||request.files.is_empty()||request.files.len()>128{return Err(E::InvalidEntry)}
+        let root=Root::open(lease,path,&request.lease_id,&request.root_identity)?;
+        let mut targets=Vec::new();let mut total=0u64;let mut paths=std::collections::BTreeSet::new();
+        for entry in &request.files{
+            let parts=entry.path.split('/').collect::<Vec<_>>();let task=if parts.first()==Some(&"onepix-output"){if parts.len()<5||parts[2]!="media"||parts[1]!=parts[3]{return Err(E::InvalidEntry)}parts[1]}else{if parts.len()<2{return Err(E::InvalidEntry)}parts[0]};
+            if !valid_path(&entry.path)||!task.starts_with("task_")||task.len()!=31||!task[5..].bytes().all(|c|c.is_ascii_lowercase()||c.is_ascii_digit())||!hex(&entry.sha256)||entry.byte_count>MAX_BYTES||!paths.insert(entry.path.clone()){return Err(E::InvalidEntry)}
+            total=total.checked_add(entry.byte_count).ok_or(E::InvalidEntry)?;if total>2*MAX_BYTES{return Err(E::InvalidEntry)}
+            let endpoint=match Endpoint::open(&root.file,&entry.path){Ok(value)=>value,Err(E::NotFound)=>continue,Err(e)=>return Err(e)};
+            let held=match Held::mutation(&endpoint.parent,endpoint.name.to_str().map_err(|_|E::InvalidEntry)?,false){Ok(value)=>value,Err(E::NotFound)=>continue,Err(e)=>return Err(e)};
+            if platform::opaque(held.id)!=entry.identity||digest_file(&held.file,entry.byte_count)?!=(entry.sha256.clone(),entry.byte_count){return Err(E::IdentityChanged)}
+            root.check()?;endpoint.check()?;held.check()?;targets.push((endpoint,held));
+        }
+        // Every present target was proved before the first unlink. Interrupted cleanup is
+        // resumed only from the host's immutable deletion plan and original file identities.
+        for(endpoint,held)in &targets{root.check()?;endpoint.check()?;held.check()?;platform::unlink_open_record(&held.file,&held.parent,&held.name,false)?;platform::sync_dir(&held.parent)?;}
+        root.check()?;Ok(json!({"schema_version":2,"type":"owned_files_removed","operation_id":request.operation_id,"count":request.files.len()}))
+    }
+
     struct OriginalReconcile { root: Root, private: Held, operations: Held, slot: Held, request: Request, setup_guard:Option<workspace_history::directory_setup::HeldSetup>,setup_budget:usize }
     pub struct Workspace {
         lease: PathBuf,
@@ -1577,6 +1603,7 @@ mod implementation {
                 return json!({"schema_version":2,"type":"error","code":"protocol"});
             }
             let response = match kind.as_str() {
+                "remove_owned_files"=>{if self.prepared.is_some()||self.reconciling.is_some(){Err(E::InvalidEntry)}else{remove_owned_files(&self.lease,&self.path,frame)}},
                 "prepare" => self.prepare(frame),
                 "commit" | "complete_reconcile" | "chunk" | "end_content" | "keepalive" => self.bound(frame),
                 "lookup" | "digest" | "reconcile" => self.read(frame),
@@ -1586,7 +1613,7 @@ mod implementation {
             };
             match response {
                 Ok(v) => {
-                    self.terminal = v["type"] == "result" || v["type"] == "digest" || v["type"] == "historical-transition-proof" || v["type"]=="historical-directory-setup-proof";
+                    self.terminal = v["type"]=="owned_files_removed" || v["type"] == "result" || v["type"] == "digest" || v["type"] == "historical-transition-proof" || v["type"]=="historical-directory-setup-proof";
                     v
                 }
                 Err(_) => {

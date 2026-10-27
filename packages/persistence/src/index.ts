@@ -182,3 +182,5 @@ export {FileCreationAllowanceStore} from "./creation-allowance-store.js";
 export {FileSeriesRunStore} from "./series-run-store.js";
 
 export { FileResourceManagementStore, type ResourceManagementAdmission } from "./resource-management-store.js";
+
+export {materialDeletionPlanSchema,type MaterialDeletionPlanV1} from "./material-deletion-plan.js";

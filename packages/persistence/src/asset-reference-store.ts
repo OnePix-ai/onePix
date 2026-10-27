@@ -1,7 +1,10 @@
+import {taskSessionDeletionReceiptSchema} from "./task-session-deletion-receipt.js";
+import {taskSessionIdSchema,taskSessionSchema} from "@onepix/domain";
 import {readOnlyAssetRecord} from "./asset-evidence-read.js";
 import { createHash } from "node:crypto";
 import { z } from "zod";
 import { assetReferenceEdgeSchema, assetReferenceGraphSchema, assetVersionRefSchema, taskIdSchema, type AssetReferenceEdgeV1, type AssetVersionRefV1 } from "@onepix/domain";
+import {FileAssetCatalogStore} from "./asset-catalog-store.js";
 import type { AssetReferenceStore } from "@onepix/application";
 import { canonicalAgentJson, withAgentRecordLease, writeAgentRecord } from "./agent-record-file.js";
 const namespace = "asset-references-v1";
@@ -11,15 +14,49 @@ const lifecycleStateSchema=z.object({revision:z.number().int().safe().nonnegativ
 const lifecycleReceiptSchema=z.object({before:lifecycleStateSchema,after:lifecycleStateSchema}).strict();
 const lifecycleOperationSchema=z.object({operation_id:z.string().min(1).max(128),request_digest:z.string().regex(/^[a-f0-9]{64}$/u),receipt:lifecycleReceiptSchema}).strict();
 const lifecycleSchema = z.object({ schema_version: z.literal(1), id: z.string().min(1).max(128), version: assetVersionRefSchema, revision: z.number().int().safe().nonnegative(), archived: z.boolean(), operations:z.array(lifecycleOperationSchema).max(1024).optional() }).strict();
+const deletionSchema=z.object({schema_version:z.literal(1),id:z.string(),version:assetVersionRefSchema,operation_id:z.string().min(1).max(128)}).strict();
+const sessionRetirementSchema=z.object({id:z.string(),task_id:taskIdSchema,sessions:z.array(z.object({task_session_id:taskSessionIdSchema,revision:z.number().int().safe().nonnegative()}).strict()).max(16)}).strict();
+const retiredSchema=z.object({id:z.string(),task_id:taskIdSchema,retired:z.literal(true)}).strict();
 export class FileAssetReferenceStore implements AssetReferenceStore {
  readonly root:string;
  constructor(root:string){this.root=root;}
+ async deletion(version:AssetVersionRefV1){const id=`deleted:${hash({scope:version.scope,asset_id:version.asset_id})}`;return readOnlyAssetRecord(this.root,namespace,id,v=>deletionSchema.parse(v),v=>v.id);}
+ async isDeleted(version:AssetVersionRefV1){return !!await this.deletion(version);}
+ async assertAvailable(version:AssetVersionRefV1){if(await this.deletion(version))throw Error("asset_deleted");}
+ private async retired(taskId:string){
+  const task=taskIdSchema.parse(taskId),id=`retired:${task}`;if(await readOnlyAssetRecord(this.root,namespace,id,v=>retiredSchema.parse(v),v=>v.id))return true;
+  const pendingId=`session-retirement:${task}`,pending=await readOnlyAssetRecord(this.root,namespace,pendingId,v=>sessionRetirementSchema.parse(v),v=>v.id);
+  for(const original of pending?.sessions??[]){const record=await readOnlyAssetRecord(this.root,"task-sessions",original.task_session_id,value=>{const result=taskSessionDeletionReceiptSchema.safeParse(value);if(result.success)return result.data;taskSessionSchema.parse(value);return undefined;},value=>value?.task_session_id??original.task_session_id);if(record?.revision===original.revision&&record.task_ids.includes(task))return true;}return false;
+ }
+ async withSessionRetirement<T>(sessionId:string,revision:number,taskIds:readonly string[],operation:()=>Promise<T>):Promise<T>{
+  taskSessionIdSchema.parse(sessionId);return withAgentRecordLease(this.root,namespace,"session-retirement",async()=>{
+   for(const raw of new Set(taskIds)){const task=taskIdSchema.parse(raw),id=`session-retirement:${task}`,before=await readOnlyAssetRecord(this.root,namespace,id,v=>sessionRetirementSchema.parse(v),v=>v.id),sessions=(before?.sessions??[]).filter(r=>r.task_session_id!==sessionId);sessions.push({task_session_id:sessionId,revision});await writeAgentRecord(this.root,namespace,id,sessionRetirementSchema.parse({id,task_id:task,sessions}));}
+   return operation();
+  });
+ }
+ async unregisterTask(taskId:string){
+  const task=taskIdSchema.parse(taskId);await withAgentRecordLease(this.root,namespace,"references",async()=>{
+   const id=`retired:${task}`;if(!await this.retired(task))await writeAgentRecord(this.root,namespace,id,{id,task_id:task,retired:true});
+   // Graph rows retain provenance. The committed retirement is the authoritative activity fence.
+  });
+ }
+ async beginDeletion(version:AssetVersionRefV1,operationId:string,check:()=>Promise<void>,independent?:(edge:AssetReferenceEdgeV1)=>Promise<boolean>){
+  return withAgentRecordLease(this.root,"asset-publications-v1","asset-delete",()=>withAgentRecordLease(this.root,namespace,"references",async()=>{
+   await check();const prior=await this.deletion(version);if(prior){if(prior.operation_id!==operationId||hash(prior.version)!==hash(version))throw Error("asset_deletion_conflict");return prior;}
+   const catalog=await new FileAssetCatalogStore(this.root).list(version.scope),versions=catalog.entries.filter(r=>r.version.asset_id===version.asset_id).map(r=>r.version);
+   if(!versions.some(row=>hash(row)===hash(version)))throw Error("asset_catalog_head_conflict");
+   for(const ref of versions)for(const edge of await this.forVersion(ref))if(edge.relation!=="publication"&&!(edge.relation==="derived"&&independent&&await independent(edge)))throw Error("asset_referenced");
+   const id=`deleted:${hash({scope:version.scope,asset_id:version.asset_id})}`,value=deletionSchema.parse({schema_version:1,id,version,operation_id:operationId});await writeAgentRecord(this.root,namespace,id,value,{check,assertActive:()=>undefined},{createOnly:true});return value;
+  }));
+ }
+ private async active(edges:readonly AssetReferenceEdgeV1[]){const rows=[];for(const edge of edges)if(edge.relation==="publication"||!edge.from.task_id||!await this.retired(edge.from.task_id))rows.push(edge);return rows;}
  private async graph(id: string) {
   return (await readOnlyAssetRecord(this.root, namespace, id, value => graphSchema.parse(value), value => value.id))?.graph ?? assetReferenceGraphSchema.parse({ schema_version: 1, revision: 0, edges: [] });
  }
  async addEdges(raw: readonly AssetReferenceEdgeV1[]): Promise<void> {
   const edges = z.array(assetReferenceEdgeSchema).max(512).parse(raw);
   await withAgentRecordLease(this.root, namespace, "references", async () => {
+   for(const edge of edges){await this.assertAvailable(edge.to);if(edge.relation!=="publication"&&edge.from.task_id&&await this.retired(edge.from.task_id))throw Error("asset_reference_task_deleted");}
    const groups = new Map<string, AssetReferenceEdgeV1[]>();
    for (const edge of edges) for (const key of [`version:${hash(edge.to)}`, ...(edge.from.task_id ? [`task:${edge.from.task_id}`] : [])]) groups.set(key, [...groups.get(key) ?? [], edge]);
    for (const [id, additions] of groups) {
@@ -33,8 +70,8 @@ export class FileAssetReferenceStore implements AssetReferenceStore {
    }
   });
  }
- async forTask(taskId: string) { return (await this.graph(`task:${taskIdSchema.parse(taskId)}`)).edges; }
- async forVersion(version: AssetVersionRefV1) { return (await this.graph(`version:${hash(assetVersionRefSchema.parse(version))}`)).edges; }
+ async forTask(taskId: string) { return this.active((await this.graph(`task:${taskIdSchema.parse(taskId)}`)).edges); }
+ async forVersion(version: AssetVersionRefV1) { return this.active((await this.graph(`version:${hash(assetVersionRefSchema.parse(version))}`)).edges); }
  async lifecycle(version: AssetVersionRefV1) {
   const ref = assetVersionRefSchema.parse(version), id = `lifecycle:${hash(ref)}`;
   return await readOnlyAssetRecord(this.root, namespace, id, value => lifecycleSchema.parse(value), value => value.id) ?? { revision: 0, archived: false };

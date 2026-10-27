@@ -14,7 +14,8 @@ const digestSchema = z.object({ schema_version: z.literal(2), type: z.literal("d
 const errorSchema = z.object({ schema_version: z.literal(2), type: z.literal("error"), code: z.string().min(1).max(64) }).strict();
 const historySchema=z.object({schema_version:z.literal(1),type:z.literal("historical-transition-proof"),root_identity:z.string().min(1).max(256),lease_id:z.string().min(1).max(255),proofs:z.array(nativeWorkspaceHistoryProofSchema.extend({receipt:resultSchema.omit({history_witness:true,setup_witness:true}).extend({status:z.literal("committed")})})).min(1).max(32)}).strict();
 const setupSchema=z.object({schema_version:z.literal(1),type:z.literal("historical-directory-setup-proof"),root_identity:z.string().min(1).max(256),lease_id:z.string().min(1).max(255),proof:nativeWorkspaceSetupProofSchema.extend({receipt:resultSchema.omit({history_witness:true,setup_witness:true}).extend({status:z.literal("committed"),sha256:z.null(),byte_count:z.literal(0)})})}).strict();
-const frameSchema = z.union([acknowledgment, resultSchema, digestSchema, errorSchema,historySchema,setupSchema]);
+const removedFilesSchema=z.object({schema_version:z.literal(2),type:z.literal("owned_files_removed"),operation_id:z.string().regex(/^[a-f0-9]{64}$/u),count:z.number().int().min(1).max(128)}).strict();
+const frameSchema = z.union([removedFilesSchema,acknowledgment, resultSchema, digestSchema, errorSchema,historySchema,setupSchema]);
 type Frame = z.infer<typeof frameSchema>;
 
 export class NativeWorkspaceClient implements NativeWorkspacePort {
@@ -29,6 +30,11 @@ export class NativeWorkspaceClient implements NativeWorkspacePort {
       options: { detached: false, env: { LANG: "C.UTF-8", LC_ALL: "C.UTF-8" }, shell: false, stdio: ["pipe", "pipe", "pipe"], windowsHide: true },
     });
     return new WorkspaceSession(child, signal);
+  }
+  /** Trusted material cleanup only; this is not an Agent workspace command. */
+  async removeOwnedFiles(input:{project_root:string;root_identity:string;lease_id:string;operation_id:string;files:readonly {path:string;identity:string;sha256:string;byte_count:number}[]},signal:AbortSignal):Promise<void>{
+    if(input.files.length<1||input.files.length>128)throw Error("material_removal_input_invalid");
+    const session=await this.#session(input,signal);try{const {project_root:_root,...wire}=input;session.committing=true;session.send({schema_version:2,type:"remove_owned_files",...wire});const frame=await session.next();if(frame.type!=="owned_files_removed"||frame.operation_id!==input.operation_id||frame.count!==input.files.length)throw Error("material_removal_outcome_unknown");}finally{await session.close();}
   }
   async mutate(input: NativeWorkspaceMutation, admit: () => Promise<void>, signal: AbortSignal): Promise<NativeWorkspaceCompletion> {
     const session = await this.#session(input, signal);
@@ -136,7 +142,7 @@ export class NativeWorkspaceClient implements NativeWorkspacePort {
     } finally { await session.close(); }
   }
   #checkBinding(frame: Frame, input: NativeWorkspaceBinding) {
-    if (!("operation_id" in frame) || frame.operation_id !== input.operation_id || frame.binding_sha256 !== input.binding_sha256) throw Error("workspace_native_protocol_invalid");
+    if (!("operation_id" in frame) || frame.operation_id !== input.operation_id || !("binding_sha256" in frame) || frame.binding_sha256 !== input.binding_sha256) throw Error("workspace_native_protocol_invalid");
   }
 }
 function stripResult(frame:z.infer<typeof resultSchema>):NativeWorkspaceObservation{

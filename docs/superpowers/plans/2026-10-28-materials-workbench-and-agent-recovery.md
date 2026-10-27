@@ -85,11 +85,11 @@
 
 **Interfaces:** Produce `deletionImpact(asset identity)` across all versions and a durable deletion operation with final transactional reference check. Task history commit unregisters active task edges only after success; publication provenance remains distinct. New reference registration checks original delete state under shared protection.
 
-- [ ] Add failing tests for old-version/live/failed-task references, deleting all consumers, failed history deletion retaining protection, adoption/delete races, shared byte preservation and restarted same-delete completion.
-- [ ] Run `pnpm exec vitest run packages/persistence/test/asset-retention.test.ts` plus the new material deletion tests. Expected: new cases fail.
-- [ ] Implement activity/provenance separation, cross-version impact, restricted-reference redaction, delete intent/receipt and exclusive closure removal. Preserve external originals and independent task/derived asset bytes.
-- [ ] Run reference/deletion/history direct regressions and types. Expected: all pass.
-- [ ] Commit deletion lifecycle and record evidence.
+- [x] Add failing tests for old-version/live/failed-task references, deleting all consumers, failed history deletion retaining protection, adoption/delete races, shared byte preservation and restarted same-delete completion.
+- [x] Run `pnpm exec vitest run packages/persistence/test/asset-retention.test.ts` plus the new material deletion tests. Expected: new cases fail.
+- [x] Implement activity/provenance separation, cross-version impact, restricted-reference redaction, delete intent/receipt and exclusive closure removal. Preserve external originals and independent task/derived asset bytes.
+- [x] Run reference/deletion/history direct regressions and types. Expected: all pass.
+- [x] Commit deletion lifecycle and record evidence.
 
 ### Task 6: Asset-only compact table and right-pane editor
 

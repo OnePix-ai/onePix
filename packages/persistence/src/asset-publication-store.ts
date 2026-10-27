@@ -44,7 +44,9 @@ export class FileAssetPublicationStore implements AssetPublicationStore {
    const state=await this.load(record.id);if(state?.receipt)result.push({publication:state.receipt,manifest:state.intent.manifest});
   }return result;
  }
+ async withPublication<T>(request:import("@onepix/application").AssetPublishRequestV1,operation:()=>Promise<T>):Promise<T>{return withAgentRecordLease(this.root,namespace,request.operation_id,operation);}
  async findPublication(version: AssetPublicationV1["version"]): Promise<AssetPublicationV1> {
+  await new FileAssetReferenceStore(this.root).assertAvailable(version);
   const edges = await new FileAssetReferenceStore(this.root).forVersion(version);
   const origin = edges.find(edge => edge.relation === "publication");
   const publication = origin ? (await this.load(origin.from.id))?.receipt : undefined;
@@ -86,6 +88,7 @@ export class FileAssetPublicationStore implements AssetPublicationStore {
  async createIntent(raw: AssetPublicationIntentV1) {
   const intent = assetPublicationIntentSchema.parse(raw); assertIntent(intent);
   return withAgentRecordLease(this.root, namespace, intent.operation_id, async () => {
+   await new FileAssetReferenceStore(this.root).assertAvailable(intent.version);
    const prior = await this.load(intent.operation_id);
    if (prior && canonicalAgentJson(prior.intent) !== canonicalAgentJson(intent)) throw Error("asset_publication_identity_conflict");
    const index = taskIndexSchema.parse({ schema_version: 1, id: taskIndexId(intent.publication_task_id), task_id: intent.publication_task_id, operation_id: intent.operation_id });

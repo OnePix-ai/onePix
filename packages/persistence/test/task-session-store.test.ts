@@ -148,3 +148,13 @@ describe("FileTaskSessionStore", () => {
     );
   });
 });
+
+it("commits session deletion as a minimal durable receipt that retires old asset references across restart",async()=>{
+ const {FileAssetReferenceStore}=await import("../src/asset-reference-store.js"),{assetAdoptionFixture}=await import("../../application/test/asset-adoption-fixture.js");
+ const references=new FileAssetReferenceStore(root),fixture=assetAdoptionFixture(),task=fixture.request.target_task_id,initial={...session("z","Asset consumer","2026-10-28T00:00:00Z"),run_task_ids:[task]},store=new FileTaskSessionStore(root);
+ await store.save(initial,null);await references.addEdges([{id:"session_asset",from:{kind:"work",id:"work",scope:{kind:"global"},task_id:task},to:fixture.publication.version,relation:"selected"}]);
+ expect(await store.remove(initial.task_session_id,1)).toBe(false);expect((await references.forVersion(fixture.publication.version)).length).toBe(1);
+ expect(await store.remove(initial.task_session_id,0)).toBe(true);expect(await new FileTaskSessionStore(root).get(initial.task_session_id)).toBeUndefined();expect((await new FileTaskSessionStore(root).list()).items).toEqual([]);
+ expect(await new FileAssetReferenceStore(root).forVersion(fixture.publication.version)).toEqual([]);await expect(references.addEdges([{id:"late_session_ref",from:{kind:"work",id:"work",scope:{kind:"global"},task_id:task},to:fixture.publication.version,relation:"selected"}])).rejects.toThrow("task_deleted");
+ expect(await new FileTaskSessionStore(root).save(initial,null)).toBe(false);
+});

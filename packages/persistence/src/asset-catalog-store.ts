@@ -1,3 +1,4 @@
+import {FileAssetReferenceStore} from "./asset-reference-store.js";
 import {createHash} from "node:crypto";
 import {z} from "zod";
 import {assetPublicationSchema,assetVersionManifestSchema,sameResourceScope,type AssetVersionRefV1,type AssetPublicationV1,type AssetVersionManifestV1,type ResourceScope} from "@onepix/domain";
@@ -11,6 +12,9 @@ export class FileAssetCatalogStore implements AssetCatalogStore {
  readonly root:string;
  constructor(root:string){this.root=root;}
  async list(scope:ResourceScope){const id=`catalog:${hash(scope)}`,state=await readOnlyAssetRecord(this.root,namespace,id,v=>stateSchema.parse(v),v=>v.id);if(state?.entries.some(entry=>!sameResourceScope(entry.version.scope,scope)))throw Error("asset_catalog_scope_corrupt");return state??{revision:0,entries:[]};}
+ async removeAsset(version:AssetVersionRefV1,signal:AbortSignal){
+  const id=`catalog:${hash(version.scope)}`;await withAgentRecordLease(this.root,namespace,id,async()=>{signal.throwIfAborted();if(!await new FileAssetReferenceStore(this.root).deletion(version))throw Error("asset_deletion_fence_required");const before=await this.list(version.scope),entries=before.entries.filter(r=>r.version.asset_id!==version.asset_id);if(entries.length!==before.entries.length)await writeAgentRecord(this.root,namespace,id,stateSchema.parse({schema_version:1,id,revision:before.revision+1,entries}));});
+ }
  async rebuild(scope:ResourceScope,rows:readonly {publication:AssetPublicationV1;manifest:AssetVersionManifestV1}[],signal:AbortSignal){
   const id=`catalog:${hash(scope)}`;
   await withAgentRecordLease(this.root,namespace,id,async()=>{
@@ -18,6 +22,7 @@ export class FileAssetCatalogStore implements AssetCatalogStore {
    for(const {publication:raw,manifest:rawManifest}of rows){
     signal.throwIfAborted();const publication=assetPublicationSchema.parse(raw),manifest=assetVersionManifestSchema.parse(rawManifest);
     if(!sameResourceScope(scope,publication.version.scope)||hash(manifest)!==publication.version.digest)throw Error("asset_catalog_manifest_mismatch");
+    if(await new FileAssetReferenceStore(this.root).deletion(publication.version))continue;
     if(entries.some(entry=>hash(entry.version)===hash(publication.version)))continue;
     entries.push(assetCatalogEntrySchema.parse({version:publication.version,name:manifest.name,kind:manifest.content.kind,view_ids:manifest.content.kind==="subject"?manifest.content.view_entry_ids:[],publication_operation_id:publication.operation_id,media:manifest.entries.map(entry=>({kind:entry.metadata.kind,media_type:entry.media_type,byte_count:entry.byte_count})),selected:false}));
    }
@@ -29,7 +34,7 @@ export class FileAssetCatalogStore implements AssetCatalogStore {
   if(hash(manifest)!==publication.version.digest||!sameResourceScope(manifest.asset.scope,publication.version.scope)||manifest.asset.asset_id!==publication.version.asset_id||manifest.asset.revision!==publication.version.revision)throw Error("asset_catalog_manifest_mismatch");
   const id=`catalog:${hash(publication.version.scope)}`;
   await withAgentRecordLease(this.root,namespace,id,async()=>{
-   signal.throwIfAborted();const before=await this.list(publication.version.scope);
+   signal.throwIfAborted();await new FileAssetReferenceStore(this.root).assertAvailable(publication.version);const before=await this.list(publication.version.scope);
    if(before.entries.some(entry=>hash(entry.version)===hash(publication.version)&&entry.selected))return;
    if(expectedHead&&!before.entries.some(entry=>entry.selected&&hash(entry.version)===hash(expectedHead)))throw Error("asset_catalog_head_conflict");
    if(before.revision!==expectedRevision)throw Error("asset_catalog_revision_conflict");

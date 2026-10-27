@@ -7,7 +7,7 @@ import type {NativeAssetPackageReader} from "./package-reader.js";
 import type {ProjectOutputPublisher} from "../project-output-publisher.js";
 const same=(a:unknown,b:unknown)=>productionDigest(a)===productionDigest(b);
 const publicationId=(id:string)=>id.replace("material_operation_","material_publication_");
-interface Options {root:string;store:FileMaterialManagementStore;artifacts:ArtifactStore;workspaces:Pick<TaskWorkspaceStore,"load"|"create">;clock:{now():Date};publisher:Pick<ProjectOutputPublisher,"complete">;intents:Pick<ProjectOutputIntentStore,"load">;packages:NativeAssetPackageReader;rootBinding(scope:ResourceScope):Promise<AssetPublicationV1["root_binding"]>;inspect(artifact:import("@onepix/domain").ArtifactRef,record:import("@onepix/domain").ArtifactRecord,signal:AbortSignal):Promise<AssetVersionEntryV1["metadata"]>;}
+interface Options {deletion?:MaterialManagementPort;root:string;store:FileMaterialManagementStore;artifacts:ArtifactStore;workspaces:Pick<TaskWorkspaceStore,"load"|"create">;clock:{now():Date};publisher:Pick<ProjectOutputPublisher,"complete">;intents:Pick<ProjectOutputIntentStore,"load">;packages:NativeAssetPackageReader;rootBinding(scope:ResourceScope):Promise<AssetPublicationV1["root_binding"]>;inspect(artifact:import("@onepix/domain").ArtifactRef,record:import("@onepix/domain").ArtifactRecord,signal:AbortSignal):Promise<AssetVersionEntryV1["metadata"]>;}
 /** Explicit user admissions; publication storage owners are not Agent tasks or sessions. */
 export class NativeManualMaterialService {
  readonly publications:FileAssetPublicationStore;readonly catalog:FileAssetCatalogStore;readonly references:FileAssetReferenceStore;
@@ -20,8 +20,17 @@ export class NativeManualMaterialService {
   const publication=await this.publications.findPublication(version),state=await this.publications.load(publication.operation_id);if(!state)throw Error("material_publication_missing");const manifest=state.intent.manifest;
   const original=publication.operation_id.startsWith("material_publication_")?await this.options.store.operation(publication.operation_id.replace("material_publication_","material_operation_")):undefined;
   const entry=manifest.content.kind==="media"?manifest.entries.find(e=>manifest.content.kind==="media"&&e.id===manifest.content.entry_id):undefined;
-  const tasks=new Set((await this.references.forVersion(version)).filter(e=>e.relation!=="publication"&&e.from.task_id).map(e=>e.from.task_id));
-  return{version,name:manifest.name,description:manifest.metadata?.description??"",kind:manifest.content.kind==="subject"?"subject":entry!.metadata.kind as MaterialRowV1["kind"],source:original?(original.action.kind==="import"?"imported":original.action.kind==="edit"&&manifest.derived_from?(await this.row(manifest.derived_from)).source:"manual"):"task",reference_count:tasks.size,updated_at:original?.created_at??null};
+  const catalog=await this.catalog.list(version.scope),tasks=new Set<string>();for(const row of catalog.entries.filter(r=>r.version.asset_id===version.asset_id))for(const edge of await this.references.forVersion(row.version))if(edge.relation!=="publication"&&edge.from.task_id)tasks.add(edge.from.task_id);
+  return{version,name:manifest.name,description:manifest.metadata?.description??"",kind:manifest.content.kind==="subject"?"subject":entry!.metadata.kind as MaterialRowV1["kind"],source:await this.origin(version),reference_count:tasks.size,updated_at:original?.created_at??null};
+ }
+ private async origin(version:AssetVersionRefV1):Promise<MaterialRowV1["source"]>{
+  let current=version;for(let depth=0;depth<2048;depth++){
+   const edge=(await this.references.forVersion(current)).find(row=>row.relation==="publication"),state=edge?await this.publications.load(edge.from.id):undefined;if(!state)throw Error("material_origin_missing");
+   if(!state.intent.operation_id.startsWith("material_publication_"))return "task";
+   const original=await this.options.store.operation(state.intent.operation_id.replace("material_publication_","material_operation_"));if(!original)throw Error("material_origin_missing");
+   if(original.action.kind==="import"||original.action.kind==="edit"&&original.action.replacement_import)return "imported";if(original.action.kind==="create")return "manual";
+   if(!state.intent.manifest.derived_from)return "manual";current=state.intent.manifest.derived_from;
+  }throw Error("material_origin_limit");
  }
  private async compiled(original:ManualMaterialOperationV1,signal:AbortSignal){
   const action=original.action;if(action.kind!=="create"&&action.kind!=="import"&&action.kind!=="edit")throw Error("material_mutation_invalid");
@@ -55,15 +64,15 @@ export class NativeManualMaterialService {
   const action=materialActionSchema.parse(raw),scope=context.task_scope;signal.throwIfAborted();await check();
   if("version"in action&&!sameResourceScope(action.version.scope,scope))throw Error("material_scope_denied");
   if(action.kind==="operation"){const row=await this.options.store.operation(action.operation_id);if(row&&!sameResourceScope(row.scope,scope))throw Error("material_scope_denied");return row?.result??{kind:row?"pending":"missing",operation_id:action.operation_id};}
+  if(action.kind==="delete_impact"||action.kind==="delete"){if(!this.options.deletion)throw Error("material_deletion_unavailable");return this.options.deletion(action,context,signal,check);}
   const catalog=await this.catalog.list(scope);
-  if(action.kind==="list"){const rows=[];for(const row of catalog.entries)if(row.selected&&!(await this.references.lifecycle(row.version)).archived)rows.push(await this.row(row.version));await check();return selectMaterialPage(scope,catalog.revision,rows,action.filter);}
+  if(action.kind==="list"){const rows=[];for(const row of catalog.entries)if(row.selected&&!await this.references.deletion(row.version)&&!(await this.references.lifecycle(row.version)).archived)rows.push(await this.row(row.version));await check();return selectMaterialPage(scope,catalog.revision,rows,action.filter);}
   if(action.kind==="read"){
    const publication=await this.publications.findPublication(action.version),manifest=await this.options.packages.open(publication,signal);let text:string|null=null;
    const entry=manifest.content.kind==="media"?manifest.entries.find(e=>manifest.content.kind==="media"&&e.id===manifest.content.entry_id):undefined;
    if(entry?.media_type==="text/plain"&&entry.byte_count<=262144)text=new TextDecoder("utf-8",{fatal:true}).decode(await this.options.packages.readEntry(publication,entry,signal));await check();
    return materialValueSchema.parse({kind:"detail",row:await this.row(action.version),manifest,text,versions:catalog.entries.filter(r=>r.version.asset_id===action.version.asset_id).map(r=>r.version),current_version:catalog.entries.find(r=>r.selected&&r.version.asset_id===action.version.asset_id)?.version??null});
   }
-  if(action.kind==="delete_impact"||action.kind==="delete")throw Error("material_deletion_unavailable");
   const previous=await this.options.store.operation(action.operation_id);
   if(previous&&(!same(previous.action,action)||!same(previous.scope,scope)))throw Error("material_operation_conflict");if(previous?.result)return previous.result;
   if(!previous&&action.kind==="edit"&&!catalog.entries.some(r=>r.selected&&same(r.version,action.version)))throw Error("material_catalog_head_conflict");

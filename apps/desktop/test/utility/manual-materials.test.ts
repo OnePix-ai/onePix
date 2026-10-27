@@ -1,3 +1,7 @@
+import {NativeMaterialLifecycle} from "../../../../packages/node-engine/src/internal/utility/assets/material-lifecycle.js";
+import {NativeMaterialFileCleanup} from "../../../../packages/node-engine/src/internal/utility/assets/material-file-cleanup.js";
+import {NativeWorkspaceClient} from "../../../../packages/node-engine/src/internal/native-fs-guard/workspace-client.js";
+import {testRecordLeaseResolver} from "../../../../tests/support/configure-record-lease.js";
 import {expect,it} from "vitest";
 import {mkdir,rm,readFile} from "node:fs/promises";
 import {join,resolve} from "node:path";
@@ -15,8 +19,11 @@ it("publishes user text and immutable revisions without creating Agent sessions,
  const clock={now:()=>new Date("2026-10-28T00:00:00Z")},store=new FileMaterialManagementStore(t.root),intents=new FsProjectOutputIntentStore(t.tasksRoot,clock),leaseRoot=join(t.root,"manual-leases");await mkdir(leaseRoot);
  let service:NativeManualMaterialService;const owner=new AssetPublicationWorkspaceOwner({store:t.publications,workspaces:t.workspaces,verify:intent=>service.verifyIntent(intent)}),target=nativeFsGuardTarget(process.platform,process.arch);
  const publisher=new ProjectOutputPublisher({artifacts:t.artifacts,workspaces:t.workspaces,projects:new FsProjectRepository(join(t.root,"projects")),intents,globalWorkspaceRoot:t.scopeRoot,globalRootIdentity:async()=>t.native.globalRootIdentity,outputOwner:{resolve:async id=>{const value=await owner.resolve(id);if(!value)throw Error("missing owner");return value;}},nativeClient:new NativeFsGuardClient({executionMode:"development",leaseRoot,resourcesRoot:resolve(".cache/native-fs-guard",target),target})});
+ const native=new NativeWorkspaceClient({leaseRoot,resolver:testRecordLeaseResolver});
  const binding={scope:{kind:"global" as const},root_id:"root_global",identity:t.native.globalRootIdentity,revision:0},options={root:t.root,store,artifacts:t.artifacts,workspaces:t.workspaces,clock,publisher,intents,packages:t.reader,rootBinding:async()=>binding,inspect:async()=>{throw Error("text must not invoke decoder");}};
- service=new NativeManualMaterialService(options);const context={actor:"user" as const,task_scope:binding.scope,operation_id:"user_create",timestamp:clock.now().toISOString()},create={kind:"create" as const,operation_id:op(1),name:"Guide",description:"one",text:"# Original\nKeep exact bytes"};
+ const cleanup=new NativeMaterialFileCleanup({tasksRoot:t.tasksRoot,artifacts:t.artifacts,store,source:t.native.nativeSource,native,locate:async()=>({path:t.scopeRoot,identity:binding.identity,revision:0})});
+ let interrupt=false;const lifecycle=new NativeMaterialLifecycle({root:t.root,store,packages:t.reader,workspaces:t.workspaces,rootBinding:options.rootBinding,cleanup:{prepare:cleanup.prepare.bind(cleanup),remove:async(...args:Parameters<typeof cleanup.remove>)=>{await cleanup.remove(...args);if(interrupt){interrupt=false;throw Error("interrupted after actual file removal");}}}});
+ service=new NativeManualMaterialService({...options,deletion:lifecycle.execute});const context={actor:"user" as const,task_scope:binding.scope,operation_id:"user_create",timestamp:clock.now().toISOString()},create={kind:"create" as const,operation_id:op(1),name:"Guide",description:"one",text:"# Original\nKeep exact bytes"};
  const saved=await service.execute(create,context,signal,check);if(saved.kind!=="saved")throw Error("save missing");
  const detail=await service.execute({kind:"read",version:saved.version},context,signal,check);expect(detail).toMatchObject({kind:"detail",text:create.text,row:{source:"manual",name:"Guide"}});
  const edit={kind:"edit" as const,operation_id:op(2),version:saved.version,name:"Renamed",description:"two"};const renamed=await service.execute(edit,context,signal,check);if(renamed.kind!=="saved")throw Error("edit missing");expect(renamed.version.revision).toBe(2);
@@ -33,5 +40,14 @@ it("publishes user text and immutable revisions without creating Agent sessions,
  expect((await new FileTaskSessionStore(t.root).list()).items).toEqual([]);
  const ownerId=materialSourceOwnerId(op(1));expect(await t.tasks.loadRun(ownerId)).toBeUndefined();
  const publication=await t.publications.findPublication(saved.version);const bytes=await readFile(join(t.scopeRoot,`onepix-output/${publication.publication_task_id}/media/${publication.publication_task_id}/material.txt`));expect(bytes.toString()).toBe(create.text);
+ const current=(replacement as {kind:"saved";version:typeof saved.version}).version,deleteAction={kind:"delete" as const,operation_id:op(8),version:current};
+ await t.references.addEdges([{id:"old_material_live",from:{kind:"work",id:"original_work",scope:binding.scope,task_id:t.fixture.request.target_task_id},to:saved.version,relation:"selected"}]);
+ expect(await lifecycle.execute(deleteAction,context,signal,check)).toMatchObject({kind:"impact",deletable:false,blocking_task_count:1});expect(await t.reader.open(publication,signal)).toBeDefined();
+ await t.references.unregisterTask(t.fixture.request.target_task_id);interrupt=true;await expect(lifecycle.execute(deleteAction,context,signal,check)).rejects.toThrow("interrupted");
+ await expect(t.references.addEdges([{id:"late_material_reference",from:{kind:"work",id:"late_work",scope:binding.scope,task_id:`task_${"z".repeat(26)}`},to:saved.version,relation:"selected"}])).rejects.toThrow("deleted");
+ expect(await lifecycle.execute(deleteAction,context,signal,check)).toMatchObject({kind:"deleted",asset_id:current.asset_id});expect(await lifecycle.execute(deleteAction,context,signal,check)).toMatchObject({kind:"deleted"});
+ await expect(readFile(join(t.scopeRoot,`onepix-output/${publication.publication_task_id}/media/${publication.publication_task_id}/material.txt`))).rejects.toThrow();
+ expect((await service.execute({kind:"list",filter:{query:"Renamed",kind:"all",source:"all",page_size:20}},context,signal,check))).toMatchObject({total_count:0});
+ expect((await t.reader.open(t.publication,signal)).asset.asset_id).toBe("cup");expect(new TextDecoder().decode(await t.artifacts.getVerified(record))).toBe("Imported source");
  }finally{await rm(t.root,{recursive:true,force:true});}
 },180_000);
