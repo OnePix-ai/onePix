@@ -97,10 +97,10 @@
 
 **Interfaces:** Consume Tasks 4–5 typed APIs. Retain existing style tab, scope control and right-pane host; use new material records instead of raw file tree. Asset page preview capability is local to its components.
 
-- [ ] Add failing tests for materials default, bounded search/filter pagination, stale result suppression, right-pane create/import/edit/replace/delete, reference-blocked message, open controls placement, unsupported preview omission and unchanged style navigation.
-- [ ] Run `pnpm exec vitest run apps/desktop/test/renderer/material-workbench.test.tsx`. Expected: new default/table/CRUD assertions fail.
-- [ ] Implement compact table and right-pane maintenance matching approved draft. Unsupported kinds have no failed-preview UI; real supported-file read failures remain retryable. Scope CSS to assets.
-- [ ] Run affected renderer/IPC/preview tests and typecheck; inspect the asset page in dark/light and a narrow viewport using local fixtures. Run build only if production assembly/import changes require it. Expected: selected checks pass, no unrelated layout changes.
+- [x] Add failing tests for materials default, bounded search/filter pagination, stale result suppression, right-pane create/import/edit/replace/delete, reference-blocked message, open controls placement, unsupported preview omission and unchanged style navigation.
+- [x] Run `pnpm exec vitest run apps/desktop/test/renderer/material-workbench.test.tsx`. Expected: new default/table/CRUD assertions fail.
+- [x] Implement compact table and right-pane maintenance matching approved draft. Unsupported kinds have no failed-preview UI; real supported-file read failures remain retryable. Scope CSS to assets.
+- [x] Run affected renderer/IPC/preview tests and typecheck; inspect the asset page in dark/light and a narrow viewport using local fixtures. Run build only if production assembly/import changes require it. Expected: selected checks pass, no unrelated layout changes.
 - [ ] Commit UI, review whole branch, fix material findings with focused regressions, update plan/ledger, merge into current main and push without force.
 
 ## Plan self-review
