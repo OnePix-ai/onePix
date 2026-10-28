@@ -147,6 +147,7 @@ export interface UtilityRuntimeOptions {
   historyService?: UtilityHistoryService;
   taskResources?: {handle(command:UtilityCommand):Promise<void>;dispose():void};
   settleOwnedWork?(): Promise<void>;
+  beginShutdown?(): void;
   onShutdown?(originalDrain?: Promise<PromiseSettledResult<void>[]>): void;
   previewService?: {
     render(
@@ -1041,6 +1042,7 @@ export function createUtilityRuntime(
     const firstDispose = !disposed;
     disposed = true;
     if (firstDispose) {
+      options.beginShutdown?.();
       startupController.abort();
       for (const request of historyRequests.values()) {
         if (!request.terminal) request.controller.abort();

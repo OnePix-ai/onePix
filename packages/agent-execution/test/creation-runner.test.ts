@@ -20,10 +20,23 @@ import type { CreationAppliedResourceV1, CreationDecisionV2, CreationTurnV2 } fr
 import type { ExecutionPolicyV1 } from "@onepix/domain";
 import { AgentCommandRegistry, type AgentCommandDefinition, type AgentCommandRunContext } from "../src/command-registry.js";
 import * as runnerModule from "../src/creation-runner.js";
+import { CreationModelNotDispatchedError } from "@onepix/application";
 const id = `task_session_${"a".repeat(26)}`;
 const tool = { id: "test.research", version: "1.0.0" };
 const clock = { now: () => new Date("2026-09-07T00:00:00Z") };
 const roots: string[] = [];
+it("settles a host-proven unsent model request without poisoning it as an unknown result", async () => {
+  const s = await setup([async () => { throw new CreationModelNotDispatchedError(); }]);
+  const runner = new runnerModule.CreationRunner({...s.dependencies, executionTimePolicy:{schema_version:1,max_active_ms:10000,max_dispatch_ms:5000}});
+  const result=await runner.run({task_session_id:id,continuation_id:"unsent",model_call_limit:10,tool_call_limit:10,signal:new AbortController().signal});
+  expect(result).toMatchObject({ status: "blocked", reason: "model_not_dispatched" });
+  expect(result.cause).toBeInstanceOf(CreationModelNotDispatchedError);
+  const events: import("@onepix/agent-contracts").CreationJournalEventV2[] = [];
+  await s.journal.visit(id, event => events.push(event));
+  expect(events.some(event => event.payload.type === "model.unknown")).toBe(false);
+  expect(events.find(event => event.payload.type === "model.failure")?.payload).toMatchObject({ message: "Model request was not sent: execution ownership lost" });
+  expect(events.find(event => event.payload.type === "execution.time.settle")?.payload).toMatchObject({elapsed_ms:0});
+});
 afterEach(async () => { await Promise.all(roots.splice(0).map(root => rm(root, { recursive: true, force: true }))); });
 const reply = (): CreationDecisionV2 => ({ schema_version: 2, type: "reply", assistant_message: "Need your feedback", rolling_summary: "" });
 const review = (revision = 0): CreationDecisionV2 => ({ schema_version: 2, type: "submit_review", assistant_message: "Review this version", stage: "brief", document_revision: revision, artifacts: [{ id: "image_a", revision: 0 }], summary: "Ready" });

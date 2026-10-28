@@ -183,6 +183,7 @@ export {
 
 export {
   CreationSessionError,
+  CreationModelNotDispatchedError,
   creationStateSchema,
   creationSessionSchema,
   creationReviewSchema,

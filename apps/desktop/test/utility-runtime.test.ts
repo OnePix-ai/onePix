@@ -2374,8 +2374,9 @@ describe("createUtilityRuntime", () => {
       settleStart = resolve;
     });
     let drain: Promise<PromiseSettledResult<void>[]> | undefined;
-    let settled = false;
-    const runtime = createUtilityRuntime(port, clock, { coordinator, onShutdown(original) {
+    let settled = false, shutdownBegun=0;
+    const runtime = createUtilityRuntime(port, clock, { coordinator, beginShutdown(){shutdownBegun++;}, onShutdown(original) {
+      expect(shutdownBegun).toBe(1);
       drain = original; void original?.then(() => { settled = true; });
     } });
     await settleBackground();
@@ -2395,6 +2396,7 @@ describe("createUtilityRuntime", () => {
     expect(port.listenerCount()).toBe(1);
     expect(coordinator.calls).toEqual(["start:task_active:asset-based@1.0.0"]);
     expect(settled).toBe(false);
+    expect(shutdownBegun).toBe(1);
     expect(drain).toBeDefined();
     settleStart();
     expect(await drain).toEqual([{ status: "fulfilled", value: undefined }]);

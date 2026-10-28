@@ -1161,6 +1161,8 @@ describe("project mutation lease authority", () => {
       offsetMs = 600_001;
       await expect(lease.verifyActive()).rejects.toMatchObject({ code: "NATIVE_FS_GUARD_FAILED" });
       expect(lease.signal.aborted).toBe(true);
+      expect(lease.signal.reason).toBeInstanceOf(NativeFsGuardClientError);
+      expect(lease.signal.reason).toMatchObject({code:"NATIVE_FS_GUARD_EXECUTION_LOST"});
     } finally {
       now.mockRestore();
       for (const child of children) child.forceExit();

@@ -2103,3 +2103,53 @@ it.each(["owner_verification","budget_reservation","adapter"] as const)("project
   expect((await f.entry.sessions.get(f.id))?.model_calls??[]).toHaveLength(model_stage==="adapter"?1:0);
  }finally{projectionVi.restoreAllMocks();await f.close();}
 });
+
+it.each(["preflight","adapter"] as const)("distinguishes native lease loss before dispatch from an unknown adapter outcome: %s",async phase=>{
+ const {NativeFsGuardClientError}=await import("../../../../packages/node-engine/src/internal/native-fs-guard/client.js");
+ const {CreationModelNotDispatchedError}=await import("@onepix/application");
+ const f=await localFixture();try{
+  const native=new AbortController(),loss=new NativeFsGuardClientError("NATIVE_FS_GUARD_EXECUTION_LOST");
+  projectionVi.spyOn(f.entry,"recoveryAdmission").mockReturnValue({signal:native.signal,verify:async()=>{}});
+  if(phase==="preflight")projectionVi.spyOn(f.entry,"reserveModelCall").mockImplementation(async()=>{native.abort(loss);throw loss;});
+  else f.state.decide=async()=>{native.abort(loss);throw Error("transport_result_unknown");};
+  const result=await f.run();
+  expect(result).toMatchObject(phase==="preflight"?{status:"blocked",reason:"model_not_dispatched"}:{status:"unknown",reason:"model_reply_unknown"});
+  if(phase==="preflight")expect(result.cause).toBeInstanceOf(CreationModelNotDispatchedError);
+  else expect(result.cause).toBeUndefined();
+  expect(f.turns).toHaveLength(phase==="preflight"?0:1);
+  const events:import("@onepix/agent-contracts").CreationJournalEventV2[]=[];await f.entry.journal.visit(f.id,event=>{events.push(event);});
+  expect(events.some(event=>event.payload.type==="model.unknown")).toBe(phase==="adapter");
+ }finally{projectionVi.restoreAllMocks();await f.close();}
+});
+
+it.each(["before_commit","after_commit"] as const)("preserves the shared last model quota after proven unsent loss %s",async boundary=>{
+ const {NativeFsGuardClientError}=await import("../../../../packages/node-engine/src/internal/native-fs-guard/client.js");
+ const f=await localFixture({parentCalls:1});try{
+  let native=new AbortController(),first=true;
+  projectionVi.spyOn(f.entry,"recoveryAdmission").mockImplementation(()=>({signal:native.signal,verify:async()=>{native.signal.throwIfAborted();}}));
+  const reserve=f.entry.reserveModelCall.bind(f.entry);
+  projectionVi.spyOn(f.entry,"reserveModelCall").mockImplementation(async(...args)=>{
+   if(first){first=false;if(boundary==="after_commit")await reserve(...args);native.abort(new NativeFsGuardClientError("NATIVE_FS_GUARD_EXECUTION_LOST"));throw native.signal.reason;}
+   await reserve(...args);
+  });
+  expect(await f.run("quota",8,2)).toMatchObject({reason:"model_not_dispatched"});
+  native=new AbortController();
+  expect(await f.run("quota",8,2)).toMatchObject({reason:boundary==="before_commit"?"reply":"model_budget"});
+  const calls=(await f.entry.sessions.get(f.id))!.model_calls??[];
+  expect(calls).toHaveLength(1);expect(new Set(calls.map(call=>call.call_id)).size).toBe(1);
+  expect(f.turns).toHaveLength(boundary==="before_commit"?1:0);
+ }finally{projectionVi.restoreAllMocks();await f.close();}
+});
+
+it("never expands the last continuation model slot for an unsent recovery",async()=>{
+ const {NativeFsGuardClientError}=await import("../../../../packages/node-engine/src/internal/native-fs-guard/client.js");
+ const f=await localFixture({parentCalls:null});try{
+  let native=new AbortController();
+  projectionVi.spyOn(f.entry,"recoveryAdmission").mockImplementation(()=>({signal:native.signal,verify:async()=>{}}));
+  projectionVi.spyOn(f.entry,"reserveModelCall").mockImplementation(async()=>{native.abort(new NativeFsGuardClientError("NATIVE_FS_GUARD_EXECUTION_LOST"));throw native.signal.reason;});
+  expect(await f.run("last-slot",8,1)).toMatchObject({reason:"model_not_dispatched"});
+  native=new AbortController();
+  expect(await f.run("last-slot",8,1)).toMatchObject({reason:"model_budget"});
+  expect(f.turns).toHaveLength(0);expect((await f.entry.journal.readHead(f.id))?.continuation?.model_call_limit).toBe(1);
+ }finally{projectionVi.restoreAllMocks();await f.close();}
+});
