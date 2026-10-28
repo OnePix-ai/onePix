@@ -1,4 +1,5 @@
 import { automaticPlanningClaim, type AutomaticPlanningClaim } from "./automatic-plan-handoff.js";
+import { ComposerSendControls, useComposerSendShortcut } from "./ComposerSendControls.js";
 import { ResourceActivityCard } from "./ResourceActivityCard.js";
 import {useTaskConfiguration} from "../../settings/useTaskConfiguration.js";
 import {taskResearchAuthorization} from "./task-research-authorization.js";
@@ -323,6 +324,8 @@ export function AgentTaskConversation({
       task_session_id: detail.task_session_id,
     })).then(result => { if (result) setRevisePlanAfterMessage(true); });
   };
+  const sendShortcut = useComposerSendShortcut(() => { void send(); }, canStart);
+
   return (
     <section className="task-session-conversation" aria-label={t("agent.conversation.label")}>
       <div
@@ -431,6 +434,7 @@ export function AgentTaskConversation({
               disabled={composerBusy}
               id="task-session-message"
               onChange={(event) => {pendingIntent.current = undefined; pendingBudget.current=undefined; setMessage(event.currentTarget.value);}}
+              {...sendShortcut.inputProps}
               placeholder={t("taskSession.message.placeholder")}
               rows={4}
               value={message}
@@ -457,7 +461,7 @@ export function AgentTaskConversation({
             <TaskSourceControls api={api.taskResources} target={{kind:"task",task_session_id:detail.task_session_id}} selected={resolvedComposition?.source_selections??{knowledge:[],skills:[]}} disabled={settingsBusy} onChange={selected=>persistComposition(buildTaskComposition(selected,modelOverrides))} onValidityChange={setSelectedSkillsValid}/>
 
           </div>
-          <button
+          <ComposerSendControls shortcut={sendShortcut}><button
             aria-label={t(active ? "taskSession.action.cancel" : "agent.action.start")}
             className={`agent-run-control ${active
               ? "icon-button icon-button--danger"
@@ -470,7 +474,7 @@ export function AgentTaskConversation({
             {active
               ? <Square aria-hidden="true" size={15} />
               : <Play aria-hidden="true" fill="currentColor" size={15} />}
-          </button>
+          </button></ComposerSendControls>
         </div>
       </div>
     </section>

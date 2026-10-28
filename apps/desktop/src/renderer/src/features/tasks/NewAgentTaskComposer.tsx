@@ -1,4 +1,5 @@
 import {AssetProjectReads} from "./AssetProjectReads.js";
+import { ComposerSendControls, useComposerSendShortcut } from "./ComposerSendControls.js";
 import { DEFAULT_CREATION_ANALYSIS_LIMITS, isCreationResourceMaintenance } from "@onepix/domain";
 import {projectTaskConversation} from "./task-conversation-turns.js";
 import {automaticPlanningClaim} from "./automatic-plan-handoff.js";
@@ -199,6 +200,8 @@ export function NewAgentTaskComposer({
     }
   };
 
+  const sendShortcut = useComposerSendShortcut(() => { void start(); }, canStart);
+
   return (
     <div className="agent-composer new-agent-task-composer" role="group" aria-label={t("agent.composer.label")}>
       <div className="agent-composer__body">
@@ -210,6 +213,7 @@ export function NewAgentTaskComposer({
             disabled={settingsLocked}
             id="new-agent-task-message"
             onChange={(event) => setMessage(event.currentTarget.value)}
+            {...sendShortcut.inputProps}
             placeholder={t("agent.goal.placeholder")}
             rows={4}
             value={message}
@@ -236,7 +240,7 @@ export function NewAgentTaskComposer({
           <AssetProjectReads api={api.project} currentProject={workspace.project_id} selected={readProjectIds} disabled={settingsLocked} onChange={setReadProjectIds}/>
           <TaskSourceControls api={api.taskResources} target={{kind:"workspace",...(workspace.project_id?{project_id:workspace.project_id}:{})}} selected={sourceSelections} disabled={settingsLocked} onChange={setSourceSelections} onValidityChange={setSelectedSkillsValid}/>
         </div>
-        <button
+        <ComposerSendControls shortcut={sendShortcut}><button
           aria-label={t(activeAttempt === undefined ? "agent.action.start" : "taskSession.action.cancel")}
           className={`agent-run-control ${activeAttempt === undefined
             ? "action-button"
@@ -249,7 +253,7 @@ export function NewAgentTaskComposer({
           {activeAttempt === undefined
             ? <Play aria-hidden="true" fill="currentColor" size={15} />
             : <Square aria-hidden="true" size={15} />}
-        </button>
+        </button></ComposerSendControls>
       </div>
     </div>
   );

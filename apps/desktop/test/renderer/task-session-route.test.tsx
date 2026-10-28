@@ -124,6 +124,16 @@ afterEach(() => {
 });
 
 describe("TaskSessionRoute", () => {
+  it("uses Shift+Enter to send a conversation reply by default", async () => {
+    const { send } = renderRoute();
+    const input = await screen.findByRole("textbox", { name: "对话消息" });
+    const user = userEvent.setup();
+    await user.type(input, "保留背景{Enter}继续修改");
+    expect(send).not.toHaveBeenCalled();
+    await user.keyboard("{Shift>}{Enter}{/Shift}");
+    await waitFor(() => expect(send).toHaveBeenCalledWith(expect.objectContaining({ message: "保留背景\n继续修改", task_session_id: ID })));
+  });
+
   function roughCutWaiting(): TaskSessionDetailViewV1 {
     return {...detail(), phase:"running", agent_composition:{schema_version:2,source_selections:{knowledge:[],skills:[]}},
       runs:[{task_id:"task_original_phase",ordinal:1,selected:true,status:"awaiting_review",artifact_available:false,updated_at:"2026-09-02T00:00:02.000Z"}],

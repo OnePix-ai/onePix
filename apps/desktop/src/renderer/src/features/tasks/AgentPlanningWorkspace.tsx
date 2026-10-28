@@ -36,6 +36,7 @@ import {
   areAgentModelSelectionsValid,
 } from "./AgentModelSettings.js";
 import {TaskSourceControls} from "./TaskSourceControls.js";
+import { ComposerSendControls, useComposerSendShortcut } from "./ComposerSendControls.js";
 import {buildTaskComposition} from "./task-source-composition.js";
 import {
   appendAgentTurn,
@@ -311,6 +312,8 @@ export function AgentPlanningWorkspace({
     void plan();
   }, [controller, executionActive, onStopExecution, plan, planningCancellable, planningInProgress]);
 
+  const sendShortcut = useComposerSendShortcut(() => { void plan(); }, canCreate && !busy && !executionActive && !showReview);
+
   return (
     <div className={`agent-planning-workspace${hasConversation
       ? " agent-planning-workspace--conversation"
@@ -350,6 +353,7 @@ export function AgentPlanningWorkspace({
               disabled={busy || executionActive || showReview}
               id="agent-goal"
               onChange={(event) => setGoal(event.currentTarget.value)}
+              {...sendShortcut.inputProps}
               placeholder={t("agent.goal.placeholder")}
               ref={goalRef}
               rows={4}
@@ -413,7 +417,7 @@ export function AgentPlanningWorkspace({
                   {composerStatusText}
                 </p>
               ) : null}
-              <button
+              <ComposerSendControls shortcut={sendShortcut}><button
                 aria-label={t(stopActive ? "agent.action.stop" : "agent.action.start")}
                 className={`agent-run-control ${stopActive
                   ? "icon-button icon-button--danger"
@@ -426,7 +430,7 @@ export function AgentPlanningWorkspace({
                 {stopActive
                   ? <Square aria-hidden="true" size={15} />
                   : <Play aria-hidden="true" fill="currentColor" size={15} />}
-              </button>
+              </button></ComposerSendControls>
             </>
           ) : null}
         </div>

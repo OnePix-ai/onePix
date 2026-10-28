@@ -15,7 +15,7 @@ import {
   type AgentActivitySnapshotViewV1,
   type AgentActivityStatusEventV1,
 } from "@onepix/contracts";
-import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render as renderUi, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
@@ -29,10 +29,15 @@ import { AgentProcessDisclosure } from
   "../../src/renderer/src/features/tasks/AgentProcessDisclosure.js";
 import { TaskWorkspace } from "../../src/renderer/src/features/tasks/TaskWorkspace.js";
 import { LocaleProvider } from "../../src/renderer/src/localization/LocaleProvider.js";
+import { SettingsProvider } from "../../src/renderer/src/settings/SettingsProvider.js";
 import { RendererErrorBoundary } from
   "../../src/renderer/src/RendererErrorBoundary.js";
 
 const NOW = "2026-08-05T09:00:00.000Z";
+const settingsPort = { get: async () => ({}), update: async (value: Record<string, unknown>) => value };
+function render(ui: React.ReactNode) {
+  return renderUi(ui, { wrapper: ({ children }) => <SettingsProvider settings={settingsPort}>{children}</SettingsProvider> });
+}
 const SESSION_ID = `agt_${"a".repeat(32)}`;
 const OWNER_TOKEN = `agt_owner_${"c".repeat(64)}`;
 const PROFILE_ID = "provider_profile_01j00000000000000000000000";
@@ -852,6 +857,19 @@ describe("Agent process disclosure", () => {
 });
 
 describe("inline Agent planning workspace", () => {
+  it("plans through the same send shortcut control as task conversations", async () => {
+    const harness = createWorkspaceApi();
+    render(<AgentPlanningWorkspace api={harness.api.agent} resourceApi={harness.api.taskResources} onExecutionStarted={() => undefined} utilityReady workspace={{ display_title: "New task", output_policy: "global" }} />);
+    const user = userEvent.setup();
+    const input = await screen.findByRole("textbox", { name: "Describe what you want to create" });
+    await user.type(input, "Create a launch video.");
+    await user.selectOptions(screen.getByRole("combobox", { name: "Send shortcut" }), "enter");
+    await user.click(input);
+    await user.keyboard("{Enter}");
+    await waitFor(() => expect(harness.agent.plan).toHaveBeenCalledOnce());
+    expect(harness.agent.plan.mock.calls[0]![0].request.goal).toBe("Create a launch video.");
+  });
+
   it("renders an actionable diagnostic failure without raw provider text", () => {
     render(
       <AgentConversationTimeline

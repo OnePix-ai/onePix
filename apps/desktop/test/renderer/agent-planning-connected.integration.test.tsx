@@ -62,6 +62,7 @@ const it = originalIt.extend<{ ownerEvidence: Awaited<ReturnType<typeof installC
   }, { auto: true }],
 });
 import { z } from "zod";
+import { SettingsProvider } from "../../src/renderer/src/settings/SettingsProvider.js";
 import { appendFile } from "node:fs/promises";
 import { appendFileSync } from "node:fs";
 import { join } from "node:path";
@@ -253,14 +254,15 @@ describe("connected Renderer to Utility Agent creation", () => {
 
 async function planFromRenderedWorkspace(harness: ConnectedAgentHarness,withGuidance=false) {
   const user = userEvent.setup();
+  const settings = { get: async () => ({}), update: async (value: Record<string, unknown>) => value };
   const rendered = render(
-    <AgentPlanningWorkspace
+    <SettingsProvider settings={settings}><AgentPlanningWorkspace
       api={harness.api}
       resourceApi={taskResourceApi(withGuidance?[harness.descriptor]:[])}
       onExecutionStarted={() => undefined}
       utilityReady
       workspace={{ display_title: "Connected task", output_policy: "global" }}
-    />,
+    /></SettingsProvider>,
   );
 
   await user.click(await screen.findByRole("button", { name: "Model settings" }));

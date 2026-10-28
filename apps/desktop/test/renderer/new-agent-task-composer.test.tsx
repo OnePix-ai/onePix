@@ -16,6 +16,20 @@ const profileId = `provider_profile_${"a".repeat(26)}`;
 afterEach(() => cleanup());
 
 describe("NewAgentTaskComposer", () => {
+  it("sends the initial task using the selected keyboard shortcut", async () => {
+    const send = vi.fn(async request => createdDetail(request.task_session_id, 1));
+    renderComposer(composerApi({ createAgent: vi.fn(async request => createdDetail(request.task_session_id)), send }), vi.fn());
+    const user = userEvent.setup();
+    const input = await screen.findByRole("textbox", { name: "Describe what you want to create" });
+    await user.type(input, "Create a rabbit video");
+    await user.selectOptions(screen.getByRole("combobox", { name: "Send shortcut" }), "enter");
+    await user.click(input);
+    await user.keyboard("{Shift>}{Enter}{/Shift}In a meadow");
+    expect(send).not.toHaveBeenCalled();
+    await user.keyboard("{Enter}");
+    await waitFor(() => expect(send).toHaveBeenCalledWith(expect.objectContaining({ message: "Create a rabbit video\nIn a meadow" })));
+  });
+
   it.each(["fast", "deep"] as const)("creates a task after selecting %s thinking using the actual request contract", async reasoning_mode => {
     const createAgent = vi.fn(async request => {
       taskSessionCreateAgentRequestSchema.parse(request);
