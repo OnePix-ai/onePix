@@ -14,6 +14,7 @@ import {
 } from "@onepix/agent-contracts";
 import {
   CreationSessionError,
+  CreationModelNotDispatchedError,
   type CreationSessionService, type CreationOperationService, type CreationStateV2,
   type PrepareCreationOperationInput,
 } from "@onepix/application";
@@ -78,6 +79,8 @@ type ExecutionInput = CreationRunInput & { conversation_id?: string };
 export interface CreationRunResult {
   status: "awaiting_review" | "completed" | "yielded" | "unknown" | "running" | "blocked" | "cancelled";
   reason: string;
+  /** In-process host proof; never reconstructed from a journal or model message. */
+  cause?: CreationModelNotDispatchedError;
 }
 function minimumRemaining(local:number|null,total:number|null):number|null{return local===null?total:total===null?local:Math.min(local,total);}
 async function recoverySleep(milliseconds:number,signal:AbortSignal):Promise<void>{
@@ -454,7 +457,7 @@ export class CreationRunner {
     if(reserved_ms<=0)throw Error("active_time_budget_exhausted");
     await this.append(input.task_session_id,{type:"execution.time.reserve",continuation_id:c.continuation_id,call_event_id:call.event_id,kind,reserved_ms},call,undefined,input.conversation_id);
     const now=()=>this.#d.activeTimeClock?.now()??performance.now(),started=now();
-    return {signal:AbortSignal.any([input.signal,AbortSignal.timeout(reserved_ms)]),settle:()=>this.append(input.task_session_id,{type:"execution.time.settle",continuation_id:c.continuation_id,call_event_id:call.event_id,elapsed_ms:Math.min(reserved_ms,Math.max(0,Math.ceil(now()-started)))},call,undefined,input.conversation_id)};
+    return {signal:AbortSignal.any([input.signal,AbortSignal.timeout(reserved_ms)]),settle:(elapsed_ms?:number)=>this.append(input.task_session_id,{type:"execution.time.settle",continuation_id:c.continuation_id,call_event_id:call.event_id,elapsed_ms:Math.min(reserved_ms,Math.max(0,Math.ceil(elapsed_ms??now()-started)))},call,undefined,input.conversation_id)};
   }
   private async cancelledActionOutcome(input:ExecutionInput,decision:Event,action:Event,outcome:AgentCommandReconciliation):Promise<CreationRunResult|undefined> {
     const head=await this.#d.journal.readHead(input.task_session_id),cursor=head?.continuation;
@@ -740,6 +743,14 @@ export class CreationRunner {
         let decision: CreationDecisionV2;
         try { decision = parseCreationDecision(await this.#d.decisions.decide(turn, { signal: timing?.signal??input.signal, applied_resources: applied })); }
         catch (error) {
+          if(error instanceof CreationModelNotDispatchedError){
+            try{this.#d.recordFailure?.(error,"model",{caller_aborted:input.signal.aborted,dispatch_aborted:timing?.signal.aborted??false});}catch{/* Observation only. */}
+            await timing?.settle(0);
+            await append(id,{type:"model.failure",...run,request_event_id:request.event.event_id,message:"Model request was not sent: execution ownership lost"},request.event);
+            // Keep the same continuation: its accepted user message has not
+            // reached the adapter, so a fresh host owner may finish that request.
+            return {status:"blocked",reason:"model_not_dispatched",cause:error};
+          }
           if(error instanceof CreationSessionError&&error.code==="BUDGET_EXCEEDED"){
             await timing?.settle();
             await append(id,{type:"model.failure",...run,request_event_id:request.event.event_id,message:"Task service call budget exhausted"},request.event);

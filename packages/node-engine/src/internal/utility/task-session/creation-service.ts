@@ -5,6 +5,7 @@ import {finishNativeCreationCompletion} from "./creation-native-completion.js";
 import {lookupCancelledResearchAction} from "./cancelled-research-recovery.js";
 import {creationAssetPolicy} from "./creation-asset-policy.js";
 import { requireVideoCreationDocument } from "@onepix/domain";
+import { CreationModelNotDispatchedError } from "@onepix/application";
 import type {NativeExecutionOwnership} from "../../../execution-ownership.js";
 import {authenticateCreationPreparationOwner} from "../resources/creation-preparation-owner.js";
 import {CreationResourcePreparationUnavailable} from "../resources/preparation-unavailable.js";
@@ -122,11 +123,14 @@ export class CreationTaskSessionService {
   readonly #resuming = new Set<TaskSessionId>();
   readonly #planningRuns = new Map<TaskSessionId,{operation_id:string;request:ipc.TaskSessionGenerateHostRequestV1;origin:PlanningGenerateOrigin;controller:AbortController;finished:ReturnType<typeof Promise.withResolvers<void>>}>();
   readonly #batchActivities = new Map<TaskId, ipc.BatchActivityV1>();
+  readonly #automaticRecovery=new AbortController();
   readonly dependencies: CreationTaskSessionServiceDependencies;
   constructor(dependencies: CreationTaskSessionServiceDependencies) { this.dependencies = dependencies; }
   async initialize():Promise<void> {
     // Views load current JSON on demand. Startup cannot recover or dispatch another host's task.
   }
+  /** Stop new recovery attempts before shutdown starts joining accepted work. */
+  stopAutomaticRecovery():void {this.#automaticRecovery.abort(Error("host_shutdown"));}
   subscribe(listener: (event: ipc.TaskSessionSubscriptionEventV1) => void) {
     this.#listeners.add(listener);
     return () => this.#listeners.delete(listener);
@@ -494,7 +498,7 @@ export class CreationTaskSessionService {
       signal: signal ?? new AbortController().signal,
       ...(contextRetry?{context_retry:contextRetry}:{})
     });
-    if (result.status === "blocked") {
+    if (result.status === "blocked" && !(result.cause instanceof CreationModelNotDispatchedError)) {
       const reason = /^[a-z0-9_]{1,64}$/u.test(result.reason) ? result.reason : "creator_unavailable";
       await this.dependencies.entry.controller.recordIntent({
         task_session_id: id,
@@ -541,10 +545,24 @@ export class CreationTaskSessionService {
   }
   async send(raw: ipc.TaskSessionSendRequestV1, signal?:AbortSignal) {
     const ownership=this.dependencies.ownership;
-    return ownership?ownership.untilAccepted<ipc.TaskSessionDetailViewV1>(accept=>ownership.withSessionControl(raw.task_session_id,new AbortController().signal,async ownerSignal=>{
-      const result=await this.sendOwned(raw,signal?AbortSignal.any([signal,ownerSignal]):ownerSignal,accept);
-      accept(result);
-    })):this.sendOwned(raw,signal);
+    if(!ownership)return this.sendOwned(raw,signal);
+    return ownership.untilAccepted<ipc.TaskSessionDetailViewV1>(async accept=>{
+      for(let attempt=0;attempt<2;attempt++){
+        let unsent=false;
+        try{
+          return await ownership.withSessionControl(raw.task_session_id,new AbortController().signal,async ownerSignal=>{
+            const active=AbortSignal.any([ownerSignal,...(signal?[signal]:[]),...(attempt?[this.#automaticRecovery.signal]:[])]);
+            active.throwIfAborted();
+            try {const result=await this.sendOwned(raw,active,accept);accept(result);}
+            catch(error){unsent=error instanceof CreationModelNotDispatchedError;throw error;}
+          });
+        }catch(error){
+          // Native release may replace the original error while joining the lost
+          // helper. Only the sealed pre-dispatch proof above permits this retry.
+          if(!unsent||attempt!==0||this.#automaticRecovery.signal.aborted||signal?.aborted||this.dependencies.entry.dependencies.resources?.signal?.aborted)throw error;
+        }
+      }
+    });
   }
   private async sendOwned(raw: ipc.TaskSessionSendRequestV1, signal?:AbortSignal, accept?: (detail: ipc.TaskSessionDetailViewV1) => void) {
     const request = ipc.taskSessionSendRequestSchema.parse(raw);
@@ -565,7 +583,8 @@ export class CreationTaskSessionService {
     await this.dependencies.metadata.updateLatestUserMessage(request.task_session_id, request.message);
     await this.acceptCreationProgress(request.task_session_id,accept);
     await this.retryPendingResources(request.task_session_id,signal);
-    await this.runExplicitModelRecovery(request.task_session_id,request.idempotency_key,{event_id:request.idempotency_key,type:"user.message",text:request.message},signal);
+    const result=await this.runExplicitModelRecovery(request.task_session_id,request.idempotency_key,{event_id:request.idempotency_key,type:"user.message",text:request.message},signal);
+    if(result?.cause instanceof CreationModelNotDispatchedError)throw result.cause;
     return this.publish(request.task_session_id);
   }
   /** Only a fresh explicit message retries its original readiness; reads and startup never prepare. */

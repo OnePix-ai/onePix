@@ -301,3 +301,11 @@ export class CreationSessionError extends Error {
     this.affected_ids = affectedIds;
   }
 }
+
+/** Host proof that the model adapter was never invoked; never infer this from a transport error. */
+export class CreationModelNotDispatchedError extends Error {
+  constructor() {
+    super("model_not_dispatched");
+    this.name = "CreationModelNotDispatchedError";
+  }
+}

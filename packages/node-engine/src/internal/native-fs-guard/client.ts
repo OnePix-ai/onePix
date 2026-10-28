@@ -41,6 +41,7 @@ export type NativeFsGuardClientErrorCode =
   | "NATIVE_FS_GUARD_ACKNOWLEDGMENT_FAILED"
   | "NATIVE_FS_GUARD_AUTHORITY_INVALID"
   | "NATIVE_FS_GUARD_BUSY"
+  | "NATIVE_FS_GUARD_EXECUTION_LOST"
   | "NATIVE_FS_GUARD_FAILED"
   | "NATIVE_FS_GUARD_RETAINED";
 
@@ -126,6 +127,7 @@ type NativeFsGuardChild = ResolvedNativeFsGuardChild;
 
 interface LeaseRecord {
   readonly authority: object;
+  readonly execution: boolean;
   consumed: boolean;
   readonly controller: AbortController;
   disposed: boolean;
@@ -278,6 +280,7 @@ export class NativeFsGuardClient {
       Object.freeze(lease);
       const record: LeaseRecord = {
         authority: lease as object,
+        execution: command === "execution",
         consumed: false,
         controller,
         disposed: false,
@@ -440,7 +443,7 @@ function markLeaseLost(record: LeaseRecord): Promise<void> {
     }
   });
   record.loss = loss;
-  record.controller.abort();
+  record.controller.abort(record.execution ? new NativeFsGuardClientError("NATIVE_FS_GUARD_EXECUTION_LOST") : undefined);
   return loss;
 }
 
@@ -981,6 +984,7 @@ function messageForCode(code: NativeFsGuardClientErrorCode): string {
     return "Native filesystem guard authority invalid";
   }
   if (code === "NATIVE_FS_GUARD_BUSY") return "Native filesystem guard busy";
+  if (code === "NATIVE_FS_GUARD_EXECUTION_LOST") return "Native execution ownership lost";
   if (code === "NATIVE_FS_GUARD_RETAINED") return "Native filesystem guard retained";
   return "Native filesystem guard failed";
 }

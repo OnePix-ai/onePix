@@ -19,7 +19,8 @@ import { FileCreationModelPinStore } from "@onepix/persistence";
 import { creationModelIdentitySchema, type CreationModelLease, type CreationModelIdentityV1 } from "../agent/runtime-factory.js";
 import { createHash } from "node:crypto";
 import { createCreationContextCommandDefinitions, CreationRunner, AgentCommandRegistry, agentTaskSchema, agentApprovalGrantSchema, agentAutonomyPolicySchema, agentCommandRequestSchema, type CreationRunnerDependencies, type AgentCommandDefinition, type AgentCommandRunContext, type CreationRunInput, type AgentCommandExecutionContext } from "@onepix/agent-execution";
-import { canonicalCreationValue, snapshotResourceOwnerInput, type ResourceAccessContext, type CreationStateV2 } from "@onepix/application";
+import { CreationModelNotDispatchedError, canonicalCreationValue, snapshotResourceOwnerInput, type ResourceAccessContext, type CreationStateV2 } from "@onepix/application";
+import { NativeFsGuardClientError } from "../../native-fs-guard/client.js";
 import { creatorResearchActionTimeoutMs, resourceRevisionRefSchema, sameResourceRevision, type ResourceScope, type ResourceChangesPage, type ArtifactRef, type TaskSessionId } from "@onepix/domain";
 import { creationInitializationSchema, creationAdmissionSchema, type CreationInitializationV2, type CreationAdmissionV2, type CreationJournalEventV2 } from "@onepix/agent-contracts";
 import type { SkillManifestV1 } from "@onepix/skills";
@@ -471,6 +472,7 @@ export class DesktopCreationRunnerFactory {
             options.signal.throwIfAborted();await verifyOwner((await entry.sessions.get(id))!);
             if(!executionOpen)throw Error("creation_resource_execution_closed");
             await entry.reserveModelCall({task_session_id:id,call_id:`model_${request.event_id}`,kind:"main",request_digest:digest(input),model_digest:digest(model.identity),estimated_cost:{kind:"unknown"}},original);
+            options.signal.throwIfAborted();
             const summary=await model.decisions.summarizeContext!(input,options);
             options.signal.throwIfAborted();await verifyOwner((await entry.sessions.get(id))!);
             if(!executionOpen)throw Error("creation_resource_execution_closed");
@@ -485,15 +487,22 @@ export class DesktopCreationRunnerFactory {
             await verifyOwner((await entry.sessions.get(id))!);
             modelStage="budget_reservation";
             await entry.reserveModelCall({task_session_id:id,call_id:`model_${request.event_id}`,kind:"main",request_digest:digest(turn),model_digest:digest(model.identity),estimated_cost:{kind:"unknown"}},original);
+            options.signal.throwIfAborted();
             modelStage="adapter";
             return await model.decisions.decide(turn,options);
           } catch(error) {
-            if(this.dependencies.recordFailure&&typeof error==="object"&&error!==null)try {
-              let aborted:boolean|undefined;
-              try {aborted=entry.recoveryAdmission()?.signal.aborted;} catch {/* Admission itself may be unavailable. */}
-              modelFailures.set(error,{model_stage:modelStage,...(typeof aborted==="boolean"?{native_admission_aborted:aborted}:{})});
+            let admission:ReturnType<DesktopCreationEntry["recoveryAdmission"]>;
+            try {admission=entry.recoveryAdmission();} catch {/* Admission itself may be unavailable. */}
+            const lost=admission?.signal.reason;
+            // The boundary proves no adapter invocation took place. A transport
+            // failure after invocation can never acquire this retry authority.
+            const failure=modelStage!=="adapter"&&admission?.signal.aborted&&lost instanceof NativeFsGuardClientError&&lost.code==="NATIVE_FS_GUARD_EXECUTION_LOST"
+              ?new CreationModelNotDispatchedError():error;
+            if(this.dependencies.recordFailure&&typeof failure==="object"&&failure!==null)try {
+              const aborted=admission?.signal.aborted;
+              modelFailures.set(failure,{model_stage:modelStage,...(typeof aborted==="boolean"?{native_admission_aborted:aborted}:{})});
             } catch {/* Observation only. */}
-            throw error;
+            throw failure;
           }
         }},
         authorization: {

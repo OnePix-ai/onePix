@@ -3048,3 +3048,51 @@ it.each(["unchanged","document","cancelled"] as const)("recovers only the exact 
  if(boundary==="unchanged"){expect(retries[0]!.payload).toMatchObject({conversation_id:conversation.conversation_id,request_event_id:conversation.active_request!.event_id});expect((await entry.sessions.get(id))!.session.pending_review).toEqual(original.session.pending_review);expect((await entry.sessions.get(id))!.document).toEqual(original.document);}
  expect(f.starts).toEqual([]);
 });
+
+it.each(["unsent","persistent_loss","unknown","caller_cancelled","shutdown","shutdown_during_retry"] as const)("bounds automatic send recovery to one proven unsent request: %s",async mode=>{
+ const {NativeExecutionOwnership}=await import("../../../../packages/node-engine/src/execution-ownership.js");
+ const {NativeFsGuardClient,NativeFsGuardClientError}=await import("../../../../packages/node-engine/src/internal/native-fs-guard/client.js");
+ const {CreationModelNotDispatchedError}=await import("@onepix/application");
+ const {f,service:original,id}=await workingIntentFixture();
+ await mkdir(join(f.root,".onepix","data"),{recursive:true});
+ const ownership=new NativeExecutionOwnership({onePixRoot:join(f.root,".onepix"),nativeFsGuardResourcesRoot:f.root,executionMode:"development"});
+ const native:AbortController[]=[],caller=new AbortController(),shutdown=new AbortController();let closeDuringRetry:(()=>void)|undefined;
+ const acquire=vi.spyOn(NativeFsGuardClient.prototype,"acquireExecutionLease").mockImplementation(async()=>{
+  const active=new AbortController();native.push(active);
+  if(mode==="shutdown_during_retry"&&native.length===2)closeDuringRetry?.();
+  return {signal:active.signal,verifyActive:async()=>active.signal.throwIfAborted(),release:async()=>{active.signal.throwIfAborted();}};
+ });
+ try{
+  const entry=new DesktopCreationEntry({...f.dependencies,ownership,resources:{signal:shutdown.signal,resolve:async()=>({pages:[],diagnostics:[]})}});
+  const service=new adapter.CreationTaskSessionService({...original.dependencies,entry,ownership});
+  closeDuringRetry=()=>service.stopAutomaticRecovery();
+  let attempts=0;
+  entry.controller.dependencies.runners={open:async()=>({release(){},runner:new CreationRunner({
+   sessions:entry.sessions,journal:entry.journal,clock:f.clock,registry:new AgentCommandRegistry([]),conversationModelDigest:"a".repeat(64),
+   operations:new CreationOperationService({store:entry.sessions.store,clock:f.clock,authorization:{resolve:async()=>undefined},port:{id:"unused",supports_idempotency_lookup:true,submit:async()=>{throw Error("unexpected_media");},lookup:async()=>({status:"unknown"})}}),
+   executionTimePolicy:{schema_version:1,max_active_ms:30000,max_dispatch_ms:10000},
+   authorization:{resolve:async(_state,signal)=>({task:{id:`agtask_${"a".repeat(32)}`,allowed_commands:[],allocated_write_paths:[],depends_on:[],goal:"Maintain resources",max_retries:0,max_turns:10,required_artifact_kinds:[],skill:{id:"test.creator",version:"1.0.0"},worker_role:"text"},signal,approval:{approval_id:"grant",approved_commands:[],bundle_digest:"a".repeat(64),budget:{max_cost_microunits:0,max_tool_calls:8,max_time_ms:60000,max_approval_points:0}} as import("@onepix/agent-execution").AgentCommandRunContext["approval"],autonomy:{allow_safe_local_reads:true,allow_safe_local_writes:true,max_parallel_workers:1}})},
+   decisions:{capabilities:{structured_json:true,native_tool_calls:false,vision:false},decide:async()=>{
+    attempts++;
+    if(attempts===1||mode==="persistent_loss"){
+     native.at(-1)!.abort(new NativeFsGuardClientError("NATIVE_FS_GUARD_EXECUTION_LOST"));
+     if(mode==="caller_cancelled")caller.abort();
+     if(mode==="shutdown")service.stopAutomaticRecovery();
+     if(mode==="unknown")throw Error("transport_result_unknown");
+     throw new CreationModelNotDispatchedError();
+    }
+    return {schema_version:2,type:"reply",assistant_message:"Resource maintenance can continue",rolling_summary:""};
+   }},resources:{resolve:async(_state,after)=>({catalog:catalogFixture(after,after),applied_resources:[]})},context:{fits:()=>true},artifacts:{verify:async()=>undefined},generation:{prepare:async()=>{throw Error("unexpected_media");}}
+  })})};
+  const operation=`task_session_operation_${"n".repeat(26)}`;
+  await service.send({schema_version:1,task_session_id:id,expected_revision:(await f.metadata.get(id))!.revision,idempotency_key:operation,message:"Save the knowledge and skill"},caller.signal);
+  if(mode==="unsent")await expect(ownership.settle()).resolves.toBeUndefined();
+  else await expect(ownership.settle()).rejects.toThrow("execution_lifetime_unresolved");
+  expect(attempts).toBe(mode==="unsent"||mode==="persistent_loss"?2:1);
+  expect(acquire).toHaveBeenCalledTimes(mode==="shutdown_during_retry"?2:attempts);
+  const events:import("@onepix/agent-contracts").CreationJournalEventV2[]=[];await entry.journal.visit(id,event=>{events.push(event);});
+  expect(events.filter(event=>event.event_id===operation&&event.payload.type==="user.message")).toHaveLength(1);
+  expect(events.filter(event=>event.payload.type==="model.unknown")).toHaveLength(mode==="unknown"?1:0);
+  expect(events.some(event=>event.payload.type==="assistant.response"&&event.payload.text==="Resource maintenance can continue")).toBe(mode==="unsent");
+ }finally{acquire.mockRestore();}
+});

@@ -1587,9 +1587,10 @@ return {
   publishOutput:async(taskId:import("@onepix/domain").TaskId,signal:AbortSignal,verify:()=>Promise<void>)=>executionOwnership.withTask(taskId,signal,async()=>{await verify();await executionOwnership.verifyTask(taskId);await projectOutputPublisher.complete(taskId);}),
   taskSessions, creationEntry, taskSessionService, taskResources, creationCompositionHost, creationResourceAccess,
   agentRuntime, agentSkills, registeredExecutionCommands, providerHost, providerSnapshotStore,
-  runtimeOptions:{settleOwnedWork:async()=>{await executionOwnership.settle();await coordinator.settle();},creation:creationEntry,agentBatches:agentBatchExecution,agentService,batchService,coordinator,
+  runtimeOptions:{beginShutdown:()=>taskSessionService.stopAutomaticRecovery(),settleOwnedWork:async()=>{await executionOwnership.settle();await coordinator.settle();},creation:creationEntry,agentBatches:agentBatchExecution,agentService,batchService,coordinator,
     historyService,mediaRecovery,previewService,providerHost:runtimeProviderHost,providerRemovals,providerReferences,taskResources},
   async close(originalDrain?:Promise<PromiseSettledResult<void>[]>) {
+    taskSessionService.stopAutomaticRecovery();
     const originalResults=await originalDrain;
     await coordinator.close();
     const executionResult=await Promise.allSettled([executionOwnership.settle()]);
