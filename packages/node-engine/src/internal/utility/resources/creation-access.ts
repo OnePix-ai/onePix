@@ -15,7 +15,7 @@ const digest = (policy: unknown) => createHash("sha256").update(canonicalCreatio
  * Read and effect hosts must use these same keys when observing/publishing availability. */
 export const desktopCreationResourcePolicyKeys = Object.freeze({
   knowledge: digest({version:1, owned_source:1, section_index:1}),
-  style: digest({version:2, semantic_profile:2, font_validation:2, representative_preview:2, component_resolution:1, compiler:2}),
+  style: digest({version:2, semantic_profile:2, font_validation:2, representative_preview:2, component_resolution:1, compiler:3}),
   skill: digest({version:1, compiled_bundle:2, task_bound_runtime:1, text_evaluation:textSkillEvaluationPolicyDigest}),
 });
 export interface DesktopCreationResourceAccessOptions {

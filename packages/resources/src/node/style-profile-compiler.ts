@@ -106,19 +106,17 @@ export async function prepareStyleScene(
   }
   const designRules = resolveStyleRules(profile.body, scene.overrides);
   const v2 = original.body.schema_version === 2;
-  const scale = v2 ? scene.output.width / 1080 : 1;
-  const px = (value: number) => Math.max(1, Math.round(value * scale));
-  const rules: StyleRules = v2 ? { ...designRules, typography: { ...designRules.typography, title_size_px: px(designRules.typography.title_size_px), body_size_px: px(designRules.typography.body_size_px) }, media: { ...designRules.media, corner_radius_px: Math.round(designRules.media.corner_radius_px * scale) } } : designRules;
   let layout: StyleLayoutSpecV1 | undefined;
   if (effectiveBody.schema_version === 2) {
     layout = effectiveBody.style_type === "layout" ? effectiveBody.spec : effectiveBody.style_type === "preset" ? findStyleComponent(effectiveBody.spec.layout, "layout", snapshots).spec : defaultStyleLayout;
   }
-  if(original.body.schema_version===2&&original.body.style_type==="brand"&&layout){
-    layout={...layout,decorations:[...layout.decorations,{id:"brand-preview-accent",kind:"line",region:{x:0.06,y:0.055,width:0.2,height:0.005},color:"accent",opacity:1,border_color:"accent",border_width_px:0,corner_radius_px:0,placement:"above-text"}]};
-  }
+  const scale = v2 ? (layout?.typography_scale === "short-edge" ? Math.min(scene.output.width, scene.output.height) : scene.output.width) / 1080 : 1;
+  const px = (value: number) => Math.max(1, Math.round(value * scale));
+  const rules: StyleRules = v2 ? { ...designRules, typography: { ...designRules.typography, title_size_px: px(designRules.typography.title_size_px), body_size_px: px(designRules.typography.body_size_px) }, media: { ...designRules.media, corner_radius_px: Math.round(designRules.media.corner_radius_px * scale) } } : designRules;
   const brand=effectiveBody.schema_version===2?(effectiveBody.style_type==="brand"?effectiveBody.spec:effectiveBody.style_type==="preset"&&effectiveBody.spec.brand?findStyleComponent(effectiveBody.spec.brand,"brand",snapshots).spec:undefined):undefined;
   const color=(role:NonNullable<typeof layout>["title_color"])=>styleBrandColor({...brand??defaultStyleBrand,colors:rules.colors},role);
-  const regions = layoutRegions(profile.body, scene, rules, layout?.mode === "fixed");
+  const renderScene = layout?.title_visible === false ? { ...scene, title: null } : scene;
+  const regions = layoutRegions(profile.body, renderScene, rules, layout?.mode === "fixed");
   const safeArea = captionSafeArea(scene, rules);
   if (scene.caption !== null && !contains(safeArea, regions.regions.caption!)) {
     throw new TypeError("Caption layout must fit the style's safe area");
@@ -145,9 +143,9 @@ export async function prepareStyleScene(
     if (role === "media") {
       layers.push({ kind: "media" });
       decorations("above-media");
-    } else if (scene[role] !== null) {
+    } else if (renderScene[role] !== null) {
       const textRules = role === "title" && layout ? { ...rules, colors: { ...rules.colors, ink: color(layout.title_color) } } : rules;
-      planes.push(await prepareTextPlane(profile, scene, textRules, loadedFonts, role, regions.regions[role]!, safeArea, layout ? layout.title_background === null ? "transparent" : color(layout.title_background) : undefined));
+      planes.push(await prepareTextPlane(profile, renderScene, textRules, loadedFonts, role, regions.regions[role]!, safeArea, layout ? layout.title_background === null ? "transparent" : color(layout.title_background) : undefined, layout?.typography_scale === "short-edge" ? scale : undefined));
       layers.push({ kind: "text", role });
     }
   }
@@ -234,6 +232,7 @@ async function prepareTextPlane(
   profile: ResourceOwnedRevision<StyleProfileBody>, scene: StyleSceneInput, rules: StyleRules,
   fonts: readonly LoadedStyleFont[], role: "title" | "caption", region: StylePixelRect, safeArea: StylePixelRect,
   titleBackground?: string,
+  textScale = scene.output.width / 1080,
 ): Promise<PreparedStyleTextPlane> {
   const content = scene[role]!;
   const { width, height } = scene.output;
@@ -241,7 +240,8 @@ async function prepareTextPlane(
   const size = role === "title" ? rules.typography.title_size_px : rules.typography.body_size_px;
   const captionFit = role === "caption" && !profile.body.locked_rules.includes("typography") ? {
     policy: "caption-font-1",
-    min_size_px: Math.min(size, Math.max(Math.ceil(size / 2), Math.ceil(24 * width / 1080))),
+    basis: textScale === scene.output.width / 1080 ? "width" : "short-edge",
+    min_size_px: Math.min(size, Math.max(Math.ceil(size / 2), Math.ceil(24 * textScale))),
     max_lines: rules.caption.max_lines,
   } : undefined;
   const inset = textInset(size);
@@ -264,7 +264,7 @@ async function prepareTextPlane(
   const add = (path: string, bytes: Uint8Array, mediaType: TemplateFileRecord["mediaType"], license = "Apache-2.0") => {
     files.push({ bytes: new Uint8Array(bytes), record: { path: parseLogicalPath(path), mediaType, license, sha256: hash(bytes), size: bytes.byteLength } });
   };
-  const fitAttributes = captionFit === undefined ? "" : ` data-onepix-fit="${captionFit.policy}" data-onepix-fit-min-size="${captionFit.min_size_px}" data-onepix-fit-max-lines="${captionFit.max_lines}"`;
+  const fitAttributes = captionFit === undefined ? "" : ` data-onepix-fit="${captionFit.policy}" data-onepix-fit-basis="${captionFit.basis}" data-onepix-fit-min-size="${captionFit.min_size_px}" data-onepix-fit-max-lines="${captionFit.max_lines}"`;
   add("index.html", new TextEncoder().encode(`<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><link rel="stylesheet" href="./styles/text.css"></head><body><div class="text" data-onepix-field="${role}"${fitAttributes}></div></body></html>`), "text/html");
   add("styles/text.css", new TextEncoder().encode(css), "text/css");
   for (const [index, font] of fonts.entries()) {

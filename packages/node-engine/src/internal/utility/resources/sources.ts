@@ -11,6 +11,7 @@ import type { CreationJournalEventV2 } from "@onepix/agent-contracts";
 import { canonicalAgentJson } from "../../../../../persistence/src/agent-record-file.js";
 import { createPackagedResourceReadiness } from "./packaged-resource-readiness.js";
 import { loadPackagedCreationResources } from "./packaged-inventory.js";
+import { refreshBuiltinStyleDefaults } from "./refresh-style-defaults.js";
 
 export interface DesktopCreationResourceSourcesOptions {
   readonly root: string;
@@ -37,6 +38,7 @@ export async function createDesktopCreationResourceSources(options: DesktopCreat
   const index = new FileKnowledgeProjectionStore({ root: join(options.root, `knowledge-index-${policies.knowledge}`), files: inventory.files });
   const knowledge = new KnowledgeResourceOwner({ ...ownerDependencies.knowledge, files: inventory.files, projections: index });
   await readiness.initialize({ ...options, inventory, knowledge, index, styles:ownerDependencies.style.repository, files:inventory.files });
+  await refreshBuiltinStyleDefaults({ root: options.root, headers: await inventory.headers(), dependencies: ownerDependencies.style, now: options.now });
   const catalog = new FileResourceCatalog({ root: options.root, system: () => inventory.headers(), describe: describeResource });
   const repositories = Object.freeze({ knowledge: ownerDependencies.knowledge.repository, memory: ownerDependencies.memory.repository, skill: ownerDependencies.skill.repository, style: ownerDependencies.style.repository });
   const toolkit = createResourceToolkit({ mode: "read", owners: { knowledge, memory: repositories.memory, skill: repositories.skill, style: repositories.style }, catalog, files: inventory.files });

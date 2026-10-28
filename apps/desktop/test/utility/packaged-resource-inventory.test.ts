@@ -7,8 +7,8 @@ import { unwrapResource } from "@onepix/application";
 import { KnowledgeResourceOwner, knowledgeResourceBodySchema, skillResourceBodySchema, describeResource } from "@onepix/library-management";
 import { FileResourceAttachmentStore, FileResourceCatalog, FileResourceIntentAdmissionStore, FileResourceOwnerRepository, FileKnowledgeProjectionStore } from "@onepix/persistence";
 import { type ResourceCatalogCursor, type ResourceIdentity } from "@onepix/domain";
-import { loadCompiledAgentSkills } from "../../src/utility/agent/compiled-skills.js";
-import { loadPackagedCreationResources } from "../../src/utility/resources/packaged-inventory.js";
+import { loadCompiledAgentSkills } from "../../../../packages/node-engine/src/internal/utility/agent/compiled-skills.js";
+import { loadPackagedCreationResources } from "../../../../packages/node-engine/src/internal/utility/resources/packaged-inventory.js";
 import { canonicalAgentJson } from "../../../../packages/persistence/src/agent-record-file.js";
 import { prepareStyleScene, StyleFontLoader } from "@onepix/resources/node";
 import { styleProfileBodySchema, styleSourceBodySchema, styleAssetDependencies, materializeStyleSource } from "@onepix/domain";
@@ -55,7 +55,7 @@ function it(name: string, body: () => Promise<void>): void {
   }, 240_000);
 }
 const scope = { kind: "global" } as const;
-const access = { actor: "agent", task_scope: scope, allow_global: true } as const;
+const access = { actor: "agent", task_scope: scope, allow_global: true, allow_global_write: true } as const;
 const hash = (value: unknown) => createHash("sha256").update(canonicalAgentJson(value)).digest("hex");
 const fields = { name: "自定义资源", summary: "当前工作", applicability: { stages: [], tags: [], languages: [], condition: "" } };
 const context = (id: string) => ({ ...access, operation_id: `resource_operation_${id}`, timestamp: "2026-09-08T01:00:00Z" });
@@ -121,9 +121,9 @@ it("loads the actual packaged source inventory with stable exact identities and 
   const { root, inventory } = await setup(); const headers = await inventory.headers();
   expect(headers.filter(item => item.metadata.ref.kind === "knowledge")).toHaveLength(8);
   expect(headers.filter(item => item.metadata.ref.kind === "skill")).toHaveLength(18);
-  expect(headers.filter(item => item.metadata.ref.kind === "style" && item.metadata.style_type === "preset")).toHaveLength(35);
-  expect(headers.filter(item => item.metadata.style_type === "layout")).toHaveLength(35);
-  expect(headers.filter(item => item.metadata.style_type === "brand")).toHaveLength(35);
+  expect(headers.filter(item => item.metadata.ref.kind === "style" && item.metadata.style_type === "preset")).toHaveLength(37);
+  expect(headers.filter(item => item.metadata.style_type === "layout")).toHaveLength(37);
+  expect(headers.filter(item => item.metadata.style_type === "brand")).toHaveLength(37);
   expect(headers.filter(item => item.metadata.style_type === "art")).toHaveLength(3);
   expect(headers.filter(item => item.metadata.style_type === "camera")).toHaveLength(3);
   expect(headers.filter(item => item.metadata.ref.kind === "memory")).toHaveLength(0);
@@ -192,14 +192,14 @@ it("pages one combined inventory and invalidates continuation on builtin state o
   const { root, inventory, knowledge, catalog } = await setup();
   const query = { scope, kinds: [], query: "", lifecycle: "all", defaults_only: false, limit: 7 } as const;
   const first = unwrapResource(await catalog.list(access, { ...query, kinds: [] }));
-  expect(first.total_count).toBe(137); expect(first.items).toHaveLength(7);
+  expect(first.total_count).toBe(143); expect(first.items).toHaveLength(7);
   expect(first.system_inventory_digest).toMatch(/^[a-f0-9]{64}$/);
   const ids: string[] = []; let cursor: ResourceCatalogCursor | undefined;
   do {
     const page = unwrapResource(await catalog.list(access, { ...query, kinds: [], ...(cursor ? { cursor } : {}) }));
     ids.push(...page.items.map(item => `${item.ref.kind}:${item.ref.id}`)); cursor = page.next_cursor;
   } while (cursor);
-  expect(ids).toHaveLength(137); expect(new Set(ids).size).toBe(137);
+  expect(ids).toHaveLength(143); expect(new Set(ids).size).toBe(143);
   const headers = await inventory.headers(); headers[0] = { ...headers[0]!, state: { ...headers[0]!.state, state_revision: headers[0]!.state.state_revision + 1 } };
   const changed = new FileResourceCatalog({ root, system: async () => headers, describe: describeResource });
   expect(await changed.list(access, { ...query, kinds: [], cursor: first.next_cursor! })).toMatchObject({ status: "error", error: { code: "cursor_invalid" } });
@@ -262,6 +262,30 @@ it("registers a visible neutral semantic style with exact system identity and no
   expect(source?.state.status.effective_ref).toBeNull();
 });
 
+it("ships clean short-drama presets and the same adaptive system fallback for both orientations", async () => {
+  const { inventory } = await setup(), headers = await inventory.headers();
+  const fonts = new StyleFontLoader({ packagedRoot: resolve("resources"), files: inventory.files });
+  const media = { schema_version: 1 as const, id: `art_${"s".repeat(26)}`, task_id: "task_short_drama_style", kind: "video" as const, digest: "a".repeat(64) };
+  for (const id of ["onepix.short-drama.portrait", "onepix.short-drama.landscape", "onepix-neutral"]) {
+    const header = headers.find(item => item.metadata.ref.id === id);
+    expect(header, id).toBeDefined();
+    const source = (await inventory.read(header!.metadata.ref))!.content, body = styleSourceBodySchema.parse(source.body);
+    const components = await Promise.all(styleAssetDependencies(body).map(async ref => (await inventory.read(ref))!.content));
+    for (const output of [{ width: 720, height: 1280 }, { width: 1280, height: 720 }]) {
+      const prepared = await prepareStyleScene(access, { metadata: source.metadata, body }, { schema_version: 1, task_id: media.task_id, shot_id: "dialogue", output, media, title: "不应常驻的标题", caption: "你终于来了。", layout: { kind: "automatic" }, style_sources: components }, fonts);
+      expect(prepared.layers, id).toEqual([{ kind: "media" }, { kind: "text", role: "caption" }]);
+      expect(prepared.media.rect).toEqual({ x: 0, y: 0, ...output });
+      const caption = prepared.text_planes[0]!;
+      const css = new TextDecoder().decode(caption.files.find(file => file.record.path === "styles/text.css")!.bytes);
+      expect(css).toContain("color:#FFFFFF");
+      expect(css).toContain("background:#171717");
+      expect(css).toContain("height:auto");
+      expect(css).toContain("text-align:center");
+      expect(caption.max_lines).toBe(2);
+    }
+  }
+});
+
 it("renders the shipped film and wellness profiles with their authored colors and typography", async () => {
   const { inventory } = await setup();
   const headers = await inventory.headers();
@@ -293,7 +317,7 @@ it("keeps the original named style source readable when its corrected current pr
   const oldRef = { id: "onepix.1920x1080.image-film", kind: "style", scope, revision: 0,
     digest: "cb0becf697670c2cf93c3946c6d118ec5026ef930025992a396f2cbc4310bcc3" } as const;
   const current = (await inventory.headers()).find(item => item.metadata.ref.id === oldRef.id)!;
-  expect(current.metadata.ref.revision).toBe(2);
+  expect(current.metadata.ref.revision).toBe(3);
   expect(current.metadata.ref.digest).not.toBe(oldRef.digest);
   const original = await inventory.read(oldRef);
   expect(original?.content.metadata.ref).toEqual(oldRef);
@@ -316,7 +340,8 @@ it("compiles every named packaged style to a usable and visually distinct scene"
       media: { schema_version: 1, id: `art_${"s".repeat(26)}`, task_id: `task_${"s".repeat(26)}`, kind: "image", digest: "a".repeat(64) },
       title: "山河 · 一素", caption: "光影之间，看见故事。", layout: { kind: "automatic" },
     }, fonts);
-    expect(prepared.text_planes.map(plane => plane.role)).toEqual(["title", "caption"]);
+    expect(prepared.text_planes.map(plane => plane.role)).toEqual(header.metadata.ref.id.startsWith("onepix.short-drama.") ? ["caption"] : ["title", "caption"]);
+    expect(prepared.layers.some(layer => layer.kind === "shape"), header.metadata.name).toBe(false);
     const signature = hash({ background: prepared.background, media: prepared.media.rect,
       text: prepared.text_planes.map(plane => new TextDecoder().decode(plane.files.find(file => file.record.path === "styles/text.css")!.bytes)),
     });
@@ -340,7 +365,7 @@ it("keeps the original neutral source readable only by exact ref while selecting
   const oldRef = {"id": "onepix-neutral", "kind": "style", "scope": {"kind": "global"}, "revision": 0, "digest": "6bdd69461d3db64545fb2780f5941846b5c89320b19019d6621f73638cbfe0db"} as const;
   const headers = await inventory.headers();
   const current = headers.find(item => item.metadata.ref.id === "onepix-neutral")!;
-  expect(current.metadata.ref.revision).toBe(2);
+  expect(current.metadata.ref.revision).toBe(3);
   expect(current.metadata.ref.digest).not.toBe(oldRef.digest);
   const original = await inventory.read(oldRef);
   expect(original?.content.metadata.ref).toEqual(oldRef);
@@ -374,6 +399,6 @@ it("ships three visibly distinct layout examples on the same source input while 
  }
  expect(new Set(scenes.map(scene=>JSON.stringify(scene.media.rect))).size).toBe(3);
  expect(new Set(scenes.map(scene=>scene.background)).size).toBe(3);
- expect(scenes.every(scene=>scene.layers.some(layer=>layer.kind==="shape"))).toBe(true);
+ expect(scenes.every(scene=>scene.layers.every(layer=>layer.kind!=="shape"))).toBe(true);
  expect(headers.some(value=>value.metadata.ref.id==="onepix.1080x1920.image-default")).toBe(true);
 });
