@@ -2032,9 +2032,10 @@ async function workingIntentFixture(unchangedComposition = false) {
   return { f, service, id, authored, original, request };
 }
 
-async function unknownIntentFixture(timePolicy = true, recovery: {dispatch_ms?:number; unknown_calls?:number} = {}) {
+async function unknownIntentFixture(timePolicy = true, recovery: {dispatch_ms?:number; unknown_calls?:number; conversation?:boolean} = {}) {
   const fixture = await workingIntentFixture();
   const { service, f, id, request } = fixture, entry = service.dependencies.entry;
+  if(recovery.conversation){let state=(await entry.sessions.get(id))!;await entry.sessions.setPolicy({task_session_id:id,operation_id:"conversation-policy",expected_revision:state.revision,execution_policy:{schema_version:1,mode:"interactive"}});state=(await entry.sessions.get(id))!;await entry.sessions.submitReview({task_session_id:id,operation_id:"conversation-review",expected_revision:state.revision,stage:state.session.current_stage,document_revision:state.document.revision,artifacts:[],summary:"Keep the original review"});}
   const turns: import("@onepix/agent-contracts").CreationTurnV2[] = [];
   const operations = new CreationOperationService({ store: entry.sessions.store, clock: f.clock,
     authorization: { resolve: async () => undefined },
@@ -2066,7 +2067,7 @@ async function unknownIntentFixture(timePolicy = true, recovery: {dispatch_ms?:n
   request.document_revision = state.document.revision;
   request.expected_metadata_revision = (await f.metadata.get(id))!.revision;
   const oldHead = (await entry.journal.readHead(id))!;
-  expect(oldHead.continuation?.active_request?.status).toBe("unknown");
+  expect((recovery.conversation?oldHead.continuation?.conversation:oldHead.continuation)?.active_request?.status).toBe("unknown");
   if (timePolicy) expect(oldHead.continuation?.execution_time?.reservations[0]?.retained).toBe(true);
   else expect(oldHead.continuation?.execution_time).toBeUndefined();
   return { ...fixture, turns, oldHead };
@@ -3031,4 +3032,19 @@ it.each(["absent","admitted","workspace","run","metadata","operation","dispatch"
   expect((await entry.sessions.get(id))?.operations).toEqual(beforeState?.operations);expect(f.starts).toEqual([]);
   const reread=await entry.journal.readHead(id);await service.get({schema_version:1,task_session_id:id});expect(await entry.journal.readHead(id)).toEqual(reread);
  }finally{owner.mockRestore();workspaces.mockRestore();admission.mockRestore();taskRun.mockRestore();taskMetadata.mockRestore();vi.restoreAllMocks();}
+});
+
+it.each(["unchanged","document","cancelled"] as const)("recovers only the exact unknown maintenance conversation after explicit send: %s",async boundary=>{
+ const {f,service,id,turns,oldHead}=await unknownIntentFixture(true,{dispatch_ms:300000,conversation:true}),entry=service.dependencies.entry;
+ const original=(await entry.sessions.get(id))!,conversation=oldHead.continuation!.conversation!;
+ if(boundary==="document")await entry.sessions.reviseDocument({task_session_id:id,operation_id:"changed-conversation-work",expected_revision:original.revision,document:{...original.document,revision:original.document.revision+1}});
+ if(boundary==="cancelled")await entry.controller.cancel({task_session_id:id,operation_id:"cancel-conversation"});
+ const restarted=new adapter.CreationTaskSessionService(service.dependencies),head=await entry.journal.readHead(id);
+ expect(await restarted.canRetryUnknownModel(id)).toBe(boundary==="unchanged");await restarted.get({schema_version:1,task_session_id:id});expect(await entry.journal.readHead(id)).toEqual(head);expect(turns).toHaveLength(1);
+ const metadata=(await f.metadata.get(id))!;const request={schema_version:1 as const,task_session_id:id,idempotency_key:`task_session_operation_${"c".repeat(26)}`,expected_revision:metadata.revision,message:"请继续保存指定的知识和技能"};
+ await restarted.send(request);await restarted.send(request);
+ const events=(await entry.journal.page(id,{limit:100})).items,retries=events.filter(event=>event.payload.type==="model.retry");
+ expect(turns).toHaveLength(boundary==="unchanged"?2:1);expect(retries).toHaveLength(boundary==="unchanged"?1:0);
+ if(boundary==="unchanged"){expect(retries[0]!.payload).toMatchObject({conversation_id:conversation.conversation_id,request_event_id:conversation.active_request!.event_id});expect((await entry.sessions.get(id))!.session.pending_review).toEqual(original.session.pending_review);expect((await entry.sessions.get(id))!.document).toEqual(original.document);}
+ expect(f.starts).toEqual([]);
 });

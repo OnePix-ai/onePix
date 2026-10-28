@@ -343,27 +343,32 @@ export class CreationTaskSessionService {
   private async unknownModelRetryCandidate(id:TaskSessionId){
     if(this.#activeContinuations.has(id)||this.#resuming.has(id)||this.#planningRuns.has(id))return;
     const entry=this.dependencies.entry,metadata=await this.required(id),state=await entry.sessions.get(id),head=await entry.journal.readHead(id),cursor=head?.continuation;
-    if(metadata.phase==="planning"||!state||state.session.phase!=="working"||state.session.pending_review||state.pipeline_stage_review||
-        !cursor||cursor.status!=="active"||!cursor.active_request||cursor.active_decision||cursor.active_action||cursor.conversation||cursor.phase_feedback||cursor.active_compaction||cursor.unknown_compaction||
-        requiresOperationReconciliation(state))return;
+    const conversation=cursor?.conversation,lane=conversation??cursor;
+    if(metadata.phase==="planning"||!state||!cursor||cursor.status==="cancelled"||!lane?.active_request||lane.active_decision||lane.active_action||lane.active_compaction||!conversation&&cursor.unknown_compaction||
+        !conversation&&(state.session.phase!=="working"||state.session.pending_review||state.pipeline_stage_review||cursor.status!=="active"||cursor.phase_feedback||requiresOperationReconciliation(state)))return;
     const events=await this.events(id);
-    if(requiresContinuationReconciliation(cursor,events))return;
+    // The maintenance model has its own cursor. Recovering it never reconciles,
+    // replays or clears an outer media action or a pending stage review.
+    if(!conversation&&requiresContinuationReconciliation(cursor,events))return;
     const intent=await currentCreationIntent(entry,id),originalIntent=await currentCreationIntent(entry,id,cursor.continuation_id);
     if(intent?.grant.identity_digest!==originalIntent?.grant.identity_digest)return;
     const original=intent?.grant??await entry.initializations.get(id);
     if(!original||original.scope!==state.session.scope||original.project_id!==state.session.project_id||original.document.id!==state.document.id||
         metadata.output_policy!==state.session.scope||metadata.project_id!==state.session.project_id)return;
     if(events.some(event=>event.sequence>(intent?.activation.sequence??-1)&&event.payload.type==="control.notice"&&event.payload.text==="The user cancelled future progression."))return;
-    const request=events.find(event=>event.event_id===cursor.active_request!.event_id);
+    const request=events.find(event=>event.event_id===lane.active_request!.event_id);
     const unknown=events.findLast(event=>event.payload.type==="model.unknown"&&event.payload.request_event_id===request?.event_id&&
-      event.payload.continuation_id===cursor.continuation_id&&event.payload.conversation_id===undefined);
-    if(!request||request.payload.type!=="model.request"||request.payload.conversation_id!==undefined||request.payload.continuation_id!==cursor.continuation_id||
+      event.payload.continuation_id===cursor.continuation_id&&event.payload.conversation_id===conversation?.conversation_id);
+    if(!request||request.payload.type!=="model.request"||request.payload.conversation_id!==conversation?.conversation_id||request.payload.continuation_id!==cursor.continuation_id||
         !unknown||unknown.sequence<=request.sequence||
         unknown.document_revision!==request.document_revision||unknown.stage!==request.stage||
-        cursor.active_request.document_revision!==request.document_revision||cursor.active_request.stage!==request.stage)return;
+        lane.active_request.document_revision!==request.document_revision||lane.active_request.stage!==request.stage)return;
     const currentContext=request.document_revision===state.document.revision&&request.stage===state.session.current_stage&&
-      intentDigest(metadata.agent_composition??null)===intentDigest(original.agent_composition??null);
-    return {state,head:head!,cursor,events,request,unknown,currentContext};
+      intentDigest(metadata.agent_composition??null)===intentDigest(original.agent_composition??null)&&
+      (!conversation||conversation.binding.phase===state.session.phase&&conversation.binding.work_digest===intentDigest(state.document)&&
+        conversation.binding.review_digest===intentDigest(state.session.pending_review??null)&&conversation.binding.policy_digest===intentDigest(state.session.execution_policy)&&
+        conversation.binding.scope_digest===intentDigest({scope:state.session.scope,project_id:state.session.project_id??null}));
+    return {state,head:head!,cursor,events,request,unknown,currentContext,conversation_id:conversation?.conversation_id};
   }
   private runExplicitModelRecovery(id:TaskSessionId,operation:string,grant:{event_id:string;type:"user.message"|"control.notice";text:string},signal?:AbortSignal){
     const owner=this.dependencies.ownership?.currentSignal();if(owner)signal=signal?AbortSignal.any([signal,owner]):owner;
@@ -383,7 +388,7 @@ export class CreationTaskSessionService {
           if(!current||current.revision!==proof.state.revision)throw conflict();
           await this.dependencies.entry.journal.append(creationJournalEventSchema.parse({schema_version:2,task_session_id:id,event_id,
             sequence:proof.head.event_count,timestamp:this.dependencies.clock.now().toISOString(),document_revision:proof.request.document_revision,stage:proof.request.stage,
-            payload:{type:"model.retry",continuation_id:proof.cursor.continuation_id,request_event_id:proof.request.event_id,reason:"explicit_user_model_retry"}}),proof.head.revision);
+            payload:{type:"model.retry",continuation_id:proof.cursor.continuation_id,...(proof.conversation_id?{conversation_id:proof.conversation_id}:{}),request_event_id:proof.request.event_id,reason:"explicit_user_model_retry"}}),proof.head.revision);
         }
       }
       return this.continueCurrent(id,operation,signal,grant);

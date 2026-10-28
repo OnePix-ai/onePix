@@ -11,6 +11,10 @@ function downloadedMedia(output:unknown):boolean{
  const value=record(output),imported=record(value?.imported),media=record(imported?.media??value?.media),artifact=record(media?.artifact);
  return typeof artifact?.digest==="string"&&typeof artifact?.task_id==="string"&&typeof artifact?.id==="string";
 }
+function authoredResource(output:unknown):boolean{
+ const value=record(output);
+ return value?.saved===true&&["settled","not_required"].includes(String(value.settlement))&&record(record(value.receipt)?.resource_ref)!==undefined;
+}
 
 /** A streaming projection of original journal events, independent of context compaction and continuations. */
 export class CreationRecoveryTracker {
@@ -47,7 +51,7 @@ export class CreationRecoveryTracker {
   if(p.status==="failed"||p.status==="succeeded"&&(ownerRejected||skillFailed)){
    if(!this.#chain||this.#chain.stage!==event.stage||this.#chain.revision!==event.document_revision)this.#chain={stage:event.stage,revision:event.document_revision,tool,attempts:0,retryable:retryable(p.output),manual:false,failure_sequence:event.sequence};
    else{this.#chain.tool=tool;this.#chain.retryable=retryable(p.output);this.#chain.manual=false;this.#chain.failure_sequence=event.sequence;}
-  }else if(p.status==="succeeded"&&!unapplied(p.output)&&this.#chain&&this.#chain.stage===event.stage&&(tool===this.#chain.tool&&tool!=="unknown"||downloadedMedia(p.output))){
+  }else if(p.status==="succeeded"&&(!unapplied(p.output)||tool==="resources.author"&&authoredResource(p.output))&&this.#chain&&this.#chain.stage===event.stage&&(tool===this.#chain.tool&&tool!=="unknown"||downloadedMedia(p.output))){
    this.#chain=undefined;
   }
   if(p.status==="succeeded"||p.status==="failed")this.#actions.delete(p.operation_id);

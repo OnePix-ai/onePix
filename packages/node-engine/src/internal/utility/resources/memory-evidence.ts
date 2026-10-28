@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { taskConversationEventSchema, taskSessionIdSchema, taskSessionEventIdSchema, sameResourceScope, type TaskConversationEventV1, type ResourceScope, type TaskSessionId } from "@onepix/domain";
+import { creationManagementDirectText, hasCreationManagementIntent, taskConversationEventSchema, taskSessionIdSchema, taskSessionEventIdSchema, sameResourceScope, type TaskConversationEventV1, type ResourceScope, type TaskSessionId } from "@onepix/domain";
 import { requireOwnerScope, snapshotResourceAccessContext, snapshotResourceOwnerInput, type ResourceAccessContext, type TaskSessionStore, type TaskConversationStore } from "@onepix/application";
 import { memoryMessageEvidenceSchema, type MemoryMessageEvidence, type MemoryEvidencePort } from "@onepix/library-management";
 
@@ -11,7 +11,7 @@ const hash = (text: string) => createHash("sha256").update(text, "utf8").digest(
 const encoder = new TextEncoder();
 
 /** A deliberately conservative literal grammar; unrecognized messages remain ordinary evidence. */
-function stablePreference(message: string): { content: string } | undefined {
+function literalPreference(message: string): { content: string } | undefined {
   const text = message.trim();
   const suffix = /^(以后|今后|默认|每次|始终|一直|我偏好|我的偏好)(.+?)[，,。；;]\s*(?:请)?(?:帮我)?(?:记住|记下|记着)[。！!]?$/su.exec(text);
   const chinese = (suffix ? `${suffix[1]}${suffix[2]}` : undefined) ?? /^(?:请)?(?:记住|记下|记着)[\s：:，,]*(.+)$/su.exec(text)?.[1]?.trim();
@@ -22,6 +22,25 @@ function stablePreference(message: string): { content: string } | undefined {
     if (!/^(?:以后|今后|默认|每次|始终|一直|我偏好|我的偏好)/u.test(content) || /(?:这次|本次|仅这|只这|当前任务|今天|明天|下次|以后再|今后再|可能|也许|如果)/u.test(content)) return undefined;
   } else if (!/^(?:i prefer\b|always\b|never\b|from now on\b|for future\b)/iu.test(content) || /\b(?:this time|this (?:video|task)|today|tomorrow|only this|next time|maybe|might|perhaps|if)\b/iu.test(content)) return undefined;
   return { content };
+}
+function stablePreference(message: string): { content: string } | undefined {
+  const clauses = message.split(/[；;\n]+/u).map(value => value.trim()).filter(Boolean);
+  if (clauses.length === 1) return literalPreference(message);
+  const direct = creationManagementDirectText(message);
+  if (!direct || /(?:[他她]说|原文|引用)/u.test(direct)) return undefined;
+  // Extract one exact, unquoted directive. Other requested operations are not
+  // preference content; multiple directives need separate evidence messages.
+  const originals = new Set(clauses);
+  const directClauses = direct.split(/[；;\n]+/u).map(value => value.trim()).filter(Boolean);
+  const preferences = directClauses.flatMap((clause, index) => {
+    if (!originals.has(clause)) return [];
+    const preference = literalPreference(clause);
+    return preference ? [{preference, index}] : [];
+  });
+  const selected = preferences.length === 1 ? preferences[0] : undefined;
+  if (!selected || selected.index !== directClauses.length - 1 ||
+      directClauses.slice(0, selected.index).some(clause => !hasCreationManagementIntent(clause) || /^(?:但|仅|只|除非|不过|but\b|only\b|except\b)/iu.test(clause))) return undefined;
+  return selected.preference;
 }
 function excerpt(text: string): string {
   let output = "", bytes = 0;

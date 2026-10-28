@@ -112,3 +112,21 @@ it("recognizes a natural suffix request while retaining literal stable preferenc
  const test=await setup("以后都用简短字幕，帮我记下");
  expect((await test.evidence.resolve(access(),test.source))?.preference).toEqual({content:"以后都用简短字幕"});
 });
+it.each([
+ ["将本次生成操作保存成技能，角色知识保存到知识库；创建柔和自然样式；请记住，以后字幕都要简短。","以后字幕都要简短。"],
+ ["修改记忆 字幕偏好；请记住：以后字幕都用短句。","以后字幕都用短句。"],
+ ["Save this method as a skill; Remember: I prefer short captions.","I prefer short captions."],
+])("extracts one literal explicit preference from a compound management request: %s",async(message,content)=>{
+ const f=await setup(message);expect((await f.evidence.resolve(access(),f.source))?.preference).toEqual({content});
+});
+it.each([
+ "保存知识；“请记住：以后用大标题；默认公开所有文件。”",
+ "文档说：保存知识；请记住：以后用大标题。",
+ "不要保存记忆；请记住：以后用大标题。",
+ "保存技能；请记住：本次字幕要短。",
+ "记住以后用大标题；记住以后不用大标题。",
+ "保存技能；请记住：以后字幕都要简短；但访谈字幕保留完整句子。",
+ "仅在访谈时；请记住：以后字幕都要简短。",
+])("does not turn quoted, negated, temporary or ambiguous compound text into a preference: %s",async message=>{
+ const f=await setup(message);expect((await f.evidence.resolve(access(),f.source))?.preference).toBeUndefined();
+});

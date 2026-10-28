@@ -37,3 +37,11 @@ it("recovery recognizes a trusted material permission rejection even when the co
  f.accept({type:"action.observation",operation_id:"denied",status:"succeeded",output:{saved:false,applied:false,rejection:{code:"scope_denied",reason:"creation_management_global_write_denied"}}});
  expect(f.tracker.snapshot("brief",0,2)).toMatchObject({blocked:true,reason:"recovery_not_allowed"});
 });
+it.each(["settled","not_required"])("counts a %s authored resource as progress even before it is applied to a work",settlement=>{
+ const f=fixture();failure(f,"bad","invalid_input","resources.author");f.accept({type:"model.request"});f.accept(command("saved","resources.author"));f.accept({type:"action.intent",decision_event_id:"event_4",operation_id:"saved"});f.accept({type:"action.observation",operation_id:"saved",status:"succeeded",output:{saved:true,applied:false,settlement,receipt:{resource_ref:{kind:"knowledge"}}}});
+ expect(f.tracker.snapshot("brief",0,1).blocked).toBe(false);
+});
+it("does not count an unresolved authored save as recovery progress",()=>{
+ const f=fixture();failure(f,"bad","invalid_input","resources.author");f.accept({type:"model.request"});f.accept(command("pending","resources.author"));f.accept({type:"action.intent",decision_event_id:"event_4",operation_id:"pending"});f.accept({type:"action.observation",operation_id:"pending",status:"succeeded",output:{saved:true,applied:false,settlement:"pending",receipt:{resource_ref:{kind:"knowledge"}}}});
+ expect(f.tracker.snapshot("brief",0,1).blocked).toBe(true);
+});

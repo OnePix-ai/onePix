@@ -189,18 +189,21 @@ class ObservableLeaseChild extends EventEmitter {
   readonly #wrongAcknowledgment: boolean;
   readonly #deferClose: boolean;
   readonly #missingAcknowledgment: boolean;
+  readonly #ackPaddingBytes: number;
 
   constructor(options: {
     readonly acknowledgmentClosesOutput?: boolean;
     readonly wrongAcknowledgment?: boolean;
     readonly deferClose?: boolean;
     readonly missingAcknowledgment?: boolean;
+    readonly ackPaddingBytes?: number;
   } = {}) {
     super();
     this.#acknowledgmentClosesOutput = options.acknowledgmentClosesOutput ?? false;
     this.#wrongAcknowledgment = options.wrongAcknowledgment ?? false;
     this.#deferClose = options.deferClose ?? false;
     this.#missingAcknowledgment = options.missingAcknowledgment ?? false;
+    this.#ackPaddingBytes = options.ackPaddingBytes ?? 0;
     this.stdin.setEncoding("utf8");
     this.stdin.on("data", (raw: string) => this.#receive(raw));
     queueMicrotask(() => this.emit("spawn"));
@@ -246,7 +249,7 @@ class ObservableLeaseChild extends EventEmitter {
     }
     if (frame.type === "keepalive") {
       if (this.#missingAcknowledgment) return;
-      const wire = this.#wire({ type: this.#wrongAcknowledgment ? "released" : "lease-alive" });
+      const wire = this.#wire({ type: this.#wrongAcknowledgment ? "released" : "lease-alive" }).replace("\n", " ".repeat(this.#ackPaddingBytes)+"\n");
       if (this.#acknowledgmentClosesOutput) this.stdout.end(wire);
       else this.stdout.write(wire);
       return;
@@ -1095,6 +1098,27 @@ describe("project mutation lease authority", () => {
     } finally {
       now.mockRestore();
     }
+  });
+
+  it("keeps a healthy execution owner across more than the finite publication output budget", async () => {
+    // Padding represents many ordinary acknowledged keepalives without a wall-clock wait.
+    testSpawn.factory=()=>new ObservableLeaseChild({ackPaddingBytes:64*1024}) as unknown as ChildProcessWithoutNullStreams;
+    const target=await client(),lease=await target.acquireExecutionLease(`task_session_${"a".repeat(26)}`);
+    try {for(let i=0;i<70;i++)await lease.verifyActive();expect(lease.signal.aborted).toBe(false);}
+    finally {await lease.release().catch(()=>undefined);}
+  });
+
+  it("retains the finite aggregate output limit for ordinary mutation leases", async () => {
+    testSpawn.factory=()=>new ObservableLeaseChild({ackPaddingBytes:64*1024}) as unknown as ChildProcessWithoutNullStreams;
+    const target=await client(),lease=await target.acquireLease({projectId:"finite-owner"});
+    try {await expect((async()=>{for(let i=0;i<70;i++)await lease.verifyActive();})()).rejects.toBeInstanceOf(NativeFsGuardClientError);expect(lease.signal.aborted).toBe(true);}
+    finally {await lease.release().catch(()=>undefined);}
+  });
+  it("still rejects an oversized single execution acknowledgment", async () => {
+    testSpawn.factory=()=>new ObservableLeaseChild({ackPaddingBytes:4*1024*1024}) as unknown as ChildProcessWithoutNullStreams;
+    const target=await client(),lease=await target.acquireExecutionLease(`task_session_${"a".repeat(26)}`);
+    try {await expect(lease.verifyActive()).rejects.toBeInstanceOf(NativeFsGuardClientError);expect(lease.signal.aborted).toBe(true);}
+    finally {await lease.release().catch(()=>undefined);}
   });
 
   it("retains the original live execution lease past the ordinary operation total deadline", async () => {

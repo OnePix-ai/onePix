@@ -583,7 +583,14 @@ class RunningNativeProcess {
 
   async nextFrame(): Promise<NativeFsGuardOutputFrame> {
     const line = await this.#bounded(this.#frames.next(this.#settings.idleTimeoutMs));
-    return parseNativeFsGuardOutputFrame(line);
+    const frame = parseNativeFsGuardOutputFrame(line);
+    if (this.#executionLease && frame.type === "lease-alive") {
+      // An execution owner has no whole-process lifetime. Bound each acknowledged
+      // exchange; healthy keepalives must not exhaust a publication payload quota.
+      this.#frames.resetAcknowledgedBudget();
+      this.#inputBytes = 0;
+    }
+    return frame;
   }
 
   hasUnexpectedOutput(): boolean {
@@ -758,6 +765,11 @@ class FrameChannel {
 
   finished(): Promise<void> {
     return this.#finishedPromise;
+  }
+
+  resetAcknowledgedBudget(): void {
+    if (this.#error !== undefined || this.hasUnexpectedData()) throw failed();
+    this.#outputBytes = 0;
   }
 
   hasTrailingData(): boolean {
