@@ -24,7 +24,13 @@ const commonStatus = {
   current_version: updateReleaseVersionSchema,
   schema_version: z.literal(1),
 };
+export const updateReleaseMetadataSchema = z.object({
+  published_at: z.iso.datetime().optional(),
+  notes: z.string().max(16_384).optional(),
+}).strict();
+
 const versionedStatus = {
+  release: updateReleaseMetadataSchema.optional(),
   ...commonStatus,
   version: updateReleaseVersionSchema,
 };
@@ -54,4 +60,5 @@ export const updateStatusV1Schema = z.discriminatedUnion("state", [
 ]);
 
 export type UpdateErrorCode = z.infer<typeof updateErrorCodeSchema>;
+export type UpdateReleaseMetadata = z.infer<typeof updateReleaseMetadataSchema>;
 export type UpdateStatusV1 = z.infer<typeof updateStatusV1Schema>;

@@ -1384,6 +1384,9 @@ const coreIpcContract = {
     request: templatePreviewRequestSchema,
     response: responseSchema(z.object({ preview: previewRefSchema }).strict()),
   },
+} as const;
+
+const updateIpcContract = {
   [ipcChannels.updatesCheck]: {
     request: emptyRequestSchema,
     response: responseSchema(updateStatusV1Schema),
@@ -1407,8 +1410,8 @@ const coreIpcContract = {
   },
 } as const;
 
-export const ipcContract: typeof coreIpcContract & typeof taskSessionContract = {
-  ...coreIpcContract, ...taskSessionContract,
+export const ipcContract: typeof coreIpcContract & typeof taskSessionContract & typeof updateIpcContract = {
+  ...coreIpcContract, ...taskSessionContract, ...updateIpcContract,
 };
 
 export type IpcRequest<C extends IpcChannel> = z.infer<

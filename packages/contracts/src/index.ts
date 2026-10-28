@@ -321,6 +321,8 @@ export {
 export {
   updateErrorCodeSchema,
   updateStatusV1Schema,
+  updateReleaseMetadataSchema,
+  type UpdateReleaseMetadata,
   type UpdateErrorCode,
   type UpdateStatusV1,
 } from "./update.js";

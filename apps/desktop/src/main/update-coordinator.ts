@@ -1,6 +1,8 @@
 import {
   updateErrorCodeSchema,
   updateStatusV1Schema,
+  updateReleaseMetadataSchema,
+  type UpdateReleaseMetadata,
   type UpdateErrorCode,
   type UpdateStatusV1,
 } from "@onepix/contracts";
@@ -18,6 +20,7 @@ export type AdapterUpdateObservation =
       readonly channel: UpdateChannel;
       readonly generation: number;
       readonly state: "available";
+      readonly release?: UpdateReleaseMetadata;
       readonly version: string;
     };
 
@@ -153,6 +156,7 @@ export class UpdateCoordinator {
   #activeGeneration = 0;
   #adapterUnsubscribe: (() => void) | undefined;
   #candidateVersion: string | undefined;
+  #release: UpdateReleaseMetadata | undefined;
   #checkOperation: Promise<UpdateStatusV1> | undefined;
   #disposed = false;
   #disposeOperation: Promise<void> | undefined;
@@ -316,6 +320,7 @@ export class UpdateCoordinator {
 
   async #runCheck(): Promise<UpdateStatusV1> {
     this.#candidateVersion = undefined;
+    this.#release = undefined;
     this.#readyObservation = undefined;
     this.#installStarted = false;
     this.#setStatus({
@@ -354,6 +359,7 @@ export class UpdateCoordinator {
       return this.#fail("CHANNEL", false, "check-identity", observation);
     }
     this.#candidateVersion = observation.version;
+    this.#release = observation.release === undefined ? undefined : updateReleaseMetadataSchema.parse(observation.release);
     return this.#setStatus({
       current_version: this.#dependencies.currentVersion,
       schema_version: 1,
@@ -379,7 +385,9 @@ export class UpdateCoordinator {
       return exactKeys(candidate, ["generation", "state"]);
     }
     return candidate.state === "available" &&
-      exactKeys(candidate, ["channel", "generation", "state", "version"]) &&
+      exactKeys(candidate, ["channel", "generation", "state", "version",
+        ...("release" in candidate ? ["release"] : [])]) &&
+      (!("release" in candidate) || updateReleaseMetadataSchema.safeParse(candidate.release).success) &&
       (candidate.channel === "rc" || candidate.channel === "stable") &&
       typeof candidate.version === "string";
   }
@@ -512,7 +520,10 @@ export class UpdateCoordinator {
   }
 
   #setStatus(value: unknown): UpdateStatusV1 {
-    const status = updateStatusV1Schema.parse(value);
+    const status = updateStatusV1Schema.parse(
+      value !== null && typeof value === "object" && "version" in value && this.#release !== undefined
+        ? { ...value, release: this.#release } : value,
+    );
     this.#status = status;
     for (const listener of [...this.#listeners]) {
       try {
@@ -545,6 +556,7 @@ export class UpdateCoordinator {
     detail: unknown,
   ): UpdateStatusV1 {
     this.#candidateVersion = undefined;
+    this.#release = undefined;
     this.#readyObservation = undefined;
     this.#installStarted = false;
     this.#log("updates.operation_failed", {

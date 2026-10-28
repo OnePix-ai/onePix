@@ -36,6 +36,28 @@ class GateFile implements AtomicFileAdapter {
 }
 
 describe("PersistentSettingsService", () => {
+  it("notifies language observers only after a successful save and isolates listener failures", async () => {
+    const file = new GateFile();
+    const service = new PersistentSettingsService(file);
+    const snapshots: unknown[] = [];
+    const off = service.subscribe(value => { snapshots.push(value); });
+    service.subscribe(() => { throw new Error("listener failure"); });
+    let release!: () => void;
+    file.writeGate = new Promise<void>(done => { release = done; });
+    const saving = service.update({ ui_language: "zh-CN" });
+    await Promise.resolve();
+    expect(snapshots).toEqual([]);
+    release();
+    await expect(saving).resolves.toEqual({ ui_language: "zh-CN" });
+    expect(snapshots).toEqual([{ ui_language: "zh-CN" }]);
+    file.writeGate = Promise.reject(new Error("disk failed"));
+    await expect(service.update({ ui_language: "en-US" })).rejects.toThrow();
+    expect(snapshots).toHaveLength(1);
+    file.writeGate = undefined;
+    off();
+    await service.update({ ui_language: "en-US" });
+    expect(snapshots).toHaveLength(1);
+  });
   let root = "";
 
   beforeEach(async () => {

@@ -40,6 +40,14 @@ const statuses = [
 ] as const;
 
 describe("UpdateStatusV1", () => {
+  it("accepts bounded release metadata and rejects unsafe or oversized fields", () => {
+    const release = { published_at: "2026-10-29T00:00:00.000Z", notes: "Fix video export" };
+    expect(updateStatusV1Schema.parse({ ...statuses[3], release })).toMatchObject({ release });
+    for (const invalid of [
+      { notes: "x".repeat(16_385) }, { published_at: "yesterday" },
+      { notes: "ok", download_url: "https://example.invalid" },
+    ]) expect(updateStatusV1Schema.safeParse({ ...statuses[3], release: invalid }).success).toBe(false);
+  });
   it("accepts exactly the eight closed Renderer-visible states", () => {
     expect(statuses.map((status) => updateStatusV1Schema.parse(status).state))
       .toEqual([

@@ -54,6 +54,7 @@ import {
 import {
   BrowserWindow,
   MessageChannelMain,
+  Menu,
   app,
   dialog,
   ipcMain,
@@ -210,6 +211,8 @@ import {
   updateChannelForVersion,
 } from "./electron-update-adapter.js";
 import { UpdateCoordinator } from "./update-coordinator.js";
+import { applicationMenuTemplate, resolveDesktopLocale } from "./application-menu.js";
+import { DesktopUpdatePresentation } from "./desktop-update-presentation.js";
 import { WorkflowActivityGate } from "./workflow-activity-gate.js";
 import { createLogger } from "../shared/logging.js";
 import {
@@ -322,6 +325,8 @@ interface DesktopOwnership {
   supervisor: UtilitySupervisor | undefined;
   updateActivity: WorkflowActivityGate | undefined;
   updateCoordinator: UpdateCoordinator | undefined;
+  updatePresentation: DesktopUpdatePresentation | undefined;
+  menuSubscription: (() => void) | undefined;
   window: MainWindowController | undefined;
 }
 
@@ -354,6 +359,8 @@ const ownership: DesktopOwnership = {
   supervisor: undefined,
   updateActivity: undefined,
   updateCoordinator: undefined,
+  updatePresentation: undefined,
+  menuSubscription: undefined,
   window: undefined,
 };
 let quitFinalized = false;
@@ -1445,6 +1452,35 @@ async function bootstrap(): Promise<void> {
     createBrowserWindow: createElectronBrowserWindow,
     preloadPath: join(appRoot, "out", "preload", "index.mjs"),
   });
+  let menuLocale = resolveDesktopLocale(undefined, app.getPreferredSystemLanguages());
+  try {
+    menuLocale = resolveDesktopLocale((await ordinarySettings.get()).ui_language, app.getPreferredSystemLanguages());
+  } catch {
+    logger.error("desktop.menu_language_load_failed");
+  }
+  const updatePresentation = new DesktopUpdatePresentation({
+    updates: updateCoordinator,
+    locale: () => menuLocale,
+    showDialog: options => {
+      const parent = BrowserWindow.getFocusedWindow() ?? BrowserWindow.getAllWindows()[0];
+      return parent === undefined ? dialog.showMessageBox(options) : dialog.showMessageBox(parent, options);
+    },
+    onError: () => logger.error("updates.presentation_failed"),
+  });
+  ownership.updatePresentation = updatePresentation;
+  const rebuildMenu = (): void => {
+    Menu.setApplicationMenu(Menu.buildFromTemplate(applicationMenuTemplate(menuLocale, process.platform, {
+      about: () => { void updatePresentation.about(); },
+      checkForUpdates: () => { void updatePresentation.checkForUpdates(); },
+    })));
+  };
+  rebuildMenu();
+  ownership.menuSubscription = ordinarySettings.subscribe(settings => {
+    const next = resolveDesktopLocale(settings.ui_language, app.getPreferredSystemLanguages());
+    if (next === menuLocale) return;
+    menuLocale = next;
+    rebuildMenu();
+  });
   void updateCoordinator.check().catch(() => {
     logger.error("updates.initial_check_failed");
   });
@@ -1467,6 +1503,10 @@ function beginShutdownAndQuit(): void {
 }
 
 async function shutdownDesktop(): Promise<void> {
+  ownership.menuSubscription?.();
+  ownership.menuSubscription = undefined;
+  ownership.updatePresentation?.dispose();
+  ownership.updatePresentation = undefined;
   Reflect.deleteProperty(app, utilityCrashKey);
   Reflect.deleteProperty(app, desktopDiagnosticsKey);
 

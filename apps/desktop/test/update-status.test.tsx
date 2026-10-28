@@ -12,6 +12,17 @@ import { LocaleProvider } from "../src/renderer/src/localization/LocaleProvider.
 
 const CURRENT = "0.1.0";
 
+it("shows release date and notes as plain text beside the candidate action", async () => {
+  const h = updateHarness({ schema_version: 1, current_version: CURRENT, state: "available", version: "0.2.0",
+    release: { published_at: "2026-10-29T00:00:00.000Z", notes: "Export improvements <img src=x onerror=alert(1)>" } });
+  const { container, unmount } = render(<UpdateStatus api={h.api} />);
+  expect(await screen.findByText(/Export improvements/)).toBeTruthy();
+  expect(screen.getByText(/Released/).textContent).toContain("2026");
+  expect(container.querySelector("img")).toBeNull();
+  expect(screen.getByRole("button", { name: "Download update" })).toBeTruthy();
+  unmount();
+});
+
 function updateHarness(initial: UpdateStatusV1) {
   const listeners = new Set<(status: UpdateStatusV1) => void>();
   const api: UpdatesApi = {

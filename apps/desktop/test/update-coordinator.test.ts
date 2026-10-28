@@ -117,6 +117,21 @@ async function readyHarness() {
 }
 
 describe("UpdateCoordinator", () => {
+  it("keeps release information through downloading, readiness and active-task deferral", async () => {
+    const { adapter, coordinator, activity } = harness();
+    const release = { published_at: "2026-10-29T00:00:00.000Z", notes: "Export improvements" };
+    adapter.checkPlans.push(Promise.resolve({
+      channel: "stable", generation: 1, state: "available", version: "0.2.0", release,
+    }));
+    expect(await coordinator.check()).toMatchObject({ state: "available", release });
+    await coordinator.download();
+    expect(coordinator.get()).toMatchObject({ state: "downloading", release });
+    adapter.emit({ type: "downloaded", channel: "stable", generation: 1,
+      version: "0.2.0", integrity: "verified", signature: "verified" });
+    expect(coordinator.get()).toMatchObject({ state: "ready", release });
+    activity.active = true;
+    expect(await coordinator.restartAndInstall()).toMatchObject({ state: "deferred", release });
+  });
   it("starts idle and makes check idempotent within one generation", async () => {
     const { adapter, coordinator } = harness();
     const check = deferred<AdapterUpdateObservation>();

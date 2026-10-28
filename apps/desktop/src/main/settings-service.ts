@@ -18,9 +18,15 @@ export class SettingsServiceError extends Error {
 export class PersistentSettingsService {
   readonly #settingsFile: AtomicFileAdapter;
   #writes: Promise<void> = Promise.resolve();
+  readonly #listeners = new Set<(settings: Readonly<Record<string, unknown>>) => void>();
 
   constructor(settingsFile: AtomicFileAdapter) {
     this.#settingsFile = settingsFile;
+  }
+
+  subscribe(listener: (settings: Readonly<Record<string, unknown>>) => void): () => void {
+    this.#listeners.add(listener);
+    return () => { this.#listeners.delete(listener); };
   }
 
   async get(): Promise<Record<string, unknown>> {
@@ -69,6 +75,10 @@ export class PersistentSettingsService {
 
     try {
       await this.#settingsFile.writeAtomic(encoded);
+      for (const listener of [...this.#listeners]) {
+        try { listener(structuredClone(sanitized)); }
+        catch { /* A UI observer cannot invalidate persisted settings. */ }
+      }
       return sanitized;
     } catch (error) {
       if (error instanceof SettingsServiceError) {
