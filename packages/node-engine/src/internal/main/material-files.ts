@@ -42,7 +42,7 @@ export class MaterialFileHost {
   }
   if(!request.version){if(request.kind!=="open_folder")throw Error("material_version_required");if(await this.options.shell.openPath(root.canonical))throw Error("material_open_failed");return{kind:"opened"};}
   if(!sameResourceScope(request.version.scope,request.scope))throw Error("material_scope_denied");
-  const publication=await this.publications.findPublication(request.version);if(publication.root_binding.identity!==root.root_identity||publication.root_binding.revision!==root.revision)throw Error("material_root_unbound");
+  const publication=await this.publications.findPublication(request.version),location=await this.publications.loadLocation(request.version);if(location.binding.identity!==root.root_identity||location.binding.revision!==root.revision)throw Error("material_root_unbound");
   const state=await this.publications.load(publication.operation_id);if(!state?.receipt)throw Error("material_publication_missing");
   const manifest=state.intent.manifest,entry=manifest.entries.find(e=>e.id===("entry_id"in request?request.entry_id:undefined))??manifest.entries.find(e=>manifest.content.kind==="media"?e.id===manifest.content.entry_id:e.id===manifest.content.view_entry_ids[0]);if(!entry)throw Error("material_entry_missing");
   const directory=`onepix-output/${publication.publication_task_id}/media/${publication.publication_task_id}`,relative=`${directory}/${entry.path}`;

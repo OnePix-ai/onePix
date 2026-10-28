@@ -141,3 +141,21 @@ it("keeps a local preview case on its original action after pending and clears i
  f.event({schema_version:1,type:"task-resources.result",timestamp:second.timestamp,request_id:second.request_id,result:{kind:"settings",value:{kind:"style_preview_preparation",ref,sample,state:"ready",issues:[]}}});await retry;
  expect(await f.client.invoke({kind:"settings",target,action:{kind:"pending"}},new AbortController().signal)).toMatchObject({value:{action:null}});f.client.dispose();
 });
+
+it("settles material results on their own durable operation without poisoning other settings pages",async()=>{
+ const f=fixture(),operation_id=`material_operation_${"c".repeat(32)}`,action={kind:"material" as const,action:{kind:"create" as const,operation_id,name:"Note",description:"",text:"Local source"}},signal=new AbortController().signal;
+ const saving=f.client.invoke({kind:"settings",target,action},signal).catch(error=>error),command=await pendingCommand(f);
+ const version={scope:{kind:"global" as const},asset_id:"note",revision:1,digest:"c".repeat(64)};
+ f.event({schema_version:1,type:"task-resources.result",timestamp:command.timestamp,request_id:command.request_id,result:{kind:"settings",value:{kind:"material",value:{kind:"saved",operation_id,version}}}});
+ expect(await saving).toEqual({kind:"settings",value:{kind:"material",value:{kind:"saved",operation_id,version}}});
+ expect(await f.client.invoke({kind:"settings",target,action:{kind:"pending"}},signal)).toMatchObject({value:{action:null,running:false}});
+ const memory=f.client.invoke({kind:"settings",target,action:{kind:"save_memory",id:"memory.after_material",expected_revision:null,fields:{name:"After",summary:"",applicability:{stages:[],tags:[],languages:[],condition:""}},preference_key:"after",content:"Available"}},signal),next=await pendingCommand(f,2);
+ f.event({schema_version:1,type:"task-resources.failed",timestamp:next.timestamp,request_id:next.request_id,code:"revision_conflict"});expect(await memory).toMatchObject({kind:"error",code:"revision_conflict"});f.client.dispose();
+});
+it("leaves an unknown material operation to material recovery while keeping library mutations independent",async()=>{
+ const f=fixture(),operation_id=`material_operation_${"d".repeat(32)}`,action={kind:"material" as const,action:{kind:"create" as const,operation_id,name:"Note",description:"",text:"Source"}},signal=new AbortController().signal;
+ const first=f.client.invoke({kind:"settings",target,action},signal).catch(error=>error);await pendingCommand(f);f.disposed();expect(await first).toBeInstanceOf(Error);f.ready();
+ expect(await f.client.invoke({kind:"settings",target,action:{kind:"pending"}},signal)).toMatchObject({value:{action:null,running:false}});
+ const retry=f.client.invoke({kind:"settings",target,action},signal),command=await pendingCommand(f,2);expect(command).toMatchObject({input:{action}});
+ f.event({schema_version:1,type:"task-resources.result",timestamp:command.timestamp,request_id:command.request_id,result:{kind:"settings",value:{kind:"material",value:{kind:"rejected",reason:"revision_conflict",applied:false}}}});expect(await retry).toMatchObject({value:{kind:"material",value:{kind:"rejected"}}});f.client.dispose();
+});

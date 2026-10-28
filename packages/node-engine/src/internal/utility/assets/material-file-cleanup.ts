@@ -8,7 +8,7 @@ import {FileMaterialManagementStore,materialDeletionPlanSchema,materialSourceOwn
 import type {NativeSourceClient} from "../../native-fs-guard/source-client.js";
 import type {NativeWorkspaceClient} from "../../native-fs-guard/workspace-client.js";
 import {productionDigest,productionBytesDigest} from "../short-drama/files.js";
-interface Options {tasksRoot:string;artifacts:ArtifactStore;store:FileMaterialManagementStore;source:Pick<NativeSourceClient,"root"|"withFile">;native:Pick<NativeWorkspaceClient,"removeOwnedFiles">;locate(scope:ResourceScope):Promise<{path:string;identity:NativeFileIdentity;revision:number}>;}
+interface Options {tasksRoot:string;artifacts:ArtifactStore;store:FileMaterialManagementStore;source:Pick<NativeSourceClient,"root"|"withFile">;native:Pick<NativeWorkspaceClient,"removeOwnedFiles">;binding(version:AssetPublicationV1["version"]):Promise<AssetPublicationV1["root_binding"]>;locate(scope:ResourceScope):Promise<{path:string;identity:NativeFileIdentity;revision:number}>;}
 /** Deletes only native identity-bound files belonging to retained independent asset closures. */
 export class NativeMaterialFileCleanup {
  constructor(readonly options:Options){}
@@ -18,7 +18,7 @@ export class NativeMaterialFileCleanup {
    const key=`${root}:${path}`;if(seen.has(key))return;seen.add(key);const original=await open(join(location.path,path),constants.O_RDONLY|(constants.O_NOFOLLOW??0));try{await this.options.source.withFile({root:location.path,rootIdentity:location.identity,relativePath:path,original,maxBytes:byte_count,signal},async reader=>{if(reader.sha256!==sha256||reader.size!==byte_count)throw Error("material_cleanup_source_changed");files.push({root,path,identity:reader.identity,sha256,byte_count});});}finally{await original.close();}
   };
   for(const row of rows){
-   const location=await this.options.locate(row.publication.version.scope);if(location.identity!==row.publication.root_binding.identity||location.revision!==row.publication.root_binding.revision)throw Error("material_cleanup_root_changed");
+   const location=await this.options.locate(row.publication.version.scope),binding=await this.options.binding(row.publication.version);if(location.identity!==binding.identity||location.revision!==binding.revision)throw Error("material_cleanup_root_changed");
    const staging=await this.options.artifacts.list(row.publication.publication_task_id),manifestRecord=staging.find(r=>r.path==="asset-manifest.v1.json")??(()=>{const bytes=new TextEncoder().encode(importCanonical(row.manifest)+"\n");return{path:"asset-manifest.v1.json",sha256:productionBytesDigest(bytes),size:bytes.length};})();
    const allowed=new Map([...row.manifest.entries.map(e=>[e.path,{digest:e.digest,size:e.byte_count}] as const),[manifestRecord.path,{digest:manifestRecord.sha256,size:manifestRecord.size}]]);
    for(const [path,proof]of allowed){await observe("workspace",`onepix-output/${row.publication.publication_task_id}/media/${row.publication.publication_task_id}/${path}`,proof.digest,proof.size,location);const stored=staging.find(r=>r.path===path);if(stored){if(stored.sha256!==proof.digest||stored.size!==proof.size)throw Error("material_cleanup_staging_changed");await observe("artifacts",`${stored.task_id}/${stored.path}`,stored.sha256,stored.size,{path:this.options.tasksRoot,identity:artifactIdentity});}}

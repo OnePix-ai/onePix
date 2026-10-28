@@ -1,10 +1,11 @@
 import {assetEntrySchema,assetVersionManifestSchema,artifactRefSchema,sameResourceScope,type ResourceScope,type AssetPublicationV1,type AssetVersionRefV1,type AssetVersionEntryV1,type AssetVersionManifestV1} from "@onepix/domain";
-import {AssetPublicationService,assetPublicationIntentSchema,compileMediaAssetManifest,compileMaterialText,compileMaterialMetadataRevision,selectMaterialPage,materialActionSchema,materialValueSchema,type MaterialManagementPort,type MaterialRowV1,type ArtifactStore,type AssetPublicationIntentV1} from "@onepix/application";
+import {AssetLocationService,AssetPublicationService,assetPublicationIntentSchema,compileMediaAssetManifest,compileMaterialText,compileMaterialMetadataRevision,selectMaterialPage,materialActionSchema,materialValueSchema,type MaterialManagementPort,type MaterialRowV1,type ArtifactStore,type AssetPublicationIntentV1} from "@onepix/application";
 import {FileMaterialManagementStore,FileAssetPublicationStore,FileAssetCatalogStore,FileAssetReferenceStore,materialSourceOwnerId,type TaskWorkspaceStore,type ProjectOutputIntentStore,type ManualMaterialOperationV1} from "@onepix/persistence";
 import {productionDigest} from "../short-drama/files.js";
 import {NativeAssetPublicationPayload,NativeAssetPublicationOutput,nativeAssetPayloadDigest} from "./publication-owner.js";
 import type {NativeAssetPackageReader} from "./package-reader.js";
 import type {ProjectOutputPublisher} from "../project-output-publisher.js";
+import {AssetLocationOwner} from "./location-owner.js";
 const same=(a:unknown,b:unknown)=>productionDigest(a)===productionDigest(b);
 const publicationId=(id:string)=>id.replace("material_operation_","material_publication_");
 interface Options {recoverPending?:(scope:ResourceScope,signal:AbortSignal,check:()=>Promise<void>)=>Promise<number>;deletion?:MaterialManagementPort;root:string;store:FileMaterialManagementStore;artifacts:ArtifactStore;workspaces:Pick<TaskWorkspaceStore,"load"|"create">;clock:{now():Date};publisher:Pick<ProjectOutputPublisher,"complete">;intents:Pick<ProjectOutputIntentStore,"load">;packages:NativeAssetPackageReader;rootBinding(scope:ResourceScope):Promise<AssetPublicationV1["root_binding"]>;inspect(artifact:import("@onepix/domain").ArtifactRef,record:import("@onepix/domain").ArtifactRecord,signal:AbortSignal):Promise<AssetVersionEntryV1["metadata"]>;}
@@ -65,14 +66,25 @@ export class NativeManualMaterialService {
   if("version"in action&&!sameResourceScope(action.version.scope,scope))throw Error("material_scope_denied");
   if(action.kind==="operation"){const row=await this.options.store.status(action.operation_id);if(row&&!sameResourceScope(row.scope,scope))throw Error("material_scope_denied");return row?.result??{kind:row?"pending":"missing",operation_id:action.operation_id};}
   if(action.kind==="delete_impact"||action.kind==="delete"){if(!this.options.deletion)throw Error("material_deletion_unavailable");return this.options.deletion(action,context,signal,check);}
+  const locations=new AssetLocationService(new AssetLocationOwner({publications:this.publications,reader:this.options.packages,authorize:async version=>{await check();return this.options.rootBinding(version.scope);}}));
+  if(action.kind==="rebind"){
+   const location=await this.publications.loadLocation(action.version),current=await this.options.rootBinding(scope);
+   // A settled response can be lost. Recheck the exact closure without allocating a new revision on replay.
+   if(same(location.binding,current)){
+    await this.options.packages.verifyPublication(await this.publications.findPublication(action.version),signal,current);await check();
+    if(!same(await this.options.rootBinding(scope),current))throw Error("asset_root_rebind_changed");
+   }else await locations.rebind({version:action.version,expected_revision:action.expected_location_revision},signal);
+   return{kind:"rebound",version:action.version};
+  }
   const pendingDeletes=action.kind==="list"?await this.options.recoverPending?.(scope,signal,check)??0:0;
   const catalog=await this.catalog.list(scope);
   if(action.kind==="list"){const rows=[];for(const row of catalog.entries)if(row.selected&&!await this.references.deletion(row.version)&&!(await this.references.lifecycle(row.version)).archived)rows.push(await this.row(row.version));await check();const page=await selectMaterialPage(scope,catalog.revision,rows,action.filter);return pendingDeletes?{...page,pending_delete_count:pendingDeletes}:page;}
   if(action.kind==="read"){
-   const publication=await this.publications.findPublication(action.version),manifest=await this.options.packages.open(publication,signal);let text:string|null=null;
+   const publication=await this.publications.findPublication(action.version),state=await this.publications.load(publication.operation_id);if(!state?.receipt)throw Error("material_publication_missing");
+   const manifest=state.intent.manifest,status=await locations.verify(action.version,signal),location=await this.publications.loadLocation(action.version);let text:string|null=null;
    const entry=manifest.content.kind==="media"?manifest.entries.find(e=>manifest.content.kind==="media"&&e.id===manifest.content.entry_id):undefined;
-   if(entry?.media_type==="text/plain"&&entry.byte_count<=262144)text=new TextDecoder("utf-8",{fatal:true}).decode(await this.options.packages.readEntry(publication,entry,signal));await check();
-   return materialValueSchema.parse({kind:"detail",row:await this.row(action.version),manifest,text,versions:catalog.entries.filter(r=>r.version.asset_id===action.version.asset_id).map(r=>r.version),current_version:catalog.entries.find(r=>r.selected&&r.version.asset_id===action.version.asset_id)?.version??null});
+   if(status.status==="available"&&entry?.media_type==="text/plain"&&entry.byte_count<=262144)text=new TextDecoder("utf-8",{fatal:true}).decode(await this.options.packages.readEntry(publication,entry,signal));await check();
+   return materialValueSchema.parse({kind:"detail",row:await this.row(action.version),manifest,text,files_status:status.status,location_revision:location.revision,versions:catalog.entries.filter(r=>r.version.asset_id===action.version.asset_id).map(r=>r.version),current_version:catalog.entries.find(r=>r.selected&&r.version.asset_id===action.version.asset_id)?.version??null});
   }
   const completed=await this.options.store.resultFor(action,scope);if(completed)return completed;
   const previous=await this.options.store.operation(action.operation_id);

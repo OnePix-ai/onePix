@@ -5718,28 +5718,13 @@ h4 {
   margin: 0 0 6px;
 }
 
-.task-configuration-settings__limits {
-  display: grid;
-  gap: 12px 24px;
-  grid-template-columns: repeat(auto-fit, minmax(min(100%, 240px), 1fr));
-}
+/* Each enabled parameter stays beside its checkbox; only whole groups wrap on narrow windows. */
+.task-configuration-settings__limits { display:flex; flex-wrap:wrap; align-items:center; gap:10px 24px; }
+.task-configuration-settings__limits > div { display:flex; align-items:center; gap:8px; min-width:0; min-height:38px; }
+.task-configuration-settings__limits .creation-checkbox { white-space:nowrap; }
+.task-configuration-settings .task-limit-value { display:block; width:82px; flex:none; margin:0; }
+.task-configuration-settings input[type="number"] { box-sizing:border-box; height:38px; width:100%; }
 
-.task-configuration-settings__limits > div {
-  display: grid;
-  gap: 8px;
-  align-content: start;
-  min-width: 0;
-}
-
-.task-configuration-settings .field-label {
-  max-width: 300px;
-}
-
-.task-configuration-settings input[type="number"] {
-  box-sizing: border-box;
-  height: 38px;
-  width: 100%;
-}
 
 @media (max-width: 480px) {
   .agent-composer-toolbar .agent-attachment-button {
