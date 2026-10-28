@@ -14,8 +14,12 @@ export class NativeProductionAnalysisSources {
  private readonly options:ProductionViewOptions;
  constructor(options:ProductionViewOptions){this.options=options;}
  private async original(id:string,artifact:ArtifactRef,document:CreationDocumentV2,signal:AbortSignal){
-  const options=this.options,state=await options.state(id),admission=await options.originalAdmission(artifact.task_id);if(!admission)return undefined;
-  if(!state||admission.task_session_id!==id||admission.document.id!==document.id||state.document.id!==document.id||admission.scope!==state.session.scope||admission.project_id!==state.session.project_id||"kind"in admission.request||!["short-drama","asset-preparation"].includes(admission.request.pipeline_id))throw Error("production_analysis_original_scope");
+  const options=this.options,admission=await options.originalAdmission(artifact.task_id);
+  // This reader owns only native production stages. Other producers must reach
+  // their own source verifier (or the verified final-output fallback).
+  if(!admission||"kind"in admission.request||!["short-drama","asset-preparation"].includes(admission.request.pipeline_id))return undefined;
+  const state=await options.state(id);
+  if(!state||admission.task_session_id!==id||admission.document.id!==document.id||state.document.id!==document.id||admission.scope!==state.session.scope||admission.project_id!==state.session.project_id)throw Error("production_analysis_original_scope");
   const files=new NativeProductionFiles({...options,task_id:admission.task_id,admit:async()=>{throw Error("production_analysis_readonly");}}),stages=new NativeProductionStageStore({...options,admission}),source=async(selection:Record<string,unknown>,receipt:unknown)=>{const record=await files.resolveRecord(artifact,signal,128*1024*1024);return creationGeneratedAnalysisSourceSchema.parse({kind:"generated-publication",artifact,proof:{schema_version:2,task_session_id:id,scope:admission.scope==="global"?{kind:"global"}:{kind:"project",project_id:admission.project_id},work:{id:document.id,revision:document.revision,digest:productionDigest(document)},selection,record,media_type:artifact.kind==="video"?"video/mp4":"image/png",producer:{operation_id:admission.operation_id,admission_digest:productionDigest(admission),receipt,transformations:[]}}});};
   const assets=await stages.read("assets",signal);if(assets){const reference=resourceRefSchema.safeParse(assets),manifest=z.object({packages:refs}).passthrough().parse(reference.success?await files.readJson(reference.data,signal):assets);
    for(const ref of manifest.packages){const pkg=assetPackageSchema.parse(await files.readJson(ref,signal)),view=pkg.view_set.views.find(row=>same(row.media,artifact));if(!view)continue;
