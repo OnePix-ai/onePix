@@ -71,5 +71,8 @@ export async function creationResourceAuthorSources(entry:DesktopCreationEntry,e
   }
  }
  await execution.revalidate();signal.throwIfAborted();
- return candidates;
+ // Keep useful owned sources at the front: adding a retry message must not
+ // move current work or verified files onto another source page.
+ const conversation=(source:ResourceAuthorSource)=>source.kind==="user"||source.kind==="assistant";
+ return [...candidates.filter(source=>!conversation(source)),...candidates.filter(conversation).reverse()];
 }
