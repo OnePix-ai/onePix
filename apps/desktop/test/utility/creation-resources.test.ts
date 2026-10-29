@@ -14,6 +14,38 @@ afterEach(async () => { for (const root of roots.splice(0)) await rm(root, { rec
 const global = { kind: "global" } as const;
 const project = { kind: "project", project_id: `project_${"p".repeat(26)}` } as const;
 const now = "2026-09-10T00:00:00Z";
+it.each([false,true])("keeps resource maintenance available with an unprepared pinned style after adoption=%s",async readinessCommitted=>{
+ const f=await fixture(),ref:ResourceRevisionRef={kind:"style",id:"onepix-neutral",scope:global,revision:0,digest:"6bdd69461d3db64545fb2780f5941846b5c89320b19019d6621f73638cbfe0db"};
+ const exact=unwrapResource(await f.host.repositories.style.readVersion(f.access(),ref))!;
+ expect(exact.recorded_state.status.validation.state).toBe("unverified");
+ const memory=await f.save("Keep the verified workflow reusable");
+ const boundResources=[{ref},{ref:memory.state.ref}];
+ const boundary={taskSession:f.task,sources:async()=>f.host,metadata:{get:async()=>f.task},boundResources,readiness:{schema_version:1 as const,choices:[],rendering_fallback:null,style_root:ref},readinessCommitted,
+  prepareResource:async()=>{throw Error("system_style_adopted_readiness_missing");}};
+ const resolved=await loadCreationResources({...boundary,purpose:"context"});
+ expect(resolved.pages.some(page=>page.ref.kind==="memory"&&page.text.includes("Keep the verified workflow reusable"))).toBe(true);
+ expect(resolved.pages.some(page=>page.ref.kind==="style")).toBe(false);
+ expect(resolved.diagnostics).toContain("style:preparation_pending:original rendering readiness is unavailable; ordinary maintenance may continue");
+ expect(boundResources).toEqual([{ref},{ref:memory.state.ref}]);
+ for(const purpose of ["selection","adoption"] as const)await expect(loadCreationResources({...boundary,purpose})).rejects.toThrow("system_style_adopted_readiness_missing");
+ expect(unwrapResource(await f.host.repositories.style.readVersion(f.access(),ref))?.recorded_state).toEqual(exact.recorded_state);
+});
+it("keeps maintenance readable when an adopted style source is no longer installed without making it renderable",async()=>{
+ const f=await fixture(),ref:ResourceRevisionRef={kind:"style",id:"onepix-neutral",scope:global,revision:2,digest:"1b5858514a476c490973a3159a891185dbe3238c880a93671f1ea80cb86136a2"};
+ expect(unwrapResource(await f.host.repositories.style.readVersion(f.access(),ref))).toBeUndefined();
+ const layout={kind:"style" as const,id:"onepix-neutral.layout",scope:global,revision:0,digest:"de178f75daaf6b8601637da8fbf0689b5c027575915ed1af4002217ba32febb8"};
+ const brand={kind:"style" as const,id:"onepix-neutral.brand",scope:global,revision:0,digest:"3f4f664ae1de00532081a742a28eaa267a6c641b64e54685d93c6035dbe0ad0f"};
+ const memory=await f.save("Retain the current video and save resources only"),boundResources=[{ref,dependencies:[layout,brand]},{ref:memory.state.ref}];
+ const boundary={taskSession:f.task,sources:async()=>f.host,metadata:{get:async()=>f.task},boundResources,boundStyleSelection:{schema_version:1 as const,preset:{...ref,kind:"style" as const},components:{layout,brand,art:null,camera:null}},readiness:{schema_version:1 as const,choices:[],rendering_fallback:null,style_root:ref},readinessCommitted:true,
+  prepareResource:async()=>{throw Error("system_style_adopted_readiness_missing");}};
+ const resolved=await loadCreationResources({...boundary,purpose:"context"});
+ expect(resolved.pages.some(page=>page.ref.kind==="memory"&&page.text.includes("Retain the current video"))).toBe(true);
+ expect(resolved.pages.some(page=>page.ref.kind==="style")).toBe(false);
+ expect(resolved.stylePins).toEqual([]);expect(resolved.diagnostics).toContain("style:preparation_pending:original rendering readiness is unavailable; ordinary maintenance may continue");
+ for(const purpose of ["selection","adoption"] as const)await expect(loadCreationResources({...boundary,purpose})).rejects.toThrow("system_style_adopted_readiness_missing");
+ await expect(loadCreationResources({...boundary,purpose:"context",readinessCommitted:false})).rejects.toThrow("creation_resource_selection_unavailable");
+ expect(boundResources).toEqual([{ref,dependencies:[layout,brand]},{ref:memory.state.ref}]);
+});
 it.each(["absent","unknown"] as const)("builtin style: verified source ignores old %s preview receipts while retaining owner checks",async status=>{
  const f=await fixture(),ref=(await f.host.inventory.headers()).find(item=>item.metadata.ref.kind==="style"&&item.metadata.ref.id==="onepix-neutral")!.metadata.ref;
  const {FileSystemResourceAvailabilityStore}=await import("@onepix/persistence");
