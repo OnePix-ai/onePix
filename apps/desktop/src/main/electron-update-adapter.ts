@@ -1,3 +1,4 @@
+import { updateReleaseNotesText } from "./update-release-notes.js";
 import type { UpdateReleaseMetadata } from "@onepix/contracts";
 import type {
   AdapterUpdateEvent,
@@ -112,9 +113,9 @@ function releaseMetadata(value: unknown): UpdateReleaseMetadata | undefined {
     const published_at = date !== undefined && Number.isFinite(date.getTime())
       ? date.toISOString() : undefined;
     const rawNotes: unknown = Reflect.get(info, "releaseNotes");
-    const notes = typeof rawNotes === "string" ? rawNotes.slice(0, 16_384)
+    const notes = typeof rawNotes === "string" ? updateReleaseNotesText(rawNotes)
       : Array.isArray(rawNotes) ? rawNotes.slice(0, 20)
-        .map(item => reflectString(item, "note")?.slice(0, 16_384) ?? "")
+        .map(item => updateReleaseNotesText(reflectString(item, "note") ?? ""))
         .filter(Boolean).join("\n\n").slice(0, 16_384) : undefined;
     if (published_at === undefined && !notes) return undefined;
     return { ...(published_at === undefined ? {} : { published_at }), ...(notes ? { notes } : {}) };

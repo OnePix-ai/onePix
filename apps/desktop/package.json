@@ -44,6 +44,7 @@
     "json-dup-key-validator": "1.0.3",
     "lucide-react": "1.24.0",
     "mammoth": "1.13.0",
+    "parse5": "8.0.0",
     "pdfjs-dist": "6.3.289",
     "pngjs": "7.0.0",
     "react": "19.2.7",

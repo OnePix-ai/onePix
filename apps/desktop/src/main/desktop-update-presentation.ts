@@ -84,7 +84,7 @@ export class DesktopUpdatePresentation {
     if (this.#installing && (status.state === "ready" || status.state === "deferred")) return;
     const offer = status.state === "available" || status.state === "ready" || status.state === "deferred";
     const operationFailure = status.state === "error" &&
-      (previous.state === "downloading" || this.#installationRequested);
+      (["downloading", "ready", "deferred"].includes(previous.state) || this.#installationRequested);
     if (status.state === "error" || status.state === "deferred") this.#installationRequested = false;
     if ((!offer || (this.#manual && status.state === "available")) && !operationFailure) return;
     if ("version" in status) {

@@ -189,6 +189,17 @@ describe("native update presentation", () => {
     controller.dispose(); await coordinator.dispose();
   });
 
+  it("reports asynchronous install failures when installation was started from Settings", async () => {
+    const h = harness();
+    h.emit(ready); await settle();
+    await h.updates.restartAndInstall();
+    h.emit({ schema_version: 1, current_version: "0.1.0", state: "error", code: "SIGNATURE", retryable: false });
+    await settle();
+    expect(h.dialogs).toHaveLength(2);
+    expect(h.dialogs[1]?.type).toBe("warning");
+    h.controller.dispose();
+  });
+
   it("keeps startup failures quiet but reports download failures", async () => {
     const h = harness();
     const failure: UpdateStatusV1 = { schema_version: 1, current_version: "0.1.0", state: "error", code: "NETWORK", retryable: true };

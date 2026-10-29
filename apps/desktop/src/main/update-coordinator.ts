@@ -187,6 +187,10 @@ export class UpdateCoordinator {
     this.#adapterUnsubscribe = unsubscribe;
   }
 
+  isInstalling(): boolean {
+    return !this.#disposed && this.#installStarted;
+  }
+
   get(): UpdateStatusV1 {
     return this.#status;
   }

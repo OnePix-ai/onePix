@@ -477,6 +477,7 @@ export const utilityCommandSchema = z.discriminatedUnion("type", [
 ]);
 
 export const utilityEventSchema = z.discriminatedUnion("type", [
+  z.object({ ...utilityEnvelope, type: z.literal("execution.activity"), active: z.boolean() }).strict(),
   z.object({
     ...utilityEnvelope,
     activity: agentActivitySnapshotViewSchema.nullable(),

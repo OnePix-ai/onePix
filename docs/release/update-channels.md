@@ -19,6 +19,13 @@ dialog offers new releases after startup and verified installation after downloa
 Cancel/Later only dismisses that offer for the current session; manual menu checks
 and Settings actions remain available. Downloads and installation require separate
 consent. Active tasks defer installation until the user retries after they finish.
+The activity gate includes native execution lifetimes (including accepted background
+work), current task-session/Agent planning and pending Main/direct/batch requests.
+Settled native ownership releases stale planning projections after failures. Once a verified installation starts, new Utility work
+is refused until installation fails or the application exits; this also covers
+macOS native verification before the delayed quit. Errors from Settings-origin
+installation receive the same native feedback. GitHub HTML notes are converted to
+bounded inert text before display.
 
 The native application menu and dialogs follow persisted `ui_language` (Chinese,
 English, or system), including About onePix and Check for Updates. Manual checks

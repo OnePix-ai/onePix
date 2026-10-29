@@ -63,7 +63,9 @@ describe("TaskSessionUtilityClient", () => {
     const received: unknown[] = [];
     client.subscribe(taskSessionId, (event) => received.push(event));
 
+    expect(client.hasPendingRequests()).toBe(false);
     const pending = client.get({ schema_version: 1, task_session_id: taskSessionId });
+    expect(client.hasPendingRequests()).toBe(true);
     const command = supervisor.commands.at(-1)!;
     expect(command).toMatchObject({
       request: { task_session_id: taskSessionId },
@@ -77,6 +79,7 @@ describe("TaskSessionUtilityClient", () => {
       type: "task-session.detail",
     }));
     await expect(pending).resolves.toEqual(detail);
+    expect(client.hasPendingRequests()).toBe(false);
 
     const event = taskSessionSubscriptionEventSchema.parse({
       detail,

@@ -117,6 +117,15 @@ async function readyHarness() {
 }
 
 describe("UpdateCoordinator", () => {
+  it("holds installation admission until the native operation fails", async () => {
+    const { adapter, coordinator } = await readyHarness();
+    const native = deferred<never>(); adapter.installPlan = native.promise;
+    expect(coordinator.isInstalling()).toBe(false);
+    await coordinator.restartAndInstall(); expect(coordinator.isInstalling()).toBe(true);
+    native.reject(new Error("Native install failed")); await Promise.resolve(); await Promise.resolve();
+    expect(coordinator.isInstalling()).toBe(false);
+    await coordinator.dispose();
+  });
   it("keeps release information through downloading, readiness and active-task deferral", async () => {
     const { adapter, coordinator, activity } = harness();
     const release = { published_at: "2026-10-29T00:00:00.000Z", notes: "Export improvements" };

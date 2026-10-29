@@ -79,6 +79,14 @@ async function sourceFiles(root: string): Promise<string[]> {
 }
 
 describe("desktop update adapter boundary", () => {
+  it("converts GitHub HTML notes to readable bounded text without executable content", async () => {
+    const updater = new FakeUpdater();
+    updater.checkForUpdates.mockResolvedValueOnce({ isUpdateAvailable: true, updateInfo: { version: "0.2.0",
+      releaseNotes: "<h2>更新说明</h2><ul><li>修复 A &amp; B</li><li>支持 &#x4E2D;&#25991;</li></ul><script>alert(1)</script><style>body{display:none}</style>" } });
+    const adapter = new ElectronUpdateAdapter({ channel: "stable", loadUpdater: async () => updater });
+    const result = await adapter.check();
+    expect(result).toMatchObject({ release: { notes: "更新说明\n修复 A & B\n支持 中文" } });
+  });
   it("projects bounded release notes and dates without exposing raw updater metadata", async () => {
     const updater = new FakeUpdater();
     updater.checkForUpdates.mockResolvedValueOnce({

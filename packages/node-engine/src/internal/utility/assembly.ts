@@ -525,7 +525,10 @@ const workflowCatalog = await loadUtilityWorkflowCatalog({
   onePixRoot: layout.root,
   resourcesRoot,
 });
-const executionOwnership = new NativeExecutionOwnership(options.installation);
+const executionOwnership = new NativeExecutionOwnership({ ...options.installation,
+  onActivity: active => utilityPort.postMessage({ schema_version: 1, request_id: "execution_activity",
+    timestamp: new Date().toISOString(), type: "execution.activity", active }),
+});
 const bindingCommitLease = new NativeProviderBindingCommitLease({
   tasksRoot,
   ownership: executionOwnership,

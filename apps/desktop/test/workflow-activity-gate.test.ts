@@ -1,4 +1,4 @@
-import { batchActivitySchema } from "@onepix/contracts";
+import { batchActivitySchema, utilityEventSchema } from "@onepix/contracts";
 import { describe, expect, it } from "vitest";
 
 import {
@@ -172,6 +172,62 @@ function batchEvent(
 }
 
 describe("WorkflowActivityGate", () => {
+  it("uses native lifetime activity to release a stale planning projection after background failure", () => {
+    const source = new FakeWorkflowSource(); source.ready = true;
+    const gate = new WorkflowActivityGate(source);
+    const emit = (active: boolean) => source.emit(utilityEventSchema.parse({ schema_version: 1, request_id: "execution_activity",
+      timestamp: "2026-10-29T00:00:00.000Z", type: "execution.activity", active }));
+    const task_session_id = `task_session_${"z".repeat(26)}`;
+    source.emit(utilityEventSchema.parse({ schema_version: 1, request_id: "stale_planning", timestamp: "2026-10-29T00:00:00.000Z", type: "task-session.changed",
+      event: { schema_version: 1, sequence: 0, task_session_id, timestamp: "2026-10-29T00:00:00.000Z", detail: {
+        schema_version: 1, task_session_id, kind: "agent", display_title: "Stale planning", phase: "planning", output_policy: "global", revision: 0,
+        created_at: "2026-10-29T00:00:00.000Z", updated_at: "2026-10-29T00:00:00.000Z", agent_attempt_ids: [], runs: [], conversation: [],
+      } } }));
+    emit(true); expect(gate.isActive()).toBe(true);
+    emit(false); expect(gate.isActive()).toBe(false);
+    source.generationDisposed(); expect(gate.isActive()).toBe(true);
+    source.generationReady(); expect(gate.isActive()).toBe(false);
+    gate.dispose();
+  });
+  it("blocks installation during current task-session planning and execution, then releases recovery and idle states", () => {
+    const source = new FakeWorkflowSource(); source.ready = true;
+    const gate = new WorkflowActivityGate(source);
+    const task_session_id = `task_session_${"a".repeat(26)}`;
+    const event = (phase: "planning" | "running" | "idle", sequence: number, planning_status?: "running" | "recovery_required") => utilityEventSchema.parse({
+      schema_version: 1, request_id: "activity_request", timestamp: "2026-10-29T00:00:00.000Z", type: "task-session.changed",
+      event: { schema_version: 1, timestamp: "2026-10-29T00:00:00.000Z", task_session_id, sequence,
+        detail: { schema_version: 1, task_session_id, kind: "agent", display_title: "Update protection", output_policy: "global",
+          phase, revision: 0, created_at: "2026-10-29T00:00:00.000Z", updated_at: "2026-10-29T00:00:00.000Z",
+          agent_attempt_ids: [], conversation: [], runs: [],
+          ...(planning_status ? { planning_status, planning_request: { schema_version: 1, task_session_id,
+            expected_revision: 0, idempotency_key: `task_session_operation_${"b".repeat(26)}` } } : {}) },
+      },
+    });
+    source.emit(event("planning", 0, "running")); expect(gate.isActive()).toBe(true);
+    source.emit(event("planning", 1, "recovery_required")); expect(gate.isActive()).toBe(false);
+    source.emit(event("running", 2)); expect(gate.isActive()).toBe(true);
+    source.emit(event("idle", 3)); expect(gate.isActive()).toBe(false);
+    source.emit(event("running", 2)); expect(gate.isActive()).toBe(false);
+    gate.dispose();
+  });
+
+  it("protects standalone Agent planning and clears its activity on generation loss", () => {
+    const source = new FakeWorkflowSource(); source.ready = true;
+    const gate = new WorkflowActivityGate(source);
+    const emit = (status: "planning" | "cancelled", sequence: number) => source.emit(utilityEventSchema.parse({
+      schema_version: 1, request_id: "agent_request", timestamp: "2026-10-29T00:00:00.000Z", type: "agent.status",
+      event: { schema_version: 1, sequence, timestamp: "2026-10-29T00:00:00.000Z", session: {
+        schema_version: 1, agent_session_id: `agt_${"a".repeat(32)}`, owner_token: `agt_owner_${"b".repeat(64)}`,
+        revision: sequence, status, created_at: "2026-10-29T00:00:00.000Z", updated_at: "2026-10-29T00:00:00.000Z",
+      } },
+    }));
+    emit("planning", 0); expect(gate.isActive()).toBe(true);
+    emit("cancelled", 1); expect(gate.isActive()).toBe(false);
+    emit("planning", 0); expect(gate.isActive()).toBe(false);
+    emit("planning", 2); source.generationDisposed(); expect(gate.isActive()).toBe(true);
+    source.generationReady(); expect(gate.isActive()).toBe(false);
+    gate.dispose();
+  });
   it("stays conservative until Utility startup reconciliation is ready", () => {
     const source = new FakeWorkflowSource();
     const gate = new WorkflowActivityGate(source);

@@ -11,3 +11,9 @@ Build an explicit native application menu with Chinese and English labels, stand
 Approaches: native menus plus native dialogs was selected for OS integration and consistency with the supplied screenshots. Native menus plus React dialogs would give more visual control but duplicate UI state and need extra IPC. Retain existing updater trust/signature policy and protected packaging; unsigned/development builds explain update unavailability on manual check.
 
 Verification uses focused contract, adapter, coordinator, settings, presentation and renderer tests plus TypeScript checking. No full E2E, real installation, packaging, or release evidence gates are required for this feature's development verification. Inspect protected packaging metadata without publishing a release.
+
+## Pre-release review follow-up
+
+The installation activity gate consumes authoritative native execution activity, covering acquisition, early acceptance, background work, and final release. Sequenced task-session/Agent events and in-flight Main/direct/batch requests cover request admission and planning projection; settled native ownership supersedes stale view projections. Running/planning/model work blocks installation; recovery-required/idle states release activity. Once installation starts, Main pauses new Utility work admissions until the native operation fails or the app exits, including macOS's delayed installation interval. Health and shutdown remain available. Settings-origin installer failures receive the same global feedback as menu-origin failures.
+
+GitHub Atom release notes are parsed inertly into readable, bounded text, excluding script/style/template content, before crossing IPC. An unsigned macOS Intel test package is explicitly authorized as a GitHub prerelease for manual testing; it is not a signed release candidate and does not enable the updater. This follow-up does not change the protected signing/distribution workflow.

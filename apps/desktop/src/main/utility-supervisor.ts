@@ -73,6 +73,7 @@ export interface UtilitySupervisorDependencies {
   clock: SupervisorClock;
   createChild(): UtilityChild;
   onInvalidMessage?(): void;
+  isWorkAdmissionBlocked?(): boolean;
   timer: SupervisorTimer;
 }
 
@@ -92,6 +93,7 @@ interface ShutdownWaiter {
 
 export class UtilitySupervisor {
   readonly #activeRequests = new Map<string, string>();
+  readonly #pendingBatches = new Set<string>();
   readonly #crashTimes: number[] = [];
   readonly #deferredExitDisposers = new Set<() => void>();
   readonly #deferredMessageDisposers = new Set<() => void>();
@@ -152,6 +154,7 @@ export class UtilitySupervisor {
     this.#ready = false;
     this.#healthProbeId = undefined;
     this.#activeRequests.clear();
+    this.#pendingBatches.clear();
     this.#crashTimes.length = 0;
     this.#restartAttempt = 0;
     if (!this.#cleanupResources()) {
@@ -161,8 +164,16 @@ export class UtilitySupervisor {
     this.#spawnChild();
   }
 
+  hasPendingWork(): boolean {
+    return this.#activeRequests.size > 0 || this.#pendingBatches.size > 0;
+  }
+
   request(command: UtilityCommand): void {
     const parsed = utilityCommandSchema.parse(command);
+    if (this.#dependencies.isWorkAdmissionBlocked?.() &&
+        parsed.type !== "health.check" && parsed.type !== "utility.shutdown") {
+      throw new Error("Update installation is in progress");
+    }
     if (
       this.#providerRemovalFence !== undefined &&
       isProviderReferenceAdmission(parsed)
@@ -192,9 +203,12 @@ export class UtilitySupervisor {
       this.#activeRequests.set(parsed.request_id, parsed.task_id);
     }
 
+    const batchWasPending = parsed.type === "batch.start" && this.#pendingBatches.has(parsed.batch_id);
+    if (parsed.type === "batch.start") this.#pendingBatches.add(parsed.batch_id);
     try {
       child.postMessage(parsed);
     } catch (error) {
+      if (parsed.type === "batch.start" && !batchWasPending) this.#pendingBatches.delete(parsed.batch_id);
       if (
         tracksActiveRequest &&
         this.#state === "running" &&
@@ -374,6 +388,7 @@ export class UtilitySupervisor {
     this.#healthProbeId = undefined;
     this.#state = "stopped";
     this.#activeRequests.clear();
+    this.#pendingBatches.clear();
     this.#deferredCredentialTransfer = undefined;
     this.#providerRemovalFence = undefined;
     this.#notifyGenerationDisposed();
@@ -508,6 +523,7 @@ export class UtilitySupervisor {
     const timestamp = this.#dependencies.clock.now().toISOString();
     const activeRequests = [...this.#activeRequests];
     this.#activeRequests.clear();
+    this.#pendingBatches.clear();
 
     for (const [requestId, taskId] of activeRequests) {
       this.#publish({
@@ -548,6 +564,9 @@ export class UtilitySupervisor {
       return;
     }
 
+    if (parsed.data.type === "batch.event" || parsed.data.type === "batch.failed") {
+      this.#pendingBatches.delete(parsed.data.batch_id);
+    }
     if (isPreviewTerminalEvent(parsed.data)) {
       if (
         this.#activeRequests.get(parsed.data.request_id) ===
@@ -837,6 +856,7 @@ export class UtilitySupervisor {
     this.#retryDeferredMessageDisposers();
     this.#retryDeferredExitDisposers();
     this.#activeRequests.clear();
+    this.#pendingBatches.clear();
     this.#settleShutdownWaiter(child, code);
   }
 
@@ -863,6 +883,7 @@ export class UtilitySupervisor {
     this.#notifyGenerationDisposed();
     this.#state = "failed";
     this.#activeRequests.clear();
+    this.#pendingBatches.clear();
   }
 }
 

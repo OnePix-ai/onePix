@@ -790,6 +790,7 @@ async function bootstrap(): Promise<void> {
     }),
   );
   const supervisor = new UtilitySupervisor({
+    isWorkAdmissionBlocked: () => ownership.updateCoordinator?.isInstalling() ?? false,
     clock: { now: () => new Date() },
     createChild: () =>
       forkElectronUtilityChild(
@@ -1120,7 +1121,8 @@ async function bootstrap(): Promise<void> {
     signaturePolicy: __ONEPIX_UPDATE_SIGNATURE_POLICY__,
   });
   const updateCoordinator = new UpdateCoordinator({
-    activity: updateActivity,
+    activity: { isActive: () => updateActivity.isActive() ||
+      taskSessionUtility.hasPendingRequests() || agentUtility.hasPendingRequests() || supervisor.hasPendingWork() },
     adapter: updateAdapter,
     channel: updateChannel,
     currentVersion,
