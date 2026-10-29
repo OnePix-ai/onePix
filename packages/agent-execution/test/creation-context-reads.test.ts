@@ -27,3 +27,10 @@ it("ignores failed, unrelated and malformed observations",()=>{
  reads.accept(observation("invalid","creation.tools.describe",{descriptor:{tool:{id:"invalid_tool",version:"bad"},input_schema:{}}}));reads.accept(page("invalid-source","x"));
  expect(reads.operations()).toEqual([]);
 });
+
+it("retains separate exact authoring kinds without duplicating a repeated kind",()=>{
+ const reads=new CreationContextReads();
+ const selected=(id:string,kind:string)=>observation(id,"creation.tools.describe",{descriptor:{tool:{id:"resources.author",version:"1.0.0"},resource_kind:kind,input_schema:{type:"object"}}});
+ reads.accept(selected("knowledge","knowledge"));reads.accept(selected("skill-old","skill"));reads.accept(selected("skill-new","skill"));
+ expect(reads.operations()).toEqual(["knowledge","skill-new"]);
+});

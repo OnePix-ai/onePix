@@ -473,6 +473,7 @@ it("explains intent-bound authoring and durable saved/readiness/application dist
   await adapter(port).decide(turn(), options());
   const prompt = port.calls[0]!.prompt;
   expect(prompt).toContain("resources.author.sources");
+  expect(prompt).toContain("for resources.author select one resource_kind");
   expect(prompt).toContain("resources.author");
   expect(prompt).toContain("original user management instruction");
   expect(prompt).toContain("saved, readiness and applied are separate");

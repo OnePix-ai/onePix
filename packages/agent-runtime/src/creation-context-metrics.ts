@@ -38,6 +38,6 @@ export function creationContextMetrics(turn:CreationTurnV2,input:string,outputTy
 /** Pure diagnostic copy; the actual model request never receives these stubs. */
 export function deferredToolDiagnosticInput(input:string):string {
  const envelope=JSON.parse(input) as {available_tools:{tool:{id:string};schema_state?:string;input_schema:unknown}[]};
- envelope.available_tools=envelope.available_tools.map(tool=>tool.tool.id==="creation.tools.describe"||tool.schema_state==="deferred"?tool:{...tool,schema_state:"deferred",input_schema:{type:"object",description:"Input schema deferred. Request creation.tools.describe for this exact tool before forming inputs. For pipeline.execute select one pipeline_kind."}});
+ envelope.available_tools=envelope.available_tools.map(tool=>tool.tool.id==="creation.tools.describe"||tool.schema_state==="deferred"?tool:{...tool,schema_state:"deferred",input_schema:{type:"object",description:"Input schema deferred. Request creation.tools.describe for this exact tool before forming inputs. For pipeline.execute select one pipeline_kind; for resources.author select one resource_kind."}});
  return JSON.stringify(envelope);
 }
