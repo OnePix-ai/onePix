@@ -144,6 +144,28 @@ it("recovery stops after two additional no-progress attempts and survives restar
  const restarted=new runnerModule.CreationRunner(s.dependencies);
  expect(await restarted.run({task_session_id:id,continuation_id:"after_restart",model_call_limit:null,tool_call_limit:null,signal:new AbortController().signal})).toMatchObject({reason:"recovery_exhausted"});expect(s.turns).toHaveLength(3);
 });
+it.each(["maintenance","mixed","forged"] as const)("isolates a fresh exact resource-maintenance request from exhausted outer creation, %s",async mode=>{
+ const command={schema_version:2 as const,type:"command" as const,assistant_message:"Try input",tool,input:{query:"film"}};
+ const media={id:"test.media",version:"1.0.0",approval:"always",idempotency:"safe",sideEffect:"external-cost",description:"Generate media",inputSchema:z.object({}),outputSchema:z.object({}),execute:async()=>{throw Error("No media invocation");}} satisfies AgentCommandDefinition<unknown,unknown>;
+ const s=await setup([command,command,command,reply()],undefined,async()=>{throw Error("invalid_input");},[media]);
+ expect(await s.run()).toMatchObject({reason:"recovery_exhausted"});const before=(await s.journal.readHead(id))!.continuation!;
+ const maintenance="把本次流程保存为技能，把角色调研保存为知识，不要生成视频";
+ const text=mode==="maintenance"?maintenance:"继续生成视频并保存技能",grant={event_id:"new_library_request",type:"user.message" as const,text:mode==="forged"?maintenance:text};
+ await s.runner.message({task_session_id:id,event_id:grant.event_id,text});
+ const result=await s.runner.run({task_session_id:id,continuation_id:"run_1",model_call_limit:10,tool_call_limit:10,signal:new AbortController().signal,context_retry:grant});
+ expect(result).toMatchObject({reason:mode==="maintenance"?"reply":"recovery_exhausted"});
+ expect(s.turns).toHaveLength(mode==="maintenance"?4:3);
+ const events:CreationJournalEventV2[]=[];await s.journal.visit(id,event=>{events.push(event);});
+ expect(events.some(event=>event.payload.type==="conversation.start"&&event.payload.binding.message_event_id===grant.event_id)).toBe(mode==="maintenance");
+ if(mode==="maintenance")expect(s.turns.at(-1)!.tools.some(row=>row.tool.id===media.id)).toBe(false);
+ const after=(await s.journal.readHead(id))!.continuation!;
+ expect(after.model_call_limit).toBe(before.model_call_limit);expect(after.tool_call_limit).toBe(before.tool_call_limit);expect(after.model_calls).toBe(before.model_calls+(mode==="maintenance"?1:0));expect(s.counts().submits).toBe(0);
+});
+it("cannot open resource maintenance over an unknown outer model result",async()=>{
+ const s=await setup([async()=>{throw Error("unknown_model_result");},reply()]);expect(await s.run()).toMatchObject({reason:"model_reply_unknown"});
+ const grant={event_id:"maintenance_over_unknown",type:"user.message" as const,text:"把本次流程保存为技能"};await s.runner.message({task_session_id:id,event_id:grant.event_id,text:grant.text});
+ expect(await s.runner.run({task_session_id:id,continuation_id:"run_1",model_call_limit:10,tool_call_limit:10,signal:new AbortController().signal,context_retry:grant})).toMatchObject({reason:"model_reply_unknown"});expect(s.turns).toHaveLength(1);
+});
 it("recovery can be disabled without another model request after failure",async()=>{
  const command={schema_version:2 as const,type:"command" as const,assistant_message:"Try input",tool,input:{query:"film"}};
  const s=await setup([command,reply()],undefined,async()=>{throw Error("invalid_input");});

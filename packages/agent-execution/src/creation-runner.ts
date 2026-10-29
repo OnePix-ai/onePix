@@ -20,7 +20,7 @@ import {
   type PrepareCreationOperationInput,
 } from "@onepix/application";
 import {browserObservationSchema} from "@onepix/research";
-import { resourceChangesPageSchema, sameResourceScope, type ResourceChangesPage, artifactRefSchema, type ArtifactRef, type TaskSessionId } from "@onepix/domain";
+import { resourceChangesPageSchema, sameResourceScope, isCreationResourceMaintenance, type ResourceChangesPage, artifactRefSchema, type ArtifactRef, type TaskSessionId } from "@onepix/domain";
 import type { AgentCommandRequestV1 } from "./contracts.js";
 import { type AgentCommandRegistry, type AgentCommandRunContext, type AgentCommandReconciliation } from "./command-registry.js";
 
@@ -518,14 +518,16 @@ export class CreationRunner {
         }
       }
       if(!conversationId && head?.continuation?.status === "cancelled")return {status:"cancelled",reason:"cancelled"};
-      if(!conversationId && (state.session.phase !== "working"||refreshMaintenance)) {
+      const maintenanceRequest=input.context_retry?.type==="user.message"&&isCreationResourceMaintenance(input.context_retry.text)?input.context_retry:undefined;
+      if(!conversationId && (state.session.phase !== "working"||refreshMaintenance||maintenanceRequest)) {
         const records:Event[]=[]; await scan(this.#d.journal,id,event=>{if(records.length>=10000)throw Error("context_limit");records.push(event);});
         const requests=new Map<string,number>(),decisions=new Map<string,number>(); let answered=-1;
         for(const event of records){const p=event.payload;if(p.type==="model.request")requests.set(event.event_id,event.sequence);if(p.type==="model.decision")decisions.set(event.event_id,requests.get(p.request_event_id)??-1);if(p.type==="assistant.response")answered=Math.max(answered,decisions.get(p.decision_event_id)??-1);}
         // A pending outer decision already covers messages seen by its original request.
         const coveredThrough = Math.max(answered, decisions.get(head?.continuation?.active_decision?.event_id ?? "") ?? -1);
         const message=records.findLast(event=>event.payload.type==="user.message" && event.sequence>coveredThrough && !head?.continuation?.consumed_conversations.includes(event.event_id));
-        if(message && !head?.continuation?.active_request && !head?.continuation?.phase_feedback && (!head?.continuation?.active_decision || head.continuation.active_action)) {
+        const exactMaintenance=maintenanceRequest&&message?.event_id===maintenanceRequest.event_id&&message.payload.type==="user.message"&&message.payload.text===maintenanceRequest.text;
+        if(message && (state.session.phase!=="working"||refreshMaintenance||exactMaintenance) && !head?.continuation?.active_request && !head?.continuation?.phase_feedback && (!head?.continuation?.active_decision || head.continuation.active_action)) {
           if(!this.#d.conversationModelDigest)return {status:"blocked",reason:"conversation_model_binding_missing"};
           if(!head?.continuation) {await this.append(id,{type:"continuation.start",continuation_id:input.continuation_id,model_call_limit:input.model_call_limit,tool_call_limit:input.tool_call_limit,...(this.#d.executionTimePolicy?{active_time_policy:this.#d.executionTimePolicy}:{})});head=await this.#d.journal.readHead(id);}
           if(head!.continuation!.continuation_id!==input.continuation_id)return {status:"blocked",reason:"original_conversation_continuation_required"};
