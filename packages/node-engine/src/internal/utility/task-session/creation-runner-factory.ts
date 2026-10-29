@@ -500,7 +500,7 @@ export class DesktopCreationRunnerFactory {
               ?new CreationModelNotDispatchedError():error;
             if(this.dependencies.recordFailure&&typeof failure==="object"&&failure!==null)try {
               const aborted=admission?.signal.aborted;
-              modelFailures.set(failure,{model_stage:modelStage,...(typeof aborted==="boolean"?{native_admission_aborted:aborted}:{})});
+              modelFailures.set(failure,{model_stage:modelStage,...(typeof aborted==="boolean"?{native_admission_aborted:aborted}:{}),...(lost instanceof NativeFsGuardClientError&&lost.loss?{native_lease:lost.loss}:{})});
             } catch {/* Observation only. */}
             throw failure;
           }

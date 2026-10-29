@@ -49,7 +49,7 @@ export type NativeArtifactSpecification = Readonly<
   z.infer<typeof nativeArtifactSpecificationSchema>
 >;
 
-const nativeCodeSchema = z.enum([
+export const nativeCodeSchema = z.enum([
   "TARGET_EXISTS",
   "CAPACITY_FULL",
   "SLOT_OCCUPIED",

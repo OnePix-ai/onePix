@@ -1253,11 +1253,13 @@ it('does not adopt a compaction after its original host authority is revoked',as
 
 it('sizes compaction batches to the pinned model window rather than only the byte ceiling',async()=>{
  const s=await setup([reply()]);const journal=await contextTestJournal(s);let summaries=0;
- Object.assign(s.dependencies.decisions,{measureCompaction:(input:{entries:unknown[]})=>({schema_version:1,input_bytes:input.entries.length*1000,input_tokens_estimate:input.entries.length*500,input_budget_tokens:8000,utilization:input.entries.length/16,fits:input.entries.length<=16,band:input.entries.length<=16?'normal':'overflow',estimation:'utf8-conservative-v1'}),summarizeContext:async(input:{entries:unknown[]})=>{summaries++;expect(input.entries.length).toBeLessThanOrEqual(16);return {schema_version:1,goal:'Incremental film history',requirements:[],decisions:[],open_items:[],next_steps:[]};}});
+ let scheduled=0,delivered=0,starved=false;
+ Object.assign(s.dependencies.decisions,{measureCompaction:(input:{entries:unknown[]})=>{if(scheduled!==delivered)starved=true;scheduled++;setTimeout(()=>{delivered++;},0);return {schema_version:1,input_bytes:input.entries.length*1000,input_tokens_estimate:input.entries.length*500,input_budget_tokens:8000,utilization:input.entries.length/16,fits:input.entries.length<=16,band:input.entries.length<=16?'normal':'overflow',estimation:'utf8-conservative-v1'};},summarizeContext:async(input:{entries:unknown[]})=>{summaries++;expect(input.entries.length).toBeLessThanOrEqual(16);return {schema_version:1,goal:'Incremental film history',requirements:[],decisions:[],open_items:[],next_steps:[]};}});
  for(let n=2;n<=66;n++)await s.runner.message({task_session_id:id,event_id:`window_batch_${n}`,text:`Original requirement ${n}`});
  expect(await s.run()).toMatchObject({status:'yielded',reason:'reply'});expect(summaries).toBe(2);
  expect(s.turns[0]!.context_checkpoint?.source_count).toBe(32);expect(s.turns[0]!.messages.at(-1)?.text).toBe('Original requirement 66');
  expect((await journal.readHead(id))!.continuation!.model_calls).toBe(3);
+ expect(starved).toBe(false);
 });
 
 it.each(["creation_execution_model_unavailable:video","creation_speech_voice_unavailable"] as const)("returns pre-admission %s as finite correction feedback and continues without a media dispatch",async reason=>{
@@ -1382,6 +1384,39 @@ it("retains the observed resource contracts and source handles when essential co
   expect.objectContaining({tool:{id:describe.id,version:describe.version},output:{descriptor:{tool:refs.sources,input_schema:{type:"object"}}}}),
   expect.objectContaining({tool:{id:describe.id,version:describe.version},output:{descriptor:{tool:refs.author,input_schema:{type:"object"}}}}),
  ]));
+});
+
+it("lets an execution heartbeat run between optional context admission checks without dropping evidence",async()=>{
+ const command=(query:string):CreationDecisionV2=>({schema_version:2,type:"command",assistant_message:"Read source",tool,input:{query}});
+ const s=await setup([command("first source"),command("second source"),reply()]);
+ let armed=false,heartbeat=false,packedAfterHeartbeat=false;
+ let timer:ReturnType<typeof setTimeout>|undefined;
+ const runner=new runnerModule.CreationRunner({...s.dependencies,context:{fits:turn=>{
+  if(s.counts().reads===2){
+   if(!armed){armed=true;timer=setTimeout(()=>{heartbeat=true;},0);}
+   if(turn.observations.length===2)packedAfterHeartbeat=heartbeat;
+  }
+  return true;
+ }}});
+ try {
+  expect(await runner.run({task_session_id:id,continuation_id:"heartbeat",model_call_limit:10,tool_call_limit:10,signal:new AbortController().signal})).toMatchObject({reason:"reply"});
+  expect(s.turns[2]!.observations).toHaveLength(2);
+  expect(packedAfterHeartbeat).toBe(true);
+  expect(s.counts()).toEqual({reads:2,submits:0});
+ } finally {if(timer!==undefined)clearTimeout(timer);}
+});
+
+it("stops a cancelled context packing pass before a model request without reporting context overflow",async()=>{
+ const command=(query:string):CreationDecisionV2=>({schema_version:2,type:"command",assistant_message:"Read source",tool,input:{query}});
+ const s=await setup([command("first source"),command("second source"),reply()]),controller=new AbortController();
+ let armed=false;let timer:ReturnType<typeof setTimeout>|undefined;
+ const runner=new runnerModule.CreationRunner({...s.dependencies,context:{fits:()=>{if(s.counts().reads===2&&!armed){armed=true;timer=setTimeout(()=>controller.abort(Error("context_packing_cancelled")),0);}return true;}}});
+ try {
+  expect(await runner.run({task_session_id:id,continuation_id:"cancel_packing",model_call_limit:10,tool_call_limit:10,signal:controller.signal})).toMatchObject({reason:"context_packing_cancelled"});
+  expect(s.turns).toHaveLength(2);
+  const events:CreationJournalEventV2[]=[];await s.journal.visit(id,event=>{events.push(event);});
+  expect(events.some(event=>event.payload.type==="continuation.yield"&&event.payload.reason==="context_limit")).toBe(false);
+ } finally {if(timer!==undefined)clearTimeout(timer);}
 });
 
 it.each([false,true])("relieves measured essential tool-schema pressure before compaction without replaying calls, unknown=%s",async unknown=>{

@@ -393,7 +393,9 @@ export class CreationRunner {
     let modelInput=projectInput();
     // A summary is a model request too: fit complete historical entries to its
     // actual pinned window before reserving any model/time allowance.
-    while(this.#d.decisions.measureCompaction&&!this.#d.decisions.measureCompaction(modelInput).fits){
+    while(this.#d.decisions.measureCompaction){
+      await recoverySleep(0,input.signal);
+      if(this.#d.decisions.measureCompaction(modelInput).fits)break;
       entries.pop();if(!entries.length)return "unavailable";
       modelInput=projectInput();
     }
@@ -729,6 +731,9 @@ export class CreationRunner {
             }, observations: orderedObservations.filter(o => selectedObservations.has(o)), tools: this.#d.registry.creationDescriptors(context.task.allowed_commands,{defer_large_schemas:context.task.allowed_commands.some(ref=>ref.id==="creation.tools.describe")}).filter(tool=>!conversationId||tool.side_effect!=="external-cost"),
             ...(resources.execution_inputs?{execution_inputs:resources.execution_inputs}:{}),resource_catalog: catalog, resource_context_issues: resources.diagnostics ?? [],...(resources.source_links?{source_links:resources.source_links}:{}),
             ...(c.execution_time&&c.execution_time.policy.max_active_ms!==null?{remaining_active_ms:c.execution_time.policy.max_active_ms-c.execution_time.charged_ms}:{}), remaining_model_calls: c.model_call_limit===null?null:c.model_call_limit - c.model_calls, remaining_tool_calls: minimumRemaining(c.tool_call_limit===null?null:c.tool_call_limit-c.tool_calls,state.parent_allowance?.max_tool_calls==null?null:Math.max(0,state.parent_allowance.max_tool_calls-(state.tool_calls?.length??0))) });
+          // Prompt admission re-parses complete candidates. Let the host service
+          // its execution heartbeat and cancellation between bounded candidates.
+          await recoverySleep(0,input.signal);
           let measured=this.#d.context.measure?.(turn,applied);
           if(measured&&!measured.fits&&turn.tools.some(row=>row.tool.id==="creation.tools.describe"&&row.schema_state!=="deferred")){
             // Before paying for history compaction, remove only optional inline contracts.
@@ -749,6 +754,7 @@ export class CreationRunner {
           }
           if (!this.#d.context.fits(turn, applied)) throw new Error("context_limit");
           for (const observation of successes.reverse()) {
+            await recoverySleep(0,input.signal);
             selectedObservations.add(observation);
             try {
               const candidate = parseCreationTurn({ ...turn, observations: orderedObservations.filter(o => selectedObservations.has(o)) });
@@ -759,6 +765,7 @@ export class CreationRunner {
           // Optional assistant history only consumes space after all essential state fits.
           const selected = new Set<string>();
           for (const e of events.filter(e => e.payload.type === "assistant.response").slice(-8).reverse()) {
+            await recoverySleep(0,input.signal);
             if (e.payload.type !== "assistant.response") continue;
             selected.add(e.event_id);
             try {
@@ -771,7 +778,8 @@ export class CreationRunner {
               if (this.#d.context.fits(candidate, applied) && (!this.#d.context.measure || this.#d.context.measure(candidate,applied).utilization < .7)) turn = candidate; else selected.delete(e.event_id);
             } catch { selected.delete(e.event_id); }
           }
-        } catch { if(!conversationId)await append(id, { type: "continuation.yield", ...run, reason: "context_limit" }); return { status: "blocked", reason: "context_limit" }; }
+        } catch { input.signal.throwIfAborted();if(!conversationId)await append(id, { type: "continuation.yield", ...run, reason: "context_limit" }); return { status: "blocked", reason: "context_limit" }; }
+        await recoverySleep(0,input.signal);
         const request = await this.#d.journal.append(creationJournalEventSchema.parse({ schema_version: 2, task_session_id: id,
           event_id: crypto.randomUUID(), sequence: head!.event_count, timestamp: this.#d.clock.now().toISOString(),
           document_revision: state.document.revision, stage: state.session.current_stage,
