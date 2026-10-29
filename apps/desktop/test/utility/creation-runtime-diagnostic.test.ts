@@ -64,3 +64,9 @@ it("keeps only bounded native lease evidence and drops arbitrary diagnostic fiel
  const invalid=creationRuntimeFailureDiagnostic(Error(),id,"model",undefined,{...facts,native_lease:{...loss,native_code:"private"}} as never);
  expect(invalid).not.toHaveProperty("native_lease");
 });
+
+it("retains a native owner loss during command registration before any model request",async()=>{
+ const {NativeFsGuardClientError}=await import("../../../../packages/node-engine/src/internal/native-fs-guard/client.js");
+ const loss={reason:"keepalive" as const,heartbeat_gap_ms:2100,next_input_sequence:9,next_output_sequence:8,keepalive_started_gap_ms:2100,keepalive_phase:"send" as const,transport_code:"EPIPE" as const};
+ expect(creationRuntimeFailureDiagnostic(new NativeFsGuardClientError("NATIVE_FS_GUARD_EXECUTION_LOST",loss),id,"commands")).toMatchObject({stage:"commands",native_client_code:"NATIVE_FS_GUARD_EXECUTION_LOST",native_lease:loss});
+});
