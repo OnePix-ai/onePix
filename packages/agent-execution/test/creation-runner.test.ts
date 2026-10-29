@@ -1368,6 +1368,22 @@ it("does not let a fresh explicit grant replay an unknown summary or an automati
  }
 });
 
+it("retains the observed resource contracts and source handles when essential context already exceeds the optional-history target",async()=>{
+ const refs={sources:{id:"resources.author.sources",version:"1.0.0"},author:{id:"resources.author",version:"1.0.0"}};
+ const handle=`source_${"a".repeat(64)}`;
+ const describe={id:"creation.tools.describe",version:"1.0.0",description:"Read an exact tool schema",approval:"never",idempotency:"safe",sideEffect:"local-read",inputSchema:z.object({tool:z.object({id:z.string(),version:z.string()})}),outputSchema:z.object({descriptor:z.object({tool:z.object({id:z.string(),version:z.string()}),input_schema:z.unknown()})}),execute:async(input:{tool:{id:string;version:string}})=>({descriptor:{tool:input.tool,input_schema:{type:"object"}}})} satisfies AgentCommandDefinition<any,any>;
+ const sources={...describe,...refs.sources,description:"List exact source handles",inputSchema:z.object({}),outputSchema:z.object({items:z.array(z.object({handle:z.string()}))}),execute:async()=>({items:[{handle}]})} satisfies AgentCommandDefinition<any,any>;
+ const command=(target:{id:string;version:string},input:Extract<CreationDecisionV2,{type:"command"}>["input"]):CreationDecisionV2=>({schema_version:2,type:"command",assistant_message:"Read required contract",tool:{id:target.id,version:target.version},input});
+ const s=await setup([command(describe,{tool:refs.sources}),command(refs.sources,{}),command(describe,{tool:refs.author}),reply()],undefined,undefined,[describe,sources]);
+ const runner=new runnerModule.CreationRunner({...s.dependencies,context:{fits:()=>true,measure:()=>({schema_version:1,band:"compact",estimation:"utf8-conservative-v1",fits:true,input_budget_tokens:100000,input_tokens_estimate:85000,input_bytes:170000,utilization:.85})}});
+ expect(await runner.run({task_session_id:id,continuation_id:"pressure",model_call_limit:10,tool_call_limit:10,signal:new AbortController().signal})).toMatchObject({reason:"reply"});
+ expect(s.turns[3]!.observations).toEqual(expect.arrayContaining([
+  expect.objectContaining({tool:refs.sources,output:{items:[{handle}]}}),
+  expect.objectContaining({tool:{id:describe.id,version:describe.version},output:{descriptor:{tool:refs.sources,input_schema:{type:"object"}}}}),
+  expect.objectContaining({tool:{id:describe.id,version:describe.version},output:{descriptor:{tool:refs.author,input_schema:{type:"object"}}}}),
+ ]));
+});
+
 it.each([false,true])("relieves measured essential tool-schema pressure before compaction without replaying calls, unknown=%s",async unknown=>{
  const s=await setup([{schema_version:2,type:"command",assistant_message:"Read exact schema",tool,input:{query:"contract"}},async()=>{if(unknown)throw Error("lost original model result");return reply();}]);
  const journal=await contextTestJournal(s),describe={id:"creation.tools.describe",version:"1.0.0"};let reads=0,summaries=0;

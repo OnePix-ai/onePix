@@ -1,5 +1,6 @@
 import {CreationExecutionInputFailure} from "@onepix/agent-planning";
 import {CreationRecoveryTracker} from "./creation-recovery.js";
+import {CreationContextReads} from "./creation-context-reads.js";
 import { creationContextCompactionInputSchema, creationContextCheckpointSchema, creationContextSummarySchema, type CreationContextCheckpointV1, type CreationJournalHeadV2 } from "@onepix/agent-contracts";
 import {CreationPhaseFeedbackRunner,type CreationPhaseFeedbackPort} from "./creation-phase-feedback.js";
 import { ProviderOperationError } from "@onepix/model-ports";
@@ -125,6 +126,7 @@ async function findEvent(journal: CreationJournalStore, id: TaskSessionId, predi
 /** Retains essential corrections/cursors and bounded recent evidence; historical documents are discarded. */
 async function history(journal: CreationJournalStore, id: TaskSessionId, conversationId?:string) {
   const recovery=new CreationRecoveryTracker();
+  const contextReads=new CreationContextReads();
   const head = await journal.readHead(id); const c = head?.continuation;
   const required = new Set([c?.active_decision?.event_id, c?.active_action?.event_id, c?.active_request?.event_id, c?.conversation?.active_request?.event_id, c?.conversation?.active_decision?.event_id, c?.conversation?.active_action?.event_id]);
   const essential = new Map<string, Event>(); const recent = new Map<string, Event[]>();
@@ -154,7 +156,7 @@ async function history(journal: CreationJournalStore, id: TaskSessionId, convers
     if (p.type === "user.message" || p.type === "control.notice") trustedSequence = event.sequence;
     if (p.type === "control.notice") feedbackPending = false;
     if(p.type==="model.retry"&&p.reason==="Compact after explicit provider context-window rejection"){providerContextRetries++;contextRetryPending=true;}
-    if (p.type === "user.message") { providerContextRetries=0;contextRetryPending=false;latestUser = event; outputRepair = undefined; repairRequest = undefined; feedbackPending = false; }
+    if (p.type === "user.message") { contextReads.clear();providerContextRetries=0;contextRetryPending=false;latestUser = event; outputRepair = undefined; repairRequest = undefined; feedbackPending = false; }
     if (p.type === "model.retry" && p.output_repair && p.output_repair.message_event_id === latestUser?.event_id) { outputRepair = p.output_repair; feedbackPending = true; repairRequest = undefined; }
     if (p.type === "model.request" && feedbackPending) repairRequest = event.event_id;
     if ((p.type === "model.decision" || p.type === "model.failure") && p.request_event_id === repairRequest) feedbackPending = false;
@@ -162,6 +164,10 @@ async function history(journal: CreationJournalStore, id: TaskSessionId, convers
     if (p.type === "model.decision" && p.request_event_id === pendingCatalogRequest?.id) acknowledgedCatalogRevision = pendingCatalogRequest.revision;
     if (p.type === "model.decision") currentTool = p.decision.type === "command" ? p.decision.tool : { id: "creation.application", version: "1.0.0" };
     if (p.type === "action.intent") operationTools.set(p.operation_id, currentTool);
+    if(p.type==="action.observation"||p.type==="action.reconciliation"){
+      const tool=operationTools.get(p.operation_id);
+      if(tool)contextReads.accept({operation_id:p.operation_id,tool,status:p.status,output:p.output});
+    }
     if (operationTools.size > 128) {
       const retained = new Set([...essential.values(), ...(recent.get("action.observation") ?? []), ...(recent.get("action.reconciliation") ?? [])].flatMap(e => e.payload.type === "action.observation" || e.payload.type === "action.reconciliation" ? [e.payload.operation_id] : []));
       for (const operationId of operationTools.keys()) if (!retained.has(operationId) && operationId !== (p.type === "action.intent" ? p.operation_id : "")) operationTools.delete(operationId);
@@ -185,7 +191,7 @@ async function history(journal: CreationJournalStore, id: TaskSessionId, convers
       recentBytes -= size(oldest.shift()!);
     }
   });
-  return { events: [...essential.values(), ...[...recent.values()].flat()].sort((a,b) => a.sequence - b.sequence), operationTools, acknowledgedCatalogRevision, latestUser, trustedSequence, outputRepair, feedbackPending, checkpoint, failedCompactions, providerContextRetries, contextRetryPending,recovery };
+  return { events: [...essential.values(), ...[...recent.values()].flat()].sort((a,b) => a.sequence - b.sequence), operationTools, acknowledgedCatalogRevision, latestUser, trustedSequence, outputRepair, feedbackPending, checkpoint, failedCompactions, providerContextRetries, contextRetryPending,recovery,contextReadObservations:contextReads.observations() };
 }
 /** Used inside the trusted deterministic-media adapter, never accepts a replacement model payload. */
 export async function resolveCreationOperationPayload(journal: CreationJournalStore, sessions: CreationSessionService, taskSessionId: TaskSessionId, operationId: string) {
@@ -680,11 +686,13 @@ export class CreationRunner {
             return {role:"user",text:event.payload.text,previews:[],...(source?{source_evidence:source}:{})};
           };
           const messages: CreationTurnV2["messages"] = events.flatMap(e => e.payload.type === "user.message" || e.payload.type === "control.notice" ? [messageFor(e)] : []);
-          const observations = new Map<string, CreationTurnV2["observations"][number]>();
+          // Seed evicted exact reads first; ordinary events then restore their real order.
+          const observations = new Map<string, CreationTurnV2["observations"][number]>(retainedHistory.contextReadObservations.map(row=>[row.operation_id,row]));
           for (const e of events) if (e.payload.type === "action.observation" || e.payload.type === "action.reconciliation") {
             const observation = e.payload;
             const tool = operationTools.get(observation.operation_id);
             if (!tool) throw new Error("context_limit");
+            observations.delete(observation.operation_id);
             observations.set(observation.operation_id, { operation_id: observation.operation_id, tool, status: observation.status, output: observation.output });
           }
           const ordinaryObservations=[...observations.values()],latestSuccess=ordinaryObservations.findLast(row=>row.status==="succeeded");
@@ -693,7 +701,7 @@ export class CreationRunner {
             const output=row.output;if(!output||typeof output!=="object"||Array.isArray(output))return false;
             return browserObservationSchema.safeParse("observation" in output?output.observation:output).success;
           });
-          const essentialFull=new Set([latestSuccess?.operation_id,latestBrowser?.operation_id]),durable=resources.durable_observations;
+          const essentialFull=new Set([latestSuccess?.operation_id,latestBrowser?.operation_id,...retainedHistory.contextReadObservations.map(row=>row.operation_id)]),durable=resources.durable_observations;
           if(durable&&(durable.items.length>32||new TextEncoder().encode(JSON.stringify(durable)).byteLength>16*1024))throw Error("context_limit");
           const durableIds=new Set<string>();
           for(const fact of durable?.items??[]){
