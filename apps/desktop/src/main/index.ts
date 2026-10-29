@@ -59,6 +59,7 @@ import {
   dialog,
   ipcMain,
   protocol,
+  powerSaveBlocker,
   safeStorage,
   session,
   shell,
@@ -214,6 +215,7 @@ import { UpdateCoordinator } from "./update-coordinator.js";
 import { applicationMenuTemplate, resolveDesktopLocale } from "./application-menu.js";
 import { DesktopUpdatePresentation } from "./desktop-update-presentation.js";
 import { WorkflowActivityGate } from "./workflow-activity-gate.js";
+import { ExecutionPowerGuard } from "./execution-power-guard.js";
 import { createLogger } from "../shared/logging.js";
 import {
   createCredentialBridgeCommand,
@@ -324,6 +326,7 @@ interface DesktopOwnership {
   sessionPolicy: (() => void) | undefined;
   supervisor: UtilitySupervisor | undefined;
   updateActivity: WorkflowActivityGate | undefined;
+  executionPower: ExecutionPowerGuard | undefined;
   updateCoordinator: UpdateCoordinator | undefined;
   updatePresentation: DesktopUpdatePresentation | undefined;
   menuSubscription: (() => void) | undefined;
@@ -358,6 +361,7 @@ const ownership: DesktopOwnership = {
   sessionPolicy: undefined,
   supervisor: undefined,
   updateActivity: undefined,
+  executionPower: undefined,
   updateCoordinator: undefined,
   updatePresentation: undefined,
   menuSubscription: undefined,
@@ -808,6 +812,7 @@ async function bootstrap(): Promise<void> {
     },
   });
   ownership.supervisor = supervisor;
+  ownership.executionPower = new ExecutionPowerGuard(supervisor,powerSaveBlocker,()=>logger.warn("execution.power_guard_failed"));
   ownership.credentialBridgeReadySubscription =
     supervisor.onGenerationReady(() => {
       const host = openProviderCredentialBridgeGeneration({
@@ -1530,6 +1535,9 @@ async function shutdownDesktop(): Promise<void> {
     }
     supervisor.shutdown();
   }
+
+  ownership.executionPower?.dispose();
+  ownership.executionPower = undefined;
 
 
   const nativeSource = ownership.nativeSource;
