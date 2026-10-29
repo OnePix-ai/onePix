@@ -123,7 +123,7 @@ async function findEvent(journal: CreationJournalStore, id: TaskSessionId, predi
   return found;
 }
 /** Retains essential corrections/cursors and bounded recent evidence; historical documents are discarded. */
-async function history(journal: CreationJournalStore, id: TaskSessionId) {
+async function history(journal: CreationJournalStore, id: TaskSessionId, conversationId?:string) {
   const recovery=new CreationRecoveryTracker();
   const head = await journal.readHead(id); const c = head?.continuation;
   const required = new Set([c?.active_decision?.event_id, c?.active_action?.event_id, c?.active_request?.event_id, c?.conversation?.active_request?.event_id, c?.conversation?.active_decision?.event_id, c?.conversation?.active_action?.event_id]);
@@ -140,8 +140,10 @@ async function history(journal: CreationJournalStore, id: TaskSessionId) {
   let outputRepair: CreationOutputRepair | undefined; let repairRequest: string | undefined; let feedbackPending = false;
   const size = (e: Event) => new TextEncoder().encode(JSON.stringify(e)).byteLength;
   await scan(journal, id, event => {
-    recovery.accept(event);
     const p = event.payload;
+    // Maintenance has its own recovery chain; its failures cannot exhaust the
+    // outer work or a later user conversation. Cumulative quotas remain shared.
+    if(("conversation_id" in p?p.conversation_id:undefined)===conversationId)recovery.accept(event);
     if(p.type==="context.compaction.request")compactionRequests.set(event.event_id,p.history_digest);
     if(p.type==="context.compaction.failure"&&p.reason!=="context_changed"){const key=compactionRequests.get(p.request_event_id);if(key)failedCompactions.set(key,{unknown:p.unknown,sequence:event.sequence});}
     if(p.type==="context.compaction.completed"){
@@ -418,7 +420,7 @@ export class CreationRunner {
       timing=await this.reserveTime(input,request,"model");
       invoked=true;const output=await this.#d.decisions.summarizeContext(modelInput,{signal:timing?.signal??input.signal});received=true;
       const summary=creationContextSummarySchema.parse(output);
-      const latest=await this.state(input.task_session_id),latestHistory=await history(this.#d.journal,input.task_session_id);
+      const latest=await this.state(input.task_session_id),latestHistory=await history(this.#d.journal,input.task_session_id,input.conversation_id);
       const currentHead=await this.#d.journal.readHead(input.task_session_id),continuation=currentHead?.continuation,lane=input.conversation_id?continuation?.conversation:continuation;
       const stable=!input.signal.aborted&&continuation?.status!=="cancelled"&&lane?.active_compaction?.event_id===request.event_id&&latestHistory.trustedSequence===retained.trustedSequence&&canonical(outputContext(latest))===canonical(outputContext(state))&&canonical(latest.session.pending_review??null)===canonical(state.session.pending_review??null)&&canonical(latest.session.confirmations)===canonical(state.session.confirmations);
       if(!stable){
@@ -430,7 +432,7 @@ export class CreationRunner {
       // Session edits need not append a journal event. Recheck both stores and the
       // original host authority after settling time; retain the precheck head for CAS.
       await this.#d.authorization.resolve(await this.state(input.task_session_id),input.signal,{kind:"context"});
-      const finalHistory=await history(this.#d.journal,input.task_session_id),finalState=await this.state(input.task_session_id);
+      const finalHistory=await history(this.#d.journal,input.task_session_id,input.conversation_id),finalState=await this.state(input.task_session_id);
       if(input.signal.aborted||finalHistory.trustedSequence!==retained.trustedSequence||canonical(outputContext(finalState))!==canonical(outputContext(state))||canonical(finalState.session.pending_review??null)!==canonical(state.session.pending_review??null)||canonical(finalState.session.confirmations)!==canonical(state.session.confirmations)){
         await this.append(input.task_session_id,{type:"context.compaction.failure",...run,request_event_id:request.event_id,unknown:false,reason:input.signal.aborted?"cancelled":"context_changed"},request);
         return "changed";
@@ -562,7 +564,7 @@ export class CreationRunner {
           conversationId=undefined;delete execution.conversation_id;continue;
         }
         if(!conversationId&&this.#d.phaseFeedback&&lane.active_action){const result=await new CreationPhaseFeedbackRunner({...this.#d,port:this.#d.phaseFeedback!}).run(input);if(result)return result;}
-        const retainedHistory = await history(this.#d.journal, id);
+        const retainedHistory = await history(this.#d.journal, id, conversationId);
         const { events, operationTools, acknowledgedCatalogRevision, latestUser, trustedSequence, outputRepair, feedbackPending, checkpoint } = retainedHistory;
         if (lane.active_decision) {
           const event = events.find(e => e.event_id === lane.active_decision!.event_id)!;
@@ -812,7 +814,7 @@ export class CreationRunner {
             if (error instanceof CreationDecisionOutputFailure && (this.#d.maxNoProgressRetries??2)>0 && latestUser && !outputRepair && !input.signal.aborted) {
               const current = await this.state(id), currentHead = await this.#d.journal.readHead(id);
               const currentContinuation = currentHead?.continuation, currentLane = conversationId ? currentContinuation?.conversation : currentContinuation;
-              const currentHistory = await history(this.#d.journal, id);
+              const currentHistory = await history(this.#d.journal, id, conversationId);
               const time = currentContinuation?.execution_time;
               const sameContext = currentHistory.trustedSequence === trustedSequence && currentHistory.latestUser?.event_id === latestUser.event_id &&
                 canonical(current.document) === canonical(state.document) && current.session.scope === state.session.scope && current.session.project_id === state.session.project_id &&

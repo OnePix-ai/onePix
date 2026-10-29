@@ -172,6 +172,25 @@ it("recovery closes failed review maintenance while allowing a new explicit expl
  expect(await run()).toMatchObject({reason:"reply"});expect(s.turns).toHaveLength(3);expect(s.counts().reads).toBe(1);
  expect((await s.sessions.get(id))!.session.phase).toBe("awaiting_review");
 });
+it.each(["maintenance","working"] as const)("keeps failed maintenance recovery from poisoning the next %s request",async mode=>{
+ const readSchema=vi.fn(async()=>({schema:"resource save"}));
+ const schemaTool={id:"test.resource-schema",version:"1.0.0",description:"Read resource schema",approval:"never",idempotency:"safe",sideEffect:"local-read",inputSchema:z.object({}),outputSchema:z.object({schema:z.string()}),execute:readSchema} satisfies AgentCommandDefinition<unknown,unknown>;
+ const command={schema_version:2 as const,type:"command" as const,assistant_message:"Read",tool,input:{query:"film"}};
+ const s=await setup([review(),command,{...command,tool:{id:schemaTool.id,version:schemaTool.version},input:{}},reply()],undefined,async()=>{throw Error("invalid_input");},[schemaTool]);
+ await s.run();const runner=new runnerModule.CreationRunner({...s.dependencies,maxNoProgressRetries:0});
+ const run=()=>runner.run({task_session_id:id,continuation_id:"run_1",model_call_limit:10,tool_call_limit:10,signal:new AbortController().signal});
+ await runner.message({task_session_id:id,event_id:"failed_save",text:"Save resources before review"});
+ expect(await run()).toMatchObject({reason:"recovery_exhausted"});
+ if(mode==="working"){
+  const state=(await s.sessions.get(id))!,{pending_review:_review,...session}=state.session;
+  expect(await s.store.save({...state,revision:state.revision+1,session:{...session,phase:"working"}},state.revision)).toBe(true);
+ }
+ const before=(await s.journal.readHead(id))!.continuation!;
+ await runner.message({task_session_id:id,event_id:"current_save",text:"Read the current schema and save knowledge"});
+ expect(await run()).toMatchObject({reason:"reply"});expect(readSchema).toHaveBeenCalledTimes(1);expect(s.turns).toHaveLength(4);
+ const after=(await s.journal.readHead(id))!.continuation!;
+ expect(after.model_calls).toBe(before.model_calls+2);expect(after.model_call_limit).toBe(before.model_call_limit);expect(after.tool_calls).toBe(before.tool_calls+1);expect(s.counts().submits).toBe(0);
+});
 it("recovery backs off an explicit temporary model rejection using a new budgeted request",async()=>{
  const s=await setup([async()=>{throw new ProviderOperationError({adapter:{id:"onepix.llm",version:"1.0.0"},code:"RATE_LIMITED",correlation_id:`correlation_${"a".repeat(26)}`,detail:"Temporarily rate limited",phase:"submit",provider_id:"ollama",retryable:true});},reply()]);
  const sleepForRecovery=vi.fn(async()=>{}),runner=new runnerModule.CreationRunner({...s.dependencies,sleepForRecovery});
