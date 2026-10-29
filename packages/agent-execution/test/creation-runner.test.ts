@@ -40,6 +40,48 @@ it("settles a host-proven unsent model request without poisoning it as an unknow
 afterEach(async () => { await Promise.all(roots.splice(0).map(root => rm(root, { recursive: true, force: true }))); });
 const reply = (): CreationDecisionV2 => ({ schema_version: 2, type: "reply", assistant_message: "Need your feedback", rolling_summary: "" });
 const review = (revision = 0): CreationDecisionV2 => ({ schema_version: 2, type: "submit_review", assistant_message: "Review this version", stage: "brief", document_revision: revision, artifacts: [{ id: "image_a", revision: 0 }], summary: "Ready" });
+it.each(["fresh","media","passive","unknown"] as const)("refreshes a stale maintenance snapshot only for a fresh explicit message: %s",async mode=>{
+ const media={id:"test.media",version:"1.0.0",approval:"always",description:"Generate media",idempotency:"safe",sideEffect:"external-cost",inputSchema:z.object({}),outputSchema:z.object({}),execute:async()=>{throw Error("Media must not run in maintenance");}} satisfies AgentCommandDefinition<unknown,unknown>;
+ const s=await setup([review(),async()=>{if(mode==="unknown")throw Error("adapter_result_unknown");throw new CreationModelNotDispatchedError();},{schema_version:2,type:"command",assistant_message:"Read current sources",tool:mode==="media"?{id:media.id,version:media.version}:tool,input:mode==="media"?{}:{query:"film"}},reply()],undefined,undefined,[media]);
+ await s.run();await s.runner.message({task_session_id:id,event_id:"old_save",text:"Save the old review sources"});
+ await s.run();
+ const old=(await s.journal.readHead(id))!.continuation!.conversation!;
+ const state=(await s.sessions.get(id))!;
+ await s.sessions.edit({task_session_id:id,operation_id:"new_work",expected_revision:state.revision,edit:{type:"set_caption",expected_revision:state.document.revision,shot_id:"shot_3",caption:"The current user version"}});
+ const grant={event_id:"current_save",type:"user.message" as const,text:"Save resources from the current work without generation"};
+ await s.runner.message({task_session_id:id,event_id:grant.event_id,text:grant.text});
+ const calls=s.turns.length,head=(await s.journal.readHead(id))!;
+ const result=await s.runner.run({task_session_id:id,continuation_id:head.continuation!.continuation_id,model_call_limit:10,tool_call_limit:10,signal:new AbortController().signal,...(mode!=="passive"?{context_retry:grant}:{})});
+ expect((await s.journal.readHead(id))?.continuation).toMatchObject({model_call_limit:head.continuation!.model_call_limit,tool_call_limit:head.continuation!.tool_call_limit,model_calls:head.continuation!.model_calls+(mode==="fresh"||mode==="media"?2:0)});
+ if(mode==="fresh"||mode==="media"){
+  expect(result).toMatchObject({reason:"reply"});expect(s.counts().reads).toBe(mode==="fresh"?1:0);expect(s.turns.length).toBe(calls+2);
+  expect(s.turns.slice(calls).every(turn=>turn.tools.every(row=>row.tool.id!==media.id))).toBe(true);
+  expect((await s.journal.readHead(id))?.continuation?.conversation).toBeUndefined();
+ }else{
+  expect(result).toMatchObject({reason:mode==="unknown"?"model_reply_unknown":"conversation_context_changed"});
+  expect(s.turns).toHaveLength(calls);expect(s.counts().reads).toBe(0);
+  expect((await s.journal.readHead(id))?.continuation?.conversation?.conversation_id).toBe(old.conversation_id);
+ }
+ expect(requireVideoCreationDocument((await s.sessions.get(id))!.document).shots[2]!.caption).toBe("The current user version");expect(s.counts().submits).toBe(0);
+});
+it.each(["receipt","observation","response","finish"] as const)("recovers its own committed maintenance revision after interruption before %s",async boundary=>{
+ const document=creationFixture();document.revision=1;document.shots[2]!.caption="Committed maintenance revision";
+ const s=await setup([review(),{schema_version:2,type:"revise_document",assistant_message:"Revised",document},reply()]);
+ await s.run();await s.runner.message({task_session_id:id,event_id:"edit_review",text:"Update this review"});
+ const append=s.journal.append.bind(s.journal);let interrupted=false;
+ const spy=vi.spyOn(s.journal,"append").mockImplementation(async(event,revision)=>{
+  if(!interrupted&&"conversation_id" in event.payload&&event.payload.conversation_id&&event.payload.type===(boundary==="receipt"?"application.receipt":boundary==="observation"?"action.observation":boundary==="response"?"assistant.response":"conversation.finish")){interrupted=true;throw Error("interrupted_after_revision");}
+  return append(event,revision);
+ });
+ expect(await s.run()).toMatchObject({reason:"interrupted_after_revision"});spy.mockRestore();
+ const committed=(await s.sessions.get(id))!;expect(committed.document).toEqual(document);
+ if(boundary!=="receipt")expect((await s.journal.readHead(id))?.continuation?.conversation?.revision_receipt).toBeDefined();
+ expect(await s.run()).toMatchObject({reason:"reply"});
+ expect((await s.sessions.get(id))!.document).toEqual(document);expect((await s.sessions.get(id))!.receipts).toEqual(committed.receipts);expect(s.counts().submits).toBe(0);
+ expect((await s.journal.readHead(id))?.continuation?.conversation).toBeUndefined();
+ const events:CreationJournalEventV2[]=[];await s.journal.visit(id,event=>events.push(event));
+ expect(events.find(event=>event.payload.type==="conversation.finish")?.payload).toMatchObject({reason:"document_revised",resume_work:true});
+});
 it("executes research with explicit unrestricted continuation calls and exposes unrestricted remaining calls",async()=>{
  const s=await setup([{schema_version:2,type:"command",assistant_message:"Research",tool,input:{query:"film"}},reply()]);
  const result=await s.runner.run({task_session_id:id,continuation_id:"unrestricted",model_call_limit:null,tool_call_limit:null,signal:new AbortController().signal});
@@ -64,7 +106,7 @@ it("does not debit a document revision as an additional tool execution",async()=
  expect(await runner.run({task_session_id:id,continuation_id:"revision_without_tool",model_call_limit:null,tool_call_limit:null,signal:new AbortController().signal})).toMatchObject({reason:"reply"});
  expect(reserveToolCall).not.toHaveBeenCalled();
 });
-async function setup(decisions: Array<CreationDecisionV2 | ((turn: CreationTurnV2) => Promise<CreationDecisionV2>)>, policy: ExecutionPolicyV1 = { schema_version: 1, mode: "interactive" },execute?:(input:unknown)=>Promise<{evidence:string}>) {
+async function setup(decisions: Array<CreationDecisionV2 | ((turn: CreationTurnV2) => Promise<CreationDecisionV2>)>, policy: ExecutionPolicyV1 = { schema_version: 1, mode: "interactive" },execute?:(input:unknown)=>Promise<{evidence:string}>,extraCommands:AgentCommandDefinition<unknown,unknown>[]=[] ) {
   const root = await mkdtemp(join(tmpdir(), "creator-runner-")); roots.push(root);
   const store = new FileCreationSessionStore(root); const sessions = new CreationSessionService({ store, clock });
   await sessions.create({ task_session_id: id, scope: "global", document: creationFixture(), execution_policy: policy, resource_catalog_revision: 0 });
@@ -72,11 +114,11 @@ async function setup(decisions: Array<CreationDecisionV2 | ((turn: CreationTurnV
   const turns: CreationTurnV2[] = []; let reads = 0; let submits = 0;
   let resourceRevision = 0;
   const definition: AgentCommandDefinition<unknown, unknown> = { ...tool, approval: "never", description: "Research evidence", idempotency: "safe", sideEffect: "local-read", inputSchema: z.object({ query: z.string().min(2) }).strict(), outputSchema: z.object({ evidence: z.string() }), execute: async input => { reads++; resourceRevision++; return execute?execute(input):{ evidence: "Verified source: https://example.org/source" }; } };
-  const registry = new AgentCommandRegistry([definition]);
+  const registry = new AgentCommandRegistry([definition,...extraCommands]);
   const authorization = async (): Promise<AgentCommandRunContext> => ({
-    task: { id: `agtask_${"a".repeat(32)}`, allowed_commands: [tool], allocated_write_paths: [], depends_on: [], goal: "Create", max_retries: 0, max_turns: 10, required_artifact_kinds: [], skill: { id: "test.creator", version: "1.0.0" }, worker_role: "text" },
+    task: { id: `agtask_${"a".repeat(32)}`, allowed_commands: [tool,...extraCommands.map(({id,version})=>({id,version}))], allocated_write_paths: [], depends_on: [], goal: "Create", max_retries: 0, max_turns: 10, required_artifact_kinds: [], skill: { id: "test.creator", version: "1.0.0" }, worker_role: "text" },
     signal: new AbortController().signal,
-    approval: { approval_id: "grant", approved_commands: [tool], bundle_digest: "a".repeat(64), budget: { max_cost_microunits: 100, max_tool_calls: 10, max_time_ms: 10000, max_approval_points: 10 } } as AgentCommandRunContext["approval"],
+    approval: { approval_id: "grant", approved_commands: [tool,...extraCommands.map(({id,version})=>({id,version}))], bundle_digest: "a".repeat(64), budget: { max_cost_microunits: 100, max_tool_calls: 10, max_time_ms: 10000, max_approval_points: 10 } } as AgentCommandRunContext["approval"],
     autonomy: { allow_safe_local_reads: true, allow_safe_local_writes: true, max_parallel_workers: 1 },
   });
   const operations = new CreationOperationService({ store, clock, authorization: { resolve: async () => ({ scope: "global", capabilities: ["image"], input_revision: 0, approved_plan_revision: null, max_calls: 4, max_cost_microunits: 100 }) }, port: { id: "kernel", supports_idempotency_lookup: true, submit: async (input) => { await runnerModule.resolveCreationOperationPayload(journal, sessions, input.task_session_id, input.operation.id); submits++; return { status: "running", provider_receipt: "pipeline_task_1" }; }, lookup: async () => ({ status: "unknown" }) } });

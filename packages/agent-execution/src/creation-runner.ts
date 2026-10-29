@@ -473,13 +473,42 @@ export class CreationRunner {
     }
     return {status:"cancelled",reason:"reconciliation_pending"};
   }
+  private async ownsConversationRevision(state:CreationStateV2,lane:NonNullable<NonNullable<CreationJournalHeadV2["continuation"]>["conversation"]>):Promise<boolean>{
+    if(lane.binding.phase!=="awaiting_review"||state.session.phase!=="working")return false;
+    const decisions=new Set<string>();let committed=false;
+    await scan(this.#d.journal,state.session.task_session_id,event=>{
+      const p=event.payload;if(!("conversation_id" in p)||p.conversation_id!==lane.conversation_id)return;
+      if(p.type==="model.decision"&&p.decision.type==="revise_document"&&event.stage===state.session.current_stage&&canonical(p.decision.document)===canonical(state.document))decisions.add(event.event_id);
+      // The state CAS is authoritative even if publication of its journal receipt was interrupted.
+      if(p.type==="action.intent"&&decisions.has(p.decision_event_id)&&state.receipts.some(receipt=>receipt.operation_id===p.operation_id&&(lane.revision_receipt===undefined||receipt.revision===lane.revision_receipt)))committed=true;
+    });
+    return committed;
+  }
   async run(input: CreationRunInput): Promise<CreationRunResult> {
     const id = input.task_session_id;
     try {
       let head = await this.#d.journal.readHead(id); let state = await this.state(id);
       let conversationId = head?.continuation?.conversation?.conversation_id;
+      let refreshMaintenance=false;
+      if(conversationId){
+        const c=head!.continuation!,lane=c.conversation!,binding=lane.binding;
+        const identityChanged=await digest(state.session.execution_policy)!==binding.policy_digest||await digest({scope:state.session.scope,project_id:state.session.project_id??null})!==binding.scope_digest||this.#d.conversationModelDigest!==binding.model_digest;
+        const workChanged=state.session.phase!==binding.phase||await digest(state.document)!==binding.work_digest||await digest(state.session.pending_review??null)!==binding.review_digest;
+        const changed=identityChanged||workChanged&&!await this.ownsConversationRevision(state,lane);
+        if(changed){
+          if(lane.active_request)return{status:"unknown",reason:"model_reply_unknown"};
+          if(lane.active_compaction||lane.active_action||lane.active_decision)return{status:"blocked",reason:"conversation_reconciliation_required"};
+          const explicit=input.context_retry;
+          const grant=explicit&&await findEvent(this.#d.journal,id,event=>event.event_id===explicit.event_id&&event.payload.type===explicit.type&&"text" in event.payload&&event.payload.text===explicit.text&&event.sequence>binding.message_sequence&&event.document_revision===state.document.revision&&event.stage===state.session.current_stage);
+          if(!grant)return{status:"blocked",reason:"conversation_context_changed"};
+          input.signal.throwIfAborted();
+          if(c.continuation_id!==input.continuation_id||(await this.state(id)).revision!==state.revision||(await this.#d.journal.readHead(id))?.revision!==head!.revision)return{status:"blocked",reason:"conversation_context_changed"};
+          await this.append(id,{type:"conversation.finish",continuation_id:c.continuation_id,conversation_id:conversationId,reason:"context_changed",superseded_by:{event_id:grant.event_id,sequence:grant.sequence}});
+          head=await this.#d.journal.readHead(id);conversationId=undefined;refreshMaintenance=true;
+        }
+      }
       if(!conversationId && head?.continuation?.status === "cancelled")return {status:"cancelled",reason:"cancelled"};
-      if(!conversationId && state.session.phase !== "working") {
+      if(!conversationId && (state.session.phase !== "working"||refreshMaintenance)) {
         const records:Event[]=[]; await scan(this.#d.journal,id,event=>{if(records.length>=10000)throw Error("context_limit");records.push(event);});
         const requests=new Map<string,number>(),decisions=new Map<string,number>(); let answered=-1;
         for(const event of records){const p=event.payload;if(p.type==="model.request")requests.set(event.event_id,event.sequence);if(p.type==="model.decision")decisions.set(event.event_id,requests.get(p.request_event_id)??-1);if(p.type==="assistant.response")answered=Math.max(answered,decisions.get(p.decision_event_id)??-1);}
@@ -528,6 +557,10 @@ export class CreationRunner {
         }
         if(lane.active_compaction)return {status:"blocked",reason:"context_compaction_unknown"};
         if (lane.active_request) return { status: "unknown", reason: "model_reply_unknown" };
+        if(conversationId&&c.conversation?.response?.type==="revise_document"&&c.conversation.revision_receipt!==undefined&&await this.ownsConversationRevision(state,c.conversation)){
+          await append(id,{type:"conversation.finish",...run,conversation_id:conversationId,reason:"document_revised",resume_work:true});
+          conversationId=undefined;delete execution.conversation_id;continue;
+        }
         if(!conversationId&&this.#d.phaseFeedback&&lane.active_action){const result=await new CreationPhaseFeedbackRunner({...this.#d,port:this.#d.phaseFeedback!}).run(input);if(result)return result;}
         const retainedHistory = await history(this.#d.journal, id);
         const { events, operationTools, acknowledgedCatalogRevision, latestUser, trustedSequence, outputRepair, feedbackPending, checkpoint } = retainedHistory;

@@ -18,6 +18,19 @@ const event = (sequence: number, payload: unknown, id = `event:${sequence}`) => 
 const message = (sequence: number, text = "hello", id?: string) => event(sequence, { type: "user.message", text }, id);
 const path = (root: string, sequence: number) => join(root, ns, recordFileName(`${task}:event:${sequence}`));
 const headPath = (root: string) => join(root, ns, recordFileName(`${task}:head`));
+it("requires an actual same-snapshot user grant to supersede a maintenance conversation",async()=>{
+ const {store}=await setup();
+ await store.append(event(0,{type:"continuation.start",continuation_id:"run:1",model_call_limit:4,tool_call_limit:4}),null);
+ await store.append(message(1,"Original maintenance"),1);
+ await store.append(event(2,{type:"conversation.start",continuation_id:"run:1",conversation_id:"old",binding:{message_event_id:"event:1",message_sequence:1,message_digest:"a".repeat(64),state_revision:1,work_digest:"a".repeat(64),scope_digest:"a".repeat(64),review_digest:"a".repeat(64),policy_digest:"a".repeat(64),model_digest:"a".repeat(64),phase:"awaiting_review"}}),2);
+ await store.append(message(3,"Current maintenance"),3);
+ const payload={type:"conversation.finish",continuation_id:"run:1",conversation_id:"old",reason:"context_changed",superseded_by:{event_id:"event:3",sequence:3}};
+ for(const proof of [{event_id:"absent",sequence:3},{event_id:"event:3",sequence:2}])await expect(store.append(event(4,{...payload,superseded_by:proof}),4)).rejects.toMatchObject({code:"journal_transition_invalid"});
+ await expect(store.append({...event(4,payload),document_revision:2},4)).rejects.toMatchObject({code:"journal_transition_invalid"});
+ await store.append(event(4,payload),4);
+ expect((await store.readHead(task))?.continuation).toMatchObject({consumed_conversations:["event:1"],model_call_limit:4});
+ expect((await store.readHead(task))?.continuation?.conversation).toBeUndefined();
+});
 describe("guarded creator journal", () => {
   it("compares and swaps concurrently; identical replay wins with stale revision but changed IDs conflict", async () => {
     const { root, store } = await setup();
