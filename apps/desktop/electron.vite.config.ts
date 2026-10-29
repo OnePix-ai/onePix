@@ -199,6 +199,7 @@ export default defineConfig({
           "@onepix/tools",
           "electron-updater",
           "json-dup-key-validator",
+          "parse5",
           "pngjs",
           "undici",
           "ws",

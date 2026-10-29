@@ -1074,6 +1074,11 @@ describe("desktop package configuration", () => {
   });
 
   it.each([
+    "packages/provider-adapters/src/ark-agent-plan/catalog.ts",
+    "packages/provider-adapters/src/ark-agent-plan/image-contracts.ts",
+    "packages/provider-adapters/src/ark-agent-plan/index.ts",
+    "packages/provider-adapters/src/ark-agent-plan/registration.ts",
+    "packages/provider-adapters/src/ark-agent-plan/video-contracts.ts",
     "packages/provider-adapters/src/capabilities/evidence.ts",
     "packages/provider-adapters/src/capabilities/index.ts",
     "packages/provider-adapters/src/capabilities/probe.ts",
@@ -1576,6 +1581,7 @@ describe("desktop package configuration", () => {
       `${pathToFileURL(electronViteConfigPath).href}?contract=${Date.now()}`
     )) as { default: ElectronViteConfig };
 
+    expect(imported.default.main.build.externalizeDeps.exclude).toContain("parse5");
     expect(imported.default.main.build.externalizeDeps.exclude).toContain("zod");
     expect(imported.default.main.build.externalizeDeps.exclude).toContain(
       "@onepix/provider-adapters",
