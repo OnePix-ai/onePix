@@ -594,6 +594,9 @@ export class CreationTaskSessionService {
     const intent=await currentCreationIntent(entry,id),original=intent?.grant??await entry.initializations.get(id),selection=original?.resource_selection_intent;
     if(!selection||!creationStyleBindingsFromIntent(selection).length)return;
     const operation=intent?`intent_readiness_${intentDigest(intent.grant.operation_id).slice(0,40)}`:`readiness_bind_${intentDigest(id).slice(0,40)}`;
+    // A completed preparation belongs to this exact accepted intent. Do not
+    // prepare its old style again merely to answer a later maintenance message.
+    if(state.receipts.some(receipt=>receipt.operation_id===operation))return;
     const events=await this.events(id),cursor=(await entry.journal.readHead(id))?.continuation;
     if(cursor?.active_request||cursor?.active_decision||requiresContinuationReconciliation(cursor,events)||events.some(event=>event.sequence>(intent?.activation.sequence??-1)&&event.payload.type==="control.notice"&&event.payload.text==="The user cancelled future progression."))return;
     const task=await this.required(id),owner=await authenticateCreationPreparationOwner(entry,this.dependencies.metadata,task,signal??new AbortController().signal);

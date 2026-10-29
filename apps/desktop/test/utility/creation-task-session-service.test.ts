@@ -2441,6 +2441,24 @@ it("publishes original immutable resource intent before demanded readiness and r
  expect((await f.entry.sessions.get(request.task_session_id))?.document.resource_bindings).toEqual([{ref}]);
 });
 
+it("keeps resource maintenance sends available after an already prepared style is retired",async()=>{
+ const f=await desktopFixture(),ref={...sourcePage("Style","style").ref,kind:"style" as const};
+ const intent={schema_version:1 as const,choices:[{request:{kind:"exact" as const,ref},observation:{selection:{ref,from:{kind:"exact" as const}},observations:[],automatic_context_suppressed:false}}],rendering_fallback:null};
+ const resolve=vi.fn(async()=>({pages:[],diagnostics:[],stylePins:[ref]}));
+ f.dependencies.resources={observe:async()=>intent,resolve} as any;
+ const service=f.service(),id=`task_session_${"r".repeat(26)}`;
+ await service.createAgent({schema_version:1,task_session_id:id,idempotency_key:`task_session_operation_${"s".repeat(26)}`,display_title:"Saved resource preparation",output_policy:"global"});
+ const before=(await f.entry.sessions.get(id))!;
+ expect(before.receipts.some(receipt=>receipt.operation_id.startsWith("readiness_bind_"))).toBe(true);
+ const preparations=resolve.mock.calls.length;
+ resolve.mockImplementation(async()=>{throw Error("retired_style_not_preparable");});
+ const continuation=vi.spyOn(service.dependencies.entry.controller,"continue").mockResolvedValue({status:"yielded",reason:"reply"});
+ await expect(service.send({schema_version:1,task_session_id:id,expected_revision:(await f.metadata.get(id))!.revision,idempotency_key:`task_session_operation_${"t".repeat(26)}`,message:"Save this workflow as project knowledge and skill"})).resolves.toBeDefined();
+ expect(continuation).toHaveBeenCalledTimes(1);expect(resolve).toHaveBeenCalledTimes(preparations);
+ expect((await f.entry.sessions.get(id))!.document).toEqual(before.document);
+ expect((await f.entry.sessions.get(id))!.receipts).toEqual(before.receipts);expect(f.starts).toEqual([]);
+});
+
 it("authenticates the actual persisted creator owner before readiness and refuses changed identities",async()=>{
  const {authenticateCreationPreparationOwner}=await import("../../src/utility/resources/creation-preparation-owner.js");
  const f=await desktopFixture();
