@@ -206,13 +206,20 @@ export async function loadCreationResourceGuidance(input: {
   await recheckIntent();
   const omittedStyles=new Set<string>();
   const omitUnpreparedStyle=async(ref:ResourceRevisionRef)=>{
-    if(input.purpose!=="context"||!readiness||input.readinessCommitted)return false;
-    const exact=host.inventory.isSystemId(ref.kind,ref.id)?unwrapResource(await host.repositories.style.readVersion(access,ref)):undefined;
-    const current=exact?{content:exact.content,state:exact.recorded_state}:unwrapResource(await host.repositories.style.get(access,{kind:"style",id:ref.id,scope:ref.scope}));
-    if(!current||!sameResourceRevision(current.state.ref,ref)||current.state.status.lifecycle!=="live")throw Error("creation_resource_selection_unavailable");
-    const neverPreparedSystem=host.inventory.isSystemId(ref.kind,ref.id)&&current.state.state_revision===0&&current.state.status.validation.state==="unverified"&&current.state.status.effective_ref===null;
-    if(!current.state.status.requested_enabled&&!neverPreparedSystem)throw Error("creation_resource_selection_unavailable");
-    if(current.state.status.effective_ref&&sameResourceRevision(current.state.status.effective_ref,ref)&&current.state.status.validation.state==="passed"&&["ready","not_required"].includes(current.state.status.projection.state))return false;
+    if(input.purpose!=="context"||!readiness)return false;
+    const system=host.inventory.isSystemId(ref.kind,ref.id);
+    const exact=system?unwrapResource(await host.repositories.style.readVersion(access,ref)):undefined;
+    const current=system?(exact?{content:exact.content,state:exact.recorded_state}:undefined):unwrapResource(await host.repositories.style.get(access,{kind:"style",id:ref.id,scope:ref.scope}));
+    const bound=input.boundResources?.some(binding=>[binding.ref,...(binding.dependencies??[])].some(pin=>sameResourceRevision(pin,ref)));
+    // A retired package source cannot supply guidance or rendering authority,
+    // but its original work binding must not block unrelated maintenance.
+    const missingBoundSystem=!current&&input.readinessCommitted&&bound&&system;
+    if(!current&&!missingBoundSystem||current&&(!sameResourceRevision(current.state.ref,ref)||current.state.status.lifecycle!=="live"))throw Error("creation_resource_selection_unavailable");
+    if(current){
+      const neverPreparedSystem=system&&current.state.state_revision===0&&current.state.status.validation.state==="unverified"&&current.state.status.effective_ref===null;
+      if(!current.state.status.requested_enabled&&!neverPreparedSystem)throw Error("creation_resource_selection_unavailable");
+      if(current.state.status.effective_ref&&sameResourceRevision(current.state.status.effective_ref,ref)&&current.state.status.validation.state==="passed"&&["ready","not_required"].includes(current.state.status.projection.state))return false;
+    }
     diagnostics.push("style:preparation_pending:original rendering readiness is unavailable; ordinary maintenance may continue");
     omittedStyles.add(canonicalCreationValue(ref));return true;
   };
