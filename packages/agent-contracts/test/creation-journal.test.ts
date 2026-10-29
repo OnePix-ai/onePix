@@ -7,6 +7,19 @@ const task = `task_session_${"a".repeat(26)}`;
 const event = (sequence: number, payload: unknown) => creationJournalEventSchema.parse({ schema_version: 2, task_session_id: task, event_id: `event:${sequence}`, sequence, timestamp: "2026-09-07T00:00:00Z", document_revision: 1, stage: "brief", payload });
 const start = event(0, { type: "continuation.start", continuation_id: "run:1", model_call_limit: 2, tool_call_limit: 1 });
 const request = (sequence: number) => event(sequence, { type: "model.request", continuation_id: "run:1", resource_catalog: catalogFixture(4), applied_resources: [creationAppliedResourceProof(sourcePage())] });
+it("retires only an idle maintenance lane using a newer explicit message without resetting quotas",()=>{
+ let head=reduceCreationJournal(undefined,start);
+ head=reduceCreationJournal(head,event(1,{type:"user.message",text:"Old maintenance"}));
+ head=reduceCreationJournal(head,event(2,{type:"conversation.start",continuation_id:"run:1",conversation_id:"old",binding:{message_event_id:"event:1",message_sequence:1,message_digest:"a".repeat(64),state_revision:1,work_digest:"a".repeat(64),scope_digest:"a".repeat(64),review_digest:"a".repeat(64),policy_digest:"a".repeat(64),model_digest:"a".repeat(64),phase:"awaiting_review"}}));
+ head=reduceCreationJournal(head,event(3,{type:"user.message",text:"Save the current work"}));
+ const finish={type:"conversation.finish",continuation_id:"run:1",conversation_id:"old",reason:"context_changed"};
+ expect(()=>reduceCreationJournal(head,event(4,finish))).toThrow();
+ expect(()=>reduceCreationJournal(head,event(4,{...finish,superseded_by:{event_id:"event:1",sequence:1}}))).toThrow();
+ const closed=reduceCreationJournal(head,event(4,{...finish,superseded_by:{event_id:"event:3",sequence:3}}));
+ expect(closed.continuation?.conversation).toBeUndefined();expect(closed.continuation).toMatchObject({model_call_limit:2,tool_call_limit:1,consumed_conversations:["event:1"]});
+ const pending=reduceCreationJournal(head,event(4,{...request(4).payload,conversation_id:"old"}));
+ expect(()=>reduceCreationJournal(pending,event(5,{...finish,superseded_by:{event_id:"event:3",sequence:3}}))).toThrow();
+});
 it("retains unlimited cumulative model and time accounting past the old call and reservation ceilings",()=>{
  const run={continuation_id:"run:1"};
  let head=reduceCreationJournal(undefined,event(0,{...start.payload,model_call_limit:null,tool_call_limit:null,active_time_policy:{schema_version:1,max_active_ms:null,max_dispatch_ms:60000}}));
@@ -127,6 +140,8 @@ it("does not let a conversation finish before an actual assistant reply or relea
  head=reduceCreationJournal(head,event(6,{type:"action.intent",continuation_id:"run:1",conversation_id:"talk",decision_event_id:"event:5",operation_id:"read-original"}));
  head=reduceCreationJournal(head,event(7,{type:"action.observation",continuation_id:"run:1",conversation_id:"talk",action_event_id:"event:6",operation_id:"read-original",status:"unknown",output:null}));
  expect(()=>reduceCreationJournal(head,event(8,{type:"conversation.finish",continuation_id:"run:1",conversation_id:"talk",reason:"claimed reply"}))).toThrow();
+ const newer=reduceCreationJournal(head,event(8,{type:"user.message",text:"Use the current work"}));
+ expect(()=>reduceCreationJournal(newer,event(9,{type:"conversation.finish",continuation_id:"run:1",conversation_id:"talk",reason:"context_changed",superseded_by:{event_id:"event:8",sequence:8}}))).toThrow();
  expect(()=>reduceCreationJournal(head,event(8,{type:"continuation.start",continuation_id:"reset",model_call_limit:100,tool_call_limit:100}))).toThrow();
  expect(head.continuation).toMatchObject({model_calls:1,tool_calls:1,model_call_limit:2,tool_call_limit:1,conversation:{active_action:{operation_id:"read-original"}}});
 });
