@@ -26,7 +26,7 @@ import * as ipc from "@onepix/contracts";
 import { artifactRefSchema, creationDocumentSchema, taskSessionSchema, type TaskId, type TaskSessionId, type TaskSessionV1 } from "@onepix/domain";
 import { batchCreateOutputSchema, type BatchCreateOutputV1, type CreationStateV2, type TaskSessionStore } from "@onepix/application";
 import { projectCreationCurrentWork } from "@onepix/agent-execution";
-import { creationJournalEventSchema, defaultCreationLocalToolPolicy, type CreationContinuationV1, type CreationPlanningAttemptV2, type CreationPlanningBindingV2, type CreationJournalEventV2 } from "@onepix/agent-contracts";
+import { creationJournalEventSchema, defaultCreationLocalToolPolicy, settledCancelledCreationConversation, type CreationContinuationV1, type CreationPlanningAttemptV2, type CreationPlanningBindingV2, type CreationJournalEventV2 } from "@onepix/agent-contracts";
 import type { PlanningGenerateOrigin } from "../resources/planning-guidance.js";
 import type { DesktopCreationEntry } from "./creation-entry.js";
 import type { TaskSessionPlannerPort } from "./service.js";
@@ -87,7 +87,7 @@ function originalTerminalActions(events: readonly CreationJournalEventV2[]): Rea
   return terminal;
 }
 export const requiresContinuationReconciliation = (cursor: CreationContinuationV1 | undefined, events: readonly CreationJournalEventV2[]) => {
-  if (cursor?.active_action !== undefined || cursor?.phase_feedback !== undefined || cursor?.conversation !== undefined) return true;
+  if (cursor?.active_action !== undefined || cursor?.phase_feedback !== undefined || cursor?.conversation !== undefined&&!settledCancelledCreationConversation(cursor)) return true;
   const terminal = originalTerminalActions(events);
   if (cursor?.execution_time?.reservations.some(reservation => reservation.kind === "tool" &&
       (reservation.retained || reservation.elapsed_ms === undefined) && !terminal.has(reservation.call_event_id))) return true;
@@ -427,6 +427,7 @@ export class CreationTaskSessionService {
         head=result.head;
       };
       if(cursor.status==="active")await append({type:"continuation.cancel",continuation_id:cursor.continuation_id,reason:"superseded_by_authorized_intent"},`intent_retire_${intentDigest(intent.grant.operation_id).slice(0,40)}`);
+      if(settledCancelledCreationConversation(cursor))await append({type:"conversation.finish",continuation_id:cursor.continuation_id,conversation_id:cursor.conversation!.conversation_id,reason:"cancelled"},`intent_close_${intentDigest(intent.grant.operation_id).slice(0,40)}`);
       // Persist the successor explicitly: a cancelled runner never starts one.
       // The old request and retained time reservation remain in the journal.
       const activeTime=policy?.schema_version===2?policy.active_time:cursor.execution_time?.policy;

@@ -3052,6 +3052,20 @@ it.each(["absent","admitted","workspace","run","metadata","operation","dispatch"
  }finally{owner.mockRestore();workspaces.mockRestore();admission.mockRestore();taskRun.mockRestore();taskMetadata.mockRestore();vi.restoreAllMocks();}
 });
 
+it("accepts a new user grant after an idle cancelled maintenance conversation without changing the work",async()=>{
+ const {f,service,id,request,authored}=await workingIntentFixture(),entry=f.entry,state=(await entry.sessions.get(id))!;
+ const {creationJournalEventSchema}=await import("@onepix/agent-contracts");
+ const append=async(payload:unknown)=>{const head=await entry.journal.readHead(id),sequence=head?.event_count??0;const event=creationJournalEventSchema.parse({schema_version:2,task_session_id:id,event_id:`stopped:${sequence}`,sequence,timestamp:f.now,stage:state.session.current_stage,document_revision:state.document.revision,payload});await entry.journal.append(event,head?.revision??null);return event;};
+ const message=await append({type:"user.message",text:"Save the completed workflow as a skill"});
+ await append({type:"continuation.start",continuation_id:"stopped-maintenance",model_call_limit:10,tool_call_limit:10});
+ await append({type:"conversation.start",continuation_id:"stopped-maintenance",conversation_id:"stopped-lane",binding:{message_event_id:message.event_id,message_sequence:message.sequence,message_digest:"a".repeat(64),state_revision:state.revision,work_digest:"a".repeat(64),scope_digest:"a".repeat(64),review_digest:"a".repeat(64),policy_digest:"a".repeat(64),model_digest:"a".repeat(64),phase:"working"}});
+ await entry.controller.cancel({task_session_id:id,operation_id:"stop-idle-maintenance"});
+ const before=await service.get({schema_version:1,task_session_id:id});expect(before.creation_intent_required).toBe(true);expect(before.creation_intent_blocked).toBeUndefined();
+ await service.creationNewIntent({...request,expected_metadata_revision:before.revision,message:"Save the completed workflow as a skill"});
+ const events=(await entry.journal.page(id,{limit:100})).items;
+ expect(events.some(event=>event.payload.type==="conversation.finish"&&event.payload.conversation_id==="stopped-lane"&&event.payload.reason==="cancelled")).toBe(true);
+ expect((await entry.sessions.get(id))!.document).toEqual(authored);expect(f.starts).toEqual([]);
+});
 it.each(["unchanged","document","cancelled"] as const)("recovers only the exact unknown maintenance conversation after explicit send: %s",async boundary=>{
  const {f,service,id,turns,oldHead}=await unknownIntentFixture(true,{dispatch_ms:300000,conversation:true}),entry=service.dependencies.entry;
  const original=(await entry.sessions.get(id))!,conversation=oldHead.continuation!.conversation!;

@@ -264,6 +264,7 @@ export {
   creationContinuationSchema,
   creationJournalHeadSchema,
   reduceCreationJournal,
+  settledCancelledCreationConversation,
   type CreationJournalErrorCode,
   type CreationJournalEventV2,
   type CreationContinuationV1,
