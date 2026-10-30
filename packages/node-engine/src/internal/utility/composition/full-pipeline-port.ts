@@ -238,7 +238,10 @@ export class DesktopPipelineRunCompositionPort implements FullPipelineCompositio
       if(existing.phase.kind==="final"&&existing.checkpoint.context.final_timing){const timing=await verifyFinalProductionTiming(this.options,finalProductionTimingSchema.parse(existing.checkpoint.context.final_timing),requestContext,signal,historical);if(!same(timing.document,request.document)||!same(timing.checkpoint,existing.checkpoint))throw Error("pipeline_final_timing_owner_mismatch");}
       if(!same(existing.phase.kind==="storyboard"?existing.phase.feedback_derivation:undefined,request.feedback_derivation))throw Error("pipeline_composition_feedback_binding_mismatch");
       if (!same(existing.snapshots.creation ?? null, creation ?? null)) throw Error("pipeline_composition_original_creation_mismatch");
-      if (!same(existing.run, identity) || !same(existing.document, request.document) || !same(existing.checkpoint.context, request.context) || !same(existing.workspace, workspace.workspace) || existing.workspace_root_digest !== workspace.root_digest) throw Error("pipeline_composition_original_binding_conflict");
+      // Closed publication reads authenticate immutable owners and bytes below;
+      // an OS mount number is not persistent media provenance after a reboot.
+      const closedPublicationRead=historical&&!freshDerivative&&run.status==="completed"&&existing.phase.kind==="final";
+      if (!same(existing.run, identity) || !same(existing.document, request.document) || !same(existing.checkpoint.context, request.context) || !same(existing.workspace, workspace.workspace) || !closedPublicationRead&&existing.workspace_root_digest !== workspace.root_digest) throw Error("pipeline_composition_original_binding_conflict");
       if(freshDerivative&&existing.phase.kind==="final"&&existing.checkpoint.context.production_plan){
         const sealed=await readSealedProductionPlan(this.options,run.task_id,signal);
         if(!same(sealed.plan,existing.checkpoint.context.production_plan)||sealed.creation&&(!same(sealed.creation.state.document,sealed.plan.document)||sealed.creation.state.session.pending_review))throw Error("pipeline_composition_sealed_plan_mismatch");

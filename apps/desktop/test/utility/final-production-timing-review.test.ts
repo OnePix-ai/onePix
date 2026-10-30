@@ -1,5 +1,7 @@
 import { requireVideoCreationDocument } from "@onepix/domain";
 import {expect,it,vi} from "vitest";
+import * as filesystem from "node:fs/promises";
+vi.mock("node:fs/promises",async importOriginal=>{const actual=await importOriginal<typeof import("node:fs/promises")>();return {...actual,lstat:vi.fn(actual.lstat)};});
 import {z} from "zod";
 import {creationAdmissionIdentity} from "@onepix/agent-contracts";
 import {pipelineRunCompositionIdentitySchema} from "@onepix/application";
@@ -53,13 +55,42 @@ it.each(["valid","changed-context","changed-publication"] as const)("authenticat
  lookup=vi.spyOn(FileCompositionExecutionStore.prototype,"lookup").mockResolvedValue({binding} as never);terminal=vi.spyOn(FilePipelineRunCompositionStore.prototype,"getPublication").mockResolvedValue({schema_version:1,id:f.finalOwner.id,owner_digest:digest(f.finalOwner),receipt_ref:ref} as never);publication=vi.spyOn(CompositionExecutionService.prototype,"verifyPublished").mockImplementation(async()=>{if(defect==="changed-publication")throw Error("changed final bytes");return {binding,video:{artifact:final,record,probe},thumbnail,receipt_ref:ref} as never;});
  const result=f.port.verifyCompletedProduction(f.taskId,signal());if(defect==="valid"){await expect(result).resolves.toMatchObject({checkpoint_digest:digest(active)});expect(publication).toHaveBeenCalledOnce();}else await expect(result).rejects.toBeDefined();
  }finally{lookup?.mockRestore();terminal?.mockRestore();publication?.mockRestore();await f.close();}});
-it("keeps public completed-work and quality reads available after a later manual generation clears its phase",async()=>{
- const f=await retained();let lookup,terminal,publication;try{
+it.each(["unchanged","remounted"] as const)("keeps public completed-work and quality reads available after a later manual generation clears its phase with %s disk identity",async disk=>{
+ const f=await retained();let lookup,terminal,publication,stat;try{
   const creation={operation_id:f.admission.operation_id,task_session_id:f.admission.task_session_id,admission_digest:digest(f.admission),identity_digest:f.admission.identity_digest,input_digest:f.admission.input_digest,source_kind:f.admission.source.kind};f.owner.snapshots.creation=creation;f.finalOwner.snapshots.creation=creation;
   f.run.status="completed";f.state.operations[0]!.status="succeeded";delete f.state.production_phase;f.state.document={...f.verified.document,revision:f.verified.document.revision+1,shots:[],timeline:{clips:[]}};f.options.checkpoints.load=async()=>undefined;
   const ref=f.resource({kind:"terminal"},"q"),binding={owner_digest:digest(f.finalOwner),document:f.finalOwner.document,document_digest:digest(f.finalOwner.document)};
   lookup=vi.spyOn(FileCompositionExecutionStore.prototype,"lookup").mockResolvedValue({binding} as never);terminal=vi.spyOn(FilePipelineRunCompositionStore.prototype,"getPublication").mockResolvedValue({schema_version:1,id:f.finalOwner.id,owner_digest:digest(f.finalOwner),receipt_ref:ref} as never);publication=vi.spyOn(CompositionExecutionService.prototype,"verifyPublished").mockResolvedValue({binding} as never);
+  if(disk==="remounted"){const original=(await vi.importActual<typeof filesystem>("node:fs/promises")).lstat;stat=vi.spyOn(filesystem,"lstat").mockImplementation(async(...args)=>{const value=await original(...args);return new Proxy(value,{get(target,key,receiver){return key==="dev"?Number(target.dev)+1:Reflect.get(target,key,receiver);}}) as never;});}
   await expect(f.port.readCompletedWork(f.taskId,signal())).resolves.toEqual(f.verified.document);
   await expect(f.port.readQualityPublication(f.finalOwner.id,signal())).resolves.toMatchObject({owner:f.finalOwner});expect(publication).toHaveBeenCalledTimes(2);
- }finally{lookup?.mockRestore();terminal?.mockRestore();publication?.mockRestore();await f.close();}
+ }finally{stat?.mockRestore();lookup?.mockRestore();terminal?.mockRestore();publication?.mockRestore();await f.close();}
+});
+it("keeps the runtime directory fence for fresh timing verification after a remount",async()=>{
+ const f=await retained();let stat;try{
+  await expect(verifyFinalProductionTiming(f.options,f.timing,f.verified.checkpoint.context,signal(),false)).resolves.toBeDefined();
+  const original=(await vi.importActual<typeof filesystem>("node:fs/promises")).lstat;
+  stat=vi.spyOn(filesystem,"lstat").mockImplementation(async(...args)=>{const value=await original(...args);return new Proxy(value,{get(target,key,receiver){return key==="dev"?Number(target.dev)+1:Reflect.get(target,key,receiver);}}) as never;});
+  const writes=f.puts.mock.calls.length;
+  await expect(verifyFinalProductionTiming(f.options,f.timing,f.verified.checkpoint.context,signal(),false)).rejects.toBeDefined();
+  expect(f.puts).toHaveBeenCalledTimes(writes);
+ }finally{stat?.mockRestore();await f.close();}
+});
+it.each(["running","awaiting_review","completed"] as const)("keeps published storyboard %s reads fenced before they can authorize production",async status=>{
+ const f=await finalTimingFixture();let stat,terminal;try{
+  f.run.status=status;const ref=f.resource({kind:"storyboard-terminal"},"q");
+  terminal=vi.spyOn(FilePipelineRunCompositionStore.prototype,"getPublication").mockResolvedValue({schema_version:1,id:f.owner.id,owner_digest:digest(f.owner),receipt_ref:ref} as never);
+  const original=(await vi.importActual<typeof filesystem>("node:fs/promises")).lstat;
+  stat=vi.spyOn(filesystem,"lstat").mockImplementation(async(...args)=>{const value=await original(...args);return new Proxy(value,{get(target,key,receiver){return key==="dev"?Number(target.dev)+1:Reflect.get(target,key,receiver);}}) as never;});
+  await expect(new DesktopPipelineRunCompositionPort(f.options).readStoryboardPublication(f.owner.id,signal())).rejects.toThrow("pipeline_composition_original_binding_conflict");
+  expect(f.puts).not.toHaveBeenCalled();
+ }finally{stat?.mockRestore();terminal?.mockRestore();await f.close();}
+});
+it.each(["workspace","media"] as const)("still rejects changed historical %s evidence",async defect=>{
+ const f=await retained();try{
+  f.run.status="completed";f.state.operations[0]!.status="succeeded";delete f.state.production_phase;f.options.checkpoints.load=async()=>undefined;
+  if(defect==="workspace"){const original=f.options.workspaces.load;f.options.workspaces.load=async id=>({...await original(id),display_title:"Changed metadata"}) as never;}
+  else {const [id]=f.bytesById.keys();f.bytesById.set(id!,new Uint8Array([255]));}
+  await expect(verifyFinalProductionTiming(f.options,f.timing,f.verified.checkpoint.context,signal(),true)).rejects.toBeDefined();
+ }finally{await f.close();}
 });
