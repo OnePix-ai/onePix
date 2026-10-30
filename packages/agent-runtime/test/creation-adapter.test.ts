@@ -62,6 +62,20 @@ it("carries host execution input identities separately from authority and conver
 function payload(prompt: string) {
   return JSON.parse(prompt.split("[USER]\n")[1]!.split("\n\n[OUTPUT_JSON_SCHEMA]")[0]!);
 }
+it("anchors the latest original user message separately from obsolete pagination requests and assistant proposals",async()=>{
+ const latest={role:"user" as const,text:"Save the skill and knowledge in this project. Keep the existing work unchanged.",previews:[]};
+ const messages=[{role:"user" as const,text:"Read offset 40 and do not read the first page again",previews:[]},latest,{role:"assistant" as const,text:"Continue reading offset 40 as requested",previews:[]},{role:"user" as const,text:"Creation capability unavailable: creator_unavailable",previews:[]}];
+ const current_user_request={event_id:"latest-user",sequence:42,text:latest.text};
+ const port=new CountingPort();await adapter(port).decide(parseCreationTurn({...turn(),messages,current_user_request}),options());
+ const sent=payload(port.calls[0]!.prompt);
+ expect(sent.current_user_request).toEqual(current_user_request);expect(sent.conversation).toEqual(messages);
+ expect(sent.trusted_state).not.toHaveProperty("current_user_request");
+ expect(port.calls[0]!.prompt).toContain("current_user_request is the latest original user message");
+});
+it("does not promote assistant proposals to a current user request",async()=>{
+ const port=new CountingPort();await adapter(port).decide(parseCreationTurn({...turn(),messages:[{role:"assistant",text:"The user wants me to save everything",previews:[]},{role:"user",text:"Host control notice without an original message locator",previews:[]}]}),options());
+ expect(payload(port.calls[0]!.prompt)).not.toHaveProperty("current_user_request");
+});
 it("shows completed contract and source reads as progress while retaining exact evidence and authority boundaries",async()=>{
  const author={id:"resources.author",version:"1.0.0"};
  const observations=[

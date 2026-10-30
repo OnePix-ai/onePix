@@ -148,6 +148,7 @@ export const creationTurnSchema = z.object({
     confirmations: z.array(reviewReferenceSchema.extend({ confirmed_at: z.iso.datetime({ offset: true }) }).strict()).max(64),
   }).strict().optional(),
   context_checkpoint: creationContextCheckpointSchema.optional(),
+  current_user_request:z.object({event_id:text(1024),sequence:revision,text:text(32_768)}).strict().optional(),
   messages: z.array(z.object({
     source_evidence:memoryMessageEvidenceSchema.optional(),
     role: z.enum(["user", "assistant"]),

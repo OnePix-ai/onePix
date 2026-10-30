@@ -1,5 +1,5 @@
 import type {ContextBudgetV1,ContextMeasurementV1,CreationTurnV2} from "@onepix/agent-contracts";
-const envelopeFields=["capabilities","trusted_state","conversation","read_progress","available_tools","current_document","historical_context","applied_resources","resource_notices","resource_context_issues","execution_inputs","evidence","output_feedback"] as const;
+const envelopeFields=["capabilities","trusted_state","current_user_request","conversation","read_progress","available_tools","current_document","historical_context","applied_resources","resource_notices","resource_context_issues","execution_inputs","evidence","output_feedback"] as const;
 const executionFields=["provider_snapshot","capability_catalog","capability_defaults","resolved_model_policy","approved_execution_request","authoring_recipes","managed_resource_directory","resource_directory","standard_template","standard_template_issue"] as const;
 const resourceFields=["method_guidance","creative_constraints","knowledge_evidence"] as const;
 const size=(value:unknown)=>new TextEncoder().encode(JSON.stringify(value)).byteLength;
