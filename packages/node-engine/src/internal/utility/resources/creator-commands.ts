@@ -1,5 +1,5 @@
 import {wrapCreatorMutationOperation,resourceManagementMutationSlot} from "./creator-mutation-admission.js";
-import { runResourceAuthorCommand, resourceAuthorInputSchema, resourceAuthorCommandOutputSchema } from "./resource-authoring.js";
+import { runResourceAuthorCommand, resourceAuthorInputSchema, resourceAuthorInputJsonSchema, resourceAuthorCommandOutputSchema } from "./resource-authoring.js";
 import { creationResourceAuthorSources } from "./resource-authoring-sources.js";
 import { creationManagementOperation } from "./resource-management-intent.js";
 import { resolveSkillTrialCaseInput } from "./skill-trial-bindings.js";
@@ -201,7 +201,7 @@ export async function createCreatorResourceCommands(options: CreatorResourceComm
   const authorCommand:AgentCommandDefinition<z.infer<typeof resourceAuthorInputSchema>,z.infer<typeof resourceAuthorCommandOutputSchema>>={
     id:"resources.author",version:"1.0.0",sideEffect:"local-write",approval:"conditional",idempotency:"keyed",
     description:"Save a user-requested reusable knowledge document, stable memory, complete skill bundle, or style through controlled original source handles. One original user message admits at most one authored resource per kind; retries must retain the identical input. List resources.author.sources first. Knowledge is locally validated/indexed; skill and style saves do not run evaluations or previews and are not applied to this task.",
-    inputSchema:resourceAuthorInputSchema,outputSchema:resourceAuthorCommandOutputSchema,
+    inputSchema:resourceAuthorInputSchema,inputJsonSchema:resourceAuthorInputJsonSchema,outputSchema:resourceAuthorCommandOutputSchema,
     execute:(input,context)=>scope.withinExecution(context,"execute",async()=>{const output=await runResourceAuthorCommand(authorOptions(),input);if(!output)throw Error("resource_authoring_result_missing");return output;}),
     lookup:(input,context)=>scope.withinExecution(context,"lookup",async()=>{const output=await runResourceAuthorCommand(authorOptions(),input,true);return output?{status:"succeeded" as const,output}:undefined;}),
     reconcile:(input,context)=>scope.withinExecution(context,"reconcile",async()=>({status:"succeeded" as const,output:await runResourceAuthorCommand(authorOptions(),input)})),

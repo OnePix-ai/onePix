@@ -345,5 +345,7 @@ function frozenSchema<T>(schema: z.ZodType<T>): z.ZodType<T> {
 
 export const skillBundleSourceV2Schema: z.ZodType<SkillBundleSourceV2> = frozenSchema(sourceSchema) as unknown as z.ZodType<SkillBundleSourceV2>;
 export const compiledSkillBundleV2Schema: z.ZodType<CompiledSkillBundleV2> = frozenSchema(compiledSchema) as unknown as z.ZodType<CompiledSkillBundleV2>;
+/** Structural tool documentation; accepting bundle data still requires the owned ingress below. */
+export const skillBundleManifestV2ContractSchema = manifestSchema;
 export const skillBundleManifestV2Schema: z.ZodType<SkillBundleManifestV2> = frozenSchema(manifestSchema) as unknown as z.ZodType<SkillBundleManifestV2>;
 export const skillBundlePathV2Schema = pathSchema;

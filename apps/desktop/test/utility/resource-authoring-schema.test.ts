@@ -2,12 +2,12 @@ import {expect,it} from "vitest";
 import {z} from "zod";
 import {AgentCommandRegistry,type AgentCommandExecutionContext} from "@onepix/agent-execution";
 import {createCreationContextCommandDefinitions} from "../../../../packages/agent-execution/src/creation-context-commands.js";
-import {resourceAuthorInputSchema} from "../../../../packages/node-engine/src/internal/utility/resources/resource-authoring.js";
+import {resourceAuthorInputSchema,resourceAuthorInputJsonSchema} from "../../../../packages/node-engine/src/internal/utility/resources/resource-authoring.js";
 const tool={id:"resources.author",version:"1.0.0"};
 function setup(){
  let registry:AgentCommandRegistry;
  const commands=createCreationContextCommandDefinitions({task_session_id:`task_session_${"a".repeat(26)}`,journal:{} as never,registry:()=>registry,verify:async()=>{}});
- registry=new AgentCommandRegistry([{...tool,description:"Save resources",approval:"conditional",idempotency:"keyed",sideEffect:"local-write",inputSchema:resourceAuthorInputSchema,outputSchema:z.unknown(),execute:async()=>{throw Error("No write during schema discovery");},reconcile:async()=>{throw Error("No write during schema discovery");}},...commands]);
+ registry=new AgentCommandRegistry([{...tool,description:"Save resources",approval:"conditional",idempotency:"keyed",sideEffect:"local-write",inputSchema:resourceAuthorInputSchema,inputJsonSchema:resourceAuthorInputJsonSchema,outputSchema:z.unknown(),execute:async()=>{throw Error("No write during schema discovery");},reconcile:async()=>{throw Error("No write during schema discovery");}},...commands]);
  const context={signal:new AbortController().signal,task:{allowed_commands:[tool,...commands.map(({id,version})=>({id,version}))]}} as AgentCommandExecutionContext;
  return {registry,context,describe:commands[0]!};
 }
@@ -31,4 +31,12 @@ it("requires an authoring kind and refuses selectors for unrelated commands",asy
  const {describe,context}=setup();
  await expect(describe.execute({tool},context)).rejects.toThrow("resource_kind_required");
  await expect(describe.execute({tool:{id:"creation.history.read",version:"1.0.0"},resource_kind:"skill"},context)).rejects.toThrow("resource_kind_not_applicable");
+});
+it("describes the real required skill manifest fields rather than an opaque transformed value",async()=>{
+ const {context,describe}=setup(),result=await describe.execute({tool,resource_kind:"skill"},context) as any,schema=result.descriptor.input_schema;
+ const resolve=(value:any):any=>value?.$ref?resolve(value.$ref.slice(2).split("/").reduce((at:any,key:string)=>at?.[key],schema)):value;
+ const manifest=resolve(schema.oneOf[0].properties.manifest);
+ expect(manifest.type).toBe("object");expect(manifest.required).toEqual(expect.arrayContaining(["schema_version","id","version","description","capabilities","dependencies","permissions","execution"]));
+ expect(resolve(manifest.properties.schema_version).const).toBe(2);
+ expect(resolve(manifest.properties.execution).required).toEqual(expect.arrayContaining(["worker_role","max_turns","max_retries","completion_artifact_kinds"]));
 });

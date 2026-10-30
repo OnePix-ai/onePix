@@ -3,7 +3,8 @@ import { z } from "zod";
 import { canonicalCreationValue, ResourceOwnerError, snapshotResourceOwnerInput, unwrapResource, type ResourceAttachmentStore, type ResourceMutationOutcome, type ResourceOwnedCurrent } from "@onepix/application";
 import { resourceCommitReceiptSchema, sha256Schema, resourceMutableFieldsSchema, resourceScopeSchema, resourceRevisionRefSchema, resourceIdSchema, sameResourceScope, sameResourceRevision, styleSourceBodySchema, taskSessionIdSchema, type ResourceIdentity, type ResourceRevisionRef } from "@onepix/domain";
 import { skillResourceBodySchema, type KnowledgeResourceOwner, type MemoryResourceOwner, type SkillResourceOwner, type StyleResourceOwner } from "@onepix/library-management";
-import { parseSkillMarkdownV1, skillBundlePathV2Schema } from "@onepix/skills";
+import { parseSkillMarkdownV1, skillBundlePathV2Schema, skillBundleManifestV2ContractSchema } from "@onepix/skills";
+import {portableJsonSchemaFromZod} from "@onepix/agent-contracts";
 import { FileResourceManagementStore, FileResourceOwnerRepository, FileResourceIntentAdmissionStore, type ResourceManagementAdmission } from "@onepix/persistence";
 import type { CreationResourceExecution } from "../task-session/creation-runner-factory.js";
 import type { DesktopMemoryEvidence } from "./memory-evidence.js";
@@ -20,6 +21,12 @@ export const resourceAuthorInputSchema=z.discriminatedUnion("kind",[
  z.object({...common,kind:z.literal("skill"),retain_files:z.array(skillBundlePathV2Schema).max(16).optional(),manifest:skillShape.manifest,markdown:skillShape.markdown,examples:skillShape.examples,resource_dependencies:skillShape.resource_dependencies,files:z.array(z.object({path:skillBundlePathV2Schema,media_type:z.string().max(128),text:text.optional(),source_handle:handle.optional()}).strict().refine(value=>(value.text===undefined)!==(value.source_handle===undefined))).max(16)}).strict(),
  z.object({...common,kind:z.literal("style"),body:styleSourceBodySchema.optional(),clone_source:resourceRevisionRefSchema.refine(ref=>ref.kind==="style").optional(),references:z.array(z.object({slot:z.enum(["logo","reference_image"]),source_handle:handle,purpose:z.string().max(512)}).strict()).max(4)}).strict().refine(value=>!!value.body||!!value.clone_source||!!value.target).refine(value=>!value.target||!value.clone_source),
 ]);
+// Frozen bundle ingress is intentionally opaque to Zod's input-schema exporter.
+// Describe the same structural contract without replacing dispatch validation.
+export const resourceAuthorInputJsonSchema=portableJsonSchemaFromZod(z.discriminatedUnion("kind",[
+ resourceAuthorInputSchema.options[0],resourceAuthorInputSchema.options[1],
+ resourceAuthorInputSchema.options[2].extend({manifest:skillBundleManifestV2ContractSchema}),resourceAuthorInputSchema.options[3],
+]),{reuseDefinitions:true});
 export const resourceAuthorOutputSchema=z.object({schema_version:z.literal(1),receipt:resourceCommitReceiptSchema,settlement:z.enum(["not_required","pending","settled","superseded"]),completion_receipt:resourceCommitReceiptSchema.optional(),structural_proof:z.object({ref:resourceRevisionRefSchema,bundle_digest:sha256Schema}).strict().optional(),structural_diagnostic:z.object({state:z.literal("failed"),code:z.string().max(128),message:z.string().max(512)}).strict().optional(),saved:z.literal(true),readiness:z.object({validation:z.enum(["unverified","passed","pending","failed"]),projection:z.enum(["not_required","ready","pending","failed"]),evaluation:z.literal("not_run")}).strict(),applied:z.literal(false),source_handles:z.array(handle).max(32)}).strict();
 export const resourceAuthorRejectionSchema=z.object({schema_version:z.literal(1),saved:z.literal(false),applied:z.literal(false),rejection:z.object({code:z.enum(["scope_denied","not_found","validation_failed","revision_conflict"]),reason:z.string().max(512)}).strict()}).strict();
 export const resourceAuthorCommandOutputSchema=z.union([resourceAuthorOutputSchema,resourceAuthorRejectionSchema]);
