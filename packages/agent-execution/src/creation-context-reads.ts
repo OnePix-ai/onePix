@@ -1,4 +1,4 @@
-import {toolReferenceSchema,resourceKindSchema} from "@onepix/domain";
+import {toolReferenceSchema,resourceKindSchema,resourceRevisionRefSchema,sameResourceRevision} from "@onepix/domain";
 import type {CreationTurnV2} from "@onepix/agent-contracts";
 const object=(value:unknown):Record<string,unknown>|undefined=>value!==null&&typeof value==="object"&&!Array.isArray(value)?value as Record<string,unknown>:undefined;
 /** Bounded original observations needed to use a just-read contract or source handle. */
@@ -18,6 +18,10 @@ export class CreationContextReads {
   }else if(observation.tool.id==="resources.author.sources"&&Array.isArray(output?.items)){
    const first=object(output.items[0])?.handle;
    if(typeof first==="string"&&/^source_[a-f0-9]{64}$/u.test(first))key=`sources:${first}`;
+  }else if(observation.tool.id==="resources.get"&&output?.status==="ok"){
+   const value=object(output.value),metadata=object(value?.metadata),state=object(value?.state);
+   const ref=resourceRevisionRefSchema.safeParse(metadata?.ref),stateRef=resourceRevisionRefSchema.safeParse(state?.ref);
+   if(ref.success&&stateRef.success&&sameResourceRevision(ref.data,stateRef.data)&&typeof state?.state_revision==="number"&&Number.isSafeInteger(state.state_revision)&&state.state_revision>=0)key=`resource:${ref.data.kind}:${ref.data.id}:${JSON.stringify(ref.data.scope)}`;
   }
   if(key===undefined)return;
   this.#recent.delete(key);this.#recent.set(key,structuredClone(observation));

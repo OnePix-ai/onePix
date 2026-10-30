@@ -34,3 +34,11 @@ it("retains separate exact authoring kinds without duplicating a repeated kind",
  reads.accept(selected("knowledge","knowledge"));reads.accept(selected("skill-old","skill"));reads.accept(selected("skill-new","skill"));
  expect(reads.operations()).toEqual(["knowledge","skill-new"]);
 });
+it("retains the latest successful resource metadata prerequisite across later schema reads",()=>{
+ const reads=new CreationContextReads(),ref={kind:"knowledge",id:"summary",scope:{kind:"global"},revision:0,digest:"a".repeat(64)};
+ const get=(operation:string,state_revision:number)=>observation(operation,"resources.get",{status:"ok",value:{metadata:{ref},state:{ref,state_revision}}});
+ reads.accept(get("read-old",1));reads.accept(schema("next-schema","resources.author.sources"));reads.accept(get("read-current",2));
+ expect(reads.operations()).toEqual(["next-schema","read-current"]);
+ reads.accept({...get("failed",3),status:"failed"});reads.accept(observation("missing","resources.get",{status:"ok",value:null}));reads.accept(observation("invalid","resources.get",{status:"ok",value:{metadata:{ref},state:{ref:{...ref,digest:"b".repeat(64)},state_revision:3}}}));
+ expect(reads.operations()).toEqual(["next-schema","read-current"]);expect(reads.observations()[1]!.output).toEqual(get("read-current",2).output);
+});

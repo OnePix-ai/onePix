@@ -1415,6 +1415,17 @@ it("retains the observed resource contracts and source handles when essential co
  ]));
 });
 
+it("retains a successful resource status read after a subsequent schema read under context pressure",async()=>{
+ const ref={kind:"knowledge",id:"summary",scope:{kind:"global"},revision:0,digest:"a".repeat(64)};
+ const output={status:"ok",value:{metadata:{ref},state:{ref,state_revision:4}}};
+ const get={id:"resources.get",version:"1.0.0",description:"Read current metadata",approval:"never",idempotency:"safe",sideEffect:"local-read",inputSchema:z.object({}),outputSchema:z.unknown(),execute:async()=>output} satisfies AgentCommandDefinition<any,any>;
+ const describe={...get,id:"creation.tools.describe",execute:async()=>({descriptor:{tool:{id:"resources.author.sources",version:"1.0.0"},input_schema:{type:"object"}}})} satisfies AgentCommandDefinition<any,any>;
+ const command=(tool:{id:string;version:string}):CreationDecisionV2=>({schema_version:2,type:"command",assistant_message:"Read prerequisite",tool:{id:tool.id,version:tool.version},input:{}});
+ const s=await setup([command(get),command(describe),reply()],undefined,undefined,[get,describe]);
+ const runner=new runnerModule.CreationRunner({...s.dependencies,context:{fits:()=>true,measure:()=>({schema_version:1,band:"compact",estimation:"utf8-conservative-v1",fits:true,input_budget_tokens:100000,input_tokens_estimate:85000,input_bytes:170000,utilization:.85})}});
+ expect(await runner.run({task_session_id:id,continuation_id:"resource-pressure",model_call_limit:10,tool_call_limit:10,signal:new AbortController().signal})).toMatchObject({reason:"reply"});
+ expect(s.turns[2]!.observations).toContainEqual(expect.objectContaining({tool:{id:get.id,version:get.version},output}));
+});
 it("lets an execution heartbeat run between optional context admission checks without dropping evidence",async()=>{
  const command=(query:string):CreationDecisionV2=>({schema_version:2,type:"command",assistant_message:"Read source",tool,input:{query}});
  const s=await setup([command("first source"),command("second source"),reply()]);
