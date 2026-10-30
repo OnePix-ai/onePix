@@ -2458,6 +2458,30 @@ it("keeps resource maintenance sends available after an already prepared style i
  expect((await f.entry.sessions.get(id))!.document).toEqual(before.document);
  expect((await f.entry.sessions.get(id))!.receipts).toEqual(before.receipts);expect(f.starts).toEqual([]);
 });
+it.each(["maintenance","creative","selection"] as const)("retains proved style readiness only on unchanged resource maintenance: %s",async mode=>{
+ const f=await desktopFixture(),ref={...sourcePage("Retired style","style").ref,kind:"style" as const};
+ const selection={schema_version:1 as const,choices:[{request:{kind:"exact" as const,ref},observation:{selection:{ref,from:{kind:"exact" as const}},observations:[],automatic_context_suppressed:false}}],rendering_fallback:null};
+ const observe=vi.fn(async()=>selection),resolve=vi.fn(async()=>({pages:[],diagnostics:[],stylePins:[ref]}));f.dependencies.resources={observe,resolve};
+ const service=f.service(),id=`task_session_${"r".repeat(26)}`;
+ await service.createAgent({schema_version:1,task_session_id:id,idempotency_key:`task_session_operation_${"s".repeat(26)}`,display_title:"Retained readiness",output_policy:"global"});
+ const original=(await f.entry.sessions.get(id))!,task=(await f.metadata.get(id))!,calls={observe:observe.mock.calls.length,resolve:resolve.mock.calls.length};
+ observe.mockRejectedValue(Error("creation_style_exact_source_missing"));resolve.mockRejectedValue(Error("retired_style_not_preparable"));
+ const continuation=vi.spyOn(service.dependencies.entry.controller,"continue").mockResolvedValue({status:"yielded",reason:"reply"});
+ const request={schema_version:1 as const,task_session_id:id,operation_id:`task_session_operation_${"t".repeat(26)}`,expected_revision:original.revision,document_revision:original.document.revision,expected_metadata_revision:task.revision,message:"将本次流程保存到全局知识库和技能库，保持现有作品不变。",agent_composition:currentTaskComposition(task.agent_composition)!,creation_authorization:{schema_version:1 as const,execution_policy:{mode:"interactive" as const},capabilities:["creation.compose" as const],budget:{max_calls:3,cost_policy:{kind:"unknown_allowed" as const}}}};
+ if(mode==="creative")request.message="继续生成一个新视频";
+ if(mode==="selection")request.agent_composition={...request.agent_composition,source_selections:{...request.agent_composition.source_selections,style:{schema_version:1,preset:{...ref,id:"other-style"}}}};
+ if(mode!=="maintenance"){await expect(service.creationNewIntent(request)).rejects.toThrow("creation_style_exact_source_missing");expect((await f.entry.sessions.get(id))!.document).toEqual(original.document);expect(continuation).not.toHaveBeenCalled();return;}
+ const result=await service.creationNewIntent(request);
+ expect(observe).toHaveBeenCalledTimes(calls.observe);expect(resolve).toHaveBeenCalledTimes(calls.resolve);expect((await f.entry.sessions.get(id))!.document).toEqual(original.document);expect(f.starts).toEqual([]);
+ expect(result.creation_readiness?.status).toBe("ready");expect(continuation.mock.calls[0]![0].context_retry).toMatchObject({event_id:request.operation_id,type:"user.message",text:request.message});
+ const {authenticateCreationPreparationOwner}=await import("../../src/utility/resources/creation-preparation-owner.js");
+ expect((await authenticateCreationPreparationOwner(f.entry,f.metadata,(await f.metadata.get(id))!,new AbortController().signal)).adopted).toBe(true);
+ const current=(await f.entry.sessions.get(id))!,grant=(await new FileCreationIntentStore(f.root).get(request.operation_id))!;
+ const stateRead=vi.spyOn(f.entry.sessions,"get").mockResolvedValue({...current,receipts:current.receipts.map(receipt=>receipt.operation_id===grant.retained_resource_readiness!.operation_id?{...receipt,command_identity:"f".repeat(64)}:receipt)});
+ try{await expect(authenticateCreationPreparationOwner(f.entry,f.metadata,(await f.metadata.get(id))!,new AbortController().signal)).rejects.toThrow("readiness_receipt_mismatch");}finally{stateRead.mockRestore();}
+ const latest=(await f.metadata.get(id))!;
+ await expect(service.update({schema_version:1,task_session_id:id,expected_revision:latest.revision,idempotency_key:`task_session_operation_${"v".repeat(26)}`,agent_composition:{...request.agent_composition,source_selections:{...request.agent_composition.source_selections,style:{schema_version:1,preset:{...ref,id:"new-style"}}}}})).resolves.toMatchObject({creation_intent_required:true});
+});
 
 it("authenticates the actual persisted creator owner before readiness and refuses changed identities",async()=>{
  const {authenticateCreationPreparationOwner}=await import("../../src/utility/resources/creation-preparation-owner.js");

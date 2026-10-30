@@ -17,7 +17,7 @@ import { ONE_CLICK_PROVIDER_CALL_LIMIT } from "./creation-one-click-budget.js";
 import { currentCreationIntent, intentDigest, intentNotice } from "./creation-intent.js";
 import { FileWorkspaceOwnerStore, FileCreationIntentStore } from "@onepix/persistence";
 import { creationIntentGrantSchema } from "@onepix/agent-contracts";
-import {currentTaskComposition} from "@onepix/domain";
+import {currentTaskComposition,isCreationResourceMaintenance} from "@onepix/domain";
 import { creationStyleBindingsCoverIntent, creationStyleBindingsFromIntent, creationStyleBindings, rebindCreationStyles, retainedCreationStyleRoot, requireResolvedCreationSelections } from "./creation-resources.js";
 import { creationAppliedResourceProof } from "@onepix/agent-contracts";
 import { createHash } from "node:crypto";
@@ -990,11 +990,16 @@ export class CreationTaskSessionService {
         const authority=(await currentCreationIntent(entry,request.task_session_id))?.grant??initial;
         const {agent_composition:_editedComposition,...metadataOwner}=metadata;
         const authorizedMetadata={...metadataOwner,...(authority?.agent_composition?{agent_composition:authority.agent_composition}:{})};
-        const resource_selection_intent=await entry.dependencies.resources?.observe?.(selected,signal,retainedCreationStyleRoot(authorizedMetadata,selected,state.document));
+        let retainedPreparation:Awaited<ReturnType<typeof authenticateCreationPreparationOwner>>|undefined;
+        if(isCreationResourceMaintenance(request.message)&&authority?.resource_selection_intent&&canonicalJson(currentTaskComposition(authorizedMetadata.agent_composition)?.source_selections??null)===canonicalJson(currentTaskComposition(selected.agent_composition)?.source_selections??null)){
+          const candidate=await authenticateCreationPreparationOwner(entry,this.dependencies.metadata,metadata,signal??new AbortController().signal);
+          if(candidate.adopted&&candidate.readinessProof){await candidate.check();retainedPreparation=candidate;}
+        }
+        const resource_selection_intent=retainedPreparation?.intent??await entry.dependencies.resources?.observe?.(selected,signal,retainedCreationStyleRoot(authorizedMetadata,selected,state.document));
         const resources=resource_selection_intent?[]:(await entry.dependencies.resources?.resolve(selected,{purpose:"selection",original_metadata:metadata,original:state.session,stage:state.session.current_stage,...(signal?{signal}:{})}))?.pages??[];
         const policy=request.creation_authorization.execution_policy;
         const analysisScope=await captureCreationAnalysisScope(entry,{task_session_id:request.task_session_id,work_id:state.document.id,scope:state.session.scope==="project"?{kind:"project",project_id:state.session.project_id!}:{kind:"global"},authorization:request.creation_authorization,...(original.analysis_scope?{original:original.analysis_scope}:{})});
-        const input={...(analysisScope?{analysis_scope:analysisScope}:{}),operation_id:request.operation_id,request_digest:intentDigest(request),user_event_id:request.operation_id,original_metadata:metadata,
+        const input={...(retainedPreparation?.readinessProof?{retained_resource_readiness:retainedPreparation.readinessProof}:{}),...(analysisScope?{analysis_scope:analysisScope}:{}),operation_id:request.operation_id,request_digest:intentDigest(request),user_event_id:request.operation_id,original_metadata:metadata,
           ...(resource_selection_intent?{resource_selection_intent}:{}),
           original_owner:{source:initial?"initialization" as const:"admission" as const,operation_id:original.operation_id,identity_digest:original.identity_digest},
           task_session_id:request.task_session_id,scope:state.session.scope,...(state.session.project_id?{project_id:state.session.project_id}:{}),
@@ -1016,7 +1021,8 @@ export class CreationTaskSessionService {
       if(activation){
         const current=await currentCreationIntent(entry,request.task_session_id);
         const cancelled=journal.some(event=>event.sequence>activation.sequence&&event.payload.type==="control.notice"&&event.payload.text==="The user cancelled future progression.");
-        if(!cancelled&&current?.grant.identity_digest===grant.identity_digest){await this.invalidatePlanning(await this.required(request.task_session_id));await this.acceptCreationProgress(request.task_session_id,accept);await this.prepareIntentResources(grant,signal);await this.continueCurrent(request.task_session_id,request.operation_id);}
+        const consumed=isCreationResourceMaintenance(request.message)&&(await entry.journal.readHead(request.task_session_id))?.continuation?.consumed_conversations.includes(grant.user_event_id);
+        if(!consumed&&!cancelled&&current?.grant.identity_digest===grant.identity_digest){await this.invalidatePlanning(await this.required(request.task_session_id));await this.acceptCreationProgress(request.task_session_id,accept);await this.prepareIntentResources(grant,signal);await this.continueCurrent(request.task_session_id,request.operation_id,undefined,{event_id:grant.user_event_id,type:"user.message",text:request.message});}
         return this.publish(request.task_session_id);
       }
       const recoveryState=await entry.sessions.get(request.task_session_id);
@@ -1041,7 +1047,7 @@ export class CreationTaskSessionService {
       metadata=await this.required(request.task_session_id);
       if(!originalMetadataCurrent(metadata)&&!activatedMetadataCurrent(metadata))throw conflict();
       if(!recoveryState||!reopened&&canonicalJson(recoveryState.document)!==canonicalJson(grant.document)||recoveryState.session.scope!==grant.scope||recoveryState.session.project_id!==grant.project_id)throw conflict();
-      if(!reopened&&(recoveryState.session.phase!=="working"||!requireVideoCreationDocument(recoveryState.document).shots.length)){
+      if(!isCreationResourceMaintenance(request.message)&&!reopened&&(recoveryState.session.phase!=="working"||!requireVideoCreationDocument(recoveryState.document).shots.length)){
         let source=grant.document;
         if(!requireVideoCreationDocument(source).shots.length&&grant.original_owner.source==="admission"&&entry.dependencies.completedWork){
           const admission=await entry.admissions.get(grant.original_owner.operation_id);
@@ -1064,7 +1070,7 @@ export class CreationTaskSessionService {
       const accepted=await this.publish(request.task_session_id);
       accept?.(accepted);
       await this.prepareIntentResources(grant,signal);
-      await this.continueCurrent(request.task_session_id,request.operation_id);
+      await this.continueCurrent(request.task_session_id,request.operation_id,undefined,{event_id:grant.user_event_id,type:"user.message",text:request.message});
       return this.publish(request.task_session_id);
     });
   }
@@ -1072,6 +1078,7 @@ export class CreationTaskSessionService {
     if(!grant.resource_selection_intent)return;
     const entry=this.dependencies.entry,task=await this.required(grant.task_session_id),state=await entry.sessions.get(grant.task_session_id);
     if(!state)throw Error("creation_intent_owner_missing");
+    if(grant.retained_resource_readiness){const owner=await authenticateCreationPreparationOwner(entry,this.dependencies.metadata,task,signal??new AbortController().signal);if(!owner.adopted)throw Error("creation_resource_readiness_receipt_mismatch");await owner.check();return;}
     const ready=await entry.dependencies.resources?.resolve(task,{purpose:"selection",original:state.session,stage:state.session.current_stage,...(signal?{signal}:{})});
     const current=await entry.sessions.get(grant.task_session_id);
     if(!current||current.revision!==state.revision||canonicalJson(await this.required(grant.task_session_id))!==canonicalJson(task))throw conflict();
@@ -1480,6 +1487,7 @@ export class CreationTaskSessionService {
     const originalSelection=analysisAuthority?.resource_selection_intent;
     const expectedStyleBindings=originalSelection?creationStyleBindingsFromIntent(originalSelection):[];
     let initializationReady=expectedStyleBindings.length===0;
+    if(!initializationReady&&!creation_intent_required&&activeIntent?.grant.retained_resource_readiness){const owner=await authenticateCreationPreparationOwner(this.dependencies.entry,this.dependencies.metadata,metadata,signal??new AbortController().signal);initializationReady=owner.adopted;}
     if(!initializationReady&&state&&analysisAuthority){
       const operation=activeIntent?`intent_readiness_${intentDigest(activeIntent.grant.operation_id).slice(0,40)}`:`readiness_bind_${intentDigest(request.task_session_id).slice(0,40)}`;
       const receipt=state.receipts.find(item=>item.operation_id===operation);
