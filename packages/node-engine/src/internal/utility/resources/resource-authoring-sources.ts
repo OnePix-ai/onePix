@@ -17,21 +17,28 @@ function mediaType(path:string){const suffix=path.split(".").at(-1)?.toLowerCase
 /** Handles identify immutable, host-verified events, current work, or retained imported/adopted bytes. */
 export async function creationResourceAuthorSources(entry:DesktopCreationEntry,execution:CreationResourceExecution,signal:AbortSignal,requested?:readonly string[]):Promise<readonly ResourceAuthorSource[]> {
  await execution.revalidate();signal.throwIfAborted();
- const events:CreationJournalEventV2[]=[];
- await entry.journal.visit(execution.task_session_id,event=>{signal.throwIfAborted();if(events.length>=10000)throw Error("resource_authoring_journal_limit");if(event.sequence<execution.decision.sequence)events.push(event);});
  const candidates:ResourceAuthorSource[]=[];
+ const selected=requested?new Set(requested):undefined;
+ const sourceHandle=(key:unknown,digest:string)=>`source_${hash([execution.task_session_id,key,digest])}`;
+ const complete=()=>selected!==undefined&&[...selected].every(handle=>candidates.some(source=>source.handle===handle));
+ const finish=async()=>{await execution.revalidate();signal.throwIfAborted();const conversation=(source:ResourceAuthorSource)=>source.kind==="user"||source.kind==="assistant";return [...candidates.filter(source=>!conversation(source)),...candidates.filter(conversation).reverse()];};
  const add=(kind:string,key:unknown,bytes:Uint8Array,media_type:string,provenance:string)=>{
   if(!bytes.length||bytes.length>MAX_BYTES)return;
-  const digest=bytesHash(bytes),handle=`source_${hash([execution.task_session_id,key,digest])}`;
+  const digest=bytesHash(bytes),handle=sourceHandle(key,digest);
   if(!requested||requested.includes(handle))candidates.push({handle,kind,digest,media_type,base64:requested?Buffer.from(bytes).toString("base64"):"",byte_length:bytes.length,excerpt:media_type.startsWith("text/")||media_type==="application/json"?Buffer.from(bytes).toString("utf8").slice(0,512):"",provenance});
  };
- for(const event of events){const p=event.payload;if(p.type==="user.message"||p.type==="assistant.response"||p.type==="phase.feedback.response")add(p.type==="user.message"?"user":"assistant",event.event_id,Buffer.from(p.text),"text/plain",`${p.type} ${event.event_id} at sequence ${event.sequence}`);}
  const current=await entry.sessions.get(execution.task_session_id);
  if(!current||!sameResourceScope(execution.access.task_scope,current.session.project_id?{kind:"project",project_id:current.session.project_id}:{kind:"global"}))throw Error("resource_authoring_work_scope_changed");
  add("work",[current.document.id,current.document.revision],Buffer.from(canonicalCreationValue(current.document)),"application/json",`Saved work ${current.document.id} revision ${current.document.revision}`);
+ if(complete())return finish();
+ const events:CreationJournalEventV2[]=[];
+ await entry.journal.visit(execution.task_session_id,event=>{signal.throwIfAborted();if(events.length>=10000)throw Error("resource_authoring_journal_limit");if(event.sequence<execution.decision.sequence)events.push(event);});
+ for(const event of events){const p=event.payload;if(p.type==="user.message"||p.type==="assistant.response"||p.type==="phase.feedback.response")add(p.type==="user.message"?"user":"assistant",event.event_id,Buffer.from(p.text),"text/plain",`${p.type} ${event.event_id} at sequence ${event.sequence}`);}
+ if(complete())return finish();
  for(const artifact of current.document.artifacts){
   if(artifact.kind==="text"){add("work_text",[artifact.id,artifact.revision,artifact.digest],Buffer.from(artifact.content),"text/plain",`Saved work text ${artifact.id} revision ${artifact.revision}`);continue;}
   const ref=artifact.content;
+  if(selected&&!selected.has(sourceHandle(ref,ref.digest)))continue;
   const producer=await entry.dependencies.workspaces.load(ref.task_id);
   if(!producer||producer.project_id!==current.session.project_id)throw Error("resource_authoring_artifact_scope_mismatch");
   const generated=await entry.dependencies.analysis?.source?.(execution.task_session_id,ref,signal);
@@ -70,9 +77,7 @@ export async function creationResourceAuthorSources(entry:DesktopCreationEntry,e
    add("retained_file",origin.data.id,bytes,mediaType(saved.receipt.record.path),`Retained adopted source ${saved.source.relative_path}; ${origin.data.id}`);
   }
  }
- await execution.revalidate();signal.throwIfAborted();
  // Keep useful owned sources at the front: adding a retry message must not
  // move current work or verified files onto another source page.
- const conversation=(source:ResourceAuthorSource)=>source.kind==="user"||source.kind==="assistant";
- return [...candidates.filter(source=>!conversation(source)),...candidates.filter(conversation).reverse()];
+ return finish();
 }

@@ -4,7 +4,7 @@ import { canonicalCreationValue, ResourceOwnerError, snapshotResourceOwnerInput,
 import { resourceCommitReceiptSchema, sha256Schema, resourceMutableFieldsSchema, resourceScopeSchema, resourceRevisionRefSchema, resourceIdSchema, sameResourceScope, sameResourceRevision, styleSourceBodySchema, taskSessionIdSchema, type ResourceIdentity, type ResourceRevisionRef } from "@onepix/domain";
 import { skillResourceBodySchema, type KnowledgeResourceOwner, type MemoryResourceOwner, type SkillResourceOwner, type StyleResourceOwner } from "@onepix/library-management";
 import { parseSkillMarkdownV1, skillBundlePathV2Schema } from "@onepix/skills";
-import { FileResourceManagementStore, type ResourceManagementAdmission } from "@onepix/persistence";
+import { FileResourceManagementStore, FileResourceOwnerRepository, FileResourceIntentAdmissionStore, type ResourceManagementAdmission } from "@onepix/persistence";
 import type { CreationResourceExecution } from "../task-session/creation-runner-factory.js";
 import type { DesktopMemoryEvidence } from "./memory-evidence.js";
 import { CreationManagementIntentError, creationManagementOperation, requireCreationManagementIntent } from "./resource-management-intent.js";
@@ -66,8 +66,39 @@ export async function lookupAuthoredResource(options:ResourceAuthoringOptions,ra
  const admission=await b.store.get(b.operation,true);
  if(!admission)return undefined;
  if(admission.input_digest!==hash(b.input)||admission.event_digest!==b.evidence.digest)throw Error("resource_management_original_conflict");
- const result=await b.store.result(b.operation,resourceAuthorOutputSchema,true);
+ const result=await b.store.result(b.operation,resourceAuthorOutputSchema,true)??await lookupSettledAuthorSteps(options,b,admission);
  await b.execution.revalidate();options.signal.throwIfAborted();return result;
+}
+/** Recover delivered facts from exact child admissions/commits, without repeating effects. */
+async function lookupSettledAuthorSteps(options:ResourceAuthoringOptions,b:ReturnType<typeof binding>,admission:ResourceManagementAdmission):Promise<ResourceAuthorOutput|undefined>{
+ if(b.input.kind!=="knowledge")return undefined;
+ if(!sameResourceScope(admission.scope,b.scope))throw Error("resource_management_original_conflict");
+ const kind=b.input.kind,steps=new FileResourceIntentAdmissionStore({root:options.root,kind,body:z.unknown(),isSystemId:()=>false});
+ const repository=new FileResourceOwnerRepository({root:options.root,kind,body:z.unknown(),isSystemId:()=>false});
+ const read=async(operation_id:string)=>{
+  const original=unwrapResource(await steps.readOriginal(b.execution.access,operation_id));
+  if(!original)return undefined;
+  const committed=await repository.lookupOperation(b.execution.access,operation_id,original.command_digest);
+  if(committed.status==="conflict")throw Error("resource_management_original_conflict");
+  if(committed.status!=="committed")return undefined;
+  if(committed.receipt.command_digest!==original.command_digest||original.admitted_at!==admission.timestamp)throw Error("resource_management_original_conflict");
+  return {original,receipt:committed.receipt};
+ };
+ const stepId=(name:string)=>`resource_operation_${hash([b.operation,name])}`;
+ const saved=await read(stepId("save"));if(!saved)return undefined;
+ const ref=saved.receipt.resource_ref,primary=saved.original.command.primary;
+ if(!ref||ref.kind!==kind||!sameResourceScope(ref.scope,b.scope)||ref.id!==(b.input.target?.ref.id??`authored-${hash(b.operation).slice(0,48)}`)||primary?.kind!=="content"||primary.content.metadata.name!==b.input.fields.name||!sameResourceRevision(primary.content.metadata.ref,ref))throw Error("resource_management_original_conflict");
+ const settled=async(name:string)=>{
+  const base=await read(stepId(name));if(!base)return undefined;
+  const completion=await read(`resource_operation_settle_${hash({parent:base.original.operation_id,intent_digest:base.original.intent_digest,command_digest:base.original.command_digest})}`);
+  if(!completion)return undefined;
+  if(!base.receipt.resource_ref||!completion.receipt.resource_ref||!sameResourceRevision(base.receipt.resource_ref,ref)||!sameResourceRevision(completion.receipt.resource_ref,ref))throw Error("resource_management_original_conflict");
+  return completion.receipt;
+ };
+ const validated=await settled("validate");if(!validated)return undefined;
+ const completed=await settled("index");if(!completed)return undefined;
+ const result=completed.result;
+ return resourceAuthorOutputSchema.parse({schema_version:1,receipt:saved.receipt,settlement:"settled",completion_receipt:completed,saved:true,applied:false,source_handles:admission.sources.map(source=>source.handle),readiness:{validation:"validation"in result?result.validation:"pending",projection:"projection"in result?result.projection:"pending",evaluation:"not_run"}});
 }
 export async function authorCreationResource(options:ResourceAuthoringOptions,raw:unknown):Promise<ResourceAuthorOutput>{
  const b=binding(options,raw),{input,execution,scope,evidence,operation,store}=b;

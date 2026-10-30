@@ -3,11 +3,11 @@ import {createHash} from "node:crypto";
 import {mkdtemp,rm} from "node:fs/promises";
 import {tmpdir} from "node:os";
 import {join} from "node:path";
-import {afterEach,expect,it} from "vitest";
+import {afterEach,expect,it,vi} from "vitest";
 import {canonicalCreationValue,unwrapResource,ResourceOwnerError} from "@onepix/application";
 import {KnowledgeResourceOwner,knowledgeResourceBodySchema,MemoryResourceOwner,memoryResourceBodySchema,SkillResourceOwner,skillResourceBodySchema,StyleResourceOwner} from "@onepix/library-management";
 import {styleSourceBodySchema,resourceOperationSchema} from "@onepix/domain";
-import {FileResourceAttachmentStore,FileResourceIntentAdmissionStore,FileResourceOwnerRepository,FileKnowledgeProjectionStore,FileResourceCatalog,resourceContentDigest} from "@onepix/persistence";
+import {FileResourceAttachmentStore,FileResourceIntentAdmissionStore,FileResourceOwnerRepository,FileKnowledgeProjectionStore,FileResourceCatalog,FileResourceManagementStore,resourceContentDigest} from "@onepix/persistence";
 import {ToolRegistry} from "@onepix/tools";
 import {authorCreationResource,lookupAuthoredResource,runResourceAuthorCommand} from "../../../../packages/node-engine/src/internal/utility/resources/resource-authoring.js";
 const roots:string[]=[];afterEach(async()=>{await Promise.all(roots.splice(0).map(root=>rm(root,{recursive:true,force:true})));});
@@ -51,6 +51,25 @@ it("rejects invented source handles and revoked authority before writing attachm
 it("read-only lookup does not resolve sources or create an admission",async()=>{
  const app=await setup();
  expect(await lookupAuthoredResource({...app.options,resolveSources:async()=>{throw Error("lookup must not resolve");}},{schema_version:1,kind:"knowledge",fields,source_handle:app.source.handle})).toBeUndefined();
+});
+it("recovers a completed knowledge save from original child receipts when final delivery was interrupted",async()=>{
+ const app=await setup(),input={schema_version:1,kind:"knowledge",fields,source_handle:app.source.handle};
+ const complete=vi.spyOn(FileResourceManagementStore.prototype,"complete").mockRejectedValueOnce(Error("reply interrupted"));
+ try{
+  await expect(authorCreationResource(app.options,input)).rejects.toThrow("reply interrupted");
+  const mutate=vi.spyOn(app.knowledge,"mutate").mockRejectedValue(Error("lookup must never mutate"));
+  const recovered=await lookupAuthoredResource({...app.options,resolveSources:async()=>{throw Error("lookup must not reread source media");}},input);
+  expect(recovered).toMatchObject({saved:true,applied:false,settlement:"settled",readiness:{validation:"passed",projection:"ready",evaluation:"not_run"}});
+  expect(mutate).not.toHaveBeenCalled();expect(complete).toHaveBeenCalledTimes(1);
+  await expect(lookupAuthoredResource(app.options,{...input,fields:{...fields,name:"Different"}})).rejects.toThrow("resource_management_original_conflict");
+ }finally{vi.restoreAllMocks();}
+});
+it("does not infer a completed knowledge save when the original indexing step is missing",async()=>{
+ const app=await setup(),input={schema_version:1,kind:"knowledge",fields,source_handle:app.source.handle};
+ const original=app.knowledge.mutate.bind(app.knowledge);
+ vi.spyOn(app.knowledge,"mutate").mockImplementation((context,intent)=>(intent as {action?:string}).action==="rebuild_projection"?Promise.reject(Error("index interrupted")):original(context,intent));
+ try{await expect(authorCreationResource(app.options,input)).rejects.toThrow("index interrupted");expect(await lookupAuthoredResource(app.options,input)).toBeUndefined();}
+ finally{vi.restoreAllMocks();}
 });
 const skillInput=()=>({schema_version:1,kind:"skill",fields,manifest:{schema_version:2,id:"method",version:"1.0.0",description:"Reusable method",capabilities:["script.edit"],dependencies:{commands:[],skills:[]},permissions:{browser:false,scripts:false,credential_slots:[],network_hosts:[],workspace_prefixes:[]},execution:{worker_role:"editor",max_turns:4,max_retries:1,completion_artifact_kinds:["script"]}},markdown:"---\nname: method\ndescription: Reusable method\n---\nRead references/guide.md and preserve source facts.",examples:[{id:"facts",input:"Preserve these facts",criteria:[{id:"unchanged",instruction:"No new facts"}]}],resource_dependencies:[],files:[{path:"references/guide.md",media_type:"text/markdown",text:"Retain all source facts."},{path:"tests/example.txt",media_type:"text/plain",text:"Two characters and one scene."}]});
 it("authors a complete skill inventory with owned files and no evaluation or provider call",async()=>{

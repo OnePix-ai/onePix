@@ -40,4 +40,8 @@ it("lists conversation, current work and verified standard output while the fina
  const later=await creationResourceAuthorSources(entry,{...execution,decision:{sequence:5}} as CreationResourceExecution,signal);
  expect(later.slice(0,2).map(source=>source.handle)).toEqual(sources.slice(0,2).map(source=>source.handle));expect(later[2]!.provenance).toContain("later");
  const selected=await creationResourceAuthorSources(entry,execution,signal,[sources[2]!.handle]);expect(selected).toHaveLength(1);expect(Buffer.from(selected[0]!.base64,"base64").toString()).toContain("调研角色");
+ const unrelated=vi.fn(async()=>{throw Error("unrelated history or media must not be read");});
+ const workOnly={...entry,journal:{visit:unrelated},dependencies:{...entry.dependencies,workspaces:{load:unrelated}}} as unknown as DesktopCreationEntry;
+ expect(await creationResourceAuthorSources(workOnly,execution,signal,[sources[0]!.handle])).toMatchObject([{kind:"work",handle:sources[0]!.handle}]);
+ expect(await creationResourceAuthorSources(workOnly,execution,signal,[])).toEqual([]);expect(unrelated).not.toHaveBeenCalled();
 });
