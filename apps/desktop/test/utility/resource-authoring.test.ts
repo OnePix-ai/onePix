@@ -9,7 +9,7 @@ import {KnowledgeResourceOwner,knowledgeResourceBodySchema,MemoryResourceOwner,m
 import {styleSourceBodySchema,resourceOperationSchema} from "@onepix/domain";
 import {FileResourceAttachmentStore,FileResourceIntentAdmissionStore,FileResourceOwnerRepository,FileKnowledgeProjectionStore,FileResourceCatalog,FileResourceManagementStore,resourceContentDigest} from "@onepix/persistence";
 import {ToolRegistry} from "@onepix/tools";
-import {authorCreationResource,lookupAuthoredResource,runResourceAuthorCommand} from "../../../../packages/node-engine/src/internal/utility/resources/resource-authoring.js";
+import {authorCreationResource,lookupAuthoredResource,runResourceAuthorCommand,resourceAuthorInputPreflight} from "../../../../packages/node-engine/src/internal/utility/resources/resource-authoring.js";
 const roots:string[]=[];afterEach(async()=>{await Promise.all(roots.splice(0).map(root=>rm(root,{recursive:true,force:true})));});
 const hash=(value:unknown)=>createHash("sha256").update(canonicalCreationValue(value)).digest("hex");
 const bytesHash=(value:Uint8Array|string)=>createHash("sha256").update(value).digest("hex");
@@ -91,6 +91,21 @@ it("authors a complete skill inventory with owned files and no evaluation or pro
  expect(unwrapResource(await app.files.readRange(app.execution.access,file.ref,{offset:0,limit:64}))?.bytes).toEqual(new Uint8Array(Buffer.from("Retain all source facts.")));
  expect(app.evaluations()).toBe(0);
  await expect(authorCreationResource({...app.options,execution:{...app.execution,management_evidence:{...app.execution.management_evidence,event_id:"other"}}},{...skillInput(),files:[{path:"../outside",media_type:"text/plain",text:"bad"}]})).rejects.toThrow();
+});
+it("rejects missing skill frontmatter before admitting sources or writing attachments",async()=>{
+ const app=await setup("把这个方法保存为技能"),resolveSources=vi.fn(app.options.resolveSources),put=vi.spyOn(app.files,"put"),input={...skillInput(),markdown:"# Reusable method\nRead references/guide.md."};
+ try{
+  expect(await runResourceAuthorCommand({...app.options,resolveSources},input)).toMatchObject({saved:false,applied:false,rejection:{code:"validation_failed",reason:"resource_authoring_skill_markdown_invalid"}});
+  expect(resolveSources).not.toHaveBeenCalled();expect(put).not.toHaveBeenCalled();
+  const{readdir}=await import("node:fs/promises");expect(await readdir(app.root)).toEqual([]);
+ }finally{vi.restoreAllMocks();}
+});
+it("only reconciles invalid skill frontmatter when the original could not mutate a resource",()=>{
+ const input={...skillInput(),markdown:"# Missing frontmatter"} as any;
+ expect(resourceAuthorInputPreflight(input,true)).toMatchObject({code:"resource_authoring_skill_markdown_invalid",retryable:true,message:expect.stringContaining("description:")});
+ const update={...input,target:{ref:{kind:"skill"},expected_state_revision:0}};
+ expect(resourceAuthorInputPreflight(update,true)).toBeUndefined();
+ expect(resourceAuthorInputPreflight(update,false)).toMatchObject({code:"resource_authoring_skill_markdown_invalid"});
 });
 it("recovers a save interrupted after source admission without creating a second identity",async()=>{
  const app=await setup();let writes=0;
