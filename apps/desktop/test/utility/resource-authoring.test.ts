@@ -107,6 +107,17 @@ it("only reconciles invalid skill frontmatter when the original could not mutate
  expect(resourceAuthorInputPreflight(update,true)).toBeUndefined();
  expect(resourceAuthorInputPreflight(update,false)).toMatchObject({code:"resource_authoring_skill_markdown_invalid"});
 });
+it.each(["foreign dependency","duplicate dependency","duplicate example"])("rejects a skill with %s before admission or attachment writes",async issue=>{
+ const app=await setup("将本次流程保存为技能"),input=skillInput(),ref={kind:"skill",id:"skill.fixture",scope,revision:0,digest:"a".repeat(64)};
+ const invalid={...input,...(issue==="foreign dependency"?{resource_dependencies:[{...ref,kind:"knowledge"}]}:issue==="duplicate dependency"?{resource_dependencies:[ref,ref]}:{examples:[input.examples[0],input.examples[0]]})};
+ const resolveSources=vi.fn(app.options.resolveSources),put=vi.spyOn(app.files,"put");
+ try{
+  const code=issue==="duplicate example"?"resource_authoring_skill_examples_invalid":"resource_authoring_skill_dependencies_invalid";
+  expect(await runResourceAuthorCommand({...app.options,resolveSources},invalid)).toMatchObject({saved:false,applied:false,rejection:{code:"validation_failed",reason:code}});
+  expect(resolveSources).not.toHaveBeenCalled();expect(put).not.toHaveBeenCalled();
+  const{readdir}=await import("node:fs/promises");expect(await readdir(app.root)).toEqual([]);
+ }finally{vi.restoreAllMocks();}
+});
 it("recovers a save interrupted after source admission without creating a second identity",async()=>{
  const app=await setup();let writes=0;
  const flaky={...app.options,host:{...app.options.host,files:{put:async(...args:any[])=>{if(++writes===2)throw Error("interrupted");return (app.files.put as any)(...args);},readRange:app.files.readRange.bind(app.files)}}};

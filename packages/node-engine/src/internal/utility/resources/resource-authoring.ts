@@ -25,7 +25,7 @@ export const resourceAuthorInputSchema=z.discriminatedUnion("kind",[
 // Describe the same structural contract without replacing dispatch validation.
 export const resourceAuthorInputJsonSchema=portableJsonSchemaFromZod(z.discriminatedUnion("kind",[
  resourceAuthorInputSchema.options[0],resourceAuthorInputSchema.options[1],
- resourceAuthorInputSchema.options[2].extend({manifest:skillBundleManifestV2ContractSchema}),resourceAuthorInputSchema.options[3],
+ resourceAuthorInputSchema.options[2].extend({manifest:skillBundleManifestV2ContractSchema,resource_dependencies:z.array(resourceRevisionRefSchema.extend({kind:z.literal("skill")})).max(64).describe("Unique exact skill revisions only. Read knowledge, style or memory as reference content instead of declaring them as skill dependencies."),examples:skillShape.examples.describe("Every example must have a distinct id.")}),resourceAuthorInputSchema.options[3],
 ]),{reuseDefinitions:true});
 export const resourceAuthorOutputSchema=z.object({schema_version:z.literal(1),receipt:resourceCommitReceiptSchema,settlement:z.enum(["not_required","pending","settled","superseded"]),completion_receipt:resourceCommitReceiptSchema.optional(),structural_proof:z.object({ref:resourceRevisionRefSchema,bundle_digest:sha256Schema}).strict().optional(),structural_diagnostic:z.object({state:z.literal("failed"),code:z.string().max(128),message:z.string().max(512)}).strict().optional(),saved:z.literal(true),readiness:z.object({validation:z.enum(["unverified","passed","pending","failed"]),projection:z.enum(["not_required","ready","pending","failed"]),evaluation:z.literal("not_run")}).strict(),applied:z.literal(false),source_handles:z.array(handle).max(32)}).strict();
 export const resourceAuthorRejectionSchema=z.object({schema_version:z.literal(1),saved:z.literal(false),applied:z.literal(false),rejection:z.object({code:z.enum(["scope_denied","not_found","validation_failed","revision_conflict"]),reason:z.string().max(512)}).strict()}).strict();
@@ -36,6 +36,8 @@ export function resourceAuthorInputPreflight(input:ResourceAuthorInput,recoverin
  if(input.kind!=="skill")return;
  if(input.retain_files?.length&&!input.target)return {code:"resource_authoring_retained_skill_source_required",message:"retain_files requires an existing skill target. Omit retain_files when creating a new skill; put new files in files.",retryable:true};
  if(recovering&&input.target)return;
+ if(input.resource_dependencies.some(ref=>ref.kind!=="skill")||new Set(input.resource_dependencies.map(ref=>canonicalCreationValue(ref))).size!==input.resource_dependencies.length)return {code:"resource_authoring_skill_dependencies_invalid",message:"resource_dependencies must contain unique exact skill revisions only. Use an empty array when there are no skill dependencies; knowledge, style and memory are reference content, not skill dependencies.",retryable:true};
+ if(new Set(input.examples.map(example=>example.id)).size!==input.examples.length)return {code:"resource_authoring_skill_examples_invalid",message:"Every skill example must have a distinct id.",retryable:true};
  try{parseSkillMarkdownV1(input.markdown);}
  catch{return {code:"resource_authoring_skill_markdown_invalid",message:'markdown must be a complete SKILL.md with only name and description frontmatter: ---\nname: method\ndescription: Reusable method\n---\n# Instructions\nSteps to follow.',retryable:true};}
 }
@@ -58,7 +60,7 @@ function binding(options:ResourceAuthoringOptions,raw:unknown){
 }
 const preflightFailureCodes:Readonly<Record<string,"not_found"|"validation_failed"|"revision_conflict">>={
  resource_authoring_source_unavailable:"not_found",resource_authoring_target_missing:"not_found",resource_authoring_clone_source_missing:"not_found",
- resource_authoring_target_kind_mismatch:"validation_failed",resource_authoring_source_limit:"validation_failed",resource_authoring_journal_limit:"validation_failed",resource_authoring_skill_path_invalid:"validation_failed",resource_authoring_retained_skill_source_required:"validation_failed",resource_authoring_skill_markdown_invalid:"validation_failed",resource_authoring_stable_preference_required:"validation_failed",resource_authoring_revision_conflict:"revision_conflict",
+ resource_authoring_target_kind_mismatch:"validation_failed",resource_authoring_source_limit:"validation_failed",resource_authoring_journal_limit:"validation_failed",resource_authoring_skill_path_invalid:"validation_failed",resource_authoring_retained_skill_source_required:"validation_failed",resource_authoring_skill_markdown_invalid:"validation_failed",resource_authoring_skill_dependencies_invalid:"validation_failed",resource_authoring_skill_examples_invalid:"validation_failed",resource_authoring_stable_preference_required:"validation_failed",resource_authoring_revision_conflict:"revision_conflict",
 };
 /** Only prove rejection before any original admission; existing/uncertain effects still require recovery. */
 export async function runResourceAuthorCommand(options:ResourceAuthoringOptions,raw:unknown,lookup=false):Promise<z.infer<typeof resourceAuthorCommandOutputSchema>|undefined>{

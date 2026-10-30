@@ -41,4 +41,6 @@ it("describes the real required skill manifest fields rather than an opaque tran
  expect(resolve(manifest.properties.execution).required).toEqual(expect.arrayContaining(["worker_role","max_turns","max_retries","completion_artifact_kinds"]));
  expect(resolve(schema.oneOf[0].properties.markdown).description).toContain("name:");
  expect(resolve(schema.oneOf[0].properties.markdown).description).toContain("description:");
+ const dependencies=resolve(schema.oneOf[0].properties.resource_dependencies);
+ expect(resolve(resolve(dependencies.items).properties.kind).const).toBe("skill");
 });

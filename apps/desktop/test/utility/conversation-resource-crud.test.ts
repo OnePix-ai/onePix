@@ -15,6 +15,7 @@ const body={schema_version:2,style_type:"art",description:"自然色彩",spec:{s
 it.each([
  {name:"retained files",patch:{retain_files:["references/guide.md"]},code:"resource_authoring_retained_skill_source_required"},
  {name:"missing frontmatter",patch:{markdown:"# Instructions\nRead references/guide.md."},code:"resource_authoring_skill_markdown_invalid"},
+ {name:"foreign dependency",patch:{resource_dependencies:[{kind:"knowledge",id:"knowledge.fixture",scope:{kind:"global"},revision:0,digest:"a".repeat(64)}]},code:"resource_authoring_skill_dependencies_invalid"},
 ])("corrects invalid new-skill $name within the same conversation without an unknown write",async({patch,code})=>{
  const f=await resourceLoopFixture("interactive",{automaticContext:false});let step=0;
  const input={schema_version:1,kind:"skill",fields:fields("skill"),...skill};
