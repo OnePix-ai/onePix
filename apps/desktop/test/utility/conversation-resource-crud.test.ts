@@ -12,6 +12,18 @@ function script(steps:Generator<CreationDecisionV2,void,any>){return async(turn:
 const fields=(kind:Kind,updated=false)=>({name:names[kind]+(updated?"新版":""),summary:updated?"修改后的内容":"对话中保存",applicability:{stages:[],tags:[],languages:[],condition:""}});
 const skill={manifest:{schema_version:2,id:"dance-method",version:"1.0.0",description:"可复用的制作方法",capabilities:["script.edit"],dependencies:{commands:[],skills:[]},permissions:{browser:false,scripts:false,credential_slots:[],network_hosts:[],workspace_prefixes:[]},execution:{worker_role:"editor",max_turns:4,max_retries:1,completion_artifact_kinds:["script"]}},markdown:"---\nname: dance-method\ndescription: 可复用的制作方法\n---\n读取 references/guide.md，保留角色特征。",examples:[{id:"facts",input:"保留角色特征",criteria:[{id:"unchanged",instruction:"不改变角色"}]}],resource_dependencies:[],files:[{path:"references/guide.md",media_type:"text/markdown",text:"先理解素材，再规划分镜，生成后检查。"}]};
 const body={schema_version:2,style_type:"art",description:"自然色彩",spec:{schema_version:1,medium:"cinematic",palette:"warm",texture:"",lighting:"",details:"",reference_images:[],native_preset:null,policy:{importance:"preferred",mechanisms:["reference-conditioning"]}}};
+it("corrects invalid new-skill retained files within the same conversation without an unknown write",async()=>{
+ const f=await resourceLoopFixture("interactive",{automaticContext:false});let step=0;
+ const input={schema_version:1,kind:"skill",fields:fields("skill"),...skill};
+ try{
+  const result=await f.message("将本次流程保存为本项目技能",async turn=>{
+   if(step++===0)return command("resources.author",{...input,retain_files:["references/guide.md"]});
+   if(step===2){expect(turn.observations.at(-1)).toMatchObject({status:"failed",output:{phase:"preflight",code:"resource_authoring_retained_skill_source_required",applied:false}});return command("resources.author",input);}
+   expect(turn.observations.at(-1)).toMatchObject({status:"succeeded",output:{saved:true}});return{schema_version:2,type:"reply",assistant_message:"已保存技能",rolling_summary:"已保存技能"};
+  });
+  expect(result).toMatchObject({status:"yielded"});expect(f.model.state.generates).toBe(0);
+ }finally{await f.close();}
+},120000);
 it("maintains skill, knowledge, style and memory through real conversation commands, disk owners and exact revisions",async()=>{
  const f=await resourceLoopFixture("interactive",{automaticContext:false}),refs={} as Record<Kind,ResourceRevisionRef>,old={} as Record<Kind,ResourceRevisionRef>;
  try{

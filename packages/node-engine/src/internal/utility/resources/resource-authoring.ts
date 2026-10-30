@@ -18,7 +18,7 @@ const skillShape=skillResourceBodySchema.shape;
 export const resourceAuthorInputSchema=z.discriminatedUnion("kind",[
  z.object({...common,kind:z.literal("knowledge"),source_handle:handle,content:text.optional()}).strict(),
  z.object({...common,kind:z.literal("memory"),preference_key:resourceIdSchema}).strict(),
- z.object({...common,kind:z.literal("skill"),retain_files:z.array(skillBundlePathV2Schema).max(16).optional(),manifest:skillShape.manifest,markdown:skillShape.markdown,examples:skillShape.examples,resource_dependencies:skillShape.resource_dependencies,files:z.array(z.object({path:skillBundlePathV2Schema,media_type:z.string().max(128),text:text.optional(),source_handle:handle.optional()}).strict().refine(value=>(value.text===undefined)!==(value.source_handle===undefined))).max(16)}).strict(),
+ z.object({...common,kind:z.literal("skill"),retain_files:z.array(skillBundlePathV2Schema).max(16).describe("Existing bundle paths to retain while updating target. Omit for a new skill; files supplies all new files.").optional(),manifest:skillShape.manifest,markdown:skillShape.markdown,examples:skillShape.examples,resource_dependencies:skillShape.resource_dependencies,files:z.array(z.object({path:skillBundlePathV2Schema,media_type:z.string().max(128),text:text.optional(),source_handle:handle.optional()}).strict().refine(value=>(value.text===undefined)!==(value.source_handle===undefined))).max(16)}).strict(),
  z.object({...common,kind:z.literal("style"),body:styleSourceBodySchema.optional(),clone_source:resourceRevisionRefSchema.refine(ref=>ref.kind==="style").optional(),references:z.array(z.object({slot:z.enum(["logo","reference_image"]),source_handle:handle,purpose:z.string().max(512)}).strict()).max(4)}).strict().refine(value=>!!value.body||!!value.clone_source||!!value.target).refine(value=>!value.target||!value.clone_source),
 ]);
 // Frozen bundle ingress is intentionally opaque to Zod's input-schema exporter.
@@ -31,6 +31,10 @@ export const resourceAuthorOutputSchema=z.object({schema_version:z.literal(1),re
 export const resourceAuthorRejectionSchema=z.object({schema_version:z.literal(1),saved:z.literal(false),applied:z.literal(false),rejection:z.object({code:z.enum(["scope_denied","not_found","validation_failed","revision_conflict"]),reason:z.string().max(512)}).strict()}).strict();
 export const resourceAuthorCommandOutputSchema=z.union([resourceAuthorOutputSchema,resourceAuthorRejectionSchema]);
 export type ResourceAuthorInput=z.infer<typeof resourceAuthorInputSchema>;
+/** This combination cannot reach any attachment/resource effect, including on original lookup. */
+export function resourceAuthorInputPreflight(input:ResourceAuthorInput){
+ return input.kind==="skill"&&input.retain_files?.length&&!input.target?{code:"resource_authoring_retained_skill_source_required",message:"retain_files requires an existing skill target. Omit retain_files when creating a new skill; put new files in files.",retryable:true}:undefined;
+}
 export type ResourceAuthorOutput=z.infer<typeof resourceAuthorOutputSchema>;
 export type ResourceAuthorSource=ResourceManagementAdmission["sources"][number];
 export interface ResourceAuthoringOptions {
@@ -50,7 +54,7 @@ function binding(options:ResourceAuthoringOptions,raw:unknown){
 }
 const preflightFailureCodes:Readonly<Record<string,"not_found"|"validation_failed"|"revision_conflict">>={
  resource_authoring_source_unavailable:"not_found",resource_authoring_target_missing:"not_found",resource_authoring_clone_source_missing:"not_found",
- resource_authoring_target_kind_mismatch:"validation_failed",resource_authoring_source_limit:"validation_failed",resource_authoring_journal_limit:"validation_failed",resource_authoring_skill_path_invalid:"validation_failed",resource_authoring_stable_preference_required:"validation_failed",resource_authoring_revision_conflict:"revision_conflict",
+ resource_authoring_target_kind_mismatch:"validation_failed",resource_authoring_source_limit:"validation_failed",resource_authoring_journal_limit:"validation_failed",resource_authoring_skill_path_invalid:"validation_failed",resource_authoring_retained_skill_source_required:"validation_failed",resource_authoring_stable_preference_required:"validation_failed",resource_authoring_revision_conflict:"revision_conflict",
 };
 /** Only prove rejection before any original admission; existing/uncertain effects still require recovery. */
 export async function runResourceAuthorCommand(options:ResourceAuthoringOptions,raw:unknown,lookup=false):Promise<z.infer<typeof resourceAuthorCommandOutputSchema>|undefined>{
@@ -109,6 +113,7 @@ async function lookupSettledAuthorSteps(options:ResourceAuthoringOptions,b:Retur
 }
 export async function authorCreationResource(options:ResourceAuthoringOptions,raw:unknown):Promise<ResourceAuthorOutput>{
  const b=binding(options,raw),{input,execution,scope,evidence,operation,store}=b;
+ const invalid=resourceAuthorInputPreflight(input);if(invalid)throw Error(invalid.code);
  let retainedSources:readonly ResourceAuthorSource[]=[];
  const check=async()=>{
   options.signal.throwIfAborted();await execution.revalidate();options.signal.throwIfAborted();

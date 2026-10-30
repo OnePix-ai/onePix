@@ -72,6 +72,14 @@ it("does not infer a completed knowledge save when the original indexing step is
  finally{vi.restoreAllMocks();}
 });
 const skillInput=()=>({schema_version:1,kind:"skill",fields,manifest:{schema_version:2,id:"method",version:"1.0.0",description:"Reusable method",capabilities:["script.edit"],dependencies:{commands:[],skills:[]},permissions:{browser:false,scripts:false,credential_slots:[],network_hosts:[],workspace_prefixes:[]},execution:{worker_role:"editor",max_turns:4,max_retries:1,completion_artifact_kinds:["script"]}},markdown:"---\nname: method\ndescription: Reusable method\n---\nRead references/guide.md and preserve source facts.",examples:[{id:"facts",input:"Preserve these facts",criteria:[{id:"unchanged",instruction:"No new facts"}]}],resource_dependencies:[],files:[{path:"references/guide.md",media_type:"text/markdown",text:"Retain all source facts."},{path:"tests/example.txt",media_type:"text/plain",text:"Two characters and one scene."}]});
+it("rejects retaining old files on a new skill before admitting sources or publishing attachments",async()=>{
+ const app=await setup("把这个方法保存为技能"),resolveSources=vi.fn(app.options.resolveSources),put=vi.spyOn(app.files,"put");
+ try{
+  expect(await runResourceAuthorCommand({...app.options,resolveSources},{...skillInput(),retain_files:["references/guide.md"]})).toMatchObject({saved:false,applied:false,rejection:{code:"validation_failed",reason:"resource_authoring_retained_skill_source_required"}});
+  expect(resolveSources).not.toHaveBeenCalled();expect(put).not.toHaveBeenCalled();
+  const{readdir}=await import("node:fs/promises");expect(await readdir(join(app.root,"resource-management-v1")).catch(()=>[])).toEqual([]);
+ }finally{vi.restoreAllMocks();}
+});
 it("authors a complete skill inventory with owned files and no evaluation or provider call",async()=>{
  const app=await setup("把这个方法保存为技能");
  const saved=await authorCreationResource(app.options,skillInput());
