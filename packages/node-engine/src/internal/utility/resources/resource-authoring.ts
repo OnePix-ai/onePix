@@ -69,11 +69,17 @@ export async function runResourceAuthorCommand(options:ResourceAuthoringOptions,
  try{return lookup?await lookupAuthoredResource(options,input):await authorCreationResource(options,input);}
  catch(error){
   if(!(error instanceof Error)||!evidence)throw error;
+  const operation=creationManagementOperation(evidence,["author",input.kind,...(input.target?["update",input.target.ref.id]:[])]);
+  const original=await new FileResourceManagementStore(options.root).get(operation,true);
+  // Changed input is rejected before any effects, even if an earlier input already committed.
+  if(error.message==="resource_management_original_conflict"&&original&&original.event_digest===evidence.digest&&original.input_digest!==hash(input)){
+   await options.execution.revalidate();options.signal.throwIfAborted();
+   return resourceAuthorRejectionSchema.parse({schema_version:1,saved:false,applied:false,rejection:{code:"revision_conflict",reason:error.message}});
+  }
   const deniedScope=error instanceof ResourceOwnerError&&error.failure.code==="scope_denied";
   const code=error instanceof CreationManagementIntentError||deniedScope?"scope_denied":preflightFailureCodes[error.message];
   if(!code)throw error;
-  const operation=creationManagementOperation(evidence,["author",input.kind,...(input.target?["update",input.target.ref.id]:[])]);
-  if(await new FileResourceManagementStore(options.root).get(operation,true))throw error;
+  if(original)throw error;
   await options.execution.revalidate();options.signal.throwIfAborted();
   return resourceAuthorRejectionSchema.parse({schema_version:1,saved:false,applied:false,rejection:{code,reason:deniedScope?"resource_authoring_source_scope_denied":error.message}});
  }
@@ -224,7 +230,7 @@ export async function authorCreationResource(options:ResourceAuthoringOptions,ra
   }
   for(const file of input.files){const bytes=file.source_handle?source(file.source_handle).bytes:Buffer.from(file.text!);files.push({path:file.path,encoding:file.media_type.startsWith("text/")?"utf8":"base64",ref:await put(bytes,file.media_type)});}
   const markdown=parseSkillMarkdownV1(input.markdown);
-  saved=await create({schema_version:1,manifest:{...input.manifest,id:identity.id},markdown:`---\nname: ${JSON.stringify(identity.id)}\ndescription: ${JSON.stringify(markdown.description)}\n---\n${markdown.body}`,files,resource_dependencies:input.resource_dependencies,examples:input.examples});projection="not_required";
+  saved=await create({schema_version:1,manifest:{...input.manifest,id:identity.id},markdown:`---\nname: ${JSON.stringify(identity.id)}\ndescription: ${JSON.stringify(input.manifest.description)}\n---\n${markdown.body}`,files,resource_dependencies:input.resource_dependencies,examples:input.examples});projection="not_required";
   const compiled=await options.host.owners.skill.readCandidateSource(execution.access,saved.receipt.resource_ref!);await check();
   structural=compiled.status==="ok"&&compiled.value?{structural_proof:{ref:compiled.value.ref,bundle_digest:compiled.value.bundle.bundle_digest}}:{structural_diagnostic:{state:"failed",code:compiled.status==="error"?compiled.error.code:"candidate_unavailable",message:compiled.status==="error"?compiled.error.message.slice(0,512):"Saved source is no longer the current live candidate"}};
  }else{

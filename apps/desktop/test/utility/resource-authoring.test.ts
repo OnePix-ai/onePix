@@ -72,6 +72,20 @@ it("does not infer a completed knowledge save when the original indexing step is
  finally{vi.restoreAllMocks();}
 });
 const skillInput=()=>({schema_version:1,kind:"skill",fields,manifest:{schema_version:2,id:"method",version:"1.0.0",description:"Reusable method",capabilities:["script.edit"],dependencies:{commands:[],skills:[]},permissions:{browser:false,scripts:false,credential_slots:[],network_hosts:[],workspace_prefixes:[]},execution:{worker_role:"editor",max_turns:4,max_retries:1,completion_artifact_kinds:["script"]}},markdown:"---\nname: method\ndescription: Reusable method\n---\nRead references/guide.md and preserve source facts.",examples:[{id:"facts",input:"Preserve these facts",criteria:[{id:"unchanged",instruction:"No new facts"}]}],resource_dependencies:[],files:[{path:"references/guide.md",media_type:"text/markdown",text:"Retain all source facts."},{path:"tests/example.txt",media_type:"text/plain",text:"Two characters and one scene."}]});
+it("compiles authored skills when the model supplies a shorter Markdown description than its manifest",async()=>{
+ const app=await setup("把这个方法保存为技能"),input=skillInput();input.manifest.description="Reusable method with detailed source and continuity constraints";
+ const saved=await authorCreationResource(app.options,input);
+ expect(saved.structural_diagnostic).toBeUndefined();expect(saved.structural_proof?.ref).toEqual(saved.receipt.resource_ref);
+ const read=unwrapResource(await app.skill.readRevision(app.execution.access,saved.receipt.resource_ref!))!;
+ expect(read.body.markdown).toContain(`description: ${JSON.stringify(input.manifest.description)}`);
+ expect(read.body.markdown).toContain("Read references/guide.md and preserve source facts.");
+});
+it("reports a changed retry input as a known conflict without repeating an admitted save",async()=>{
+ const app=await setup("把这个方法保存为技能"),input=skillInput(),saved=await authorCreationResource(app.options,input);
+ const put=vi.spyOn(app.files,"put"),mutate=vi.spyOn(app.skill,"mutate"),changed={...input,manifest:{...input.manifest,description:"Changed retry"}};
+ for(const lookup of [false,true])expect(await runResourceAuthorCommand(app.options,changed,lookup)).toMatchObject({saved:false,rejection:{code:"revision_conflict",reason:"resource_management_original_conflict"}});
+ expect(put).not.toHaveBeenCalled();expect(mutate).not.toHaveBeenCalled();expect(await lookupAuthoredResource(app.options,input)).toEqual(saved);
+});
 it("rejects retaining old files on a new skill before admitting sources or publishing attachments",async()=>{
  const app=await setup("把这个方法保存为技能"),resolveSources=vi.fn(app.options.resolveSources),put=vi.spyOn(app.files,"put");
  try{
