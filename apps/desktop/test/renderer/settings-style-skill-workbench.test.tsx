@@ -188,6 +188,8 @@ it.each([false,true])("shows StyleProfile cards from the shared catalog and read
   expect(await screen.findByDisplayValue("Documentary")).toBeDefined();
   if(embedded){
     const workbench=within(screen.getByTestId("render-style-workbench"));
+    expect(workbench.queryByRole("heading",{name:"样式",exact:true})).toBeNull();
+    expect(screen.getByRole("region",{name:"样式",exact:true})).toBeDefined();
     expect(workbench.queryByRole("combobox",{name:"范围"})).toBeNull();
     expect(workbench.getByRole("searchbox",{name:"搜索样式"})).toBeDefined();
     expect(workbench.getByRole("combobox",{name:"样式来源"}).closest("details")).toBeNull();
