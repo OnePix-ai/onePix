@@ -337,9 +337,15 @@ export class CreationRunner {
       const idempotency_key = await digest({ task_session_id: input.task_session_id, operation_id });
       if (metadata.has_read_only_lookup) {
         const context = await this.#d.authorization.resolve(state, input.signal, { kind: "command", phase: "lookup", operation_id, tool: decision.tool });
-        const receipt = await this.#d.registry.lookupCreation({ schema_version: 1, command_id: `cmd_${action.event_id.replaceAll("-", "")}`,
-          task_id: context.task.id, command: decision.tool, input: decision.input, idempotency_key }, { ...context, signal: AbortSignal.any([context.signal, input.signal]) });
+        const originalRequest={ schema_version: 1 as const, command_id: `cmd_${action.event_id.replaceAll("-", "")}`,
+          task_id: context.task.id, command: decision.tool, input: decision.input, idempotency_key };
+        const originalContext={ ...context, signal: AbortSignal.any([context.signal, input.signal]) };
+        const receipt = await this.#d.registry.lookupCreation(originalRequest,originalContext);
         if (receipt !== undefined) return receipt;
+        // This restricted hook can only seal a no-effect failure, not renew a
+        // dispatch/time grant or invoke the general repairing reconciliation path.
+        const rejected=await this.#d.registry.settlePreflightCreation(originalRequest,originalContext);
+        if(rejected)return rejected;
       }
       // Missing original proof requires the normal fresh admission/deadline. The
       // legacy reconciliation callback may repair state and is not a read-only lookup.

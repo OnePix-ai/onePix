@@ -121,6 +121,8 @@ Builder 决策：只增加一个持久恢复数字 `max_no_progress_retries`，0
 
 为 keyed command 增加受信任的“效果前明确拒绝”通道/预检证据。它必须发生在任何效果预留与写入前，并与原 action、输入摘要绑定；已经有执行记录、已开始效果或证据读失败时继续按未知处理。不能把通用 `catch` 改为失败，也不能把“查不到回执”当成没有执行。
 
+素材采用在目标效果预留前校验完整来源闭包；拒绝记录与成功回执共用原 adoption JSON 和 CAS 锁。异常后立即纯读取原回执，禁止查询时创建、修复或隔离文件。恢复历史前置失败使用受限的 `settlePreflight` 通道：宿主仍校验原 action/input/scope、当前权限和原时间账本，只签发带 `preflight_only` 标识的诊断证明，不续期派发授权；该证明不能用于正常执行，诊断存储端口也不具备目标 reserve/write/commit 能力。原预留已存在、证据损坏或无法确认来源时保留 unknown。
+
 针对本次来源错误：命令描述和失败提示明确区分 `workspace.import` 与 `browser.download`；后者使用其已验证 `media.artifact`，或通过明确工作区导入后再采用。继续验证 task/work/scope/digest，不能将任意下载 operation_id 接受为 workspace 导入证明。
 
 恢复记录绑定任务、目标/阶段及失败链，跨重启/continue 持续；换工具名或细微改参数不重置次数。只有已验证的实质进展（例如文档有效更新、原工具成功或新产物提交）才结束该失败链。模型自述“已修复”不算进展。

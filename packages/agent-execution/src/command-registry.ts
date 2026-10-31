@@ -64,6 +64,9 @@ export interface AgentCommandDefinition<I, O> {
   preflight?(input: I, context: AgentCommandExecutionContext, recovering: boolean): Promise<AgentCommandPreflightRejection | undefined>;
   /** Read only the original durable receipt; absence must never execute or repair. */
   lookup?(input: I, context: AgentCommandExecutionContext): Promise<AgentCommandReconciliation | undefined>;
+  /** Trusted owner may seal only a proven pre-reservation rejection of this original
+   * operation. May persist failure evidence, never reserve or execute target effects. */
+  settlePreflight?(input:I,context:AgentCommandExecutionContext):Promise<AgentCommandPreflightRejection|undefined>;
   /** Owner must persist keyed receipts and reconcile without blind resubmission. */
   reconcile?(input: I, context: AgentCommandExecutionContext): Promise<AgentCommandReconciliation>;
 }
@@ -212,9 +215,24 @@ export class AgentCommandRegistry {
     }
     try { return { status: "succeeded", output: await this.execute(request, context) }; }
     catch (error) {
-      if (definition.idempotency === "keyed") return { status: "unknown", output: { reason: "durable_command_reply_unknown" } };
+      if (definition.idempotency === "keyed") {
+        // A lost response is not a lost outcome. Only inspect the original receipt;
+        // never reconcile by dispatching or execute the effect again here.
+        try { const outcome = await this.lookupCreation(request, context); if (outcome) return outcome; } catch { /* unreadable evidence remains uncertain */ }
+        return { status: "unknown", output: { reason: "durable_command_reply_unknown" } };
+      }
       throw error;
     }
+  }
+
+  async settlePreflightCreation(raw:AgentCommandRequestV1,context:AgentCommandRunContext):Promise<AgentCommandReconciliation|undefined>{
+    const request=this.authorize(raw,context),definition=this.#commands.get(commandKey(request.command))!;
+    if(definition.idempotency!=="keyed"||definition.sideEffect!=="local-write"||!definition.settlePreflight)return undefined;
+    const rejection=await definition.settlePreflight(definition.inputSchema.parse(request.input),{...context,request});
+    context.signal.throwIfAborted();
+    if(!rejection)return undefined;
+    const proof=z.object({code:z.string().min(1).max(128),message:z.string().min(1).max(2048),retryable:z.boolean()}).strict().parse(rejection);
+    return{status:"failed",output:{...proof,reason:proof.code,applied:false,phase:"preflight"}};
   }
 
   private async preflightCreation(definition:RegisteredDefinition,request:AgentCommandRequestV1,context:AgentCommandRunContext,recovering:boolean):Promise<AgentCommandReconciliation|undefined>{
@@ -307,6 +325,7 @@ function validateDefinition(rawDefinition: RegisteredDefinition): RegisteredDefi
     "reconcile",
     "lookup",
     "preflight",
+    "settlePreflight",
     "sideEffect",
     "version",
   ]);
@@ -322,6 +341,7 @@ function validateDefinition(rawDefinition: RegisteredDefinition): RegisteredDefi
     (rawDefinition.lookup !== undefined && typeof rawDefinition.lookup !== "function") ||
     (rawDefinition.reconcile !== undefined && typeof rawDefinition.reconcile !== "function") ||
     (rawDefinition.preflight !== undefined && typeof rawDefinition.preflight !== "function") ||
+    (rawDefinition.settlePreflight !== undefined && (typeof rawDefinition.settlePreflight !== "function" || rawDefinition.idempotency !== "keyed" || rawDefinition.sideEffect !== "local-write" || !rawDefinition.lookup)) ||
     typeof rawDefinition.description !== "string" ||
     rawDefinition.description.length === 0 ||
     rawDefinition.description.length > 1_024 ||
