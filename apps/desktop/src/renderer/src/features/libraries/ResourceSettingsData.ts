@@ -22,6 +22,7 @@ export type SettingsRecord = {
   body: MemoryResourceBody | KnowledgeResourceBody | SkillResourceBody | StyleSourceBody;
 };
 type SettingsCatalogPage = { scopeIndex: number; cursor?: ResourceCatalogCursor };
+type SettingsCatalogFilters = Pick<Extract<SettingsResourceAction, {kind:"list"}>, "origin" | "updated_after">;
 type SettingsPagination = { api: OnePixApi["taskResources"]; identity: string; pages: SettingsCatalogPage[]; index: number };
 export const resourceIdentityKey = (ref: ResourceIdentity) => JSON.stringify([ref.kind, ref.scope, ref.id]);
 export const settingsTarget = (scope: ResourceScope): SettingsResourceRequest["target"] => scope.kind === "project" ? {
@@ -67,7 +68,7 @@ export async function readSettingsBody(api: OnePixApi["taskResources"], ref: Res
   }
   throw Error("recovery_required");
 }
-export function useSettingsResources(props: ResourceSettingsProps, kind: "knowledge" | "memory" | "skill" | "style", scopeFilter: SettingsScopeFilter, query: string, lifecycle: "live" | "trashed" | "all", filterIdentity = "", styleType?: "layout" | "brand" | "art" | "camera" | "preset") {
+export function useSettingsResources(props: ResourceSettingsProps, kind: "knowledge" | "memory" | "skill" | "style", scopeFilter: SettingsScopeFilter, query: string, lifecycle: "live" | "trashed" | "all", filters: SettingsCatalogFilters = {}, styleType?: "layout" | "brand" | "art" | "camera" | "preset") {
   const {
     api,
     utilityReady,
@@ -85,7 +86,7 @@ export function useSettingsResources(props: ResourceSettingsProps, kind: "knowle
     project_id: scopeFilter.slice(8)
   }]);
   const scopes = useMemo<ResourceScope[]>(() => JSON.parse(scopesKey), [scopesKey]);
-  const currentIdentity = `${scopesKey}:${kind}:${query}:${lifecycle}:${filterIdentity}:${styleType ?? "all"}`;
+  const currentIdentity = `${scopesKey}:${kind}:${query}:${lifecycle}:${JSON.stringify(filters)}:${styleType ?? "all"}`;
   const firstPage = useMemo<SettingsCatalogPage>(() => ({ scopeIndex: 0 }), [currentIdentity]);
   const [records, setRecords] = useState<SettingsRow[]>([]);
   const [detail, setDetail] = useState<SettingsRecord>();
@@ -196,6 +197,7 @@ export function useSettingsResources(props: ResourceSettingsProps, kind: "knowle
         resource_kind: kind,
         query,
         lifecycle,
+        ...filters,
         ...(styleType ? { style_type: styleType } : {}),
         ...(location.cursor ? {
           cursor: location.cursor

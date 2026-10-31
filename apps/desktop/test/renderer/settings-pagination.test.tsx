@@ -196,7 +196,7 @@ it("returns to the exact cursor page when Previous crosses a resource scope", as
 it.each(["query", "lifecycle", "scope", "local-filter"] as const)("resets page history before sending a new %s request", async changed => {
   const fixture = pagedSettingsFixture();
   const initialProps = { query: "", lifecycle: "live" as "live" | "trashed", scope: "all" as SettingsScopeFilter, filter: "all" };
-  const { result, rerender } = renderHook(({ query, lifecycle, scope, filter }) => useSettingsResources({ api: fixture.api, projects, utilityReady: true, onDetailChange: () => {} }, "memory", scope, query, lifecycle, filter), { initialProps });
+  const { result, rerender } = renderHook(({ query, lifecycle, scope, filter }) => useSettingsResources({ api: fixture.api, projects, utilityReady: true, onDetailChange: () => {} }, "memory", scope, query, lifecycle, filter === "all" ? {} : { origin: "user" }), { initialProps });
   await waitFor(() => expect(result.current.loading).toBe(false));
   act(() => result.current.next!());
   await waitFor(() => expect(result.current.records[0]?.descriptor.ref.id).toBe("memory.second"));
