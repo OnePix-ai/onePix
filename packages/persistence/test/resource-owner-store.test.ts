@@ -480,6 +480,24 @@ describe("typed durable resource ownership", () => {
     expect(sizes.every((size) => size < 1_048_576)).toBe(true);
   });
 
+  it("filters origin and update time before counting and slicing catalog pages", async () => {
+    const root=await newRoot(),access=context(create(),"filter_read");
+    for(const [index,origin,date] of [[0,"user","2026-09-01T00:00:00Z"],[1,"agent",timestamp],[2,"user",timestamp],[3,"user",timestamp]] as const){
+      const command=create("Source",`memory.filtered${index}`);
+      if(command.primary?.kind!=="content")throw Error("content required");
+      Object.assign(command.primary.content.metadata,{origin,created_at:date,updated_at:date});rehash(command);
+      expect((await owner(root).commit(context(command,`filter_${index}`),command)).status).toBe("ok");
+    }
+    const query={scope:global,kinds:[],query:"",lifecycle:"all",defaults_only:false,limit:1,origin:"user",updated_after:"2026-09-06T00:00:00Z"} as const;
+    const first=await catalog(root).list(access,{...query,kinds:[]});
+    expect(first).toMatchObject({status:"ok",value:{total_count:2,items:[{ref:{id:"memory.filtered2"}}]}});
+    if(first.status!=="ok"||!first.value.next_cursor)throw Error("filtered continuation required");
+    const last=await catalog(root).list(access,{...query,kinds:[],cursor:first.value.next_cursor});
+    expect(last).toMatchObject({status:"ok",value:{total_count:2,items:[{ref:{id:"memory.filtered3"}}]}});
+    if(last.status!=="ok")throw Error("filtered page failed");expect(last.value.next_cursor).toBeUndefined();
+    for(const changed of [{origin:"agent" as const},{updated_after:"2026-09-05T00:00:00Z"}])expect(await catalog(root).list(access,{...query,...changed,kinds:[],cursor:first.value.next_cursor})).toMatchObject({status:"error",error:{code:"cursor_invalid"}});
+  });
+
   it("enforces the same revision CAS between separate Node processes", async () => {
     const root = await newRoot(); const left = create("left process"); const right = create("right process");
     const paths = [join(root, "left-input.json"), join(root, "right-input.json")];
