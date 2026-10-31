@@ -344,7 +344,7 @@ export {localCompositionRepairSchema,localCompositionRepairLinkSchema,deriveLoca
 
 export { assetEntryObservationSchema, validateAssetClosure, type AssetEntryObservationV1 } from "./assets/index.js";
 export { AssetPublicationService, assetPublishRequestSchema, assetPublicationIntentSchema, type AssetPublicationPort, type AssetPublishRequestV1, type AssetPublicationIntentV1, type AssetPublicationStateV1, type AssetPublicationStore, type AssetPublicationDependencies } from "./assets/index.js";
-export { AssetAdoptionService, assetAdoptionRequestSchema, assetAdoptionAdmissionSchema, type AssetAdoptionPort, type AssetAdoptionRequestV1, type AssetAdoptionAdmissionV1, type AssetAdoptionEntryV1, type AssetAdoptionStateV1, type AssetAdoptionStore, type AssetAdoptionDependencies } from "./assets/index.js";
+export { AssetAdoptionService, assetAdoptionRequestSchema, assetAdoptionAdmissionSchema, assetAdoptionRejectionSchema, type AssetAdoptionRejectionV1, type AssetAdoptionPort, type AssetAdoptionRequestV1, type AssetAdoptionAdmissionV1, type AssetAdoptionEntryV1, type AssetAdoptionStateV1, type AssetAdoptionStore, type AssetAdoptionDependencies } from "./assets/index.js";
 export { compileAssetScopeTransform } from "./assets/index.js";
 export {materialActionSchema,materialValueSchema,materialRowSchema,materialPageSchema,materialQuerySchema,materialCursorSchema,materialDeletionImpactSchema,materialOperationIdSchema,materialImportHandleSchema,materialNameSchema,materialTextSchema,type MaterialActionV1,type MaterialValueV1,type MaterialQueryV1,type MaterialRowV1,type MaterialManagementPort} from "./assets/material-contracts.js";
 export {compileMaterialText,compileMaterialMetadataRevision,selectMaterialPage} from "./assets/material-management.js";

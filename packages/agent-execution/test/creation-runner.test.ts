@@ -601,15 +601,16 @@ it.each(["correction", "cancel"] as const)("rechecks %s after the operation owne
 });
 it("reconciles an already submitted keyed local write despite a newer trusted correction", async () => {
   const s = await setup([{ schema_version: 2, type: "command", assistant_message: "Save", tool, input: {} }, reply()]);
-  let writes = 0; let lookups = 0;
+  let writes = 0; let lookups = 0; let receiptReady = false;
   s.dependencies.registry = new AgentCommandRegistry([{ ...tool, approval: "conditional", description: "Save", idempotency: "keyed", sideEffect: "local-write", inputSchema: z.object({}), outputSchema: z.object({ revision: z.number() }),
-    execute: async () => { writes++; throw Error("lost receipt"); }, lookup: async () => { lookups++; return { status: "succeeded", output: { revision: 1 } }; },
+    execute: async () => { writes++; throw Error("lost receipt"); }, lookup: async () => { lookups++; return receiptReady ? { status: "succeeded", output: { revision: 1 } } : undefined; },
     reconcile: async () => { throw Error("Original read-only receipt must satisfy recovery"); },
   }]);
   expect((await s.run()).status).toBe("unknown");
+  receiptReady = true;
   await s.runner.message({ task_session_id: id, event_id: "after_submitted_write", text: "Use another resource for future work" });
   expect((await s.run()).status).toBe("yielded");
-  expect(writes).toBe(1); expect(lookups).toBe(1);
+  expect(writes).toBe(1); expect(lookups).toBe(2);
   expect(s.turns[1]!.observations[0]).toMatchObject({ status: "succeeded", output: { revision: 1 } });
 });
 it("keeps a competing already-dispatched operation pending when this runner's admission is rejected", async () => {
@@ -798,15 +799,16 @@ it("answers a completed-work follow-up without reopening work or dispatching med
 
 it("recovers a waiting maintenance receipt by original lookup only after restart and changed user intent", async () => {
  const s=await setup([review(),{schema_version:2,type:"command",assistant_message:"Save resource",tool,input:{query:"saved preference"}},reply()]);
- await s.run();let writes=0,lookups=0;
- s.dependencies.registry=new AgentCommandRegistry([{...tool,approval:"conditional",description:"Save resource",idempotency:"keyed",sideEffect:"local-write",inputSchema:z.object({query:z.string()}),outputSchema:z.object({revision:z.number()}),execute:async()=>{writes++;throw Error("committed response lost");},lookup:async()=>{lookups++;return {status:"succeeded",output:{revision:1}};},reconcile:async()=>{throw Error("must not redispatch or reconcile unknown");}}]);
+ await s.run();let writes=0,lookups=0,receiptReady=false;
+ s.dependencies.registry=new AgentCommandRegistry([{...tool,approval:"conditional",description:"Save resource",idempotency:"keyed",sideEffect:"local-write",inputSchema:z.object({query:z.string()}),outputSchema:z.object({revision:z.number()}),execute:async()=>{writes++;throw Error("committed response lost");},lookup:async()=>{lookups++;return receiptReady?{status:"succeeded",output:{revision:1}}:undefined;},reconcile:async()=>{throw Error("must not redispatch or reconcile unknown");}}]);
  await s.runner.message({task_session_id:id,event_id:"save_preference",text:"Save the reusable caption preference."});
  expect((await s.run("run_1")).status).toBe("unknown");
+ receiptReady=true;
  const pending=(await s.journal.readHead(id))!.continuation!;
  await s.runner.message({task_session_id:id,event_id:"later_intent",text:"Leave the pending video unchanged."});
  const resumed=new runnerModule.CreationRunner({...s.dependencies,journal:new FileCreationJournalStore(s.root)});
  expect(await resumed.run({task_session_id:id,continuation_id:"run_1",model_call_limit:999,tool_call_limit:999,signal:new AbortController().signal})).toMatchObject({status:"yielded",reason:"reply"});
- expect(writes).toBe(1);expect(lookups).toBe(1);
+ expect(writes).toBe(1);expect(lookups).toBe(2);
  expect((await s.journal.readHead(id))!.continuation).toMatchObject({model_call_limit:pending.model_call_limit,tool_call_limit:pending.tool_call_limit,tool_calls:pending.tool_calls});
  expect(s.turns.at(-1)!.observations).toContainEqual(expect.objectContaining({status:"succeeded",output:{revision:1}}));
 });
@@ -823,15 +825,16 @@ it("keeps exact confirmation blocked while a maintenance command has an unknown 
 });
 
 it("cancels future maintenance while retaining and looking up its original unknown receipt",async()=>{
- const s=await setup([review(),{schema_version:2,type:"command",assistant_message:"Save",tool,input:{query:"preference"}},reply()]);await s.run();let writes=0,lookups=0;
- s.dependencies.registry=new AgentCommandRegistry([{...tool,approval:"conditional",description:"Save",idempotency:"keyed",sideEffect:"local-write",inputSchema:z.object({query:z.string()}),outputSchema:z.object({revision:z.number()}),execute:async()=>{writes++;throw Error("lost reply");},lookup:async()=>{lookups++;return{status:"succeeded",output:{revision:1}};},reconcile:async()=>{throw Error("No replay");}}]);
+ const s=await setup([review(),{schema_version:2,type:"command",assistant_message:"Save",tool,input:{query:"preference"}},reply()]);await s.run();let writes=0,lookups=0,receiptReady=false;
+ s.dependencies.registry=new AgentCommandRegistry([{...tool,approval:"conditional",description:"Save",idempotency:"keyed",sideEffect:"local-write",inputSchema:z.object({query:z.string()}),outputSchema:z.object({revision:z.number()}),execute:async()=>{writes++;throw Error("lost reply");},lookup:async()=>{lookups++;return receiptReady?{status:"succeeded",output:{revision:1}}:undefined;},reconcile:async()=>{throw Error("No replay");}}]);
  await s.runner.message({task_session_id:id,event_id:"maintenance_to_cancel",text:"Save preference"});expect((await s.run("run_1")).status).toBe("unknown");
  const original=(await s.journal.readHead(id))!.continuation!.conversation!.active_action;
  const {CreationController}=await import("../src/creation-controller.js");
  const controller=new CreationController({sessions:s.sessions,journal:s.journal,clock,admissions:{get:async()=>undefined,save:async()=>{throw Error("unused");}},kernel:{id:"unused",submit:async()=>{throw Error("unused");},lookup:async()=>{throw Error("unused");}}});
+ receiptReady=true;
  await controller.cancel({task_session_id:id,operation_id:"cancel_maintenance"});
  expect((await s.journal.readHead(id))!.continuation).toMatchObject({status:"cancelled",conversation:{active_action:original}});
- expect(await s.run("run_1")).toMatchObject({status:"cancelled"});expect(writes).toBe(1);expect(lookups).toBe(1);expect(s.turns).toHaveLength(2);
+ expect(await s.run("run_1")).toMatchObject({status:"cancelled"});expect(writes).toBe(1);expect(lookups).toBe(2);expect(s.turns).toHaveLength(2);
  expect((await s.journal.readHead(id))!.continuation!.conversation!.active_action).toBeUndefined();
 });
 

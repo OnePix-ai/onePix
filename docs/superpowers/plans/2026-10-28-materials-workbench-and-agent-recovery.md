@@ -23,6 +23,20 @@
 
 ## Review Focus
 
+### November 1 corrective batch: unavailable asset adoption
+
+- [x] Persist exact, pre-effect adoption failures as terminal original-operation outcomes; never infer failure from an unreadable or partial adoption record.
+- [x] Resolve keyed command exceptions through the original read-only receipt lookup before reporting unknown. Never execute again in that path.
+- [x] Feed actionable asset failures to the existing bounded recovery loop; clarify that only adoptable query results can be adopted.
+- [x] Regress native adoption, source binding changes, partial writes, restart/lost replies, cancellation, permissions and bounded recovery. Keep existing workflow policies and all page layouts.
+Delivery authorized by the user: commit, merge main and push after affected checks pass.
+
+Ruling: use the existing adoption JSON record for pre-effect failure receipts and the existing registry/recovery loop — these are missing branches of the approved recovery design, not a second execution system. A failure may be settled only while original target reservation is absent; partial/unreadable originals remain unknown. If this invariant changes, the failure classifier must change with it.
+
+Evidence (November 1): 96 distinct focused unit/native/functional cases passed across the selected runs: 20 adoption/transport/location, 35 registry/permissions/bridge/contracts, 31 recovery/policy/cancellation, 7 real Main-to-creator asset variants, and 3 host/style regression cases. The native variants cover normal media, three-view package hydration, archive/restore, unbound/missing/changed sources, and recovery of an old unknown without a second adoption dispatch. TypeScript, production build and all 18 built-JavaScript checks passed. No paid model calls, full suite, verify:task, E2E or release gates were run; this is development verification only.
+
+Final review: the reviewer identified non-read-only adoption loads; absent/corrupt evidence test RED→GREEN using the existing pure reader. Native tests additionally exposed missing binary closure validation and the expired dispatch-timer path; both now have passing direct regressions. Existing delayed-receipt tests explicitly delay the receipt instead of requiring a known outcome to remain unknown. The test-only Testing Library option correction removes two pre-existing type errors without UI changes.
+
 - A browser download ID presented as a workspace import must yield proven pre-effect rejection, while post-effect failures remain unknown (Task 1).
 - Continue/restart/model switches or batch children must not reset task counters or create recovery allowance (Tasks 2–3).
 - Adoption racing deletion and failed task deletion must not drop reference protection (Task 5).
