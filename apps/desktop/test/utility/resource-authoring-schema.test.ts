@@ -7,8 +7,8 @@ const tool={id:"resources.author",version:"1.0.0"};
 function setup(){
  let registry:AgentCommandRegistry;
  const commands=createCreationContextCommandDefinitions({task_session_id:`task_session_${"a".repeat(26)}`,journal:{} as never,registry:()=>registry,verify:async()=>{}});
- registry=new AgentCommandRegistry([{...tool,description:"Save resources",approval:"conditional",idempotency:"keyed",sideEffect:"local-write",inputSchema:resourceAuthorInputSchema,inputJsonSchema:resourceAuthorInputJsonSchema,outputSchema:z.unknown(),execute:async()=>{throw Error("No write during schema discovery");},reconcile:async()=>{throw Error("No write during schema discovery");}},...commands]);
- const context={signal:new AbortController().signal,task:{allowed_commands:[tool,...commands.map(({id,version})=>({id,version}))]}} as AgentCommandExecutionContext;
+ registry=new AgentCommandRegistry([{...tool,description:"Save resources",approval:"conditional",idempotency:"keyed",sideEffect:"local-write",inputSchema:resourceAuthorInputSchema,inputJsonSchema:resourceAuthorInputJsonSchema,outputSchema:z.unknown(),execute:async()=>{throw Error("No write during schema discovery");},reconcile:async()=>{throw Error("No write during schema discovery");}},{id:"resources.read",version:"1.0.0",description:"Read an exact resource",approval:"never",idempotency:"safe",sideEffect:"local-read",inputSchema:z.object({ref:z.string()}),outputSchema:z.unknown(),execute:async()=>{throw Error("No resource read during schema discovery");}},...commands]);
+ const context={signal:new AbortController().signal,task:{allowed_commands:[tool,{id:"resources.read",version:"1.0.0"},...commands.map(({id,version})=>({id,version}))]}} as AgentCommandExecutionContext;
  return {registry,context,describe:commands[0]!};
 }
 it.each(["knowledge","memory","skill","style"])("loads only the exact %s authoring contract while retaining original dispatch validation",async kind=>{
@@ -31,6 +31,13 @@ it("requires an authoring kind and refuses selectors for unrelated commands",asy
  const {describe,context}=setup();
  await expect(describe.execute({tool},context)).rejects.toThrow("resource_kind_required");
  await expect(describe.execute({tool:{id:"creation.history.read",version:"1.0.0"},resource_kind:"skill"},context)).rejects.toThrow("resource_kind_not_applicable");
+});
+it("accepts a redundant kind hint for an allowed resource read without changing its exact contract or authority",async()=>{
+ const {describe,context,registry}=setup(),read={id:"resources.read",version:"1.0.0"};
+ const result=await describe.execute({tool:read,resource_kind:"skill"},context) as any;
+ expect(result.descriptor).toEqual(registry.creationDescriptors([read])[0]);
+ expect(result.descriptor.resource_kind).toBeUndefined();
+ await expect(describe.execute({tool:read,resource_kind:"skill"},{...context,task:{...context.task,allowed_commands:[tool]}})).rejects.toThrow("command_schema_not_allowed");
 });
 it("describes the real required skill manifest fields rather than an opaque transformed value",async()=>{
  const {context,describe}=setup(),result=await describe.execute({tool,resource_kind:"skill"},context) as any,schema=result.descriptor.input_schema;
