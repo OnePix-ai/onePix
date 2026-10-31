@@ -39,6 +39,13 @@ it("settles a host-proven unsent model request without poisoning it as an unknow
 });
 afterEach(async () => { await Promise.all(roots.splice(0).map(root => rm(root, { recursive: true, force: true }))); });
 const reply = (): CreationDecisionV2 => ({ schema_version: 2, type: "reply", assistant_message: "Need your feedback", rolling_summary: "" });
+it("anchors only the durable user message when a later host control notice is projected as user context",async()=>{
+ const s=await setup([reply()]);await s.runner.message({task_session_id:id,event_id:"original-user",text:"Save this workflow as a skill"});
+ const head=await s.journal.readHead(id),state=(await s.sessions.get(id))!;
+ await s.journal.append(creationJournalEventSchema.parse({schema_version:2,task_session_id:id,event_id:"host-notice",sequence:head!.event_count,timestamp:clock.now().toISOString(),stage:state.session.current_stage,document_revision:state.document.revision,payload:{type:"control.notice",text:"Creation capability unavailable: creator_unavailable"}}),head!.revision);
+ await s.run();expect(s.turns[0]!.current_user_request).toEqual({event_id:"original-user",sequence:1,text:"Save this workflow as a skill"});
+ expect(s.turns[0]!.messages.at(-1)?.text).toBe("Creation capability unavailable: creator_unavailable");
+});
 const review = (revision = 0): CreationDecisionV2 => ({ schema_version: 2, type: "submit_review", assistant_message: "Review this version", stage: "brief", document_revision: revision, artifacts: [{ id: "image_a", revision: 0 }], summary: "Ready" });
 it.each(["fresh","media","passive","unknown"] as const)("refreshes a stale maintenance snapshot only for a fresh explicit message: %s",async mode=>{
  const media={id:"test.media",version:"1.0.0",approval:"always",description:"Generate media",idempotency:"safe",sideEffect:"external-cost",inputSchema:z.object({}),outputSchema:z.object({}),execute:async()=>{throw Error("Media must not run in maintenance");}} satisfies AgentCommandDefinition<unknown,unknown>;
@@ -143,6 +150,28 @@ it("recovery stops after two additional no-progress attempts and survives restar
  await s.runner.message({task_session_id:id,event_id:"retry_message",text:"continue"});
  const restarted=new runnerModule.CreationRunner(s.dependencies);
  expect(await restarted.run({task_session_id:id,continuation_id:"after_restart",model_call_limit:null,tool_call_limit:null,signal:new AbortController().signal})).toMatchObject({reason:"recovery_exhausted"});expect(s.turns).toHaveLength(3);
+});
+it.each(["maintenance","mixed","forged"] as const)("isolates a fresh exact resource-maintenance request from exhausted outer creation, %s",async mode=>{
+ const command={schema_version:2 as const,type:"command" as const,assistant_message:"Try input",tool,input:{query:"film"}};
+ const media={id:"test.media",version:"1.0.0",approval:"always",idempotency:"safe",sideEffect:"external-cost",description:"Generate media",inputSchema:z.object({}),outputSchema:z.object({}),execute:async()=>{throw Error("No media invocation");}} satisfies AgentCommandDefinition<unknown,unknown>;
+ const s=await setup([command,command,command,reply()],undefined,async()=>{throw Error("invalid_input");},[media]);
+ expect(await s.run()).toMatchObject({reason:"recovery_exhausted"});const before=(await s.journal.readHead(id))!.continuation!;
+ const maintenance="把本次流程保存为技能，把角色调研保存为知识，不要生成视频";
+ const text=mode==="maintenance"?maintenance:"继续生成视频并保存技能",grant={event_id:"new_library_request",type:"user.message" as const,text:mode==="forged"?maintenance:text};
+ await s.runner.message({task_session_id:id,event_id:grant.event_id,text});
+ const result=await s.runner.run({task_session_id:id,continuation_id:"run_1",model_call_limit:10,tool_call_limit:10,signal:new AbortController().signal,context_retry:grant});
+ expect(result).toMatchObject({reason:mode==="maintenance"?"reply":"recovery_exhausted"});
+ expect(s.turns).toHaveLength(mode==="maintenance"?4:3);
+ const events:CreationJournalEventV2[]=[];await s.journal.visit(id,event=>{events.push(event);});
+ expect(events.some(event=>event.payload.type==="conversation.start"&&event.payload.binding.message_event_id===grant.event_id)).toBe(mode==="maintenance");
+ if(mode==="maintenance")expect(s.turns.at(-1)!.tools.some(row=>row.tool.id===media.id)).toBe(false);
+ const after=(await s.journal.readHead(id))!.continuation!;
+ expect(after.model_call_limit).toBe(before.model_call_limit);expect(after.tool_call_limit).toBe(before.tool_call_limit);expect(after.model_calls).toBe(before.model_calls+(mode==="maintenance"?1:0));expect(s.counts().submits).toBe(0);
+});
+it("cannot open resource maintenance over an unknown outer model result",async()=>{
+ const s=await setup([async()=>{throw Error("unknown_model_result");},reply()]);expect(await s.run()).toMatchObject({reason:"model_reply_unknown"});
+ const grant={event_id:"maintenance_over_unknown",type:"user.message" as const,text:"把本次流程保存为技能"};await s.runner.message({task_session_id:id,event_id:grant.event_id,text:grant.text});
+ expect(await s.runner.run({task_session_id:id,continuation_id:"run_1",model_call_limit:10,tool_call_limit:10,signal:new AbortController().signal,context_retry:grant})).toMatchObject({reason:"model_reply_unknown"});expect(s.turns).toHaveLength(1);
 });
 it("recovery can be disabled without another model request after failure",async()=>{
  const command={schema_version:2 as const,type:"command" as const,assistant_message:"Try input",tool,input:{query:"film"}};
@@ -1253,11 +1282,13 @@ it('does not adopt a compaction after its original host authority is revoked',as
 
 it('sizes compaction batches to the pinned model window rather than only the byte ceiling',async()=>{
  const s=await setup([reply()]);const journal=await contextTestJournal(s);let summaries=0;
- Object.assign(s.dependencies.decisions,{measureCompaction:(input:{entries:unknown[]})=>({schema_version:1,input_bytes:input.entries.length*1000,input_tokens_estimate:input.entries.length*500,input_budget_tokens:8000,utilization:input.entries.length/16,fits:input.entries.length<=16,band:input.entries.length<=16?'normal':'overflow',estimation:'utf8-conservative-v1'}),summarizeContext:async(input:{entries:unknown[]})=>{summaries++;expect(input.entries.length).toBeLessThanOrEqual(16);return {schema_version:1,goal:'Incremental film history',requirements:[],decisions:[],open_items:[],next_steps:[]};}});
+ let scheduled=0,delivered=0,starved=false;
+ Object.assign(s.dependencies.decisions,{measureCompaction:(input:{entries:unknown[]})=>{if(scheduled!==delivered)starved=true;scheduled++;setTimeout(()=>{delivered++;},0);return {schema_version:1,input_bytes:input.entries.length*1000,input_tokens_estimate:input.entries.length*500,input_budget_tokens:8000,utilization:input.entries.length/16,fits:input.entries.length<=16,band:input.entries.length<=16?'normal':'overflow',estimation:'utf8-conservative-v1'};},summarizeContext:async(input:{entries:unknown[]})=>{summaries++;expect(input.entries.length).toBeLessThanOrEqual(16);return {schema_version:1,goal:'Incremental film history',requirements:[],decisions:[],open_items:[],next_steps:[]};}});
  for(let n=2;n<=66;n++)await s.runner.message({task_session_id:id,event_id:`window_batch_${n}`,text:`Original requirement ${n}`});
  expect(await s.run()).toMatchObject({status:'yielded',reason:'reply'});expect(summaries).toBe(2);
  expect(s.turns[0]!.context_checkpoint?.source_count).toBe(32);expect(s.turns[0]!.messages.at(-1)?.text).toBe('Original requirement 66');
  expect((await journal.readHead(id))!.continuation!.model_calls).toBe(3);
+ expect(starved).toBe(false);
 });
 
 it.each(["creation_execution_model_unavailable:video","creation_speech_voice_unavailable"] as const)("returns pre-admission %s as finite correction feedback and continues without a media dispatch",async reason=>{
@@ -1382,6 +1413,50 @@ it("retains the observed resource contracts and source handles when essential co
   expect.objectContaining({tool:{id:describe.id,version:describe.version},output:{descriptor:{tool:refs.sources,input_schema:{type:"object"}}}}),
   expect.objectContaining({tool:{id:describe.id,version:describe.version},output:{descriptor:{tool:refs.author,input_schema:{type:"object"}}}}),
  ]));
+});
+
+it("retains a successful resource status read after a subsequent schema read under context pressure",async()=>{
+ const ref={kind:"knowledge",id:"summary",scope:{kind:"global"},revision:0,digest:"a".repeat(64)};
+ const output={status:"ok",value:{metadata:{ref},state:{ref,state_revision:4}}};
+ const get={id:"resources.get",version:"1.0.0",description:"Read current metadata",approval:"never",idempotency:"safe",sideEffect:"local-read",inputSchema:z.object({}),outputSchema:z.unknown(),execute:async()=>output} satisfies AgentCommandDefinition<any,any>;
+ const describe={...get,id:"creation.tools.describe",execute:async()=>({descriptor:{tool:{id:"resources.author.sources",version:"1.0.0"},input_schema:{type:"object"}}})} satisfies AgentCommandDefinition<any,any>;
+ const command=(tool:{id:string;version:string}):CreationDecisionV2=>({schema_version:2,type:"command",assistant_message:"Read prerequisite",tool:{id:tool.id,version:tool.version},input:{}});
+ const s=await setup([command(get),command(describe),reply()],undefined,undefined,[get,describe]);
+ const runner=new runnerModule.CreationRunner({...s.dependencies,context:{fits:()=>true,measure:()=>({schema_version:1,band:"compact",estimation:"utf8-conservative-v1",fits:true,input_budget_tokens:100000,input_tokens_estimate:85000,input_bytes:170000,utilization:.85})}});
+ expect(await runner.run({task_session_id:id,continuation_id:"resource-pressure",model_call_limit:10,tool_call_limit:10,signal:new AbortController().signal})).toMatchObject({reason:"reply"});
+ expect(s.turns[2]!.observations).toContainEqual(expect.objectContaining({tool:{id:get.id,version:get.version},output}));
+});
+it("lets an execution heartbeat run between optional context admission checks without dropping evidence",async()=>{
+ const command=(query:string):CreationDecisionV2=>({schema_version:2,type:"command",assistant_message:"Read source",tool,input:{query}});
+ const s=await setup([command("first source"),command("second source"),reply()]);
+ let armed=false,heartbeat=false,packedAfterHeartbeat=false;
+ let timer:ReturnType<typeof setTimeout>|undefined;
+ const runner=new runnerModule.CreationRunner({...s.dependencies,context:{fits:turn=>{
+  if(s.counts().reads===2){
+   if(!armed){armed=true;timer=setTimeout(()=>{heartbeat=true;},0);}
+   if(turn.observations.length===2)packedAfterHeartbeat=heartbeat;
+  }
+  return true;
+ }}});
+ try {
+  expect(await runner.run({task_session_id:id,continuation_id:"heartbeat",model_call_limit:10,tool_call_limit:10,signal:new AbortController().signal})).toMatchObject({reason:"reply"});
+  expect(s.turns[2]!.observations).toHaveLength(2);
+  expect(packedAfterHeartbeat).toBe(true);
+  expect(s.counts()).toEqual({reads:2,submits:0});
+ } finally {if(timer!==undefined)clearTimeout(timer);}
+});
+
+it("stops a cancelled context packing pass before a model request without reporting context overflow",async()=>{
+ const command=(query:string):CreationDecisionV2=>({schema_version:2,type:"command",assistant_message:"Read source",tool,input:{query}});
+ const s=await setup([command("first source"),command("second source"),reply()]),controller=new AbortController();
+ let armed=false;let timer:ReturnType<typeof setTimeout>|undefined;
+ const runner=new runnerModule.CreationRunner({...s.dependencies,context:{fits:()=>{if(s.counts().reads===2&&!armed){armed=true;timer=setTimeout(()=>controller.abort(Error("context_packing_cancelled")),0);}return true;}}});
+ try {
+  expect(await runner.run({task_session_id:id,continuation_id:"cancel_packing",model_call_limit:10,tool_call_limit:10,signal:controller.signal})).toMatchObject({reason:"context_packing_cancelled"});
+  expect(s.turns).toHaveLength(2);
+  const events:CreationJournalEventV2[]=[];await s.journal.visit(id,event=>{events.push(event);});
+  expect(events.some(event=>event.payload.type==="continuation.yield"&&event.payload.reason==="context_limit")).toBe(false);
+ } finally {if(timer!==undefined)clearTimeout(timer);}
 });
 
 it.each([false,true])("relieves measured essential tool-schema pressure before compaction without replaying calls, unknown=%s",async unknown=>{

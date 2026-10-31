@@ -147,6 +147,12 @@ export const creationContinuationSchema = z.object({
 export const creationJournalHeadSchema = z.object({ schema_version: z.literal(2), task_session_id: taskSessionIdSchema, revision: integer.min(1), event_count: integer.min(1), continuation: creationContinuationSchema.optional() }).strict().refine((value) => value.revision === value.event_count);
 export type CreationJournalEventV2 = z.infer<typeof creationJournalEventSchema>;
 export type CreationContinuationV1 = z.infer<typeof creationContinuationSchema>;
+/** A stopped idle maintenance lane has no dispatched outcome left to reconcile. */
+export function settledCancelledCreationConversation(cursor:CreationContinuationV1|undefined):boolean {
+  const lane=cursor?.conversation;
+  return cursor?.status==="cancelled"&&lane!==undefined&&!cursor.active_request&&!cursor.active_decision&&!cursor.active_action&&!cursor.active_compaction&&!cursor.unknown_compaction&&!cursor.phase_feedback&&
+    !lane.active_request&&!lane.active_decision&&!lane.active_action&&!lane.active_compaction;
+}
 export type CreationJournalHeadV2 = z.infer<typeof creationJournalHeadSchema>;
 export interface CreationJournalPageQuery { readonly after_sequence?: number; readonly limit?: number }
 export interface CreationJournalPage { readonly items: readonly CreationJournalEventV2[]; readonly next_cursor?: number }
@@ -208,7 +214,8 @@ export function reduceCreationJournal(previous: CreationJournalHeadV2 | undefine
         c.conversation={conversation_id:p.conversation_id,binding:p.binding}; break;
       case "conversation.finish": {
         const superseded=p.reason==="context_changed"&&p.superseded_by!==undefined&&c.conversation&&p.superseded_by.sequence>c.conversation.binding.message_sequence&&p.superseded_by.sequence<event.sequence&&!p.resume_work;
-        requireTransition(idle && c.conversation && (superseded || c.conversation.response && (["reply","revise_document"].includes(c.conversation.response.type)||["recovery_exhausted","recovery_not_allowed"].includes(p.reason))));
+        const cancelled=p.reason==="cancelled"&&!p.superseded_by&&!p.resume_work&&settledCancelledCreationConversation(c);
+        requireTransition(idle && c.conversation && (cancelled || superseded || c.conversation.response && (["reply","revise_document"].includes(c.conversation.response.type)||["recovery_exhausted","recovery_not_allowed"].includes(p.reason))));
         if(p.superseded_by)requireTransition(superseded);
         if(p.resume_work){requireTransition(c.conversation.binding.phase==="awaiting_review"&&c.conversation.revision_receipt!==undefined&&!c.active_action&&!c.active_decision&&!c.active_request);c.status="active";}
         c.consumed_conversations.push(c.conversation.binding.message_event_id);delete c.conversation;break;

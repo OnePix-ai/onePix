@@ -1,5 +1,5 @@
 import type {ContextBudgetV1,ContextMeasurementV1,CreationTurnV2} from "@onepix/agent-contracts";
-const envelopeFields=["capabilities","trusted_state","conversation","available_tools","current_document","historical_context","applied_resources","resource_notices","resource_context_issues","execution_inputs","evidence","output_feedback"] as const;
+const envelopeFields=["capabilities","trusted_state","current_user_request","conversation","read_progress","available_tools","current_document","historical_context","applied_resources","resource_notices","resource_context_issues","execution_inputs","evidence","output_feedback"] as const;
 const executionFields=["provider_snapshot","capability_catalog","capability_defaults","resolved_model_policy","approved_execution_request","authoring_recipes","managed_resource_directory","resource_directory","standard_template","standard_template_issue"] as const;
 const resourceFields=["method_guidance","creative_constraints","knowledge_evidence"] as const;
 const size=(value:unknown)=>new TextEncoder().encode(JSON.stringify(value)).byteLength;
@@ -38,6 +38,6 @@ export function creationContextMetrics(turn:CreationTurnV2,input:string,outputTy
 /** Pure diagnostic copy; the actual model request never receives these stubs. */
 export function deferredToolDiagnosticInput(input:string):string {
  const envelope=JSON.parse(input) as {available_tools:{tool:{id:string};schema_state?:string;input_schema:unknown}[]};
- envelope.available_tools=envelope.available_tools.map(tool=>tool.tool.id==="creation.tools.describe"||tool.schema_state==="deferred"?tool:{...tool,schema_state:"deferred",input_schema:{type:"object",description:"Input schema deferred. Request creation.tools.describe for this exact tool before forming inputs. For pipeline.execute select one pipeline_kind."}});
+ envelope.available_tools=envelope.available_tools.map(tool=>tool.tool.id==="creation.tools.describe"||tool.schema_state==="deferred"?tool:{...tool,schema_state:"deferred",input_schema:{type:"object",description:"Input schema deferred. Request creation.tools.describe for this exact tool before forming inputs. For pipeline.execute select one pipeline_kind; for resources.author select one resource_kind."}});
  return JSON.stringify(envelope);
 }

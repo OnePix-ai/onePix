@@ -20,7 +20,7 @@ import {
   type PrepareCreationOperationInput,
 } from "@onepix/application";
 import {browserObservationSchema} from "@onepix/research";
-import { resourceChangesPageSchema, sameResourceScope, type ResourceChangesPage, artifactRefSchema, type ArtifactRef, type TaskSessionId } from "@onepix/domain";
+import { resourceChangesPageSchema, sameResourceScope, isCreationResourceMaintenance, type ResourceChangesPage, artifactRefSchema, type ArtifactRef, type TaskSessionId } from "@onepix/domain";
 import type { AgentCommandRequestV1 } from "./contracts.js";
 import { type AgentCommandRegistry, type AgentCommandRunContext, type AgentCommandReconciliation } from "./command-registry.js";
 
@@ -393,7 +393,9 @@ export class CreationRunner {
     let modelInput=projectInput();
     // A summary is a model request too: fit complete historical entries to its
     // actual pinned window before reserving any model/time allowance.
-    while(this.#d.decisions.measureCompaction&&!this.#d.decisions.measureCompaction(modelInput).fits){
+    while(this.#d.decisions.measureCompaction){
+      await recoverySleep(0,input.signal);
+      if(this.#d.decisions.measureCompaction(modelInput).fits)break;
       entries.pop();if(!entries.length)return "unavailable";
       modelInput=projectInput();
     }
@@ -516,14 +518,16 @@ export class CreationRunner {
         }
       }
       if(!conversationId && head?.continuation?.status === "cancelled")return {status:"cancelled",reason:"cancelled"};
-      if(!conversationId && (state.session.phase !== "working"||refreshMaintenance)) {
+      const maintenanceRequest=input.context_retry?.type==="user.message"&&isCreationResourceMaintenance(input.context_retry.text)?input.context_retry:undefined;
+      if(!conversationId && (state.session.phase !== "working"||refreshMaintenance||maintenanceRequest)) {
         const records:Event[]=[]; await scan(this.#d.journal,id,event=>{if(records.length>=10000)throw Error("context_limit");records.push(event);});
         const requests=new Map<string,number>(),decisions=new Map<string,number>(); let answered=-1;
         for(const event of records){const p=event.payload;if(p.type==="model.request")requests.set(event.event_id,event.sequence);if(p.type==="model.decision")decisions.set(event.event_id,requests.get(p.request_event_id)??-1);if(p.type==="assistant.response")answered=Math.max(answered,decisions.get(p.decision_event_id)??-1);}
         // A pending outer decision already covers messages seen by its original request.
         const coveredThrough = Math.max(answered, decisions.get(head?.continuation?.active_decision?.event_id ?? "") ?? -1);
         const message=records.findLast(event=>event.payload.type==="user.message" && event.sequence>coveredThrough && !head?.continuation?.consumed_conversations.includes(event.event_id));
-        if(message && !head?.continuation?.active_request && !head?.continuation?.phase_feedback && (!head?.continuation?.active_decision || head.continuation.active_action)) {
+        const exactMaintenance=maintenanceRequest&&message?.event_id===maintenanceRequest.event_id&&message.payload.type==="user.message"&&message.payload.text===maintenanceRequest.text;
+        if(message && (state.session.phase!=="working"||refreshMaintenance||exactMaintenance) && !head?.continuation?.active_request && !head?.continuation?.phase_feedback && (!head?.continuation?.active_decision || head.continuation.active_action)) {
           if(!this.#d.conversationModelDigest)return {status:"blocked",reason:"conversation_model_binding_missing"};
           if(!head?.continuation) {await this.append(id,{type:"continuation.start",continuation_id:input.continuation_id,model_call_limit:input.model_call_limit,tool_call_limit:input.tool_call_limit,...(this.#d.executionTimePolicy?{active_time_policy:this.#d.executionTimePolicy}:{})});head=await this.#d.journal.readHead(id);}
           if(head!.continuation!.continuation_id!==input.continuation_id)return {status:"blocked",reason:"original_conversation_continuation_required"};
@@ -723,12 +727,15 @@ export class CreationRunner {
           const successes=orderedObservations.filter(row=>row.status==="succeeded"&&!selectedObservations.has(row)).slice(-15);
           const { scope, project_id, current_stage, phase, execution_policy } = state.session;
           turn = parseCreationTurn({ schema_version: 2, task_session_id: id, ...(feedbackPending && outputRepair && outputRepair.trusted_sequence === trustedSequence && outputRepair.context_digest === await digest(outputContext(state)) ? { output_feedback: outputRepair.feedback } : {}), scope, ...(project_id ? { project_id } : {}), current_stage, phase, execution_policy, document: state.document, ...(state.initial_work_kinds?{initial_work_kinds:state.initial_work_kinds}:{}),
-            messages, ...(checkpoint?{context_checkpoint:checkpoint}:{}), review_state: {
+            messages, ...(retainedHistory.latestUser?.payload.type==="user.message"?{current_user_request:{event_id:retainedHistory.latestUser.event_id,sequence:retainedHistory.latestUser.sequence,text:retainedHistory.latestUser.payload.text}}:{}), ...(checkpoint?{context_checkpoint:checkpoint}:{}), review_state: {
               ...(state.session.pending_review ? { pending_review: (({ summary: _summary, ...ref }) => ref)(state.session.pending_review) } : {}),
               confirmations: state.session.confirmations.map(({ summary: _summary, ...ref }) => ref),
             }, observations: orderedObservations.filter(o => selectedObservations.has(o)), tools: this.#d.registry.creationDescriptors(context.task.allowed_commands,{defer_large_schemas:context.task.allowed_commands.some(ref=>ref.id==="creation.tools.describe")}).filter(tool=>!conversationId||tool.side_effect!=="external-cost"),
             ...(resources.execution_inputs?{execution_inputs:resources.execution_inputs}:{}),resource_catalog: catalog, resource_context_issues: resources.diagnostics ?? [],...(resources.source_links?{source_links:resources.source_links}:{}),
             ...(c.execution_time&&c.execution_time.policy.max_active_ms!==null?{remaining_active_ms:c.execution_time.policy.max_active_ms-c.execution_time.charged_ms}:{}), remaining_model_calls: c.model_call_limit===null?null:c.model_call_limit - c.model_calls, remaining_tool_calls: minimumRemaining(c.tool_call_limit===null?null:c.tool_call_limit-c.tool_calls,state.parent_allowance?.max_tool_calls==null?null:Math.max(0,state.parent_allowance.max_tool_calls-(state.tool_calls?.length??0))) });
+          // Prompt admission re-parses complete candidates. Let the host service
+          // its execution heartbeat and cancellation between bounded candidates.
+          await recoverySleep(0,input.signal);
           let measured=this.#d.context.measure?.(turn,applied);
           if(measured&&!measured.fits&&turn.tools.some(row=>row.tool.id==="creation.tools.describe"&&row.schema_state!=="deferred")){
             // Before paying for history compaction, remove only optional inline contracts.
@@ -749,6 +756,7 @@ export class CreationRunner {
           }
           if (!this.#d.context.fits(turn, applied)) throw new Error("context_limit");
           for (const observation of successes.reverse()) {
+            await recoverySleep(0,input.signal);
             selectedObservations.add(observation);
             try {
               const candidate = parseCreationTurn({ ...turn, observations: orderedObservations.filter(o => selectedObservations.has(o)) });
@@ -759,6 +767,7 @@ export class CreationRunner {
           // Optional assistant history only consumes space after all essential state fits.
           const selected = new Set<string>();
           for (const e of events.filter(e => e.payload.type === "assistant.response").slice(-8).reverse()) {
+            await recoverySleep(0,input.signal);
             if (e.payload.type !== "assistant.response") continue;
             selected.add(e.event_id);
             try {
@@ -771,7 +780,8 @@ export class CreationRunner {
               if (this.#d.context.fits(candidate, applied) && (!this.#d.context.measure || this.#d.context.measure(candidate,applied).utilization < .7)) turn = candidate; else selected.delete(e.event_id);
             } catch { selected.delete(e.event_id); }
           }
-        } catch { if(!conversationId)await append(id, { type: "continuation.yield", ...run, reason: "context_limit" }); return { status: "blocked", reason: "context_limit" }; }
+        } catch { input.signal.throwIfAborted();if(!conversationId)await append(id, { type: "continuation.yield", ...run, reason: "context_limit" }); return { status: "blocked", reason: "context_limit" }; }
+        await recoverySleep(0,input.signal);
         const request = await this.#d.journal.append(creationJournalEventSchema.parse({ schema_version: 2, task_session_id: id,
           event_id: crypto.randomUUID(), sequence: head!.event_count, timestamp: this.#d.clock.now().toISOString(),
           document_revision: state.document.revision, stage: state.session.current_stage,

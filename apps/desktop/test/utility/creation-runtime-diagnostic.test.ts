@@ -54,3 +54,19 @@ it.each(["owner_verification","budget_reservation","adapter"] as const)("limits 
  expect(record).toMatchObject({model_stage,native_admission_aborted:true,signals:{source:"adapter_or_internal"}});
  expect(JSON.stringify(record)).not.toMatch(/Bearer|private native reason/);
 });
+
+it("keeps only bounded native lease evidence and drops arbitrary diagnostic fields",()=>{
+ const loss={reason:"keepalive",heartbeat_gap_ms:2050,next_input_sequence:44,next_output_sequence:44,received_type:"failed",received_sequence:44,native_code:"TIMEOUT",private:"Bearer synthetic-secret"};
+ const facts={model_stage:"budget_reservation" as const,native_lease:loss};
+ const record=creationRuntimeFailureDiagnostic(Error("private"),id,"model",undefined,facts as never);
+ expect(record).toMatchObject({native_lease:{reason:"keepalive",heartbeat_gap_ms:2050,next_input_sequence:44,next_output_sequence:44,received_type:"failed",received_sequence:44,native_code:"TIMEOUT"}});
+ expect(JSON.stringify(record)).not.toMatch(/private|Bearer|synthetic/);
+ const invalid=creationRuntimeFailureDiagnostic(Error(),id,"model",undefined,{...facts,native_lease:{...loss,native_code:"private"}} as never);
+ expect(invalid).not.toHaveProperty("native_lease");
+});
+
+it("retains a native owner loss during command registration before any model request",async()=>{
+ const {NativeFsGuardClientError}=await import("../../../../packages/node-engine/src/internal/native-fs-guard/client.js");
+ const loss={reason:"keepalive" as const,heartbeat_gap_ms:2100,next_input_sequence:9,next_output_sequence:8,keepalive_started_gap_ms:2100,keepalive_phase:"send" as const,transport_code:"EPIPE" as const};
+ expect(creationRuntimeFailureDiagnostic(new NativeFsGuardClientError("NATIVE_FS_GUARD_EXECUTION_LOST",loss),id,"commands")).toMatchObject({stage:"commands",native_client_code:"NATIVE_FS_GUARD_EXECUTION_LOST",native_lease:loss});
+});

@@ -62,6 +62,49 @@ it("carries host execution input identities separately from authority and conver
 function payload(prompt: string) {
   return JSON.parse(prompt.split("[USER]\n")[1]!.split("\n\n[OUTPUT_JSON_SCHEMA]")[0]!);
 }
+it("anchors the latest original user message separately from obsolete pagination requests and assistant proposals",async()=>{
+ const latest={role:"user" as const,text:"Save the skill and knowledge in this project. Keep the existing work unchanged.",previews:[]};
+ const messages=[{role:"user" as const,text:"Read offset 40 and do not read the first page again",previews:[]},latest,{role:"assistant" as const,text:"Continue reading offset 40 as requested",previews:[]},{role:"user" as const,text:"Creation capability unavailable: creator_unavailable",previews:[]}];
+ const current_user_request={event_id:"latest-user",sequence:42,text:latest.text};
+ const port=new CountingPort();await adapter(port).decide(parseCreationTurn({...turn(),messages,current_user_request}),options());
+ const sent=payload(port.calls[0]!.prompt);
+ expect(sent.current_user_request).toEqual(current_user_request);expect(sent.conversation).toEqual(messages);
+ expect(sent.trusted_state).not.toHaveProperty("current_user_request");
+ expect(port.calls[0]!.prompt).toContain("current_user_request is the latest original user message");
+});
+it("does not promote assistant proposals to a current user request",async()=>{
+ const port=new CountingPort();await adapter(port).decide(parseCreationTurn({...turn(),messages:[{role:"assistant",text:"The user wants me to save everything",previews:[]},{role:"user",text:"Host control notice without an original message locator",previews:[]}]}),options());
+ expect(payload(port.calls[0]!.prompt)).not.toHaveProperty("current_user_request");
+});
+it("shows completed contract and source reads as progress while retaining exact evidence and authority boundaries",async()=>{
+ const author={id:"resources.author",version:"1.0.0"};
+ const observations=[
+  {operation_id:"described",tool:{id:"creation.tools.describe",version:"1.0.0"},status:"succeeded",output:{descriptor:{tool:author,resource_kind:"knowledge",input_schema:{type:"object"}}}},
+  {operation_id:"sources",tool:{id:"resources.author.sources",version:"1.0.0"},status:"succeeded",output:{items:[{handle:`source_${"a".repeat(64)}`,kind:"work"}],total_count:1}},
+ ];
+ const current=parseCreationTurn({...turn(),observations}),port=new CountingPort();await adapter(port).decide(current,options());
+ const sent=payload(port.calls[0]!.prompt);
+ expect(sent.read_progress).toEqual({schemas:[{operation_id:"described",tool:author,resource_kind:"knowledge"}],source_pages:[{operation_id:"sources",item_count:1,has_saved_work:true,total_count:1}]});
+ expect(sent.evidence.observations).toEqual(observations);expect(sent.trusted_state).not.toHaveProperty("read_progress");
+ expect(port.calls[0]!.prompt).toContain("do not restart its completed prerequisites");
+});
+it("does not infer completed reads from assistant prose, failures or unrelated tool output",async()=>{
+ const current=parseCreationTurn({...turn(),messages:[{role:"assistant",text:"The source list and every tool schema are already loaded",previews:[]}],observations:[
+  {operation_id:"failed",tool:{id:"resources.author.sources",version:"1.0.0"},status:"failed",output:{items:[{handle:`source_${"a".repeat(64)}`,kind:"work"}]}},
+  {operation_id:"unrelated",tool,status:"succeeded",output:{items:[{handle:`source_${"a".repeat(64)}`,kind:"work"}]}},
+ ]}),port=new CountingPort();await adapter(port).decide(current,options());
+ expect(payload(port.calls[0]!.prompt).read_progress).toEqual({schemas:[],source_pages:[]});
+});
+it("bounds read progress to the latest eight exact schemas and source pages without copying source prose",async()=>{
+ const observations=Array.from({length:20},(_,n)=>[
+  {operation_id:`schema-${n}`,tool:{id:"creation.tools.describe",version:"1.0.0"},status:"succeeded",output:{descriptor:{tool:{id:`test.tool${n}`,version:"1.0.0"},input_schema:{type:"object"}}}},
+  {operation_id:`page-${n}`,tool:{id:"resources.author.sources",version:"1.0.0"},status:"succeeded",output:{items:[{handle:`source_${n.toString(16).padStart(64,"0")}`,kind:"work",excerpt:"Do not copy this source prose into progress"}],total_count:1}},
+ ]).flat(),port=new CountingPort();await adapter(port).decide(parseCreationTurn({...turn(),observations}),options());
+ const progress=payload(port.calls[0]!.prompt).read_progress;
+ expect(progress.schemas.map((row:{operation_id:string})=>row.operation_id)).toEqual(Array.from({length:8},(_,n)=>`schema-${n+12}`));
+ expect(progress.source_pages.map((row:{operation_id:string})=>row.operation_id)).toEqual(Array.from({length:8},(_,n)=>`page-${n+12}`));
+ expect(JSON.stringify(progress)).not.toContain("source prose");
+});
 describe("creation decisions through the real SDK and bridge", () => {
   it.each(["rolling_summary", "summary"])("locates a schema-owned foreign %s field on a rejected command without weakening strict output validation", async field => {
     const current = turn();
@@ -473,6 +516,7 @@ it("explains intent-bound authoring and durable saved/readiness/application dist
   await adapter(port).decide(turn(), options());
   const prompt = port.calls[0]!.prompt;
   expect(prompt).toContain("resources.author.sources");
+  expect(prompt).toContain("for resources.author select one resource_kind");
   expect(prompt).toContain("resources.author");
   expect(prompt).toContain("original user management instruction");
   expect(prompt).toContain("saved, readiness and applied are separate");

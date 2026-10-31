@@ -3,8 +3,9 @@ import { z } from "zod";
 import { canonicalCreationValue, ResourceOwnerError, snapshotResourceOwnerInput, unwrapResource, type ResourceAttachmentStore, type ResourceMutationOutcome, type ResourceOwnedCurrent } from "@onepix/application";
 import { resourceCommitReceiptSchema, sha256Schema, resourceMutableFieldsSchema, resourceScopeSchema, resourceRevisionRefSchema, resourceIdSchema, sameResourceScope, sameResourceRevision, styleSourceBodySchema, taskSessionIdSchema, type ResourceIdentity, type ResourceRevisionRef } from "@onepix/domain";
 import { skillResourceBodySchema, type KnowledgeResourceOwner, type MemoryResourceOwner, type SkillResourceOwner, type StyleResourceOwner } from "@onepix/library-management";
-import { parseSkillMarkdownV1, skillBundlePathV2Schema } from "@onepix/skills";
-import { FileResourceManagementStore, type ResourceManagementAdmission } from "@onepix/persistence";
+import { parseSkillMarkdownV1, skillBundlePathV2Schema, skillBundleManifestV2ContractSchema } from "@onepix/skills";
+import {portableJsonSchemaFromZod} from "@onepix/agent-contracts";
+import { FileResourceManagementStore, FileResourceOwnerRepository, FileResourceIntentAdmissionStore, type ResourceManagementAdmission } from "@onepix/persistence";
 import type { CreationResourceExecution } from "../task-session/creation-runner-factory.js";
 import type { DesktopMemoryEvidence } from "./memory-evidence.js";
 import { CreationManagementIntentError, creationManagementOperation, requireCreationManagementIntent } from "./resource-management-intent.js";
@@ -17,13 +18,29 @@ const skillShape=skillResourceBodySchema.shape;
 export const resourceAuthorInputSchema=z.discriminatedUnion("kind",[
  z.object({...common,kind:z.literal("knowledge"),source_handle:handle,content:text.optional()}).strict(),
  z.object({...common,kind:z.literal("memory"),preference_key:resourceIdSchema}).strict(),
- z.object({...common,kind:z.literal("skill"),retain_files:z.array(skillBundlePathV2Schema).max(16).optional(),manifest:skillShape.manifest,markdown:skillShape.markdown,examples:skillShape.examples,resource_dependencies:skillShape.resource_dependencies,files:z.array(z.object({path:skillBundlePathV2Schema,media_type:z.string().max(128),text:text.optional(),source_handle:handle.optional()}).strict().refine(value=>(value.text===undefined)!==(value.source_handle===undefined))).max(16)}).strict(),
+ z.object({...common,kind:z.literal("skill"),retain_files:z.array(skillBundlePathV2Schema).max(16).describe("Existing bundle paths to retain while updating target. Omit for a new skill; files supplies all new files.").optional(),manifest:skillShape.manifest,markdown:skillShape.markdown.describe('Complete SKILL.md, starting with exactly two frontmatter fields, then the Markdown body: ---\nname: method\ndescription: Reusable method\n---\n# Instructions\nSteps to follow. Do not supply only the body or add other frontmatter fields.'),examples:skillShape.examples,resource_dependencies:skillShape.resource_dependencies,files:z.array(z.object({path:skillBundlePathV2Schema,media_type:z.string().max(128),text:text.optional(),source_handle:handle.optional()}).strict().refine(value=>(value.text===undefined)!==(value.source_handle===undefined))).max(16)}).strict(),
  z.object({...common,kind:z.literal("style"),body:styleSourceBodySchema.optional(),clone_source:resourceRevisionRefSchema.refine(ref=>ref.kind==="style").optional(),references:z.array(z.object({slot:z.enum(["logo","reference_image"]),source_handle:handle,purpose:z.string().max(512)}).strict()).max(4)}).strict().refine(value=>!!value.body||!!value.clone_source||!!value.target).refine(value=>!value.target||!value.clone_source),
 ]);
+// Frozen bundle ingress is intentionally opaque to Zod's input-schema exporter.
+// Describe the same structural contract without replacing dispatch validation.
+export const resourceAuthorInputJsonSchema=portableJsonSchemaFromZod(z.discriminatedUnion("kind",[
+ resourceAuthorInputSchema.options[0],resourceAuthorInputSchema.options[1],
+ resourceAuthorInputSchema.options[2].extend({manifest:skillBundleManifestV2ContractSchema,resource_dependencies:z.array(resourceRevisionRefSchema.extend({kind:z.literal("skill")})).max(64).describe("Unique exact skill revisions only. Read knowledge, style or memory as reference content instead of declaring them as skill dependencies."),examples:skillShape.examples.describe("Every example must have a distinct id.")}),resourceAuthorInputSchema.options[3],
+]),{reuseDefinitions:true});
 export const resourceAuthorOutputSchema=z.object({schema_version:z.literal(1),receipt:resourceCommitReceiptSchema,settlement:z.enum(["not_required","pending","settled","superseded"]),completion_receipt:resourceCommitReceiptSchema.optional(),structural_proof:z.object({ref:resourceRevisionRefSchema,bundle_digest:sha256Schema}).strict().optional(),structural_diagnostic:z.object({state:z.literal("failed"),code:z.string().max(128),message:z.string().max(512)}).strict().optional(),saved:z.literal(true),readiness:z.object({validation:z.enum(["unverified","passed","pending","failed"]),projection:z.enum(["not_required","ready","pending","failed"]),evaluation:z.literal("not_run")}).strict(),applied:z.literal(false),source_handles:z.array(handle).max(32)}).strict();
 export const resourceAuthorRejectionSchema=z.object({schema_version:z.literal(1),saved:z.literal(false),applied:z.literal(false),rejection:z.object({code:z.enum(["scope_denied","not_found","validation_failed","revision_conflict"]),reason:z.string().max(512)}).strict()}).strict();
 export const resourceAuthorCommandOutputSchema=z.union([resourceAuthorOutputSchema,resourceAuthorRejectionSchema]);
 export type ResourceAuthorInput=z.infer<typeof resourceAuthorInputSchema>;
+/** Original invalid new-skill inputs cannot create a resource. Updates may have cloned before validation. */
+export function resourceAuthorInputPreflight(input:ResourceAuthorInput,recovering=false){
+ if(input.kind!=="skill")return;
+ if(input.retain_files?.length&&!input.target)return {code:"resource_authoring_retained_skill_source_required",message:"retain_files requires an existing skill target. Omit retain_files when creating a new skill; put new files in files.",retryable:true};
+ if(recovering&&input.target)return;
+ if(input.resource_dependencies.some(ref=>ref.kind!=="skill")||new Set(input.resource_dependencies.map(ref=>canonicalCreationValue(ref))).size!==input.resource_dependencies.length)return {code:"resource_authoring_skill_dependencies_invalid",message:"resource_dependencies must contain unique exact skill revisions only. Use an empty array when there are no skill dependencies; knowledge, style and memory are reference content, not skill dependencies.",retryable:true};
+ if(new Set(input.examples.map(example=>example.id)).size!==input.examples.length)return {code:"resource_authoring_skill_examples_invalid",message:"Every skill example must have a distinct id.",retryable:true};
+ try{parseSkillMarkdownV1(input.markdown);}
+ catch{return {code:"resource_authoring_skill_markdown_invalid",message:'markdown must be a complete SKILL.md with only name and description frontmatter: ---\nname: method\ndescription: Reusable method\n---\n# Instructions\nSteps to follow.',retryable:true};}
+}
 export type ResourceAuthorOutput=z.infer<typeof resourceAuthorOutputSchema>;
 export type ResourceAuthorSource=ResourceManagementAdmission["sources"][number];
 export interface ResourceAuthoringOptions {
@@ -43,7 +60,7 @@ function binding(options:ResourceAuthoringOptions,raw:unknown){
 }
 const preflightFailureCodes:Readonly<Record<string,"not_found"|"validation_failed"|"revision_conflict">>={
  resource_authoring_source_unavailable:"not_found",resource_authoring_target_missing:"not_found",resource_authoring_clone_source_missing:"not_found",
- resource_authoring_target_kind_mismatch:"validation_failed",resource_authoring_source_limit:"validation_failed",resource_authoring_journal_limit:"validation_failed",resource_authoring_skill_path_invalid:"validation_failed",resource_authoring_stable_preference_required:"validation_failed",resource_authoring_revision_conflict:"revision_conflict",
+ resource_authoring_target_kind_mismatch:"validation_failed",resource_authoring_source_limit:"validation_failed",resource_authoring_journal_limit:"validation_failed",resource_authoring_skill_path_invalid:"validation_failed",resource_authoring_retained_skill_source_required:"validation_failed",resource_authoring_skill_markdown_invalid:"validation_failed",resource_authoring_skill_dependencies_invalid:"validation_failed",resource_authoring_skill_examples_invalid:"validation_failed",resource_authoring_stable_preference_required:"validation_failed",resource_authoring_revision_conflict:"revision_conflict",
 };
 /** Only prove rejection before any original admission; existing/uncertain effects still require recovery. */
 export async function runResourceAuthorCommand(options:ResourceAuthoringOptions,raw:unknown,lookup=false):Promise<z.infer<typeof resourceAuthorCommandOutputSchema>|undefined>{
@@ -52,11 +69,17 @@ export async function runResourceAuthorCommand(options:ResourceAuthoringOptions,
  try{return lookup?await lookupAuthoredResource(options,input):await authorCreationResource(options,input);}
  catch(error){
   if(!(error instanceof Error)||!evidence)throw error;
+  const operation=creationManagementOperation(evidence,["author",input.kind,...(input.target?["update",input.target.ref.id]:[])]);
+  const original=await new FileResourceManagementStore(options.root).get(operation,true);
+  // Changed input is rejected before any effects, even if an earlier input already committed.
+  if(error.message==="resource_management_original_conflict"&&original&&original.event_digest===evidence.digest&&original.input_digest!==hash(input)){
+   await options.execution.revalidate();options.signal.throwIfAborted();
+   return resourceAuthorRejectionSchema.parse({schema_version:1,saved:false,applied:false,rejection:{code:"revision_conflict",reason:error.message}});
+  }
   const deniedScope=error instanceof ResourceOwnerError&&error.failure.code==="scope_denied";
   const code=error instanceof CreationManagementIntentError||deniedScope?"scope_denied":preflightFailureCodes[error.message];
   if(!code)throw error;
-  const operation=creationManagementOperation(evidence,["author",input.kind,...(input.target?["update",input.target.ref.id]:[])]);
-  if(await new FileResourceManagementStore(options.root).get(operation,true))throw error;
+  if(original)throw error;
   await options.execution.revalidate();options.signal.throwIfAborted();
   return resourceAuthorRejectionSchema.parse({schema_version:1,saved:false,applied:false,rejection:{code,reason:deniedScope?"resource_authoring_source_scope_denied":error.message}});
  }
@@ -66,11 +89,43 @@ export async function lookupAuthoredResource(options:ResourceAuthoringOptions,ra
  const admission=await b.store.get(b.operation,true);
  if(!admission)return undefined;
  if(admission.input_digest!==hash(b.input)||admission.event_digest!==b.evidence.digest)throw Error("resource_management_original_conflict");
- const result=await b.store.result(b.operation,resourceAuthorOutputSchema,true);
+ const result=await b.store.result(b.operation,resourceAuthorOutputSchema,true)??await lookupSettledAuthorSteps(options,b,admission);
  await b.execution.revalidate();options.signal.throwIfAborted();return result;
+}
+/** Recover delivered facts from exact child admissions/commits, without repeating effects. */
+async function lookupSettledAuthorSteps(options:ResourceAuthoringOptions,b:ReturnType<typeof binding>,admission:ResourceManagementAdmission):Promise<ResourceAuthorOutput|undefined>{
+ if(b.input.kind!=="knowledge")return undefined;
+ if(!sameResourceScope(admission.scope,b.scope))throw Error("resource_management_original_conflict");
+ const kind=b.input.kind,steps=new FileResourceIntentAdmissionStore({root:options.root,kind,body:z.unknown(),isSystemId:()=>false});
+ const repository=new FileResourceOwnerRepository({root:options.root,kind,body:z.unknown(),isSystemId:()=>false});
+ const read=async(operation_id:string)=>{
+  const original=unwrapResource(await steps.readOriginal(b.execution.access,operation_id));
+  if(!original)return undefined;
+  const committed=await repository.lookupOperation(b.execution.access,operation_id,original.command_digest);
+  if(committed.status==="conflict")throw Error("resource_management_original_conflict");
+  if(committed.status!=="committed")return undefined;
+  if(committed.receipt.command_digest!==original.command_digest||original.admitted_at!==admission.timestamp)throw Error("resource_management_original_conflict");
+  return {original,receipt:committed.receipt};
+ };
+ const stepId=(name:string)=>`resource_operation_${hash([b.operation,name])}`;
+ const saved=await read(stepId("save"));if(!saved)return undefined;
+ const ref=saved.receipt.resource_ref,primary=saved.original.command.primary;
+ if(!ref||ref.kind!==kind||!sameResourceScope(ref.scope,b.scope)||ref.id!==(b.input.target?.ref.id??`authored-${hash(b.operation).slice(0,48)}`)||primary?.kind!=="content"||primary.content.metadata.name!==b.input.fields.name||!sameResourceRevision(primary.content.metadata.ref,ref))throw Error("resource_management_original_conflict");
+ const settled=async(name:string)=>{
+  const base=await read(stepId(name));if(!base)return undefined;
+  const completion=await read(`resource_operation_settle_${hash({parent:base.original.operation_id,intent_digest:base.original.intent_digest,command_digest:base.original.command_digest})}`);
+  if(!completion)return undefined;
+  if(!base.receipt.resource_ref||!completion.receipt.resource_ref||!sameResourceRevision(base.receipt.resource_ref,ref)||!sameResourceRevision(completion.receipt.resource_ref,ref))throw Error("resource_management_original_conflict");
+  return completion.receipt;
+ };
+ const validated=await settled("validate");if(!validated)return undefined;
+ const completed=await settled("index");if(!completed)return undefined;
+ const result=completed.result;
+ return resourceAuthorOutputSchema.parse({schema_version:1,receipt:saved.receipt,settlement:"settled",completion_receipt:completed,saved:true,applied:false,source_handles:admission.sources.map(source=>source.handle),readiness:{validation:"validation"in result?result.validation:"pending",projection:"projection"in result?result.projection:"pending",evaluation:"not_run"}});
 }
 export async function authorCreationResource(options:ResourceAuthoringOptions,raw:unknown):Promise<ResourceAuthorOutput>{
  const b=binding(options,raw),{input,execution,scope,evidence,operation,store}=b;
+ const invalid=resourceAuthorInputPreflight(input);if(invalid)throw Error(invalid.code);
  let retainedSources:readonly ResourceAuthorSource[]=[];
  const check=async()=>{
   options.signal.throwIfAborted();await execution.revalidate();options.signal.throwIfAborted();
@@ -175,7 +230,7 @@ export async function authorCreationResource(options:ResourceAuthoringOptions,ra
   }
   for(const file of input.files){const bytes=file.source_handle?source(file.source_handle).bytes:Buffer.from(file.text!);files.push({path:file.path,encoding:file.media_type.startsWith("text/")?"utf8":"base64",ref:await put(bytes,file.media_type)});}
   const markdown=parseSkillMarkdownV1(input.markdown);
-  saved=await create({schema_version:1,manifest:{...input.manifest,id:identity.id},markdown:`---\nname: ${JSON.stringify(identity.id)}\ndescription: ${JSON.stringify(markdown.description)}\n---\n${markdown.body}`,files,resource_dependencies:input.resource_dependencies,examples:input.examples});projection="not_required";
+  saved=await create({schema_version:1,manifest:{...input.manifest,id:identity.id},markdown:`---\nname: ${JSON.stringify(identity.id)}\ndescription: ${JSON.stringify(input.manifest.description)}\n---\n${markdown.body}`,files,resource_dependencies:input.resource_dependencies,examples:input.examples});projection="not_required";
   const compiled=await options.host.owners.skill.readCandidateSource(execution.access,saved.receipt.resource_ref!);await check();
   structural=compiled.status==="ok"&&compiled.value?{structural_proof:{ref:compiled.value.ref,bundle_digest:compiled.value.bundle.bundle_digest}}:{structural_diagnostic:{state:"failed",code:compiled.status==="error"?compiled.error.code:"candidate_unavailable",message:compiled.status==="error"?compiled.error.message.slice(0,512):"Saved source is no longer the current live candidate"}};
  }else{

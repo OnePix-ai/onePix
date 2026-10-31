@@ -286,17 +286,20 @@ export class WorkspaceAuthority {
         revision: owner.revision, max_operations: maxOperations===null?1000:Math.max(1, maxOperations), max_bytes: 1073741824 } };
   }
   /** Publication callbacks must not reenter the task mutation lock held by ArtifactStore. */
-  async #sourceOwner(id:TaskSessionId) {
+  async #sourceOwner(id:TaskSessionId,requireCurrentRoot=true) {
     const {original,source}=await this.#original(id),owner=await this.#owners.get(id);
     const scope=original.project_id?{kind:"project" as const,project_id:original.project_id}:{kind:"global" as const};
     if(!owner||owner.original_sha256!==original.identity_digest||owner.source_operation_id!==original.operation_id||owner.source!==source||canonicalCreationValue(owner.scope)!==canonicalCreationValue(scope))throw Error("workspace_owner_mismatch");
-    const root=await this.options.files.workspaceRoot(scope),workspace=await this.#workspaces.loadSnapshot(owner.task_id);
-    if(owner.root_identity!==root!.root_identity||owner.root_revision!==root.revision||!workspace||workspace.project_id!==original.project_id||workspace.output_policy!==scope.kind)throw Error("workspace_owner_mismatch");
+    const workspace=await this.#workspaces.loadSnapshot(owner.task_id);
+    if(!workspace||workspace.project_id!==original.project_id||workspace.output_policy!==scope.kind)throw Error("workspace_owner_mismatch");
+    if(requireCurrentRoot){const root=await this.options.files.workspaceRoot(scope);if(owner.root_identity!==root.root_identity||owner.root_revision!==root.revision)throw Error("workspace_owner_mismatch");}
     return owner;
   }
   /** Read-only directory admission: no synthetic action, receipt repair or owner creation. */
   async assetDirectoryAdmission(request:{session_id:string;read_version?:AssetVersionRefV1|undefined},signal:AbortSignal){
-    signal.throwIfAborted();const id=taskSessionIdSchema.parse(request.session_id),owner=await this.#sourceOwner(id),{original,state}=await this.#original(id),head=await this.#journal.readHead(id);
+    // Catalog metadata is independent of the original filesystem mount. A stale
+    // root cannot authorize media reads, and must not block unrelated dialogue.
+    signal.throwIfAborted();const id=taskSessionIdSchema.parse(request.session_id),owner=await this.#sourceOwner(id,false),{original,state}=await this.#original(id),head=await this.#journal.readHead(id);
     if(owner.revoked||owner.source_read_revoked)throw Error("asset_source_scope_denied");
     const activated=head?.continuation?await resolveActivatedCreationIntent({root:this.options.root,journal:this.#journal,initializations:this.#initializations,admissions:this.#admissions},id,head.continuation.continuation_id):undefined;
     const policy=(activated?.grant??original).local_tool_policy,scopes:ResourceScope[]=owner.scope.kind!=="global"||policy?.asset_access?.read_global?[owner.scope]:[];
@@ -308,13 +311,14 @@ export class WorkspaceAuthority {
       if(sameResourceScope(owner.scope,ref.scope)){const manifest=(await publications.load(publication.operation_id))?.intent.manifest,path=`onepix-output/${publication.publication_task_id}/media/${publication.publication_task_id}`;if(!manifest||![`${path}/asset-manifest.v1.json`,...manifest.entries.map(entry=>`${path}/${entry.path}`)].every(file=>workspacePathAllows(this.#pathPolicy(owner),file,"read")))throw Error("asset_source_scope_denied");}
       try {
         const source=await this.options.files.workspaceRoot(ref.scope);
-        sourceRoot={...location.binding,identity:source.root_identity,revision:source.revision};
+        if(sameResourceScope(owner.scope,ref.scope)&&(owner.root_identity!==source.root_identity||owner.root_revision!==source.revision))sourceRootUnavailable=true;
+        else sourceRoot={...location.binding,identity:source.root_identity,revision:source.revision};
       } catch (error) {
         if (!(error instanceof ProjectFileServiceError) || error.code !== "PROJECT_FILE_UNAVAILABLE") throw error;
         sourceRootUnavailable = true;
       }
     }
-    const current=await this.#sourceOwner(id),latest=await this.#journal.readHead(id),work=await this.#sessions.get(id);signal.throwIfAborted();
+    const current=await this.#sourceOwner(id,false),latest=await this.#journal.readHead(id),work=await this.#sessions.get(id);signal.throwIfAborted();
     if(hash(current)!==hash(owner)||latest?.revision!==head?.revision||work?.revision!==state.revision)throw Error("asset_authority_changed");
     return{task_session_id:id,source_scopes:scopes,authority_digest:hash({owner,execution:(activated?.grant??original).identity_digest,head_revision:head?.revision,state_revision:state.revision}),...(sourceRoot?{source_root:sourceRoot}:sourceRootUnavailable?{source_root_unavailable:true as const}:{})};
   }

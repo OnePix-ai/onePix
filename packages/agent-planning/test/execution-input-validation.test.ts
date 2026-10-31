@@ -15,3 +15,8 @@ it("bounds execution input repair fields and never echoes raw dictionary names o
  expect(error.validation).toEqual({schema_version:1,issues:[{code:"custom",path:["input","template_params","field","field"]}]});
  expect(error.message).toBe("creation_execution_input_invalid");expect(Object.isFrozen(error.validation.issues[0]!.path)).toBe(true);expect(JSON.stringify(error)).not.toContain("private-key-name");
 });
+it("identifies the owned skill manifest field without echoing rejected bundle data",()=>{
+ const parsed=z.object({manifest:z.object({schema_version:z.literal(2)})}).safeParse({manifest:{schema_version:"private value"}});if(parsed.success)throw Error("invalid fixture");
+ const validation=CreationExecutionInputFailure.fromZod(parsed.error).validation;
+ expect(validation.issues[0]?.path).toEqual(["manifest","schema_version"]);expect(JSON.stringify(validation)).not.toContain("private value");
+});

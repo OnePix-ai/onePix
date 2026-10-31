@@ -35,6 +35,13 @@ it("lists conversation, current work and verified standard output while the fina
  const events=[{sequence:1,event_id:"request",payload:{type:"user.message",text:"把本次流程保存为技能，把角色调研保存为知识"}},{sequence:2,event_id:"reply",payload:{type:"assistant.response",text:"已调研角色外观，并完成分镜和视频制作。"}}];
  const entry={dependencies:{root,workspaces:{load:async()=>({project_id:project})},artifacts:{list:async()=>f.document.artifacts.map(row=>({task_id:task,path:`${row.id}.${row.kind==="image"?"png":"mp4"}`,kind:row.kind,sha256:digest,size:bytes.length})),get:async()=>bytes},analysis:{source:f.reader.source.bind(f.reader)}},journal:{visit:async(_id:string,visit:(event:unknown)=>void)=>events.forEach(visit)},sessions:{get:async()=>f.state,store:{get:async()=>f.state}},verifyOriginalFinalArtifact:async(ref:import("@onepix/domain").ArtifactRef)=>ref.kind==="video"} as unknown as DesktopCreationEntry;
  const execution={task_session_id:session,access:{actor:"agent",task_scope:{kind:"project",project_id:project}},decision:{sequence:3},revalidate:async()=>{}} as unknown as CreationResourceExecution;
- const sources=await creationResourceAuthorSources(entry,execution,signal);expect(sources.map(source=>source.kind)).toEqual(["user","assistant","work","generated_artifact"]);expect(sources[1]!.excerpt).toContain("调研角色");expect(sources.at(-1)!.digest).toBe(digest);expect(f.read).not.toHaveBeenCalled();
- const selected=await creationResourceAuthorSources(entry,execution,signal,[sources[1]!.handle]);expect(selected).toHaveLength(1);expect(Buffer.from(selected[0]!.base64,"base64").toString()).toContain("调研角色");
+ const sources=await creationResourceAuthorSources(entry,execution,signal);expect(sources.map(source=>source.kind)).toEqual(["work","generated_artifact","assistant","user"]);expect(sources[2]!.excerpt).toContain("调研角色");expect(sources[1]!.digest).toBe(digest);expect(f.read).not.toHaveBeenCalled();
+ events.push({sequence:3,event_id:"retry",payload:{type:"user.message",text:"继续保存"}},{sequence:4,event_id:"later",payload:{type:"assistant.response",text:"继续读取来源"}});
+ const later=await creationResourceAuthorSources(entry,{...execution,decision:{sequence:5}} as CreationResourceExecution,signal);
+ expect(later.slice(0,2).map(source=>source.handle)).toEqual(sources.slice(0,2).map(source=>source.handle));expect(later[2]!.provenance).toContain("later");
+ const selected=await creationResourceAuthorSources(entry,execution,signal,[sources[2]!.handle]);expect(selected).toHaveLength(1);expect(Buffer.from(selected[0]!.base64,"base64").toString()).toContain("调研角色");
+ const unrelated=vi.fn(async()=>{throw Error("unrelated history or media must not be read");});
+ const workOnly={...entry,journal:{visit:unrelated},dependencies:{...entry.dependencies,workspaces:{load:unrelated}}} as unknown as DesktopCreationEntry;
+ expect(await creationResourceAuthorSources(workOnly,execution,signal,[sources[0]!.handle])).toMatchObject([{kind:"work",handle:sources[0]!.handle}]);
+ expect(await creationResourceAuthorSources(workOnly,execution,signal,[])).toEqual([]);expect(unrelated).not.toHaveBeenCalled();
 });

@@ -90,6 +90,22 @@ it("keeps an authorized unavailable asset root distinct from revoked access and 
  f.owner.source_read_revoked=true;
  await expect(read()).rejects.toThrow("asset_source_scope_denied");
 });
+it.each(["identity","revision","unavailable"] as const)("keeps asset metadata available after the original root becomes %s without renewing file authority",async change=>{
+ const f=await fixture(),sample=assetAdoptionFixture().publication;
+ vi.spyOn(FileAssetPublicationStore.prototype,"findPublication").mockResolvedValue(sample);
+ vi.spyOn(FileAssetPublicationStore.prototype,"loadLocation").mockResolvedValue({schema_version:1,version:sample.version,revision:0,binding:sample.root_binding});
+ vi.spyOn(FileAssetPublicationStore.prototype,"load").mockResolvedValue({intent:{manifest:{entries:[]}}} as never);
+ f.files.workspaceRoot.mockImplementation(async()=>{
+  if(change==="unavailable")throw new ProjectFileServiceError("PROJECT_FILE_UNAVAILABLE");
+  return{root_identity:change==="identity"?"f".repeat(64):f.owner.root_identity,revision:f.owner.root_revision+(change==="revision"?1:0)};
+ });
+ const authority=f.authority(),signal=new AbortController().signal;
+ expect(await authority.assetDirectoryAdmission({session_id:id},signal)).toMatchObject({source_scopes:[{kind:"global"}]});
+ expect(await authority.assetDirectoryAdmission({session_id:id,read_version:sample.version},signal)).toMatchObject({source_root_unavailable:true,source_scopes:[{kind:"global"}]});
+ await expect(authority.assetAdmission({session_id:id,action_id:"unissued",command:{schema_version:1,operation:"query",query:{schema_version:1,limit:1,cursor:null,required_views:[]}}},signal)).rejects.toThrow();
+ f.owner.original_sha256="f".repeat(64);
+ await expect(authority.assetDirectoryAdmission({session_id:id},signal)).rejects.toThrow("workspace_owner_mismatch");
+});
 // Independent current contracts and actual intent/model-pin stores; source facts are read-only
 // ports. These tests perform no workspace mutation, imported-media copy or provider dispatch.
 async function sourceFixture(operation:"adopt"|"refresh",legacy=false,beforeRefresh?:(f:Awaited<ReturnType<typeof fixture>>)=>Promise<void>){

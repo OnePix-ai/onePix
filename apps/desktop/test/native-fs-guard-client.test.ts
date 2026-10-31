@@ -190,6 +190,7 @@ class ObservableLeaseChild extends EventEmitter {
   readonly #deferClose: boolean;
   readonly #missingAcknowledgment: boolean;
   readonly #ackPaddingBytes: number;
+  readonly #nativeFailure: string | undefined;
 
   constructor(options: {
     readonly acknowledgmentClosesOutput?: boolean;
@@ -197,6 +198,7 @@ class ObservableLeaseChild extends EventEmitter {
     readonly deferClose?: boolean;
     readonly missingAcknowledgment?: boolean;
     readonly ackPaddingBytes?: number;
+    readonly nativeFailure?: string;
   } = {}) {
     super();
     this.#acknowledgmentClosesOutput = options.acknowledgmentClosesOutput ?? false;
@@ -204,6 +206,7 @@ class ObservableLeaseChild extends EventEmitter {
     this.#deferClose = options.deferClose ?? false;
     this.#missingAcknowledgment = options.missingAcknowledgment ?? false;
     this.#ackPaddingBytes = options.ackPaddingBytes ?? 0;
+    this.#nativeFailure = options.nativeFailure;
     this.stdin.setEncoding("utf8");
     this.stdin.on("data", (raw: string) => this.#receive(raw));
     queueMicrotask(() => this.emit("spawn"));
@@ -248,6 +251,12 @@ class ObservableLeaseChild extends EventEmitter {
       return;
     }
     if (frame.type === "keepalive") {
+      if (this.#nativeFailure) {
+        // A native deadline may consume the ack sequence before its terminal.
+        this.#outputSequence++;
+        this.#write({type:"failed",code:this.#nativeFailure});
+        return;
+      }
       if (this.#missingAcknowledgment) return;
       const wire = this.#wire({ type: this.#wrongAcknowledgment ? "released" : "lease-alive" }).replace("\n", " ".repeat(this.#ackPaddingBytes)+"\n");
       if (this.#acknowledgmentClosesOutput) this.stdout.end(wire);
@@ -1139,6 +1148,22 @@ describe("project mutation lease authority", () => {
       now.mockRestore();
       await lease?.release().catch(() => undefined);
     }
+  });
+
+  it.each(["TIMEOUT", "IDENTITY_CHANGED"])("retains bounded native execution loss evidence for %s without accepting its terminal", async nativeFailure => {
+    testSpawn.factory=()=>new ObservableLeaseChild({nativeFailure}) as unknown as ChildProcessWithoutNullStreams;
+    const target=await client(),lease=await target.acquireExecutionLease(`task_session_${"a".repeat(26)}`);
+    try {
+      await expect(lease.verifyActive()).rejects.toMatchObject({code:"NATIVE_FS_GUARD_FAILED"});
+      expect(lease.signal.aborted).toBe(true);
+      expect(lease.signal.reason).toMatchObject({code:"NATIVE_FS_GUARD_EXECUTION_LOST",loss:{reason:"keepalive",keepalive_phase:"ack",next_input_sequence:3,next_output_sequence:3,received_type:"failed",received_sequence:3,native_code:nativeFailure}});
+      const gap=(lease.signal.reason as NativeFsGuardClientError).loss?.heartbeat_gap_ms;
+      expect(gap).toBeGreaterThanOrEqual(0);expect(gap).toBeLessThan(10_000);
+      const evidence=(lease.signal.reason as NativeFsGuardClientError).loss!;
+      expect(evidence.keepalive_started_gap_ms).toBeGreaterThanOrEqual(0);
+      expect(evidence.occurred_at_ms).toBeGreaterThan(Date.now()-10_000);
+      expect(Object.isFrozen((lease.signal.reason as NativeFsGuardClientError).loss)).toBe(true);
+    } finally {await lease.release().catch(()=>undefined);}
   });
 
   it.each([

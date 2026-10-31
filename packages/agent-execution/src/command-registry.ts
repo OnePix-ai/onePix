@@ -139,7 +139,7 @@ export class AgentCommandRegistry {
     return commands.map(command=>{
       const key=commandKey(command),deferred=progressive&&!inline.has(key);
       return deepFreeze({tool:{id:command.id,version:command.version},description:command.description,side_effect:command.sideEffect,
-        ...(deferred?{schema_state:"deferred" as const}:{}),input_schema:deferred?{type:"object",description:"Input schema deferred. Request creation.tools.describe for this exact tool before forming inputs. For pipeline.execute select one pipeline_kind."}:schemas.get(key)!.schema});
+        ...(deferred?{schema_state:"deferred" as const}:{}),input_schema:deferred?{type:"object",description:"Input schema deferred. Request creation.tools.describe for this exact tool before forming inputs. For pipeline.execute select one pipeline_kind; for resources.author select one resource_kind."}:schemas.get(key)!.schema});
     });
   }
 

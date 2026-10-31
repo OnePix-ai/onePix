@@ -2108,7 +2108,10 @@ it.each(["preflight","adapter"] as const)("distinguishes native lease loss befor
  const {NativeFsGuardClientError}=await import("../../../../packages/node-engine/src/internal/native-fs-guard/client.js");
  const {CreationModelNotDispatchedError}=await import("@onepix/application");
  const f=await localFixture();try{
-  const native=new AbortController(),loss=new NativeFsGuardClientError("NATIVE_FS_GUARD_EXECUTION_LOST");
+  const evidence={reason:"keepalive" as const,heartbeat_gap_ms:2010,next_input_sequence:7,next_output_sequence:7,received_type:"failed" as const,received_sequence:7,native_code:"TIMEOUT" as const};
+  const native=new AbortController(),loss=new NativeFsGuardClientError("NATIVE_FS_GUARD_EXECUTION_LOST",evidence);
+  const records:unknown[]=[];
+  f.entry.controller.dependencies.runners=new factory.DesktopCreationRunnerFactory({entry:f.entry,runtime:f.model.runtime,skills:{resolve:()=>f.state.skill},recordFailure:record=>records.push(record),catalogChanges:async(scope,after)=>unwrapResource(await new FileResourceCatalog({root:f.root,describe:describeResource}).changes({actor:"agent",task_scope:scope,allow_global:true},{scope,after_revision:after,limit:64})),verifyArtifact:async()=>{throw Error("unexpected preview");},commands:async()=>[]});
   projectionVi.spyOn(f.entry,"recoveryAdmission").mockReturnValue({signal:native.signal,verify:async()=>{}});
   if(phase==="preflight")projectionVi.spyOn(f.entry,"reserveModelCall").mockImplementation(async()=>{native.abort(loss);throw loss;});
   else f.state.decide=async()=>{native.abort(loss);throw Error("transport_result_unknown");};
@@ -2116,6 +2119,7 @@ it.each(["preflight","adapter"] as const)("distinguishes native lease loss befor
   expect(result).toMatchObject(phase==="preflight"?{status:"blocked",reason:"model_not_dispatched"}:{status:"unknown",reason:"model_reply_unknown"});
   if(phase==="preflight")expect(result.cause).toBeInstanceOf(CreationModelNotDispatchedError);
   else expect(result.cause).toBeUndefined();
+  expect(records).toMatchObject([{stage:"model",native_lease:evidence}]);
   expect(f.turns).toHaveLength(phase==="preflight"?0:1);
   const events:import("@onepix/agent-contracts").CreationJournalEventV2[]=[];await f.entry.journal.visit(f.id,event=>{events.push(event);});
   expect(events.some(event=>event.payload.type==="model.unknown")).toBe(phase==="adapter");

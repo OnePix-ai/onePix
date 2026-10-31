@@ -171,6 +171,7 @@ export const creationInitializationSchema = bounded(z.object({
 }).strict().refine(value => value.scope === "project" === (value.project_id !== undefined), "scope_mismatch"));
 export const creationIntentGrantSchema = bounded(z.object({
   ...initializationFields,
+  retained_resource_readiness:z.object({owner:z.object({kind:z.enum(["initialization","intent"]),operation_id:id,identity_digest:digest}).strict(),operation_id:id,document_revision:revision}).strict().optional(),
   creation_authorization: creationAuthorizationSchema,
   schema_version:z.literal(2), identity_digest:digest, request_digest:digest,
   created_at:z.iso.datetime(),
