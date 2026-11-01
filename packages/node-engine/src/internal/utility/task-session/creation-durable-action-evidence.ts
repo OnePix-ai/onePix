@@ -1,3 +1,4 @@
+import type {AdoptedImageReference,AdoptedImageSource} from "../assets/adopted-image-sources.js";
 import {createHash} from "node:crypto";
 import {z} from "zod";
 import {assetAdoptionReceiptSchema,assetPublicationSchema,artifactRefSchema,resourceRefSchema,type AssetAdoptionReceiptV1,type ResourceRef} from "@onepix/domain";
@@ -7,7 +8,7 @@ import {FileAssetAdoptionStore,FileAssetPublicationStore,FileCreationResearchSto
 import {resolveCreationResearchArtifact} from "./creation-research-artifacts.js";
 import {projectResearchEvidence} from "./creation-research-observation.js";
 export interface CreationDurableActionEvidence {items:CreationTurnV2["observations"];truncated:boolean;}
-export interface CreationDurableActionEvidenceOptions {root:string;state:CreationStateV2;events:readonly CreationJournalEventV2[];sessions:CreationSessionStore;artifacts:Pick<ArtifactStore,"get">&Partial<Pick<ArtifactStore,"list">>;verifyResource?(ref:ResourceRef):Promise<void>;}
+export interface CreationDurableActionEvidenceOptions {root:string;state:CreationStateV2;events:readonly CreationJournalEventV2[];sessions:CreationSessionStore;artifacts:Pick<ArtifactStore,"get">&Partial<Pick<ArtifactStore,"list">>;verifyResource?(ref:ResourceRef):Promise<void>;verifyAdoptedImage?(ref:ReturnType<typeof artifactRefSchema.parse>):Promise<AdoptedImageSource|undefined>;}
 const hash=(value:unknown)=>createHash("sha256").update(canonicalCreationValue(value)).digest("hex");
 const FACT_LIMIT=32,BYTE_LIMIT=16*1024-512;
 /** Whole verified facts only. Space is reserved for the runner's explicit truncation notice. */
@@ -24,7 +25,7 @@ export function boundCreationDurableObservations(items:CreationTurnV2["observati
 const importLocator=z.object({id:z.string().regex(/^import_[a-f0-9]{26}$/u),task_id:z.string(),resource:resourceRefSchema,source:z.object({kind:z.enum(["download","screenshot"]),rights:z.literal("unknown"),source_url:z.string().max(8192),content_digest:z.string().regex(/^[a-f0-9]{64}$/u)}).passthrough(),media:z.object({artifact:artifactRefSchema}).passthrough().optional()}).passthrough();
 const publicationOutput=z.object({publication:assetPublicationSchema}).passthrough();
 type Original={event:CreationJournalEventV2;action:CreationJournalEventV2;tool:CreationTurnV2["observations"][number]["tool"];input:unknown};
-type Candidate=Original&({kind:"import";locator:z.infer<typeof importLocator>}|{kind:"publication";publication:z.infer<typeof assetPublicationSchema>}|{kind:"adoption";receipt:AssetAdoptionReceiptV1;asset_package?:ResourceRef});
+type Candidate=Original&({kind:"import";locator:z.infer<typeof importLocator>}|{kind:"publication";publication:z.infer<typeof assetPublicationSchema>}|{kind:"adoption";receipt:AssetAdoptionReceiptV1;asset_package?:ResourceRef;adopted_images?:AdoptedImageReference[]});
 /** Reconstruct bounded successful work evidence. No network, command recovery, writes or cached authority. */
 export async function creationDurableActionEvidence(options:CreationDurableActionEvidenceOptions):Promise<CreationDurableActionEvidence>{
  const {root,state,events}=options,task=state.session.task_session_id,byId=new Map(events.map(event=>[event.event_id,event])),unique=new Map<string,Candidate>();
@@ -37,10 +38,11 @@ export async function creationDurableActionEvidence(options:CreationDurableActio
   const command=decision.payload.decision;
   if(command.tool.id==="assets.adopt"){
    if(!observed.output||typeof observed.output!=="object"||Array.isArray(observed.output))continue;
-   const {asset_package,...raw}=observed.output,parsed=assetAdoptionReceiptSchema.safeParse(raw);if(!parsed.success)continue;
+   const {asset_package,adopted_images,...raw}=observed.output,parsed=assetAdoptionReceiptSchema.safeParse(raw);if(!parsed.success)continue;
    const receipt=parsed.data,key=`adoption:${hash({version:receipt.version,work:receipt.target_work.id,scope:receipt.target_scope})}`;
    const pkg=asset_package===undefined?undefined:resourceRefSchema.safeParse(asset_package);if(pkg&&!pkg.success)continue;
-   if(!unique.has(key))unique.set(key,{event,action,tool:command.tool,input:command.input,kind:"adoption",receipt,...(pkg?.success?{asset_package:pkg.data}:{})});
+   const images=adopted_images===undefined?undefined:z.array(z.object({entry_id:z.string().min(1).max(128),artifact:artifactRefSchema}).strict()).max(128).safeParse(adopted_images);if(images&&!images.success)continue;
+   if(!unique.has(key))unique.set(key,{event,action,tool:command.tool,input:command.input,kind:"adoption",receipt,...(images?.success?{adopted_images:images.data}:{}),...(pkg?.success?{asset_package:pkg.data}:{})});
   }else if(command.tool.id==="browser.download"||command.tool.id==="browser.screenshot"){
    const output=z.object({imported:importLocator}).passthrough().safeParse(observed.output);if(!output.success)continue;
    const locator=output.data.imported,key=`import:${hash({content_digest:locator.source.content_digest,source_url:locator.source.source_url,source_kind:locator.source.kind,rights:locator.source.rights,work_id:state.document.id,scope:state.session.scope,project_id:state.session.project_id??null,...(locator.source.source_url==="[redacted]"?{locator:locator.id}:{})})}`;
@@ -75,7 +77,8 @@ export async function creationDurableActionEvidence(options:CreationDurableActio
      }else{if(!options.verifyResource)throw Error("durable_adoption_bytes_unavailable");await options.verifyResource(entry.target);}
     }
     if(candidate.asset_package){if(!saved.hydration||hash(candidate.asset_package)!==hash(saved.hydration.package)||!options.verifyResource)throw Error("durable_adoption_package_mismatch");await options.verifyResource(candidate.asset_package);}
-    output={kind:"asset_adoption",status:"adopted",version:receipt.version,adoption_id:receipt.id,entries:receipt.entries.map(({entry_id,target})=>({entry_id,target})),...(candidate.asset_package?{asset_package:candidate.asset_package}:{}),receipt_digest:hash(receipt)};
+    for(const image of candidate.adopted_images??[]){const source=await options.verifyAdoptedImage?.(image.artifact);if(!source||source.adoption_id!==receipt.id||source.entry_id!==image.entry_id||source.receipt_digest!==hash(receipt))throw Error("durable_adoption_image_mismatch");}
+    output={kind:"asset_adoption",status:"adopted",version:receipt.version,adoption_id:receipt.id,entries:receipt.entries.map(({entry_id,target})=>({entry_id,target})),...(candidate.asset_package?{asset_package:candidate.asset_package}:{}),...(candidate.adopted_images?{adopted_images:candidate.adopted_images}:{}),receipt_digest:hash(receipt)};
    }else if(candidate.kind==="import"){
     const saved=await research.getImport(candidate.locator.task_id,candidate.locator.id);if(!saved||saved.task_session_id!==task||saved.task_id!==owner.task_id||saved.work_id!==state.document.id||saved.scope!==state.session.scope||saved.project_id!==state.session.project_id||saved.operation_id!==hash({task,action:candidate.action.event_id,operation:action.operation_id})||candidate.tool.id!==`browser.${saved.source.kind}`)throw Error("durable_import_owner_mismatch");
     const projected=projectResearchEvidence(JSON.parse(JSON.stringify(saved))),original=z.object({imported:z.unknown()}).passthrough().parse(observed.output);

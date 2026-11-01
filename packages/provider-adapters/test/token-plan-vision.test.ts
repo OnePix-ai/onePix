@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { withJsonObjectEvidence } from "./fixtures/capability-evidence.js";
 
 import {
   safeProviderProfileV4Schema,
@@ -30,12 +31,12 @@ const created = createProfileFromTemplate({
   profile_id: PROFILE_ID,
   template_id: "aliyun-token-plan-personal",
 });
-const PROFILE = safeProviderProfileV4Schema.parse({
+const PROFILE = withJsonObjectEvidence(safeProviderProfileV4Schema.parse({
   ...created,
   credential_ref: "credential_01j90000000000000000000000",
   enabled: true,
   models: listTokenPlanReviewedModelDescriptors(),
-});
+}));
 const MODEL = PROFILE.models.find(({ model_id }) => model_id === "qwen3.8-max")!;
 
 class Clock implements ProviderSemaphoreClock {
@@ -180,6 +181,59 @@ function jsonResponse(status: number, value: unknown): ProviderHttpResponse {
 }
 
 describe("Token Plan Vision adapter", () => {
+  it.each([
+    '```json\n{"scene":"blue"}\n```',
+    '\uFEFF```json\n{"scene":"blue"}\n```',
+    '\uFEFF{"scene":"blue"}',
+  ])("decodes completed assistant JSON presentation %j", async (content) => {
+    const { adapter, media } = adapterFor();
+    media.response = jsonResponse(200, {
+      choices: [{ finish_reason: "stop", index: 0, message: { content, role: "assistant" } }],
+    });
+    await expect(adapter.analyze(visionRequest({ response_format: "json" }), new AbortController().signal))
+      .resolves.toMatchObject({ response: { scene: "blue" }, response_format: "json" });
+  });
+
+  it.each([
+    ["prose", 'Here is JSON:\n```json\n{"scene":"blue"}\n```'],
+    ["multiple fences", '```json\n{}\n```\n```json\n{}\n```'],
+    ["incomplete fence", '```json\n{"scene":"blue"}'],
+    ["duplicate keys", '```json\n{"scene":"blue","scene":"red"}\n```'],
+    ["nested prototype key", '```json\n{"scene":[{"prototype":{}}]}\n```'],
+  ])("rejects %s in assistant JSON content", async (_name, content) => {
+    const { adapter, media } = adapterFor();
+    media.response = jsonResponse(200, {
+      choices: [{ finish_reason: "stop", index: 0, message: { content, role: "assistant" } }],
+    });
+    await expect(adapter.analyze(visionRequest({ response_format: "json" }), new AbortController().signal))
+      .rejects.toMatchObject({ failure: { code: "OUTPUT_INVALID", retryable: false } });
+  });
+
+  it.each([
+    ["length", {}],
+    ["content_filter", {}],
+    ["stop", { refusal: "Cannot comply" }],
+    ["stop", { tool_calls: [{ id: "call", type: "function", function: { name: "run", arguments: "{}" } }] }],
+    ["stop", { audio: { data: "unsupported" } }],
+  ])("rejects hostile termination %s before accepting fenced JSON", async (finish_reason, extra) => {
+    const { adapter, media } = adapterFor();
+    media.response = jsonResponse(200, {
+      choices: [{ finish_reason, index: 0, message: { ...extra, content: '```json\n{"scene":"blue"}\n```', role: "assistant" } }],
+    });
+    await expect(adapter.analyze(visionRequest({ response_format: "json" }), new AbortController().signal))
+      .rejects.toMatchObject({ failure: { code: "OUTPUT_INVALID", retryable: false } });
+  });
+
+  it("preserves fenced content in text mode", async () => {
+    const { adapter, media } = adapterFor();
+    const content = '\uFEFF```json\n{"scene":"blue"}\n```';
+    media.response = jsonResponse(200, {
+      choices: [{ finish_reason: "stop", index: 0, message: { content, role: "assistant" } }],
+    });
+    await expect(adapter.analyze(visionRequest(), new AbortController().signal))
+      .resolves.toMatchObject({ response: content, response_format: "text" });
+  });
+
   it("maps task-owned image and video resources to exact OpenAI content items", async () => {
     const { adapter, media } = adapterFor();
     const request = visionRequest();

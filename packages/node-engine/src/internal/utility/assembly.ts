@@ -1,3 +1,4 @@
+import {resolveCreationAdoptedImage} from "./assets/adopted-image-sources.js";
 import {NativeMaterialLifecycle} from "./assets/material-lifecycle.js";
 import {NativeMaterialFileCleanup} from "./assets/material-file-cleanup.js";
 import {NativeWorkspaceClient} from "../native-fs-guard/workspace-client.js";
@@ -1006,6 +1007,7 @@ const producerCheckpointStore = new DesktopProducerCheckpointStore({
   checkpoints: checkpointStore,
   captures: producerCheckpointCaptures,
   authority: new DesktopCreationCompositionAuthority({
+    assetSource:(sessionId,ref,signal)=>resolveCreationAdoptedImage({root:agentRoot,resources:taskResourceStore,artifacts:artifactStore},sessionId,ref,signal),
     workspaceSource: (sessionId,ref) => resolveCreationWorkspaceArtifact({root:agentRoot,tasksRoot,sessions:new FileCreationSessionStore(agentRoot),artifacts:artifactStore},sessionId,ref),
     researchSource: (sessionId,ref) => resolveCreationResearchArtifact({root:agentRoot,sessions:new FileCreationSessionStore(agentRoot),artifacts:artifactStore},sessionId,ref),
     admissions: new FileCreationAdmissionStore(agentRoot), journal: new FileCreationJournalStore(agentRoot), sessions: new FileCreationSessionStore(agentRoot),
@@ -1534,12 +1536,14 @@ creationEntry.controller.dependencies.runners = new DesktopCreationRunnerFactory
   verifyArtifact: createCreationArtifactVerifier({entry:creationEntry,workspaces:taskWorkspaceStore,artifacts:artifactStore,manifest:artifactManifest,
     workspace:(id,ref)=>resolveCreationWorkspaceArtifact({root:agentRoot,tasksRoot,sessions:creationEntry.sessions.store,artifacts:artifactStore},id,ref),
     research:(id,ref)=>resolveCreationResearchArtifact({root:agentRoot,sessions:creationEntry.sessions.store,artifacts:artifactStore},id,ref),
+    retainedAsset:async(id,ref,revision,signal)=>!!await resolveCreationAdoptedImage({root:agentRoot,resources:taskResourceStore,artifacts:artifactStore},id,ref,signal,revision),
     retainedStoryboard:(id,ref,signal)=>creationCompositionHost.fullPipeline.verifyRetainedStoryboardArtifact(id,ref,signal),
   }),
 });
 const verifyCreationPreviewArtifact=createCreationArtifactVerifier({entry:creationEntry,workspaces:taskWorkspaceStore,artifacts:artifactStore,manifest:artifactManifest,
   workspace:(id,ref)=>resolveCreationWorkspaceArtifact({root:agentRoot,tasksRoot,sessions:creationEntry.sessions.store,artifacts:artifactStore},id,ref),
   research:(id,ref)=>resolveCreationResearchArtifact({root:agentRoot,sessions:creationEntry.sessions.store,artifacts:artifactStore},id,ref),
+  retainedAsset:async(id,ref,revision,signal)=>!!await resolveCreationAdoptedImage({root:agentRoot,resources:taskResourceStore,artifacts:artifactStore},id,ref,signal,revision),
   retainedStoryboard:(id,ref,signal)=>creationCompositionHost.fullPipeline.verifyRetainedStoryboardArtifact(id,ref,signal),
 });
 const taskSessionService = new CreationTaskSessionService({

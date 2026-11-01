@@ -666,7 +666,9 @@ export class CreationRunner {
         // A new human question may receive one ordinary response in the maintenance lane;
         // it never resets the failed work's automatic recovery counter or task allowance.
         const explicitQuestion=conversationId&&c.conversation&&!c.conversation.response&&c.conversation.binding.message_sequence>recovery.failure_sequence;
-        if(recovery.blocked&&!explicitQuestion){
+        const finishQueuedFormatCorrection=recovery.reason==="recovery_exhausted"&&recovery.format_correction_available&&feedbackPending&&outputRepair&&
+          outputRepair.message_event_id===latestUser?.event_id&&outputRepair.trusted_sequence===trustedSequence&&outputRepair.context_digest===await digest(outputContext(state));
+        if(recovery.blocked&&!explicitQuestion&&!finishQueuedFormatCorrection){
           const reason=recovery.reason!;
           await append(id,conversationId?{type:"conversation.finish",...run,conversation_id:conversationId,reason}:{type:"continuation.yield",...run,reason});
           return{status:"blocked",reason};
@@ -795,7 +797,7 @@ export class CreationRunner {
         const request = await this.#d.journal.append(creationJournalEventSchema.parse({ schema_version: 2, task_session_id: id,
           event_id: crypto.randomUUID(), sequence: head!.event_count, timestamp: this.#d.clock.now().toISOString(),
           document_revision: state.document.revision, stage: state.session.current_stage,
-          payload: { type: "model.request", ...run, ...(conversationId?{conversation_id:conversationId}:{}), ...(this.#d.context.measure?{context_measurement:this.#d.context.measure(turn,applied)}:{}), resource_catalog: turn.resource_catalog, resource_context_issues: turn.resource_context_issues, applied_resources: applied.map(creationAppliedResourceProof) } }), head!.revision);
+          payload: { type: "model.request", ...run, ...(conversationId?{conversation_id:conversationId}:{}), ...(turn.output_feedback?{output_repair_for:turn.output_feedback.failed_request_event_id}:{}),...(this.#d.context.measure?{context_measurement:this.#d.context.measure(turn,applied)}:{}), resource_catalog: turn.resource_catalog, resource_context_issues: turn.resource_context_issues, applied_resources: applied.map(creationAppliedResourceProof) } }), head!.revision);
         if (!request.appended) return { status: "unknown", reason: "model_reply_unknown" };
         const reservedState = await this.state(id); const reservedHead = await this.#d.journal.readHead(id);
         if (reservedState.revision !== state.revision || reservedHead?.revision !== request.head.revision) {

@@ -1,3 +1,4 @@
+import {resolveCreationAdoptedImage} from "../assets/adopted-image-sources.js";
 import {DesktopCreationRepairScope} from "./quality-repair-scope.js";
 import {DesktopCreationQuality} from "./creation-quality.js";
 import {FileCreationQualityStore} from "@onepix/persistence";
@@ -96,6 +97,7 @@ export function createDesktopCompositionHost(options: DesktopCompositionHostOpti
   const store = new FileCreationCompositionStore(options.root);
   const preparation = new DesktopCompositionPreparation(new FileCompositionPreparationStore(options.root));
   const sourceAuthority = new DesktopCreationCompositionAuthority({
+    assetSource:(sessionId,ref,signal)=>resolveCreationAdoptedImage(options,sessionId,ref,signal),
     workspaceSource: (sessionId,ref) => resolveCreationWorkspaceArtifact(options,sessionId,ref),
     researchSource: (sessionId,ref) => resolveCreationResearchArtifact(options,sessionId,ref),
     admissions: options.admissions, sessions: options.sessions, tasks: options.tasks, journal: new FileCreationJournalStore(options.root),

@@ -132,7 +132,7 @@ export function parseLlmChatResponse(
       diagnostics: [],
       ...(authority.request.reasoning === undefined ? {} : { reasoning_effective: textReasoningEffective(authority.model, authority.request) }),
       response: authority.request.response_format === "json"
-        ? strictJsonValueSchema.parse(parseModelJsonContent(
+        ? strictJsonValueSchema.parse(parseAssistantJsonText(
           choice.message.content,
         ))
         : choice.message.content,
@@ -147,11 +147,27 @@ export function parseLlmChatResponse(
   }
 }
 
-function parseModelJsonContent(content: string): unknown {
-  const fenced = /^```json[ \t]*\r?\n([\s\S]*?)\r?\n```$/iu.exec(content);
-  return parseBoundedProviderJson(
-    new TextEncoder().encode(fenced?.[1] ?? content),
-  );
+/** Normalize completed assistant JSON text only; HTTP envelopes stay strict JSON. */
+export function parseAssistantJsonText(content: string): unknown {
+  const encoder = new TextEncoder();
+  if (encoder.encode(content).byteLength > MAX_PROVIDER_JSON_BYTES) {
+    throw new TypeError("Provider JSON was invalid");
+  }
+  const text = content.startsWith("\uFEFF") ? content.slice(1) : content;
+  const fenced = /^[ \t\r\n]*```json[ \t]*\r?\n([\s\S]*?)\r?\n```[ \t\r\n]*$/iu.exec(text);
+  const value = parseBoundedProviderJson(encoder.encode(fenced?.[1] ?? text));
+  const pending: unknown[] = [value];
+  while (pending.length) {
+    const current = pending.pop();
+    if (current === null || typeof current !== "object") continue;
+    for (const [key, child] of Object.entries(current)) {
+      if (["__proto__", "constructor", "prototype"].includes(key)) {
+        throw new TypeError("Provider JSON was invalid");
+      }
+      pending.push(child);
+    }
+  }
+  return value;
 }
 
 export function parseBoundedProviderJson(body: Uint8Array): unknown {

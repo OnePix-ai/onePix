@@ -1,3 +1,4 @@
+import type {AdoptedImageSource} from "../assets/adopted-image-sources.js";
 import {resolveActivatedCreationIntent} from "../../creation-intent-authority.js";
 import {shortDramaSourceInventoryItemSchema} from "@onepix/pipelines/composition-sources";
 import { requireVideoCreationDocument } from "@onepix/domain";
@@ -29,6 +30,7 @@ export function assertInventoryArtifactIdentity(entries: readonly { artifact: Ar
   }
 }
 export interface DesktopCreationCompositionAuthorityOptions {
+  readonly assetSource?:(sessionId:string,ref:ArtifactRef,signal:AbortSignal)=>Promise<AdoptedImageSource|undefined>;
   readonly workspaceSource?: (sessionId: string, ref: ArtifactRef) => Promise<CreationSourceAdoption | undefined>;
   readonly researchSource?: (sessionId: string, ref: ArtifactRef) => Promise<CreationResearchImportV1 | undefined>;
   readonly admissions: CreationAdmissionStore;
@@ -153,6 +155,12 @@ export class DesktopCreationCompositionAuthority implements CreationCompositionA
     if(!parent.document.artifacts.some(item=>item.kind!=="text"&&same(item.content,ref)&&item.digest===ref.digest))return fail("composition_source_not_adopted");
     return receipt.record;
   }
+  private async assetSource(parent:CreationAdmissionV2,ref:ArtifactRef,proof:NonNullable<CreationCompositionAdmission["sources"][number]["asset_adoption"]>,signal:AbortSignal){
+    const source=await this.options.assetSource?.(parent.task_session_id,ref,signal);
+    if(!source||source.adoption_id!==proof.id||source.entry_id!==proof.entry_id||source.receipt_digest!==proof.receipt_digest||source.work_id!==parent.document.id||!same(source.scope,scopeOf(parent))||!same(source.artifact,ref))return fail("composition_asset_source_mismatch");
+    if(!parent.document.artifacts.some(item=>item.kind!=="text"&&same(item.content,ref)&&item.digest===ref.digest))return fail("composition_source_not_adopted");
+    return source.record;
+  }
   /** Resolve an original proof without dispatch, copy or generation. The caller still authenticates target selection. */
   async originalSourceSelection(operationId:string,ref:CreationArtifactSourceSelection["original"],target:CreationArtifactSourceSelection["target"],signal:AbortSignal):Promise<CreationArtifactSourceSelection>{
     const {parent}=await this.resolveProducerOwner(operationId,signal);
@@ -161,8 +169,10 @@ export class DesktopCreationCompositionAuthority implements CreationCompositionA
     let origin:CompositionRequest["origins"][number];
     const adopted=await this.options.workspaceSource?.(parent.task_session_id,artifact.content);
     const imported=await this.options.researchSource?.(parent.task_session_id,artifact.content);
-    if(adopted&&imported)return fail("composition_original_source_ambiguous");
-    if(adopted)origin={artifact:ref,workspace_adoption:{id:adopted.id,receipt_digest:compositionDigest(adopted)}};
+    const asset=await this.options.assetSource?.(parent.task_session_id,artifact.content,signal);
+    if([adopted,imported,asset].filter(Boolean).length>1)return fail("composition_original_source_ambiguous");
+    if(asset)origin={artifact:ref,asset_adoption:{id:asset.adoption_id,entry_id:asset.entry_id,receipt_digest:asset.receipt_digest}};
+    else if(adopted)origin={artifact:ref,workspace_adoption:{id:adopted.id,receipt_digest:compositionDigest(adopted)}};
     else {
       if(imported)origin={artifact:ref,research_import:{id:imported.id,task_id:imported.task_id,receipt_digest:compositionDigest(imported)}};
       else {
@@ -191,7 +201,8 @@ export class DesktopCreationCompositionAuthority implements CreationCompositionA
     if (!same(origin.artifact, { id: artifact.id, revision: artifact.revision }) || artifact.kind !== artifact.content.kind || artifact.digest !== artifact.content.digest) return fail("composition_source_selection_mismatch");
     let record: ArtifactRecord;
     let provenance: CreationCompositionAdmission["provenance"][number] | undefined;
-    if ("workspace_adoption" in origin) record = await this.workspaceSource(parent, artifact.content, origin.workspace_adoption);
+    if("asset_adoption"in origin) record=await this.assetSource(parent,artifact.content,origin.asset_adoption,signal);
+    else if ("workspace_adoption" in origin) record = await this.workspaceSource(parent, artifact.content, origin.workspace_adoption);
     else if ("research_import" in origin) record = await this.researchSource(parent, artifact.content, origin.research_import);
     else {
       const { parent: producer, run: producerRun } = await this.resolveProducerOwner(origin.producer_operation_id, signal, true);
@@ -242,7 +253,7 @@ export class DesktopCreationCompositionAuthority implements CreationCompositionA
       const token = compositionDigest([request.id, compositionDigest(request), artifact.id, artifact.revision]).slice(0, 26);
       const extension = extname(record.path).toLowerCase();
       sources.push({ original: { id: artifact.id, revision: artifact.revision, digest: artifact.digest }, source: artifact.content, record,
-        ...("workspace_adoption" in origin ? { workspace_adoption: origin.workspace_adoption } : "research_import" in origin ? { research_import: origin.research_import } : { producer_operation_id: origin.producer_operation_id }),
+        ...("asset_adoption"in origin?{asset_adoption:origin.asset_adoption}:"workspace_adoption" in origin ? { workspace_adoption: origin.workspace_adoption } : "research_import" in origin ? { research_import: origin.research_import } : { producer_operation_id: origin.producer_operation_id }),
         intended: { schema_version: 1, id: `art_${token}`, task_id: parent.task_id, kind: artifact.kind, digest: artifact.digest, path: `composition/${token}${/^\.[a-z0-9]{1,8}$/u.test(extension) ? extension : ".bin"}` } });
     }
     const candidateCheckpoint = request.work.kind === "generated_candidate" ? request.work.checkpoint_digest : undefined;
@@ -256,6 +267,12 @@ export class DesktopCreationCompositionAuthority implements CreationCompositionA
     if (compositionDigest(parent) !== admission.parent.admission_digest || parent.task_id !== admission.task_id || parent.task_session_id !== admission.task_session_id || !same(scopeOf(parent), admission.scope) || parent.identity_digest !== admission.parent.identity_digest || parent.input_digest !== admission.parent.input_digest || parent.document.revision !== admission.parent.document_revision || run.created_at !== admission.parent.run_created_at || run.pipeline_id !== admission.parent.pipeline_id || run.pipeline_version !== admission.parent.pipeline_version || compositionDigest(admission.document) !== admission.document_digest) return fail("composition_admission_mismatch");
     if (admission.request.work.kind === "existing" ? !same(admission.document, parent.document) : admission.document.revision !== parent.document.revision + 1 || admission.document.id !== parent.document.id || !same(admission.document, admission.request.work.document)) return fail("composition_work_snapshot_mismatch");
     for (const pin of admission.sources) {
+      if(pin.asset_adoption){
+        const origin=admission.request.origins.find(origin=>same(origin.artifact,{id:pin.original.id,revision:pin.original.revision}));
+        if(!origin||!("asset_adoption"in origin)||!same(origin.asset_adoption,pin.asset_adoption))return fail("composition_asset_source_mismatch");
+        const record=await this.assetSource(parent,pin.source,pin.asset_adoption,signal);if(!same(record,pin.record))return fail("composition_asset_source_mismatch");
+        await verifiedCompositionBytes(this.options.artifacts,pin.source,pin.record,signal);continue;
+      }
       if(pin.workspace_adoption){
         const origin=admission.request.origins.find(origin=>same(origin.artifact,{id:pin.original.id,revision:pin.original.revision}));
         if(!origin||!("workspace_adoption" in origin)||!same(origin.workspace_adoption,pin.workspace_adoption))return fail("composition_workspace_source_mismatch");

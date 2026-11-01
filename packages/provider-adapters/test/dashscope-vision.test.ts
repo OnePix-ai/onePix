@@ -309,12 +309,49 @@ describe("DashScope Vision", () => {
     });
   });
 
-  it("parses strict JSON response text and omits absent usage", async () => {
+  it.each([
+    '{"scene":{"quiet":true}}',
+    '```json\n{"scene":{"quiet":true}}\n```',
+    '\uFEFF```json\n{"scene":{"quiet":true}}\n```',
+    '\uFEFF{"scene":{"quiet":true}}',
+  ])("parses completed assistant JSON presentation %j and omits absent usage", async (text) => {
     const { adapter } = adapterFor(new ScriptedMediaHttp(reply({
-      output: { choices: [{ message: { content: [{ text: '{"scene":{"quiet":true}}' }], role: "assistant" } }] },
+      output: { choices: [{ message: { content: [{ text }], role: "assistant" } }] },
     })));
     await expect(adapter.analyze({ ...REQUEST, response_format: "json" }, new AbortController().signal))
       .resolves.toEqual({ adapter: ADAPTER, diagnostics: [], response: { scene: { quiet: true } }, response_format: "json" });
+  });
+
+  it.each([
+    ["length", {}],
+    ["content_filter", {}],
+    ["tool_calls", {}],
+    ["stop", { refusal: "Cannot comply" }],
+    ["stop", { tool_calls: [{ id: "call", type: "function" }] }],
+    ["stop", { audio: { data: "unsupported" } }],
+  ])("rejects hostile termination %s even when JSON content is complete", async (finish_reason, extra) => {
+    const { adapter } = adapterFor(new ScriptedMediaHttp(reply({
+      output: { choices: [{ finish_reason, message: { ...extra, content: [{ text: '{"scene":"blue"}' }], role: "assistant" } }] },
+    })));
+    await expectFailure(adapter.analyze({ ...REQUEST, response_format: "json" }, new AbortController().signal), "OUTPUT_INVALID", false);
+  });
+
+  it.each([
+    ["prose", 'Here is JSON:\n```json\n{}\n```'],
+    ["multiple fences", '```json\n{}\n```\n```json\n{}\n```'],
+    ["incomplete fence", '```json\n{"scene":"blue"}'],
+    ["duplicate keys", '```json\n{"scene":"blue","scene":"red"}\n```'],
+    ["nested prototype key", '{"scene":[{"__proto__":{}}]}'],
+  ])("rejects %s in assistant JSON content", async (_name, text) => {
+    const { adapter } = adapterFor(new ScriptedMediaHttp(completion(text)));
+    await expectFailure(adapter.analyze({ ...REQUEST, response_format: "json" }, new AbortController().signal), "OUTPUT_INVALID", false);
+  });
+
+  it("keeps a BOM and JSON fence verbatim in text mode", async () => {
+    const text = '\uFEFF```json\n{"scene":"blue"}\n```';
+    const { adapter } = adapterFor(new ScriptedMediaHttp(completion(text)));
+    await expect(adapter.analyze(REQUEST, new AbortController().signal))
+      .resolves.toMatchObject({ response: text, response_format: "text" });
   });
 
   it("accepts documented request and choice metadata without exposing it", async () => {

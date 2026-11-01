@@ -21,14 +21,18 @@ function authoredResource(output:unknown):boolean{
 export class CreationRecoveryTracker {
  readonly #successes=new CreationSuccessRepetition();
  #chain:Chain|undefined;
+ #formatCorrection:{stage:string;revision:number;failed_request:string}|undefined;
  readonly #decisions=new Map<string,string>();
  readonly #actions=new Map<string,string>();
  accept(event:CreationJournalEventV2):void{
   this.#successes.accept(event);
   const p=event.payload;
-  if(p.type==="user.message"){if(this.#chain?.tool==="model")this.#chain=undefined;else if(this.#chain&&!this.#chain.retryable)this.#chain.manual=true;return;}
+  if(p.type==="user.message"){this.#formatCorrection=undefined;if(this.#chain?.tool==="model")this.#chain=undefined;else if(this.#chain&&!this.#chain.retryable)this.#chain.manual=true;return;}
+  if(p.type==="control.notice")this.#formatCorrection=undefined;
   if(p.type==="model.request"){
-   if(this.#chain&&this.#chain.stage===event.stage&&this.#chain.revision===event.document_revision)this.#chain.attempts++;
+   const correction=this.#formatCorrection;this.#formatCorrection=undefined;
+   const originalCorrection=correction?.stage===event.stage&&correction.revision===event.document_revision&&p.output_repair_for===correction.failed_request;
+   if(this.#chain&&this.#chain.stage===event.stage&&this.#chain.revision===event.document_revision){if(!originalCorrection)this.#chain.attempts++;}
    else this.#chain=undefined;
    return;
   }
@@ -42,9 +46,10 @@ export class CreationRecoveryTracker {
    if(this.#actions.size>128)this.#actions.delete(this.#actions.keys().next().value!);
    return;
   }
-  if(p.type==="application.receipt"){this.#chain=undefined;return;}
+  if(p.type==="application.receipt"){this.#chain=undefined;this.#formatCorrection=undefined;return;}
   if(p.type==="model.retry"){
    if(!this.#chain)this.#chain={stage:event.stage,revision:event.document_revision,tool:"model",attempts:0,retryable:true,manual:false,failure_sequence:event.sequence};
+   if(p.output_repair)this.#formatCorrection={stage:event.stage,revision:event.document_revision,failed_request:p.output_repair.feedback.failed_request_event_id};
    return;
   }
   if(p.type!=="action.observation"&&p.type!=="action.reconciliation")return;
@@ -64,7 +69,8 @@ export class CreationRecoveryTracker {
   const forbidden=chain&&!chain.retryable&&!chain.manual;
   const exhausted=chain&&chain.attempts>=maxRetries;
   const repeated=this.#successes.snapshot(stage,revision,maxRetries);
-  if(!forbidden&&!exhausted&&repeated.blocked)return {attempts:repeated.attempts,failure_sequence:repeated.sequence,blocked:true,reason:"repeated_success_no_progress" as const};
-  return{attempts:chain?.attempts??0,failure_sequence:chain?.failure_sequence??-1,blocked:Boolean(forbidden||exhausted),reason:forbidden?"recovery_not_allowed" as const:exhausted?"recovery_exhausted" as const:undefined};
+  const format_correction_available=maxRetries>0&&!forbidden&&!repeated.blocked&&this.#formatCorrection?.stage===stage&&this.#formatCorrection.revision===revision&&(!chain||chain.attempts<=maxRetries);
+  if(!forbidden&&!exhausted&&repeated.blocked)return {attempts:repeated.attempts,failure_sequence:repeated.sequence,blocked:true,reason:"repeated_success_no_progress" as const,format_correction_available:false};
+  return{attempts:chain?.attempts??0,failure_sequence:chain?.failure_sequence??-1,blocked:Boolean(forbidden||exhausted),reason:forbidden?"recovery_not_allowed" as const:exhausted?"recovery_exhausted" as const:undefined,format_correction_available};
  }
 }

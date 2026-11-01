@@ -43,13 +43,13 @@ export const outputSpecSchema = z.object({
   }).strict().refine(
     ({ numerator, denominator }) =>
       numerator / denominator >= 1 && numerator / denominator <= 120,
-    "Frame rate must be between 1 and 120",
+    { message: "Frame rate must be between 1 and 120", params: { constraint: "output_fps_out_of_range" } },
   ),
   duration_frames: positiveFrame,
   duration_tolerance_frames: safeFrame,
 }).strict().refine(
   (value) => Number.isSafeInteger(value.duration_frames + value.duration_tolerance_frames),
-  "Output frame limit must be safe",
+  { message: "Output frame limit must be safe", path: ["duration_tolerance_frames"], params: { constraint: "output_frame_limit_unsafe" } },
 );
 export type OutputSpecV1 = z.infer<typeof outputSpecSchema>;
 
@@ -128,55 +128,70 @@ export const creationDocumentConstraintSchema = z.enum([
   "required_motion_requires_moving_strategy",
   "image_pan_zoom_requires_two_frames",
   "caption_timing_requires_caption_within_shot",
+  "shot_id_duplicate", "artifact_revision_duplicate", "visual_clip_id_duplicate", "audio_track_id_duplicate", "audio_clip_id_duplicate",
+  "artifact_reference_unresolved", "artifact_reference_media_kind_mismatch", "artifact_content_mismatch", "artifact_dependency_cycle",
+  "continuity_visual_pin_id_duplicate", "continuity_voice_pin_id_duplicate", "shot_continuity_input_duplicate", "shot_continuity_role_duplicate",
+  "continuity_visual_pin_unresolved", "continuity_voice_pin_unresolved", "candidate_duplicate", "selected_visual_requires_candidate",
+  "clip_output_range_invalid", "clip_source_range_unsafe", "visual_clip_shot_unresolved", "visual_clip_requires_selected_visual",
+  "visual_clip_order_invalid", "shot_clip_duration_mismatch", "transition_id_duplicate", "transition_boundary_duplicate",
+  "transition_requires_adjacent_clips", "transition_window_out_of_bounds", "transition_window_unsafe", "transition_windows_overlap",
+  "dialogue_binding_requires_dialogue_track", "narration_binding_requires_narration_shot", "audio_fades_overlap",
+  "audio_envelope_range_or_order_invalid", "audio_clip_order_invalid", "ducking_source_duplicate", "ducking_source_invalid",
+  "ducking_range_invalid", "ducking_dependency_cycle", "resource_binding_target_unresolved", "nonvideo_resource_binding_target_forbidden",
+  "output_fps_out_of_range", "output_frame_limit_unsafe", "image_crop_out_of_bounds",
+  "document_changes_required",
 ]);
 
 export const videoCreationDocumentSchema = documentShape.superRefine((doc, ctx) => {
   const issue = (message: string, path?: (string | number)[], constraint?: z.infer<typeof creationDocumentConstraintSchema>) =>
     ctx.addIssue({ code: "custom", message, ...(path ? { path } : {}), ...(constraint ? { params: { constraint } } : {}) });
-  const unique = (ids: string[], label: string) => {
-    if (new Set(ids).size !== ids.length) {
-      issue(`Duplicate ${label} identity`);
-    }
+  const unique = (ids: string[], label: string, constraint: z.infer<typeof creationDocumentConstraintSchema>, path: (index: number) => (string | number)[]) => {
+    const seen = new Set<string>();
+    ids.forEach((id, index) => { if (seen.has(id)) issue(`Duplicate ${label} identity`, path(index), constraint); seen.add(id); });
   };
-  unique(doc.shots.map((s) => s.id), "shot");
-  unique(doc.artifacts.map(refKey), "artifact revision");
-  unique(doc.timeline.clips.map((c) => c.id), "visual clip");
-  unique(doc.audio_tracks.map((t) => t.id), "audio track");
-  unique(doc.audio_tracks.flatMap((t) => t.clips.map((c) => c.id)), "audio clip");
+  unique(doc.shots.map((s) => s.id), "shot", "shot_id_duplicate", i => ["shots", i, "id"]);
+  unique(doc.artifacts.map(refKey), "artifact revision", "artifact_revision_duplicate", i => ["artifacts", i, "revision"]);
+  unique(doc.timeline.clips.map((c) => c.id), "visual clip", "visual_clip_id_duplicate", i => ["timeline", "clips", i, "id"]);
+  unique(doc.audio_tracks.map((t) => t.id), "audio track", "audio_track_id_duplicate", i => ["audio_tracks", i, "id"]);
+  const audioClips = doc.audio_tracks.flatMap((track, trackIndex) => track.clips.map((clip, clipIndex) => ({ clip, path: ["audio_tracks", trackIndex, "clips", clipIndex, "id"] })));
+  unique(audioClips.map(({ clip }) => clip.id), "audio clip", "audio_clip_id_duplicate", i => audioClips[i]!.path);
   const artifacts = new Map(doc.artifacts.map((a) => [refKey(a), a]));
+  const artifactIndices = new Map(doc.artifacts.map((a, index) => [refKey(a), index]));
   const shots = new Map(doc.shots.map((s) => [s.id, s]));
-  const resolve = (ref: CreationArtifactRevisionRef, kinds?: readonly string[]) => {
+  const resolve = (ref: CreationArtifactRevisionRef, path: (string | number)[], kinds?: readonly string[]) => {
     const artifact = artifacts.get(refKey(ref));
     if (!artifact || (kinds && !kinds.includes(artifact.kind))) {
-      issue("Unresolved artifact revision or incorrect media kind");
+      issue("Unresolved artifact revision or incorrect media kind", path, artifact ? "artifact_reference_media_kind_mismatch" : "artifact_reference_unresolved");
     }
   };
   if(doc.continuity){
-    unique(doc.continuity.visual_pins.map(pin=>pin.id),"visual continuity pin");unique(doc.continuity.voice_pins.map(pin=>pin.id),"voice continuity pin");
-    for(const pin of doc.continuity.visual_pins)resolve(pin.artifact,["image"]);
-    for(const pin of doc.continuity.voice_pins)if(pin.reference_audio)resolve(pin.reference_audio,["audio"]);
+    unique(doc.continuity.visual_pins.map(pin=>pin.id),"visual continuity pin", "continuity_visual_pin_id_duplicate", i => ["continuity", "visual_pins", i, "id"]);
+    unique(doc.continuity.voice_pins.map(pin=>pin.id),"voice continuity pin", "continuity_voice_pin_id_duplicate", i => ["continuity", "voice_pins", i, "id"]);
+    for(const [i, pin] of doc.continuity.visual_pins.entries())resolve(pin.artifact,["continuity", "visual_pins", i, "artifact"],["image"]);
+    for(const [i, pin] of doc.continuity.voice_pins.entries())if(pin.reference_audio)resolve(pin.reference_audio,["continuity", "voice_pins", i, "reference_audio"],["audio"]);
   }
-  for(const shot of doc.shots)if(shot.continuity){
-    unique(shot.continuity.visuals.map(value=>`${value.pin_id}:${value.role}`),"shot continuity input");
-    for(const role of ["first_frame","last_frame"])if(shot.continuity.visuals.filter(value=>value.role===role).length>1)issue("Duplicate singular continuity role");
-    for(const ref of shot.continuity.visuals)if(!doc.continuity?.visual_pins.some(pin=>pin.id===ref.pin_id))issue("Unresolved visual continuity pin");
-    if(shot.continuity.voice_pin_id&&!doc.continuity?.voice_pins.some(pin=>pin.id===shot.continuity!.voice_pin_id))issue("Unresolved voice continuity pin");
+  for(const [shotIndex, shot] of doc.shots.entries())if(shot.continuity){
+    const path = ["shots", shotIndex, "continuity"];
+    unique(shot.continuity.visuals.map(value=>`${value.pin_id}:${value.role}`),"shot continuity input", "shot_continuity_input_duplicate", i => [...path, "visuals", i]);
+    for(const role of ["first_frame","last_frame"])if(shot.continuity.visuals.filter(value=>value.role===role).length>1)issue("Duplicate singular continuity role", [...path, "visuals", shot.continuity.visuals.findIndex((value, i, values) => value.role === role && values.slice(0, i).some(previous => previous.role === role)), "role"], "shot_continuity_role_duplicate");
+    for(const [i, ref] of shot.continuity.visuals.entries())if(!doc.continuity?.visual_pins.some(pin=>pin.id===ref.pin_id))issue("Unresolved visual continuity pin", [...path, "visuals", i, "pin_id"], "continuity_visual_pin_unresolved");
+    if(shot.continuity.voice_pin_id&&!doc.continuity?.voice_pins.some(pin=>pin.id===shot.continuity!.voice_pin_id))issue("Unresolved voice continuity pin", [...path, "voice_pin_id"], "continuity_voice_pin_unresolved");
   }
-  for (const artifact of doc.artifacts) {
-    for (const dep of artifact.dependencies) {
-      resolve(dep);
+  for (const [artifactIndex, artifact] of doc.artifacts.entries()) {
+    for (const [depIndex, dep] of artifact.dependencies.entries()) {
+      resolve(dep, ["artifacts", artifactIndex, "dependencies", depIndex]);
     }
     if (
       artifact.kind !== "text" &&
       (artifact.content.kind !== artifact.kind || artifact.content.digest !== artifact.digest)
     ) {
-      issue("Media content must match revision kind and digest");
+      issue("Media content must match revision kind and digest", ["artifacts", artifactIndex, "content"], "artifact_content_mismatch");
     }
   }
   // Iterative graph traversal avoids call-stack limits on long valid dependency chains.
   const state = new Map<string, number>();
   for (const root of artifacts.keys()) {
-    const stack: { key: string; exit: boolean }[] = [{ key: root, exit: false }];
+    const stack: { key: string; exit: boolean; path: (string | number)[] }[] = [{ key: root, exit: false, path: ["artifacts", artifactIndices.get(root)!, "dependencies"] }];
     while (stack.length) {
       const current = stack.pop()!;
       if (current.exit) {
@@ -187,18 +202,18 @@ export const videoCreationDocumentSchema = documentShape.superRefine((doc, ctx) 
         continue;
       }
       if (state.get(current.key) === 1) {
-        issue("Artifact dependency cycle");
+        issue("Artifact dependency cycle", current.path, "artifact_dependency_cycle");
         continue;
       }
       state.set(current.key, 1);
-      stack.push({ key: current.key, exit: true });
-      for (const dep of artifacts.get(current.key)?.dependencies ?? []) {
-        stack.push({ key: refKey(dep), exit: false });
+      stack.push({ ...current, exit: true });
+      for (const [depIndex, dep] of (artifacts.get(current.key)?.dependencies ?? []).entries()) {
+        stack.push({ key: refKey(dep), exit: false, path: ["artifacts", artifactIndices.get(current.key)!, "dependencies", depIndex] });
       }
     }
   }
   for (const [shotIndex, shot] of doc.shots.entries()) {
-    unique(shot.candidates.map(refKey), "candidate");
+    unique(shot.candidates.map(refKey), "candidate", "candidate_duplicate", i => ["shots", shotIndex, "candidates", i]);
     if (shot.caption_timing && (shot.caption === undefined ||
         !Number.isSafeInteger(shot.caption_timing.start_frame + shot.caption_timing.duration_frames) ||
         shot.caption_timing.start_frame + shot.caption_timing.duration_frames > shot.duration_frames)) {
@@ -218,11 +233,11 @@ export const videoCreationDocumentSchema = documentShape.superRefine((doc, ctx) 
         motion?.kind !== "native_video" && !movingPan) {
       issue(`Required motion needs an explicit moving strategy: ${shot.id}`, ["shots", shotIndex, "visual_motion"], "required_motion_requires_moving_strategy");
     }
-    shot.candidates.forEach((ref) => resolve(ref, ["image", "video"]));
+    shot.candidates.forEach((ref, i) => resolve(ref, ["shots", shotIndex, "candidates", i], ["image", "video"]));
     if (shot.selected_visual) {
-      resolve(shot.selected_visual, ["image", "video"]);
+      resolve(shot.selected_visual, ["shots", shotIndex, "selected_visual"], ["image", "video"]);
       if (!shot.candidates.some((ref) => refKey(ref) === refKey(shot.selected_visual!))) {
-        issue("Selected visual must be a candidate");
+        issue("Selected visual must be a candidate", ["shots", shotIndex, "selected_visual"], "selected_visual_requires_candidate");
       }
     }
   }
@@ -230,32 +245,34 @@ export const videoCreationDocumentSchema = documentShape.superRefine((doc, ctx) 
   const checkRange = (
     clip: z.infer<typeof documentShape>["timeline"]["clips"][number] |
       z.infer<typeof documentShape>["audio_tracks"][number]["clips"][number],
+    path: (string | number)[],
   ) => {
     if (
       !Number.isSafeInteger(clip.start_frame + clip.duration_frames) ||
       clip.start_frame + clip.duration_frames > limit
     ) {
-      issue("Clip overruns output frame limit");
+      issue("Clip overruns output frame limit", [...path, "duration_frames"], "clip_output_range_invalid");
     }
     if (!Number.isSafeInteger(clip.source_in_frame + clip.duration_frames)) {
-      issue("Source frame range must be safe");
+      issue("Source frame range must be safe", [...path, "source_in_frame"], "clip_source_range_unsafe");
     }
   };
   let previousEnd = 0;
   let previousShotIndex = -1;
   const durations = new Map<string, number>();
-  for (const clip of doc.timeline.clips) {
-    resolve(clip.artifact, ["image", "video"]);
-    checkRange(clip);
+  for (const [clipIndex, clip] of doc.timeline.clips.entries()) {
+    const path = ["timeline", "clips", clipIndex];
+    resolve(clip.artifact, [...path, "artifact"], ["image", "video"]);
+    checkRange(clip, path);
     const shot = shots.get(clip.shot_id);
     if (!shot) {
-      issue("Clip references absent shot");
+      issue("Clip references absent shot", [...path, "shot_id"], "visual_clip_shot_unresolved");
     } else if (!shot.selected_visual || refKey(shot.selected_visual) !== refKey(clip.artifact)) {
-      issue("Clip must use shot selected visual");
+      issue("Clip must use shot selected visual", [...path, "artifact"], "visual_clip_requires_selected_visual");
     }
     const shotIndex = doc.shots.findIndex((s) => s.id === clip.shot_id);
     if (clip.start_frame < previousEnd || shotIndex < previousShotIndex) {
-      issue("Visual clips must follow time and shot order without overlap");
+      issue("Visual clips must follow time and shot order without overlap", [...path, "start_frame"], "visual_clip_order_invalid");
     }
     previousEnd = clip.start_frame + clip.duration_frames;
     previousShotIndex = shotIndex;
@@ -263,67 +280,72 @@ export const videoCreationDocumentSchema = documentShape.superRefine((doc, ctx) 
   }
   for (const [id, duration] of durations) {
     if (!Number.isSafeInteger(duration) || duration !== shots.get(id)?.duration_frames) {
-      issue("Shot and visual clip durations must agree");
+      const shotIndex = doc.shots.findIndex(shot => shot.id === id);
+      issue("Shot and visual clip durations must agree", shotIndex >= 0 ? ["shots", shotIndex, "duration_frames"] : ["timeline", "clips", doc.timeline.clips.findIndex(clip => clip.shot_id === id), "duration_frames"], "shot_clip_duration_mismatch");
     }
   }
   const transitions = doc.timeline.transitions ?? [];
-  unique(transitions.map(t => t.id), "transition");
-  unique(transitions.map(t => JSON.stringify([t.left_clip_id, t.right_clip_id])), "transition boundary");
-  const windows: { id: string; start_frame: number; end_frame: number }[] = [];
-  for (const transition of transitions) {
+  unique(transitions.map(t => t.id), "transition", "transition_id_duplicate", i => ["timeline", "transitions", i, "id"]);
+  unique(transitions.map(t => JSON.stringify([t.left_clip_id, t.right_clip_id])), "transition boundary", "transition_boundary_duplicate", i => ["timeline", "transitions", i]);
+  const windows: { id: string; index: number; start_frame: number; end_frame: number }[] = [];
+  for (const [transitionIndex, transition] of transitions.entries()) {
+    const path = ["timeline", "transitions", transitionIndex];
     const index = doc.timeline.clips.findIndex(clip => clip.id === transition.left_clip_id);
     const left = doc.timeline.clips[index];
     const right = doc.timeline.clips[index + 1];
     if (!left || !right || right.id !== transition.right_clip_id || left.start_frame + left.duration_frames !== right.start_frame) {
-      issue(`Transition requires adjacent touching clips: ${transition.id}`);
+      issue(`Transition requires adjacent touching clips: ${transition.id}`, path, "transition_requires_adjacent_clips");
       continue;
     }
     try {
       const window = creationTransitionWindow(transition, right.start_frame);
       if (window.start_frame < left.start_frame || window.end_frame > right.start_frame + right.duration_frames) {
-        issue(`Transition window outside neighboring cores: ${transition.id}`);
+        issue(`Transition window outside neighboring cores: ${transition.id}`, [...path, "duration_frames"], "transition_window_out_of_bounds");
       }
-      if (transition.kind === "crossfade") windows.push({ id: transition.id, ...window });
+      if (transition.kind === "crossfade") windows.push({ id: transition.id, index: transitionIndex, ...window });
     } catch {
-      issue(`Unsafe transition window: ${transition.id}`);
+      issue(`Unsafe transition window: ${transition.id}`, [...path, "duration_frames"], "transition_window_unsafe");
     }
   }
   windows.sort((a, b) => a.start_frame - b.start_frame);
   for (let i = 1; i < windows.length; i++) {
-    if (windows[i]!.start_frame < windows[i - 1]!.end_frame) issue(`Overlapping transitions: ${windows[i - 1]!.id}, ${windows[i]!.id}`);
+    if (windows[i]!.start_frame < windows[i - 1]!.end_frame) issue(`Overlapping transitions: ${windows[i - 1]!.id}, ${windows[i]!.id}`, ["timeline", "transitions", windows[i]!.index, "duration_frames"], "transition_windows_overlap");
   }
   const tracks = new Map(doc.audio_tracks.map(track => [track.id, track]));
-  for (const track of doc.audio_tracks) {
+  const trackIndices = new Map(doc.audio_tracks.map((track, index) => [track.id, index]));
+  for (const [trackIndex, track] of doc.audio_tracks.entries()) {
+    const trackPath = ["audio_tracks", trackIndex];
     let start = -1;
-    for (const clip of track.clips) {
-      if (clip.dialogue_binding && (track.role!=="dialogue" || clip.narration_binding)) issue(`Dialogue binding requires an exclusive dialogue track: ${clip.id}`);
-      if (clip.narration_binding && (track.role!=="narration" || !shots.has(clip.narration_binding.shot_id))) issue(`Narration binding requires an original shot and narration track: ${clip.id}`);
-      resolve(clip.artifact, ["audio", "video"]);
-      checkRange(clip);
-      if ((clip.fade_in_frames ?? 0) + (clip.fade_out_frames ?? 0) > clip.duration_frames) issue(`Audio fades overlap: ${clip.id}`);
+    for (const [clipIndex, clip] of track.clips.entries()) {
+      const path = [...trackPath, "clips", clipIndex];
+      if (clip.dialogue_binding && (track.role!=="dialogue" || clip.narration_binding)) issue(`Dialogue binding requires an exclusive dialogue track: ${clip.id}`, [...path, "dialogue_binding"], "dialogue_binding_requires_dialogue_track");
+      if (clip.narration_binding && (track.role!=="narration" || !shots.has(clip.narration_binding.shot_id))) issue(`Narration binding requires an original shot and narration track: ${clip.id}`, [...path, "narration_binding"], "narration_binding_requires_narration_shot");
+      resolve(clip.artifact, [...path, "artifact"], ["audio", "video"]);
+      checkRange(clip, path);
+      if ((clip.fade_in_frames ?? 0) + (clip.fade_out_frames ?? 0) > clip.duration_frames) issue(`Audio fades overlap: ${clip.id}`, [...path, "fade_out_frames"], "audio_fades_overlap");
       let pointFrame = -1;
-      for (const point of clip.gain_envelope ?? []) {
-        if (point.frame <= pointFrame || point.frame > clip.duration_frames) issue(`Invalid audio envelope range/order: ${clip.id}`);
+      for (const [pointIndex, point] of (clip.gain_envelope ?? []).entries()) {
+        if (point.frame <= pointFrame || point.frame > clip.duration_frames) issue(`Invalid audio envelope range/order: ${clip.id}`, [...path, "gain_envelope", pointIndex, "frame"], "audio_envelope_range_or_order_invalid");
         pointFrame = point.frame;
       }
       if (clip.start_frame < start) {
-        issue("Audio clips must be ordered");
+        issue("Audio clips must be ordered", [...path, "start_frame"], "audio_clip_order_invalid");
       }
       start = clip.start_frame;
     }
     if (track.ducking) {
       const duck = track.ducking;
-      unique(duck.source_track_ids, `ducking source for ${track.id}`);
-      for (const id of duck.source_track_ids) {
-        if (id === track.id || !["narration", "dialogue", "source"].includes(tracks.get(id)?.role ?? "")) issue(`Invalid dialogue ducking source: ${track.id}, ${id}`);
+      unique(duck.source_track_ids, `ducking source for ${track.id}`, "ducking_source_duplicate", i => [...trackPath, "ducking", "source_track_ids", i]);
+      for (const [sourceIndex, id] of duck.source_track_ids.entries()) {
+        if (id === track.id || !["narration", "dialogue", "source"].includes(tracks.get(id)?.role ?? "")) issue(`Invalid dialogue ducking source: ${track.id}, ${id}`, [...trackPath, "ducking", "source_track_ids", sourceIndex], "ducking_source_invalid");
       }
       let previousEnd = -1;
-      for (const range of duck.ranges) {
+      for (const [rangeIndex, range] of duck.ranges.entries()) {
         const end = range.start_frame + range.duration_frames;
         const overlaps = (clip: { start_frame: number; duration_frames: number }) => clip.start_frame < end && clip.start_frame + clip.duration_frames > range.start_frame;
         if (!Number.isSafeInteger(end) || end > limit || range.start_frame < previousEnd ||
             duck.attack_frames + duck.release_frames > range.duration_frames || !track.clips.some(overlaps) ||
-            !duck.source_track_ids.some(id => tracks.get(id)?.clips.some(overlaps))) issue(`Invalid ducking range: ${track.id}`);
+            !duck.source_track_ids.some(id => tracks.get(id)?.clips.some(overlaps))) issue(`Invalid ducking range: ${track.id}`, [...trackPath, "ducking", "ranges", rangeIndex], "ducking_range_invalid");
         previousEnd = end;
       }
     }
@@ -331,30 +353,47 @@ export const videoCreationDocumentSchema = documentShape.superRefine((doc, ctx) 
   // Validate ducking as a separate dependency graph, with iterative traversal for untrusted depth.
   const duckState = new Map<string, number>();
   for (const root of tracks.keys()) {
-    const pending = [{ id: root, exit: false }];
+    const pending = [{ id: root, exit: false, path: ["audio_tracks", trackIndices.get(root)!, "ducking", "source_track_ids"] }];
     while (pending.length) {
       const item = pending.pop()!;
       if (item.exit) { duckState.set(item.id, 2); continue; }
       if (duckState.get(item.id) === 2) continue;
-      if (duckState.get(item.id) === 1) { issue(`Ducking dependency cycle: ${item.id}`); continue; }
+      if (duckState.get(item.id) === 1) { issue(`Ducking dependency cycle: ${item.id}`, item.path, "ducking_dependency_cycle"); continue; }
       duckState.set(item.id, 1);
-      pending.push({ id: item.id, exit: true });
-      for (const id of tracks.get(item.id)?.ducking?.source_track_ids ?? []) pending.push({ id, exit: false });
+      pending.push({ ...item, exit: true });
+      for (const [sourceIndex, id] of (tracks.get(item.id)?.ducking?.source_track_ids ?? []).entries()) pending.push({ id, exit: false, path: ["audio_tracks", trackIndices.get(item.id)!, "ducking", "source_track_ids", sourceIndex] });
     }
   }
-  for (const binding of doc.resource_bindings) {
+  for (const [bindingIndex, binding] of doc.resource_bindings.entries()) {
     if (binding.target_shot_id && !shots.has(binding.target_shot_id)) {
-      issue("Resource references absent shot");
+      issue("Resource references absent shot", ["resource_bindings", bindingIndex, "target_shot_id"], "resource_binding_target_unresolved");
     }
   }
 });
 export type VideoCreationDocumentV2=z.infer<typeof videoCreationDocumentSchema>;
 function commonArtifactIssues(doc:z.infer<typeof creationCommonWorkSchema>,ctx:z.RefinementCtx){
  const keys=new Set<string>(),states=new Map<string,number>(),byKey=new Map(doc.artifacts.map(artifact=>[refKey(artifact),artifact]));
- const issue=()=>ctx.addIssue({code:"custom",message:"creation_common_artifact_invalid"});
- for(const artifact of doc.artifacts){const key=refKey(artifact);if(keys.has(key))issue();keys.add(key);if(artifact.kind!=="text"&&(artifact.content.kind!==artifact.kind||artifact.content.digest!==artifact.digest))issue();for(const dep of artifact.dependencies)if(!byKey.has(refKey(dep)))issue();}
- for(const root of keys){const stack:{key:string;exit:boolean}[]=[{key:root,exit:false}];while(stack.length){const current=stack.pop()!;if(current.exit){states.set(current.key,2);continue;}if(states.get(current.key)===2)continue;if(states.get(current.key)===1){issue();continue;}states.set(current.key,1);stack.push({key:current.key,exit:true});for(const dep of byKey.get(current.key)?.dependencies??[])stack.push({key:refKey(dep),exit:false});}}
- if(doc.resource_bindings.some(binding=>binding.target_shot_id!==undefined))ctx.addIssue({code:"custom",message:"nonvideo_work_has_no_shot_target"});
+ const indices = new Map(doc.artifacts.map((artifact, index) => [refKey(artifact), index]));
+ const issue=(path:(string|number)[],constraint:z.infer<typeof creationDocumentConstraintSchema>)=>ctx.addIssue({code:"custom",message:"creation_common_artifact_invalid",path,params:{constraint}});
+ for(const [index,artifact] of doc.artifacts.entries()){
+   const key=refKey(artifact);
+   if(keys.has(key))issue(["artifacts",index,"revision"],"artifact_revision_duplicate");
+   keys.add(key);
+   if(artifact.kind!=="text"&&(artifact.content.kind!==artifact.kind||artifact.content.digest!==artifact.digest))issue(["artifacts",index,"content"],"artifact_content_mismatch");
+   for(const [depIndex,dep] of artifact.dependencies.entries())if(!byKey.has(refKey(dep)))issue(["artifacts",index,"dependencies",depIndex],"artifact_reference_unresolved");
+ }
+ for(const root of keys){
+   const stack:{key:string;exit:boolean;path:(string|number)[]}[]=[{key:root,exit:false,path:["artifacts",indices.get(root)!,"dependencies"]}];
+   while(stack.length){
+     const current=stack.pop()!;
+     if(current.exit){states.set(current.key,2);continue;}
+     if(states.get(current.key)===2)continue;
+     if(states.get(current.key)===1){issue(current.path,"artifact_dependency_cycle");continue;}
+     states.set(current.key,1);stack.push({...current,exit:true});
+     for(const [depIndex,dep] of (byKey.get(current.key)?.dependencies??[]).entries())stack.push({key:refKey(dep),exit:false,path:["artifacts",indices.get(current.key)!,"dependencies",depIndex]});
+   }
+ }
+ for(const [index,binding] of doc.resource_bindings.entries())if(binding.target_shot_id!==undefined)ctx.addIssue({code:"custom",message:"nonvideo_work_has_no_shot_target",path:["resource_bindings",index,"target_shot_id"],params:{constraint:"nonvideo_resource_binding_target_forbidden"}});
 }
 export const assetPreparationDocumentSchema=creationCommonWorkSchema.extend({work_kind:z.literal("asset_preparation"),preparation:assetPreparationPlanSchema.optional(),packages:z.array(resourceRefSchema).max(64)}).strict().superRefine(commonArtifactIssues);
 export const seriesCreationDocumentSchema=creationCommonWorkSchema.extend({work_kind:z.literal("series"),series:z.object({manifest:resourceRefSchema.optional(),plan:resourceRefSchema.optional(),run:resourceRefSchema.optional(),delivery:resourceRefSchema.optional()}).strict()}).strict().superRefine(commonArtifactIssues);

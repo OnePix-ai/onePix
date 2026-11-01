@@ -29,7 +29,7 @@ import {
   type DirectMediaResourceResolver,
 } from "../direct-media/index.js";
 import type { ProviderHttpResponse } from "../http/contracts.js";
-import { parseBoundedProviderJson } from "../llm/response.js";
+import { parseAssistantJsonText, parseBoundedProviderJson } from "../llm/response.js";
 import type {
   ProviderMediaHttpRequest,
   ProviderMediaHttpTransport,
@@ -186,9 +186,7 @@ export class TokenPlanVisionAdapter implements VisionAnalysisPort {
         adapter: this.#profile.adapter,
         diagnostics: [],
         response: request.response_format === "json"
-          ? strictJsonValueSchema.parse(parseBoundedProviderJson(
-            new TextEncoder().encode(content),
-          ))
+          ? strictJsonValueSchema.parse(parseAssistantJsonText(content))
           : content,
         response_format: request.response_format,
         ...(parsed.usage === undefined ? {} : { usage: parsed.usage }),
