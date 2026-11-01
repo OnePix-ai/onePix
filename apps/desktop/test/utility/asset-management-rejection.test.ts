@@ -25,7 +25,7 @@ async function fixture(message="Create a video with Cup",operation:"archive"|"co
  return{root,command,execution,evidence,admissions,request,context,registry:()=>new AgentCommandRegistry(definitions),counts:()=>({bridgeCalls,effects})};
 }
 it("settles authentic generic-work archive denial through real creator commands and registry in every phase",async()=>{
- const f=await fixture(),expected={status:"succeeded",output:{schema_version:1,saved:false,applied:false,rejection:{code:"scope_denied",reason:"creation_management_action_not_authorized"}}};
+ const f=await fixture(),expected={status:"failed",output:{schema_version:1,saved:false,applied:false,rejection:{code:"scope_denied",reason:"creation_management_action_not_authorized"}}};
  expect(await f.registry().executeCreation(f.request,f.context,false)).toEqual(expected);
  expect(await f.registry().lookupCreation(f.request,f.context)).toEqual(expected);
  expect(await f.registry().executeCreation(f.request,f.context,true)).toEqual(expected);
@@ -49,16 +49,16 @@ it("keeps a post-admission effect failure unknown and never resubmits it on reco
 
 it("settles original target and read-scope denials before bridge admission",async()=>{
  const wrongTarget=await fixture("Archive Other asset");
- expect(await wrongTarget.registry().executeCreation(wrongTarget.request,wrongTarget.context,false)).toMatchObject({status:"succeeded",output:{applied:false,rejection:{reason:"creation_management_target_not_identified"}}});
+ expect(await wrongTarget.registry().executeCreation(wrongTarget.request,wrongTarget.context,false)).toMatchObject({status:"failed",output:{applied:false,rejection:{reason:"creation_management_target_not_identified"}}});
  const deniedScope=await fixture("Archive Cup asset");
  Object.assign(deniedScope.execution.original.local_tool_policy!,{asset_access:{read_global:false,write_global:false,read_projects:[]}});
- expect(await deniedScope.registry().executeCreation(deniedScope.request,deniedScope.context,false)).toMatchObject({status:"succeeded",output:{applied:false,rejection:{reason:"asset_source_scope_denied"}}});
- expect(await deniedScope.registry().executeCreation(deniedScope.request,deniedScope.context,true)).toMatchObject({status:"succeeded",output:{applied:false,rejection:{reason:"asset_source_scope_denied"}}});
+ expect(await deniedScope.registry().executeCreation(deniedScope.request,deniedScope.context,false)).toMatchObject({status:"failed",output:{applied:false,rejection:{reason:"asset_source_scope_denied"}}});
+ expect(await deniedScope.registry().executeCreation(deniedScope.request,deniedScope.context,true)).toMatchObject({status:"failed",output:{applied:false,rejection:{reason:"asset_source_scope_denied"}}});
  for(const f of [wrongTarget,deniedScope]){expect(f.counts()).toEqual({bridgeCalls:0,effects:0});expect(await readdir(f.root)).toEqual([]);}
 });
 
 it("settles authoritative absence of any original user event without creating effects or state",async()=>{
- const f=await fixture();Object.assign(f.execution,{management_evidence:undefined});const expected={status:"succeeded",output:{schema_version:1,saved:false,applied:false,rejection:{code:"scope_denied",reason:"creation_management_original_evidence_required"}}};
+ const f=await fixture();Object.assign(f.execution,{management_evidence:undefined});const expected={status:"failed",output:{schema_version:1,saved:false,applied:false,rejection:{code:"scope_denied",reason:"creation_management_original_evidence_required"}}};
  expect(await f.registry().executeCreation(f.request,f.context,false)).toEqual(expected);expect(await f.registry().lookupCreation(f.request,f.context)).toEqual(expected);expect(await f.registry().executeCreation(f.request,f.context,true)).toEqual(expected);
  expect(f.counts()).toEqual({bridgeCalls:0,effects:0});expect(await readdir(f.root)).toEqual([]);
 });

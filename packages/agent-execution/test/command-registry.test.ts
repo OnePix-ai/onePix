@@ -2,10 +2,10 @@ import {expect,it} from "vitest";
 import {z} from "zod";
 import {AgentCommandRegistry,type AgentCommandDefinition,type AgentCommandRunContext} from "../src/command-registry.js";
 
-function fixture(preflight?:AgentCommandDefinition<unknown,unknown>["preflight"],lookup?:AgentCommandDefinition<unknown,unknown>["lookup"],settlePreflight?:AgentCommandDefinition<unknown,unknown>["settlePreflight"]){
+function fixture(preflight?:AgentCommandDefinition<unknown,unknown>["preflight"],lookup?:AgentCommandDefinition<unknown,unknown>["lookup"],settlePreflight?:AgentCommandDefinition<unknown,unknown>["settlePreflight"],overrides:Partial<AgentCommandDefinition<unknown,unknown>>={}){
  let effects=0,lookups=0;
  const definition:AgentCommandDefinition<unknown,unknown>={id:"test.adopt",version:"1.0.0",approval:"conditional",description:"Adopt exact source",idempotency:"keyed",sideEffect:"local-write",inputSchema:z.object({source:z.string()}),outputSchema:z.json(),
-  ...(preflight?{preflight}:{}),...(settlePreflight?{settlePreflight}:{}),execute:async()=>{effects++;throw Error("reply lost after effect");},lookup:async(...args)=>{lookups++;return lookup?lookup(...args):{status:"unknown",output:{reason:"pending"}};},reconcile:async()=>{lookups++;return{status:"unknown",output:{reason:"pending"}};}};
+  ...(preflight?{preflight}:{}),...(settlePreflight?{settlePreflight}:{}),execute:async()=>{effects++;throw Error("reply lost after effect");},lookup:async(...args)=>{lookups++;return lookup?lookup(...args):{status:"unknown",output:{reason:"pending"}};},reconcile:async()=>{lookups++;return{status:"unknown",output:{reason:"pending"}};},...overrides};
  const registry=new AgentCommandRegistry([definition]),tool={id:definition.id,version:definition.version};
  const context:AgentCommandRunContext={signal:new AbortController().signal,task:{id:`agtask_${"a".repeat(32)}`,allocated_write_paths:[],allowed_commands:[tool],depends_on:[],goal:"adopt",max_retries:0,max_turns:1,required_artifact_kinds:[],skill:{id:"test",version:"1.0.0"},worker_role:"text"},autonomy:{allow_safe_local_reads:true,allow_safe_local_writes:true,max_parallel_workers:1},approval:{approval_id:"original",bundle_digest:"a".repeat(64),approved_commands:[tool],budget:{max_approval_points:0,max_cost_microunits:0,max_time_ms:1000,max_tool_calls:3}}};
  const request={schema_version:1 as const,command_id:`cmd_${"b".repeat(32)}`,task_id:context.task.id,command:tool,input:{source:"download"},idempotency_key:"c".repeat(64)};
@@ -48,4 +48,29 @@ it("only seals an owner-proven pre-effect failure without dispatch or general re
 });
 it("never treats absence or unregistered settlement as proven failure",async()=>{
  const s=fixture(undefined,async()=>undefined);expect(await s.registry.settlePreflightCreation(s.request,s.context)).toBeUndefined();expect(s.counts()).toEqual({effects:0,lookups:0});
+});
+
+it("keeps error-like content successful unless its owner opts into status classification",async()=>{
+ const s=fixture(undefined,undefined,undefined,{execute:async()=>({status:"error",content:"data, not an owner failure"})});
+ expect(await s.registry.executeCreation(s.request,s.context,false)).toMatchObject({status:"succeeded"});
+});
+it("classifies the validated owner envelope consistently in fresh, lookup and reconciliation paths",async()=>{
+ const output={status:"error",error:{code:"revision_conflict"}},s=fixture(undefined,async()=>({status:"succeeded",output}),undefined,{execute:async()=>output,reconcile:async()=>({status:"succeeded",output}),outcomeStatus:()=>"failed"});
+ for(const result of [await s.registry.executeCreation(s.request,s.context,false),await s.registry.lookupCreation(s.request,s.context),await s.registry.executeCreation(s.request,s.context,true)])expect(result).toEqual({status:"failed",output});
+});
+it.each(["unknown","running","failed"] as const)("never upgrades an explicit %s original outcome using the classifier",async status=>{
+ const s=fixture(undefined,async()=>({status,output:{reason:"original"}}),undefined,{outcomeStatus:()=>"succeeded"});
+ expect(await s.registry.lookupCreation(s.request,s.context)).toEqual({status,output:{reason:"original"}});
+});
+it("looks up a known uncertain fresh result once without replaying its effect",async()=>{
+ let effects=0;const s=fixture(undefined,async()=>({status:"succeeded",output:{status:"ok"}}),undefined,{execute:async()=>{effects++;return{status:"error"};},outcomeStatus:value=>(value as {status:string}).status==="error"?"unknown":"succeeded"});
+ expect(await s.registry.executeCreation(s.request,s.context,false)).toEqual({status:"succeeded",output:{status:"ok"}});expect(effects).toBe(1);expect(s.counts().lookups).toBe(1);
+});
+it("preserves an uncertain result when its original receipt cannot be read",async()=>{
+ const s=fixture(undefined,async()=>{throw Error("unreadable original");},undefined,{execute:async()=>({error:{code:"recovery_required"}}),outcomeStatus:()=>"unknown"});
+ expect(await s.registry.executeCreation(s.request,s.context,false)).toEqual({status:"unknown",output:{error:{code:"recovery_required"}}});
+});
+it("fails closed on an invalid owner status instead of passing it to the journal",async()=>{
+ const s=fixture(undefined,async()=>undefined,undefined,{execute:async()=>({}),outcomeStatus:()=>"invented" as never});
+ expect(await s.registry.executeCreation(s.request,s.context,false)).toMatchObject({status:"unknown"});
 });

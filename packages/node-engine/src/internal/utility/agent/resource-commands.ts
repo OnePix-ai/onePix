@@ -34,6 +34,14 @@ export function createResourceAgentCommands(deps: ResourceAgentCommandDependenci
     const execute = async (input: unknown, context: AgentCommandExecutionContext) => operation.execute(input, await resolveContext(context));
     return Object.freeze({ id: operation.id, version: "1.0.0" as const, description: operation.description,
       inputSchema: operation.inputSchema, outputSchema: operation.outputSchema,
+      outcomeStatus: (output:unknown) => {
+        // The toolkit schema has already validated the formal ResourceResult envelope.
+        const result=output as {status:"ok";value:unknown}|{status:"error";error:{code:string}};
+        if(result.status==="error")return result.error.code==="recovery_required"?"unknown" as const:"failed" as const;
+        const value=result.value;
+        if(write&&value&&typeof value==="object"&&"settlement" in value&&value.settlement==="pending")return "running" as const;
+        return "succeeded" as const;
+      },
       sideEffect: write ? "local-write" as const : "local-read" as const,
       approval: write ? "conditional" as const : "never" as const,
       idempotency: write ? "keyed" as const : "safe" as const,
@@ -42,7 +50,10 @@ export function createResourceAgentCommands(deps: ResourceAgentCommandDependenci
         const output = await operation.lookup!(input, await resolveContext(context));
         return output === undefined ? undefined : { status: "succeeded" as const, output };
       }) } : {}),
-      ...(write ? { reconcile: async (input: unknown, context: AgentCommandExecutionContext) => within(context, "reconcile", async () => ({ status: "succeeded" as const, output: await execute(input, context) })) } : {}),
+      ...(write ? { reconcile: async (input: unknown, context: AgentCommandExecutionContext) => within(context, "lookup", async () => {
+        const output=await operation.lookup?.(input,await resolveContext(context));
+        return output===undefined?{status:"unknown" as const,output:{reason:"resource_original_receipt_unavailable"}}:{status:"succeeded" as const,output};
+      }) } : {}),
     });
   });
 }

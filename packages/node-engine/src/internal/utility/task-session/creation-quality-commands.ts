@@ -15,7 +15,7 @@ export async function resolveCreationRepairExecution(binding:CreationResourceExe
  return {input,owned,...(input.mode==="explicit"?{explicit_authorization_id:owned.original.operation_id}:{})};
 }
 
-import {CreationRepairService,deriveCreationRepairDocument,type CreationRepairAuthority,type CreationRepairAttempt,type CreationStateV2} from "@onepix/application";
+import {creationRepairAttemptSchema,CreationRepairService,deriveCreationRepairDocument,type CreationRepairAuthority,type CreationRepairAttempt,type CreationStateV2} from "@onepix/application";
 import type {AgentCommandDefinition} from "@onepix/agent-execution";
 import type {CreationJournalEventV2} from "@onepix/agent-contracts";
 import type {CreationResourceExecution} from "./creation-runner-factory.js";
@@ -71,7 +71,7 @@ export function createCreatorQualityCommands(options:CreatorQualityCommandsOptio
   return {status:settled.status==="reserved"?"unknown":settled.status==="cancelled"?"failed":settled.status,output:{attempt_id:settled.id,status:settled.status,...(settled.receipt_revision===undefined?{}:{receipt_revision:settled.receipt_revision})}};
  };
  return [{id:"creation.quality.review",version:"1.0.0",description:"Read the current exact artifact quality report, findings and truthful analysis coverage. Stale reports cannot authorize repair; provider analysis uses the admitted creation.asset.analyze operation.",sideEffect:"local-read",approval:"never",idempotency:"safe",inputSchema:z.object({schema_version:z.literal(1)}).strict(),outputSchema:z.json(),execute:async(_input,context)=>{const owned=await binding.resolve(context,"execute");await owned.revalidate();return await options.quality.current(owned.task_session_id,context.signal)??{status:"unavailable",reason:"No authenticated composition report"};}},
- {id:"creation.quality.repair",version:"1.0.0",description:"Apply one bounded local correction for an exact current report finding. Preserve unrelated work and locks. Explicit mode requires a genuine user intent grant. Re-encode via creation.compose after this edit; no media regeneration happens here.",sideEffect:"local-write",approval:"conditional",idempotency:"keyed",inputSchema:creationQualityRepairInputSchema,outputSchema:z.json(),lookup,reconcile:async(raw,context)=>await lookup(raw,context)??{status:"unknown",output:{reason:"repair_original_missing"}},execute:async(raw,context)=>{
+ {id:"creation.quality.repair",version:"1.0.0",description:"Apply one bounded local correction for an exact current report finding. Preserve unrelated work and locks. Explicit mode requires a genuine user intent grant. Re-encode via creation.compose after this edit; no media regeneration happens here.",sideEffect:"local-write",approval:"conditional",idempotency:"keyed",inputSchema:creationQualityRepairInputSchema,outputSchema:z.json(),outcomeStatus:output=>{const status=creationRepairAttemptSchema.shape.status.parse((output as {status?:unknown}).status);return status==="reserved"?"unknown":status==="cancelled"?"failed":status;},lookup,reconcile:async(raw,context)=>await lookup(raw,context)??{status:"unknown",output:{reason:"repair_original_missing"}},execute:async(raw,context)=>{
   const {input,owned,explicit_authorization_id}=await resolveCreationRepairExecution(binding,context,raw);
   if(owned.task_session_id!==taskSessionId||owned.action.payload.type!=="action.intent")throw Error("repair_original_action_missing");
   const state=await entry.sessions.get(taskSessionId);if(!state)throw Error("repair_session_missing");

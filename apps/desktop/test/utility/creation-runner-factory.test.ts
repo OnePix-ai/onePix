@@ -963,7 +963,7 @@ it.each(["native-read","passed-history","passed-history-explicit","pending-histo
      expect(unwrapResource(await sources.repositories.skill.get({actor:"agent",task_scope:identity.scope,allow_global:true},identity))?.content).toEqual(sourceBefore.content);return;
     }
     expect(result.status).toBe("yielded");
-    const events=await commandEvidence("workspace-skill-trial");expect(events).toHaveLength(1);expect(events[0]).toMatchObject({status:"succeeded",output:{schema_version:1,state:"unavailable",ref,issues:["skill_trial_prepared_reply_limit"]}});expect(events[0]?.output).not.toHaveProperty("trial_id");expect(events[0]?.output).not.toHaveProperty("cases");
+    const events=await commandEvidence("workspace-skill-trial");expect(events).toHaveLength(1);expect(events[0]).toMatchObject({status:"failed",output:{schema_version:1,state:"unavailable",ref,issues:["skill_trial_prepared_reply_limit"]}});expect(events[0]?.output).not.toHaveProperty("trial_id");expect(events[0]?.output).not.toHaveProperty("cases");
     expect(await new (await import("@onepix/persistence")).FileSkillEvaluationTrialStore(root).listForCandidate(ref,identity.scope)).toEqual([]);
     expect(unwrapResource(await sources.repositories.skill.get({actor:"agent",task_scope:identity.scope,allow_global:true},identity))?.content).toEqual(sourceBefore.content);return;
    }

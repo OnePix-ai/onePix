@@ -1,8 +1,9 @@
 import {createHash} from "node:crypto";
-import { readCreationContextEvidence } from "./creation-context-evidence-file.js";
+import {readOnlyAssetRecord,recoverAssetRecord} from "./asset-evidence-read.js";
 import { z } from "zod";
 import { creationSourceRefreshSchema, type CreationSourceRefresh, creationSourceAdmissionSchema, creationSourceAdoptionSchema, type CreationSourceAdmission, type CreationSourceAdoption } from "@onepix/application";
 import { canonicalAgentJson, withAgentRecordLease, writeAgentRecord } from "./agent-record-file.js";
+const readSourceAdoptionEvidence=async<T>(root:string,namespace:string,id:string,parse:(value:unknown)=>T,key:(value:T)=>string,signal?:AbortSignal)=>{signal?.throwIfAborted();const result=await readOnlyAssetRecord(root,namespace,id,parse,key);signal?.throwIfAborted();return result;};
 const namespace="creation-source-adoptions-v1";
 const hash=(v:unknown)=>createHash("sha256").update(canonicalAgentJson(v)).digest("hex");
 const headSchema=z.object({revision:z.number().int().safe().positive(),evidence_id:z.string().regex(/^refresh_[a-f0-9]{64}$/u),evidence_digest:z.string().regex(/^[a-f0-9]{64}$/u)}).strict();
@@ -30,13 +31,13 @@ export class FileCreationSourceAdoptionStore {
  readonly root:string;
  constructor(root:string){this.root=root;}
  async get(id:string,signal?:AbortSignal){
-  const saved=await readCreationContextEvidence(this.root,namespace,creationSourceAdoptionSchema.shape.id.parse(id),v=>schema.parse(v),v=>v.id,signal);
+  const saved=await readSourceAdoptionEvidence(this.root,namespace,creationSourceAdoptionSchema.shape.id.parse(id),v=>schema.parse(v),v=>v.id,signal);
   if(saved?.refresh_head)await this.readEvidence(saved,saved.refresh_head,signal);
   return saved;
  }
  private async readEvidence(saved:Saved,head:Head,signal?:AbortSignal){
   signal?.throwIfAborted();
-  const value=await readCreationContextEvidence(this.root,namespace,head.evidence_id,v=>evidenceSchema.parse(v),v=>v.id,signal);
+  const value=await readSourceAdoptionEvidence(this.root,namespace,head.evidence_id,v=>evidenceSchema.parse(v),v=>v.id,signal);
   if(!value||!saved.receipt||hash(value)!==head.evidence_digest||value.id!==evidenceFor(value.observation,value.previous).id||value.observation.revision!==head.revision||value.observation.adoption_id!==saved.id||value.observation.receipt_digest!==hash(saved.receipt)||value.observation.task_session_id!==saved.source.task_session_id||value.observation.work_id!==saved.source.work_id)throw Error("source_refresh_evidence_mismatch");
   signal?.throwIfAborted();return value;
  }
@@ -63,7 +64,7 @@ export class FileCreationSourceAdoptionStore {
    if(revision!==expectedRevision||value.revision!==expectedRevision+1||value.task_session_id!==prior.source.task_session_id||value.work_id!==prior.source.work_id)throw Error("source_refresh_revision_conflict");
    const publication={check:async()=>{signal?.throwIfAborted();await admit();signal?.throwIfAborted();},assertActive:()=>signal?.throwIfAborted()};
    const persist=async(item:CreationSourceRefresh,previous:Head|null)=>{
-    const evidence=evidenceFor(item,previous),existing=await readCreationContextEvidence(this.root,namespace,evidence.id,v=>evidenceSchema.parse(v),v=>v.id,signal);
+    const evidence=evidenceFor(item,previous),existing=await readSourceAdoptionEvidence(this.root,namespace,evidence.id,v=>evidenceSchema.parse(v),v=>v.id,signal).catch(()=>recoverAssetRecord(this.root,namespace,evidence.id,v=>evidenceSchema.parse(v),v=>v.id,publication.check));
     if(existing&&hash(existing)!==hash(evidence))throw Error("source_refresh_original_conflict");
     if(!existing)await writeAgentRecord(this.root,namespace,evidence.id,evidence,publication,{createOnly:true});
     return headFor(evidence);

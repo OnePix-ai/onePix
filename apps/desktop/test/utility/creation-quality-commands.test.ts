@@ -66,3 +66,7 @@ it("reads the exact current report before a readable request becomes a typed rep
  expect(requireVideoCreationDocument(h.get().document).shots[0]!.caption).toBe("Dawn");
  expect(h.get().repair_attempts![0]!.request).toMatchObject({report_id:result.report.id,finding_id:finding.id,target:finding.targets[0]});
 });
+
+it.each([["succeeded","succeeded"],["failed","failed"],["unknown","unknown"],["reserved","unknown"],["cancelled","failed"]] as const)("exposes the original %s repair status as %s instead of an outer success",async(status,expected)=>{
+ const h=await fixture();expect(h.repair.outcomeStatus?.({attempt_id:"a".repeat(64),status})).toBe(expected);
+});

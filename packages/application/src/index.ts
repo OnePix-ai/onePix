@@ -337,7 +337,7 @@ export {pipelineWorkflowCollectionSchema,pipelineWorkflowCollectionTerminalSchem
 
 export {creationRepairChangeSchema,deriveCreationRepairDocument,type CreationRepairChange} from "./creation/repair-document.js";
 export {CreationRepairService,type CreationRepairAuthority} from "./creation/repair-service.js";
-export {creationRepairRequestSchema,type CreationRepairRequest,type CreationRepairAttempt} from "./creation/repair-contracts.js";
+export {creationRepairRequestSchema,creationRepairAttemptSchema,type CreationRepairRequest,type CreationRepairAttempt} from "./creation/repair-contracts.js";
 export {creationCompositionAnalysisSourceSchema,type CreationCompositionAnalysisSource} from "./creation/asset-analysis.js";
 
 export {localCompositionRepairSchema,localCompositionRepairLinkSchema,deriveLocalCompositionRepair,validateLocalCompositionRepair,type LocalCompositionRepairV1} from "./creation/local-composition-repair.js";

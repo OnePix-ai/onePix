@@ -40,7 +40,7 @@ it.each(["interactive","direct","plan_review"] as const)("closes the real %s con
   let attempt=0;
   const denied=await f.message("继续制作这个短剧",async()=>attempt++===0?command("resources.author",authorInput()):reply());expect(denied).toMatchObject({status:"blocked",reason:"recovery_not_allowed"});
   const rejected=(await f.entry.journal.page(f.id,{limit:100})).items.findLast(event=>event.payload.type==="action.observation");
-  expect(rejected?.payload).toMatchObject({status:"succeeded",output:{saved:false,applied:false,rejection:{code:"scope_denied",reason:expect.stringContaining("management_action_not_authorized")}}});
+  expect(rejected?.payload).toMatchObject({status:"failed",output:{saved:false,applied:false,rejection:{code:"scope_denied",reason:expect.stringContaining("management_action_not_authorized")}}});
   const count=unwrapResource(await (await reopened.sources()).catalog.list({actor:"agent",task_scope:f.scope,allow_global:true},{scope:f.scope,kinds:["knowledge"],query:fields.name,lifecycle:"live",defaults_only:false,limit:64}));expect(count.items).toHaveLength(1);
   if(mode==="interactive"){
    const before=(await f.entry.sessions.get(f.id))!;

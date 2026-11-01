@@ -232,3 +232,12 @@ it("turns a typed source scope denial into a bounded known rejection before admi
  const app=await setup();app.options.resolveSources=async()=>{throw new ResourceOwnerError("scope_denied","private path must not escape");};
  expect(await runResourceAuthorCommand(app.options,{schema_version:1,kind:"knowledge",fields,source_handle:app.source.handle})).toMatchObject({saved:false,rejection:{code:"scope_denied",reason:"resource_authoring_source_scope_denied"}});
 });
+
+it("classifies real author rejection and save receipts without equating pending settlement with completion",async()=>{
+ const author=await import("../../../../packages/node-engine/src/internal/utility/resources/resource-authoring.js"),app=await setup(),input={schema_version:1,kind:"knowledge",fields,source_handle:app.source.handle};
+ const rejected=await runResourceAuthorCommand(app.options,{...input,source_handle:"source_unknown"});expect(rejected).toMatchObject({saved:false});
+ expect(author.resourceAuthorOutcomeStatus?.(rejected!)).toBe("failed");
+ const saved=await authorCreationResource(app.options,input);expect(author.resourceAuthorOutcomeStatus?.(saved)).toBe("succeeded");
+ expect(author.resourceAuthorOutcomeStatus?.({...saved,settlement:"pending"})).toBe("running");
+ expect(author.resourceAuthorOutcomeStatus?.({...saved,settlement:"superseded"})).toBe("succeeded");
+});

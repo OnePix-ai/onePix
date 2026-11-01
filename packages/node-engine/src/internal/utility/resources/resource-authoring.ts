@@ -30,6 +30,11 @@ export const resourceAuthorInputJsonSchema=portableJsonSchemaFromZod(z.discrimin
 export const resourceAuthorOutputSchema=z.object({schema_version:z.literal(1),receipt:resourceCommitReceiptSchema,settlement:z.enum(["not_required","pending","settled","superseded"]),completion_receipt:resourceCommitReceiptSchema.optional(),structural_proof:z.object({ref:resourceRevisionRefSchema,bundle_digest:sha256Schema}).strict().optional(),structural_diagnostic:z.object({state:z.literal("failed"),code:z.string().max(128),message:z.string().max(512)}).strict().optional(),saved:z.literal(true),readiness:z.object({validation:z.enum(["unverified","passed","pending","failed"]),projection:z.enum(["not_required","ready","pending","failed"]),evaluation:z.literal("not_run")}).strict(),applied:z.literal(false),source_handles:z.array(handle).max(32)}).strict();
 export const resourceAuthorRejectionSchema=z.object({schema_version:z.literal(1),saved:z.literal(false),applied:z.literal(false),rejection:z.object({code:z.enum(["scope_denied","not_found","validation_failed","revision_conflict"]),reason:z.string().max(512)}).strict()}).strict();
 export const resourceAuthorCommandOutputSchema=z.union([resourceAuthorOutputSchema,resourceAuthorRejectionSchema]);
+export function resourceAuthorOutcomeStatus(output:z.infer<typeof resourceAuthorCommandOutputSchema>):"succeeded"|"failed"|"running"{
+ if(!output.saved)return "failed";
+ // Superseded is a completed historical save, never authority to overwrite its successor.
+ return output.settlement==="pending"?"running":"succeeded";
+}
 export type ResourceAuthorInput=z.infer<typeof resourceAuthorInputSchema>;
 /** Original invalid new-skill inputs cannot create a resource. Updates may have cloned before validation. */
 export function resourceAuthorInputPreflight(input:ResourceAuthorInput,recovering=false){
