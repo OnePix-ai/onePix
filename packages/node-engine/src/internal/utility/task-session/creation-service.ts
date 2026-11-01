@@ -1,4 +1,4 @@
-import {cancelledUnadmittedPipeline} from "./cancelled-pipeline-recovery.js";
+import {cancelledUnadmittedAssetAdoption,cancelledUnadmittedPipeline} from "./cancelled-pipeline-recovery.js";
 import {failedCreationContinue} from "./creation-failed-continue.js";
 import {confirmedCreationResume} from "./creation-confirmed-resume.js";
 import {finishNativeCreationCompletion} from "./creation-native-completion.js";
@@ -976,7 +976,7 @@ export class CreationTaskSessionService {
       if(grant&&grant.request_digest!==intentDigest(request))throw conflict();
       let metadata=await this.required(request.task_session_id);
       if(!grant){
-        await this.reconcileCancelledPipeline(request,signal);
+        await this.reconcileCancelledUnadmittedAction(request,signal);
         const state=await this.creationDocumentCommand(request);
         if(metadata.revision!==request.expected_metadata_revision||requiresOperationReconciliation(state)||
             requiresContinuationReconciliation((await entry.journal.readHead(request.task_session_id))?.continuation,await this.events(request.task_session_id)))throw conflict();
@@ -1183,21 +1183,21 @@ export class CreationTaskSessionService {
     if(this.#activeContinuations.has(id)||this.#resuming.has(id)||this.#planningRuns.has(id))return false;
     return finishNativeCreationCompletion(this.dependencies.entry,id,()=>this.dependencies.clock.now().toISOString(),signal);
   }
-  /** A new intent may close a pipeline action that never reached immutable admission. */
-  private async reconcileCancelledPipeline(request:ipc.TaskSessionCreationNewIntentRequestV1,signal?:AbortSignal){
+  /** A new intent may close an original action proven to have no target effects. */
+  private async reconcileCancelledUnadmittedAction(request:ipc.TaskSessionCreationNewIntentRequestV1,signal?:AbortSignal){
     const id=request.task_session_id;
     if(this.#activeContinuations.has(id)||this.#resuming.has(id)||this.#planningRuns.has(id))return;
     const state=await this.creationDocumentCommand(request),metadata=await this.required(id);
     if(metadata.revision!==request.expected_metadata_revision)throw conflict();
-    const candidate=await cancelledUnadmittedPipeline(this.dependencies.entry,id);if(!candidate)return;
+    const candidate=await cancelledUnadmittedPipeline(this.dependencies.entry,id)??await cancelledUnadmittedAssetAdoption(this.dependencies.entry,id);if(!candidate)return;
     if(candidate.state.revision!==state.revision)throw conflict();
     signal?.throwIfAborted();const owner=this.dependencies.entry.dependencies.ownership?.admission();await owner?.verify();
-    const final=await cancelledUnadmittedPipeline(this.dependencies.entry,id);
+    const final=await cancelledUnadmittedPipeline(this.dependencies.entry,id)??await cancelledUnadmittedAssetAdoption(this.dependencies.entry,id);
     if(!final||final.head.revision!==candidate.head.revision||final.state.revision!==candidate.state.revision)throw conflict();
     signal?.throwIfAborted();await owner?.verify();
     const action=final.action;if(action.payload.type!=="action.intent")throw conflict();
     await this.dependencies.entry.journal.append(creationJournalEventSchema.parse({schema_version:2,task_session_id:id,event_id:`reconcile_${intentDigest(action.event_id).slice(0,40)}`,sequence:final.head.event_count,timestamp:this.dependencies.clock.now().toISOString(),document_revision:action.document_revision,stage:action.stage,
-      payload:{type:"action.reconciliation",continuation_id:action.payload.continuation_id,action_event_id:action.event_id,decision_event_id:action.payload.decision_event_id,operation_id:action.payload.operation_id,status:"failed",output:{reason:"creation_pipeline_not_admitted"}}}),final.head.revision);
+      payload:{type:"action.reconciliation",continuation_id:action.payload.continuation_id,action_event_id:action.event_id,decision_event_id:action.payload.decision_event_id,operation_id:action.payload.operation_id,status:"failed",output:{reason:final.reason}}}),final.head.revision);
   }
   /** Explicit commands may observe an original receipt; reads never call this recovery. */
   private async reconcileCancelledResearch(id:TaskSessionId,signal:AbortSignal=new AbortController().signal) {
@@ -1482,8 +1482,8 @@ export class CreationTaskSessionService {
     const cancelledIntent=events.some(event=>event.payload.type==="control.notice"&&event.payload.text==="The user cancelled future progression."&&event.sequence>(activeIntent?.activation.sequence??-1));
     const creation_intent_required=Boolean(cancelledIntent||analysisAuthority&&intentDigest(metadata.agent_composition??null)!==intentDigest(analysisAuthority.agent_composition??null));
     const needsIntentReconciliation=creation_intent_required&&state&&(requiresOperationReconciliation(state)||requiresContinuationReconciliation(intentHead?.continuation,events));
-    const unadmittedPipeline=needsIntentReconciliation&&!historical&&!this.#activeContinuations.has(request.task_session_id)&&!this.#resuming.has(request.task_session_id)&&!this.#planningRuns.has(request.task_session_id)?await cancelledUnadmittedPipeline(this.dependencies.entry,request.task_session_id):undefined;
-    const creation_intent_blocked=needsIntentReconciliation&&!unadmittedPipeline?"reconciliation_required" as const:undefined;
+    const unadmittedAction=needsIntentReconciliation&&!historical&&!this.#activeContinuations.has(request.task_session_id)&&!this.#resuming.has(request.task_session_id)&&!this.#planningRuns.has(request.task_session_id)?await cancelledUnadmittedPipeline(this.dependencies.entry,request.task_session_id)??await cancelledUnadmittedAssetAdoption(this.dependencies.entry,request.task_session_id):undefined;
+    const creation_intent_blocked=needsIntentReconciliation&&!unadmittedAction?"reconciliation_required" as const:undefined;
     const originalSelection=analysisAuthority?.resource_selection_intent;
     const expectedStyleBindings=originalSelection?creationStyleBindingsFromIntent(originalSelection):[];
     let initializationReady=expectedStyleBindings.length===0;

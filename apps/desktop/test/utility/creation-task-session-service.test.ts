@@ -3076,6 +3076,40 @@ it.each(["absent","admitted","workspace","run","metadata","operation","dispatch"
  }finally{owner.mockRestore();workspaces.mockRestore();admission.mockRestore();taskRun.mockRestore();taskMetadata.mockRestore();vi.restoreAllMocks();}
 });
 
+it.each(["absent","reserved","other-tool","later-user","revoked"] as const)("resumes a cancelled pre-effect asset adoption only with exact absent reservation proof (%s)",async defect=>{
+ const f=await desktopFixture(),service=f.service(),id=`task_session_${"u".repeat(26)}`;
+ await service.createAgent({schema_version:1,task_session_id:id,idempotency_key:`task_session_operation_${"a".repeat(26)}`,display_title:"Cancelled adoption",output_policy:"global",agent_composition:{schema_version:3,source_selections:{knowledge:[],skills:[]}},creation_authorization:{schema_version:1,execution_policy:{mode:"plan_review"},capabilities:["standard"],budget:{max_calls:8,cost_policy:{kind:"unknown_allowed"}}}});
+ const entry=f.entry,state=(await entry.sessions.get(id))!,initial=(await entry.initializations.get(id))!;
+ const {creationJournalEventSchema,reduceCreationJournal}=await import("@onepix/agent-contracts"),{FileWorkspaceOwnerStore,FileAssetAdoptionStore}=await import("@onepix/persistence"),{intentDigest}=await import("../../src/utility/task-session/creation-intent.js");
+ const identity="nfi1:darwin:0000000000000001:0000000000000002:00000000000000000000000000000003",target=`task_${"a".repeat(26)}`;
+ const owners=new FileWorkspaceOwnerStore(f.dependencies.root);
+ await owners.create({schema_version:2,session_id:id,original_sha256:initial.identity_digest,source:"initialization",source_operation_id:initial.operation_id,scope:{kind:"global"},revoked:false,task_id:target,root_id:"root_global",root_identity:identity,root_revision:0,created_at:f.now,writable_prefixes:[""],revision:0});
+ if(defect==="revoked")await owners.updateGrant(id,0,{writable_prefixes:[],revoked:true});
+ const run={continuation_id:"cancelled_adoption"},append=async(payload:unknown)=>{const head=await entry.journal.readHead(id),sequence=head?.event_count??0;const event=creationJournalEventSchema.parse({schema_version:2,task_session_id:id,event_id:`adoption:${sequence}`,sequence,timestamp:f.now,stage:state.session.current_stage,document_revision:state.document.revision,payload});await entry.journal.append(event,head?.revision??null);return event;};
+ await append({type:"continuation.start",...run,model_call_limit:8,tool_call_limit:8,active_time_policy:{schema_version:1,max_active_ms:null,max_dispatch_ms:10000}});
+ const request=await append({type:"model.request",...run,resource_catalog:catalogFixture(0),applied_resources:[]}),version={asset_id:"posy-official-reference",revision:1,digest:"b".repeat(64),scope:{kind:"global" as const}};
+ const decision=await append({type:"model.decision",...run,request_event_id:request.event_id,decision:{schema_version:2,type:"command",assistant_message:"Adopt Posy",tool:{id:defect==="other-tool"?"assets.query":"assets.adopt",version:"1.0.0"},input:{schema_version:1,operation:"adopt",version}}});
+ const operation_id="cancelled_adoption_operation",action=await append({type:"action.intent",...run,decision_event_id:decision.event_id,operation_id});
+ await append({type:"execution.time.reserve",...run,call_event_id:action.event_id,kind:"tool",reserved_ms:10000});
+ if(defect==="reserved"){
+  const key=intentDigest({task_session_id:id,operation_id}),adoption=`asset_adopt_${intentDigest({task:`agtask_${intentDigest(id).slice(0,32)}`,key}).slice(0,40)}`;
+  const original={schema_version:1 as const,id:adoption,version,target_task_id:target,target_work:{id:state.document.id,revision:state.document.revision,digest:intentDigest(state.document)},target_scope:{kind:"global" as const}};
+  await new FileAssetAdoptionStore(f.dependencies.root).reserve({schema_version:1,request:original,request_digest:intentDigest(original),source_authorization_digest:"c".repeat(64),target_admission_digest:"d".repeat(64),source_root:{root_id:"root_global",identity,revision:0,scope:{kind:"global"}}});
+ }
+ await service.cancel({schema_version:1,task_session_id:id,expected_revision:(await f.metadata.get(id))!.revision,idempotency_key:`task_session_operation_${"b".repeat(26)}`});
+ if(defect==="later-user")await append({type:"user.message",text:"Intervening request"});
+ const cancelled=(await entry.journal.readHead(id))!,before=(await entry.sessions.get(id))!,detail=await service.get({schema_version:1,task_session_id:id});
+ expect(detail.creation_intent_required).toBe(true);expect(detail.creation_intent_blocked).toBe(defect==="absent"?undefined:"reconciliation_required");expect(await entry.journal.readHead(id)).toEqual(cancelled);
+ const next={schema_version:1 as const,task_session_id:id,operation_id:`task_session_operation_${"c".repeat(26)}`,expected_revision:before.revision,document_revision:before.document.revision,expected_metadata_revision:detail.revision,message:"Continue with the already adopted character references",agent_composition:{schema_version:3 as const,source_selections:{knowledge:[],skills:[]}},creation_authorization:{schema_version:1 as const,execution_policy:{mode:"plan_review" as const},capabilities:["standard" as const],budget:{max_calls:8,cost_policy:{kind:"unknown_allowed" as const}}}};
+ if(defect!=="absent"){await expect(service.creationNewIntent(next)).rejects.toThrow("task_session_conflict");expect(await entry.journal.readHead(id)).toEqual(cancelled);return;}
+ await service.creationNewIntent(next);await service.creationNewIntent(next);
+ const events=(await entry.journal.page(id,{limit:100})).items,reconciled=events.filter(event=>event.payload.type==="action.reconciliation");
+ expect(reconciled).toHaveLength(1);expect(reconciled[0]?.payload).toMatchObject({status:"failed",operation_id,output:{reason:"creation_asset_adoption_not_admitted"}});
+ let original:import("@onepix/agent-contracts").CreationJournalHeadV2|undefined;for(const event of events.filter(event=>event.sequence<cancelled.event_count))original=reduceCreationJournal(original,event);expect(original).toEqual(cancelled);
+ expect(cancelled.continuation!.execution_time!.charged_ms).toBe(10000);expect((await entry.sessions.get(id))!.operations).toEqual(before.operations);expect(f.starts).toEqual([]);
+ expect((await service.get({schema_version:1,task_session_id:id})).creation_intent_blocked).toBeUndefined();
+});
+
 it("accepts a new user grant after an idle cancelled maintenance conversation without changing the work",async()=>{
  const {f,service,id,request,authored}=await workingIntentFixture(),entry=f.entry,state=(await entry.sessions.get(id))!;
  const {creationJournalEventSchema}=await import("@onepix/agent-contracts");
