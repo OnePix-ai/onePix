@@ -77,7 +77,7 @@ export function ConfigurationNavigation({ destination, onNavigate }: {
         ref={trigger}
         title={t("workspace.configuration.openMenu")}
         type="button"
-      ><MoreHorizontal aria-hidden="true" size={20} /></button>
+      ><MoreHorizontal aria-hidden="true" size={16} /></button>
       {menuOpen ? <div
         aria-label={t("workspace.configuration")}
         className="configuration-nav configuration-popover"
