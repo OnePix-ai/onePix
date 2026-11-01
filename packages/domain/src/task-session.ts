@@ -337,6 +337,7 @@ const taskConversationPayloadSchema = z.discriminatedUnion("type", [
       "planning_failed",
       "planning_interrupted",
       "process_unavailable",
+      "creation_no_progress",
       "task_cancelled",
     ]),
     type: z.literal("system.notice"),

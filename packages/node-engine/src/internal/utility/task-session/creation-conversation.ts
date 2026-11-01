@@ -56,7 +56,7 @@ export function projectCreationConversationEvent(raw: CreationJournalEventV2, re
   const card = projectCreationJournalPage(event.task_session_id,{items:[event]}, {display_text:text=>text,related_events:relatedEvents}).items[0];
   const visible = resourceActivity ?? (payload.type === "user.message" ? { type: "user.message", message: payload.text }
     : payload.type === "assistant.response" || payload.type === "phase.feedback.response" ? { type: "assistant.reply", decision: originalPlanningReadiness(event, originalDecision) ? "plan" : "continue", message: payload.text, rolling_summary: payload.text, rolling_summary_revision: event.sequence + 1, previews:payload.verified_previews }
-    : payload.type === "control.notice" && /^Creation capability unavailable: [a-z0-9_]{1,64}$/u.test(payload.text) ? { type: "system.notice", notice: "process_unavailable", code: payload.text.slice("Creation capability unavailable: ".length) }
+    : payload.type === "control.notice" && /^Creation capability unavailable: [a-z0-9_]{1,64}$/u.test(payload.text) ? { type: "system.notice", notice: payload.text==="Creation capability unavailable: repeated_success_no_progress"?"creation_no_progress":"process_unavailable", code: payload.text.slice("Creation capability unavailable: ".length) }
     : payload.type === "model.failure" && modelFailurePattern.test(payload.message) ? modelFailure(payload.message)
     : card?.kind === "process" ? {type:"creation.stage",label:card.label,status:card.status,review:card.review !== undefined,...(card.summary?{summary:card.summary}:{})}
     : undefined);

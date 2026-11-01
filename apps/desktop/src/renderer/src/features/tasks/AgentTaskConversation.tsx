@@ -243,7 +243,7 @@ export function AgentTaskConversation({
       freshEvents.some(({payload, sequence}) =>
         payload.type === "creation.stage" && ["unknown", "cancelled"].includes(payload.status) ||
         sequence > readySequence && (payload.type === "assistant.failure" ||
-          payload.type === "system.notice" && payload.notice === "process_unavailable" ||
+          payload.type === "system.notice" && ["process_unavailable","creation_no_progress"].includes(payload.notice) ||
           payload.type === "creation.stage" && payload.status === "failed"))) return;
     if (!revise) return;
     setRevisePlanAfterMessage(false);

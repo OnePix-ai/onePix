@@ -1,8 +1,47 @@
 import {expect,it} from "vitest";
 import type {CreationJournalEventV2} from "@onepix/agent-contracts";
 import {CreationRecoveryTracker} from "../src/creation-recovery.js";
-function fixture(){let sequence=0;const tracker=new CreationRecoveryTracker();const accept=(payload:unknown,revision=0)=>tracker.accept({event_id:`event_${sequence}`,sequence:sequence++,stage:"brief",document_revision:revision,payload} as CreationJournalEventV2);return{tracker,accept};}
+function fixture(){let sequence=0;const tracker=new CreationRecoveryTracker();const accept=(payload:unknown,revision=0)=>{const event={event_id:`event_${sequence}`,sequence:sequence++,stage:"brief",document_revision:revision,payload} as CreationJournalEventV2;tracker.accept(event);return event;};return{tracker,accept};}
 const command=(id:string,tool="workspace.write")=>({type:"model.decision",decision:{type:"command",tool:{id:tool}},request_event_id:`request_${id}`});
+function successfulCall(f:ReturnType<typeof fixture>,operation:string,tool:string,input:unknown,output:unknown,revision=0){
+ const decision=f.accept({type:"model.decision",decision:{type:"command",tool:{id:tool,version:"1.0.0"},input}},revision);
+ const action=f.accept({type:"action.intent",decision_event_id:decision.event_id,operation_id:operation},revision);
+ f.accept({type:"action.observation",action_event_id:action.event_id,operation_id:operation,status:"succeeded",output},revision);
+}
+it("pauses alternating successful queries and adoptions of the same exact assets without treating new receipt IDs as progress",()=>{
+ const f=fixture(),pip={asset_id:"pip",revision:1,digest:"a".repeat(64),scope:{kind:"global"}},posy={...pip,asset_id:"posy"};
+ for(let n=0;n<3;n++){
+  successfulCall(f,`query${n}`,"assets.query",{query:"pip and posy"},{items:[{version:pip},{version:posy}]});
+  successfulCall(f,`pip${n}`,"assets.adopt",{version:pip},{id:`receipt_pip_${n}`,version:pip,entries:[{entry_id:"media",source_digest:"a".repeat(64)}]});
+  successfulCall(f,`posy${n}`,"assets.adopt",{version:posy},{id:`receipt_posy_${n}`,version:posy,entries:[{entry_id:"media",source_digest:"a".repeat(64)}]});
+ }
+ expect(f.tracker.snapshot("brief",0,2)).toMatchObject({blocked:true,reason:"repeated_success_no_progress"});
+ f.accept({type:"continuation.start"});f.accept({type:"context.compaction.completed"});
+ expect(f.tracker.snapshot("brief",0,2).blocked).toBe(true);
+});
+it("allows new pages and changed observations, and clears successful repetition after a real work revision or fresh human input",()=>{
+ const f=fixture();
+ for(let n=0;n<8;n++)successfulCall(f,`page${n}`,"assets.query",{cursor:n},{items:[n]});
+ expect(f.tracker.snapshot("brief",0,2).blocked).toBe(false);
+ successfulCall(f,"same1","assets.query",{query:"same"},{items:[]});successfulCall(f,"same2","assets.query",{query:"same"},{items:[]});successfulCall(f,"same3","assets.query",{query:"same"},{items:[]});
+ expect(f.tracker.snapshot("brief",0,2).blocked).toBe(true);
+ expect(f.tracker.snapshot("brief",1,2).blocked).toBe(false);
+ f.accept({type:"user.message",text:"Use a different character reference"});expect(f.tracker.snapshot("brief",0,2).blocked).toBe(false);
+});
+it("recognizes repeated subject-package adoption when remapped definition refs receive new digests",()=>{
+ const f=fixture(),version={asset_id:"character",revision:1,digest:"a".repeat(64),scope:{kind:"global"}};
+ for(let n=0;n<3;n++)successfulCall(f,`subject${n}`,"assets.adopt",{version},{id:`receipt_${n}`,version,entries:[{entry_id:"definition",source_digest:"b".repeat(64),transform:"json-remap",target:{id:`resource_${n}`,digest:String(n+1).repeat(64)}}]});
+ expect(f.tracker.snapshot("brief",0,2)).toMatchObject({blocked:true,reason:"repeated_success_no_progress"});
+});
+it("does not pause repeated schema reads interleaved with genuinely new adopted assets",()=>{
+ const f=fixture();
+ for(let n=0;n<4;n++){
+  successfulCall(f,`schema${n}`,"creation.tools.describe",{tool:"assets.adopt"},{descriptor:{input_schema:{type:"object"}}});
+  const version={asset_id:`character_${n}`,revision:1,digest:"a".repeat(64),scope:{kind:"global"}};
+  successfulCall(f,`newasset${n}`,"assets.adopt",{version},{id:`receipt_${n}`,version,entries:[{entry_id:"media",source_digest:"b".repeat(64),target:{digest:"b".repeat(64)},transform:"identity"}]});
+  expect(f.tracker.snapshot("brief",0,2).blocked).toBe(false);
+ }
+});
 function failure(f:ReturnType<typeof fixture>,id:string,reason="invalid_input",tool="workspace.write"){
  f.accept(command(id,tool));f.accept({type:"action.intent",decision_event_id:`event_${0}`,operation_id:id});f.accept({type:"action.observation",operation_id:id,status:"failed",output:{reason}});
 }
