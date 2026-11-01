@@ -18,7 +18,7 @@ interface Options {
  current():{execution:CreationResourceExecution;signal:AbortSignal};
  resolveTarget(access:ResourceAccessContext,identity:ResourceIdentity):Promise<{name:string;ambiguous:boolean}|undefined>;
 }
-/** Production mutation boundary: lookup only observes the saved result, never owner recovery reads. */
+/** Production mutation boundary: lookup observes saved results or pure original owner receipts, never executes. */
 export function wrapCreatorMutationOperation(options:Options,operation:ResourceToolkitOperation):ResourceToolkitOperation{
  const store=new FileResourceManagementStore(options.root);
  const invoke=async(raw:unknown,_context:ResourceToolkitContext,lookup:boolean):Promise<unknown>=>{
@@ -33,7 +33,11 @@ export function wrapCreatorMutationOperation(options:Options,operation:ResourceT
    if(!prior.authority)throw Error("resource_management_original_authority_missing");
    requireCreationManagementIntent(execution,prior.authority);
    const result=await store.result(op,operation.outputSchema,lookup);await check();if(result!==undefined)return result;
-   if(lookup)return undefined;
+   if(lookup){
+    if(!operation.lookup)return undefined;
+    const original=await operation.lookup(input,{access:execution.access,mutation:{...execution.access,operation_id:op,timestamp:prior.timestamp}});await check();
+    return original===undefined?undefined:operation.outputSchema.parse(original);
+   }
   }else{
    // Absence of original admission is a complete, read-only lookup; no current-name resolution.
    if(lookup)return undefined;
@@ -59,8 +63,10 @@ export function wrapCreatorMutationOperation(options:Options,operation:ResourceT
   const output=await operation.execute(input,{access:execution.access,mutation:{...execution.access,operation_id:op,timestamp:prior?.timestamp??execution.action.timestamp}});await check();
   // The owner explicitly marks uncertain storage/effects as requiring original recovery.
   if(output&&typeof output==="object"&&"status"in output&&output.status==="error"){
-   if("error"in output&&(output.error as {code?:string}).code==="recovery_required")throw Error("resource_management_owner_recovery_required");
-   return output;
+   if("error"in output&&(output.error as {code?:string}).code==="recovery_required")return operation.outputSchema.parse(output);
+   // Retain the owner's finite business failure as this original result. Lookup
+   // must not re-run a deletion/update after its dependencies or head later change.
+   return store.complete(op,output,operation.outputSchema,check);
   }
   if(output&&typeof output==="object"&&"status"in output&&output.status==="ok"&&"value"in output&&(output.value as {settlement?:string})?.settlement==="pending")return output;
   return store.complete(op,output,operation.outputSchema,check);

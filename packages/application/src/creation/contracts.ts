@@ -148,7 +148,7 @@ export const creationStateSchema = z.object({
   allowance_changes:z.array(creationAllowanceChangeSchema).max(1000).optional(),
   operations: z.array(creationOperationSchema)
   ,quality_reports:z.array(creationQualityPublicationSchema).max(1024).optional(),
-  production_phase:creationProductionPhasePublicationSchema.optional(),
+  production_phase:z.lazy(()=>creationProductionPhasePublicationSchema).optional(),
   pipeline_stage_review:creationPipelineStageReviewSchema.optional(),
   production_repair_usage:productionRepairUsageSchema.optional(),
   production_revision_attempts:z.array(productionRevisionAttemptSchema).max(3).optional(),

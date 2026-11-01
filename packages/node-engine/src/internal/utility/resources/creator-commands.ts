@@ -1,9 +1,9 @@
 import {wrapCreatorMutationOperation,resourceManagementMutationSlot} from "./creator-mutation-admission.js";
-import { runResourceAuthorCommand, resourceAuthorInputSchema, resourceAuthorInputJsonSchema, resourceAuthorInputPreflight, resourceAuthorCommandOutputSchema } from "./resource-authoring.js";
+import { runResourceAuthorCommand, resourceAuthorInputSchema, resourceAuthorInputJsonSchema, resourceAuthorInputPreflight, resourceAuthorCommandOutputSchema,resourceAuthorOutcomeStatus } from "./resource-authoring.js";
 import { creationResourceAuthorSources } from "./resource-authoring-sources.js";
 import { creationManagementOperation } from "./resource-management-intent.js";
 import { resolveSkillTrialCaseInput } from "./skill-trial-bindings.js";
-import { preflightSafeJsonValue } from "@onepix/agent-contracts";
+import { preflightSafeJsonValue, type CreationJournalEventV2 } from "@onepix/agent-contracts";
 import { skillTrialStatusSchema } from "@onepix/contracts";
 import { readSkillTrialStatus } from "./skill-trial-status.js";
 import { canonicalCreationValue, unwrapResource, type ResourceAccessContext, type ResourceMutationContext, type ResourceOwnedCurrent } from "@onepix/application";
@@ -42,6 +42,15 @@ const proveInput=z.object({schema_version:z.literal(1),ref:resourceRevisionRefSc
 const proveOutput=z.object({schema_version:z.literal(1),trial_id:proveInput.shape.trial_id,state:z.enum(["passed","pending","failed"]),issues:z.array(z.string()).max(32),proof_digest:z.string().regex(/^[a-f0-9]{64}$/u).nullable()}).strict();
 const statusInput=z.object({schema_version:z.literal(1),trial_id:proveInput.shape.trial_id}).strict();
 const statusOutput=skillTrialStatusSchema;
+export function creatorSkillOutcomeStatus(output:{state:"admitted"|"passed"|"pending"|"failed"|"unavailable"}):"succeeded"|"failed"|"running"{
+ return output.state==="pending"?"running":output.state==="failed"||output.state==="unavailable"?"failed":"succeeded";
+}
+/** A finite rejection has no trial admission; its exact journal observation is the original receipt. */
+export function originalUnavailableSkillTrialOutcome(original:CreationJournalEventV2|undefined,action:CreationJournalEventV2,ref:z.infer<typeof resourceRevisionRefSchema>){
+ if(action.payload.type!=="action.intent"||original?.payload.type!=="action.observation"||original.payload.action_event_id!==action.event_id||original.payload.operation_id!==action.payload.operation_id||!["succeeded","failed"].includes(original.payload.status))return undefined;
+ const unavailable=unavailableTrialOutput.safeParse(original.payload.output);
+ return unavailable.success&&same(unavailable.data.ref,ref)?{status:"failed" as const,output:unavailable.data}:undefined;
+}
 
 /** Full resource owners bound to one real creator runner and its original action. */
 export async function createCreatorResourceCommands(options: CreatorResourceCommandsOptions) {
@@ -86,7 +95,7 @@ export async function createCreatorResourceCommands(options: CreatorResourceComm
   const proveCommand:AgentCommandDefinition<z.infer<typeof proveInput>,z.infer<typeof proveOutput>>={
     id:"resources.skill.prove",version:"1.0.0",sideEffect:"local-write",approval:"conditional",idempotency:"keyed",
     description:"Validate an exact protected packaged effect Skill using its prior original creator trial and publish immutable host readiness proof. This does not change package source or grant task tools.",
-    inputSchema:proveInput,outputSchema:proveOutput,
+    inputSchema:proveInput,outputSchema:proveOutput,outcomeStatus:creatorSkillOutcomeStatus,
     execute:(input,context)=>scope.withinExecution(context,"execute",async()=>{
       const {execution,signal}=scope.current();
       if(execution.request.command.id!=="resources.skill.prove"||!same(execution.request.input,input)||!execution.resource_operation_id||execution.action.payload.type!=="action.intent")throw Error("skill_proof_original_action_mismatch");
@@ -121,10 +130,11 @@ export async function createCreatorResourceCommands(options: CreatorResourceComm
       const proof=receipt?.skill_proof;
       return proof?.trial_id===input.trial_id&&proof.creator_operation_id===execution.resource_operation_id?{status:"succeeded" as const,output:proveOutput.parse({schema_version:1,trial_id:input.trial_id,state:"passed",issues:[],proof_digest:sha(proof)})}:undefined;
     }),
-    reconcile:async(input,context)=>({status:"succeeded" as const,output:await proveCommand.execute(input,context)}),
+    reconcile:async(input,context)=>await proveCommand.lookup!(input,context)??{status:"unknown" as const,output:{reason:"skill_proof_original_receipt_unavailable"}},
   };
   const trialCommand: AgentCommandDefinition<z.infer<typeof trialInput>, z.infer<typeof trialOutput>> = {
     id: "resources.skill.trial", version: "1.0.0", sideEffect: "local-write", approval: "conditional", idempotency: "keyed",
+    outcomeStatus:creatorSkillOutcomeStatus,
     description: "Admit this exact saved effect Skill candidate for prospective ordinary creator actions in the current continuation. Copy the host-prepared exact case input and claim its example/check/input_digest in the same ordinary command decision skill_trial metadata. This grants no command or file authority; later validation must name the trial ID.",
     inputSchema: trialInput, outputSchema: trialOutput,
     execute: (input, context) => scope.withinExecution(context, "execute", async () => {
@@ -177,9 +187,7 @@ export async function createCreatorResourceCommands(options: CreatorResourceComm
         signal.throwIfAborted();
         if(event.payload.type==="action.observation"&&event.payload.action_event_id===execution.action.event_id&&execution.action.payload.type==="action.intent"&&event.payload.operation_id===execution.action.payload.operation_id)original=event;
       });
-      if(original?.payload.type!=="action.observation"||original.payload.status!=="succeeded")return undefined;
-      const unavailable=unavailableTrialOutput.safeParse(original.payload.output);
-      return unavailable.success&&same(unavailable.data.ref,input.ref)?{status:"succeeded" as const,output:unavailable.data}:undefined;
+      return originalUnavailableSkillTrialOutcome(original,execution.action,input.ref);
     }),
     reconcile: async (input, context) => await trialCommand.lookup!(input,context)??{status:"unknown" as const,output:{reason:"skill_trial_original_admission_unavailable"}},
   };
@@ -201,11 +209,11 @@ export async function createCreatorResourceCommands(options: CreatorResourceComm
   const authorCommand:AgentCommandDefinition<z.infer<typeof resourceAuthorInputSchema>,z.infer<typeof resourceAuthorCommandOutputSchema>>={
     id:"resources.author",version:"1.0.0",sideEffect:"local-write",approval:"conditional",idempotency:"keyed",
     description:"Save a user-requested reusable knowledge document, stable memory, complete skill bundle, or style through controlled original source handles. One original user message admits at most one authored resource per kind; retries must retain the identical input. List resources.author.sources first. Knowledge is locally validated/indexed; skill and style saves do not run evaluations or previews and are not applied to this task.",
-    inputSchema:resourceAuthorInputSchema,inputJsonSchema:resourceAuthorInputJsonSchema,outputSchema:resourceAuthorCommandOutputSchema,
+    inputSchema:resourceAuthorInputSchema,inputJsonSchema:resourceAuthorInputJsonSchema,outputSchema:resourceAuthorCommandOutputSchema,outcomeStatus:resourceAuthorOutcomeStatus,
     preflight:async (input,_context,recovering)=>resourceAuthorInputPreflight(input,recovering),
     execute:(input,context)=>scope.withinExecution(context,"execute",async()=>{const output=await runResourceAuthorCommand(authorOptions(),input);if(!output)throw Error("resource_authoring_result_missing");return output;}),
     lookup:(input,context)=>scope.withinExecution(context,"lookup",async()=>{const output=await runResourceAuthorCommand(authorOptions(),input,true);return output?{status:"succeeded" as const,output}:undefined;}),
-    reconcile:(input,context)=>scope.withinExecution(context,"reconcile",async()=>({status:"succeeded" as const,output:await runResourceAuthorCommand(authorOptions(),input)})),
+    reconcile:(input,context)=>scope.withinExecution(context,"lookup",async()=>{const output=await runResourceAuthorCommand(authorOptions(),input,true);return output?{status:"succeeded" as const,output}:{status:"unknown" as const,output:{reason:"resource_author_original_receipt_unavailable"}};}),
   };
   const sourcesInput=z.object({schema_version:z.literal(1),offset:z.number().int().min(0).max(10000),limit:z.number().int().min(1).max(16)}).strict();
   const sourcesOutput=z.object({schema_version:z.literal(1),items:z.array(z.object({handle:z.string(),kind:z.string(),digest:z.string(),media_type:z.string(),byte_length:z.number().int(),provenance:z.string(),excerpt:z.string()}).strict()).max(16),max_source_bytes:z.literal(2097152),max_total_source_bytes:z.literal(4194304),total_count:z.number().int(),next_offset:z.number().int().optional(),coverage:z.literal("bounded_original_conversation_current_work_and_retained_sources")}).strict();

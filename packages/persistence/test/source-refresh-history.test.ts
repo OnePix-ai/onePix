@@ -1,5 +1,6 @@
 import {createHash} from "node:crypto";
-import {readFile,readdir,writeFile} from "node:fs/promises";
+import {readFile,readdir,writeFile,mkdtemp,rm,link,lstat} from "node:fs/promises";
+import {tmpdir} from "node:os";
 import {join,resolve} from "node:path";
 import {expect,it} from "vitest";
 import {creationSourceAdoptionSchema,creationSourceRefreshSchema} from "@onepix/application";
@@ -44,3 +45,16 @@ it("continues actual source owner publication beyond 32 checks while retaining i
   await evidence.record({event:"refresh_chain_controls",old_revision:1,current_revision:35,unreachable_orphan_retained:true,timeout_ms:1,lookup_writes:0});
  },{deadline_ms:120000});
 },130000);
+
+it("keeps refresh lookup pure while an authorized publication can finish its stranded original evidence link",async()=>{
+ const root=await mkdtemp(join(tmpdir(),"onepix-refresh-publication-"));
+ try{
+  const store=new FileCreationSourceAdoptionStore(root),original=receipt();await store.reserve(id,original.source);await store.finish(original,async()=>{});
+  const next=observation(1),evidenceId=`refresh_${hash({adoption_id:id,revision:1,action_id:next.action_id,action_digest:next.action_digest})}`,evidence={schema_version:1,id:evidenceId,observation:next,previous:null};
+  await writeAgentRecord(root,"creation-source-adoptions-v1",evidenceId,evidence,undefined,{createOnly:true});
+  const directory=join(root,"creation-source-adoptions-v1"),file=join(directory,recordFileName(evidenceId)),temporary=join(directory,`.${recordFileName(evidenceId)}.create-00.tmp`);await link(file,temporary);
+  expect(await store.getRefresh(id,1,new AbortController().signal)).toBeUndefined();expect((await lstat(file)).nlink).toBe(2);
+  await expect(store.refresh(next,0,async()=>{throw Error("publication_revoked");})).rejects.toThrow("publication_revoked");expect((await lstat(file)).nlink).toBe(2);
+  await store.refresh(next,0,async()=>{});expect(await store.getRefresh(id,1,new AbortController().signal)).toEqual(next);expect((await lstat(file)).nlink).toBe(1);
+ }finally{await rm(root,{recursive:true,force:true});}
+});

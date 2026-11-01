@@ -2,11 +2,12 @@ import {createHash} from "node:crypto";
 import {mkdtemp,rm,readdir,link,lstat} from "node:fs/promises";
 import {tmpdir} from "node:os";
 import {join} from "node:path";
-import {afterEach,expect,it} from "vitest";
+import {afterEach,expect,it,vi} from "vitest";
+import {FileResourceManagementStore} from "@onepix/persistence";
 import {z} from "zod";
 import {ResourceOwnerError} from "@onepix/application";
 import {wrapCreatorMutationOperation} from "../../../../packages/node-engine/src/internal/utility/resources/creator-mutation-admission.js";
-const roots:string[]=[];afterEach(async()=>{await Promise.all(roots.splice(0).map(root=>rm(root,{recursive:true,force:true})));});
+const roots:string[]=[];afterEach(async()=>{vi.restoreAllMocks();await Promise.all(roots.splice(0).map(root=>rm(root,{recursive:true,force:true})));});
 const scope={kind:"project" as const,project_id:`project_${"b".repeat(26)}`},identity=(id:string)=>({kind:"skill",id,scope});
 async function setup(message="rename skill A to B"){
  const root=await mkdtemp(join(tmpdir(),"mutation-admission-"));roots.push(root);
@@ -41,10 +42,24 @@ it("raw mutation lookup never repairs original receipt links or reads mutable ow
 });
 it("does not freeze a pending owner settlement as a permanent completed result",async()=>{
  const f=await setup();let attempts=0;
- const wrapped=wrapCreatorMutationOperation(f.options,{...f.operation,execute:async()=>({status:"ok",value:{settlement:++attempts===1?"pending":"settled"}})});
+ const wrapped=wrapCreatorMutationOperation(f.options,{...f.operation,lookup:async()=>undefined,execute:async()=>({status:"ok",value:{settlement:++attempts===1?"pending":"settled"}})});
  expect(await wrapped.execute(update(),f.context)).toMatchObject({value:{settlement:"pending"}});
  expect(await wrapped.lookup!(update(),f.context)).toBeUndefined();
  expect(await wrapped.execute(update(),f.context)).toMatchObject({value:{settlement:"settled"}});expect(attempts).toBe(2);
+});
+
+it("observes an exact committed owner receipt when management completion was interrupted, without publishing or executing",async()=>{
+ const f=await setup();let committed:unknown,ownerContext:any,lookups=0;
+ const operation={...f.operation,execute:async(input:any,context:any)=>{ownerContext=context;committed=await f.operation.execute(input,context);return committed;},lookup:async(input:any,context:any)=>{lookups++;expect(input).toEqual(update());expect(context).toEqual(ownerContext);return committed;}};
+ const complete=vi.spyOn(FileResourceManagementStore.prototype,"complete").mockRejectedValueOnce(Error("Management acknowledgment lost"));
+ await expect(wrapCreatorMutationOperation(f.options,operation).execute(update(),f.context)).rejects.toThrow("Management acknowledgment lost");complete.mockRestore();
+ const names=await readdir(f.root,{recursive:true});f.execution.action.timestamp="2026-10-24T00:00:00Z";
+ const restored=wrapCreatorMutationOperation(f.options,{...operation,execute:async()=>{throw Error("No owner replay");}});
+ expect(await restored.lookup!(update(),f.context)).toEqual(committed);expect(lookups).toBe(1);expect(f.mutations()).toBe(1);expect(f.reads()).toBe(1);
+ expect(await readdir(f.root,{recursive:true})).toEqual(names);
+ await expect(restored.lookup!({...update(),body:{changed:true}},f.context)).rejects.toThrow("resource_management_original_conflict");expect(lookups).toBe(1);
+ f.execution.revalidate=async()=>{throw Error("Original authority revoked");};
+ await expect(restored.lookup!(update(),f.context)).rejects.toThrow("Original authority revoked");expect(lookups).toBe(1);
 });
 
 it("reports a typed target read-scope denial before original mutation admission",async()=>{
@@ -59,4 +74,23 @@ it("passes exact clone source scope to authority and persists it for replay",asy
  const globalInput={...input,source:{...input.source,scope:{kind:"global"}}};
  const first=await f.wrapped.execute(globalInput,f.context);expect(first).toMatchObject({status:"ok"});
  expect(await f.wrapped.execute(globalInput,f.context)).toEqual(first);expect(f.mutations()).toBe(1);
+});
+
+it("retains a finite original owner failure through restart without repeating a mutation",async()=>{
+ const f=await setup(),failure={status:"error",error:{code:"dependency_conflict",message:"Still referenced",conflicts:[identity("other")],default_conflicts:[]}};let attempts=0;
+ const wrapped=wrapCreatorMutationOperation(f.options,{...f.operation,execute:async()=>{attempts++;return failure;}});
+ expect(await wrapped.execute(update(),f.context)).toEqual(failure);
+ const restored=wrapCreatorMutationOperation(f.options,{...f.operation,execute:async()=>{throw Error("No replay after known failure");}});
+ expect(await restored.lookup!(update(),f.context)).toEqual(failure);expect(await restored.execute(update(),f.context)).toEqual(failure);expect(attempts).toBe(1);
+});
+
+it("preserves an uncertain owner diagnostic without sealing it as a completed management result",async()=>{
+ const f=await setup(),failure={status:"error",error:{code:"recovery_required",message:"Pending validation cannot read its original attachment",conflicts:[],default_conflicts:[]}};let op="",attempts=0;
+ const operation={...f.operation,execute:async(_input:any,context:any)=>{attempts++;op=context.mutation.operation_id;return failure;},lookup:async()=>undefined};
+ const wrapped=wrapCreatorMutationOperation(f.options,operation);
+ expect(await wrapped.execute(update(),f.context)).toEqual(failure);
+ expect(await new FileResourceManagementStore(f.root).result(op,f.operation.outputSchema,true)).toBeUndefined();
+ const before=await readdir(f.root,{recursive:true});
+ expect(await wrapCreatorMutationOperation(f.options,operation).lookup!(update(),f.context)).toBeUndefined();
+ expect(attempts).toBe(1);expect(await readdir(f.root,{recursive:true})).toEqual(before);
 });

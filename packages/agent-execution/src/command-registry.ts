@@ -58,6 +58,9 @@ export interface AgentCommandDefinition<I, O> {
   /** Model-facing structure for guarded parsers whose Zod input is unknown. */
   readonly inputJsonSchema?: PortableJsonSchema;
   readonly outputSchema: ZodType<O>;
+  /** Synchronous owner-contract classification after output validation. Never infer
+   * status from arbitrary content; explicit non-success original outcomes stay intact. */
+  outcomeStatus?(output:O):AgentCommandReconciliation["status"];
   readonly sideEffect: "external-cost" | "research" | "local-read" | "local-write" | "none";
   readonly version: ContractVersion;
   /** Read-only, also on recovery. Missing/unreadable receipts alone are not proof of rejection. */
@@ -194,7 +197,7 @@ export class AgentCommandRegistry {
     const safe = preflightSafeJsonValue(result, { maxSerializedBytes: 256 * 1024, maxStringBytes: 256 * 1024, maxArrayItems: 4096, maxObjectKeys: 2048, maxDepth: 64, maxNodes: 65536 });
     if (!safe.ok) throw Error("Invalid original command receipt");
     const parsed = z.object({ status: z.enum(["succeeded", "failed", "running", "unknown"]), output: z.unknown() }).strict().parse(safe.value);
-    return { status: parsed.status, output: parsed.status === "succeeded" ? definition.outputSchema.parse(parsed.output) : parsed.output };
+    return this.observeOutcome(definition,parsed);
   }
 
   async executeCreation(raw: AgentCommandRequestV1, context: AgentCommandRunContext, recovering: boolean): Promise<AgentCommandReconciliation> {
@@ -208,12 +211,17 @@ export class AgentCommandRegistry {
       if (recovering || definition.sideEffect === "research") {
         try {
           const outcome = await definition.reconcile(definition.inputSchema.parse(request.input), { ...context, request });
-          if (outcome.status === "succeeded") return { status: "succeeded", output: definition.outputSchema.parse(outcome.output) };
-          return outcome;
+          return this.observeOutcome(definition,outcome);
         } catch { return { status: "unknown", output: { reason: "durable_reconciliation_unknown" } }; }
       }
     }
-    try { return { status: "succeeded", output: await this.execute(request, context) }; }
+    try {
+      const outcome=this.observeOutcome(definition,{status:"succeeded",output:await this.execute(request,context)});
+      if(outcome.status==="unknown"&&definition.idempotency==="keyed"){
+        try{const receipt=await this.lookupCreation(request,context);if(receipt&&receipt.status!=="unknown")return receipt;}catch{/* Original uncertainty cannot be repaired by a read. */}
+      }
+      return outcome;
+    }
     catch (error) {
       if (definition.idempotency === "keyed") {
         // A lost response is not a lost outcome. Only inspect the original receipt;
@@ -223,6 +231,13 @@ export class AgentCommandRegistry {
       }
       throw error;
     }
+  }
+
+  private observeOutcome(definition:RegisteredDefinition,outcome:AgentCommandReconciliation):AgentCommandReconciliation{
+    const status=z.enum(["succeeded","failed","running","unknown"]).parse(outcome.status);
+    if(status!=="succeeded")return outcome;
+    const output=definition.outputSchema.parse(outcome.output);
+    return{status:z.enum(["succeeded","failed","running","unknown"]).parse(definition.outcomeStatus?.(output)??"succeeded"),output};
   }
 
   async settlePreflightCreation(raw:AgentCommandRequestV1,context:AgentCommandRunContext):Promise<AgentCommandReconciliation|undefined>{
@@ -322,6 +337,7 @@ function validateDefinition(rawDefinition: RegisteredDefinition): RegisteredDefi
     "inputSchema",
     "inputJsonSchema",
     "outputSchema",
+    "outcomeStatus",
     "reconcile",
     "lookup",
     "preflight",
@@ -341,6 +357,7 @@ function validateDefinition(rawDefinition: RegisteredDefinition): RegisteredDefi
     (rawDefinition.lookup !== undefined && typeof rawDefinition.lookup !== "function") ||
     (rawDefinition.reconcile !== undefined && typeof rawDefinition.reconcile !== "function") ||
     (rawDefinition.preflight !== undefined && typeof rawDefinition.preflight !== "function") ||
+    (rawDefinition.outcomeStatus !== undefined && typeof rawDefinition.outcomeStatus !== "function") ||
     (rawDefinition.settlePreflight !== undefined && (typeof rawDefinition.settlePreflight !== "function" || rawDefinition.idempotency !== "keyed" || rawDefinition.sideEffect !== "local-write" || !rawDefinition.lookup)) ||
     typeof rawDefinition.description !== "string" ||
     rawDefinition.description.length === 0 ||
