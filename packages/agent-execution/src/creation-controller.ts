@@ -342,7 +342,7 @@ export class CreationController {
     await this.dependencies.adoption.published?.(admission);
     return operation;
   }
-  private async notice(task_session_id: TaskSessionId, operation_id: string, text: string) {
+  private async notice(task_session_id: TaskSessionId, operation_id: string, text: string, restart_recovery?:true) {
     const event_id = `control_${await digest(operation_id)}`;
     let existing: import("@onepix/agent-contracts").CreationJournalEventV2 | undefined;
     if (this.dependencies.journal.visit) await this.dependencies.journal.visit(task_session_id, event => {
@@ -361,7 +361,7 @@ export class CreationController {
       } while (after_sequence !== undefined);
     }
     if (existing) {
-      if (existing.payload.type !== "control.notice" || existing.payload.text !== text) throw Error("journal_id_conflict");
+      if (existing.payload.type !== "control.notice" || existing.payload.text !== text || existing.payload.restart_recovery !== restart_recovery) throw Error("journal_id_conflict");
       return;
     }
     const state = await this.state(task_session_id);
@@ -376,7 +376,8 @@ export class CreationController {
       document_revision: state.document.revision,
       payload: {
         type: "control.notice",
-        text
+        text,
+        ...(restart_recovery?{restart_recovery}:{}),
       }
     }), head?.revision ?? null);
   }
@@ -384,8 +385,9 @@ export class CreationController {
     task_session_id: TaskSessionId;
     operation_id: string;
     text: string;
+    restart_recovery?: true;
   }) {
-    return this.notice(input.task_session_id, input.operation_id, input.text);
+    return this.notice(input.task_session_id, input.operation_id, input.text, input.restart_recovery);
   }
   async cancel(input: {
     task_session_id: TaskSessionId;

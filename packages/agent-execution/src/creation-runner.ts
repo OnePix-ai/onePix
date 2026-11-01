@@ -156,12 +156,16 @@ async function history(journal: CreationJournalStore, id: TaskSessionId, convers
     if (p.type === "user.message" || p.type === "control.notice") trustedSequence = event.sequence;
     if (p.type === "control.notice") feedbackPending = false;
     if(p.type==="model.retry"&&p.reason==="Compact after explicit provider context-window rejection"){providerContextRetries++;contextRetryPending=true;}
-    if (p.type === "user.message") { contextReads.clear();providerContextRetries=0;contextRetryPending=false;latestUser = event; outputRepair = undefined; repairRequest = undefined; feedbackPending = false; }
+    if (p.type === "user.message" || p.type === "control.notice" && p.restart_recovery === true) {
+      contextReads.clear();providerContextRetries=0;contextRetryPending=false;
+      if(p.type === "user.message")latestUser = event;
+      outputRepair = undefined; repairRequest = undefined; feedbackPending = false;
+    }
     if (p.type === "model.retry" && p.output_repair && p.output_repair.message_event_id === latestUser?.event_id) { outputRepair = p.output_repair; feedbackPending = true; repairRequest = undefined; }
     if (p.type === "model.request" && feedbackPending) repairRequest = event.event_id;
     if ((p.type === "model.decision" || p.type === "model.failure") && p.request_event_id === repairRequest) feedbackPending = false;
     // A committed work revision/review ends this recovery episode. A later
-    // invalid proposal gets its own bounded correction; reads, notices and
+    // invalid proposal gets its own bounded correction; reads, ordinary notices and
     // restarts cannot reset the cap or any cumulative execution budget.
     if(p.type==="application.receipt"&&("conversation_id" in p?p.conversation_id:undefined)===conversationId){outputRepair=undefined;repairRequest=undefined;feedbackPending=false;}
     if (p.type === "model.request") pendingCatalogRequest = { id: event.event_id, revision: p.resource_catalog.through_revision };
@@ -663,8 +667,8 @@ export class CreationRunner {
           return { status: state.session.phase, reason: state.session.phase };
         }
         const recovery=retainedHistory.recovery.snapshot(state.session.current_stage,state.document.revision,this.#d.maxNoProgressRetries??2);
-        // A new human question may receive one ordinary response in the maintenance lane;
-        // it never resets the failed work's automatic recovery counter or task allowance.
+        // A fresh human question may receive an ordinary response in the maintenance
+        // lane; all lanes retain the original task allowance and operation ownership.
         const explicitQuestion=conversationId&&c.conversation&&!c.conversation.response&&c.conversation.binding.message_sequence>recovery.failure_sequence;
         const finishQueuedFormatCorrection=recovery.reason==="recovery_exhausted"&&recovery.format_correction_available&&feedbackPending&&outputRepair&&
           outputRepair.message_event_id===latestUser?.event_id&&outputRepair.trusted_sequence===trustedSequence&&outputRepair.context_digest===await digest(outputContext(state));
