@@ -1,4 +1,4 @@
-import {creationCommonWorkSchema} from "@onepix/domain";
+import {creationCommonWorkSchema,creationProcessSummarySchema} from "@onepix/domain";
 import {
   artifactRefSchema,creationQualityReportSchema,
   creationArtifactRevisionRefSchema,
@@ -202,6 +202,7 @@ const historicalReviewSchema = z.object({
 const creationJournalProcessCardSchema = z.object({
   ...journalCardFields,
   kind: z.literal("process"),
+  summary:creationProcessSummarySchema.optional(),
   label: z.string().min(1).max(128),
   review: historicalReviewSchema.optional(),
   status: z.enum(["running", "completed", "failed", "unknown", "yielded", "cancelled"]),

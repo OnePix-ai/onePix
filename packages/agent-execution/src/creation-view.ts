@@ -1,3 +1,4 @@
+import {summarizeCreationProcess} from "./creation-process-summary.js";
 import {
   creationCurrentWorkViewSchema,
   creationJournalCardPageSchema,
@@ -353,6 +354,8 @@ export function assertCreationReviewRequestPreconditions(
 }
 
 export interface CreationJournalProjectionOptions {
+  /** Earlier original links needed when the visible page starts after an intent. */
+  readonly related_events?: readonly Readonly<CreationJournalEventV2>[];
   readonly display_text?: (
     text: string,
     event: Readonly<CreationJournalEventV2>,
@@ -471,8 +474,10 @@ export function projectCreationJournalPage(
   if (page.items.length > 100) {
     throw new TypeError("Creation journal projection requires a bounded page");
   }
+  if((options.related_events?.length??0)>128)throw new TypeError("Creation journal related events exceed boundary");
   const events = page.items.map((item) => creationJournalEventSchema.parse(item));
-  if (events.some((event) => event.task_session_id !== taskSessionId)) {
+  const related=(options.related_events??[]).map(item=>creationJournalEventSchema.parse(item));
+  if ([...events,...related].some((event) => event.task_session_id !== taskSessionId)) {
     throw new TypeError("Creation journal event ownership mismatch");
   }
   for (let index = 1; index < events.length; index += 1) {
@@ -487,10 +492,13 @@ export function projectCreationJournalPage(
   ) {
     throw new TypeError("Creation journal continuation cursor is false");
   }
+  const originals=new Map([...related,...events].map(event=>[event.event_id,event]));
   return creationJournalCardPageSchema.parse({
     items: events.flatMap((event) => {
       const card = projectJournalEvent(event, options);
-      return card === undefined ? [] : [card];
+      if(card===undefined)return [];
+      const summary=card.kind==="process"?summarizeCreationProcess(event,originals,card.status==="completed"):undefined;
+      return [{...card,...(summary?{summary}:{})}];
     }),
     ...(page.next_cursor === undefined ? {} : { next_cursor: page.next_cursor }),
     schema_version: 2,

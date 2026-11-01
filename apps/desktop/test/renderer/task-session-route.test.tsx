@@ -1235,6 +1235,17 @@ it("keeps multiple durable replies and stage cards in journal order",async()=>{
  expect(text.indexOf("素材完成")).toBeLessThan(text.indexOf("第二段回复"));
 });
 
+it("shows compact tool summaries inline while keeping unknown results distinct and leaving replies in place",async()=>{
+ const current=detail();
+ current.conversation.push({...current.conversation[2]!,event_id:`task_session_event_${"e".repeat(26)}`,sequence:3,payload:{type:"creation.stage",label:"Action result unknown",status:"unknown",review:false,summary:{operation:"command",tool:"assets.adopt",facts:[{kind:"error",value:"recovery_required"},{kind:"elapsed_ms",value:1200}]}},creation:{event_id:"action_result",document_revision:1,stage:"assets"}});
+ renderRoute(vi.fn(),current);
+ const summary=await screen.findByLabelText("操作摘要");
+ expect(summary.textContent).toContain("assets.adopt");expect(summary.textContent).toContain("需核对原操作");expect(summary.textContent).toContain("1.2 秒");
+ expect(screen.getByText("Action result unknown").closest("section")?.getAttribute("data-stage-status")).toBe("unknown");
+ expect(screen.getByText("你希望画风偏卡通还是写实？")).toBeDefined();
+ expect(within(summary).queryByRole("button")).toBeNull();
+});
+
 it("offers read-only recovery after a saved send cannot refresh its paged state", async () => {
  const { api, send } = renderRoute();
  await screen.findByText("你希望画风偏卡通还是写实？");

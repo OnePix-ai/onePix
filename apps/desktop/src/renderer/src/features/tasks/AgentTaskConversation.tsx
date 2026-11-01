@@ -1,6 +1,7 @@
 import { automaticPlanningClaim, type AutomaticPlanningClaim } from "./automatic-plan-handoff.js";
 import { ComposerSendControls, useComposerSendShortcut } from "./ComposerSendControls.js";
 import { ResourceActivityCard } from "./ResourceActivityCard.js";
+import {CreationStageCard} from "./CreationStageCard.js";
 import {useTaskConfiguration} from "../../settings/useTaskConfiguration.js";
 import {taskResearchAuthorization} from "./task-research-authorization.js";
 import {creationBudgetExpansion} from "./creation-budget.js";
@@ -361,7 +362,7 @@ export function AgentTaskConversation({
                       const payload=item.payload;
                       if(payload.type==="resource.activity")return <div key={item.event_id}>{payload.activities.map(activity=><ResourceActivityCard key={`${activity.operation_id}:${JSON.stringify(activity.reference)}`} activity={activity} onOpen={onOpenResource} onRestore={restoreResource} busy={composerBusy}/>)}</div>;
                       if(payload.type==="assistant.reply")return <div className="task-session-assistant-reply" key={item.event_id}><AssistantMarkdown>{payload.message}</AssistantMarkdown>{payload.previews?.map(ref=><CreationPreview key={ref.id+ref.digest} api={api.taskSession} detail={detail} artifact={ref} documentRevision={item.creation?.document_revision}/>)}</div>;
-                      if(payload.type==="creation.stage")return <section className="creation-stage-card" key={item.event_id} data-stage-status={payload.status}><small>{item.creation?.stage} · 第 {item.creation?.document_revision} 版 · {payload.status}</small><p>{payload.label}</p></section>;
+                      if(payload.type==="creation.stage")return <CreationStageCard key={item.event_id} payload={payload} stage={item.creation?.stage} revision={item.creation?.document_revision}/>;
                       if(item.creation&&payload.type==="process.activity")return <TurnProcessDisclosure key={item.event_id} activities={[{kind:payload.kind,status:payload.status,itemCount:payload.item_count}]} live={latest&&active}/>;
                       return null;
                     })}

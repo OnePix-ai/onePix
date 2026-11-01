@@ -1,4 +1,5 @@
 import { z } from "zod";
+import {creationProcessSummarySchema} from "./creation-process-summary.js";
 import { resourceActivityPayloadSchema } from "./resource-activity.js";
 import { creationStageSchema } from "./creation-policy.js";
 import { artifactRefSchema } from "./media-ref.js";
@@ -292,6 +293,7 @@ const taskConversationPayloadSchema = z.discriminatedUnion("type", [
     type:z.literal("creation.stage"), label:z.string().min(1).max(128),
     status:z.enum(["running","completed","failed","unknown","yielded","cancelled"]),
     review:z.boolean(),
+    summary:creationProcessSummarySchema.optional(),
   }).strict(),
   z.object({
     code: onePixErrorCodeSchema,
