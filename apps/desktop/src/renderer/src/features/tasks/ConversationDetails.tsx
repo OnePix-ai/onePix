@@ -4,6 +4,7 @@ import { createPortal } from "react-dom";
 import { useI18n } from "../../localization/LocaleProvider.js";
 
 interface ConversationDetailsProps {
+  readonly actions?: React.ReactNode;
   readonly children: React.ReactNode | ((close: () => void) => React.ReactNode);
   readonly ownerKey: string;
   readonly title: string;
@@ -11,7 +12,7 @@ interface ConversationDetailsProps {
 }
 
 /** Conversation space stays fixed; detailed controls are mounted only on demand. */
-export function ConversationDetails({ children, ownerKey, title, summary }: ConversationDetailsProps): React.JSX.Element {
+export function ConversationDetails({ actions, children, ownerKey, title, summary }: ConversationDetailsProps): React.JSX.Element {
   const { t } = useI18n();
   const [openFor, setOpenFor] = useState<string>();
   const open = openFor === ownerKey;
@@ -20,6 +21,7 @@ export function ConversationDetails({ children, ownerKey, title, summary }: Conv
   return <section aria-label={title} className="conversation-detail-row">
     <strong title={title}>{title}</strong>
     {summary ? <span className="conversation-detail-summary" title={summary}>{summary}</span> : null}
+    {actions ? <div className="conversation-detail-actions">{actions}</div> : null}
     <button aria-label={t("conversation.details.view", { title })} className="secondary-button" onClick={() => setOpenFor(ownerKey)} type="button">{t("conversation.details.viewShort")}</button>
     {open ? <DetailDialog onClose={close} title={title}>{typeof children === "function" ? children(close) : children}</DetailDialog> : null}
   </section>;

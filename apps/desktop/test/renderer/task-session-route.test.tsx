@@ -1,4 +1,4 @@
-import {openPlanDetails,creationControl} from "../creation-detail-fixtures.js";
+import {creationControl} from "../creation-detail-fixtures.js";
 import {taskResourceApi,resourceDescriptor} from "../task-resource-fixtures.js";
 // @vitest-environment happy-dom
 
@@ -170,6 +170,9 @@ describe("TaskSessionRoute", () => {
     h.api.taskSession.creationConfirmReview=vi.fn(async()=>{await new Promise<void>(resolve=>{release=resolve;});return current;});
     h.api.taskSession.creationEdit=vi.fn(async()=>current);
     h.api.taskSession.creationPolicy=vi.fn(async()=>current);
+    const rowConfirm=await screen.findByRole("button",{name:"确认此版本并继续"});expect(rowConfirm).toHaveProperty("disabled",false);
+    for(const name of ["撤销","重做","继续制作"])expect(screen.getByRole("button",{name})).toHaveProperty("disabled",true);
+    expect(screen.queryByRole("dialog")).toBeNull();
     let confirm=await creationControl("确认此版本并继续");
     expect(confirm.hasAttribute("disabled")).toBe(false);
     expect(screen.getByLabelText("推进方式").hasAttribute("disabled")).toBe(true);
@@ -197,6 +200,8 @@ describe("TaskSessionRoute", () => {
     if(kind==="running"||kind==="queued")current.runs=current.runs.map(run=>({...run,status:kind}));
     if(kind==="activity")current.conversation.push({...current.conversation[0]!,event_id:`task_session_event_${"z".repeat(26)}`,sequence:27,payload:{type:"process.activity",kind:"memory",status:"running",item_count:1}});
     const h=renderRoute(vi.fn(),current);h.api.taskSession.creationConfirmReview=vi.fn(async()=>current);
+    const rowConfirm=await screen.findByRole("button",{name:"确认此版本并继续"});expect(rowConfirm).toHaveProperty("disabled",true);
+    await userEvent.click(rowConfirm);expect(h.api.taskSession.creationConfirmReview).not.toHaveBeenCalled();expect(screen.queryByRole("dialog")).toBeNull();
     const confirm=await creationControl("确认此版本并继续");expect(confirm.hasAttribute("disabled")).toBe(true);
     fireEvent.change(screen.getByLabelText("选区修改意见"),{target:{value:"source feedback"}});
     expect(screen.getByRole("button",{name:"将选区意见带入对话"}).hasAttribute("disabled")).toBe(true);
@@ -219,12 +224,13 @@ describe("TaskSessionRoute", () => {
     current.creation={...current.creation!,phase:"working",current_stage:"brief",recoverable_status:{code:"ready_to_continue",label:"Ready to continue"},pending_review:undefined};
     current.creation_document={...creationFixture(),revision:current.creation!.document_revision};
     const h=renderRoute(vi.fn(),current);h.api.taskSession.creationContinue=vi.fn(async()=>current);
-    const button=await creationControl("继续制作");
+    const button=await screen.findByRole("button",{name:"继续制作"});
     await waitFor(()=>expect(button.hasAttribute("disabled")).toBe(false));
     await userEvent.click(button);
     await waitFor(()=>expect(h.creationNewIntent).toHaveBeenCalledOnce());
     expect(h.creationNewIntent.mock.calls[0]![0]).toMatchObject({message:"继续制作",expected_metadata_revision:current.revision,agent_composition:current.agent_composition});
     expect(h.api.taskSession.creationContinue).not.toHaveBeenCalled();expect(h.send).not.toHaveBeenCalled();
+    expect(screen.queryByRole("dialog")).toBeNull();
   });
   it("preserves ordinary Continue when the selected context already belongs to the work",async()=>{
     const {creationFixture}=await import("../../../../packages/domain/test/creation-fixture.js");
@@ -232,9 +238,10 @@ describe("TaskSessionRoute", () => {
     current.creation={...current.creation!,phase:"working",current_stage:"brief",recoverable_status:{code:"ready_to_continue",label:"Ready to continue"},pending_review:undefined};
     current.creation_document={...creationFixture(),revision:current.creation!.document_revision};
     const h=renderRoute(vi.fn(),current);h.api.taskSession.creationContinue=vi.fn(async()=>current);
-    await userEvent.click(await creationControl("继续制作"));
+    await userEvent.click(await screen.findByRole("button",{name:"继续制作"}));
     await waitFor(()=>expect(h.api.taskSession.creationContinue).toHaveBeenCalledOnce());
     expect(h.creationNewIntent).not.toHaveBeenCalled();expect(h.send).not.toHaveBeenCalled();
+    expect(h.api.taskSession.creationContinue).toHaveBeenCalledWith(expect.objectContaining({task_session_id:ID,expected_revision:7,document_revision:3}));expect(screen.queryByRole("dialog")).toBeNull();
   });
   it("shows original incomplete resource readiness while permitting an ordinary maintenance send only",async()=>{
     const current=detail();current.creation_readiness={schema_version:1,status:"resource_preparation_pending",issues:["style:preparation_pending:original rendering readiness is unavailable; ordinary maintenance may continue"]};
@@ -247,9 +254,10 @@ describe("TaskSessionRoute", () => {
   it("acknowledges explicit plan revision then plans only after the concrete subsequent message",async()=>{
     const initial={...detail(),agent_composition:{schema_version:2 as const,source_selections:{knowledge:[],skills:[]}},phase:"awaiting_approval" as const,plan:agentPlanSummarySchema.parse({approval_points:[],budget:{max_approval_points:3,max_cost_microunits:5000000,max_time_ms:300000,max_tool_calls:3},bundle_digest:"a".repeat(64),context_digest:"b".repeat(64),plan_id:`pln_${"a".repeat(32)}`,capability_selections:[],capability_requirements:[],citations:[],estimates:{approval_points:0,cost_microunits:0,time_ms:1,tool_calls:1},output_kinds:["video"],pipeline:{id:"standard",version:"1.0.0"},skill:{id:"script-to-video",version:"1.0.0"},steps:[{description:"Original visible plan",id:"render",stage:"finalize",tools:[{id:"media.render",version:"1.0.0"}]}],warnings:[]})};
     const h=renderRoute(vi.fn(),initial);
-    await screen.findByRole("button",{name:"查看计划审阅"}); openPlanDetails();
+    await screen.findByRole("button",{name:"查看计划审阅"});
     await userEvent.click(screen.getByRole("button",{name:"修改"}));
     await waitFor(()=>expect(h.reject).toHaveBeenCalledOnce());
+    expect(h.reject).toHaveBeenCalledWith(expect.objectContaining({task_session_id:ID,expected_revision:1,idempotency_key:expect.stringMatching(/^task_session_operation_/)}));expect(screen.queryByRole("dialog")).toBeNull();
     await screen.findByText("请说明计划需要怎样修改，然后开始生成新计划。");
     expect(h.generate).not.toHaveBeenCalled();expect(h.send).not.toHaveBeenCalled();
     await userEvent.type(screen.getByRole("textbox"),"改为纪录片并保留来源事实");

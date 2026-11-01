@@ -582,8 +582,16 @@ function TaskSessionPlanReview({
   readonly budget: TaskSessionDetailViewV1["creation_budget"];
 }): React.JSX.Element {
   const { t } = useI18n();
+  const actions = (close?: () => void) => !interactive ? null : <div className="agent-plan-actions">
+    <button className="secondary-button secondary-button--danger" disabled={busy} onClick={()=>{close?.();onReject();}} type="button">
+      {t("agent.action.revise")}
+    </button>
+    <button className="action-button" disabled={busy} onClick={()=>{close?.();onApprove();}} type="button">
+      {t("taskSession.action.approve")}
+    </button>
+  </div>;
   return (
-    <ConversationDetails ownerKey={`${plan.plan_id}:${plan.bundle_digest}`} title={t("agent.review.heading")} summary={t("conversation.review.summary", {steps:plan.steps.length,seconds:Math.ceil(plan.estimates.time_ms/1000)})}>{close=><section className="agent-plan-review">
+    <ConversationDetails actions={actions()} ownerKey={`${plan.plan_id}:${plan.bundle_digest}`} title={t("agent.review.heading")} summary={t("conversation.review.summary", {steps:plan.steps.length,seconds:Math.ceil(plan.estimates.time_ms/1000)})}>{close=><section className="agent-plan-review">
       <ol className="agent-step-list">
         {plan.steps.map((step) => <li key={step.id}><strong>{step.description}</strong></li>)}
       </ol>
@@ -595,16 +603,7 @@ function TaskSessionPlanReview({
       </dl>
       <p className="quiet-text">{budget?.cost_policy.kind==="bounded"?`${t("creation.boundedCost")}: ${budget.cost_policy.max_cost_microunits/1000000}. ${t("creation.boundedHint")}`:t("creation.unknownCost")} · {t("creation.maxCalls")}: {budget?.max_calls===null?t("settings.task.unlimited"):Math.min(budget?.max_calls??plan.budget.max_tool_calls,plan.budget.max_tool_calls)}</p>
       <p className="quiet-text agent-plan-estimate-note">{t("agent.review.estimateNote")}</p>
-      {!interactive ? null : (
-        <div className="agent-plan-actions">
-          <button className="secondary-button secondary-button--danger" disabled={busy} onClick={()=>{close();onReject();}} type="button">
-            {t("agent.action.revise")}
-          </button>
-          <button className="action-button" disabled={busy} onClick={()=>{close();onApprove();}} type="button">
-            {t("taskSession.action.approve")}
-          </button>
-        </div>
-      )}
+      {actions(close)}
     </section>}</ConversationDetails>
   );
 }

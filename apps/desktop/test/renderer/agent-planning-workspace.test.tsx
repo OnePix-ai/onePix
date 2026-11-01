@@ -1182,27 +1182,34 @@ describe("inline Agent planning workspace", () => {
   });
 
   it("keeps only the newest matching reviewed plan interactive", () => {
-    render(
+    const onApprove=vi.fn(),onReject=vi.fn(),onRevise=vi.fn();
+    const timeline=(interactiveSessionId=SESSION_ID)=>(
       <AgentConversationTimeline
         busy={false}
         capabilityCatalog={CAPABILITY_CATALOG}
         currentSession={AWAITING}
-        interactiveSessionId={SESSION_ID}
-        onApprove={vi.fn()}
-        onReject={vi.fn()}
-        onRevise={vi.fn()}
+        interactiveSessionId={interactiveSessionId}
+        onApprove={onApprove}
+        onReject={onReject}
+        onRevise={onRevise}
         turns={[
           { goal: "Original goal", key: "turn:1", session: AWAITING },
           { goal: "Revised goal", key: "turn:2", session: AWAITING },
         ]}
-      />,
+      />
     );
+    const view=render(timeline());
 
     const conversation = screen.getByRole("log", { name: "Agent conversation" });
     expect(within(conversation).getAllByRole("button", { name: "View Plan review" }))
       .toHaveLength(2);
+    for(const name of ["Approve and run","Reject","Revise"])expect(within(conversation).getAllByRole("button",{name})).toHaveLength(1);
+    fireEvent.click(within(conversation).getByRole("button",{name:"Approve and run"}));expect(onApprove).toHaveBeenCalledOnce();expect(screen.queryByRole("dialog")).toBeNull();
     openPlanDetails(); expect(within(screen.getByRole("dialog")).getAllByRole("button", { name: "Approve and run" }))
       .toHaveLength(1);
+    view.rerender(timeline(`agt_${"z".repeat(32)}`));
+    for(const name of ["Approve and run","Reject","Revise"])expect(screen.queryByRole("button",{name})).toBeNull();
+    expect(onReject).not.toHaveBeenCalled();expect(onRevise).not.toHaveBeenCalled();
   });
 
   it("shows the submitted user turn and live Agent status before planning resolves", async () => {
@@ -1238,7 +1245,7 @@ describe("inline Agent planning workspace", () => {
       .toContain("Planning");
 
     resolvePlan(AWAITING);
-    await screen.findAllByRole("button", {name:"View Plan review"}); openPlanDetails(); expect(screen.getByRole("button", { name: "Approve and run" })).toBeDefined();
+    await screen.findAllByRole("button", {name:"View Plan review"}); openPlanDetails(); expect(within(screen.getByRole("dialog")).getByRole("button", { name: "Approve and run" })).toBeDefined();
   });
 
   it("keeps the latest Agent revision at the bottom of the scrollable conversation", async () => {
@@ -1894,11 +1901,11 @@ describe("inline Agent planning workspace", () => {
       .not.toHaveProperty("disabled", true));
     expect(screen.queryByRole("button", { name: "Generate plan" })).toBeNull();
     await user.click(screen.getByRole("button", { name: "Start" }));
-    await screen.findAllByRole("button", {name:"View Plan review"}); openPlanDetails(); expect(screen.getByRole("button", { name: "Approve and run" })).toBeDefined();
+    await screen.findAllByRole("button", {name:"View Plan review"}); openPlanDetails(); expect(within(screen.getByRole("dialog")).getByRole("button", { name: "Approve and run" })).toBeDefined();
     const conversation = screen.getByRole("log", { name: "Agent conversation" });
     expect(within(conversation).getByRole("article", { name: "You" }).textContent)
       .toContain("Create a concise launch video.");
-    expect(screen.getByRole("dialog").contains(screen.getByRole("button", { name: "Approve and run" }))).toBe(true);
+    expect(screen.getByRole("dialog").contains(within(screen.getByRole("dialog")).getByRole("button", { name: "Approve and run" }))).toBe(true);
     expect(screen.getByText("Generate the script.")).toBeDefined();
     expect(screen.getByText("Production — Reviewed provider — Text model"))
       .toBeDefined();
@@ -1919,20 +1926,20 @@ describe("inline Agent planning workspace", () => {
       workspace: { display_title: "新任务", output_policy: "global" },
     }));
 
-    openPlanDetails(); await user.click(screen.getByRole("button", { name: "Revise" }));
+    openPlanDetails(); await user.click(within(screen.getByRole("dialog")).getByRole("button", { name: "Revise" }));
     expect(within(conversation).getByRole("article", { name: "You" }).textContent)
       .toContain("Create a concise launch video.");
     await waitFor(() => expect(document.activeElement).toBe(goal));
     await waitFor(() => expect(screen.getByRole("button", { name: "Start" }))
       .not.toHaveProperty("disabled", true));
     await user.click(screen.getByRole("button", { name: "Start" }));
-    await screen.findAllByRole("button", {name:"View Plan review"}); openPlanDetails(); expect(screen.getByRole("button", { name: "Approve and run" })).toBeDefined();
+    await screen.findAllByRole("button", {name:"View Plan review"}); openPlanDetails(); expect(within(screen.getByRole("dialog")).getByRole("button", { name: "Approve and run" })).toBeDefined();
     expect(within(conversation).getAllByRole("button", { name: "View Plan review" }))
       .toHaveLength(2);
     openPlanDetails(); expect(within(screen.getByRole("dialog")).getAllByRole("button", { name: "Approve and run" }))
       .toHaveLength(1);
 
-    await user.click(screen.getByRole("button", { name: "Approve and run" }));
+    await user.click(within(screen.getByRole("dialog")).getByRole("button", { name: "Approve and run" }));
     await waitFor(() => expect(harness.taskSubscribe).toHaveBeenCalledWith(
       "task_agent_started",
       expect.any(Function),
@@ -2009,7 +2016,7 @@ describe("inline Agent planning workspace", () => {
       "Create two batch videos.",
     );
     await user.click(screen.getByRole("button", { name: "Start" }));
-    await screen.findAllByRole("button", {name:"View Plan review"}); openPlanDetails(); await user.click(screen.getByRole("button", { name: "Approve and run" }));
+    await screen.findAllByRole("button", {name:"View Plan review"}); openPlanDetails(); await user.click(within(screen.getByRole("dialog")).getByRole("button", { name: "Approve and run" }));
 
     await waitFor(() => expect(harness.batchSubscribe).toHaveBeenCalledWith(
       "task_agent_batch_started",
@@ -2089,8 +2096,8 @@ describe("inline Agent planning workspace", () => {
     );
 
     await user.click(screen.getByRole("switch", { name: "Manual parameters" }));
-    await screen.findAllByRole("button", {name:"View Plan review"}); openPlanDetails(); expect(screen.getByRole("button", { name: "Approve and run" })).toBeDefined();
-    openPlanDetails(); await user.click(screen.getByRole("button", { name: "Revise" }));
+    await screen.findAllByRole("button", {name:"View Plan review"}); openPlanDetails(); expect(within(screen.getByRole("dialog")).getByRole("button", { name: "Approve and run" })).toBeDefined();
+    openPlanDetails(); await user.click(within(screen.getByRole("dialog")).getByRole("button", { name: "Revise" }));
     const goal = screen.getByRole("textbox", { name: "Describe what you want to create" });
     await waitFor(() => expect(document.activeElement).toBe(goal));
     expect(screen.queryByRole("button", { name: "Approve and run" })).toBeNull();
@@ -2150,7 +2157,7 @@ describe("inline Agent planning workspace", () => {
     await screen.findAllByRole("button",{name:"View Plan review"}); openPlanDetails(); expect(await screen.findByText("Exact provider profile unavailable"))
       .toBeDefined();
     expect(screen.getByText(PROFILE_ID)).toBeDefined();
-    openPlanDetails(); expect(screen.getByRole("button", { name: "Approve and run" }))
+    openPlanDetails(); expect(within(screen.getByRole("dialog")).getByRole("button", { name: "Approve and run" }))
       .toHaveProperty("disabled", true);
   });
 
@@ -2167,7 +2174,7 @@ describe("inline Agent planning workspace", () => {
     );
 
     await user.click(screen.getByRole("switch", { name: "Manual parameters" }));
-    await screen.findAllByRole("button", {name:"View Plan review"}); openPlanDetails(); expect(screen.getByRole("button", { name: "Approve and run" }))
+    await screen.findAllByRole("button", {name:"View Plan review"}); openPlanDetails(); expect(within(screen.getByRole("dialog")).getByRole("button", { name: "Approve and run" }))
       .toBeDefined();
     harness.agent.current.mockImplementation(async () => harness.currentValue({
       availability: {
@@ -2201,7 +2208,7 @@ describe("inline Agent planning workspace", () => {
 
     await screen.findAllByRole("button",{name:"View Plan review"}); openPlanDetails(); expect(await screen.findByText("Exact provider profile unavailable"))
       .toBeDefined();
-    openPlanDetails(); expect(screen.getByRole("button", { name: "Approve and run" }))
+    openPlanDetails(); expect(within(screen.getByRole("dialog")).getByRole("button", { name: "Approve and run" }))
       .toHaveProperty("disabled", true);
     expect(harness.agent.current.mock.calls.length).toBeGreaterThanOrEqual(2);
   });
@@ -2392,7 +2399,7 @@ describe("inline Agent planning workspace", () => {
     expect(submitted?.request)
       .not.toHaveProperty("managed_tools");
 
-    openPlanDetails(); await user.click(screen.getByRole("button", { name: "Revise" }));
+    openPlanDetails(); await user.click(within(screen.getByRole("dialog")).getByRole("button", { name: "Revise" }));
     await waitFor(() => expect(screen.getByRole("button", { name: "Start" }))
       .not.toHaveProperty("disabled", true));
     await user.click(screen.getByRole("button", { name: "Start" }));
@@ -2457,7 +2464,7 @@ describe("inline Agent planning workspace", () => {
     expect(screen.getByRole("button", { name: "Start" })).not.toHaveProperty("disabled", true);
     await user.click(screen.getByRole("button", { name: "Start" }));
     await waitFor(() => expect(harness.agent.current.mock.calls.length).toBeGreaterThan(1));
-    await screen.findAllByRole("button", {name:"View Plan review"}); openPlanDetails(); await user.click(screen.getByRole("button", { name: "Revise" }));
+    await screen.findAllByRole("button", {name:"View Plan review"}); openPlanDetails(); await user.click(within(screen.getByRole("dialog")).getByRole("button", { name: "Revise" }));
     harness.emit(REJECTED, 2);
 
     expect(await screen.findByText("Selected model is unavailable")).toBeDefined();
@@ -2477,7 +2484,7 @@ describe("inline Agent planning workspace", () => {
     );
 
     await user.click(screen.getByRole("switch", { name: "Manual parameters" }));
-    await screen.findAllByRole("button", {name:"View Plan review"}); openPlanDetails(); await user.click(screen.getByRole("button", { name: "Reject" }));
+    await screen.findAllByRole("button", {name:"View Plan review"}); openPlanDetails(); await user.click(within(screen.getByRole("dialog")).getByRole("button", { name: "Reject" }));
 
     expect(harness.agent.reject).toHaveBeenCalledWith({
       agent_session_id: SESSION_ID,
@@ -2693,5 +2700,5 @@ it("known original provider refusal reveals the existing Start action for an exp
   await waitFor(() => expect(harness.agent.plan).toHaveBeenCalledTimes(2));
   expect(harness.agent.plan.mock.calls[0]![0].planning?.plan_operation_id)
     .not.toBe(harness.agent.plan.mock.calls[1]![0].planning?.plan_operation_id);
-  await screen.findAllByRole("button", {name:"View Plan review"}); openPlanDetails(); expect(screen.getByRole("button", { name: "Approve and run" })).toBeDefined();
+  await screen.findAllByRole("button", {name:"View Plan review"}); openPlanDetails(); expect(within(screen.getByRole("dialog")).getByRole("button", { name: "Approve and run" })).toBeDefined();
 });

@@ -10,6 +10,7 @@ import {DEFAULT_TASK_CONFIGURATION} from "@onepix/contracts/settings";
 import {creationBudgetExpansion} from "../../src/renderer/src/features/tasks/creation-budget.js";
 import type { OnePixApi } from "../../src/preload/api.js";
 import {SettingsProvider} from "../../src/renderer/src/settings/SettingsProvider.js";
+import type {TaskSessionOperation} from "../../src/renderer/src/hooks/useTaskSession.js";
 import { AgentTaskConversation } from "../../src/renderer/src/features/tasks/AgentTaskConversation.js";
 const availabilityState=vi.hoisted(()=>({available:true}));
 const profileId=`provider_profile_${"a".repeat(26)}`;
@@ -29,9 +30,9 @@ function mount(detail=fixture(),configuration:import("@onepix/contracts").TaskCo
  const creationNewIntent=vi.fn(async(_request:unknown)=>detail),creationBudgetExpand=vi.fn(async(_request:unknown)=>detail),send=vi.fn(async()=>detail),creationContinue=vi.fn(async(_request:unknown)=>detail),generate=vi.fn(async(_request:unknown)=>detail),approve=vi.fn(async()=>detail),reject=vi.fn(async()=>detail);
  const api={agent:{},project:{list:async()=>[]},taskSession:{creationNewIntent,creationBudgetExpand,send,creationContinue,generate,approve,reject}} as unknown as OnePixApi;
  const settings={get:async()=>({task_configuration:configuration}),update:async (value:Readonly<Record<string,unknown>>)=>({...value})};
- const view=(current:TaskSessionDetailViewV1)=><SettingsProvider settings={settings}><AgentTaskConversation api={api} detail={current} utilityReady run={async(_op,action)=>{try{return await action(current);}catch{return undefined;}}}/></SettingsProvider>;
+ const view=(current:TaskSessionDetailViewV1,operation?:TaskSessionOperation)=><SettingsProvider settings={settings}><AgentTaskConversation api={api} detail={current} {...(operation===undefined?{}:{operation})} utilityReady run={async(_op,action)=>{try{return await action(current);}catch{return undefined;}}}/></SettingsProvider>;
  const rendered=render(view(detail));
- return {creationNewIntent,creationBudgetExpand,send,creationContinue,generate,approve,reject,rerender:(next:TaskSessionDetailViewV1)=>rendered.rerender(view(next))};
+ return {creationNewIntent,creationBudgetExpand,send,creationContinue,generate,approve,reject,rerender:(next:TaskSessionDetailViewV1,operation?:TaskSessionOperation)=>rendered.rerender(view(next,operation))};
 }
 async function start(message="调整字幕") { fireEvent.change(screen.getByLabelText("对话消息"),{target:{value:message}});await waitFor(()=>expect((screen.getByRole("button",{name:"开始"}) as HTMLButtonElement).disabled).toBe(false));await act(async()=>{fireEvent.click(screen.getByRole("button",{name:"开始"}));}); }
 it("keeps budgets in settings and removes redundant opt-outs from continued task controls",async()=>{
@@ -370,6 +371,17 @@ it.each(["assistant.failure","process_unavailable"] as const)("allows a fresh re
  result.conversation.push({...result.conversation[0]!,sequence:3,event_id:`task_session_event_${"f".repeat(26)}`,payload:kind==="assistant.failure"?{type:"assistant.failure",code:"WORKFLOW_FAILED",stage:"conversation",retryable:true}:{type:"system.notice",notice:"process_unavailable"}}, {...ready,sequence:4});
  const h=mount(current);h.send.mockResolvedValueOnce(result);await start("继续制作");
  await waitFor(()=>expect(h.generate).toHaveBeenCalledOnce());expect(h.approve).not.toHaveBeenCalled();
+});
+it("approves the current plan revision from its summary and blocks repeated actions while busy",async()=>{
+ const current=unplannedReviewFixture();current.phase="awaiting_approval";current.plan=reviewedPlan();
+ const h=mount(current);let release!:()=>void;h.approve.mockImplementation(()=>new Promise(resolve=>{release=()=>resolve(current);}));
+ const approve=screen.getByRole("button",{name:"批准生成"});fireEvent.click(approve);
+ await waitFor(()=>expect(h.approve).toHaveBeenCalledOnce());
+ expect(h.approve).toHaveBeenCalledWith({schema_version:1,task_session_id:current.task_session_id,expected_revision:1,idempotency_key:expect.stringMatching(/^task_session_operation_/)});
+ h.rerender(current,"approving");
+ expect(approve).toHaveProperty("disabled",true);expect(screen.getByRole("button",{name:"修改"})).toHaveProperty("disabled",true);
+ fireEvent.click(approve);expect(h.approve).toHaveBeenCalledOnce();expect(h.generate).not.toHaveBeenCalled();expect(screen.queryByRole("dialog")).toBeNull();expect(screen.queryByText("Original visible plan")).toBeNull();
+ await act(async()=>{release();});
 });
 it.each(["continue","plan"] as const)("requires fresh Agent readiness for a rejected creation plan with a %s revision reply",async decision=>{
  const current=unplannedReviewFixture();current.phase="awaiting_approval";current.plan=reviewedPlan();
