@@ -19,6 +19,17 @@ const id = `task_session_${"a".repeat(26)}`;
 const clock = {
   now: () => new Date("2026-09-07T00:00:00Z")
 };
+it("persists an explicit Continue recovery marker once without changing work or original allowance",async()=>{
+ const root=await mkdtemp(join(tmpdir(),"manual-recovery-control-"));roots.push(root);
+ const store=new persistence.FileCreationSessionStore(root),sessions=new CreationSessionService({store,clock}),journal=new persistence.FileCreationJournalStore(root),admissions=new persistence.FileCreationAdmissionStore(root);
+ await sessions.create({task_session_id:id,scope:"global",document:creationFixture(),execution_policy:{schema_version:1,mode:"interactive"},resource_catalog_revision:0});
+ const before=await sessions.get(id),controller=new execution.CreationController({sessions,journal,admissions,clock,kernel:{id:"unused",submit:async()=>{throw Error("No media effect");},lookup:async()=>({status:"unknown"})}});
+ const input={task_session_id:id,operation_id:"manual_continue",text:"Continue creation",restart_recovery:true as const};
+ await controller.recordIntent(input);await controller.recordIntent(input);
+ const events=(await journal.page(id)).items;expect(events).toHaveLength(1);expect(events[0]!.payload).toEqual({type:"control.notice",text:"Continue creation",restart_recovery:true});
+ expect(await sessions.get(id)).toEqual(before);
+ await expect(controller.recordIntent({task_session_id:id,operation_id:input.operation_id,text:input.text})).rejects.toThrow("journal_id_conflict");
+});
 it.each(["lookup","adoption"])("retains original recovery state when ownership expires during %s without dispatch or publication",async phase=>{
  const root=await mkdtemp(join(tmpdir(),"creation-guarded-recovery-"));roots.push(root);
  const store=new persistence.FileCreationSessionStore(root),sessions=new CreationSessionService({store,clock}),admissions=new persistence.FileCreationAdmissionStore(root),journal=new persistence.FileCreationJournalStore(root);

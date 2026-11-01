@@ -45,11 +45,32 @@ it("does not pause repeated schema reads interleaved with genuinely new adopted 
 function failure(f:ReturnType<typeof fixture>,id:string,reason="invalid_input",tool="workspace.write"){
  f.accept(command(id,tool));f.accept({type:"action.intent",decision_event_id:`event_${0}`,operation_id:id});f.accept({type:"action.observation",operation_id:id,status:"failed",output:{reason}});
 }
-it.each(["user.message","control.notice"] as const)("opens a fresh bounded model correction episode only for actual user input (%s)",type=>{
- const f=fixture();f.accept({type:"model.retry",reason:"Correct one received invalid decision"});f.accept({type:"model.request"});f.accept({type:"model.request"});
+it.each([
+ ["model","user.message"],["model","control.notice"],["tool","user.message"],["tool","control.notice"],
+] as const)("opens a fresh bounded %s recovery episode only for actual user input (%s)",(origin,type)=>{
+ const f=fixture();if(origin==="tool")failure(f,"invalid_tool");else f.accept({type:"model.retry",reason:"Correct one received invalid decision"});f.accept({type:"model.request"});f.accept({type:"model.request"});
  expect(f.tracker.snapshot("brief",0,2)).toMatchObject({attempts:2,blocked:true,reason:"recovery_exhausted"});
  f.accept({type:"continuation.start"});f.accept({type:"context.compaction.completed"});expect(f.tracker.snapshot("brief",0,2).blocked).toBe(true);
  f.accept({type,text:"Try again"});expect(f.tracker.snapshot("brief",0,2)).toMatchObject(type==="user.message"?{attempts:0,blocked:false}:{attempts:2,blocked:true});
+});
+it("bounds the new human recovery episode again and does not reopen it on host notices or resume",()=>{
+ const f=fixture();failure(f,"original");f.accept({type:"model.request"});f.accept({type:"model.request"});
+ f.accept({type:"continuation.yield",reason:"recovery_exhausted"});f.accept({type:"user.message",text:"重试"});
+ expect(f.tracker.snapshot("brief",0,2)).toMatchObject({attempts:0,blocked:false});
+ failure(f,"still_invalid");f.accept({type:"model.request"});f.accept({type:"model.request"});
+ expect(f.tracker.snapshot("brief",0,2)).toMatchObject({attempts:2,blocked:true,reason:"recovery_exhausted"});
+ f.accept({type:"control.notice",text:"Please retry later"});f.accept({type:"continuation.resume"});
+ expect(f.tracker.snapshot("brief",0,2)).toMatchObject({attempts:2,blocked:true});
+});
+it("starts one bounded episode for a host-marked Continue click while ordinary notices keep the exhausted episode",()=>{
+ const f=fixture();failure(f,"failed");f.accept({type:"model.request"});f.accept({type:"model.request"});
+ f.accept({type:"control.notice",text:"Continue creation: not marked"});expect(f.tracker.snapshot("brief",0,2).blocked).toBe(true);
+ f.accept({type:"control.notice",text:"Continue creation: original manual operation",restart_recovery:true});expect(f.tracker.snapshot("brief",0,2)).toMatchObject({attempts:0,blocked:false});
+});
+it("lets an explicit Continue click leave a repeated-success pause without marking any work as complete",()=>{
+ const f=fixture();for(let i=0;i<3;i++)successfulCall(f,`read_${i}`,"creation.tools.describe",{tool:"pipeline.execute"},{descriptor:{input_schema:{type:"object"}}});
+ expect(f.tracker.snapshot("brief",0,2)).toMatchObject({blocked:true,reason:"repeated_success_no_progress"});
+ f.accept({type:"control.notice",text:"Continue creation",restart_recovery:true});expect(f.tracker.snapshot("brief",0,2).blocked).toBe(false);
 });
 it("keeps an exact format correction inside its original logical recovery attempt without granting another attempt",()=>{
  const f=fixture();failure(f,"unavailable","creation_artifact_unavailable","creation.application");f.accept({type:"model.request"});f.accept({type:"model.request"});
@@ -73,7 +94,7 @@ it.each(["notice","request-mismatch","other-lane","denied","repeated-success"] a
 it("recovery limits survive continue and compaction rather than resetting with tool names",()=>{
  const f=fixture();failure(f,"bad");
  expect(f.tracker.snapshot("brief",0,2)).toMatchObject({attempts:0,blocked:false});
- f.accept({type:"user.message",text:"continue"});f.accept({type:"continuation.start"});
+ f.accept({type:"continuation.resume",reason:"authorized_work_progression"});f.accept({type:"continuation.start"});
  f.accept({type:"model.request"});f.accept({type:"context.compaction.completed"});f.accept({type:"model.request"});
  expect(f.tracker.snapshot("brief",0,2)).toMatchObject({attempts:2,blocked:true,reason:"recovery_exhausted"});
 });
@@ -87,7 +108,7 @@ it("recovery stops immediately for permission failures or a disabled policy",()=
  const f=fixture();failure(f,"denied","workspace_not_authorized");expect(f.tracker.snapshot("brief",0,2)).toMatchObject({blocked:true,reason:"recovery_not_allowed"});
  const other=fixture();failure(other,"bad");expect(other.tracker.snapshot("brief",0,0)).toMatchObject({blocked:true,reason:"recovery_exhausted"});
 });
-it("recovery resets only after the failed tool actually succeeds or the work changes",()=>{
+it("automatic recovery recognizes the failed tool succeeding or the work changing",()=>{
  const f=fixture();failure(f,"bad");f.accept({type:"model.request"});f.accept(command("corrected"));f.accept({type:"action.intent",decision_event_id:"event_4",operation_id:"corrected"});f.accept({type:"action.observation",operation_id:"corrected",status:"succeeded",output:{status:"committed"}});
  expect(f.tracker.snapshot("brief",0,1).blocked).toBe(false);
  const changed=fixture();failure(changed,"bad");expect(changed.tracker.snapshot("brief",1,0).blocked).toBe(false);

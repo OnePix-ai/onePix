@@ -2084,6 +2084,7 @@ it.each(["continue","send"] as const)("retries only an explicit %s after a real 
  await invoke();await invoke();
  expect(turns).toHaveLength(2);
  const head=(await f.entry.journal.readHead(id))!,events=(await f.entry.journal.page(id,{limit:100})).items;
+ if(trigger==="continue")expect(events.find(event=>event.payload.type==="control.notice"&&event.payload.restart_recovery===true)).toBeDefined();
  expect(head.continuation!.continuation_id).toBe(oldHead.continuation!.continuation_id);
  expect(head.continuation!.model_calls).toBe(2);expect(head.continuation!.execution_time!.reservations[0]).toEqual(oldHead.continuation!.execution_time!.reservations[0]);
  expect(head.continuation!.model_call_limit).toBe(oldHead.continuation!.model_call_limit);expect(head.continuation!.tool_call_limit).toBe(oldHead.continuation!.tool_call_limit);

@@ -25,7 +25,7 @@ export class CreationSuccessRepetition {
  readonly #seen=new Set<string>();readonly #effects=new Set<string>();readonly #decisions=new Map<string,Event>();readonly #actions=new Map<string,{event:Event;decision:Event}>();
  accept(event:Event){
   const epoch=hash([event.stage,event.document_revision]),p=event.payload;
-  if(epoch!==this.#epoch||p.type==="user.message"){this.#epoch=epoch;this.#repeats=0;this.#sequence=-1;this.#seen.clear();this.#effects.clear();this.#decisions.clear();this.#actions.clear();}
+  if(epoch!==this.#epoch||p.type==="user.message"||p.type==="control.notice"&&p.restart_recovery===true){this.#epoch=epoch;this.#repeats=0;this.#sequence=-1;this.#seen.clear();this.#effects.clear();this.#decisions.clear();this.#actions.clear();}
   if(p.type==="model.decision"&&p.decision.type==="command")this.#decisions.set(event.event_id,event);
   if(p.type==="action.intent"){
    const decision=this.#decisions.get(p.decision_event_id);

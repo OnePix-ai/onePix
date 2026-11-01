@@ -1242,7 +1242,7 @@ export class CreationTaskSessionService {
       if (previous.payload.type !== "control.notice" || previous.payload.text !== text) throw conflict();
     } else {
       await this.creationDocumentCommand(request);
-      await this.dependencies.entry.controller.recordIntent({task_session_id:request.task_session_id,operation_id:request.operation_id,text});
+      await this.dependencies.entry.controller.recordIntent({task_session_id:request.task_session_id,operation_id:request.operation_id,text,restart_recovery:true});
     }
     await this.acceptCreationProgress(request.task_session_id,accept);
     if(!await this.resumeConfirmed(request.task_session_id,signal))await this.runExplicitModelRecovery(request.task_session_id,request.operation_id,{event_id:`control_${hash(request.operation_id)}`,type:"control.notice",text},signal);

@@ -7,6 +7,10 @@ const task = `task_session_${"a".repeat(26)}`;
 const event = (sequence: number, payload: unknown) => creationJournalEventSchema.parse({ schema_version: 2, task_session_id: task, event_id: `event:${sequence}`, sequence, timestamp: "2026-09-07T00:00:00Z", document_revision: 1, stage: "brief", payload });
 const start = event(0, { type: "continuation.start", continuation_id: "run:1", model_call_limit: 2, tool_call_limit: 1 });
 const request = (sequence: number) => event(sequence, { type: "model.request", continuation_id: "run:1", resource_catalog: catalogFixture(4), applied_resources: [creationAppliedResourceProof(sourcePage())] });
+it("accepts only the explicit host manual-recovery marker on a control notice",()=>{
+ expect(event(1,{type:"control.notice",text:"Continue creation",restart_recovery:true}).payload).toEqual({type:"control.notice",text:"Continue creation",restart_recovery:true});
+ for(const value of [false,"true",1])expect(()=>event(1,{type:"control.notice",text:"Continue creation",restart_recovery:value})).toThrow();
+});
 it("retires only an idle maintenance lane using a newer explicit message without resetting quotas",()=>{
  let head=reduceCreationJournal(undefined,start);
  head=reduceCreationJournal(head,event(1,{type:"user.message",text:"Old maintenance"}));
