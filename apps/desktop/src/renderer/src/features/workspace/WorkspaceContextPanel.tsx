@@ -4,11 +4,12 @@ import type {
   WorkspaceGrantViewV1,
 } from "@onepix/contracts";
 import { updateWorkspacePathPermission, workspaceGrantPathPolicy } from "@onepix/agent-contracts";
-import { FolderOpen, PanelRightClose } from "lucide-react";
+import { Eye, FileInput, FolderOpen, LoaderCircle, PanelRightClose } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 
 import type { OnePixApi } from "../../../../preload/api.js";
 import { ProjectFilePreview } from "../projects/ProjectFilePreview.js";
+import { useProjectFileActions } from "../projects/useProjectFileActions.js";
 import { ProjectFileTree } from "../projects/ProjectFileTree.js";
 import type { TaskFileReferenceTarget } from
   "../tasks/task-file-reference.js";
@@ -91,6 +92,10 @@ function FileContextPanel({
   const [grantFailed, setGrantFailed] = useState(false);
   const scopeIdentity = scope.kind === "global" ? "global" : `project:${scope.project_id}`;
   const grantEpoch = useRef(0);
+  const actions = useProjectFileActions({
+    api, available, node: selected, referenceTarget, scope,
+    revision: JSON.stringify([refreshKey, scopeRevision]),
+  });
   useEffect(() => {
     const epoch = ++grantEpoch.current;
     setGrant(undefined);
@@ -138,6 +143,27 @@ function FileContextPanel({
         <h2 id="workspace-file-panel-title">{title}</h2>
         <div className="context-panel-actions">
           <button
+            aria-label={t("workspace.files.preview")}
+            className="icon-button"
+            disabled={!actions.canPreview}
+            onClick={actions.openPreview}
+            title={t("workspace.files.preview")}
+            type="button"
+          >
+            <Eye aria-hidden="true" size={16} />
+          </button>
+          <button
+            aria-label={t(referenceTarget?.kind === "agent" ? "workspace.files.referenceAgent" : "workspace.files.referenceTask")}
+            aria-busy={actions.referenceBusy}
+            className="icon-button"
+            disabled={!actions.canReference || actions.referenceBusy}
+            onClick={actions.reference}
+            title={t(referenceTarget?.kind === "agent" ? "workspace.files.referenceAgent" : "workspace.files.referenceTask")}
+            type="button"
+          >
+            {actions.referenceBusy ? <LoaderCircle aria-hidden="true" className="spin" size={16} /> : <FileInput aria-hidden="true" size={16} />}
+          </button>
+          <button
             aria-label={openLabel}
             className="icon-button"
             disabled={!available}
@@ -182,14 +208,23 @@ function FileContextPanel({
               busy: grantBusy, onChange: (path, dimension, allowed) => { void updateGrant(path, dimension, allowed); },
             } : undefined}
           />
-          <ProjectFilePreview
-            api={api}
-            node={selected}
-            referenceTarget={referenceTarget}
-            scope={scope}
-          />
+          {selected ? (
+            <div className="project-file-preview-heading">
+              <strong title={selected.label}>{selected.label}</strong>
+              <span title={selected.relative_path}>{selected.relative_path}</span>
+            </div>
+          ) : null}
+          {actions.referenceFailed ? <p className="inline-error" role="alert">{t("workspace.files.referenceFailed")}</p> : null}
         </>
       )}
+      {actions.modal && selected ? (
+        <ProjectFilePreview
+          label={selected.label}
+          request={actions.modal}
+          onClose={actions.closePreview}
+          onRetry={actions.openPreview}
+        />
+      ) : null}
     </section>
   );
 }

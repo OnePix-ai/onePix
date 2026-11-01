@@ -567,6 +567,52 @@ button:disabled {
   font-size: 11px;
 }
 
+.project-file-preview-dialog {
+  background: var(--color-surface);
+  border: 1px solid var(--color-border);
+  border-radius: 10px;
+  box-shadow: 0 18px 60px #0006;
+  color: var(--color-text);
+  margin: auto;
+  max-height: 88dvh;
+  max-width: calc(100vw - 32px);
+  padding: 0;
+  width: 900px;
+}
+
+.project-file-preview-dialog::backdrop {
+  background: #0009;
+}
+
+.project-file-preview-dialog-heading {
+  align-items: center;
+  border-bottom: 1px solid var(--color-border);
+  display: flex;
+  gap: 12px;
+  justify-content: space-between;
+  padding: 10px 14px;
+}
+
+.project-file-preview-dialog-heading h2 {
+  font-size: var(--font-size-ui);
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.project-file-preview-dialog-heading .icon-button {
+  flex-shrink: 0;
+}
+
+.project-file-preview-dialog-content {
+  display: grid;
+  gap: 10px;
+  max-height: calc(88dvh - 64px);
+  overflow: auto;
+  padding: 14px;
+}
+
 .project-file-text-preview {
   background: var(--color-surface-subtle);
   border: 1px solid var(--color-border);
@@ -580,19 +626,23 @@ button:disabled {
   word-break: break-word;
 }
 
-.project-file-preview img,
-.project-file-preview video {
+.project-file-preview-dialog .project-file-text-preview {
+  max-height: none;
+}
+
+.project-file-preview-dialog img,
+.project-file-preview-dialog video {
   background: #111719;
   border-radius: 6px;
   display: block;
-  max-height: 260px;
+  max-height: calc(88dvh - 94px);
   max-width: 100%;
   object-fit: contain;
   width: 100%;
 }
 
-.file-reference-button {
-  justify-self: start;
+.project-file-preview-dialog audio {
+  width: 100%;
 }
 
 .history-route,
