@@ -151,6 +151,15 @@ it("recovery stops after two additional no-progress attempts and survives restar
  const restarted=new runnerModule.CreationRunner(s.dependencies);
  expect(await restarted.run({task_session_id:id,continuation_id:"after_restart",model_call_limit:null,tool_call_limit:null,signal:new AbortController().signal})).toMatchObject({reason:"recovery_exhausted"});expect(s.turns).toHaveLength(3);
 });
+it("pauses repeated successful tools even with unlimited calls and retains that guard after restart",async()=>{
+ const command={schema_version:2 as const,type:"command" as const,assistant_message:"Read the same reference again",tool,input:{query:"unchanged reference"}};
+ const s=await setup([command,command,command,command,reply()]);
+ expect(await s.runner.run({task_session_id:id,continuation_id:"successful_loop",model_call_limit:null,tool_call_limit:null,signal:new AbortController().signal})).toMatchObject({status:"blocked",reason:"repeated_success_no_progress"});
+ expect(s.turns).toHaveLength(3);expect(s.counts().reads).toBe(3);expect(s.counts().submits).toBe(0);
+ const restored=new runnerModule.CreationRunner(s.dependencies);
+ expect(await restored.run({task_session_id:id,continuation_id:"successful_loop_restart",model_call_limit:null,tool_call_limit:null,signal:new AbortController().signal})).toMatchObject({reason:"repeated_success_no_progress"});
+ expect(s.turns).toHaveLength(3);expect(s.counts().reads).toBe(3);
+});
 it.each(["maintenance","mixed","forged"] as const)("isolates a fresh exact resource-maintenance request from exhausted outer creation, %s",async mode=>{
  const command={schema_version:2 as const,type:"command" as const,assistant_message:"Try input",tool,input:{query:"film"}};
  const media={id:"test.media",version:"1.0.0",approval:"always",idempotency:"safe",sideEffect:"external-cost",description:"Generate media",inputSchema:z.object({}),outputSchema:z.object({}),execute:async()=>{throw Error("No media invocation");}} satisfies AgentCommandDefinition<unknown,unknown>;
@@ -1125,6 +1134,16 @@ it("blocks before a model call rather than dropping essential completed evidence
  const resources=s.dependencies.resources.resolve;s.dependencies.resources.resolve=async(...args)=>({...await resources(...args),durable_observations:{items:[{operation_id:"completed_import",tool:{id:"browser.download",version:"1.0.0"},status:"succeeded",output:{status:"imported",receipt_digest:"a".repeat(64)}}],truncated:false}});
  Object.assign(s.dependencies.context,{fits:(turn:CreationTurnV2)=>turn.observations.length===0});
  expect(await s.run()).toMatchObject({status:"blocked",reason:"context_limit"});expect(s.turns).toHaveLength(0);expect(s.counts().submits).toBe(0);
+});
+it("retains both adopted character facts at high context use and advances the document to a planning-ready reply",async()=>{
+ const facts:CreationTurnV2["observations"]=["pip","posy"].map((asset,index)=>({operation_id:`adopt_${asset}`,tool:{id:"assets.adopt",version:"1.0.0"},status:"succeeded",output:{kind:"asset_adoption",status:"adopted",version:{asset_id:asset,revision:1,scope:{kind:"global"},digest:"a".repeat(64)},adoption_id:`asset_adopt_${asset}`,entries:[{entry_id:"media",target:{schema_version:1,id:`res_${String(index).repeat(26)}`,task_id:"task_source",digest:"b".repeat(64)}}],receipt_digest:"c".repeat(64)}}));
+ const check=(turn:CreationTurnV2)=>{expect(turn.observations).toContainEqual(facts[0]);expect(turn.observations).toContainEqual(facts[1]);};
+ const s=await setup([async turn=>{check(turn);const document=structuredClone(requireVideoCreationDocument(turn.document));document.revision++;document.brief.title="波西和皮普打雪仗";return {schema_version:2,type:"revise_document",assistant_message:"Both original character references are retained; prepare the draft",document};},async turn=>{check(turn);return {schema_version:2,type:"reply",planning_intent:"ready",assistant_message:"Ready for plan approval",rolling_summary:"Both references retained and the draft is updated"};}],{schema_version:1,mode:"plan_review",approved_plan_revision:null});
+ const resolve=s.dependencies.resources.resolve;s.dependencies.resources.resolve=async(...args)=>({...await resolve(...args),durable_observations:{items:facts,truncated:false}});
+ Object.assign(s.dependencies.context,{measure:()=>({schema_version:1,input_bytes:160000,input_tokens_estimate:80000,input_budget_tokens:90000,utilization:.9,fits:true,band:"compact",estimation:"utf8-conservative-v1"})});
+ expect(await s.run()).toMatchObject({status:"yielded",reason:"reply"});
+ const current=(await s.sessions.get(id))!;expect(current.document.revision).toBe(1);expect(current.document.brief.title).toBe("波西和皮普打雪仗");expect(s.counts()).toEqual({reads:0,submits:0});
+ const events:CreationJournalEventV2[]=[];await s.journal.visit(id,event=>events.push(event));expect(events.findLast(event=>event.payload.type==="model.decision")?.payload).toMatchObject({decision:{type:"reply",planning_intent:"ready"}});
 });
 
 it('compacts more than 64 user messages with durable provenance and preserves the latest corrections', async () => {

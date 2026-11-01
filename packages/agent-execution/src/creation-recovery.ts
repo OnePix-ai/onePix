@@ -1,4 +1,5 @@
 import type {CreationJournalEventV2} from "@onepix/agent-contracts";
+import {CreationSuccessRepetition} from "./creation-success-repetition.js";
 
 type Chain={stage:string;revision:number;tool:string;attempts:number;retryable:boolean;manual:boolean;failure_sequence:number};
 const record=(value:unknown):Record<string,unknown>|undefined=>value!==null&&typeof value==="object"&&!Array.isArray(value)?value as Record<string,unknown>:undefined;
@@ -18,10 +19,12 @@ function authoredResource(output:unknown):boolean{
 
 /** A streaming projection of original journal events, independent of context compaction and continuations. */
 export class CreationRecoveryTracker {
+ readonly #successes=new CreationSuccessRepetition();
  #chain:Chain|undefined;
  readonly #decisions=new Map<string,string>();
  readonly #actions=new Map<string,string>();
  accept(event:CreationJournalEventV2):void{
+  this.#successes.accept(event);
   const p=event.payload;
   if(p.type==="user.message"){if(this.#chain&&!this.#chain.retryable)this.#chain.manual=true;return;}
   if(p.type==="model.request"){
@@ -60,6 +63,8 @@ export class CreationRecoveryTracker {
   const chain=this.#chain?.stage===stage&&this.#chain.revision===revision?this.#chain:undefined;
   const forbidden=chain&&!chain.retryable&&!chain.manual;
   const exhausted=chain&&chain.attempts>=maxRetries;
+  const repeated=this.#successes.snapshot(stage,revision,maxRetries);
+  if(!forbidden&&!exhausted&&repeated.blocked)return {attempts:repeated.attempts,failure_sequence:repeated.sequence,blocked:true,reason:"repeated_success_no_progress" as const};
   return{attempts:chain?.attempts??0,failure_sequence:chain?.failure_sequence??-1,blocked:Boolean(forbidden||exhausted),reason:forbidden?"recovery_not_allowed" as const:exhausted?"recovery_exhausted" as const:undefined};
  }
 }

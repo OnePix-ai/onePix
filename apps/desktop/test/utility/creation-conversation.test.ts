@@ -14,6 +14,10 @@ const task = `task_session_${"a".repeat(26)}`;
 const timestamp = "2026-09-09T00:00:00Z";
 const access = { actor: "agent" as const, task_scope: { kind: "global" as const }, allow_global: true };
 const event = (sequence: number, payload: unknown) => creationJournalEventSchema.parse({ schema_version: 2, task_session_id: task, event_id: `original:${sequence}`, sequence, timestamp, document_revision: 1, stage: "brief", payload });
+it("reports a successful-operation loop as a paused task rather than a context or model failure",()=>{
+ const row=projectCreationConversationEvent(event(0,{type:"control.notice",text:"Creation capability unavailable: repeated_success_no_progress"}));
+ expect(row?.payload).toEqual({type:"system.notice",notice:"creation_no_progress",code:"repeated_success_no_progress"});
+});
 it("retains exact tool result summaries on a later conversation page without exposing parameters or output bodies",async()=>{
  const f=await setup(),rows=[event(0,{type:"user.message",text:"Search assets"}),event(1,{type:"continuation.start",continuation_id:"run",model_call_limit:3,tool_call_limit:3}),event(2,{type:"model.request",continuation_id:"run",resource_catalog:{schema_version:1,scope:{kind:"global"},system_inventory_digest:"a".repeat(64),after_revision:0,through_revision:0,catalog_revision:0,items:[]},applied_resources:[]}),event(3,{type:"model.decision",continuation_id:"run",request_event_id:"original:2",decision:{schema_version:2,type:"command",tool:{id:"assets.query",version:"1.0.0"},input:{query:"PRIVATE_INPUT"},assistant_message:"Search"}}),event(4,{type:"action.intent",continuation_id:"run",decision_event_id:"original:3",operation_id:"op"}),event(5,{type:"action.observation",continuation_id:"run",action_event_id:"original:4",operation_id:"op",status:"succeeded",output:{items:[{body:"PRIVATE_BODY"},{body:"PRIVATE_BODY"}]}})];
  for(const row of rows)await f.journal.append(row,row.sequence===0?null:row.sequence);

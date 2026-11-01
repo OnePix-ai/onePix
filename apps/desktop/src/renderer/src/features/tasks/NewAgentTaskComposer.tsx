@@ -170,7 +170,7 @@ export function NewAgentTaskComposer({
       const freshEvents = projectTaskConversation(sent.conversation).at(-1)?.items.filter(event => event.sequence > afterSequence) ?? [];
       const reply = freshEvents.findLast(event => event.payload.type === "assistant.reply");
       const readySequence = reply?.payload.type === "assistant.reply" && reply.payload.decision === "plan" ? reply.sequence : afterSequence;
-      if (freshEvents.some(({ payload, sequence }) => payload.type === "creation.stage" && ["unknown", "cancelled"].includes(payload.status) || sequence > readySequence && (payload.type === "assistant.failure" || payload.type === "creation.stage" && payload.status === "failed" || payload.type === "system.notice" && payload.notice === "process_unavailable"))) return;
+      if (freshEvents.some(({ payload, sequence }) => payload.type === "creation.stage" && ["unknown", "cancelled"].includes(payload.status) || sequence > readySequence && (payload.type === "assistant.failure" || payload.type === "creation.stage" && payload.status === "failed" || payload.type === "system.notice" && ["process_unavailable","creation_no_progress"].includes(payload.notice)))) return;
       if (attempt.creationAuthorization.execution_policy.mode === "plan_review" && !isCreationResourceMaintenance(attempt.message)) {
         const claim = automaticPlanningClaim(api.taskSession, sent, { expectedTaskSessionId: created.task_session_id, afterSequence });
         if (claim) await claim.start();

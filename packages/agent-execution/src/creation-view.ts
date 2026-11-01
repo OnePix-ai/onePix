@@ -419,6 +419,7 @@ function projectJournalEvent(
     case "continuation.start":
       return processCard(event, "Creation continued", "running");
     case "continuation.yield":
+      if(payload.reason==="repeated_success_no_progress")return processCard(event,"Creation paused: repeated successful operations made no work progress","yielded");
       return processCard(event, payload.reason==="recovery_exhausted"?"Automatic recovery paused after no progress":payload.reason==="recovery_not_allowed"?"Creation paused: permission, configuration or budget requires attention":"Creation paused", "yielded");
     case "continuation.finish":
       return payload.reason === "failed"
