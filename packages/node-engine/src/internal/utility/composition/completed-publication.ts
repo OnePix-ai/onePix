@@ -1,3 +1,4 @@
+import {resolveCreationAdoptedImage} from "../assets/adopted-image-sources.js";
 import {shortDramaSourceInventoryItemSchema} from "@onepix/pipelines/composition-sources";
 import { requireVideoCreationDocument } from "@onepix/domain";
 import { resolveCreationWorkspaceArtifact } from "../task-session/creation-source-adoption.js";
@@ -118,7 +119,11 @@ export class DesktopCompletedCompositionPublication {
     if (binding.sources.length !== child.sources.length || binding.source_receipts.length !== child.sources.length || child.provenance.length !== new Set(child.sources.flatMap(pin => pin.producer_operation_id ? [pin.producer_operation_id] : [])).size) throw Error("Completed composition source inventory differs");
     for (const [i, pin] of child.sources.entries()) {
       const origin = child.request.origins.find(origin => same(origin.artifact, { id: pin.original.id, revision: pin.original.revision }));
-      if(pin.workspace_adoption){
+      if(pin.asset_adoption){
+        if(!origin||!("asset_adoption"in origin)||!same(origin.asset_adoption,pin.asset_adoption))throw Error("Completed composition asset origin differs");
+        const source=await resolveCreationAdoptedImage({root:this.#options.root,resources:this.#options.resources,artifacts:new FsArtifactStore(this.#options.tasksRoot,{now:()=>new Date()})},child.task_session_id,pin.source,signal);
+        if(!source||source.adoption_id!==pin.asset_adoption.id||source.entry_id!==pin.asset_adoption.entry_id||source.receipt_digest!==pin.asset_adoption.receipt_digest||source.work_id!==child.document.id||!same(source.scope,child.scope)||!same(source.record,pin.record)||!child.document.artifacts.some(value=>value.id===pin.original.id&&value.revision===pin.original.revision&&value.kind!=="text"&&same(value.content,pin.source)))throw Error("Completed composition asset publication differs");
+      }else if(pin.workspace_adoption){
         if(!origin||!("workspace_adoption" in origin)||!same(origin.workspace_adoption,pin.workspace_adoption))throw Error("Completed composition workspace origin differs");
         const receipt=await resolveCreationWorkspaceArtifact({root:this.#options.root,tasksRoot:this.#options.tasksRoot,sessions:new FileCreationSessionStore(this.#options.root),artifacts:new FsArtifactStore(this.#options.tasksRoot,{now:()=>new Date()})},child.task_session_id,pin.source);
         if(!receipt||receipt.id!==pin.workspace_adoption.id||compositionDigest(receipt)!==pin.workspace_adoption.receipt_digest||receipt.source.work_id!==child.document.id||!same(receipt.source.scope,child.scope)||!same(receipt.record,pin.record)||!child.document.artifacts.some(value=>value.id===pin.original.id&&value.revision===pin.original.revision&&value.kind!=="text"&&same(value.content,pin.source)))throw Error("Completed composition workspace publication differs");

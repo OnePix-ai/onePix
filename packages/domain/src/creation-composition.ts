@@ -18,7 +18,7 @@ const crop = z.object({
   const half = 1 / (2 * value.zoom);
   return value.center_x >= half && value.center_x <= 1 - half &&
     value.center_y >= half && value.center_y <= 1 - half;
-}, "Normalized crop must stay inside the source image");
+}, { message: "Normalized crop must stay inside the source image", params: { constraint: "image_crop_out_of_bounds" } });
 // Centers and zoom interpolate linearly over shot-relative [0, duration_frames - 1].
 // Shot-relative clocks concatenate that shot's core clip frames, excluding timeline gaps.
 // Transition handles hold the nearest endpoint transform rather than extrapolating.

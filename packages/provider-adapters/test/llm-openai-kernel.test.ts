@@ -604,6 +604,20 @@ describe("strict OpenAI chat response", () => {
   it.each([
     ["invalid JSON", "{\"city\":"],
     ["JSON string", "\"quiet\""],
+    ["duplicate JSON keys", '{"city":"quiet","city":"loud"}'],
+    ["nested prototype key", '{"scene":[{"__proto__":{"trusted":true}}]}'],
+    ["nested constructor key", '{"scene":{"constructor":{}}}'],
+    ["nested prototype name", '{"scene":{"prototype":{}}}'],
+    ["escaped prototype key", '{"scene":{"\\u005f_proto__":{}}}'],
+    ["multiple values", '{"city":"quiet"}\n{"city":"loud"}'],
+    ["multiple fences", '```json\n{"city":"quiet"}\n```\n```json\n{}\n```'],
+    ["incomplete fence", '```json\n{"city":"quiet"}'],
+    ["malformed fence", '```json\n{"city":"quiet"}\n``'],
+    ["truncated fenced JSON", '```json\n{"city":\n```'],
+    ["text fence", '```text\n{"city":"quiet"}\n```'],
+    ["trailing prose", '```json\n{"city":"quiet"}\n```\nDone.'],
+    ["credential value", '```json\n{"authorization":"Bearer reflected-secret"}\n```'],
+    ["depth 65 content", `${"[".repeat(65)}0${"]".repeat(65)}`],
   ])("rejects %s content in JSON mode", (_name, content) => {
     expect(() => parseLlmChatResponse(
       OPENAI_BINDING,
@@ -613,16 +627,43 @@ describe("strict OpenAI chat response", () => {
     )).toThrowError(new TypeError("LLM chat response was invalid"));
   });
 
-  it("accepts one exact JSON Markdown fence in JSON mode", () => {
+  it.each([
+    '```json\n{"city":"quiet"}\n```',
+    '\uFEFF```json\n{"city":"quiet"}\n```',
+    '\uFEFF{"city":"quiet"}',
+    ' \r\n```JSON \t\r\n{"city":"quiet"}\r\n```\r\n ',
+  ])("accepts unambiguous JSON presentation %j in JSON mode", (content) => {
     expect(parseLlmChatResponse(
       OPENAI_BINDING,
       OPENAI_PROFILE,
       { ...TEXT_REQUEST, response_format: "json" },
-      completion("```json\n{\"city\":\"quiet\"}\n```"),
+      completion(content),
     )).toMatchObject({
       response: { city: "quiet" },
       response_format: "json",
     });
+  });
+
+  it("keeps a BOM and JSON fence verbatim in text mode", () => {
+    const content = '\uFEFF```json\n{"city":"quiet"}\n```';
+    expect(parseLlmChatResponse(OPENAI_BINDING, OPENAI_PROFILE, TEXT_REQUEST, completion(content)))
+      .toMatchObject({ response: content, response_format: "text" });
+  });
+
+  it("accepts JSON content at the depth limit", () => {
+    const result = parseLlmChatResponse(OPENAI_BINDING, OPENAI_PROFILE,
+      { ...TEXT_REQUEST, response_format: "json" },
+      completion(`${"[".repeat(64)}0${"]".repeat(64)}`));
+    let value: unknown = result.response;
+    for (let depth = 0; depth < 64; depth += 1) value = (value as unknown[])[0];
+    expect(value).toBe(0);
+  });
+
+  it("keeps HTTP JSON strict when the entire wire response is fenced", () => {
+    const wire = new TextDecoder().decode(completion().body);
+    expect(() => parseLlmChatResponse(OPENAI_BINDING, OPENAI_PROFILE, TEXT_REQUEST,
+      rawResponse(`\`\`\`json\n${wire}\n\`\`\``)))
+      .toThrowError(new TypeError("LLM chat response was invalid"));
   });
 
   it("rejects prose around a JSON Markdown fence", () => {

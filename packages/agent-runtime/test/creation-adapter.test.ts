@@ -42,6 +42,39 @@ function adapter(port = new CountingPort()) {
   }) });
 }
 const options = () => ({ signal: new AbortController().signal });
+it("compiles a typed partial document section against the exact host work and preserves omitted media and resource bindings",async()=>{
+ const current=turn();
+ current.document.artifacts=[{id:"pip_image",revision:1,kind:"image",digest:"a".repeat(64),dependencies:[],content:artifactRefSchema.parse({schema_version:1,id:`art_${"a".repeat(26)}`,task_id:`task_${"a".repeat(26)}`,kind:"image",digest:"a".repeat(64)})}];
+ current.document.resource_bindings=[{ref:{kind:"knowledge",id:"pip_and_posy",scope:{kind:"global"},revision:3,digest:"b".repeat(64)}}];
+ const before=structuredClone(current.document),port=new CountingPort([{schema_version:2,type:"revise_document",assistant_message:"Update the title",document:{brief:{title:"Winter snowball film"}}}]);
+ await expect(adapter(port).decide(current,options())).resolves.toMatchObject({type:"revise_document",document:{...before,revision:before.revision+1,brief:{...before.brief,title:"Winter snowball film"}}});
+ expect(current.document).toEqual(before);expect(port.calls).toHaveLength(1);
+});
+it.each(["series","asset_preparation"] as const)("compiles incremental %s work without inventing video-only fields or changing original refs",async work_kind=>{
+ const base=turn(),common={schema_version:2,id:"work-demo",revision:0,brief:{title:"Demo",objective:"Read",language:"en"},artifacts:[],resource_bindings:[]};
+ const current=parseCreationTurn({...base,document:{...common,work_kind,...(work_kind==="series"?{series:{}}:{packages:[]})}});
+ const port=new CountingPort([{schema_version:2,type:"revise_document",assistant_message:"Revise objective",document:{brief:{objective:"Preserve character continuity"}}}]);
+ const result=await adapter(port).decide(current,options());expect(result).toMatchObject({type:"revise_document",document:{...current.document,revision:1,brief:{...current.document.brief,objective:"Preserve character continuity"}}});
+ if(result.type!=="revise_document")throw Error("Expected revision");expect(result.document).not.toHaveProperty("shots");expect(current.document.revision).toBe(0);
+});
+it("clears an optional document section explicitly without treating an omitted section as removal",async()=>{
+ const current=turn();requireVideoCreationDocument(current.document).continuity={schema_version:1,visual_pins:[],voice_pins:[]};
+ const port=new CountingPort([{schema_version:2,type:"revise_document",assistant_message:"Clear continuity",document:{continuity:null}}]);
+ const decision=await adapter(port).decide(current,options());expect(decision.type).toBe("revise_document");if(decision.type!=="revise_document")throw Error("Expected document revision");
+ expect(decision.document).not.toHaveProperty("continuity");expect(requireVideoCreationDocument(current.document).continuity).toBeDefined();
+});
+it("projects only the latest identical successful tool contract while preserving different schemas and owned outcomes",async()=>{
+ const current=turn(),tool={id:"creation.tools.describe",version:"1.0.0"},output={descriptor:{tool:{id:"pipeline.execute",version:"1.0.0"},input_schema:{type:"object",properties:{kind:{const:"standard"}}}}};
+ current.observations=[{operation_id:"old-contract",tool,status:"succeeded",output},{operation_id:"owned",tool:{id:"assets.adopt",version:"1.0.0"},status:"succeeded",output:{status:"adopted",id:"host-receipt"}},{operation_id:"latest-contract",tool,status:"succeeded",output},{operation_id:"other-contract",tool,status:"succeeded",output:{descriptor:{...output.descriptor,input_schema:{type:"object",properties:{kind:{const:"batch"}}}}}}];
+ const port=new CountingPort();await adapter(port).decide(current,options());
+ const envelope=JSON.parse(port.calls[0]!.prompt.split("[USER]\n")[1]!.split("\n\n[OUTPUT_JSON_SCHEMA]")[0]!);
+ expect(envelope.evidence.observations.map((row:{operation_id:string})=>row.operation_id)).toEqual(["owned","latest-contract","other-contract"]);
+ expect(current.observations).toHaveLength(4);
+});
+it.each([{id:"foreign"},{revision:99},{brief:null},{unknown_section:true},{}])("rejects conflicting or incomplete incremental document proposals before any commit: %j",async document=>{
+ const current=turn(),port=new CountingPort([{schema_version:2,type:"revise_document",assistant_message:"Invalid edit",document}]);
+ await expect(adapter(port).decide(current,options())).rejects.toBeInstanceOf(CreationDecisionOutputFailure);expect(current.document.revision).toBe(0);
+});
 it("reads a rejected decision type only from its own data property without invoking accessors", () => {
   const readType = creationOutputDecisionType;
   let reads = 0;

@@ -51,6 +51,25 @@ it.each(["user.message","control.notice"] as const)("opens a fresh bounded model
  f.accept({type:"continuation.start"});f.accept({type:"context.compaction.completed"});expect(f.tracker.snapshot("brief",0,2).blocked).toBe(true);
  f.accept({type,text:"Try again"});expect(f.tracker.snapshot("brief",0,2)).toMatchObject(type==="user.message"?{attempts:0,blocked:false}:{attempts:2,blocked:true});
 });
+it("keeps an exact format correction inside its original logical recovery attempt without granting another attempt",()=>{
+ const f=fixture();failure(f,"unavailable","creation_artifact_unavailable","creation.application");f.accept({type:"model.request"});f.accept({type:"model.request"});
+ expect(f.tracker.snapshot("brief",0,2)).toMatchObject({attempts:2,blocked:true});
+ f.accept({type:"model.retry",output_repair:{message_event_id:"user",context_digest:"a".repeat(64),trusted_sequence:0,feedback:{schema_version:1,failed_request_event_id:"failed",issues:[{code:"custom",path:["document"]}]}}});
+ expect(f.tracker.snapshot("brief",0,2)).toMatchObject({attempts:2,blocked:true,format_correction_available:true});
+ expect(f.tracker.snapshot("brief",0,0).format_correction_available).toBe(false);
+ f.accept({type:"model.request",output_repair_for:"failed"});expect(f.tracker.snapshot("brief",0,2)).toMatchObject({attempts:2,blocked:true,format_correction_available:false});
+ f.accept({type:"model.request"});expect(f.tracker.snapshot("brief",0,2)).toMatchObject({attempts:3,blocked:true,format_correction_available:false});
+});
+it.each(["notice","request-mismatch","other-lane","denied","repeated-success"] as const)("never uses format correction to bypass %s boundaries",boundary=>{
+ const f=fixture();failure(f,"original",boundary==="denied"?"scope_denied":"invalid_input");
+ f.accept({type:"model.request"});f.accept({type:"model.request"});
+ if(boundary==="repeated-success")for(let i=0;i<3;i++)successfulCall(f,`schema_${i}`,"creation.tools.describe",{tool:"pipeline.execute"},{descriptor:{input_schema:{type:"object"}}});
+ f.accept({type:"model.retry",output_repair:{feedback:{failed_request_event_id:"original_request"}}});
+ if(boundary==="notice")f.accept({type:"control.notice",text:"Host inputs changed"});
+ if(boundary==="request-mismatch")f.accept({type:"model.request",output_repair_for:"different_request"});
+ expect(f.tracker.snapshot(boundary==="other-lane"?"research":"brief",0,2).format_correction_available).toBe(false);
+ if(boundary==="request-mismatch")expect(f.tracker.snapshot("brief",0,2).attempts).toBe(3);
+});
 it("recovery limits survive continue and compaction rather than resetting with tool names",()=>{
  const f=fixture();failure(f,"bad");
  expect(f.tracker.snapshot("brief",0,2)).toMatchObject({attempts:0,blocked:false});

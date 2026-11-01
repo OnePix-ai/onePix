@@ -25,7 +25,8 @@ export function creationContextMetrics(turn:CreationTurnV2,input:string,outputTy
  const envelope=JSON.parse(input) as Record<string,unknown>;
  const inline=turn.tools.filter(tool=>tool.schema_state!=="deferred").map(tool=>size(tool.input_schema));
  const deferred=turn.tools.filter(tool=>tool.schema_state==="deferred");
- const observations=turn.observations.map(row=>({kind:kind(row.tool.id),status:row.status,output_bytes:size(row.output)}));
+ const evidence=envelope.evidence as {observations:CreationTurnV2["observations"]};
+ const observations=evidence.observations.map(row=>({kind:kind(row.tool.id),status:row.status,output_bytes:size(row.output)}));
  return {schema_version:1,task_session_id:turn.task_session_id,prompt_bytes:measured.input_bytes,input_tokens_estimate:measured.input_tokens_estimate,input_budget_tokens:measured.input_budget_tokens,
   budget,system_bytes:new TextEncoder().encode(instructions).byteLength,output_type_bytes:size(outputType),envelope_bytes:new TextEncoder().encode(input).byteLength,
   fields:fields(envelope,envelopeFields),execution_input_fields:fields((envelope.execution_inputs??{}) as Record<string,unknown>,executionFields),applied_resource_fields:fields((envelope.applied_resources??{}) as Record<string,unknown>,resourceFields),

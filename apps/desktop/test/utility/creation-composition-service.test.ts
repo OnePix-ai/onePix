@@ -473,7 +473,8 @@ it("verifies original private title and caption scene receipts before actual sty
   expect(authorized.styles).toEqual([ref]);
   expect(authorized.document.resource_bindings).toEqual([{ ref }]);
   expect(authorized.document).toEqual(candidate);
-  expect(authorized.scenes[0]!.layers.map(layer => layer.kind)).toEqual(["media", "raster", "raster"]);
+  expect(authorized.scenes[0]!.layers.map(layer => layer.kind)).toEqual(["media", "raster"]);
+  expect(authorized.scenes[0]!.layers.flatMap(layer => layer.kind === "raster" ? [layer.text?.measurement.role] : [])).toEqual(["caption"]);
   for (const plane of authorized.scenes[0]!.layers) if (plane.kind === "raster") {
     expect(await authorized.resolveBytes(plane.artifact, signal())).toBeDefined();
     expect(await authorized.resolveBytes(plane.text!.measurement_ref, signal())).toBeDefined();
@@ -489,7 +490,7 @@ it("verifies original private title and caption scene receipts before actual sty
   expect(first.video.evidence.video).toMatchObject({ width: 1080, height: 1920, frames: 30 });
   expect(first.thumbnail.image).toMatchObject({ width: 360, height: 640 });
   expect(await create().verify(commonIntent, first.receipt_ref, signal())).toEqual(first);
-  expect(renders).toBe(2);
+  expect(renders).toBe(1);
   expect((await env.sessions.get(admission.task_session_id))!.document).toEqual(env.raw.document);
 }, 60_000);
 

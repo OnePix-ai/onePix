@@ -304,9 +304,14 @@ describe("Token Plan Text adapter", () => {
     expect(JSON.stringify(result)).not.toContain("Compare the tenths");
   });
 
-  it("maps JSON-object responses through the strict JSON result contract", async () => {
+  it.each([
+    '{"ready":true}',
+    '```json\n{"ready":true}\n```',
+    '\uFEFF```json\n{"ready":true}\n```',
+    '\uFEFF{"ready":true}',
+  ])("maps completed JSON presentation %j through the strict result contract", async (content) => {
     const response = structuredClone(fixture.standard) as Record<string, any>;
-    response.choices[0].message.content = '{"ready":true}';
+    response.choices[0].message.content = content;
     const { adapter, http } = adapterFor(response);
 
     await expect(adapter.generate(
@@ -389,7 +394,8 @@ describe("Token Plan Text adapter", () => {
     ["unknown finish reason", "provider_response_contract_invalid", (response: Record<string, any>) => { response.choices[0].finish_reason = "private-provider-output"; }],
     ["inconsistent usage", "provider_response_contract_invalid", (response: Record<string, any>) => { response.usage.total_tokens = 100; }],
     ["invalid JSON content", "provider_json_content_invalid", (response: Record<string, any>) => { response.choices[0].message.content = '{"private-provider-output":'; }],
-    ["fenced JSON content", "provider_json_content_invalid", (response: Record<string, any>) => { response.choices[0].message.content = '```json\n{"private-provider-output":true}\n```'; }],
+    ["prose before JSON fence", "provider_json_content_invalid", (response: Record<string, any>) => { response.choices[0].message.content = 'private-provider-output\n```json\n{}\n```'; }],
+    ["nested prototype JSON", "provider_json_content_invalid", (response: Record<string, any>) => { response.choices[0].message.content = '```json\n{"private-provider-output":{"constructor":{}}}\n```'; }],
   ])("keeps finite content-free decoder diagnostics for %s", async (_label, detail, change) => {
     const response = structuredClone(fixture.standard) as Record<string, any>;
     response.choices[0].message.content = '{"private-provider-output":true}';

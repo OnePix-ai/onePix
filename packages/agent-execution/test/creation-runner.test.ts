@@ -590,7 +590,7 @@ it("replays filtered resource notices on explicit retry after an unknown model r
   expect((await s.run()).status).toBe("yielded"); expect(cursors).toEqual([0, 0]);
   expect(s.turns[1]!.resource_catalog.items).toEqual(catalogFixture(1).items);
 });
-it.each(["correction", "cancel"] as const)("rechecks %s after the operation owner's deferred authorization and releases the prepared reservation", async control => {
+it.each(["correction", "cancel"] as const)("rechecks %s after the operation owner's deferred authorization and leaves no live reservation", async control => {
   const s = await setup([{ schema_version: 2, type: "command", assistant_message: "Generate", tool, input: { query: "film" } }, reply()]);
   s.dependencies.registry = new AgentCommandRegistry([{ ...tool, approval: "always", description: "Generate", idempotency: "keyed", sideEffect: "external-cost", inputSchema: z.object({ query: z.string() }), outputSchema: z.unknown(), execute: async () => {} }]);
   const gate = deferredBoundary(); let authorizationCalls = 0; let submissions = 0;
@@ -605,8 +605,9 @@ it.each(["correction", "cancel"] as const)("rechecks %s after the operation owne
   if (control === "cancel") await hostControl(s, "continuation.cancel");
   else await s.runner.message({ task_session_id: id, event_id: "during_owner_authorization", text: "Do not generate this version" });
   gate.release(); await running;
-  const operation = (await s.sessions.get(id))!.operations[0]!;
-  expect(operation.status).toBe("cancelled"); expect(operation.dispatched_at).toBeUndefined(); expect(submissions).toBe(0);
+  const operations = (await s.sessions.get(id))!.operations;
+  expect(operations).toEqual([]);
+  expect(submissions).toBe(0);
 });
 it("reconciles an already submitted keyed local write despite a newer trusted correction", async () => {
   const s = await setup([{ schema_version: 2, type: "command", assistant_message: "Save", tool, input: {} }, reply()]);
@@ -877,8 +878,8 @@ it("resumes the original cumulative continuation only for new user intent or con
 });
 
 
-async function outputRecovery(responses: unknown[], config: { policy?:ExecutionPolicyV1; parentCalls?: number; afterResponse?: (count: number) => Promise<void>; activeTime?: { max: number; ticks: () => number } } = {}) {
-  const s = await setup([],config.policy), requests: TextGenerationRequest[] = [], turns: CreationTurnV2[] = [];
+async function outputRecovery(responses: unknown[], config: { policy?:ExecutionPolicyV1; parentCalls?: number; extraCommands?:AgentCommandDefinition<unknown,unknown>[];afterResponse?: (count: number) => Promise<void>; activeTime?: { max: number; ticks: () => number } } = {}) {
+  const s = await setup([],config.policy,undefined,config.extraCommands), requests: TextGenerationRequest[] = [], turns: CreationTurnV2[] = [];
   const port: TextGenerationPort = { async generate(request) {
     requests.push(request);
     const response = responses.shift();
@@ -934,6 +935,34 @@ it("corrects missing plan-review readiness through the existing budgeted output 
 });
 
 const invalidCreationOutput = () => ({ schema_version: 2, type: "reply", assistant_message: "Rejected", rolling_summary: "", approval: true });
+it.each(["ordinary","restart","stale-notice","parent-budget"] as const)("finishes an exact queued format correction after a failed document and a diagnostic read within its original boundaries (%s)",async boundary=>{
+ const bad=creationFixture();bad.revision=1;bad.artifacts[0]!.digest="b".repeat(64);if(typeof bad.artifacts[0]!.content!=="string")bad.artifacts[0]!.content.digest="b".repeat(64);
+ const good=creationFixture();good.revision=1;good.shots[0]!.caption="Preserved characters in winter clothing";
+ const malformed={...good,shots:good.shots.map((shot,index)=>index===1?{...shot,id:good.shots[0]!.id}:shot)};
+ let described=0;const describe={id:"test.describe-schema",version:"1.0.0",description:"Read one exact schema",approval:"never",idempotency:"safe",sideEffect:"local-read",inputSchema:z.object({}),outputSchema:z.object({schema:z.string()}),execute:async()=>{described++;return{schema:"Current document contract"};}} satisfies AgentCommandDefinition<unknown,unknown>;
+ const revision=(document:unknown)=>({schema_version:2,type:"revise_document",assistant_message:"Revise the work",document});
+ const s=await outputRecovery([revision(bad),{schema_version:2,type:"command",assistant_message:"Read exact contract",tool:{id:describe.id,version:describe.version},input:{}},revision(malformed),revision(good),reply()],{extraCommands:[describe],...(boundary==="parent-budget"?{parentCalls:3}:{})});
+ const owned=new Set(creationFixture().artifacts.filter(a=>typeof a.content!=="string").map(a=>JSON.stringify(a.content)));
+ s.dependencies.artifacts={verify:async(_task,ref)=>{if(!owned.has(JSON.stringify(ref)))throw Error("creation_artifact_unavailable");return ref;}};
+ if(boundary==="restart"||boundary==="stale-notice"){
+  const append=s.journal.append.bind(s.journal);
+  s.journal.append=async(...args)=>{const result=await append(...args);if(args[0].payload.type==="model.retry")throw Error("Crash after queued correction");return result;};
+  expect((await s.run()).status).toBe("blocked");expect(s.requests).toHaveLength(3);
+  s.dependencies.journal=new FileCreationJournalStore(s.root);
+  if(boundary==="stale-notice"){
+   const head=(await s.dependencies.journal.readHead(id))!,state=(await s.sessions.get(id))!;
+   await s.dependencies.journal.append({schema_version:2,task_session_id:id,event_id:"changed_contract",sequence:head.event_count,timestamp:clock.now().toISOString(),document_revision:state.document.revision,stage:state.session.current_stage,payload:{type:"control.notice",text:"Host context changed"}},head.revision);
+  }
+ }
+ const result=await s.run(),success=boundary==="ordinary"||boundary==="restart";
+ expect(result).toMatchObject(success?{status:"yielded",reason:"reply"}:{status:"blocked",reason:boundary==="stale-notice"?"recovery_exhausted":"model_budget"});
+ expect(s.requests).toHaveLength(success?5:3);expect(described).toBe(1);expect(s.counts().submits).toBe(0);
+ expect((await s.sessions.get(id))!.document).toEqual(success?good:creationFixture());
+ const events=(await s.dependencies.journal.page(id,{limit:100})).items;
+ expect(events.filter(e=>e.payload.type==="model.retry")).toHaveLength(1);expect(events.filter(e=>e.payload.type==="application.receipt")).toHaveLength(success?1:0);
+ if(success){expect(s.turns[3]!.output_feedback).toMatchObject({decision_type:"revise_document"});expect(events.some(e=>e.payload.type==="continuation.yield"&&e.payload.reason==="recovery_exhausted")).toBe(false);}
+
+});
 it.each(["ordinary","restart","parent-budget"] as const)("allows another bounded output repair after a committed document revision while preserving cumulative budgets (%s)",async boundary=>{
  const document=creationFixture();document.revision=1;document.shots[0]!.caption="Verified first revision";
  const s=await outputRecovery([invalidCreationOutput(),{schema_version:2,type:"revise_document",assistant_message:"Commit the valid revision",document},invalidCreationOutput(),reply()],boundary==="parent-budget"?{parentCalls:3}:{});

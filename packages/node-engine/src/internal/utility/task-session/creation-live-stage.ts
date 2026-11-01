@@ -1,3 +1,5 @@
+import {TaskResourceStore} from "@onepix/persistence";
+import {resolveCreationAdoptedImage} from "../assets/adopted-image-sources.js";
 import {inheritFailedContinueMotion} from "./creation-failed-continue-motion.js";
 import {creationStageTaskId} from "./cancelled-pipeline-recovery.js";
 import {failedContinueExecutionRoot} from "./creation-failed-continue.js";
@@ -200,6 +202,8 @@ export class DesktopCreationLiveStage {
     if(adopted){origins.push({artifact:{id:selected.id,revision:selected.revision},workspace_adoption:{id:adopted.id,receipt_digest:digest(adopted)}});continue;}
     const imported=await resolveCreationResearchArtifact({root:this.entry.dependencies.root,sessions:this.entry.sessions.store,artifacts:this.entry.dependencies.artifacts},state.session.task_session_id,selected.content);
     if(imported){origins.push({artifact:{id:selected.id,revision:selected.revision},research_import:{id:imported.id,task_id:imported.task_id,receipt_digest:digest(imported)}});continue;}
+    const asset=await resolveCreationAdoptedImage({root:this.entry.dependencies.root,resources:new TaskResourceStore(this.entry.dependencies.sourceTasksRoot??this.entry.dependencies.root),sessions:this.entry.sessions.store,artifacts:this.entry.dependencies.artifacts},state.session.task_session_id,selected.content);
+    if(asset){origins.push({artifact:{id:selected.id,revision:selected.revision},asset_adoption:{id:asset.adoption_id,entry_id:asset.entry_id,receipt_digest:asset.receipt_digest}});continue;}
     const producer=await this.entry.originalAdmission(selected.content.task_id),capture=await captures.getFinal(selected.content.task_id);
     if(!producer||!capture||capture.producer.operation_id!==producer.operation_id||capture.producer.identity_digest!==producer.identity_digest||capture.producer.input_digest!==producer.input_digest)throw Error("creation_composition_original_source_missing");
     origins.push({artifact:{id:selected.id,revision:selected.revision},producer_operation_id:producer.operation_id,checkpoint_digest:capture.checkpoint_digest});
