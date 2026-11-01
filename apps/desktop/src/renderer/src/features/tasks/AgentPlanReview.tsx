@@ -57,9 +57,20 @@ export function AgentPlanReview({
     selection,
   }));
   const catalogDrifted = plannedProfiles.some(({ entry }) => entry === undefined);
+  const actions = (close?: () => void) => readOnly ? null : <div className="agent-plan-actions">
+    <button className="secondary-button" disabled={busy} onClick={()=>{close?.();onRevise();}} type="button">
+      <Pencil aria-hidden="true" size={16} />{t("agent.action.revise")}
+    </button>
+    <button className="secondary-button secondary-button--danger" disabled={busy} onClick={()=>{close?.();onReject();}} type="button">
+      <X aria-hidden="true" size={16} />{t("agent.action.reject")}
+    </button>
+    <button className="action-button" disabled={busy || catalogDrifted || session.status !== "awaiting_approval"} onClick={()=>{close?.();onApprove();}} type="button">
+      <Play aria-hidden="true" size={16} />{t("agent.action.approve")}
+    </button>
+  </div>;
 
   return (
-    <ConversationDetails ownerKey={`${session.agent_session_id}:${plan.plan_id}:${plan.bundle_digest}`} title={t("agent.review.heading")} summary={`${t("conversation.review.summary", {steps:plan.steps.length,seconds:estimatedSeconds})} · ${statusText ?? t("agent.status.awaitingApproval")}`}>{close=><section className="agent-plan-review">
+    <ConversationDetails actions={actions()} ownerKey={`${session.agent_session_id}:${plan.plan_id}:${plan.bundle_digest}`} title={t("agent.review.heading")} summary={`${t("conversation.review.summary", {steps:plan.steps.length,seconds:estimatedSeconds})} · ${statusText ?? t("agent.status.awaitingApproval")}`}>{close=><section className="agent-plan-review">
       <div className="agent-plan-heading">
         <span className="agent-plan-status">
           <Check aria-hidden="true" size={15} />
@@ -198,35 +209,7 @@ export function AgentPlanReview({
         </div>
       ) : null}
 
-      {readOnly ? null : <div className="agent-plan-actions">
-        <button
-          className="secondary-button"
-          disabled={busy}
-          onClick={()=>{close();onRevise();}}
-          type="button"
-        >
-          <Pencil aria-hidden="true" size={16} />
-          {t("agent.action.revise")}
-        </button>
-        <button
-          className="secondary-button secondary-button--danger"
-          disabled={busy}
-          onClick={()=>{close();onReject();}}
-          type="button"
-        >
-          <X aria-hidden="true" size={16} />
-          {t("agent.action.reject")}
-        </button>
-        <button
-          className="action-button"
-          disabled={busy || catalogDrifted || session.status !== "awaiting_approval"}
-          onClick={()=>{close();onApprove();}}
-          type="button"
-        >
-          <Play aria-hidden="true" size={16} />
-          {t("agent.action.approve")}
-        </button>
-      </div>}
+      {actions(close)}
     </section>}</ConversationDetails>
   );
 }
