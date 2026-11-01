@@ -1150,6 +1150,7 @@ button:disabled {
 
 .new-task-button,
 .configuration-nav button,
+.configuration-more,
 .project-row-label,
 .project-task-label,
 .compact-link-button {
@@ -1336,13 +1337,22 @@ button:disabled {
   width: 28px;
 }
 
+.configuration-section:has(> .configuration-more) .configuration-divider {
+  left: 0;
+  margin: 0;
+  position: absolute;
+  right: 0;
+  top: -9px;
+}
+
 .configuration-more {
   background: transparent;
   border: 1px solid transparent;
   border-radius: 6px;
   color: var(--color-text-muted);
   display: grid;
-  min-height: 32px;
+  height: 32px;
+  padding: 0 9px;
   place-items: center;
   width: 100%;
 }
