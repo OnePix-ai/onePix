@@ -26,7 +26,7 @@ export class CreationRecoveryTracker {
  accept(event:CreationJournalEventV2):void{
   this.#successes.accept(event);
   const p=event.payload;
-  if(p.type==="user.message"){if(this.#chain&&!this.#chain.retryable)this.#chain.manual=true;return;}
+  if(p.type==="user.message"){if(this.#chain?.tool==="model")this.#chain=undefined;else if(this.#chain&&!this.#chain.retryable)this.#chain.manual=true;return;}
   if(p.type==="model.request"){
    if(this.#chain&&this.#chain.stage===event.stage&&this.#chain.revision===event.document_revision)this.#chain.attempts++;
    else this.#chain=undefined;

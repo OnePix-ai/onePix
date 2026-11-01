@@ -45,6 +45,12 @@ it("does not pause repeated schema reads interleaved with genuinely new adopted 
 function failure(f:ReturnType<typeof fixture>,id:string,reason="invalid_input",tool="workspace.write"){
  f.accept(command(id,tool));f.accept({type:"action.intent",decision_event_id:`event_${0}`,operation_id:id});f.accept({type:"action.observation",operation_id:id,status:"failed",output:{reason}});
 }
+it.each(["user.message","control.notice"] as const)("opens a fresh bounded model correction episode only for actual user input (%s)",type=>{
+ const f=fixture();f.accept({type:"model.retry",reason:"Correct one received invalid decision"});f.accept({type:"model.request"});f.accept({type:"model.request"});
+ expect(f.tracker.snapshot("brief",0,2)).toMatchObject({attempts:2,blocked:true,reason:"recovery_exhausted"});
+ f.accept({type:"continuation.start"});f.accept({type:"context.compaction.completed"});expect(f.tracker.snapshot("brief",0,2).blocked).toBe(true);
+ f.accept({type,text:"Try again"});expect(f.tracker.snapshot("brief",0,2)).toMatchObject(type==="user.message"?{attempts:0,blocked:false}:{attempts:2,blocked:true});
+});
 it("recovery limits survive continue and compaction rather than resetting with tool names",()=>{
  const f=fixture();failure(f,"bad");
  expect(f.tracker.snapshot("brief",0,2)).toMatchObject({attempts:0,blocked:false});

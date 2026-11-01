@@ -160,6 +160,10 @@ async function history(journal: CreationJournalStore, id: TaskSessionId, convers
     if (p.type === "model.retry" && p.output_repair && p.output_repair.message_event_id === latestUser?.event_id) { outputRepair = p.output_repair; feedbackPending = true; repairRequest = undefined; }
     if (p.type === "model.request" && feedbackPending) repairRequest = event.event_id;
     if ((p.type === "model.decision" || p.type === "model.failure") && p.request_event_id === repairRequest) feedbackPending = false;
+    // A committed work revision/review ends this recovery episode. A later
+    // invalid proposal gets its own bounded correction; reads, notices and
+    // restarts cannot reset the cap or any cumulative execution budget.
+    if(p.type==="application.receipt"&&("conversation_id" in p?p.conversation_id:undefined)===conversationId){outputRepair=undefined;repairRequest=undefined;feedbackPending=false;}
     if (p.type === "model.request") pendingCatalogRequest = { id: event.event_id, revision: p.resource_catalog.through_revision };
     if (p.type === "model.decision" && p.request_event_id === pendingCatalogRequest?.id) acknowledgedCatalogRevision = pendingCatalogRequest.revision;
     if (p.type === "model.decision") currentTool = p.decision.type === "command" ? p.decision.tool : { id: "creation.application", version: "1.0.0" };
