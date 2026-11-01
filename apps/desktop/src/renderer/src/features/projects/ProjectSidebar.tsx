@@ -6,24 +6,19 @@ import type {
 } from "@onepix/contracts";
 import type { ProjectId } from "@onepix/domain";
 import {
-  BookOpen,
-  Brain,
   FolderPlus,
-  Palette,
   Plus,
   RotateCcw,
   Search,
-  Settings,
-  Sparkles,
 } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
 
 import type { OnePixApi } from "../../../../preload/api.js";
 import { useI18n } from "../../localization/LocaleProvider.js";
 import type {
-  ConfigurationDestination,
   WorkspaceDestination,
 } from "../workspace/workspace-state.js";
+import { ConfigurationNavigation } from "./ConfigurationNavigation.js";
 import { CreateProjectDialog } from "./CreateProjectDialog.js";
 import { ProjectTree } from "./ProjectTree.js";
 
@@ -331,27 +326,7 @@ export function ProjectSidebar({
         />
         </div>
       </div>
-      <nav
-        aria-label={t("workspace.configuration")}
-        className="configuration-nav"
-        data-testid="configuration-nav"
-      >
-        {configurationEntries(t).map((entry) => (
-          <button
-            aria-current={destination.kind === "configuration" &&
-              destination.section === entry.section ? "page" : undefined}
-            key={entry.section}
-            onClick={() => onNavigate({
-              kind: "configuration",
-              section: entry.section,
-            })}
-            type="button"
-          >
-            {entry.icon}
-            <span>{entry.label}</span>
-          </button>
-        ))}
-      </nav>
+      <ConfigurationNavigation destination={destination} onNavigate={onNavigate} />
       {createOpen ? (
         <CreateProjectDialog
           api={api.project}
@@ -408,40 +383,4 @@ function groupTaskSearchResults(
       tasks: Object.freeze(other),
     }]),
   ]);
-}
-
-function configurationEntries(
-  t: ReturnType<typeof useI18n>["t"],
-): readonly {
-  readonly icon: React.ReactNode;
-  readonly label: string;
-  readonly section: ConfigurationDestination;
-}[] {
-  return [
-    {
-      icon: <Palette aria-hidden="true" size={16} />,
-      label: t("materials.heading"),
-      section: "styles",
-    },
-    {
-      icon: <Brain aria-hidden="true" size={16} />,
-      label: t("workspace.configuration.memory"),
-      section: "memory",
-    },
-    {
-      icon: <BookOpen aria-hidden="true" size={16} />,
-      label: t("workspace.configuration.knowledge"),
-      section: "knowledge",
-    },
-    {
-      icon: <Sparkles aria-hidden="true" size={16} />,
-      label: t("workspace.configuration.skills"),
-      section: "skills",
-    },
-    {
-      icon: <Settings aria-hidden="true" size={16} />,
-      label: t("workspace.configuration.settings"),
-      section: "settings",
-    },
-  ];
 }

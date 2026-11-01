@@ -1309,11 +1309,67 @@ button:disabled {
   padding: 0 5px;
 }
 
+.configuration-section {
+  min-width: 0;
+  position: relative;
+}
+
+.configuration-divider {
+  align-items: center;
+  display: flex;
+  gap: 4px;
+  margin-bottom: 2px;
+}
+
+.configuration-divider::before,
+.configuration-divider::after {
+  background: var(--color-border);
+  content: "";
+  flex: 1;
+  height: 1px;
+}
+
+.configuration-divider .configuration-toggle {
+  color: var(--color-text-muted);
+  height: 18px;
+  padding: 0;
+  width: 28px;
+}
+
+.configuration-more {
+  background: transparent;
+  border: 1px solid transparent;
+  border-radius: 6px;
+  color: var(--color-text-muted);
+  display: grid;
+  min-height: 32px;
+  place-items: center;
+  width: 100%;
+}
+
+.configuration-more:hover {
+  background: var(--color-surface-subtle);
+  color: var(--color-text);
+}
+
 .configuration-nav {
-  border-top: 1px solid var(--color-border);
   display: grid;
   gap: 2px;
-  padding-top: 8px;
+}
+
+.configuration-popover {
+  background: var(--color-surface);
+  border: 1px solid var(--color-border);
+  border-radius: 8px;
+  bottom: calc(100% + 4px);
+  box-shadow: 0 5px 18px rgb(20 32 38 / 18%);
+  left: 0;
+  max-height: min(260px, calc(100dvh - 160px));
+  overflow: auto;
+  padding: 6px;
+  position: absolute;
+  right: 0;
+  z-index: 40;
 }
 
 .configuration-nav button {
