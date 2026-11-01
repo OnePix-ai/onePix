@@ -1,6 +1,7 @@
+import {openCreationDetails,openPlanDetails,creationControl} from "../creation-detail-fixtures.js";
 // @vitest-environment happy-dom
 import { afterEach, expect, it, vi } from "vitest";
-import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import type { TaskSessionDetailViewV1 } from "@onepix/contracts";
 import {creationFixture} from "../../../../packages/domain/test/creation-fixture.js";
 import {agentPlanSummarySchema} from "@onepix/contracts/agent";
@@ -33,12 +34,13 @@ function mount(detail=fixture(),configuration:import("@onepix/contracts").TaskCo
  return {creationNewIntent,creationBudgetExpand,send,creationContinue,generate,approve,reject,rerender:(next:TaskSessionDetailViewV1)=>rendered.rerender(view(next))};
 }
 async function start(message="调整字幕") { fireEvent.change(screen.getByLabelText("对话消息"),{target:{value:message}});await waitFor(()=>expect((screen.getByRole("button",{name:"开始"}) as HTMLButtonElement).disabled).toBe(false));await act(async()=>{fireEvent.click(screen.getByRole("button",{name:"开始"}));}); }
-it("keeps limits in settings and puts the three compact task choices before context",async()=>{
+it("keeps budgets in settings and removes redundant opt-outs from continued task controls",async()=>{
  const h=mount();
  expect(screen.queryByText("继续修改",{exact:true})).toBeNull();
  expect(screen.queryByLabelText("模型服务调用次数上限")).toBeNull();
  expect(screen.queryByLabelText("限制生成费用")).toBeNull();
- expect(screen.getByLabelText<HTMLInputElement>("理解素材").checked).toBe(true);
+ expect(screen.queryByLabelText("理解素材")).toBeNull();
+ expect(screen.queryByLabelText("允许保存全局资产")).toBeNull();
  expect(screen.getByLabelText<HTMLInputElement>("研究探索").checked).toBe(true);
  expect(screen.getByLabelText("创作方式").closest(".agent-composer-toolbar")).toBeTruthy();
  await start();await waitFor(()=>expect(h.creationNewIntent).toHaveBeenCalledOnce());
@@ -110,7 +112,7 @@ it.each(["latest-stage", "last-outcome", "recoverable"] as const)("reauthorizes 
  if(evidence==="last-outcome")current.last_outcome="cancelled";
  if(evidence==="recoverable")current.creation!.recoverable_status={code:"cancelled",label:"Cancelled"} as unknown as NonNullable<TaskSessionDetailViewV1["creation"]>["recoverable_status"];
  const h=mount(current);h.creationNewIntent.mockResolvedValueOnce(completedPlanningReply(unplannedReviewFixture(),"continue"));
- const button=await screen.findByRole("button",{name:"继续制作"});await waitFor(()=>expect(button).toHaveProperty("disabled",false));
+ const button=await creationControl("继续制作");await waitFor(()=>expect(button).toHaveProperty("disabled",false));
  fireEvent.click(button);await waitFor(()=>expect(h.creationNewIntent).toHaveBeenCalledOnce());
  expect(h.creationContinue).not.toHaveBeenCalled();expect(h.send).not.toHaveBeenCalled();expect(h.generate).not.toHaveBeenCalled();expect(h.approve).not.toHaveBeenCalled();
 });
@@ -170,8 +172,27 @@ it("retains the exact expansion request after an uncertain response even if the 
  await waitFor(()=>expect(h.creationNewIntent).toHaveBeenCalledOnce());
  expect(h.creationBudgetExpand.mock.calls[1]![0]).toEqual(h.creationBudgetExpand.mock.calls[0]![0]);
 });
-it("submits global asset publication only from the existing composer's explicit optional choice",async()=>{
- const h=mount();expect(screen.getByLabelText<HTMLInputElement>("允许保存全局资产").checked).toBe(false);fireEvent.click(screen.getByLabelText("允许保存全局资产"));await start("制作杯子视频");await waitFor(()=>expect(h.creationNewIntent).toHaveBeenCalledOnce());expect(h.creationNewIntent.mock.calls[0]![0]).toMatchObject({creation_authorization:{assets:{publish_global:true}}});expect(h.send).not.toHaveBeenCalled();
+it("enables analysis and global publication when explicitly resuming an older opted-out task",async()=>{
+ const h=mount(fixture({creation_assets:{publish_global:false},creation_capabilities:["standard"]}));expect(screen.queryByLabelText("允许保存全局资产")).toBeNull();await start("制作杯子视频");await waitFor(()=>expect(h.creationNewIntent).toHaveBeenCalledOnce());expect(h.creationNewIntent.mock.calls[0]![0]).toMatchObject({creation_authorization:{assets:{publish_global:true},capabilities:expect.arrayContaining(["standard","asset.analysis"]),analysis:{modes:["vision","transcription","document","video"]}}});expect(h.send).not.toHaveBeenCalled();
+});
+
+it("renews removed opt-outs for a pure maintenance message without approving the saved plan",async()=>{
+ const current=unplannedReviewFixture();current.creation_assets={publish_global:false};current.creation_capabilities=["standard"];
+ const h=mount(current);h.creationNewIntent.mockResolvedValueOnce(completedPlanningReply(current,"continue"));
+ expect(h.creationNewIntent).not.toHaveBeenCalled();
+ await start("保存为全局资产");await waitFor(()=>expect(h.creationNewIntent).toHaveBeenCalledOnce());
+ expect(h.creationNewIntent.mock.calls[0]![0]).toMatchObject({creation_authorization:{assets:{publish_global:true},capabilities:["standard","asset.analysis"]}});
+ expect(h.approve).not.toHaveBeenCalled();expect(h.generate).not.toHaveBeenCalled();
+});
+
+it("renews former opt-outs from the existing Continue button before resuming the work",async()=>{
+ const current=unplannedReviewFixture();current.creation_document=creationFixture();current.creation!.document_revision=current.creation_document.revision;
+ current.creation_assets={publish_global:false};current.creation_capabilities=["standard"];
+ const h=mount(current);h.creationNewIntent.mockResolvedValueOnce(completedPlanningReply(current,"continue"));
+ fireEvent.click(await creationControl("继续制作"));
+ await waitFor(()=>expect(h.creationNewIntent).toHaveBeenCalledOnce());
+ expect(h.creationNewIntent.mock.calls[0]![0]).toMatchObject({message:"继续制作",creation_authorization:{assets:{publish_global:true},capabilities:["standard","asset.analysis"]}});
+ expect(h.creationContinue).not.toHaveBeenCalled();expect(h.approve).not.toHaveBeenCalled();
 });
 
 it.each(["可以不用从官网下载，从搜索引擎或其他图片网站获取波西和皮普的形象，保存为资产，继续以此创作。","保存为全局资产","继续制作"])("reauthorizes saved context after reload even for maintenance or continuation: %s",async message=>{
@@ -299,7 +320,7 @@ it("preserves the original planning retry when a follow-up message was not accep
 it("hands the existing Continue creation control to planning after its ready response",async()=>{
  const current=unplannedReviewFixture();current.creation_document={...creationFixture(),revision:2};
  const h=mount(current),result=completedPlanningReply(current);h.creationContinue.mockResolvedValueOnce(result);
- const button=await screen.findByRole("button",{name:"继续制作"});await waitFor(()=>expect((button as HTMLButtonElement).disabled).toBe(false));
+ const button=await creationControl("继续制作");await waitFor(()=>expect((button as HTMLButtonElement).disabled).toBe(false));
  fireEvent.click(button);await waitFor(()=>expect(h.generate).toHaveBeenCalledOnce());
  expect(h.creationContinue).toHaveBeenCalledWith(expect.objectContaining({schema_version:1,task_session_id:current.task_session_id,expected_revision:7,document_revision:2,operation_id:expect.stringMatching(/^task_session_operation_/)}));
  expect(h.send).not.toHaveBeenCalled();expect(h.creationNewIntent).not.toHaveBeenCalled();expect(h.approve).not.toHaveBeenCalled();
@@ -307,20 +328,20 @@ it("hands the existing Continue creation control to planning after its ready res
 it("does not plan from a ready reply left over before Continue creation",async()=>{
  const current=completedPlanningReply(unplannedReviewFixture());current.creation_document={...creationFixture(),revision:2};current.conversation.push({...current.conversation[0]!,sequence:4,event_id:`task_session_event_${"f".repeat(26)}`,payload:{type:"user.message",message:"先确认现有要求"}});
  const h=mount(current);h.creationContinue.mockResolvedValueOnce(current);
- const button=await screen.findByRole("button",{name:"继续制作"});await waitFor(()=>expect((button as HTMLButtonElement).disabled).toBe(false));
+ const button=await creationControl("继续制作");await waitFor(()=>expect((button as HTMLButtonElement).disabled).toBe(false));
  fireEvent.click(button);await waitFor(()=>expect(h.creationContinue).toHaveBeenCalledOnce());expect(h.generate).not.toHaveBeenCalled();
 });
 it("reauthorizes changed context from Continue creation before automatically planning",async()=>{
  const current={...unplannedReviewFixture(),creation_intent_required:true};current.creation_document={...creationFixture(),revision:2};
  const h=mount(current);h.creationNewIntent.mockResolvedValueOnce(completedPlanningReply({...current,creation_intent_required:false}));
- const button=await screen.findByRole("button",{name:"继续制作"});await waitFor(()=>expect((button as HTMLButtonElement).disabled).toBe(false));
+ const button=await creationControl("继续制作");await waitFor(()=>expect((button as HTMLButtonElement).disabled).toBe(false));
  fireEvent.click(button);await waitFor(()=>expect(h.generate).toHaveBeenCalledOnce());
  expect(h.creationNewIntent).toHaveBeenCalledOnce();expect(h.creationContinue).not.toHaveBeenCalled();expect(h.approve).not.toHaveBeenCalled();
 });
 it("preserves the original Continue creation request and its planning handoff after an uncertain response",async()=>{
  const current=unplannedReviewFixture();current.creation_document={...creationFixture(),revision:2};
  const h=mount(current);h.creationContinue.mockRejectedValueOnce(Error("response lost"));h.creationContinue.mockResolvedValueOnce(completedPlanningReply(current));
- const button=await screen.findByRole("button",{name:"继续制作"});await waitFor(()=>expect((button as HTMLButtonElement).disabled).toBe(false));
+ const button=await creationControl("继续制作");await waitFor(()=>expect((button as HTMLButtonElement).disabled).toBe(false));
  fireEvent.click(button);await waitFor(()=>expect(h.creationContinue).toHaveBeenCalledOnce());
  fireEvent.click(await screen.findByRole("button",{name:"重试原操作"}));await waitFor(()=>expect(h.generate).toHaveBeenCalledOnce());
  expect(h.creationContinue.mock.calls[1]![0]).toEqual(h.creationContinue.mock.calls[0]![0]);expect(h.approve).not.toHaveBeenCalled();
@@ -331,7 +352,7 @@ it("plans after Continue creation recovers a failure from an earlier continuatio
  const ready=completedPlanningReply(unplannedReviewFixture()).conversation.at(-1)!;
  const result={...current,revision:2,conversation:[...current.conversation,ready]};
  const h=mount(current);h.creationContinue.mockResolvedValueOnce(result);
- const button=await screen.findByRole("button",{name:"继续制作"});await waitFor(()=>expect((button as HTMLButtonElement).disabled).toBe(false));
+ const button=await creationControl("继续制作");await waitFor(()=>expect((button as HTMLButtonElement).disabled).toBe(false));
  fireEvent.click(button);await waitFor(()=>expect(h.generate).toHaveBeenCalledOnce());expect(h.approve).not.toHaveBeenCalled();
 });
 it.each(["message","continue"] as const)("plans a %s after an explicit ready reply supersedes a handled research failure",async kind=>{
@@ -341,7 +362,7 @@ it.each(["message","continue"] as const)("plans a %s after an explicit ready rep
  result.conversation.push({...result.conversation[0]!,sequence:3,event_id:`task_session_event_${"f".repeat(26)}`,payload:{type:"creation.stage",label:"Browser open failed; search fallback succeeded",status:"failed",review:false}}, {...ready,sequence:4});
  const h=mount(current);
  if(kind==="message") {h.send.mockResolvedValueOnce(result);await start("继续制作");}
- else {h.creationContinue.mockResolvedValueOnce(result);const button=await screen.findByRole("button",{name:"继续制作"});await waitFor(()=>expect((button as HTMLButtonElement).disabled).toBe(false));fireEvent.click(button);}
+ else {h.creationContinue.mockResolvedValueOnce(result);const button=await creationControl("继续制作");await waitFor(()=>expect((button as HTMLButtonElement).disabled).toBe(false));fireEvent.click(button);}
  await waitFor(()=>expect(h.generate).toHaveBeenCalledOnce());expect(h.approve).not.toHaveBeenCalled();
 });
 it.each(["assistant.failure","process_unavailable"] as const)("allows a fresh ready reply to supersede handled %s in the same turn",async kind=>{
@@ -353,7 +374,7 @@ it.each(["assistant.failure","process_unavailable"] as const)("allows a fresh re
 it.each(["continue","plan"] as const)("requires fresh Agent readiness for a rejected creation plan with a %s revision reply",async decision=>{
  const current=unplannedReviewFixture();current.phase="awaiting_approval";current.plan=reviewedPlan();
  const h=mount(current),rejected={...current,revision:2,phase:"conversing" as const};h.reject.mockResolvedValueOnce(rejected);
- fireEvent.click(await screen.findByRole("button",{name:"修改"}));await waitFor(()=>expect(h.reject).toHaveBeenCalledOnce());h.rerender(rejected);
+ fireEvent.click(within(openPlanDetails()).getByRole("button",{name:"修改"}));await waitFor(()=>expect(h.reject).toHaveBeenCalledOnce());h.rerender(rejected);
  const result=completedPlanningReply(rejected,decision);delete result.plan;h.send.mockResolvedValueOnce(result);await start("还需要补充什么要求？");
  if(decision==="plan")await waitFor(()=>expect(h.generate).toHaveBeenCalledOnce());else expect(h.generate).not.toHaveBeenCalled();
  expect(h.approve).not.toHaveBeenCalled();
@@ -361,14 +382,14 @@ it.each(["continue","plan"] as const)("requires fresh Agent readiness for a reje
 it.each(["direct","interactive"] as const)("continues pinned %s work when the current global Agent provider is unavailable",async mode=>{
  availabilityState.available=false;
  const current=unplannedReviewFixture();current.creation!.current_mode=mode;current.creation_document={...creationFixture(),revision:2};
- const h=mount(current);const button=await screen.findByRole("button",{name:"继续制作"});
+ const h=mount(current);const button=await creationControl("继续制作");
  expect((button as HTMLButtonElement).disabled).toBe(false);fireEvent.click(button);await waitFor(()=>expect(h.creationContinue).toHaveBeenCalledOnce());
  expect(h.creationNewIntent).not.toHaveBeenCalled();expect(h.generate).not.toHaveBeenCalled();
 });
 it("keeps changed context behind new-intent authorization when the global Agent provider is unavailable",async()=>{
  availabilityState.available=false;
  const current={...unplannedReviewFixture(),creation_intent_required:true};current.creation_document={...creationFixture(),revision:2};
- const h=mount(current);const button=await screen.findByRole("button",{name:"继续制作"});
+ const h=mount(current);const button=await creationControl("继续制作");
  expect((button as HTMLButtonElement).disabled).toBe(true);fireEvent.click(button);expect(h.creationContinue).not.toHaveBeenCalled();expect(h.creationNewIntent).not.toHaveBeenCalled();
 });
 function reviewedPlan(){return agentPlanSummarySchema.parse({approval_points:[],budget:{max_approval_points:3,max_cost_microunits:5000000,max_time_ms:300000,max_tool_calls:3},bundle_digest:"a".repeat(64),context_digest:"b".repeat(64),plan_id:`pln_${"a".repeat(32)}`,capability_selections:[],capability_requirements:[],citations:[],estimates:{approval_points:0,cost_microunits:0,time_ms:1,tool_calls:1},output_kinds:["video"],pipeline:{id:"standard",version:"1.0.0"},skill:{id:"script-to-video",version:"1.0.0"},steps:[{description:"Original visible plan",id:"render",stage:"finalize",tools:[{id:"media.render",version:"1.0.0"}]}],warnings:[]});}
@@ -418,7 +439,7 @@ it("allows explicit Send with host proof of a stopped main-model request and pre
 it("allows explicit Continue with host proof of a stopped main-model request without automatic dispatch",async()=>{
  const current=modelUnknownActivityFixture(true),h=mount(current);
  expect(h.creationContinue).not.toHaveBeenCalled();expect(h.generate).not.toHaveBeenCalled();
- const button=await screen.findByRole("button",{name:"继续制作"});
+ const button=await creationControl("继续制作");
  await waitFor(()=>expect(button).toHaveProperty("disabled",false));
  fireEvent.click(button);await waitFor(()=>expect(h.creationContinue).toHaveBeenCalledOnce());
  expect(h.creationContinue).toHaveBeenCalledWith(expect.objectContaining({task_session_id:current.task_session_id,expected_revision:current.creation!.aggregate_revision,document_revision:2}));
@@ -429,7 +450,7 @@ it.each(["unproven-model","live-owner","execution-unknown"] as const)("keeps sta
  if(kind==="live-owner")current.phase="running";
  if(kind==="execution-unknown")current.creation!.recoverable_status={code:"execution_result_unknown",label:"Execution result unknown"};
  const h=mount(current);
- const button=await screen.findByRole("button",{name:"继续制作"});expect(button).toHaveProperty("disabled",true);
+ const button=await creationControl("继续制作");expect(button).toHaveProperty("disabled",true);
  fireEvent.click(button);
  expect(screen.queryByRole("button",{name:"开始"})).toBeNull();
  expect(h.creationContinue).not.toHaveBeenCalled();expect(h.creationNewIntent).not.toHaveBeenCalled();expect(h.send).not.toHaveBeenCalled();expect(h.generate).not.toHaveBeenCalled();expect(h.approve).not.toHaveBeenCalled();
@@ -454,26 +475,27 @@ it("reauthorizes Continue when a host-proven stopped model no longer matches the
  current.creation_intent_required=false;
  current.creation!.document_revision=3;
  current.creation_document={...current.creation_document!,revision:3};
- const h=mount(current),button=await screen.findByRole("button",{name:"继续制作"});
+ const h=mount(current),button=await creationControl("继续制作");
  await waitFor(()=>expect(button).toHaveProperty("disabled",false));
  fireEvent.click(button);await waitFor(()=>expect(h.creationNewIntent).toHaveBeenCalledOnce());
  expect(h.creationNewIntent).toHaveBeenCalledWith(expect.objectContaining({document_revision:3,message:"继续制作"}));
  expect(h.creationContinue).not.toHaveBeenCalled();expect(h.send).not.toHaveBeenCalled();expect(h.generate).not.toHaveBeenCalled();expect(h.approve).not.toHaveBeenCalled();
 });
 
-it("enables only the existing Continue control for a host-proved confirmed paused original",async()=>{
+it.each([false,true])("enables only the existing Continue control for a host-proved confirmed paused original with former opt-out %s",async formerOptOut=>{
  const document=creationFixture();document.revision=3;
  const current=fixture({phase:"running",creation_resume_available:true,creation_document:document,runs:[{task_id:"task_original",ordinal:1,selected:true,status:"awaiting_review",artifact_available:false,updated_at:"2026-09-02T00:00:00Z"}],creation:{schema_version:2,creation_id:document.id,task_session_id:`task_session_${"a".repeat(26)}`,aggregate_revision:7,document_revision:3,current_stage:"final",current_mode:"interactive",phase:"working",recoverable_status:{code:"ready_to_continue",label:"Ready to continue"},artifact_previews:{items:[],offset:0,total_count:0},confirmations:{items:[],offset:0,total_count:0}}});
+ if(formerOptOut){current.creation_assets={publish_global:false};current.creation_capabilities=["standard"];}
  const h=mount(current);
- await waitFor(()=>expect((screen.getByRole("button",{name:"继续制作"}) as HTMLButtonElement).disabled).toBe(false));
+ await waitFor(()=>expect((within(openCreationDetails()).getByRole("button",{name:"继续制作"}) as HTMLButtonElement).disabled).toBe(false));
  expect((screen.getByLabelText("对话消息") as HTMLTextAreaElement).disabled).toBe(true);
- await act(async()=>fireEvent.click(screen.getByRole("button",{name:"继续制作"})));
+ await act(async()=>fireEvent.click(within(openCreationDetails()).getByRole("button",{name:"继续制作"})));
  expect(h.creationContinue).toHaveBeenCalledOnce();expect(h.creationNewIntent).not.toHaveBeenCalled();expect(h.send).not.toHaveBeenCalled();expect(h.generate).not.toHaveBeenCalled();expect(h.approve).not.toHaveBeenCalled();
 });
 it.each([false,true])("keeps a paused-looking or genuinely active run busy without a matching host resume proof (%s)",async activeRun=>{
  const document=creationFixture();document.revision=3;
  mount(fixture({phase:"running",...(activeRun?{creation_resume_available:true}:{}),creation_document:document,runs:[{task_id:"task_original",ordinal:1,selected:true,status:activeRun?"running":"awaiting_review",artifact_available:false,updated_at:"2026-09-02T00:00:00Z"}],creation:{schema_version:2,creation_id:document.id,task_session_id:`task_session_${"a".repeat(26)}`,aggregate_revision:7,document_revision:3,current_stage:"final",current_mode:"interactive",phase:"working",recoverable_status:{code:"ready_to_continue",label:"Ready to continue"},artifact_previews:{items:[],offset:0,total_count:0},confirmations:{items:[],offset:0,total_count:0}}}));
- expect((screen.getByRole("button",{name:"继续制作"}) as HTMLButtonElement).disabled).toBe(true);
+ expect((within(openCreationDetails()).getByRole("button",{name:"继续制作"}) as HTMLButtonElement).disabled).toBe(true);
 });
 
 it("starts a fresh grant for a failed video continuation that forbids saving the retained assets again",async()=>{

@@ -14,7 +14,7 @@ import {
   Wrench,
   X,
 } from "lucide-react";
-import { useId } from "react";
+import { ConversationDetails } from "./ConversationDetails.js";
 
 import { useI18n } from "../../localization/LocaleProvider.js";
 import { localizedProviderAlias, localizedProviderName } from "../../localization/provider-names.js";
@@ -44,7 +44,6 @@ export function AgentPlanReview({
   statusText,
 }: AgentPlanReviewProps): React.JSX.Element | null {
   const { t, locale } = useI18n();
-  const headingId = useId();
   const plan = session.plan;
   if (plan === undefined) return null;
   const estimatedSeconds = Math.ceil(plan.estimates.time_ms / 1_000);
@@ -60,12 +59,8 @@ export function AgentPlanReview({
   const catalogDrifted = plannedProfiles.some(({ entry }) => entry === undefined);
 
   return (
-    <section aria-labelledby={headingId} className="agent-plan-review">
+    <ConversationDetails ownerKey={`${session.agent_session_id}:${plan.plan_id}:${plan.bundle_digest}`} title={t("agent.review.heading")} summary={`${t("conversation.review.summary", {steps:plan.steps.length,seconds:estimatedSeconds})} · ${statusText ?? t("agent.status.awaitingApproval")}`}>{close=><section className="agent-plan-review">
       <div className="agent-plan-heading">
-        <div>
-          <p className="section-kicker">{t("agent.review.kicker")}</p>
-          <h3 id={headingId}>{t("agent.review.heading")}</h3>
-        </div>
         <span className="agent-plan-status">
           <Check aria-hidden="true" size={15} />
           {statusText ?? t("agent.status.awaitingApproval")}
@@ -207,7 +202,7 @@ export function AgentPlanReview({
         <button
           className="secondary-button"
           disabled={busy}
-          onClick={onRevise}
+          onClick={()=>{close();onRevise();}}
           type="button"
         >
           <Pencil aria-hidden="true" size={16} />
@@ -216,7 +211,7 @@ export function AgentPlanReview({
         <button
           className="secondary-button secondary-button--danger"
           disabled={busy}
-          onClick={onReject}
+          onClick={()=>{close();onReject();}}
           type="button"
         >
           <X aria-hidden="true" size={16} />
@@ -225,13 +220,13 @@ export function AgentPlanReview({
         <button
           className="action-button"
           disabled={busy || catalogDrifted || session.status !== "awaiting_approval"}
-          onClick={onApprove}
+          onClick={()=>{close();onApprove();}}
           type="button"
         >
           <Play aria-hidden="true" size={16} />
           {t("agent.action.approve")}
         </button>
       </div>}
-    </section>
+    </section>}</ConversationDetails>
   );
 }

@@ -163,7 +163,7 @@ test("routes an Agent-created video into durable output controls", async ({}, te
     await expect(page.getByRole("button", { name: "Save final video" })).toBeEnabled();
     await expect(page.getByRole("button", { name: "Export archive" })).toBeEnabled();
     await expect(page.locator(".creation-stage-card").first()).toBeVisible();
-    await expect(page.locator(".creation-work > summary")).toContainText(/^Current work · Revision \d+ · final$/u);
+    await expect(page.getByRole("button",{name:/^View Current work/})).toHaveAccessibleName(/^View Current work · Revision \d+ · final$/u);
     const rows = readJsonl(testInfo.outputPath("current-ipc.jsonl")).trim().split("\n").map(line => JSON.parse(line));
     const approvals = rows.filter(row => row.event === "request" && row.channel === "task-session:approve");
     expect(approvals).toHaveLength(1);
@@ -319,6 +319,7 @@ async function plan(page: Page, goal: string): Promise<void> {
 }
 
 async function waitForReview(page: Page, timeout = 20_000): Promise<void> {
+  await page.getByRole("button",{name:"View Plan review",exact:true}).last().click({timeout});
   await expect(page.getByRole("heading", { name: "Plan review" }).last()).toBeVisible({
     timeout,
   });
