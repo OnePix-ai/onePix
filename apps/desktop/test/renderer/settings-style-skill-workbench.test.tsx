@@ -158,7 +158,7 @@ it("retains an unsafe recovery fence across filters and ignores a stale success 
   expect(mutations).toBe(2);
 });
 
-it.each([false,true])("shows StyleProfile cards from the shared catalog and reads the selected exact style body (material category %s)", async embedded => {
+it.each([false,true])("shows the compact StyleProfile table and reads the selected exact style body (material category %s)", async embedded => {
   const { source } = await import("../../../../packages/resources/test/style-profile-fixture.js");
   const original = resourceDescriptor("style.documentary", "style", "Documentary", 0);
   const descriptor = { ...original, status: { ...original.status, projection: { ref: original.ref, state: "ready" as const, issues: [], manifest_ref: resourceRefSchema.parse({ schema_version: 1, id: `res_${"a".repeat(26)}`, task_id: `task_${"b".repeat(26)}`, digest: "c".repeat(64) }) } } };
@@ -186,6 +186,9 @@ it.each([false,true])("shows StyleProfile cards from the shared catalog and read
   render(<LocaleProvider settings={{ get: async () => ({ ui_language: "zh-CN" }), update: async value => value }} systemLanguages={["zh-CN"]}><Host /></LocaleProvider>);
   expect(await screen.findByRole("button", { name: /Documentary/ })).toBeDefined();
   expect(await screen.findByDisplayValue("Documentary")).toBeDefined();
+  const table=within(screen.getByRole("table",{name:"样式目录"}));
+  expect(table.getAllByRole("columnheader").map(header=>header.textContent)).toEqual(["名称","类型","来源","范围","版本","状态","操作"]);
+  expect(table.getAllByRole("row")).toHaveLength(2);
   if(embedded){
     const workbench=within(screen.getByTestId("render-style-workbench"));
     expect(workbench.queryByRole("heading",{name:/^样式$/})).toBeNull();
@@ -233,6 +236,34 @@ it.each([false,true])("shows StyleProfile cards from the shared catalog and read
     await waitFor(()=>expect(settings.mock.calls.filter(([request])=>request.action.kind==="list").length).toBeGreaterThan(lists));
     expect(settings.mock.calls.filter(([request])=>request.action.kind==="list").at(-1)?.[0]).toMatchObject({target:{kind:"workspace"},action:{kind:"list",resource_kind:"style",query:"Documentary",lifecycle:"trashed",style_type:"layout"}});
   }
+});
+it("selects styles from the whole row or keyboard and keeps using another style independent of selection",async()=>{
+ const {source}=await import("../../../../packages/resources/test/style-profile-fixture.js");
+ const first=resourceDescriptor("style.first","style","First",0),second={...resourceDescriptor("style.second","style","Second",1),origin:"agent" as const},component={...resourceDescriptor("style.brand","style","Brand",0),style_type:"brand" as const};
+ const records=[first,second,component],body=source().body;
+ const settings=vi.fn<OnePixApi["taskResources"]["settings"]>(async({action})=>{
+  if(action.kind==="list"){const items=records.filter(row=>!action.style_type||("style_type" in row?row.style_type:"preset")===action.style_type);return {kind:"settings",value:{kind:"list",page:{schema_version:1,scope:first.ref.scope,query_digest:"a".repeat(64),system_inventory_digest:"b".repeat(64),catalog_revision:0,offset:0,total_count:items.length,items}}};}
+  if(action.kind==="pending")return {kind:"settings",value:{kind:"pending",action:null,running:false}};
+  if(action.kind==="get")return {kind:"settings",value:{kind:"get",descriptor:records.find(row=>row.ref.id===action.identity.id)!,body_summary:{subtype:"style"}}};
+  if(action.kind==="read"){const descriptor=records.find(row=>row.ref.id===action.page.ref.id)!;return {kind:"settings",value:{kind:"read",page:{format:"json",ref:descriptor.ref,metadata:descriptor,recorded_state:{ref:descriptor.ref,state_revision:descriptor.state_revision,status:descriptor.status},current_state:null,text:JSON.stringify(body),offset:0,total_bytes:new TextEncoder().encode(JSON.stringify(body)).length}}};}
+  if(action.kind==="changes")return {kind:"settings",value:{kind:"changes",page:{schema_version:1,scope:first.ref.scope,system_inventory_digest:"b".repeat(64),after_revision:0,through_revision:0,catalog_revision:0,items:[]}}};
+  if(action.kind==="effect_for_resource")return {kind:"settings",value:{kind:"effect_absent"}};
+  if(action.kind==="style_preview_media")return {kind:"settings",value:{kind:"style_preview_unavailable",state:"missing",issues:[]}};
+  throw Error(`Unexpected ${action.kind}`);
+ });
+ const use=vi.fn(),api={taskResources:{settings}} as unknown as OnePixApi;
+ function Host(){const[detail,setDetail]=useState<React.ReactNode>();const publish=useCallback((value:React.ReactNode|undefined)=>setDetail(value),[]);return <><RenderStyleWorkbench embedded scopeFilter="global" api={api} active={false} projects={[]} utilityReady useDisabled={false} onUseStyle={use} onDetailChange={publish}/><aside>{detail}</aside></>;}
+ render(<LocaleProvider settings={{get:async()=>({ui_language:"zh-CN"}),update:async value=>value}} systemLanguages={["zh-CN"]}><Host/></LocaleProvider>);
+ fireEvent.change(screen.getByRole("combobox",{name:"资产类型"}),{target:{value:"all"}});
+ await screen.findByRole("button",{name:"选择Brand"});
+ const table=await screen.findByRole("table",{name:"样式目录"}),firstRow=within(table).getByRole("button",{name:"选择First"}).closest("tr")!,secondRow=within(table).getByRole("button",{name:"选择Second"}).closest("tr")!,brandRow=within(table).getByRole("button",{name:"选择Brand"}).closest("tr")!;
+ fireEvent.click(within(secondRow).getByRole("cell",{name:"Agent 添加"}));await screen.findByDisplayValue("Second");
+ expect(within(secondRow).getByRole("button",{name:"选择Second"}).getAttribute("aria-pressed")).toBe("true");
+ fireEvent.keyDown(firstRow,{key:"Enter"});await screen.findByDisplayValue("First");
+ fireEvent.keyDown(secondRow,{key:" "});await screen.findByDisplayValue("Second");
+ fireEvent.click(within(firstRow).getByRole("button",{name:"用于任务"}));expect(use).toHaveBeenCalledOnce();expect(use).toHaveBeenCalledWith(first.ref);
+ expect(within(secondRow).getByRole("button",{name:"选择Second"}).getAttribute("aria-pressed")).toBe("true");
+ expect((within(brandRow).getByRole("button",{name:"用于任务"}) as HTMLButtonElement).disabled).toBe(true);
 });
 
 it("keeps a Style detail readable but mutation-fenced when original preview recovery is unsafe",async()=>{
