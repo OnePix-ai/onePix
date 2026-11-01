@@ -1757,6 +1757,8 @@ describe("onePix renderer Electron layout fixture", () => {
       await page.getByRole("button", { exact: true, name: "Styles" }).click();
       const workbench = page.getByTestId("render-style-workbench");
       await workbench.getByRole("heading", { name: "Render styles" }).waitFor();
+      await workbench.getByRole("table", { name: "Style catalog" }).waitFor();
+      await workbench.getByRole("button", { name: "Select Editorial" }).waitFor();
 
       const workbenchGeometry = await workbench.evaluate((surface) => {
         const owner = surface.getBoundingClientRect();
@@ -1764,8 +1766,14 @@ describe("onePix renderer Electron layout fixture", () => {
           .filter((control) => {
             const rect = control.getBoundingClientRect();
             const style = getComputedStyle(control);
-            return rect.width > 0 && rect.height > 0 && style.visibility !== "hidden";
+            return rect.width > 0 && rect.height > 0 && style.visibility !== "hidden" && !control.closest(".render-style-table-scroll");
           });
+        const scroll=surface.querySelector<HTMLElement>(".render-style-table-scroll")!,table=scroll.querySelector("table")!;
+        const viewport=scroll.getBoundingClientRect(),previous=scroll.scrollLeft;
+        scroll.scrollLeft=scroll.scrollWidth;
+        const action=table.querySelector<HTMLElement>("tbody tr td:last-child button")!.getBoundingClientRect();
+        const lastActionReachable=action.left>=viewport.left-0.5&&action.right<=viewport.right+0.5;
+        scroll.scrollLeft=previous;
         return {
           controlsContained: controls.every((control) => {
             const rect = control.getBoundingClientRect();
@@ -1773,9 +1781,10 @@ describe("onePix renderer Electron layout fixture", () => {
           }),
           documentOverflow:
             document.documentElement.scrollWidth > document.documentElement.clientWidth,
-          cardColumns: getComputedStyle(
-            surface.querySelector<HTMLElement>(".render-style-catalog")!,
-          ).gridTemplateColumns.split(" ").length,
+          tableHeaders: table.querySelectorAll("th").length,
+          tableContained: viewport.left>=owner.left-0.5&&viewport.right<=owner.right+0.5,
+          tableCanScroll: scroll.scrollWidth>scroll.clientWidth,
+          lastActionReachable,
           centerDetails: surface.querySelectorAll(".typed-resource-editor").length,
           toolbarControlHeights: [...surface.querySelectorAll<HTMLElement>(".render-style-toolbar input, .render-style-toolbar select, .render-style-toolbar button")].map(control => control.getBoundingClientRect().height),
           paginationButtonsCompact: [...surface.querySelectorAll<HTMLElement>(".library-pagination button")].every(control => control.getBoundingClientRect().width < owner.width / 2),
@@ -1783,7 +1792,10 @@ describe("onePix renderer Electron layout fixture", () => {
       });
       expect(workbenchGeometry.controlsContained).toBe(true);
       expect(workbenchGeometry.documentOverflow).toBe(false);
-      expect(workbenchGeometry.cardColumns).toBe(1);
+      expect(workbenchGeometry.tableHeaders).toBe(7);
+      expect(workbenchGeometry.tableContained).toBe(true);
+      expect(workbenchGeometry.tableCanScroll).toBe(true);
+      expect(workbenchGeometry.lastActionReachable).toBe(true);
       expect(workbenchGeometry.centerDetails).toBe(0);
       expect(await workbench.getByRole("combobox", {name:"Asset type"}).inputValue()).toBe("preset");
       expect(workbenchGeometry.toolbarControlHeights).toHaveLength(6);
