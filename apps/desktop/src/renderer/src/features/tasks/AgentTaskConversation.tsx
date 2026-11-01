@@ -7,6 +7,8 @@ import {taskResearchAuthorization} from "./task-research-authorization.js";
 import {creationBudgetExpansion} from "./creation-budget.js";
 import { CreationWork, CreationPreview } from "./CreationWork.js";
 import { CreationIntentSettings, creationIntentAuthorization, useCreationIntentOptions, validCreationIntentOptions } from "./CreationIntentSettings.js";
+import { ConversationDetails } from "./ConversationDetails.js";
+import { requiresConversationDefaults } from "./creation-defaults.js";
 import type { AgentModelOverrides } from "@onepix/agent-contracts";
 import type { AgentPlanSummaryV1, TaskSessionDetailViewV1 } from "@onepix/contracts";
 import {currentTaskComposition, isCreationResourceMaintenance, type ManagedReference, type ResourceActivity, type TaskAgentCompositionV1 } from "@onepix/domain";
@@ -134,7 +136,7 @@ export function AgentTaskConversation({
     availability !== undefined && areAgentModelSelectionsValid(availability, modelOverrides);
   const canStart = canSubmit && message.trim().length > 0;
   const planningFailure=retryAction?.operation==="generating"||operation==="generating"||detail.phase==="planning"?undefined:detail.planning_failure;
-  const continueNeedsIntent = detail.creation_intent_required || pendingIntent.current !== undefined || intent.changed || cancelledCreation || stoppedUnknownModel && !canRetryUnknownModel;
+  const continueNeedsIntent = detail.creation_intent_required || pendingIntent.current !== undefined || intent.changed || cancelledCreation || requiresConversationDefaults(detail) && !canResumeConfirmed || stoppedUnknownModel && !canRetryUnknownModel;
   const invoke = (
     nextOperation: Exclude<TaskSessionOperation, "loading">,
     method: (revision: number) => Promise<TaskSessionDetailViewV1>,
@@ -175,7 +177,7 @@ export function AgentTaskConversation({
     if (!canSubmit || text.length === 0) return;
     if (fromComposer) setMessage("");
     const management = isCreationResourceMaintenance(text);
-    const needsIntent = detail.creation !== undefined && (detail.creation_intent_required === true || pendingIntent.current !== undefined || cancelledCreation || !management && (detail.kind === "manual" || intent.changed ||
+    const needsIntent = detail.creation !== undefined && (detail.creation_intent_required === true || pendingIntent.current !== undefined || cancelledCreation || requiresConversationDefaults(detail) || !management && (detail.kind === "manual" || intent.changed ||
       !canRetryUnknownModel && (detail.creation.phase === "completed" || detail.last_outcome === "failed" ||
         detail.creation.recoverable_status.code === "model_result_unknown")));
     const result = await run("sending", async current => {
@@ -581,10 +583,7 @@ function TaskSessionPlanReview({
 }): React.JSX.Element {
   const { t } = useI18n();
   return (
-    <section className="agent-plan-review task-session-plan">
-      <div className="agent-plan-heading">
-        <div><p className="section-kicker">{t("agent.review.kicker")}</p><h3>{t("agent.review.heading")}</h3></div>
-      </div>
+    <ConversationDetails ownerKey={`${plan.plan_id}:${plan.bundle_digest}`} title={t("agent.review.heading")} summary={t("conversation.review.summary", {steps:plan.steps.length,seconds:Math.ceil(plan.estimates.time_ms/1000)})}>{close=><section className="agent-plan-review">
       <ol className="agent-step-list">
         {plan.steps.map((step) => <li key={step.id}><strong>{step.description}</strong></li>)}
       </ol>
@@ -598,14 +597,14 @@ function TaskSessionPlanReview({
       <p className="quiet-text agent-plan-estimate-note">{t("agent.review.estimateNote")}</p>
       {!interactive ? null : (
         <div className="agent-plan-actions">
-          <button className="secondary-button secondary-button--danger" disabled={busy} onClick={onReject} type="button">
+          <button className="secondary-button secondary-button--danger" disabled={busy} onClick={()=>{close();onReject();}} type="button">
             {t("agent.action.revise")}
           </button>
-          <button className="action-button" disabled={busy} onClick={onApprove} type="button">
+          <button className="action-button" disabled={busy} onClick={()=>{close();onApprove();}} type="button">
             {t("taskSession.action.approve")}
           </button>
         </div>
       )}
-    </section>
+    </section>}</ConversationDetails>
   );
 }

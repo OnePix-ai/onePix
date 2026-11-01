@@ -1,3 +1,4 @@
+import {openCreationDetails} from "../creation-detail-fixtures.js";
 // @vitest-environment happy-dom
 import {it,expect,vi,afterEach} from "vitest";
 import {render,screen,fireEvent,cleanup} from "@testing-library/react";
@@ -13,10 +14,10 @@ it("switches work and continuation controls to English while keeping authored so
  const detail={task_session_id:`task_session_${"a".repeat(26)}`,creation:{aggregate_revision:7,current_stage:"script",current_mode:"interactive",pending_review:{id:"review_current",stage:"script",document_revision:document.revision}},creation_document:document} as TaskSessionDetailViewV1;
  const api={creationPolicy} as unknown as TaskSessionApi;
  const body=(language:string)=><LocaleProvider settings={{get:async()=>({ui_language:language}),update:async next=>next}}><CreationWork api={api} detail={detail} busy={false} apply={apply} onFeedback={feedback}/></LocaleProvider>;
- const view=render(body("en-US"));await screen.findByText(`Current work · Revision ${document.revision} · script`);expect(screen.getByText(/原文：图书馆建于1998年/)).toBeTruthy();
+ const view=render(body("en-US"));await screen.findByText(`Current work · Revision ${document.revision} · script`);openCreationDetails();expect(screen.getByText(/原文：图书馆建于1998年/)).toBeTruthy();
  const policy=screen.getByRole("combobox",{name:"Continuation policy"});fireEvent.change(policy,{target:{value:"direct"}});
  expect(creationPolicy).toHaveBeenCalledWith(expect.objectContaining({task_session_id:detail.task_session_id,expected_revision:7,requested_policy:{mode:"direct"}}));expect(screen.getByRole("button",{name:"Confirm this version and continue"})).toBeTruthy();expect(screen.getByRole("button",{name:"Continue creation"})).toBeTruthy();
- view.unmount();render(body("zh-CN"));await screen.findByText(`当前作品 · 第 ${document.revision} 版 · script`);expect(screen.getByRole("button",{name:"继续制作"})).toBeTruthy();expect(screen.getByText(/原文：图书馆建于1998年/)).toBeTruthy();
+ view.unmount();render(body("zh-CN"));await screen.findByText(`当前作品 · 第 ${document.revision} 版 · script`);openCreationDetails();expect(screen.getByRole("button",{name:"继续制作"})).toBeTruthy();expect(screen.getByText(/原文：图书馆建于1998年/)).toBeTruthy();
 });
 it("localizes preview loading/retry and retains its producing revision and artifact identity",async()=>{
  const artifact=artifactRefSchema.parse({schema_version:1,task_id:`task_${"a".repeat(26)}`,id:`art_${"b".repeat(26)}`,kind:"image",digest:"c".repeat(64)});

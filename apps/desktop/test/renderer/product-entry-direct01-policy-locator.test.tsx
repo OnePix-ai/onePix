@@ -1,3 +1,4 @@
+import {openCreationDetails} from "../creation-detail-fixtures.js";
 import {LocaleProvider} from "../../src/renderer/src/localization/LocaleProvider.js";
 // @vitest-environment happy-dom
 
@@ -47,8 +48,10 @@ afterEach(() => { expect(effects).not.toHaveBeenCalled(); cleanup(); });
 
 function mount(busy = false) {
   const api = new Proxy({}, { get: () => effects }) as TaskSessionApi;
-  const { container } = render(<ChineseWork api={api} detail={detail} busy={busy} apply={effects} onFeedback={effects} />);
-  const work = container.querySelector<HTMLDetailsElement>("details.creation-work")!;
+  // Adapt only the captured document discriminator; provenance bytes and their hash stay untouched.
+  const { container } = render(<ChineseWork api={api} detail={{...detail,creation_document:{...detail.creation_document!,work_kind:"video"} as NonNullable<TaskSessionDetailViewV1["creation_document"]>}} busy={busy} apply={effects} onFeedback={effects} />);
+  openCreationDetails();
+  const work = document.querySelector<HTMLElement>("dialog .creation-work")!;
   expect(work).not.toBeNull();
   const evaluator = new SelectorEvaluatorImpl();
   const labels = InjectedScript.prototype._createInternalLabelEngine.call({ _evaluator: evaluator });
