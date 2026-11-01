@@ -2,7 +2,7 @@ import { workspaceOperationEvidenceFixture } from "../../../../tests/support/wor
 import { productEntryNativeFixture } from "../../../../tests/support/product-entry-native-fixture.js";
 // @vitest-environment happy-dom
 
-import { act, cleanup, render, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import type {
   AgentDocumentViewV1,
@@ -18,6 +18,7 @@ import type { TaskFileReferenceTarget } from
   "../../src/renderer/src/features/tasks/task-file-reference.js";
 import { WorkspaceContextPanel } from
   "../../src/renderer/src/features/workspace/WorkspaceContextPanel.js";
+import { FocusDrawer } from "../../src/renderer/src/features/workspace/FocusDrawer.js";
 import { LocaleProvider } from
   "../../src/renderer/src/localization/LocaleProvider.js";
 
@@ -116,6 +117,7 @@ function renderPanel(options: {
   readonly onCollapse?: () => void;
   readonly scope?: WorkspaceFileScopeV1;
   readonly target?: TaskFileReferenceTarget;
+  readonly selected?: ProjectFileNodeV1;
 } = {}) {
   const api = options.api ?? apiHarness().project;
   const scope = options.scope ?? SCOPE;
@@ -125,6 +127,7 @@ function renderPanel(options: {
       <WorkspaceContextPanel
         api={api}
         available
+        {...(options.selected ? { initialSelection: options.selected } : {})}
         onCollapse={options.onCollapse ?? (() => undefined)}
         referenceTarget={options.target}
         scope={scope}
@@ -167,6 +170,133 @@ it("edits row permissions independently and resets inherited child overrides bef
 });
 
 describe("WorkspaceContextPanel", () => {
+  it.each([
+    { ...node("d", "素材", "image/png"), kind: "directory" as const, expandable: true },
+    node("p", "资料.pdf"),
+    node("a", "存档.zip"),
+    node("g", "动图.gif", "image/gif"),
+    node("h", ".png", "image/png"),
+    { ...node("z", "空图.png", "image/png"), size: 0 },
+    { ...node("l", "大图.png", "image/png"), size: 21 * 1024 * 1024 },
+    { ...node("l", "大视频.mp4", "video/mp4"), size: 129 * 1024 * 1024 },
+    { ...node("l", "长文.txt"), size: 65_537 },
+  ])("does not probe unsupported tree selections: $label", async (selected) => {
+    const target: TaskFileReferenceTarget = { accepts: () => true, kind: "direct", receive: vi.fn(), taskId: TASK_ID };
+    const { api } = renderPanel({ selected, target });
+    const preview = screen.getByRole("button", { name: "文件预览" });
+    expect(preview).toHaveProperty("disabled", true);
+    await userEvent.click(preview);
+    expect(api.previewFile).not.toHaveBeenCalled();
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(screen.queryByText("暂不支持预览")).toBeNull();
+    if (selected.kind === "directory") {
+      expect(screen.getByRole("button", { name: "引用到当前任务" })).toHaveProperty("disabled", true);
+    }
+  });
+
+  it("closes pending previews without reopening on late completion, and restores toolbar focus", async () => {
+    const selected = node("t", "说明.txt");
+    const pending = deferred<ProjectFilePreviewV1>();
+    const api = apiHarness().project;
+    vi.mocked(api.previewFile).mockReturnValueOnce(pending.promise);
+    renderPanel({ api, selected });
+    const preview = screen.getByRole("button", { name: "文件预览" });
+    await userEvent.click(preview);
+    const dialog = screen.getByRole("dialog");
+    expect(within(dialog).getByRole("status").textContent).toContain("正在加载预览");
+    await userEvent.click(within(dialog).getByRole("button", { name: "关闭" }));
+    expect(document.activeElement).toBe(preview);
+    await act(async () => pending.resolve({ kind: "text", label: selected.label, node_id: selected.node_id, schema_version: 1, text: "过期内容" }));
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(screen.queryByText("过期内容")).toBeNull();
+    await userEvent.click(preview);
+    expect(await screen.findByText("<script>不会被执行</script>")).toBeDefined();
+    expect(api.previewFile).toHaveBeenCalledTimes(2);
+    fireEvent.click(screen.getByRole("dialog"));
+    expect(screen.queryByRole("dialog")).toBeNull();
+  });
+
+  it("discards a pending preview after selection or scope changes", async () => {
+    const pending = deferred<ProjectFilePreviewV1>();
+    const api = apiHarness().project;
+    vi.mocked(api.previewFile).mockReturnValueOnce(pending.promise);
+    const old = node("o", "旧文件.txt");
+    const { rerender } = renderPanel({ api, selected: old });
+    await userEvent.click(screen.getByRole("button", { name: "文件预览" }));
+    rerender(localized(<WorkspaceContextPanel api={api} available initialSelection={node("n", "新文件.txt")} onCollapse={() => undefined} scope={{ kind: "global" }} />));
+    expect(screen.queryByRole("dialog")).toBeNull();
+    await userEvent.click(screen.getByRole("button", { name: "文件预览" }));
+    await screen.findByText("<script>不会被执行</script>");
+    await act(async () => pending.resolve({ kind: "text", label: old.label, node_id: old.node_id, schema_version: 1, text: "旧范围内容" }));
+    expect(screen.queryByText("旧范围内容")).toBeNull();
+    expect(api.previewFile).toHaveBeenLastCalledWith({ kind: "global" }, node("n", "新文件.txt").node_id);
+  });
+
+  it("plays video only inside the modal and handles Escape without closing its parent drawer", async () => {
+    const selected = node("v", "片段.mp4", "video/mp4");
+    const url = `onepix-project://project_preview_${"p".repeat(26)}/${DIGEST}.mp4`;
+    const api = apiHarness({ kind: "media", label: selected.label, node_id: selected.node_id, schema_version: 1, size: 128, digest: DIGEST, preview_id: `project_preview_${"p".repeat(26)}`, expires_at: "2099-01-01T00:00:00.000Z", media_type: "video/mp4", url }).project;
+    const onClose = vi.fn();
+    render(localized(<FocusDrawer label="文件抽屉" onClose={onClose} open restoreFocusRef={{ current: null }} side="right">
+      <WorkspaceContextPanel api={api} available initialSelection={selected} onCollapse={() => undefined} scope={SCOPE} />
+    </FocusDrawer>));
+    expect(document.querySelector("video")).toBeNull();
+    await userEvent.click(screen.getByRole("button", { name: "文件预览" }));
+    const video = await screen.findByLabelText("片段.mp4", { selector: "video" });
+    expect(video.tagName).toBe("VIDEO");
+    expect(video.getAttribute("src")).toBe(url);
+    expect(video.hasAttribute("autoplay")).toBe(false);
+    expect(video.closest("dialog")).not.toBeNull();
+    await userEvent.keyboard("{Escape}");
+    expect(document.querySelector("video")).toBeNull();
+    expect(onClose).not.toHaveBeenCalled();
+    expect(screen.getByRole("dialog", { name: "文件抽屉" })).toBeDefined();
+  });
+
+  it("keeps a pending reference independent of preview and does not duplicate the import", async () => {
+    const pending = deferred<Awaited<ReturnType<OnePixApi["project"]["referenceFile"]>>>();
+    const api = apiHarness().project;
+    vi.mocked(api.referenceFile).mockReturnValueOnce(pending.promise);
+    const receive = vi.fn();
+    renderPanel({ api, selected: node("i", "参考图.png", "image/png"), target: { accepts: () => true, kind: "direct", receive, taskId: TASK_ID } });
+    const reference = screen.getByRole("button", { name: "引用到当前任务" });
+    await userEvent.click(reference);
+    expect(api.previewFile).not.toHaveBeenCalled();
+    expect(reference).toHaveProperty("disabled", true);
+    await userEvent.click(screen.getByRole("button", { name: "文件预览" }));
+    await screen.findByRole("dialog");
+    await userEvent.keyboard("{Escape}");
+    expect(reference).toHaveProperty("disabled", true);
+    await userEvent.click(reference);
+    expect(api.referenceFile).toHaveBeenCalledTimes(1);
+    await act(async () => pending.resolve({ display_name: "参考图.png", resource: resource() }));
+    expect(receive).toHaveBeenCalledTimes(1);
+    expect(reference).toHaveProperty("disabled", false);
+  });
+
+  it("refreshes an expired preview token and retries a media decoding failure inside the dialog", async () => {
+    const selected = node("i", "参考图.PNG", "image/png");
+    const media = { kind: "media" as const, label: selected.label, node_id: selected.node_id, schema_version: 1 as const, size: 128, digest: DIGEST, preview_id: `project_preview_${"p".repeat(26)}`, expires_at: "2000-01-01T00:00:00.000Z", media_type: "image/png" as const, url: `onepix-project://project_preview_${"p".repeat(26)}/${DIGEST}.png` };
+    const api = apiHarness(media).project;
+    renderPanel({ api, selected });
+    const trigger = screen.getByRole("button", { name: "文件预览" });
+    await userEvent.click(trigger);
+    const dialog = screen.getByRole("dialog");
+    expect(within(dialog).getByText("预览已过期，请重试")).toBeDefined();
+    expect(within(dialog).queryByRole("img")).toBeNull();
+    vi.mocked(api.previewFile).mockResolvedValue({ ...media, expires_at: "2099-01-01T00:00:00.000Z" });
+    await userEvent.click(within(dialog).getByRole("button", { name: "重试" }));
+    const image = await within(dialog).findByRole("img");
+    fireEvent.error(image);
+    expect(within(dialog).getByRole("alert").textContent).toContain("文件预览失败");
+    await userEvent.click(within(dialog).getByRole("button", { name: "重试" }));
+    await within(dialog).findByRole("img");
+    expect(api.previewFile).toHaveBeenCalledTimes(3);
+    await userEvent.keyboard("{Escape}");
+    expect(document.activeElement).toBe(trigger);
+  });
+
   it("shows project/global titles and keeps icon-only FolderOpen before collapse", async () => {
     const project = apiHarness().project;
     const onCollapse = vi.fn();
@@ -176,12 +306,14 @@ describe("WorkspaceContextPanel", () => {
     expect(actions).toBeDefined();
     const buttons = within(actions as HTMLElement).getAllByRole("button");
     expect(buttons.map((button) => button.getAttribute("aria-label")))
-      .toEqual(["打开项目文件夹", "收起文件面板"]);
+      .toEqual(["文件预览", "引用到当前任务", "打开项目文件夹", "收起文件面板"]);
     expect(buttons[0]?.childElementCount).toBe(1);
     expect(buttons[0]?.textContent).toBe("");
-    await userEvent.click(buttons[0]!);
+    expect(buttons[0]).toHaveProperty("disabled", true);
+    expect(buttons[1]).toHaveProperty("disabled", true);
+    await userEvent.click(buttons[2]!);
     expect(project.openFolder).toHaveBeenCalledWith(SCOPE);
-    await userEvent.click(buttons[1]!);
+    await userEvent.click(buttons[3]!);
     expect(onCollapse).toHaveBeenCalledTimes(1);
 
     const globalScope: WorkspaceFileScopeV1 = Object.freeze({ kind: "global" });
@@ -198,7 +330,7 @@ describe("WorkspaceContextPanel", () => {
     expect(screen.getByRole("button", { name: "打开全局文件夹" })).toBeDefined();
   });
 
-  it("renders text as text content, returned media URLs only, unsupported and closed errors", async () => {
+  it("loads escaped text and owner media URLs only after an explicit toolbar preview, silently disabling unsupported content", async () => {
     const textNode = node("t", "说明.txt");
     const textApi = apiHarness({
       kind: "text",
@@ -218,9 +350,13 @@ describe("WorkspaceContextPanel", () => {
         scopeRevision={7}
       />,
     ));
+    expect(textApi.previewFile).not.toHaveBeenCalled();
+    expect(screen.queryByRole("dialog")).toBeNull();
+    await userEvent.click(screen.getByRole("button", { name: "文件预览" }));
     const pre = await screen.findByText("<script>不会被执行</script>");
     expect(pre.tagName).toBe("PRE");
     expect(pre.querySelector("script")).toBeNull();
+    expect(within(screen.getByRole("dialog")).getByText("<script>不会被执行</script>")).toBe(pre);
 
     const mediaNode = node("m", "参考图.png", "image/png");
     const mediaUrl = `onepix-project://project_preview_${"p".repeat(26)}/${DIGEST}.png`;
@@ -246,6 +382,9 @@ describe("WorkspaceContextPanel", () => {
         scopeRevision={7}
       />,
     ));
+    expect(mediaApi.previewFile).not.toHaveBeenCalled();
+    expect(screen.queryByRole("dialog")).toBeNull();
+    await userEvent.click(screen.getByRole("button", { name: "文件预览" }));
     expect((await screen.findByRole("img", { name: "参考图.png" }))
       .getAttribute("src")).toBe(mediaUrl);
 
@@ -265,7 +404,12 @@ describe("WorkspaceContextPanel", () => {
         scopeRevision={7}
       />,
     ));
-    expect(await screen.findByText("暂不支持预览")).toBeDefined();
+    await userEvent.click(screen.getByRole("button", { name: "文件预览" }));
+    await waitFor(() => expect(unsupportedApi.previewFile).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(screen.getByRole("button", { name: "文件预览" })).toHaveProperty("disabled", true);
+    expect(screen.queryByText("暂不支持预览")).toBeNull();
+    expect(screen.queryByRole("alert")).toBeNull();
 
     vi.mocked(unsupportedApi.previewFile).mockRejectedValueOnce(new Error("closed"));
     rerender(localized(
@@ -278,7 +422,11 @@ describe("WorkspaceContextPanel", () => {
         scopeRevision={7}
       />,
     ));
-    expect((await screen.findByRole("alert")).textContent).toContain("文件预览失败");
+    await userEvent.click(screen.getByRole("button", { name: "文件预览" }));
+    const dialog = await screen.findByRole("dialog");
+    expect((await within(dialog).findByRole("alert")).textContent).toContain("文件预览失败");
+    await userEvent.click(within(dialog).getByRole("button", { name: "重试" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
   });
 
   it("requires a prepared compatible direct target and references exactly once", async () => {
