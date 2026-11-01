@@ -12,7 +12,19 @@ export class NativeProductionStyleOwner {
  constructor(options:Options){this.options=options;}
  async resolve(admission:CreationAdmissionV2,raw:AssetPreparationPipelineInputV1["style"],signal:AbortSignal,shotId?:string,purpose:"asset-view"|"storyboard"|"shot-video"|"composition"="storyboard"):Promise<NativeProductionStyleResolution>{
   signal.throwIfAborted();const original=await this.options.originalAdmission(admission.task_id);if(!original||productionDigest(original)!==productionDigest(admission)||admission.identity_digest!==productionDigest(creationAdmissionIdentity(admission)))throw Error("production_style_original_owner");
-  const authoring=schema.parse(raw??{schema_version:1,locked_invariants:[]}),bindings=admission.document.resource_bindings.filter(binding=>binding.ref.kind==="style"),binding=(shotId?bindings.find(row=>row.target_shot_id===shotId):undefined)??bindings.find(row=>row.target_shot_id===undefined);if(!binding)return{value:authoring,sources:[]};
+  let authoring=schema.parse(raw??{schema_version:1,locked_invariants:[]});
+  if(shotId&&(purpose==="storyboard"||purpose==="shot-video")&&admission.document.work_kind==="video"){
+   const locks=[...authoring.locked_invariants];
+   for(const requirement of admission.document.continuity?.requirements??[]){
+    if(!requirement.shot_ids.includes(shotId))continue;
+    const kind=requirement.kind==="appearance"?"costume":requirement.kind==="character"?"identity":"other",lock:StyleInput["locked_invariants"][number]={id:`continuity_${productionDigest([requirement.id,requirement.kind]).slice(0,32)}`,kind,value:requirement.invariants,locked:true};
+    const previous=locks.find(value=>value.id===lock.id);
+    if(previous&&productionDigest(previous)!==productionDigest(lock))throw Error("production_continuity_invariant_conflict");
+    if(!previous)locks.push(lock);
+   }
+   authoring=schema.parse({...authoring,locked_invariants:locks});
+  }
+  const bindings=admission.document.resource_bindings.filter(binding=>binding.ref.kind==="style"),binding=(shotId?bindings.find(row=>row.target_shot_id===shotId):undefined)??bindings.find(row=>row.target_shot_id===undefined);if(!binding)return{value:authoring,sources:[]};
   const scope=admission.scope==="global"?{kind:"global" as const}:{kind:"project" as const,project_id:admission.project_id!},access:ResourceAccessContext={actor:"system",task_scope:scope,allow_global:true},sources:StyleSourceRevision[]=[],admitted=bindings.flatMap(row=>[row.ref,...(row.dependencies??[])]);
   const retain=(rawSource:unknown,ref:ResourceRevisionRef)=>{const value=styleSourceRevisionSchema.parse(rawSource);if(!sameResourceRevision(value.metadata.ref,ref))throw Error("production_style_exact_source_missing");const {digest,...identity}=value.metadata.ref;if(productionDigest({metadata:{...value.metadata,ref:identity},body:value.body})!==digest)throw Error("production_style_source_digest");if(!sources.some(row=>sameResourceRevision(row.metadata.ref,ref))){if(sources.length>=64)throw Error("production_style_source_limit");sources.push(value);}return value;};
   const read=async(ref:ResourceRevisionRef,neutral=false)=>{requireOwnerScope(access,ref.scope);if(!neutral&&!admitted.some(row=>sameResourceRevision(row,ref)))throw Error("production_style_reference_not_admitted");const cached=sources.find(row=>sameResourceRevision(row.metadata.ref,ref));if(cached)return cached;signal.throwIfAborted();const value=unwrapResource(await this.options.styles.readRevision(access,ref));if(!value)throw Error("production_style_exact_source_missing");return retain(value,ref);};

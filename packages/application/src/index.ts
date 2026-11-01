@@ -303,6 +303,7 @@ export { resolveAssetShotStrategy, resolveAssetShotAnimation } from "./creation/
 export { creationSourceAdoptInputSchema, creationSourceAdmissionSchema, creationSourceAdoptionOriginSchema, creationSourceAdoptionSchema, type CreationSourceAdmission, type CreationSourceAdoption, type CreationSourceAdoptionPort } from "./creation/source-adoption.js";
 
 export {creationDocumentSourceSchema,creationAssetAnalysisCommandSchema,creationMaterializationSourceSchema,creationMaterializationProofSchema,creationAssetAnalysisInputSchema,creationAssetAnalysisEvidenceSchema,creationAssetAnalysisOutputSchema,type CreationMaterializationProof,type CreationAssetAnalysisInput,type CreationAssetAnalysisEvidence,type CreationAssetAnalysisOutput,type CreationAssetAnalysisPort} from "./creation/asset-analysis.js";
+export {sampledVideoJointObservationSchema,sampledVideoContinuitySchema,sampledVideoContinuityRequirements,sampledVideoShotId,createSampledVideoContinuity} from "./creation/sampled-video-continuity.js";
 
 export {documentExtractionRequestSchema,documentExtractionResultSchema,type DocumentExtractionRequest,type DocumentExtractionResult,type DocumentExtractionPort} from "./documents.js";
 
@@ -425,3 +426,4 @@ export {synchronizeWordingCaptions,screenplayWordingChangesSchema,reviseScreenpl
 export { creationShotVisualIntent, inheritPipelineVisualIntent } from "./creation/visual-intent.js";
 
 export {ProductionProjectionViolation,type ProductionProjectionViolationReason} from "./creation/production-projection-violation.js";
+export { creationContinuityReadiness, assertCreationContinuityReady, assertContinuityAuthoring, assertContinuityNativeProduction, creationContinuityInvariantGuidance, type CreationContinuityIssue } from "./creation/continuity-readiness.js";

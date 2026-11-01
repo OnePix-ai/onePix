@@ -1,4 +1,4 @@
-import {assetPreparationPlanSchema} from "./production-assets.js";
+import {assetPreparationPlanSchema,productionIdSchema} from "./production-assets.js";
 import {episodeProductionSchema,shotPerformanceSchema} from "./episode-production.js";
 import {resourceRefSchema} from "./media-ref.js";
 import { z } from "zod";
@@ -24,12 +24,22 @@ export const creationArtifactRevisionRefSchema = z.object({
 }).strict();
 export type CreationArtifactRevisionRef = z.infer<typeof creationArtifactRevisionRefSchema>;
 const continuityId=z.string().min(1).max(128).regex(/^[a-zA-Z0-9_-]+$/u);
+const continuityVisualInputSchema=z.object({pin_id:continuityId,role:z.enum(["reference_image","first_frame","last_frame"])}).strict();
+export const creationContinuityRequirementSchema=z.object({
+ id:continuityId,kind:z.enum(["character","appearance","scene","style"]),
+ shot_ids:z.array(identity.max(128)).min(1).max(64),
+ invariants:z.string().min(1).max(4096).refine(value=>value.trim().length>0,"Continuity invariants must contain content"),
+ visual_inputs:z.array(continuityVisualInputSchema).max(16),
+ preparation:z.object({pipeline:z.literal("short-drama"),subject_ids:z.array(productionIdSchema).min(1).max(64)}).strict().optional(),
+}).strict();
+export type CreationContinuityRequirement=z.infer<typeof creationContinuityRequirementSchema>;
 export const creationContinuitySchema=z.object({
  schema_version:z.literal(1),
+ requirements:z.array(creationContinuityRequirementSchema).max(64).optional(),
  visual_pins:z.array(z.object({id:continuityId,kind:z.enum(["character","scene","reference"]),artifact:creationArtifactRevisionRefSchema,locked:z.boolean()}).strict()).max(64),
  voice_pins:z.array(z.object({id:continuityId,selection:z.object({provider_id:z.string().min(1).max(128),profile_id:z.string().min(1).max(128),model_id:z.string().min(1).max(256),workflow_id:z.string().min(1).max(128).optional()}).strict(),voice_id:z.string().min(1).max(256),speed:z.number().finite().min(0.5).max(2),reference_audio:creationArtifactRevisionRefSchema.optional(),locked:z.boolean()}).strict()).max(16),
 }).strict();
-export const creationShotContinuitySchema=z.object({visuals:z.array(z.object({pin_id:continuityId,role:z.enum(["reference_image","first_frame","last_frame"])}).strict()).max(16),voice_pin_id:continuityId.optional()}).strict();
+export const creationShotContinuitySchema=z.object({visuals:z.array(continuityVisualInputSchema).max(16),voice_pin_id:continuityId.optional()}).strict();
 export type CreationContinuityV1=z.infer<typeof creationContinuitySchema>;
 
 
@@ -132,6 +142,9 @@ export const creationDocumentConstraintSchema = z.enum([
   "artifact_reference_unresolved", "artifact_reference_media_kind_mismatch", "artifact_content_mismatch", "artifact_dependency_cycle",
   "continuity_visual_pin_id_duplicate", "continuity_voice_pin_id_duplicate", "shot_continuity_input_duplicate", "shot_continuity_role_duplicate",
   "continuity_visual_pin_unresolved", "continuity_voice_pin_unresolved", "candidate_duplicate", "selected_visual_requires_candidate",
+  "continuity_requirement_id_duplicate", "continuity_requirement_shot_duplicate", "continuity_requirement_input_duplicate",
+  "continuity_declaration_required", "continuity_not_ready",
+  "continuity_preparation_requires_pending_inputs", "continuity_preparation_subject_duplicate",
   "clip_output_range_invalid", "clip_source_range_unsafe", "visual_clip_shot_unresolved", "visual_clip_requires_selected_visual",
   "visual_clip_order_invalid", "shot_clip_duration_mismatch", "transition_id_duplicate", "transition_boundary_duplicate",
   "transition_requires_adjacent_clips", "transition_window_out_of_bounds", "transition_window_unsafe", "transition_windows_overlap",
@@ -165,6 +178,14 @@ export const videoCreationDocumentSchema = documentShape.superRefine((doc, ctx) 
     }
   };
   if(doc.continuity){
+    const requirements=doc.continuity.requirements??[];
+    unique(requirements.map(row=>row.id),"continuity requirement","continuity_requirement_id_duplicate",i=>["continuity","requirements",i,"id"]);
+    for(const [index,requirement]of requirements.entries()){
+      unique(requirement.shot_ids,"continuity requirement shot","continuity_requirement_shot_duplicate",i=>["continuity","requirements",index,"shot_ids",i]);
+      unique(requirement.visual_inputs.map(row=>`${row.pin_id}:${row.role}`),"continuity requirement input","continuity_requirement_input_duplicate",i=>["continuity","requirements",index,"visual_inputs",i]);
+      if(requirement.preparation&&requirement.visual_inputs.length)issue("Native preparation requires pending visual inputs",["continuity","requirements",index,"preparation"],"continuity_preparation_requires_pending_inputs");
+      unique(requirement.preparation?.subject_ids??[],"continuity preparation subject","continuity_preparation_subject_duplicate",i=>["continuity","requirements",index,"preparation","subject_ids",i]);
+    }
     unique(doc.continuity.visual_pins.map(pin=>pin.id),"visual continuity pin", "continuity_visual_pin_id_duplicate", i => ["continuity", "visual_pins", i, "id"]);
     unique(doc.continuity.voice_pins.map(pin=>pin.id),"voice continuity pin", "continuity_voice_pin_id_duplicate", i => ["continuity", "voice_pins", i, "id"]);
     for(const [i, pin] of doc.continuity.visual_pins.entries())resolve(pin.artifact,["continuity", "visual_pins", i, "artifact"],["image"]);

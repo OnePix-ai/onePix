@@ -1,6 +1,6 @@
 import {verifiedCompositionTitlePolicy} from "../media/composition-execution-service.js";
 import { requireVideoCreationQualityReport, requireVideoCreationDocument, type CreationDocumentV2, type AssetCreationQualityReportV2, type AssetPreparationDocumentV2, type VideoCreationQualityReportV2 } from "@onepix/domain";
-import {creationAssetAnalysisInputSchema,creationAssetAnalysisEvidenceSchema,creationAssetAnalysisOutputSchema,type CreationAssetAnalysisEvidence,type CreationAssetAnalysisOutput} from "@onepix/application";
+import {creationAssetAnalysisInputSchema,creationAssetAnalysisEvidenceSchema,creationAssetAnalysisOutputSchema,createSampledVideoContinuity,type CreationAssetAnalysisEvidence,type CreationAssetAnalysisOutput} from "@onepix/application";
 import type {CreationAdmissionV2} from "@onepix/agent-contracts";
 import {createHash} from "node:crypto";
 import {creationCompositionAnalysisSourceSchema,type CreationCompositionAnalysisSource,type ArtifactStore} from "@onepix/application";
@@ -41,7 +41,7 @@ export class DesktopCreationQuality {
  private findings(facts:Awaited<ReturnType<DesktopCreationQuality["facts"]>>){return assessCompositionQuality({document:facts.document,artifact:facts.publication.video.artifact,evidence:facts.publication.video.evidence,scenes:facts.publication.binding.scenes.map(scene=>compositionSceneSchema.parse(scene))},verifiedCompositionTitlePolicy(facts.publication));}
  private combinedFindings(facts:Awaited<ReturnType<DesktopCreationQuality["facts"]>>,analysis:readonly CreationQualityFindingV2[]){
   const sampled=analysis.some(finding=>finding.coverage.kind==="sampled"&&finding.coverage.examined_frames>0);
-  return [...this.findings(facts).filter(finding=>!sampled||finding.id!=="visual_content_unavailable"),...analysis];
+  return [...this.findings(facts).filter(finding=>(!sampled||finding.id!=="visual_content_unavailable")&&!(finding.category==="continuity"&&analysis.some(row=>row.category==="continuity"&&row.id.startsWith(finding.id.replace(/_unavailable$/u,"_analysis_"))))),...analysis];
  }
  private async verify(raw:CreationQualityReportV2,work:CreationDocumentV2,current:CreationDocumentV2,signal:AbortSignal){
   if(raw.subject==="asset-package"){
@@ -70,6 +70,17 @@ export class DesktopCreationQuality {
    const observed=scene.basis==="sampled-visual-evidence"&&samples.length>0;
    return {id:`analysis_${compositionDigest([operationId,index])}`,category:"visual-content",source:"model-judgment",status:observed?"concern":"not-covered",targets:[{kind:"work",id:rendered.id}],interval:{time_base:video.time_base,start_pts:scene.start_pts,end_pts:scene.end_pts},evidence:[output.result_ref,video.native_ref,...samples.map(frame=>frame!.resource)],coverage:{kind:"sampled",examined_frames:samples.length,total_frames:video.decoded_frames,samples:samples.map(frame=>({pts:frame!.pts,duration_ticks:frame!.duration_ticks,frame_index:frame!.frame_index})),unobserved:true,truncated:video.cuts.capped},uncertainty:"unknown",explanation:observed?`Sampled model observation; unsampled frames are not assessed. ${scene.description}`:"This interval has no observed visual sample. No visual judgment is available.",remedies:[]};
   });
+  if(video.continuity){
+   const continuity=createSampledVideoContinuity(rendered,video.frames,video.continuity.observations);
+   if(!same(continuity,video.continuity))throw Error("quality_analysis_continuity_scope_mismatch");
+   for(const [index,requirement] of continuity.requirements.entries()){
+    for(const observation of continuity.observations.filter(row=>row.requirement_id===requirement.id)){
+     const samples=observation.sample_indices.map(index=>video.frames[index]!),observed=observation.status!=="unavailable";
+     findings.push({id:`continuity_scope_${index}_analysis_${compositionDigest([operationId,observation.dimension]).slice(0,40)}`,category:"continuity",source:"model-judgment",status:observed?observation.status==="concern"?"concern":"pass":"not-covered",targets:requirement.shot_ids.map(id=>({kind:"shot",id})),evidence:[output.result_ref,video.native_ref,...samples.map(frame=>frame.resource)],coverage:observed?{kind:"sampled",examined_frames:samples.length,total_frames:video.decoded_frames,samples:samples.map(frame=>({pts:frame.pts,duration_ticks:frame.duration_ticks,frame_index:frame.frame_index})),unobserved:true,truncated:video.cuts.capped||requirement.uncovered_shot_ids.length>0}:{kind:"unavailable",reason:`Insufficient visible evidence for ${observation.dimension}`},uncertainty:observed?"limited":"unknown",explanation:`Sampled ${observation.dimension} observation for ${requirement.id}; unseen frames remain unassessed. ${observation.explanation}`,remedies:[]});
+    }
+    if(requirement.uncovered_shot_ids.length)findings.push({id:`continuity_scope_${index}_uncovered_${compositionDigest(operationId).slice(0,40)}`,category:"continuity",source:"hard-check",status:"not-covered",targets:requirement.uncovered_shot_ids.map(id=>({kind:"shot",id})),evidence:[output.result_ref,video.native_ref],coverage:{kind:"unavailable",reason:"These required shots were not sampled within the original analysis frame limit"},uncertainty:"unknown",explanation:`No semantic continuity verdict is available for the unsampled shots in ${requirement.id}.`,remedies:[]});
+   }
+  }
   if(!findings.length)throw Error("quality_analysis_coverage_missing");
   return {reference,findings};
  }

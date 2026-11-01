@@ -1,4 +1,4 @@
-import { assertCreationPlanningWorkAuthoring } from "./creation-work-authoring.js";
+import { assertCreationPlanningWorkAuthoring, assertCreationPlanningWorkPipeline } from "./creation-work-authoring.js";
 import { sharedResourceContextPointer } from "./shared-resource-context.js";
 import {
   creationAppliedResourceProof,
@@ -296,6 +296,7 @@ export class PlanValidator {
     }
 
     const execution = parseAgentExecutionRequest(candidate.execution_request);
+    if(validation.request.constraints.creation_work!==undefined)assertCreationPlanningWorkPipeline(validation.request.constraints.creation_work,execution.kind,execution.kind==="short-drama"?execution.input.shots:undefined);
     if (validation.request.constraints.creation_work !== undefined && (execution.kind === "standard" || execution.kind === "asset-based")) {
       assertCreationPlanningWorkAuthoring(validation.request.constraints.creation_work, execution.input.authoring);
     }

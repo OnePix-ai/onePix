@@ -64,7 +64,7 @@ export interface CreationRunnerDependencies {
   ): Promise<AgentCommandRunContext> };
   resources: CreationResourceContextPort; context: CreationContextBudgetPort;
   artifacts: { verify(taskSessionId: TaskSessionId, reference: ArtifactRef): Promise<unknown> };
-  generation: { project?(operationId:string):Promise<unknown>; prepare(command: Command, state: CreationStateV2, binding: { operation_id: string; continuation_id: string; action: Event; decision: Event }): Promise<Pick<PrepareCreationOperationInput, "capability" | "input_revision" | "estimated_cost" | "input_digest" | "command_input_digest" | "admission_digest">> };
+  generation: { settled?(operationId:string,signal:AbortSignal):Promise<unknown>; reviewCheck?(state:CreationStateV2,stage:Extract<CreationDecisionV2,{type:"submit_review"}>["stage"],signal:AbortSignal):Promise<{artifact:ArtifactRef;comparisons?:{artifact:ArtifactRef;role:"reference";purpose:"identity"|"appearance"|"scene"}[]}|undefined>; project?(operationId:string):Promise<unknown>; prepare(command: Command, state: CreationStateV2, binding: { operation_id: string; continuation_id: string; action: Event; decision: Event }): Promise<Pick<PrepareCreationOperationInput, "capability" | "input_revision" | "estimated_cost" | "input_digest" | "command_input_digest" | "admission_digest">> };
   clock: { now(): Date };
   reserveToolCall?(input:{task_session_id:TaskSessionId;call_id:string;request_digest:string}):Promise<void>;
   maxNoProgressRetries?:number;
@@ -330,7 +330,8 @@ export class CreationRunner {
         await this.admitAction(input, decisionEvent, action, expectedRevision);
       });
       if(op.status==="succeeded"&&decision.type==="command"&&decision.tool.id==="creation.asset.analyze"){if(!this.#d.generation.project)throw Error("analysis_projection_unavailable");return {status:"succeeded" as const,output:await this.#d.generation.project(operation_id)};}
-      return { status: op.status === "prepared" || op.status === "dispatched" ? "unknown" as const : op.status === "cancelled" ? "failed" as const : op.status, output: op.outcome ?? { status: op.status } };
+      const followup=["succeeded","failed"].includes(op.status)?await this.#d.generation.settled?.(operation_id,input.signal):undefined;
+      return { status: op.status === "prepared" || op.status === "dispatched" ? "unknown" as const : op.status === "cancelled" ? "failed" as const : op.status, output: followup===undefined?op.outcome??{status:op.status}:{...(op.outcome??{status:op.status}),continuity_assessment:boundedOutput(followup)} };
     };
     if (existing) {
       if (existing.status !== "prepared") {
@@ -381,6 +382,9 @@ export class CreationRunner {
       return { status: "succeeded", output: { receipt_revision: result.revision } };
     }
     if (decision.type === "submit_review") {
+      const required=await this.#d.generation.reviewCheck?.(admission.state,decision.stage,input.signal);
+      await beforeCommit();
+      if(required)return {status:"failed",output:{reason:"creation_continuity_analysis_required",required_action:{tool:{id:"creation.asset.analyze",version:"1.0.0"},input:{schema_version:2,...required,artifact:artifactRefSchema.parse(required.artifact),mode:"video",question:"Check declared continuity across shots: identity and apparent age, clothing, scene and art style."}}}};
       await this.previews(input.task_session_id, decision.artifacts.map(ref => state.document.artifacts.find(a => a.id === ref.id && a.revision === ref.revision)?.content).filter(ref => typeof ref === "object"), beforeCommit);
       const result = await this.#d.sessions.submitReview({ ...command, stage: decision.stage, document_revision: decision.document_revision, artifacts: decision.artifacts, summary: decision.summary }, beforeCommit);
       return { status: "succeeded", output: { receipt_revision: result.revision } };

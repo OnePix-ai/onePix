@@ -770,6 +770,27 @@ it("adopts only the succeeded operation's exact document version and artifact re
   expect(adopted.document.artifacts).toEqual(document.artifacts);
 });
 
+async function deferredCompletion(mode:"direct"|"interactive"){
+ const {service,store}=await setup(mode==="direct"?{schema_version:1,mode,submitted_input_revision:0}:{schema_version:1,mode}),state=(await store.get())!,document=creationFixture();document.revision=1;
+ state.operations.push({id:"pipeline_review",stage:"brief",document_revision:0,input_revision:0,input_digest:"a".repeat(64),capability:"standard",resource_versions:state.document.resource_bindings,estimated_cost:{kind:"known",microunits:0},provider_id:"kernel",authorization:{input_revision:0,approved_plan_revision:null,max_calls:10,max_cost_microunits:0,cost_policy:{kind:"unknown_allowed"}},status:"succeeded",created_at:clock.now().toISOString(),updated_at:clock.now().toISOString(),dispatched_at:clock.now().toISOString(),outcome:{status:"succeeded",artifacts:[document.artifacts[0]!.content as never]}});state.revision++;await store.save(state,0);
+ const request={...command(1,"adopt_deferred"),pipeline_operation_id:"pipeline_review",document,defer_completion:true};await service.adoptCompletedDocument(request);await service.adoptCompletedDocument(request);
+ return{service,document};
+}
+it.each(["direct","interactive"] as const)("defers %s final adoption only for the native continuity follow-up and preserves its original review policy",async mode=>{
+ const {service,document}=await deferredCompletion(mode);
+ const adopted=(await service.get(id))!;expect(adopted.session).toMatchObject({phase:"working",current_stage:"final",confirmations:[]});expect(adopted.session.pending_review).toBeUndefined();expect(adopted.document).toEqual(document);expect(adopted.pending_continuity_analysis).toEqual({pipeline_operation_id:"pipeline_review",document_revision:1});
+ await expect(service.submitReview({...command(adopted.revision,"wrong_revision"),stage:"final",document_revision:0,artifacts:[],summary:"Attempt complete"})).rejects.toMatchObject({code:"REVIEW_CONFLICT"});expect((await service.get(id))!.pending_continuity_analysis).toEqual(adopted.pending_continuity_analysis);
+ await service.submitReview({...command(adopted.revision,"analysis_followup_complete"),stage:"final",document_revision:1,artifacts:[{id:document.artifacts[0]!.id,revision:0}],summary:"Bounded continuity review completed or explicitly unavailable"});
+ const complete=(await service.get(id))!;expect(complete.pending_continuity_analysis).toBeUndefined();expect(complete.session.phase).toBe(mode==="direct"?"completed":"awaiting_review");expect(complete.session.pending_review?.stage).toBe(mode==="direct"?undefined:"final");
+});
+
+it.each(["document","execution"] as const)("clears an old pending continuity follow-up when a new %s supersedes its exact output",async kind=>{
+ const {service,document}=await deferredCompletion("direct"),state=(await service.get(id))!,next={...document,revision:2};
+ if(kind==="document")await service.reviseDocument({...command(state.revision,"replace_reviewed_output"),document:next});
+ else await service.beginExecution({...command(state.revision,"next_production"),document_revision:1,pipeline_operation_id:"next_production_pipeline"});
+ expect((await service.get(id))!.pending_continuity_analysis).toBeUndefined();
+});
+
 async function setupComposition() {
   const store = new MemoryStore();
   const service = new CreationSessionService({ store, clock });

@@ -1,5 +1,5 @@
 import {expect,it} from "vitest";
-import {compileProductionReferences} from "../src/creation/production-references.js";
+import {compileProductionReferences,compileProductionVideoStyle} from "../src/creation/production-references.js";
 import {productionFixture} from "./production-snapshot-fixture.js";
 it("maps each requested identity and scene to exact characterized provider slots and bytes",async()=>{
  const f=productionFixture(),projections=await Promise.all([0,1,2].map(index=>compileProductionReferences(f.referenceInput(index))));
@@ -25,4 +25,14 @@ it('keeps custody hashes out of actual storyboard prompts while retaining them i
  const f=productionFixture(),input=f.referenceInput(),projection=await compileProductionReferences(input);
  expect(projection.prompt).not.toContain(input.layout!.scene.view_set.digest);expect(projection.prompt).not.toContain(input.performance!.layout.digest);expect(projection.prompt).not.toContain(input.performance!.views[0]!.view_id);expect(projection.bindings[0]!.view_id).toBe(input.performance!.views[0]!.view_id);
  expect(projection.prompt).toContain(input.performance!.action);expect(projection.prompt).toContain(input.layout!.lighting);
+});
+
+it("keeps scoped continuity style locks in storyboard and video prompts alongside the exact asset references",async()=>{
+ const f=productionFixture(),input=f.referenceInput(),before=await compileProductionReferences(input),text="Keep the shared navy coat and soft watercolor texture.";
+ const style={...input.style,locked_invariants:[{id:"continuity_scope",kind:"other" as const,value:text,locked:true}]};
+ const storyboard=await compileProductionReferences({...input,style});
+ const video=compileProductionVideoStyle({schema_version:1,performance:input.performance,layout:input.layout,instances:input.instances,characters:input.characters,packages:input.packages.map(({media:_media,...row})=>row),style});
+ expect(storyboard.prompt).toContain(text);expect(video.prompt).toContain(text);
+ expect(storyboard.prompt).toContain("Never mirror asymmetric logo");expect(video.prompt).toContain("Never mirror asymmetric logo");
+ expect(storyboard.inputs).toEqual(before.inputs);expect(storyboard.bindings).toEqual(before.bindings);expect(storyboard.style_consumed).not.toEqual(before.style_consumed);
 });

@@ -21,7 +21,7 @@ export interface CreationProviderRecovery {
 export function reconstructAcceptedStandardVideoRequest(state: CreationStateV2, taskId: string): VideoGenerationRequest {
   const phase = state.production_phase, plan = phase?.production;
   if (!phase?.checkpoint || !plan || plan.effective.pipeline_id !== "standard" || plan.effective.task_id !== taskId || plan.effective.shots.length !== 1 ||
-    plan.document.shots.length !== 1 || plan.document.continuity || plan.source_overrides.length) return fail();
+    plan.document.shots.length !== 1 || plan.document.continuity?.requirements?.length || plan.document.continuity?.visual_pins.length || plan.document.continuity?.voice_pins.length || plan.source_overrides.length) return fail();
   const context = standardContextSchema.parse(phase.checkpoint.context), input = standardInputSchema.parse(context.input), shot = plan.effective.shots[0]!;
   if (input.mode !== "generate" || input.n_scenes !== 1 || input.authoring?.visual_kind !== "video" || input.authoring.shots || "mode" in input.visual ||
     "workflow_id" in input.visual && input.visual.workflow_id || context.storyboard?.frames.length !== 1 || !shot.visual_prompt) return fail();

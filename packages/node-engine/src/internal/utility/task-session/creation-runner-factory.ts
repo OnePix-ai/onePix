@@ -518,7 +518,7 @@ export class DesktopCreationRunnerFactory {
         artifacts: {
           verify: (session, ref) => this.dependencies.verifyArtifact(session, ref)
         },
-        generation: { prepare: stages.prepare,project:stages.project }
+        generation: { prepare: stages.prepare,project:stages.project,reviewCheck:stages.reviewCheck,settled:stages.settled }
       });
       signal.throwIfAborted();
       return {

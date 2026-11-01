@@ -1,4 +1,6 @@
 export { nativeFileIdentitySchema, type NativeFileIdentity } from "./native-file-identity.js";
+export { creationContinuityReadiness, assertCreationContinuityReady, creationContinuityInvariantGuidance, type CreationContinuityIssue } from "./creation-continuity.js";
+export { assertCreationContinuityGraph } from "./creation-continuity-graph.js";
 export {
   artifactRecordSchema,
   relativeArtifactPathSchema,
@@ -172,7 +174,7 @@ export {
 } from "./creation-composition.js";
 export {
   creationSourceLinkViewSchema, type CreationSourceLinkView,
-  creationDocumentSchema, creationDocumentConstraintSchema, creationContinuitySchema, creationShotContinuitySchema, type CreationContinuityV1,
+  creationDocumentSchema, creationDocumentConstraintSchema, creationContinuitySchema, creationShotContinuitySchema, type CreationContinuityV1, creationContinuityRequirementSchema, type CreationContinuityRequirement,
   creationShotRecipeSchema,
   creationAudioTrackSchema,
   type CreationAudioTrack,

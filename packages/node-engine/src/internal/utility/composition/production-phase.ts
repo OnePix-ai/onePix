@@ -1,5 +1,5 @@
 import {dramaStoryboardCompositionOwner} from "../short-drama/phase-owner.js";
-import { requireVideoCreationDocument } from "@onepix/domain";
+import { assertCreationContinuityGraph, requireVideoCreationDocument } from "@onepix/domain";
 import {prepareRetainedAudioSources} from "./retained-audio-sources.js";
 import {allocateAutomaticAssetClock,continuitySourceSelectors,validateContinuityPreparation,type AutomaticAssetClockEvidence,type ContinuityGenerationSource} from "@onepix/application";
 import { realpath,lstat } from "node:fs/promises";
@@ -62,6 +62,7 @@ export class DesktopProductionPhaseService implements ProductionPhasePort {
   const workspace_root_digest=compositionDigest({path:resolved,dev:stat.dev,ino:stat.ino});
   const original=run.origin.kind==="creation"?await this.options.creationAuthority?.resolveProducerOwner(run.origin.operation_id,signal):undefined;
   if(run.origin.kind==="creation"&&(!original||original.parent.task_id!==run.task_id||original.parent.task_session_id!==run.origin.task_session_id||!same(original.parent.request,request)))throw Error("production_phase_original_admission_mismatch");
+  if(original)assertCreationContinuityGraph(original.parent.document,input.shots.map(shot=>shot.id));
   const trace=standardProviderSnapshotTraceSchema.parse(checkpoint.context.provider_snapshot);if(!trace)throw Error("production_phase_original_provider_missing");
   const id=`pipeline_${compositionDigest(identity)}_storyboard`,phase_id=`phase_${compositionDigest([identity,checkpoint.request_sha256,compositionDigest(checkpoint)]).slice(0,40)}`;
   const store=new FilePipelineRunCompositionStore(this.options.root);

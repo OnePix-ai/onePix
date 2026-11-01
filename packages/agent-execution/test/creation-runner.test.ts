@@ -1,5 +1,5 @@
 import { projectCreationCurrentWork } from "../src/creation-view.js";
-import { requireVideoCreationDocument } from "@onepix/domain";
+import { artifactRefSchema,requireVideoCreationDocument } from "@onepix/domain";
 import { createHash } from "node:crypto";
 import { canonicalCreationValue } from "@onepix/application";
 import { sourcePage } from "../../agent-contracts/test/creation-source-fixture.js";
@@ -47,6 +47,13 @@ it("anchors only the durable user message when a later host control notice is pr
  expect(s.turns[0]!.messages.at(-1)?.text).toBe("Creation capability unavailable: creator_unavailable");
 });
 const review = (revision = 0): CreationDecisionV2 => ({ schema_version: 2, type: "submit_review", assistant_message: "Review this version", stage: "brief", document_revision: revision, artifacts: [{ id: "image_a", revision: 0 }], summary: "Ready" });
+it("returns an exact native continuity-analysis next step before submitting a final review",async()=>{
+ const s=await setup([review(),reply()]),video=artifactRefSchema.parse({schema_version:1,id:`art_${"c".repeat(26)}`,task_id:"task_completed",kind:"video",digest:"a".repeat(64)});
+ const runner=new runnerModule.CreationRunner({...s.dependencies,generation:{...s.dependencies.generation,reviewCheck:async()=>({artifact:video})}});
+ expect(await runner.run({task_session_id:id,continuation_id:"continuity_check",model_call_limit:10,tool_call_limit:10,signal:new AbortController().signal})).toMatchObject({reason:"reply"});
+ expect((await s.sessions.get(id))!.session.pending_review).toBeUndefined();expect(s.counts().submits).toBe(0);
+ expect(s.turns[1]!.observations).toContainEqual(expect.objectContaining({status:"failed",output:{reason:"creation_continuity_analysis_required",required_action:{tool:{id:"creation.asset.analyze",version:"1.0.0"},input:{schema_version:2,artifact:video,mode:"video",question:"Check declared continuity across shots: identity and apparent age, clothing, scene and art style."}}}}));
+});
 it.each(["fresh","media","passive","unknown"] as const)("refreshes a stale maintenance snapshot only for a fresh explicit message: %s",async mode=>{
  const media={id:"test.media",version:"1.0.0",approval:"always",description:"Generate media",idempotency:"safe",sideEffect:"external-cost",inputSchema:z.object({}),outputSchema:z.object({}),execute:async()=>{throw Error("Media must not run in maintenance");}} satisfies AgentCommandDefinition<unknown,unknown>;
  const s=await setup([review(),async()=>{if(mode==="unknown")throw Error("adapter_result_unknown");throw new CreationModelNotDispatchedError();},{schema_version:2,type:"command",assistant_message:"Read current sources",tool:mode==="media"?{id:media.id,version:media.version}:tool,input:mode==="media"?{}:{query:"film"}},reply()],undefined,undefined,[media]);
@@ -464,8 +471,8 @@ it("rejects a generation estimate outside the durable grant before provider subm
   const s = await setup([{ schema_version: 2, type: "command", assistant_message: "Generate", tool, input: { query: "film" } }, reply()]);
   s.dependencies.registry = new AgentCommandRegistry([{ ...tool, approval: "always", description: "Generate", idempotency: "keyed", sideEffect: "external-cost", inputSchema: z.object({ query: z.string() }), outputSchema: z.unknown(), execute: async () => {} }]);
   s.dependencies.generation.prepare = async command => ({ input_digest:createHash("sha256").update(canonicalCreationValue(command.input)).digest("hex"), capability: "image", input_revision: 0, estimated_cost: { kind: "known", microunits: 101 } });
-  await s.run(); expect(s.counts().submits).toBe(0);
-  expect(s.turns[1]!.observations[0]!.output).toMatchObject({ reason: "BUDGET_EXCEEDED" });
+  expect(await s.run()).toMatchObject({status:"blocked",reason:"recovery_not_allowed"});expect(s.counts().submits).toBe(0);
+  expect((await s.journal.page(id,{limit:100})).items).toContainEqual(expect.objectContaining({payload:expect.objectContaining({type:"action.observation",status:"failed",output:{reason:"BUDGET_EXCEEDED"}})}));
 });
 it("never invokes a model for a replayed request reservation", async () => {
   const s = await setup([reply()]); const append = s.journal.append.bind(s.journal);
@@ -663,12 +670,12 @@ it("reconciles an already submitted keyed local write despite a newer trusted co
 it("keeps a competing already-dispatched operation pending when this runner's admission is rejected", async () => {
   const s = await setup([{ schema_version: 2, type: "command", assistant_message: "Generate", tool, input: { query: "film" } }, reply()]);
   s.dependencies.registry = new AgentCommandRegistry([{ ...tool, approval: "always", description: "Generate", idempotency: "keyed", sideEffect: "external-cost", inputSchema: z.object({ query: z.string() }), outputSchema: z.unknown(), execute: async () => {} }]);
-  const gate = deferredBoundary(); let authorizationCalls = 0; let submissions = 0;
+  const gate = deferredBoundary(); let dispatchHeld = false; let submissions = 0;
   s.dependencies.operations = new CreationOperationService({ store: s.store, clock,
-    authorization: { resolve: async () => { if (++authorizationCalls === 2) await gate.wait(); return { scope: "global", capabilities: ["image"], input_revision: 0, approved_plan_revision: null, max_calls: 4, max_cost_microunits: 100 }; } },
+    authorization: { resolve: async () => { if (!dispatchHeld&&(await s.sessions.get(id))!.operations.some(operation=>operation.status==="prepared")){dispatchHeld=true;await gate.wait();} return { scope: "global", capabilities: ["image"], input_revision: 0, approved_plan_revision: null, max_calls: 4, max_cost_microunits: 100 }; } },
     port: { id: "kernel", supports_idempotency_lookup: true, submit: async () => { submissions++; return { status: "running", provider_receipt: "accepted_dispatch" }; }, lookup: async () => ({ status: "running", provider_receipt: "accepted_dispatch" }) },
   });
-  const running = s.run(); await gate.reached;
+  const running = s.run(); await Promise.race([gate.reached,running.then(result=>{throw Error(`Runner ended before the prepared dispatch: ${JSON.stringify(result)}`);})]);
   const prepared = (await s.sessions.get(id))!;
   await s.dependencies.operations.execute({ task_session_id: id, operation_id: prepared.operations[0]!.id, expected_revision: prepared.revision });
   await s.runner.message({ task_session_id: id, event_id: "after_competing_dispatch", text: "Change only future work" });
@@ -743,6 +750,19 @@ it("settles the original completed pipeline cursor without another call before a
  const events=(await s.journal.page(id)).items;expect(events.at(-1)!.payload).toMatchObject({type:"continuation.finish"});expect(events.some(event=>event.payload.type==="action.observation"&&event.payload.status==="succeeded")).toBe(true);
  const current=(await s.sessions.get(id))!;current.session.phase="working";current.revision++;await s.store.save(current,current.revision-1);await s.runner.message({task_session_id:id,event_id:"new_actual_user",text:"Now inspect the completed work"});
  expect((await s.run("run_2")).status).toBe("yielded");expect(s.turns).toHaveLength(2);expect((await s.journal.readHead(id))!.continuation).toMatchObject({continuation_id:"run_2",model_calls:1,tool_calls:0});expect(s.counts().submits).toBe(1);
+});
+
+it("continues a completed producer into its native continuity check without a submit-review proposal",async()=>{
+ const s=await setup([{schema_version:2,type:"command",assistant_message:"Generate",tool,input:{query:"film"}},reply()]);
+ s.dependencies.registry=new AgentCommandRegistry([{...tool,approval:"always",description:"Original pipeline",idempotency:"keyed",sideEffect:"external-cost",inputSchema:z.object({query:z.string()}),outputSchema:z.unknown(),execute:async()=>{throw Error("must not redispatch");}}]);
+ expect((await s.run()).status).toBe("running");
+ const state=(await s.sessions.get(id))!,previous=state.revision;state.operations[0]!.status="succeeded";state.operations[0]!.outcome={status:"succeeded",artifacts:[]};state.session.current_stage="final";state.session.phase="working";state.revision++;await s.store.save(state,previous);
+ const followup={status:"required",required_action:{tool:{id:"creation.asset.analyze",version:"1.0.0"},input:{schema_version:2,mode:"video"}}},settled=vi.fn(async()=>followup);
+ const restarted=new runnerModule.CreationRunner({...s.dependencies,generation:{...s.dependencies.generation,settled}});
+ expect(await restarted.run({task_session_id:id,continuation_id:"run_1",model_call_limit:10,tool_call_limit:10,signal:new AbortController().signal})).toMatchObject({status:"yielded",reason:"reply"});
+ expect(settled).toHaveBeenCalledOnce();expect(s.counts().submits).toBe(1);
+ expect(s.turns[1]!.observations).toContainEqual(expect.objectContaining({status:"succeeded",output:{status:"succeeded",artifacts:[],continuity_assessment:followup}}));
+ expect((await s.sessions.get(id))!.operations[0]!.status).toBe("succeeded");
 });
 
 it("consumes genuine feedback before settling the original completed action without another submission", async () => {
@@ -961,6 +981,8 @@ it("corrects one received invalid creation decision through the real SDK and bud
 
 it("corrects missing plan-review readiness through the existing budgeted output repair without media execution",async()=>{
   const s=await outputRecovery([{...reply(),rolling_summary:"已附 planning_intent=ready"},{...reply(),planning_intent:"ready"}],{policy:{schema_version:1,mode:"plan_review",approved_plan_revision:null}});
+  const current=(await s.sessions.get(id))!;
+  await s.sessions.reviseDocument({task_session_id:id,operation_id:"independent_test_shots",expected_revision:current.revision,document:{...requireVideoCreationDocument(current.document),revision:current.document.revision+1,continuity:{schema_version:1,requirements:[],visual_pins:[],voice_pins:[]}}});
   expect(await s.run()).toMatchObject({status:"yielded",reason:"reply"});
   expect(s.requests).toHaveLength(2);expect((await s.sessions.get(id))!.model_calls).toHaveLength(2);
   expect(s.counts()).toEqual({reads:0,submits:0});expect((await s.sessions.get(id))!.session.execution_policy).toMatchObject({mode:"plan_review",approved_plan_revision:null});

@@ -35,6 +35,8 @@ export interface CreationControllerDependencies {
   };
   preparation?: {prepare(admission:CreationAdmissionV2):Promise<()=>Promise<void>>};
   adoption?: {
+    /** Original host decides whether the exact final output needs its already admitted bounded analysis. */
+    requiresContinuityAnalysis?(admission:CreationAdmissionV2,document:CreationDocumentV2):Promise<boolean>;
     /** Idempotent local publication after the authentic adoption CAS, including recovery. */
     published?(admission:CreationAdmissionV2):Promise<void>;
     resolve(admission: CreationAdmissionV2, operation: CreationOperationV1, phase?: ProductionPlan): Promise<CreationDocumentV2 | undefined>;
@@ -337,7 +339,10 @@ export class CreationController {
       admission.request.pipeline_id === "creation.compose" && admission.request.pipeline_version === "1.0.0" &&
       await this.dependencies.adoption.isFinalOutput?.(admission, operation) === true;
     if(admission.source.kind==="stage" && !plan && !finalComposition) await this.dependencies.sessions.reviseDocument(command,beforeCommit,recovery);
-    else await this.dependencies.sessions.adoptCompletedDocument({...command,pipeline_operation_id:operation.id},beforeCommit, verifyPhase ? (state, original) => verifyPhase(admission, original, state) : undefined, recovery);
+    else {
+      const defer=await this.dependencies.adoption.requiresContinuityAnalysis?.(admission,document)===true;
+      await this.dependencies.sessions.adoptCompletedDocument({...command,pipeline_operation_id:operation.id,...(defer?{defer_completion:true,adoption_journal_revision:head?.revision??null}:{})},beforeCommit, verifyPhase ? (state, original) => verifyPhase(admission, original, state) : undefined, recovery);
+    }
     await checkCreationCommitAdmission(recovery);
     await this.dependencies.adoption.published?.(admission);
     return operation;

@@ -4,8 +4,8 @@ import {confirmedCreationResume} from "./creation-confirmed-resume.js";
 import {finishNativeCreationCompletion} from "./creation-native-completion.js";
 import {lookupCancelledResearchAction} from "./cancelled-research-recovery.js";
 import {creationAssetPolicy} from "./creation-asset-policy.js";
-import { requireVideoCreationDocument } from "@onepix/domain";
-import { CreationModelNotDispatchedError } from "@onepix/application";
+import { requireVideoCreationDocument,assertCreationContinuityReady } from "@onepix/domain";
+import { CreationModelNotDispatchedError, checkCreationCommitAdmission } from "@onepix/application";
 import type {NativeExecutionOwnership} from "../../../execution-ownership.js";
 import {authenticateCreationPreparationOwner} from "../resources/creation-preparation-owner.js";
 import {CreationResourcePreparationUnavailable} from "../resources/preparation-unavailable.js";
@@ -26,7 +26,7 @@ import * as ipc from "@onepix/contracts";
 import { artifactRefSchema, creationDocumentSchema, taskSessionSchema, type TaskId, type TaskSessionId, type TaskSessionV1 } from "@onepix/domain";
 import { batchCreateOutputSchema, type BatchCreateOutputV1, type CreationStateV2, type TaskSessionStore } from "@onepix/application";
 import { projectCreationCurrentWork } from "@onepix/agent-execution";
-import { creationJournalEventSchema, defaultCreationLocalToolPolicy, settledCancelledCreationConversation, type CreationContinuationV1, type CreationPlanningAttemptV2, type CreationPlanningBindingV2, type CreationJournalEventV2 } from "@onepix/agent-contracts";
+import { creationAdmissionAuthorization, creationAdmissionIdentity, creationJournalEventSchema, defaultCreationLocalToolPolicy, settledCancelledCreationConversation, type CreationAdmissionV2, type CreationContinuationV1, type CreationPlanningAttemptV2, type CreationPlanningBindingV2, type CreationJournalEventV2 } from "@onepix/agent-contracts";
 import type { PlanningGenerateOrigin } from "../resources/planning-guidance.js";
 import type { DesktopCreationEntry } from "./creation-entry.js";
 import type { TaskSessionPlannerPort } from "./service.js";
@@ -684,6 +684,7 @@ export class CreationTaskSessionService {
     const cursor = (await this.dependencies.entry.journal.readHead(request.task_session_id))?.continuation;
     if (cursor?.active_request || cursor?.active_decision || cursor?.active_compaction || cursor?.unknown_compaction || requiresOperationReconciliation(state) ||
         requiresContinuationReconciliation(cursor, await this.events(request.task_session_id))) throw conflict();
+    assertCreationContinuityReady(state.document);
     current = await this.invalidatePlanning(current);
     if (current.phase === "planning") throw Error("creation_plan_result_unknown");
     if (current.current_agent_session_id && current.phase === "awaiting_approval") return this.get({
@@ -1631,6 +1632,57 @@ export class CreationTaskSessionService {
     }
     await this.publish(admission.task_session_id);
   }
+  private async resumeApprovedContinuityAnalysis(metadata:TaskSessionV1,admission:CreationAdmissionV2):Promise<void>{
+    const ownership=this.dependencies.ownership;
+    const resume=async(signal:AbortSignal)=>{
+      const entry=this.dependencies.entry,id=metadata.task_session_id;
+      await checkCreationCommitAdmission(entry.recoveryAdmission());signal.throwIfAborted();
+      const state=await entry.sessions.get(id),originalHead=await entry.journal.readHead(id),current=await this.required(id),operation=state?.operations.find(row=>row.id===admission.operation_id),marker=state?.pending_continuity_analysis,cursor=originalHead?.continuation;
+      if(admission.source.kind!=="approved_plan"||"kind"in admission.request||!["standard","asset-based","short-drama"].includes(admission.request.pipeline_id)||
+          admission.task_session_id!==id||admission.identity_digest!==intentDigest(creationAdmissionIdentity(admission))||admission.input_digest!==intentDigest(admission.request)||
+          current.kind!=="agent"||current.run_task_ids.at(-1)!==admission.task_id||current.output_policy!==admission.scope||current.project_id!==admission.project_id||
+          !state||state.session.scope!==admission.scope||state.session.project_id!==admission.project_id||state.session.phase!=="working"||state.session.current_stage!=="final"||state.session.pending_review||state.document.work_kind!=="video"||
+          state.session.execution_policy.mode!=="plan_review"||state.session.execution_policy.approved_plan_revision!==admission.source.plan_revision||
+          !operation||operation.status!=="succeeded"||operation.outcome?.status!=="succeeded"||operation.cancel_requested_at||operation.provider_id!=="desktop_pipeline"||operation.provider_receipt!==admission.task_id||operation.input_digest!==admission.input_digest||operation.input_revision!==admission.input_revision||operation.document_revision!==admission.document.revision||operation.capability!==admission.request.pipeline_id||intentDigest(operation.resource_versions)!==intentDigest(admission.document.resource_bindings)||intentDigest(operation.authorization)!==intentDigest(creationAdmissionAuthorization(admission))||
+          !operation.outcome.artifacts.some(ref=>ref.kind==="video"&&ref.task_id===admission.task_id&&state.document.artifacts.some(row=>intentDigest(row.content)===intentDigest(ref)))||
+          !marker||marker.pipeline_operation_id!==operation.id||marker.document_revision!==state.document.revision||typeof marker.adoption_journal_revision!=="number"||
+          !state.receipts.some(row=>row.operation_id===`adopt_${intentDigest(operation.id)}`&&row.document_revision===marker.document_revision)||
+          state.operations.some(row=>["prepared","dispatched","running","unknown"].includes(row.status)||row.provider_calls?.some(call=>call.status==="unknown"||call.status==="dispatched"))||
+          !cursor||!originalHead||cursor.active_request||cursor.active_decision||cursor.active_action||cursor.active_compaction||cursor.unknown_compaction||cursor.conversation||cursor.phase_feedback||
+          cursor.model_call_limit!==null&&cursor.model_calls+2>cursor.model_call_limit||cursor.tool_call_limit!==null&&cursor.tool_calls+1>cursor.tool_call_limit||
+          cursor.execution_time?.reservations.some(row=>row.retained||row.elapsed_ms===undefined)||cursor.execution_time?.policy.max_active_ms!==undefined&&cursor.execution_time.policy.max_active_ms!==null&&cursor.execution_time.charged_ms>=cursor.execution_time.policy.max_active_ms)return;
+      const events=await this.events(id),boundary=marker.adoption_journal_revision-1,key=intentDigest([admission.identity_digest,operation.id,marker.document_revision,cursor.continuation_id]).slice(0,40),noticeId=`continuity_notice_${key}`,resumeId=`continuity_resume_${key}`;
+      const text="Perform the original authorized continuity check on the current adopted video with creation.asset.analyze in video mode. Keep the original approved scope, model selections and remaining budgets; report only the sampled evidence. No new approval is requested.";
+      const notice=events.find(row=>row.event_id===noticeId),resumed=events.find(row=>row.event_id===resumeId),start=events.find(row=>row.payload.type==="continuation.start"&&row.payload.continuation_id===cursor.continuation_id);
+      if(!start||start.sequence>=(admission.intent_journal_revision??0)||events.some(row=>row.sequence>start.sequence&&row.payload.type==="control.notice"&&(row.payload.text==="The user cancelled future progression."||row.payload.text.startsWith("Creation intent grant: ")))||
+          events.some(row=>row.sequence>boundary&&(row.payload.type==="user.message"||row.payload.type==="control.notice")&&row.event_id!==noticeId)||
+          notice&&(notice.payload.type!=="control.notice"||notice.payload.text!==text||notice.payload.restart_recovery!==undefined||notice.document_revision!==marker.document_revision||notice.stage!=="final"||notice.sequence<=boundary)||
+          resumed&&(!notice||resumed.payload.type!=="continuation.resume"||resumed.payload.continuation_id!==cursor.continuation_id||resumed.payload.reason!=="original_continuity_analysis"||resumed.document_revision!==marker.document_revision||resumed.stage!=="final"||resumed.sequence<=notice.sequence))return;
+      if(resumed){
+        if(cursor.status!=="active"||events.some(row=>row.sequence>resumed.sequence&&["model.request","context.compaction.request","auxiliary.model.reserve"].includes(row.payload.type)))return;
+      }else{
+        const yielded=events.findLast(row=>row.payload.type==="continuation.yield"&&row.payload.continuation_id===cursor.continuation_id);
+        if(cursor.status!=="yielded"||yielded?.payload.type!=="continuation.yield"||yielded.payload.reason!=="reply")return;
+      }
+      let head=originalHead;
+      const currentProof=async()=>{
+        await checkCreationCommitAdmission(entry.recoveryAdmission());signal.throwIfAborted();
+        const [actualState,actualMetadata,actualAdmission,actualHead,run]=await Promise.all([entry.sessions.get(id),this.required(id),entry.admissions.get(admission.operation_id),entry.journal.readHead(id),entry.dependencies.tasks.loadRun(admission.task_id)]);
+        return Boolean(actualState&&actualAdmission&&actualHead&&intentDigest(actualState)===intentDigest(state)&&intentDigest(actualMetadata)===intentDigest(current)&&intentDigest(actualAdmission)===intentDigest(admission)&&intentDigest(actualHead)===intentDigest(head)&&run?.status==="completed"&&run.origin?.kind==="creation"&&run.origin.operation_id===admission.operation_id&&run.origin.task_session_id===id);
+      };
+      const append=async(event_id:string,payload:CreationJournalEventV2["payload"])=>{
+        if(!await currentProof())return false;
+        head=(await entry.journal.append(creationJournalEventSchema.parse({schema_version:2,task_session_id:id,event_id,sequence:head.event_count,timestamp:this.dependencies.clock.now().toISOString(),stage:"final",document_revision:marker.document_revision,payload}),head.revision)).head;
+        return true;
+      };
+      if(!notice&&!await append(noticeId,{type:"control.notice",text}))return;
+      if(!resumed&&!await append(resumeId,{type:"continuation.resume",continuation_id:cursor.continuation_id,reason:"original_continuity_analysis"}))return;
+      if(await currentProof())await this.continueCurrent(id,operation.id,signal);
+    };
+    const active=ownership?.currentSignal();
+    if(ownership&&!active)await ownership.withSessionControl(metadata.task_session_id,new AbortController().signal,resume);
+    else await resume(active??new AbortController().signal);
+  }
   async observeRunOutcome(taskId: TaskId, _outcome: "cancelled" | "completed" | "failed") {
     let cursor: TaskSessionId | undefined;
     do {
@@ -1648,6 +1700,7 @@ export class CreationTaskSessionService {
             const admission=await entry.admissions.get(op.id);
             if(admission?.task_id!==taskId)continue;
             const recovered=await entry.controller.recover(current.task_session_id,op.id,entry.recoveryAdmission());
+            if(admission.source.kind==="approved_plan"&&recovered.status==="succeeded")await this.resumeApprovedContinuityAnalysis(current,admission);
             if(admission.source.kind!=="stage"||!["succeeded","failed"].includes(recovered.status))continue;
             await this.finishNativeCompletion(current.task_session_id);
             const latest=await entry.sessions.get(current.task_session_id),cursor=(await entry.journal.readHead(current.task_session_id))?.continuation;

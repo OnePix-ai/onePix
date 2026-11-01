@@ -1,9 +1,9 @@
-import { requireVideoCreationDocument } from "@onepix/domain";
+import { assertCreationContinuityGraph,requireVideoCreationDocument } from "@onepix/domain";
 import {materializeProducedSource} from "./pipeline-produced-source.js";
 import {copyContinuityResource,verifyContinuityResource} from "./continuity-resource.js";
 import { lstat, realpath } from "node:fs/promises";
 import { extname, join } from "node:path";
-import { creationWorkSourceSelectorSchema, assertOriginalCreationSourceTarget, productionPhasePolicySchema, assetBasedInputSchema, canonicalCreationValue, pipelineRunCompositionIdentitySchema, pipelineSourceMaterializationSchema, pipelineSourceSelectionSchema, standardInputSchema } from "@onepix/application";
+import { assertContinuityAuthoring, creationWorkSourceSelectorSchema, assertOriginalCreationSourceTarget, productionPhasePolicySchema, assetBasedInputSchema, canonicalCreationValue, pipelineRunCompositionIdentitySchema, pipelineSourceMaterializationSchema, pipelineSourceSelectionSchema, standardInputSchema } from "@onepix/application";
 import { artifactRefSchema, historyJsonValueSchema, pipelineRequestSchema, relativeArtifactPathSchema } from "@onepix/domain";
 import { normalizedProbeSchema } from "@onepix/media";
 import { FfmpegMediaExecutor } from "@onepix/media/node";
@@ -28,6 +28,12 @@ export class DesktopPipelineSourceOwner {
       if (!original || original.parent.task_id !== taskId || !same(original.parent.request, request)) throw Error("pipeline_source_original_creation_mismatch");
     }
     const input = request.pipeline_id === "standard" ? standardInputSchema.parse(request.input) : assetBasedInputSchema.parse(request.input);
+    if(original){
+      assertContinuityAuthoring(original.parent.document,input.authoring);
+      const shots=input.authoring?.shots;
+      if(shots?.length)assertCreationContinuityGraph(original.parent.document,shots.map(shot=>shot.id));
+      else if("n_scenes" in input&&input.n_scenes>1&&!requireVideoCreationDocument(original.parent.document).continuity?.requirements)throw Error("creation_continuity_not_ready:declaration_required");
+    }
     for(const locked of original?requireVideoCreationDocument(original.parent.document).shots.filter(shot=>shot.locked.visual):[]){
       const chosen=input.authoring?.shots?.find(shot=>shot.id===locked.id);
       const selected=original!.parent.document.artifacts.find(artifact=>same({id:artifact.id,revision:artifact.revision},locked.selected_visual));

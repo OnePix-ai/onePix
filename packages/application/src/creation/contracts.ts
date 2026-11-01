@@ -150,6 +150,7 @@ export const creationStateSchema = z.object({
   ,quality_reports:z.array(creationQualityPublicationSchema).max(1024).optional(),
   production_phase:z.lazy(()=>creationProductionPhasePublicationSchema).optional(),
   pipeline_stage_review:creationPipelineStageReviewSchema.optional(),
+  pending_continuity_analysis:z.object({pipeline_operation_id:identifier,document_revision:revision,adoption_journal_revision:revision.nullable().optional()}).strict().optional(),
   production_repair_usage:productionRepairUsageSchema.optional(),
   production_revision_attempts:z.array(productionRevisionAttemptSchema).max(3).optional(),
   repair_attempts:z.array(creationRepairAttemptSchema).max(1024).optional(),
@@ -160,6 +161,8 @@ export const creationStateSchema = z.object({
     message
   });
   const changes=state.allowance_changes??[];
+  const pendingContinuity=state.pending_continuity_analysis;
+  if(pendingContinuity&&(state.document.work_kind!=="video"||pendingContinuity.document_revision!==state.document.revision||state.session.current_stage!=="final"||state.session.phase!=="working"||state.session.pending_review||!state.operations.some(operation=>operation.id===pendingContinuity.pipeline_operation_id&&operation.status==="succeeded"&&operation.outcome?.status==="succeeded")))issue("Pending continuity analysis must name the exact adopted final output and succeeded producer");
   if(new Set(state.model_calls?.map(call=>call.call_id)).size!==(state.model_calls?.length??0))issue("Duplicate model call reservation");
   if(new Set(state.tool_calls?.map(call=>call.call_id)).size!==(state.tool_calls?.length??0))issue("Duplicate tool call reservation");
   if(changes.length&&(!state.parent_allowance||canonicalCreationValue(changes.at(-1)!.after)!==canonicalCreationValue(state.parent_allowance)))issue("Allowance audit must end at the current ceiling");
@@ -254,6 +257,7 @@ export const beginDirectGenerationInputSchema = z.object({
   task_id: taskIdSchema,
   request_digest: z.string().regex(/^[a-f0-9]{64}$/u),
   document_revision: revision,
+  native_form: z.literal(true).optional(),
   style: z.object({
     bindings: creationCommonWorkSchema.shape.resource_bindings.refine(bindings =>
       bindings.every(binding => binding.ref.kind === "style" && binding.target_shot_id === undefined)),

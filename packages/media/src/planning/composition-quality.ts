@@ -50,5 +50,6 @@ export function assessCompositionQuality(input:{document:VideoCreationDocumentV2
  }
  add({...fact("audio_content_unavailable","audio-content","not-covered",evidence.audio?"Audio extent was verified by composition; spoken meaning and perceptual voice similarity were not assessed.":"The composition has no audio track. Optional narration and intentional silence are not failures."),coverage:{kind:"unavailable",reason:"No admitted transcription or perceptual audio assessment"},uncertainty:"unknown"});
  add({...fact("visual_content_unavailable","visual-content","not-covered","Decoded luminance does not establish semantic visual quality or identity consistency."),coverage:{kind:"unavailable",reason:"No admitted sampled vision assessment"},uncertainty:"unknown"});
+ for(const [index,requirement] of (document.continuity?.requirements??[]).entries())add({...fact(`continuity_scope_${index}_unavailable`,"continuity","not-covered",`Required ${requirement.kind} continuity has no admitted cross-shot visual assessment. ${requirement.invariants}`,requirement.shot_ids.map(id=>({kind:"shot",id}))),coverage:{kind:"unavailable",reason:"No admitted sampled continuity assessment for this requirement"},uncertainty:"unknown"});
  return findings;
 }

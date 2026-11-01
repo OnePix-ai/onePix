@@ -7,10 +7,10 @@ import {creationFixture} from "../../../../packages/application/test/creation-fi
 import {compositionDigest as hash} from "../../src/utility/media/creation-composition-authority.js";
 import {DesktopCreationQuality} from "../../src/utility/composition/creation-quality.js";
 const id=`task_session_${"a".repeat(26)}`,signal=new AbortController().signal;
-async function fixture(){
+async function fixture(withContinuity=false){
  let state:CreationStateV2|undefined;const documents=new Map<number,ReturnType<typeof creationFixture>>(),reports=new Map<string,CreationQualityReportV2>();
  const sessions:CreationSessionStore={get:async()=>structuredClone(state),getDocument:async(_,revision)=>structuredClone(documents.get(revision)),save:async(next,expected)=>{if((state?.revision??null)!==expected)return false;state=structuredClone(next);documents.set(next.document.revision,requireVideoCreationDocument(structuredClone(next.document)));return true;}};
- const document=creationFixture();await new CreationSessionService({store:sessions,clock:{now:()=>new Date("2026-10-02T00:00:00Z")}}).create({task_session_id:id,scope:"global",document,execution_policy:{schema_version:1,mode:"direct",submitted_input_revision:0},resource_catalog_revision:0});
+ const document=creationFixture();if(withContinuity)document.continuity={schema_version:1,visual_pins:[],voice_pins:[],requirements:[{id:"art",kind:"style",shot_ids:["shot_1","shot_2","shot_3"],invariants:"Watercolor cartoon",visual_inputs:[]}]};await new CreationSessionService({store:sessions,clock:{now:()=>new Date("2026-10-02T00:00:00Z")}}).create({task_session_id:id,scope:"global",document,execution_policy:{schema_version:1,mode:"direct",submitted_input_revision:0},resource_catalog_revision:0});
  const bytes=new TextEncoder().encode("exact controlled output"),byteHash=createHash("sha256").update(bytes).digest("hex");
  const artifact=artifactRefSchema.parse({schema_version:1,id:`art_${"v".repeat(26)}`,task_id:"task_quality",kind:"video",digest:byteHash}),receipt=resourceRefSchema.parse({schema_version:1,id:`res_${"r".repeat(26)}`,task_id:artifact.task_id,digest:"c".repeat(64)});
  const owner={id:"pipeline_original",phase:{kind:"final"},run:{task_id:artifact.task_id,origin:{kind:"creation",operation_id:"original_operation",task_session_id:id}},snapshots:{creation:{admission_digest:"d".repeat(64),operation_id:"original_operation",task_session_id:id}},document};
@@ -77,6 +77,22 @@ it("refuses analysis from another output or work revision and never republishes 
  const h=await fixture(),a=await sampled(h);a.evidence.source.source.artifact.digest="e".repeat(64);
  await expect(h.quality.publishAnalysis(id,a.admission.operation_id,signal)).rejects.toThrow();
  const old=await fixture(),b=await sampled(old);old.revise();await expect(old.quality.publishAnalysis(id,b.admission.operation_id,signal)).rejects.toThrow(/current/);
+});
+
+it("keeps required continuity explicitly unassessed until scoped sampled observations exist",async()=>{
+ const h=await fixture(true);await h.quality.publish(id,h.owner.id,signal);
+ const report=(await h.quality.current(id,signal))!.report;
+ expect(report.findings.find(row=>row.category==="continuity")).toMatchObject({status:"not-covered",targets:[{kind:"shot",id:"shot_1"},{kind:"shot",id:"shot_2"},{kind:"shot",id:"shot_3"}],coverage:{kind:"unavailable"}});
+});
+
+it("projects cross-shot concerns and uncovered shots without a deterministic or human verdict",async()=>{
+ const h=await fixture(true),a=await sampled(h);
+ Object.assign(a.evidence.video,{continuity:{policy_version:"sampled-continuity-v1",requirements:[{id:"art",kind:"style",shot_ids:["shot_1","shot_2","shot_3"],invariants:"Watercolor cartoon",sample_indices:[0],uncovered_shot_ids:["shot_2","shot_3"]}],observations:[{requirement_id:"art",dimension:"style",status:"concern",sample_indices:[0],explanation:"The sampled frame is live action despite the cartoon requirement."}]}});
+ const report=await h.quality.publishAnalysis(id,a.admission.operation_id,signal),findings=report.findings.filter(row=>row.category==="continuity");
+ expect(findings).toHaveLength(2);expect(findings).toEqual(expect.arrayContaining([expect.objectContaining({source:"model-judgment",status:"concern",targets:[{kind:"shot",id:"shot_1"},{kind:"shot",id:"shot_2"},{kind:"shot",id:"shot_3"}],coverage:expect.objectContaining({kind:"sampled",examined_frames:1,unobserved:true}),uncertainty:"limited"}),expect.objectContaining({status:"not-covered",targets:[{kind:"shot",id:"shot_2"},{kind:"shot",id:"shot_3"}],coverage:{kind:"unavailable",reason:expect.any(String)}})]));
+ expect((await h.quality.current(id,signal))?.report.id).toBe(report.id);
+ const continuity=(a.evidence.video as unknown as {continuity:{requirements:Array<{shot_ids:string[]}>}}).continuity;continuity.requirements[0]!.shot_ids=["shot_1","invented"];
+ await expect(h.quality.current(id,signal)).rejects.toThrow(/continuity/);
 });
 
 it("publishes the current short-drama completion through the common quality owner",async()=>{

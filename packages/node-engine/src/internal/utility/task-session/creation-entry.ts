@@ -1,4 +1,5 @@
 import {currentCreationIntent} from "./creation-intent.js";
+import {requiresCreationContinuityAnalysis} from "./creation-continuity-analysis-readiness.js";
 import {safeVideoProviderRejection} from "../provider/dashscope-video-failure.js";
 import { requireVideoCreationDocument } from "@onepix/domain";
 import type {NativeExecutionOwnership} from "../../../execution-ownership.js";
@@ -143,6 +144,22 @@ export class DesktopCreationEntry {
         await check();return check;
       }},
       adoption: {
+        requiresContinuityAnalysis:async(admission,document)=>{
+          if(!this.controller.dependencies.runners||!d.analysis||!d.quality?.analysisSource||!d.quality.publishAnalysis)return false;
+          if((await d.metadata.get(admission.task_session_id))?.kind!=="agent")return false;
+          const cursor=(await this.journal.readHead(admission.task_session_id))?.continuation;
+          if(!cursor||cursor.active_request||cursor.active_compaction||cursor.unknown_compaction||cursor.phase_feedback||cursor.conversation||cursor.model_call_limit!==null&&cursor.model_call_limit-cursor.model_calls<3||cursor.tool_call_limit!==null&&cursor.tool_call_limit-cursor.tool_calls<1)return false;
+          if(cursor.execution_time&&cursor.execution_time.policy.max_active_ms!==null&&cursor.execution_time.charged_ms>=cursor.execution_time.policy.max_active_ms)return false;
+          if(admission.source.kind==="stage"?(cursor.status!=="active"||cursor.continuation_id!==admission.source.continuation_id):(cursor.status!=="yielded"||cursor.active_action||cursor.active_decision))return false;
+          const state=await this.sessions.get(admission.task_session_id);
+          if(!state||!requiresCreationContinuityAnalysis(admission,document,state))return false;
+          try{
+            const output=await this.completedVideo(admission);
+            if(!output||output.ref.task_id!==admission.task_id||!document.artifacts.some(item=>typeof item.content!=="string"&&originalDigest(item.content)===originalDigest(output.ref)))return false;
+            const record=(await d.artifacts.list(admission.task_id)).find(item=>item.task_id===output.ref.task_id&&item.kind===output.ref.kind&&item.sha256===output.ref.digest);
+            return record!==undefined&&record.size<=admission.analysis_scope!.limits.max_source_bytes;
+          }catch{return false;}
+        },
         published:async admission=>{await d.quality?.completed(admission,d.resources?.signal??new AbortController().signal);},
         isFinalOutput: async admission => (await this.completedComposition(admission))?.variant.purpose === "export",
         verifyPhase: async (admission, operation, state) => {
@@ -809,7 +826,7 @@ export class DesktopCreationEntry {
         ? standardInputSchema.safeParse(admission.request.input) : undefined;
       const automaticManual = input?.success && admission.source.kind === "direct" &&
         !admission.batch_parent && !admission.batch_budget_owner && state?.session.execution_policy.mode === "direct" &&
-        !requireVideoCreationDocument(admission.document).shots.length && !requireVideoCreationDocument(admission.document).timeline.clips.length && !admission.document.artifacts.length && !requireVideoCreationDocument(admission.document).audio_tracks.length && !requireVideoCreationDocument(admission.document).continuity &&
+        !requireVideoCreationDocument(admission.document).shots.length && !requireVideoCreationDocument(admission.document).timeline.clips.length && !admission.document.artifacts.length && !requireVideoCreationDocument(admission.document).audio_tracks.length && !requireVideoCreationDocument(admission.document).continuity?.requirements?.length && !requireVideoCreationDocument(admission.document).continuity?.visual_pins.length && !requireVideoCreationDocument(admission.document).continuity?.voice_pins.length &&
         input.data.authoring?.narration === true && input.data.authoring.visual_kind === "video" && !input.data.authoring.output && !input.data.authoring.shots?.length && !input.data.authoring.effect_tracks?.length && input.data.bgm.mode === "none" &&
         input.data.speech?.mode === "direct" && !("mode" in input.data.visual) && !input.data.visual.workflow_id &&
         (await this.dependencies.metadata.get(admission.task_session_id))?.kind === "manual";
@@ -916,6 +933,9 @@ export class DesktopCreationEntry {
     });
     const metadata = await this.dependencies.metadata.get(task_session_id);
     if (!metadata) throw Error("creation_session_binding_missing");
+    // The native form has no typed shared-character contract; this declaration
+    // preserves its existing scenes/style without claiming cast consistency.
+    if(!existing&&metadata.kind==="manual"&&["standard","asset-based"].includes(request.pipeline_id))document=creationDocumentSchema.parse({...document,continuity:{schema_version:1,requirements:[],visual_pins:[],voice_pins:[]}});
     const observed=await this.observeOriginal(metadata,request,existing?.document);
     const resolved = observed?undefined:await this.dependencies.resources?.resolve(metadata, { purpose:"selection",stage: existing?.session.current_stage ?? "brief", ...(existing ? { original: existing.session } : {}) });
     const resources = resolved?.pages ?? [];
@@ -941,6 +961,7 @@ export class DesktopCreationEntry {
         task_id: taskId,
         request_digest: hash(request),
         document_revision: prior ? prior.document_revision - 1 : existing.document.revision,
+        native_form: true,
         ...(styleDocument ? { style: {
           bindings: styleDocument.resource_bindings.filter(binding => binding.ref.kind === "style" && binding.target_shot_id === undefined),
           ...(styleDocument.style_selection ? { selection: styleDocument.style_selection } : {}),

@@ -11,6 +11,7 @@ import type {
 } from "@onepix/application";
 import {
   artifactRefSchema,
+  creationContinuityInvariantGuidance,
   type ArtifactRef,
   type ResourceRef,
   type StoryboardFrame,
@@ -364,7 +365,9 @@ async function visualForFrame(
   }
   const shot=standardAuthoringPlan(context).shots[frame.index]!;
   const stylePlan = context.resolved_style_plan;
-  const mediaPrompt = compileStylePrompt(frame.image_prompt, stylePlan, shot.id);
+  // Apply shared invariants after model prompt rewriting, to every real provider route.
+  const invariants=context.production_plan?creationContinuityInvariantGuidance(context.production_plan.document,shot.id):"";
+  const mediaPrompt = [compileStylePrompt(frame.image_prompt, stylePlan, shot.id),invariants].filter(Boolean).join("\n\n");
   const finish = async <T extends StandardPublishedArtifact>(published: T, request_kind: "image" | "video" | "workflow", request: unknown): Promise<T> => {
     if (!stylePlan?.shots.find(row => row.shot_id === shot.id)?.guidance) return published;
     if (!services.composition?.recordStyleExecution) throw Error("Style generation execution evidence owner is missing");
