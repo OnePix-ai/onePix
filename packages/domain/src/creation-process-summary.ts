@@ -1,0 +1,13 @@
+import {z} from "zod";
+const count=z.number().int().safe().nonnegative();
+/** Presentation-only allowlist. Raw inputs, messages, paths and output bodies have no slot here. */
+export const creationProcessSummarySchema=z.object({
+ operation:z.enum(["command","revise_document","submit_review","model","continuation"]),
+ tool:z.string().regex(/^[a-z][a-z0-9_.-]{0,95}$/iu).optional(),
+ facts:z.array(z.union([
+  z.object({kind:z.enum(["items","bytes","revision","resources","input_tokens","elapsed_ms","model_limit","tool_limit"]),value:count}).strict(),
+  z.object({kind:z.literal("outcome"),value:z.enum(["saved","not_saved","applied","pending","superseded","updated"])}).strict(),
+  z.object({kind:z.literal("error"),value:z.enum(["scope_denied","protected_resource","revision_conflict","dependency_conflict","not_found","operation_conflict","recovery_required","validation_failed","AUTHENTICATION_FAILED","RATE_LIMITED","QUOTA_EXCEEDED","CONFIG_INVALID","OUTPUT_INVALID"])}).strict(),
+ ])).max(3),
+}).strict();
+export type CreationProcessSummary=z.infer<typeof creationProcessSummarySchema>;
