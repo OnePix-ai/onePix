@@ -934,6 +934,25 @@ it("corrects missing plan-review readiness through the existing budgeted output 
 });
 
 const invalidCreationOutput = () => ({ schema_version: 2, type: "reply", assistant_message: "Rejected", rolling_summary: "", approval: true });
+it.each(["ordinary","restart","parent-budget"] as const)("allows another bounded output repair after a committed document revision while preserving cumulative budgets (%s)",async boundary=>{
+ const document=creationFixture();document.revision=1;document.shots[0]!.caption="Verified first revision";
+ const s=await outputRecovery([invalidCreationOutput(),{schema_version:2,type:"revise_document",assistant_message:"Commit the valid revision",document},invalidCreationOutput(),reply()],boundary==="parent-budget"?{parentCalls:3}:{});
+ if(boundary==="restart"){
+  const append=s.journal.append.bind(s.journal);let interrupted=false;
+  s.journal.append=async(...args)=>{const result=await append(...args);if(!interrupted&&args[0].payload.type==="application.receipt"){interrupted=true;throw Error("Interrupted after committed work");}return result;};
+  expect((await s.run()).status).toBe("blocked");expect(s.requests).toHaveLength(2);
+  s.dependencies.journal=new FileCreationJournalStore(s.root);
+ }
+ const result=await s.run();
+ expect(result).toMatchObject(boundary==="parent-budget"?{status:"blocked",reason:"model_budget"}:{status:"yielded",reason:"reply"});
+ expect((await s.sessions.get(id))!.document).toEqual(document);
+ expect((await s.sessions.get(id))!.model_calls).toHaveLength(boundary==="parent-budget"?3:4);
+ expect(s.requests).toHaveLength(boundary==="parent-budget"?3:4);expect(s.counts()).toEqual({reads:0,submits:0});
+ expect(s.turns[2]).not.toHaveProperty("output_feedback");
+ const events=(await s.journal.page(id,{limit:100})).items,retries=events.filter(e=>e.payload.type==="model.retry");
+ expect(retries).toHaveLength(2);expect(events.filter(e=>e.payload.type==="application.receipt")).toHaveLength(1);
+ if(boundary!=="parent-budget")expect(s.turns[3]!.output_feedback).toMatchObject({failed_request_event_id:events.filter(e=>e.payload.type==="model.request")[2]!.event_id});
+});
 it("bounds received creation output correction across restart and new continuations, resetting only for a genuine user message", async () => {
   const s = await outputRecovery([invalidCreationOutput(), invalidCreationOutput(), invalidCreationOutput(), invalidCreationOutput(), reply()]);
   expect(await s.run()).toMatchObject({ status: "blocked", reason: "model_request_failed" });
