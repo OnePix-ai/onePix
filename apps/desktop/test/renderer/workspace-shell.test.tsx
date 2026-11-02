@@ -344,14 +344,31 @@ describe("WorkspaceShell", () => {
     expect(appCss).toMatch(/\.workspace-drawer-panel\s*\{[^}]*overflow:\s*auto/s);
     expect(appCss).toMatch(/\.workspace-drawer-panel--left\s*\{[^}]*overflow:\s*hidden/s);
     expect(appCss).toMatch(/\.workspace-drawer-panel--left \.workspace-drawer-content\s*\{[^}]*height:\s*100%/s);
-    expect(appCss).toMatch(
-      /\.workspace-drawer-panel--right:has\(\.workspace-task-context\)\s*\{[^}]*overflow:\s*hidden/s,
-    );
-    expect(appCss).toMatch(
-      /\.workspace-drawer-panel--right \.workspace-drawer-content:has\(\.workspace-task-context\)\s*\{[^}]*height:\s*100%[^}]*overflow:\s*hidden/s,
-    );
     expect(appCss).toMatch(/\.workspace-resize-handle--sidebar\s*\{[^}]*var\(--workspace-sidebar-width\)/s);
     expect(appCss).toMatch(/\.workspace-resize-handle--context\s*\{[^}]*var\(--workspace-context-width\)/s);
+  });
+
+  test.each(["workspace-task-context", "workspace-file-panel"])("bounds the right drawer scroll container for %s", (contextClass) => {
+    const style = document.createElement("style");
+    style.textContent = appCss;
+    document.head.append(style);
+    const drawer = document.createElement("div");
+    drawer.className = "workspace-drawer-panel workspace-drawer-panel--right";
+    const content = document.createElement("div");
+    content.className = "workspace-drawer-content";
+    const context = document.createElement("section");
+    context.className = contextClass;
+    content.append(context);
+    drawer.append(content);
+    document.body.append(drawer);
+    try {
+      expect(getComputedStyle(drawer).overflow).toBe("hidden");
+      expect(getComputedStyle(content).height).toBe("100%");
+      expect(getComputedStyle(content).overflow).toBe("hidden");
+    } finally {
+      drawer.remove();
+      style.remove();
+    }
   });
 
   test("publishes live pointer changes but commits only the final resize value", () => {

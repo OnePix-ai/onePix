@@ -427,6 +427,13 @@ button:disabled {
   padding: 12px;
 }
 
+.workspace-file-panel:not(.library-context-panel) {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  overflow: hidden;
+}
+
 .context-panel-heading,
 .context-panel-actions,
 .project-file-preview-heading {
@@ -436,6 +443,7 @@ button:disabled {
 
 .context-panel-heading {
   border-bottom: 1px solid var(--color-border);
+  flex: 0 0 auto;
   justify-content: space-between;
   min-height: 36px;
   padding-bottom: 8px;
@@ -455,11 +463,9 @@ button:disabled {
 }
 
 .project-file-tree {
-  border-bottom: 1px solid var(--color-border);
-  max-height: min(46dvh, 440px);
-  min-height: 72px;
+  flex: 1 1 0;
+  min-height: 0;
   overflow: auto;
-  padding-bottom: 8px;
 }
 
 .project-file-branch {
@@ -476,6 +482,11 @@ button:disabled {
 }
 
 .project-file-root-children { padding-left: 16px; min-width: 0; }
+
+.agent-file-references { display: flex; flex-wrap: wrap; gap: 6px; min-width: 0; }
+.agent-file-reference { display: inline-flex; align-items: center; gap: 4px; max-width: 100%; border: 1px solid var(--color-border); border-radius: 6px; padding: 2px 6px; font-size: 12px; }
+.agent-file-reference > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.agent-file-reference > svg, .agent-file-reference > button { flex: 0 0 auto; }
 
 .project-file-row {
   align-items: center;
@@ -1865,11 +1876,13 @@ button:disabled {
   width: min(90vw, 360px);
 }
 
-.workspace-drawer-panel--right:has(.workspace-task-context) {
+.workspace-drawer-panel--right:has(.workspace-task-context),
+.workspace-drawer-panel--right:has(.workspace-file-panel:not(.library-context-panel)) {
   overflow: hidden;
 }
 
-.workspace-drawer-panel--right .workspace-drawer-content:has(.workspace-task-context) {
+.workspace-drawer-panel--right .workspace-drawer-content:has(.workspace-task-context),
+.workspace-drawer-panel--right .workspace-drawer-content:has(> .workspace-file-panel:not(.library-context-panel)) {
   height: 100%;
   overflow: hidden;
 }

@@ -1,4 +1,4 @@
-import { BookOpen, Brain, ChevronDown, ChevronUp, MoreHorizontal, Palette, Settings, Sparkles } from "lucide-react";
+import { BookOpen, Brain, ChevronDown, ChevronUp, MoreHorizontal, Palette, Puzzle, Settings } from "lucide-react";
 import { useEffect, useId, useRef, useState } from "react";
 
 import { useI18n } from "../../localization/LocaleProvider.js";
@@ -125,7 +125,7 @@ function configurationEntries(
       section: "knowledge",
     },
     {
-      icon: <Sparkles aria-hidden="true" size={16} />,
+      icon: <Puzzle aria-hidden="true" size={16} />,
       label: t("workspace.configuration.skills"),
       section: "skills",
     },

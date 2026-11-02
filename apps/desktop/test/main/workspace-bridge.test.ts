@@ -3,6 +3,14 @@ import { expect, it } from "vitest";
 import { WorkspaceBridgeHost } from "../../src/main/workspace-bridge-host.js";
 import { WorkspaceBridgeClient } from "../../src/utility/agent/workspace-client.js";
 class Port extends EventEmitter { peer?: Port; closed = false; start() {} close() { this.closed = true; this.emit("close"); } postMessage(data: unknown) { queueMicrotask(() => this.peer?.emit("message", { data })); } }
+it("materializes selected creation file content through the owned native bridge",async()=>{
+ const first=new Port(),second=new Port();first.peer=second;second.peer=first;
+ const reference={schema_version:1 as const,id:`agent_file_${"a".repeat(32)}`,digest:"a".repeat(64),display_name:"剧本.md",kind:"text" as const,scope:{kind:"global" as const}};
+ const fileReference=async(request:{session_id:string;reference:typeof reference})=>({schema_version:1,reference:request.reference,text:{content:"三个镜头必须使用同一件冬装"}});
+ const host=new WorkspaceBridgeHost({execute:async()=>{throw Error("no mutation");},lookup:async()=>({}),describe:async()=>({}),skillGrant:async()=>({}),fileReference},"generation_files");
+ host.attach(first);const client=new WorkspaceBridgeClient();client.attach("generation_files",second);
+ try{expect(await client.fileReference({session_id:"task_session_01k00000000000000000000000",reference},new AbortController().signal)).toMatchObject({reference,text:{content:"三个镜头必须使用同一件冬装"}});}finally{client.dispose();}
+});
 it("binds dedicated host requests to a generation and closes stale-generation work", async () => {
   const first = new Port(), second = new Port(); first.peer = second; second.peer = first;
   let effects = 0;

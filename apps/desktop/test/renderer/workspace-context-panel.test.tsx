@@ -139,6 +139,30 @@ function renderPanel(options: {
 
 afterEach(() => cleanup());
 
+it("captures an exact media source for the current durable Agent receiver",async()=>{
+  const reference={schema_version:1 as const,id:`agent_file_${"a".repeat(32)}`,digest:DIGEST,display_name:"参考.mp4",kind:"video" as const,scope:{kind:"project" as const,project_id:PROJECT_ID}};
+  const captureFileForCreation=vi.fn(async()=>reference),receive=vi.fn();
+  const api={...apiHarness().project,captureFileForCreation};
+  renderPanel({api,selected:node("v","参考.mp4","video/mp4"),target:{kind:"creation",scope:reference.scope,taskSessionId:"task_session_current",receive}});
+  const button=screen.getByRole("button",{name:"引用到当前任务"});
+  expect(button).toHaveProperty("disabled",false);
+  await userEvent.click(button);
+  await waitFor(()=>expect(receive).toHaveBeenCalledWith(reference));
+  expect(captureFileForCreation).toHaveBeenCalledWith(SCOPE,node("v","参考.mp4","video/mp4").node_id,"task_session_current");
+});
+
+it("discards a late native file capture when its durable task receiver changes",async()=>{
+  const reference={schema_version:1 as const,id:`agent_file_${"a".repeat(32)}`,digest:DIGEST,display_name:"剧本.md",kind:"text" as const,scope:{kind:"project" as const,project_id:PROJECT_ID}};
+  const pending=deferred<typeof reference>(),captureFileForCreation=vi.fn(()=>pending.promise),oldReceive=vi.fn(),nextReceive=vi.fn();
+  const api={...apiHarness().project,captureFileForCreation},selected=node("t","剧本.md");
+  const panel=(taskSessionId:string,receive:typeof oldReceive)=>localized(<WorkspaceContextPanel api={api} available initialSelection={selected} onCollapse={()=>undefined} scope={SCOPE} referenceTarget={{kind:"creation",scope:reference.scope,taskSessionId,receive}}/>);
+  const rendered=render(panel("task_session_first",oldReceive));
+  await userEvent.click(screen.getByRole("button",{name:"引用到当前任务"}));
+  rendered.rerender(panel("task_session_second",nextReceive));
+  await act(async()=>pending.resolve(reference));
+  expect(oldReceive).not.toHaveBeenCalled();expect(nextReceive).not.toHaveBeenCalled();
+});
+
 it("edits row permissions independently and resets inherited child overrides before lazy expansion", async () => {
   const folder = { ...node("d", "素材"), kind: "directory" as const, expandable: true, relative_path: "素材" };
   const child = node("f", "说明.txt");

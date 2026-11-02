@@ -26,6 +26,7 @@ import type { DefaultTaskCoordinator } from "@onepix/application";
 const originalDigest = (value: unknown) => createHash("sha256").update(canonicalCreationValue(value)).digest("hex");
 const hash = (value: unknown) => createHash("sha256").update(canonicalJson(value)).digest("hex");
 export interface DesktopCreationEntryDependencies {
+  fileReferences?:{materialize(sessionId:string,reference:import("@onepix/domain").TaskAgentFileReference,signal:AbortSignal):Promise<import("@onepix/agent-contracts").CreationFileContext>};
   ownership?:Pick<NativeExecutionOwnership,"withTask"|"withSession"|"withTaskControl"|"withSessionControl"|"untilAccepted"|"retain"|"admission">;
   root: string;
   cancelledResearchLookup?:import("./cancelled-research-recovery.js").CancelledResearchLookup;

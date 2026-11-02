@@ -115,6 +115,7 @@ describe("desktop IPC contract exports", () => {
       | "previewFile"
       | "referenceFile"
       | "referenceFileForAgent"
+      | "captureFileForCreation"
       | "relocate"
       | "remove"
       | "rename"

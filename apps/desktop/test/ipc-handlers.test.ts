@@ -701,6 +701,12 @@ const PROVIDER_RENDERER_PROFILE = {
   ...SAFE_PROVIDER_RENDERER_FIELDS,
   models: SAFE_PROVIDER_RENDERER_FIELDS.models.map((model) => ({
     ...model, planning_capability: "unknown" as const,
+    planning_verification_key:expect.stringMatching(/^[a-f0-9]{64}$/u),
+    planning_configurations:{
+      auto:{state:"unknown",execution_fingerprint:expect.stringMatching(/^[a-f0-9]{64}$/u)},
+      fast:{state:"unknown",execution_fingerprint:expect.stringMatching(/^[a-f0-9]{64}$/u)},
+      deep:{state:"unknown",execution_fingerprint:expect.stringMatching(/^[a-f0-9]{64}$/u)},
+    },
   })),
   connection_mode: "local-validation" as const,
   credential_configured: true,
@@ -1902,6 +1908,18 @@ describe("resolveHistoryVideoSaveSelection", () => {
 });
 
 describe("registerIpcHandlers", () => {
+  it("routes explicit creation file capture through native custody without a prepared media task",async()=>{
+    const harness=createHarness({ready:true});
+    const reference={schema_version:1 as const,id:`agent_file_${"a".repeat(32)}`,digest:"a".repeat(64),display_name:"剧本.md",kind:"text" as const,scope:{kind:"global" as const}};
+    const capture=vi.fn(async()=>reference);harness.dependencies.creationFiles={capture};
+    registerIpcHandlers(harness.dependencies);
+    const request={scope:{kind:"global"},node_id:PROJECT_NODE_ID};
+    expect(await handlerFor(harness,ipcChannels.projectFileCreationReference)(harness.event,request)).toEqual({ok:true,value:reference});
+    expect(capture).toHaveBeenCalledWith(request,expect.any(AbortSignal));
+    expect(await handlerFor(harness,ipcChannels.projectFileCreationReference)(harness.event,{...request,path:"/private/secret"})).toMatchObject({ok:false});
+    expect(capture).toHaveBeenCalledOnce();
+    expect(harness.effects.projectCalls).toEqual([]);
+  });
   it("routes only the fixed repository-open command from a trusted sender", async () => {
     const harness = createHarness({ ready: true });
     registerIpcHandlers(harness.dependencies);

@@ -75,6 +75,7 @@ function renderRoute(
   onChanged = vi.fn(),
   initialDetail: TaskSessionDetailViewV1 = detail(),
   resourceApi:OnePixApi["taskResources"]=taskResourceApi(),
+  onFileReferenceTargetChange?: (target:import("../../src/renderer/src/features/tasks/task-file-reference.js").TaskFileReferenceTarget|undefined)=>void,
 ) {
   let current = initialDetail;
   const send = vi.fn<OnePixApi["taskSession"]["send"]>(async () => {
@@ -86,6 +87,7 @@ function renderRoute(
   const reject = vi.fn(async () => { current={...current,phase:"conversing",revision:current.revision+1};return current; });
   const cancel = vi.fn<OnePixApi["taskSession"]["cancel"]>(async () => ({ ...current, last_outcome: "cancelled" as const }));
   const api = {
+    ...(onFileReferenceTargetChange?{project:{captureFileForCreation:vi.fn()}}:{}),
     agent: availableAgentApi(),
 
       taskResources:resourceApi,
@@ -113,6 +115,7 @@ function renderRoute(
         onChanged={onChanged}
         taskSessionId={initialDetail.task_session_id}
         utilityReady
+        onFileReferenceTargetChange={onFileReferenceTargetChange}
       />
     </LocaleProvider>,
   );
@@ -125,6 +128,25 @@ afterEach(() => {
 });
 
 describe("TaskSessionRoute", () => {
+  it("persists an existing Agent file reference and preserves it while changing resource selections", async () => {
+    const reference={schema_version:1 as const,id:`agent_file_${"a".repeat(32)}`,digest:"a".repeat(64),display_name:"剧本.md",kind:"text" as const,scope:{kind:"global" as const}};
+    let target:import("../../src/renderer/src/features/tasks/task-file-reference.js").TaskFileReferenceTarget|undefined;
+    const skill=resourceDescriptor();
+    const h=renderRoute(vi.fn(),detail(),taskResourceApi([skill]),next=>{target=next;});
+    await waitFor(()=>expect(target?.kind).toBe("creation"));
+    if(target?.kind!=="creation")throw Error("Missing live reference receiver");
+    const receiver=target;
+    await import("@testing-library/react").then(({act})=>act(async()=>{await receiver.receive(reference);}));
+    expect(await screen.findByText("剧本.md")).toBeDefined();
+    expect(h.api.taskSession.update).toHaveBeenCalledWith(expect.objectContaining({task_session_id:ID,agent_composition:expect.objectContaining({file_references:[reference]})}));
+    await userEvent.click(screen.getByRole("button",{name:"添加技能"}));
+    await userEvent.click(await screen.findByRole("checkbox",{name:/Brand tone/}));
+    await userEvent.keyboard("{Escape}");
+    await waitFor(()=>expect(h.api.taskSession.update).toHaveBeenLastCalledWith(expect.objectContaining({agent_composition:expect.objectContaining({file_references:[reference],source_selections:{knowledge:[],skills:[skill.ref]}})})));
+    await userEvent.click(screen.getByRole("button",{name:"移除引用 剧本.md"}));
+    await waitFor(()=>expect(screen.queryByText("剧本.md")).toBeNull());
+    expect(h.api.taskSession.update).toHaveBeenLastCalledWith(expect.objectContaining({agent_composition:expect.objectContaining({file_references:[]})}));
+  });
   it("uses Shift+Enter to send a conversation reply by default", async () => {
     const { send } = renderRoute();
     const input = await screen.findByRole("textbox", { name: "对话消息" });

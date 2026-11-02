@@ -458,6 +458,7 @@ function Workbench(): React.JSX.Element {
     : workspace.destination.kind === "task-session"
     ? (
       <TaskSessionRoute
+        onFileReferenceTargetChange={setFileReferenceTarget}
         onOpenResource={reference=>{setResourceEntry(reference);navigate({kind:"configuration",section:reference.kind==="asset"||reference.ref.kind==="style"?"styles":reference.ref.kind==="skill"?"skills":reference.ref.kind});}}
         onOpenTaskSession={taskSessionId=>navigate({kind:"task-session",task_session_id:taskSessionId})}
         api={api}
@@ -540,14 +541,15 @@ function Workbench(): React.JSX.Element {
       ? { type: "context.collapse" }
       : { type: "drawer.close" },
   );
+  const activeFileReferenceTarget=workspace.destination.kind==="new-task"?fileReferenceTarget
+    : workspace.destination.kind==="task-session"&&editingManualSession?.task_session_id===workspace.destination.task_session_id?fileReferenceTarget
+    : workspace.destination.kind==="task-session"&&fileReferenceTarget?.kind==="creation"&&fileReferenceTarget.taskSessionId===workspace.destination.task_session_id?fileReferenceTarget:undefined;
   const fileContext = (
     <WorkspaceContextPanel
       api={api.project}
       available={fileAvailable}
       onCollapse={closeContext}
-      {...(workspace.destination.kind === "new-task" && fileReferenceTarget !== undefined
-        ? { referenceTarget: fileReferenceTarget }
-        : {})}
+      referenceTarget={activeFileReferenceTarget}
       scope={fileScope}
       rootLabel={fileRootLabel}
       {...(workspace.destination.kind==="new-task"&&!editingManualSession?{draftPermissions:{rules:draftFileRules,disabled:workflowActive||workspace.newTask.locked,onChange:rules=>dispatchWorkspace({type:"new-task.file-permissions-changed",scope:fileScopeKey,rules})}}:{})}
@@ -595,6 +597,7 @@ function Workbench(): React.JSX.Element {
         api={api}
         available={fileAvailable}
         detail={activeTaskSessionDetail}
+        referenceTarget={activeFileReferenceTarget}
         onCollapse={closeContext}
         scope={fileScope}
         rootLabel={fileRootLabel}

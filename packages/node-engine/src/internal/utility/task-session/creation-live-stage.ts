@@ -1,3 +1,4 @@
+import {resolveCreationFileArtifact} from "./creation-file-references.js";
 import {TaskResourceStore} from "@onepix/persistence";
 import {resolveCreationAdoptedImage} from "../assets/adopted-image-sources.js";
 import {inheritFailedContinueMotion} from "./creation-failed-continue-motion.js";
@@ -258,6 +259,8 @@ export class DesktopCreationLiveStage {
    // Production origins resolve before workspace adoption; an existing file never invents workspace authority.
    const generated=await this.entry.dependencies.analysis?.source?.(state.session.task_session_id,artifact,signal);
    if(generated){if(generated.proof.record.size>scope.limits.max_source_bytes||generated.proof.work.digest!==digest(state.document))throw Error("creation_analysis_source_denied");return generated;}
+   const file=await resolveCreationFileArtifact({root:this.entry.dependencies.root,tasksRoot:this.entry.dependencies.sourceTasksRoot,sessions:this.entry.sessions.store,artifacts:this.entry.dependencies.artifacts},state.session.task_session_id,artifact,signal);
+   if(file){if(file.byte_count>scope.limits.max_source_bytes)throw Error("creation_analysis_source_denied");return {kind:"file-reference" as const,origin:{id:file.id,receipt_digest:digest(file)},artifact:file.artifact!};}
    const receipt=await resolveCreationWorkspaceArtifact({root:this.entry.dependencies.root,tasksRoot:this.entry.dependencies.sourceTasksRoot,sessions:this.entry.sessions.store,artifacts:this.entry.dependencies.artifacts},state.session.task_session_id,artifact);
    if(receipt){if(receipt.source.byte_count>scope.limits.max_source_bytes)throw Error("creation_analysis_source_denied");return{kind:"workspace-adoption" as const,origin:{id:receipt.id,receipt_digest:digest(receipt)},artifact:receipt.artifact};}
    if(command.mode!=="video")throw Error("creation_analysis_media_mode_unavailable");
@@ -301,6 +304,8 @@ export class DesktopCreationLiveStage {
   if(!selectedArtifacts.length)throw Error("creation_composition_sources_missing");
   for(const selected of selectedArtifacts){
     if(typeof selected.content==="string")throw Error("creation_composition_media_required");
+    const file=await resolveCreationFileArtifact({root:this.entry.dependencies.root,tasksRoot:this.entry.dependencies.sourceTasksRoot,sessions:this.entry.sessions.store,artifacts:this.entry.dependencies.artifacts},state.session.task_session_id,selected.content);
+    if(file){origins.push({artifact:{id:selected.id,revision:selected.revision},file_reference:{id:file.id,receipt_digest:digest(file)}});continue;}
     const adopted=await resolveCreationWorkspaceArtifact({root:this.entry.dependencies.root,tasksRoot:this.entry.dependencies.sourceTasksRoot,sessions:this.entry.sessions.store,artifacts:this.entry.dependencies.artifacts},state.session.task_session_id,selected.content);
     if(adopted){origins.push({artifact:{id:selected.id,revision:selected.revision},workspace_adoption:{id:adopted.id,receipt_digest:digest(adopted)}});continue;}
     const imported=await resolveCreationResearchArtifact({root:this.entry.dependencies.root,sessions:this.entry.sessions.store,artifacts:this.entry.dependencies.artifacts},state.session.task_session_id,selected.content);

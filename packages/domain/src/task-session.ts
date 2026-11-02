@@ -1,4 +1,5 @@
 import { z } from "zod";
+import {taskAgentFileReferenceSchema} from "./task-file-reference.js";
 import {creationProcessSummarySchema} from "./creation-process-summary.js";
 import { resourceActivityPayloadSchema } from "./resource-activity.js";
 import { creationStageSchema } from "./creation-policy.js";
@@ -141,6 +142,7 @@ export const taskSourceSelectionsSchema = z.object({
 export const currentTaskAgentCompositionSchema = z.object({
   schema_version: z.literal(3),
   source_selections: taskSourceSelectionsSchema,
+  file_references: z.array(taskAgentFileReferenceSchema).max(16).refine(refs=>new Set(refs.map(ref=>ref.id)).size===refs.length,"Duplicate file references").optional(),
   model_overrides: taskAgentModelOverridesSchema.optional(),
 }).strict();
 /** Old selections are decoded only for preservation and explicit reselection. */

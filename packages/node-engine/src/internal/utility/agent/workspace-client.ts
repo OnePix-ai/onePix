@@ -19,6 +19,7 @@ export class WorkspaceBridgeClient {
   assetDirectoryAdmission(request:{session_id:string;read_version?:import("@onepix/domain").AssetVersionRefV1|undefined},signal:AbortSignal):Promise<unknown>{return this.#request({kind:"asset-directory-admission",...request},signal);}
   assetAdmission(request:{session_id:string;action_id:string;preflight_only?:true;command:import("@onepix/agent-contracts").AssetWorkspaceCommandV1;read_version?:import("@onepix/domain").AssetVersionRefV1|undefined},signal:AbortSignal):Promise<unknown>{return this.#request({kind:"asset-admission",...request},signal);}
   sourceAdmission(request: {session_id:string;action_id:string;import_operation_id:string}, signal: AbortSignal): Promise<unknown> { return this.#request({kind:"source-admission",...request},signal); }
+  fileReference(request:{session_id:string;reference:import("@onepix/domain").TaskAgentFileReference},signal:AbortSignal):Promise<unknown>{return this.#request({kind:"file-reference-materialize",...request},signal);}
   sourceRefresh(request:{session_id:string;action_id:string;adoption_id:string;expected_revision:number},signal:AbortSignal):Promise<unknown>{return this.#request({kind:"source-refresh",...request},signal);}
   describe(session_id: string, signal: AbortSignal): Promise<unknown> { return this.#request({ kind: "describe", session_id }, signal); }
   skillGrant(session_id: string, signal: AbortSignal): Promise<unknown> { return this.#request({ kind: "skill-grant", session_id }, signal); }

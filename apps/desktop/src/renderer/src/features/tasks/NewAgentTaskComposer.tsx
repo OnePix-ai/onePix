@@ -10,10 +10,13 @@ import { useTaskConfiguration } from "../../settings/useTaskConfiguration.js";
 import type { AgentModelOverrides } from "@onepix/agent-contracts";
 import type { WorkspacePathPermissionV1 } from "@onepix/agent-contracts";
 import {applyInitialWorkspacePermissions} from "../workspace/initial-workspace-permissions.js";
+import {AgentFileReferences,appendAgentFileReference} from "./AgentFileReferences.js";
+import type {TaskFileReferenceTarget} from "./task-file-reference.js";
+import type {TaskAgentFileReference} from "@onepix/domain";
 import type { TaskWorkspaceSelectionV1 } from "@onepix/contracts";
 import type { CreationResearchAuthorizationV1, CreationAuthorizationV1, TaskAgentCompositionV1, TaskSessionId, TaskSourceSelections } from "@onepix/domain";
 import { Play, Square } from "lucide-react";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import {hasTaskSessionPages, loadCompleteTaskSession} from "../../hooks/useTaskSession.js";
 
 import type { OnePixApi } from "../../../../preload/api.js";
@@ -60,6 +63,7 @@ export function NewAgentTaskComposer({
   workspace,
   workspacePermissions,
   onActiveChange,
+  onFileReferenceTargetChange,
 }: {
   readonly api: ComposerApi;
   readonly contextControls?: React.ReactNode;
@@ -69,6 +73,7 @@ export function NewAgentTaskComposer({
   readonly workspace: TaskWorkspaceSelectionV1;
   readonly workspacePermissions?: readonly WorkspacePathPermissionV1[] | undefined;
   readonly onActiveChange?: (active:boolean)=>void;
+  readonly onFileReferenceTargetChange?: ((target:TaskFileReferenceTarget|undefined)=>void)|undefined;
 }): React.JSX.Element {
   const { t } = useI18n();
   const [message, setMessage] = useState("");
@@ -85,12 +90,28 @@ export function NewAgentTaskComposer({
   const [sourceSelections, setSourceSelections] = useState<TaskSourceSelections>({knowledge:[],skills:[],...(initialStyleRef?{style:{schema_version:1,preset:initialStyleRef}}:{})});
   useEffect(() => { if (initialStyleRef) setSourceSelections(current => ({...current,style:{schema_version:1,preset:initialStyleRef}})); }, [initialStyleRef]);
   const [selectedSkillsValid, setSelectedSkillsValid] = useState(true);
+  const [fileReferences,setFileReferences]=useState<TaskAgentFileReference[]>([]);
+  const fileReferencesRef=useRef(fileReferences);fileReferencesRef.current=fileReferences;
+  const fileScope=useMemo(()=>workspace.project_id?{kind:"project" as const,project_id:workspace.project_id}:{kind:"global" as const},[workspace.project_id]);
+  useLayoutEffect(()=>{fileReferencesRef.current=[];setFileReferences([]);},[fileScope]);
   const agent = useAgentSession(api.agent, utilityReady, { recoverExistingSession: false });
   const busy = creating || activeAttempt !== undefined;
   useEffect(()=>{onActiveChange?.(busy);},[busy,onActiveChange]);
   const settingsLocked = busy || pendingAttempt !== undefined;
   const availability = agent.availability?.available === true ? agent.availability : undefined;
-  const composition = buildTaskComposition(sourceSelections, modelOverrides);
+  const composition = buildTaskComposition(sourceSelections, modelOverrides,fileReferences.length?fileReferences:undefined);
+  useEffect(()=>{
+    if(!onFileReferenceTargetChange)return;
+    if(settingsLocked||!utilityReady||!api.project?.captureFileForCreation){onFileReferenceTargetChange(undefined);return;}
+    let current=true;
+    onFileReferenceTargetChange({kind:"creation",scope:fileScope,receive(reference){
+      if(!current)throw Error("agent_file_receiver_closed");
+      if(JSON.stringify(reference.scope)!==JSON.stringify(fileScope))throw Error("agent_file_scope_mismatch");
+      const next=appendAgentFileReference(fileReferencesRef.current,reference);
+      fileReferencesRef.current=next;setFileReferences(next);
+    }});
+    return ()=>{current=false;onFileReferenceTargetChange(undefined);};
+  },[api.project,fileScope,onFileReferenceTargetChange,settingsLocked,utilityReady]);
   const canStart = utilityReady && availability !== undefined &&
     areAgentModelSelectionsValid(availability, modelOverrides) && selectedSkillsValid &&
     message.trim().length > 0 && !busy && (pendingAttempt!==undefined || taskConfiguration.ready);
@@ -234,6 +255,7 @@ export function NewAgentTaskComposer({
             value={message}
           />
         </label>
+        <AgentFileReferences references={fileReferences} disabled={settingsLocked} onRemove={id=>setFileReferences(current=>current.filter(reference=>reference.id!==id))}/>
         {availability === undefined ? null : (
           <AgentModelSettings
             providers={api.providers}

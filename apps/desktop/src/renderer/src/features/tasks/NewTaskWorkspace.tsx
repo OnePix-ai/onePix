@@ -77,6 +77,7 @@ export function NewTaskWorkspace({
   const configurationRef=useRef(taskConfiguration);
   useLayoutEffect(()=>{configurationRef.current=taskConfiguration;},[taskConfiguration]);
   const [existingAgentActive, setExistingAgentActive] = useState(false);
+  const [durableFileTarget,setDurableFileTarget]=useState<TaskFileReferenceTarget>();
   const agentSessionRecoveryScope = useMemo(
     () => createAgentSessionRecoveryScope(),
     [selection.draftRevision],
@@ -248,6 +249,7 @@ export function NewTaskWorkspace({
         contextControls={contextControls}
         defaultCreationSurface="agent"
         durableAgentActive={existingAgentActive}
+        durableAgentFileReferenceTarget={durableFileTarget}
         {...(initialCreationSurface === undefined ? {} : {initialCreationSurface})}
         {...(existingManualSession?.manual_draft === undefined
           ? {}
@@ -257,6 +259,7 @@ export function NewTaskWorkspace({
             api={api}
             taskSessionId={existingManualSession.task_session_id}
             onActiveChange={setExistingAgentActive}
+            onFileReferenceTargetChange={setDurableFileTarget}
             onOpened={onTaskSessionCreated}
             utilityReady={creationReady}
           /> : <NewAgentTaskComposer
@@ -268,6 +271,7 @@ export function NewTaskWorkspace({
             workspace={workspace}
             workspacePermissions={workspacePermissions}
             onActiveChange={setExistingAgentActive}
+            onFileReferenceTargetChange={setDurableFileTarget}
           />
         ) })}
         onActiveChange={(active) => {
@@ -290,12 +294,13 @@ export function NewTaskWorkspace({
   );
 }
 
-function ExistingManualTaskComposer({api, taskSessionId, onActiveChange, onOpened, utilityReady}: {
+function ExistingManualTaskComposer({api, taskSessionId, onActiveChange, onOpened, utilityReady,onFileReferenceTargetChange}: {
   readonly api: OnePixApi;
   readonly taskSessionId: TaskSessionId;
   readonly onActiveChange: (active: boolean) => void;
   readonly onOpened: (taskSessionId: TaskSessionId) => void;
   readonly utilityReady: boolean;
+  readonly onFileReferenceTargetChange?:((target:TaskFileReferenceTarget|undefined)=>void)|undefined;
 }) {
   const {t} = useI18n();
   const state = useTaskSession(api.taskSession, taskSessionId, utilityReady, api.task);
@@ -312,7 +317,7 @@ function ExistingManualTaskComposer({api, taskSessionId, onActiveChange, onOpene
   if (!state.detail) return error ?? <p role="status">{t("taskSession.loading")}</p>;
   return <>
     {error}
-    <AgentTaskConversation onOpenTaskSession={onOpened} api={api} detail={state.detail} utilityReady={utilityReady} run={run}
+    <AgentTaskConversation onFileReferenceTargetChange={onFileReferenceTargetChange} onOpenTaskSession={onOpened} api={api} detail={state.detail} utilityReady={utilityReady} run={run}
       {...(state.operation === undefined ? {} : {operation: state.operation})}
       {...(state.streamingReply === undefined ? {} : {streamingReply: state.streamingReply})}/>
   </>;

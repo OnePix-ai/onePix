@@ -11,6 +11,7 @@ import { z } from "zod";
 import { capabilitySelectionSchema } from "@onepix/application";
 import {
   creationAuthorizationSchema,
+  taskAgentFileReferenceSchema,
   pipelineRequestSchema,
   taskSessionIdSchema,
   previewRefSchema,
@@ -163,6 +164,7 @@ export const ipcChannels = {
   projectFileAgentReference: "project-files:agent-reference",
   projectFilePreview: "project-files:preview",
   projectFileReference: "project-files:reference",
+  projectFileCreationReference: "project-files:creation-reference",
   workspaceGrantGet: "workspace-grant:get",
   workspaceGrantUpdate: "workspace-grant:update",
   workspaceFilesChanged: "workspace-files:changed",
@@ -321,6 +323,7 @@ const projectFileRequestSchema = z.object({
 const projectFileReferenceRequestSchema = projectFileRequestSchema.extend({
   task_id: taskIdSchema,
 }).strict();
+const projectFileCreationReferenceRequestSchema=projectFileRequestSchema.extend({task_session_id:taskSessionIdSchema.optional()}).strict();
 const projectFileAgentReferenceRequestSchema = projectFileRequestSchema.extend({
   workspace: taskWorkspaceSelectionSchema,
   task_session_id: taskSessionIdSchema.optional(),
@@ -1158,6 +1161,7 @@ const coreIpcContract = {
     request: projectFileReferenceRequestSchema,
     response: responseSchema(projectResourceValueSchema),
   },
+  [ipcChannels.projectFileCreationReference]: {request:projectFileCreationReferenceRequestSchema,response:responseSchema(taskAgentFileReferenceSchema)},
   [ipcChannels.workspaceGrantGet]: { request: workspaceGrantGetSchema, response: responseSchema(workspaceGrantViewSchema) },
   [ipcChannels.workspaceGrantUpdate]: { request: workspaceGrantUpdateSchema, response: responseSchema(workspaceGrantViewSchema) },
   [ipcChannels.workspaceFilesChanged]: { request: emptyRequestSchema, response: responseSchema(emptyValueSchema), event: workspaceFilesChangedSchema },

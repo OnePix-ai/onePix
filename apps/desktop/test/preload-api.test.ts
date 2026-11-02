@@ -63,6 +63,16 @@ const DEFAULT_WORKSPACE = {
 const PROJECT_ID = `project_${"a".repeat(26)}` as const;
 const PROJECT_SELECTION_ID = `project_selection_${"b".repeat(26)}`;
 const PROJECT_NODE_ID = `project_node_${"c".repeat(26)}`;
+
+it("captures durable Agent file references using only native node and task identities",async()=>{
+ const port=new FakeIpcRendererPort(),api=createOnePixApi(port);
+ const reference={schema_version:1 as const,id:`agent_file_${"a".repeat(32)}`,digest:"a".repeat(64),display_name:"剧本.md",kind:"text" as const,scope:{kind:"global" as const}};
+ port.invokePlans.push({ok:true,value:reference});
+ expect(await api.project.captureFileForCreation!({kind:"global"},PROJECT_NODE_ID,"task_session_01k00000000000000000000000")).toEqual(reference);
+ expect(port.invocations.at(-1)).toEqual({channel:ipcChannels.projectFileCreationReference,request:{scope:{kind:"global"},node_id:PROJECT_NODE_ID,task_session_id:"task_session_01k00000000000000000000000"}});
+ await expect(api.project.captureFileForCreation!({kind:"global",root_path:"/private/secret"} as never,PROJECT_NODE_ID)).rejects.toBeInstanceOf(OnePixApiError);
+ expect(port.invocations).toHaveLength(1);
+});
 const PROJECT_SUMMARY = {
   availability: "available" as const,
   display_name: "春季新品",
@@ -877,9 +887,11 @@ describe("createOnePixApi", () => {
       "remove",
       "rename",
       "listFiles",
+      "materialFiles",
       "previewFile",
       "referenceFile",
       "referenceFileForAgent",
+      "captureFileForCreation",
       "openFolder",
       "renameTask",
     ]);

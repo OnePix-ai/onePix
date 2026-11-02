@@ -27,6 +27,7 @@ export type {
   TaskStore,
   TraceSink,
 } from "./ports.js";
+export {creationFileReferenceOriginSchema,creationFileMaterializationSchema,type CreationFileMaterialization} from "./creation/file-reference.js";
 export {
   parseCheckpoint,
   pipelineCheckpointSchema,

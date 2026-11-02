@@ -1,3 +1,4 @@
+import {resolveCreationFileArtifact} from "./creation-file-references.js";
 import type {ArtifactStore} from "@onepix/application";
 import type {ArtifactRef,TaskSessionId} from "@onepix/domain";
 import type {TaskWorkspaceStore} from "@onepix/persistence";
@@ -8,7 +9,7 @@ export function createCreationArtifactVerifier(options:{entry:DesktopCreationEnt
  return async(id:TaskSessionId,ref:ArtifactRef,documentRevision?:number)=>{
   const state=await options.entry.sessions.get(id),producer=await options.workspaces.load(ref.task_id);
   if(!state||!producer||producer.project_id!==state.session.project_id)throw Error("creation_artifact_scope_mismatch");
-  if(await options.workspace(id,ref)||await options.research(id,ref))return ref;
+  if(options.entry.dependencies.sourceTasksRoot&&await resolveCreationFileArtifact({root:options.entry.dependencies.root,tasksRoot:options.entry.dependencies.sourceTasksRoot,sessions:options.entry.sessions.store,artifacts:options.entry.dependencies.artifacts},id,ref)||await options.workspace(id,ref)||await options.research(id,ref))return ref;
   if(await options.entry.dependencies.phasePreview?.(id,documentRevision??state.document.revision,ref,new AbortController().signal))return ref;
   if(await options.retainedStoryboard?.(id,ref,new AbortController().signal))return ref;
   if(await options.retainedAsset?.(id,ref,documentRevision??state.document.revision,new AbortController().signal))return ref;

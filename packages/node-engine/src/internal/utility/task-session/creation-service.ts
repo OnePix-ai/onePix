@@ -737,6 +737,7 @@ export class CreationTaskSessionService {
         prompt_version: "1.0.0",
         skill_set_version: "1.0.0",
         source_guidance: sourceComposition.source_selections,
+        ...(sourceComposition.file_references?.length?{file_references:sourceComposition.file_references}:{}),
         ...(current.agent_composition?.model_overrides ? {
           model_overrides: current.agent_composition.model_overrides
         } : {})

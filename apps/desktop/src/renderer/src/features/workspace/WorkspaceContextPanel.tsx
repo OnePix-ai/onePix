@@ -3,7 +3,7 @@ import type {
   WorkspaceFileScopeV1,
   WorkspaceGrantViewV1,
 } from "@onepix/contracts";
-import { updateWorkspacePathPermission, workspaceGrantPathPolicy } from "@onepix/agent-contracts";
+import { updateWorkspacePathPermission, workspaceGrantPathPolicy, workspacePathAllows } from "@onepix/agent-contracts";
 import type { WorkspacePathPermissionV1 } from "@onepix/agent-contracts";
 import { Eye, FileInput, FolderOpen, LoaderCircle, PanelRightClose } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
@@ -20,7 +20,7 @@ export interface WorkspaceFileContextPanelProps {
   readonly variant?: "files";
   readonly api: Pick<OnePixApi["project"],
     "listFiles" | "openFolder" | "previewFile" | "referenceFile" |
-    "referenceFileForAgent" | "getWorkspaceGrant" | "updateWorkspaceGrant" | "onFilesChanged">;
+    "referenceFileForAgent" | "captureFileForCreation" | "getWorkspaceGrant" | "updateWorkspaceGrant" | "onFilesChanged">;
   readonly available: boolean;
   readonly taskSessionId?: string;
   readonly rootLabel?: string | undefined;
@@ -104,6 +104,9 @@ function FileContextPanel({
   const actions = useProjectFileActions({
     api, available, node: selected, referenceTarget, scope,
     revision: JSON.stringify([refreshKey, scopeRevision]),
+    referenceAllowed:referenceTarget?.kind!=="creation"||!selected?true:grant
+      ? !grant.revoked&&workspacePathAllows(workspaceGrantPathPolicy(grant),selected.relative_path,"read")
+      : taskSessionId?false:workspacePathAllows({readable_prefixes:[""],writable_prefixes:[],path_permissions:draftPermissions?.rules??[]},selected.relative_path,"read"),
   });
   useEffect(() => {
     const epoch = ++grantEpoch.current;

@@ -1,11 +1,13 @@
 import type { ProjectFileNodeV1, ProjectFilePreviewV1, WorkspaceFileScopeV1 } from "@onepix/contracts";
+import {taskAgentFileReferenceSchema} from "@onepix/domain";
 import { useLayoutEffect, useRef, useState } from "react";
 
 import type { OnePixApi } from "../../../../preload/api.js";
 import type { TaskFileReferenceTarget } from "../tasks/task-file-reference.js";
 
 interface FileActionsOptions {
-  readonly api: Pick<OnePixApi["project"], "previewFile" | "referenceFile" | "referenceFileForAgent">;
+  readonly api: Pick<OnePixApi["project"], "previewFile" | "referenceFile" | "referenceFileForAgent" | "captureFileForCreation">;
+  readonly referenceAllowed?:boolean;
   readonly available: boolean;
   readonly node: ProjectFileNodeV1 | undefined;
   readonly referenceTarget?: TaskFileReferenceTarget | undefined;
@@ -44,7 +46,7 @@ function acceptsAgentContextFile(node: ProjectFileNodeV1): boolean {
     node.size <= 262_144 && [".md", ".srt", ".txt", ".vtt"].includes(extension);
 }
 
-export function useProjectFileActions({ api, available, node, referenceTarget, scope, revision }: FileActionsOptions) {
+export function useProjectFileActions({ api, available, node, referenceTarget, scope, revision,referenceAllowed=true }: FileActionsOptions) {
   const selection = JSON.stringify([scope, node?.node_id, node?.label, node?.size, available, revision]);
   const [modal, setModal] = useState<FilePreviewRequest>();
   const [unsupported, setUnsupported] = useState<string>();
@@ -91,7 +93,9 @@ export function useProjectFileActions({ api, available, node, referenceTarget, s
   };
 
   const canReference = available && node?.kind === "file" && (
-    referenceTarget?.kind === "direct"
+    referenceTarget?.kind === "creation"
+      ? referenceAllowed && api.captureFileForCreation!==undefined && JSON.stringify(referenceTarget.scope)===JSON.stringify(scope) && supportsCreationReference(node)
+      : referenceTarget?.kind === "direct"
       ? node.media_type !== undefined && referenceTarget.accepts(node.media_type)
       : referenceTarget?.kind === "agent" && acceptsAgentContextFile(node)
   );
@@ -110,19 +114,22 @@ export function useProjectFileActions({ api, available, node, referenceTarget, s
         originalAgentImports.current.set(identity, originalOperation);
       }
     }
-    const operation = target.kind === "agent"
+    const operation = target.kind === "creation"
+      ? api.captureFileForCreation!(scope,node.node_id,target.taskSessionId)
+      : target.kind === "agent"
       ? api.referenceFileForAgent(scope, node.node_id, { ...target.planning, operation_id: originalOperation! })
       : api.referenceFile(scope, node.node_id, target.taskId);
-    void operation.then(value => {
+    void operation.then(async value => {
       if (referenceGeneration.current !== generation) return;
-      referenceInFlight.current = false;
-      if (target.kind === "agent" && "document_id" in value) {
+      if(target.kind==="creation"){
+        await target.receive(taskAgentFileReferenceSchema.parse(value));
+      }else if (target.kind === "agent" && "document_id" in value) {
         target.receive(value);
       } else if (target.kind === "direct" && "resource" in value && node.media_type !== undefined) {
         target.receive({ displayName: value.display_name, mediaType: node.media_type, resource: value.resource });
       }
-      setReferenceState("idle");
-    }, () => {
+      if(referenceGeneration.current===generation){referenceInFlight.current = false;setReferenceState("idle");}
+    }).catch(() => {
       if (referenceGeneration.current === generation) {
         referenceInFlight.current = false;
         setReferenceState("error");
@@ -137,4 +144,11 @@ export function useProjectFileActions({ api, available, node, referenceTarget, s
     referenceBusy: referenceState === "loading",
     referenceFailed: referenceState === "error",
   };
+}
+
+function supportsCreationReference(node:ProjectFileNodeV1):boolean{
+  if(node.size===undefined||node.size<=0)return false;
+  const extension=fileExtension(node.label);
+  if([".md",".txt",".srt",".vtt",".json",".yaml",".yml"].includes(extension))return node.size<=262_144;
+  return [".png",".jpg",".jpeg",".webp",".mp4",".webm",".wav",".mp3",".m4a",".ogg",".flac"].includes(extension)&&node.size<=16*1024*1024;
 }

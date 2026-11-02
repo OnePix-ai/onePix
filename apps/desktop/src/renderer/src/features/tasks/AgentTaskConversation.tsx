@@ -32,6 +32,8 @@ import { AgentModelSettings, areAgentModelSelectionsValid } from "./AgentModelSe
 import { AssistantMarkdown } from "./AssistantMarkdown.js";
 import { TaskSourceControls } from "./TaskSourceControls.js";
 import {buildTaskComposition} from "./task-source-composition.js";
+import {AgentFileReferences,appendAgentFileReference} from "./AgentFileReferences.js";
+import type {TaskFileReferenceTarget} from "./task-file-reference.js";
 import { newTaskSessionOperationId } from "./task-session-identities.js";
 import { formatTaskConversationFailure } from "./task-failure-format.js";
 import {agentDiagnosticFailureLabel} from "./agent-failure-format.js";
@@ -61,6 +63,7 @@ export function AgentTaskConversation({
   run,
   streamingReply,
   utilityReady,onOpenTaskSession,onOpenResource,
+  onFileReferenceTargetChange,
 }: {
   readonly api: OnePixApi;
   readonly detail: TaskSessionDetailViewV1;
@@ -73,6 +76,7 @@ export function AgentTaskConversation({
   readonly utilityReady: boolean;
   readonly onOpenTaskSession?:((id:string)=>void)|undefined;
   readonly onOpenResource?:((reference:ManagedReference)=>void)|undefined;
+  readonly onFileReferenceTargetChange?:((target:TaskFileReferenceTarget|undefined)=>void)|undefined;
 }): React.JSX.Element {
   const { t } = useI18n();
   const [message, setMessage] = useState("");
@@ -156,7 +160,7 @@ export function AgentTaskConversation({
     if (followLatest.current) timeline.scrollTop = timeline.scrollHeight;
   }, [detail.task_session_id, operation, streamingReply?.text, turns]);
 
-  const persistComposition = async (next: TaskAgentCompositionV1): Promise<void> => {
+  const persistComposition = async (next: TaskAgentCompositionV1): Promise<boolean> => {
     pendingIntent.current = undefined;
     pendingBudget.current=undefined;
     setSavingComposition(true);
@@ -170,8 +174,26 @@ export function AgentTaskConversation({
       task_session_id: detail.task_session_id,
     }));
     if (result === undefined) setComposition(detail.agent_composition ?? emptyComposition);
-    } catch {setComposition(detail.agent_composition ?? emptyComposition);} finally {setSavingComposition(false);}
+    return result!==undefined;
+    } catch {setComposition(detail.agent_composition ?? emptyComposition);return false;} finally {setSavingComposition(false);}
   };
+  const fileReceiver=useRef({composition:resolvedComposition,persist:persistComposition});
+  fileReceiver.current={composition:resolvedComposition,persist:persistComposition};
+  useEffect(()=>{
+    if(!onFileReferenceTargetChange)return;
+    if(composerBusy||!utilityReady||!api.project?.captureFileForCreation||!fileReceiver.current.composition){onFileReferenceTargetChange(undefined);return;}
+    let active=true;
+    const scope=detail.project_id?{kind:"project" as const,project_id:detail.project_id}:{kind:"global" as const};
+    onFileReferenceTargetChange({kind:"creation",taskSessionId:detail.task_session_id,scope,async receive(reference){
+      if(!active)throw Error("agent_file_receiver_closed");
+      if(JSON.stringify(reference.scope)!==JSON.stringify(scope))throw Error("agent_file_scope_mismatch");
+      const current=fileReceiver.current.composition;
+      if(!current)throw Error("agent_file_composition_unavailable");
+      const next={...current,file_references:appendAgentFileReference(current.file_references??[],reference)};
+      if(!await fileReceiver.current.persist(next))throw Error("agent_file_reference_not_saved");
+    }});
+    return ()=>{active=false;onFileReferenceTargetChange(undefined);};
+  },[api.project,composerBusy,detail.project_id,detail.task_session_id,onFileReferenceTargetChange,utilityReady,resolvedComposition!==undefined]);
 
   const send = async (text = message.trim(), fromComposer = true): Promise<void> => {
     if (!canSubmit || text.length === 0) return;
@@ -444,6 +466,7 @@ export function AgentTaskConversation({
             />
           </label>
           {resolvedComposition ? null : <p className="inline-status" role="status">旧上下文已保留。请重新选择或导入知识与技能参考后继续。</p>}
+          <AgentFileReferences references={resolvedComposition?.file_references??[]} disabled={settingsBusy} onRemove={id=>{if(resolvedComposition)void persistComposition({...resolvedComposition,file_references:(resolvedComposition.file_references??[]).filter(reference=>reference.id!==id)});}}/>
           {availability === undefined ? null : (
             <AgentModelSettings
               providers={api.providers}
@@ -461,7 +484,7 @@ export function AgentTaskConversation({
         <div className="agent-planning-actions">
           <div className="agent-composer-toolbar">
             {detail.creation?<CreationIntentSettings projectApi={api.project} currentProject={detail.project_id} value={intent.value} disabled={settingsBusy} onChange={next=>{pendingIntent.current=undefined;pendingBudget.current=undefined;intent.update(next);}}/>:null}
-            <TaskSourceControls api={api.taskResources} target={{kind:"task",task_session_id:detail.task_session_id}} selected={resolvedComposition?.source_selections??{knowledge:[],skills:[]}} disabled={settingsBusy} onChange={selected=>persistComposition(buildTaskComposition(selected,modelOverrides))} onValidityChange={setSelectedSkillsValid}/>
+            <TaskSourceControls api={api.taskResources} target={{kind:"task",task_session_id:detail.task_session_id}} selected={resolvedComposition?.source_selections??{knowledge:[],skills:[]}} disabled={settingsBusy} onChange={selected=>{void persistComposition(buildTaskComposition(selected,modelOverrides,resolvedComposition?.file_references));}} onValidityChange={setSelectedSkillsValid}/>
 
           </div>
           <ComposerSendControls shortcut={sendShortcut}><button

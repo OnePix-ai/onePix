@@ -10,6 +10,7 @@ import { useTaskSession } from "../../hooks/useTaskSession.js";
 import { useI18n } from "../../localization/LocaleProvider.js";
 import { AgentTaskConversation } from "./AgentTaskConversation.js";
 import { ManualTaskEditor } from "./ManualTaskEditor.js";
+import type {TaskFileReferenceTarget} from "./task-file-reference.js";
 
 export function TaskSessionRoute({
   api,
@@ -18,6 +19,7 @@ export function TaskSessionRoute({
   onEditManual,
   taskSessionId,
   utilityReady,onOpenTaskSession,onOpenResource,
+  onFileReferenceTargetChange,
 }: {
   readonly api: OnePixApi;
   readonly onChanged?: (revision: number) => void;
@@ -34,6 +36,7 @@ export function TaskSessionRoute({
   readonly utilityReady: boolean;
   readonly onOpenTaskSession?:((id:string)=>void)|undefined;
   readonly onOpenResource?:((reference:ManagedReference)=>void)|undefined;
+  readonly onFileReferenceTargetChange?:((target:TaskFileReferenceTarget|undefined)=>void)|undefined;
 }): React.JSX.Element {
   const { t } = useI18n();
   const state = useTaskSession(api.taskSession, taskSessionId, utilityReady, api.task);
@@ -121,6 +124,7 @@ export function TaskSessionRoute({
             streamingReply: state.streamingReply,
           })}
           utilityReady={utilityReady}
+          onFileReferenceTargetChange={onFileReferenceTargetChange}
         />
       ) : (
         <>

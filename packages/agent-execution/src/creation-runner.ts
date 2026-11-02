@@ -37,6 +37,7 @@ export interface CreationResourceContextPort {
     applied_resources: readonly CreationAppliedResourceV1[];
     diagnostics?: readonly CreationResourceContextIssue[];
     source_links?:CreationTurnV2["source_links"];
+    file_references?:CreationTurnV2["file_references"];
     /** Compact original-owner receipts survive optional browser history and model summaries. */
     durable_observations?:{items:CreationTurnV2["observations"];truncated:boolean};
     execution_inputs?:CreationTurnV2["execution_inputs"];
@@ -751,7 +752,7 @@ export class CreationRunner {
               ...(state.session.pending_review ? { pending_review: (({ summary: _summary, ...ref }) => ref)(state.session.pending_review) } : {}),
               confirmations: state.session.confirmations.map(({ summary: _summary, ...ref }) => ref),
             }, observations: orderedObservations.filter(o => selectedObservations.has(o)), tools: this.#d.registry.creationDescriptors(context.task.allowed_commands,{defer_large_schemas:context.task.allowed_commands.some(ref=>ref.id==="creation.tools.describe")}).filter(tool=>!conversationId||tool.side_effect!=="external-cost"),
-            ...(resources.execution_inputs?{execution_inputs:resources.execution_inputs}:{}),resource_catalog: catalog, resource_context_issues: resources.diagnostics ?? [],...(resources.source_links?{source_links:resources.source_links}:{}),
+            ...(resources.execution_inputs?{execution_inputs:resources.execution_inputs}:{}),resource_catalog: catalog, resource_context_issues: resources.diagnostics ?? [],...(resources.source_links?{source_links:resources.source_links}:{}),...(resources.file_references?{file_references:resources.file_references}:{}),
             ...(c.execution_time&&c.execution_time.policy.max_active_ms!==null?{remaining_active_ms:c.execution_time.policy.max_active_ms-c.execution_time.charged_ms}:{}), remaining_model_calls: c.model_call_limit===null?null:c.model_call_limit - c.model_calls, remaining_tool_calls: minimumRemaining(c.tool_call_limit===null?null:c.tool_call_limit-c.tool_calls,state.parent_allowance?.max_tool_calls==null?null:Math.max(0,state.parent_allowance.max_tool_calls-(state.tool_calls?.length??0))) });
           // Prompt admission re-parses complete candidates. Let the host service
           // its execution heartbeat and cancellation between bounded candidates.

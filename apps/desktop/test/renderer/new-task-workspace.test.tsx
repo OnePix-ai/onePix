@@ -272,6 +272,17 @@ async function switchToManualParameters(): Promise<HTMLButtonElement> {
 afterEach(() => cleanup());
 
 describe("NewTaskWorkspace", () => {
+  it("publishes the visible durable composer receiver and displays the captured file there",async()=>{
+    const harness=apiHarness();
+    Object.assign(harness.api,{project:{captureFileForCreation:vi.fn()}});
+    let target:TaskFileReferenceTarget|undefined;
+    renderWorkspace({display_title:"新任务",output_policy:"global",locked:false,reconfirmOutput:false},{api:harness.api,onTaskSessionCreated:vi.fn(),onFileReferenceTargetChange:next=>{target=next;}});
+    await waitFor(()=>expect(target?.kind).toBe("creation"));
+    if(target?.kind!=="creation")throw Error("Missing visible receiver");
+    const receiver=target;
+    await act(async()=>receiver.receive({schema_version:1,id:`agent_file_${"a".repeat(32)}`,digest:"a".repeat(64),display_name:"剧本.md",kind:"text",scope:{kind:"global"}}));
+    expect(screen.getByRole("group",{name:"引用文件"}).textContent).toContain("剧本.md");
+  });
   it("does not offer the legacy Agent reference receiver when the durable conversation owns the composer", async () => {
     const onFileReferenceTargetChange=vi.fn();
     renderWorkspace({display_title:"新任务",output_policy:"global",locked:false,reconfirmOutput:false},{onTaskSessionCreated:vi.fn(),onFileReferenceTargetChange});

@@ -41,6 +41,7 @@ export function configureAgentRecordLeasePort(value: AgentRecordLeasePort): void
 const ownerNamespaces = new Set([
   "series-runs-v1",
   "creation-source-adoptions-v1", "manual-materials-v1",
+  "creation-file-claims-v1",
   "asset-references-v1", "asset-adoptions-v1", "asset-publications-v1",
   "creation-research-v1",
   "skill-evaluation-task-operations-v1",

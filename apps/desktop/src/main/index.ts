@@ -1,4 +1,5 @@
 import {MaterialFileHost} from "../../../../packages/node-engine/src/internal/main/material-files.js";
+import {NativeCreationFileReferences} from "../../../../packages/node-engine/src/internal/main/creation-file-references.js";
 import {createProductEntryAssemblyDiagnostic} from "../../../../packages/node-engine/src/internal/utility/product-entry-assembly-diagnostic.js";
 import {createProductEntryResearchFetch,createProductEntryBrowserForward} from "./product-entry-research-transport-fixture.js";
 import { NativeSourceClient } from "../../../../packages/node-engine/src/internal/native-fs-guard/source-client.js";
@@ -520,6 +521,7 @@ async function bootstrap(): Promise<void> {
     },
   });
   const workspaceAuthority = new WorkspaceAuthority({ root: layout.agentRoot, tasksRoot, files: projectFiles, now: () => Date.now(), observeOriginalMutations:(requests,trash,signal)=>workspaceHost.observeOriginalMutations(requests,trash,signal),observeOriginalTrialSetup:(request,signal)=>workspaceHost.observeOriginalTrialSetup(request,signal),readOriginalTrialSetup:(request,signal)=>workspaceHost.readOriginalTrialSetup(request,signal),lookupOriginalMutation:(request,signal)=>workspaceHost.lookup(request,signal), readOriginalMutationBinding:(request,signal)=>workspaceHost.readOriginalMutationBinding(request,signal) });
+  const creationFiles=new NativeCreationFileReferences({root:layout.agentRoot,tasksRoot,files:projectFiles,authority:workspaceAuthority,resources:taskResourceStore,artifacts:new FsArtifactStore(tasksRoot,{now:()=>new Date()})});
   const nativeWorkspace = new NativeWorkspaceClient({ leaseRoot: projectLeaseRoot, resolver: new NativeFsGuardResolver({
       executionMode: app.isPackaged ? "packaged" : "development", platform: process.platform,
       resourcesRoot: nativeFsGuardResourcesRoot, target: nativeFsGuardRuntimeTarget,
@@ -897,7 +899,7 @@ async function bootstrap(): Promise<void> {
   ownership.workspaceBridgeReadySubscription = supervisor.onGenerationReady(() => {
     const command = workspaceBridgeCommandSchema.parse({ schema_version: 1, request_id: `workspace_bridge_${randomUUID().replaceAll("-", "")}`, timestamp: new Date().toISOString(), type: "workspace.bridge" });
     const channel = new MessageChannelMain();
-    const host = new WorkspaceBridgeHost({assetDirectoryAdmission:(request,signal)=>workspaceAuthority.assetDirectoryAdmission(request,signal),assetAdmission:(request,signal)=>workspaceAuthority.assetAdmission(request,signal), sourceRefresh:(request,signal)=>workspaceAuthority.sourceRefresh(request,signal), sourceAdmission: (request, signal) => workspaceAuthority.sourceAdmission(request, signal), execute: (request, signal) => workspaceHost.execute(request, signal), lookup: (request, signal) => workspaceHost.lookup(request, signal), describe: id => workspaceAuthority.describe(id), skillGrant: id => workspaceAuthority.skillGrant(id) }, command.request_id);
+    const host = new WorkspaceBridgeHost({fileReference:(request,signal)=>creationFiles.materialize(request.session_id,request.reference,signal),assetDirectoryAdmission:(request,signal)=>workspaceAuthority.assetDirectoryAdmission(request,signal),assetAdmission:(request,signal)=>workspaceAuthority.assetAdmission(request,signal), sourceRefresh:(request,signal)=>workspaceAuthority.sourceRefresh(request,signal), sourceAdmission: (request, signal) => workspaceAuthority.sourceAdmission(request, signal), execute: (request, signal) => workspaceHost.execute(request, signal), lookup: (request, signal) => workspaceHost.lookup(request, signal), describe: id => workspaceAuthority.describe(id), skillGrant: id => workspaceAuthority.skillGrant(id) }, command.request_id);
     try {
       host.attach(channel.port1 as unknown as WorkspaceMessagePort);
       supervisor.transferWorkspacePort(command, channel.port2);
@@ -1310,6 +1312,7 @@ async function bootstrap(): Promise<void> {
     previewAccess,
     materialFiles:new MaterialFileHost({root:layout.agentRoot,artifacts:new FsArtifactStore(tasksRoot,{now:()=>new Date()}),native:nativeSource,files:projectFiles,picker:dialog,clock:{now:()=>new Date()},preview:projectPreviewProtocol,shell}),
     project: projectService,
+    creationFiles,
     workspace: workspaceAuthority,
     projectInformation,
     providerCatalog,

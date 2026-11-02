@@ -16,6 +16,22 @@ const profileId = `provider_profile_${"a".repeat(26)}`;
 afterEach(() => cleanup());
 
 describe("NewAgentTaskComposer", () => {
+  it("keeps a native captured file in the first task composition and exposes removable references", async () => {
+    const reference={schema_version:1 as const,id:`agent_file_${"a".repeat(32)}`,digest:"a".repeat(64),display_name:"剧本.md",kind:"text" as const,scope:{kind:"global" as const}};
+    let target:import("../../src/renderer/src/features/tasks/task-file-reference.js").TaskFileReferenceTarget|undefined;
+    const createAgent=vi.fn(async request=>createdDetail(request.task_session_id));
+    const api={...composerApi({createAgent,send:vi.fn(async request=>createdDetail(request.task_session_id,1))}),project:{captureFileForCreation:vi.fn()} as unknown as OnePixApi["project"]};
+    renderComposer(api,vi.fn(),undefined,undefined,undefined,undefined,next=>{target=next;});
+    await waitFor(()=>expect(target?.kind).toBe("creation"));
+    if(target?.kind!=="creation")throw Error("Missing live reference receiver");
+    const receiver=target;
+    await import("@testing-library/react").then(({act})=>act(async()=>{await receiver.receive(reference);}));
+    expect(await screen.findByText("剧本.md")).toBeDefined();
+    await userEvent.type(screen.getByRole("textbox",{name:"Describe what you want to create"}),"Make this screenplay into a video");
+    await userEvent.click(screen.getByRole("button",{name:"Start"}));
+    await waitFor(()=>expect(createAgent).toHaveBeenCalledOnce());
+    expect(createAgent.mock.calls[0]![0].agent_composition.file_references).toEqual([reference]);
+  });
   it("applies captured draft root permissions before the first Agent send and recovers an uncertain grant once", async () => {
     const rules: import("@onepix/agent-contracts").WorkspacePathPermissionV1[]=[{schema_version:1,path:"",write:true},{schema_version:1,path:"private",read:false}];
     let view: import("@onepix/contracts").WorkspaceGrantViewV1={schema_version:1,root_id:"root_global",task_id:"task_root",output_prefix:"onepix-output/task_root",writable_prefixes:[],revoked:false,revision:0};
@@ -381,6 +397,7 @@ function renderComposer(
   initialStyleRef?: import("@onepix/domain").StyleRevisionRef,
   taskConfiguration?: import("@onepix/contracts").TaskConfigurationV2,
   workspacePermissions?: readonly import("@onepix/agent-contracts").WorkspacePathPermissionV1[],
+  onFileReferenceTargetChange?: (target:import("../../src/renderer/src/features/tasks/task-file-reference.js").TaskFileReferenceTarget|undefined)=>void,
 ): void {
   render(
     <LocaleProvider
@@ -397,6 +414,7 @@ function renderComposer(
         onCreated={onCreated}
         utilityReady
         workspacePermissions={workspacePermissions}
+        onFileReferenceTargetChange={onFileReferenceTargetChange}
         workspace={{ display_title: "New task", output_policy: "global" }}
       />
     </LocaleProvider>,

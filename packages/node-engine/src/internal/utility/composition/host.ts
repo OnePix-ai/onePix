@@ -1,3 +1,4 @@
+import {resolveCreationFileArtifact} from "../task-session/creation-file-references.js";
 import {resolveCreationAdoptedImage} from "../assets/adopted-image-sources.js";
 import {DesktopCreationRepairScope} from "./quality-repair-scope.js";
 import {DesktopCreationQuality} from "./creation-quality.js";
@@ -98,6 +99,7 @@ export function createDesktopCompositionHost(options: DesktopCompositionHostOpti
   const preparation = new DesktopCompositionPreparation(new FileCompositionPreparationStore(options.root));
   const sourceAuthority = new DesktopCreationCompositionAuthority({
     assetSource:(sessionId,ref,signal)=>resolveCreationAdoptedImage(options,sessionId,ref,signal),
+    fileSource:(sessionId,ref,signal)=>resolveCreationFileArtifact(options,sessionId,ref,signal),
     workspaceSource: (sessionId,ref) => resolveCreationWorkspaceArtifact(options,sessionId,ref),
     researchSource: (sessionId,ref) => resolveCreationResearchArtifact(options,sessionId,ref),
     admissions: options.admissions, sessions: options.sessions, tasks: options.tasks, journal: new FileCreationJournalStore(options.root),

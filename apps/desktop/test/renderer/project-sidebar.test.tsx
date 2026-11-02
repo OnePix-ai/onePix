@@ -235,6 +235,16 @@ function renderSidebar(
 afterEach(() => cleanup());
 
 describe("ProjectSidebar", () => {
+  it("uses the conversation skill puzzle icon in expanded and compact configuration navigation", async () => {
+    const { api } = harness();
+    renderSidebar(api);
+    expect(screen.getByRole("button", { name: "技能" }).querySelector("svg.lucide-puzzle")).not.toBeNull();
+
+    await userEvent.click(screen.getByRole("button", { name: "收起设置区" }));
+    await userEvent.click(screen.getByRole("button", { name: "打开设置区菜单" }));
+    expect(screen.getByRole("menuitem", { name: "技能" }).querySelector("svg.lucide-puzzle")).not.toBeNull();
+  });
+
   it("collapses only the configuration entries and restores the selected entry when expanded", async () => {
     const { api } = harness();
     renderSidebar(api, { destination: { kind: "configuration", section: "memory" } });

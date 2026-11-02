@@ -1,3 +1,4 @@
+export {FileCreationFileReferenceStore,creationFileCaptureSchema,type CreationFileCapture} from "./creation-file-reference-store.js";
 export {
   MAX_JSON_BYTES,
   StorageFailure,

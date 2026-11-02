@@ -2,6 +2,8 @@ import { speechConfigurationSchema, type SpeechConfiguration, type VideoGenerati
 import {portableJsonSchemaFromZod} from "./portable-json-schema.js";
 import {imageGenerationConstraintsSchema,type ImageGenerationConstraints} from "@onepix/model-ports/image-configuration";
 import {creationAnalysisScopeSchema} from "@onepix/domain";
+import {taskAgentFileReferenceSchema} from "@onepix/domain";
+import {creationFileContextsSchema} from "./creation-file-context.js";
 import { planningSkillSelectionSchema } from "./creation-resource-selection.js";
 import {creationResourceContextIssuesSchema} from "./creation-port.js";
 import {
@@ -467,6 +469,7 @@ const agentGoalRequestParsedSchema = z
     schema_version: z.literal(1),
     selected_skills: z.array(agentSkillReferenceSchema).max(MAX_AGENT_SKILLS).optional(),
     source_guidance:taskSourceSelectionsSchema.optional(),
+    file_references:z.array(taskAgentFileReferenceSchema).max(16).optional(),
     source_guidance_context: z.object({
       scope: resourceScopeSchema,
       task_session_id: taskSessionIdSchema.optional(),
@@ -794,6 +797,7 @@ const agentContextV2ParsedSchema = z
     context_items: z.array(agentContextItemSchema).max(MAX_AGENT_CONTEXT_ITEMS),
     resource_directory:resourceCatalogPageSchema.refine(page=>page.items.length<=16,"Resource directory exceeds 16 items").optional(),
     source_guidance:z.array(creationResourceSourcePageSchema).max(32).optional(),
+    file_context:creationFileContextsSchema.optional(),
     source_guidance_issues:creationResourceContextIssuesSchema.optional(),
     knowledge_query: agentKnowledgeQueryReportSchema.optional(),
     planning_methods: z.array(agentPlanningMethodProjectionSchema).max(MAX_AGENT_SKILLS).optional(),

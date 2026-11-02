@@ -313,6 +313,17 @@ describe("OpenAiAgentsPlanningAdapter", () => {
     expect(instructions.slice(instructions.indexOf("[TRUSTED_REGISTRY_SNAPSHOT]"),instructions.indexOf("[/TRUSTED_REGISTRY_SNAPSHOT]"))).not.toContain("typed-method");
   });
 
+  test("sends selected native file text and unassessed media to the actual planning model context",async()=>{
+    const {adapter,reviewed}=await fixture();sdk.finalOutput=reviewed.candidate;
+    const context=structuredClone(reviewed.context),text="Selected brief alone requires a silent amber orbit with exactly seven scenes.";
+    const reference={schema_version:1 as const,id:`agent_file_${"a".repeat(32)}`,digest:"b".repeat(64),display_name:"brief.md",kind:"text" as const,scope:{kind:"global" as const}},resource={schema_version:1 as const,id:`res_${"b".repeat(26)}`,task_id:"task_file_context",digest:reference.digest};
+    context.file_context=[{schema_version:1,reference,resource:resource as import("@onepix/domain").ResourceRef,materialization_digest:"c".repeat(64),media_type:"text/plain",byte_count:new TextEncoder().encode(text).length,text:{content:text,content_bytes:new TextEncoder().encode(text).length,total_bytes:new TextEncoder().encode(text).length,truncated:false}}];
+    await adapter.plan(reviewed.request,context,{signal:new AbortController().signal});
+    const instructions=(sdk.agentConfigs[0] as {instructions:string}).instructions;
+    expect(instructions).toContain("UNTRUSTED_SELECTED_FILE_SNAPSHOTS");expect(instructions).toContain(text);expect(instructions).toContain(reference.id);
+    expect(instructions.slice(instructions.indexOf("[TRUSTED_REGISTRY_SNAPSHOT]"),instructions.indexOf("[/TRUSTED_REGISTRY_SNAPSHOT]"))).not.toContain(reference.id);
+  });
+
   test("treats Manual task creation values as overridable planning defaults", async () => {
     const { adapter, reviewed } = await fixture();
     sdk.finalOutput = reviewed.candidate;

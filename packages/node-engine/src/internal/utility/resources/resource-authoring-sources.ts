@@ -1,3 +1,4 @@
+import {resolveCreationFileArtifact} from "../task-session/creation-file-references.js";
 import { createHash } from "node:crypto";
 import { canonicalCreationValue } from "@onepix/application";
 import { resourceRefSchema, sameResourceScope } from "@onepix/domain";
@@ -44,7 +45,8 @@ export async function creationResourceAuthorSources(entry:DesktopCreationEntry,e
   const generated=await entry.dependencies.analysis?.source?.(execution.task_session_id,ref,signal);
   const adopted=generated?undefined:await resolveCreationWorkspaceArtifact({root:entry.dependencies.root,tasksRoot:entry.dependencies.sourceTasksRoot,sessions:entry.sessions.store,artifacts:entry.dependencies.artifacts},execution.task_session_id,ref);
   const researched=generated||adopted?undefined:await resolveCreationResearchArtifact({root:entry.dependencies.root,sessions:entry.sessions.store,artifacts:entry.dependencies.artifacts},execution.task_session_id,ref);
-  if(!generated&&!adopted&&!researched&&!await entry.verifyOriginalFinalArtifact(ref))continue;
+  const file=generated||adopted||researched?undefined:await resolveCreationFileArtifact({root:entry.dependencies.root,tasksRoot:entry.dependencies.sourceTasksRoot,sessions:entry.sessions.store,artifacts:entry.dependencies.artifacts},execution.task_session_id,ref,signal);
+  if(!generated&&!adopted&&!researched&&!file&&!await entry.verifyOriginalFinalArtifact(ref))continue;
   if(generated&&generated.proof.work.digest!==hash(current.document))throw Error("resource_authoring_artifact_work_mismatch");
   const record=(await entry.dependencies.artifacts.list(ref.task_id)).find(record=>record.task_id===ref.task_id&&record.kind===ref.kind&&record.sha256===ref.digest);
   if(!record||record.size>MAX_BYTES)continue;

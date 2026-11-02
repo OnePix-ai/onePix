@@ -19,7 +19,7 @@ export function namespaceExecutionSchema(schema:PortableJsonSchema):{input:Porta
  return {input:input as PortableJsonSchema,definitions};
 }
 const size=(value:unknown)=>new TextEncoder().encode(typeof value==="string"?value:JSON.stringify(value)).byteLength;
-const contextFields=["allocated_target_artifacts","available_pipelines","available_skills","available_tools","capability_catalog","skill_manifests","context_items","resource_directory","source_guidance","source_guidance_issues","knowledge_query"] as const;
+const contextFields=["allocated_target_artifacts","available_pipelines","available_skills","available_tools","capability_catalog","skill_manifests","context_items","resource_directory","source_guidance","file_context","source_guidance_issues","knowledge_query"] as const;
 const requestFields=["goal","constraints","resolved_model_policy","budget","capability_requirements","context_scopes","target_artifacts"] as const;
 const fields=(value:object,names:readonly string[])=>Object.fromEntries(names.map(name=>[name,Object.hasOwn(value,name)?size((value as Record<string,unknown>)[name]):0]));
 export interface AgentPlanningContextMetrics {

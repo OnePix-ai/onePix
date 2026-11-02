@@ -1,4 +1,5 @@
 import { sharedResourceContextPointer } from "./shared-resource-context.js";
+import {creationFileContextsSchema} from "@onepix/agent-contracts";
 import {creationAnalysisScopeSchema} from "@onepix/domain";
 import {
   agentCitationSchema,
@@ -88,6 +89,7 @@ const contextAssemblyInputDataSchema = z
     selected_skills: z.array(skillReferenceSchema).min(1).max(64),
     resource_directory:resourceCatalogPageSchema.refine(page=>page.items.length<=16,"Resource directory exceeds 16 items").optional(),
     source_guidance:z.array(creationResourceSourcePageSchema).max(32).optional(),
+    file_context:creationFileContextsSchema.optional(),
     source_citations:z.array(agentCitationSchema.refine(citation=>"kind" in citation)).max(64).optional(),
     source_guidance_issues:creationResourceContextIssuesSchema.optional(),
     knowledge_query: agentKnowledgeQueryReportSchema.optional(),
@@ -405,6 +407,7 @@ export class ContextAssembler {
         context_digest: "0".repeat(64),
         ...(input.resource_directory?{resource_directory:input.resource_directory}:{}),
         ...(guidance?.length?{source_guidance:guidance}:{}),
+        ...(input.file_context?.length?{file_context:input.file_context}:{}),
         ...(guidanceIssues.length?{source_guidance_issues:guidanceIssues}:{}),
         ...(queryReport ? { knowledge_query: queryReport } : {}),
         ...(input.planning_methods ? { planning_methods: input.planning_methods } : {}),

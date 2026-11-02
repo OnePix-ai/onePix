@@ -1956,6 +1956,74 @@ describe("onePix renderer Electron layout fixture", () => {
     }
   }, 20_000);
 
+  it.each([false, true])("fills the available file pane with one scrolling tree (task output: %s)", async (withOutput) => {
+    let runtime: LayoutRuntime | undefined;
+    try {
+      const detail = withOutput ? {
+        ...conversationLayoutDetail(),
+        runs: [{
+          artifact_available: true,
+          ordinal: 1,
+          selected: true,
+          status: "completed",
+          task_id: "task_history_layout_long",
+          updated_at: "2026-09-02T00:00:00Z",
+        }],
+      } : undefined;
+      runtime = await launchRuntime(1280, 1100, withOutput, detail);
+      const { page } = runtime;
+      if (withOutput) {
+        await page.getByRole("button", { exact: true, name: "Conversation layout fixture" }).click();
+        await page.getByRole("separator", { name: "Resize files and generated output" }).waitFor();
+      }
+      await page.locator(".workspace-context .project-file-tree[aria-busy=false]").waitFor();
+
+      const checkGeometry = async (): Promise<void> => {
+        const geometry = await page.locator(".project-file-tree").evaluate(tree => {
+          // Stress the actual rendered tree and stylesheet independently of file paging.
+          for (let index = 0; index < 80; index += 1) {
+            const row = document.createElement("button");
+            row.className = "project-file-row";
+            row.textContent = `Layout file ${index}`;
+            tree.append(row);
+          }
+          const panel = tree.closest<HTMLElement>(".workspace-file-panel")!;
+          const pane = panel.parentElement!;
+          const treeBox = tree.getBoundingClientRect();
+          const paneBox = pane.getBoundingClientRect();
+          const panelStyle = getComputedStyle(panel);
+          tree.scrollTop = tree.scrollHeight;
+          return {
+            bottomGap: paneBox.bottom - treeBox.bottom,
+            expectedBottomGap: Number.parseFloat(panelStyle.paddingBottom),
+            paneOverflows: pane.scrollHeight > pane.clientHeight + 1,
+            panelOverflows: panel.scrollHeight > panel.clientHeight + 1,
+            scrolls: tree.scrollHeight > tree.clientHeight && tree.scrollTop > 0,
+            border: getComputedStyle(tree).borderBottomWidth,
+          };
+        });
+        expect(geometry.bottomGap).toBeCloseTo(geometry.expectedBottomGap, 0);
+        expect(geometry.paneOverflows).toBe(false);
+        expect(geometry.panelOverflows).toBe(false);
+        expect(geometry.scrolls).toBe(true);
+        expect(geometry.border).toBe("0px");
+      };
+      await checkGeometry();
+      if (withOutput) {
+        const separator = page.getByRole("separator", { name: "Resize files and generated output" });
+        await separator.press("End");
+        expect(await separator.getAttribute("aria-valuenow")).toBe("75");
+        await checkGeometry();
+      }
+      await page.setViewportSize({ width: 900, height: 480 });
+      await page.getByRole("button", { exact: true, name: "Open files" }).click();
+      await page.locator(".workspace-drawer-panel--right .project-file-tree[aria-busy=false]").waitFor();
+      await checkGeometry();
+    } finally {
+      await closeRuntime(runtime);
+    }
+  }, 20_000);
+
   it("keeps both wide workspace separators keyboard-operable without consuming the 640px center", async () => {
     let runtime: LayoutRuntime | undefined;
     try {

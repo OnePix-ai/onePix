@@ -1,4 +1,5 @@
 import { creationContextCheckpointSchema } from "./creation-context.js";
+import {creationFileContextsSchema} from "./creation-file-context.js";
 import { creationOutputFeedbackSchema } from "./creation-output-feedback.js";
 import { providerSnapshotIdSchema } from "@onepix/model-ports/provider-snapshot-id";
 import { agentCapabilityCatalogSchema, agentResolvedModelPolicySchema, agentExecutionModelSelectionsSchema } from "./session.js";
@@ -142,6 +143,7 @@ export const creationTurnSchema = z.object({
   document: creationDocumentSchema,
   initial_work_kinds:z.array(z.enum(["video","asset_preparation","series"])).min(1).max(3).optional(),
   source_links:z.object({items:z.array(creationSourceLinkViewSchema).max(128),truncated:z.boolean()}).strict().optional(),
+  file_references:creationFileContextsSchema.refine(values=>values.every(value=>(value.text?.content_bytes??0)<=32768),"Conversation file excerpt exceeds 32 KiB").optional(),
   // Host projection only; decisions cannot write approvals or confirmations.
   review_state: z.object({
     pending_review: reviewReferenceSchema.optional(),
