@@ -24,6 +24,8 @@ import { TaskSettingsStatus } from "./TaskSettingsStatus.js";
 import { newTaskSessionId, newTaskSessionOperationId } from "./task-session-identities.js";
 import type { WorkspaceScopedOnePixApi } from "./task-creation-api.js";
 import type { TaskFileReferenceTarget } from "./task-file-reference.js";
+import type {WorkspacePathPermissionV1} from "@onepix/agent-contracts";
+import {applyInitialWorkspacePermissions} from "../workspace/initial-workspace-permissions.js";
 
 interface NewTaskWorkspaceProps {
   readonly api: OnePixApi;
@@ -46,6 +48,7 @@ interface NewTaskWorkspaceProps {
   readonly templateEntry?: TemplateEntryRequest;
   readonly utilityReady: boolean;
   readonly workflowCatalogRevision: number;
+  readonly workspacePermissions?: readonly WorkspacePathPermissionV1[] | undefined;
 }
 
 export function NewTaskWorkspace({
@@ -67,6 +70,7 @@ export function NewTaskWorkspace({
   templateEntry,
   utilityReady,
   workflowCatalogRevision,
+  workspacePermissions,
 }: NewTaskWorkspaceProps): React.JSX.Element {
   const { t } = useI18n();
   const taskConfiguration=useTaskConfiguration();
@@ -88,6 +92,8 @@ export function NewTaskWorkspace({
     ...(selection.project_id === undefined ? {} : { project_id: selection.project_id }),
   }), [selection.display_title, selection.output_policy, selection.project_id]);
   const workspaceRef = useRef(workspace);
+  const workspacePermissionsRef = useRef(workspacePermissions);
+  useLayoutEffect(()=>{workspacePermissionsRef.current=workspacePermissions;},[workspacePermissions]);
   const manualDraftRef = useRef<ManualTaskCreationDraftV1 | undefined>(
     existingManualSession?.manual_draft,
   );
@@ -104,6 +110,7 @@ export function NewTaskWorkspace({
       () => workspaceRef.current,
       durableTasksEnabled ? {
         draft: () => manualDraftRef.current,
+        workspacePermissions:()=>workspacePermissionsRef.current,
         creationAuthorization:()=>{
           const settings=configurationRef.current;
           if(!settings.ready||!settings.configuration)throw Error("Task settings unavailable");
@@ -259,6 +266,8 @@ export function NewTaskWorkspace({
             onCreated={onTaskSessionCreated}
             utilityReady={creationReady}
             workspace={workspace}
+            workspacePermissions={workspacePermissions}
+            onActiveChange={setExistingAgentActive}
           />
         ) })}
         onActiveChange={(active) => {
@@ -317,6 +326,7 @@ export function scopedOnePixApi(
     readonly creationAuthorization?:()=>CreationAuthorizationV1;
     readonly existing?: TaskSessionDetailViewV1;
     readonly persisted: (taskSessionId: TaskSessionId) => void;
+    readonly workspacePermissions?: ()=>readonly WorkspacePathPermissionV1[]|undefined;
   },
 ): WorkspaceScopedOnePixApi {
   const currentWorkspace = typeof workspace === "function"
@@ -327,11 +337,13 @@ export function scopedOnePixApi(
     })();
   let manualSession: Awaited<ReturnType<OnePixApi["taskSession"]["createManual"]>> | undefined =
     manual?.existing;
+  let pendingWorkspacePermissions: readonly WorkspacePathPermissionV1[]|undefined;
   const ensureManualSession = async (creationAuthorization=manual?.creationAuthorization?.()) => {
     const draft = manual?.draft();
     if (manual === undefined || draft === undefined) return undefined;
     if (manualSession === undefined) {
       const selection = currentWorkspace();
+      pendingWorkspacePermissions=structuredClone(manual.workspacePermissions?.());
       manualSession = await api.taskSession.createManual({
         display_title: selection.display_title,
         ...(creationAuthorization?{creation_authorization:creationAuthorization}:{}),
@@ -342,9 +354,13 @@ export function scopedOnePixApi(
         schema_version: 1,
         task_session_id: newTaskSessionId(),
       });
+      await applyInitialWorkspacePermissions(api.project,manualSession.task_session_id,pendingWorkspacePermissions);
+      pendingWorkspacePermissions=undefined;
       manual.persisted(manualSession.task_session_id);
       return manualSession;
     }
+    await applyInitialWorkspacePermissions(api.project,manualSession.task_session_id,pendingWorkspacePermissions);
+    if(pendingWorkspacePermissions){pendingWorkspacePermissions=undefined;manual.persisted(manualSession.task_session_id);}
     if (JSON.stringify(manualSession.manual_draft) !== JSON.stringify(draft)) {
       const current = await api.taskSession.get({
         schema_version: 1,

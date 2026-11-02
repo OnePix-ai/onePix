@@ -16,6 +16,22 @@ const profileId = `provider_profile_${"a".repeat(26)}`;
 afterEach(() => cleanup());
 
 describe("NewAgentTaskComposer", () => {
+  it("applies captured draft root permissions before the first Agent send and recovers an uncertain grant once", async () => {
+    const rules: import("@onepix/agent-contracts").WorkspacePathPermissionV1[]=[{schema_version:1,path:"",write:true},{schema_version:1,path:"private",read:false}];
+    let view: import("@onepix/contracts").WorkspaceGrantViewV1={schema_version:1,root_id:"root_global",task_id:"task_root",output_prefix:"onepix-output/task_root",writable_prefixes:[],revoked:false,revision:0};
+    const updateWorkspaceGrant=vi.fn(async (_id,revision,_prefixes,_revoked,_source,path_permissions)=>{view={...view,revision:revision+1,path_permissions};throw Error("response lost after commit");});
+    const send=vi.fn(async request=>{expect(view.path_permissions).toEqual(rules);return createdDetail(request.task_session_id,1);});
+    const api={...composerApi({createAgent:vi.fn(async request=>createdDetail(request.task_session_id)),send}),project:{getWorkspaceGrant:async()=>view,updateWorkspaceGrant} as unknown as OnePixApi["project"]};
+    renderComposer(api,vi.fn(),undefined,undefined,undefined,rules);
+    await userEvent.type(await screen.findByRole("textbox",{name:"Describe what you want to create"}),"Save screenplay at root then make a video");
+    await userEvent.click(screen.getByRole("button",{name:"Start"}));
+    await screen.findByRole("alert");
+    expect(send).not.toHaveBeenCalled();
+    await userEvent.click(screen.getByRole("button",{name:"Start"}));
+    await waitFor(()=>expect(send).toHaveBeenCalledOnce());
+    expect(updateWorkspaceGrant).toHaveBeenCalledOnce();
+    expect(updateWorkspaceGrant).toHaveBeenCalledWith(expect.any(String),0,[],false,undefined,rules);
+  });
   it("sends the initial task using the selected keyboard shortcut", async () => {
     const send = vi.fn(async request => createdDetail(request.task_session_id, 1));
     renderComposer(composerApi({ createAgent: vi.fn(async request => createdDetail(request.task_session_id)), send }), vi.fn());
@@ -359,11 +375,12 @@ describe("NewAgentTaskComposer", () => {
 });
 
 function renderComposer(
-  api: Pick<OnePixApi, "agent" | "taskResources" | "taskSession"> & Partial<Pick<OnePixApi,"providers">>,
+  api: Pick<OnePixApi, "agent" | "taskResources" | "taskSession"> & Partial<Pick<OnePixApi,"providers"|"project">>,
   onCreated: (id: Parameters<OnePixApi["taskSession"]["get"]>[0]["task_session_id"]) => void,
   contextControls?: React.ReactNode,
   initialStyleRef?: import("@onepix/domain").StyleRevisionRef,
   taskConfiguration?: import("@onepix/contracts").TaskConfigurationV2,
+  workspacePermissions?: readonly import("@onepix/agent-contracts").WorkspacePathPermissionV1[],
 ): void {
   render(
     <LocaleProvider
@@ -379,6 +396,7 @@ function renderComposer(
         {...(initialStyleRef === undefined ? {} : { initialStyleRef })}
         onCreated={onCreated}
         utilityReady
+        workspacePermissions={workspacePermissions}
         workspace={{ display_title: "New task", output_policy: "global" }}
       />
     </LocaleProvider>,

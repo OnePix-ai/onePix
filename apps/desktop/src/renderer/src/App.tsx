@@ -383,9 +383,13 @@ function Workbench(): React.JSX.Element {
   const fileProject = fileProjectId === undefined
     ? undefined
     : projects.find(({ project_id }) => project_id === fileProjectId);
-  const fileScope: WorkspaceFileScopeV1 = fileProject === undefined
+  const fileScope: WorkspaceFileScopeV1 = fileProjectId === undefined
     ? { kind: "global" }
-    : { kind: "project", project_id: fileProject.project_id };
+    : { kind: "project", project_id: fileProjectId };
+  const fileScopeKey=fileScope.kind==="global"?"global":`project:${fileScope.project_id}`;
+  const draftFileRules=workspace.newTask.filePermissions?.[fileScopeKey]??[];
+  const fileRootLabel=fileProject?.display_name??t(fileScope.kind==="global"?"workspace.files.globalRoot":"workspace.files.projectRoot");
+  const fileAvailable=fileScope.kind==="global"||fileProject?.availability==="available";
   const taskProject = historyGroup.kind === "project"
     ? projects.find(({ project_id }) => project_id === historyGroup.project_id)
     : undefined;
@@ -423,6 +427,7 @@ function Workbench(): React.JSX.Element {
       onWorkspaceLocked={() => dispatchWorkspace({ type: "draft.locked" })}
       projects={projects}
       selection={workspace.newTask}
+      workspacePermissions={draftFileRules}
       utilityReady={health === "ready"}
       workflowCatalogRevision={workflowCatalogRevision}
     />
@@ -538,16 +543,18 @@ function Workbench(): React.JSX.Element {
   const fileContext = (
     <WorkspaceContextPanel
       api={api.project}
-      available={fileProject === undefined || fileProject.availability === "available"}
+      available={fileAvailable}
       onCollapse={closeContext}
       {...(workspace.destination.kind === "new-task" && fileReferenceTarget !== undefined
         ? { referenceTarget: fileReferenceTarget }
         : {})}
       scope={fileScope}
+      rootLabel={fileRootLabel}
+      {...(workspace.destination.kind==="new-task"&&!editingManualSession?{draftPermissions:{rules:draftFileRules,disabled:workflowActive||workspace.newTask.locked,onChange:rules=>dispatchWorkspace({type:"new-task.file-permissions-changed",scope:fileScopeKey,rules})}}:{})}
       scopeRevision={fileProject?.revision}
-      {...(activeTaskSessionDetail === undefined
-        ? {}
-        : { taskSessionId: activeTaskSessionDetail.task_session_id })}
+      {...(activeTaskSessionDetail ? {taskSessionId:activeTaskSessionDetail.task_session_id}
+        : workspace.destination.kind==="task-session"&&editingManualSession?.task_session_id===workspace.destination.task_session_id
+        ? {taskSessionId:editingManualSession.task_session_id} : {})}
     />
   );
   const currentContext = workspace.destination.kind === "task"
@@ -586,10 +593,11 @@ function Workbench(): React.JSX.Element {
     ? (
       <WorkspaceTaskContextPanel
         api={api}
-        available={fileProject === undefined || fileProject.availability === "available"}
+        available={fileAvailable}
         detail={activeTaskSessionDetail}
         onCollapse={closeContext}
         scope={fileScope}
+        rootLabel={fileRootLabel}
         scopeRevision={fileProject?.revision}
       />
     )

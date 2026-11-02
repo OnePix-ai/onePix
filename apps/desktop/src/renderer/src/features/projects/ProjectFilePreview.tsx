@@ -96,7 +96,7 @@ export function ProjectFilePreview({ label, request, onClose, onRetry }: Project
         ) : preview?.kind !== "media" ? null : Date.parse(preview.expires_at) <= Date.now() ? (
           <div className="file-preview-state">{t("workspace.files.expired")}{retry}</div>
         ) : preview.media_type === "video/mp4" ? (
-          <video aria-label={preview.label} controls onError={() => setFailedGeneration(request.generation)} preload="metadata" src={preview.url} />
+          <video disablePictureInPicture aria-label={preview.label} controls onError={() => setFailedGeneration(request.generation)} preload="metadata" src={preview.url} />
         ) : preview.media_type.startsWith("audio/") ? (
           <audio aria-label={preview.label} controls onError={() => setFailedGeneration(request.generation)} preload="metadata" src={preview.url} />
         ) : (

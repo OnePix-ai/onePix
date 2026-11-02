@@ -3,6 +3,7 @@ import type {
   TaskWorkspaceSelectionV1,
 } from "@onepix/contracts";
 import type { ProjectId, TaskId, TaskSessionId } from "@onepix/domain";
+import {workspacePathPermissionsSchema,type WorkspacePathPermissionV1} from "@onepix/agent-contracts";
 
 export type WorkspaceViewport = "compact" | "medium" | "wide";
 export type WorkspaceDrawer = "files" | "projects";
@@ -35,6 +36,7 @@ export interface WorkspacePanelWidths {
 }
 
 interface NewTaskState extends TaskWorkspaceSelectionV1 {
+  readonly filePermissions?: Readonly<Record<string, readonly WorkspacePathPermissionV1[]>>;
   readonly draftRevision: number;
   readonly locked: boolean;
   readonly reconfirmOutput: boolean;
@@ -55,6 +57,7 @@ export interface InitialWorkspaceStateOptions {
 }
 
 export type WorkspaceAction =
+  | { readonly type:"new-task.file-permissions-changed"; readonly scope:string; readonly rules:readonly WorkspacePathPermissionV1[] }
   | { readonly type: "context.collapse" }
   | { readonly type: "context.expand"; readonly viewport_width: number }
   | { readonly type: "destination.navigate"; readonly destination: WorkspaceDestination }
@@ -228,6 +231,7 @@ function freshNewTask(
     output_policy: "global",
     project_id: undefined,
     reconfirmOutput: false,
+    filePermissions: {},
     ...overrides,
   };
 }
@@ -265,6 +269,8 @@ export function reduceWorkspaceState(
   action: WorkspaceAction,
 ): WorkspaceState {
   switch (action.type) {
+    case "new-task.file-permissions-changed":
+      return state.newTask.locked ? state : {...state,newTask:{...state.newTask,filePermissions:{...state.newTask.filePermissions,[action.scope]:workspacePathPermissionsSchema.parse(action.rules)}}};
     case "context.collapse":
       return { ...state, contextCollapsed: true };
     case "context.expand":

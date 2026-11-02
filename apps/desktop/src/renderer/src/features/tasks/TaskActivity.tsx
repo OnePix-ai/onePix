@@ -81,7 +81,7 @@ export function TaskActivity({
             </ul>
           )}
           {activity.playback === undefined ? null : (
-            <video aria-label={t("tasks.activity.video")} className="result-video" controls src={activity.playback.url} />
+            <video disablePictureInPicture aria-label={t("tasks.activity.video")} className="result-video" controls src={activity.playback.url} />
           )}
         </>
       )}

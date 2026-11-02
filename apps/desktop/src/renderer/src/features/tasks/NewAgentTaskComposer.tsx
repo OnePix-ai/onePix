@@ -8,6 +8,8 @@ import { TaskCreationControls } from "./TaskCreationControls.js";
 import { taskResearchAuthorization } from "./task-research-authorization.js";
 import { useTaskConfiguration } from "../../settings/useTaskConfiguration.js";
 import type { AgentModelOverrides } from "@onepix/agent-contracts";
+import type { WorkspacePathPermissionV1 } from "@onepix/agent-contracts";
+import {applyInitialWorkspacePermissions} from "../workspace/initial-workspace-permissions.js";
 import type { TaskWorkspaceSelectionV1 } from "@onepix/contracts";
 import type { CreationResearchAuthorizationV1, CreationAuthorizationV1, TaskAgentCompositionV1, TaskSessionId, TaskSourceSelections } from "@onepix/domain";
 import { Play, Square } from "lucide-react";
@@ -31,6 +33,7 @@ import {
 type ComposerApi = Pick<OnePixApi, "agent" | "taskResources" | "taskSession"> & Partial<Pick<OnePixApi,"searchConnectors"|"project"|"providers">>;
 
 interface PendingAttempt {
+  readonly workspacePermissions?: readonly WorkspacePathPermissionV1[];
   readonly composition: TaskAgentCompositionV1;
   readonly researchAuthorization?: CreationResearchAuthorizationV1;
   readonly creationAuthorization: CreationAuthorizationV1;
@@ -55,6 +58,8 @@ export function NewAgentTaskComposer({
   onCreated,
   utilityReady,
   workspace,
+  workspacePermissions,
+  onActiveChange,
 }: {
   readonly api: ComposerApi;
   readonly contextControls?: React.ReactNode;
@@ -62,6 +67,8 @@ export function NewAgentTaskComposer({
   readonly onCreated: (taskSessionId: TaskSessionId) => void;
   readonly utilityReady: boolean;
   readonly workspace: TaskWorkspaceSelectionV1;
+  readonly workspacePermissions?: readonly WorkspacePathPermissionV1[] | undefined;
+  readonly onActiveChange?: (active:boolean)=>void;
 }): React.JSX.Element {
   const { t } = useI18n();
   const [message, setMessage] = useState("");
@@ -80,6 +87,7 @@ export function NewAgentTaskComposer({
   const [selectedSkillsValid, setSelectedSkillsValid] = useState(true);
   const agent = useAgentSession(api.agent, utilityReady, { recoverExistingSession: false });
   const busy = creating || activeAttempt !== undefined;
+  useEffect(()=>{onActiveChange?.(busy);},[busy,onActiveChange]);
   const settingsLocked = busy || pendingAttempt !== undefined;
   const availability = agent.availability?.available === true ? agent.availability : undefined;
   const composition = buildTaskComposition(sourceSelections, modelOverrides);
@@ -103,6 +111,7 @@ export function NewAgentTaskComposer({
       creationAuthorization: {schema_version:1,execution_policy:{mode},assets:{publish_global:true,read_project_ids:readProjectIds},capabilities:conversationCapabilities(),analysis:{schema_version:1,modes:["vision","transcription","document","video"],limits:DEFAULT_CREATION_ANALYSIS_LIMITS},budget:{max_calls:budget.max_calls,max_tool_calls:budget.max_tool_calls,max_no_progress_retries:budget.max_no_progress_retries,cost_policy:budget.cost_policy}},
       createIdempotencyKey: newTaskSessionOperationId(),
       displayTitle: workspace.display_title,
+      ...(workspacePermissions?.length?{workspacePermissions:structuredClone(workspacePermissions)}:{}),
       message: text,
       outputPolicy: workspace.output_policy,
       ...(workspace.project_id === undefined ? {} : { projectId: workspace.project_id }),
@@ -142,6 +151,13 @@ export function NewAgentTaskComposer({
         setCreating(false);
         return;
       }
+    }
+    try {
+      await applyInitialWorkspacePermissions(api.project,created.task_session_id,attempt.workspacePermissions);
+    } catch (candidate) {
+      setError(taskSessionError(candidate,t("workspace.files.grantFailed")));
+      setCreating(false);
+      return;
     }
     setCreating(false);
     setPendingAttempt(undefined);

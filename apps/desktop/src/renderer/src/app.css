@@ -475,6 +475,8 @@ button:disabled {
   padding-left: 16px;
 }
 
+.project-file-root-children { padding-left: 16px; min-width: 0; }
+
 .project-file-row {
   align-items: center;
   background: transparent;

@@ -612,6 +612,7 @@ export function TaskWorkspace({
     ].includes(batchActivity.phase)
   );
   const active = taskActive || batchActive || agentActive || durableAgentActive;
+  const agentFileReferencesAvailable = durableAgentComposer === undefined;
   const agentExecutionActive = (
     ownerRef.current?.kind === "task" && activity !== undefined
   ) || (
@@ -651,7 +652,7 @@ export function TaskWorkspace({
     const receiveDirect = (reference: DirectFileReferenceValue): void => {
       if (generation === fileTargetGeneration.current) setDirectFileReference(reference);
     };
-    const target: TaskFileReferenceTarget | undefined = active
+    const target: TaskFileReferenceTarget | undefined = active || (creationSurface === "agent" && !agentFileReferencesAvailable)
       ? undefined
       : creationSurface === "agent"
       ? { kind: "agent", receive: receiveAgent, planning: { workspace: agentWorkspace } }
@@ -670,7 +671,7 @@ export function TaskWorkspace({
         onFileReferenceTargetChange(undefined);
       }
     };
-  }, [active, agentWorkspace, creationKind, creationSurface, onFileReferenceTargetChange, preparedTaskId]);
+  }, [active, agentFileReferencesAvailable, agentWorkspace, creationKind, creationSurface, onFileReferenceTargetChange, preparedTaskId]);
   useEffect(() => {
     onActiveChange?.(active);
   }, [active, onActiveChange]);

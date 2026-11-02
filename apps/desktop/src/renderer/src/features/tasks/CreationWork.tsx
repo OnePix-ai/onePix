@@ -74,7 +74,7 @@ export function CreationPreview({
   return <details className="creation-preview-disclosure" onToggle={event => setOpen(event.currentTarget.open)}>
     <summary>{t("creation.work.preview",{kind:t(`creation.work.media.${artifact.kind}`)})}</summary>
     {open ? error ? <p role="status">{t("creation.work.previewUnavailable")}<button className="secondary-button" onClick={() => setRetry(value => value + 1)}>{t("creation.work.previewRetry")}</button></p> : !url ? <p role="status">{t("creation.work.previewLoading")}</p> : <figure className="creation-preview">
-        {type.startsWith("image/") ? <img src={url} alt={t("creation.work.previewAlt")} onError={failed} /> : type.startsWith("audio/") ? <audio src={url} controls preload="metadata" onError={failed} /> : <video src={url} muted={sourceMuted} controls preload="metadata" onError={failed} />}
+        {type.startsWith("image/") ? <img src={url} alt={t("creation.work.previewAlt")} onError={failed} /> : type.startsWith("audio/") ? <audio src={url} controls preload="metadata" onError={failed} /> : <video disablePictureInPicture src={url} muted={sourceMuted} controls preload="metadata" onError={failed} />}
         <figcaption>{t("creation.work.previewRevision",{revision:producingRevision??""})}{sourceMuted?` · ${t("creation.production.sourceMuted")}`:""}</figcaption>
       </figure> : null}
   </details>;

@@ -4,6 +4,7 @@ import type {
   WorkspaceGrantViewV1,
 } from "@onepix/contracts";
 import { updateWorkspacePathPermission, workspaceGrantPathPolicy } from "@onepix/agent-contracts";
+import type { WorkspacePathPermissionV1 } from "@onepix/agent-contracts";
 import { Eye, FileInput, FolderOpen, LoaderCircle, PanelRightClose } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 
@@ -22,6 +23,12 @@ export interface WorkspaceFileContextPanelProps {
     "referenceFileForAgent" | "getWorkspaceGrant" | "updateWorkspaceGrant" | "onFilesChanged">;
   readonly available: boolean;
   readonly taskSessionId?: string;
+  readonly rootLabel?: string | undefined;
+  readonly draftPermissions?: {
+    readonly rules: readonly WorkspacePathPermissionV1[];
+    readonly disabled?: boolean;
+    readonly onChange: (rules: WorkspacePathPermissionV1[]) => void;
+  } | undefined;
   readonly initialSelection?: ProjectFileNodeV1;
   readonly onCollapse: () => void;
   readonly refreshKey?: string | number | undefined;
@@ -81,6 +88,8 @@ function FileContextPanel({
   scope,
   scopeRevision,
   taskSessionId,
+  rootLabel,
+  draftPermissions,
 }: WorkspaceFileContextPanelProps): React.JSX.Element {
   const { t } = useI18n();
   const [selected, setSelected] = useState<ProjectFileNodeV1 | undefined>(
@@ -203,17 +212,16 @@ function FileContextPanel({
             scope={scope}
             scopeRevision={scopeRevision}
             selectedNodeId={selected?.node_id}
+            rootLabel={rootLabel}
             permissions={grant && api.updateWorkspaceGrant ? {
               policy: workspaceGrantPathPolicy(grant),
               busy: grantBusy, onChange: (path, dimension, allowed) => { void updateGrant(path, dimension, allowed); },
+            } : !taskSessionId && draftPermissions ? {
+              policy: {readable_prefixes:[""],writable_prefixes:[],path_permissions:draftPermissions.rules},
+              busy: draftPermissions.disabled === true,
+              onChange: (path,dimension,allowed) => draftPermissions.onChange(updateWorkspacePathPermission(draftPermissions.rules,path,dimension,allowed)),
             } : undefined}
           />
-          {selected ? (
-            <div className="project-file-preview-heading">
-              <strong title={selected.label}>{selected.label}</strong>
-              <span title={selected.relative_path}>{selected.relative_path}</span>
-            </div>
-          ) : null}
           {actions.referenceFailed ? <p className="inline-error" role="alert">{t("workspace.files.referenceFailed")}</p> : null}
         </>
       )}

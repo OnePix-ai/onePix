@@ -40,6 +40,7 @@ export function WorkspaceTaskContextPanel({
   referenceTarget,
   scope,
   scopeRevision,
+  rootLabel,
 }: WorkspaceTaskContextPanelProps): React.JSX.Element {
   const { t } = useI18n();
   const [filesRatio, setFilesRatio] = useState(DEFAULT_FILES_RATIO);
@@ -96,6 +97,7 @@ export function WorkspaceTaskContextPanel({
           taskSessionId={detail.task_session_id}
           {...(referenceTarget === undefined ? {} : { referenceTarget })}
           scope={scope}
+          rootLabel={rootLabel}
           {...(scopeRevision === undefined ? {} : { scopeRevision })}
         />
       </div>

@@ -291,7 +291,7 @@ export function TaskRunPanel({
           {detail.final_media === undefined ? (
             <div className="history-media-unavailable">{t("history.finalVideoUnavailable")}</div>
           ) : (
-            <video
+            <video disablePictureInPicture
               aria-label={t("history.finalVideo")}
               className="task-run-video"
               controls
