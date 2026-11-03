@@ -176,6 +176,27 @@ export function runOwnedNativeFsGuardProcess(input) {
   });
 }
 
+function windowsSelfVerificationDiagnostic(result) {
+  let report = "unavailable";
+  try {
+    const source = result.stdout.toString("utf8");
+    const value = parseWithoutDuplicateKeys(source.trimEnd(), false);
+    if (source === `${JSON.stringify(value)}\n` &&
+        value !== null && typeof value === "object" && !Array.isArray(value) &&
+        Object.keys(value).sort().join("\n") === [
+          "acl_safe", "executable_type", "reparse_point", "schema_version",
+        ].join("\n") && value.schema_version === 1 &&
+        typeof value.acl_safe === "boolean" && typeof value.executable_type === "boolean" &&
+        typeof value.reparse_point === "boolean") {
+      report = JSON.stringify(value);
+    }
+  } catch {
+    // Only the fixed native safety report is safe to include in a diagnostic.
+  }
+  return `code=${result.code ?? "none"} signal=${result.signal ?? "none"} ` +
+    `stdout_bytes=${result.stdout.byteLength} stderr_bytes=${result.stderr.byteLength} report=${report}`;
+}
+
 export async function runWindowsNativeFsGuardSelfVerification(binaryPath, timeoutMs = 2_000) {
   if (!isAbsolute(binaryPath) || !Number.isSafeInteger(timeoutMs) || timeoutMs <= 0 ||
       timeoutMs > 2_000) {
@@ -250,7 +271,7 @@ export async function runWindowsNativeFsGuardSelfVerification(binaryPath, timeou
   if (result.code !== 0 || result.signal !== null || result.stderr.byteLength !== 0 ||
       result.stdout.byteLength === 0 ||
       result.stdout.byteLength > maximumWindowsSelfVerificationBytes) {
-    fail("Windows self-verification process failed");
+    fail(`Windows self-verification process failed: ${windowsSelfVerificationDiagnostic(result)}`);
   }
   const source = result.stdout.toString("utf8");
   let value;

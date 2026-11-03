@@ -2173,6 +2173,94 @@ describe("desktop package configuration", () => {
     )).rejects.toThrow(/Timed out.*exactly one page/iu);
   });
 
+  it("reports a bounded classification of the final smoke target list without page contents", async () => {
+    const verifier = (await import(
+      `${pathToFileURL(verifierRuntimePath).href}?renderer-target-diagnostic=${Date.now()}`
+    )) as {
+      waitForRendererHealth(
+        child: { exitCode: number | null; signalCode: string | null },
+        output: string[],
+        expectedTemplates: unknown[],
+        dependencies: Readonly<Record<string, unknown>>,
+      ): Promise<void>;
+    };
+    const target = {
+      id: "must-not-leak-target-id", type: "page", url: "onepix://app/index.html",
+      webSocketDebuggerUrl: "ws://127.0.0.1:45123/devtools/page/must-not-leak-target-id",
+    };
+    const targets = [
+      target,
+      { ...target, url: "onepix://app/index.html#tasks?secret=must-not-leak" },
+      { ...target, url: "about:blank" },
+      { ...target, url: "file:///private/must-not-leak/index.html?secret=must-not-leak" },
+      { ...target, url: "https://must-not-leak.invalid/?secret=must-not-leak" },
+      { ...target, url: "custom:must-not-leak", id: "", webSocketDebuggerUrl: "invalid" },
+      ...Array.from({ length: 6 }, () => target),
+    ];
+    let clock = 0;
+    let listCalls = 0;
+    let failure: Error | undefined;
+    try {
+      await verifier.waitForRendererHealth(
+        { exitCode: null, signalCode: null },
+        ["DevTools listening on ws://127.0.0.1:45123/devtools/browser/id"],
+        [],
+        {
+          delay: async (milliseconds: number) => { clock += milliseconds; },
+          evaluateRendererProbe: async () => { throw Error("multiple pages must prevent evaluation"); },
+          fetch: async () => ({ json: async () => listCalls++ === 0 ? [] : targets, ok: true }),
+          now: () => clock,
+          validateRendererProbe: () => undefined,
+        },
+      );
+    } catch (error) {
+      failure = error as Error;
+    }
+    expect(failure?.message).toContain("selection_reason=page_count");
+    expect(failure?.message).toContain('"pageCount":12');
+    expect(failure?.message).toContain('"truncated":true');
+    for (const classification of ["trustedRenderer", "onepixAppHash", "aboutBlank", "otherFile", "network", "unknown"]) {
+      expect(failure?.message).toContain(`"classification":"${classification}"`);
+    }
+    expect(failure?.message).toContain('"hasID":false,"validDebuggerUrl":false');
+    expect(failure?.message?.match(/"classification":/gu)).toHaveLength(8);
+    expect(failure?.message).not.toContain("must-not-leak");
+    expect(failure?.message?.length).toBeLessThan(1_500);
+    expect(clock).toBe(20_000);
+  });
+
+  it.each([
+    ["not_array", null],
+    ["page_count", []],
+    ["untrusted_url", [{ type: "page", url: "about:blank" }]],
+    ["missing_id", [{ type: "page", url: "onepix://app/index.html", id: "" }]],
+    ["invalid_debugger_url", [{ type: "page", url: "onepix://app/index.html", id: "renderer", webSocketDebuggerUrl: "https://invalid.invalid/" }]],
+  ])("reports the last smoke target selection reason %s", async (reason, finalTargets) => {
+    const verifier = (await import(
+      `${pathToFileURL(verifierRuntimePath).href}?renderer-selection-reason=${Date.now()}`
+    )) as {
+      waitForRendererHealth(
+        child: { exitCode: number | null; signalCode: string | null },
+        output: string[],
+        expectedTemplates: unknown[],
+        dependencies: Readonly<Record<string, unknown>>,
+      ): Promise<void>;
+    };
+    let clock = 0;
+    await expect(verifier.waitForRendererHealth(
+      { exitCode: null, signalCode: null },
+      ["DevTools listening on ws://127.0.0.1:45123/devtools/browser/id"],
+      [],
+      {
+        delay: async (milliseconds: number) => { clock += milliseconds; },
+        evaluateRendererProbe: async () => { throw Error("invalid target must prevent evaluation"); },
+        fetch: async () => ({ json: async () => finalTargets, ok: true }),
+        now: () => clock,
+        validateRendererProbe: () => undefined,
+      },
+    )).rejects.toThrow(`selection_reason=${reason}`);
+  });
+
   it("keeps probing a stable renderer after a validation failure", async () => {
     const verifier = (await import(
       `${pathToFileURL(verifierRuntimePath).href}?renderer-validation-retry=${Date.now()}`

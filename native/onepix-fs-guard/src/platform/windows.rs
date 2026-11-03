@@ -1,4 +1,4 @@
-use super::{FileIdentity, NativeError};
+use super::{windows_executable_allow_mask_is_dangerous, FileIdentity, NativeError};
 use std::collections::BTreeSet;
 use std::ffi::CStr;
 use std::fs::File;
@@ -6,8 +6,8 @@ use std::mem::{size_of, zeroed};
 use std::os::windows::io::{AsRawHandle, FromRawHandle};
 use std::path::{Component, Path, Prefix};
 use windows_sys::Win32::Foundation::{
-    CloseHandle, LocalFree, ERROR_ALREADY_EXISTS, ERROR_FILE_EXISTS, ERROR_SUCCESS, GENERIC_ALL,
-    GENERIC_WRITE, HANDLE, INVALID_HANDLE_VALUE,
+    CloseHandle, LocalFree, ERROR_ALREADY_EXISTS, ERROR_FILE_EXISTS, ERROR_SUCCESS, HANDLE,
+    INVALID_HANDLE_VALUE,
 };
 use windows_sys::Win32::Security::Authorization::{GetSecurityInfo, SE_FILE_OBJECT};
 use windows_sys::Win32::Security::{
@@ -19,10 +19,10 @@ use windows_sys::Win32::Storage::FileSystem::{
     CreateFileW, FileAttributeTagInfo, FileIdBothDirectoryInfo, FileIdBothDirectoryRestartInfo,
     FileIdInfo, FileRenameInfo, FileStandardInfo, GetFileInformationByHandleEx, GetFileType,
     SetFileInformationByHandle, ReOpenFile, GetVolumeInformationByHandleW, GetDriveTypeW, FILE_ATTRIBUTE_REPARSE_POINT, FILE_ATTRIBUTE_TAG_INFO,
-    FILE_DELETE_CHILD, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT,
-    FILE_GENERIC_WRITE, FILE_ID_BOTH_DIR_INFO, FILE_ID_INFO, FILE_RENAME_INFO, FILE_SHARE_DELETE,
+    FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT,
+    FILE_ID_BOTH_DIR_INFO, FILE_ID_INFO, FILE_RENAME_INFO, FILE_SHARE_DELETE,
     FILE_SHARE_READ, FILE_SHARE_WRITE, FILE_STANDARD_INFO, FILE_TYPE_DISK, OPEN_EXISTING,
-    READ_CONTROL, WRITE_DAC, WRITE_OWNER,
+    READ_CONTROL,
 };
 use windows_sys::Win32::System::LibraryLoader::GetModuleFileNameW;
 
@@ -139,13 +139,6 @@ fn executable_acl_is_safe(handle: HANDLE) -> Result<bool, NativeError> {
     let result = if dacl.is_null() {
         false
     } else {
-        let dangerous = FILE_GENERIC_WRITE
-            | GENERIC_ALL
-            | GENERIC_WRITE
-            | DELETE
-            | FILE_DELETE_CHILD
-            | WRITE_DAC
-            | WRITE_OWNER;
         let mut safe = true;
         for index in 0..unsafe { (*dacl).AceCount } as u32 {
             let mut raw = std::ptr::null_mut();
@@ -186,7 +179,7 @@ fn executable_acl_is_safe(handle: HANDLE) -> Result<bool, NativeError> {
                 break;
             }
             let sid_bytes = unsafe { std::slice::from_raw_parts(sid, sid_length) };
-            if ace.Mask & dangerous != 0
+            if windows_executable_allow_mask_is_dangerous(ace.Mask)
                 && broad_sids.iter().any(|broad| broad.as_slice() == sid_bytes)
             {
                 safe = false;

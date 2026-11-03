@@ -62,16 +62,11 @@ fn windows_self_verification_is_fixed_argv_handle_relative_and_acl_strict() {
     assert!(platform.contains("WinWorldSid"));
     assert!(platform.contains("WinAuthenticatedUserSid"));
     assert!(platform.contains("WinBuiltinUsersSid"));
-    assert!(platform.contains("FILE_GENERIC_WRITE"));
-    assert!(platform.contains("GENERIC_WRITE"));
-    assert!(platform.contains("GENERIC_ALL"));
     assert!(platform.contains("ACCESS_ALLOWED_COMPOUND_ACE_TYPE"));
     assert!(platform.contains("ACCESS_ALLOWED_OBJECT_ACE_TYPE"));
     assert!(platform.contains("ACCESS_ALLOWED_CALLBACK_ACE_TYPE"));
     assert!(platform.contains("ACCESS_ALLOWED_CALLBACK_OBJECT_ACE_TYPE"));
     assert!(platform.contains("sid_length > available_sid_bytes"));
-    assert!(platform.contains("WRITE_DAC"));
-    assert!(platform.contains("WRITE_OWNER"));
     assert!(resolver.contains("[\"verify-self\"]"));
     assert!(!resolver.contains("powershell"));
 }

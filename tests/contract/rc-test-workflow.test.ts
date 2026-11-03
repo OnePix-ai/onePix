@@ -1,0 +1,37 @@
+import { readFile } from "node:fs/promises";
+
+import { describe, expect, it } from "vitest";
+import { parse } from "yaml";
+
+describe("unsigned RC native security regression gate", () => {
+  it("runs pinned target ACL regressions before building and publishing any installer artifact", async () => {
+    const workflow = parse(await readFile(new URL(
+      "../../.github/workflows/rc-test-installers.yml", import.meta.url,
+    ), "utf8")) as {
+      jobs: { package: { steps: {
+        name?: string;
+        run?: string;
+        if?: string;
+        env?: Record<string, string>;
+      }[] } };
+    };
+    const steps = workflow.jobs.package.steps;
+    const tests = steps.find(step => step.name === "Test native Windows ACL rights");
+    expect(tests).toBeDefined();
+    expect(tests?.if).toBeUndefined();
+    expect(tests?.env?.RC_RUST_TARGET).toBe("${{ matrix.rust_target }}");
+    expect(tests?.run?.trim()).toBe(
+      'cargo +1.85.1 test --locked --manifest-path native/onepix-fs-guard/Cargo.toml --target "$RC_RUST_TARGET" --lib windows_executable_acl_tests',
+    );
+    const index = (name: string) => {
+      const result = steps.findIndex(step => step.name === name);
+      expect(result).toBeGreaterThanOrEqual(0);
+      return result;
+    };
+    expect(index("Test native Windows ACL rights")).toBeGreaterThan(index("Check immutable source and native host"));
+    for (const name of ["Build and verify native helper", "Verify actual unpacked application",
+      "Native packaged application startup smoke", "Upload verified unsigned test installers"]) {
+      expect(index("Test native Windows ACL rights")).toBeLessThan(index(name));
+    }
+  });
+});

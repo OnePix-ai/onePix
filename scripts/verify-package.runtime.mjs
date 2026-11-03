@@ -6232,10 +6232,9 @@ export async function waitForRendererHealth(
         validate(probe, expectedTemplates);
         return;
       }
-      lastProbeError =
-        target === undefined
-          ? "DevTools target list must contain exactly one page target and it must be the trusted Renderer"
-          : "Trusted Renderer target has not settled";
+      lastProbeError = (target === undefined
+        ? "DevTools target list must contain exactly one page target and it must be the trusted Renderer"
+        : "Trusted Renderer target has not settled") + `; ${rendererTargetDiagnostic(targets)}`;
     } catch (error) {
       lastProbeError = error instanceof Error ? error.message : String(error);
     }
@@ -6247,6 +6246,49 @@ export async function waitForRendererHealth(
   throw new Error(
     `Timed out waiting for unpacked renderer health (${lastProbeError}): ${output.join("")}`,
   );
+}
+
+function rendererTargetDiagnostic(targets) {
+  const pages = Array.isArray(targets)
+    ? targets.filter((candidate) => candidate?.type === "page")
+    : undefined;
+  const hasID = (target) => typeof target.id === "string" && target.id.length > 0;
+  const validDebuggerUrl = (target) => {
+    if (typeof target.webSocketDebuggerUrl !== "string") return false;
+    try {
+      return ["ws:", "wss:"].includes(new URL(target.webSocketDebuggerUrl).protocol);
+    } catch {
+      return false;
+    }
+  };
+  const classify = (target) => {
+    if (target.url === TRUSTED_APP_URL) return "trustedRenderer";
+    if (typeof target.url === "string" && target.url.startsWith(`${TRUSTED_APP_URL}#`)) return "onepixAppHash";
+    if (target.url === "about:blank") return "aboutBlank";
+    if (typeof target.url !== "string" || target.url.length > 2_048) return "unknown";
+    try {
+      const protocol = new URL(target.url).protocol;
+      if (protocol === "file:") return "otherFile";
+      if (["http:", "https:", "ws:", "wss:", "ftp:"].includes(protocol)) return "network";
+    } catch {
+      // Arbitrary URL text must never enter the diagnostic.
+    }
+    return "unknown";
+  };
+  let reason = "ready";
+  if (pages === undefined) reason = "not_array";
+  else if (pages.length !== 1) reason = "page_count";
+  else if (pages[0].url !== TRUSTED_APP_URL) reason = "untrusted_url";
+  else if (!hasID(pages[0])) reason = "missing_id";
+  else if (!validDebuggerUrl(pages[0])) reason = "invalid_debugger_url";
+  const summary = {
+    pageCount: pages?.length ?? null,
+    pages: (pages ?? []).slice(0, 8).map((target) => ({
+      classification: classify(target), hasID: hasID(target), validDebuggerUrl: validDebuggerUrl(target),
+    })),
+    truncated: (pages?.length ?? 0) > 8,
+  };
+  return `selection_reason=${reason} target_summary=${JSON.stringify(summary)}`;
 }
 
 export function selectSoleTrustedRendererTarget(targets) {
