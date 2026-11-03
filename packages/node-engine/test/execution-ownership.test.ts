@@ -163,3 +163,13 @@ it("uses the nested same-key cancellation view without reviving or cancelling th
   expect(owner.currentSignal()?.aborted).toBe(false);await outer.verify();
  });
 });
+
+it("reports accepted background lifetime as active until it settles, including failure",async()=>{
+ const {NativeExecutionOwnership}=await import("../src/execution-ownership.js");
+ const home=await temporary("onepix-execution-activity-"),activity:boolean[]=[];
+ const owner=new NativeExecutionOwnership({onePixRoot:join(home,".onepix"),executionMode:"development",nativeFsGuardResourcesRoot:resolve(".cache/native-fs-guard",`${process.platform}-${process.arch}`),onActivity:active=>activity.push(active)});
+ const finish=Promise.withResolvers<void>();
+ const accepted=owner.untilAccepted<string>(async accept=>{accept("accepted");await finish.promise;throw Error("background failed");});
+ expect(activity.at(-1)).toBe(true);expect(await accepted).toBe("accepted");expect(activity.at(-1)).toBe(true);
+ finish.resolve();await expect(owner.settle()).rejects.toThrow("execution_lifetime_unresolved");expect(activity.at(-1)).toBe(false);
+});

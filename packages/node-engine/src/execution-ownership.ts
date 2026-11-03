@@ -6,26 +6,33 @@ import type {CreationCommitAdmission} from "@onepix/application";
 import {NativeFsGuardClient,type ProjectMutationLease} from "./internal/native-fs-guard/client.js";
 import {nativeFsGuardTarget} from "./internal/native-fs-guard/startup.js";
 import {createOnePixUserDataLayoutFromRoot,onePixPathFlavorForPlatform} from "./internal/shared/onepix-user-data-layout.js";
-interface Options {onePixRoot:string;nativeFsGuardResourcesRoot:string;executionMode:"development"|"packaged"}
-interface Held {key:string;lease:ProjectMutationLease;signal:AbortSignal;active:boolean;children:Set<Promise<void>>;released:Promise<void>}
+interface Options {onePixRoot:string;nativeFsGuardResourcesRoot:string;executionMode:"development"|"packaged";onActivity?:(active:boolean)=>void}
+interface Held {key:string;lease:ProjectMutationLease;signal:AbortSignal;active:boolean;children:Set<Promise<void>>;released:Promise<void>;closing?:Promise<void>}
 /** A control shares the exact native owner while retaining its own cancellation scope. */
 interface Scope {record:Held;signal:AbortSignal}
 /** Actual nonblocking OS ownership; the existing task JSON remains the sole work/receipt authority. */
 export class NativeExecutionOwnership {
+ readonly #onActivity:((active:boolean)=>void)|undefined;#lastActivity=false;
  readonly #lifetimes=new Set<Promise<void>>();readonly #failures:unknown[]=[];
  readonly #root:string;readonly #client:NativeFsGuardClient;readonly #context=new AsyncLocalStorage<readonly Scope[]>();readonly #active=new Map<string,Held>();readonly #acquiring=new Map<string,Promise<void>>();
  constructor(options:Options){
+  this.#onActivity=options.onActivity;
   const layout=createOnePixUserDataLayoutFromRoot(options.onePixRoot,onePixPathFlavorForPlatform(process.platform));this.#root=join(layout.dataRoot,"creation-execution-leases-v1");
   this.#client=new NativeFsGuardClient({executionMode:options.executionMode,leaseRoot:this.#root,resourcesRoot:options.nativeFsGuardResourcesRoot,target:nativeFsGuardTarget(process.platform,process.arch)});
+ }
+ #activityChanged():void{
+  const active=this.#lifetimes.size>0||this.#active.size>0||this.#acquiring.size>0;
+  if(active===this.#lastActivity)return;this.#lastActivity=active;
+  try{this.#onActivity?.(active);}catch{/* Observers cannot change execution ownership. */}
  }
  /** Return acceptance while retaining the exact original lifetime for command/shutdown joins. */
  untilAccepted<T>(operation:(accept:(value:T)=>void)=>Promise<unknown>):Promise<T>{
   const accepted=Promise.withResolvers<T>();let published=false;
   const lifetime=Promise.resolve().then(()=>operation(value=>{published=true;accepted.resolve(value);})).then(()=>{if(!published)accepted.reject(Error("execution_acceptance_missing"));},error=>{if(!published)accepted.reject(error);else this.#failures.push(error);});
-  this.#lifetimes.add(lifetime);void lifetime.finally(()=>this.#lifetimes.delete(lifetime));return accepted.promise;
+  this.#lifetimes.add(lifetime);this.#activityChanged();void lifetime.finally(()=>{this.#lifetimes.delete(lifetime);this.#activityChanged();});return accepted.promise;
  }
  retain(operation:Promise<void>):void{
-  const lifetime=operation.catch(error=>{this.#failures.push(error);});this.#lifetimes.add(lifetime);void lifetime.finally(()=>this.#lifetimes.delete(lifetime));
+  const lifetime=operation.catch(error=>{this.#failures.push(error);});this.#lifetimes.add(lifetime);this.#activityChanged();void lifetime.finally(()=>{this.#lifetimes.delete(lifetime);this.#activityChanged();});
  }
  async settle():Promise<void>{while(this.#lifetimes.size)await Promise.all([...this.#lifetimes]);if(this.#failures.length)throw new AggregateError(this.#failures,"execution_lifetime_unresolved");}
  async verifyTask(id:string):Promise<void>{
@@ -58,8 +65,22 @@ export class NativeExecutionOwnership {
  withSession<T>(id:string,signal:AbortSignal,operation:(signal:AbortSignal)=>Promise<T>):Promise<T>{return this.#run(taskSessionIdSchema.parse(id),signal,operation);}
  withTaskControl<T>(id:string,signal:AbortSignal,operation:(signal:AbortSignal)=>Promise<T>):Promise<T>{return this.#control(taskIdSchema.parse(id),signal,operation);}
  withSessionControl<T>(id:string,signal:AbortSignal,operation:(signal:AbortSignal)=>Promise<T>):Promise<T>{return this.#control(taskSessionIdSchema.parse(id),signal,operation);}
+ #assertScopes(scopes:readonly Scope[]):void{
+  if(scopes.some(scope=>!scope.record.active||scope.record.lease.signal.aborted||this.#active.get(scope.record.key)!==scope.record))throw Error("execution_owner_expired");
+ }
  async #control<T>(key:string,signal:AbortSignal,operation:(signal:AbortSignal)=>Promise<T>):Promise<T>{
+  signal.throwIfAborted();
+  const held=this.#context.getStore()??[];this.#assertScopes(held);
   const current=this.#active.get(key);
+  if(current?.lease.signal.aborted){
+   // Only a fresh external control can replace a lost owner. Its old callbacks
+   // retain their expired records, even after a new owner for this key exists.
+   if(this.#context.getStore()?.some(scope=>scope.record===current))throw Error("execution_owner_expired");
+   await this.#close(current).catch(()=>undefined);
+   signal.throwIfAborted();
+   current.active=false;if(this.#active.get(key)===current)this.#active.delete(key);
+   return this.#control(key,signal,operation);
+  }
   if(!current?.active){
    const pending=this.#acquiring.get(key)??current?.released;
    if(pending){
@@ -72,20 +93,21 @@ export class NativeExecutionOwnership {
    return this.#run(key,signal,operation);
   }
   const settled=Promise.withResolvers<void>();current.children.add(settled.promise);
-  try{await current.lease.verifyActive();const active=AbortSignal.any([signal,current.lease.signal]);active.throwIfAborted();return await this.#context.run([{record:current,signal:active}],()=>operation(active));}
+  try{await current.lease.verifyActive();this.#assertScopes(held);const active=AbortSignal.any([signal,current.lease.signal]);active.throwIfAborted();return await this.#context.run([{record:current,signal:active}],()=>operation(active));}
   finally{current.children.delete(settled.promise);settled.resolve();}
  }
+ #close(record:Held):Promise<void>{return record.closing??=record.lease.release();}
  async #run<T>(key:string,signal:AbortSignal,operation:(signal:AbortSignal)=>Promise<T>):Promise<T>{
   signal.throwIfAborted();const held=this.#context.getStore()??[];
-  if(held.some(value=>!value.record.active))throw Error("execution_owner_expired");
+  this.#assertScopes(held);
   const previous=held.findLast(value=>value.record.key===key);if(previous){
    const settled=Promise.withResolvers<void>();for(const parent of held)parent.record.children.add(settled.promise);
-   try{await previous.record.lease.verifyActive();const active=AbortSignal.any([previous.signal,signal]);active.throwIfAborted();return await this.#context.run([...held,{record:previous.record,signal:active}],()=>operation(active));}
+   try{await previous.record.lease.verifyActive();this.#assertScopes(held);const active=AbortSignal.any([previous.signal,signal]);active.throwIfAborted();return await this.#context.run([...held,{record:previous.record,signal:active}],()=>operation(active));}
    finally{for(const parent of held)parent.record.children.delete(settled.promise);settled.resolve();}
   }
   // Local controls may join this exact acquisition; writes still fail nonblockingly.
   if(this.#acquiring.has(key))throw Object.assign(Error("execution_busy"),{code:"EXECUTION_BUSY"});
-  const acquiring=Promise.withResolvers<void>();this.#acquiring.set(key,acquiring.promise);
+  const acquiring=Promise.withResolvers<void>();this.#acquiring.set(key,acquiring.promise);this.#activityChanged();
   let lease:ProjectMutationLease,record:Held;
   const released=Promise.withResolvers<void>();
   try{
@@ -94,12 +116,12 @@ export class NativeExecutionOwnership {
    try{lease=await this.#client.acquireExecutionLease(key);}catch(error){if(error instanceof Error&&"code" in error&&error.code==="NATIVE_FS_GUARD_BUSY")throw Object.assign(Error("execution_busy"),{code:"EXECUTION_BUSY"});throw error;}
    record={key,lease,signal:AbortSignal.any([signal,lease.signal]),active:true,children:new Set(),released:released.promise};
    this.#active.set(key,record);
-  }finally{this.#acquiring.delete(key);acquiring.resolve();}
+  }finally{this.#acquiring.delete(key);acquiring.resolve();this.#activityChanged();}
   const settled=Promise.withResolvers<void>();for(const parent of held)parent.record.children.add(settled.promise);
-  try{return await this.#context.run([...held,{record,signal:record.signal}],async()=>{await lease.verifyActive();record.signal.throwIfAborted();const result=await operation(record.signal);await lease.verifyActive();return result;});}
+  try{return await this.#context.run([...held,{record,signal:record.signal}],async()=>{await lease.verifyActive();this.#assertScopes(held);record.signal.throwIfAborted();const result=await operation(record.signal);await lease.verifyActive();this.#assertScopes(held);return result;});}
   finally{
    try{while(record.children.size)await Promise.allSettled([...record.children]);}
-   finally{record.active=false;try{await lease.release();}finally{if(this.#active.get(key)===record)this.#active.delete(key);for(const parent of held)parent.record.children.delete(settled.promise);settled.resolve();released.resolve();}}
+   finally{record.active=false;try{await this.#close(record);}finally{if(this.#active.get(key)===record)this.#active.delete(key);this.#activityChanged();for(const parent of held)parent.record.children.delete(settled.promise);settled.resolve();released.resolve();}}
   }
  }
 }

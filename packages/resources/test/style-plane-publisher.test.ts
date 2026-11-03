@@ -83,7 +83,7 @@ it("validates actual font structure before returning a ready bundle reference", 
   const { root, fonts, files } = await fixture();
   const profile = source();
   const ref = profile.metadata.ref;
-  const attachment = await files.put(context, { id: ref.id, kind: ref.kind, scope: ref.scope }, { bytes: new Uint8Array([119, 79, 70, 50]), media_type: "font/woff2" });
+  const attachment = await files.put({ ...context, allow_global_write: true }, { id: ref.id, kind: ref.kind, scope: ref.scope }, { bytes: new Uint8Array([119, 79, 70, 50]), media_type: "font/woff2" });
   if (attachment.status !== "ok") throw Error(attachment.error.message);
   profile.body.rules.fonts = [{ kind: "attachment", family: "Broken Font", file: attachment.value }];
   const { resourceContentDigest } = await import("../../persistence/src/resource-owner-store.js");

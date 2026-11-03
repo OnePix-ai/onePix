@@ -233,11 +233,12 @@ const completedEvent = (requestId: string, taskId: string): UtilityEvent =>
     type: "task.event",
   });
 
-function createHarness() {
+function createHarness(isWorkAdmissionBlocked?: () => boolean) {
   const children: FakeChild[] = [];
   const timer = new FakeTimer();
   let nowMs = Date.parse("2026-07-11T12:34:56.000Z");
   const supervisor = new UtilitySupervisor({
+    ...(isWorkAdmissionBlocked ? { isWorkAdmissionBlocked } : {}),
     clock: { now: () => new Date(nowMs) },
     createChild: () => {
       const child = new FakeChild();
@@ -270,6 +271,33 @@ async function flushMicrotasks(): Promise<void> {
 }
 
 describe("UtilitySupervisor", () => {
+  it("counts direct and batch admissions before the first Utility activity event", () => {
+    const { supervisor, children } = createHarness(); supervisor.start();
+    supervisor.request(startCommand("pending_direct", "task_pending")); expect(supervisor.hasPendingWork()).toBe(true);
+    children[0]?.emitMessage(completedEvent("pending_direct", "task_pending")); expect(supervisor.hasPendingWork()).toBe(false);
+    const selection = { model_id: "model", profile_id: "provider_profile_01j00000000000000000000001", provider_id: "provider" };
+    const command = utilityCommandSchema.parse({ schema_version: 1, request_id: "pending_batch", timestamp: "2026-10-29T00:00:00.000Z",
+      type: "batch.start", batch_id: "task_batch", child_task_ids: ["task_batch_child"], input: { schema_version: 2, topics: ["topic"],
+        configuration: { n_scenes: 3, speech: { mode: "direct", selection }, text_selection: selection,
+          visual: { ...selection, min_prompt_words: 30, max_prompt_words: 60 } } } });
+    supervisor.request(command); expect(supervisor.hasPendingWork()).toBe(true);
+    children[0]?.exit(1); expect(supervisor.hasPendingWork()).toBe(false);
+    supervisor.shutdown();
+  });
+  it("blocks new work during update installation while keeping health and shutdown available", () => {
+    let blocked = false;
+    const { supervisor, children } = createHarness(() => blocked);
+    supervisor.start();
+    blocked = true;
+    expect(() => supervisor.request(startCommand("request_update_block", "task_update_block"))).toThrow("Update installation is in progress");
+    expect(children[0]?.messages.some(message => message.type === "task.start")).toBe(false);
+    expect(() => supervisor.request({ schema_version: 1, timestamp: "2026-10-29T00:00:00.000Z", request_id: "update_health", type: "health.check" })).not.toThrow();
+    blocked = false;
+    expect(() => supervisor.request(startCommand("request_update_retry", "task_update_retry"))).not.toThrow();
+    expect(children[0]?.messages.some(message => message.type === "task.start")).toBe(true);
+    supervisor.shutdown();
+  });
+
   it("keeps provider-reference admission fenced across a Utility generation crash", () => {
     const { children, supervisor, timer } = createHarness();
     const reservationId =

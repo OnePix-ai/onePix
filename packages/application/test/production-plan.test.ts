@@ -88,7 +88,8 @@ it("interprets an absent old canonical video motion only from the original typed
 it.each(["target", "pins", "resources", "locked"] as const)("returns a typed pure projection refusal without weakening %s guards",kind=>{
  const prepared=creationFixture();prepared.shots[0]!.recipe=creationShotRecipeSchema.parse({schema_version:1,policy:"caption-recipe-v1",bundle:{id:"onepix.1080x1920.fixture",version:"1.0.0",digest:"f".repeat(64)},parameters:{},title:"",layout:{id:"fixture",description:"Measured recipe",regions:{media:{x:0,y:0,width:1,height:1},title:{x:0.1,y:0.1,width:0.8,height:0.2}},layers:["media","title"]},overrides:{}});
  const current=structuredClone(prepared);current.revision++;
- if(kind==="target")delete current.shots[0]!.recipe!.title;
+ // Titles are opt-in: removing a blank title no longer creates a visible cue.
+ if(kind==="target")current.shots[0]!.recipe!.title="New visible heading";
  if(kind==="pins")current.shots[0]!.candidates=[current.shots[0]!.selected_visual!];
  if(kind==="resources")current.resource_bindings[0]!.ref.revision++;
  if(kind==="locked"){prepared.shots[0]!.locked.duration=true;current.shots[0]!.locked.duration=true;current.shots[0]!.duration_frames++;current.timeline.clips[0]!.duration_frames++;current.timeline.clips[1]!.start_frame++;current.shots[1]!.duration_frames--;current.timeline.clips[1]!.duration_frames--;}

@@ -10,6 +10,7 @@
     "./agent": "./src/agent.ts",
     "./batch": "./src/batch.ts",
     "./history": "./src/history.ts",
+    "./materials": "./src/materials.ts",
     "./provider-voice-catalog": "./src/provider-voice-catalog.ts",
     "./search-connectors": "./src/search-connectors.ts",
     "./settings": "./src/settings.ts",

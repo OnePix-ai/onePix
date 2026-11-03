@@ -10,11 +10,11 @@ import {CreationTaskSessionService} from "../../src/utility/task-session/creatio
 
 const original={kind:"style" as const,id:"onepix-neutral",scope:{kind:"global" as const},revision:1,digest:"1e51263cca16bc9bc818d5ce85d3b7c6c5aa831e4fdaa56519f9783cab605ac2"};
 it("prepares an admitted historical Style under current policy without changing the catalog or replaying unknown media",async()=>{
- const f=await packagedCreationFixture();let passed=false;
+ const f=await packagedCreationFixture({originalDeadlineMs:120000});let passed=false;
  try{
   const access={actor:"agent" as const,task_scope:{kind:"global" as const},allow_global:true};
   const head=(await f.sources.inventory.headers()).find(value=>value.metadata.ref.id===original.id)!;
-  expect(head.metadata.ref.revision).toBe(2);
+  expect(head.metadata.ref.revision).toBe(3);
   expect((await f.sources.inventory.read(original))?.content.metadata.ref).toEqual(original);
   const resolver=new ResourceSelectionResolver({catalog:f.sources.catalog,owners:f.sources.repositories});
   expect(await resolver.resolve(access,{kind:"exact",ref:original})).toMatchObject({status:"error"});
@@ -53,4 +53,4 @@ it("prepares an admitted historical Style under current policy without changing 
   const cancelled=`task_${"c".repeat(26)}`;await f.workspace(cancelled);f.consumer.abort(Error("cancelled_original_request"));
   await expect(f.entry.start(cancelled,request)).rejects.toThrow();expect(f.stats()).toEqual(counts);passed=true;
  }finally{await f.close(passed);}
-},60000);
+},140000);

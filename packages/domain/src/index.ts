@@ -1,4 +1,7 @@
 export { nativeFileIdentitySchema, type NativeFileIdentity } from "./native-file-identity.js";
+export { creationContinuityReadiness, assertCreationContinuityReady, creationContinuityInvariantGuidance, type CreationContinuityIssue } from "./creation-continuity.js";
+export { assertCreationContinuityGraph } from "./creation-continuity-graph.js";
+export {taskAgentFileReferenceSchema,type TaskAgentFileReference} from "./task-file-reference.js";
 export {
   artifactRecordSchema,
   relativeArtifactPathSchema,
@@ -172,7 +175,7 @@ export {
 } from "./creation-composition.js";
 export {
   creationSourceLinkViewSchema, type CreationSourceLinkView,
-  creationDocumentSchema, creationDocumentConstraintSchema, creationContinuitySchema, creationShotContinuitySchema, type CreationContinuityV1,
+  creationDocumentSchema, creationDocumentConstraintSchema, creationContinuitySchema, creationShotContinuitySchema, type CreationContinuityV1, creationContinuityRequirementSchema, type CreationContinuityRequirement,
   creationShotRecipeSchema,
   creationAudioTrackSchema,
   type CreationAudioTrack,
@@ -356,5 +359,6 @@ export {seriesProductionPipelineStages} from "./pipeline.js";
 export { managedReferenceSchema, type ManagedReference } from "./managed-resources.js";
 
 export { resourceActivitySchema, resourceActivityPayloadSchema, type ResourceActivity } from "./resource-activity.js";
+export {creationProcessSummarySchema,type CreationProcessSummary} from "./creation-process-summary.js";
 
 export { creationManagementDirectText, hasCreationManagementIntent, isCreationResourceMaintenance, resourceManagementKindPatterns, resourceManagementActionPatterns } from "./resource-management-language.js";

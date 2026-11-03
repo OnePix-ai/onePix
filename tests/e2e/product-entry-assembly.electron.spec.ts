@@ -50,11 +50,12 @@ test("diagnoses the original rendered form through its first plan review",async(
   },model.origin);
   await page.locator(".new-task-button").click();await page.locator("#new-agent-task-message").fill("Create a short silent portrait 1080 by 1920 onePix brand video with one scene and no narration. Show the original brand icon and a source-checking next step. I will review the exact plan before generation.");
   await page.getByRole("button",{name:"Start",exact:true}).click();
-  await expect(page.getByRole("heading",{name:"Plan review",exact:true})).toBeVisible({timeout:60000});
+  await page.getByRole("button",{name:"View Plan review",exact:true}).click({timeout:60000});await expect(page.getByRole("heading",{name:"Plan review",exact:true})).toBeVisible();
   const rows=readJsonl(ipc).trim().split("\n").map(line=>JSON.parse(line));
   const records=(await readFile(join(profile,"home/.onepix/cache/product-entry-assembly-diagnostic.jsonl"),"utf8")).trim().split("\n").map(line=>JSON.parse(line));
   await writeFile(join(owned,"diagnostic-result.json"),JSON.stringify({scope:"Rendered form to first plan only, no approval or media",records,modelCalls:model.calls,send:rows.filter(row=>row.channel==="task-session:send"),firstFailedStage:records.find(row=>row.status==="failed")},null,2));
-  expect(records.some(row=>row.status==="failed")).toBe(false);expect(model.calls.map(call=>call.operation)).toEqual(["PLAN_CONVERSATION","EXACT_PLAN"]);
+  // The current native workflow saves its shot draft before declaring the exact plan ready.
+  expect(records.some(row=>row.status==="failed")).toBe(false);expect(model.calls.map(call=>call.operation)).toEqual(["PLAN_DRAFT","PLAN_CONVERSATION","EXACT_PLAN"]);
   expect(rows.filter(row=>row.event==="request"&&row.channel==="task-session:approve")).toHaveLength(0);
  }finally{await app?.close();await model.close();}
 });

@@ -92,13 +92,14 @@ interface CapabilityAudit {
 async function listenNamedLlmFixture(): Promise<{
   readonly operations: readonly string[];
   readonly origin: string;
-  readonly requests: readonly string[];
+  readonly requests: readonly { readonly route: string; readonly body: string }[];
   close(): Promise<void>;
 }> {
   const operations: string[] = [];
-  const requests: string[] = [];
+  const requests: { route: string; body: string }[] = [];
   const server: Server = createServer(async (request, response) => {
-    requests.push(`${request.method ?? ""} ${request.url ?? ""}`);
+    const observed = { route: `${request.method ?? ""} ${request.url ?? ""}`, body: "" };
+    requests.push(observed);
     const chunks: Buffer[] = [];
     let size = 0;
     for await (const chunk of request) {
@@ -111,6 +112,7 @@ async function listenNamedLlmFixture(): Promise<{
       chunks.push(bytes);
     }
     const body = Buffer.concat(chunks).toString("utf8");
+    observed.body = body;
     const operation = [
       "STANDARD_NARRATIONS_V1",
       "STANDARD_TITLE_V1",
@@ -655,17 +657,9 @@ test("runs Quick Create through the production desktop pipeline", async ({}, tes
     for (const taskId of completedOwners) expect(ownerIds).toContain(taskId);
     const previewManifests = resourceManifests.filter(path =>
       !snapshot.taskStarts.some(start => basename(dirname(path)) === start.taskId));
-    expect(previewManifests).toHaveLength(1);
-    const previewDirectory = dirname(previewManifests[0]!);
-    const previewTaskId = basename(previewDirectory);
-    const previewOwner = JSON.parse(await readFile(join(previewDirectory, "style-preview-owner.json"), "utf8"));
-    expect(previewOwner).toMatchObject({
-      actor: "system", schema_version: 1, task_id: previewTaskId,
-      request: { purpose: "representative", style: { kind: "style" } },
-      scope: { kind: "global" },
-    });
-    expect(JSON.parse(await readFile(join(previewDirectory, "metadata.json"), "utf8")))
-      .toMatchObject({ input: { admission: previewOwner, kind: "style-preview" }, status: "completed", task_id: previewTaskId });
+    // Initialized packaged Style sources are already validated. Reading and
+    // using them must not create a separate representative preview operation.
+    expect(previewManifests).toHaveLength(0);
     const manifests = await Promise.all(resourceManifests.map(async path => {
       const manifestText = await readFile(path, "utf8");
       expect(manifestText).not.toMatch(/\/(?:Users|private|tmp)\//u);
@@ -1014,7 +1008,24 @@ test("selects the exact named LLM profile across Utility restart with safe diagn
         await observeBoundary(app, page, "utility-ready-after-crash");
       }
     }
-    expect(fixture.requests).toEqual([
+    const requests = fixture.requests.map(({ route, body }) => ({ route, body: JSON.parse(body) }));
+    const probes = requests.filter(({ body }) => Array.isArray(body.messages) && body.messages.length === 1 &&
+      typeof body.messages[0]?.content === "string" && /^Return only a JSON object for nonce [a-f0-9]{32}\./u.test(body.messages[0].content));
+    expect(probes).toHaveLength(2);
+    for (const probe of probes) {
+      const nonce = /^Return only a JSON object for nonce ([a-f0-9]{32})\./u.exec(probe.body.messages[0].content)![1]!;
+      expect(probe.route).toBe("POST /v1/chat/completions");
+      expect(probe.body).toEqual({
+        max_tokens: expect.any(Number), model: NAMED_LLM_MODEL_ID, n: 1,
+        messages: [{ role: "user", content: `Return only a JSON object for nonce ${nonce}. It must exactly match this nested schema, with no extra fields: {"nonce":"${nonce}","result":{"ok":true,"values":[1,2]}}. Echo the nonce exactly.` }],
+        response_format: { type: "json_object" }, stream: false, temperature: 0,
+      });
+      expect(Number.isSafeInteger(probe.body.max_tokens)).toBe(true);
+      expect(probe.body.max_tokens).toBeGreaterThan(0);
+      expect(probe.body.max_tokens).toBeLessThanOrEqual(32768);
+    }
+    const production = requests.filter(request => !probes.includes(request));
+    expect(production.map(({ route }) => route)).toEqual([
       "POST /v1/chat/completions",
       "POST /v1/chat/completions",
       "POST /v1/chat/completions",
@@ -1022,6 +1033,7 @@ test("selects the exact named LLM profile across Utility restart with safe diagn
       "POST /v1/chat/completions",
       "POST /v1/chat/completions",
     ]);
+    for (const request of production) expect(request.body.model).toBe(NAMED_LLM_MODEL_ID);
     expect(fixture.operations).toEqual([
       "STANDARD_NARRATIONS_V1",
       "STANDARD_TITLE_V1",

@@ -215,34 +215,35 @@ it.each(["unknown", "publication"] as const)("original scene %s cannot encode or
   await f.build(r.options).admit(request, signal());
   await expect(f.build(r.options).reconcile(request, signal())).rejects.toThrow();
   const originalDispatches = r.dispatched();
-  expect(originalDispatches.map(draw => draw.field).sort()).toEqual(["caption", "title"]);
+  expect(originalDispatches.map(draw => draw.field)).toEqual(["caption"]);
   expect(originalDispatches.every(draw => draw.task_id === f.request.task_id)).toBe(true);
-  expect(new Set(originalDispatches.map(draw => draw.request_id)).size).toBe(2);
-  expect(new Set(originalDispatches.map(draw => draw.correlation_id)).size).toBe(2);
+  expect(new Set(originalDispatches.map(draw => draw.request_id)).size).toBe(1);
+  expect(new Set(originalDispatches.map(draw => draw.correlation_id)).size).toBe(1);
   expect(await f.build(r.options).reconcile(request, signal())).toEqual({ status: "pending", stage: "composition", reason });
   expect(r.dispatched()).toEqual(originalDispatches);
   const forged = await f.resources.putJson(f.request.task_id, { claimed: "ready" });
   await expect(f.build(r.options).finalize({ ...request, receipt_ref: forged }, signal())).rejects.toThrow(/scene_index_missing/);
   expect(r.dispatched()).toEqual(originalDispatches);
-  expect(r.renders()).toBe(2); expect(f.observations).toMatchObject({ probes: 1, videos: 0, thumbnails: 0 });
+  expect(r.renders()).toBe(1); expect(f.observations).toMatchObject({ probes: 1, videos: 0, thumbnails: 0 });
   expect(await f.store.get(f.request.id)).toBeDefined();
   expect(await f.create().store.getScenes(f.request.id)).toBeUndefined();
 }, 30000);
-it("composes actual private Chinese text planes into portrait video and verifies original manifests after restart", async () => {
+it("composes a private Chinese caption without an implicit brief title and verifies original manifests after restart", async () => {
   const f = await integrationFixture(false, true); const parent = await f.admitParent(); await f.initializer().prepare({ run: (await f.tasks.loadRun(f.request.task_id))! });
   const r = await renderer(f, false), request = { task_id: f.request.task_id, input: f.prepared.input };
   await f.build(r.options).admit(request, signal());
   const ready = await f.build(r.options).reconcile(request, signal()); if (ready.status !== "ready") throw Error("Original private scene pending");
   const output = await f.build(r.options).finalize({ ...request, receipt_ref: ready.receipt_ref }, signal());
   expect(output.evidence).toMatchObject({ video: { width: 1080, height: 1920, frames: 30 } });
-  expect(r.renders()).toBe(2);
+  expect(r.renders()).toBe(1);
+  expect(r.dispatched().map(draw => draw.field)).toEqual(["caption"]);
   const index = await f.create().store.getScenes(f.request.id); expect(index?.manifests).toHaveLength(1);
   expect(index?.admission_digest).toBe(compositionDigest(await f.store.get(f.request.id)));
   expect(await f.build(r.options).finalize({ ...request, receipt_ref: ready.receipt_ref }, signal())).toEqual(output);
   const manifest = await f.resources.resolve(index!.manifests[0]!.ref);
   const value = JSON.parse(new TextDecoder().decode(manifest.bytes));
-  expect(value.scene.layers.map((layer: { kind: string }) => layer.kind)).toEqual(["media", "raster", "raster"]);
-  expect(value.planes).toHaveLength(2);
+  expect(value.scene.layers.map((layer: { kind: string }) => layer.kind)).toEqual(["media", "raster"]);
+  expect(value.planes).toHaveLength(1);
   expect(f.observations).toMatchObject({ probes: 1, videos: 1, thumbnails: 1 });
   expect((await f.sessions.get(parent.admission.task_session_id))?.document).toEqual(parent.admission.document);
   await expect(f.create().store.saveScenes({ ...index!, admission_digest: "f".repeat(64) })).rejects.toThrow("composition_prepared_scenes_conflict");
@@ -260,7 +261,7 @@ it("composes actual private Chinese text planes into portrait video and verifies
   const { writeAgentRecord } = await import("../../../../packages/persistence/src/agent-record-file.js");
   await writeAgentRecord(f.root, "composition-preparations-v1", `scenes:${f.request.id}`, { ...index, manifests: [{ shot_id: "shot_1", ref: forged }] });
   await expect(f.build(r.options).finalize({ ...request, receipt_ref: ready.receipt_ref }, signal())).rejects.toThrow();
-  expect(r.renders()).toBe(2); expect(f.observations).toMatchObject({ probes: 1, videos: 1, thumbnails: 1 });
+  expect(r.renders()).toBe(1); expect(f.observations).toMatchObject({ probes: 1, videos: 1, thumbnails: 1 });
 }, 60000);
 
 it.each(["foreign-task", "changed-parent", "changed-work", "cancelled-run"])("rejects %s on original child recovery before source probing", async fault => {
@@ -459,13 +460,13 @@ it.each(["video", "owner", "scope", "cancel", "cancel_after_thumbnail"] as const
 }, 30000);
 
 
-it("rejects an unstyled recipe title at the real media kernel before encoding", async () => {
+it("rejects an unstyled recipe title before media encoding", async () => {
   const f = await integrationFixture(true, false, true);
   await f.admitParent();
   await f.initializer().prepare({ run: (await f.tasks.loadRun(f.request.task_id))! });
   const request = { task_id: f.request.task_id, input: f.prepared.input };
   await f.build().admit(request, signal());
-  await expect(f.build().reconcile(request, signal())).rejects.toMatchObject({ code: "TEXT_EVIDENCE" });
+  await expect(f.build().reconcile(request, signal())).rejects.toThrow(/^Creation text requires an explicitly admitted and rendered style$/u);
   expect(f.observations.videos).toBe(0);
   expect(f.observations.thumbnails).toBe(0);
 });

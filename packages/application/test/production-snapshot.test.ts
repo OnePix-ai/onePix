@@ -1,6 +1,8 @@
 import {expect,it} from "vitest";
+import {productionReferenceProjectionSchema} from "@onepix/domain";
 import {sealProductionSnapshot} from "../src/creation/production-snapshot.js";
 import {diffProductionDependencies} from "../src/creation/production-dependencies.js";
+import {validateProductionContinuityProjection} from "../src/creation/continuity-generation.js";
 import {snapshotFixture,refreshProductionReferences,json,digest} from "./production-snapshot-fixture.js";
 it("freezes_three_real_storyboards_and_exact_consumed_refs",async()=>{
  const input=await snapshotFixture(),snapshot=await sealProductionSnapshot(input);expect(snapshot.storyboards.map(row=>row.shot_id)).toEqual(["S1","S2","S3"]);expect(snapshot.references).toHaveLength(3);expect(snapshot.clock).toEqual(input.clock.reference);expect(snapshot.dialogue.map(row=>row.voice.voice_id)).toEqual(["A","B"]);expect(snapshot.dependencies.some(row=>row.consumer==="storyboard_S1"&&row.source_kind==="view")).toBe(true);
@@ -34,6 +36,22 @@ it("camera edits affect actual storyboards and their videos while preserving ret
 it("rejects a second editable continuity projection that differs from actual asset inputs",async()=>{
  const input=await snapshotFixture();input.document.continuity={schema_version:1,visual_pins:[{id:"unrelated_pin",kind:"reference",artifact:{id:"board_0",revision:0},locked:false}],voice_pins:[]};input.document.shots[0]!.continuity={visuals:[{pin_id:"unrelated_pin",role:"reference_image"}]};
  await expect(sealProductionSnapshot(input)).rejects.toThrow("production_continuity_projection_mismatch");
+});
+
+it("seals native prepared continuity without requiring a second editable copy of canonical references",async()=>{
+ const input=await snapshotFixture();input.document.continuity={schema_version:1,requirements:[{id:"cast_A",kind:"character",shot_ids:["S1","S2"],invariants:"Preserve the prepared appearance of A",visual_inputs:[],preparation:{pipeline:"short-drama",subject_ids:["A"]}}],visual_pins:[],voice_pins:[]};
+ const snapshot=await sealProductionSnapshot(input);expect(snapshot.characters).toEqual(input.characters);expect(snapshot.references).toEqual(input.references.map(row=>({shot_id:productionReferenceProjectionSchema.parse(row.value).shot_id,projection:row.reference})));expect(snapshot.dependencies.some(row=>row.consumer==="storyboard_S2"&&row.source_kind==="view")).toBe(true);expect(input.document.continuity.visual_pins).toEqual([]);
+});
+
+it("checks an explicit voice projection against the canonical speaking character",async()=>{
+ const input=await snapshotFixture(),voice=input.characters[0]!.voice!;input.document.continuity={schema_version:1,visual_pins:[],voice_pins:[{id:"voice_A",selection:voice.selection,voice_id:voice.voice_id,speed:voice.speed,locked:true}]};input.document.shots[1]!.continuity={visuals:[],voice_pin_id:"voice_A"};
+ await sealProductionSnapshot(input);input.document.continuity.voice_pins[0]!.voice_id="B";await expect(sealProductionSnapshot(input)).rejects.toThrow("production_continuity_projection_mismatch");
+});
+
+it.each(["missing-pin","partial-inputs","wrong-role","missing-projection","missing-voice","wrong-speaker"])("rejects an explicit %s continuity projection",async mode=>{
+ const input=await snapshotFixture(),shot=input.document.shots[0]!,projection=productionReferenceProjectionSchema.parse(input.references[0]!.value);input.document.continuity={schema_version:1,visual_pins:projection.inputs.map((row,index)=>{const ref={id:`native_reference_${index}`,revision:0};input.document.artifacts.push({...ref,kind:"image",content:row.artifact,digest:row.artifact.digest,dependencies:[]});return{id:`native_pin_${index}`,kind:"reference" as const,artifact:ref,locked:true};}),voice_pins:[]};shot.continuity={visuals:input.document.continuity.visual_pins.map(pin=>({pin_id:pin.id,role:"reference_image" as const}))};
+ if(mode==="missing-pin")shot.continuity.visuals[0]!.pin_id="missing";if(mode==="partial-inputs")shot.continuity.visuals.pop();if(mode==="wrong-role")shot.continuity.visuals[0]!.role="first_frame";if(mode==="missing-voice")shot.continuity.voice_pin_id="missing";if(mode==="wrong-speaker"){const voice=input.characters[0]!.voice!;input.document.continuity.voice_pins.push({id:"voice_A",selection:voice.selection,voice_id:voice.voice_id,speed:voice.speed,locked:true});shot.continuity.voice_pin_id="voice_A";}
+ expect(()=>validateProductionContinuityProjection(input.document,mode==="missing-projection"?[]:input.references.map(row=>productionReferenceProjectionSchema.parse(row.value)),input.performances,input.characters)).toThrow("production_continuity_projection_mismatch");
 });
 
 it("propagates a proposed asset request change through all dependent storyboards and clips before paid repair",async()=>{

@@ -615,6 +615,21 @@ function harness(
 
 afterEach(cleanup);
 
+describe("ProviderSettings Ark Agent Plan", () => {
+  it("shows the complete dedicated base URL and plan credential guidance", async () => {
+    const template = providerTemplateById("volcengine-agent-plan") as RendererProviderTemplate;
+    const selected = profile({ ...rendererTemplateDefaults(template), display_name: template.display_name, profile_id: PROFILE_ID, provider_id: template.provider_id, template_id: template.template_id, template_version: template.template_version });
+    const fixture = harness([selected], [template]);
+    render(<ProviderSettings api={fixture.api} onWorkflowCatalogChanged={vi.fn()} />);
+    await userEvent.click(await screen.findByRole("button", { name: "Volcengine Ark Agent Plan" }));
+    expect((screen.getByLabelText("Base URL") as HTMLInputElement).value).toBe("https://ark.cn-beijing.volces.com/api/plan/v3");
+    expect(screen.getByText(/Use an Agent Plan API Key/)).toBeDefined();
+    expect(screen.getByText(/Local reference videos are not supported/)).toBeDefined();
+    expect(screen.getByText("doubao-seedance-2.5")).toBeDefined();
+    expect(screen.getByText("doubao-seedream-5.0-flash")).toBeDefined();
+  });
+});
+
 describe("ProviderSettings localization", () => {
   it("renders a complete provider editor in Simplified Chinese", async () => {
     const fixture = harness([PROFILES[0]!]);

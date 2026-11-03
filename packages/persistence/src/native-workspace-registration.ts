@@ -3,10 +3,16 @@ import {join} from "node:path";
 import {getExistingTasksRoot,ensureTasksRoot,DirectoryGuard} from "./atomic-json.js";
 import {z} from "zod";
 import {NativeRootAcquisitionUnavailable,nativeFileIdentitySchema,type NativeFileIdentity} from "@onepix/domain";
-import {readSourceAgentRecord,recordFileName,canonicalAgentJson} from "./agent-record-file.js";
+import {readSourceAgentRecord,recordFileName,canonicalAgentJson,withAgentRecordLease,writeAgentRecord} from "./agent-record-file.js";
 import {acquireFixedRecordLease} from "./agent-record-lease.js";
 const namespace="workspace-root-registrations-v2";
-const schema=z.object({schema_version:z.literal(2),id:z.literal("global"),root_path:z.string().min(1).max(4096),root_identity:nativeFileIdentitySchema}).strict();
+const fingerprintSchema=z.string().regex(/^[a-f0-9]{64}$/u);
+const schema=z.object({schema_version:z.literal(2),id:z.literal("global"),root_path:z.string().min(1).max(4096),root_identity:nativeFileIdentitySchema,root_fingerprint:fingerprintSchema.optional()}).strict();
+interface RootContinuity {fingerprint(expected:NativeFileIdentity):Promise<string|undefined>;}
+async function observeFingerprint(continuity:RootContinuity,identity:NativeFileIdentity){
+ const value=await continuity.fingerprint(identity);return value===undefined?undefined:fingerprintSchema.parse(value);
+}
+type Registration=z.infer<typeof schema>;
 export class NativeWorkspaceRegistrationUnavailable extends Error {
  readonly code="WORKSPACE_REGISTRATION_UNAVAILABLE" as const;
  readonly reason:"unknown"|"changed"|"missing";
@@ -25,9 +31,27 @@ export async function readNativeWorkspaceRegistration(root:string){
  return undefined;
 }
 /** Called in the current runtime namespace. Only native exclusive initial ownership permits root capture. */
-export async function registerNativeGlobalWorkspace(root:string,path:string,acquire:(expected?:NativeFileIdentity)=>Promise<NativeFileIdentity>):Promise<NativeFileIdentity>{
+export async function registerNativeGlobalWorkspace(root:string,path:string,acquire:(expected?:NativeFileIdentity)=>Promise<NativeFileIdentity>,continuity?:RootContinuity):Promise<NativeFileIdentity>{
  const previous=await readNativeWorkspaceRegistration(root);
- if(previous){if(previous.root_path!==path)throw new NativeWorkspaceRegistrationUnavailable("changed");try{await acquire(previous.root_identity);}catch(error){if(error instanceof NativeRootAcquisitionUnavailable)throw new NativeWorkspaceRegistrationUnavailable(error.reason==="missing"?"missing":"changed");throw error;}return previous.root_identity;}
+ if(previous){
+  if(previous.root_path!==path)throw new NativeWorkspaceRegistrationUnavailable("changed");
+  let identity=previous.root_identity;
+  try{await acquire(identity);}catch(error){
+   if(!(error instanceof NativeRootAcquisitionUnavailable))throw error;
+   if(error.reason==="missing")throw new NativeWorkspaceRegistrationUnavailable("missing");
+   // A mount number alone is never sufficient to silently reacquire a root.
+   if(!continuity||!previous.root_fingerprint)throw new NativeWorkspaceRegistrationUnavailable("changed");
+   identity=nativeFileIdentitySchema.parse(await acquire());
+  }
+  const fingerprint=continuity?await observeFingerprint(continuity,identity):previous.root_fingerprint;
+  if(previous.root_fingerprint&&fingerprint!==previous.root_fingerprint)throw new NativeWorkspaceRegistrationUnavailable("changed");
+  const current=schema.parse({...previous,root_identity:identity,...(fingerprint?{root_fingerprint:fingerprint}:{})});
+  if(canonicalAgentJson(current)!==canonicalAgentJson(previous))await replaceRegistration(root,previous,current,async()=>{
+   await acquire(identity);
+   if(continuity&&await continuity.fingerprint(identity)!==fingerprint)throw new NativeWorkspaceRegistrationUnavailable("changed");
+  });
+  return identity;
+ }
  const parent=await ensureTasksRoot(root);const original=await DirectoryGuard.tryOpen(parent.path,parent.identity);if(!original)throw new NativeWorkspaceRegistrationUnavailable("unknown");
  try{
   const native=await acquireFixedRecordLease({root:parent.path,namespace:"workspace-root-registrations-v2-initial",directory:original.identityToken(),originalHandle:original.nativeOriginalHandle()});
@@ -36,10 +60,18 @@ export async function registerNativeGlobalWorkspace(root:string,path:string,acqu
    // From here any loss leaves existing-namespace unknown, never first absence.
    await original.assertStable(true);
    const identity=nativeFileIdentitySchema.parse(await acquire());
-   const record=schema.parse({schema_version:2,id:"global",root_path:path,root_identity:identity});
+   const fingerprint=continuity?await observeFingerprint(continuity,identity):undefined;
+   const record=schema.parse({schema_version:2,id:"global",root_path:path,root_identity:identity,...(fingerprint?{root_fingerprint:fingerprint}:{})});
    const digest=createHash("sha256").update(canonicalAgentJson(record)).digest("hex");
    await native.write({name:recordFileName("global"),bytes:Buffer.from(canonicalAgentJson({schema_version:1,digest,record})+"\n"),createOnly:true});
    await original.assertStable(true);return identity;
   }finally{await native.close();}
  }finally{await original.close();}
+}
+
+async function replaceRegistration(root:string,previous:Registration,current:Registration,check:()=>Promise<void>):Promise<void>{
+ await withAgentRecordLease(root,namespace,"global",async()=>{
+  if(canonicalAgentJson(await readNativeWorkspaceRegistration(root))!==canonicalAgentJson(previous))throw new NativeWorkspaceRegistrationUnavailable("changed");
+  await check();await writeAgentRecord(root,namespace,"global",current);await check();
+ });
 }

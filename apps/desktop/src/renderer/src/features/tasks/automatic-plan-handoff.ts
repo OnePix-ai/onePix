@@ -69,7 +69,7 @@ export function automaticPlanningClaim(api: TaskSessionApi, detail: TaskSessionD
   if (turn.items.some(({ payload, sequence }) =>
     payload.type === "creation.stage" && ["unknown", "cancelled"].includes(payload.status) ||
     sequence > reply.sequence && (payload.type === "assistant.failure" || payload.type === "plan.linked" || payload.type === "run.linked" ||
-      payload.type === "system.notice" && ["process_unavailable", "planning_failed", "planning_interrupted", "task_cancelled"].includes(payload.notice) ||
+      payload.type === "system.notice" && ["process_unavailable", "creation_no_progress", "planning_failed", "planning_interrupted", "task_cancelled"].includes(payload.notice) ||
       payload.type === "creation.stage" && payload.status === "failed"))) return undefined;
   let cache = claims.get(api);
   if (!cache) { cache = { active: new Map(), retained: new Map() }; claims.set(api, cache); }

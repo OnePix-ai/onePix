@@ -16,6 +16,73 @@ const profileId = `provider_profile_${"a".repeat(26)}`;
 afterEach(() => cleanup());
 
 describe("NewAgentTaskComposer", () => {
+  it("selects a workspace directory from Add context and keeps its chip before Add knowledge",async()=>{
+    const reference={schema_version:1 as const,id:`agent_file_${"c".repeat(32)}`,digest:"c".repeat(64),display_name:"Sources",kind:"directory" as const,scope:{kind:"global" as const}};
+    const node={schema_version:1 as const,node_id:`project_node_${"c".repeat(26)}`,relative_path:"Sources",label:"Sources",kind:"directory" as const,expandable:true};
+    const createAgent=vi.fn(async request=>createdDetail(request.task_session_id)),captureFileForCreation=vi.fn(async()=>reference);
+    const api={...composerApi({createAgent,send:vi.fn(async request=>createdDetail(request.task_session_id,1))}),project:{captureFileForCreation,listFiles:vi.fn(async(_scope,parent)=>({schema_version:1,scope:{kind:"global"},scope_revision:0,cursor:null,items:parent?[]:[node]}))} as unknown as OnePixApi["project"]};
+    api.taskResources.importKnowledge=vi.fn(api.taskResources.importKnowledge);
+    renderComposer(api,vi.fn());const user=userEvent.setup();
+    await user.click(await screen.findByRole("button",{name:"Add context"}));
+    await user.click(await screen.findByRole("button",{name:"Sources"}));
+    await user.click(screen.getByRole("button",{name:"Reference in current task"}));
+    await waitFor(()=>expect(captureFileForCreation).toHaveBeenCalledWith({kind:"global"},node.node_id,undefined));
+    await user.keyboard("{Escape}");
+    const chip=await screen.findByRole("group",{name:"Referenced files"});
+    expect(chip.textContent).toContain("Sources");
+    expect(screen.getByRole("button",{name:"Add context"}).compareDocumentPosition(chip)&Node.DOCUMENT_POSITION_FOLLOWING).not.toBe(0);
+    expect(chip.compareDocumentPosition(screen.getByRole("button",{name:"Add knowledge"}))&Node.DOCUMENT_POSITION_FOLLOWING).not.toBe(0);
+    await user.type(screen.getByRole("textbox",{name:"Describe what you want to create"}),"Read selected directory");await user.click(screen.getByRole("button",{name:"Start"}));
+    await waitFor(()=>expect(createAgent).toHaveBeenCalledOnce());
+    expect(createAgent.mock.calls[0]![0].agent_composition.file_references).toEqual([reference]);
+    expect(api.taskResources.importKnowledge).not.toHaveBeenCalled();
+  });
+  it("keeps a native captured file in the first task composition and exposes removable references", async () => {
+    const reference={schema_version:1 as const,id:`agent_file_${"a".repeat(32)}`,digest:"a".repeat(64),display_name:"剧本.md",kind:"text" as const,scope:{kind:"global" as const}};
+    let target:import("../../src/renderer/src/features/tasks/task-file-reference.js").TaskFileReferenceTarget|undefined;
+    const createAgent=vi.fn(async request=>createdDetail(request.task_session_id));
+    const api={...composerApi({createAgent,send:vi.fn(async request=>createdDetail(request.task_session_id,1))}),project:{captureFileForCreation:vi.fn()} as unknown as OnePixApi["project"]};
+    renderComposer(api,vi.fn(),undefined,undefined,undefined,undefined,next=>{target=next;});
+    await waitFor(()=>expect(target?.kind).toBe("creation"));
+    if(target?.kind!=="creation")throw Error("Missing live reference receiver");
+    const receiver=target;
+    await import("@testing-library/react").then(({act})=>act(async()=>{await receiver.receive(reference);}));
+    expect(await screen.findByText("剧本.md")).toBeDefined();
+    await userEvent.type(screen.getByRole("textbox",{name:"Describe what you want to create"}),"Make this screenplay into a video");
+    await userEvent.click(screen.getByRole("button",{name:"Start"}));
+    await waitFor(()=>expect(createAgent).toHaveBeenCalledOnce());
+    expect(createAgent.mock.calls[0]![0].agent_composition.file_references).toEqual([reference]);
+  });
+  it("applies captured draft root permissions before the first Agent send and recovers an uncertain grant once", async () => {
+    const rules: import("@onepix/agent-contracts").WorkspacePathPermissionV1[]=[{schema_version:1,path:"",write:true},{schema_version:1,path:"private",read:false}];
+    let view: import("@onepix/contracts").WorkspaceGrantViewV1={schema_version:1,root_id:"root_global",task_id:"task_root",output_prefix:"onepix-output/task_root",writable_prefixes:[],revoked:false,revision:0};
+    const updateWorkspaceGrant=vi.fn(async (_id,revision,_prefixes,_revoked,_source,path_permissions)=>{view={...view,revision:revision+1,path_permissions};throw Error("response lost after commit");});
+    const send=vi.fn(async request=>{expect(view.path_permissions).toEqual(rules);return createdDetail(request.task_session_id,1);});
+    const api={...composerApi({createAgent:vi.fn(async request=>createdDetail(request.task_session_id)),send}),project:{getWorkspaceGrant:async()=>view,updateWorkspaceGrant} as unknown as OnePixApi["project"]};
+    renderComposer(api,vi.fn(),undefined,undefined,undefined,rules);
+    await userEvent.type(await screen.findByRole("textbox",{name:"Describe what you want to create"}),"Save screenplay at root then make a video");
+    await userEvent.click(screen.getByRole("button",{name:"Start"}));
+    await screen.findByRole("alert");
+    expect(send).not.toHaveBeenCalled();
+    await userEvent.click(screen.getByRole("button",{name:"Start"}));
+    await waitFor(()=>expect(send).toHaveBeenCalledOnce());
+    expect(updateWorkspaceGrant).toHaveBeenCalledOnce();
+    expect(updateWorkspaceGrant).toHaveBeenCalledWith(expect.any(String),0,[],false,undefined,rules);
+  });
+  it("sends the initial task using the selected keyboard shortcut", async () => {
+    const send = vi.fn(async request => createdDetail(request.task_session_id, 1));
+    renderComposer(composerApi({ createAgent: vi.fn(async request => createdDetail(request.task_session_id)), send }), vi.fn());
+    const user = userEvent.setup();
+    const input = await screen.findByRole("textbox", { name: "Describe what you want to create" });
+    await user.type(input, "Create a rabbit video");
+    await user.selectOptions(screen.getByRole("combobox", { name: "Send shortcut" }), "enter");
+    await user.click(input);
+    await user.keyboard("{Shift>}{Enter}{/Shift}In a meadow");
+    expect(send).not.toHaveBeenCalled();
+    await user.keyboard("{Enter}");
+    await waitFor(() => expect(send).toHaveBeenCalledWith(expect.objectContaining({ message: "Create a rabbit video\nIn a meadow" })));
+  });
+
   it.each(["fast", "deep"] as const)("creates a task after selecting %s thinking using the actual request contract", async reasoning_mode => {
     const createAgent = vi.fn(async request => {
       taskSessionCreateAgentRequestSchema.parse(request);
@@ -151,32 +218,31 @@ describe("NewAgentTaskComposer", () => {
     if(outcome==="ready")await waitFor(()=>expect(generate).toHaveBeenCalledOnce());else{await waitFor(()=>expect(get).toHaveBeenCalledTimes(2));await waitFor(()=>expect(screen.queryByRole("button",{name:"Cancel task"})).toBeNull());expect(generate).not.toHaveBeenCalled();}
     expect(send).toHaveBeenCalledOnce();expect(get).toHaveBeenCalledWith(expect.objectContaining({task_session_id:send.mock.calls[0]![0].task_session_id,conversation_after_sequence:49,conversation_page_size:100}));
   });
-  it("keeps mode and checked material/research choices before context in the bottom toolbar, without local budget fields", async () => {
+  it("keeps mode and research controls while always authorizing material analysis and global publication", async () => {
     const createAgent=vi.fn(async request=>createdDetail(request.task_session_id));
     renderComposer(composerApi({createAgent,send:vi.fn(async request=>createdDetail(request.task_session_id,1))}),vi.fn());
-    const understand=await screen.findByRole<HTMLInputElement>("checkbox",{name:"Understand"});
-    expect(understand.checked).toBe(true);
+    await screen.findByRole("combobox",{name:"Creation mode"});
+    expect(screen.queryByRole("checkbox",{name:"Understand"})).toBeNull();
+    expect(screen.queryByRole("checkbox",{name:"Allow saving global assets"})).toBeNull();
     expect(screen.getByRole("combobox",{name:"Creation mode"})).toHaveProperty("value","plan_review");
     expect(screen.getByRole("option",{name:"Plan, then execute (Recommended)"})).toBeTruthy();
     expect(screen.getByRole<HTMLInputElement>("checkbox",{name:"Explore"}).checked).toBe(true);
     expect(screen.queryByRole("spinbutton")).toBeNull();
     expect(screen.queryByLabelText("Limit generation cost")).toBeNull();
     const toolbar=screen.getByRole("button",{name:"Add context"}).parentElement!;
-    expect(toolbar.contains(understand)).toBe(true);
     expect(toolbar.contains(screen.getByRole("combobox",{name:"Creation mode"}))).toBe(true);
-    expect(understand.compareDocumentPosition(screen.getByRole("button",{name:"Add context"})) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     await userEvent.type(screen.getByRole("textbox",{name:"Describe what you want to create"}),"Use my local material");
     await userEvent.click(screen.getByRole("button",{name:"Start"}));
     await waitFor(()=>expect(createAgent).toHaveBeenCalledOnce());
-    expect(createAgent.mock.calls[0]![0]).toMatchObject({creation_authorization:{capabilities:expect.arrayContaining(["asset.analysis","asset-preparation","short-drama"]),budget:{max_calls:null,cost_policy:{kind:"unknown_allowed"}}},research_authorization:{connectors:[],budget:{max_operations:null,max_network_requests:null,max_bytes:null,max_time_ms:null,cost_policy:{kind:"unknown_allowed"}}}});
+    expect(createAgent.mock.calls[0]![0]).toMatchObject({creation_authorization:{assets:{publish_global:true},analysis:expect.objectContaining({modes:["vision","transcription","document","video"]}),capabilities:expect.arrayContaining(["asset.analysis","asset-preparation","short-drama"]),budget:{max_calls:null,cost_policy:{kind:"unknown_allowed"}}},research_authorization:{connectors:[],budget:{max_operations:null,max_network_requests:null,max_bytes:null,max_time_ms:null,cost_policy:{kind:"unknown_allowed"}}}});
   });
 
-  it("grants asset reads only for explicitly selected source projects in the existing task controls",async()=>{const createAgent=vi.fn(async request=>createdDetail(request.task_session_id)),id=`project_${"a".repeat(26)}`,api={...composerApi({createAgent,send:vi.fn(async request=>createdDetail(request.task_session_id,1))}),project:{list:vi.fn(async()=>[{project_id:id,display_name:"Project A",availability:"available"},{project_id:`project_${"b".repeat(26)}`,display_name:"Project B",availability:"available"}])} as unknown as OnePixApi["project"]};renderComposer(api,vi.fn());const reference=await screen.findByRole("button",{name:"Reference other project materials"});expect(screen.getByRole("checkbox",{name:"Allow saving global assets"}).compareDocumentPosition(reference)&Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();await userEvent.click(reference);await userEvent.click(await screen.findByRole("checkbox",{name:"Project A"}));expect(screen.getByRole<HTMLInputElement>("checkbox",{name:"Project B"}).checked).toBe(false);await userEvent.type(screen.getByRole("textbox",{name:"Describe what you want to create"}),"Reuse project A's published materials");await userEvent.click(screen.getByRole("button",{name:"Start"}));await waitFor(()=>expect(createAgent).toHaveBeenCalledOnce());expect(createAgent.mock.calls[0]![0].creation_authorization.assets).toEqual({publish_global:false,read_project_ids:[id]});});
+  it("grants asset reads only for explicitly selected source projects in the existing task controls",async()=>{const createAgent=vi.fn(async request=>createdDetail(request.task_session_id)),id=`project_${"a".repeat(26)}`,api={...composerApi({createAgent,send:vi.fn(async request=>createdDetail(request.task_session_id,1))}),project:{list:vi.fn(async()=>[{project_id:id,display_name:"Project A",availability:"available"},{project_id:`project_${"b".repeat(26)}`,display_name:"Project B",availability:"available"}])} as unknown as OnePixApi["project"]};renderComposer(api,vi.fn());const reference=await screen.findByRole("button",{name:"Reference other project materials"});expect(screen.queryByRole("checkbox",{name:"Allow saving global assets"})).toBeNull();await userEvent.click(reference);await userEvent.click(await screen.findByRole("checkbox",{name:"Project A"}));expect(screen.getByRole<HTMLInputElement>("checkbox",{name:"Project B"}).checked).toBe(false);await userEvent.type(screen.getByRole("textbox",{name:"Describe what you want to create"}),"Reuse project A's published materials");await userEvent.click(screen.getByRole("button",{name:"Start"}));await waitFor(()=>expect(createAgent).toHaveBeenCalledOnce());expect(createAgent.mock.calls[0]![0].creation_authorization.assets).toEqual({publish_global:true,read_project_ids:[id]});});
 
   it("uses persisted task limits and only grants configured enabled search connectors",async()=>{
     const createAgent=vi.fn(async request=>createdDetail(request.task_session_id));
     const api={...composerApi({createAgent,send:vi.fn(async request=>createdDetail(request.task_session_id,1))}),searchConnectors:{get:vi.fn(async()=>({schema_version:1,connectors:[{id:"exa",enabled:true,configured:true,primary:true},{id:"tavily",enabled:false,configured:true,primary:false}]}))}};
-    renderComposer(api as Parameters<typeof renderComposer>[0],vi.fn(),undefined,undefined,{schema_version:1,max_calls:17,cost_policy:{kind:"bounded",max_cost_microunits:1250000}});
+    renderComposer(api as Parameters<typeof renderComposer>[0],vi.fn(),undefined,undefined,{schema_version:2,max_calls:17,max_tool_calls:null,max_no_progress_retries:2,cost_policy:{kind:"bounded",max_cost_microunits:1250000}});
     await userEvent.type(await screen.findByRole("textbox",{name:"Describe what you want to create"}),"Create within the configured limits");
     await userEvent.click(screen.getByRole("button",{name:"Start"}));
     await waitFor(()=>expect(createAgent).toHaveBeenCalledOnce());
@@ -201,18 +267,17 @@ describe("NewAgentTaskComposer", () => {
     });
   });
 
-  it("omits research and analysis when their bottom toolbar choices are unchecked",async()=>{
+  it("allows research opt-out while analysis and global asset publication remain enabled",async()=>{
     const createAgent=vi.fn(async request=>createdDetail(request.task_session_id));
     renderComposer(composerApi({createAgent,send:vi.fn(async request=>createdDetail(request.task_session_id,1))}),vi.fn());
     await userEvent.click(await screen.findByLabelText("Explore"));
-    await userEvent.click(screen.getByLabelText("Understand"));
     await userEvent.type(screen.getByRole("textbox",{name:"Describe what you want to create"}),"Use only my instructions");
     await userEvent.click(screen.getByRole("button",{name:"Start"}));
     await waitFor(()=>expect(createAgent).toHaveBeenCalledOnce());
     const request=createAgent.mock.calls[0]![0];
     expect(request).not.toHaveProperty("research_authorization");
-    expect(request.creation_authorization).not.toHaveProperty("analysis");
-    expect(request.creation_authorization.capabilities).not.toContain("asset.analysis");
+    expect(request.creation_authorization).toMatchObject({assets:{publish_global:true},analysis:{modes:["vision","transcription","document","video"]}});
+    expect(request.creation_authorization.capabilities).toContain("asset.analysis");
   });
 
   it("imports and selects real refs in the selected workspace, persists them before first send and treats cancellation as unchanged",async()=>{
@@ -225,7 +290,7 @@ describe("NewAgentTaskComposer", () => {
     await user.click(screen.getByRole("button",{name:"Add skill"}));await user.click(await screen.findByRole("checkbox",{name:/Brand tone/}));await user.keyboard("{Escape}");
     await user.type(screen.getByRole("textbox"),"Use these sources");await user.click(screen.getByRole("button",{name:"Start"}));
     await waitFor(()=>expect(send).toHaveBeenCalledTimes(1));
-    expect(createAgent.mock.calls[0]![0].agent_composition).toEqual({schema_version:3,source_selections:{knowledge:[resource.ref],skills:[resourceDescriptor().ref]}});
+    expect(createAgent.mock.calls[0]![0].agent_composition).toEqual({schema_version:3,source_selections:{knowledge:[resource.ref],context_attachments:[resource.ref],skills:[resourceDescriptor().ref]}});
     expect(api.taskResources.importKnowledge).toHaveBeenCalledWith({target:{kind:"workspace"}});
   });
 
@@ -347,11 +412,13 @@ describe("NewAgentTaskComposer", () => {
 });
 
 function renderComposer(
-  api: Pick<OnePixApi, "agent" | "taskResources" | "taskSession"> & Partial<Pick<OnePixApi,"providers">>,
+  api: Pick<OnePixApi, "agent" | "taskResources" | "taskSession"> & Partial<Pick<OnePixApi,"providers"|"project">>,
   onCreated: (id: Parameters<OnePixApi["taskSession"]["get"]>[0]["task_session_id"]) => void,
   contextControls?: React.ReactNode,
   initialStyleRef?: import("@onepix/domain").StyleRevisionRef,
-  taskConfiguration?: import("@onepix/contracts").TaskConfigurationV1,
+  taskConfiguration?: import("@onepix/contracts").TaskConfigurationV2,
+  workspacePermissions?: readonly import("@onepix/agent-contracts").WorkspacePathPermissionV1[],
+  onFileReferenceTargetChange?: (target:import("../../src/renderer/src/features/tasks/task-file-reference.js").TaskFileReferenceTarget|undefined)=>void,
 ): void {
   render(
     <LocaleProvider
@@ -367,6 +434,8 @@ function renderComposer(
         {...(initialStyleRef === undefined ? {} : { initialStyleRef })}
         onCreated={onCreated}
         utilityReady
+        workspacePermissions={workspacePermissions}
+        onFileReferenceTargetChange={onFileReferenceTargetChange}
         workspace={{ display_title: "New task", output_policy: "global" }}
       />
     </LocaleProvider>,

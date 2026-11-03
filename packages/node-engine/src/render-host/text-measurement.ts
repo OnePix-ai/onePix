@@ -43,11 +43,13 @@ export function measureTextFields(
       const minSize = Number(element.getAttribute("data-onepix-fit-min-size"));
       const maxLines = Number(element.getAttribute("data-onepix-fit-max-lines"));
       const originalSize = measured.font.size_px;
+      const basis = element.getAttribute("data-onepix-fit-basis") ?? "width";
+      const referenceSize = basis === "short-edge" ? Math.min(canvas.width, canvas.height) : canvas.width;
       // This policy belongs to controlled caption planes, and can only reduce
       // their glyph size within the compiler's bounded readable range.
-      if (field !== "caption" || fitPolicy !== "caption-font-1" ||
+      if (field !== "caption" || fitPolicy !== "caption-font-1" || !["width", "short-edge"].includes(basis) ||
           !Number.isInteger(originalSize) || originalSize < 1 || originalSize > 256 ||
-          !Number.isInteger(minSize) || minSize < Math.min(originalSize, Math.max(Math.ceil(originalSize / 2), Math.ceil(24 * canvas.width / 1080))) || minSize > originalSize ||
+          !Number.isInteger(minSize) || minSize < Math.min(originalSize, Math.max(Math.ceil(originalSize / 2), Math.ceil(24 * referenceSize / 1080))) || minSize > originalSize ||
           !Number.isInteger(maxLines) || maxLines < 1 || maxLines > 8) {
         throw new TypeError("Measured caption fit policy is invalid");
       }

@@ -8,7 +8,8 @@ const admissionSchema=z.object({schema_version:z.literal(1),operation_id:resourc
 export type ResourceManagementAdmission=z.infer<typeof admissionSchema>;
 /** Create-only admission and completion. Lookup reads never repair or publish. */
 export class FileResourceManagementStore {
- constructor(readonly root:string){}
+ readonly root:string;
+ constructor(root:string){this.root=root;}
  private async directory(write:boolean){const root=write?await ensureTasksRoot(this.root):await getExistingTasksRoot(this.root);if(!root)return undefined;return write?ensureTaskDirectory(root.path,"resource-management-v1",root):getExistingTaskDirectory(root.path,"resource-management-v1",root);}
  private async read<T>(key:string,schema:z.ZodType<T>,readonly=false):Promise<T|undefined>{
   const directory=await this.directory(false);if(!directory)return undefined;

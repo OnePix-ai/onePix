@@ -65,6 +65,8 @@ const fields = {
   }).strict()).max(32),
   budget: z.object({
     max_calls: revision.min(1).nullable(),
+    max_tool_calls: revision.min(1).nullable().optional(),
+    max_no_progress_retries: z.number().int().min(0).max(10).optional(),
     cost_policy: creationCostPolicySchema.optional(),
     max_cost_microunits: revision
   }).strict(),
@@ -108,6 +110,8 @@ const admission = z.object({
     authorization: z.object({ kind: z.enum(["initialization", "approved_plan", "intent"]), operation_id: id, identity_digest: digest, approved_plan_revision: revision.nullable() }).strict(),
   }).strict(), z.object({
     kind: z.literal("approved_plan"),
+    // Missing on retained records; absence cannot prove a standalone planning origin.
+    planning_origin: z.enum(["standalone", "task_bound"]).optional(),
     plan_revision: revision,
     bundle: agentPlanBundleSchema,
     approval_id: id,
@@ -169,6 +173,7 @@ export const creationInitializationSchema = bounded(z.object({
 }).strict().refine(value => value.scope === "project" === (value.project_id !== undefined), "scope_mismatch"));
 export const creationIntentGrantSchema = bounded(z.object({
   ...initializationFields,
+  retained_resource_readiness:z.object({owner:z.object({kind:z.enum(["initialization","intent"]),operation_id:id,identity_digest:digest}).strict(),operation_id:id,document_revision:revision}).strict().optional(),
   creation_authorization: creationAuthorizationSchema,
   schema_version:z.literal(2), identity_digest:digest, request_digest:digest,
   created_at:z.iso.datetime(),

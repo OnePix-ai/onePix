@@ -24,6 +24,11 @@ export class WorkflowActivityGate implements ActivityGate {
   readonly #disposers: Array<() => void> = [];
   readonly #terminalBatches = new Set<string>();
   readonly #terminalTasks = new Set<string>();
+  readonly #activeSessions = new Map<string, boolean>();
+  readonly #sessionSequences = new Map<string, number>();
+  readonly #activeAgents = new Set<string>();
+  readonly #agentSequences = new Map<string, number>();
+  #nativeActivity: boolean | undefined;
   #disposed = false;
   #reconciled = false;
 
@@ -45,7 +50,8 @@ export class WorkflowActivityGate implements ActivityGate {
     if (this.#disposed) return false;
     return !this.#reconciled ||
       this.#activeTasks.size > 0 ||
-      this.#activeBatches.size > 0;
+      this.#activeBatches.size > 0 ||
+      (this.#nativeActivity ?? ([...this.#activeSessions.values()].some(Boolean) || this.#activeAgents.size > 0));
   }
 
   dispose(): void {
@@ -62,6 +68,9 @@ export class WorkflowActivityGate implements ActivityGate {
   }
 
   #clearGeneration(): void {
+    this.#nativeActivity = undefined;
+    this.#activeSessions.clear(); this.#sessionSequences.clear();
+    this.#activeAgents.clear(); this.#agentSequences.clear();
     this.#activeBatches.clear();
     this.#activeTasks.clear();
     this.#terminalBatches.clear();
@@ -92,6 +101,35 @@ export class WorkflowActivityGate implements ActivityGate {
   }
 
   #projectEvent(event: UtilityEvent): void {
+    if (event.type === "execution.activity") {
+      this.#nativeActivity = event.active;
+      return;
+    }
+    if (event.type === "task-session.changed" && "detail" in event.event) {
+      const { detail, sequence, task_session_id } = event.event;
+      if (sequence <= (this.#sessionSequences.get(task_session_id) ?? -1)) return;
+      this.#sessionSequences.set(task_session_id, sequence);
+      this.#activeSessions.set(task_session_id, detail.phase === "running" ||
+        (detail.phase === "planning" && detail.planning_status !== "recovery_required") ||
+        detail.creation?.recoverable_status.code === "working");
+      return;
+    }
+    if (event.type === "task-session.deleted") {
+      this.#activeSessions.delete(event.result.task_session_id);
+      return;
+    }
+    if (event.type === "agent.status") {
+      const { session, sequence } = event.event;
+      if (sequence <= (this.#agentSequences.get(session.agent_session_id) ?? -1)) return;
+      this.#agentSequences.set(session.agent_session_id, sequence);
+      if (["assembling", "planning", "starting"].includes(session.status)) {
+        this.#activeAgents.add(session.agent_session_id);
+      } else {
+        this.#activeAgents.delete(session.agent_session_id);
+        if (session.pipeline_task_id && !this.#terminalTasks.has(session.pipeline_task_id)) this.#activeTasks.add(session.pipeline_task_id);
+      }
+      return;
+    }
     if (event.type === "task.failed" || event.type === "task.interrupted") {
       this.#finishTask(event.task_id);
       return;

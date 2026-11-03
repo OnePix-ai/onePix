@@ -56,6 +56,12 @@ it.each(["direct", "interactive"] as const)("adopts a verified stage export thro
   const before = structuredClone(state); await f.controller.recover(id, f.admission.operation_id);
   expect(await f.sessions.get(id)).toEqual(before); expect(f.finalOutput).toHaveBeenCalledTimes(1);
 });
+it.each(["direct","interactive"] as const)("keeps an exact final %s export working when its original native owner requests bounded continuity analysis",async mode=>{
+ const f=await fixture(mode==="direct"?{schema_version:1,mode,submitted_input_revision:0}:{schema_version:1,mode}),requires=vi.fn(async(admission:unknown,document:unknown)=>{expect(admission).toEqual(f.admission);expect(document).toMatchObject({revision:1});return true;});
+ Object.assign(f.controller.dependencies.adoption!,{requiresContinuityAnalysis:requires});await f.controller.recover(id,f.admission.operation_id);
+ const state=(await f.sessions.get(id))!;expect(state.session).toMatchObject({phase:"working",current_stage:"final"});expect(state.session.pending_review).toBeUndefined();expect(state.pending_continuity_analysis).toEqual({pipeline_operation_id:f.admission.operation_id,document_revision:1,adoption_journal_revision:4});expect(state.document.revision).toBe(1);
+ await f.controller.recover(id,f.admission.operation_id);expect(requires).toHaveBeenCalledTimes(1);expect(await f.sessions.get(id)).toEqual(state);
+});
 it.each(["preview", "intermediate", "unknown"] as const)("does not finish the stage for %s output", async kind => {
   const f = await fixture({ schema_version: 1, mode: "direct", submitted_input_revision: 0 }, kind === "preview" ? "preview" : "export", kind === "intermediate" ? "standard" : "creation.compose");
   if (kind === "unknown") f.setUnknown();

@@ -22,6 +22,7 @@ export {
 export {
   compiledSkillBundleV2Schema,
   skillBundleManifestV2Schema,
+  skillBundleManifestV2ContractSchema,
   skillBundlePathV2Schema,
   skillBundleSourceV2Schema,
   MAX_SKILL_BUNDLE_FILES,

@@ -13,8 +13,26 @@ onePix has exactly two update channels: `rc` and `stable`.
   Preload cannot supply a URL, repository, token, or installer command.
 
 The Preload surface remains exactly `check`, `download`, `get`,
-`restartAndInstall`, and `subscribe`. Update status stays inline in Settings;
-there is no update modal or second user window.
+`restartAndInstall`, and `subscribe`. Update status stays inline in the existing Settings project-information panel,
+including optional release date and bounded plain-text notes. A Main-owned native
+dialog offers new releases after startup and verified installation after download.
+Cancel/Later only dismisses that offer for the current session; manual menu checks
+and Settings actions remain available. Downloads and installation require separate
+consent. Active tasks defer installation until the user retries after they finish.
+The activity gate includes native execution lifetimes (including accepted background
+work), current task-session/Agent planning and pending Main/direct/batch requests.
+Settled native ownership releases stale planning projections after failures. Once a verified installation starts, new Utility work
+is refused until installation fails or the application exits; this also covers
+macOS native verification before the delayed quit. Errors from Settings-origin
+installation receive the same native feedback. GitHub HTML notes are converted to
+bounded inert text before display.
+
+The native application menu and dialogs follow persisted `ui_language` (Chinese,
+English, or system), including About onePix and Check for Updates. Manual checks
+report no update, progress, deferral, and failures; background check failures remain
+quiet. Development and unsigned builds keep automatic updates disabled. Protected
+macOS packaging already includes both DMG and ZIP with signing/notarization; only
+published verified release bytes and matching channel metadata are eligible.
 
 ## Publish A Candidate
 

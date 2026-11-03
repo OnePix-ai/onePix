@@ -46,6 +46,7 @@ describe("Alibaba Token Plan Responses codec", () => {
       parallel_tool_calls: false,
       store: false,
       temperature: 0,
+      text: { format: { type: "json_object" } },
       tools: [
         { type: "web_search" },
         { type: "web_extractor" },
@@ -59,6 +60,7 @@ describe("Alibaba Token Plan Responses codec", () => {
       "parallel_tool_calls",
       "store",
       "temperature",
+      "text",
       "tools",
     ]);
   });
@@ -153,14 +155,18 @@ describe("Alibaba Token Plan Responses codec", () => {
     );
   });
 
-  it("decodes an exact JSON code fence from managed model output", () => {
+  it.each([
+    '```json\n{"answer":"verified"}\n```',
+    '\uFEFF```json\n{"answer":"verified"}\n```',
+    '\uFEFF{"answer":"verified"}',
+  ])("decodes unambiguous JSON presentation %j from managed model output", (text) => {
     const result = decodeAlibabaResponsesResponse(model(), request(), {
       model: "qwen3.8-max",
       object: "response",
       output: [{
         content: [{
           annotations: [],
-          text: "```json\n{\"answer\":\"verified\"}\n```",
+          text,
           type: "output_text",
         }],
         role: "assistant",
@@ -171,6 +177,40 @@ describe("Alibaba Token Plan Responses codec", () => {
     }, 37);
 
     expect(result.response).toEqual({ answer: "verified" });
+  });
+
+  it.each([
+    ["prose", 'Here is JSON:\n```json\n{}\n```'],
+    ["multiple fences", '```json\n{}\n```\n```json\n{}\n```'],
+    ["multiple values", '{} {}'],
+    ["incomplete fence", '```json\n{"answer":"verified"}'],
+    ["duplicate keys", '```json\n{"answer":1,"answer":2}\n```'],
+    ["prototype key", '```json\n{"answer":[{"__proto__":{}}]}\n```'],
+    ["constructor key", '{"answer":[{"constructor":{}}]}'],
+    ["prototype name", '{"answer":{"prototype":{}}}'],
+    ["depth 65", `${"[".repeat(65)}0${"]".repeat(65)}`],
+    ["UTF-8 byte limit", `{"answer":"${"雪".repeat(350_000)}"}`],
+    ["credential value", '```json\n{"authorization":"Bearer reflected-secret"}\n```'],
+  ])("rejects %s in managed assistant JSON", (_name, text) => {
+    expect(() => decodeAlibabaResponsesResponse(model(), request(), {
+      model: "qwen3.8-max", object: "response", status: "completed",
+      output: [{ content: [{ text, type: "output_text" }], role: "assistant", status: "completed", type: "message" }],
+    }, 37)).toThrowError(new TypeError("Alibaba Responses response is invalid"));
+  });
+
+  it.each(["incomplete", "failed"])("rejects %s managed output even with complete JSON", (status) => {
+    expect(() => decodeAlibabaResponsesResponse(model(), request(), {
+      model: "qwen3.8-max", object: "response", status,
+      output: [{ content: [{ text: '```json\n{}\n```', type: "output_text" }], role: "assistant", status: "completed", type: "message" }],
+    }, 37)).toThrowError(new TypeError("Alibaba Responses response is invalid"));
+  });
+
+  it("preserves JSON presentation verbatim in managed text mode", () => {
+    const text = '\uFEFF```json\n{"answer":"verified"}\n```';
+    expect(decodeAlibabaResponsesResponse(model(), { ...request(), response_format: "text" }, {
+      model: "qwen3.8-max", object: "response", status: "completed",
+      output: [{ content: [{ text, type: "output_text" }], role: "assistant", status: "completed", type: "message" }],
+    }, 37)).toMatchObject({ response: text, response_format: "text" });
   });
 
   it("sanitizes image-search results and rejects unrequested or malformed output", () => {

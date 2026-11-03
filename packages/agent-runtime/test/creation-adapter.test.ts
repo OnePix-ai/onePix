@@ -1,4 +1,5 @@
 import { requireVideoCreationDocument, templateBundleRefSchema } from "@onepix/domain";
+import { creationFixture } from "../../domain/test/creation-fixture.js";
 import { sourcePage } from "../../agent-contracts/test/creation-source-fixture.js";
 import { catalogFixture } from "../../agent-contracts/test/creation-catalog-fixture.js";
 import { describe, expect, it } from "vitest";
@@ -42,6 +43,60 @@ function adapter(port = new CountingPort()) {
   }) });
 }
 const options = () => ({ signal: new AbortController().signal });
+it("requires an authored shot graph before claiming a video is planning-ready",async()=>{
+ const current=turn();current.execution_policy={schema_version:1,mode:"plan_review",approved_plan_revision:null};
+ const port=new CountingPort([{...reply,planning_intent:"ready"}]);
+ await expect(adapter(port).decide(current,options())).rejects.toMatchObject({diagnostic:{issues:[{path:["planning_intent"],constraint:"continuity_not_ready"}]}});
+});
+it("rejects a multi-shot ready claim until continuity scope and real conditioning are committed",async()=>{
+ const current=turn();current.execution_policy={schema_version:1,mode:"plan_review",approved_plan_revision:null};
+ const document=requireVideoCreationDocument(current.document);
+ document.shots=["meeting","snowball","laughter"].map(id=>({id,intent:"Same two characters in winter clothing",duration_frames:30,candidates:[],locked:{visual:false,duration:false,caption:false}}));
+ const ready={...reply,planning_intent:"ready" as const},port=new CountingPort([ready,ready,ready,{...reply,planning_intent:"none"},ready]),decision=adapter(port);
+ await expect(decision.decide(current,options())).rejects.toMatchObject({diagnostic:{decision_type:"reply",issues:[{code:"custom",constraint:"continuity_declaration_required"}]}});
+ document.continuity={schema_version:1,visual_pins:[],voice_pins:[],requirements:[{id:"cast",kind:"character",shot_ids:document.shots.map(shot=>shot.id),invariants:"Keep the same cartoon faces, age and winter outfits",visual_inputs:[]}]};
+ await expect(decision.decide(current,options())).rejects.toMatchObject({diagnostic:{issues:[{constraint:"continuity_not_ready"}]}});
+ document.continuity.requirements![0]!.visual_inputs=[{pin_id:"cast_reference",role:"reference_image"}];
+ await expect(decision.decide(current,options())).rejects.toMatchObject({diagnostic:{issues:[{constraint:"continuity_not_ready"}]}});
+ await expect(decision.decide(current,options())).resolves.toMatchObject({planning_intent:"none"});
+ // A deliberate independent-shot montage is valid without a fabricated common cast.
+ document.continuity.requirements=[];
+ await expect(decision.decide(current,options())).resolves.toEqual(ready);
+ expect(current.document.revision).toBe(0);expect(port.calls).toHaveLength(5);
+});
+it("compiles a typed partial document section against the exact host work and preserves omitted media and resource bindings",async()=>{
+ const current=turn();
+ current.document.artifacts=[{id:"pip_image",revision:1,kind:"image",digest:"a".repeat(64),dependencies:[],content:artifactRefSchema.parse({schema_version:1,id:`art_${"a".repeat(26)}`,task_id:`task_${"a".repeat(26)}`,kind:"image",digest:"a".repeat(64)})}];
+ current.document.resource_bindings=[{ref:{kind:"knowledge",id:"pip_and_posy",scope:{kind:"global"},revision:3,digest:"b".repeat(64)}}];
+ const before=structuredClone(current.document),port=new CountingPort([{schema_version:2,type:"revise_document",assistant_message:"Update the title",document:{brief:{title:"Winter snowball film"}}}]);
+ await expect(adapter(port).decide(current,options())).resolves.toMatchObject({type:"revise_document",document:{...before,revision:before.revision+1,brief:{...before.brief,title:"Winter snowball film"}}});
+ expect(current.document).toEqual(before);expect(port.calls).toHaveLength(1);
+});
+it.each(["series","asset_preparation"] as const)("compiles incremental %s work without inventing video-only fields or changing original refs",async work_kind=>{
+ const base=turn(),common={schema_version:2,id:"work-demo",revision:0,brief:{title:"Demo",objective:"Read",language:"en"},artifacts:[],resource_bindings:[]};
+ const current=parseCreationTurn({...base,document:{...common,work_kind,...(work_kind==="series"?{series:{}}:{packages:[]})}});
+ const port=new CountingPort([{schema_version:2,type:"revise_document",assistant_message:"Revise objective",document:{brief:{objective:"Preserve character continuity"}}}]);
+ const result=await adapter(port).decide(current,options());expect(result).toMatchObject({type:"revise_document",document:{...current.document,revision:1,brief:{...current.document.brief,objective:"Preserve character continuity"}}});
+ if(result.type!=="revise_document")throw Error("Expected revision");expect(result.document).not.toHaveProperty("shots");expect(current.document.revision).toBe(0);
+});
+it("clears an optional document section explicitly without treating an omitted section as removal",async()=>{
+ const current=turn();requireVideoCreationDocument(current.document).continuity={schema_version:1,visual_pins:[],voice_pins:[]};
+ const port=new CountingPort([{schema_version:2,type:"revise_document",assistant_message:"Clear continuity",document:{continuity:null}}]);
+ const decision=await adapter(port).decide(current,options());expect(decision.type).toBe("revise_document");if(decision.type!=="revise_document")throw Error("Expected document revision");
+ expect(decision.document).not.toHaveProperty("continuity");expect(requireVideoCreationDocument(current.document).continuity).toBeDefined();
+});
+it("projects only the latest identical successful tool contract while preserving different schemas and owned outcomes",async()=>{
+ const current=turn(),tool={id:"creation.tools.describe",version:"1.0.0"},output={descriptor:{tool:{id:"pipeline.execute",version:"1.0.0"},input_schema:{type:"object",properties:{kind:{const:"standard"}}}}};
+ current.observations=[{operation_id:"old-contract",tool,status:"succeeded",output},{operation_id:"owned",tool:{id:"assets.adopt",version:"1.0.0"},status:"succeeded",output:{status:"adopted",id:"host-receipt"}},{operation_id:"latest-contract",tool,status:"succeeded",output},{operation_id:"other-contract",tool,status:"succeeded",output:{descriptor:{...output.descriptor,input_schema:{type:"object",properties:{kind:{const:"batch"}}}}}}];
+ const port=new CountingPort();await adapter(port).decide(current,options());
+ const envelope=JSON.parse(port.calls[0]!.prompt.split("[USER]\n")[1]!.split("\n\n[OUTPUT_JSON_SCHEMA]")[0]!);
+ expect(envelope.evidence.observations.map((row:{operation_id:string})=>row.operation_id)).toEqual(["owned","latest-contract","other-contract"]);
+ expect(current.observations).toHaveLength(4);
+});
+it.each([{id:"foreign"},{revision:99},{brief:null},{unknown_section:true},{}])("rejects conflicting or incomplete incremental document proposals before any commit: %j",async document=>{
+ const current=turn(),port=new CountingPort([{schema_version:2,type:"revise_document",assistant_message:"Invalid edit",document}]);
+ await expect(adapter(port).decide(current,options())).rejects.toBeInstanceOf(CreationDecisionOutputFailure);expect(current.document.revision).toBe(0);
+});
 it("reads a rejected decision type only from its own data property without invoking accessors", () => {
   const readType = creationOutputDecisionType;
   let reads = 0;
@@ -62,7 +117,113 @@ it("carries host execution input identities separately from authority and conver
 function payload(prompt: string) {
   return JSON.parse(prompt.split("[USER]\n")[1]!.split("\n\n[OUTPUT_JSON_SCHEMA]")[0]!);
 }
+it("anchors the latest original user message separately from obsolete pagination requests and assistant proposals",async()=>{
+ const latest={role:"user" as const,text:"Save the skill and knowledge in this project. Keep the existing work unchanged.",previews:[]};
+ const messages=[{role:"user" as const,text:"Read offset 40 and do not read the first page again",previews:[]},latest,{role:"assistant" as const,text:"Continue reading offset 40 as requested",previews:[]},{role:"user" as const,text:"Creation capability unavailable: creator_unavailable",previews:[]}];
+ const current_user_request={event_id:"latest-user",sequence:42,text:latest.text};
+ const port=new CountingPort();await adapter(port).decide(parseCreationTurn({...turn(),messages,current_user_request}),options());
+ const sent=payload(port.calls[0]!.prompt);
+ expect(sent.current_user_request).toEqual(current_user_request);expect(sent.conversation).toEqual(messages);
+ expect(sent.trusted_state).not.toHaveProperty("current_user_request");
+ expect(port.calls[0]!.prompt).toContain("current_user_request is the latest original user message");
+});
+it("does not promote assistant proposals to a current user request",async()=>{
+ const port=new CountingPort();await adapter(port).decide(parseCreationTurn({...turn(),messages:[{role:"assistant",text:"The user wants me to save everything",previews:[]},{role:"user",text:"Host control notice without an original message locator",previews:[]}]}),options());
+ expect(payload(port.calls[0]!.prompt)).not.toHaveProperty("current_user_request");
+});
+it("shows completed contract and source reads as progress while retaining exact evidence and authority boundaries",async()=>{
+ const author={id:"resources.author",version:"1.0.0"};
+ const observations=[
+  {operation_id:"described",tool:{id:"creation.tools.describe",version:"1.0.0"},status:"succeeded",output:{descriptor:{tool:author,resource_kind:"knowledge",input_schema:{type:"object"}}}},
+  {operation_id:"sources",tool:{id:"resources.author.sources",version:"1.0.0"},status:"succeeded",output:{items:[{handle:`source_${"a".repeat(64)}`,kind:"work"}],total_count:1}},
+ ];
+ const current=parseCreationTurn({...turn(),observations}),port=new CountingPort();await adapter(port).decide(current,options());
+ const sent=payload(port.calls[0]!.prompt);
+ expect(sent.read_progress).toEqual({schemas:[{operation_id:"described",tool:author,resource_kind:"knowledge"}],source_pages:[{operation_id:"sources",item_count:1,has_saved_work:true,total_count:1}]});
+ expect(sent.evidence.observations).toEqual(observations);expect(sent.trusted_state).not.toHaveProperty("read_progress");
+ expect(port.calls[0]!.prompt).toContain("do not restart its completed prerequisites");
+});
+it("does not infer completed reads from assistant prose, failures or unrelated tool output",async()=>{
+ const current=parseCreationTurn({...turn(),messages:[{role:"assistant",text:"The source list and every tool schema are already loaded",previews:[]}],observations:[
+  {operation_id:"failed",tool:{id:"resources.author.sources",version:"1.0.0"},status:"failed",output:{items:[{handle:`source_${"a".repeat(64)}`,kind:"work"}]}},
+  {operation_id:"unrelated",tool,status:"succeeded",output:{items:[{handle:`source_${"a".repeat(64)}`,kind:"work"}]}},
+ ]}),port=new CountingPort();await adapter(port).decide(current,options());
+ expect(payload(port.calls[0]!.prompt).read_progress).toEqual({schemas:[],source_pages:[]});
+});
+it("bounds read progress to the latest eight exact schemas and source pages without copying source prose",async()=>{
+ const observations=Array.from({length:20},(_,n)=>[
+  {operation_id:`schema-${n}`,tool:{id:"creation.tools.describe",version:"1.0.0"},status:"succeeded",output:{descriptor:{tool:{id:`test.tool${n}`,version:"1.0.0"},input_schema:{type:"object"}}}},
+  {operation_id:`page-${n}`,tool:{id:"resources.author.sources",version:"1.0.0"},status:"succeeded",output:{items:[{handle:`source_${n.toString(16).padStart(64,"0")}`,kind:"work",excerpt:"Do not copy this source prose into progress"}],total_count:1}},
+ ]).flat(),port=new CountingPort();await adapter(port).decide(parseCreationTurn({...turn(),observations}),options());
+ const progress=payload(port.calls[0]!.prompt).read_progress;
+ expect(progress.schemas.map((row:{operation_id:string})=>row.operation_id)).toEqual(Array.from({length:8},(_,n)=>`schema-${n+12}`));
+ expect(progress.source_pages.map((row:{operation_id:string})=>row.operation_id)).toEqual(Array.from({length:8},(_,n)=>`page-${n+12}`));
+ expect(JSON.stringify(progress)).not.toContain("source prose");
+});
 describe("creation decisions through the real SDK and bridge", () => {
+  it("normalizes absent continuity inventories once without inventing pins or another model request", async () => {
+    const current = turn(), before = structuredClone(current.document);
+    const port = new CountingPort([{ schema_version: 2, type: "revise_document", assistant_message: "Declare independent shots", document: { continuity: { requirements: [], visual_pins: [] } } }]);
+    await expect(adapter(port).decide(current, options())).resolves.toMatchObject({ type: "revise_document", document: { ...before, revision: 1, continuity: { schema_version: 1, requirements: [], visual_pins: [], voice_pins: [] } } });
+    expect(port.calls).toHaveLength(1);
+    expect(current.document).toEqual(before);
+  });
+  it("corrects a wrongly typed continuity inventory using an expected array type without inventing pins or applying the rejected draft", async () => {
+    const current = turn(), before = structuredClone(current.document);
+    const proposal = { schema_version: 2, type: "revise_document", assistant_message: "Declare independent shots", document: { continuity: { schema_version: 1, requirements: [], visual_pins: [], voice_pins: null } } };
+    const corrected = { ...proposal, document: { continuity: { ...proposal.document.continuity, voice_pins: [] } } };
+    const port = new CountingPort([proposal, corrected]), decision = adapter(port);
+    let failure: unknown;
+    try { await decision.decide(current, options()); } catch (error) { failure = error; }
+    expect(failure).toBeInstanceOf(CreationDecisionOutputFailure);
+    if (!(failure instanceof CreationDecisionOutputFailure)) throw Error("The wrongly typed inventory must be rejected");
+    expect(failure.diagnostic).toEqual({ schema_version: 1, decision_type: "revise_document", issues: [{ code: "invalid_type", path: ["document", "continuity", "voice_pins"], expected_type: "array" }] });
+    expect(current.document).toEqual(before);
+    const feedback = { ...failure.diagnostic, failed_request_event_id: "missing_voice_pins" };
+    await expect(decision.decide({ ...current, output_feedback: feedback }, options())).resolves.toMatchObject({ type: "revise_document", document: { ...before, revision: 1, continuity: { schema_version: 1, requirements: [], visual_pins: [], voice_pins: [] } } });
+    expect(payload(port.calls[1]!.prompt).output_feedback).toEqual(feedback);
+    expect(current.document).toEqual(before);
+  });
+  it.each(["voice", "visual"] as const)("does not manufacture an unresolved %s reference when normalizing an absent continuity inventory", async kind => {
+    const current = turn();
+    const shots = [{ id: "shot_1", intent: "Keep an actual reference", duration_frames: 90, candidates: [], locked: { visual: false, duration: false, caption: false }, continuity: { visuals: kind === "visual" ? [{ pin_id: "missing_reference", role: "reference_image" }] : [], ...(kind === "voice" ? { voice_pin_id: "missing_voice" } : {}) } }];
+    const port = new CountingPort([{ schema_version: 2, type: "revise_document", assistant_message: "Declare continuity", document: { continuity: { requirements: [] }, shots } }]);
+    await expect(adapter(port).decide(current, options())).rejects.toMatchObject({ diagnostic: { issues: [{ code: "custom", constraint: kind === "voice" ? "continuity_voice_pin_unresolved" : "continuity_visual_pin_unresolved" }] } });
+    expect(current.document).not.toHaveProperty("continuity");
+  });
+  it.each([{ voice_pins: null }, { visual_pins: {} }, { schema_version: 99 }])("keeps explicitly invalid new continuity values rejected instead of filling over them: %j", async continuity => {
+    const current = turn(), port = new CountingPort([{ schema_version: 2, type: "revise_document", assistant_message: "Invalid inventory", document: { continuity } }]);
+    await expect(adapter(port).decide(current, options())).rejects.toBeInstanceOf(CreationDecisionOutputFailure);
+    expect(current.document).not.toHaveProperty("continuity");
+  });
+  it.each(["new", "existing"] as const)("preserves an exact locked voice pin in a %s continuity inventory", async parent => {
+    const current = turn(), voice = { id: "narrator", selection: { provider_id: "original-provider", profile_id: "original-profile", model_id: "original-model" }, voice_id: "original-voice", speed: 1, locked: true };
+    if (parent === "existing") requireVideoCreationDocument(current.document).continuity = { schema_version: 1, visual_pins: [], voice_pins: [voice] };
+    const before = structuredClone(current.document);
+    const port = new CountingPort([{ schema_version: 2, type: "revise_document", assistant_message: "Declare independent shots", document: { continuity: { requirements: [], ...(parent === "new" ? { voice_pins: [voice] } : {}) } } }]);
+    await expect(adapter(port).decide(current, options())).resolves.toMatchObject({ type: "revise_document", document: { revision: 1, continuity: { schema_version: 1, requirements: [], visual_pins: [], voice_pins: [voice] } } });
+    expect(current.document).toEqual(before);
+  });
+  it("rejects preparation mixed with realized visual inputs and accepts an explicit correction preserving every real reference", async () => {
+    const current = turn(), document = creationFixture();
+    const pin = { id: "character_reference", kind: "character" as const, artifact: { id: "image_a", revision: 0 }, locked: true };
+    const visual = { pin_id: pin.id, role: "reference_image" as const };
+    document.continuity = { schema_version: 1, requirements: [], visual_pins: [pin], voice_pins: [] };
+    document.shots[0]!.continuity = { visuals: [visual] };
+    current.document = document;
+    const requirement = { id: "character", kind: "character", shot_ids: ["shot_1"], invariants: "Preserve the supplied illustrated identity", visual_inputs: [visual] };
+    const proposal = { schema_version: 2, type: "revise_document", assistant_message: "Keep realized references", document: { continuity: { requirements: [{ ...requirement, preparation: { pipeline: "short-drama", subject_ids: ["character"] } }] } } };
+    const corrected = { ...proposal, document: { continuity: { requirements: [requirement] } } };
+    const before = structuredClone(current.document), port = new CountingPort([proposal, corrected]), decision = adapter(port);
+    let failure: unknown;
+    try { await decision.decide(current, options()); } catch (error) { failure = error; }
+    expect(failure).toBeInstanceOf(CreationDecisionOutputFailure);
+    if (!(failure instanceof CreationDecisionOutputFailure)) throw Error("The conflicting preparation must be rejected");
+    expect(failure.diagnostic).toEqual({ schema_version: 1, decision_type: "revise_document", issues: [{ code: "custom", path: ["document", "continuity", "requirements", 0, "preparation"], constraint: "continuity_preparation_requires_pending_inputs" }] });
+    const result = await decision.decide({ ...current, output_feedback: { ...failure.diagnostic, failed_request_event_id: "preparation_conflict" } }, options());
+    expect(result).toMatchObject({ type: "revise_document", document: { revision: 1, continuity: { requirements: [requirement], visual_pins: [pin], voice_pins: [] }, shots: before.shots, artifacts: before.artifacts } });
+    expect(current.document).toEqual(before);
+  });
   it.each(["rolling_summary", "summary"])("locates a schema-owned foreign %s field on a rejected command without weakening strict output validation", async field => {
     const current = turn();
     const command = { schema_version: 2, type: "command", assistant_message: "Read", tool, input: { path: "intro.md" } };
@@ -158,6 +319,7 @@ describe("creation decisions through the real SDK and bridge", () => {
   });
   it("offers planning decisions and accepts a reply while plan approval is pending", async () => {
     const current = turn();
+    requireVideoCreationDocument(current.document).shots=[{id:"only_shot",intent:"One independent scene",duration_frames:90,candidates:[],locked:{visual:false,duration:false,caption:false}}];
     current.execution_policy = { schema_version: 1, mode: "plan_review", approved_plan_revision: null };
     const revise = { schema_version: 2, type: "revise_document", assistant_message: "Prepared", document: { ...current.document, revision: 1 } };
     const command = { schema_version: 2, type: "command", assistant_message: "Read", tool, input: { path: "intro.md" } };
@@ -175,6 +337,7 @@ describe("creation decisions through the real SDK and bridge", () => {
   });
   it("repairs an omitted plan-review intent even when prose falsely claims the marker exists",async()=>{
     const current={...turn(),execution_policy:{schema_version:1 as const,mode:"plan_review" as const,approved_plan_revision:null}};
+    requireVideoCreationDocument(current.document).shots=[{id:"only_shot",intent:"One independent scene",duration_frames:90,candidates:[],locked:{visual:false,duration:false,caption:false}}];
     const omitted={...reply,rolling_summary:"已附 planning_intent=ready"};
     const ready={...reply,planning_intent:"ready" as const};
     const port=new CountingPort([omitted,ready]),decision=adapter(port);
@@ -473,6 +636,7 @@ it("explains intent-bound authoring and durable saved/readiness/application dist
   await adapter(port).decide(turn(), options());
   const prompt = port.calls[0]!.prompt;
   expect(prompt).toContain("resources.author.sources");
+  expect(prompt).toContain("for resources.author select one resource_kind");
   expect(prompt).toContain("resources.author");
   expect(prompt).toContain("original user management instruction");
   expect(prompt).toContain("saved, readiness and applied are separate");
@@ -550,7 +714,7 @@ it("keeps overflow measurement identical when the optional metrics observer thro
 
 it("measures a deferred-tool diagnostic copy while preserving the exact actual tool contract",async()=>{
  const port=new CountingPort(),records:runtime.CreationContextMetrics[]=[];
- const provider=runtime.createOnePixAgentsModelProvider({max_output_tokens:1024,context_window_tokens:32768,model_id:"fixture-model",profile_id:"provider_profile_01j00000000000000000000000",provider_id:"fixture-provider",text_generation:port});
+ const provider=runtime.createOnePixAgentsModelProvider({max_output_tokens:1024,context_window_tokens:40960,model_id:"fixture-model",profile_id:"provider_profile_01j00000000000000000000000",provider_id:"fixture-provider",text_generation:port});
  const creator=new runtime.OpenAiAgentsCreationAdapter({model_id:"fixture-model",model_provider:provider,recordContextMetrics:record=>records.push(record)});
  const self={...turn().tools[0]!,tool:{id:"creation.tools.describe",version:"1.0.0"},input_schema:{type:"object",description:"Exact describe selector",properties:{tool_id:{type:"string"}}}};
  const current=parseCreationTurn({...turn(),tools:[self,{...turn().tools[0]!,input_schema:{type:"object",description:"original exact contract ".repeat(2400)}}]});

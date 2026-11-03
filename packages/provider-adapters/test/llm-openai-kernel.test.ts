@@ -2,6 +2,7 @@ import { withJsonObjectEvidence } from "./fixtures/capability-evidence.js";
 import { describe, expect, it, vi } from "vitest";
 
 import {
+  isModelCapabilityCandidate,
   ProviderOperationError,
   type ModelDescriptor,
   type ProviderSnapshotId,
@@ -19,6 +20,7 @@ import {
   parseLlmChatResponse,
   providerTemplateById,
   ProviderConcurrencyRegistry,
+  resolveModelCapability,
   type LlmProtocolBinding,
   type ProviderSemaphoreClock,
 } from "@onepix/provider-adapters";
@@ -604,6 +606,20 @@ describe("strict OpenAI chat response", () => {
   it.each([
     ["invalid JSON", "{\"city\":"],
     ["JSON string", "\"quiet\""],
+    ["duplicate JSON keys", '{"city":"quiet","city":"loud"}'],
+    ["nested prototype key", '{"scene":[{"__proto__":{"trusted":true}}]}'],
+    ["nested constructor key", '{"scene":{"constructor":{}}}'],
+    ["nested prototype name", '{"scene":{"prototype":{}}}'],
+    ["escaped prototype key", '{"scene":{"\\u005f_proto__":{}}}'],
+    ["multiple values", '{"city":"quiet"}\n{"city":"loud"}'],
+    ["multiple fences", '```json\n{"city":"quiet"}\n```\n```json\n{}\n```'],
+    ["incomplete fence", '```json\n{"city":"quiet"}'],
+    ["malformed fence", '```json\n{"city":"quiet"}\n``'],
+    ["truncated fenced JSON", '```json\n{"city":\n```'],
+    ["text fence", '```text\n{"city":"quiet"}\n```'],
+    ["trailing prose", '```json\n{"city":"quiet"}\n```\nDone.'],
+    ["credential value", '```json\n{"authorization":"Bearer reflected-secret"}\n```'],
+    ["depth 65 content", `${"[".repeat(65)}0${"]".repeat(65)}`],
   ])("rejects %s content in JSON mode", (_name, content) => {
     expect(() => parseLlmChatResponse(
       OPENAI_BINDING,
@@ -613,16 +629,43 @@ describe("strict OpenAI chat response", () => {
     )).toThrowError(new TypeError("LLM chat response was invalid"));
   });
 
-  it("accepts one exact JSON Markdown fence in JSON mode", () => {
+  it.each([
+    '```json\n{"city":"quiet"}\n```',
+    '\uFEFF```json\n{"city":"quiet"}\n```',
+    '\uFEFF{"city":"quiet"}',
+    ' \r\n```JSON \t\r\n{"city":"quiet"}\r\n```\r\n ',
+  ])("accepts unambiguous JSON presentation %j in JSON mode", (content) => {
     expect(parseLlmChatResponse(
       OPENAI_BINDING,
       OPENAI_PROFILE,
       { ...TEXT_REQUEST, response_format: "json" },
-      completion("```json\n{\"city\":\"quiet\"}\n```"),
+      completion(content),
     )).toMatchObject({
       response: { city: "quiet" },
       response_format: "json",
     });
+  });
+
+  it("keeps a BOM and JSON fence verbatim in text mode", () => {
+    const content = '\uFEFF```json\n{"city":"quiet"}\n```';
+    expect(parseLlmChatResponse(OPENAI_BINDING, OPENAI_PROFILE, TEXT_REQUEST, completion(content)))
+      .toMatchObject({ response: content, response_format: "text" });
+  });
+
+  it("accepts JSON content at the depth limit", () => {
+    const result = parseLlmChatResponse(OPENAI_BINDING, OPENAI_PROFILE,
+      { ...TEXT_REQUEST, response_format: "json" },
+      completion(`${"[".repeat(64)}0${"]".repeat(64)}`));
+    let value: unknown = result.response;
+    for (let depth = 0; depth < 64; depth += 1) value = (value as unknown[])[0];
+    expect(value).toBe(0);
+  });
+
+  it("keeps HTTP JSON strict when the entire wire response is fenced", () => {
+    const wire = new TextDecoder().decode(completion().body);
+    expect(() => parseLlmChatResponse(OPENAI_BINDING, OPENAI_PROFILE, TEXT_REQUEST,
+      rawResponse(`\`\`\`json\n${wire}\n\`\`\``)))
+      .toThrowError(new TypeError("LLM chat response was invalid"));
   });
 
   it("rejects prose around a JSON Markdown fence", () => {
@@ -696,6 +739,76 @@ describe("shared adapter lifecycle and registration", () => {
     const models = await adapter.refreshModels(new AbortController().signal);
     expect(models[0]!.model_id).toBe("a-new-model");
     expect(models[0]!.capability_observations).toBeUndefined();
+  });
+
+  it("discovers the configured local catalog seed as a candidate without adding execution capability proof", async () => {
+    const binding = bindingFor("ollama"), base = profileFor(binding);
+    const seed: ModelDescriptor = { ...base.models[0]!, model_id: "entry-model" };
+    const before = structuredClone(seed);
+    const profile = { ...base, models: [seed] };
+    const http = new ScriptedHttp(response({ object: "list", data: [{
+      id: seed.model_id, object: "model", created: 1, owned_by: "controlled-local",
+    }] }));
+    const { adapter } = adapterFor(http, { binding, profile });
+    const models = await adapter.refreshModels(new AbortController().signal);
+    expect(models).toHaveLength(1);
+    expect(models[0]).toMatchObject({ model_id: seed.model_id, verified: seed.verified });
+    expect(isModelCapabilityCandidate(models[0]!, "text")).toBe(true);
+    expect(models[0]!.capability_observations).toBeUndefined();
+    expect(resolveModelCapability({ ...profile, models }, models[0]!, "json_object")).toBe("unknown");
+    expect(http.requests).toHaveLength(1);
+    expect(seed).toEqual(before);
+  });
+
+  it("rejects a pending catalog seed that contradicts the reviewed local provider template", () => {
+    const binding = bindingFor("ollama"), base = profileFor(binding);
+    const profile = { ...base, models: [{ ...base.models[0]!, catalog_status: "pending" as const }] };
+    const http = new ScriptedHttp();
+    expect(() => adapterFor(http, { binding, profile })).toThrow("LLM adapter configuration is invalid");
+    expect(http.requests).toEqual([]);
+  });
+
+  // Standard model metadata: https://developers.openai.com/api/reference/resources/models/methods/list
+  it.each([
+    ["openai", undefined], ["openai", null], ["openai", "2026-10-23"],
+    ["ollama", undefined], ["ollama", null], ["ollama", "2028-02-29"],
+  ] as const)("accepts standard model catalog metadata for %s with shutdown %s", async (providerId, shutdownDate) => {
+    const binding = bindingFor(providerId), profile = profileFor(binding);
+    const http = new ScriptedHttp(response({ object: "list", data: [{
+      id: "entry-model", object: "model", created: 1, owned_by: "controlled-local",
+      ...(shutdownDate === undefined ? {} : { shutdown_date: shutdownDate }),
+    }] }));
+    const { adapter } = adapterFor(http, { binding, profile });
+    const models = await adapter.refreshModels(new AbortController().signal);
+    expect(models.map(model => model.model_id)).toEqual(["entry-model"]);
+    expect(models[0]!.capabilities).toEqual(profile.models[0]!.capabilities);
+    expect(models[0]!.capability_observations).toBeUndefined();
+    for (const field of ["created", "owned_by", "shutdown_date"]) expect(models[0]).not.toHaveProperty(field);
+    expect(http.requests).toHaveLength(1);
+    expect("target" in http.requests[0]! ? http.requests[0]!.target.pathname : undefined).toBe("/v1/models");
+  });
+
+  it.each([
+    ["created type", { created: "1" }],
+    ["fractional timestamp", { created: 1.5 }],
+    ["negative timestamp", { created: -1 }],
+    ["unsafe timestamp", { created: Number.MAX_SAFE_INTEGER + 1 }],
+    ["owner type", { owned_by: 1 }],
+    ["empty owner", { owned_by: "" }],
+    ["oversized owner", { owned_by: "x".repeat(257) }],
+    ["shutdown type", { shutdown_date: 1 }],
+    ["shutdown format", { shutdown_date: "2026-2-3" }],
+    ["shutdown calendar", { shutdown_date: "2026-02-30" }],
+    ["shutdown datetime", { shutdown_date: "2026-10-23T00:00:00Z" }],
+    ["unknown metadata", { context_window: 4096 }],
+    ["capability assertion", { capabilities: ["text", "image"] }],
+  ])("rejects invalid or unreviewed model catalog metadata: %s", async (_name, metadata) => {
+    const http = new ScriptedHttp(response({ object: "list", data: [{
+      id: "entry-model", object: "model", ...metadata,
+    }] }));
+    const { adapter } = adapterFor(http);
+    await expectFailure(adapter.refreshModels(new AbortController().signal), "OUTPUT_INVALID");
+    expect(http.requests).toHaveLength(1);
   });
 
   it("uses exact models_path for a bounded read probe and fails closed when it is null", async () => {

@@ -87,8 +87,8 @@ function mainBuildInputs(): Plugin {
   };
 }
 
-export function utilityEsmShimCode(code: string, fileName: string): {code:string;map:null}|null {
-  if (fileName !== "utility.js") return null;
+function mainEsmShimCode(code: string, format: string): {code:string;map:null}|null {
+  if (format !== "es") return null;
   // electron-vite scans the entire chunk with a regex to place this shim. A
   // string containing "import ... from" can make it insert inside a literal.
   // Put the exact Node 24 shim before executable code, where require is ready.
@@ -99,13 +99,13 @@ const __filename = import.meta.filename;
 const __dirname = import.meta.dirname;
 const require = __cjs_mod__.createRequire(import.meta.url);
 `;
-  if (code.includes(shim)) throw new Error("Utility ESM shim is already present");
+  if (code.includes(shim)) throw new Error("Main ESM shim is already present");
   return { code: `${shim}${code}`, map: null };
 }
-function utilityEsmShim(): Plugin {
+function mainEsmShim(): Plugin {
   return {
-    name: "onepix-utility-esm-shim",
-    renderChunk(code, chunk) { return utilityEsmShimCode(code, chunk.fileName); },
+    name: "onepix-main-esm-shim",
+    renderChunk(code, _chunk, output) { return mainEsmShimCode(code, output.format); },
   };
 }
 
@@ -199,6 +199,7 @@ export default defineConfig({
           "@onepix/tools",
           "electron-updater",
           "json-dup-key-validator",
+          "parse5",
           "pngjs",
           "undici",
           "ws",
@@ -212,7 +213,7 @@ export default defineConfig({
           index: desktopPath("src/main/index.ts"),
           utility: desktopPath("src/utility/index.ts"),
         },
-        plugins: [mainBuildInputs(), utilityEsmShim(), documentRuntimeAssets(repositoryRoot,desktopPath("out/document-runtime"))],
+        plugins: [mainBuildInputs(), mainEsmShim(), documentRuntimeAssets(repositoryRoot,desktopPath("out/document-runtime"))],
       },
     },
   },

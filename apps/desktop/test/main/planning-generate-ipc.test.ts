@@ -1,4 +1,4 @@
-import { expect, test } from "vitest";
+import { expect, test, vi } from "vitest";
 import { join } from "node:path";
 import { readFile, rename } from "node:fs/promises";
 import { createHash } from "node:crypto";
@@ -57,7 +57,7 @@ test("actual Main generate seals the original task trigger and empty receipt sel
       schema_version: 1, task_session_id: task,
       idempotency_key: `task_session_operation_${"b".repeat(26)}`,
       display_title: "Film", output_policy: "global", initial_message: "Make a film",
-      agent_composition: { schema_version: 2, source_selections: { knowledge: [], skills: [], styles: [] } },
+      agent_composition: { schema_version: 3, source_selections: { knowledge: [], skills: [] } },
     });
     const main = new AgentDocumentImportService({
       attachments, documents,
@@ -184,7 +184,8 @@ test("actual Main generate seals the original task trigger and empty receipt sel
     const pending = await metadata.get(task);
     expect(pending).toMatchObject({ phase: "planning", current_planning_operation_id: unknownTrigger.idempotency_key });
     const unknownEffects = { ...effects };
-    expect(await route(event, unknownTrigger)).toMatchObject({ ok: false });
+    // Recovery returns the claimed pending view without repeating readiness or model effects.
+    expect(await route(event, unknownTrigger)).toMatchObject({ ok: true, value: { task_session_id: task, phase: "planning" } });
     expect(effects).toEqual(unknownEffects);
     const recovery = await main.recoverPlanningControls({
       workspace: { display_title: "Film", output_policy: "global" }, task_session_id: task,

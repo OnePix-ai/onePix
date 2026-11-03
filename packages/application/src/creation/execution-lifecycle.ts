@@ -8,5 +8,5 @@ export function beginCreationExecution(state:CreationStateV2,input:{document_rev
  if(state.operations.some(row=>["prepared","dispatched","running","unknown"].includes(row.status)))throw new CreationSessionError("ACTIVE_OPERATION");
  const previous=state.production_phase?.proof.pipeline_operation_id??state.pipeline_stage_review?.operation_id;
  if(previous){const operation=state.operations.find(row=>row.id===previous);if(!operation||!["succeeded","failed","cancelled"].includes(operation.status))throw new CreationSessionError("ACTIVE_OPERATION");}
- delete state.production_phase;delete state.pipeline_stage_review;delete state.current_quality;state.session.phase="working";
+ delete state.production_phase;delete state.pipeline_stage_review;delete state.current_quality;delete state.pending_continuity_analysis;state.session.phase="working";
 }

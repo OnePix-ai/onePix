@@ -386,7 +386,7 @@ it.each([
 it("rejects a valid frame-rate ratio whose exact movie clock exceeds the muxer's integer capacity before reading sources",async()=>{
  const raw=imagePlan([imageBytes([30,60,90])],{numerator:2147483647,denominator:71582788});
  let reads=0;
- const io={snapshot:async()=>{reads++;throw Error("Unexpected source read before clock validation");}} as unknown as CompositionIO;
+ const io={context,snapshot:async()=>{reads++;throw Error("Unexpected source read before clock validation");}} as unknown as CompositionIO;
  await expect(executeComposition(raw.job,io,{} as ArtifactStore)).rejects.toMatchObject({code:"LIMIT",affected_ids:[raw.document.id],message:expect.stringContaining("movie clock")});
  expect(reads).toBe(0);
 });

@@ -229,7 +229,11 @@ export async function finalizePackagedNativeFsGuard(context, dependencies = {}) 
     "final helper",
   );
   const manifest = createNativeFsGuardTargetManifest(policy, target, helperBytes);
-  await writeAtomic(manifestPath, canonicalNativeFsGuardManifest(manifest));
+  const manifestBytes = Buffer.from(canonicalNativeFsGuardManifest(manifest));
+  const copiedManifestBytes = await readExactRegularFile(manifestPath, 128 * 1024, "copied manifest");
+  if (!copiedManifestBytes.equals(manifestBytes)) {
+    await writeAtomic(manifestPath, manifestBytes);
+  }
   return Object.freeze({ helperPath, manifestPath, target });
 }
 

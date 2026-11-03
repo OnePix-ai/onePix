@@ -1,15 +1,22 @@
 import {AssetProjectReads} from "./AssetProjectReads.js";
+import { ComposerSendControls, useComposerSendShortcut } from "./ComposerSendControls.js";
 import { DEFAULT_CREATION_ANALYSIS_LIMITS, isCreationResourceMaintenance } from "@onepix/domain";
 import {projectTaskConversation} from "./task-conversation-turns.js";
 import {automaticPlanningClaim} from "./automatic-plan-handoff.js";
+import { conversationCapabilities } from "./creation-defaults.js";
 import { TaskCreationControls } from "./TaskCreationControls.js";
 import { taskResearchAuthorization } from "./task-research-authorization.js";
 import { useTaskConfiguration } from "../../settings/useTaskConfiguration.js";
 import type { AgentModelOverrides } from "@onepix/agent-contracts";
+import type { WorkspacePathPermissionV1 } from "@onepix/agent-contracts";
+import {applyInitialWorkspacePermissions} from "../workspace/initial-workspace-permissions.js";
+import {appendAgentFileReference} from "./AgentFileReferences.js";
+import type {TaskFileReferenceTarget} from "./task-file-reference.js";
+import type {TaskAgentFileReference} from "@onepix/domain";
 import type { TaskWorkspaceSelectionV1 } from "@onepix/contracts";
 import type { CreationResearchAuthorizationV1, CreationAuthorizationV1, TaskAgentCompositionV1, TaskSessionId, TaskSourceSelections } from "@onepix/domain";
 import { Play, Square } from "lucide-react";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import {hasTaskSessionPages, loadCompleteTaskSession} from "../../hooks/useTaskSession.js";
 
 import type { OnePixApi } from "../../../../preload/api.js";
@@ -29,6 +36,7 @@ import {
 type ComposerApi = Pick<OnePixApi, "agent" | "taskResources" | "taskSession"> & Partial<Pick<OnePixApi,"searchConnectors"|"project"|"providers">>;
 
 interface PendingAttempt {
+  readonly workspacePermissions?: readonly WorkspacePathPermissionV1[];
   readonly composition: TaskAgentCompositionV1;
   readonly researchAuthorization?: CreationResearchAuthorizationV1;
   readonly creationAuthorization: CreationAuthorizationV1;
@@ -53,6 +61,9 @@ export function NewAgentTaskComposer({
   onCreated,
   utilityReady,
   workspace,
+  workspacePermissions,
+  onActiveChange,
+  onFileReferenceTargetChange,
 }: {
   readonly api: ComposerApi;
   readonly contextControls?: React.ReactNode;
@@ -60,15 +71,16 @@ export function NewAgentTaskComposer({
   readonly onCreated: (taskSessionId: TaskSessionId) => void;
   readonly utilityReady: boolean;
   readonly workspace: TaskWorkspaceSelectionV1;
+  readonly workspacePermissions?: readonly WorkspacePathPermissionV1[] | undefined;
+  readonly onActiveChange?: (active:boolean)=>void;
+  readonly onFileReferenceTargetChange?: ((target:TaskFileReferenceTarget|undefined)=>void)|undefined;
 }): React.JSX.Element {
   const { t } = useI18n();
   const [message, setMessage] = useState("");
   const [researchEnabled,setResearchEnabled]=useState(true);
   const taskConfiguration=useTaskConfiguration();
   const [mode,setMode]=useState<"plan_review"|"interactive"|"direct">("plan_review");
-  const [publishGlobalAssets,setPublishGlobalAssets]=useState(false);
   const [readProjectIds,setReadProjectIds]=useState<import("@onepix/domain").ProjectId[]>([]);
-  const [understandMaterials,setUnderstandMaterials]=useState(true);
   const [error, setError] = useState<string>();
   const [creating, setCreating] = useState(false);
   const [pendingAttempt, setPendingAttempt] = useState<PendingAttempt>();
@@ -78,11 +90,28 @@ export function NewAgentTaskComposer({
   const [sourceSelections, setSourceSelections] = useState<TaskSourceSelections>({knowledge:[],skills:[],...(initialStyleRef?{style:{schema_version:1,preset:initialStyleRef}}:{})});
   useEffect(() => { if (initialStyleRef) setSourceSelections(current => ({...current,style:{schema_version:1,preset:initialStyleRef}})); }, [initialStyleRef]);
   const [selectedSkillsValid, setSelectedSkillsValid] = useState(true);
+  const [fileReferences,setFileReferences]=useState<TaskAgentFileReference[]>([]);
+  const fileReferencesRef=useRef(fileReferences);fileReferencesRef.current=fileReferences;
+  const fileScope=useMemo(()=>workspace.project_id?{kind:"project" as const,project_id:workspace.project_id}:{kind:"global" as const},[workspace.project_id]);
+  useLayoutEffect(()=>{fileReferencesRef.current=[];setFileReferences([]);},[fileScope]);
   const agent = useAgentSession(api.agent, utilityReady, { recoverExistingSession: false });
   const busy = creating || activeAttempt !== undefined;
+  useEffect(()=>{onActiveChange?.(busy);},[busy,onActiveChange]);
   const settingsLocked = busy || pendingAttempt !== undefined;
   const availability = agent.availability?.available === true ? agent.availability : undefined;
-  const composition = buildTaskComposition(sourceSelections, modelOverrides);
+  const composition = buildTaskComposition(sourceSelections, modelOverrides,fileReferences.length?fileReferences:undefined);
+  useEffect(()=>{
+    if(!onFileReferenceTargetChange)return;
+    if(settingsLocked||!utilityReady||!api.project?.captureFileForCreation){onFileReferenceTargetChange(undefined);return;}
+    let current=true;
+    onFileReferenceTargetChange({kind:"creation",scope:fileScope,receive(reference){
+      if(!current)throw Error("agent_file_receiver_closed");
+      if(JSON.stringify(reference.scope)!==JSON.stringify(fileScope))throw Error("agent_file_scope_mismatch");
+      const next=appendAgentFileReference(fileReferencesRef.current,reference);
+      fileReferencesRef.current=next;setFileReferences(next);
+    }});
+    return ()=>{current=false;onFileReferenceTargetChange(undefined);};
+  },[api.project,fileScope,onFileReferenceTargetChange,settingsLocked,utilityReady]);
   const canStart = utilityReady && availability !== undefined &&
     areAgentModelSelectionsValid(availability, modelOverrides) && selectedSkillsValid &&
     message.trim().length > 0 && !busy && (pendingAttempt!==undefined || taskConfiguration.ready);
@@ -100,9 +129,10 @@ export function NewAgentTaskComposer({
       attempt = pendingAttempt ?? {
       composition,
       ...(researchAuthorization ? {researchAuthorization} : {}),
-      creationAuthorization: {schema_version:1,execution_policy:{mode},assets:{publish_global:publishGlobalAssets,read_project_ids:readProjectIds},capabilities:["standard","asset-based","digital-human","image-to-video","action-transfer","audio-transcription","creation.compose","asset-preparation","short-drama","series-production",...(understandMaterials?["asset.analysis" as const]:[])],...(understandMaterials?{analysis:{schema_version:1 as const,modes:["vision" as const,"transcription" as const,"document" as const,"video" as const],limits:DEFAULT_CREATION_ANALYSIS_LIMITS}}:{}),budget:{max_calls:budget.max_calls,cost_policy:budget.cost_policy}},
+      creationAuthorization: {schema_version:1,execution_policy:{mode},assets:{publish_global:true,read_project_ids:readProjectIds},capabilities:conversationCapabilities(),analysis:{schema_version:1,modes:["vision","transcription","document","video"],limits:DEFAULT_CREATION_ANALYSIS_LIMITS},budget:{max_calls:budget.max_calls,max_tool_calls:budget.max_tool_calls,max_no_progress_retries:budget.max_no_progress_retries,cost_policy:budget.cost_policy}},
       createIdempotencyKey: newTaskSessionOperationId(),
       displayTitle: workspace.display_title,
+      ...(workspacePermissions?.length?{workspacePermissions:structuredClone(workspacePermissions)}:{}),
       message: text,
       outputPolicy: workspace.output_policy,
       ...(workspace.project_id === undefined ? {} : { projectId: workspace.project_id }),
@@ -143,6 +173,13 @@ export function NewAgentTaskComposer({
         return;
       }
     }
+    try {
+      await applyInitialWorkspacePermissions(api.project,created.task_session_id,attempt.workspacePermissions);
+    } catch (candidate) {
+      setError(taskSessionError(candidate,t("workspace.files.grantFailed")));
+      setCreating(false);
+      return;
+    }
     setCreating(false);
     setPendingAttempt(undefined);
     if(recovered&&created.creation_readiness?.status!=="ready"){onCreated(created.task_session_id);return;}
@@ -169,7 +206,7 @@ export function NewAgentTaskComposer({
       const freshEvents = projectTaskConversation(sent.conversation).at(-1)?.items.filter(event => event.sequence > afterSequence) ?? [];
       const reply = freshEvents.findLast(event => event.payload.type === "assistant.reply");
       const readySequence = reply?.payload.type === "assistant.reply" && reply.payload.decision === "plan" ? reply.sequence : afterSequence;
-      if (freshEvents.some(({ payload, sequence }) => payload.type === "creation.stage" && ["unknown", "cancelled"].includes(payload.status) || sequence > readySequence && (payload.type === "assistant.failure" || payload.type === "creation.stage" && payload.status === "failed" || payload.type === "system.notice" && payload.notice === "process_unavailable"))) return;
+      if (freshEvents.some(({ payload, sequence }) => payload.type === "creation.stage" && ["unknown", "cancelled"].includes(payload.status) || sequence > readySequence && (payload.type === "assistant.failure" || payload.type === "creation.stage" && payload.status === "failed" || payload.type === "system.notice" && ["process_unavailable","creation_no_progress"].includes(payload.notice)))) return;
       if (attempt.creationAuthorization.execution_policy.mode === "plan_review" && !isCreationResourceMaintenance(attempt.message)) {
         const claim = automaticPlanningClaim(api.taskSession, sent, { expectedTaskSessionId: created.task_session_id, afterSequence });
         if (claim) await claim.start();
@@ -199,6 +236,8 @@ export function NewAgentTaskComposer({
     }
   };
 
+  const sendShortcut = useComposerSendShortcut(() => { void start(); }, canStart);
+
   return (
     <div className="agent-composer new-agent-task-composer" role="group" aria-label={t("agent.composer.label")}>
       <div className="agent-composer__body">
@@ -210,6 +249,7 @@ export function NewAgentTaskComposer({
             disabled={settingsLocked}
             id="new-agent-task-message"
             onChange={(event) => setMessage(event.currentTarget.value)}
+            {...sendShortcut.inputProps}
             placeholder={t("agent.goal.placeholder")}
             rows={4}
             value={message}
@@ -232,11 +272,11 @@ export function NewAgentTaskComposer({
       </div>
       <div className="agent-planning-actions">
         <div className="agent-composer-toolbar">
-          <TaskCreationControls publishGlobalAssets={publishGlobalAssets} onGlobalAssetPublicationChange={setPublishGlobalAssets} mode={mode} understand={understandMaterials} research={researchEnabled} disabled={settingsLocked} onModeChange={setMode} onUnderstandChange={setUnderstandMaterials} onResearchChange={setResearchEnabled}/>
+          <TaskCreationControls mode={mode} research={researchEnabled} disabled={settingsLocked} onModeChange={setMode} onResearchChange={setResearchEnabled}/>
           <AssetProjectReads api={api.project} currentProject={workspace.project_id} selected={readProjectIds} disabled={settingsLocked} onChange={setReadProjectIds}/>
-          <TaskSourceControls api={api.taskResources} target={{kind:"workspace",...(workspace.project_id?{project_id:workspace.project_id}:{})}} selected={sourceSelections} disabled={settingsLocked} onChange={setSourceSelections} onValidityChange={setSelectedSkillsValid}/>
+          <TaskSourceControls api={api.taskResources} target={{kind:"workspace",...(workspace.project_id?{project_id:workspace.project_id}:{})}} selected={sourceSelections} disabled={settingsLocked} onChange={setSourceSelections} onValidityChange={setSelectedSkillsValid} fileContext={api.project?{api:api.project,scope:fileScope,permissions:workspacePermissions,references:fileReferences,onAdd:reference=>{if(JSON.stringify(reference.scope)!==JSON.stringify(fileScope))throw Error("agent_file_scope_mismatch");const next=appendAgentFileReference(fileReferencesRef.current,reference);fileReferencesRef.current=next;setFileReferences(next);},onRemove:id=>{const next=fileReferencesRef.current.filter(reference=>reference.id!==id);fileReferencesRef.current=next;setFileReferences(next);}}:undefined}/>
         </div>
-        <button
+        <ComposerSendControls shortcut={sendShortcut}><button
           aria-label={t(activeAttempt === undefined ? "agent.action.start" : "taskSession.action.cancel")}
           className={`agent-run-control ${activeAttempt === undefined
             ? "action-button"
@@ -249,7 +289,7 @@ export function NewAgentTaskComposer({
           {activeAttempt === undefined
             ? <Play aria-hidden="true" fill="currentColor" size={15} />
             : <Square aria-hidden="true" size={15} />}
-        </button>
+        </button></ComposerSendControls>
       </div>
     </div>
   );

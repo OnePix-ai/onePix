@@ -1,3 +1,4 @@
+import {resolveCreationFileArtifact} from "./creation-file-references.js";
 import { requireVideoCreationDocument } from "@onepix/domain";
 import {analyzeCreationImage,verifyCreationImageEvidence} from "./creation-image-analysis.js";
 import {assertCreationAdmissionNotCancelled} from "./creation-cancellation.js";
@@ -56,6 +57,7 @@ async function source(options:Options,admission:CreationAdmissionV2,input:Creati
    if(!same(proof,raw.proof)||input.mode!=="document")throw Error("analysis_source_proof_mismatch");
    const stored=await options.resources.resolve(proof.resource,signal);return{bytes:stored.bytes,mediaType:stored.mediaType,resource:proof.resource};
   }
+  if(raw.kind==="file-reference"){const file=await resolveCreationFileArtifact({root:entry.dependencies.root,tasksRoot:entry.dependencies.sourceTasksRoot,sessions:entry.sessions.store,artifacts:entry.dependencies.artifacts},admission.task_session_id,raw.artifact,signal);if(!file||file.id!==raw.origin.id||hash(file)!==raw.origin.receipt_digest||file.work_id!==admission.document.id)throw Error("analysis_source_proof_mismatch");const stored=await options.resources.resolve(file.resource,signal);return {bytes:stored.bytes,mediaType:stored.mediaType,resource:file.resource};}
   const receipt=await resolveCreationWorkspaceArtifact({root:entry.dependencies.root,tasksRoot:entry.dependencies.sourceTasksRoot,sessions:entry.sessions.store,artifacts:entry.dependencies.artifacts},admission.task_session_id,raw.artifact);
   if(!receipt||receipt.id!==raw.origin.id||hash(receipt)!==raw.origin.receipt_digest||receipt.source.work_id!==admission.document.id)throw Error("analysis_source_proof_mismatch");
   const stored=await options.resources.resolve(receipt.source.resource,signal);return{bytes:stored.bytes,mediaType:stored.mediaType,resource:receipt.source.resource};

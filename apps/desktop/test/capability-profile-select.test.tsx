@@ -10,6 +10,7 @@ import { CapabilityProfileSelect } from
 import {
   providerOptionKey,
 } from "../src/renderer/src/features/providers/provider-option.js";
+import { LocaleProvider, useI18n } from "../src/renderer/src/localization/LocaleProvider.js";
 
 const PROFILE_A = "provider_profile_01j00000000000000000000000";
 const PROFILE_B = "provider_profile_01j00000000000000000000001";
@@ -42,6 +43,25 @@ function selection(profileId: string): CapabilitySelection {
 afterEach(cleanup);
 
 describe("CapabilityProfileSelect", () => {
+  it("updates Chinese supplier labels on a live locale change without changing the selection", async () => {
+    const changed = vi.fn();
+    const selected = { ...selection(PROFILE_A), provider_id: "deepseek" };
+    function LanguageSwitch() {
+      const { setPreference } = useI18n();
+      return <button onClick={() => void setPreference("zh-CN")}>中文</button>;
+    }
+    render(<LocaleProvider settings={{ get: async () => ({ ui_language: "en-US" }), update: async value => value }}>
+      <LanguageSwitch />
+      <CapabilityProfileSelect capability="text" entries={[{ ...production, provider_id: "deepseek", alias: "DeepSeek", provider_display_name: "DeepSeek" }, { ...staging, provider_id: "deepseek" }]} label="Supplier" onChange={changed} value={selected} />
+    </LocaleProvider>);
+    expect(await screen.findByRole("group", { name: "DeepSeek" })).toBeDefined();
+    await userEvent.click(screen.getByRole("button", { name: "中文" }));
+    expect(await screen.findByRole("group", { name: "深度求索" })).toBeDefined();
+    expect(screen.getByRole("group", { name: "Staging" })).toBeDefined();
+    expect((screen.getByRole("combobox") as HTMLSelectElement).value).toBe(providerOptionKey(selected));
+    expect(changed).not.toHaveBeenCalled();
+  });
+
   it("groups same-model choices by alias or provider name with concise option labels", () => {
     expect(providerOptionKey(selection(PROFILE_A))).not.toBe(
       providerOptionKey(selection(PROFILE_B)),

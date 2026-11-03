@@ -25,6 +25,10 @@ it.each(["source","voice","association"])("preserves locked %s continuity across
  if(mode==="association")after.shots[0]!.continuity!.visuals=[];
  expect(()=>assertCreationProposal(before,after)).toThrow();
 });
+it.each(["visual_pins","voice_pins"] as const)("does not allow an Agent to unlock required %s before removing them",kind=>{
+ const before=fixture(),after=structuredClone(before);after.revision++;after.continuity[kind][0]!.locked=false;
+ expect(()=>assertCreationProposal(before,after)).toThrow();
+});
 it("retains original pins and shot associations through canonical production derivation",()=>{
  const before=fixture(),after=deriveProductionDocument(before,creationFixture(),"phase_continuity");
  expect(after.continuity).toEqual(before.continuity);expect(after.shots[0]!.continuity).toEqual(before.shots[0]!.continuity);

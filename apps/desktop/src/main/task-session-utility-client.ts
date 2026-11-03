@@ -90,6 +90,10 @@ export class TaskSessionUtilityClient {
   #disposed = false;
   #ready = false;
 
+  hasPendingRequests(): boolean {
+    return this.#pending.size > 0;
+  }
+
   constructor(dependencies: TaskSessionUtilityClientDependencies) {
     if (!Number.isSafeInteger(dependencies.requestTimeoutMs) || dependencies.requestTimeoutMs < 1) {
       throw new TypeError("Invalid task session Utility timeout");

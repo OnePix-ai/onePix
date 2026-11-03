@@ -46,6 +46,9 @@ export async function listenProductEntryPipelineModel(log:string, options: {fail
    observer.reserve("controlled");let bytes=0;const chunks:Buffer[]=[];
    for await(const chunk of request){bytes+=chunk.length;if(bytes>4*1024*1024)throw Error("request_limit");chunks.push(Buffer.from(chunk));}
    const served=research?.serve(request.url,request.method,Buffer.concat(chunks));if(served){appendJsonl(log,{at:new Date().toISOString(),kind:"controlled-research-source",...research!.requests.at(-1)!});response.writeHead(200,{"content-type":served.type});response.end(served.body);return;}
+   if(request.method==="GET"&&request.url==="/v1/models"){
+    response.writeHead(200,{"content-type":"application/json"});response.end(JSON.stringify({object:"list",data:[{id:"entry-model",object:"model",created:1,owned_by:"controlled-local"}]}));appendJsonl(log,{at:new Date().toISOString(),operation:"MODEL_CATALOG",method:request.method,url:request.url});return;
+   }
    if(request.method==="POST"&&request.url==="/v1/images/generations"){
     const prompt=Buffer.concat(chunks).toString("utf8"),parsed=JSON.parse(prompt);if(parsed.size!=="1088x1920")throw Error("controlled_image_original_size_mismatch");
     const source=controlledImages[calls.filter(row=>row.operation==="OPENAI_IMAGE_GENERATE").length];if(!source)throw Error("original_controlled_image_allowance_exhausted");
@@ -59,7 +62,9 @@ export async function listenProductEntryPipelineModel(log:string, options: {fail
    const body=JSON.parse(Buffer.concat(chunks).toString("utf8")) as {messages?:{content:string}[]};
    const prompt=body.messages?.map(value=>value.content).join("\n")??"";
    let operation=["STANDARD_NARRATIONS_V1","STANDARD_TITLE_V1","STANDARD_VISUAL_PROMPTS_V1","DIGITAL_HUMAN_PRODUCT_SCRIPT_V1"].find(value=>prompt.includes(value)),content:string;
-   if(prompt.includes("[TRUSTED_PLANNING_REQUEST]")){
+   const probe=prompt.match(/^Return only a JSON object for nonce ([a-f0-9]{32})\. It must exactly match this nested schema, with no extra fields: /u);
+   if(probe){operation="MODEL_CAPABILITY_PROBE";content=JSON.stringify({nonce:probe[1],result:{ok:true,values:[1,2]}});}
+   else if(prompt.includes("[TRUSTED_PLANNING_REQUEST]")){
     operation="EXACT_PLAN";
     const section=(tag:string)=>{const start=prompt.indexOf(`[${tag}]\n`)+tag.length+3,end=prompt.indexOf(`\n[/${tag}]`,start);return JSON.parse(prompt.slice(start,end));};
     const request=section("TRUSTED_PLANNING_REQUEST") as AgentPlanRequestV2,context=section("TRUSTED_REGISTRY_SNAPSHOT") as Pick<AgentContextV2,"available_skills"|"available_tools"|"skill_manifests"|"capability_catalog">;
@@ -89,7 +94,14 @@ export async function listenProductEntryPipelineModel(log:string, options: {fail
      operation="AGENT_DIRECT_CONVERSATION";
      if(envelope.evidence.observations.some((row:{tool:{id:string}})=>row.tool.id==="pipeline.execute"))content=JSON.stringify({schema_version:2,type:"reply",assistant_message:"The original pipeline result is recorded.",rolling_summary:"Retain the original pipeline operation and media."});
      else content=JSON.stringify(originalAgentPipelineProposal(envelope,user));
-    }else{operation="PLAN_CONVERSATION";content=JSON.stringify({schema_version:2,type:"reply",assistant_message:"The creation request is recorded for the exact plan review.",rolling_summary:"Prepare a plan from this concrete request."});}
+    }else{
+     const document=videoCreationDocumentSchema.parse(envelope.current_document);
+     if(!document.shots.length){
+      operation="PLAN_DRAFT";document.revision++;document.brief.output.duration_frames=90;document.brief.output.duration_tolerance_frames=0;
+      document.shots=[{id:"brand_source",intent:user,duration_frames:90,candidates:[],locked:{visual:false,duration:false,caption:false}}];
+      content=JSON.stringify({schema_version:2,type:"revise_document",assistant_message:"Draft the original single-scene launch video before its exact plan review.",document});
+     }else{operation="PLAN_CONVERSATION";content=JSON.stringify({schema_version:2,type:"reply",planning_intent:"ready",assistant_message:"The creation request is recorded for the exact plan review.",rolling_summary:"Prepare a plan from this concrete request."});}
+    }
    }else{
     if(!operation)throw Error("unexpected_original_model_operation");
     content=operation==="DIGITAL_HUMAN_PRODUCT_SCRIPT_V1"?"onePix source camera keeps the original record clear. Verify the source before sharing your next story.":operation==="STANDARD_NARRATIONS_V1"?JSON.stringify(["A clear source fact leads to a useful next step.",...(interactive?["Compare the preserved original date before sharing the source."]:[])]):operation==="STANDARD_TITLE_V1"?"Source facts in onePix":JSON.stringify(controlledVisualPrompts(interactive));

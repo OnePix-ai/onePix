@@ -16,6 +16,7 @@ function value<T>(result: ResourceResult<T>): T {expect(result.status,JSON.strin
 async function fixture() {
  const root=await mkdtemp(join(tmpdir(),"onepix-memory-user-edit-"));roots.push(root);let sequence=0;
  const context=(actor:ResourceMutationContext["actor"]="agent",task_scope:ResourceScope=scope):ResourceMutationContext=>({actor,task_scope,allow_global:true,operation_id:`resource_operation_memory_${++sequence}`,timestamp:"2026-09-09T04:00:00Z"});
+ const mutationContext=(actor:ResourceMutationContext["actor"]="agent",task_scope:ResourceScope=scope):ResourceMutationContext=>({...context(actor,task_scope),allow_global_write:true});
  const identity=(id:string,scope:ResourceScope= {kind:"global"})=>({id,kind:"memory" as const,scope});
  const isSystemId=()=>false;
  const repository=()=>new FileResourceOwnerRepository({root,kind:"memory",body:memoryResourceBodySchema,isSystemId});
@@ -23,13 +24,13 @@ async function fixture() {
  const owner=()=>new MemoryResourceOwner({repository:repository(),admissions:new FileResourceIntentAdmissionStore({root,kind:"memory",body:memoryResourceBodySchema,isSystemId}),isSystemId,digests:{digest:async value=>createHash("sha256").update(canonicalCreationValue(value)).digest("hex")},...(!state.withoutPort?{publications:state.publication??repository()}:{}),evidence:{resolve:async()=>{state.messages++;return undefined;}}});
  const current=async(id:string,taskScope:ResourceScope=scope)=>value(await owner().get(context("agent",taskScope),identity(id,taskScope)));
  const save=async(id:string,actor:ResourceMutationContext["actor"],input=body(),taskScope:ResourceScope=scope)=>{
-  const old=await current(id,taskScope),ctx=context(actor,taskScope);
+  const old=await current(id,taskScope),ctx=mutationContext(actor,taskScope);
   return value(await owner().mutate(ctx,{schema_version:1,action:old?"update":"create",identity:identity(id,taskScope),fields,body:input,...(old?{expected_revision:old.state.ref.revision}:{}),reason:"Save literal preference"}));
  };
  const validate=async(id:string,actor:ResourceMutationContext["actor"]="agent",taskScope:ResourceScope=scope)=>{
-  const old=(await current(id,taskScope))!;return value(await owner().mutate(context(actor,taskScope),{schema_version:1,action:"validate",identity:identity(id,taskScope),expected_revision:old.state.ref.revision,expected_state_revision:old.state.state_revision,reason:"Verify original committed author"}));
+  const old=(await current(id,taskScope))!;return value(await owner().mutate(mutationContext(actor,taskScope),{schema_version:1,action:"validate",identity:identity(id,taskScope),expected_revision:old.state.ref.revision,expected_state_revision:old.state.state_revision,reason:"Verify original committed author"}));
  };
- return {root,state,context,identity,repository,owner,current,save,validate};
+ return {root,state,context,mutationContext,identity,repository,owner,current,save,validate};
 }
 it("confirms a direct original user save without any conversation and without validator-user authority",async()=>{
  const f=await fixture();await f.save("preference","user");
@@ -52,7 +53,7 @@ it("pins faithful clone chains to the original directly saved user revision",asy
  const f=await fixture();await f.save("original","user");const ref=(await f.current("original"))!.state.ref;
  for(const [id,source] of [["clone",ref],["clone-again",undefined]] as const){
   const sourceRef=source??(await f.current("clone"))!.state.ref;
-  value(await f.owner().mutate(f.context(),{schema_version:1,action:"clone",identity:f.identity(id),source:sourceRef,reason:"Faithful copied preference"}));
+  value(await f.owner().mutate(f.mutationContext(),{schema_version:1,action:"clone",identity:f.identity(id),source:sourceRef,reason:"Faithful copied preference"}));
   const current=(await f.current(id))!;expect(current.content.body.evidence).toEqual([{kind:"user_edit",source_ref:ref}]);expect(current.content.metadata.dependencies).toEqual([ref]);
   expect((await f.validate(id)).completion_receipt?.result).toMatchObject({validation:"passed",enabled:true});
  }
@@ -61,7 +62,7 @@ it("pins faithful clone chains to the original directly saved user revision",asy
 it("preserves exact user edit references in same-identity historical restoration",async()=>{
  const f=await fixture();await f.save("original","user");await f.validate("original");const ref=(await f.current("original"))!.state.ref;
  await f.save("original","agent",{...body(),content:"An unsupported edit"});const current=(await f.current("original"))!;
- value(await f.owner().mutate(f.context(),{schema_version:1,action:"restore_content_version",identity:f.identity("original"),source:ref,expected_revision:current.state.ref.revision,expected_state_revision:current.state.state_revision,reason:"Restore original literal preference"}));
+ value(await f.owner().mutate(f.mutationContext(),{schema_version:1,action:"restore_content_version",identity:f.identity("original"),source:ref,expected_revision:current.state.ref.revision,expected_state_revision:current.state.state_revision,reason:"Restore original literal preference"}));
  const restored=(await f.current("original"))!;expect(restored.content.body.evidence).toEqual([{kind:"user_edit",source_ref:ref}]);expect(restored.content.metadata.dependencies).toEqual([ref]);
  expect((await f.validate("original")).completion_receipt?.result).toMatchObject({validation:"passed",enabled:true});expect((await f.current("original"))!.state.status.effective_ref?.revision).toBe(2);
  expect(value(await f.repository().readPublication(f.context(),restored.state.ref))?.actor).toBe("agent");
@@ -106,7 +107,7 @@ it.each(["missing","wrong-ref","malformed"])("rejects %s original publication in
 });
 it("rejects an uncommitted exact source and corrupted original source bytes",async()=>{
  const f=await fixture();const absent:ResourceRevisionRef={kind:"memory",id:"absent",scope,revision:0,digest:"a".repeat(64)};
- expect(await f.owner().mutate(f.context(),{schema_version:1,action:"create",identity:f.identity("missing-copy"),fields,body:{...body(),evidence:[{kind:"user_edit",source_ref:absent}]},reason:"No original source exists"})).toMatchObject({status:"error",error:{code:"validation_failed"}});
+ expect(await f.owner().mutate(f.mutationContext(),{schema_version:1,action:"create",identity:f.identity("missing-copy"),fields,body:{...body(),evidence:[{kind:"user_edit",source_ref:absent}]},reason:"No original source exists"})).toMatchObject({status:"error",error:{code:"validation_failed"}});
  await f.save("source","user");const ref=(await f.current("source"))!.state.ref;await f.save("copy","agent",{...body(),evidence:[{kind:"user_edit",source_ref:ref}]});
  const files=await readdir(f.root,{recursive:true});let path:string|undefined;
  for(const name of files.filter(name=>name.endsWith(".json"))){const json=JSON.parse(await readFile(join(f.root,name),"utf8"));if(json.metadata?.ref?.digest===ref.digest&&json.body){path=join(f.root,name);json.body.content="Corrupted source bytes";await writeFile(path,JSON.stringify(json));break;}}

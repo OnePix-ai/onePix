@@ -1,4 +1,6 @@
 import {currentCreationIntent} from "./creation-intent.js";
+import {creationRuntimeFailureDiagnostic,type CreationRuntimeFailureDiagnostic,type CreationRuntimeDirectFailureFacts} from "./creation-runtime-diagnostic.js";
+import {requiresCreationContinuityAnalysis} from "./creation-continuity-analysis-readiness.js";
 import {safeVideoProviderRejection} from "../provider/dashscope-video-failure.js";
 import { requireVideoCreationDocument } from "@onepix/domain";
 import type {NativeExecutionOwnership} from "../../../execution-ownership.js";
@@ -25,6 +27,8 @@ import type { DefaultTaskCoordinator } from "@onepix/application";
 const originalDigest = (value: unknown) => createHash("sha256").update(canonicalCreationValue(value)).digest("hex");
 const hash = (value: unknown) => createHash("sha256").update(canonicalJson(value)).digest("hex");
 export interface DesktopCreationEntryDependencies {
+  recordFailure?:(record:CreationRuntimeFailureDiagnostic)=>void;
+  fileReferences?:{materialize(sessionId:string,reference:import("@onepix/domain").TaskAgentFileReference,signal:AbortSignal):Promise<import("@onepix/agent-contracts").CreationFileContext>};
   ownership?:Pick<NativeExecutionOwnership,"withTask"|"withSession"|"withTaskControl"|"withSessionControl"|"untilAccepted"|"retain"|"admission">;
   root: string;
   cancelledResearchLookup?:import("./cancelled-research-recovery.js").CancelledResearchLookup;
@@ -143,6 +147,22 @@ export class DesktopCreationEntry {
         await check();return check;
       }},
       adoption: {
+        requiresContinuityAnalysis:async(admission,document)=>{
+          if(!this.controller.dependencies.runners||!d.analysis||!d.quality?.analysisSource||!d.quality.publishAnalysis)return false;
+          if((await d.metadata.get(admission.task_session_id))?.kind!=="agent")return false;
+          const cursor=(await this.journal.readHead(admission.task_session_id))?.continuation;
+          if(!cursor||cursor.active_request||cursor.active_compaction||cursor.unknown_compaction||cursor.phase_feedback||cursor.conversation||cursor.model_call_limit!==null&&cursor.model_call_limit-cursor.model_calls<3||cursor.tool_call_limit!==null&&cursor.tool_call_limit-cursor.tool_calls<1)return false;
+          if(cursor.execution_time&&cursor.execution_time.policy.max_active_ms!==null&&cursor.execution_time.charged_ms>=cursor.execution_time.policy.max_active_ms)return false;
+          if(admission.source.kind==="stage"?(cursor.status!=="active"||cursor.continuation_id!==admission.source.continuation_id):(cursor.status!=="yielded"||cursor.active_action||cursor.active_decision))return false;
+          const state=await this.sessions.get(admission.task_session_id);
+          if(!state||!requiresCreationContinuityAnalysis(admission,document,state))return false;
+          try{
+            const output=await this.completedVideo(admission);
+            if(!output||output.ref.task_id!==admission.task_id||!document.artifacts.some(item=>typeof item.content!=="string"&&originalDigest(item.content)===originalDigest(output.ref)))return false;
+            const record=(await d.artifacts.list(admission.task_id)).find(item=>item.task_id===output.ref.task_id&&item.kind===output.ref.kind&&item.sha256===output.ref.digest);
+            return record!==undefined&&record.size<=admission.analysis_scope!.limits.max_source_bytes;
+          }catch{return false;}
+        },
         published:async admission=>{await d.quality?.completed(admission,d.resources?.signal??new AbortController().signal);},
         isFinalOutput: async admission => (await this.completedComposition(admission))?.variant.purpose === "export",
         verifyPhase: async (admission, operation, state) => {
@@ -665,13 +685,19 @@ export class DesktopCreationEntry {
     finally{this.#ownedPins.delete(input.task_id);await retained.release({preserveSnapshots:true});}
     };if(d.ownership)await d.ownership.withTask(input.task_id,signal,operate);else await operate();
   }
-  async reserveModelCall(input:Parameters<CreationOperationService["reserveModelCall"]>[0], original:import("@onepix/agent-contracts").CreationInitializationV2|import("@onepix/agent-contracts").CreationIntentGrantV2|CreationAdmissionV2, budget=original.budget):Promise<void> {
-    if(input.task_session_id!==original.task_session_id)throw Error("creation_model_budget_owner_mismatch");
+  private callAccountingService(taskSessionId:string,original:import("@onepix/agent-contracts").CreationInitializationV2|import("@onepix/agent-contracts").CreationIntentGrantV2|CreationAdmissionV2,budget=original.budget):CreationOperationService {
     const owner_id="original_owner" in original?original.original_owner.identity_digest:original.identity_digest;
-    const service=new CreationOperationService({store:this.sessions.store,clock:this.dependencies.clock,
-      authorization:{resolve:async()=>{const state=await this.sessions.get(input.task_session_id);if(!state||state.session.scope!==original.scope||state.session.project_id!==original.project_id)throw Error("creation_model_budget_scope_mismatch");return {scope:original.scope,...(original.project_id?{project_id:original.project_id}:{}),capabilities:[],input_revision:state.document.revision,approved_plan_revision:state.session.execution_policy.mode==="plan_review"?state.session.execution_policy.approved_plan_revision:null,parent_allowance:state.parent_allowance??{schema_version:1 as const,owner_id,version:0,...original.budget},allowance_owner_digest:owner_id,...("request_digest" in original?{grant_digest:original.identity_digest}:{}),...budget};}},
+    return new CreationOperationService({store:this.sessions.store,clock:this.dependencies.clock,
+      authorization:{resolve:async()=>{const state=await this.sessions.get(taskSessionId);if(!state||state.session.scope!==original.scope||state.session.project_id!==original.project_id)throw Error("creation_model_budget_scope_mismatch");return {scope:original.scope,...(original.project_id?{project_id:original.project_id}:{}),capabilities:[],input_revision:state.document.revision,approved_plan_revision:state.session.execution_policy.mode==="plan_review"?state.session.execution_policy.approved_plan_revision:null,parent_allowance:state.parent_allowance??{schema_version:1 as const,owner_id,version:0,...original.budget},allowance_owner_digest:owner_id,...("request_digest" in original?{grant_digest:original.identity_digest}:{}),...budget};}},
       port:{id:"desktop_pipeline",supports_idempotency_lookup:false,submit:async()=>{throw Error("creation_model_accounting_transport_forbidden");},lookup:async()=>({status:"unknown"})}});
-    await service.reserveModelCall(input);
+  }
+  async reserveModelCall(input:Parameters<CreationOperationService["reserveModelCall"]>[0],original:import("@onepix/agent-contracts").CreationInitializationV2|import("@onepix/agent-contracts").CreationIntentGrantV2|CreationAdmissionV2,budget=original.budget):Promise<void>{
+    if(input.task_session_id!==original.task_session_id)throw Error("creation_model_budget_owner_mismatch");
+    await this.callAccountingService(input.task_session_id,original,budget).reserveModelCall(input);
+  }
+  async reserveToolCall(input:Parameters<CreationOperationService["reserveToolCall"]>[0],original:import("@onepix/agent-contracts").CreationInitializationV2|import("@onepix/agent-contracts").CreationIntentGrantV2|CreationAdmissionV2):Promise<void>{
+    if(input.task_session_id!==original.task_session_id)throw Error("creation_tool_budget_owner_mismatch");
+    await this.callAccountingService(input.task_session_id,original).reserveToolCall(input);
   }
   prepareBatchChildren(taskIds: readonly TaskId[], snapshot: ProviderConfigSnapshot | undefined, scope: ProviderInvocationScope, batchId?: TaskId,budgetContext?:{task_session_id:string;creation_authorization?:CreationAuthorizationV1}): object {
     const grant = Object.freeze({});
@@ -803,7 +829,7 @@ export class DesktopCreationEntry {
         ? standardInputSchema.safeParse(admission.request.input) : undefined;
       const automaticManual = input?.success && admission.source.kind === "direct" &&
         !admission.batch_parent && !admission.batch_budget_owner && state?.session.execution_policy.mode === "direct" &&
-        !requireVideoCreationDocument(admission.document).shots.length && !requireVideoCreationDocument(admission.document).timeline.clips.length && !admission.document.artifacts.length && !requireVideoCreationDocument(admission.document).audio_tracks.length && !requireVideoCreationDocument(admission.document).continuity &&
+        !requireVideoCreationDocument(admission.document).shots.length && !requireVideoCreationDocument(admission.document).timeline.clips.length && !admission.document.artifacts.length && !requireVideoCreationDocument(admission.document).audio_tracks.length && !requireVideoCreationDocument(admission.document).continuity?.requirements?.length && !requireVideoCreationDocument(admission.document).continuity?.visual_pins.length && !requireVideoCreationDocument(admission.document).continuity?.voice_pins.length &&
         input.data.authoring?.narration === true && input.data.authoring.visual_kind === "video" && !input.data.authoring.output && !input.data.authoring.shots?.length && !input.data.authoring.effect_tracks?.length && input.data.bgm.mode === "none" &&
         input.data.speech?.mode === "direct" && !("mode" in input.data.visual) && !input.data.visual.workflow_id &&
         (await this.dependencies.metadata.get(admission.task_session_id))?.kind === "manual";
@@ -828,7 +854,9 @@ export class DesktopCreationEntry {
       // UNKNOWN alone never dispatches. An exact stopped run proves that the
       // original worker must be resumed rather than merely looked up again.
       const stopped = run?.status === "interrupted" || run?.status === "failed" && (this.isLocal(admission) || run.error?.retryable === true);
-      if ((["running", "dispatched"].includes(original.status) || original.status === "unknown" && stopped) && run && ["running", "pending", "failed", "interrupted"].includes(run.status)) {
+      // Approved work is resumed below only after revalidating its original
+      // approval and pinned snapshot; this generic route cannot dispatch it.
+      if (admission.source.kind !== "approved_plan" && (["running", "dispatched"].includes(original.status) || original.status === "unknown" && stopped) && run && ["running", "pending", "failed", "interrupted"].includes(run.status)) {
         if (!this.dependencies.kernel.resume) throw Error("creation_local_resume_unavailable");
         await this.dependencies.kernel.resume(taskId);
       }
@@ -846,34 +874,47 @@ export class DesktopCreationEntry {
   start(taskId: TaskId, raw: PipelineRequestV1, binding?: string, options:{signal?:AbortSignal;prepare?:()=>Promise<unknown>;creation_authorization?:CreationAuthorizationV1}={}): Promise<void> {
     const authorization=options.creation_authorization?creationAuthorizationSchema.parse(options.creation_authorization):undefined;
     const session=taskSessionIdSchema.parse(binding??`task_session_${hash(taskId).slice(0,26)}`);
+    let phase:CreationRuntimeDirectFailureFacts["phase"]="ownership";
     const operation=async()=>{
       options.signal?.throwIfAborted();
+      phase="submission";
       const request=pipelineRequestSchema.parse(raw);
       const intentRevision=await this.directSubmission(session,taskId,request);
+      phase="cancellation_check";
       await this.checkDirectSubmission(session,intentRevision);
+      phase="preparation";
       await options.prepare?.();
-      return this.startOwned(taskId,request,binding,undefined,intentRevision,authorization);
+      return this.startOwned(taskId,request,binding,undefined,intentRevision,authorization,next=>{phase=next;});
     };
-    const owner=this.dependencies.ownership;if(!owner)return operation();
-    return owner.withSession(session,options.signal??new AbortController().signal,signal=>owner.withTask(taskId,signal,operation));
+    const failed=(error:unknown):never=>{
+      try{const observer=this.dependencies.recordFailure;if(observer){const record=creationRuntimeFailureDiagnostic(error,session,"direct",undefined,undefined,{task_id:taskId,phase});if(record)observer.call(this.dependencies,record);}}catch{/* Observation cannot alter the original failure. */}
+      throw error;
+    };
+    try{const owner=this.dependencies.ownership;return (owner?owner.withSession(session,options.signal??new AbortController().signal,signal=>owner.withTask(taskId,signal,operation)):operation()).catch(failed);}
+    catch(error){return failed(error);}
   }
   private async startOwned(taskId: TaskId, raw: PipelineRequestV1, binding?: string, pin?: {
     snapshot: ProviderConfigSnapshot | undefined;
     batch_parent?: CreationPlanInput["batch_parent"];
     batch_budget_owner?:CreationPlanInput["batch_budget_owner"];
-  }, originalIntentJournalRevision?: number | null, authorization?:CreationAuthorizationV1): Promise<void> {
+  }, originalIntentJournalRevision?: number | null, authorization?:CreationAuthorizationV1,directPhase?:(phase:CreationRuntimeDirectFailureFacts["phase"])=>void): Promise<void> {
+    directPhase?.("admission_read");
     const request = pipelineRequestSchema.parse(raw);
     const operation_id = `direct_${hash(taskId).slice(0, 40)}`;
     const previous = await this.admissions.get(operation_id);
     if (previous) {
       if (hash(previous.request) !== hash(request) || binding && previous.task_session_id !== binding) throw Error("admission_identity_conflict");
+      directPhase?.("execution");
       if (this.isLocal(previous)) await this.resume(taskId, previous.task_session_id);
       else await this.controller.recover(previous.task_session_id, operation_id, this.recoveryAdmission());
       return;
     }
+    directPhase?.("workspace");
     const workspace = await this.dependencies.workspaces.load(taskId);
     if (!workspace) throw Error("creation_workspace_missing");
+    directPhase?.("binding");
     const task_session_id = await this.bind(taskId, workspace, binding);
+    directPhase?.("execution");
     const existing = await this.sessions.get(task_session_id);
     const firstInitialization=await this.initializations.get(task_session_id);
     const firstAdmission=existing?.operations[0]?await this.admissions.get(existing.operations[0].id):undefined;
@@ -910,6 +951,9 @@ export class DesktopCreationEntry {
     });
     const metadata = await this.dependencies.metadata.get(task_session_id);
     if (!metadata) throw Error("creation_session_binding_missing");
+    // The native form has no typed shared-character contract; this declaration
+    // preserves its existing scenes/style without claiming cast consistency.
+    if(!existing&&metadata.kind==="manual"&&["standard","asset-based"].includes(request.pipeline_id))document=creationDocumentSchema.parse({...document,continuity:{schema_version:1,requirements:[],visual_pins:[],voice_pins:[]}});
     const observed=await this.observeOriginal(metadata,request,existing?.document);
     const resolved = observed?undefined:await this.dependencies.resources?.resolve(metadata, { purpose:"selection",stage: existing?.session.current_stage ?? "brief", ...(existing ? { original: existing.session } : {}) });
     const resources = resolved?.pages ?? [];
@@ -935,6 +979,7 @@ export class DesktopCreationEntry {
         task_id: taskId,
         request_digest: hash(request),
         document_revision: prior ? prior.document_revision - 1 : existing.document.revision,
+        native_form: true,
         ...(styleDocument ? { style: {
           bindings: styleDocument.resource_bindings.filter(binding => binding.ref.kind === "style" && binding.target_shot_id === undefined),
           ...(styleDocument.style_selection ? { selection: styleDocument.style_selection } : {}),
@@ -1016,7 +1061,19 @@ export class DesktopCreationEntry {
         },
         request
       }, manualGeneration ? this.recoveryAdmission() : undefined, originalIntentJournalRevision);
-      await this.#completion.get(taskId);
+      try {
+        await this.#completion.get(taskId);
+      } catch (error) {
+        // The owned worker rejects after an explicit cancellation even when its
+        // exact terminal is durable. Reconcile that original instead of turning
+        // the settled start command into a second, generic failure.
+        if (!(error instanceof Error) || !("code" in error) || error.code !== "TASK_CANCELLED") throw error;
+        const admission = await this.admissions.get(operation_id), stopped = await this.dependencies.tasks.loadRun(taskId);
+        if (!admission || admission.task_id !== taskId || admission.task_session_id !== task_session_id || hash(admission.request) !== hash(request) ||
+            !stopped || stopped.task_id !== taskId || stopped.pipeline_id !== request.pipeline_id || stopped.pipeline_version !== request.pipeline_version ||
+            stopped.status !== "cancelled" || stopped.error?.code !== "TASK_CANCELLED" || stopped.origin?.kind !== "creation" ||
+            stopped.origin.operation_id !== operation_id || stopped.origin.task_session_id !== task_session_id || (await this.lookup(admission)).status !== "cancelled") throw error;
+      }
       await this.controller.recover(task_session_id, operation_id, this.recoveryAdmission());
     } finally {
       this.#completion.delete(taskId);

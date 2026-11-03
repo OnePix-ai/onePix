@@ -7,6 +7,14 @@ const brand = { schema_version: 2 as const, style_type: "brand" as const, descri
 const preset = (id = "layout") => ({ schema_version: 2 as const, style_type: "preset" as const, description: "Preset", spec: { schema_version: 1 as const, layout: ref(id), brand: ref("brand"), art: null, camera: null } });
 
 describe("typed style assets", () => {
+  it("allows deliberate title visibility and bounded typography scaling without changing unspecified layout fields", () => {
+    const spec = { ...defaultStyleLayout, title_visible: false, typography_scale: "short-edge" };
+    expect(styleAssetBodySchema.parse({ ...layout, spec })).toMatchObject({ spec: { title_visible: false, typography_scale: "short-edge" } });
+    expect(styleAssetBodySchema.parse(layout).spec).not.toHaveProperty("title_visible");
+    expect(styleAssetBodySchema.safeParse({ ...layout, spec: { ...spec, typography_scale: "arbitrary" } }).success).toBe(false);
+    expect(styleAssetBodySchema.safeParse({ ...layout, spec: { ...spec, title_visible: "false" } }).success).toBe(false);
+  });
+
   it.each(["brand-replace","brand-clear","brand-unlock","layout-replace","layout-clear","layout-unlock","shot-brand","shot-layout"])("rejects inherited component lock violations: %s",mode=>{
     const lockedBrand={...brand,spec:{...brand.spec,colors:{...brand.spec.colors,accent:"#123456"},locked:["colors" as const]}};
     const lockedLayout={...layout,spec:{...layout.spec,typography:{...layout.spec.typography,title_size_px:99},locked:["typography" as const]}};

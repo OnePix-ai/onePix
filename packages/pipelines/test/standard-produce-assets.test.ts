@@ -1306,7 +1306,11 @@ it.each(["photographic","watercolor","ink"] as const)("accepts a two-person thre
  document.timeline.clips.forEach((clip,index)=>{clip.start_frame=index*90;clip.duration_frames=90;});
  document.artifacts.push({id:"dialogue",revision:0,kind:"audio",digest:artifact(70,"audio").digest,dependencies:[],content:artifact(70,"audio")});
  document.audio_tracks=[{id:"locked-dialogue",role:"narration",locked:true,clips:[{id:"dialogue-clip",artifact:{id:"dialogue",revision:0},start_frame:0,duration_frames:270,source_in_frame:0,gain:1}]}];
- document.continuity={schema_version:1,visual_pins:[{id:"person-a",kind:"character",artifact:{id:"image_a",revision:0},locked:true},{id:"person-b",kind:"character",artifact:{id:"image_b",revision:0},locked:true}],voice_pins:[]};
+ document.continuity={schema_version:1,visual_pins:[{id:"person-a",kind:"character",artifact:{id:"image_a",revision:0},locked:true},{id:"person-b",kind:"character",artifact:{id:"image_b",revision:0},locked:true}],voice_pins:[],requirements:[
+  {id:"cast",kind:"character",shot_ids:document.shots.map(shot=>shot.id),invariants:"Keep both faces and apparent ages unchanged in every shot.",visual_inputs:[{pin_id:"person-a",role:"reference_image"},{pin_id:"person-b",role:"reference_image"}]},
+  {id:"winter",kind:"appearance",shot_ids:document.shots.map(shot=>shot.id),invariants:"Same blue coat and red scarf, without costume swaps.",visual_inputs:[{pin_id:"person-a",role:"reference_image"},{pin_id:"person-b",role:"reference_image"}]},
+  {id:"final-look",kind:"style",shot_ids:document.shots.map(shot=>shot.id),invariants:`Retain ${medium} art mode and the same lighting palette.`,visual_inputs:[]}
+ ]};
  const styleInput=stylePlanInputFixture();styleInput.task_id=taskId;const artSource=styleInput.sources.find(source=>source.body.schema_version===2&&source.body.style_type==="art")!;
  if(artSource.body.schema_version!==2||artSource.body.style_type!=="art")throw Error("Art fixture");
  artSource.body.spec.medium=medium;const {digest:oldDigest,...artRef}=artSource.metadata.ref;void oldDigest;artSource.metadata.ref.digest=hash({metadata:{...artSource.metadata,ref:artRef},body:artSource.body});
@@ -1326,6 +1330,7 @@ it.each(["photographic","watercolor","ink"] as const)("accepts a two-person thre
  expect(generate).toHaveBeenCalledTimes(3);expect(record).toHaveBeenCalledTimes(3);expect(speech).not.toHaveBeenCalled();
  for(const [index,call] of generate.mock.calls.entries()){
   const request=(call as unknown as [Parameters<StandardServices["assets"]["generateImage"]>[0]])[0];
+  expect(request.prompt).toContain("Keep both faces and apparent ages unchanged");expect(request.prompt).toContain("Same blue coat and red scarf");expect(request.prompt).toContain(`Retain ${medium} art mode`);
   expect(request.prompt).toContain(`medium: ${medium}`);expect(request.prompt).toContain("framing: medium");expect(request.inputs).toEqual(sources.filter(source=>source.selection.target.shot_id===document.shots[index]!.id).map(source=>({kind:"reference_image",resource:source.resource})));
  }
  const work=standardAuthoredWork(output);expect(work.shots.map(shot=>shot.duration_frames)).toEqual([90,90,90]);expect(work.audio_tracks).toEqual(document.audio_tracks);expect(work.brief.output).toEqual(document.brief.output);expect(work.shots.every(shot=>shot.visual_motion?.kind==="image_pan_zoom")).toBe(true);

@@ -23,7 +23,7 @@ it("orders exact phase authority port verification before original kernel resume
  const proof={pipeline_operation_id:"original",task_id,phase_id:"phase_original",request_digest,checkpoint_digest:"b".repeat(64),prepared_document_revision:document.revision,prepared_document_digest:digest};
  const state={document,production_phase:{proof,review:{id:"phase_original",stage:"rough_cut",document_revision:document.revision,artifacts:[],summary:"Ready"}},session:{execution_policy:{schema_version:1,mode:"interactive"},confirmations:[] as unknown[],pending_review:undefined},operations:[{id:"original",status:"running",dispatched_at:"2026-10-01T00:00:00Z"}]};
  const admission={task_id,task_session_id:session_id,operation_id:"original",input_digest:request_digest,request:{pipeline_id:"standard",pipeline_version:"1.0.0"},source:{kind:"direct"}};
- const run={task_id,status:"awaiting_review",review:{phase_id:proof.phase_id,request_digest,checkpoint_digest:proof.checkpoint_digest,work:{id:document.id,revision:document.revision}}};
+ const run={task_id,status:"awaiting_review",review:{phase_id:proof.phase_id,stage:"rough_cut",request_digest,checkpoint_digest:proof.checkpoint_digest,work:{id:document.id,revision:document.revision}}};
  let ownerReject=false;
  const verifyResume=vi.fn(async(session:string,current:unknown,signal:AbortSignal)=>{expect(session).toBe(session_id);expect(current).toBe(state);expect(signal).toBeInstanceOf(AbortSignal);signal.throwIfAborted();calls.push("verify");if(ownerReject)throw Error("phase_owner_exact_review_rejected");});
  const start=vi.fn(()=>{throw Error("Unexpected duplicate start");});
@@ -59,7 +59,7 @@ it("orders exact phase authority port verification before original kernel resume
 function acceptedRecoveryEntry(status="failed",runStatus="failed"){
  const task_id="task_accepted_video",session_id=`task_session_${"v".repeat(26)}`,order:string[]=[];
  const admission={task_id,task_session_id:session_id,operation_id:"original_video",intent_journal_revision:null,source:{kind:"direct"},request:{schema_version:1,pipeline_id:"standard",pipeline_version:"1.0.0",input:{}}};
- const original={id:admission.operation_id,status,dispatched_at:"2026-10-19T00:00:00Z",cancel_requested_at:undefined as string|undefined,outcome:{status},provider_calls:[{id:"original_video_call",capability:"video",status:"unknown",result_ref:undefined as ResourceRef|undefined}]};
+ const original={id:admission.operation_id,status,dispatched_at:"2026-10-19T00:00:00Z",cancel_requested_at:undefined as string|undefined,outcome:{status},provider_calls:[{id:"original_video_call",provider_task_id:task_id,capability:"video",status:"unknown",result_ref:undefined as ResourceRef|undefined}]};
  const state={session:{},operations:[original]};
  const run={task_id,status:runStatus,error:{retryable:false},origin:{kind:"creation",operation_id:admission.operation_id,task_session_id:session_id}};
  const start=vi.fn(()=>{throw Error("duplicate_start_forbidden");});
@@ -134,6 +134,22 @@ function completedProviderEntry(status="failed",runStatus="failed"){
  Object.assign(h.dependencies,{localProductionRecovery:{resumeOwner:localResumeOwner}});
  return {...h,admission,metadata,localResumeOwner};
 }
+it("retains automatic manual local recovery for an explicit independent continuity declaration",async()=>{
+ const h=completedProviderEntry(),calls=structuredClone(h.original.provider_calls);
+ h.admission.document.continuity={schema_version:1,requirements:[],visual_pins:[],voice_pins:[]};
+ await h.entry.resume(h.task_id,h.session_id);
+ expect(h.order).toEqual(["authenticate-local","resume","reconcile"]);
+ expect(h.localResumeOwner).toHaveBeenCalledWith(h.admission,expect.any(AbortSignal));expect(h.resumeOwner).not.toHaveBeenCalled();expect(h.start).not.toHaveBeenCalled();
+ expect(h.original.provider_calls).toEqual(calls);
+});
+it.each(["requirements","visual_pins","voice_pins"] as const)("keeps manual recovery from bypassing actual %s",async kind=>{
+ const h=completedProviderEntry(),continuity=h.admission.document.continuity={schema_version:1,requirements:[],visual_pins:[],voice_pins:[]} as NonNullable<typeof h.admission.document.continuity>;
+ if(kind==="requirements")continuity.requirements!.push({id:"shared_look",kind:"style",shot_ids:["planned_shot"],invariants:"Keep the shared watercolor treatment.",visual_inputs:[]});
+ if(kind==="visual_pins")continuity.visual_pins.push({id:"hero",kind:"character",artifact:{id:"original_reference",revision:0},locked:true});
+ if(kind==="voice_pins")continuity.voice_pins.push({id:"speaker",selection:{profile_id:`provider_profile_${"a".repeat(26)}`,provider_id:"original",model_id:"original"},voice_id:"retained_voice",speed:1,locked:true});
+ await expect(h.entry.resume(h.task_id,h.session_id)).rejects.toThrow("creation_original_operation_not_resumable");
+ expect(h.localResumeOwner).not.toHaveBeenCalled();expect(h.resumeOwner).not.toHaveBeenCalled();expect(h.dependencies.kernel.resume).not.toHaveBeenCalled();expect(h.start).not.toHaveBeenCalled();
+});
 it.each(["stage","explicit","existing","chat","bgm","effects","shot-source"] as const)("preserves ordinary interrupted resume for unsupported %s work with the real local helper wired",async kind=>{
  const h=completedProviderEntry("running","interrupted");
  if(kind==="stage")Object.assign(h.admission,{source:{kind:"stage"}});

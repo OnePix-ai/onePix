@@ -220,7 +220,7 @@ export function HistoryDetail({
           <div className="history-media-unavailable">{t("history.finalVideoUnavailable")}</div>
         ) : (
           <div className="history-final-media">
-            <video
+            <video disablePictureInPicture
               aria-label={t("history.finalVideo")}
               controls
               onError={handleMediaFailure}
@@ -334,7 +334,7 @@ function FrameMedia({
   }
   if (mediaKind === "video") {
     return (
-      <video
+      <video disablePictureInPicture
         aria-label={t("history.framePreview", { number })}
         controls
         onError={onMediaFailure}

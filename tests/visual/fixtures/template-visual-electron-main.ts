@@ -45,6 +45,7 @@ import {
 import { renderRepresentativeFixture } from "./style-owner-runtime.js";
 import { applyDeterministicElectronColorProfile } from "../../../apps/desktop/src/main/electron-color-profile.js";
 import { visualFixtureTimeouts } from "../../support/visual-fixture-timeouts.js";
+import { fullPipelineVisualTimeouts } from "../../support/full-pipeline-visual-timeouts.js";
 
 const deterministicElectronColorProfileReady =
   applyDeterministicElectronColorProfile(app, process.argv);
@@ -57,7 +58,8 @@ const outputRoot = requiredArgument(3);
 const fixtureTimeout = setTimeout(() => {
   writeResult({ fatal: "Visual fixture watchdog expired" });
   app.exit(2);
-}, visualFixtureTimeouts.fixtureWatchdogMs);
+}, process.env.ONEPIX_FULL_PIPELINE_FIXTURE === "1" && process.env.ONEPIX_FULL_PIPELINE_FIX1 !== "1" && process.env.ONEPIX_PACKAGED_STYLE_PAIR !== "1"
+  ? fullPipelineVisualTimeouts.fixtureWatchdogMs : visualFixtureTimeouts.fixtureWatchdogMs);
 
 app.setPath("userData", join(outputRoot, "electron-profile"));
 protocol.registerSchemesAsPrivileged(privilegedProtocolSchemes);

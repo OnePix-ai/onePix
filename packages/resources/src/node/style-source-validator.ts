@@ -11,9 +11,9 @@ import { readStyleAttachment, type StyleFontLoader } from "./style-font-loader.j
 /** Read-only exact source validation, distinct from actual scene rendering. */
 export class StyleSourceValidator {
   readonly #files: ResourceAttachmentStore;
-  readonly #fonts: StyleFontLoader;
+  readonly #fonts: Pick<StyleFontLoader, "load">;
   readonly #styles: Pick<ResourceOwnerRepository<StyleSourceBody>, "readRevision"> | undefined;
-  constructor(options: { readonly files: ResourceAttachmentStore; readonly fonts: StyleFontLoader; readonly styles?: Pick<ResourceOwnerRepository<StyleSourceBody>, "readRevision"> }) {
+  constructor(options: { readonly files: ResourceAttachmentStore; readonly fonts: Pick<StyleFontLoader, "load">; readonly styles?: Pick<ResourceOwnerRepository<StyleSourceBody>, "readRevision"> }) {
     this.#files = options.files;
     this.#fonts = options.fonts;
     this.#styles = options.styles;

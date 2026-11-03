@@ -417,7 +417,8 @@ test("runs Transfer completion, cancellation, and recovery offline", async ({}, 
     });
     electronApp = app;
     flushObservation = observeElectronProcess(app, profilePath);
-    const page = await app.firstWindow({ timeout: 20_000 });
+    // Main opens the window after the bounded 60-second Utility source initialization.
+    const page = await app.firstWindow({ timeout: 60_000 });
     await page.waitForLoadState("domcontentloaded");
     await useEnglish(page);
     await page.setViewportSize({ height: 800, width: 1280 });

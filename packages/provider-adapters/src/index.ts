@@ -13,6 +13,7 @@ export * from "./speech/index.js";
 export * from "./token-plan/index.js";
 export * from "./tts/index.js";
 export * from "./volcengine-ark/index.js";
+export * from "./ark-agent-plan/index.js";
 export * from "./workflow/index.js";
 export * from "./capabilities/index.js";
 

@@ -94,3 +94,10 @@ it("keeps utility traffic live beyond bounded replay tracking and ignores dispos
  await service.handle({schema_version:1,type:"task-resources.request",request_id:`task_resource_request_${"z".repeat(26)}`,operation_id:"resource_operation_disposed",timestamp:"2026-09-12T00:00:00Z",scope:{kind:"global"},input:{kind:"list",resource_kind:"knowledge",target:{kind:"workspace"}}});
  expect(events).toHaveLength(count);
 });
+
+it("routes manual materials through the authenticated user scope without starting library owners",async()=>{
+ const {DesktopTaskResourceService}=await import("../../src/utility/resources/task-selection-service.js");
+ const events:unknown[]=[];const service=new DesktopTaskResourceService({sources:async()=>{throw Error("unrelated library host");},resolve:async()=>({kind:"global"}),emit:event=>events.push(event),materials:async(action,context)=>{expect(action.kind).toBe("list");expect(context).toMatchObject({actor:"user",task_scope:{kind:"global"}});return{kind:"page",scope:context.task_scope,catalog_revision:0,offset:0,items:[],total_count:0};}});
+ await service.handle({schema_version:1,type:"task-resources.request",request_id:`task_resource_request_${"m".repeat(26)}`,operation_id:"resource_operation_materials_list",timestamp:"2026-10-28T00:00:00.000Z",scope:{kind:"global"},input:{kind:"settings",target:{kind:"workspace"},action:{kind:"material",action:{kind:"list",filter:{query:"",kind:"all",source:"all",page_size:20}}}}} as never);
+ expect(events).toEqual([expect.objectContaining({type:"task-resources.result",result:{kind:"settings",value:{kind:"material",value:expect.objectContaining({kind:"page",total_count:0})}}})]);
+});

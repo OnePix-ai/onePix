@@ -101,14 +101,15 @@ it("rejects foreign task, changed authority, missing admission and reused correl
   expect((await store.lookup(admission, call)).state).toBe("dispatched");
 });
 
-it("does not recreate a corrupt original journal after quarantine", async () => {
+it("does not recreate or quarantine a corrupt original journal during recovery", async () => {
   const { root, store } = await setup();
   await store.admit(admission); await store.reserve(admission, call); await store.dispatch(admission, call);
   const directory = join(root, "skill-evaluation-attempts-v1");
   const name = (await readdir(directory)).find(value => value.endsWith(".json"))!;
   await writeFile(join(directory, name), "{broken");
   await expect(store.admit(admission)).rejects.toThrow();
-  await expect(new FileSkillEvaluationAttemptStore(root, () => time).admit(admission)).rejects.toThrow(/quarantined/);
+  await expect(new FileSkillEvaluationAttemptStore(root, () => time).admit(admission)).rejects.toThrow();
+  expect(await readFile(join(directory,name),"utf8")).toBe("{broken");expect((await readdir(directory)).some(file=>file.endsWith(".bad"))).toBe(false);
 });
 
 it("recovers the original model admission without resolving current defaults", async () => {
@@ -148,7 +149,7 @@ it("finds original admission by strict operation without creating a task or call
   expect(await readFile(join(directory,name))).toEqual(originalBytes);
   await writeFile(join(directory,name),"{broken");
   await expect(store.findAdmission(admission.operation_id)).rejects.toThrow();
-  await expect(new FileSkillEvaluationAttemptStore(root,()=>time).findAdmission(admission.operation_id)).rejects.toThrow(/quarantined/);
+  await expect(new FileSkillEvaluationAttemptStore(root,()=>time).findAdmission(admission.operation_id)).rejects.toThrow();
 });
 
 it("reads only exact candidate trials for the original task scope alongside model attempts",async()=>{

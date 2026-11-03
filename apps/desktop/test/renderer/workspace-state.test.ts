@@ -13,6 +13,16 @@ const PROJECT_A = "project_01k00000000000000000000000";
 const PROJECT_B = "project_01k00000000000000000000001";
 
 describe("workspace state", () => {
+  test("isolates draft file permissions by root and clears them for a fresh task", () => {
+    let state = initialWorkspaceState();
+    state=reduceWorkspaceState(state,{type:"new-task.file-permissions-changed",scope:"global",rules:[{schema_version:1,path:"",write:true}]});
+    state=reduceWorkspaceState(state,{type:"new-task.project-selected",project_id:PROJECT_A});
+    state=reduceWorkspaceState(state,{type:"new-task.file-permissions-changed",scope:`project:${PROJECT_A}`,rules:[{schema_version:1,path:"private",read:false}]});
+    expect(state.newTask.filePermissions).toEqual({global:[{schema_version:1,path:"",write:true}],[`project:${PROJECT_A}`]:[{schema_version:1,path:"private",read:false}]});
+    state=reduceWorkspaceState(state,{type:"new-task.project-selected",project_id:PROJECT_B});
+    expect(state.newTask.filePermissions?.[`project:${PROJECT_B}`]).toBeUndefined();
+    expect(reduceWorkspaceState(state,{type:"new-task.reset"}).newTask.filePermissions).toEqual({});
+  });
   test.each([
     [1_280, "wide"],
     [1_100, "wide"],
@@ -227,6 +237,7 @@ describe("workspace state", () => {
     expect(started.destination).toEqual({ kind: "new-task" });
     expect(started.drawer).toBeUndefined();
     expect(started.newTask).toEqual({
+      filePermissions: {},
       display_title: "春季新品任务",
       draftRevision: 1,
       locked: false,

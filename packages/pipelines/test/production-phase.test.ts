@@ -34,3 +34,21 @@ it.each([
  const before=structuredClone(context),draft=productionPhaseDraftSchema.parse(pipelineProductionDraft("standard",context as never));
  expect(draft.shots[0]!.visual_motion).toEqual(expected);expect(context).toEqual(before);
 });
+
+it.each(["animate", "native_video", "still"] as const)("keeps %s source semantics distinct in the canonical storyboard",strategy=>{
+ const resource={schema_version:1,task_id:"task_original",id:`res_${"a".repeat(26)}`,digest:"a".repeat(64)};
+ const selection={provider_id:"fixture",profile_id:`provider_profile_${"a".repeat(26)}`,model_id:"animation"};
+ const shot={id:"selected_asset",visual_kind:strategy==="still"?"image":"video",source:resource,duration_frames:30,
+  ...(strategy==="animate"?{animation:{mode:"provider",selection,parameters:{},reference:"source"}}:{}),
+  ...(strategy!=="still"?{source_audio:{gain:.6,locked:true}}:{})};
+ const asset={resource,kind:strategy==="native_video"?"video":"image",display_name:"Original source"};
+ const input={production_phase:defaultProductionPhasePolicy(),intent:"Preserve the original selected input",video_fps:30,target_duration_seconds:1,animation:{mode:"none"},assets:[asset],authoring:{schema_version:1,narration:false,visual_kind:shot.visual_kind,shots:[shot]}};
+ const context={task_id:"task_original",input,title:"Original",scenes:[{asset,narrations:["Original"],duration_seconds:1}],storyboard:{frames:[{index:0,narration:"Original"}]}};
+ const before=structuredClone(context),draft=productionPhaseDraftSchema.parse(pipelineProductionDraft("asset-based",context as never));
+ expect(draft.shots[0]!.source).toEqual(strategy==="animate"?undefined:{kind:"task-resource",ref:resource});
+ if(strategy!=="still"){
+  expect(draft.shots[0]!.visual_motion).toEqual({kind:"native_video"});
+  expect(draft.shots[0]!.source_audio).toEqual({gain:.6,locked:true});
+ }
+ expect(draft.context.input).toEqual(input);expect(context).toEqual(before);
+});

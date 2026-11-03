@@ -1262,7 +1262,7 @@ mod durability_tests {
     impl TestDir {
         fn new() -> Self {
             let path = std::env::temp_dir().join(format!(
-                "onepix-rename-race-{}-{}-{}",
+                "onepix-durability-race-{}-{}-{}",
                 process::id(),
                 SystemTime::now()
                     .duration_since(UNIX_EPOCH)
@@ -2067,6 +2067,7 @@ mod tests {
             session.finish_artifact(0).unwrap();
             crate::platform::block_next_rename_inside_adapter();
             crate::platform::prepare_output(pipe[1] as isize).unwrap();
+            assert_eq!(unsafe { libc::write(pipe[1], b"R".as_ptr().cast(), 1) }, 1);
             crate::supervisor::spawn_watchdog(
                 crate::supervisor::TotalDeadline::after(Duration::from_millis(40)),
                 lifecycle.clone(),
@@ -2079,11 +2080,14 @@ mod tests {
             unsafe { libc::_exit(9) };
         }
         unsafe { libc::close(pipe[1]) };
+        let mut output = unsafe { File::from_raw_fd(pipe[0]) };
+        let mut ready = [0_u8; 1];
+        output.read_exact(&mut ready).unwrap();
+        assert_eq!(&ready, b"R");
+        // Durable fixture preparation occurs before the watchdog is armed.
         let started = Instant::now();
         let mut transcript = String::new();
-        unsafe { File::from_raw_fd(pipe[0]) }
-            .read_to_string(&mut transcript)
-            .unwrap();
+        output.read_to_string(&mut transcript).unwrap();
         let mut status = 0;
         assert_eq!(unsafe { libc::waitpid(child, &mut status, 0) }, child);
         assert!(started.elapsed() < Duration::from_millis(500));

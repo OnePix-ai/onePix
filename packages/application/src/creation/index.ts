@@ -1,5 +1,6 @@
 export {
   CreationSessionError,
+  CreationModelNotDispatchedError,
   creationStateSchema,
   creationSessionSchema,
   creationReviewSchema,
@@ -125,3 +126,4 @@ export {synchronizeWordingCaptions,screenplayWordingChangesSchema,reviseScreenpl
 export { creationShotVisualIntent, inheritPipelineVisualIntent } from "./visual-intent.js";
 
 export {ProductionProjectionViolation,type ProductionProjectionViolationReason} from "./production-projection-violation.js";
+export { creationContinuityReadiness, assertCreationContinuityReady, assertContinuityAuthoring, assertContinuityNativeProduction, creationContinuityInvariantGuidance, type CreationContinuityIssue } from "./continuity-readiness.js";

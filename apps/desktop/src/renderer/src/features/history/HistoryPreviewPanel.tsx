@@ -61,7 +61,7 @@ export function HistoryPreviewPanel({
       {detail.final_media === undefined ? (
         <div className="history-media-unavailable">{t("history.finalVideoUnavailable")}</div>
       ) : (
-        <video
+        <video disablePictureInPicture
           aria-label={t("history.finalVideo")}
           controls
           onError={refreshMedia}
@@ -107,7 +107,7 @@ function HistoryPreviewFrame({
   }
   if (frame.media_kind === "video") {
     return (
-      <video
+      <video disablePictureInPicture
         aria-label={t("history.framePreview", { number })}
         controls
         onError={onMediaFailure}

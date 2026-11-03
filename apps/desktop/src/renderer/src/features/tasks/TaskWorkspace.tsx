@@ -59,6 +59,7 @@ interface TaskWorkspaceProps {
   readonly defaultCreationSurface?: "agent" | "direct";
   readonly durableAgentComposer?: React.ReactNode;
   readonly durableAgentActive?: boolean;
+  readonly durableAgentFileReferenceTarget?: TaskFileReferenceTarget|undefined;
   readonly initialCreationSurface?: "agent" | "direct";
   readonly initialManualDraft?: ManualTaskCreationDraftV1;
   readonly initialStyleRef?: import("@onepix/domain").StyleRevisionRef;
@@ -104,6 +105,7 @@ export function TaskWorkspace({
   defaultCreationSurface = "direct",
   durableAgentComposer,
   durableAgentActive = false,
+  durableAgentFileReferenceTarget,
   initialCreationSurface: requestedCreationSurface,
   initialManualDraft,
   initialStyleRef,
@@ -612,6 +614,7 @@ export function TaskWorkspace({
     ].includes(batchActivity.phase)
   );
   const active = taskActive || batchActive || agentActive || durableAgentActive;
+  const agentFileReferencesAvailable = durableAgentComposer === undefined;
   const agentExecutionActive = (
     ownerRef.current?.kind === "task" && activity !== undefined
   ) || (
@@ -654,7 +657,7 @@ export function TaskWorkspace({
     const target: TaskFileReferenceTarget | undefined = active
       ? undefined
       : creationSurface === "agent"
-      ? { kind: "agent", receive: receiveAgent, planning: { workspace: agentWorkspace } }
+      ? agentFileReferencesAvailable?{ kind: "agent", receive: receiveAgent, planning: { workspace: agentWorkspace } }:durableAgentFileReferenceTarget
       : preparedTaskId === undefined
       ? undefined
       : {
@@ -670,7 +673,7 @@ export function TaskWorkspace({
         onFileReferenceTargetChange(undefined);
       }
     };
-  }, [active, agentWorkspace, creationKind, creationSurface, onFileReferenceTargetChange, preparedTaskId]);
+  }, [active, agentFileReferencesAvailable, durableAgentFileReferenceTarget, agentWorkspace, creationKind, creationSurface, onFileReferenceTargetChange, preparedTaskId]);
   useEffect(() => {
     onActiveChange?.(active);
   }, [active, onActiveChange]);

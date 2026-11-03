@@ -1,4 +1,6 @@
 import { z } from "zod";
+import {taskAgentFileReferenceSchema} from "./task-file-reference.js";
+import {creationProcessSummarySchema} from "./creation-process-summary.js";
 import { resourceActivityPayloadSchema } from "./resource-activity.js";
 import { creationStageSchema } from "./creation-policy.js";
 import { artifactRefSchema } from "./media-ref.js";
@@ -130,16 +132,21 @@ const preservedTaskSourceSelectionsV2Schema = z.object({
 });
 export const taskSourceSelectionsSchema = z.object({
   knowledge: z.array(resourceRevisionRefSchema.extend({ kind: z.literal("knowledge") }).strict()).max(32),
+  context_attachments: z.array(resourceRevisionRefSchema.extend({kind:z.literal("knowledge")}).strict()).max(32).optional(),
   skills: z.array(resourceRevisionRefSchema.extend({ kind: z.literal("skill") }).strict()).max(64),
   style: styleSelectionSchema.optional(),
 }).strict().superRefine((value, context) => {
   for (const key of ["knowledge", "skills"] as const) value[key].forEach((ref, index) => {
     if (value[key].slice(0, index).some(previous => sameResourceRevision(previous, ref))) context.addIssue({ code: "custom", path: [key, index], message: "Duplicate exact source selection" });
   });
+  value.context_attachments?.forEach((ref,index)=>{
+    if(!value.knowledge.some(item=>sameResourceRevision(item,ref))||value.context_attachments!.slice(0,index).some(item=>sameResourceRevision(item,ref)))context.addIssue({code:"custom",path:["context_attachments",index],message:"Context attachments must be an exact unique subset of knowledge sources"});
+  });
 });
 export const currentTaskAgentCompositionSchema = z.object({
   schema_version: z.literal(3),
   source_selections: taskSourceSelectionsSchema,
+  file_references: z.array(taskAgentFileReferenceSchema).max(16).refine(refs=>new Set(refs.map(ref=>ref.id)).size===refs.length,"Duplicate file references").optional(),
   model_overrides: taskAgentModelOverridesSchema.optional(),
 }).strict();
 /** Old selections are decoded only for preservation and explicit reselection. */
@@ -292,6 +299,7 @@ const taskConversationPayloadSchema = z.discriminatedUnion("type", [
     type:z.literal("creation.stage"), label:z.string().min(1).max(128),
     status:z.enum(["running","completed","failed","unknown","yielded","cancelled"]),
     review:z.boolean(),
+    summary:creationProcessSummarySchema.optional(),
   }).strict(),
   z.object({
     code: onePixErrorCodeSchema,
@@ -335,6 +343,7 @@ const taskConversationPayloadSchema = z.discriminatedUnion("type", [
       "planning_failed",
       "planning_interrupted",
       "process_unavailable",
+      "creation_no_progress",
       "task_cancelled",
     ]),
     type: z.literal("system.notice"),

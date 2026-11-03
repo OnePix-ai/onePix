@@ -33,6 +33,11 @@ const definitions = [
 const bindings = Object.freeze(definitions.map((definition) =>
   llmProtocolBindingSchema.parse(definition)
 ));
+// Combined media/text suppliers have a pinned text binding, but are not generic
+// text-only templates. Keep that distinction at the catalog boundary.
+const arkAgentPlanBinding = llmProtocolBindingSchema.parse(binding(
+  "volcengine-agent-plan", "bearer", "/api/plan/v3", "/chat/completions", "openai-chat", { kind: "bearer" }, "fixed-https", null, "reject",
+));
 const bindingsByKey = new Map(bindings.map((binding) => [
   llmBindingKey(binding.template_id, binding.template_version),
   binding,
@@ -46,6 +51,7 @@ export function llmProtocolBindingForProfile(
   profile: Pick<SafeProviderProfileV4, "template_id" | "template_version">,
 ): LlmProtocolBinding {
   const identity = snapshotLlmBindingProfileIdentity(profile);
+  if (identity.template_id === "volcengine-agent-plan" && identity.template_version === 1) return arkAgentPlanBinding;
   let key: string;
   try {
     key = llmBindingKey(identity.template_id, identity.template_version);

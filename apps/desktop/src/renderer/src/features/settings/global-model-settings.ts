@@ -1,5 +1,7 @@
 import type { ModelReasoningCapabilityV1, PlanningVerificationConfigurations } from "@onepix/model-ports";
 import { isModelCapabilityCandidate } from "@onepix/model-ports";
+import type { AppLocale } from "../../localization/core.js";
+import { localizedProviderAlias } from "../../localization/provider-names.js";
 import type {
   RendererProviderProfile,
   RendererProviderTemplate,
@@ -65,6 +67,7 @@ export function globalModelChoices(
   profiles: readonly RendererProviderProfile[],
   templates: readonly RendererProviderTemplate[],
   capability: GlobalModelCapability | "planning",
+  locale: AppLocale = "en-US",
 ): readonly GlobalModelChoice[] {
   const requiredCapability = capability === "planning" ? "text" : capability;
   const scope = capability === "planning" ? "agent-interactive" : "direct";
@@ -81,7 +84,7 @@ export function globalModelChoices(
           provider_id: profile.provider_id,
         };
         return {
-          alias: profile.alias,
+          alias: localizedProviderAlias(profile, locale),
           key: globalModelSelectionKey(selection),
           label: model.model_id,
           managed_tools: capability === "planning" ? model.managed_tools ?? [] : [],

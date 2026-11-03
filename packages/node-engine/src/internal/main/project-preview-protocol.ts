@@ -36,7 +36,7 @@ export type ProjectPreviewMediaType =
   | "image/jpeg"
   | "image/png"
   | "image/webp"
-  | "video/mp4";
+  | "video/mp4" | "audio/wav" | "audio/mpeg" | "audio/mp4";
 
 export interface ProjectFileIdentity {
   readonly dev: number | bigint;
@@ -85,7 +85,7 @@ interface PreviewRecord {
   readonly nativeIdentity:NativeFileIdentity;
   readonly digest: string;
   readonly expiresAt: number;
-  readonly extension: "jpg" | "mp4" | "png" | "webp";
+  readonly extension: "jpg" | "mp4" | "png" | "webp" | "wav" | "mp3" | "m4a";
   readonly file: ProjectFileIdentity;
   readonly id: string;
   readonly mediaType: ProjectPreviewMediaType;
@@ -507,11 +507,11 @@ const mediaTypes = new Set<ProjectPreviewMediaType>([
   "image/jpeg",
   "image/png",
   "image/webp",
-  "video/mp4",
+  "video/mp4", "audio/wav", "audio/mpeg", "audio/mp4",
 ]);
 
 function maxBytesFor(mediaType: ProjectPreviewMediaType): number {
-  return mediaType === "video/mp4" ? MAX_VIDEO_BYTES : MAX_IMAGE_BYTES;
+  return mediaType === "video/mp4" ? MAX_VIDEO_BYTES : mediaType.startsWith("audio/")?64*1024*1024:MAX_IMAGE_BYTES;
 }
 
 function extensionFor(mediaType: ProjectPreviewMediaType): PreviewRecord["extension"] {
@@ -520,6 +520,7 @@ function extensionFor(mediaType: ProjectPreviewMediaType): PreviewRecord["extens
     case "image/png": return "png";
     case "image/webp": return "webp";
     case "video/mp4": return "mp4";
+    case "audio/wav":return "wav"; case "audio/mpeg":return "mp3";case "audio/mp4":return "m4a";
   }
 }
 
@@ -530,6 +531,7 @@ function previewMediaType(extension: string): ProjectPreviewMediaType | undefine
     case ".png": return "image/png";
     case ".webp": return "image/webp";
     case ".mp4": return "video/mp4";
+    case ".wav":return "audio/wav";case ".mp3":return "audio/mpeg";case ".m4a":return "audio/mp4";
     default: return undefined;
   }
 }
@@ -570,7 +572,7 @@ function parsePreviewUrl(value: string): ParsedPreviewUrl {
     return { status: "malformed" };
   }
   if (!PREVIEW_ID.test(authority)) return { status: "not-found" };
-  const match = /^([a-f0-9]{64})\.(jpg|mp4|png|webp)$/u.exec(rawPath);
+  const match = /^([a-f0-9]{64})\.(jpg|mp4|png|webp|wav|mp3|m4a)$/u.exec(rawPath);
   if (match?.[1] === undefined || match[2] === undefined) return { status: "not-found" };
   return { digest: match[1], extension: match[2], id: authority, status: "ok" };
 }
@@ -617,6 +619,9 @@ function validSignature(bytes: Uint8Array, mediaType: ProjectPreviewMediaType): 
         .every((value, index) => bytes[index] === value);
     case "image/webp":
       return bytes.length >= 12 && ascii(bytes, 0, 4) === "RIFF" && ascii(bytes, 8, 12) === "WEBP";
+    case "audio/wav":return bytes.length>=12&&ascii(bytes,0,4)==="RIFF"&&ascii(bytes,8,12)==="WAVE";
+    case "audio/mpeg":return bytes.length>=3&&(ascii(bytes,0,3)==="ID3"||bytes[0]===255&&(bytes[1]!&224)===224);
+    case "audio/mp4":
     case "video/mp4":
       return bytes.length >= 12 && ascii(bytes, 4, 8) === "ftyp";
   }

@@ -1,0 +1,70 @@
+import { describe, expect, it } from "vitest";
+import type { ProviderAdapterContext } from "../src/index.js";
+import { assertProfileMatchesTemplate, buildLlmChatRequest, createProfileFromTemplate, llmProtocolBindingForProfile, providerTemplateById, createArkAgentPlanRegistration, createArkAgentPlanBindings, createProviderConfigSnapshot, ProviderConcurrencyRegistry } from "../src/index.js";
+
+const profile = () => createProfileFromTemplate({ alias: "Agent Plan", profile_id: "provider_profile_01j00000000000000000000000", template_id: "volcengine-agent-plan" });
+
+describe("Ark Agent Plan catalog authority", () => {
+  it("offers text, image and video in one independent fixed-endpoint profile", () => {
+    const template = providerTemplateById("volcengine-agent-plan");
+    expect(template.capabilities).toEqual(["text", "image", "video"]);
+    expect(template.profile_defaults.adapter).toEqual({ id: "volcengine-agent-plan", version: "1.0.0" });
+    expect(template.profile_defaults.endpoint.origin).toBe("https://ark.cn-beijing.volces.com");
+    expect(template.editable_fields.some(f => f.kind === "origin")).toBe(false);
+    expect(profile().config.base_path).toBe("/api/plan/v3");
+    expect(profile().credential_ref).toBeUndefined();
+    expect(profile().models.filter(m => m.capabilities.includes("video")).map(m => m.model_id)).toEqual([
+      "doubao-seedance-2.5", "doubao-seedance-2.0", "doubao-seedance-2.0-fast", "doubao-seedance-2.0-mini",
+    ]);
+    expect(profile().models.filter(m => m.capabilities.includes("image")).map(m => m.model_id)).toEqual(["doubao-seedream-5-0-pro", "doubao-seedream-5.0-flash"]);
+  });
+
+  it("pins text calls to the plan path and separate credential purpose", () => {
+    const p = { ...profile(), enabled: true, credential_ref: "credential_01j00000000000000000000000" };
+    const model = p.models.find(m => m.model_id === "doubao-seed-2.1-pro")!;
+    const req = buildLlmChatRequest(llmProtocolBindingForProfile(p), p, {
+      correlation_id: "correlation_00000000000000000000000000", max_output_tokens: 512, prompt: "Write a short script", response_format: "text",
+      selection: { profile_id: p.profile_id, provider_id: p.provider_id, model_id: model.model_id }, task_id: "20261027_000000_plan", temperature: 0.7,
+    }, { now_ms: 0, deadline_at_ms: 5000 });
+    expect("target" in req && String(req.target)).toBe("https://ark.cn-beijing.volces.com/api/plan/v3/chat/completions");
+    expect(req.credential?.purpose.provider_id).toBe("volcengine-agent-plan");
+    expect(req.redirectPolicy).toBe("reject");
+    expect(JSON.parse(new TextDecoder().decode(req.body))).toMatchObject({ model: "doubao-seed-2.1-pro" });
+    expect(() => assertProfileMatchesTemplate({ ...p, config: { ...p.config, base_path: "/api/v3" } })).toThrow();
+    expect(() => assertProfileMatchesTemplate({ ...p, endpoint: { kind: "https", proxy: null, origin: "https://example.com" } })).toThrow();
+  });
+
+  it("tests connection with a bounded dedicated text call without a models endpoint", async () => {
+    const p = { ...profile(), enabled: true, credential_ref: "credential_01j00000000000000000000000" };
+    const snapshot = createProviderConfigSnapshot({ schema_version: 6, profiles: [p], defaults: {}, agent_defaults: {}, revision: 1 });
+    const clock = { now: () => 0, setTimeout: () => 1, clearTimeout() {} };
+    const requests: unknown[] = [];
+    const http = { async request(input: unknown) {
+      requests.push(input);
+      return { status: 200, headers: {}, body: new TextEncoder().encode(JSON.stringify({ id: "chatcmpl-plan", object: "chat.completion", created: 1, model: p.models[0]!.model_id,
+        choices: [{ index: 0, finish_reason: "stop", message: { role: "assistant", content: "OK" } }], usage: { prompt_tokens: 2, completion_tokens: 1, total_tokens: 3 } })) };
+    } };
+    const registration = createArkAgentPlanRegistration(p, createArkAgentPlanBindings(p), { clock, concurrency: new ProviderConcurrencyRegistry(clock), http, snapshot_id: snapshot.snapshot_id });
+    expect(registration.connection.mode).toBe("remote-safe");
+    if (registration.connection.mode !== "remote-safe") throw Error("Missing text probe");
+    await expect(registration.connection.probe(new AbortController().signal)).resolves.toBeUndefined();
+    expect(requests).toHaveLength(1);
+    expect(requests[0]).toMatchObject({ method: "POST" });
+    expect(String((requests[0] as { target: URL }).target)).toBe("https://ark.cn-beijing.volces.com/api/plan/v3/chat/completions");
+  });
+
+  it("pins registration dependency slots against later caller mutation", () => {
+    const p = { ...profile(), enabled: true, credential_ref: "credential_01j00000000000000000000000" };
+    const snapshot = createProviderConfigSnapshot({ schema_version: 6, profiles: [p], defaults: {}, agent_defaults: {}, revision: 1 });
+    const clock = { now: () => 0, setTimeout: () => 1, clearTimeout() {} };
+    const concurrency = new ProviderConcurrencyRegistry(clock);
+    const http = { async request(): Promise<never> { throw Error("unexpected request"); } };
+    const dependencies = { clock, concurrency, http, snapshot_id: snapshot.snapshot_id,
+      image: { media: http, materializer: { async materialize(): Promise<never> { throw Error("unexpected materialization"); } }, resources: { async resolve(): Promise<never> { throw Error("unexpected input"); } } },
+    };
+    const registration = createArkAgentPlanRegistration(p, createArkAgentPlanBindings(p), dependencies);
+    Reflect.set(dependencies, "image", undefined);
+    const context = { profile: p, snapshot_id: snapshot.snapshot_id, concurrency, http: http as unknown as ProviderAdapterContext["http"] };
+    expect(() => registration.createImage!(p.models.find(m => m.capabilities.includes("image"))!, context)).not.toThrow();
+  });
+});

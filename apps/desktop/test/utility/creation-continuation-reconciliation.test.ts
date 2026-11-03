@@ -24,6 +24,22 @@ it.each(["failed","succeeded"] as const)("recognizes a proven %s recovered tool 
 it("retains genuinely unknown tools and cancelled unresolved actions with or without time accounting",()=>{
  for(const time of [true,false]){const f=fixture(undefined,time);expect(requiresContinuationReconciliation(f.head().continuation,f.events)).toBe(true);f.add({type:"continuation.cancel",...f.run,reason:"user cancelled"});expect(requiresContinuationReconciliation(f.head().continuation,f.events)).toBe(true);}
 });
+it("allows a fresh intent after stopping an idle maintenance lane while preserving unknown calls",()=>{
+ const f=fixture("succeeded",false),message=f.add({type:"user.message",text:"Save a skill in this project"});
+ f.add({type:"conversation.start",...f.run,conversation_id:"maintenance",binding:{message_event_id:message.event_id,message_sequence:message.sequence,message_digest:"a".repeat(64),state_revision:1,work_digest:"a".repeat(64),scope_digest:"a".repeat(64),review_digest:"a".repeat(64),policy_digest:"a".repeat(64),model_digest:"a".repeat(64),phase:"working"}});
+ expect(requiresContinuationReconciliation(f.head().continuation,f.events)).toBe(true);
+ f.add({type:"continuation.cancel",...f.run,reason:"user_cancelled"});
+ expect(requiresContinuationReconciliation(f.head().continuation,f.events)).toBe(false);
+ const pending=structuredClone(f.head().continuation!);pending.conversation!.active_request={event_id:"unknown",document_revision:1,stage:"brief",status:"unknown"};
+ expect(requiresContinuationReconciliation(pending,f.events)).toBe(true);
+ const compacting=structuredClone(f.head().continuation!);compacting.unknown_compaction={event_id:"unknown",document_revision:1,stage:"brief",through_sequence:1,history_digest:"a".repeat(64),source_count:1};
+ expect(requiresContinuationReconciliation(compacting,f.events)).toBe(true);
+ const close=creationJournalEventSchema.parse({schema_version:2,task_session_id:task,event_id:"close-pending",sequence:f.head().event_count,timestamp:"2026-10-25T00:00:00Z",document_revision:1,stage:"brief",payload:{type:"conversation.finish",...f.run,conversation_id:"maintenance",reason:"cancelled"}});
+ for(const continuation of [pending,compacting])expect(()=>reduceCreationJournal({...f.head(),continuation},close)).toThrow();
+ f.add({type:"conversation.finish",...f.run,conversation_id:"maintenance",reason:"cancelled"});
+ expect(f.head().continuation).toMatchObject({status:"cancelled",consumed_conversations:[message.event_id]});
+ expect(f.head().continuation!.conversation).toBeUndefined();
+});
 it.each(["operation","continuation","task","sequence"] as const)("does not accept unrelated %s terminal evidence for a reservation",field=>{
  const f=fixture("failed");const terminal=f.events.find(event=>event.payload.type==="action.observation"&&event.payload.status==="failed")!;
  const events=f.events.map(event=>event!==terminal?event:{...event,...(field==="task"?{task_session_id:`task_session_${"b".repeat(26)}`}:field==="sequence"?{sequence:f.action.sequence-1}:{}),payload:{...event.payload,...(field==="operation"?{operation_id:"other"}:field==="continuation"?{continuation_id:"other"}:{})}} as CreationJournalEventV2);

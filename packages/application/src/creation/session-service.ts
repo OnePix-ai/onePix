@@ -67,6 +67,7 @@ function replaceDocument(state: CreationStateV2, document: CreationDocumentV2): 
   state.redo_stack = [];
   state.document = document;
   delete state.pipeline_stage_review;
+  delete state.pending_continuity_analysis;
   state.session.phase = "working";
   delete state.session.pending_review;
 }
@@ -89,11 +90,27 @@ export function assertCreationProposal(before: CreationDocumentV2, after: Creati
     }
     return;
   }
+  for(const requirement of before.continuity?.requirements??[]){
+    const next=after.continuity?.requirements?.find(value=>value.id===requirement.id);
+    const realized=requirement.visual_inputs.filter(input=>{
+      const pin=before.continuity?.visual_pins.find(value=>value.id===input.pin_id),artifact=pin&&before.artifacts.find(value=>value.id===pin.artifact.id&&value.revision===pin.artifact.revision);
+      return artifact?.kind==="image"&&!artifact.placeholder&&requirement.shot_ids.some(id=>before.shots.find(shot=>shot.id===id)?.continuity?.visuals.some(value=>value.pin_id===input.pin_id&&value.role===input.role));
+    });
+    const nativeRealized=Boolean(requirement.preparation&&before.production?.snapshot),scoped=realized.length>0||nativeRealized||requirement.kind==="style"&&Boolean(before.style_selection);
+    // Invariant prose is authoring intent, like shot.intent. Exact realized scope and inputs remain pins.
+    if(!next||next.kind!==requirement.kind||scoped&&canonicalCreationValue([...requirement.shot_ids].sort())!==canonicalCreationValue([...next.shot_ids].sort())||nativeRealized&&canonicalCreationValue(requirement.preparation)!==canonicalCreationValue(next.preparation??null)||realized.some(input=>!next.visual_inputs.some(value=>canonicalCreationValue(value)===canonicalCreationValue(input))))throw new CreationSessionError("INVALID_STATE",[requirement.id]);
+    if(requirement.kind==="style"&&before.style_selection&&canonicalCreationValue(before.style_selection)!==canonicalCreationValue(after.style_selection??null))throw new CreationSessionError("INVALID_STATE",[requirement.id]);
+    for(const shotId of scoped?requirement.shot_ids:[]){
+      const previous=before.shots.find(shot=>shot.id===shotId),current=after.shots.find(shot=>shot.id===shotId);
+      if(previous&&!current)throw new CreationSessionError("INVALID_STATE",[requirement.id,shotId]);
+      for(const input of realized)if(previous?.continuity?.visuals.some(value=>value.pin_id===input.pin_id&&value.role===input.role)&&!current?.continuity?.visuals.some(value=>value.pin_id===input.pin_id&&value.role===input.role))throw new CreationSessionError("INVALID_STATE",[requirement.id,shotId,input.pin_id]);
+    }
+  }
   const pinValue=({locked:_locked,...value}:{locked:boolean;[key:string]:unknown})=>value;
   for(const kind of ["visual_pins","voice_pins"] as const)for(const pin of before.continuity?.[kind]??[]){
     if(!pin.locked)continue;
     const next=after.continuity?.[kind].find(value=>value.id===pin.id);
-    if(!next||canonicalCreationValue(pinValue(pin))!==canonicalCreationValue(pinValue(next)))throw new CreationSessionError("INVALID_STATE",[pin.id]);
+    if(!next||!next.locked||canonicalCreationValue(pinValue(pin))!==canonicalCreationValue(pinValue(next)))throw new CreationSessionError("INVALID_STATE",[pin.id]);
     for(const shot of before.shots){
       const current=after.shots.find(value=>value.id===shot.id);
       if(kind==="visual_pins"){
@@ -208,9 +225,11 @@ export class CreationSessionService {
     if(state.operations.some(operation=>operation.id===input.operation_id)||state.receipts.some(receipt=>receipt.operation_id===input.operation_id))throw new CreationSessionError("OPERATION_ID_REUSED");
     const before=state.parent_allowance;
     if(state.revision!==input.expected_revision||before.version!==input.expected_allowance_version)throw new CreationSessionError("REVISION_CONFLICT");
+    const oldTools=before.max_tool_calls??null,newTools=input.max_tool_calls===undefined?oldTools:input.max_tool_calls;
+    if(newTools!==null&&(oldTools===null||newTools<oldTools))throw new CreationSessionError("AUTHORIZATION_DENIED");
     const oldCost=before.cost_policy??{kind:"bounded" as const,max_cost_microunits:before.max_cost_microunits};
-    if(input.max_calls!==null&&(before.max_calls===null||input.max_calls<before.max_calls)||oldCost.kind==="unknown_allowed"&&input.cost_policy.kind!=="unknown_allowed"||oldCost.kind==="bounded"&&input.cost_policy.kind==="bounded"&&input.cost_policy.max_cost_microunits<oldCost.max_cost_microunits||input.max_calls===before.max_calls&&canonicalCreationValue(oldCost)===canonicalCreationValue(input.cost_policy))throw new CreationSessionError("AUTHORIZATION_DENIED");
-    const after={...before,version:before.version+1,max_calls:input.max_calls,cost_policy:input.cost_policy,max_cost_microunits:input.cost_policy.kind==="bounded"?input.cost_policy.max_cost_microunits:before.max_cost_microunits};
+    if(input.max_calls!==null&&(before.max_calls===null||input.max_calls<before.max_calls)||oldCost.kind==="unknown_allowed"&&input.cost_policy.kind!=="unknown_allowed"||oldCost.kind==="bounded"&&input.cost_policy.kind==="bounded"&&input.cost_policy.max_cost_microunits<oldCost.max_cost_microunits||input.max_calls===before.max_calls&&newTools===oldTools&&canonicalCreationValue(oldCost)===canonicalCreationValue(input.cost_policy))throw new CreationSessionError("AUTHORIZATION_DENIED");
+    const after={...before,version:before.version+1,max_calls:input.max_calls,...(input.max_tool_calls!==undefined?{max_tool_calls:newTools}:{}),cost_policy:input.cost_policy,max_cost_microunits:input.cost_policy.kind==="bounded"?input.cost_policy.max_cost_microunits:before.max_cost_microunits};
     state.parent_allowance=after;state.allowance_changes=[...(state.allowance_changes??[]),{schema_version:1,operation_id:input.operation_id,request:input,request_digest,at:this.clock.now().toISOString(),before,after}];
     state.revision++;state.session.updated_at=this.clock.now().toISOString();const next=parse(creationStateSchema,state);
     await beforeCommit?.();if(!await this.store.save(next,input.expected_revision))throw new CreationSessionError("REVISION_CONFLICT");return next;
@@ -330,6 +349,7 @@ export class CreationSessionService {
         (input.style === undefined || binding.ref.kind !== "style"));
       replaceDocument(state, creationDocumentSchema.parse({
         ...original, revision: original.revision + 1, shots: [], timeline: { clips: [] }, audio_tracks: [],
+        ...(input.native_form?{continuity:{schema_version:1,requirements:[],visual_pins:[],voice_pins:[]}}:{}),
         resource_bindings: [...bindings, ...(input.style?.bindings ?? [])],
         ...(selection ? { style_selection: selection } : {}),
       }));
@@ -340,8 +360,8 @@ export class CreationSessionService {
     }, beforeCommit);
   }
   /** Trusted terminal kernel adoption, with the same immutable revision and lock checks as edits. */
-  async adoptCompletedDocument(raw: ReviseCreationDocumentInput & { pipeline_operation_id: string }, beforeCommit?: () => Promise<void>, verifyPhase?: (state: CreationStateV2, operation: CreationOperationV1) => Promise<ProductionPlan>, admission?: CreationCommitAdmission) {
-    const input = parse(reviseCreationDocumentInputSchema.extend({ pipeline_operation_id: z.string().min(1).max(128) }).strict(), raw);
+  async adoptCompletedDocument(raw: ReviseCreationDocumentInput & { pipeline_operation_id: string;defer_completion?:boolean;adoption_journal_revision?:number|null }, beforeCommit?: () => Promise<void>, verifyPhase?: (state: CreationStateV2, operation: CreationOperationV1) => Promise<ProductionPlan>, admission?: CreationCommitAdmission) {
+    const input = parse(reviseCreationDocumentInputSchema.extend({ pipeline_operation_id: z.string().min(1).max(128),defer_completion:z.boolean().optional(),adoption_journal_revision:z.number().int().safe().nonnegative().nullable().optional() }).strict(), raw);
     return this.mutate("adopt_completed_document", input, async state => {
       const operation = state.operations.find(value => value.id === input.pipeline_operation_id);
       if (!operation || operation.status !== "succeeded" || operation.outcome?.status !== "succeeded" || operation.cancel_requested_at) throw new CreationSessionError("INVALID_STATE");
@@ -359,7 +379,11 @@ export class CreationSessionService {
       assertCreationProposal(state.document, input.document);
       replaceDocument(state, input.document);
       state.session.current_stage = "final";
-      if (canAdvanceCreationStage(state.session.execution_policy, "final", input.document.revision)) {
+      if(input.defer_completion){
+        if(input.document.work_kind!=="video")throw new CreationSessionError("INVALID_STATE");
+        state.session.phase="working";delete state.session.pending_review;
+        state.pending_continuity_analysis={pipeline_operation_id:operation.id,document_revision:input.document.revision,...(input.adoption_journal_revision!==undefined?{adoption_journal_revision:input.adoption_journal_revision}:{})};
+      }else if (canAdvanceCreationStage(state.session.execution_policy, "final", input.document.revision)) {
         state.session.phase = "completed";
         delete state.session.pending_review;
       } else {
@@ -394,6 +418,7 @@ export class CreationSessionService {
           summary: input.summary
         };
       }
+      delete state.pending_continuity_analysis;
     }, beforeCommit);
   }
   async confirmReview(raw: ConfirmCreationReviewInput) {
@@ -457,6 +482,7 @@ export class CreationSessionService {
       });
       state.session.phase = "working";
       delete state.session.pending_review;
+      delete state.pending_continuity_analysis;
     });
   }
 }

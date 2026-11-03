@@ -1,10 +1,14 @@
+import {resolveCreationFileArtifact} from "./creation-file-references.js";
+import {TaskResourceStore} from "@onepix/persistence";
+import {resolveCreationAdoptedImage} from "../assets/adopted-image-sources.js";
 import {inheritFailedContinueMotion} from "./creation-failed-continue-motion.js";
 import {creationStageTaskId} from "./cancelled-pipeline-recovery.js";
 import {failedContinueExecutionRoot} from "./creation-failed-continue.js";
 import {prepareCreationExecutionRequest} from "./creation-execution-policy.js";
+import {assertCreationContinuityCapabilities} from "./creation-continuity-capabilities.js";
 import { requireVideoCreationDocument } from "@onepix/domain";
 import {resolveCreationDocumentSource} from "./creation-document-source.js";
-import {creationAssetAnalysisCommandSchema,creationAssetAnalysisInputSchema,creationAssetAnalysisOutputSchema} from "@onepix/application";
+import {assertContinuityNativeProduction,assertContinuityAuthoring,assertCreationContinuityReady,creationAssetAnalysisCommandSchema,creationAssetAnalysisInputSchema,creationAssetAnalysisOutputSchema} from "@onepix/application";
 import {providerConfigSnapshotSchema} from "@onepix/model-ports";
 import { resolveCreationWorkspaceArtifact } from "./creation-source-adoption.js";
 import { resolveCreationResearchArtifact } from "./creation-research-artifacts.js";
@@ -77,6 +81,101 @@ export class DesktopCreationLiveStage {
   return {agent_session_id:original.source.bundle.agent_session_id,plan_id:original.source.bundle.plan_id,plan_revision:original.source.plan_revision,bundle_digest:original.source.bundle.bundle_digest,input_digest:original.input_digest,request:{kind:original.request.pipeline_id,input:original.request.input}};
  }
  async requireExecutionInputs(){if(!this.executionInputs)throw Error("creation_execution_inputs_unavailable");return this.executionInputs();}
+ /** A missing semantic check is a recoverable next action, never a new review or spending grant. */
+ reviewCheck:NonNullable<CreationRunnerDependencies["generation"]["reviewCheck"]>=async(state,stage,signal)=>{
+  if(stage!=="final"||state.document.work_kind!=="video"||!state.document.continuity?.requirements?.length)return;
+  const quality=this.entry.dependencies.quality;
+  if(!quality?.analysisSource)return;
+  const current=await quality.current(state.session.task_session_id,signal);
+  if(!current||current.status!=="current"||current.report.subject!=="video"||current.report.analysis?.length)return;
+  const auth=await this.authorization(state,true),scope=auth.initial.analysis_scope;
+  if(!scope?.modes.includes("video")||!scope.selections.vision||!scope.snapshot||!auth.grant.capabilities.includes("asset.analysis"))return;
+  if(auth.original&&(!auth.original.analysis_scope||!same(auth.original.analysis_scope,scope)))return;
+  // Leave explicit not-covered findings when the original allowance cannot fund the check.
+  const calls=(state.model_calls?.length??0)+state.operations.reduce((sum,op)=>sum+(op.provider_calls?.length??0),0);
+  const budgets=[auth.grant,state.parent_allowance].filter(value=>value!==undefined);
+  if(budgets.some(budget=>budget.max_calls!==null&&calls+3>budget.max_calls||budget.max_tool_calls!==undefined&&budget.max_tool_calls!==null&&(state.tool_calls?.length??0)>=budget.max_tool_calls||budget.cost_policy?.kind==="bounded"))return;
+  const artifact=current.publication.output;
+  for(const operation of state.operations.filter(op=>op.capability==="asset.analysis"&&op.status==="failed"&&op.document_revision===state.document.revision)){
+   const original=await this.entry.admissions.get(operation.id);
+   if(original&&!("kind" in original.request)&&original.request.pipeline_id==="asset.analysis"){
+    const input=creationAssetAnalysisInputSchema.parse(original.request.input);
+    if(input.mode==="video"&&input.source.kind==="composition-publication"&&same(input.source.artifact,artifact))return;
+   }
+  }
+  const source=await quality.analysisSource(state.session.task_session_id,artifact,signal);
+  if(source.proof.record.size>scope.limits.max_source_bytes)return;
+  const comparisons:NonNullable<Awaited<ReturnType<NonNullable<CreationRunnerDependencies["generation"]["reviewCheck"]>>>>["comparisons"]=[];
+  for(const requirement of state.document.continuity.requirements){
+   if(requirement.kind==="style")continue;
+   for(const input of requirement.visual_inputs){
+    const pin=state.document.continuity.visual_pins.find(pin=>pin.id===input.pin_id),value=pin&&state.document.artifacts.find(item=>item.id===pin.artifact.id&&item.revision===pin.artifact.revision);
+    if(value?.kind!=="image"||typeof value.content==="string"||comparisons.some(row=>same(row.artifact,value.content))||comparisons.length>=3)continue;
+    comparisons.push({role:"reference",purpose:requirement.kind==="character"?"identity":requirement.kind,artifact:value.content});
+   }
+  }
+  return {artifact,...(comparisons.length?{comparisons}:{})};
+ };
+ private async finishContinuityAnalysis(admission:CreationAdmissionV2,signal:AbortSignal,assessed:boolean){
+  const state=await this.entry.sessions.get(admission.task_session_id),pending=state?.pending_continuity_analysis;
+  if(!state||!pending||pending.document_revision!==state.document.revision)return;
+  const producer=state.operations.find(op=>op.id===pending.pipeline_operation_id);
+  if(!producer||producer.status!=="succeeded"||producer.outcome?.status!=="succeeded"||producer.cancel_requested_at)return;
+  const originalProducer=await this.entry.admissions.get(producer.id),attempt=state.operations.find(op=>op.id===admission.operation_id);
+  if(!originalProducer||originalProducer.task_session_id!==admission.task_session_id||!attempt||!["succeeded","failed"].includes(attempt.status)||attempt.outcome?.status!==attempt.status||attempt.cancel_requested_at)return;
+  const outputs=producer.outcome.artifacts;
+  const authentic=async(owner:CreationAdmissionV2,operation:typeof producer)=>{
+   if(operation.cancel_requested_at||operation.provider_calls?.some(call=>call.status==="unknown"||call.status==="dispatched")||owner.input_digest!==digest(owner.request)||owner.identity_digest!==digest(creationAdmissionIdentity(owner))||!same(await this.entry.originalAdmission(owner.task_id),owner)||!same(await this.entry.lookup(owner),operation.outcome))return false;
+   if(owner.source.kind==="stage")await this.verify(owner,false);
+   return true;
+  };
+  const current=async()=>{
+   signal.throwIfAborted();
+   try{
+    const fresh=await this.entry.sessions.get(admission.task_session_id);
+    if(!fresh||fresh.revision!==state.revision||!same(fresh.pending_continuity_analysis,pending)||!same(fresh.document,state.document)||!await authentic(originalProducer,producer)||!await authentic(admission,attempt))return false;
+    const freshnessOwner=admission.operation_id!==producer.id?admission:originalProducer;
+    let boundary=(freshnessOwner.intent_journal_revision??0)-1,decision:CreationJournalEventV2|undefined,action:CreationJournalEventV2|undefined,latestIntent=-1;
+    await this.entry.journal.visit(admission.task_session_id,event=>{if(freshnessOwner.source.kind==="stage"){if(event.event_id===freshnessOwner.source.decision_event_id)decision=event;if(event.event_id===freshnessOwner.source.action_event_id)action=event;}if(event.payload.type==="user.message"||event.payload.type==="control.notice")latestIntent=Math.max(latestIntent,event.sequence);});
+    if(admission.operation_id===producer.id&&pending.adoption_journal_revision!==undefined)boundary=(pending.adoption_journal_revision??0)-1;
+    else if(freshnessOwner.source.kind==="stage"){
+     if(decision?.payload.type!=="model.decision"||action?.payload.type!=="action.intent"||decision.sequence>=action.sequence||action.payload.operation_id!==freshnessOwner.operation_id)return false;
+     boundary=decision.sequence;
+    }
+    if(latestIntent>boundary)return false;
+    const authorization=await this.authorization(fresh,true);
+    for(const owner of [originalProducer,admission])if(owner.source.kind==="stage"&&!same(owner.source.authorization,authorization.source))return false;
+    if(originalProducer.source.kind==="approved_plan"&&!same(authorization.original,originalProducer))return false;
+    if(outputs.some(ref=>!fresh.document.artifacts.some(item=>same(item.content,ref))))return false;
+    if(admission.operation_id!==producer.id){
+     if("kind"in admission.request||admission.request.pipeline_id!=="asset.analysis"||!same(admission.document,fresh.document))return false;
+     const input=creationAssetAnalysisInputSchema.parse(admission.request.input);
+     if(input.mode!=="video"||input.source.kind!=="composition-publication"||input.source.proof.publication.parent_operation_id!==producer.id||input.source.proof.work.digest!==digest(fresh.document)||!outputs.some(ref=>same(ref,input.source.kind==="composition-publication"?input.source.artifact:undefined)))return false;
+     if(assessed){const quality=await this.entry.dependencies.quality?.current(admission.task_session_id,signal);if(!quality||quality.status!=="current"||!same(quality.publication.output,input.source.artifact)||!quality.report.analysis?.some(row=>row.operation_id===admission.operation_id))return false;}
+    }
+    return true;
+   }catch(error){signal.throwIfAborted();return false;}
+  };
+  if(!await current())return;
+  const superseded=Error("creation_continuity_completion_superseded"),beforeCommit=async()=>{if(!await current())throw superseded;};
+  try{await this.entry.sessions.submitReview({task_session_id:admission.task_session_id,operation_id:`continuity_review_${digest([admission.operation_id,pending]).slice(0,40)}`,expected_revision:state.revision,stage:"final",document_revision:state.document.revision,artifacts:state.document.artifacts.filter(item=>outputs.some(ref=>same(ref,item.content))).map(({id,revision})=>({id,revision})),summary:assessed?"Final output ready; sampled continuity assessment attached.":"Final output ready; continuity assessment unavailable. See the uncovered quality findings."},beforeCommit);}catch(error){if(error!==superseded)throw error;}
+ }
+ /** Normal completed generation stays in its original continuation until its authorized check settles. */
+ settled:NonNullable<CreationRunnerDependencies["generation"]["settled"]>=async(operationId,signal)=>{
+  const admission=await this.entry.admissions.get(operationId);if(!admission)return;
+  const state=await this.entry.sessions.get(admission.task_session_id),pending=state?.pending_continuity_analysis;
+  if(!state||!pending||pending.document_revision!==state.document.revision)return;
+  const operation=state.operations.find(op=>op.id===operationId);if(!operation)return;
+  if(pending.pipeline_operation_id===operationId&&operation.status==="succeeded"){
+   const required=await this.reviewCheck(state,"final",signal);
+   if(required)return {status:"required",required_action:{tool:{id:"creation.asset.analyze",version:"1.0.0"},input:{schema_version:2,...required,mode:"video",question:"Check declared continuity across shots: identity and apparent age, clothing, scene and art style."}}};
+   await this.finishContinuityAnalysis(admission,signal,false);return {status:"unavailable"};
+  }
+  if(operation.capability!=="asset.analysis"||operation.status!=="failed"||"kind" in admission.request||admission.request.pipeline_id!=="asset.analysis")return;
+  const input=creationAssetAnalysisInputSchema.parse(admission.request.input),current=await this.entry.dependencies.quality?.current(admission.task_session_id,signal);
+  if(input.mode!=="video"||input.source.kind!=="composition-publication"||!current||current.status!=="current"||!same(input.source.artifact,current.publication.output)||!same(admission.document,state.document))return;
+  await this.finishContinuityAnalysis(admission,signal,false);return {status:"unavailable"};
+ };
  async verify(admission: CreationAdmissionV2, fresh: boolean) {
   if(admission.source.kind!=="stage" || admission.input_digest!==digest(admission.request) || admission.identity_digest!==digest(creationAdmissionIdentity(admission)))throw Error("creation_stage_identity_mismatch");
   const state=await this.entry.sessions.get(admission.task_session_id);
@@ -115,6 +214,12 @@ export class DesktopCreationLiveStage {
     }
    }
   }
+  if(!local&&!analysis&&state.document.work_kind==="video"){
+   assertCreationContinuityReady(state.document);
+   if(typed.kind==="short-drama")assertContinuityNativeProduction(state.document,typed.input);
+   if(typed.kind==="standard"||typed.kind==="asset-based")assertContinuityAuthoring(state.document,typed.input.authoring);
+   if(typed.kind==="standard"&&state.document.continuity?.visual_pins.some(pin=>pin.locked&&state.document.work_kind==="video"&&state.document.shots.some(shot=>shot.continuity?.visuals.some(input=>input.pin_id===pin.id))))assertCreationContinuityCapabilities(state.document,typed,await this.requireExecutionInputs());
+  }
   const request=pipelineRequestSchema.parse({schema_version:1,pipeline_id:typed.kind,pipeline_version:"1.0.0",input:typed.input});
   const existing=await this.entry.admissions.get(binding.operation_id);
   if(existing){await this.verify(existing,true);if(existing.source.kind!=="stage"||!same(existing.request,request)||existing.source.model_digest!==digest(this.model)||existing.source.command_input_digest!==digest(command.input))throw Error("creation_stage_preparation_conflict");await this.entry.admissions.save(existing);await this.bind(existing);return this.prepared(existing);}
@@ -131,7 +236,7 @@ export class DesktopCreationLiveStage {
    if(oldSnapshot&&digest(retained?.snapshot)!==digest(oldSnapshot))throw Error("creation_stage_provider_snapshot_mismatch");
    await retained?.activate();
    const source={kind:"stage" as const,continuation_id:binding.continuation_id,action_event_id:binding.action.event_id,action_digest:digest(binding.action),decision_event_id:binding.decision.event_id,decision_digest:digest(binding.decision),command_input_digest:digest(command.input),model_digest:digest(this.model),execution_policy:state.session.execution_policy,authorization:auth.source};
-   const input={...(analysis?{analysis_scope:auth.initial.analysis_scope}:{}),parent_allowance:auth.grant.parent_allowance,operation_id:binding.operation_id,task_id,task_session_id:state.session.task_session_id,scope:state.session.scope,...(state.session.project_id?{project_id:state.session.project_id}:{}),workspace_output_owner:{schema_version:1 as const,task_session_id:state.session.task_session_id,task_id:auth.owner.task_id,original_sha256:auth.owner.original_sha256},local_tool_policy:auth.initial.local_tool_policy,document:state.document,input_revision:auth.grant.input_revision,resource_catalog_revision:state.session.resource_catalog_revision,resources:auth.original?.resources??resources.map(creationAppliedResourceProof),models:auth.original?.models??Object.entries(retained?.snapshot?.defaults??{}).flatMap(([capability,selection])=>selection?[{capability,profile_id:selection.profile_id,model_id:selection.model_id,digest:digest({snapshot_id:retained!.snapshot!.snapshot_id,selection})}]:[]),...(retained?.snapshot?{provider_snapshot:{id:retained.snapshot.snapshot_id,digest:digest(retained.snapshot)}}:{}),budget:{max_calls:auth.grant.max_calls,max_cost_microunits:auth.grant.max_cost_microunits,...(auth.grant.cost_policy?{cost_policy:auth.grant.cost_policy}:{})},estimated_cost:local||analysis?{kind:"known" as const,microunits:0}:{kind:"unknown" as const},request};
+   const input={...(auth.initial.analysis_scope?{analysis_scope:auth.initial.analysis_scope}:{}),parent_allowance:auth.grant.parent_allowance,operation_id:binding.operation_id,task_id,task_session_id:state.session.task_session_id,scope:state.session.scope,...(state.session.project_id?{project_id:state.session.project_id}:{}),workspace_output_owner:{schema_version:1 as const,task_session_id:state.session.task_session_id,task_id:auth.owner.task_id,original_sha256:auth.owner.original_sha256},local_tool_policy:auth.initial.local_tool_policy,document:state.document,input_revision:auth.grant.input_revision,resource_catalog_revision:state.session.resource_catalog_revision,resources:auth.original?.resources??resources.map(creationAppliedResourceProof),models:auth.original?.models??Object.entries(retained?.snapshot?.defaults??{}).flatMap(([capability,selection])=>selection?[{capability,profile_id:selection.profile_id,model_id:selection.model_id,digest:digest({snapshot_id:retained!.snapshot!.snapshot_id,selection})}]:[]),...(retained?.snapshot?{provider_snapshot:{id:retained.snapshot.snapshot_id,digest:digest(retained.snapshot)}}:{}),budget:{max_calls:auth.grant.max_calls,...(auth.grant.max_tool_calls!==undefined?{max_tool_calls:auth.grant.max_tool_calls}:{}),...(auth.grant.max_no_progress_retries!==undefined?{max_no_progress_retries:auth.grant.max_no_progress_retries}:{}),max_cost_microunits:auth.grant.max_cost_microunits,...(auth.grant.cost_policy?{cost_policy:auth.grant.cost_policy}:{})},estimated_cost:local||analysis?{kind:"known" as const,microunits:0}:{kind:"unknown" as const},request};
    const admission=creationAdmissionSchema.parse({...input,schema_version:2,source,input_digest:digest(request),identity_digest:digest({...input,source}),admitted_at:this.entry.dependencies.clock.now().toISOString(),intent_journal_revision:(await this.entry.journal.readHead(state.session.task_session_id))?.revision??null});
    await this.verify(admission,true);
    if(!this.entry.dependencies.workspaces.create)throw Error("creation_stage_workspace_creation_unavailable");
@@ -154,6 +259,8 @@ export class DesktopCreationLiveStage {
    // Production origins resolve before workspace adoption; an existing file never invents workspace authority.
    const generated=await this.entry.dependencies.analysis?.source?.(state.session.task_session_id,artifact,signal);
    if(generated){if(generated.proof.record.size>scope.limits.max_source_bytes||generated.proof.work.digest!==digest(state.document))throw Error("creation_analysis_source_denied");return generated;}
+   const file=await resolveCreationFileArtifact({root:this.entry.dependencies.root,tasksRoot:this.entry.dependencies.sourceTasksRoot,sessions:this.entry.sessions.store,artifacts:this.entry.dependencies.artifacts},state.session.task_session_id,artifact,signal);
+   if(file){if(file.byte_count>scope.limits.max_source_bytes)throw Error("creation_analysis_source_denied");return {kind:"file-reference" as const,origin:{id:file.id,receipt_digest:digest(file)},artifact:file.artifact!};}
    const receipt=await resolveCreationWorkspaceArtifact({root:this.entry.dependencies.root,tasksRoot:this.entry.dependencies.sourceTasksRoot,sessions:this.entry.sessions.store,artifacts:this.entry.dependencies.artifacts},state.session.task_session_id,artifact);
    if(receipt){if(receipt.source.byte_count>scope.limits.max_source_bytes)throw Error("creation_analysis_source_denied");return{kind:"workspace-adoption" as const,origin:{id:receipt.id,receipt_digest:digest(receipt)},artifact:receipt.artifact};}
    if(command.mode!=="video")throw Error("creation_analysis_media_mode_unavailable");
@@ -177,6 +284,7 @@ export class DesktopCreationLiveStage {
     const quality=this.entry.dependencies.quality;if(!quality?.publishAnalysis)throw Error("quality_analysis_publication_unavailable");
     const report=await quality.publishAnalysis(admission.task_session_id,admission.operation_id,this.entry.dependencies.resources?.signal??new AbortController().signal);
     quality_report={id:report.id,work:report.work};
+    await this.finishContinuityAnalysis(admission,this.entry.dependencies.resources?.signal??new AbortController().signal,true);
    }else quality_report={status:"not-published",reason:"The current work differs from the original analysis work"};
   }
   // The immutable resource retains complete proof; model observations have a separate small projection.
@@ -196,10 +304,14 @@ export class DesktopCreationLiveStage {
   if(!selectedArtifacts.length)throw Error("creation_composition_sources_missing");
   for(const selected of selectedArtifacts){
     if(typeof selected.content==="string")throw Error("creation_composition_media_required");
+    const file=await resolveCreationFileArtifact({root:this.entry.dependencies.root,tasksRoot:this.entry.dependencies.sourceTasksRoot,sessions:this.entry.sessions.store,artifacts:this.entry.dependencies.artifacts},state.session.task_session_id,selected.content);
+    if(file){origins.push({artifact:{id:selected.id,revision:selected.revision},file_reference:{id:file.id,receipt_digest:digest(file)}});continue;}
     const adopted=await resolveCreationWorkspaceArtifact({root:this.entry.dependencies.root,tasksRoot:this.entry.dependencies.sourceTasksRoot,sessions:this.entry.sessions.store,artifacts:this.entry.dependencies.artifacts},state.session.task_session_id,selected.content);
     if(adopted){origins.push({artifact:{id:selected.id,revision:selected.revision},workspace_adoption:{id:adopted.id,receipt_digest:digest(adopted)}});continue;}
     const imported=await resolveCreationResearchArtifact({root:this.entry.dependencies.root,sessions:this.entry.sessions.store,artifacts:this.entry.dependencies.artifacts},state.session.task_session_id,selected.content);
     if(imported){origins.push({artifact:{id:selected.id,revision:selected.revision},research_import:{id:imported.id,task_id:imported.task_id,receipt_digest:digest(imported)}});continue;}
+    const asset=await resolveCreationAdoptedImage({root:this.entry.dependencies.root,resources:new TaskResourceStore(this.entry.dependencies.sourceTasksRoot??this.entry.dependencies.root),sessions:this.entry.sessions.store,artifacts:this.entry.dependencies.artifacts},state.session.task_session_id,selected.content);
+    if(asset){origins.push({artifact:{id:selected.id,revision:selected.revision},asset_adoption:{id:asset.adoption_id,entry_id:asset.entry_id,receipt_digest:asset.receipt_digest}});continue;}
     const producer=await this.entry.originalAdmission(selected.content.task_id),capture=await captures.getFinal(selected.content.task_id);
     if(!producer||!capture||capture.producer.operation_id!==producer.operation_id||capture.producer.identity_digest!==producer.identity_digest||capture.producer.input_digest!==producer.input_digest)throw Error("creation_composition_original_source_missing");
     origins.push({artifact:{id:selected.id,revision:selected.revision},producer_operation_id:producer.operation_id,checkpoint_digest:capture.checkpoint_digest});

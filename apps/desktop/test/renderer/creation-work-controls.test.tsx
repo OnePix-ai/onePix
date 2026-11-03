@@ -1,3 +1,4 @@
+import {openCreationDetails} from "../creation-detail-fixtures.js";
 import {LocaleProvider} from "../../src/renderer/src/localization/LocaleProvider.js";
 // @vitest-environment happy-dom
 import { afterEach, expect, it, vi } from "vitest";
@@ -31,8 +32,8 @@ it("routes candidate, subtitle/duration locks and protected narration controls t
       view.rerender(<ChineseWork {...props} detail={next} />);
     } catch(error) { failures.push(error); }
   }};
-  const view = render(<ChineseWork {...props} detail={detail()} />);
-  const first = () => within(view.container.querySelector(".creation-shots > li")! as HTMLElement);
+  const view = render(<ChineseWork {...props} detail={detail()} />); openCreationDetails();
+  const first = () => within(globalThis.document.querySelector(".creation-shots > li")! as HTMLElement);
   fireEvent.change(first().getByLabelText("候选画面"),{target:{value:"image_b:0"}});
   await waitFor(()=>expect(document.shots[0]!.selected_visual).toEqual({id:"image_b",revision:0}));
   expect(document.timeline.clips[0]!.artifact).toEqual({id:"image_b",revision:0});
@@ -66,7 +67,7 @@ it("routes candidate, subtitle/duration locks and protected narration controls t
 it("shows admitted neutral fallback and suppression separately from explicitly selected neutral",()=>{
  const document=creationFixture(),ref={id:"onepix-neutral",kind:"style" as const,scope:{kind:"global" as const},revision:1,digest:"a".repeat(64)};
  const detail={task_session_id:`task_session_${"f".repeat(26)}`,creation:{aggregate_revision:0,current_stage:"script",current_mode:"interactive"},creation_document:document,creation_style_provenance:{ref,source:"product_fallback",automatic_context_suppressed:true}} as TaskSessionDetailViewV1;
- const props={api:{} as TaskSessionApi,busy:false,apply:vi.fn(),onFeedback:vi.fn()};const view=render(<ChineseWork {...props} detail={detail}/>);
+ const props={api:{} as TaskSessionApi,busy:false,apply:vi.fn(),onFeedback:vi.fn()};const view=render(<ChineseWork {...props} detail={detail}/>); openCreationDetails();
  expect(screen.getByText(/渲染样式：产品中性兜底/).textContent).toContain("已关闭自动样式上下文");
  view.rerender(<ChineseWork {...props} detail={{...detail,creation_style_provenance:{ref,source:"explicit",automatic_context_suppressed:false}}}/>);
  expect(screen.getByText(/渲染样式：明确选择/)).toBeDefined();expect(screen.queryByText(/产品中性兜底/)).toBeNull();expect(screen.queryByText(/已关闭自动样式上下文/)).toBeNull();
@@ -83,7 +84,7 @@ it.each(["en-US","zh-CN"])("shows localized %s source status after 32 checks and
  const settings={get:async()=>({ui_language:locale}),update:async(value:Readonly<Record<string,unknown>>)=>({...value})};
  const onFeedback=vi.fn(),props={api:{} as TaskSessionApi,workspace,busy:false,apply:vi.fn(),onFeedback};
  const body=(value:TaskSessionDetailViewV1)=><LocaleProvider settings={settings}><CreationWork {...props} detail={value}/></LocaleProvider>;
- const view=render(body(detail)),en=locale==="en-US";
+ const view=render(body(detail)); openCreationDetails(); const en=locale==="en-US";
  const region=await screen.findByRole("region",{name:en?"Source materials":"素材来源"});
  expect(within(region).getByText(en?/Source content changed/:/来源内容已变更/)).toBeDefined();
  expect(within(region).getByText(en?/Affected shots: 1, 2/:/受影响镜头：1、2/)).toBeDefined();
@@ -91,13 +92,13 @@ it.each(["en-US","zh-CN"])("shows localized %s source status after 32 checks and
  expect(within(region).getByText(en?/latest 128 sources/:/最近 128 个来源/)).toBeDefined();
  const button=within(region).getByRole("button",{name:en?"Request source refresh":"请求刷新来源"});expect((button as HTMLButtonElement).disabled).toBe(false);fireEvent.click(button);
  expect(onFeedback).toHaveBeenCalledWith(expect.stringContaining(id));expect(onFeedback).toHaveBeenCalledWith(expect.stringContaining("34"));expect(onFeedback).toHaveBeenCalledWith(expect.stringContaining(en?"Keep the current snapshot":"保留当前快照"));
- const old=listeners.at(-1)!;old(["source/picture.png"]);await waitFor(()=>expect(screen.getByText(en?/Source status needs refresh/:/来源状态待刷新/)).toBeDefined());
+ openCreationDetails(); const old=listeners.at(-1)!;old(["source/picture.png"]);await waitFor(()=>expect(screen.getByText(en?/Source status needs refresh/:/来源状态待刷新/)).toBeDefined());
  view.rerender(body({...detail,task_session_id:`task_session_${"b".repeat(26)}`}));
- await waitFor(()=>expect(screen.getByText(en?/Source content changed/:/来源内容已变更/)).toBeDefined());
+ openCreationDetails(); await waitFor(()=>expect(screen.getByText(en?/Source content changed/:/来源内容已变更/)).toBeDefined());
  old(["source/picture.png"]);await new Promise(resolve=>setTimeout(resolve,0));
  expect(screen.queryByText(en?/Source status needs refresh/:/来源状态待刷新/)).toBeNull();
  view.rerender(body({...detail,creation_source_links:detail.creation_source_links!.map(link=>({...link,snapshot_status:"unavailable",status:"snapshot-unavailable"}))}));
- expect(screen.getByRole("alert").textContent).toContain(en?"Cannot verify":"无法核验");
+ openCreationDetails(); expect(screen.getByRole("alert").textContent).toContain(en?"Cannot verify":"无法核验");
  expect((screen.getByRole("button",{name:en?"Request source refresh":"请求刷新来源"}) as HTMLButtonElement).disabled).toBe(true);
 });
 
@@ -105,7 +106,7 @@ it("opens the initial phase proxy at its exact revision before any feedback",asy
  const document=creationFixture(),artifact={schema_version:1 as const,id:`art_${"p".repeat(26)}`,task_id:"task_fixture",kind:"video" as const,digest:"a".repeat(64)};
  const detail={task_session_id:`task_session_${"a".repeat(26)}`,creation:{aggregate_revision:0,current_stage:"rough_cut",current_mode:"interactive",phase_preview:{phase_id:"phase_original",document_revision:7,preview:artifact}},creation_document:document} as unknown as TaskSessionDetailViewV1;
  const get=vi.fn(async()=>{throw Error("read probe");});
- render(<ChineseWork api={{get} as unknown as TaskSessionApi} detail={detail} busy={false} apply={vi.fn()} onFeedback={vi.fn()}/>);
+ render(<ChineseWork api={{get} as unknown as TaskSessionApi} detail={detail} busy={false} apply={vi.fn()} onFeedback={vi.fn()}/>); openCreationDetails();
  const region=screen.getByRole("region",{name:"阶段粗剪预览"}),disclosure=region.querySelector("details")!;
  disclosure.open=true;fireEvent(disclosure,new Event("toggle"));
  await waitFor(()=>expect(get).toHaveBeenCalledWith({schema_version:1,task_session_id:detail.task_session_id,creation_preview:{document_revision:7,artifact}}));
@@ -114,7 +115,7 @@ it("opens the initial phase proxy at its exact revision before any feedback",asy
 it("shows the exact explicit spoken parts separately from visual intent and captions",()=>{
  const document=creationFixture();document.shots[0]!.narration={schema_version:1,parts:["First spoken part.","Second spoken part."]};document.shots[0]!.intent="Visual intent only";document.shots[0]!.caption="Subtitle only";
  const detail={task_session_id:`task_session_${"a".repeat(26)}`,creation:{aggregate_revision:0,current_stage:"rough_cut",current_mode:"interactive"},creation_document:document} as unknown as TaskSessionDetailViewV1;
- render(<ChineseWork api={{} as TaskSessionApi} detail={detail} busy={false} apply={vi.fn()} onFeedback={vi.fn()}/>);
+ render(<ChineseWork api={{} as TaskSessionApi} detail={detail} busy={false} apply={vi.fn()} onFeedback={vi.fn()}/>); openCreationDetails();
  const region=screen.getByRole("region",{name:"镜头 1 旁白"});expect(within(region).getByText("First spoken part.")).toBeDefined();expect(within(region).getByText("Second spoken part.")).toBeDefined();expect(region.textContent).not.toContain("Visual intent only");expect(region.textContent).not.toContain("Subtitle only");
 });
 
@@ -122,10 +123,10 @@ it("keeps manual review and exact bounded repair requests beside the correspondi
  const document=creationFixture(),onFeedback=vi.fn();
  const report={id:"quality_original",work:{revision:3},artifacts:[],findings:[{id:"caption_issue",category:"placeholder-copy",source:"hard-check",status:"concern",targets:[{kind:"cue",id:"caption:shot_1"}],explanation:"Example caption",coverage:{kind:"authored-text",examined_ids:["caption:shot_1"],expected_ids:["caption:shot_1"]},remedies:[{kind:"text",target:{kind:"cue",id:"caption:shot_1"},explanation:"Correct this caption",estimated_cost:{kind:"local"}}]}]};
  const detail={task_session_id:`task_session_${"a".repeat(26)}`,creation:{aggregate_revision:0,current_stage:"final",current_mode:"interactive",quality_report:{status:"current",report}},creation_document:document} as unknown as TaskSessionDetailViewV1;
- const props={api:{} as TaskSessionApi,detail,busy:false,apply:vi.fn(),onFeedback},view=render(<ChineseWork {...props}/>);
+ const props={api:{} as TaskSessionApi,detail,busy:false,apply:vi.fn(),onFeedback},view=render(<ChineseWork {...props}/>); openCreationDetails();
  fireEvent.click(screen.getByRole("button",{name:"请求复查"}));expect(onFeedback).toHaveBeenLastCalledWith(expect.stringContaining("先读取当前质量报告"));
- fireEvent.click(screen.getByRole("button",{name:"请求局部修复"}));expect(onFeedback).toHaveBeenLastCalledWith(expect.stringContaining("镜头 1 字幕"));expect(onFeedback).toHaveBeenLastCalledWith(expect.stringContaining("不改动其他镜头和锁定音轨"));
- expect(onFeedback.mock.calls.at(-1)![0]).not.toMatch(/quality_original|caption_issue|shot_1/);expect(screen.getByText("需关注 · 示例文字 · 镜头 1 字幕")).toBeDefined();
+ openCreationDetails(); fireEvent.click(screen.getByRole("button",{name:"请求局部修复"}));expect(onFeedback).toHaveBeenLastCalledWith(expect.stringContaining("镜头 1 字幕"));expect(onFeedback).toHaveBeenLastCalledWith(expect.stringContaining("不改动其他镜头和锁定音轨"));
+ openCreationDetails(); expect(onFeedback.mock.calls.at(-1)![0]).not.toMatch(/quality_original|caption_issue|shot_1/);expect(screen.getByText("需关注 · 示例文字 · 镜头 1 字幕")).toBeDefined();
  expect(detail.creation!.quality_report!.report).toBe(report);
  expect(screen.getByText("仅修改作品，重新编码另计；不重新生成素材。")).toBeDefined();
  view.rerender(<ChineseWork {...props} detail={{...detail,creation:{...detail.creation!,quality_report:{status:"stale",report} as never}}}/>);
@@ -133,7 +134,7 @@ it("keeps manual review and exact bounded repair requests beside the correspondi
  expect((screen.getByRole("button",{name:"请求复查"}) as HTMLButtonElement).disabled).toBe(false);
  const unknown={...report,findings:[{...report.findings[0]!,targets:[{kind:"cue",id:"unmapped_cue"}]}]};
  view.rerender(<ChineseWork {...props} detail={{...detail,creation:{...detail.creation!,quality_report:{status:"current",report:unknown} as never}}}/>);
- fireEvent.click(screen.getByRole("button",{name:"请求局部修复"}));
+ openCreationDetails(); fireEvent.click(screen.getByRole("button",{name:"请求局部修复"}));
  const draft=onFeedback.mock.calls.at(-1)![0];expect(draft).toContain("需确认位置");expect(draft).toContain("目标或问题无法唯一对应时先澄清");expect(draft).not.toContain("镜头 1");
 });
 

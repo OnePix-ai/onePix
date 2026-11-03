@@ -130,12 +130,18 @@ const TEXT_EXTENSIONS = new Set([
   ".yaml",
   ".yml",
 ]);
-const SMOKE_TIMEOUT_MS = 20_000;
+// RC readiness observation includes cold Utility/resource initialization.
+// Protected startup performance supplies its own stricter deadline and budgets.
+const SMOKE_TIMEOUT_MS = 75_000;
 const CDP_TIMEOUT_MS = 3_000;
+let rendererProbeSequence = 0;
 const RENDERER_SETTLE_MS = 250;
 const PROCESS_EXIT_TIMEOUT_MS = 5_000;
 const TRUSTED_APP_URL = "onepix://app/index.html";
 const MAXIMUM_EXTERNAL_TEXT_BYTES = 4 * 1024 * 1024;
+// Electron's root Chromium license inventory exceeds 16 MiB. Read and audit it
+// completely under its own bound without expanding other external text limits.
+const MAXIMUM_CHROMIUM_LICENSE_BYTES = 32 * 1024 * 1024;
 // The production Main/Utility bundles exceed 4 MiB; scan them completely within
 // a separate bound without expanding external resource or process-output limits.
 const MAXIMUM_PACKAGE_JS_BYTES = 8 * 1024 * 1024;
@@ -475,12 +481,13 @@ function relativePackagePath(packageRoot, path) {
   return relative(packageRoot, path).split(sep).join("/");
 }
 
-function macFrameworkLink(relativePath) {
+function macFrameworkLink(relativePath, packageRootName) {
   const marker = "Contents/Frameworks/";
   const markerIndex = relativePath.indexOf(marker);
   if (markerIndex === -1) return undefined;
   const bundlePrefix = relativePath.slice(0, markerIndex).replace(/\/$/u, "");
   if (
+    !(bundlePrefix === "" && packageRootName === "onePix.app") &&
     bundlePrefix !== "onePix.app" &&
     !/(?:^|\/)(?:mac|mac-arm64)\/onePix\.app$/u.test(bundlePrefix)
   ) {
@@ -488,12 +495,17 @@ function macFrameworkLink(relativePath) {
   }
   const suffix = relativePath.slice(markerIndex + marker.length);
   const target = MAC_FRAMEWORK_LINKS.get(suffix);
-  return target === undefined ? undefined : { bundlePrefix, target };
+  return target === undefined ? undefined : {
+    bundlePrefix,
+    framework: suffix.slice(0, suffix.indexOf("/")),
+    target,
+  };
 }
 
 async function validateMacFrameworkLink(packageRoot, path) {
   const relativePath = relativePackagePath(packageRoot, path);
-  const expected = macFrameworkLink(relativePath);
+  const physicalPackageRoot = await realpath(packageRoot);
+  const expected = macFrameworkLink(relativePath, basename(physicalPackageRoot));
   if (expected === undefined) {
     throw new TypeError("PROVIDER_CORE package evidence inventory is invalid");
   }
@@ -510,8 +522,17 @@ async function validateMacFrameworkLink(packageRoot, path) {
     throw new TypeError("PROVIDER_CORE package evidence inventory is invalid");
   }
   const resolvedDestination = await realpath(destination);
-  const resolvedChild = relative(packageRoot, resolvedDestination);
+  const resolvedChild = relative(physicalPackageRoot, resolvedDestination);
+  const physicalDestination = resolve(
+    physicalPackageRoot,
+    expected.bundlePrefix,
+    "Contents/Frameworks",
+    expected.framework,
+    "Versions/A",
+    expected.target === "A" ? "" : basename(path),
+  );
   if (
+    resolvedDestination !== physicalDestination ||
     resolvedChild === "" ||
     resolvedChild === ".." ||
     resolvedChild.startsWith(`..${sep}`) ||
@@ -4852,7 +4873,9 @@ async function inspectFilesystem(root, packageRoot, failures, inspectText) {
         const bytes = isTextPath(label)
           ? await readRegularFileBounded(
             filePath,
-            MAXIMUM_EXTERNAL_TEXT_BYTES,
+            label === "LICENSES.chromium.html"
+              ? MAXIMUM_CHROMIUM_LICENSE_BYTES
+              : MAXIMUM_EXTERNAL_TEXT_BYTES,
           )
           : await readOrdinaryTextBounded(
             filePath,
@@ -5384,7 +5407,9 @@ async function smokeUnpackedApplication(packageRoot, context, runtimeTarget) {
   const output = [];
   let child;
   let smokeFailure;
+  let readinessElapsedMs;
   try {
+    const startupStarted = performance.now();
     child = spawn(
       executable,
       [
@@ -5414,6 +5439,7 @@ async function smokeUnpackedApplication(packageRoot, context, runtimeTarget) {
       waitForRendererHealth(child, output, expectedTemplates),
       spawnFailure,
     ]);
+    readinessElapsedMs = Math.max(0, Math.round(performance.now() - startupStarted));
     if (child.exitCode !== null || child.signalCode !== null) {
       throw new Error("Unpacked app exited before the smoke window completed");
     }
@@ -5456,7 +5482,7 @@ async function smokeUnpackedApplication(packageRoot, context, runtimeTarget) {
   if (smokeFailure !== undefined) {
     throw smokeFailure;
   }
-  console.log(`Native unpacked-app smoke passed for ${executable}.`);
+  console.log(`Native unpacked-app smoke passed for ${executable}; readiness_ms=${readinessElapsedMs} readiness_budget_ms=${SMOKE_TIMEOUT_MS}.`);
 }
 
 export function isolatedSmokeEnvironment(platform, profilePath, environment) {
@@ -6184,7 +6210,12 @@ export async function waitForRendererHealth(
   const wait = dependencies.delay ?? delay;
   const evaluate = dependencies.evaluateRendererProbe ?? evaluateRendererProbe;
   const validate = dependencies.validateRendererProbe ?? validateRendererProbe;
-  const deadline = currentTime() + SMOKE_TIMEOUT_MS;
+  const startupTimeoutMs = dependencies.startupTimeoutMs === undefined
+    ? SMOKE_TIMEOUT_MS : dependencies.startupTimeoutMs;
+  if (!Number.isSafeInteger(startupTimeoutMs) || startupTimeoutMs <= 0 || startupTimeoutMs > SMOKE_TIMEOUT_MS) {
+    throw new TypeError("Packaged startup readiness timeout is invalid");
+  }
+  const deadline = currentTime() + startupTimeoutMs;
   let lastProbeError = "DevTools endpoint has not appeared";
   let targetObservation;
   while (currentTime() < deadline) {
@@ -6217,10 +6248,9 @@ export async function waitForRendererHealth(
         validate(probe, expectedTemplates);
         return;
       }
-      lastProbeError =
-        target === undefined
-          ? "DevTools target list must contain exactly one page target and it must be the trusted Renderer"
-          : "Trusted Renderer target has not settled";
+      lastProbeError = (target === undefined
+        ? "DevTools target list must contain exactly one page target and it must be the trusted Renderer"
+        : "Trusted Renderer target has not settled") + `; ${rendererTargetDiagnostic(targets)}`;
     } catch (error) {
       lastProbeError = error instanceof Error ? error.message : String(error);
     }
@@ -6232,6 +6262,49 @@ export async function waitForRendererHealth(
   throw new Error(
     `Timed out waiting for unpacked renderer health (${lastProbeError}): ${output.join("")}`,
   );
+}
+
+function rendererTargetDiagnostic(targets) {
+  const pages = Array.isArray(targets)
+    ? targets.filter((candidate) => candidate?.type === "page")
+    : undefined;
+  const hasID = (target) => typeof target.id === "string" && target.id.length > 0;
+  const validDebuggerUrl = (target) => {
+    if (typeof target.webSocketDebuggerUrl !== "string") return false;
+    try {
+      return ["ws:", "wss:"].includes(new URL(target.webSocketDebuggerUrl).protocol);
+    } catch {
+      return false;
+    }
+  };
+  const classify = (target) => {
+    if (target.url === TRUSTED_APP_URL) return "trustedRenderer";
+    if (typeof target.url === "string" && target.url.startsWith(`${TRUSTED_APP_URL}#`)) return "onepixAppHash";
+    if (target.url === "about:blank") return "aboutBlank";
+    if (typeof target.url !== "string" || target.url.length > 2_048) return "unknown";
+    try {
+      const protocol = new URL(target.url).protocol;
+      if (protocol === "file:") return "otherFile";
+      if (["http:", "https:", "ws:", "wss:", "ftp:"].includes(protocol)) return "network";
+    } catch {
+      // Arbitrary URL text must never enter the diagnostic.
+    }
+    return "unknown";
+  };
+  let reason = "ready";
+  if (pages === undefined) reason = "not_array";
+  else if (pages.length !== 1) reason = "page_count";
+  else if (pages[0].url !== TRUSTED_APP_URL) reason = "untrusted_url";
+  else if (!hasID(pages[0])) reason = "missing_id";
+  else if (!validDebuggerUrl(pages[0])) reason = "invalid_debugger_url";
+  const summary = {
+    pageCount: pages?.length ?? null,
+    pages: (pages ?? []).slice(0, 8).map((target) => ({
+      classification: classify(target), hasID: hasID(target), validDebuggerUrl: validDebuggerUrl(target),
+    })),
+    truncated: (pages?.length ?? 0) > 8,
+  };
+  return `selection_reason=${reason} target_summary=${JSON.stringify(summary)}`;
 }
 
 export function selectSoleTrustedRendererTarget(targets) {
@@ -6286,22 +6359,72 @@ export function parseDevToolsPort(output) {
   return Number.isSafeInteger(port) && port >= 1 && port <= 65_535 ? port : undefined;
 }
 
-async function evaluateRendererProbe(webSocketDebuggerUrl) {
-  if (typeof globalThis.WebSocket !== "function") {
+function parseRendererProbeProgress(payload) {
+  if (typeof payload !== "string" || Buffer.byteLength(payload) > 1_024) return undefined;
+  try {
+    const value = JSON.parse(payload);
+    if (value === null || typeof value !== "object" || Array.isArray(value) ||
+        JSON.stringify(value) !== payload || Object.keys(value).sort().join("\n") !== [
+          "documentReadyState", "healthApiAvailable", "healthState", "schema_version", "stage", "templatesApiAvailable", "templatesState", "workbenchReady",
+        ].join("\n") || value.schema_version !== 1 ||
+        !["evaluation_started", "health_pending", "health_ready", "health_failed", "templates_pending", "templates_ready", "templates_failed", "complete"].includes(value.stage) ||
+        !["loading", "interactive", "complete", "unknown"].includes(value.documentReadyState) ||
+        !["not_started", "pending", "ready", "failed"].includes(value.healthState) ||
+        !["not_started", "pending", "ready", "failed"].includes(value.templatesState) ||
+        typeof value.healthApiAvailable !== "boolean" || typeof value.templatesApiAvailable !== "boolean" ||
+        typeof value.workbenchReady !== "boolean") return undefined;
+    return value;
+  } catch {
+    return undefined;
+  }
+}
+
+export async function evaluateRendererProbe(webSocketDebuggerUrl, dependencies = {}) {
+  const WebSocketImplementation = dependencies.WebSocket ?? globalThis.WebSocket;
+  const schedule = dependencies.setTimeout ?? setTimeout;
+  const cancel = dependencies.clearTimeout ?? clearTimeout;
+  if (typeof WebSocketImplementation !== "function") {
     throw new Error("This Node runtime does not provide WebSocket for the CDP smoke probe");
   }
+  const progressBinding = `__onepixPackageSmokeProgress${++rendererProbeSequence}`;
   const expression = `
     (async () => {
       const candidate = globalThis;
+      let healthState = "not_started";
+      let templatesState = "not_started";
+      const progress = (stage) => {
+        try {
+          const readyState = candidate.document.readyState;
+          candidate[${JSON.stringify(progressBinding)}]?.(JSON.stringify({
+            schema_version: 1,
+            stage,
+            documentReadyState: ["loading", "interactive", "complete"].includes(readyState) ? readyState : "unknown",
+            healthApiAvailable: typeof candidate.onePix?.health?.get === "function",
+            templatesApiAvailable: typeof candidate.onePix?.templates?.list === "function",
+            workbenchReady: candidate.document.querySelector('main[data-onepix-workbench="ready"]')?.textContent?.trim().length > 0,
+            healthState,
+            templatesState,
+          }));
+        } catch {}
+      };
+      progress("evaluation_started");
       let health;
       let templates = [];
       try {
+        healthState = "pending";
+        progress("health_pending");
         await candidate.onePix?.health?.get();
         health = { ok: true };
+        healthState = "ready";
+        progress("health_ready");
       } catch (error) {
         health = { ok: false, message: String(error) };
+        healthState = "failed";
+        progress("health_failed");
       }
       try {
+        templatesState = "pending";
+        progress("templates_pending");
         const listedTemplates = await candidate.onePix?.templates?.list();
         templates = Array.isArray(listedTemplates)
           ? listedTemplates
@@ -6312,9 +6435,14 @@ async function evaluateRendererProbe(webSocketDebuggerUrl) {
                 return leftKey < rightKey ? -1 : leftKey > rightKey ? 1 : 0;
               })
           : [];
+        templatesState = "ready";
+        progress("templates_ready");
       } catch {
         templates = [];
+        templatesState = "failed";
+        progress("templates_failed");
       }
+      progress("complete");
       return {
         apiKeys: Object.keys(candidate.onePix ?? {}).sort(),
         electron: typeof candidate.electron,
@@ -6331,16 +6459,24 @@ async function evaluateRendererProbe(webSocketDebuggerUrl) {
       };
     })()
   `;
-  const socket = new WebSocket(webSocketDebuggerUrl);
+  const socket = new WebSocketImplementation(webSocketDebuggerUrl);
 
   return new Promise((resolveProbe, rejectProbe) => {
     let settled = false;
+    let socketOpened = false;
+    let socketClosed = false;
+    let evaluationSent = false;
+    let bindingState = "not_requested";
+    let rendererProgress;
+    const diagnostic = () => `socketOpened=${socketOpened} socketClosed=${socketClosed} ` +
+      `evaluationSent=${evaluationSent} binding=${bindingState} renderer_stage=${rendererProgress?.stage ?? "unavailable"} ` +
+      `renderer_status=${JSON.stringify(rendererProgress ?? null)}`;
     const finish = (complete) => {
       if (settled) {
         return;
       }
       settled = true;
-      clearTimeout(timeout);
+      cancel(timeout);
       try {
         socket.close();
       } catch {
@@ -6348,13 +6484,24 @@ async function evaluateRendererProbe(webSocketDebuggerUrl) {
       }
       complete();
     };
-    const timeout = setTimeout(
-      () => finish(() => rejectProbe(new Error("CDP Renderer probe timed out"))),
+    const timeout = schedule(
+      () => {
+        const error = new Error(`CDP Renderer probe timed out: ${diagnostic()}`);
+        finish(() => rejectProbe(error));
+      },
       CDP_TIMEOUT_MS,
     );
     socket.addEventListener(
       "open",
       () => {
+        socketOpened = true;
+        bindingState = "pending";
+        try {
+          socket.send(JSON.stringify({ id: 2, method: "Runtime.addBinding", params: { name: progressBinding } }));
+        } catch {
+          bindingState = "failed";
+        }
+        evaluationSent = true;
         socket.send(
           JSON.stringify({
             id: 1,
@@ -6371,14 +6518,23 @@ async function evaluateRendererProbe(webSocketDebuggerUrl) {
           throw new Error("CDP Renderer probe returned non-text data");
         }
         const message = JSON.parse(event.data);
+        if (message?.method === "Runtime.bindingCalled" && message.params?.name === progressBinding) {
+          rendererProgress = parseRendererProbeProgress(message.params.payload) ?? rendererProgress;
+          return;
+        }
+        if (message?.id === 2) {
+          bindingState = message.error === undefined ? "ready" : "failed";
+          return;
+        }
         if (message?.id !== 1) {
           return;
         }
         if (message.error !== undefined) {
-          throw new Error(`CDP Renderer probe failed: ${JSON.stringify(message.error)}`);
+          const code = Number.isSafeInteger(message.error?.code) ? message.error.code : "unavailable";
+          throw new Error(`CDP Renderer probe failed: code=${code}; ${diagnostic()}`);
         }
         if (message.result?.exceptionDetails !== undefined) {
-          throw new Error("CDP Renderer probe evaluation threw");
+          throw new Error(`CDP Renderer probe evaluation threw: ${diagnostic()}`);
         }
         finish(() => resolveProbe(message.result?.result?.value));
       } catch (error) {
@@ -6387,9 +6543,13 @@ async function evaluateRendererProbe(webSocketDebuggerUrl) {
     });
     socket.addEventListener(
       "error",
-      () => finish(() => rejectProbe(new Error("CDP Renderer probe connection failed"))),
+      () => {
+        const error = new Error(`CDP Renderer probe connection failed: ${diagnostic()}`);
+        finish(() => rejectProbe(error));
+      },
       { once: true },
     );
+    socket.addEventListener("close", () => { socketClosed = true; }, { once: true });
   });
 }
 

@@ -24,6 +24,8 @@ import { TaskSettingsStatus } from "./TaskSettingsStatus.js";
 import { newTaskSessionId, newTaskSessionOperationId } from "./task-session-identities.js";
 import type { WorkspaceScopedOnePixApi } from "./task-creation-api.js";
 import type { TaskFileReferenceTarget } from "./task-file-reference.js";
+import type {WorkspacePathPermissionV1} from "@onepix/agent-contracts";
+import {applyInitialWorkspacePermissions} from "../workspace/initial-workspace-permissions.js";
 
 interface NewTaskWorkspaceProps {
   readonly api: OnePixApi;
@@ -46,6 +48,7 @@ interface NewTaskWorkspaceProps {
   readonly templateEntry?: TemplateEntryRequest;
   readonly utilityReady: boolean;
   readonly workflowCatalogRevision: number;
+  readonly workspacePermissions?: readonly WorkspacePathPermissionV1[] | undefined;
 }
 
 export function NewTaskWorkspace({
@@ -67,12 +70,14 @@ export function NewTaskWorkspace({
   templateEntry,
   utilityReady,
   workflowCatalogRevision,
+  workspacePermissions,
 }: NewTaskWorkspaceProps): React.JSX.Element {
   const { t } = useI18n();
   const taskConfiguration=useTaskConfiguration();
   const configurationRef=useRef(taskConfiguration);
   useLayoutEffect(()=>{configurationRef.current=taskConfiguration;},[taskConfiguration]);
   const [existingAgentActive, setExistingAgentActive] = useState(false);
+  const [durableFileTarget,setDurableFileTarget]=useState<TaskFileReferenceTarget>();
   const agentSessionRecoveryScope = useMemo(
     () => createAgentSessionRecoveryScope(),
     [selection.draftRevision],
@@ -88,6 +93,8 @@ export function NewTaskWorkspace({
     ...(selection.project_id === undefined ? {} : { project_id: selection.project_id }),
   }), [selection.display_title, selection.output_policy, selection.project_id]);
   const workspaceRef = useRef(workspace);
+  const workspacePermissionsRef = useRef(workspacePermissions);
+  useLayoutEffect(()=>{workspacePermissionsRef.current=workspacePermissions;},[workspacePermissions]);
   const manualDraftRef = useRef<ManualTaskCreationDraftV1 | undefined>(
     existingManualSession?.manual_draft,
   );
@@ -104,6 +111,7 @@ export function NewTaskWorkspace({
       () => workspaceRef.current,
       durableTasksEnabled ? {
         draft: () => manualDraftRef.current,
+        workspacePermissions:()=>workspacePermissionsRef.current,
         creationAuthorization:()=>{
           const settings=configurationRef.current;
           if(!settings.ready||!settings.configuration)throw Error("Task settings unavailable");
@@ -241,6 +249,7 @@ export function NewTaskWorkspace({
         contextControls={contextControls}
         defaultCreationSurface="agent"
         durableAgentActive={existingAgentActive}
+        durableAgentFileReferenceTarget={durableFileTarget}
         {...(initialCreationSurface === undefined ? {} : {initialCreationSurface})}
         {...(existingManualSession?.manual_draft === undefined
           ? {}
@@ -250,6 +259,7 @@ export function NewTaskWorkspace({
             api={api}
             taskSessionId={existingManualSession.task_session_id}
             onActiveChange={setExistingAgentActive}
+            onFileReferenceTargetChange={setDurableFileTarget}
             onOpened={onTaskSessionCreated}
             utilityReady={creationReady}
           /> : <NewAgentTaskComposer
@@ -259,6 +269,9 @@ export function NewTaskWorkspace({
             onCreated={onTaskSessionCreated}
             utilityReady={creationReady}
             workspace={workspace}
+            workspacePermissions={workspacePermissions}
+            onActiveChange={setExistingAgentActive}
+            onFileReferenceTargetChange={setDurableFileTarget}
           />
         ) })}
         onActiveChange={(active) => {
@@ -281,12 +294,13 @@ export function NewTaskWorkspace({
   );
 }
 
-function ExistingManualTaskComposer({api, taskSessionId, onActiveChange, onOpened, utilityReady}: {
+function ExistingManualTaskComposer({api, taskSessionId, onActiveChange, onOpened, utilityReady,onFileReferenceTargetChange}: {
   readonly api: OnePixApi;
   readonly taskSessionId: TaskSessionId;
   readonly onActiveChange: (active: boolean) => void;
   readonly onOpened: (taskSessionId: TaskSessionId) => void;
   readonly utilityReady: boolean;
+  readonly onFileReferenceTargetChange?:((target:TaskFileReferenceTarget|undefined)=>void)|undefined;
 }) {
   const {t} = useI18n();
   const state = useTaskSession(api.taskSession, taskSessionId, utilityReady, api.task);
@@ -303,7 +317,7 @@ function ExistingManualTaskComposer({api, taskSessionId, onActiveChange, onOpene
   if (!state.detail) return error ?? <p role="status">{t("taskSession.loading")}</p>;
   return <>
     {error}
-    <AgentTaskConversation onOpenTaskSession={onOpened} api={api} detail={state.detail} utilityReady={utilityReady} run={run}
+    <AgentTaskConversation onFileReferenceTargetChange={onFileReferenceTargetChange} onOpenTaskSession={onOpened} api={api} detail={state.detail} utilityReady={utilityReady} run={run}
       {...(state.operation === undefined ? {} : {operation: state.operation})}
       {...(state.streamingReply === undefined ? {} : {streamingReply: state.streamingReply})}/>
   </>;
@@ -317,6 +331,7 @@ export function scopedOnePixApi(
     readonly creationAuthorization?:()=>CreationAuthorizationV1;
     readonly existing?: TaskSessionDetailViewV1;
     readonly persisted: (taskSessionId: TaskSessionId) => void;
+    readonly workspacePermissions?: ()=>readonly WorkspacePathPermissionV1[]|undefined;
   },
 ): WorkspaceScopedOnePixApi {
   const currentWorkspace = typeof workspace === "function"
@@ -327,11 +342,13 @@ export function scopedOnePixApi(
     })();
   let manualSession: Awaited<ReturnType<OnePixApi["taskSession"]["createManual"]>> | undefined =
     manual?.existing;
+  let pendingWorkspacePermissions: readonly WorkspacePathPermissionV1[]|undefined;
   const ensureManualSession = async (creationAuthorization=manual?.creationAuthorization?.()) => {
     const draft = manual?.draft();
     if (manual === undefined || draft === undefined) return undefined;
     if (manualSession === undefined) {
       const selection = currentWorkspace();
+      pendingWorkspacePermissions=structuredClone(manual.workspacePermissions?.());
       manualSession = await api.taskSession.createManual({
         display_title: selection.display_title,
         ...(creationAuthorization?{creation_authorization:creationAuthorization}:{}),
@@ -342,9 +359,13 @@ export function scopedOnePixApi(
         schema_version: 1,
         task_session_id: newTaskSessionId(),
       });
+      await applyInitialWorkspacePermissions(api.project,manualSession.task_session_id,pendingWorkspacePermissions);
+      pendingWorkspacePermissions=undefined;
       manual.persisted(manualSession.task_session_id);
       return manualSession;
     }
+    await applyInitialWorkspacePermissions(api.project,manualSession.task_session_id,pendingWorkspacePermissions);
+    if(pendingWorkspacePermissions){pendingWorkspacePermissions=undefined;manual.persisted(manualSession.task_session_id);}
     if (JSON.stringify(manualSession.manual_draft) !== JSON.stringify(draft)) {
       const current = await api.taskSession.get({
         schema_version: 1,

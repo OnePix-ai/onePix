@@ -4,6 +4,8 @@ import type {
 } from "@onepix/model-ports";
 import {
   canonicalProviderJson,
+  createArkAgentPlanBindings,
+  createArkAgentPlanRegistration,
   createDashScopeBindings,
   createDashScopeRegistration,
   createKlingBindings,
@@ -112,6 +114,25 @@ function createRegistration(
 ): ProviderAdapterRegistration {
   const snapshot = verifyProviderConfigSnapshot(input.snapshot);
   const profile = profileFromSnapshot(input.profile, snapshot);
+  if (providerIdentity(profile) === "volcengine-agent-plan@1.0.0") {
+    const bindings = createArkAgentPlanBindings(profile);
+    const common = { clock: dependencies.clock, concurrency: input.concurrency, http: input.http, snapshot_id: snapshot.snapshot_id };
+    if (!profile.enabled) return createArkAgentPlanRegistration(profile, bindings, common);
+    const policyId = outputPolicyFor(bindings);
+    validateOutputPolicy(profile, policyId);
+    const materializer = lazyMaterializer(() => dependencies.createMaterializer(profile, policyId));
+    const recovery = recoveryFor(input.recovery, profile, snapshot, bindings);
+    return createArkAgentPlanRegistration(profile, bindings, {
+      ...common,
+      image: { materializer, media: dependencies.media, resources: dependencies.resources },
+      video: {
+        materializer, media: dependencies.media, resources: dependencies.resources,
+        ...(input.recovery_cancel_mode === undefined ? {} : { recovery_cancel_mode: input.recovery_cancel_mode }),
+        observe_failure: value => dependencies.observations.observeFailure(value), poll_interval_ms: dependencies.poll_interval_ms,
+        ...(recovery === undefined ? {} : { recovery }), sleeper: dependencies.sleeper, snapshot, store: dependencies.bindings,
+      },
+    });
+  }
   if (providerIdentity(profile) === "aliyun-token-plan@1.0.0") {
     if (!profile.enabled) {
       return createTokenPlanRegistration({
@@ -344,6 +365,8 @@ function bindingsFor(
       return createDashScopeBindings(profile);
     case "volcengine-ark@1.0.0":
       return createVolcengineArkBindings(profile);
+    case "volcengine-agent-plan@1.0.0":
+      return createArkAgentPlanBindings(profile);
     case "kling@1.0.0":
       return createKlingBindings(profile);
     case "aliyun-token-plan@1.0.0":

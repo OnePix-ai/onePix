@@ -1,24 +1,26 @@
 import { z } from "zod";
 import { creationSourceAdoptionOriginSchema } from "./source-adoption.js";
+import {creationFileReferenceOriginSchema} from "./file-reference.js";
 import { artifactRecordSchema, artifactRefSchema, videoCreationDocumentSchema, creationArtifactRevisionRefSchema, historyJsonValueSchema, outputSpecSchema, pipelineCheckpointSchema, relativeArtifactPathSchema, resourceRevisionRefSchema, resourceScopeSchema, sha256Schema, taskIdSchema, taskSessionIdSchema, type CreationArtifactRevisionRef, type VideoCreationDocumentV2 } from "@onepix/domain";
 
 const id = z.string().min(1).max(128).regex(/^[a-zA-Z0-9_-]+$/u);
 const revision = z.number().int().safe().nonnegative();
 export const compositionStylePinSchema = z.object({ target_shot_id: id.optional(), ref: resourceRevisionRefSchema.refine(ref => ref.kind === "style"), selection: z.discriminatedUnion("kind", [z.object({ kind: z.literal("authored") }).strict(), z.object({ kind: z.literal("default"), purpose: z.string().regex(/^[a-z][a-z0-9._-]{0,127}$/u) }).strict()]) }).strict();
 export const compositionVariantSchema = z.object({ id, revision, purpose: z.enum(["preview", "export"]), kind: z.literal("authored"), policy_version: z.literal("composition-v1"), title_policy: z.literal("first_visual_shot") }).strict();
+export const compositionAssetAdoptionOriginSchema=z.object({id:z.string().min(1).max(128),entry_id:z.string().min(1).max(128),receipt_digest:sha256Schema}).strict();
 const researchImport = z.object({ id: z.string().regex(/^import_[a-f0-9]{26}$/u), task_id: taskIdSchema, receipt_digest: sha256Schema }).strict();
 export const compositionRequestSchema = z.object({
   schema_version: z.literal(1), id, parent_operation_id: id, expected_parent_digest: sha256Schema, task_session_id: taskSessionIdSchema,
   work: z.discriminatedUnion("kind", [z.object({ kind: z.literal("existing"), revision }).strict(), z.object({ kind: z.literal("generated_candidate"), document: videoCreationDocumentSchema, checkpoint_digest: sha256Schema }).strict()]),
   variant: compositionVariantSchema, styles: z.array(compositionStylePinSchema).max(65),
-  origins: z.array(z.union([z.object({ artifact: creationArtifactRevisionRefSchema, producer_operation_id: id, checkpoint_digest: sha256Schema }).strict(), z.object({ artifact: creationArtifactRevisionRefSchema, research_import: researchImport }).strict(), z.object({ artifact: creationArtifactRevisionRefSchema, workspace_adoption: creationSourceAdoptionOriginSchema }).strict()])).max(48),
+  origins: z.array(z.union([z.object({ artifact: creationArtifactRevisionRefSchema, producer_operation_id: id, checkpoint_digest: sha256Schema }).strict(), z.object({ artifact: creationArtifactRevisionRefSchema, research_import: researchImport }).strict(), z.object({ artifact: creationArtifactRevisionRefSchema, workspace_adoption: creationSourceAdoptionOriginSchema }).strict(), z.object({artifact:creationArtifactRevisionRefSchema,file_reference:creationFileReferenceOriginSchema}).strict(), z.object({artifact:creationArtifactRevisionRefSchema,asset_adoption:compositionAssetAdoptionOriginSchema}).strict()])).max(48),
 }).strict();
 const intended = z.object({ schema_version: z.literal(1), id: artifactRefSchema.shape.id, task_id: taskIdSchema, kind: z.enum(["image", "video", "audio"]), path: relativeArtifactPathSchema }).strict();
 export const compositionSourcePinSchema = z.object({
   original: creationArtifactRevisionRefSchema.extend({ digest: sha256Schema }).strict(), source: artifactRefSchema, record: artifactRecordSchema,
-  producer_operation_id: id.optional(), research_import: researchImport.optional(), workspace_adoption: creationSourceAdoptionOriginSchema.optional(), intended: intended.extend({ digest: sha256Schema }).strict(),
+  producer_operation_id: id.optional(), research_import: researchImport.optional(), workspace_adoption: creationSourceAdoptionOriginSchema.optional(), file_reference:creationFileReferenceOriginSchema.optional(),asset_adoption:compositionAssetAdoptionOriginSchema.optional(), intended: intended.extend({ digest: sha256Schema }).strict(),
 }).strict().superRefine((pin, ctx) => {
-  if ([pin.producer_operation_id, pin.research_import, pin.workspace_adoption].filter(Boolean).length !== 1) ctx.addIssue({ code: "custom", message: "composition_source_authority_required" });
+  if ([pin.producer_operation_id, pin.research_import, pin.workspace_adoption,pin.file_reference, pin.asset_adoption].filter(Boolean).length !== 1) ctx.addIssue({ code: "custom", message: "composition_source_authority_required" });
   if (pin.source.digest !== pin.original.digest || pin.record.sha256 !== pin.source.digest || pin.record.task_id !== pin.source.task_id || pin.record.kind !== pin.source.kind || pin.intended.digest !== pin.source.digest || pin.intended.kind !== pin.source.kind) ctx.addIssue({ code: "custom", message: "composition_source_identity_mismatch" });
 });
 export const compositionAdmissionSchema = z.object({

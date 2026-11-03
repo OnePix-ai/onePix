@@ -34,6 +34,69 @@ function partial(value: TaskSessionDetailViewV1) {
  return { ...value, conversation: value.conversation.slice(0, 50), conversation_next_cursor: 49 };
 }
 
+it("shows the first page while retaining mutation authority until all pages are complete", async () => {
+ const tail = deferred<TaskSessionDetailViewV1>();
+ const first = partial(detail());
+ const get = vi.fn<TaskSessionApi["get"]>().mockResolvedValueOnce(first).mockImplementationOnce(() => tail.promise);
+ const api = { get, subscribe: () => () => undefined } as unknown as TaskSessionApi;
+ const mutation = vi.fn(async () => detail(2));
+ const { result } = renderHook(() => useTaskSession(api, ID, true));
+ try {
+  await waitFor(() => expect(result.current.loadingDetail?.conversation).toHaveLength(50));
+  expect(result.current.detail).toBeUndefined();
+  expect(result.current.operation).toBe("loading");
+  await act(async () => { await result.current.run("sending", mutation); });
+  expect(mutation).not.toHaveBeenCalled();
+  expect(get).toHaveBeenCalledTimes(2);
+ } finally {
+  await act(async () => tail.resolve({ ...detail(), conversation: detail().conversation.slice(50) }));
+ }
+ await waitFor(() => expect(result.current.operation).toBeUndefined());
+ expect(result.current.detail?.conversation).toHaveLength(101);
+ expect(result.current.loadingDetail).toBeUndefined();
+ expect(first.conversation).toHaveLength(50);
+});
+
+it("keeps the displayed creation page immutable while accumulating its remaining previews", async () => {
+ const tail=deferred<TaskSessionDetailViewV1>(),first=detail();
+ const cursor={schema_version:2 as const,task_session_id:ID,aggregate_revision:1,document_revision:1,next_index:0};
+ first.creation!.artifact_previews={items:[],offset:0,total_count:1,next_cursor:cursor};
+ const preview={artifact:{id:"caption-1",revision:1},preview:artifactRefSchema.parse({schema_version:1,id:`art_${"c".repeat(26)}`,task_id:`task_${"d".repeat(26)}`,digest:"a".repeat(64),kind:"image"})};
+ const last=detail();last.creation!.artifact_previews={items:[preview],offset:0,total_count:1};
+ const api={get:vi.fn<TaskSessionApi["get"]>().mockResolvedValueOnce(first).mockImplementationOnce(()=>tail.promise),subscribe:()=>()=>undefined} as unknown as TaskSessionApi;
+ const {result}=renderHook(()=>useTaskSession(api,ID,true));
+ let displayed:TaskSessionDetailViewV1|undefined;
+ try {
+  await waitFor(()=>expect(result.current.loadingDetail?.creation).toBeDefined());
+  displayed=result.current.loadingDetail;
+  expect(displayed?.creation?.artifact_previews.items).toEqual([]);
+ } finally {
+  await act(async()=>tail.resolve(last));
+ }
+ await waitFor(()=>expect(result.current.operation).toBeUndefined());
+ expect(result.current.detail?.creation?.artifact_previews.items).toEqual([preview]);
+ expect(displayed?.creation?.artifact_previews).toEqual({items:[],offset:0,total_count:1,next_cursor:cursor});
+ expect(first.creation?.artifact_previews).toEqual({items:[],offset:0,total_count:1,next_cursor:cursor});
+});
+
+it("discards the first-page display when another task replaces a pending pagination read", async () => {
+ const tail = deferred<TaskSessionDetailViewV1>(), nextId = `task_session_${"b".repeat(26)}`;
+ const get = vi.fn<TaskSessionApi["get"]>().mockResolvedValueOnce(partial(detail())).mockImplementationOnce(() => tail.promise).mockResolvedValue({ ...detail(2), task_session_id: nextId });
+ const api = { get, subscribe: () => () => undefined } as unknown as TaskSessionApi;
+ const { result, rerender } = renderHook(({ id }) => useTaskSession(api, id, true), { initialProps: { id: ID } });
+ try {
+  await waitFor(() => expect(result.current.loadingDetail?.task_session_id).toBe(ID));
+  rerender({ id: nextId });
+  await waitFor(() => expect(result.current.detail?.task_session_id).toBe(nextId));
+  expect(result.current.loadingDetail).toBeUndefined();
+ } finally {
+  await act(async () => tail.resolve(partial(detail())));
+ }
+ expect(result.current.detail?.task_session_id).toBe(nextId);
+ expect(result.current.loadingDetail).toBeUndefined();
+ expect(get).toHaveBeenCalledTimes(3);
+});
+
 it("keeps a successful paged mutation busy until its complete authoritative revision is accepted", async () => {
  const tail = deferred<TaskSessionDetailViewV1>(), latest = detail(2);
  const get = vi.fn<TaskSessionApi["get"]>().mockResolvedValueOnce(detail()).mockResolvedValueOnce(partial(latest)).mockImplementationOnce(() => tail.promise);

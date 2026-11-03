@@ -6,7 +6,9 @@ import {afterEach,expect,it,vi} from "vitest";
 import {canonicalCreationValue,CreationSessionService} from "@onepix/application";
 import {creationInitializationSchema,creationIntentGrantSchema,creationJournalEventSchema,defaultCreationLocalToolPolicy,reduceCreationJournal,type CreationJournalEventV2,type CreationJournalHeadV2} from "@onepix/agent-contracts";
 import {taskSessionSchema} from "@onepix/domain";
-import {FileCreationAdmissionStore,FileCreationInitializationStore,FileCreationIntentStore,FileCreationJournalStore,FileCreationModelPinStore,FileCreationSessionStore,FileCreationSourceAdoptionStore,FileSkillEvaluationTrialStore,FileTaskSessionStore,FileWorkspaceOperationStore,FileWorkspaceOwnerStore,FsTaskStore,FsTaskWorkspaceStore} from "@onepix/persistence";
+import {FileAssetPublicationStore,FileCreationAdmissionStore,FileCreationInitializationStore,FileCreationIntentStore,FileCreationJournalStore,FileCreationModelPinStore,FileCreationSessionStore,FileCreationSourceAdoptionStore,FileSkillEvaluationTrialStore,FileTaskSessionStore,FileWorkspaceOperationStore,FileWorkspaceOwnerStore,FsTaskStore,FsTaskWorkspaceStore} from "@onepix/persistence";
+import {ProjectFileServiceError} from "../../src/main/project-file-service.js";
+import {assetAdoptionFixture} from "../../../../packages/application/test/asset-adoption-fixture.js";
 import {WorkspaceAuthority,workspaceActionExpiresAt} from "../../src/main/workspace-authority.js";
 import {creationModelIdentitySchema} from "../../src/utility/agent/runtime-factory.js";
 import {creationModelFixture} from "../utility/creation-model-fixture.js";
@@ -17,7 +19,7 @@ const hash=(value:unknown)=>createHash("sha256").update(canonicalCreationValue(v
 const id=`task_session_${"c".repeat(26)}`,taskId=`task_${"c".repeat(26)}`,initialTime="2026-10-07T00:00:00.000Z";
 const copy=JSON.parse(readFileSync(new URL("../../../../tests/fixtures/creator-copy-trial.json",import.meta.url),"utf8"));
 afterEach(()=>vi.restoreAllMocks());
-async function fixture(phase:"working"|"awaiting_review"|"completed"="working",intent=false,withTrial=false,legacy=false) {
+async function fixture(phase:"working"|"awaiting_review"|"completed"="working",intent=false,withTrial=false,legacy=false,assetProject?:string) {
  await mkdir(nativeEvidenceRoot(),{recursive:true});const root=await mkdtemp(join(nativeEvidenceRoot(),"workspace-current-authority-"));
  const clock={now:()=>new Date(initialTime)};let state:import("@onepix/application").CreationStateV2|undefined;
  const sessions=new CreationSessionService({store:{get:async()=>state,getDocument:async()=>state?.document,save:async value=>{state=value;return true;}},clock});
@@ -25,7 +27,8 @@ async function fixture(phase:"working"|"awaiting_review"|"completed"="working",i
  if(phase==="awaiting_review")await sessions.submitReview({task_session_id:id,operation_id:"review",expected_revision:0,stage:"brief",document_revision:0,artifacts:[],summary:"Review"});else{state!.session.phase=phase;if(phase==="completed")state!.session.current_stage="final";}
  const metadata=taskSessionSchema.parse({schema_version:1,task_session_id:id,kind:"agent",phase:"conversing",revision:0,created_at:initialTime,updated_at:initialTime,display_title:"Authority control",output_policy:"global",agent_session_ids:[],run_task_ids:[]});
  const {active_time:_active,max_model_calls:_models,...legacyPolicy}=defaultCreationLocalToolPolicy.schema_version===2?defaultCreationLocalToolPolicy:{...defaultCreationLocalToolPolicy,active_time:undefined,max_model_calls:undefined};
- const local_tool_policy=legacy?{...legacyPolicy,schema_version:1 as const,max_tool_calls:64}:defaultCreationLocalToolPolicy;
+ const basePolicy=legacy?{...legacyPolicy,schema_version:1 as const,max_tool_calls:64}:defaultCreationLocalToolPolicy;
+ const local_tool_policy=assetProject?{...basePolicy,asset_access:{...basePolicy.asset_access,read_projects:[assetProject]}}:basePolicy;
  const initialInput={operation_id:"initial_owner",task_session_id:id,kind:"agent",scope:"global",display_title:metadata.display_title,output_policy:"global",document:state!.document,execution_policy:state!.session.execution_policy,resource_catalog_revision:0,resources:[],models:[],budget:{max_calls:32,max_cost_microunits:0},local_tool_policy};
  const original=creationInitializationSchema.parse({...initialInput,schema_version:2,identity_digest:hash(initialInput),created_at:initialTime});
  const owner={...copy.owner,session_id:id,task_id:taskId,original_sha256:original.identity_digest,source_operation_id:original.operation_id};
@@ -69,10 +72,40 @@ async function fixture(phase:"working"|"awaiting_review"|"completed"="working",i
   append({type:"continuation.yield",continuation_id:"current",reason:"review"});const message=append({type:"user.message",text:"Read the retained note without changing this work"});conversation_id="feedback";
   append({type:"conversation.start",continuation_id:"current",conversation_id,binding:{message_event_id:message.event_id,message_sequence:message.sequence,message_digest:hash(message),state_revision:state!.revision,work_digest:hash(state!.document),scope_digest:hash({scope:"global",project_id:null}),review_digest:hash(state!.session.pending_review??null),policy_digest:hash(state!.session.execution_policy),model_digest:hash(lease.identity),phase}});
  }
- const files={workspaceRoot:vi.fn(async()=>rootDescriptor),sourceStatus:vi.fn(async()=>({status:"present",sha256:"d".repeat(64),byte_count:4,identity:{kind:"native-file-id",identity:owner.root_identity}}))};
+ const files={workspaceRoot:vi.fn(async(_scope:import("@onepix/contracts").WorkspaceFileScopeV1)=>rootDescriptor),sourceStatus:vi.fn(async()=>({status:"present",sha256:"d".repeat(64),byte_count:4,identity:{kind:"native-file-id",identity:owner.root_identity}}))};
  const authority=()=>new WorkspaceAuthority({root,tasksRoot:join(root,"tasks"),files:files as never,now:()=>now});
  return{root,original,execution,owner,metadata,state:state!,events,append,commandAction,authority,files,trial,conversation_id,head:()=>head!,setNow:(value:number)=>{now=value;},now:()=>now};
 }
+it("keeps an authorized unavailable asset root distinct from revoked access and storage failure",async()=>{
+ const project_id=`project_${"p".repeat(26)}`,f=await fixture("working",false,false,false,project_id);
+ const sample=assetAdoptionFixture().publication,scope={kind:"project" as const,project_id};
+ const version={...sample.version,scope},binding={...sample.root_binding,scope};
+ vi.spyOn(FileAssetPublicationStore.prototype,"findPublication").mockResolvedValue({...sample,version,root_binding:binding});
+ vi.spyOn(FileAssetPublicationStore.prototype,"loadLocation").mockResolvedValue({schema_version:1,version,revision:0,binding});
+ f.files.workspaceRoot.mockImplementation(async value=>{if(value.kind==="project")throw new ProjectFileServiceError("PROJECT_FILE_UNAVAILABLE");return {root_identity:f.owner.root_identity,revision:f.owner.root_revision};});
+ const read=()=>f.authority().assetDirectoryAdmission({session_id:id,read_version:version},new AbortController().signal);
+ expect(await read()).toMatchObject({source_root_unavailable:true,source_scopes:[{kind:"global"},scope]});
+ f.files.workspaceRoot.mockImplementation(async value=>{if(value.kind==="project")throw Error("original storage failure");return {root_identity:f.owner.root_identity,revision:f.owner.root_revision};});
+ await expect(read()).rejects.toThrow("original storage failure");
+ f.owner.source_read_revoked=true;
+ await expect(read()).rejects.toThrow("asset_source_scope_denied");
+});
+it.each(["identity","revision","unavailable"] as const)("keeps asset metadata available after the original root becomes %s without renewing file authority",async change=>{
+ const f=await fixture(),sample=assetAdoptionFixture().publication;
+ vi.spyOn(FileAssetPublicationStore.prototype,"findPublication").mockResolvedValue(sample);
+ vi.spyOn(FileAssetPublicationStore.prototype,"loadLocation").mockResolvedValue({schema_version:1,version:sample.version,revision:0,binding:sample.root_binding});
+ vi.spyOn(FileAssetPublicationStore.prototype,"load").mockResolvedValue({intent:{manifest:{entries:[]}}} as never);
+ f.files.workspaceRoot.mockImplementation(async()=>{
+  if(change==="unavailable")throw new ProjectFileServiceError("PROJECT_FILE_UNAVAILABLE");
+  return{root_identity:change==="identity"?"f".repeat(64):f.owner.root_identity,revision:f.owner.root_revision+(change==="revision"?1:0)};
+ });
+ const authority=f.authority(),signal=new AbortController().signal;
+ expect(await authority.assetDirectoryAdmission({session_id:id},signal)).toMatchObject({source_scopes:[{kind:"global"}]});
+ expect(await authority.assetDirectoryAdmission({session_id:id,read_version:sample.version},signal)).toMatchObject({source_root_unavailable:true,source_scopes:[{kind:"global"}]});
+ await expect(authority.assetAdmission({session_id:id,action_id:"unissued",command:{schema_version:1,operation:"query",query:{schema_version:1,limit:1,cursor:null,required_views:[]}}},signal)).rejects.toThrow();
+ f.owner.original_sha256="f".repeat(64);
+ await expect(authority.assetDirectoryAdmission({session_id:id},signal)).rejects.toThrow("workspace_owner_mismatch");
+});
 // Independent current contracts and actual intent/model-pin stores; source facts are read-only
 // ports. These tests perform no workspace mutation, imported-media copy or provider dispatch.
 async function sourceFixture(operation:"adopt"|"refresh",legacy=false,beforeRefresh?:(f:Awaited<ReturnType<typeof fixture>>)=>Promise<void>){

@@ -272,6 +272,24 @@ async function switchToManualParameters(): Promise<HTMLButtonElement> {
 afterEach(() => cleanup());
 
 describe("NewTaskWorkspace", () => {
+  it("publishes the visible durable composer receiver and displays the captured file there",async()=>{
+    const harness=apiHarness();
+    Object.assign(harness.api,{project:{captureFileForCreation:vi.fn()}});
+    let target:TaskFileReferenceTarget|undefined;
+    renderWorkspace({display_title:"新任务",output_policy:"global",locked:false,reconfirmOutput:false},{api:harness.api,onTaskSessionCreated:vi.fn(),onFileReferenceTargetChange:next=>{target=next;}});
+    await waitFor(()=>expect(target?.kind).toBe("creation"));
+    if(target?.kind!=="creation")throw Error("Missing visible receiver");
+    const receiver=target;
+    await act(async()=>receiver.receive({schema_version:1,id:`agent_file_${"a".repeat(32)}`,digest:"a".repeat(64),display_name:"剧本.md",kind:"text",scope:{kind:"global"}}));
+    expect(screen.getByRole("group",{name:"引用文件"}).textContent).toContain("剧本.md");
+  });
+  it("does not offer the legacy Agent reference receiver when the durable conversation owns the composer", async () => {
+    const onFileReferenceTargetChange=vi.fn();
+    renderWorkspace({display_title:"新任务",output_policy:"global",locked:false,reconfirmOutput:false},{onTaskSessionCreated:vi.fn(),onFileReferenceTargetChange});
+    await screen.findByRole("textbox",{name:"描述你想创作的内容"});
+    await waitFor(()=>expect(onFileReferenceTargetChange).toHaveBeenCalled());
+    expect(onFileReferenceTargetChange.mock.calls.at(-1)?.[0]).toBeUndefined();
+  });
   it("reopens a persisted manual task in the full form with its current draft", async () => {
     const preset: TaskCreationPresetV1 = {
       configuration: {
@@ -1018,6 +1036,10 @@ describe("scopedOnePixApi", () => {
     Object.assign(harness.api, {
       taskSession: { createManual, update },
     });
+    const rules=[{schema_version:1 as const,path:"",write:true}];
+    let grant={schema_version:1 as const,root_id:"root_global",task_id:"task_manual_root",output_prefix:"onepix-output/task_manual_root",writable_prefixes:[] as string[],revoked:false,revision:0,path_permissions:[] as import("@onepix/agent-contracts").WorkspacePathPermissionV1[]};
+    const updateWorkspaceGrant=vi.fn(async (_id,revision,_prefixes,_revoked,_source,path_permissions)=>grant={...grant,revision:revision+1,path_permissions});
+    Object.assign(harness.api,{project:{getWorkspaceGrant:async()=>grant,updateWorkspaceGrant}});
     const persisted = vi.fn();
     const scoped = scopedOnePixApi(harness.api, {
       display_title: "手动兔子短片",
@@ -1026,11 +1048,14 @@ describe("scopedOnePixApi", () => {
       draft: () => ({ kind: "motion", prompt: "兔子跳舞" }),
       creationAuthorization:()=>({schema_version:1,execution_policy:{mode:"direct"},capabilities:["image-to-video"],budget:{max_calls:17,cost_policy:{kind:"bounded",max_cost_microunits:1250000}}}),
       persisted,
+      workspacePermissions:()=>rules,
     });
 
     await scoped.task.start("task_workspace_direct", { pipeline_id: "image-to-video" } as never);
 
     expect(createManual).toHaveBeenCalledTimes(1);
+    expect(updateWorkspaceGrant).toHaveBeenCalledWith(createManual.mock.calls[0]![0].task_session_id,0,[],false,undefined,rules);
+    expect(updateWorkspaceGrant.mock.invocationCallOrder[0]).toBeLessThan(harness.taskStart.mock.invocationCallOrder[0]!);
     expect(createManual.mock.calls[0]![0].creation_authorization).toMatchObject({budget:{max_calls:17,cost_policy:{kind:"bounded",max_cost_microunits:1250000}}});
     expect(createManual.mock.invocationCallOrder[0]).toBeLessThan(
       harness.taskStart.mock.invocationCallOrder[0]!,

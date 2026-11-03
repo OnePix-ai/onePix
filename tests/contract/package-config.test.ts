@@ -19,6 +19,7 @@ import {
 import { tmpdir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 import { execFile } from "node:child_process";
+import { runInNewContext } from "node:vm";
 import { promisify } from "node:util";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
@@ -87,7 +88,7 @@ const installedElectronVersionPath = join(
 const validAppPackageJson = JSON.stringify({
   main: "out/main/index.js",
   name: "@onepix/desktop",
-  version: "0.1.0-rc.1",
+  version: (JSON.parse(await readFile(rootPackagePath, "utf8")) as { version: string }).version,
 });
 const reviewedFsPathArgumentIndexes = new Map<string, readonly number[]>([
   ["access", [0]],
@@ -1074,6 +1075,11 @@ describe("desktop package configuration", () => {
   });
 
   it.each([
+    "packages/provider-adapters/src/ark-agent-plan/catalog.ts",
+    "packages/provider-adapters/src/ark-agent-plan/image-contracts.ts",
+    "packages/provider-adapters/src/ark-agent-plan/index.ts",
+    "packages/provider-adapters/src/ark-agent-plan/registration.ts",
+    "packages/provider-adapters/src/ark-agent-plan/video-contracts.ts",
     "packages/provider-adapters/src/capabilities/evidence.ts",
     "packages/provider-adapters/src/capabilities/index.ts",
     "packages/provider-adapters/src/capabilities/probe.ts",
@@ -1155,7 +1161,7 @@ describe("desktop package configuration", () => {
     }
   }, 60_000);
 
-  it("accepts only the two repository-owned knowledge resources as Main build inputs", async () => {
+  it("accepts only reviewed repository-owned resources as Main build inputs", async () => {
     const fixture = await createArchiveFixture();
     const knowledgeInputs = [
       "resources/knowledge/creative-briefing.v1.json",
@@ -1176,10 +1182,13 @@ describe("desktop package configuration", () => {
         stdout: expect.stringContaining("Verified 1 app.asar archive"),
       });
 
-      const unknown = "resources/template-sources/catalog.ts";
+      const unknown = JSON.parse(await buildInputManifest([], ["resources/template-sources/catalog.ts"])) as {
+        inputs: Array<{ path: string; sha256: string }>; schemaVersion: number;
+      };
+      unknown.inputs.find(input => input.path === "resources/template-sources/catalog.ts")!.path = "resources/template-sources/unreviewed.ts";
       await writeFile(
         join(fixture.archiveSource, "out", "main", "provider-core-build-inputs.json"),
-        await buildInputManifest([], [unknown]),
+        JSON.stringify(unknown),
         "utf8",
       );
       await createPackage(fixture.archiveSource, fixture.archivePath);
@@ -1576,6 +1585,7 @@ describe("desktop package configuration", () => {
       `${pathToFileURL(electronViteConfigPath).href}?contract=${Date.now()}`
     )) as { default: ElectronViteConfig };
 
+    expect(imported.default.main.build.externalizeDeps.exclude).toContain("parse5");
     expect(imported.default.main.build.externalizeDeps.exclude).toContain("zod");
     expect(imported.default.main.build.externalizeDeps.exclude).toContain(
       "@onepix/provider-adapters",
@@ -2162,6 +2172,266 @@ describe("desktop package configuration", () => {
         validateRendererProbe: () => undefined,
       },
     )).rejects.toThrow(/Timed out.*exactly one page/iu);
+  });
+
+  it("waits for a healthy cold-start renderer within the bounded RC readiness budget", async () => {
+    const verifier = await import(pathToFileURL(verifierRuntimePath).href);
+    let clock = 0;
+    const target = {
+      id: "cold-start", type: "page", url: "onepix://app/index.html",
+      webSocketDebuggerUrl: "ws://127.0.0.1:45123/devtools/page/cold-start",
+    };
+    await expect(verifier.waitForRendererHealth(
+      { exitCode: null, signalCode: null },
+      ["DevTools listening on ws://127.0.0.1:45123/devtools/browser/id"], [],
+      {
+        now: () => clock,
+        delay: async (milliseconds: number) => { clock += milliseconds; },
+        fetch: async () => ({ ok: true, json: async () => clock < 45_000 ? [] : [target] }),
+        evaluateRendererProbe: async () => ({}),
+        validateRendererProbe: () => undefined,
+      },
+    )).resolves.toBeUndefined();
+    expect(clock).toBeGreaterThanOrEqual(45_000);
+    expect(clock).toBeLessThan(75_000);
+  });
+
+  it("retains the explicit 20-second protected startup deadline", async () => {
+    const verifier = await import(pathToFileURL(verifierRuntimePath).href);
+    let clock = 0;
+    await expect(verifier.waitForRendererHealth(
+      { exitCode: null, signalCode: null },
+      ["DevTools listening on ws://127.0.0.1:45123/devtools/browser/id"], [],
+      {
+        startupTimeoutMs: 20_000,
+        now: () => clock,
+        delay: async (milliseconds: number) => { clock += milliseconds; },
+        fetch: async () => ({ ok: true, json: async () => [] }),
+      },
+    )).rejects.toThrow(/Timed out/iu);
+    expect(clock).toBe(20_000);
+  });
+
+  it.each([0, -1, 75_001, Number.NaN, Number.POSITIVE_INFINITY, null, "75000"])(
+    "rejects an invalid packaged readiness budget %s",
+    async (startupTimeoutMs) => {
+      const verifier = await import(pathToFileURL(verifierRuntimePath).href);
+      await expect(verifier.waitForRendererHealth(
+        { exitCode: null, signalCode: null }, [], [], { startupTimeoutMs },
+      )).rejects.toThrow("Packaged startup readiness timeout is invalid");
+    },
+  );
+
+  it("reports a bounded classification of the final smoke target list without page contents", async () => {
+    const verifier = (await import(
+      `${pathToFileURL(verifierRuntimePath).href}?renderer-target-diagnostic=${Date.now()}`
+    )) as {
+      waitForRendererHealth(
+        child: { exitCode: number | null; signalCode: string | null },
+        output: string[],
+        expectedTemplates: unknown[],
+        dependencies: Readonly<Record<string, unknown>>,
+      ): Promise<void>;
+    };
+    const target = {
+      id: "must-not-leak-target-id", type: "page", url: "onepix://app/index.html",
+      webSocketDebuggerUrl: "ws://127.0.0.1:45123/devtools/page/must-not-leak-target-id",
+    };
+    const targets = [
+      target,
+      { ...target, url: "onepix://app/index.html#tasks?secret=must-not-leak" },
+      { ...target, url: "about:blank" },
+      { ...target, url: "file:///private/must-not-leak/index.html?secret=must-not-leak" },
+      { ...target, url: "https://must-not-leak.invalid/?secret=must-not-leak" },
+      { ...target, url: "custom:must-not-leak", id: "", webSocketDebuggerUrl: "invalid" },
+      ...Array.from({ length: 6 }, () => target),
+    ];
+    let clock = 0;
+    let listCalls = 0;
+    let failure: Error | undefined;
+    try {
+      await verifier.waitForRendererHealth(
+        { exitCode: null, signalCode: null },
+        ["DevTools listening on ws://127.0.0.1:45123/devtools/browser/id"],
+        [],
+        {
+          delay: async (milliseconds: number) => { clock += milliseconds; },
+          evaluateRendererProbe: async () => { throw Error("multiple pages must prevent evaluation"); },
+          fetch: async () => ({ json: async () => listCalls++ === 0 ? [] : targets, ok: true }),
+          now: () => clock,
+          validateRendererProbe: () => undefined,
+        },
+      );
+    } catch (error) {
+      failure = error as Error;
+    }
+    expect(failure?.message).toContain("selection_reason=page_count");
+    expect(failure?.message).toContain('"pageCount":12');
+    expect(failure?.message).toContain('"truncated":true');
+    for (const classification of ["trustedRenderer", "onepixAppHash", "aboutBlank", "otherFile", "network", "unknown"]) {
+      expect(failure?.message).toContain(`"classification":"${classification}"`);
+    }
+    expect(failure?.message).toContain('"hasID":false,"validDebuggerUrl":false');
+    expect(failure?.message?.match(/"classification":/gu)).toHaveLength(8);
+    expect(failure?.message).not.toContain("must-not-leak");
+    expect(failure?.message?.length).toBeLessThan(1_500);
+    expect(clock).toBe(75_000);
+  });
+
+  it.each([
+    ["not_array", null],
+    ["page_count", []],
+    ["untrusted_url", [{ type: "page", url: "about:blank" }]],
+    ["missing_id", [{ type: "page", url: "onepix://app/index.html", id: "" }]],
+    ["invalid_debugger_url", [{ type: "page", url: "onepix://app/index.html", id: "renderer", webSocketDebuggerUrl: "https://invalid.invalid/" }]],
+  ])("reports the last smoke target selection reason %s", async (reason, finalTargets) => {
+    const verifier = (await import(
+      `${pathToFileURL(verifierRuntimePath).href}?renderer-selection-reason=${Date.now()}`
+    )) as {
+      waitForRendererHealth(
+        child: { exitCode: number | null; signalCode: string | null },
+        output: string[],
+        expectedTemplates: unknown[],
+        dependencies: Readonly<Record<string, unknown>>,
+      ): Promise<void>;
+    };
+    let clock = 0;
+    await expect(verifier.waitForRendererHealth(
+      { exitCode: null, signalCode: null },
+      ["DevTools listening on ws://127.0.0.1:45123/devtools/browser/id"],
+      [],
+      {
+        delay: async (milliseconds: number) => { clock += milliseconds; },
+        evaluateRendererProbe: async () => { throw Error("invalid target must prevent evaluation"); },
+        fetch: async () => ({ json: async () => finalTargets, ok: true }),
+        now: () => clock,
+        validateRendererProbe: () => undefined,
+      },
+    )).rejects.toThrow(`selection_reason=${reason}`);
+  });
+
+  it.each([
+    ["connecting", "unavailable", false],
+    ["evaluation", "unavailable", true],
+    ["health", "health_pending", true],
+    ["templates", "templates_pending", true],
+  ])("identifies a packaged CDP probe stalled at %s", async (blockedAt, expectedStage, opened) => {
+    const verifier = (await import(
+      `${pathToFileURL(verifierRuntimePath).href}?renderer-cdp-stage=${Date.now()}`
+    )) as {
+      evaluateRendererProbe(url: string, dependencies: Readonly<Record<string, unknown>>): Promise<RendererProbe>;
+    };
+    expect(typeof verifier.evaluateRendererProbe).toBe("function");
+    let expire: () => void = () => { throw Error("probe timer was not installed"); };
+    let timeoutMs = 0;
+    const context: Record<string, unknown> = {
+      document: { readyState: "complete", title: "onePix / 一素", querySelector: () => ({ textContent: "workbench" }) },
+      location: { href: "onepix://app/index.html" },
+      onePix: {
+        health: { get: () => blockedAt === "health" ? new Promise(() => {}) : Promise.resolve({}) },
+        templates: { list: () => new Promise(() => {}) },
+      },
+    };
+    class ProbeSocket {
+      readonly listeners = new Map<string, Array<(event: { data?: string }) => void>>();
+      constructor() {
+        queueMicrotask(() => blockedAt === "connecting" ? expire() : this.emit("open", {}));
+      }
+      addEventListener(type: string, callback: (event: { data?: string }) => void): void {
+        this.listeners.set(type, [...(this.listeners.get(type) ?? []), callback]);
+      }
+      emit(type: string, event: { data?: string }): void {
+        for (const callback of this.listeners.get(type) ?? []) callback(event);
+      }
+      send(source: string): void {
+        const command = JSON.parse(source) as { id: number; method: string; params: { name?: string; expression?: string } };
+        if (command.method === "Runtime.addBinding") {
+          context[command.params.name!] = (payload: string) => {
+            this.emit("message", { data: JSON.stringify({
+              method: "Runtime.bindingCalled", params: { name: command.params.name, payload },
+            }) });
+            const progress = JSON.parse(payload) as { stage: string };
+            if (progress.stage === expectedStage) queueMicrotask(() => expire());
+          };
+          this.emit("message", { data: JSON.stringify({ id: command.id, result: {} }) });
+        } else if (command.method === "Runtime.evaluate") {
+          if (blockedAt === "evaluation") queueMicrotask(() => expire());
+          else void runInNewContext(command.params.expression!, context);
+        }
+      }
+      close(): void { this.emit("close", {}); }
+    }
+    const operation = verifier.evaluateRendererProbe("ws://127.0.0.1:45123/devtools/page/trusted", {
+      WebSocket: ProbeSocket,
+      setTimeout: (callback: () => void, milliseconds: number) => { expire = callback; timeoutMs = milliseconds; return 1; },
+      clearTimeout: () => undefined,
+    });
+    await expect(operation).rejects.toThrow(new RegExp(`socketOpened=${opened}.*renderer_stage=${expectedStage}`, "u"));
+    if (blockedAt === "health") {
+      await expect(operation).rejects.toThrow('"healthState":"pending","templatesState":"not_started"');
+    } else if (blockedAt === "templates") {
+      await expect(operation).rejects.toThrow('"healthState":"ready","templatesState":"pending"');
+    }
+    expect(timeoutMs).toBe(3_000);
+  });
+
+  it.each(["success", "cdp_error", "invalid_progress"])("keeps packaged CDP diagnostics safe for %s", async (outcome) => {
+    const verifier = (await import(
+      `${pathToFileURL(verifierRuntimePath).href}?renderer-cdp-safety=${Date.now()}`
+    )) as {
+      evaluateRendererProbe(url: string, dependencies: Readonly<Record<string, unknown>>): Promise<RendererProbe>;
+    };
+    let expire: () => void = () => { throw Error("probe timer was not installed"); };
+    let bindingName = "";
+    const context = {
+      document: { readyState: "complete", title: "onePix / 一素", querySelector: () => ({ textContent: "workbench" }) },
+      location: { href: "onepix://app/index.html" },
+      onePix: { health: { get: async () => ({}) }, templates: { list: async () => [] } },
+    };
+    class ProbeSocket {
+      readonly listeners = new Map<string, Array<(event: { data?: string }) => void>>();
+      constructor() { queueMicrotask(() => this.emit("open", {})); }
+      addEventListener(type: string, callback: (event: { data?: string }) => void): void {
+        this.listeners.set(type, [...(this.listeners.get(type) ?? []), callback]);
+      }
+      emit(type: string, event: { data?: string }): void {
+        for (const callback of this.listeners.get(type) ?? []) callback(event);
+      }
+      send(source: string): void {
+        const command = JSON.parse(source) as { id: number; method: string; params: { name?: string; expression?: string } };
+        if (command.method === "Runtime.addBinding") {
+          bindingName = command.params.name!;
+          this.emit("message", { data: JSON.stringify({ id: command.id, error: { code: -32601, message: "must-not-leak" } }) });
+        } else if (command.method === "Runtime.evaluate") {
+          if (outcome === "cdp_error") {
+            this.emit("message", { data: JSON.stringify({ id: command.id, error: { code: -32000, message: "must-not-leak", data: "must-not-leak" } }) });
+          } else if (outcome === "invalid_progress") {
+            this.emit("message", { data: JSON.stringify({ method: "Runtime.bindingCalled", params: {
+              name: bindingName, payload: JSON.stringify({ schema_version: 1, stage: "must-not-leak", detail: "must-not-leak" }),
+            } }) });
+            queueMicrotask(() => expire());
+          } else {
+            void Promise.resolve(runInNewContext(command.params.expression!, context)).then(value => {
+              this.emit("message", { data: JSON.stringify({ id: command.id, result: { result: { value } } }) });
+            });
+          }
+        }
+      }
+      close(): void { this.emit("close", {}); }
+    }
+    const operation = verifier.evaluateRendererProbe("ws://127.0.0.1:45123/devtools/page/trusted", {
+      WebSocket: ProbeSocket,
+      setTimeout: (callback: () => void) => { expire = callback; return 1; },
+      clearTimeout: () => undefined,
+    });
+    if (outcome === "success") {
+      await expect(operation).resolves.toMatchObject({ health: { ok: true }, templates: [], workbenchReady: true, url: "onepix://app/index.html" });
+    } else {
+      const error = await operation.catch((value: Error) => value) as Error;
+      expect(error.message).not.toContain("must-not-leak");
+      expect(error.message.length).toBeLessThan(800);
+      expect(error.message).toContain(outcome === "cdp_error" ? "code=-32000" : "renderer_stage=unavailable");
+    }
   });
 
   it("keeps probing a stable renderer after a validation failure", async () => {

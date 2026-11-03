@@ -79,6 +79,10 @@ export class AgentUtilityClient {
   #disposed = false;
   #ready = false;
 
+  hasPendingRequests(): boolean {
+    return this.#pending.size > 0;
+  }
+
   constructor(dependencies: AgentUtilityClientDependencies) {
     if (!Number.isSafeInteger(dependencies.requestTimeoutMs) || dependencies.requestTimeoutMs < 1) {
       throw new TypeError("Invalid Agent Utility timeout");

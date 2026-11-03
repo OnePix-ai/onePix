@@ -54,7 +54,7 @@ it("analyzes sampled native video frames and cut candidates through the actual c
   const snapshot=createProviderConfigSnapshot({...body,profiles:body.profiles.map(profile=>({...profile,models:profile.models.map(model=>({...model,capabilities:[...model.capabilities,"vision"]}))})),defaults:{vision:selection}});
   const events=new FsEventStore(tasksRoot),checkpoints=new FsCheckpointStore(tasksRoot),retained=new Map<string,typeof snapshot>();
   let entry!:DesktopCreationEntry;let visionCalls=0;
-  const lease={snapshot,snapshot_id:snapshot.snapshot_id,defaults:snapshot.defaults,catalog:[],workflow_catalog:[],release(){},resolveVision:()=>({analyze:async(request:import("@onepix/model-ports").VisionAnalysisRequest)=>{visionCalls++;expect(request.inputs[0]?.resource.task_id).toBe(request.task_id);const image=PNG.sync.read(Buffer.from((await resources.resolve(resourceRefSchema.parse(request.inputs[0]!.resource),signal)).bytes));const color=image.data[0]!>image.data[2]! ? "red" : "blue";return {adapter:{id:"controlled-vision",version:"1.0.0"},diagnostics:[],response_format:"text",response:`Actual sampled frame is ${color}.`};}})} as unknown as ProviderRegistryLease;
+  const lease={snapshot,snapshot_id:snapshot.snapshot_id,defaults:snapshot.defaults,catalog:[],workflow_catalog:[],release(){},resolveVision:()=>({analyze:async(request:import("@onepix/model-ports").VisionAnalysisRequest)=>{visionCalls++;expect(request.response_format).toBe("json");const frames=[];for(const [sample_index,input] of request.inputs.entries()){expect(input.resource.task_id).toBe(request.task_id);const image=PNG.sync.read(Buffer.from((await resources.resolve(resourceRefSchema.parse(input.resource),signal)).bytes)),color=image.data[0]!>image.data[2]! ? "red" : "blue";frames.push({sample_index,description:`Actual sampled frame is ${color}.`});}return {adapter:{id:"controlled-vision",version:"1.0.0"},diagnostics:[],response_format:"json",response:{frames,continuity:[]}};}})} as unknown as ProviderRegistryLease;
   const wrapped=createTaskResourceUsageProviderHost({accounting:createCreationProviderAccounting({entry:()=>entry,resources}),recorder:new TaskResourceUsageRecorder({clock:{now:()=>1},epoch_id:`task_usage_epoch_${"a".repeat(26)}`,store:new FsTaskResourceUsageStore(tasksRoot)}),host:{retainCurrent:()=>lease,retainAgentCurrent:()=>lease,restore:async()=>lease}});
   const media=new StandardMediaService({artifactManifest:new StandardArtifactManifestRegistry(),artifactStore:artifacts,runtimeResolver:async()=>h.runtime,utilityRoot:h.root,resourceBytes:{resolve:async(reference,signal)=>({reference,bytes:(await resources.resolve(reference,signal)).bytes})}});
   const analysisFactory=createUtilityAssetAnalysisTaskServiceFactory({entry:()=>entry,resources,media});
@@ -90,7 +90,7 @@ it("analyzes sampled native video frames and cut candidates through the actual c
   const observations=journalEvents.filter(event=>event.payload.type==="action.observation").map(event=>(event.payload as Extract<typeof event.payload,{type:"action.observation"}>));
   expect(observations[0]).toMatchObject({status:"succeeded",output:{status:"committed",resource:{digest:sourceDigest}}});
   expect(observations[1],"The real imported ResourceRef needs a host adoption receipt, not an invented producer").toMatchObject({status:"succeeded",output:{schema_version:1,artifact:{kind:"video",digest:sourceDigest},origin:{workspace_adoption:{id:expect.any(String),receipt_digest:expect.any(String)}}}});
-  expect(visionCalls).toBe(3);
+  expect(visionCalls).toBe(1);
   expect(observations[2]).toMatchObject({status:"succeeded",output:{mode:"video",basis:"model-derived",confidence:"unknown",description:expect.stringContaining("Actual sampled")}});
 
   expect(sawAnalysis).toBe(true);
@@ -98,7 +98,7 @@ it("analyzes sampled native video frames and cut candidates through the actual c
   expect((await entry.journal.readHead(id))?.continuation?.status).not.toBe("active");
   expect((await entry.completedAnalysis(admission))?.source.target.digest).toBe(sourceDigest);
   expect((await entry.completedAnalysis(admission))?.text).toContain("Actual sampled");
-  expect(visionCalls).toBe(3);
+  expect(visionCalls).toBe(1);
   }finally{await Promise.allSettled(completions);}
  },{deadline_ms:180000});
 },200000);

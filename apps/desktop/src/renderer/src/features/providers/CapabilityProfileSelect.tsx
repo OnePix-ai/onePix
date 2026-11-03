@@ -1,6 +1,7 @@
 import type { CapabilitySelection } from "@onepix/application";
 import type { ProviderCapability } from "@onepix/model-ports";
 import { useLayoutEffect, useMemo, useRef } from "react";
+import { useI18n } from "../../localization/LocaleProvider.js";
 
 import {
   groupEligibleProviderOptions,
@@ -29,10 +30,11 @@ export function CapabilityProfileSelect({
   onChange,
   value,
 }: CapabilityProfileSelectProps): React.JSX.Element {
+  const { locale } = useI18n();
   const pristine = useRef(true);
   const groups = useMemo(
-    () => groupEligibleProviderOptions(entries, capability),
-    [capability, entries],
+    () => groupEligibleProviderOptions(entries, capability, locale),
+    [capability, entries, locale],
   );
   const options = useMemo(
     () => groups.flatMap((group) => group.options),

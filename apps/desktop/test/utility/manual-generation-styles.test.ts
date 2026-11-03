@@ -11,7 +11,7 @@ import { DesktopCreationEntry, type DesktopCreationEntryDependencies } from "../
 const roots: string[] = [];
 afterEach(async () => { for (const root of roots.splice(0)) await rm(root, { recursive: true, force: true }); });
 
-it.each(["same preset", "changed preset", "same preset with retained knowledge", "same preset with old shot styles"] as const)("dispatches another manual generation with the current style closure for a $0", async scenario => {
+it.each(["same preset", "changed preset", "same preset with retained knowledge", "same preset with old shot styles", "fixed two scenes"] as const)("dispatches another manual generation with the current style closure for a $0", async scenario => {
   const root = await mkdtemp(join(tmpdir(), "manual-generation-styles-"));
   roots.push(root);
   const clock = { now: () => new Date("2026-10-19T00:00:00Z") };
@@ -22,8 +22,8 @@ it.each(["same preset", "changed preset", "same preset with retained knowledge",
   const nextStyle = scenario === "changed preset" ? { ...originalStyle, id: "selected_preset", digest: "c".repeat(64) } : originalStyle;
   const selection = { schema_version: 1 as const, preset: { ...nextStyle, kind: "style" as const } };
   const input = standardInputSchema.parse({
-    schema_version: 2, mode: "generate", text: "An original short story", n_scenes: 1,
-    narration_min_words: 0, narration_max_words: 50,
+    schema_version: 2,
+    ...(scenario==="fixed two scenes"?{mode:"fixed",text:"Opening scene.\nClosing scene.",split_mode:"line"}:{mode:"generate",text:"An original short story",n_scenes:2,narration_min_words:0,narration_max_words:50}),
     text_selection: { profile_id: `provider_profile_${"a".repeat(26)}`, provider_id: "fixture", model_id: "text" },
     visual: { profile_id: `provider_profile_${"a".repeat(26)}`, provider_id: "fixture", model_id: "image" },
     authoring: { schema_version: 1, narration: false, visual_kind: "image" }, speech: null,
@@ -55,6 +55,7 @@ it.each(["same preset", "changed preset", "same preset with retained knowledge",
   const entry = new DesktopCreationEntry(dependencies);
   await entry.start("task_original_style_generation", request);
   const original = (await entry.originalAdmission("task_original_style_generation"))!;
+  expect(original.document).toMatchObject({continuity:{requirements:[],visual_pins:[],voice_pins:[]}});
   let before = (await entry.sessions.get(original.task_session_id))!;
   expect(before.operations[0]?.status).toBe("failed");
   expect(before.document.resource_bindings).toEqual([{ ref: originalStyle, dependencies: [obsoleteLayout] }]);

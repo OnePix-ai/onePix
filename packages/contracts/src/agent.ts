@@ -1,4 +1,4 @@
-import { textReasoningModeSchema } from "@onepix/model-ports";
+import { textReasoningModeSchema } from "@onepix/model-ports/text-reasoning";
 import {taskSourceSelectionsSchema,taskSessionIdSchema} from "@onepix/domain";
 import {
   planningAttachmentOwnerReferenceSchema,

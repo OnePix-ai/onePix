@@ -1,0 +1,323 @@
+import { agentPlanImageParameterValidator } from "../src/ark-agent-plan/image-contracts.js";
+import { describe, expect, it } from "vitest";
+
+import {
+  imageGenerationRequestSchema,
+  ProviderOperationError,
+  type ImageGenerationRequest,
+  type ModelDescriptor,
+  type SafeProviderProfileV4,
+} from "@onepix/model-ports";
+import {
+  createDirectMediaModelBinding,
+  createDirectMediaParameterValidator,
+  createDirectMediaProtocolBinding,
+  directMediaMaterializedResultSchema,
+  ProviderConcurrencyRegistry,
+  SeedreamImageAdapter,
+  type DirectMediaResolvedResource,
+  type DirectMediaResourceResolver,
+  type DirectMediaResultMaterializer,
+  type ProviderSemaphoreClock,
+} from "@onepix/provider-adapters";
+import {
+  type ProviderHttpResponse,
+  type ProviderMediaHttpRequest,
+  type ProviderMediaHttpTransport,
+} from "@onepix/provider-adapters/node";
+import { createProviderMediaHttpBoundary } from "@onepix/provider-adapters/node/utility-media-http-boundary";
+
+const ADAPTER = { id: "volcengine-agent-plan", version: "1.0.0" } as const;
+const MODEL_ID = "doubao-seedream-5-0-pro";
+const MODEL_VERSION = "2026-10-27";
+const SNAPSHOT_ID = `provider_snapshot_${"a".repeat(64)}` as const;
+const TASK_ID = "task_01j00000000000000000000000" as const;
+const CORRELATION_ID = "correlation_01j00000000000000000000000" as const;
+const PNG_BASE64 = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=";
+
+const PARAMETERS = createDirectMediaParameterValidator({ output_format: { default: "png", kind: "enum", values: ["png", "jpeg"] }, watermark: { default: false, kind: "boolean" } });
+
+const MODEL: ModelDescriptor = {
+  adapter: ADAPTER,
+  capabilities: ["image"],
+  input_modalities: ["text", "image"],
+  model_id: MODEL_ID,
+  output_modalities: ["image"],
+  parameter_schema: PARAMETERS.parameter_schema,
+  provider_id: "volcengine-agent-plan",
+  verified: true,
+  version: MODEL_VERSION,
+};
+
+const PROFILE: SafeProviderProfileV4 = {
+  adapter: ADAPTER,
+  alias: "volcengine-agent-plan",
+  config: { base_path: "/api/plan/v3" },
+  credential_kind: "bearer",
+  credential_ref: "credential_01j00000000000000000000000",
+  display_name: "Volcengine Ark",
+  enabled: true,
+  endpoint: { kind: "https", origin: "https://ark.cn-beijing.volces.com", proxy: null },
+  limits: {
+    concurrency: 1,
+    connect_timeout_ms: 100,
+    first_byte_timeout_ms: 100,
+    idle_timeout_ms: 100,
+    max_attempts: 4,
+    retry_base_delay_ms: 10,
+    retry_max_delay_ms: 100,
+    total_timeout_ms: 1_000,
+  },
+  models: [MODEL],
+  profile_id: "provider_profile_01j00000000000000000000000",
+  provider_id: "volcengine-agent-plan",
+  result_origins: [],
+  template_id: "volcengine-agent-plan",
+  template_version: 1,
+};
+
+const REQUEST = imageGenerationRequestSchema.parse({
+  correlation_id: CORRELATION_ID,
+  height: 1080,
+  inputs: [],
+  parameters: { output_format: "png", watermark: true },
+  prompt: "ink landscape",
+  selection: {
+    model_id: MODEL_ID,
+    profile_id: PROFILE.profile_id,
+    provider_id: PROFILE.provider_id,
+  },
+  task_id: TASK_ID,
+  width: 1920,
+});
+
+const MATERIALIZED = directMediaMaterializedResultSchema.parse({
+  artifact: {
+    digest: "f".repeat(64),
+    id: "art_01j00000000000000000000000",
+    kind: "image",
+    schema_version: 1,
+    task_id: TASK_ID,
+  },
+  height: 768,
+  kind: "image",
+  mime_type: "image/png",
+  task_id: TASK_ID,
+  width: 1365,
+});
+
+class ManualClock implements ProviderSemaphoreClock {
+  nowMs = 0;
+  readonly timers = new Map<number, () => void>();
+  #next = 1;
+
+  now(): number { return this.nowMs; }
+  setTimeout(callback: () => void, _delayMs: number): unknown {
+    const handle = this.#next++;
+    this.timers.set(handle, callback);
+    return handle;
+  }
+  clearTimeout(handle: unknown): void { this.timers.delete(handle as number); }
+  fireNext(): void {
+    const timer = this.timers.entries().next().value as [number, () => void] | undefined;
+    if (timer === undefined) throw new Error("Expected timer");
+    timer[1]();
+  }
+}
+
+class ScriptedMediaHttp implements ProviderMediaHttpTransport {
+  readonly requests: ProviderMediaHttpRequest[] = [];
+  readonly scripts: Array<ProviderHttpResponse | ((input: ProviderMediaHttpRequest, signal: AbortSignal) => Promise<ProviderHttpResponse>)>;
+
+  constructor(...scripts: ScriptedMediaHttp["scripts"]) { this.scripts = [...scripts]; }
+
+  async request(input: ProviderMediaHttpRequest, signal: AbortSignal): Promise<ProviderHttpResponse> {
+    this.requests.push(input);
+    const script = this.scripts.shift();
+    if (script === undefined) throw new Error("Unexpected HTTP request");
+    return typeof script === "function" ? script(input, signal) : script;
+  }
+}
+
+const mediaBoundary = createProviderMediaHttpBoundary();
+
+function binding(sourceModel = MODEL, overrides: Record<string, unknown> = {}) {
+  return createDirectMediaModelBinding({
+    model: sourceModel,
+    parameters: PARAMETERS,
+    profile_id: PROFILE.profile_id,
+    protocol: createDirectMediaProtocolBinding({
+      adapter: ADAPTER,
+      capability: "image",
+      input_roles: ["reference_image"],
+      model_id: sourceModel.model_id,
+      model_version: sourceModel.version,
+      operation: "ark-image",
+      output_policy: "base64-only",
+      protocol: "ark-agent-plan-image-v3-sync",
+      provider_id: sourceModel.provider_id,
+      submission: "synchronous",
+      supports_cancel: false,
+      version: "1.0.0",
+      ...overrides,
+    } as never),
+  });
+}
+
+function resource(index: number) {
+  return {
+    digest: index.toString(16).padStart(64, "0"),
+    id: `res_01j000000000000000000000${index.toString(36).padStart(2, "0")}`,
+    schema_version: 1 as const,
+    task_id: TASK_ID,
+  };
+}
+
+function requestWithInputs(count: number, parameters: ImageGenerationRequest["parameters"] = REQUEST.parameters) {
+  return imageGenerationRequestSchema.parse({
+    ...REQUEST,
+    inputs: Array.from({ length: count }, (_value, index) => ({
+      kind: "reference_image",
+      resource: resource(index),
+    })),
+    parameters,
+  });
+}
+
+function resolvedImage(index: number): { readonly bytes: Uint8Array; readonly resolved: DirectMediaResolvedResource } {
+  const bytes = new TextEncoder().encode(`seedream-image-${index}`);
+  const contentType = index % 2 === 0 ? "image/png" : "image/jpeg";
+  const filename = `reference-${index}.${contentType === "image/png" ? "png" : "jpg"}`;
+  const grant = mediaBoundary.grantIssuer.issue({
+    byte_length: bytes.byteLength,
+    content_type: contentType,
+    filename,
+    kind: "image",
+    async *open() { yield bytes; },
+  });
+  return { bytes, resolved: { content_type: contentType, filename, grant, size: bytes.byteLength } };
+}
+
+function resourceResolver() {
+  const calls: Array<{ readonly expected_kind: string; readonly id: string; readonly task_id: string }> = [];
+  const resources: DirectMediaResourceResolver = {
+    async resolve(input) {
+      calls.push({ expected_kind: input.expected_kind, id: input.resource.id, task_id: input.task_id });
+      return resolvedImage(Number.parseInt(input.resource.id.slice(-2), 36)).resolved;
+    },
+  };
+  return { calls, resources };
+}
+
+function materializer() {
+  const calls: Array<Parameters<DirectMediaResultMaterializer["materialize"]>[0]> = [];
+  const value: DirectMediaResultMaterializer = {
+    async materialize(input) { calls.push(input); return MATERIALIZED; },
+  };
+  return { calls, value };
+}
+
+function reply(body: unknown, status = 200, headers: Readonly<Record<string, string>> = {}): ProviderHttpResponse {
+  return { body: new TextEncoder().encode(JSON.stringify(body)), headers, status };
+}
+
+function imageReply(base64 = PNG_BASE64): ProviderHttpResponse {
+  return reply({ created: 1_775_000_000, data: [{ b64_json: base64, size: "1920x1080" }], model: MODEL_ID });
+}
+
+function adapterFor(http: ProviderMediaHttpTransport, options: {
+  readonly clock?: ManualClock;
+  readonly concurrency?: ProviderConcurrencyRegistry;
+  readonly materializer?: DirectMediaResultMaterializer;
+  readonly model?: ModelDescriptor;
+  readonly profile?: SafeProviderProfileV4;
+  readonly protocol?: ReturnType<typeof binding>;
+  readonly resources?: DirectMediaResourceResolver;
+} = {}) {
+  const clock = options.clock ?? new ManualClock();
+  const resourceState = resourceResolver();
+  const materializerState = materializer();
+  const adapter = new SeedreamImageAdapter(
+    options.profile ?? PROFILE,
+    options.model ?? MODEL,
+    options.protocol ?? binding(),
+    {
+      clock,
+      concurrency: options.concurrency ?? new ProviderConcurrencyRegistry(clock),
+      materializer: options.materializer ?? materializerState.value,
+      media: http,
+      resources: options.resources ?? resourceState.resources,
+      snapshot_id: SNAPSHOT_ID,
+    },
+  );
+  return { adapter, clock, materializerState, resourceState };
+}
+
+async function expectFailure(promise: Promise<unknown>, code: string, retryable: boolean): Promise<ProviderOperationError> {
+  const error = await promise.then(() => undefined, (reason: unknown) => reason);
+  expect(error).toBeInstanceOf(ProviderOperationError);
+  expect(error).toMatchObject({ failure: { code, retryable } });
+  return error as ProviderOperationError;
+}
+
+describe("Agent Plan image", () => {
+  it("exports the pinned parameter contract", () => {
+    expect(agentPlanImageParameterValidator.parameter_schema).toEqual(PARAMETERS.parameter_schema);
+  });
+  it.each([
+    ["doubao-seedream-5-0-pro", "doubao-seedream-5-0-pro-260628"],
+    ["doubao-seedream-5.0-flash", "doubao-seedream-5-0-flash-260915"],
+  ])("accepts only the known backend version for %s", async (modelId, backend) => {
+    const model = { ...MODEL, model_id: modelId! };
+    const state = adapterFor(new ScriptedMediaHttp(reply({ created: 1, model: backend, data: [{ b64_json: PNG_BASE64 }] })), { model, profile: { ...PROFILE, models: [model] }, protocol: binding(model) });
+    await expect(state.adapter.generate({ ...REQUEST, selection: { ...REQUEST.selection, model_id: modelId! } }, new AbortController().signal)).resolves.toMatchObject({ adapter: ADAPTER });
+  });
+  it("rejects a backend belonging to the other image model", async () => {
+    await expectFailure(adapterFor(new ScriptedMediaHttp(reply({ created: 1, model: "doubao-seedream-5-0-flash-260915", data: [{ b64_json: PNG_BASE64 }] }))).adapter.generate(REQUEST, new AbortController().signal), "OUTPUT_INVALID", false);
+  });
+  it.each(["doubao-seedream-5-0-pro", "doubao-seedream-5.0-flash"])("pins dedicated request and inline materialization for %s", async (modelId) => {
+    const model = { ...MODEL, model_id: modelId };
+    const profile = { ...PROFILE, models: [model] };
+    const http = new ScriptedMediaHttp(reply({ created: 1, model: modelId, data: [{ b64_json: PNG_BASE64, output_format: "png" }], usage: { input_images: 0, generated_images: 1, output_tokens: 1, total_tokens: 1 } }));
+    const state = adapterFor(http, { model, profile, protocol: binding(model) });
+    const result = await state.adapter.generate({ ...REQUEST, selection: { ...REQUEST.selection, model_id: modelId } }, new AbortController().signal);
+    expect(result.adapter).toEqual(ADAPTER);
+    expect(http.requests[0]).toMatchObject({ origin: "https://ark.cn-beijing.volces.com", path: "/api/plan/v3/images/generations", redirectPolicy: "reject", credential: { purpose: { provider_id: "volcengine-agent-plan" } }, json: { model: modelId, response_format: "b64_json", output_format: "png", size: "1920x1080" } });
+    expect(http.requests[0]!.json).not.toHaveProperty("guidance_scale");
+    expect(http.requests[0]!.json).not.toHaveProperty("sequential_image_generation");
+    expect(http.requests[0]!.json).not.toHaveProperty("stream");
+    expect(state.materializerState.calls[0]!.source).toEqual({ kind: "base64", data: PNG_BASE64 });
+  });
+  it("rejects legacy parameters before submission", async () => {
+    const http = new ScriptedMediaHttp();
+    await expectFailure(adapterFor(http).adapter.generate({ ...REQUEST, parameters: { guidance_scale: 1 } }, new AbortController().signal), "CONFIG_INVALID", false);
+    expect(http.requests).toHaveLength(0);
+  });
+  it("allows ten references and rejects eleven before resolving", async () => {
+    const http = new ScriptedMediaHttp(imageReply());
+    const state = adapterFor(http);
+    await state.adapter.generate(requestWithInputs(10), new AbortController().signal);
+    expect(state.resourceState.calls).toHaveLength(10);
+    await expectFailure(state.adapter.generate(requestWithInputs(11), new AbortController().signal), "CONFIG_INVALID", false);
+    expect(state.resourceState.calls).toHaveLength(10);
+  });
+  it.each([{ width: 512, height: 512 }, { width: 4096, height: 4096 }, { width: 16384, height: 64 }])("rejects unsupported dimensions %j", async (size) => {
+    await expectFailure(adapterFor(new ScriptedMediaHttp()).adapter.generate({ ...REQUEST, ...size }, new AbortController().signal), "CONFIG_INVALID", false);
+  });
+  it.each(["https://evil.example", "https://ark.cn-beijing.volces.com.evil.example"])("rejects origin %s", (origin) => {
+    expect(() => adapterFor(new ScriptedMediaHttp(), { profile: { ...PROFILE, endpoint: { kind: "https", proxy: null, origin } } })).toThrow();
+  });
+  it("rejects ordinary protocol and path", () => {
+    expect(() => adapterFor(new ScriptedMediaHttp(), { protocol: binding(MODEL, { protocol: "ark-image-v3-sync" }) })).toThrow();
+    expect(() => adapterFor(new ScriptedMediaHttp(), { profile: { ...PROFILE, config: { base_path: "/api/v3" } } })).toThrow();
+  });
+  it.each([{ created: 1, model: "wrong", data: [{ b64_json: PNG_BASE64 }] }, { created: 1, model: MODEL_ID, data: [{ url: "https://evil.example/a.png" }] }])("rejects invalid output identity/URL without download", async (body) => {
+    const state = adapterFor(new ScriptedMediaHttp(reply(body)));
+    await expectFailure(state.adapter.generate(REQUEST, new AbortController().signal), "OUTPUT_INVALID", false);
+    expect(state.materializerState.calls).toHaveLength(0);
+  });
+  it("honors pre-aborted cancellation", async () => {
+    const abort = new AbortController(); abort.abort();
+    await expectFailure(adapterFor(new ScriptedMediaHttp()).adapter.generate(REQUEST, abort.signal), "CANCELLED", false);
+  });
+});

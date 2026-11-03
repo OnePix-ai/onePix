@@ -11,7 +11,7 @@ it("refuses original creation content in a foreign run before any store or copy 
 });
 
 it("refuses a locked original visual generation conflict before source or provider effects",async()=>{
- const {creationFixture}=await import("../../../../packages/application/test/creation-fixture.js"),document=creationFixture();document.shots[0]!.locked.visual=true;
+ const {creationFixture}=await import("../../../../packages/application/test/creation-fixture.js"),document=creationFixture();document.shots[0]!.locked.visual=true;document.continuity={schema_version:1,requirements:[],visual_pins:[],voice_pins:[]};
  const {createStandardInput}=await import("@onepix/application"),{templateBundleRefSchema,pipelineRequestSchema}=await import("@onepix/domain");
  const input=createStandardInput({schema_version:2,mode:"fixed",text:"Original",visual:{mode:"none"},text_selection:{provider_id:"fixture",profile_id:`provider_profile_${"a".repeat(26)}`,model_id:"text"},authoring:{schema_version:1,narration:false,visual_kind:"image",shots:[{id:document.shots[0]!.id,visual_kind:"image"}]}},{defaultTemplate:templateBundleRefSchema.parse({id:"onepix.1080x1920.fixture",version:"1.0.0",digest})});
  const request=pipelineRequestSchema.parse({schema_version:1,pipeline_id:"standard",pipeline_version:"1.0.0",input}),task_id=source.artifact.task_id;let reads=0;

@@ -875,20 +875,21 @@ describe("onePix renderer Electron layout fixture", () => {
       const research = page.getByRole("checkbox", { name: t("research.allow") });
       await expect.poll(() => research.isVisible()).toBe(true);
       expect(await research.isChecked()).toBe(true);
-      const analysis = page.getByRole("checkbox", { name: t("creation.understandMaterials") });
-      const analysisBox = (await analysis.boundingBox())!;
       const researchBox = (await research.boundingBox())!;
-      expect(analysisBox.width).toBeLessThanOrEqual(18);
       expect(researchBox.width).toBeLessThanOrEqual(18);
       if (width === 1_920) {
-        expect(Math.abs(analysisBox.y - researchBox.y)).toBeLessThanOrEqual(1);
         const mode = (await page.getByRole("combobox", { name: t("creation.mode") }).boundingBox())!;
         const toolbar=page.locator(".agent-composer-toolbar");
         expect(await toolbar.getByRole("combobox",{name:t("creation.mode")}).count()).toBe(1);
         const context=(await toolbar.getByRole("button",{name:t("agent.action.addContext")}).boundingBox())!;
-        expect(mode.width).toBeLessThanOrEqual(200);
+        const toolbarBox=(await toolbar.boundingBox())!,researchChoice=(await research.locator("..").boundingBox())!;
+        expect(mode.x).toBeGreaterThanOrEqual(toolbarBox.x);
+        expect(mode.x+mode.width).toBeLessThanOrEqual(toolbarBox.x+toolbarBox.width);
+        expect(mode.x+mode.width).toBeLessThanOrEqual(researchChoice.x);
+        expect(researchChoice.x+researchChoice.width).toBeLessThanOrEqual(context.x);
+        expect(Math.abs(mode.y-researchChoice.y)).toBeLessThanOrEqual(1);
+        expect(Math.abs(mode.y-context.y)).toBeLessThanOrEqual(1);
         expect(mode.height).toBe(38);
-        expect((await analysis.locator("..").boundingBox())!.height).toBe(38);
         expect((await research.locator("..").boundingBox())!.height).toBe(38);
         expect(researchBox.x).toBeLessThan(context.x);
 
@@ -896,7 +897,6 @@ describe("onePix renderer Electron layout fixture", () => {
       if (process.env.ONEPIX_LAYOUT_SCREENSHOTS === "true") {
         await page.locator("main").screenshot({ path: join(tmpdir(), `onepix-creation-${locale}-${width}.png`) });
       }
-      expect(await analysis.isChecked()).toBe(true);
       expect(await page.locator(".new-agent-task-composer").getByRole("spinbutton").count()).toBe(0);
       expect(await page.locator(".new-agent-task-composer").getByRole("checkbox",{name:t("creation.limitCost")}).count()).toBe(0);
       await research.uncheck();
@@ -947,7 +947,8 @@ describe("onePix renderer Electron layout fixture", () => {
         ["transfer", ".action-transfer-grid"],
         ["batch", ".batch-create-grid"],
       ] as const) {
-        await page.getByRole("button", { name: t(`tasks.source.${kind}`), exact: true }).click();
+        await page.getByRole("group", { name: t("tasks.sourceGroup"), exact: true })
+          .getByRole("button", { name: t(`tasks.source.${kind}`), exact: true }).click();
         await page.locator(selector).waitFor();
         const geometry = await page.locator(selector).evaluate(grid => ({
           overflow: grid.scrollWidth > grid.clientWidth,
@@ -1016,8 +1017,9 @@ describe("onePix renderer Electron layout fixture", () => {
             sectionOverflow: section.scrollWidth > section.clientWidth,
           };
         });
-        expect(geometry.controls).toHaveLength(8);
-        expect(geometry.controls.map(control => control.height)).toEqual(Array(8).fill(38));
+        expect(geometry.controls).toHaveLength(9);
+        expect(geometry.controls.map(control => control.height)).toEqual(Array(9).fill(38));
+        expect(await page.locator(".global-model-settings__grid").getByRole("combobox", { name: t("reasoning.label") }).inputValue()).toBe("auto");
         expect(geometry.columns).toBe(width === 390 ? 1 : 2);
         if (width === 1_280) {
           expect(geometry.controls[0]!.top).toBe(geometry.controls[1]!.top);
@@ -1245,6 +1247,7 @@ describe("onePix renderer Electron layout fixture", () => {
           page.getByRole("button", { exact: true, name: "Create" }).isEnabled()
         ).toBe(true);
         await navigateCentralSurface(runtime, "Assets", width, height);
+        await page.getByRole("tab", { name: "Styles", exact: true }).click();
         await page.getByTestId("render-style-workbench").waitFor();
         await page.getByRole("button", { name: "Select Editorial", exact: true }).click();
         visitedSurfaces.push("styles");
@@ -1754,9 +1757,12 @@ describe("onePix renderer Electron layout fixture", () => {
       runtime = await launchRuntime(390, 844);
       const { page } = runtime;
       await page.getByRole("button", { name: "Open projects" }).click();
-      await page.getByRole("button", { exact: true, name: "Styles" }).click();
+      await page.getByRole("button", { exact: true, name: "Assets" }).click();
+      await page.getByRole("tab", { exact: true, name: "Styles" }).click();
       const workbench = page.getByTestId("render-style-workbench");
-      await workbench.getByRole("heading", { name: "Render styles" }).waitFor();
+      await page.getByRole("tabpanel", { name: "Styles" }).waitFor();
+      await workbench.getByRole("table", { name: "Style catalog" }).waitFor();
+      await workbench.getByRole("button", { name: "Select Editorial" }).waitFor();
 
       const workbenchGeometry = await workbench.evaluate((surface) => {
         const owner = surface.getBoundingClientRect();
@@ -1764,8 +1770,14 @@ describe("onePix renderer Electron layout fixture", () => {
           .filter((control) => {
             const rect = control.getBoundingClientRect();
             const style = getComputedStyle(control);
-            return rect.width > 0 && rect.height > 0 && style.visibility !== "hidden";
+            return rect.width > 0 && rect.height > 0 && style.visibility !== "hidden" && !control.closest(".render-style-table-scroll");
           });
+        const scroll=surface.querySelector<HTMLElement>(".render-style-table-scroll")!,table=scroll.querySelector("table")!;
+        const viewport=scroll.getBoundingClientRect(),previous=scroll.scrollLeft;
+        scroll.scrollLeft=scroll.scrollWidth;
+        const action=table.querySelector<HTMLElement>("tbody tr td:last-child button")!.getBoundingClientRect();
+        const lastActionReachable=action.left>=viewport.left-0.5&&action.right<=viewport.right+0.5;
+        scroll.scrollLeft=previous;
         return {
           controlsContained: controls.every((control) => {
             const rect = control.getBoundingClientRect();
@@ -1773,9 +1785,10 @@ describe("onePix renderer Electron layout fixture", () => {
           }),
           documentOverflow:
             document.documentElement.scrollWidth > document.documentElement.clientWidth,
-          cardColumns: getComputedStyle(
-            surface.querySelector<HTMLElement>(".render-style-catalog")!,
-          ).gridTemplateColumns.split(" ").length,
+          tableHeaders: table.querySelectorAll("th").length,
+          tableContained: viewport.left>=owner.left-0.5&&viewport.right<=owner.right+0.5,
+          tableCanScroll: scroll.scrollWidth>scroll.clientWidth,
+          lastActionReachable,
           centerDetails: surface.querySelectorAll(".typed-resource-editor").length,
           toolbarControlHeights: [...surface.querySelectorAll<HTMLElement>(".render-style-toolbar input, .render-style-toolbar select, .render-style-toolbar button")].map(control => control.getBoundingClientRect().height),
           paginationButtonsCompact: [...surface.querySelectorAll<HTMLElement>(".library-pagination button")].every(control => control.getBoundingClientRect().width < owner.width / 2),
@@ -1783,18 +1796,22 @@ describe("onePix renderer Electron layout fixture", () => {
       });
       expect(workbenchGeometry.controlsContained).toBe(true);
       expect(workbenchGeometry.documentOverflow).toBe(false);
-      expect(workbenchGeometry.cardColumns).toBe(1);
+      expect(workbenchGeometry.tableHeaders).toBe(7);
+      expect(workbenchGeometry.tableContained).toBe(true);
+      expect(workbenchGeometry.tableCanScroll).toBe(true);
+      expect(workbenchGeometry.lastActionReachable).toBe(true);
       expect(workbenchGeometry.centerDetails).toBe(0);
       expect(await workbench.getByRole("combobox", {name:"Asset type"}).inputValue()).toBe("preset");
-      expect(workbenchGeometry.toolbarControlHeights).toHaveLength(6);
+      expect(workbenchGeometry.toolbarControlHeights).toHaveLength(5);
       expect(workbenchGeometry.toolbarControlHeights.every(height => Math.abs(height - 38) < 0.5)).toBe(true);
+      expect(await page.locator(".material-scope-filter select").evaluate(control => control.getBoundingClientRect().height)).toBe(38);
       expect(workbenchGeometry.paginationButtonsCompact).toBe(true);
 
       await workbench.getByRole("button", { name: "Select Editorial" }).click();
       await expect.poll(() => workbench.getByRole("button", { name: "Create style" }).isEnabled()).toBe(true);
       await workbench.getByRole("button", { name: "Create style" }).click();
-      await page.getByRole("button", { name: "Open Styles" }).click();
-      const editor = page.getByRole("dialog", { name: "Styles" });
+      await page.getByRole("button", { name: "Open Assets" }).click();
+      const editor = page.getByRole("dialog", { name: "Assets" });
       await editor.waitFor();
       await editor.getByRole("textbox", { name: "New custom ID" }).waitFor();
       const editorGeometry = await editor.evaluate((dialog) => {
@@ -1944,6 +1961,74 @@ describe("onePix renderer Electron layout fixture", () => {
     }
   }, 20_000);
 
+  it.each([false, true])("fills the available file pane with one scrolling tree (task output: %s)", async (withOutput) => {
+    let runtime: LayoutRuntime | undefined;
+    try {
+      const detail = withOutput ? {
+        ...conversationLayoutDetail(),
+        runs: [{
+          artifact_available: true,
+          ordinal: 1,
+          selected: true,
+          status: "completed",
+          task_id: "task_history_layout_long",
+          updated_at: "2026-09-02T00:00:00Z",
+        }],
+      } : undefined;
+      runtime = await launchRuntime(1280, 1100, withOutput, detail);
+      const { page } = runtime;
+      if (withOutput) {
+        await page.getByRole("button", { exact: true, name: "Conversation layout fixture" }).click();
+        await page.getByRole("separator", { name: "Resize files and generated output" }).waitFor();
+      }
+      await page.locator(".workspace-context .project-file-tree[aria-busy=false]").waitFor();
+
+      const checkGeometry = async (): Promise<void> => {
+        const geometry = await page.locator(".project-file-tree").evaluate(tree => {
+          // Stress the actual rendered tree and stylesheet independently of file paging.
+          for (let index = 0; index < 80; index += 1) {
+            const row = document.createElement("button");
+            row.className = "project-file-row";
+            row.textContent = `Layout file ${index}`;
+            tree.append(row);
+          }
+          const panel = tree.closest<HTMLElement>(".workspace-file-panel")!;
+          const pane = panel.parentElement!;
+          const treeBox = tree.getBoundingClientRect();
+          const paneBox = pane.getBoundingClientRect();
+          const panelStyle = getComputedStyle(panel);
+          tree.scrollTop = tree.scrollHeight;
+          return {
+            bottomGap: paneBox.bottom - treeBox.bottom,
+            expectedBottomGap: Number.parseFloat(panelStyle.paddingBottom),
+            paneOverflows: pane.scrollHeight > pane.clientHeight + 1,
+            panelOverflows: panel.scrollHeight > panel.clientHeight + 1,
+            scrolls: tree.scrollHeight > tree.clientHeight && tree.scrollTop > 0,
+            border: getComputedStyle(tree).borderBottomWidth,
+          };
+        });
+        expect(geometry.bottomGap).toBeCloseTo(geometry.expectedBottomGap, 0);
+        expect(geometry.paneOverflows).toBe(false);
+        expect(geometry.panelOverflows).toBe(false);
+        expect(geometry.scrolls).toBe(true);
+        expect(geometry.border).toBe("0px");
+      };
+      await checkGeometry();
+      if (withOutput) {
+        const separator = page.getByRole("separator", { name: "Resize files and generated output" });
+        await separator.press("End");
+        expect(await separator.getAttribute("aria-valuenow")).toBe("75");
+        await checkGeometry();
+      }
+      await page.setViewportSize({ width: 900, height: 480 });
+      await page.getByRole("button", { exact: true, name: "Open files" }).click();
+      await page.locator(".workspace-drawer-panel--right .project-file-tree[aria-busy=false]").waitFor();
+      await checkGeometry();
+    } finally {
+      await closeRuntime(runtime);
+    }
+  }, 20_000);
+
   it("keeps both wide workspace separators keyboard-operable without consuming the 640px center", async () => {
     let runtime: LayoutRuntime | undefined;
     try {
@@ -2031,7 +2116,7 @@ describe("onePix renderer Electron layout fixture", () => {
   it.each([{width:390,height:500},{width:390,height:600},{width:900,height:800},{width:1280,height:800}])("keeps the real task conversation compact and anchored at $width x $height",async({width,height})=>{
     let runtime:LayoutRuntime|undefined;
     const id=`task_session_${"c".repeat(26)}`;
-    const conversation=Array.from({length:40},(_,sequence)=>({schema_version:2,task_session_id:id,event_id:`task_session_event_${String(sequence).padStart(26,"0")}`,sequence,timestamp:"2026-09-02T00:00:00Z",payload:sequence%2===0?{type:"user.message",message:`Feedback ${sequence}`}:{type:"assistant.reply",message:`Reply ${sequence}`,decision:"continue",rolling_summary:"Summary",rolling_summary_revision:sequence}}));
+    const conversation=Array.from({length:40},(_,sequence)=>({schema_version:1,task_session_id:id,event_id:`task_session_event_${String(sequence).padStart(26,"0")}`,sequence,timestamp:"2026-09-02T00:00:00Z",payload:sequence%2===0?{type:"user.message",message:`Feedback ${sequence}`}:{type:"assistant.reply",message:`Reply ${sequence}`,decision:"continue",rolling_summary:"Summary",rolling_summary_revision:sequence}}));
     const detail={schema_version:1,task_session_id:id,display_title:"Conversation layout fixture",kind:"agent",phase:"conversing",revision:1,output_policy:"global",created_at:"2026-09-02T00:00:00Z",updated_at:"2026-09-02T00:00:00Z",agent_attempt_ids:[],conversation,runs:[],agent_composition:{schema_version:2,source_selections:{knowledge:[],skills:[]}},creation:{schema_version:2,task_session_id:id,creation_id:"layout_work",aggregate_revision:1,document_revision:1,current_stage:"brief",current_mode:"interactive",phase:"working",recoverable_status:{code:"ready_to_continue",label:"Ready to continue"},artifact_previews:{items:[],offset:0,total_count:0},confirmations:{items:[],offset:0,total_count:0}}};
     try {
       runtime=await launchRuntime(Math.max(800,width),height,true,detail);
@@ -2053,7 +2138,6 @@ describe("onePix renderer Electron layout fixture", () => {
       expect(await page.locator(".task-settings-disclosure").count()).toBe(0);
       const footer=page.locator(".agent-planning-actions");
       expect(await footer.getByRole("combobox",{name:"Creation mode"}).isVisible()).toBe(true);
-      expect(await footer.getByRole("checkbox",{name:"Understand"}).isVisible()).toBe(true);
       expect(await footer.getByRole("checkbox",{name:"Explore"}).isVisible()).toBe(true);
       expect(await footer.getByRole("button",{name:"Start",exact:true}).isVisible()).toBe(true);
     } finally {await closeRuntime(runtime);}
@@ -2074,8 +2158,8 @@ describe("onePix renderer Electron layout fixture", () => {
       `| ${Array.from({ length: 31 }, () => "Value").concat("Final frame").join(" | ")} |`,
     ].join("\n");
     const conversation = [
-      { schema_version: 2, task_session_id: id, event_id: `task_session_event_${"1".repeat(26)}`, sequence: 0, timestamp, payload: { type: "user.message", message: "Show the creation plan" } },
-      { schema_version: 2, task_session_id: id, event_id: `task_session_event_${"2".repeat(26)}`, sequence: 1, timestamp, payload: { type: "assistant.reply", message: markdown, decision: "continue", rolling_summary: "Summary", rolling_summary_revision: 1 } },
+      { schema_version: 1, task_session_id: id, event_id: `task_session_event_${"1".repeat(26)}`, sequence: 0, timestamp, payload: { type: "user.message", message: "Show the creation plan" } },
+      { schema_version: 1, task_session_id: id, event_id: `task_session_event_${"2".repeat(26)}`, sequence: 1, timestamp, payload: { type: "assistant.reply", message: markdown, decision: "continue", rolling_summary: "Summary", rolling_summary_revision: 1 } },
     ];
     const detail = { schema_version: 1, task_session_id: id, display_title: "Rich reply layout fixture", kind: "agent", phase: "conversing", revision: 1, output_policy: "global", created_at: timestamp, updated_at: timestamp, agent_attempt_ids: [], conversation, runs: [], agent_composition: { schema_version: 2, source_selections: { knowledge: [], skills: [] } }, creation: { schema_version: 2, task_session_id: id, creation_id: "layout_work", aggregate_revision: 1, document_revision: 1, current_stage: "brief", current_mode: "interactive", phase: "working", recoverable_status: { code: "ready_to_continue", label: "Ready to continue" }, artifact_previews: { items: [], offset: 0, total_count: 0 }, confirmations: { items: [], offset: 0, total_count: 0 } } };
     try {

@@ -18,7 +18,7 @@ const id = z.string().min(1).max(128).regex(/^[a-zA-Z0-9][a-zA-Z0-9._:-]*$/u);
 const text = z.string().max(256 * 1024);
 const run = { continuation_id: id };
 const conversational = { ...run, conversation_id: id.optional() };
-const conversationBinding = z.object({outer_action:z.object({event_id:id,operation_id:id,digest:z.string().regex(/^[a-f0-9]{64}$/u)}).strict().optional(),message_event_id:id,message_sequence:integer,message_digest:z.string().regex(/^[a-f0-9]{64}$/u),state_revision:integer,model_call_count:integer.optional(),work_digest:z.string().regex(/^[a-f0-9]{64}$/u),scope_digest:z.string().regex(/^[a-f0-9]{64}$/u),review_digest:z.string().regex(/^[a-f0-9]{64}$/u),policy_digest:z.string().regex(/^[a-f0-9]{64}$/u),model_digest:z.string().regex(/^[a-f0-9]{64}$/u),phase:z.enum(["awaiting_review","completed"])}).strict();
+const conversationBinding = z.object({outer_action:z.object({event_id:id,operation_id:id,digest:z.string().regex(/^[a-f0-9]{64}$/u)}).strict().optional(),message_event_id:id,message_sequence:integer,message_digest:z.string().regex(/^[a-f0-9]{64}$/u),state_revision:integer,model_call_count:integer.optional(),tool_call_count:integer.optional(),work_digest:z.string().regex(/^[a-f0-9]{64}$/u),scope_digest:z.string().regex(/^[a-f0-9]{64}$/u),review_digest:z.string().regex(/^[a-f0-9]{64}$/u),policy_digest:z.string().regex(/^[a-f0-9]{64}$/u),model_digest:z.string().regex(/^[a-f0-9]{64}$/u),phase:z.enum(["working","awaiting_review","completed"])}).strict();
 const eventBinding = { document_revision: integer, stage: creationStageSchema };
 const json = z.unknown().transform((value, context): JsonValue => {
   const result = preflightJsonValue(value, {
@@ -34,7 +34,7 @@ const payload = z.discriminatedUnion("type", [
   z.object({type:z.literal("user.production_assessment"),assessment:productionAssessmentSchema,verdict:z.enum(["pass","fail"]),request:z.object({task_session_id:taskSessionIdSchema,operation_id:id,expected_revision:integer,document_revision:integer,report_id:id,subject_digest:z.string().regex(/^[a-f0-9]{64}$/u),verdict:z.enum(["pass","fail"])}).strict()}).strict(),
   ...phaseFeedbackPayloadSchemas,
   z.object({type:z.literal("conversation.start"),...run,conversation_id:id,binding:conversationBinding}).strict(),
-  z.object({type:z.literal("conversation.finish"),...run,conversation_id:id,reason:text,resume_work:z.literal(true).optional()}).strict(),
+  z.object({type:z.literal("conversation.finish"),...run,conversation_id:id,reason:text,resume_work:z.literal(true).optional(),superseded_by:z.object({event_id:id,sequence:integer}).strict().optional()}).strict(),
   z.object({ type: z.literal("user.message"), text, invalidated_review_id: id.optional() }).strict(),
   // These control events are trusted host inputs, never CreationDecision variants.
   z.object({type:z.literal("direct.submission"),task_id:taskIdSchema,request_digest:z.string().regex(/^[a-f0-9]{64}$/u)}).strict(),
@@ -48,11 +48,11 @@ const payload = z.discriminatedUnion("type", [
   ...(["continuation.yield", "continuation.finish", "continuation.cancel"] as const).map(
     (type) => z.object({ type: z.literal(type), ...run, reason: text }).strict(),
   ),
-  z.object({ type: z.literal("control.notice"), text }).strict(),
+  z.object({ type: z.literal("control.notice"), text, restart_recovery:z.literal(true).optional() }).strict(),
   z.object({ type:z.literal("context.compaction.request"), ...conversational, through_sequence:integer, history_digest:z.string().regex(/^[a-f0-9]{64}$/u), source_count:integer.min(1) }).strict(),
   z.object({ type:z.literal("context.compaction.completed"), ...conversational, request_event_id:id, checkpoint:creationContextCheckpointSchema }).strict(),
   z.object({ type:z.literal("context.compaction.failure"), ...conversational, request_event_id:id, unknown:z.boolean(), reason:z.enum(["request_failed","context_changed","cancelled","invalid_summary","budget_exhausted"]) }).strict(),
-  z.object({ type: z.literal("model.request"), ...conversational, context_measurement:contextMeasurementSchema.optional(), resource_catalog: resourceChangesPageSchema, resource_context_issues: creationResourceContextIssuesSchema.default([]), applied_resources: creationAppliedResourceProofsSchema(32) }).strict(),
+  z.object({ type: z.literal("model.request"), ...conversational, output_repair_for:id.optional(),context_measurement:contextMeasurementSchema.optional(), resource_catalog: resourceChangesPageSchema, resource_context_issues: creationResourceContextIssuesSchema.default([]), applied_resources: creationAppliedResourceProofsSchema(32) }).strict(),
   z.object({ type:z.literal("auxiliary.model.reserve"), ...conversational, action_event_id:id, operation_id:id, call:creationAuxiliaryModelCallSchema }).strict(),
   z.object({ type: z.literal("model.decision"), ...conversational, request_event_id: id, decision: creationDecisionSchema }).strict(),
   ...(["model.failure", "model.unknown"] as const).map(
@@ -147,6 +147,12 @@ export const creationContinuationSchema = z.object({
 export const creationJournalHeadSchema = z.object({ schema_version: z.literal(2), task_session_id: taskSessionIdSchema, revision: integer.min(1), event_count: integer.min(1), continuation: creationContinuationSchema.optional() }).strict().refine((value) => value.revision === value.event_count);
 export type CreationJournalEventV2 = z.infer<typeof creationJournalEventSchema>;
 export type CreationContinuationV1 = z.infer<typeof creationContinuationSchema>;
+/** A stopped idle maintenance lane has no dispatched outcome left to reconcile. */
+export function settledCancelledCreationConversation(cursor:CreationContinuationV1|undefined):boolean {
+  const lane=cursor?.conversation;
+  return cursor?.status==="cancelled"&&lane!==undefined&&!cursor.active_request&&!cursor.active_decision&&!cursor.active_action&&!cursor.active_compaction&&!cursor.unknown_compaction&&!cursor.phase_feedback&&
+    !lane.active_request&&!lane.active_decision&&!lane.active_action&&!lane.active_compaction;
+}
 export type CreationJournalHeadV2 = z.infer<typeof creationJournalHeadSchema>;
 export interface CreationJournalPageQuery { readonly after_sequence?: number; readonly limit?: number }
 export interface CreationJournalPage { readonly items: readonly CreationJournalEventV2[]; readonly next_cursor?: number }
@@ -206,10 +212,14 @@ export function reduceCreationJournal(previous: CreationJournalHeadV2 | undefine
         requireTransition(!c.conversation && !c.phase_feedback && !c.active_request && (!c.active_decision || c.active_action) && !c.consumed_conversations.includes(p.binding.message_event_id) && p.binding.message_sequence < event.sequence);
         requireTransition(c.active_action ? p.binding.outer_action?.event_id===c.active_action.event_id&&p.binding.outer_action.operation_id===c.active_action.operation_id : p.binding.outer_action===undefined);
         c.conversation={conversation_id:p.conversation_id,binding:p.binding}; break;
-      case "conversation.finish":
-        requireTransition(idle && c.conversation && c.conversation.response && ["reply","revise_document"].includes(c.conversation.response.type));
+      case "conversation.finish": {
+        const superseded=p.reason==="context_changed"&&p.superseded_by!==undefined&&c.conversation&&p.superseded_by.sequence>c.conversation.binding.message_sequence&&p.superseded_by.sequence<event.sequence&&!p.resume_work;
+        const cancelled=p.reason==="cancelled"&&!p.superseded_by&&!p.resume_work&&settledCancelledCreationConversation(c);
+        requireTransition(idle && c.conversation && (cancelled || superseded || c.conversation.response && (["reply","revise_document"].includes(c.conversation.response.type)||["recovery_exhausted","recovery_not_allowed"].includes(p.reason))));
+        if(p.superseded_by)requireTransition(superseded);
         if(p.resume_work){requireTransition(c.conversation.binding.phase==="awaiting_review"&&c.conversation.revision_receipt!==undefined&&!c.active_action&&!c.active_decision&&!c.active_request);c.status="active";}
         c.consumed_conversations.push(c.conversation.binding.message_event_id);delete c.conversation;break;
+      }
       case "continuation.yield": case "continuation.finish": case "continuation.cancel":
         if(p.type==="continuation.cancel" && c.conversation){c.status="cancelled";break;}
         requireTransition(!c.conversation && (p.type === "continuation.cancel" || idle));

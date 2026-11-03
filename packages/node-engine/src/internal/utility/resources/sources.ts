@@ -6,11 +6,13 @@ import { join } from "node:path";
 import { z } from "zod";
 import { sha256Schema, styleSourceBodySchema, type ResourceIdentity, type ResourceRevisionRef } from "@onepix/domain";
 import { KnowledgeResourceOwner, createResourceToolkit, describeResource, knowledgeResourceBodySchema, memoryResourceBodySchema, skillResourceBodySchema } from "@onepix/library-management";
-import { FileKnowledgeProjectionStore, FileResourceCatalog, FileResourceIntentAdmissionStore, FileResourceOwnerRepository, FileSkillEvaluationTrialStore, FileCreationJournalStore } from "@onepix/persistence";
+import { FileKnowledgeProjectionStore, FileResourceCatalog, FileResourceIntentAdmissionStore, FileResourceOwnerRepository, FileSkillEvaluationTrialStore, FileCreationJournalStore, FileSystemResourceAvailabilityStore } from "@onepix/persistence";
 import type { CreationJournalEventV2 } from "@onepix/agent-contracts";
 import { canonicalAgentJson } from "../../../../../persistence/src/agent-record-file.js";
 import { createPackagedResourceReadiness } from "./packaged-resource-readiness.js";
 import { loadPackagedCreationResources } from "./packaged-inventory.js";
+import { refreshBuiltinStyleDefaults } from "./refresh-style-defaults.js";
+import { DesktopSystemResourceAvailabilityReader } from "./system-availability.js";
 
 export interface DesktopCreationResourceSourcesOptions {
   readonly root: string;
@@ -25,7 +27,15 @@ export async function createDesktopCreationResourceSources(options: DesktopCreat
   const policies = { knowledge: sha256Schema.parse(options.policyKeys.knowledge), style: sha256Schema.parse(options.policyKeys.style), skill: sha256Schema.parse(options.policyKeys.skill) };
   options.signal.throwIfAborted();
   const readiness = createPackagedResourceReadiness();
-  const inventory = await loadPackagedCreationResources({ root: options.root, resourcesRoot: options.resourcesRoot, state: ref => readiness.read(ref) });
+  let recordedReadiness: DesktopSystemResourceAvailabilityReader | undefined;
+  let initialized = false;
+  const inventory = await loadPackagedCreationResources({ root: options.root, resourcesRoot: options.resourcesRoot, state: async ref =>
+    await readiness.read(ref) ?? (initialized ? await recordedReadiness?.read(ref) : undefined) });
+  // Historical pins are prepared explicitly under the current policy. Reading
+  // their original receipt cannot borrow a current head's startup validation.
+  recordedReadiness = new DesktopSystemResourceAvailabilityReader({
+    store: new FileSystemResourceAvailabilityStore(options.root), source: inventory, policyKeys: policies,
+  });
   const digests = { digest: async (value: unknown) => createHash("sha256").update(canonicalAgentJson(value)).digest("hex") };
   const bytesDigest = { digest: async (bytes: Uint8Array) => createHash("sha256").update(bytes).digest("hex") };
   const dependencies = <T>(kind: ResourceIdentity["kind"], body: z.ZodType<T>) => ({
@@ -37,6 +47,8 @@ export async function createDesktopCreationResourceSources(options: DesktopCreat
   const index = new FileKnowledgeProjectionStore({ root: join(options.root, `knowledge-index-${policies.knowledge}`), files: inventory.files });
   const knowledge = new KnowledgeResourceOwner({ ...ownerDependencies.knowledge, files: inventory.files, projections: index });
   await readiness.initialize({ ...options, inventory, knowledge, index, styles:ownerDependencies.style.repository, files:inventory.files });
+  initialized = true;
+  await refreshBuiltinStyleDefaults({ root: options.root, headers: await inventory.headers(), dependencies: ownerDependencies.style, now: options.now });
   const catalog = new FileResourceCatalog({ root: options.root, system: () => inventory.headers(), describe: describeResource });
   const repositories = Object.freeze({ knowledge: ownerDependencies.knowledge.repository, memory: ownerDependencies.memory.repository, skill: ownerDependencies.skill.repository, style: ownerDependencies.style.repository });
   const toolkit = createResourceToolkit({ mode: "read", owners: { knowledge, memory: repositories.memory, skill: repositories.skill, style: repositories.style }, catalog, files: inventory.files });

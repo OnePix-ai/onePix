@@ -108,6 +108,7 @@ export interface OnePixApi {
     importKnowledge(request:IpcRequest<typeof ipcChannels.taskResourcesImport>):Promise<IpcSuccessValue<typeof ipcChannels.taskResourcesImport>>;
   };
   project: {
+    materialFiles?(request:IpcRequest<typeof ipcChannels.materialFiles>):Promise<IpcSuccessValue<typeof ipcChannels.materialFiles>>;
     getWorkspaceGrant?(taskSessionId: string): Promise<WorkspaceGrantViewV1>;
     updateWorkspaceGrant?(taskSessionId: string, expectedRevision: number, writablePrefixes: string[], revoked: boolean, sourceReadRevoked?: boolean, pathPermissions?: WorkspaceGrantViewV1["path_permissions"]): Promise<WorkspaceGrantViewV1>;
     onFilesChanged?(scope: WorkspaceFileScopeV1, listener: (paths?: readonly string[]) => void): () => void;
@@ -146,6 +147,9 @@ export interface OnePixApi {
       nodeId: string,
       planning: Omit<IpcRequest<typeof ipcChannels.projectFileAgentReference>, "scope" | "node_id">,
     ): Promise<AgentDocumentViewV1>;
+    captureFileForCreation?(
+      scope:WorkspaceFileScopeV1,nodeId:string|null,taskSessionId?:string,
+    ):Promise<import("@onepix/domain").TaskAgentFileReference>;
     openFolder(scope: WorkspaceFileScopeV1): Promise<void>;
     renameTask(
       taskId: TaskId,
@@ -802,6 +806,7 @@ export function createOnePixApi(port: IpcRendererPort): OnePixApi {
         node_id: parentNodeId,
         scope,
       }),
+      materialFiles: (request:IpcRequest<typeof ipcChannels.materialFiles>)=>invoke(ipcChannels.materialFiles,request),
       previewFile: (scope: WorkspaceFileScopeV1, nodeId: string) =>
         invoke(ipcChannels.projectFilePreview, { node_id: nodeId, scope }),
       referenceFile: (
@@ -822,6 +827,7 @@ export function createOnePixApi(port: IpcRendererPort): OnePixApi {
         node_id: nodeId,
         scope,
       }),
+      captureFileForCreation:(scope:WorkspaceFileScopeV1,nodeId:string|null,taskSessionId?:string)=>invoke(ipcChannels.projectFileCreationReference,{scope,node_id:nodeId,...(taskSessionId?{task_session_id:taskSessionId}:{})}),
       openFolder: async (scope: WorkspaceFileScopeV1) => {
         await invoke(ipcChannels.projectFolderOpen, { scope });
       },

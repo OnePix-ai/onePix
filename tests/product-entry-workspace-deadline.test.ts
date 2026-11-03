@@ -1,6 +1,9 @@
 import { readFileSync } from "node:fs";
+import { createHash } from "node:crypto";
 import { afterEach, expect, it, vi } from "vitest";
-import { reduceCreationJournal, workspaceGrantAllows, type CreationInitializationV2, type CreationJournalEventV2, type CreationJournalHeadV2, type WorkspaceCommandV1 } from "@onepix/agent-contracts";
+import { creationInitializationSchema, creationJournalEventSchema, reduceCreationJournal, workspaceGrantAllows, type CreationInitializationV2, type CreationJournalEventV2, type CreationJournalHeadV2, type WorkspaceCommandV1 } from "@onepix/agent-contracts";
+import { canonicalCreationValue, creationStateSchema } from "@onepix/application";
+import { videoCreationDocumentSchema } from "@onepix/domain";
 import { FileCreationAdmissionStore, FileCreationInitializationStore, FileCreationJournalStore, FileCreationModelPinStore, FileCreationSessionStore, FileTaskSessionStore, FileWorkspaceOwnerStore, FsTaskStore, FsTaskWorkspaceStore } from "@onepix/persistence";
 import { WorkspaceAuthority, workspaceActionExpiresAt } from "../packages/node-engine/src/internal/main/workspace-authority.js";
 import { WorkspaceHost } from "../packages/node-engine/src/internal/main/workspace-host.js";
@@ -8,8 +11,41 @@ import { WorkspaceHost } from "../packages/node-engine/src/internal/main/workspa
 const original = JSON.parse(readFileSync(new URL("./fixtures/product-entry/interactive06-workspace-authority.json", import.meta.url), "utf8"));
 afterEach(() => vi.restoreAllMocks());
 
-function setup(clock = "2026-10-07T05:08:45.873Z", change?: (captured: typeof original, head: CreationJournalHeadV2) => void) {
+// Retain the archival capture unchanged; construct current typed authority controls.
+function currentCapture() {
   const captured = structuredClone(original);
+  const hash = (value: unknown) => createHash("sha256").update(canonicalCreationValue(value)).digest("hex");
+  const document = (value: Record<string, unknown>) => videoCreationDocumentSchema.parse({ ...value, schema_version: 2, work_kind: "video" });
+  captured.initialization = creationInitializationSchema.parse({ ...captured.initialization, schema_version: 2, document: document(captured.initialization.document) });
+  const { schema_version: _version, identity_digest: _digest, created_at: _created, ...input } = captured.initialization;
+  captured.initialization.identity_digest = hash(input);
+  captured.owner.original_sha256 = captured.initialization.identity_digest;
+  captured.modelPin.original_owner_digest = captured.initialization.identity_digest;
+  captured.taskMetadata.input.original_sha256 = captured.initialization.identity_digest;
+  captured.state = creationStateSchema.parse({ ...captured.state, schema_version: 2, document: document(captured.state.document), receipts: captured.state.receipts.map((receipt: object) => ({ ...receipt, schema_version: 2 })) });
+  for (const event of [...captured.events, ...captured.later]) {
+    event.schema_version = 2;
+    if (event.payload.type === "model.decision") {
+      event.payload.decision.schema_version = 2;
+      if (event.payload.decision.type === "revise_document") event.payload.decision.document = document(event.payload.decision.document);
+    }
+  }
+  for (const event of captured.events) if (event.payload.type === "conversation.start") {
+    const binding = event.payload.binding;
+    binding.message_digest = hash(captured.events.find((row: CreationJournalEventV2) => row.event_id === binding.message_event_id));
+    binding.work_digest = hash(captured.state.document);
+    if (binding.outer_action) binding.outer_action.digest = hash(captured.events.find((row: CreationJournalEventV2) => row.event_id === binding.outer_action.event_id));
+  }
+  captured.events = captured.events.map((event: unknown) => creationJournalEventSchema.parse(event));
+  captured.later = captured.later.map((event: unknown) => creationJournalEventSchema.parse(event));
+  let savedHead: CreationJournalHeadV2 | undefined;
+  for (const event of [...captured.events, ...captured.later]) savedHead = reduceCreationJournal(savedHead, event);
+  captured.savedHead = savedHead;
+  return captured;
+}
+
+function setup(clock = "2026-10-07T05:08:45.873Z", change?: (captured: typeof original, head: CreationJournalHeadV2) => void) {
+  const captured = currentCapture();
   const events = captured.events as CreationJournalEventV2[];
   let head: CreationJournalHeadV2 | undefined;
   for (const event of events) head = reduceCreationJournal(head, event);

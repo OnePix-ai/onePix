@@ -74,7 +74,9 @@ async function readCompletedProductionBody(options:DesktopPipelineRunComposition
   if(proof.call_id!==call.id||proof.request_digest!==call.request_digest||proof.provider_task_id!==taskId||proof.provider_snapshot_digest!==call.provider_snapshot_digest)fail();
  }
  const workspace=await options.workspaces.load(taskId),path=join(await realpath(options.tasksRoot),taskId),[resolved,stat]=await Promise.all([realpath(path),lstat(path)]);
- if(!workspace||!stat.isDirectory()||stat.isSymbolicLink()||resolved!==path||workspace.task_id!==taskId||workspace.output_policy!==admission.scope||workspace.project_id!==admission.project_id||!same(workspace,sealed.owner.workspace)||hash({path:resolved,dev:stat.dev,ino:stat.ino})!==sealed.owner.workspace_root_digest)fail();
+ // Historical seals require the exact retained metadata, provider results and
+ // media bytes; only fresh effects also require the current runtime directory fence.
+ if(!workspace||!stat.isDirectory()||stat.isSymbolicLink()||resolved!==path||workspace.task_id!==taskId||workspace.output_policy!==admission.scope||workspace.project_id!==admission.project_id||!same(workspace,sealed.owner.workspace)||!historical&&hash({path:resolved,dev:stat.dev,ino:stat.ino})!==sealed.owner.workspace_root_digest)fail();
  const inventory=context.inventory;assertInventoryArtifactIdentity(inventory,taskId,"final_timing_inventory_identity");
  if(inventory.length!==plan.effective.shots.length*2||context.storyboard.frames.length!==plan.effective.shots.length)fail();
  const records=await options.artifacts.list(taskId),sources=[] as {artifact:typeof inventory[number]["artifact"];record:typeof records[number];provider_proof:Awaited<ReturnType<typeof readCreationProducedProviderResult>>;verified_bytes:{sha256:string;size:number}}[];

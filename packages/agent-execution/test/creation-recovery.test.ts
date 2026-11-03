@@ -1,0 +1,147 @@
+import {expect,it} from "vitest";
+import type {CreationJournalEventV2} from "@onepix/agent-contracts";
+import {CreationRecoveryTracker} from "../src/creation-recovery.js";
+function fixture(){let sequence=0;const tracker=new CreationRecoveryTracker();const accept=(payload:unknown,revision=0)=>{const event={event_id:`event_${sequence}`,sequence:sequence++,stage:"brief",document_revision:revision,payload} as CreationJournalEventV2;tracker.accept(event);return event;};return{tracker,accept};}
+const command=(id:string,tool="workspace.write")=>({type:"model.decision",decision:{type:"command",tool:{id:tool}},request_event_id:`request_${id}`});
+function successfulCall(f:ReturnType<typeof fixture>,operation:string,tool:string,input:unknown,output:unknown,revision=0){
+ const decision=f.accept({type:"model.decision",decision:{type:"command",tool:{id:tool,version:"1.0.0"},input}},revision);
+ const action=f.accept({type:"action.intent",decision_event_id:decision.event_id,operation_id:operation},revision);
+ f.accept({type:"action.observation",action_event_id:action.event_id,operation_id:operation,status:"succeeded",output},revision);
+}
+it("pauses alternating successful queries and adoptions of the same exact assets without treating new receipt IDs as progress",()=>{
+ const f=fixture(),pip={asset_id:"pip",revision:1,digest:"a".repeat(64),scope:{kind:"global"}},posy={...pip,asset_id:"posy"};
+ for(let n=0;n<3;n++){
+  successfulCall(f,`query${n}`,"assets.query",{query:"pip and posy"},{items:[{version:pip},{version:posy}]});
+  successfulCall(f,`pip${n}`,"assets.adopt",{version:pip},{id:`receipt_pip_${n}`,version:pip,entries:[{entry_id:"media",source_digest:"a".repeat(64)}]});
+  successfulCall(f,`posy${n}`,"assets.adopt",{version:posy},{id:`receipt_posy_${n}`,version:posy,entries:[{entry_id:"media",source_digest:"a".repeat(64)}]});
+ }
+ expect(f.tracker.snapshot("brief",0,2)).toMatchObject({blocked:true,reason:"repeated_success_no_progress"});
+ f.accept({type:"continuation.start"});f.accept({type:"context.compaction.completed"});
+ expect(f.tracker.snapshot("brief",0,2).blocked).toBe(true);
+});
+it("allows new pages and changed observations, and clears successful repetition after a real work revision or fresh human input",()=>{
+ const f=fixture();
+ for(let n=0;n<8;n++)successfulCall(f,`page${n}`,"assets.query",{cursor:n},{items:[n]});
+ expect(f.tracker.snapshot("brief",0,2).blocked).toBe(false);
+ successfulCall(f,"same1","assets.query",{query:"same"},{items:[]});successfulCall(f,"same2","assets.query",{query:"same"},{items:[]});successfulCall(f,"same3","assets.query",{query:"same"},{items:[]});
+ expect(f.tracker.snapshot("brief",0,2).blocked).toBe(true);
+ expect(f.tracker.snapshot("brief",1,2).blocked).toBe(false);
+ f.accept({type:"user.message",text:"Use a different character reference"});expect(f.tracker.snapshot("brief",0,2).blocked).toBe(false);
+});
+it("recognizes repeated subject-package adoption when remapped definition refs receive new digests",()=>{
+ const f=fixture(),version={asset_id:"character",revision:1,digest:"a".repeat(64),scope:{kind:"global"}};
+ for(let n=0;n<3;n++)successfulCall(f,`subject${n}`,"assets.adopt",{version},{id:`receipt_${n}`,version,entries:[{entry_id:"definition",source_digest:"b".repeat(64),transform:"json-remap",target:{id:`resource_${n}`,digest:String(n+1).repeat(64)}}]});
+ expect(f.tracker.snapshot("brief",0,2)).toMatchObject({blocked:true,reason:"repeated_success_no_progress"});
+});
+it("does not pause repeated schema reads interleaved with genuinely new adopted assets",()=>{
+ const f=fixture();
+ for(let n=0;n<4;n++){
+  successfulCall(f,`schema${n}`,"creation.tools.describe",{tool:"assets.adopt"},{descriptor:{input_schema:{type:"object"}}});
+  const version={asset_id:`character_${n}`,revision:1,digest:"a".repeat(64),scope:{kind:"global"}};
+  successfulCall(f,`newasset${n}`,"assets.adopt",{version},{id:`receipt_${n}`,version,entries:[{entry_id:"media",source_digest:"b".repeat(64),target:{digest:"b".repeat(64)},transform:"identity"}]});
+  expect(f.tracker.snapshot("brief",0,2).blocked).toBe(false);
+ }
+});
+function failure(f:ReturnType<typeof fixture>,id:string,reason="invalid_input",tool="workspace.write"){
+ f.accept(command(id,tool));f.accept({type:"action.intent",decision_event_id:`event_${0}`,operation_id:id});f.accept({type:"action.observation",operation_id:id,status:"failed",output:{reason}});
+}
+it.each([
+ ["model","user.message"],["model","control.notice"],["tool","user.message"],["tool","control.notice"],
+] as const)("opens a fresh bounded %s recovery episode only for actual user input (%s)",(origin,type)=>{
+ const f=fixture();if(origin==="tool")failure(f,"invalid_tool");else f.accept({type:"model.retry",reason:"Correct one received invalid decision"});f.accept({type:"model.request"});f.accept({type:"model.request"});
+ expect(f.tracker.snapshot("brief",0,2)).toMatchObject({attempts:2,blocked:true,reason:"recovery_exhausted"});
+ f.accept({type:"continuation.start"});f.accept({type:"context.compaction.completed"});expect(f.tracker.snapshot("brief",0,2).blocked).toBe(true);
+ f.accept({type,text:"Try again"});expect(f.tracker.snapshot("brief",0,2)).toMatchObject(type==="user.message"?{attempts:0,blocked:false}:{attempts:2,blocked:true});
+});
+it("bounds the new human recovery episode again and does not reopen it on host notices or resume",()=>{
+ const f=fixture();failure(f,"original");f.accept({type:"model.request"});f.accept({type:"model.request"});
+ f.accept({type:"continuation.yield",reason:"recovery_exhausted"});f.accept({type:"user.message",text:"重试"});
+ expect(f.tracker.snapshot("brief",0,2)).toMatchObject({attempts:0,blocked:false});
+ failure(f,"still_invalid");f.accept({type:"model.request"});f.accept({type:"model.request"});
+ expect(f.tracker.snapshot("brief",0,2)).toMatchObject({attempts:2,blocked:true,reason:"recovery_exhausted"});
+ f.accept({type:"control.notice",text:"Please retry later"});f.accept({type:"continuation.resume"});
+ expect(f.tracker.snapshot("brief",0,2)).toMatchObject({attempts:2,blocked:true});
+});
+it("starts one bounded episode for a host-marked Continue click while ordinary notices keep the exhausted episode",()=>{
+ const f=fixture();failure(f,"failed");f.accept({type:"model.request"});f.accept({type:"model.request"});
+ f.accept({type:"control.notice",text:"Continue creation: not marked"});expect(f.tracker.snapshot("brief",0,2).blocked).toBe(true);
+ f.accept({type:"control.notice",text:"Continue creation: original manual operation",restart_recovery:true});expect(f.tracker.snapshot("brief",0,2)).toMatchObject({attempts:0,blocked:false});
+});
+it("lets an explicit Continue click leave a repeated-success pause without marking any work as complete",()=>{
+ const f=fixture();for(let i=0;i<3;i++)successfulCall(f,`read_${i}`,"creation.tools.describe",{tool:"pipeline.execute"},{descriptor:{input_schema:{type:"object"}}});
+ expect(f.tracker.snapshot("brief",0,2)).toMatchObject({blocked:true,reason:"repeated_success_no_progress"});
+ f.accept({type:"control.notice",text:"Continue creation",restart_recovery:true});expect(f.tracker.snapshot("brief",0,2).blocked).toBe(false);
+});
+it("keeps an exact format correction inside its original logical recovery attempt without granting another attempt",()=>{
+ const f=fixture();failure(f,"unavailable","creation_artifact_unavailable","creation.application");f.accept({type:"model.request"});f.accept({type:"model.request"});
+ expect(f.tracker.snapshot("brief",0,2)).toMatchObject({attempts:2,blocked:true});
+ f.accept({type:"model.retry",output_repair:{message_event_id:"user",context_digest:"a".repeat(64),trusted_sequence:0,feedback:{schema_version:1,failed_request_event_id:"failed",issues:[{code:"custom",path:["document"]}]}}});
+ expect(f.tracker.snapshot("brief",0,2)).toMatchObject({attempts:2,blocked:true,format_correction_available:true});
+ expect(f.tracker.snapshot("brief",0,0).format_correction_available).toBe(false);
+ f.accept({type:"model.request",output_repair_for:"failed"});expect(f.tracker.snapshot("brief",0,2)).toMatchObject({attempts:2,blocked:true,format_correction_available:false});
+ f.accept({type:"model.request"});expect(f.tracker.snapshot("brief",0,2)).toMatchObject({attempts:3,blocked:true,format_correction_available:false});
+});
+it.each(["notice","request-mismatch","other-lane","denied","repeated-success"] as const)("never uses format correction to bypass %s boundaries",boundary=>{
+ const f=fixture();failure(f,"original",boundary==="denied"?"scope_denied":"invalid_input");
+ f.accept({type:"model.request"});f.accept({type:"model.request"});
+ if(boundary==="repeated-success")for(let i=0;i<3;i++)successfulCall(f,`schema_${i}`,"creation.tools.describe",{tool:"pipeline.execute"},{descriptor:{input_schema:{type:"object"}}});
+ f.accept({type:"model.retry",output_repair:{feedback:{failed_request_event_id:"original_request"}}});
+ if(boundary==="notice")f.accept({type:"control.notice",text:"Host inputs changed"});
+ if(boundary==="request-mismatch")f.accept({type:"model.request",output_repair_for:"different_request"});
+ expect(f.tracker.snapshot(boundary==="other-lane"?"research":"brief",0,2).format_correction_available).toBe(false);
+ if(boundary==="request-mismatch")expect(f.tracker.snapshot("brief",0,2).attempts).toBe(3);
+});
+it("recovery limits survive continue and compaction rather than resetting with tool names",()=>{
+ const f=fixture();failure(f,"bad");
+ expect(f.tracker.snapshot("brief",0,2)).toMatchObject({attempts:0,blocked:false});
+ f.accept({type:"continuation.resume",reason:"authorized_work_progression"});f.accept({type:"continuation.start"});
+ f.accept({type:"model.request"});f.accept({type:"context.compaction.completed"});f.accept({type:"model.request"});
+ expect(f.tracker.snapshot("brief",0,2)).toMatchObject({attempts:2,blocked:true,reason:"recovery_exhausted"});
+});
+it("recovery does not treat schema reads as progress but accepts a committed document revision",()=>{
+ const f=fixture();failure(f,"bad");
+ f.accept({type:"model.request"});f.accept(command("read","creation.tools.describe"));f.accept({type:"action.intent",decision_event_id:"event_4",operation_id:"read"});f.accept({type:"action.observation",operation_id:"read",status:"succeeded",output:{schema:{type:"object"}}});
+ expect(f.tracker.snapshot("brief",0,1).blocked).toBe(true);
+ f.accept({type:"application.receipt"},1);expect(f.tracker.snapshot("brief",1,1).blocked).toBe(false);
+});
+it("recovery stops immediately for permission failures or a disabled policy",()=>{
+ const f=fixture();failure(f,"denied","workspace_not_authorized");expect(f.tracker.snapshot("brief",0,2)).toMatchObject({blocked:true,reason:"recovery_not_allowed"});
+ const other=fixture();failure(other,"bad");expect(other.tracker.snapshot("brief",0,0)).toMatchObject({blocked:true,reason:"recovery_exhausted"});
+});
+it("automatic recovery recognizes the failed tool succeeding or the work changing",()=>{
+ const f=fixture();failure(f,"bad");f.accept({type:"model.request"});f.accept(command("corrected"));f.accept({type:"action.intent",decision_event_id:"event_4",operation_id:"corrected"});f.accept({type:"action.observation",operation_id:"corrected",status:"succeeded",output:{status:"committed"}});
+ expect(f.tracker.snapshot("brief",0,1).blocked).toBe(false);
+ const changed=fixture();failure(changed,"bad");expect(changed.tracker.snapshot("brief",1,0).blocked).toBe(false);
+});
+it("recovery never treats unapplied rejection output as successful progress",()=>{
+ const f=fixture();failure(f,"bad");f.accept({type:"model.request"});f.accept(command("rejected"));f.accept({type:"action.intent",decision_event_id:"event_4",operation_id:"rejected"});f.accept({type:"action.observation",operation_id:"rejected",status:"succeeded",output:{applied:false,rejection:{reason:"scope_denied"}}});
+ expect(f.tracker.snapshot("brief",0,1).blocked).toBe(true);
+});
+it("recovery recognizes a trusted material permission rejection even when the command returned a receipt",()=>{
+ const f=fixture();f.accept(command("denied","assets.edit"));f.accept({type:"action.intent",decision_event_id:"event_0",operation_id:"denied"});
+ f.accept({type:"action.observation",operation_id:"denied",status:"succeeded",output:{saved:false,applied:false,rejection:{code:"scope_denied",reason:"creation_management_global_write_denied"}}});
+ expect(f.tracker.snapshot("brief",0,2)).toMatchObject({blocked:true,reason:"recovery_not_allowed"});
+});
+it.each(["settled","not_required"])("counts a %s authored resource as progress even before it is applied to a work",settlement=>{
+ const f=fixture();failure(f,"bad","invalid_input","resources.author");f.accept({type:"model.request"});f.accept(command("saved","resources.author"));f.accept({type:"action.intent",decision_event_id:"event_4",operation_id:"saved"});f.accept({type:"action.observation",operation_id:"saved",status:"succeeded",output:{saved:true,applied:false,settlement,receipt:{resource_ref:{kind:"knowledge"}}}});
+ expect(f.tracker.snapshot("brief",0,1).blocked).toBe(false);
+});
+it("does not count an unresolved authored save as recovery progress",()=>{
+ const f=fixture();failure(f,"bad","invalid_input","resources.author");f.accept({type:"model.request"});f.accept(command("pending","resources.author"));f.accept({type:"action.intent",decision_event_id:"event_4",operation_id:"pending"});f.accept({type:"action.observation",operation_id:"pending",status:"succeeded",output:{saved:true,applied:false,settlement:"pending",receipt:{resource_ref:{kind:"knowledge"}}}});
+ expect(f.tracker.snapshot("brief",0,1).blocked).toBe(true);
+});
+
+it.each(["scope_denied","protected_resource","operation_conflict"])("stops automatic recovery for the formal resource owner error %s",code=>{
+ const f=fixture();f.accept(command("denied","resources.memory.mutate"));f.accept({type:"action.intent",decision_event_id:"event_0",operation_id:"denied"});f.accept({type:"action.observation",operation_id:"denied",status:"failed",output:{status:"error",error:{code,message:"Owner rejected",conflicts:[],default_conflicts:[]}}});
+ expect(f.tracker.snapshot("brief",0,2)).toMatchObject({blocked:true,reason:"recovery_not_allowed"});
+});
+it("allows bounded resource revision correction without treating a successful read as repaired work",()=>{
+ const f=fixture();f.accept(command("stale","resources.memory.mutate"));f.accept({type:"action.intent",decision_event_id:"event_0",operation_id:"stale"});f.accept({type:"action.observation",operation_id:"stale",status:"failed",output:{status:"error",error:{code:"revision_conflict"}}});
+ expect(f.tracker.snapshot("brief",0,2).blocked).toBe(false);
+ f.accept({type:"model.request"});f.accept(command("read","resources.get"));f.accept({type:"action.intent",decision_event_id:"event_4",operation_id:"read"});f.accept({type:"action.observation",operation_id:"read",status:"succeeded",output:{status:"ok",value:{revision:1}}});f.accept({type:"model.request"});
+ expect(f.tracker.snapshot("brief",0,2)).toMatchObject({blocked:true,reason:"recovery_exhausted"});
+});
+it("stops recovery when the original workspace receipt denies the write",()=>{
+ const f=fixture();f.accept(command("denied","workspace.write"));f.accept({type:"action.intent",decision_event_id:"event_0",operation_id:"denied"});f.accept({type:"action.observation",operation_id:"denied",status:"failed",output:{status:"denied"}});
+ expect(f.tracker.snapshot("brief",0,2)).toMatchObject({blocked:true,reason:"recovery_not_allowed"});
+});

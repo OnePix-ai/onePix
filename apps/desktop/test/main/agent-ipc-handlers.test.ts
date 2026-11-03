@@ -270,7 +270,9 @@ describe("AgentUtilityClient", () => {
     const received: AgentSubscriptionEventV1[] = [];
     client.subscribe((event) => received.push(event));
 
+    expect(client.hasPendingRequests()).toBe(false);
     const pending = client.activityForTask({ task_id: "task_agent_started" });
+    expect(client.hasPendingRequests()).toBe(true);
     const command = supervisor.commands.at(-1)!;
     expect(command).toMatchObject({
       task_id: "task_agent_started",
@@ -297,6 +299,7 @@ describe("AgentUtilityClient", () => {
     }));
 
     await expect(pending).resolves.toEqual(ACTIVITY_VIEW);
+    expect(client.hasPendingRequests()).toBe(false);
     expect(received).toEqual([ACTIVITY, ACTIVITY_UNAVAILABLE]);
   });
 

@@ -51,6 +51,7 @@ export async function executeSettingsResource(input: Input): Promise<SettingsRes
   };
   const scope = context.task_scope;
   switch (action.kind) {
+    case "material": throw new ResourceOwnerError("unsupported_capability","Use the authenticated material host");
     case "read_asset": {
       if(!sameResourceScope(scope,action.version.scope))throw new ResourceOwnerError("scope_denied","Asset detail must use its exact authenticated workspace");
       if(!input.readAsset)throw new ResourceOwnerError("unsupported_capability","Asset detail reader is unavailable");
@@ -83,6 +84,8 @@ export async function executeSettingsResource(input: Input): Promise<SettingsRes
           kinds: [action.resource_kind],
           query: action.query,
           ...(action.style_type ? { style_type: action.style_type } : {}),
+          ...(action.origin ? { origin: action.origin } : {}),
+          ...(action.updated_after ? { updated_after: action.updated_after } : {}),
           lifecycle: action.lifecycle,
           defaults_only: false,
           limit: 32,

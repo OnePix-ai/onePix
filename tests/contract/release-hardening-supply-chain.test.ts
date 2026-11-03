@@ -120,9 +120,11 @@ describe("ReleaseHardening deterministic release inventory", () => {
   it("covers runtime packages and all reviewed binary sources", async () => {
     const { components } = await generateSupplyChainArtifacts(repositoryRoot);
     const identities = new Set(components.map(({ bom_ref }) => bom_ref));
+    const rootPackage = JSON.parse(await readFile(join(repositoryRoot, "package.json"), "utf8"));
+    const desktopPackage = JSON.parse(await readFile(join(repositoryRoot, "apps/desktop/package.json"), "utf8"));
 
-    expect(identities).toContain("pkg:npm/onepix@0.1.0-rc.1");
-    expect(identities).toContain("pkg:npm/%40onepix/desktop@0.1.0-rc.1");
+    expect(identities).toContain(`pkg:npm/onepix@${rootPackage.version}`);
+    expect(identities).toContain(`pkg:npm/%40onepix/desktop@${desktopPackage.version}`);
     expect(identities).toContain("pkg:npm/%40onepix/application@0.1.0");
     expect(identities).toContain("pkg:npm/electron@43.1.0");
     expect(identities).toContain("pkg:npm/ws@8.21.0");

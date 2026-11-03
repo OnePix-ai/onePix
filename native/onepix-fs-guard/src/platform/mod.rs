@@ -12,6 +12,126 @@ mod unix;
 #[cfg(windows)]
 mod windows;
 
+#[cfg(any(windows, test))]
+fn windows_executable_allow_mask_is_dangerous(mask: u32) -> bool {
+    const FILE_WRITE_DATA: u32 = 0x0000_0002;
+    const FILE_APPEND_DATA: u32 = 0x0000_0004;
+    const FILE_WRITE_EA: u32 = 0x0000_0010;
+    const FILE_WRITE_ATTRIBUTES: u32 = 0x0000_0100;
+    const FILE_DELETE_CHILD: u32 = 0x0000_0040;
+    const DELETE: u32 = 0x0001_0000;
+    const WRITE_DAC: u32 = 0x0004_0000;
+    const WRITE_OWNER: u32 = 0x0008_0000;
+    const GENERIC_WRITE: u32 = 0x4000_0000;
+    const GENERIC_ALL: u32 = 0x1000_0000;
+    // FILE_GENERIC_WRITE includes READ_CONTROL and SYNCHRONIZE, which are
+    // shared with read/execute. Test modifying rights and unmapped grants only.
+    const DANGEROUS: u32 = FILE_WRITE_DATA
+        | FILE_APPEND_DATA
+        | FILE_WRITE_EA
+        | FILE_WRITE_ATTRIBUTES
+        | FILE_DELETE_CHILD
+        | DELETE
+        | WRITE_DAC
+        | WRITE_OWNER
+        | GENERIC_WRITE
+        | GENERIC_ALL;
+    mask & DANGEROUS != 0
+}
+
+#[cfg(test)]
+mod windows_executable_acl_tests {
+    use super::windows_executable_allow_mask_is_dangerous;
+
+    #[test]
+    fn accepts_read_execute_and_shared_standard_rights() {
+        for (name, mask) in [
+            ("no granted rights", 0),
+            ("FILE_READ_DATA", 0x0000_0001),
+            ("FILE_READ_EA", 0x0000_0008),
+            ("FILE_EXECUTE", 0x0000_0020),
+            ("FILE_READ_ATTRIBUTES", 0x0000_0080),
+            ("READ_CONTROL", 0x0002_0000),
+            ("SYNCHRONIZE", 0x0010_0000),
+            ("FILE_GENERIC_READ", 0x0012_0089),
+            ("FILE_GENERIC_EXECUTE", 0x0012_00a0),
+            ("mapped read and execute", 0x0012_00a9),
+            ("GENERIC_READ", 0x8000_0000),
+            ("GENERIC_EXECUTE", 0x2000_0000),
+            ("unmapped read and execute", 0xa000_0000),
+        ] {
+            assert!(
+                !windows_executable_allow_mask_is_dangerous(mask),
+                "non-modifying {name} mask {mask:#010x} must be safe for a broad SID"
+            );
+        }
+    }
+
+    #[test]
+    fn rejects_each_modifying_right_alone_and_with_read_execute() {
+        for (name, modifying) in [
+            ("FILE_WRITE_DATA", 0x0000_0002),
+            ("FILE_APPEND_DATA", 0x0000_0004),
+            ("FILE_WRITE_EA", 0x0000_0010),
+            ("FILE_WRITE_ATTRIBUTES", 0x0000_0100),
+            ("FILE_DELETE_CHILD", 0x0000_0040),
+            ("DELETE", 0x0001_0000),
+            ("WRITE_DAC", 0x0004_0000),
+            ("WRITE_OWNER", 0x0008_0000),
+            ("GENERIC_WRITE", 0x4000_0000),
+            ("GENERIC_ALL", 0x1000_0000),
+        ] {
+            for readable in [0, 0x0012_00a9, 0xa000_0000] {
+                let mask = modifying | readable;
+                assert!(
+                    windows_executable_allow_mask_is_dangerous(mask),
+                    "modifying {name} mask {mask:#010x} must be unsafe for a broad SID"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn rejects_mapped_write_modify_and_full_control_masks() {
+        for (name, mask) in [
+            ("FILE_GENERIC_WRITE", 0x0012_0116),
+            ("file modify", 0x0013_01bf),
+            ("FILE_ALL_ACCESS", 0x001f_01ff),
+            ("unmapped read write and execute", 0xe000_0000),
+            ("all access bits", u32::MAX),
+        ] {
+            assert!(
+                windows_executable_allow_mask_is_dangerous(mask),
+                "modifying {name} mask {mask:#010x} must be unsafe for a broad SID"
+            );
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn accepts_native_sdk_read_execute_and_rejects_native_sdk_write() {
+        use windows_sys::Win32::Foundation::{
+            GENERIC_ALL, GENERIC_EXECUTE, GENERIC_READ, GENERIC_WRITE,
+        };
+        use windows_sys::Win32::Storage::FileSystem::{
+            FILE_ALL_ACCESS, FILE_GENERIC_EXECUTE, FILE_GENERIC_READ, FILE_GENERIC_WRITE,
+        };
+        for mask in [
+            FILE_GENERIC_READ,
+            FILE_GENERIC_EXECUTE,
+            FILE_GENERIC_READ | FILE_GENERIC_EXECUTE,
+            GENERIC_READ,
+            GENERIC_EXECUTE,
+            GENERIC_READ | GENERIC_EXECUTE,
+        ] {
+            assert!(!windows_executable_allow_mask_is_dangerous(mask));
+        }
+        for mask in [FILE_GENERIC_WRITE, FILE_ALL_ACCESS, GENERIC_WRITE, GENERIC_ALL] {
+            assert!(windows_executable_allow_mask_is_dangerous(mask));
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub struct FileIdentity {
     pub volume: u64,
@@ -29,6 +149,66 @@ pub enum NativeError {
     CreatedButUnopened,
     Unsupported,
     Io,
+}
+
+#[cfg(any(windows, test))]
+fn windows_open_status_error(status: i32, create: bool) -> NativeError {
+    match status as u32 {
+        0xc000_0035 if create => NativeError::Exists,
+        0xc000_0034 | 0xc000_003a => NativeError::NotFound,
+        // Only type mismatches admit a second, fully verified opposite-kind
+        // probe in Held::new. Access/sharing failures must remain failures.
+        0xc000_0103 | 0xc000_00ba => NativeError::InvalidEntry,
+        _ => NativeError::Io,
+    }
+}
+
+#[cfg(any(windows, test))]
+fn windows_rename_buffer_len(header: usize, structure_size: usize, utf16_units: usize) -> usize {
+    structure_size.max(header + utf16_units * std::mem::size_of::<u16>())
+}
+
+#[cfg(test)]
+mod windows_rename_buffer_tests {
+    use super::windows_rename_buffer_len;
+
+    #[test]
+    fn a_short_name_still_has_a_complete_native_header_structure() {
+        assert_eq!(windows_rename_buffer_len(20, 24, 1), 24);
+    }
+
+    #[test]
+    fn publication_names_include_every_utf16_code_unit() {
+        assert_eq!(windows_rename_buffer_len(20, 24, 13), 46);
+        let name = "原文-🎞-media-original.bin";
+        assert_eq!(windows_rename_buffer_len(20, 24, name.encode_utf16().count()), 68);
+    }
+}
+
+#[cfg(test)]
+mod windows_open_status_tests {
+    use super::{windows_open_status_error, NativeError};
+
+    #[test]
+    fn ordinary_type_mismatches_are_invalid_entries_for_verified_opposite_probe() {
+        for status in [0xc000_0103_u32, 0xc000_00ba_u32] {
+            for create in [false, true] {
+                assert_eq!(windows_open_status_error(status as i32, create), NativeError::InvalidEntry);
+            }
+        }
+    }
+
+    #[test]
+    fn access_sharing_and_other_failures_do_not_become_ordinary_type_mismatches() {
+        for status in [0_u32, 0xc000_0022, 0xc000_0043, 0xc000_000d, 0xc000_00bb, u32::MAX] {
+            assert_eq!(windows_open_status_error(status as i32, false), NativeError::Io);
+        }
+        assert_eq!(windows_open_status_error(0xc000_0035_u32 as i32, true), NativeError::Exists);
+        assert_eq!(windows_open_status_error(0xc000_0035_u32 as i32, false), NativeError::Io);
+        for status in [0xc000_0034_u32, 0xc000_003a_u32] {
+            assert_eq!(windows_open_status_error(status as i32, false), NativeError::NotFound);
+        }
+    }
 }
 
 impl fmt::Display for NativeError {
@@ -57,6 +237,10 @@ pub use linux::rename_no_replace;
 pub(crate) use linux::{block_next_rename_inside_adapter, fail_next_rename_unsupported};
 #[cfg(target_os = "macos")]
 pub use macos::rename_no_replace;
+#[cfg(target_os = "macos")]
+pub use macos::directory_continuity;
+#[cfg(not(target_os = "macos"))]
+pub fn directory_continuity(_file: &File) -> Result<String, NativeError> { Err(NativeError::Unsupported) }
 #[cfg(all(test, target_os = "macos"))]
 pub(crate) use macos::{block_next_rename_inside_adapter, fail_next_rename_unsupported};
 

@@ -1,11 +1,32 @@
+import {openCreationDetails} from "../creation-detail-fixtures.js";
 // @vitest-environment happy-dom
 import {afterEach,expect,it,vi} from "vitest";
 import {render,screen,fireEvent,cleanup} from "@testing-library/react";
 import {LocaleProvider} from "../../src/renderer/src/localization/LocaleProvider.js";
 import {CreationWork} from "../../src/renderer/src/features/tasks/CreationWork.js";
-import {seriesCreationDocumentSchema} from "@onepix/domain";
+import {assetPreparationDocumentSchema,seriesCreationDocumentSchema} from "@onepix/domain";
+import type {TaskSessionDetailViewV1} from "@onepix/contracts";
+import type {TaskSessionApi} from "../../src/preload/task-session-api.js";
 afterEach(cleanup);
 it("shows the native selected episode and actual child stage within the existing work details",()=>{
  const onOpenTaskSession=vi.fn();const document=seriesCreationDocumentSchema.parse({schema_version:2,work_kind:"series",id:"series_work",revision:0,brief:{title:"约定",objective:"三集",language:"zh"},artifacts:[],resource_bindings:[],series:{}}),detail={task_session_id:`task_session_${"a".repeat(26)}`,creation_document:document,creation:{aggregate_revision:0,current_stage:"assets",current_mode:"direct",phase:"working"},creation_production:{schema_version:1,assets:[],roles:[],dialogue:[],boards:[],assessment:"not-assessed",series:{series_id:"series_A",title:"约定",current:true,requested_episode_ids:["E2","E3"],shared_status:"succeeded",delivery_status:"running",active_episode_id:"E2",allowance:{call_count:19,max_calls:40,unknown_reserved_count:1,cost:{kind:"unknown"}},episodes:[{task_session_id:`task_session_${"b".repeat(26)}`,episode_id:"E2",title:"第二集",display_number:2,status:"running",stage:"produce_assets",progress:{shot_id:"S2",shot_number:2,operation:"lip-sync"},content:{assets:[],roles:[],dialogue:[{id:"line_B",role_id:"B",text:"九点见。"}],boards:[],assessment:"not-assessed"}},{episode_id:"E3",title:"第三集",display_number:3,status:"planned"}]}}};
- render(<LocaleProvider settings={{get:async()=>({ui_language:"zh-CN"}),update:async next=>next}} systemLanguages={["zh-CN"]}><CreationWork onOpenTaskSession={onOpenTaskSession} detail={detail as never} api={{} as never} busy={false} apply={vi.fn()} onFeedback={vi.fn()}/></LocaleProvider>);expect(screen.getByText("九点见。")).toBeDefined();expect(screen.getByText("镜头 2 · 口型与对白后处理")).toBeDefined();fireEvent.click(screen.getByRole("button",{name:"打开本集任务"}));expect(onOpenTaskSession).toHaveBeenCalledWith(`task_session_${"b".repeat(26)}`);const selector=screen.getByRole("combobox",{name:"选择剧集"});fireEvent.change(selector,{target:{value:"E3"}});expect(screen.queryByText("九点见。")).toBeNull();expect(screen.getByText("等待制作")).toBeDefined();expect(screen.getByText(/19/)).toBeDefined();
+ render(<LocaleProvider settings={{get:async()=>({ui_language:"zh-CN"}),update:async next=>next}} systemLanguages={["zh-CN"]}><CreationWork onOpenTaskSession={onOpenTaskSession} detail={detail as never} api={{} as never} busy={false} apply={vi.fn()} onFeedback={vi.fn()}/></LocaleProvider>); openCreationDetails();expect(screen.getByText("九点见。")).toBeDefined();expect(screen.getByText("镜头 2 · 口型与对白后处理")).toBeDefined();fireEvent.click(screen.getByRole("button",{name:"打开本集任务"}));expect(onOpenTaskSession).toHaveBeenCalledWith(`task_session_${"b".repeat(26)}`);const selector=screen.getByRole("combobox",{name:"选择剧集"});fireEvent.change(selector,{target:{value:"E3"}});expect(screen.queryByText("九点见。")).toBeNull();expect(screen.getByText("等待制作")).toBeDefined();expect(screen.getByText(/19/)).toBeDefined();
+});
+
+it.each(["asset_preparation","series"] as const)("retains %s work quick actions and its pending review gate without opening details",kind=>{
+ const common={schema_version:2,work_kind:kind,id:"production_work",revision:3,brief:{title:"约定",objective:"准备作品",language:"zh"},artifacts:[],resource_bindings:[]};
+ const document=kind==="series"?seriesCreationDocumentSchema.parse({...common,series:{}}):assetPreparationDocumentSchema.parse({...common,packages:[]});
+ const detail={task_session_id:`task_session_${"a".repeat(26)}`,creation_document:document,creation:{aggregate_revision:8,current_stage:"assets",current_mode:"interactive",phase:"awaiting_review",pending_review:{id:"production_review",stage:"assets",document_revision:3}}} as TaskSessionDetailViewV1;
+ const calls:Array<{kind:string;request:unknown}>=[];
+ const api=Object.fromEntries(["creationUndo","creationRedo","creationContinue","creationConfirmReview"].map(kind=>[kind,async(request:unknown)=>{calls.push({kind,request});return detail;}])) as unknown as TaskSessionApi;
+ const onContinue=vi.fn(),props={detail,api,busy:false,onContinue,apply:(action:()=>Promise<TaskSessionDetailViewV1>)=>{void action();},onFeedback:vi.fn()};
+ const body=(busy=false)=><LocaleProvider settings={{get:async()=>({ui_language:"zh-CN"}),update:async next=>next}} systemLanguages={["zh-CN"]}><CreationWork {...props} busy={busy}/></LocaleProvider>;
+ const view=render(body());
+ const continueButton=screen.getByRole("button",{name:"继续制作"});expect(continueButton).toHaveProperty("disabled",true);fireEvent.click(continueButton);expect(onContinue).not.toHaveBeenCalled();
+ for(const name of ["撤销","重做","确认此版本并继续"])fireEvent.click(screen.getByRole("button",{name}));
+ expect(calls.map(call=>call.kind)).toEqual(["creationUndo","creationRedo","creationConfirmReview"]);
+ for(const {request} of calls)expect(request).toMatchObject({task_session_id:detail.task_session_id,expected_revision:8,document_revision:3,operation_id:expect.stringMatching(/^task_session_operation_/)});
+ expect(calls[2]!.request).toMatchObject({review_id:"production_review",stage:"assets"});
+ view.rerender(body(true));for(const name of ["撤销","重做","确认此版本并继续"])expect(screen.getByRole("button",{name})).toHaveProperty("disabled",true);
+ expect(screen.queryByRole("dialog")).toBeNull();
 });

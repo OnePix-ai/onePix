@@ -19,6 +19,8 @@ export type TaskSessionOperation =
 
 export interface TaskSessionState {
   readonly detail: TaskSessionDetailViewV1 | undefined;
+  /** Display-only first page. Mutations and external authority consume detail. */
+  readonly loadingDetail: TaskSessionDetailViewV1 | undefined;
   readonly error: { readonly code: string; readonly retryable: boolean; readonly operation?: Exclude<TaskSessionOperation,"loading"> } | undefined;
   readonly operation: TaskSessionOperation | undefined;
   readonly refresh: () => Promise<void>;
@@ -46,6 +48,7 @@ export function useTaskSession(
   tasks?: Pick<OnePixApi["task"], "subscribe">,
 ): TaskSessionState {
   const [detail, setDetail] = useState<TaskSessionDetailViewV1 | undefined>(undefined);
+  const [loadingDetail, setLoadingDetail] = useState<TaskSessionDetailViewV1 | undefined>(undefined);
   const [error, setError] = useState<TaskSessionState["error"]>(undefined);
   const [operation, setOperation] = useState<TaskSessionOperation | undefined>(undefined);
   const [streamingReply, setStreamingReply] = useState<
@@ -81,6 +84,7 @@ export function useTaskSession(
     refreshRequiredRef.current = false;
     setRefreshRequired(false);
     detailRef.current = next;
+    setLoadingDetail(undefined);
     setDetail(next);
     setError(undefined);
     const live = streamingReplyRef.current;
@@ -108,7 +112,14 @@ export function useTaskSession(
       try {
         do {
           entry.dirty = false;
-          const next = await loadCompleteTaskSession(api, taskSessionId, () => generation.current === lifecycle);
+          const next = await loadCompleteTaskSession(
+            api,
+            taskSessionId,
+            () => generation.current === lifecycle,
+            first => {
+              if (generation.current === lifecycle && detailRef.current === undefined) setLoadingDetail(first);
+            },
+          );
           if (generation.current !== lifecycle) return;
           if (!entry.dirty) accept(next);
         } while (entry.dirty);
@@ -190,6 +201,7 @@ export function useTaskSession(
     detailRef.current = undefined;
     streamingReplyRef.current = undefined;
     setDetail(undefined);
+    setLoadingDetail(undefined);
     setStreamingReply(undefined);
     const lifecycle = ++generation.current;
     let dispose = (): void => undefined;
@@ -303,7 +315,7 @@ export function useTaskSession(
     }
   }, [accept, operation, refreshComplete, updateStreamingReply]);
 
-  return { detail, error, operation: operation ?? (refreshRequired ? "loading" : undefined), refresh, run, streamingReply };
+  return { detail, loadingDetail, error, operation: operation ?? (refreshRequired ? "loading" : undefined), refresh, run, streamingReply };
 }
 
 export function hasTaskSessionPages(detail: TaskSessionDetailViewV1): boolean {
@@ -338,6 +350,7 @@ export async function loadCompleteTaskSession(
   api: TaskSessionApi,
   taskSessionId: TaskSessionId,
   current: () => boolean,
+  onFirstPage?: (page: TaskSessionDetailViewV1) => void,
 ): Promise<TaskSessionDetailViewV1> {
   let pagesRead = 0;
   const read = async (request: Parameters<TaskSessionApi["get"]>[0]) => {
@@ -354,6 +367,9 @@ export async function loadCompleteTaskSession(
       schema_version: 1,
       task_session_id: taskSessionId,
     });
+    if (hasTaskSessionPages(first)) onFirstPage?.(first);
+    // Only cursor collections are accumulated; the displayed page stays untouched.
+    const creation = first.creation === undefined ? undefined : structuredClone(first.creation);
     const conversation = [...first.conversation];
     const cursors = new Set<number>();
     let cursor = first.conversation_next_cursor;
@@ -374,8 +390,8 @@ export async function loadCompleteTaskSession(
       conversation.push(...page.conversation);
       cursor = page.conversation_next_cursor;
     }
-    if (consistent && first.creation) {
-      const view = first.creation;
+    if (consistent && creation) {
+      const view = creation;
       const readPage = async (extra: Partial<Parameters<TaskSessionApi["get"]>[0]>) => {
         const page = await read({schema_version:1,task_session_id:taskSessionId,...extra});
         if(page.revision!==first.revision || page.creation?.aggregate_revision!==view.aggregate_revision) {
@@ -425,7 +441,7 @@ export async function loadCompleteTaskSession(
     }
     if (consistent) {
       const { conversation_next_cursor: _cursor, ...detail } = first;
-      return { ...detail, conversation };
+      return { ...detail, ...(creation ? { creation } : {}), conversation };
     }
   }
   throw Object.assign(new Error("task_session_conversation_changed"), {

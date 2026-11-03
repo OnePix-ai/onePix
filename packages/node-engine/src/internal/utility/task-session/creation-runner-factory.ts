@@ -1,3 +1,6 @@
+import {resolveCreationFileContexts} from "./creation-file-references.js";
+import {TaskResourceStore} from "@onepix/persistence";
+import {resolveCreationAdoptedImage} from "../assets/adopted-image-sources.js";
 import {creationRuntimeFailureDiagnostic,type CreationRuntimeFailureDiagnostic,type CreationRuntimeFailureStage,type CreationRuntimeSignalFacts,type CreationRuntimeModelFailureFacts} from "./creation-runtime-diagnostic.js";
 import {lookupCancelledResearchAction} from "./cancelled-research-recovery.js";
 import {resourceManagementMutationSlot} from "../resources/creator-mutation-admission.js";
@@ -19,8 +22,9 @@ import { FileCreationModelPinStore } from "@onepix/persistence";
 import { creationModelIdentitySchema, type CreationModelLease, type CreationModelIdentityV1 } from "../agent/runtime-factory.js";
 import { createHash } from "node:crypto";
 import { createCreationContextCommandDefinitions, CreationRunner, AgentCommandRegistry, agentTaskSchema, agentApprovalGrantSchema, agentAutonomyPolicySchema, agentCommandRequestSchema, type CreationRunnerDependencies, type AgentCommandDefinition, type AgentCommandRunContext, type CreationRunInput, type AgentCommandExecutionContext } from "@onepix/agent-execution";
-import { canonicalCreationValue, snapshotResourceOwnerInput, type ResourceAccessContext, type CreationStateV2 } from "@onepix/application";
-import { creatorResearchActionTimeoutMs, resourceRevisionRefSchema, sameResourceRevision, type ResourceScope, type ResourceChangesPage, type ArtifactRef, type TaskSessionId } from "@onepix/domain";
+import { CreationModelNotDispatchedError, canonicalCreationValue, snapshotResourceOwnerInput, type ResourceAccessContext, type CreationStateV2 } from "@onepix/application";
+import { NativeFsGuardClientError } from "../../native-fs-guard/client.js";
+import { currentTaskComposition,creatorResearchActionTimeoutMs, resourceRevisionRefSchema, sameResourceRevision, type ResourceScope, type ResourceChangesPage, type ArtifactRef, type TaskSessionId } from "@onepix/domain";
 import { creationInitializationSchema, creationAdmissionSchema, type CreationInitializationV2, type CreationAdmissionV2, type CreationJournalEventV2 } from "@onepix/agent-contracts";
 import type { SkillManifestV1 } from "@onepix/skills";
 import { ToolRegistry } from "@onepix/tools";
@@ -314,7 +318,7 @@ export class DesktopCreationRunnerFactory {
         executionSignal.throwIfAborted();
         if(!executionOpen)throw Error("creation_resource_execution_closed");
         const owned=snapshotResourceOwnerInput({task:raw.task,approval:raw.approval,autonomy:raw.autonomy,request:raw.request},executionDataSchema);
-        if(!researchCommands.has(owned.request.command.id)&&!owned.request.command.id.startsWith("resources.") && !owned.request.command.id.startsWith("workspace.") && !owned.request.command.id.startsWith("assets.") && !["creation.source.adopt","creation.source.refresh","creation.screenplay.revise","creation.quality.review","creation.quality.repair","creation.production.samples","creation.series.impact"].includes(owned.request.command.id))throw Error("creation_local_command_required");
+        if(!researchCommands.has(owned.request.command.id)&&!owned.request.command.id.startsWith("resources.") && !owned.request.command.id.startsWith("workspace.") && !owned.request.command.id.startsWith("assets.") && !["creation.files.read","creation.source.adopt","creation.source.refresh","creation.screenplay.revise","creation.quality.review","creation.quality.repair","creation.production.samples","creation.series.impact"].includes(owned.request.command.id))throw Error("creation_local_command_required");
         const current=await entry.sessions.get(id);
         executionSignal.throwIfAborted();
         if(!current)throw Error("creation_resource_owner_missing");
@@ -353,7 +357,7 @@ export class DesktopCreationRunnerFactory {
         const expected=registry.authorize({schema_version:1,command_id:`cmd_${action.event_id.replaceAll("-","")}`,task_id:author.task.id,command:decision.payload.decision.tool,input:decision.payload.decision.input,...(keyed?{idempotency_key:digest({task_session_id:id,operation_id:action.payload.operation_id})}:{})},author);
         if(canonicalCreationValue(owned.request)!==canonicalCreationValue(expected))throw Error("creation_resource_command_mismatch");
         if(phase!=="lookup"&&(current.document.revision!==action.document_revision||current.session.current_stage!==action.stage||(!nested&&current.session.phase!=="working")))throw Error("creation_resource_original_work_changed");
-        if(nested&&phase!=="lookup"&&(current.revision!==nested.binding.state_revision+(current.model_calls?.length??0)-(nested.binding.model_call_count??0)||digest(current.document)!==nested.binding.work_digest||digest(current.session.pending_review??null)!==nested.binding.review_digest||digest(current.session.execution_policy)!==nested.binding.policy_digest||digest({scope:current.session.scope,project_id:current.session.project_id??null})!==nested.binding.scope_digest||current.session.phase!==nested.binding.phase||descriptor?.side_effect==="external-cost"))throw Error("creation_conversation_work_changed");
+        if(nested&&phase!=="lookup"&&(current.revision!==nested.binding.state_revision+(current.model_calls?.length??0)-(nested.binding.model_call_count??0)+(current.tool_calls?.length??0)-(nested.binding.tool_call_count??0)||digest(current.document)!==nested.binding.work_digest||digest(current.session.pending_review??null)!==nested.binding.review_digest||digest(current.session.execution_policy)!==nested.binding.policy_digest||digest({scope:current.session.scope,project_id:current.session.project_id??null})!==nested.binding.scope_digest||current.session.phase!==nested.binding.phase||descriptor?.side_effect==="external-cost"))throw Error("creation_conversation_work_changed");
         executionSignal.throwIfAborted();
         const latest=await entry.journal.readHead(id);
         const finalLane=nested?latest?.continuation?.conversation:latest?.continuation;
@@ -435,8 +439,10 @@ export class DesktopCreationRunnerFactory {
             const approved_execution_request=await stages.approvedExecutionRequest(current);
             const execution_inputs=creationExecutionInputsSchema.parse({...(approved_execution_request?{approved_execution_request}:{}),...model.executionInputs(originalComposition?.model_overrides),...(managedDirectory?{managed_resource_directory:managedDirectory}:{}),...(directory?{resource_directory:directory}:{}),...(authoring_recipes?{authoring_recipes}:{}),...(template?{standard_template:template}:{standard_template_issue:"kernel_template_unavailable"})});
             const sources=await creationSourceViews(entry.dependencies.root,current,sourceEvents,entry.dependencies.artifacts);
-            const durable_observations=await creationDurableActionEvidence({root:entry.dependencies.root,state:current,events:sourceEvents,sessions:entry.sessions.store,artifacts:entry.dependencies.artifacts,...(entry.dependencies.inputs?{verifyResource:entry.dependencies.inputs.verify.bind(entry.dependencies.inputs)}:{})});
-            return {execution_inputs,catalog,applied_resources:resolved?.pages ?? [],diagnostics:resolved?.diagnostics ?? [],source_links:{items:sources.links,truncated:sources.truncated},durable_observations};
+            const file_references=await resolveCreationFileContexts(entry,id,currentTaskComposition(latest.agent_composition)?.file_references??[],signal);
+            await verifyOwner(current);
+            const durable_observations=await creationDurableActionEvidence({root:entry.dependencies.root,state:current,events:sourceEvents,sessions:entry.sessions.store,artifacts:entry.dependencies.artifacts,verifyAdoptedImage:ref=>resolveCreationAdoptedImage({root:entry.dependencies.root,resources:new TaskResourceStore(entry.dependencies.sourceTasksRoot??entry.dependencies.root),sessions:entry.sessions.store,artifacts:entry.dependencies.artifacts},current.session.task_session_id,ref),...(entry.dependencies.inputs?{verifyResource:entry.dependencies.inputs.verify.bind(entry.dependencies.inputs)}:{})});
+            return {execution_inputs,catalog,applied_resources:resolved?.pages ?? [],diagnostics:resolved?.diagnostics ?? [],source_links:{items:sources.links,truncated:sources.truncated},...(file_references.length?{file_references}:{}),durable_observations};
           }
         };
       const memoryEvidence=new DesktopMemoryEvidence({sessions:entry.dependencies.metadata,conversations:new CreationConversationReader(entry.journal)});
@@ -453,9 +459,11 @@ export class DesktopCreationRunnerFactory {
           return new Map(sources.map(source=>[projected.find(event=>event.event_id===source.event_id)!.creation!.event_id,source]));
         },
         conversationModelDigest:digest(model.identity),
+        maxNoProgressRetries:original.budget.max_no_progress_retries??2,
         ...(policy?.schema_version===2?{executionTimePolicy:policy.active_time}:{}),
         ...(this.dependencies.phaseFeedback?{phaseFeedback:this.dependencies.phaseFeedback.forRunner({modelDigest:digest(model.identity),verify:async(current,active)=>{active.throwIfAborted();await verifyOwner(current);if(!executionOpen)throw Error("creation_resource_execution_closed");},resources:resourcePort.resolve})}:{}),
         sessions: entry.sessions,
+        reserveToolCall:async input=>{await verifyOwner((await entry.sessions.get(id))!);await entry.reserveToolCall(input,original);},
         operations,
         journal: entry.journal,
         clock: entry.dependencies.clock,
@@ -469,6 +477,7 @@ export class DesktopCreationRunnerFactory {
             options.signal.throwIfAborted();await verifyOwner((await entry.sessions.get(id))!);
             if(!executionOpen)throw Error("creation_resource_execution_closed");
             await entry.reserveModelCall({task_session_id:id,call_id:`model_${request.event_id}`,kind:"main",request_digest:digest(input),model_digest:digest(model.identity),estimated_cost:{kind:"unknown"}},original);
+            options.signal.throwIfAborted();
             const summary=await model.decisions.summarizeContext!(input,options);
             options.signal.throwIfAborted();await verifyOwner((await entry.sessions.get(id))!);
             if(!executionOpen)throw Error("creation_resource_execution_closed");
@@ -483,15 +492,22 @@ export class DesktopCreationRunnerFactory {
             await verifyOwner((await entry.sessions.get(id))!);
             modelStage="budget_reservation";
             await entry.reserveModelCall({task_session_id:id,call_id:`model_${request.event_id}`,kind:"main",request_digest:digest(turn),model_digest:digest(model.identity),estimated_cost:{kind:"unknown"}},original);
+            options.signal.throwIfAborted();
             modelStage="adapter";
             return await model.decisions.decide(turn,options);
           } catch(error) {
-            if(this.dependencies.recordFailure&&typeof error==="object"&&error!==null)try {
-              let aborted:boolean|undefined;
-              try {aborted=entry.recoveryAdmission()?.signal.aborted;} catch {/* Admission itself may be unavailable. */}
-              modelFailures.set(error,{model_stage:modelStage,...(typeof aborted==="boolean"?{native_admission_aborted:aborted}:{})});
+            let admission:ReturnType<DesktopCreationEntry["recoveryAdmission"]>;
+            try {admission=entry.recoveryAdmission();} catch {/* Admission itself may be unavailable. */}
+            const lost=admission?.signal.reason;
+            // The boundary proves no adapter invocation took place. A transport
+            // failure after invocation can never acquire this retry authority.
+            const failure=modelStage!=="adapter"&&admission?.signal.aborted&&lost instanceof NativeFsGuardClientError&&lost.code==="NATIVE_FS_GUARD_EXECUTION_LOST"
+              ?new CreationModelNotDispatchedError():error;
+            if(this.dependencies.recordFailure&&typeof failure==="object"&&failure!==null)try {
+              const aborted=admission?.signal.aborted;
+              modelFailures.set(failure,{model_stage:modelStage,...(typeof aborted==="boolean"?{native_admission_aborted:aborted}:{}),...(lost instanceof NativeFsGuardClientError&&lost.loss?{native_lease:lost.loss}:{})});
             } catch {/* Observation only. */}
-            throw error;
+            throw failure;
           }
         }},
         authorization: {
@@ -505,7 +521,7 @@ export class DesktopCreationRunnerFactory {
         artifacts: {
           verify: (session, ref) => this.dependencies.verifyArtifact(session, ref)
         },
-        generation: { prepare: stages.prepare,project:stages.project }
+        generation: { prepare: stages.prepare,project:stages.project,reviewCheck:stages.reviewCheck,settled:stages.settled }
       });
       signal.throwIfAborted();
       return {

@@ -123,8 +123,10 @@ it("joins actual native move, trash and restore receipts while retaining the ori
  },{deadline_ms:smoke?180000:2700000});
 },smoke?200000:2820000);
 
+// Match the existing 45-check and three-check smoke fixtures' native work allowance.
+const focusedHistoryCheckCount=7,focusedHistoryDeadlineMs=focusedHistoryCheckCount*60_000;
 it("refreshes first after actual move then trash, then restores with no intermediate observation", async () => {
- const turnLimit=7;
+ const turnLimit=focusedHistoryCheckCount;
  const evidence = await installCleanupNativeEvidence("local-source-native-history-focused", { evidence_root: packet, boundary_trace: true });
  await runCleanupOwnerOperation(evidence, async signal => {
   const root=await realpath(evidence.path), tasksRoot=join(root,"tasks"), globalRoot=join(root,"global");await mkdir(globalRoot);await mkdir(join(globalRoot,"source"));await mkdir(join(root,"workspace-leases"));
@@ -164,7 +166,12 @@ it("refreshes first after actual move then trash, then restores with no intermed
   }});
   entry.controller.dependencies.runners=runner;
   await entry.controller.send({task_session_id:id,event_id:"choose_local_source",text:"Use candidate.png in this work"});
-  for(let phase=0;turnIndex<turnLimit;phase++){signal.throwIfAborted();const before=turnIndex;const outcome=await entry.controller.continue({task_session_id:id,continuation_id:`source_run_${phase}`,model_call_limit:8,tool_call_limit:6,signal});expect(outcome.status,JSON.stringify(outcome)).toBe("yielded");expect(turnIndex,"No-progress continuation must stop the original fixture").toBeGreaterThan(before);
+  for(let phase=0;turnIndex<turnLimit;phase++){
+   signal.throwIfAborted();const before=turnIndex;
+   await evidence.record({event:"source_refresh_continuation",phase:"begin",index:phase,completed_checks:before,total_checks:turnLimit});
+   const outcome=await entry.controller.continue({task_session_id:id,continuation_id:`source_run_${phase}`,model_call_limit:8,tool_call_limit:6,signal});
+   await evidence.record({event:"source_refresh_continuation",phase:"end",index:phase,completed_checks:turnIndex,outcome:outcome.status});
+   expect(outcome.status,JSON.stringify(outcome)).toBe("yielded");expect(turnIndex,"No-progress continuation must stop the original fixture").toBeGreaterThan(before);
    if(turnIndex===2&&!selectedDocument){
     const state=(await entry.sessions.get(id))!,document=structuredClone(state.document);document.revision++;requireVideoCreationDocument(document).brief.output.duration_frames=30;
     document.artifacts=[{id:"selected_source",revision:0,kind:"image",digest:adoptedForSelection!.digest,dependencies:[],content:adoptedForSelection!}];
@@ -190,5 +197,5 @@ it("refreshes first after actual move then trash, then restores with no intermed
   await expect(firstReplay!()).resolves.toMatchObject({status:"succeeded",output:{status:"missing",revision:1}});
   await expect(tamperedReplay!()).rejects.toThrow("original_conflict");
   }finally{await Promise.allSettled(nativeChildren);}
- },{deadline_ms:180000});
-},200000);
+ },{deadline_ms:focusedHistoryDeadlineMs});
+},focusedHistoryDeadlineMs+20_000);

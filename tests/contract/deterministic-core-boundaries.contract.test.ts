@@ -94,6 +94,7 @@ const boundaries: readonly PackageBoundary[] = [
   {
     allowedImports: new Set([
       "@onepix/agent-contracts",
+      "@onepix/domain",
       "@onepix/model-ports",
       "@openai/agents",
       "zod",
@@ -464,6 +465,8 @@ describe("Deterministic core import scanner", () => {
       ".": "./src/index.ts",
       "./provider-profile-id": "./src/provider/profile-id.ts",
       "./image-configuration": "./src/generation/image-configuration.ts",
+      "./text-reasoning": "./src/generation/reasoning.ts",
+      "./speech-configuration": "./src/speech/configuration.ts",
       "./provider-snapshot-id": "./src/provider/snapshot-id.ts",
     });
   });

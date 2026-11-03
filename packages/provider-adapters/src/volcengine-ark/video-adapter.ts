@@ -1,3 +1,5 @@
+import { prepareDirectMediaDataUrls, DirectMediaDataUrlStopError } from "../direct-media/data-url.js";
+import { agentPlanVideoModelDefinition, agentPlanVideoParameterValidator, agentPlanVideoPollResponseSchema } from "../ark-agent-plan/video-contracts.js";
 import {
   modelDescriptorSchema,
   ProviderOperationError,
@@ -87,6 +89,7 @@ export interface SeedanceVideoAdapterDependencies {
   ) => Promise<AsyncDirectMediaFailureObservation>;
   readonly poll_interval_ms: number;
   readonly recovery?: DirectMediaTaskRecovery;
+  readonly recovery_cancel_mode?: "local-only";
   readonly resources: DirectMediaResourceResolver;
   readonly sleeper: AsyncDirectMediaRetry["sleeper"];
   readonly snapshot: ProviderConfigSnapshot;
@@ -95,6 +98,7 @@ export interface SeedanceVideoAdapterDependencies {
 
 export class SeedanceVideoAdapter implements VideoGenerationPort {
   readonly #binding: DirectMediaModelBinding;
+  readonly #plan: boolean;
   readonly #dependencies: SeedanceVideoAdapterDependencies;
   readonly #model: ModelDescriptor;
   readonly #profile: SafeProviderProfileV4;
@@ -110,6 +114,7 @@ export class SeedanceVideoAdapter implements VideoGenerationPort {
       this.#profile = safeProviderProfileV4Schema.parse(profile) as SafeProviderProfileV4;
       this.#model = modelDescriptorSchema.parse(model) as ModelDescriptor;
       this.#binding = binding;
+      this.#plan = this.#profile.provider_id === "volcengine-agent-plan";
       this.#dependencies = dependencies;
       this.#snapshot = verifyProviderConfigSnapshot(dependencies.snapshot);
       this.#assertConfiguration();
@@ -180,8 +185,9 @@ export class SeedanceVideoAdapter implements VideoGenerationPort {
         kind: "recovery",
         recovery,
       },
+      ...(this.#dependencies.recovery_cancel_mode === "local-only" ? { local_cancel_only: true as const } : {}),
       failure_context: {
-        adapter: ADAPTER,
+        adapter: this.#model.adapter,
         correlation_id: request.correlation_id,
         model_id: this.#model.model_id,
         provider_id: this.#profile.provider_id,
@@ -206,7 +212,7 @@ export class SeedanceVideoAdapter implements VideoGenerationPort {
               json: submitBody,
               method: "POST",
               operation: "non-idempotent-submit",
-              path: SUBMIT_PATH,
+              path: this.#submitPath(),
             }, deadlineAtMs, request.correlation_id),
             operationSignal,
             request.correlation_id,
@@ -246,7 +252,7 @@ export class SeedanceVideoAdapter implements VideoGenerationPort {
       throw this.#failure("OUTPUT_INVALID", request.correlation_id, "download", false);
     }
     return videoGenerationResultSchema.parse({
-      adapter: ADAPTER,
+      adapter: this.#model.adapter,
       artifact: materialized.artifact,
       diagnostics: [],
       duration_seconds: materialized.duration_seconds,
@@ -270,7 +276,7 @@ export class SeedanceVideoAdapter implements VideoGenerationPort {
         headers: { accept: "application/json" },
         method: "GET",
         operation: "read",
-        path: `${SUBMIT_PATH}/${encodeURIComponent(externalTaskRef)}`,
+        path: `${this.#submitPath()}/${encodeURIComponent(externalTaskRef)}`,
       }, deadlineAtMs, correlationId),
       signal,
       correlationId,
@@ -278,13 +284,14 @@ export class SeedanceVideoAdapter implements VideoGenerationPort {
     );
     this.#throwForStatus(response, correlationId, "poll");
     try {
-      const parsed = seedanceVideoPollResponseSchema.parse(parseSeedanceProviderJson(response.body));
+      const parsed = (this.#plan ? agentPlanVideoPollResponseSchema : seedanceVideoPollResponseSchema).parse(parseSeedanceProviderJson(response.body));
+      if (this.#plan && parsed.model !== this.#model.model_id) throw new TypeError();
       if (parsed.id !== externalTaskRef) throw new TypeError();
       switch (parsed.status) {
         case "queued": return { kind: "pending", status: "queued" };
         case "running": return { kind: "pending", status: "running" };
         case "succeeded":
-          if (!("content" in parsed)) throw new TypeError();
+          if (!("content" in parsed) || parsed.content === undefined) throw new TypeError();
           return { kind: "succeeded", result: { url: parsed.content.video_url } };
         case "cancelled": return { failure: this.#failureValue("CANCELLED", correlationId, "poll", false), kind: "failed" };
         case "expired": return { failure: this.#failureValue("UPSTREAM_REJECTED", correlationId, "poll", false), kind: "failed" };
@@ -313,13 +320,14 @@ export class SeedanceVideoAdapter implements VideoGenerationPort {
         headers: { accept: "application/json" },
         method: "DELETE",
         operation: "non-idempotent-submit",
-        path: `${SUBMIT_PATH}/${encodeURIComponent(externalTaskRef)}`,
+        path: `${this.#submitPath()}/${encodeURIComponent(externalTaskRef)}`,
       }, deadlineAtMs, correlationId),
       signal,
       correlationId,
       "cancel",
     );
     if (response.status < 200 || response.status >= 300) return "unsafe";
+    if (this.#plan && response.status === 204 && response.body.byteLength === 0) return "cancelled";
     try {
       seedanceVideoCancelResponseSchema.parse(parseSeedanceProviderJson(response.body));
       return "cancelled";
@@ -335,19 +343,22 @@ export class SeedanceVideoAdapter implements VideoGenerationPort {
     deadlineAtMs: number,
   ): Promise<StrictJsonRecord> {
     try {
-      const buildJson = (dataUrls: readonly string[]) => this.#providerBody(request, parameters, dataUrls);
-      const dataUrls = await prepareSeedanceVideoDataUrls({
+      const buildJson = (dataUrls: readonly string[]) => this.#providerBody(request, parameters, this.#plan
+        ? [...dataUrls, ...Array.from({ length: request.inputs.length - dataUrls.length }, () => "")]
+        : dataUrls);
+      const prepare = this.#plan ? prepareDirectMediaDataUrls : prepareSeedanceVideoDataUrls;
+      const dataUrls = await prepare({
         build_json: buildJson,
         clock: this.#dependencies.clock,
         deadline_at_ms: deadlineAtMs,
-        inputs: request.inputs,
+        inputs: request.inputs.map((entry) => ({ ...entry, expected_kind: inputKind(entry.kind) })),
         resources: this.#dependencies.resources,
         signal,
         task_id: request.task_id,
       });
       return buildJson(dataUrls);
     } catch (value) {
-      if (value instanceof SeedanceVideoDataUrlStopError) {
+      if (value instanceof SeedanceVideoDataUrlStopError || value instanceof DirectMediaDataUrlStopError) {
         throw this.#failure(
           value.reason === "cancel" ? "CANCELLED" : "TIMEOUT",
           request.correlation_id,
@@ -367,6 +378,14 @@ export class SeedanceVideoAdapter implements VideoGenerationPort {
     if (dataUrls.length !== request.inputs.length) throw new TypeError();
     const inputs = request.inputs.map((entry, index) => ({ kind: entry.kind, url: dataUrls[index]! }));
     const content: StrictJsonRecord[] = [{ text: request.prompt, type: "text" }];
+    if (this.#plan) {
+      for (const entry of inputs) {
+        const type = entry.kind === "reference_audio" ? "audio_url" : "image_url";
+        content.push({ [type]: { url: entry.url }, role: entry.kind, type });
+      }
+      const { web_search: webSearch, ...wireParameters } = parameters;
+      return { ...wireParameters, content, model: this.#model.model_id, ...(webSearch === true ? { tools: [{type:"web_search"}] } : {}) };
+    }
     if (inputs.length === 1) {
       content.push({ image_url: { url: inputs[0]!.url }, role: "first_frame", type: "image_url" });
     } else if (inputs.length !== 0) {
@@ -436,7 +455,7 @@ export class SeedanceVideoAdapter implements VideoGenerationPort {
     try {
       return await transport.request(input, signal);
     } catch (value) {
-      if (value instanceof ProviderOperationError && value.failure.adapter.id === ADAPTER.id) throw value;
+      if (value instanceof ProviderOperationError && value.failure.adapter.id === this.#model.adapter.id) throw value;
       if (signal.aborted) throw this.#failure("CANCELLED", correlationId, "cancel", false);
       if (value instanceof ProviderOperationError) {
         throw this.#failure(transportFailureCode(value.failure.code), correlationId, phase, value.failure.retryable);
@@ -484,7 +503,10 @@ export class SeedanceVideoAdapter implements VideoGenerationPort {
     throw this.#failure("UPSTREAM_REJECTED", correlationId, phase, false);
   }
 
+  #submitPath(): string { return this.#plan ? "/api/plan/v3/contents/generations/tasks" : SUBMIT_PATH; }
+
   #assertConfiguration(): void {
+    if (this.#plan) { this.#assertPlanConfiguration(); return; }
     if (
       this.#profile.adapter.id !== ADAPTER.id ||
       this.#profile.adapter.version !== ADAPTER.version ||
@@ -533,6 +555,44 @@ export class SeedanceVideoAdapter implements VideoGenerationPort {
     if (canonicalProviderJson(Object.keys(properties).sort()) !== canonicalProviderJson(["duration", "frames", "generate_audio", "ratio", "resolution", "return_last_frame", "seed", "watermark"])) throw new TypeError();
   }
 
+  #assertPlanConfiguration(): void {
+    const validator = agentPlanVideoParameterValidator(this.#model.model_id);
+    const adapter = { id: "volcengine-agent-plan", version: "1.0.0" };
+    if (canonicalProviderJson(this.#profile.adapter) !== canonicalProviderJson(adapter) ||
+      canonicalProviderJson(this.#model.adapter) !== canonicalProviderJson(adapter) ||
+      this.#profile.endpoint.kind !== "https" || this.#profile.endpoint.origin !== "https://ark.cn-beijing.volces.com" ||
+      this.#profile.config.base_path !== "/api/plan/v3" || this.#profile.template_id !== "volcengine-agent-plan" ||
+      this.#profile.template_version !== 1 ||
+      this.#profile.credential_kind !== "bearer" || this.#profile.credential_ref === undefined ||
+      this.#model.provider_id !== this.#profile.provider_id || this.#model.version !== "2026-10-27" || !this.#model.verified ||
+      canonicalProviderJson(this.#model.capabilities) !== canonicalProviderJson(["video"]) ||
+      canonicalProviderJson(this.#model.input_modalities) !== canonicalProviderJson(["text", "image", "audio"]) ||
+      canonicalProviderJson(this.#model.output_modalities) !== canonicalProviderJson(["video"]) ||
+      canonicalProviderJson(this.#model.parameter_schema) !== canonicalProviderJson(validator.parameter_schema) ||
+      this.#binding.parameters !== validator ||
+      !directMediaModelBindingMatchesModel(this.#binding, this.#profile.profile_id, this.#model) ||
+      this.#binding.protocol.protocol !== "ark-agent-plan-video-v3-async" || this.#binding.protocol.version !== "1.0.0" ||
+      this.#binding.protocol.operation !== "ark-video" ||
+      this.#binding.protocol.capability !== "video" || this.#binding.protocol.output_policy !== "ark-managed" ||
+      this.#binding.protocol.submission !== "async-task" || !this.#binding.protocol.supports_cancel ||
+      canonicalProviderJson(this.#binding.protocol.input_roles) !== canonicalProviderJson(["first_frame", "last_frame", "reference_image", "reference_audio"]) ||
+      !snapshotContainsProfile(this.#snapshot, this.#profile) ||
+      !this.#profile.models.some((entry) => canonicalProviderJson(entry) === canonicalProviderJson(this.#model)) ||
+      !Number.isSafeInteger(this.#dependencies.poll_interval_ms) || this.#dependencies.poll_interval_ms <= 0) throw new TypeError();
+  }
+
+  #assertPlanRequest(request: VideoGenerationRequest): void {
+    const model = agentPlanVideoModelDefinition(this.#model.model_id);
+    const counts = (kind: string) => request.inputs.filter((entry) => entry.kind === kind).length;
+    if (request.prompt.length > 20_000 || request.inputs.some((entry) => !["first_frame", "last_frame", "reference_image", "reference_audio"].includes(entry.kind))) throw new TypeError();
+    const frames = counts("first_frame") + counts("last_frame");
+    if (counts("first_frame") > 1 || counts("last_frame") > 1 || (counts("last_frame") > 0 && counts("first_frame") !== 1) ||
+      (frames > 0 && counts("reference_image") + counts("reference_audio") > 0) ||
+      counts("reference_image") > model.maxImages || counts("reference_audio") > model.maxAudio ||
+      (!model.modern && counts("reference_audio") > 0 && counts("reference_image") === 0) ||
+      (model.modern && frames > 0 && this.#parameters(request).ratio !== "adaptive")) throw new TypeError();
+  }
+
   #assertSelection(request: VideoGenerationRequest): void {
     if (
       request.selection.profile_id !== this.#profile.profile_id ||
@@ -542,6 +602,7 @@ export class SeedanceVideoAdapter implements VideoGenerationPort {
   }
 
   #assertRequest(request: VideoGenerationRequest): void {
+    if (this.#plan) { this.#assertPlanRequest(request); return; }
     if (request.prompt.length > 20_000 || request.inputs.length > 1 || request.inputs.some((entry) => entry.kind !== "first_frame")) throw new TypeError();
     const hasDuration = Object.prototype.hasOwnProperty.call(request.parameters, "duration");
     const hasFrames = Object.prototype.hasOwnProperty.call(request.parameters, "frames");
@@ -609,7 +670,7 @@ export class SeedanceVideoAdapter implements VideoGenerationPort {
     retryAfterMs?: number,
   ): ProviderFailure {
     return createProviderFailure({
-      adapter: ADAPTER,
+      adapter: this.#model.adapter,
       code,
       correlation_id: correlationId,
       detail: "Seedance video operation failed",
@@ -622,7 +683,7 @@ export class SeedanceVideoAdapter implements VideoGenerationPort {
   }
 
   #remapFailure(value: unknown, correlationId: string): ProviderOperationError {
-    if (value instanceof ProviderOperationError && value.failure.adapter.id === ADAPTER.id && value.failure.adapter.version === ADAPTER.version) return value;
+    if (value instanceof ProviderOperationError && value.failure.adapter.id === this.#model.adapter.id && value.failure.adapter.version === this.#model.adapter.version) return value;
     if (
       value instanceof ProviderOperationError &&
       value.failure.phase === "download" &&

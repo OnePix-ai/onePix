@@ -22,10 +22,11 @@ export const productionProjectionViolationReasons = [
 ] as const;
 export type ProductionProjectionViolationReason = typeof productionProjectionViolationReasons[number];
 export class ProductionProjectionViolation extends Error {
+  readonly reason:ProductionProjectionViolationReason;
   static isReason(value:unknown):value is ProductionProjectionViolationReason {
     return typeof value==="string"&&productionProjectionViolationReasons.some(reason=>reason===value);
   }
-  constructor(readonly reason:ProductionProjectionViolationReason,message:string=reason) {
-    super(message);this.name="ProductionProjectionViolation";
+  constructor(reason:ProductionProjectionViolationReason,message:string=reason) {
+    super(message);this.reason=reason;this.name="ProductionProjectionViolation";
   }
 }

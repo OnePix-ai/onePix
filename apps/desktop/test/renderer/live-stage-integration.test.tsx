@@ -5,7 +5,8 @@ import { createHash } from "node:crypto";
 import { createCreationComposeCommand } from "../../src/utility/task-session/creation-live-stage.js";
 // @vitest-environment happy-dom
 import { afterEach, it, expect } from "vitest";
-import { render, screen, fireEvent, waitFor, cleanup } from "@testing-library/react";
+import { render, screen, fireEvent, waitFor, cleanup, within } from "@testing-library/react";
+import { openCreationDetails } from "../creation-detail-fixtures.js";
 import { mkdtemp, rm,  writeFile, cp } from "node:fs/promises";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
@@ -341,7 +342,7 @@ it("runs three real service/typed-transport/renderer review rounds, exact lost-r
     output_policy: "global",
     initial_message: "创建三镜头",
     agent_composition: {
-      schema_version: 2,
+      schema_version: 3,
       source_selections: {
         knowledge: [],
         skills: []
@@ -404,7 +405,7 @@ it("runs three real service/typed-transport/renderer review rounds, exact lost-r
     task_session_id: id
   });
   loseEditReply = true;
-  const caption = screen.getByLabelText("镜头 1 字幕");
+  const caption = within(openCreationDetails()).getByRole("textbox", { name: "镜头 1 字幕" });
   fireEvent.change(caption, {
     target: {
       value: "用户修改字幕"
@@ -412,6 +413,7 @@ it("runs three real service/typed-transport/renderer review rounds, exact lost-r
   });
   fireEvent.blur(caption);
   await screen.findByText("重试原操作");
+  fireEvent.click(within(screen.getByRole("dialog")).getByRole("button", { name: "关闭" }));
   await waitFor(() => expect(screen.getByText("重试原操作")).toHaveProperty("disabled", false), {
     timeout: 15000
   });
@@ -450,7 +452,7 @@ it("runs three real service/typed-transport/renderer review rounds, exact lost-r
     await confirmationRequests.at(-1)!.done;
     expect(confirmationRequests.at(-1)!.error).toBeUndefined();
     await waitFor(async () => expect((await entry.sessions.get(id))!.session.confirmations.length).toBe(prior+1), {timeout:15000});
-    await waitFor(() => expect(screen.getByText("继续制作")).toHaveProperty("disabled",false), {timeout:15000});
+    await waitFor(() => expect(screen.getByText("确认此版本并继续")).toHaveProperty("disabled",false), {timeout:15000});
   };
   await sendFeedback(10,"保留字幕修改并提交当前阶段审阅");
   await confirmCurrent(); // brief -> research
@@ -470,7 +472,9 @@ it("runs three real service/typed-transport/renderer review rounds, exact lost-r
     expect(state.session.confirmations).toHaveLength(confirmations);
     expect(modelStages).not.toContain("assets");
     await screen.findByText(`脚本阶段第 ${round+1} 轮修改，暂不确认`,{}, {timeout:15000});
-    expect(screen.getAllByText(`脚本修改第 ${round+1} 版：保留主旨并完善段落 ${round+1}`).length).toBeGreaterThan(0);
+    const work = openCreationDetails();
+    expect(within(work).getAllByText(`脚本修改第 ${round+1} 版：保留主旨并完善段落 ${round+1}`).length).toBeGreaterThan(0);
+    fireEvent.click(within(work).getByRole("button", { name: "关闭" }));
     mark(`script-feedback-${round}-returned`);
   }
   await confirmCurrent(); // only the final exact script version advances

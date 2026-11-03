@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { EventEmitter } from "node:events";
-import { chmod, copyFile, link, mkdir, mkdtemp, readFile, rename, rm, symlink, writeFile } from "node:fs/promises";
+import { chmod, copyFile, link, lstat, mkdir, mkdtemp, readFile, readdir, rename, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { delimiter, dirname, join, resolve } from "node:path";
 import { PassThrough } from "node:stream";
@@ -165,6 +165,42 @@ test("Windows build preserves only reviewed linker environment with a target del
   assert.equal(Object.hasOwn(invocation.options.env, "SECRET_TOKEN"), false);
 });
 
+test("build cache directories accept synthetic NTFS modes only on Windows", () => {
+  const isSafeDirectory = nativeFsGuardBuild.isSafeNativeFsGuardCacheDirectory;
+  assert.equal(typeof isSafeDirectory, "function");
+  const metadata = {
+    isDirectory: () => true,
+    isSymbolicLink: () => false,
+    mode: 0o40777,
+  };
+
+  assert.equal(isSafeDirectory(metadata, "win32"), true);
+  assert.equal(isSafeDirectory(metadata, "darwin"), false);
+  assert.equal(isSafeDirectory(metadata, "linux"), false);
+  assert.equal(isSafeDirectory(metadata), process.platform === "win32");
+});
+
+test("build cache directory policy preserves POSIX permission and all-host link guards", () => {
+  const isSafeDirectory = nativeFsGuardBuild.isSafeNativeFsGuardCacheDirectory;
+  assert.equal(typeof isSafeDirectory, "function");
+  const directory = {
+    isDirectory: () => true,
+    isSymbolicLink: () => false,
+    mode: 0o40700,
+  };
+
+  for (const platform of ["darwin", "linux", "win32"]) {
+    assert.equal(isSafeDirectory(directory, platform), true);
+    assert.equal(isSafeDirectory({ ...directory, isSymbolicLink: () => true }, platform), false);
+    assert.equal(isSafeDirectory({ ...directory, isDirectory: () => false }, platform), false);
+  }
+  for (const platform of ["darwin", "linux"]) {
+    assert.equal(isSafeDirectory({ ...directory, mode: 0o40720 }, platform), false);
+    assert.equal(isSafeDirectory({ ...directory, mode: 0o40702 }, platform), false);
+    assert.equal(isSafeDirectory({ ...directory, mode: 0o40755 }, platform), true);
+  }
+});
+
 async function fakeBuildRepository() {
   const root = await mkdtemp(join(tmpdir(), "onepix-native-build-"));
   temporaryRoots.push(root);
@@ -208,6 +244,47 @@ async function fakeBuildRepository() {
   ]);
   return { root, toolchain: { cargoPath, rustcPath } };
 }
+
+test("hardlinked Cargo output becomes an independent single-link cache binary", async () => {
+  const fixture = await fakeBuildRepository();
+  const release = join(fixture.root, "native/onepix-fs-guard/target/x86_64-apple-darwin/release");
+  const cargoOutput = join(release, "onepix-fs-guard");
+  const dependencyOutput = join(release, "deps/onepix-fs-guard-fixture");
+  await mkdir(dirname(dependencyOutput), { recursive: true });
+  await writeFile(dependencyOutput, "built-helper");
+  await link(dependencyOutput, cargoOutput);
+  assert.equal((await lstat(cargoOutput)).nlink, 2);
+
+  const result = await buildNativeFsGuard({
+    repositoryRoot: fixture.root,
+    target: "darwin-x64",
+    toolchain: fixture.toolchain,
+  });
+
+  assert.equal((await lstat(cargoOutput)).nlink, 2);
+  assert.equal((await lstat(result.binaryPath)).nlink, 1);
+  assert.equal((await lstat(result.manifestPath)).nlink, 1);
+  assert.equal(await readFile(result.binaryPath, "utf8"), "built-helper");
+  assert.equal(result.manifest.targets[0].sha256, createHash("sha256").update("built-helper").digest("hex"));
+  await writeFile(dependencyOutput, "changed Cargo dependency artifact");
+  assert.equal(await readFile(result.binaryPath, "utf8"), "built-helper");
+});
+
+test("Cargo output still rejects symlinks with a file-type diagnostic", async () => {
+  const fixture = await fakeBuildRepository();
+  const cargoOutput = join(fixture.root, "native/onepix-fs-guard/target/x86_64-apple-darwin/release/onepix-fs-guard");
+  const external = join(fixture.root, "external-helper");
+  await mkdir(dirname(cargoOutput), { recursive: true });
+  await writeFile(external, "external");
+  await symlink(external, cargoOutput);
+
+  await assert.rejects(buildNativeFsGuard({
+    repositoryRoot: fixture.root,
+    target: "darwin-x64",
+    toolchain: fixture.toolchain,
+  }), /cargo output.*regular file/iu);
+  assert.deepEqual(await readdir(join(fixture.root, ".cache/native-fs-guard/darwin-x64")), []);
+});
 
 test("build cache publication rejects linked ancestors and leaves", async (t) => {
   await t.test("symlinked cache ancestor", async () => {

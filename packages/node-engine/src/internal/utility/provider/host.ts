@@ -635,11 +635,13 @@ export class UtilityProviderHost implements ProviderUtilityControl {
     const recovery = verifyDirectMediaTaskRecovery(raw), identity = recovery.identity;
     const profile = snapshot.profiles.find(value => value.profile_id === request.selection.profile_id);
     const model = profile?.models.find(value => value.model_id === request.selection.model_id);
+    const planRecovery = profile?.provider_id === "volcengine-agent-plan" && profile.adapter.id === "volcengine-agent-plan" &&
+      recovery.protocol.operation === "ark-video" && recovery.protocol.protocol === "ark-agent-plan-video-v3-async";
     if (!profile || profile.endpoint.kind !== "https" || !model || request.selection.workflow_id || identity.task_id !== request.task_id || identity.snapshot_id !== snapshot.snapshot_id ||
       identity.profile_id !== request.selection.profile_id || identity.provider_id !== request.selection.provider_id || identity.model_id !== request.selection.model_id ||
       identity.model_version !== model.version || recovery.registry_snapshot.snapshot_id !== snapshot.snapshot_id || recovery.state === "detached" ||
       recovery.protocol.capability !== "video" || recovery.protocol.submission !== "async-task" ||
-      !["token-plan-video", "dashscope-video"].includes(recovery.protocol.operation) || recovery.operation !== undefined && recovery.operation !== recovery.protocol.operation ||
+      (!planRecovery && !["token-plan-video", "dashscope-video"].includes(recovery.protocol.operation)) || recovery.operation !== undefined && recovery.operation !== recovery.protocol.operation ||
       canonicalProviderJson(recovery.profile.value) !== canonicalProviderJson(profile) || canonicalProviderJson(recovery.model.value) !== canonicalProviderJson(model)) {
       throw new UtilityProviderHostError("CONFIG_INVALID");
     }
@@ -647,7 +649,8 @@ export class UtilityProviderHost implements ProviderUtilityControl {
     const readOnlyHttp = {
       request: (value: Parameters<ProviderHttpTransport["request"]>[0], active: AbortSignal) => {
         const target = "target" in value ? new URL(value.target) : new URL(value.path, value.origin);
-        if (value.method !== "GET" || target.origin !== profile.endpoint.origin || target.pathname !== `/api/v1/tasks/${encodeURIComponent(identity.external_task_ref)}` || target.search || target.hash) {
+        const path = planRecovery ? `/api/plan/v3/contents/generations/tasks/${encodeURIComponent(identity.external_task_ref)}` : `/api/v1/tasks/${encodeURIComponent(identity.external_task_ref)}`;
+        if (value.method !== "GET" || target.origin !== profile.endpoint.origin || target.pathname !== path || target.search || target.hash) {
           throw new UtilityProviderHostError("CONFIG_INVALID");
         }
         return originalHttp.request(value, active);
@@ -817,7 +820,7 @@ function buildRegistry(
   const ordered = snapshot.profiles.map((profile) => {
     let registration: ProviderAdapterRegistration;
     const identity = `${profile.adapter.id}@${profile.adapter.version}`;
-    if (isUtilityLlmTemplateIdentity(profile) || identity === "openai-compatible@1.0.0" || identity === "aliyun-token-plan@1.0.0") {
+    if (isUtilityLlmTemplateIdentity(profile) || identity === "openai-compatible@1.0.0" || identity === "aliyun-token-plan@1.0.0" || identity === "volcengine-agent-plan@1.0.0") {
       modelCapabilityProbes.set(profile.profile_id, createUtilityModelCapabilityProbe(profile, snapshot, { clock: dependencies.clock, concurrency, http, snapshot_id: snapshot.snapshot_id }));
     }
     if (!profile.enabled && identity === "edge-speech@1.0.0") {
@@ -1088,6 +1091,7 @@ function ownEdgeRuntime(
 function isDirectMediaAdapter(id: string, version: string): boolean {
   if (version !== "1.0.0") return false;
   return id === "dashscope-media" ||
+    id === "volcengine-agent-plan" ||
     id === "aliyun-token-plan" ||
     id === "openai-image" ||
     id === "volcengine-ark-media" ||

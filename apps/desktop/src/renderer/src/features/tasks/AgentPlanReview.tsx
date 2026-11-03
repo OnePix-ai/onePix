@@ -14,9 +14,10 @@ import {
   Wrench,
   X,
 } from "lucide-react";
-import { useId } from "react";
+import { ConversationDetails } from "./ConversationDetails.js";
 
 import { useI18n } from "../../localization/LocaleProvider.js";
+import { localizedProviderAlias, localizedProviderName } from "../../localization/provider-names.js";
 
 interface AgentPlanReviewProps {
   readonly busy: boolean;
@@ -42,8 +43,7 @@ export function AgentPlanReview({
   session,
   statusText,
 }: AgentPlanReviewProps): React.JSX.Element | null {
-  const { t } = useI18n();
-  const headingId = useId();
+  const { t, locale } = useI18n();
   const plan = session.plan;
   if (plan === undefined) return null;
   const estimatedSeconds = Math.ceil(plan.estimates.time_ms / 1_000);
@@ -57,14 +57,21 @@ export function AgentPlanReview({
     selection,
   }));
   const catalogDrifted = plannedProfiles.some(({ entry }) => entry === undefined);
+  const actions = (close?: () => void) => readOnly ? null : <div className="agent-plan-actions">
+    <button className="secondary-button" disabled={busy} onClick={()=>{close?.();onRevise();}} type="button">
+      <Pencil aria-hidden="true" size={16} />{t("agent.action.revise")}
+    </button>
+    <button className="secondary-button secondary-button--danger" disabled={busy} onClick={()=>{close?.();onReject();}} type="button">
+      <X aria-hidden="true" size={16} />{t("agent.action.reject")}
+    </button>
+    <button className="action-button" disabled={busy || catalogDrifted || session.status !== "awaiting_approval"} onClick={()=>{close?.();onApprove();}} type="button">
+      <Play aria-hidden="true" size={16} />{t("agent.action.approve")}
+    </button>
+  </div>;
 
   return (
-    <section aria-labelledby={headingId} className="agent-plan-review">
+    <ConversationDetails actions={actions()} ownerKey={`${session.agent_session_id}:${plan.plan_id}:${plan.bundle_digest}`} title={t("agent.review.heading")} summary={`${t("conversation.review.summary", {steps:plan.steps.length,seconds:estimatedSeconds})} · ${statusText ?? t("agent.status.awaitingApproval")}`}>{close=><section className="agent-plan-review">
       <div className="agent-plan-heading">
-        <div>
-          <p className="section-kicker">{t("agent.review.kicker")}</p>
-          <h3 id={headingId}>{t("agent.review.heading")}</h3>
-        </div>
         <span className="agent-plan-status">
           <Check aria-hidden="true" size={15} />
           {statusText ?? t("agent.status.awaitingApproval")}
@@ -116,8 +123,10 @@ export function AgentPlanReview({
               <span>{entry === undefined
                 ? t("agent.review.profileUnavailable")
                 : [
-                    entry.alias,
-                    entry.provider_display_name,
+                    ...new Set([
+                      localizedProviderAlias({ ...entry, display_name: entry.provider_display_name }, locale),
+                      localizedProviderName({ ...entry, display_name: entry.provider_display_name }, locale),
+                    ]),
                     entry.model_display_name,
                     entry.workflow?.display_name,
                   ].filter((value): value is string => value !== undefined).join(" — ")}</span>
@@ -200,35 +209,7 @@ export function AgentPlanReview({
         </div>
       ) : null}
 
-      {readOnly ? null : <div className="agent-plan-actions">
-        <button
-          className="secondary-button"
-          disabled={busy}
-          onClick={onRevise}
-          type="button"
-        >
-          <Pencil aria-hidden="true" size={16} />
-          {t("agent.action.revise")}
-        </button>
-        <button
-          className="secondary-button secondary-button--danger"
-          disabled={busy}
-          onClick={onReject}
-          type="button"
-        >
-          <X aria-hidden="true" size={16} />
-          {t("agent.action.reject")}
-        </button>
-        <button
-          className="action-button"
-          disabled={busy || catalogDrifted || session.status !== "awaiting_approval"}
-          onClick={onApprove}
-          type="button"
-        >
-          <Play aria-hidden="true" size={16} />
-          {t("agent.action.approve")}
-        </button>
-      </div>}
-    </section>
+      {actions(close)}
+    </section>}</ConversationDetails>
   );
 }

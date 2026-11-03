@@ -1328,6 +1328,217 @@ exports[`provider template catalog > pins the shipped adapter, provider, endpoin
   },
   {
     "adapter": {
+      "id": "volcengine-agent-plan",
+      "version": "1.0.0",
+    },
+    "credential_kind": "bearer",
+    "endpoint": {
+      "kind": "https",
+      "origin": "https://ark.cn-beijing.volces.com",
+      "proxy": null,
+    },
+    "invocation_scopes": [
+      "agent-interactive",
+      "direct",
+    ],
+    "limits": {
+      "concurrency": 2,
+      "connect_timeout_ms": 5000,
+      "first_byte_timeout_ms": 120000,
+      "idle_timeout_ms": 120000,
+      "max_attempts": 3,
+      "retry_base_delay_ms": 250,
+      "retry_max_delay_ms": 5000,
+      "total_timeout_ms": 600000,
+    },
+    "models": [
+      {
+        "capabilities": [
+          "text",
+        ],
+        "model_id": "doubao-seed-2.1-pro",
+        "provider_id": "volcengine-agent-plan",
+        "verified": true,
+        "version": "2026-10-27",
+      },
+      {
+        "capabilities": [
+          "text",
+        ],
+        "model_id": "doubao-seed-2.0-mini",
+        "provider_id": "volcengine-agent-plan",
+        "verified": true,
+        "version": "2026-10-27",
+      },
+      {
+        "capabilities": [
+          "text",
+        ],
+        "model_id": "doubao-seed-2.1-lite",
+        "provider_id": "volcengine-agent-plan",
+        "verified": true,
+        "version": "2026-10-27",
+      },
+      {
+        "capabilities": [
+          "text",
+        ],
+        "model_id": "doubao-seed-evolving",
+        "provider_id": "volcengine-agent-plan",
+        "verified": true,
+        "version": "2026-10-27",
+      },
+      {
+        "capabilities": [
+          "text",
+        ],
+        "model_id": "deepseek-v4-flash",
+        "provider_id": "volcengine-agent-plan",
+        "verified": true,
+        "version": "2026-10-27",
+      },
+      {
+        "capabilities": [
+          "text",
+        ],
+        "model_id": "deepseek-v4-pro",
+        "provider_id": "volcengine-agent-plan",
+        "verified": true,
+        "version": "2026-10-27",
+      },
+      {
+        "capabilities": [
+          "text",
+        ],
+        "model_id": "deepseek-v4.1-flash",
+        "provider_id": "volcengine-agent-plan",
+        "verified": true,
+        "version": "2026-10-27",
+      },
+      {
+        "capabilities": [
+          "text",
+        ],
+        "model_id": "deepseek-v4.1-flash-economy",
+        "provider_id": "volcengine-agent-plan",
+        "verified": true,
+        "version": "2026-10-27",
+      },
+      {
+        "capabilities": [
+          "text",
+        ],
+        "model_id": "glm-5.3-flash",
+        "provider_id": "volcengine-agent-plan",
+        "verified": true,
+        "version": "2026-10-27",
+      },
+      {
+        "capabilities": [
+          "text",
+        ],
+        "model_id": "glm-5.3",
+        "provider_id": "volcengine-agent-plan",
+        "verified": true,
+        "version": "2026-10-27",
+      },
+      {
+        "capabilities": [
+          "text",
+        ],
+        "model_id": "kimi-k2.8-preview",
+        "provider_id": "volcengine-agent-plan",
+        "verified": true,
+        "version": "2026-10-27",
+      },
+      {
+        "capabilities": [
+          "text",
+        ],
+        "model_id": "kimi-k3",
+        "provider_id": "volcengine-agent-plan",
+        "verified": true,
+        "version": "2026-10-27",
+      },
+      {
+        "capabilities": [
+          "text",
+        ],
+        "model_id": "kimi-k3.1-pro",
+        "provider_id": "volcengine-agent-plan",
+        "verified": true,
+        "version": "2026-10-27",
+      },
+      {
+        "capabilities": [
+          "text",
+        ],
+        "model_id": "ark-code-latest",
+        "provider_id": "volcengine-agent-plan",
+        "verified": true,
+        "version": "2026-10-27",
+      },
+      {
+        "capabilities": [
+          "image",
+        ],
+        "model_id": "doubao-seedream-5-0-pro",
+        "provider_id": "volcengine-agent-plan",
+        "verified": true,
+        "version": "2026-10-27",
+      },
+      {
+        "capabilities": [
+          "image",
+        ],
+        "model_id": "doubao-seedream-5.0-flash",
+        "provider_id": "volcengine-agent-plan",
+        "verified": true,
+        "version": "2026-10-27",
+      },
+      {
+        "capabilities": [
+          "video",
+        ],
+        "model_id": "doubao-seedance-2.5",
+        "provider_id": "volcengine-agent-plan",
+        "verified": true,
+        "version": "2026-10-27",
+      },
+      {
+        "capabilities": [
+          "video",
+        ],
+        "model_id": "doubao-seedance-2.0",
+        "provider_id": "volcengine-agent-plan",
+        "verified": true,
+        "version": "2026-10-27",
+      },
+      {
+        "capabilities": [
+          "video",
+        ],
+        "model_id": "doubao-seedance-2.0-fast",
+        "provider_id": "volcengine-agent-plan",
+        "verified": true,
+        "version": "2026-10-27",
+      },
+      {
+        "capabilities": [
+          "video",
+        ],
+        "model_id": "doubao-seedance-2.0-mini",
+        "provider_id": "volcengine-agent-plan",
+        "verified": true,
+        "version": "2026-10-27",
+      },
+    ],
+    "provider_id": "volcengine-agent-plan",
+    "result_origins": [],
+    "template_id": "volcengine-agent-plan",
+  },
+  {
+    "adapter": {
       "id": "llm-text",
       "version": "1.0.0",
     },

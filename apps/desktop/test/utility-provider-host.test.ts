@@ -12,6 +12,8 @@ import {
   assertProfileMatchesTemplate,
   createProfileFromTemplate,
   createTokenPlanRegistration,
+  createArkAgentPlanRegistration,
+  createArkAgentPlanBindings,
   createDirectMediaModelBinding,
   createDirectMediaParameterValidator,
   createDirectMediaProtocolBinding,
@@ -371,6 +373,7 @@ function hostHarness(options: {
   removalReservations?: ProviderRemovalReservationBarrier;
   withTokenPlanDirectMedia?: boolean;
   workflows?:UtilityProviderHostDependencies["workflows"];
+  directMedia?: UtilityProviderHostDependencies["directMedia"];
 } = {}) {
   const clock = options.clock ?? new ManualClock();
   const http = options.http ?? new ScriptedHttp();
@@ -430,6 +433,7 @@ function hostHarness(options: {
           },
         }
       : {}),
+    ...(options.directMedia === undefined ? {} : { directMedia: options.directMedia }),
     ...(directSpeech === undefined ? {} : { directSpeech }),
     ...(options.directRealtime === undefined
       ? {}
@@ -502,6 +506,32 @@ function directHostHarness() {
 }
 
 describe("UtilityProviderHost", () => {
+  it("resolves Agent Plan text in direct and Agent leases through combined supplier composition", async () => {
+    const created = createProfileFromTemplate({ alias: "Plan", profile_id: PROFILE_ID, template_id: "volcengine-agent-plan" });
+    const profile = { ...created, enabled: true, credential_ref: "credential_01j00000000000000000000000" };
+    const model = profile.models[0]!;
+    const selection = { profile_id: PROFILE_ID, provider_id: profile.provider_id, model_id: model.model_id };
+    const snapshot = createProviderConfigSnapshot({ schema_version: 6, revision: 88, profiles: [profile], defaults: {}, agent_defaults: {} });
+    const clock = new ManualClock();
+    const http = new ScriptedHttp();
+    http.operation = async () => ({ status: 200, headers: {}, body: new TextEncoder().encode(JSON.stringify({ model: model.model_id, choices: [{ index: 0, finish_reason: "stop", message: { role: "assistant", content: "Plan ready" } }] })) });
+    const { host } = hostHarness({ clock, http, directMedia: {
+      createRegistration(input) { return createArkAgentPlanRegistration(input.profile, createArkAgentPlanBindings(input.profile), { clock, concurrency: input.concurrency, http: input.http, snapshot_id: input.snapshot.snapshot_id }); },
+      async recover() { return undefined; }, validate() {},
+    } });
+    await host.applyStartupSnapshot(snapshot);
+    expect(http.requests).toHaveLength(0);
+    const direct = host.retainCurrent();
+    expect(direct.resolveText(selection)).toBeDefined();
+    direct.release();
+    const agent = host.retainAgentCurrent();
+    try {
+      await expect(agent.resolveText(selection).generate({ correlation_id: "correlation_00000000000000000000000000", task_id: "task_00000000000000000000000000", selection, prompt: "Status", max_output_tokens: 128, temperature: 0, response_format: "text" }, new AbortController().signal)).resolves.toMatchObject({ response: "Plan ready" });
+      expect(http.requests).toHaveLength(1);
+      expect("target" in http.requests[0]! && String(http.requests[0].target)).toBe("https://ark.cn-beijing.volces.com/api/plan/v3/chat/completions");
+    } finally { agent.release(); host.dispose(); }
+  });
+
   it("exposes only the reviewed validation factory beside the strict LLM registration factory", () => {
     expect(Object.keys(publicProviderAdapters).filter((name) =>
       name.includes("Llm") && name.endsWith("Registration")
@@ -689,6 +719,23 @@ describe("UtilityProviderHost", () => {
     const prepared = await host.prepareSnapshot(candidate); await host.activatePrepared(prepared.prepared_id);
     await expect(host.probeModelCapabilities(profile.profile_id, profile.models[0]!.model_id, new AbortController().signal)).rejects.toMatchObject({ code: "CONFIG_INVALID" });
     expect(http.requests).toHaveLength(0); host.dispose();
+  });
+
+  it("probes the exact credentialless local model after activating its current snapshot", async () => {
+    const { host, http } = hostHarness();
+    const created = createProfileFromTemplate({ alias: "Local capability probe", profile_id: PROFILE_ID, template_id: "ollama" });
+    const profile: SafeProviderProfileV4 = { ...created, enabled: true, endpoint: { kind: "local-http", origin: "http://127.0.0.1:9876", proxy: null }, models: [{ ...created.models[0]!, model_id: "entry-model" }] };
+    const candidate = createProviderConfigSnapshot({ schema_version: 6, revision: 1, defaults: {}, agent_defaults: {}, profiles: [profile] });
+    http.operation = async request => {
+      const body = JSON.parse(new TextDecoder().decode(request.body)) as { messages: { content: string }[]; model: string };
+      const nonce = /nonce ([a-f0-9]{32})/u.exec(body.messages[0]!.content)?.[1];
+      return { status: 200, headers: {}, body: new TextEncoder().encode(JSON.stringify({ model: body.model, choices: [{ index: 0, finish_reason: "stop", message: { role: "assistant", content: JSON.stringify({ nonce, result: { ok: true, values: [1, 2] } }) } }] })) };
+    };
+    const prepared = await host.prepareSnapshot(candidate); await host.activatePrepared(prepared.prepared_id);
+    try {
+      await expect(host.probeModelCapabilities(profile.profile_id, "entry-model", new AbortController().signal)).resolves.toMatchObject({ snapshot_id: candidate.snapshot_id, profile_id: profile.profile_id, model_id: "entry-model", observation: { state: "supported", source: "probe" } });
+      expect(http.requests).toHaveLength(1); expect(http.requests[0]!.credential).toBeUndefined();
+    } finally { host.dispose(); }
   });
 
   it("discovers Token Plan models for a disabled credentialed profile with one safe GET", async () => {

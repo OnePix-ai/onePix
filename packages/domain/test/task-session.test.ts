@@ -5,6 +5,7 @@ import {
   taskAgentCompositionSchema,
   taskConversationEventSchema,
   taskSessionSchema,
+  taskSourceSelectionsSchema,
 } from "../src/index.js";
 
 const TASK_SESSION_ID = `task_session_${"a".repeat(26)}`;
@@ -26,6 +27,14 @@ const agentTask = {
 };
 
 describe("TaskSessionV1", () => {
+  test("retains exact attachment grouping and rejects foreign or duplicate attachment markers",()=>{
+    const ref={kind:"knowledge",scope:{kind:"global"},id:"knowledge_attachment",revision:0,digest:"a".repeat(64)};
+    const selected={knowledge:[ref],skills:[],context_attachments:[ref]};
+    expect(taskSourceSelectionsSchema.parse(selected)).toEqual(selected);
+    expect(taskSourceSelectionsSchema.safeParse({...selected,knowledge:[]}).success).toBe(false);
+    expect(taskSourceSelectionsSchema.safeParse({...selected,context_attachments:[ref,ref]}).success).toBe(false);
+    expect(taskSourceSelectionsSchema.safeParse({...selected,context_attachments:[{...ref,digest:"b".repeat(64)}]}).success).toBe(false);
+  });
   test("accepts a project-less Agent task before planning or execution", () => {
     expect(taskSessionSchema.parse(agentTask)).toEqual(agentTask);
   });

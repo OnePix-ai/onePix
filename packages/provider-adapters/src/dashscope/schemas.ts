@@ -6,6 +6,7 @@ import {
   createDirectMediaParameterValidator,
   type DirectMediaParameterValidator,
 } from "../direct-media/parameters.js";
+import { parseAssistantJsonText } from "../core/provider-json.js";
 
 const MAX_PROVIDER_JSON_BYTES = 1024 * 1024;
 const MAX_PROVIDER_JSON_DEPTH = 64;
@@ -128,7 +129,7 @@ const usageSchema = z.object({
 export const dashScopeVisionResponseSchema = z.object({
   output: z.object({
     choices: z.array(z.object({
-      finish_reason: z.enum(["stop", "length"]).optional(),
+      finish_reason: z.literal("stop").optional(),
       message: z.object({
         content: z.array(z.object({ text: z.string() }).strict()).length(1),
         reasoning_content: z.string().max(200_000).optional(),
@@ -397,7 +398,7 @@ export function parseDashScopeProviderJson(body: Uint8Array): unknown {
 }
 
 export function parseDashScopeJsonText(text: string): Exclude<z.infer<typeof strictJsonValueSchema>, string> {
-  const parsed = parseDashScopeProviderJson(new TextEncoder().encode(text));
+  const parsed = parseAssistantJsonText(text);
   const value = strictJsonValueSchema.parse(parsed);
   if (typeof value === "string") throw new TypeError("Provider JSON result was invalid");
   return value;

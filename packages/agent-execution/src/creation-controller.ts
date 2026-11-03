@@ -29,12 +29,15 @@ export interface CreationControllerDependencies {
   plans?: {
     resolve(input: CreationPlanApprovalIntent): Promise<{
       plan_revision: number;
+      planning_origin?: "standalone" | "task_bound";
       input: CreationPlanInput;
       bundle: unknown;
     }>;
   };
   preparation?: {prepare(admission:CreationAdmissionV2):Promise<()=>Promise<void>>};
   adoption?: {
+    /** Original host decides whether the exact final output needs its already admitted bounded analysis. */
+    requiresContinuityAnalysis?(admission:CreationAdmissionV2,document:CreationDocumentV2):Promise<boolean>;
     /** Idempotent local publication after the authentic adoption CAS, including recovery. */
     published?(admission:CreationAdmissionV2):Promise<void>;
     resolve(admission: CreationAdmissionV2, operation: CreationOperationV1, phase?: ProductionPlan): Promise<CreationDocumentV2 | undefined>;
@@ -221,6 +224,7 @@ export class CreationController {
     if (resolved.plan_revision !== intent.plan_revision || input.task_session_id !== intent.task_session_id || input.operation_id !== intent.operation_id || bundle.plan_id !== intent.plan_id || bundle.execution_request.kind !== ("kind" in input.request ? input.request.kind : input.request.pipeline_id) || canonicalCreationValue(bundle.execution_request.input) !== canonicalCreationValue(input.request.input) || input.budget.max_cost_microunits > bundle.plan.budget.max_cost_microunits || input.budget.max_calls !== null && input.budget.max_calls > bundle.plan.budget.max_tool_calls || (await this.state(intent.task_session_id)).revision !== before.revision || (await this.dependencies.journal.readHead(intent.task_session_id))?.revision !== head?.revision) throw Error("plan_approval_mismatch");
     const source = {
       kind: "approved_plan" as const,
+      ...(resolved.planning_origin?{planning_origin:resolved.planning_origin}:{}),
       plan_revision: intent.plan_revision,
       bundle,
       approval_id: intent.approval_id,
@@ -337,12 +341,15 @@ export class CreationController {
       admission.request.pipeline_id === "creation.compose" && admission.request.pipeline_version === "1.0.0" &&
       await this.dependencies.adoption.isFinalOutput?.(admission, operation) === true;
     if(admission.source.kind==="stage" && !plan && !finalComposition) await this.dependencies.sessions.reviseDocument(command,beforeCommit,recovery);
-    else await this.dependencies.sessions.adoptCompletedDocument({...command,pipeline_operation_id:operation.id},beforeCommit, verifyPhase ? (state, original) => verifyPhase(admission, original, state) : undefined, recovery);
+    else {
+      const defer=await this.dependencies.adoption.requiresContinuityAnalysis?.(admission,document)===true;
+      await this.dependencies.sessions.adoptCompletedDocument({...command,pipeline_operation_id:operation.id,...(defer?{defer_completion:true,adoption_journal_revision:head?.revision??null}:{})},beforeCommit, verifyPhase ? (state, original) => verifyPhase(admission, original, state) : undefined, recovery);
+    }
     await checkCreationCommitAdmission(recovery);
     await this.dependencies.adoption.published?.(admission);
     return operation;
   }
-  private async notice(task_session_id: TaskSessionId, operation_id: string, text: string) {
+  private async notice(task_session_id: TaskSessionId, operation_id: string, text: string, restart_recovery?:true) {
     const event_id = `control_${await digest(operation_id)}`;
     let existing: import("@onepix/agent-contracts").CreationJournalEventV2 | undefined;
     if (this.dependencies.journal.visit) await this.dependencies.journal.visit(task_session_id, event => {
@@ -361,7 +368,7 @@ export class CreationController {
       } while (after_sequence !== undefined);
     }
     if (existing) {
-      if (existing.payload.type !== "control.notice" || existing.payload.text !== text) throw Error("journal_id_conflict");
+      if (existing.payload.type !== "control.notice" || existing.payload.text !== text || existing.payload.restart_recovery !== restart_recovery) throw Error("journal_id_conflict");
       return;
     }
     const state = await this.state(task_session_id);
@@ -376,7 +383,8 @@ export class CreationController {
       document_revision: state.document.revision,
       payload: {
         type: "control.notice",
-        text
+        text,
+        ...(restart_recovery?{restart_recovery}:{}),
       }
     }), head?.revision ?? null);
   }
@@ -384,8 +392,9 @@ export class CreationController {
     task_session_id: TaskSessionId;
     operation_id: string;
     text: string;
+    restart_recovery?: true;
   }) {
-    return this.notice(input.task_session_id, input.operation_id, input.text);
+    return this.notice(input.task_session_id, input.operation_id, input.text, input.restart_recovery);
   }
   async cancel(input: {
     task_session_id: TaskSessionId;

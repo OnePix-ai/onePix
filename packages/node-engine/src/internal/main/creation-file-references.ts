@@ -1,0 +1,63 @@
+import {randomBytes,createHash} from "node:crypto";
+import {extname} from "node:path";
+import {z} from "zod";
+import {workspaceFileScopeSchema} from "@onepix/contracts";
+import {artifactRefSchema,taskAgentFileReferenceSchema,taskSessionIdSchema,type TaskAgentFileReference} from "@onepix/domain";
+import {creationFileContextSchema,type CreationFileContext,workspacePathAllows,workspaceGrantPathPolicy} from "@onepix/agent-contracts";
+import {canonicalCreationValue,creationFileMaterializationSchema,type ArtifactStore} from "@onepix/application";
+import {FileCreationFileReferenceStore,FileCreationSessionStore,FileWorkspaceOwnerStore,type CreationFileCapture,type TaskResourceStore} from "@onepix/persistence";
+import type {ProjectFileService} from "./project-file-service.js";
+import type {WorkspaceAuthority} from "./workspace-authority.js";
+import {verifyCreationFileMaterialization} from "../utility/task-session/creation-file-references.js";
+
+const captureRequest=z.object({scope:workspaceFileScopeSchema,node_id:z.string().regex(/^project_node_[a-z0-9]{26}$/u).nullable(),task_session_id:taskSessionIdSchema.optional()}).strict();
+const same=(a:unknown,b:unknown)=>canonicalCreationValue(a)===canonicalCreationValue(b);
+type AccessCapture=Pick<CreationFileCapture,"root_identity"|"root_revision"|"relative_path"|"task_session_id">&{reference:Pick<TaskAgentFileReference,"scope">};
+/** Native custody owner for explicit human file selections in durable conversations. */
+export class NativeCreationFileReferences {
+ readonly store:FileCreationFileReferenceStore;
+ constructor(readonly options:{root:string;tasksRoot:string;files:Pick<ProjectFileService,"captureCreationFile"|"materializeCreationFile">;authority:Pick<WorkspaceAuthority,"describe"|"viewGrant">;artifacts:ArtifactStore;resources:TaskResourceStore}){this.store=new FileCreationFileReferenceStore(options.root);}
+ async capture(raw:z.infer<typeof captureRequest>,signal:AbortSignal=new AbortController().signal):Promise<TaskAgentFileReference>{
+  const request=captureRequest.parse(raw);signal.throwIfAborted();
+  const source=await this.options.files.captureCreationFile({scope:request.scope,node_id:request.node_id},signal,request.task_session_id?async source=>{await this.#owner(request.task_session_id!,{reference:{scope:source.scope},relative_path:source.relative_path,root_identity:source.root_identity,root_revision:source.root_revision,task_session_id:request.task_session_id!},signal,true);}:undefined);
+  const reference=taskAgentFileReferenceSchema.parse({schema_version:1,id:`agent_file_${randomBytes(16).toString("hex")}`,digest:source.digest,display_name:source.display_name,kind:source.kind,scope:source.scope});
+  const capture:CreationFileCapture={schema_version:1,id:reference.id,reference,relative_path:source.relative_path,root_identity:source.root_identity,root_revision:source.root_revision,source_identity:source.source_identity,media_type:source.media_type,byte_count:source.byte_count,...(request.task_session_id?{task_session_id:request.task_session_id}:{})};
+  if(request.task_session_id)await this.#owner(request.task_session_id,capture,signal,true);
+  signal.throwIfAborted();await this.store.capture(capture);signal.throwIfAborted();return reference;
+ }
+ async #owner(sessionId:string,capture:AccessCapture,signal:AbortSignal,prepare=false){
+  signal.throwIfAborted();if(prepare)await this.options.authority.describe(sessionId);
+  // Publication admission runs inside the task writer. Read only original owner JSON here;
+  // describe/viewGrant may acquire that same task queue and must stay outside the callback.
+  const owner=await new FileWorkspaceOwnerStore(this.options.root).get(sessionId),state=await new FileCreationSessionStore(this.options.root).get(sessionId);
+  if(!owner||!state||owner.revoked||owner.source_read_revoked||!same(owner.scope,capture.reference.scope)||owner.root_identity!==capture.root_identity||owner.root_revision!==capture.root_revision||!workspacePathAllows(workspaceGrantPathPolicy({...owner,output_prefix:`onepix-output/${owner.task_id}`}),capture.relative_path,"read")||capture.task_session_id&&capture.task_session_id!==sessionId)throw Error("file_reference_access_denied");
+  signal.throwIfAborted();return {owner,state};
+ }
+ async materialize(sessionIdValue:string,raw:TaskAgentFileReference,signal:AbortSignal=new AbortController().signal):Promise<CreationFileContext>{
+  const sessionId=taskSessionIdSchema.parse(sessionIdValue),reference=taskAgentFileReferenceSchema.parse(raw);signal.throwIfAborted();
+  const capture=await this.store.get(reference.id);if(!capture||!same(capture.reference,reference))throw Error("file_reference_receipt_mismatch");
+  const {owner,state}=await this.#owner(sessionId,capture,signal,true);
+  const check=async()=>{const current=await this.#owner(sessionId,capture,signal);if(current.owner.task_id!==owner.task_id||current.owner.original_sha256!==owner.original_sha256||current.state.document.id!==state.document.id)throw Error("file_reference_owner_changed");};
+  const claim=await this.store.bind({id:reference.id,task_session_id:sessionId,task_id:owner.task_id,work_id:state.document.id,original_owner_digest:owner.original_sha256});
+  let receipt=claim.receipt;
+  if(!receipt){
+   const resource=await this.options.files.materializeCreationFile(capture,owner.task_id,check,signal),resolved=await this.options.resources.resolve(resource,signal);
+   await check();
+   let media:Pick<import("@onepix/application").CreationFileMaterialization,"artifact"|"record">={};
+   if(reference.kind!=="text"&&reference.kind!=="directory"){
+    const artifact=artifactRefSchema.parse({schema_version:1,id:`art_${reference.id.slice(11,37)}`,task_id:owner.task_id,kind:reference.kind,digest:reference.digest});
+    const extension=extname(reference.display_name).toLowerCase();if(!/^\.[a-z0-9]{1,8}$/u.test(extension))throw Error("file_reference_extension_invalid");
+    const record=await this.options.artifacts.put({task_id:owner.task_id,kind:reference.kind,path:`references/${reference.id}${extension}`,bytes:resolved.bytes,admit:check});media={artifact,record};
+   }
+   receipt=await this.store.complete(creationFileMaterializationSchema.parse({schema_version:1,id:reference.id,reference,task_session_id:sessionId,task_id:owner.task_id,work_id:state.document.id,original_owner_digest:owner.original_sha256,resource,media_type:resolved.mediaType,byte_count:resolved.size,...media}),check);
+  }else if(reference.kind==="directory")await this.options.files.materializeCreationFile(capture,owner.task_id,check,signal);
+  await verifyCreationFileMaterialization({root:this.options.root,tasksRoot:this.options.tasksRoot,sessions:new FileCreationSessionStore(this.options.root),artifacts:this.options.artifacts},receipt,signal);
+  const resolved=await this.options.resources.resolve(receipt.resource,signal);await check();
+  const materialization_digest=createHash("sha256").update(canonicalCreationValue(receipt)).digest("hex");
+  if(reference.kind==="directory")return creationFileContextSchema.parse({schema_version:1,reference,resource:receipt.resource,materialization_digest,media_type:receipt.media_type,byte_count:receipt.byte_count,directory:{relative_path:capture.relative_path}});
+  if(reference.kind!=="text")return creationFileContextSchema.parse({schema_version:1,reference,resource:receipt.resource,materialization_digest,media_type:receipt.media_type,byte_count:receipt.byte_count,media:{artifact:receipt.artifact,record:receipt.record,assessment:"unassessed"}});
+  const full=new TextDecoder("utf-8",{fatal:true,ignoreBOM:true}).decode(resolved.bytes);let content="",content_bytes=0;
+  for(const character of full){const size=Buffer.byteLength(character);if(content_bytes+size>32768)break;content+=character;content_bytes+=size;}
+  return creationFileContextSchema.parse({schema_version:1,reference,resource:receipt.resource,materialization_digest,media_type:receipt.media_type,byte_count:receipt.byte_count,text:{content,content_bytes,total_bytes:resolved.size,truncated:content_bytes<resolved.size}});
+ }
+}

@@ -1,11 +1,12 @@
 import { skillEvaluationBindingSchema } from "@onepix/library-management";
 export { skillEvaluationBindingSchema, type SkillEvaluationJournalBinding } from "@onepix/library-management";
+import {readOnlyAssetRecord} from "./asset-evidence-read.js";
 import { readdir } from "node:fs/promises";
 import { z } from "zod";
 import { isoDateTimeSchema, resourceOperationIdSchema, resourceRefSchema, resourceRevisionRefSchema, resourceScopeSchema, sameResourceRevision, sameResourceScope, sha256Schema, taskSessionIdSchema } from "@onepix/domain";
 import { capabilitySelectionSchema, snapshotResourceOwnerInput } from "@onepix/application";
 import { textTokenUsageSchema } from "@onepix/model-ports";
-import { agentRecordNamespaceReference, canonicalAgentJson, listAgentRecords, readAgentRecord, recordFileName, withAgentRecordLease, writeAgentRecord } from "./agent-record-file.js";
+import { getExistingAgentRecordNamespaceReference, canonicalAgentJson, listSourceAgentRecords, withAgentRecordLease, writeAgentRecord } from "./agent-record-file.js";
 
 const namespace = "skill-evaluation-attempts-v1";
 const count = z.number().int().safe().positive();
@@ -146,9 +147,7 @@ export class FileSkillEvaluationAttemptStore {
     return journal;
   }
   async #readRecord(operationId: string): Promise<Journal | undefined> {
-    const directory = await agentRecordNamespaceReference(this.#root, namespace), name = recordFileName(operationId);
-    if ((await readdir(directory.path)).some(entry => entry.startsWith(`${name}.`) && entry.endsWith(".bad"))) throw new Error("Skill evaluation has quarantined evidence");
-    return readAgentRecord(this.#root, namespace, operationId, value => journalSchema.parse(value), value => value.admission.operation_id, directory.identity);
+    return readOnlyAssetRecord(this.#root,namespace,operationId,value=>journalSchema.parse(value),value=>value.admission.operation_id);
   }
 }
 
@@ -186,14 +185,14 @@ export class FileSkillEvaluationTrialStore {
   constructor(root: string) { this.root = root; }
   async read(rawId: string): Promise<SkillEvaluationTrialAdmission | undefined> {
     const id = skillEvaluationTrialAdmissionSchema.shape.trial_id.parse(rawId);
-    const directory = await agentRecordNamespaceReference(this.root, trialNamespace), name = recordFileName(id);
-    if ((await readdir(directory.path)).some(entry => entry.startsWith(`${name}.`) && entry.endsWith(".bad"))) throw new Error("Skill trial has quarantined evidence");
-    return readAgentRecord(this.root, trialNamespace, id, value => skillEvaluationTrialAdmissionSchema.parse(value), value => value.trial_id, directory.identity);
+    return readOnlyAssetRecord(this.root,trialNamespace,id,value=>skillEvaluationTrialAdmissionSchema.parse(value),value=>value.trial_id);
   }
   /** Exact candidate and original task scope only; this read never admits work. */
   async listForCandidate(rawRef: unknown, rawScope: unknown): Promise<readonly SkillEvaluationTrialAdmission[]> {
     const ref = resourceRevisionRefSchema.parse(rawRef), scope = resourceScopeSchema.parse(rawScope);
-    const records = await listAgentRecords(this.root, trialNamespace,
+    const directory=await getExistingAgentRecordNamespaceReference(this.root,trialNamespace);if(!directory)return [];
+    if((await readdir(directory.path)).some(name=>name.endsWith(".bad")))throw Error("Skill trial has quarantined evidence");
+    const records = await listSourceAgentRecords(this.root, trialNamespace,
       value => z.union([skillEvaluationTrialAdmissionSchema, journalSchema,semanticReferenceSchema]).parse(value),
       value => "record_id" in value?value.record_id:"trial_id" in value ? value.trial_id : value.admission.operation_id);
     return records.filter((value): value is SkillEvaluationTrialAdmission => "trial_id" in value && sameResourceRevision(value.candidate_ref, ref) && sameResourceScope(value.scope, scope))
@@ -201,9 +200,7 @@ export class FileSkillEvaluationTrialStore {
   }
   async readSemanticReference(trialId:string):Promise<z.infer<typeof semanticReferenceSchema>|undefined>{
     const id=`semantic_${skillEvaluationTrialAdmissionSchema.shape.trial_id.parse(trialId)}`;
-    const directory=await agentRecordNamespaceReference(this.root,trialNamespace),name=recordFileName(id);
-    if((await readdir(directory.path)).some(entry=>entry.startsWith(`${name}.`)&&entry.endsWith(".bad")))throw Error("Skill semantic reference has quarantined evidence");
-    return readAgentRecord(this.root,trialNamespace,id,value=>semanticReferenceSchema.parse(value),value=>value.record_id,directory.identity);
+    return readOnlyAssetRecord(this.root,trialNamespace,id,value=>semanticReferenceSchema.parse(value),value=>value.record_id);
   }
   async bindSemanticReference(raw:unknown){
     const reference=snapshotResourceOwnerInput(raw,semanticReferenceSchema);

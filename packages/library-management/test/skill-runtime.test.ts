@@ -51,7 +51,7 @@ async function fixture() {
   const isSystemId = () => false;
   const files = new FileResourceAttachmentStore({ root, isSystemId });
   const owner = new SkillResourceOwner({ repository: new FileResourceOwnerRepository({ root, kind: "skill", body: skillResourceBodySchema, isSystemId }), admissions: new FileResourceIntentAdmissionStore({ root, kind: "skill", body: skillResourceBodySchema, isSystemId }), files, isSystemId, bytesDigest: { digest: async data => sha(data) }, digests: { digest: async data => sha(canonicalCreationValue(data)) }, runtime: { snapshot: (...args) => runtime.snapshot(...args) }, evaluation: { reconcile: async (_context, request) => ({ status: "ok", value: { ...request.binding, state: "completed", cases: request.examples.map(example => ({ id: example.id, checks: example.criteria.map(criterion => ({ id: criterion.id, passed: !state.failEvaluation, evidence: "Controlled original example judgment." })) })) } }) } });
-  const next = (scope: ResourceScope = globalScope) => context(`runtime_${++count}`, scope);
+  const next = (scope: ResourceScope = globalScope) => ({ ...context(`runtime_${++count}`, scope), allow_global_write: true });
   const validate = async (id: string, scope: ResourceScope = globalScope) => {
     const ctx = next(scope), identity = { kind: "skill" as const, id, scope }, current = value(await owner.get(ctx, identity))!;
     return value(await owner.mutate(ctx, { schema_version: 1, action: "validate", identity, expected_revision: current.state.ref.revision, expected_state_revision: current.state.state_revision, reason: "Verify original method" }));
@@ -98,7 +98,7 @@ it("loads a real root dependency leaf chain through exact structural sources wit
 function attach(f: Awaited<ReturnType<typeof fixture>>, scope: ResourceScope = globalScope) {
   const state: { grants: SkillRuntimeGrants | undefined; reads: number; hook?: () => Promise<void> } = { grants: { tools: f.tools, commands: [], capabilities: ["text"], permissions }, reads: 0 };
   const runtime = new TaskBoundSkillRuntime({ bytesDigest: { digest: async data => sha(data) }, resolveGrants: async ctx => {
-    expect(ctx).toEqual({ actor: "agent", task_scope: scope, allow_global: true });
+    expect([{ actor: "agent", task_scope: scope, allow_global: true }, { actor: "agent", task_scope: scope, allow_global: true, allow_global_write: true }]).toContainEqual(ctx);
     return state.grants;
   }, sources: { readEffectiveSource: async (ctx, ref) => { state.reads++; const result = await f.owner.readEffectiveSource(ctx, ref); await state.hook?.(); return result; } } });
   f.setRuntime(runtime); return { runtime, state };
@@ -168,7 +168,7 @@ it("rejects cross-project requests and global ownership of a project-private dep
 });
 it("rejects corrupted original attachment bytes through the actual owner source reader", async () => {
   const f = await fixture(), { runtime } = attach(f), input = body("leaf");
-  const file = value(await f.files.put(context("save"), { kind: "skill", id: "leaf", scope: globalScope }, { media_type: "text/plain", bytes: new TextEncoder().encode("Original reference") }));
+  const file = value(await f.files.put({ ...context("save"), allow_global_write: true }, { kind: "skill", id: "leaf", scope: globalScope }, { media_type: "text/plain", bytes: new TextEncoder().encode("Original reference") }));
   input.files = [{ path: "references/facts.txt", encoding: "utf8", ref: file }];
   const ref = await f.create(input);
   const files = await readdir(f.root, { recursive: true });
@@ -236,7 +236,7 @@ it("allows exactly 128 nodes and 32 levels but cannot bypass depth through a cac
 });
 it("does not return structural source revoked while original file compilation was awaiting", async () => {
   const f = await fixture(), input = body("leaf");
-  const ref = value(await f.files.put(context("save"), { id: "leaf", kind: "skill", scope: globalScope }, { media_type: "text/plain", bytes: new TextEncoder().encode("Original reference") }));
+  const ref = value(await f.files.put({ ...context("save"), allow_global_write: true }, { id: "leaf", kind: "skill", scope: globalScope }, { media_type: "text/plain", bytes: new TextEncoder().encode("Original reference") }));
   input.files = [{ path: "references/facts.txt", encoding: "utf8", ref }]; const original = await f.create(input);
   const read = f.files.readRange.bind(f.files); let once = true;
   f.files.readRange = async (...args) => { const result = await read(...args); if (once) { once = false; await f.disable(original); } return result; };

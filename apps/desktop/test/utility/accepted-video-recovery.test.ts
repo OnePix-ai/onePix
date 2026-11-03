@@ -1,5 +1,5 @@
 import { expect, it } from "vitest";
-import { createDirectMediaProtocolBinding, createProfileFromTemplate, createProviderConfigSnapshot, createTokenPlanVideoBindings, listTokenPlanReviewedModelDescriptors, DefaultDirectMediaTaskBindingStore, type DirectMediaTaskBindingDocument } from "@onepix/provider-adapters";
+import { createDirectMediaProtocolBinding, createProfileFromTemplate, createProviderConfigSnapshot, createTokenPlanVideoBindings, createArkAgentPlanBindings, listTokenPlanReviewedModelDescriptors, DefaultDirectMediaTaskBindingStore, type DirectMediaTaskBindingDocument } from "@onepix/provider-adapters";
 import type { ProviderHttpTransport } from "@onepix/provider-adapters/node";
 import { artifactRefSchema } from "@onepix/domain";
 import type { VideoGenerationRequest } from "@onepix/model-ports";
@@ -7,16 +7,19 @@ import { UtilityProviderHost } from "../../src/utility/provider/host.js";
 import { createUtilityDirectMediaComposition } from "../../src/utility/provider/direct-media-composition.js";
 import { UtilityDirectMediaRecoveryService } from "../../src/utility/provider/direct-media-recovery.js";
 
-async function fixture() {
-  const profile = { ...createProfileFromTemplate({ template_id: "aliyun-token-plan-personal", profile_id: `provider_profile_${"a".repeat(26)}`, alias: "Recovery" }),
+async function fixture(plan = false) {
+  const created = createProfileFromTemplate({ template_id: plan ? "volcengine-agent-plan" : "aliyun-token-plan-personal", profile_id: `provider_profile_${"a".repeat(26)}`, alias: "Recovery" });
+  const profile = { ...created,
     enabled: true, credential_ref: `credential_${"a".repeat(26)}`,
-    models: listTokenPlanReviewedModelDescriptors().filter(model => model.model_id === "happyhorse-1.1-t2v") };
-  const selection = { provider_id: profile.provider_id, profile_id: profile.profile_id, model_id: "happyhorse-1.1-t2v" };
+    models: plan ? created.models : listTokenPlanReviewedModelDescriptors().filter(model => model.model_id === "happyhorse-1.1-t2v") };
+  const model = profile.models.find(model => model.model_id === (plan ? "doubao-seedance-2.5" : "happyhorse-1.1-t2v"))!;
+  const protocol = (plan ? createArkAgentPlanBindings(profile).find(b => b.protocol.model_id === model.model_id)! : createTokenPlanVideoBindings(profile)[0]!).protocol;
+  const selection = { provider_id: profile.provider_id, profile_id: profile.profile_id, model_id: model.model_id };
   const snapshot = createProviderConfigSnapshot({ schema_version: 6, revision: 1, agent_defaults: {}, defaults: {}, profiles: [profile] });
   let stored: unknown;
   const bindings = new DefaultDirectMediaTaskBindingStore({ load: async () => stored, update: async transform => { stored = transform(stored); } }, { isDurable: async () => true });
-  const binding = await bindings.bind({ snapshot, profile, model: profile.models[0]!, credential_ref: profile.credential_ref,
-    task_id: "task_original_video", external_task_ref: "original-job", protocol: createTokenPlanVideoBindings(profile)[0]!.protocol });
+  const binding = await bindings.bind({ snapshot, profile, model, credential_ref: profile.credential_ref,
+    task_id: "task_original_video", external_task_ref: "original-job", protocol });
   const request: VideoGenerationRequest = { task_id: "task_original_video", correlation_id: `correlation_${"a".repeat(26)}`, selection,
     prompt: "Original rabbit", width: 1280, height: 720, inputs: [], parameters: {} };
   const methods: string[] = [];
@@ -26,7 +29,9 @@ async function fixture() {
   const http = { async request(input: {method:string}) {
     methods.push(input.method);
     if (input.method !== "GET") throw Error("Unexpected paid or cancellation POST");
-    return { status: 200, headers: {}, body: new TextEncoder().encode(JSON.stringify({ output: { task_id: "original-job", task_status: pending ? "PENDING" : "SUCCEEDED", ...(pending ? {} : { video_url: "https://dashscope-a717.oss-accelerate.aliyuncs.com/original.mp4" }) } })) };
+    return { status: 200, headers: {}, body: new TextEncoder().encode(JSON.stringify(plan
+      ? { id: "original-job", model: model.model_id, status: pending ? "queued" : "succeeded", ...(pending ? {} : { content: { video_url: "https://result-01.tos-cn-beijing.volces.com/original.mp4" } }) }
+      : { output: { task_id: "original-job", task_status: pending ? "PENDING" : "SUCCEEDED", ...(pending ? {} : { video_url: "https://dashscope-a717.oss-accelerate.aliyuncs.com/original.mp4" }) } })) };
   } };
   const clock = { now: Date.now, setTimeout: (fn: () => void, ms: number) => setTimeout(fn, ms), clearTimeout: (timer: unknown) => clearTimeout(timer as NodeJS.Timeout) };
   const directMedia = createUtilityDirectMediaComposition({ bindings, clock, media: http, resources: { resolve: async () => { throw Error("Recovery cannot resolve new inputs"); } },
@@ -45,8 +50,8 @@ async function fixture() {
     clear: () => { stored = { schema_version: 2, bindings: [] } satisfies DirectMediaTaskBindingDocument; } };
 }
 
-it("recovers one accepted video through its original binding with GET only", async () => {
-  const f = await fixture();
+it.each([false, true])("recovers one accepted video through its original binding with GET only (Plan=%s)", async plan => {
+  const f = await fixture(plan);
   try {
     const recovery = await f.host.prepareAcceptedVideoRecovery({ snapshot: f.snapshot, request: f.request, scope: "direct" }, new AbortController().signal);
     const result = await recovery.execute(new AbortController().signal);
@@ -92,8 +97,8 @@ it.each(["foreign-protocol", "operation-mismatch"] as const)("rejects a verified
  }finally{f.host.dispose();}
 });
 
-it("stops local recovery cancellation without issuing a remote cancellation request", async () => {
-  const f = await fixture(), controller = new AbortController();
+it.each([false, true])("stops local recovery cancellation without issuing a remote cancellation request (Plan=%s)", async plan => {
+  const f = await fixture(plan), controller = new AbortController();
   f.pending(() => controller.abort());
   try {
     const recovery = await f.host.prepareAcceptedVideoRecovery({ snapshot: f.snapshot, request: f.request, scope: "direct" }, controller.signal);

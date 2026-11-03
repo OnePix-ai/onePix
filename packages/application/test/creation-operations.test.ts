@@ -12,6 +12,31 @@ const clock = {
   now: () => new Date("2026-09-07T00:00:00.000Z")
 };
 const roots: string[] = [];
+it("shares unique tool reservations across restarts without resetting or double charging",async()=>{
+ const f=await setup({submit:async()=>({status:"unknown"})});
+ const grant={scope:"global" as const,capabilities:["image.generate"],input_revision:0,approved_plan_revision:null,max_calls:null,max_tool_calls:2,max_cost_microunits:100};f.setGrant(grant);
+ const input={task_session_id:id,call_id:"action_original",request_digest:"a".repeat(64)};
+ await f.operations.reserveToolCall(input);await f.operations.reserveToolCall(input);
+ const reopened=new CreationOperationService({store:f.store,clock,authorization:{resolve:async()=>grant},port:{id:"unused",supports_idempotency_lookup:true,submit:async()=>({status:"unknown"}),lookup:async()=>({status:"unknown"})}});
+ await reopened.reserveToolCall({...input,call_id:"action_second"});
+ await expect(reopened.reserveToolCall({...input,call_id:"action_third"})).rejects.toMatchObject({code:"BUDGET_EXCEEDED"});
+ expect((await f.store.get(id))!.tool_calls).toHaveLength(2);
+ await expect(reopened.reserveToolCall({...input,request_digest:"b".repeat(64)})).rejects.toMatchObject({code:"OPERATION_ID_REUSED"});
+});
+it("atomically admits only the remaining task tool slot",async()=>{
+ const f=await setup({submit:async()=>({status:"unknown"})});f.setGrant({scope:"global",capabilities:["image.generate"],input_revision:0,approved_plan_revision:null,max_calls:null,max_tool_calls:1,max_cost_microunits:100});
+ const results=await Promise.allSettled(["first","second"].map(call_id=>f.operations.reserveToolCall({task_session_id:id,call_id,request_digest:"a".repeat(64)})));
+ expect(results.filter(result=>result.status==="fulfilled")).toHaveLength(1);expect((await f.store.get(id))!.tool_calls).toHaveLength(1);
+});
+it("expands the task tool ceiling explicitly while preserving prior tool usage",async()=>{
+ const f=await setup({submit:async()=>({status:"unknown"})});f.setGrant({scope:"global",capabilities:[],input_revision:0,approved_plan_revision:null,max_calls:null,max_tool_calls:1,max_cost_microunits:0,cost_policy:{kind:"unknown_allowed"}});
+ await f.operations.reserveToolCall({task_session_id:id,call_id:"first",request_digest:"a".repeat(64)});
+ const before=(await f.store.get(id))!;
+ const expanded=await f.sessions.expandAllowance({task_session_id:id,operation_id:"expand_tools",expected_revision:before.revision,expected_allowance_version:0,max_calls:null,max_tool_calls:2,cost_policy:{kind:"unknown_allowed"}});
+ expect(expanded.parent_allowance?.max_tool_calls).toBe(2);expect(expanded.tool_calls).toEqual(before.tool_calls);
+ await f.operations.reserveToolCall({task_session_id:id,call_id:"second",request_digest:"a".repeat(64)});
+ await expect(f.operations.reserveToolCall({task_session_id:id,call_id:"third",request_digest:"a".repeat(64)})).rejects.toMatchObject({code:"BUDGET_EXCEEDED"});
+});
 afterEach(async () => {
   for(const root of roots.splice(0)) {
     if(process.env.ONEPIX_ASSET_EVIDENCE_ROOT)await cp(root,resolve(process.env.ONEPIX_ASSET_EVIDENCE_ROOT,root.split("/").pop()!),{recursive:true});

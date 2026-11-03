@@ -1,3 +1,4 @@
+import {materialFileRequestSchema,materialFileValueSchema} from "./materials.js";
 import { modelTextSettingsSchema, textReasoningModeSchema, planningVerificationConfigurationsSchema } from "@onepix/model-ports";
 import {
   providerModelCapabilityProbeRequestV1Schema,
@@ -10,6 +11,7 @@ import { z } from "zod";
 import { capabilitySelectionSchema } from "@onepix/application";
 import {
   creationAuthorizationSchema,
+  taskAgentFileReferenceSchema,
   pipelineRequestSchema,
   taskSessionIdSchema,
   previewRefSchema,
@@ -162,11 +164,13 @@ export const ipcChannels = {
   projectFileAgentReference: "project-files:agent-reference",
   projectFilePreview: "project-files:preview",
   projectFileReference: "project-files:reference",
+  projectFileCreationReference: "project-files:creation-reference",
   workspaceGrantGet: "workspace-grant:get",
   workspaceGrantUpdate: "workspace-grant:update",
   workspaceFilesChanged: "workspace-files:changed",
   projectFilesList: "project-files:list",
   projectFolderOpen: "project-folder:open",
+  materialFiles: "materials:files",
   projectList: "project:list",
   projectPickFolder: "project:pick-folder",
   projectRelocate: "project:relocate",
@@ -319,6 +323,7 @@ const projectFileRequestSchema = z.object({
 const projectFileReferenceRequestSchema = projectFileRequestSchema.extend({
   task_id: taskIdSchema,
 }).strict();
+const projectFileCreationReferenceRequestSchema=projectFileRequestSchema.extend({node_id:projectFileNodeSchema.shape.node_id.nullable(),task_session_id:taskSessionIdSchema.optional()}).strict();
 const projectFileAgentReferenceRequestSchema = projectFileRequestSchema.extend({
   workspace: taskWorkspaceSelectionSchema,
   task_session_id: taskSessionIdSchema.optional(),
@@ -1156,6 +1161,7 @@ const coreIpcContract = {
     request: projectFileReferenceRequestSchema,
     response: responseSchema(projectResourceValueSchema),
   },
+  [ipcChannels.projectFileCreationReference]: {request:projectFileCreationReferenceRequestSchema,response:responseSchema(taskAgentFileReferenceSchema)},
   [ipcChannels.workspaceGrantGet]: { request: workspaceGrantGetSchema, response: responseSchema(workspaceGrantViewSchema) },
   [ipcChannels.workspaceGrantUpdate]: { request: workspaceGrantUpdateSchema, response: responseSchema(workspaceGrantViewSchema) },
   [ipcChannels.workspaceFilesChanged]: { request: emptyRequestSchema, response: responseSchema(emptyValueSchema), event: workspaceFilesChangedSchema },
@@ -1163,6 +1169,7 @@ const coreIpcContract = {
     request: projectFileListRequestSchema,
     response: responseSchema(projectFilePageSchema),
   },
+  [ipcChannels.materialFiles]: {request:materialFileRequestSchema,response:responseSchema(materialFileValueSchema)},
   [ipcChannels.projectFolderOpen]: {
     request: projectFolderOpenRequestSchema,
     response: responseSchema(emptyValueSchema),
@@ -1381,6 +1388,9 @@ const coreIpcContract = {
     request: templatePreviewRequestSchema,
     response: responseSchema(z.object({ preview: previewRefSchema }).strict()),
   },
+} as const;
+
+const updateIpcContract = {
   [ipcChannels.updatesCheck]: {
     request: emptyRequestSchema,
     response: responseSchema(updateStatusV1Schema),
@@ -1404,8 +1414,8 @@ const coreIpcContract = {
   },
 } as const;
 
-export const ipcContract: typeof coreIpcContract & typeof taskSessionContract = {
-  ...coreIpcContract, ...taskSessionContract,
+export const ipcContract: typeof coreIpcContract & typeof taskSessionContract & typeof updateIpcContract = {
+  ...coreIpcContract, ...taskSessionContract, ...updateIpcContract,
 };
 
 export type IpcRequest<C extends IpcChannel> = z.infer<

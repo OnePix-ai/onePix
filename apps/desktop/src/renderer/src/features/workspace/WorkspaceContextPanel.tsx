@@ -3,12 +3,14 @@ import type {
   WorkspaceFileScopeV1,
   WorkspaceGrantViewV1,
 } from "@onepix/contracts";
-import { updateWorkspacePathPermission, workspaceGrantPathPolicy } from "@onepix/agent-contracts";
-import { FolderOpen, PanelRightClose } from "lucide-react";
+import { updateWorkspacePathPermission, workspaceGrantPathPolicy, workspacePathAllows } from "@onepix/agent-contracts";
+import type { WorkspacePathPermissionV1 } from "@onepix/agent-contracts";
+import { Eye, FileInput, FolderOpen, LoaderCircle, PanelRightClose } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 
 import type { OnePixApi } from "../../../../preload/api.js";
 import { ProjectFilePreview } from "../projects/ProjectFilePreview.js";
+import { useProjectFileActions,workspaceRootFileSelection } from "../projects/useProjectFileActions.js";
 import { ProjectFileTree } from "../projects/ProjectFileTree.js";
 import type { TaskFileReferenceTarget } from
   "../tasks/task-file-reference.js";
@@ -18,9 +20,15 @@ export interface WorkspaceFileContextPanelProps {
   readonly variant?: "files";
   readonly api: Pick<OnePixApi["project"],
     "listFiles" | "openFolder" | "previewFile" | "referenceFile" |
-    "referenceFileForAgent" | "getWorkspaceGrant" | "updateWorkspaceGrant" | "onFilesChanged">;
+    "referenceFileForAgent" | "captureFileForCreation" | "getWorkspaceGrant" | "updateWorkspaceGrant" | "onFilesChanged">;
   readonly available: boolean;
   readonly taskSessionId?: string;
+  readonly rootLabel?: string | undefined;
+  readonly draftPermissions?: {
+    readonly rules: readonly WorkspacePathPermissionV1[];
+    readonly disabled?: boolean;
+    readonly onChange: (rules: WorkspacePathPermissionV1[]) => void;
+  } | undefined;
   readonly initialSelection?: ProjectFileNodeV1;
   readonly onCollapse: () => void;
   readonly refreshKey?: string | number | undefined;
@@ -80,6 +88,8 @@ function FileContextPanel({
   scope,
   scopeRevision,
   taskSessionId,
+  rootLabel,
+  draftPermissions,
 }: WorkspaceFileContextPanelProps): React.JSX.Element {
   const { t } = useI18n();
   const [selected, setSelected] = useState<ProjectFileNodeV1 | undefined>(
@@ -91,6 +101,13 @@ function FileContextPanel({
   const [grantFailed, setGrantFailed] = useState(false);
   const scopeIdentity = scope.kind === "global" ? "global" : `project:${scope.project_id}`;
   const grantEpoch = useRef(0);
+  const actions = useProjectFileActions({
+    api, available, node: selected, referenceTarget, scope,
+    revision: JSON.stringify([refreshKey, scopeRevision]),
+    referenceAllowed:referenceTarget?.kind!=="creation"||!selected?true:grant
+      ? !grant.revoked&&workspacePathAllows(workspaceGrantPathPolicy(grant),selected.relative_path,"read")
+      : taskSessionId?false:workspacePathAllows({readable_prefixes:[""],writable_prefixes:[],path_permissions:draftPermissions?.rules??[]},selected.relative_path,"read"),
+  });
   useEffect(() => {
     const epoch = ++grantEpoch.current;
     setGrant(undefined);
@@ -138,6 +155,27 @@ function FileContextPanel({
         <h2 id="workspace-file-panel-title">{title}</h2>
         <div className="context-panel-actions">
           <button
+            aria-label={t("workspace.files.preview")}
+            className="icon-button"
+            disabled={!actions.canPreview}
+            onClick={actions.openPreview}
+            title={t("workspace.files.preview")}
+            type="button"
+          >
+            <Eye aria-hidden="true" size={16} />
+          </button>
+          <button
+            aria-label={t(referenceTarget?.kind === "agent" ? "workspace.files.referenceAgent" : "workspace.files.referenceTask")}
+            aria-busy={actions.referenceBusy}
+            className="icon-button"
+            disabled={!actions.canReference || actions.referenceBusy}
+            onClick={actions.reference}
+            title={t(referenceTarget?.kind === "agent" ? "workspace.files.referenceAgent" : "workspace.files.referenceTask")}
+            type="button"
+          >
+            {actions.referenceBusy ? <LoaderCircle aria-hidden="true" className="spin" size={16} /> : <FileInput aria-hidden="true" size={16} />}
+          </button>
+          <button
             aria-label={openLabel}
             className="icon-button"
             disabled={!available}
@@ -172,24 +210,33 @@ function FileContextPanel({
           <ProjectFileTree
             api={api}
             onSelect={setSelected}
+            onSelectRoot={referenceTarget?.kind==="creation"?()=>setSelected(workspaceRootFileSelection(rootLabel??t(scope.kind==="project"?"workspace.files.projectRoot":"workspace.files.globalRoot"))):undefined}
             onInvalidate={() => setSelected(undefined)}
             refreshKey={refreshKey}
             scope={scope}
             scopeRevision={scopeRevision}
             selectedNodeId={selected?.node_id}
+            rootLabel={rootLabel}
             permissions={grant && api.updateWorkspaceGrant ? {
               policy: workspaceGrantPathPolicy(grant),
               busy: grantBusy, onChange: (path, dimension, allowed) => { void updateGrant(path, dimension, allowed); },
+            } : !taskSessionId && draftPermissions ? {
+              policy: {readable_prefixes:[""],writable_prefixes:[],path_permissions:draftPermissions.rules},
+              busy: draftPermissions.disabled === true,
+              onChange: (path,dimension,allowed) => draftPermissions.onChange(updateWorkspacePathPermission(draftPermissions.rules,path,dimension,allowed)),
             } : undefined}
           />
-          <ProjectFilePreview
-            api={api}
-            node={selected}
-            referenceTarget={referenceTarget}
-            scope={scope}
-          />
+          {actions.referenceFailed ? <p className="inline-error" role="alert">{t("workspace.files.referenceFailed")}</p> : null}
         </>
       )}
+      {actions.modal && selected ? (
+        <ProjectFilePreview
+          label={selected.label}
+          request={actions.modal}
+          onClose={actions.closePreview}
+          onRetry={actions.openPreview}
+        />
+      ) : null}
     </section>
   );
 }

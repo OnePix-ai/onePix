@@ -35,6 +35,20 @@ fn root_registration_attests_original_opened_directory_and_no_numeric_identity()
     let mut session=Session::new(&root,original);
     assert_eq!(session.handle(frame(json!({"schema_version":2,"type":"open","root_identity":null,"path":null,"max_bytes":0}))).unwrap().unwrap()["identity"],identity);
 }
+#[cfg(target_os = "macos")]
+#[test]
+fn root_continuity_uses_the_volume_uuid_and_original_directory_without_mount_numbers() {
+    let root=fixture();
+    let observe=|| {
+        let mut session=Session::new(&root,platform::open_root(&root).unwrap());
+        session.handle(frame(json!({"schema_version":2,"type":"open","root_identity":null,"path":null,"max_bytes":0}))).unwrap();
+        session.handle(frame(json!({"schema_version":2,"type":"continuity"}))).unwrap().unwrap()["digest"].as_str().unwrap().to_owned()
+    };
+    let first=observe();assert_eq!(first.len(),64);assert_eq!(observe(),first);
+    std::fs::write(root.join("media.bin"),b"retained media").unwrap();assert_eq!(observe(),first);
+    std::fs::rename(&root,root.with_extension("original")).unwrap();std::fs::create_dir(&root).unwrap();
+    assert_ne!(observe(),first);
+}
 #[test]
 fn metadata_admission_keeps_native_file_and_directory_identity_without_read_authority(){
  let root=fixture();std::fs::create_dir(root.join("folder")).unwrap();std::fs::write(root.join("note"),b"bytes").unwrap();

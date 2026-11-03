@@ -1,8 +1,8 @@
 {
   "name": "onepix",
-  "version": "0.1.0-rc.1",
+  "version": "0.1.0-rc.3",
   "private": true,
-  "description": "onePix / \u4e00\u7d20 - Agent-ready desktop video creation",
+  "description": "onePix / 一素 - Agent-ready desktop video creation",
   "license": "Apache-2.0",
   "type": "module",
   "packageManager": "pnpm@11.7.0",

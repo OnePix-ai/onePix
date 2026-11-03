@@ -83,7 +83,7 @@ function actionLabel(
 }
 
 export function UpdateStatus({ api }: UpdateStatusProps): React.JSX.Element {
-  const { t } = useI18n();
+  const { t, locale } = useI18n();
   const headingId = useId();
   const mounted = useRef(false);
   const [loadFailed, setLoadFailed] = useState(false);
@@ -160,6 +160,7 @@ export function UpdateStatus({ api }: UpdateStatusProps): React.JSX.Element {
   };
 
   const currentVersion = status?.current_version ?? "-";
+  const release = status !== undefined && "release" in status ? status.release : undefined;
   const message = loadFailed
     ? t("updates.state.loadError")
     : status === undefined
@@ -195,6 +196,17 @@ export function UpdateStatus({ api }: UpdateStatusProps): React.JSX.Element {
         >
           {message}
         </p>
+        {release?.published_at === undefined ? null : (
+          <p className="update-status__message">
+            {t("updates.releasedAt", { date: new Date(release.published_at).toLocaleDateString(locale) })}
+          </p>
+        )}
+        {release?.notes ? (
+          <details className="update-status__release">
+            <summary>{t("updates.releaseNotes")}</summary>
+            <p className="update-status__notes">{release.notes}</p>
+          </details>
+        ) : null}
         {percent === undefined ? null : (
           <progress
             aria-label={t("updates.progress")}

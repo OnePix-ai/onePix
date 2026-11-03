@@ -381,6 +381,11 @@ describe("PROVIDER_CORE production package contract", () => {
 
   it("fixes the governed provider source allowlist", () => {
     expect(PROVIDER_CORE_PROVIDER_SOURCE_ALLOWLIST).toEqual([
+      "packages/provider-adapters/src/ark-agent-plan/catalog.ts",
+      "packages/provider-adapters/src/ark-agent-plan/image-contracts.ts",
+      "packages/provider-adapters/src/ark-agent-plan/index.ts",
+      "packages/provider-adapters/src/ark-agent-plan/registration.ts",
+      "packages/provider-adapters/src/ark-agent-plan/video-contracts.ts",
       ...modelCapabilitySourcePaths,
       "packages/provider-adapters/src/catalog/index.ts",
       "packages/provider-adapters/src/catalog/profile-template.ts",
@@ -389,6 +394,7 @@ describe("PROVIDER_CORE production package contract", () => {
       "packages/provider-adapters/src/core/failure.ts",
       "packages/provider-adapters/src/core/index.ts",
       "packages/provider-adapters/src/core/operation.ts",
+      "packages/provider-adapters/src/core/provider-json.ts",
       "packages/provider-adapters/src/core/registry.ts",
       "packages/provider-adapters/src/core/semaphore.ts",
       "packages/provider-adapters/src/core/snapshot.ts",

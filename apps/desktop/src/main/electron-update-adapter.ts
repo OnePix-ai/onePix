@@ -1,3 +1,5 @@
+import { updateReleaseNotesText } from "./update-release-notes.js";
+import type { UpdateReleaseMetadata } from "@onepix/contracts";
 import type {
   AdapterUpdateEvent,
   AdapterUpdateObservation,
@@ -101,6 +103,27 @@ function updateVersion(value: unknown): string | undefined {
   return reflectString(updateInfo, "version");
 }
 
+function releaseMetadata(value: unknown): UpdateReleaseMetadata | undefined {
+  if (value === null || typeof value !== "object") return undefined;
+  try {
+    const info: unknown = Reflect.get(value, "updateInfo");
+    if (info === null || typeof info !== "object") return undefined;
+    const rawDate = reflectString(info, "releaseDate");
+    const date = rawDate === undefined ? undefined : new Date(rawDate);
+    const published_at = date !== undefined && Number.isFinite(date.getTime())
+      ? date.toISOString() : undefined;
+    const rawNotes: unknown = Reflect.get(info, "releaseNotes");
+    const notes = typeof rawNotes === "string" ? updateReleaseNotesText(rawNotes)
+      : Array.isArray(rawNotes) ? rawNotes.slice(0, 20)
+        .map(item => updateReleaseNotesText(reflectString(item, "note") ?? ""))
+        .filter(Boolean).join("\n\n").slice(0, 16_384) : undefined;
+    if (published_at === undefined && !notes) return undefined;
+    return { ...(published_at === undefined ? {} : { published_at }), ...(notes ? { notes } : {}) };
+  } catch {
+    return undefined;
+  }
+}
+
 function updateAvailability(value: unknown): boolean | undefined {
   if (value === null || typeof value !== "object") return undefined;
   try {
@@ -166,7 +189,9 @@ export class ElectronUpdateAdapter implements UpdateAdapter {
       throw new UpdateAdapterFailure("STATE", false, result);
     }
     this.#candidateVersion = version;
+    const release = releaseMetadata(result);
     return {
+      ...(release === undefined ? {} : { release }),
       channel: this.#channel,
       generation,
       state: "available",

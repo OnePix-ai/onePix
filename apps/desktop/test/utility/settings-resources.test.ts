@@ -197,7 +197,7 @@ it("publishes real human memory and authored knowledge into creator sources whil
     expect(unwrapResource(await reader.read(context, { ref: current.content.metadata.ref, source: { kind: "body" }, offset: 0, limit: 65536 })).text).toContain("Always be concise");
 
     const agentIdentity = { ...identity, id: "memory.inferred" };
-    unwrapResource(await memory.mutate({ ...context, actor: "agent", operation_id: "resource_operation_ai_candidate" }, { schema_version: 1, action: "create", identity: agentIdentity, fields, body: { schema_version: 1, preference_key: "tone", content: "Probably prefers a calm tone", basis: "inferred", evidence: [{ kind: "inference", rationale: "Observed style" }], merged_sources: [] }, reason: "Save inferred preference" }));
+    unwrapResource(await memory.mutate({ ...context, actor: "agent", allow_global_write: true, operation_id: "resource_operation_ai_candidate" }, { schema_version: 1, action: "create", identity: agentIdentity, fields, body: { schema_version: 1, preference_key: "tone", content: "Probably prefers a calm tone", basis: "inferred", evidence: [{ kind: "inference", rationale: "Observed style" }], merged_sources: [] }, reason: "Save inferred preference" }));
     const catalog = await call({ kind: "list", resource_kind: "memory", query: "", lifecycle: "all" });
     expect(catalog).toMatchObject({ kind: "list", page: { items: expect.arrayContaining([expect.objectContaining({ ref: expect.objectContaining({ id: agentIdentity.id }), origin: "agent" })]) } });
     await call({ ...intent, id: agentIdentity.id, expected_revision: 0, preference_key: "tone", content: "Probably prefers a calm tone", fields: { ...fields, name: "Renamed candidate" } });
@@ -207,7 +207,7 @@ it("publishes real human memory and authored knowledge into creator sources whil
     await expect(call({ ...intent, id: agentIdentity.id, expected_revision: 0 })).rejects.toMatchObject({ failure: { code: "revision_conflict" } });
 
     const forgedIdentity={...identity,id:"memory.forged"};
-    unwrapResource(await memory.mutate({...context,actor:"agent",operation_id:"resource_operation_forged_agent_edit"},{schema_version:1,action:"create",identity:forgedIdentity,fields,body:{schema_version:1,preference_key:"forged",content:"Agent authored text",basis:"explicit",evidence:[{kind:"user_edit"}],merged_sources:[]},reason:"Agent claims an edit"}));
+    unwrapResource(await memory.mutate({...context,actor:"agent",allow_global_write:true,operation_id:"resource_operation_forged_agent_edit"},{schema_version:1,action:"create",identity:forgedIdentity,fields,body:{schema_version:1,preference_key:"forged",content:"Agent authored text",basis:"explicit",evidence:[{kind:"user_edit"}],merged_sources:[]},reason:"Agent claims an edit"}));
     await call({kind:"lifecycle",resource_kind:"memory",id:forgedIdentity.id,action:"validate",expected_revision:0,expected_state_revision:0});
     expect(unwrapResource(await memory.get(context,forgedIdentity))!.state.status).toMatchObject({effective_ref:null,validation:{state:"failed"}});
     const protectedHeader=(await host.inventory.headers()).find(header=>header.metadata.ref.kind==="knowledge")!;
@@ -290,11 +290,14 @@ it("keeps a saved Skill detail readable when its retained original trial task is
   const host=await createDesktopCreationResourceSources({now:()=>"2026-10-21T00:00:00Z",signal:new AbortController().signal,root,resourcesRoot:resolve("resources"),policyKeys:{knowledge:"1".repeat(64),style:"2".repeat(64),skill:"3".repeat(64)}});
   const candidate=(await host.inventory.headers()).find(header=>header.metadata.ref.kind==="skill"&&header.metadata.ref.id==="web-research")!.metadata.ref;
   const trial={schema_version:1,trial_id:"trial_"+"a".repeat(32),admission_operation_id:"resource_operation_retained_trial",task_session_id:"task_session_"+"b".repeat(26),original_owner_digest:"1".repeat(64),continuation_id:"missing-original",action_event_id:"original-trial-action",action_operation_id:"original-trial-operation",document_revision:0,candidate_state_revision:0,scope:{kind:"global" as const},candidate_ref:candidate,bundle_digest:"2".repeat(64),examples_digest:"3".repeat(64),dependency_digest:"4".repeat(64),policy_digest:"5".repeat(64),model_digest:"6".repeat(64),availability_digest:"7".repeat(64),page_digest:"8".repeat(64),admitted_at:"2026-09-09T00:00:00Z",deadline_at:"2026-09-09T00:05:00Z"};
-  const admitted=await new FileSkillEvaluationTrialStore(root).admit(trial);
   const context={actor:"user" as const,task_scope:trial.scope,allow_global:true,operation_id:"resource_operation_read_missing_proof",timestamp:"2026-09-09T00:01:00Z"};
   const memory=new MemoryResourceOwner({...host.ownerDependencies.memory,evidence:{resolve:async()=>undefined},publications:host.repositories.memory});
+  const original=await executeSettingsResource({host,memory,context,action:{kind:"get",identity:{kind:"skill",id:candidate.id,scope:candidate.scope}},check:async()=>{}});
+  expect(original).toMatchObject({kind:"get",descriptor:{ref:candidate,status:{effective_ref:candidate}},skill_trials:[]});
+  if(original.kind!=="get")throw Error("Expected saved Skill detail");
+  const admitted=await new FileSkillEvaluationTrialStore(root).admit(trial);
   const value=await executeSettingsResource({host,memory,context,action:{kind:"get",identity:{kind:"skill",id:candidate.id,scope:candidate.scope}},check:async()=>{}});
-  expect(value).toMatchObject({kind:"get",descriptor:{ref:candidate,status:{effective_ref:null}},skill_trials:[{trial_id:trial.trial_id,candidate_ref:candidate,state:"awaiting_evidence",issues:["skill_trial_status_original_task_missing"],evidence:[]}]});
+  expect(value).toMatchObject({kind:"get",descriptor:original.descriptor,skill_trials:[{trial_id:trial.trial_id,candidate_ref:candidate,state:"awaiting_evidence",issues:["skill_trial_status_original_task_missing"],evidence:[]}]});
   const source=await executeSettingsResource({host,memory,context,action:{kind:"read",page:{ref:candidate,offset:0,limit:65536}},check:async()=>{}});
   expect(source.kind).toBe("read");expect(await new FileSkillEvaluationTrialStore(root).read(trial.trial_id)).toEqual(admitted);
   await expect(executeSettingsResource({host,memory,context:{...context,task_scope:{kind:"project",project_id:"project_b"},allow_global:false},action:{kind:"get",identity:{kind:"skill",id:candidate.id,scope:candidate.scope}},check:async()=>{}})).rejects.toMatchObject({failure:{code:"scope_denied"}});

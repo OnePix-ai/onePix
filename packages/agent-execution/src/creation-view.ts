@@ -1,3 +1,4 @@
+import {summarizeCreationProcess} from "./creation-process-summary.js";
 import {
   creationCurrentWorkViewSchema,
   creationJournalCardPageSchema,
@@ -353,6 +354,8 @@ export function assertCreationReviewRequestPreconditions(
 }
 
 export interface CreationJournalProjectionOptions {
+  /** Earlier original links needed when the visible page starts after an intent. */
+  readonly related_events?: readonly Readonly<CreationJournalEventV2>[];
   readonly display_text?: (
     text: string,
     event: Readonly<CreationJournalEventV2>,
@@ -416,7 +419,8 @@ function projectJournalEvent(
     case "continuation.start":
       return processCard(event, "Creation continued", "running");
     case "continuation.yield":
-      return processCard(event, "Creation paused", "yielded");
+      if(payload.reason==="repeated_success_no_progress")return processCard(event,"Creation paused: repeated successful operations made no work progress","yielded");
+      return processCard(event, payload.reason==="recovery_exhausted"?"Automatic recovery paused after no progress":payload.reason==="recovery_not_allowed"?"Creation paused: permission, configuration or budget requires attention":"Creation paused", "yielded");
     case "continuation.finish":
       return payload.reason === "failed"
         ? processCard(event, "Creation failed", "failed")
@@ -446,14 +450,18 @@ function projectJournalEvent(
       };
     case "action.intent":
       return processCard(event, "Action started", "running");
-    case "action.observation":
+    case "action.observation": {
+      const output=payload.output;
+      const rejected=output!==null&&typeof output==="object"&&!Array.isArray(output)&&output.applied===false&&output.rejection!==null&&typeof output.rejection==="object";
+      const status=payload.status==="succeeded"&&rejected?"failed":payload.status;
       return processCard(
         event,
-        payload.status === "succeeded" ? "Action completed" :
-          payload.status === "failed" ? "Action failed" :
-          payload.status === "unknown" ? "Action result unknown" : "Action running",
-        payload.status === "succeeded" ? "completed" : payload.status,
+        status === "succeeded" ? "Action completed" :
+          status === "failed" ? "Action failed" :
+          status === "unknown" ? "Action result unknown" : "Action running",
+        status === "succeeded" ? "completed" : status,
       );
+    }
     case "application.receipt":
       return undefined;
   }
@@ -467,8 +475,10 @@ export function projectCreationJournalPage(
   if (page.items.length > 100) {
     throw new TypeError("Creation journal projection requires a bounded page");
   }
+  if((options.related_events?.length??0)>128)throw new TypeError("Creation journal related events exceed boundary");
   const events = page.items.map((item) => creationJournalEventSchema.parse(item));
-  if (events.some((event) => event.task_session_id !== taskSessionId)) {
+  const related=(options.related_events??[]).map(item=>creationJournalEventSchema.parse(item));
+  if ([...events,...related].some((event) => event.task_session_id !== taskSessionId)) {
     throw new TypeError("Creation journal event ownership mismatch");
   }
   for (let index = 1; index < events.length; index += 1) {
@@ -483,10 +493,13 @@ export function projectCreationJournalPage(
   ) {
     throw new TypeError("Creation journal continuation cursor is false");
   }
+  const originals=new Map([...related,...events].map(event=>[event.event_id,event]));
   return creationJournalCardPageSchema.parse({
     items: events.flatMap((event) => {
       const card = projectJournalEvent(event, options);
-      return card === undefined ? [] : [card];
+      if(card===undefined)return [];
+      const summary=card.kind==="process"?summarizeCreationProcess(event,originals,card.status==="completed"):undefined;
+      return [{...card,...(summary?{summary}:{})}];
     }),
     ...(page.next_cursor === undefined ? {} : { next_cursor: page.next_cursor }),
     schema_version: 2,

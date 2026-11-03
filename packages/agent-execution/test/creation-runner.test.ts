@@ -1,5 +1,5 @@
 import { projectCreationCurrentWork } from "../src/creation-view.js";
-import { requireVideoCreationDocument } from "@onepix/domain";
+import { artifactRefSchema,requireVideoCreationDocument } from "@onepix/domain";
 import { createHash } from "node:crypto";
 import { canonicalCreationValue } from "@onepix/application";
 import { sourcePage } from "../../agent-contracts/test/creation-source-fixture.js";
@@ -8,7 +8,7 @@ import { catalogFixture } from "../../agent-contracts/test/creation-catalog-fixt
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, expect, it } from "vitest";
+import { afterEach, expect, it, vi } from "vitest";
 import { z } from "zod";
 import { ProviderOperationError, type TextGenerationPort, type TextGenerationRequest } from "@onepix/model-ports";
 import { OpenAiAgentsCreationAdapter, createOnePixAgentsModelProvider } from "@onepix/agent-runtime";
@@ -20,32 +20,119 @@ import type { CreationAppliedResourceV1, CreationDecisionV2, CreationTurnV2 } fr
 import type { ExecutionPolicyV1 } from "@onepix/domain";
 import { AgentCommandRegistry, type AgentCommandDefinition, type AgentCommandRunContext } from "../src/command-registry.js";
 import * as runnerModule from "../src/creation-runner.js";
+import { CreationModelNotDispatchedError } from "@onepix/application";
 const id = `task_session_${"a".repeat(26)}`;
 const tool = { id: "test.research", version: "1.0.0" };
 const clock = { now: () => new Date("2026-09-07T00:00:00Z") };
 const roots: string[] = [];
+it("settles a host-proven unsent model request without poisoning it as an unknown result", async () => {
+  const s = await setup([async () => { throw new CreationModelNotDispatchedError(); }]);
+  const runner = new runnerModule.CreationRunner({...s.dependencies, executionTimePolicy:{schema_version:1,max_active_ms:10000,max_dispatch_ms:5000}});
+  const result=await runner.run({task_session_id:id,continuation_id:"unsent",model_call_limit:10,tool_call_limit:10,signal:new AbortController().signal});
+  expect(result).toMatchObject({ status: "blocked", reason: "model_not_dispatched" });
+  expect(result.cause).toBeInstanceOf(CreationModelNotDispatchedError);
+  const events: import("@onepix/agent-contracts").CreationJournalEventV2[] = [];
+  await s.journal.visit(id, event => events.push(event));
+  expect(events.some(event => event.payload.type === "model.unknown")).toBe(false);
+  expect(events.find(event => event.payload.type === "model.failure")?.payload).toMatchObject({ message: "Model request was not sent: execution ownership lost" });
+  expect(events.find(event => event.payload.type === "execution.time.settle")?.payload).toMatchObject({elapsed_ms:0});
+});
 afterEach(async () => { await Promise.all(roots.splice(0).map(root => rm(root, { recursive: true, force: true }))); });
 const reply = (): CreationDecisionV2 => ({ schema_version: 2, type: "reply", assistant_message: "Need your feedback", rolling_summary: "" });
+it("anchors only the durable user message when a later host control notice is projected as user context",async()=>{
+ const s=await setup([reply()]);await s.runner.message({task_session_id:id,event_id:"original-user",text:"Save this workflow as a skill"});
+ const head=await s.journal.readHead(id),state=(await s.sessions.get(id))!;
+ await s.journal.append(creationJournalEventSchema.parse({schema_version:2,task_session_id:id,event_id:"host-notice",sequence:head!.event_count,timestamp:clock.now().toISOString(),stage:state.session.current_stage,document_revision:state.document.revision,payload:{type:"control.notice",text:"Creation capability unavailable: creator_unavailable"}}),head!.revision);
+ await s.run();expect(s.turns[0]!.current_user_request).toEqual({event_id:"original-user",sequence:1,text:"Save this workflow as a skill"});
+ expect(s.turns[0]!.messages.at(-1)?.text).toBe("Creation capability unavailable: creator_unavailable");
+});
 const review = (revision = 0): CreationDecisionV2 => ({ schema_version: 2, type: "submit_review", assistant_message: "Review this version", stage: "brief", document_revision: revision, artifacts: [{ id: "image_a", revision: 0 }], summary: "Ready" });
+it("returns an exact native continuity-analysis next step before submitting a final review",async()=>{
+ const s=await setup([review(),reply()]),video=artifactRefSchema.parse({schema_version:1,id:`art_${"c".repeat(26)}`,task_id:"task_completed",kind:"video",digest:"a".repeat(64)});
+ const runner=new runnerModule.CreationRunner({...s.dependencies,generation:{...s.dependencies.generation,reviewCheck:async()=>({artifact:video})}});
+ expect(await runner.run({task_session_id:id,continuation_id:"continuity_check",model_call_limit:10,tool_call_limit:10,signal:new AbortController().signal})).toMatchObject({reason:"reply"});
+ expect((await s.sessions.get(id))!.session.pending_review).toBeUndefined();expect(s.counts().submits).toBe(0);
+ expect(s.turns[1]!.observations).toContainEqual(expect.objectContaining({status:"failed",output:{reason:"creation_continuity_analysis_required",required_action:{tool:{id:"creation.asset.analyze",version:"1.0.0"},input:{schema_version:2,artifact:video,mode:"video",question:"Check declared continuity across shots: identity and apparent age, clothing, scene and art style."}}}}));
+});
+it.each(["fresh","media","passive","unknown"] as const)("refreshes a stale maintenance snapshot only for a fresh explicit message: %s",async mode=>{
+ const media={id:"test.media",version:"1.0.0",approval:"always",description:"Generate media",idempotency:"safe",sideEffect:"external-cost",inputSchema:z.object({}),outputSchema:z.object({}),execute:async()=>{throw Error("Media must not run in maintenance");}} satisfies AgentCommandDefinition<unknown,unknown>;
+ const s=await setup([review(),async()=>{if(mode==="unknown")throw Error("adapter_result_unknown");throw new CreationModelNotDispatchedError();},{schema_version:2,type:"command",assistant_message:"Read current sources",tool:mode==="media"?{id:media.id,version:media.version}:tool,input:mode==="media"?{}:{query:"film"}},reply()],undefined,undefined,[media]);
+ await s.run();await s.runner.message({task_session_id:id,event_id:"old_save",text:"Save the old review sources"});
+ await s.run();
+ const old=(await s.journal.readHead(id))!.continuation!.conversation!;
+ const state=(await s.sessions.get(id))!;
+ await s.sessions.edit({task_session_id:id,operation_id:"new_work",expected_revision:state.revision,edit:{type:"set_caption",expected_revision:state.document.revision,shot_id:"shot_3",caption:"The current user version"}});
+ const grant={event_id:"current_save",type:"user.message" as const,text:"Save resources from the current work without generation"};
+ await s.runner.message({task_session_id:id,event_id:grant.event_id,text:grant.text});
+ const calls=s.turns.length,head=(await s.journal.readHead(id))!;
+ const result=await s.runner.run({task_session_id:id,continuation_id:head.continuation!.continuation_id,model_call_limit:10,tool_call_limit:10,signal:new AbortController().signal,...(mode!=="passive"?{context_retry:grant}:{})});
+ expect((await s.journal.readHead(id))?.continuation).toMatchObject({model_call_limit:head.continuation!.model_call_limit,tool_call_limit:head.continuation!.tool_call_limit,model_calls:head.continuation!.model_calls+(mode==="fresh"||mode==="media"?2:0)});
+ if(mode==="fresh"||mode==="media"){
+  expect(result).toMatchObject({reason:"reply"});expect(s.counts().reads).toBe(mode==="fresh"?1:0);expect(s.turns.length).toBe(calls+2);
+  expect(s.turns.slice(calls).every(turn=>turn.tools.every(row=>row.tool.id!==media.id))).toBe(true);
+  expect((await s.journal.readHead(id))?.continuation?.conversation).toBeUndefined();
+ }else{
+  expect(result).toMatchObject({reason:mode==="unknown"?"model_reply_unknown":"conversation_context_changed"});
+  expect(s.turns).toHaveLength(calls);expect(s.counts().reads).toBe(0);
+  expect((await s.journal.readHead(id))?.continuation?.conversation?.conversation_id).toBe(old.conversation_id);
+ }
+ expect(requireVideoCreationDocument((await s.sessions.get(id))!.document).shots[2]!.caption).toBe("The current user version");expect(s.counts().submits).toBe(0);
+});
+it.each(["receipt","observation","response","finish"] as const)("recovers its own committed maintenance revision after interruption before %s",async boundary=>{
+ const document=creationFixture();document.revision=1;document.shots[2]!.caption="Committed maintenance revision";
+ const s=await setup([review(),{schema_version:2,type:"revise_document",assistant_message:"Revised",document},reply()]);
+ await s.run();await s.runner.message({task_session_id:id,event_id:"edit_review",text:"Update this review"});
+ const append=s.journal.append.bind(s.journal);let interrupted=false;
+ const spy=vi.spyOn(s.journal,"append").mockImplementation(async(event,revision)=>{
+  if(!interrupted&&"conversation_id" in event.payload&&event.payload.conversation_id&&event.payload.type===(boundary==="receipt"?"application.receipt":boundary==="observation"?"action.observation":boundary==="response"?"assistant.response":"conversation.finish")){interrupted=true;throw Error("interrupted_after_revision");}
+  return append(event,revision);
+ });
+ expect(await s.run()).toMatchObject({reason:"interrupted_after_revision"});spy.mockRestore();
+ const committed=(await s.sessions.get(id))!;expect(committed.document).toEqual(document);
+ if(boundary!=="receipt")expect((await s.journal.readHead(id))?.continuation?.conversation?.revision_receipt).toBeDefined();
+ expect(await s.run()).toMatchObject({reason:"reply"});
+ expect((await s.sessions.get(id))!.document).toEqual(document);expect((await s.sessions.get(id))!.receipts).toEqual(committed.receipts);expect(s.counts().submits).toBe(0);
+ expect((await s.journal.readHead(id))?.continuation?.conversation).toBeUndefined();
+ const events:CreationJournalEventV2[]=[];await s.journal.visit(id,event=>events.push(event));
+ expect(events.find(event=>event.payload.type==="conversation.finish")?.payload).toMatchObject({reason:"document_revised",resume_work:true});
+});
 it("executes research with explicit unrestricted continuation calls and exposes unrestricted remaining calls",async()=>{
  const s=await setup([{schema_version:2,type:"command",assistant_message:"Research",tool,input:{query:"film"}},reply()]);
  const result=await s.runner.run({task_session_id:id,continuation_id:"unrestricted",model_call_limit:null,tool_call_limit:null,signal:new AbortController().signal});
  expect(result).toMatchObject({status:"yielded",reason:"reply"});expect(s.counts().reads).toBe(1);
  expect(s.turns[1]).toMatchObject({remaining_model_calls:null,remaining_tool_calls:null});
 });
-async function setup(decisions: Array<CreationDecisionV2 | ((turn: CreationTurnV2) => Promise<CreationDecisionV2>)>, policy: ExecutionPolicyV1 = { schema_version: 1, mode: "interactive" }) {
+it("does not reset the shared task tool budget in a new continuation",async()=>{
+ const command={schema_version:2 as const,type:"command" as const,assistant_message:"Read",tool,input:{query:"film"}};
+ const s=await setup([command,reply(),command,reply()]);
+ const operations=new CreationOperationService({store:s.store,clock,authorization:{resolve:async()=>({scope:"global",capabilities:[],input_revision:0,approved_plan_revision:null,max_calls:null,max_tool_calls:1,max_cost_microunits:0,cost_policy:{kind:"unknown_allowed"}})},port:{id:"unused",supports_idempotency_lookup:true,submit:async()=>({status:"unknown"}),lookup:async()=>({status:"unknown"})}});
+ const runner=new runnerModule.CreationRunner({...s.dependencies,operations});
+ const run=(continuation_id:string)=>runner.run({task_session_id:id,continuation_id,model_call_limit:null,tool_call_limit:null,signal:new AbortController().signal});
+ expect(await run("budget_first")).toMatchObject({status:"yielded",reason:"reply"});
+ await runner.message({task_session_id:id,event_id:"user_next",text:"Read another source"});
+ expect(await run("budget_second")).toMatchObject({status:"blocked",reason:"tool_budget"});
+ expect(s.counts().reads).toBe(1);expect((await s.store.get(id))!.tool_calls).toHaveLength(1);
+});
+it("does not debit a document revision as an additional tool execution",async()=>{
+ const document=creationFixture();document.revision=1;document.shots[0]!.caption="A valid revision";
+ const s=await setup([{schema_version:2,type:"revise_document",assistant_message:"Revised",document},reply()]);
+ const reserveToolCall=vi.fn(async()=>{}),runner=new runnerModule.CreationRunner({...s.dependencies,reserveToolCall});
+ expect(await runner.run({task_session_id:id,continuation_id:"revision_without_tool",model_call_limit:null,tool_call_limit:null,signal:new AbortController().signal})).toMatchObject({reason:"reply"});
+ expect(reserveToolCall).not.toHaveBeenCalled();
+});
+async function setup(decisions: Array<CreationDecisionV2 | ((turn: CreationTurnV2) => Promise<CreationDecisionV2>)>, policy: ExecutionPolicyV1 = { schema_version: 1, mode: "interactive" },execute?:(input:unknown)=>Promise<{evidence:string}>,extraCommands:AgentCommandDefinition<unknown,unknown>[]=[] ) {
   const root = await mkdtemp(join(tmpdir(), "creator-runner-")); roots.push(root);
   const store = new FileCreationSessionStore(root); const sessions = new CreationSessionService({ store, clock });
   await sessions.create({ task_session_id: id, scope: "global", document: creationFixture(), execution_policy: policy, resource_catalog_revision: 0 });
   const journal = new FileCreationJournalStore(root);
   const turns: CreationTurnV2[] = []; let reads = 0; let submits = 0;
   let resourceRevision = 0;
-  const definition: AgentCommandDefinition<unknown, unknown> = { ...tool, approval: "never", description: "Research evidence", idempotency: "safe", sideEffect: "local-read", inputSchema: z.object({ query: z.string().min(2) }).strict(), outputSchema: z.object({ evidence: z.string() }), execute: async () => { reads++; resourceRevision++; return { evidence: "Verified source: https://example.org/source" }; } };
-  const registry = new AgentCommandRegistry([definition]);
+  const definition: AgentCommandDefinition<unknown, unknown> = { ...tool, approval: "never", description: "Research evidence", idempotency: "safe", sideEffect: "local-read", inputSchema: z.object({ query: z.string().min(2) }).strict(), outputSchema: z.object({ evidence: z.string() }), execute: async input => { reads++; resourceRevision++; return execute?execute(input):{ evidence: "Verified source: https://example.org/source" }; } };
+  const registry = new AgentCommandRegistry([definition,...extraCommands]);
   const authorization = async (): Promise<AgentCommandRunContext> => ({
-    task: { id: `agtask_${"a".repeat(32)}`, allowed_commands: [tool], allocated_write_paths: [], depends_on: [], goal: "Create", max_retries: 0, max_turns: 10, required_artifact_kinds: [], skill: { id: "test.creator", version: "1.0.0" }, worker_role: "text" },
+    task: { id: `agtask_${"a".repeat(32)}`, allowed_commands: [tool,...extraCommands.map(({id,version})=>({id,version}))], allocated_write_paths: [], depends_on: [], goal: "Create", max_retries: 0, max_turns: 10, required_artifact_kinds: [], skill: { id: "test.creator", version: "1.0.0" }, worker_role: "text" },
     signal: new AbortController().signal,
-    approval: { approval_id: "grant", approved_commands: [tool], bundle_digest: "a".repeat(64), budget: { max_cost_microunits: 100, max_tool_calls: 10, max_time_ms: 10000, max_approval_points: 10 } } as AgentCommandRunContext["approval"],
+    approval: { approval_id: "grant", approved_commands: [tool,...extraCommands.map(({id,version})=>({id,version}))], bundle_digest: "a".repeat(64), budget: { max_cost_microunits: 100, max_tool_calls: 10, max_time_ms: 10000, max_approval_points: 10 } } as AgentCommandRunContext["approval"],
     autonomy: { allow_safe_local_reads: true, allow_safe_local_writes: true, max_parallel_workers: 1 },
   });
   const operations = new CreationOperationService({ store, clock, authorization: { resolve: async () => ({ scope: "global", capabilities: ["image"], input_revision: 0, approved_plan_revision: null, max_calls: 4, max_cost_microunits: 100 }) }, port: { id: "kernel", supports_idempotency_lookup: true, submit: async (input) => { await runnerModule.resolveCreationOperationPayload(journal, sessions, input.task_session_id, input.operation.id); submits++; return { status: "running", provider_receipt: "pipeline_task_1" }; }, lookup: async () => ({ status: "unknown" }) } });
@@ -63,6 +150,141 @@ async function setup(decisions: Array<CreationDecisionV2 | ((turn: CreationTurnV
   await runner.message({ task_session_id: id, event_id: "user_1", text: "Research and prepare a film; keep the chosen visuals" });
   return { root, store, sessions, journal, dependencies, runner, run, turns, counts: () => ({ reads, submits }) };
 }
+it.each(["continue","重试","manual-button"])("resumes exhausted tool recovery only after fresh human intent (%s)",async text=>{
+ const command={schema_version:2 as const,type:"command" as const,assistant_message:"Try input",tool,input:{query:"film"}};
+ let failures=0;
+ const s=await setup([command,command,command,command,reply()],undefined,async()=>{if(++failures<=3)throw Error("invalid_input");return{evidence:"Corrected exact request"};});
+ expect(await s.run()).toMatchObject({status:"blocked",reason:"recovery_exhausted"});expect(s.turns).toHaveLength(3);expect(s.counts().reads).toBe(3);
+ const restarted=new runnerModule.CreationRunner(s.dependencies);
+ expect(await restarted.run({task_session_id:id,continuation_id:"run_1",model_call_limit:null,tool_call_limit:null,signal:new AbortController().signal})).toMatchObject({reason:"continuation_finished"});expect(s.turns).toHaveLength(3);
+ if(text==="manual-button"){
+  const head=(await s.journal.readHead(id))!,state=(await s.sessions.get(id))!;
+  await s.journal.append({schema_version:2,task_session_id:id,event_id:"explicit_continue",sequence:head.event_count,timestamp:clock.now().toISOString(),document_revision:state.document.revision,stage:state.session.current_stage,payload:{type:"control.notice",text:"Continue creation",restart_recovery:true}},head.revision);
+ }else await restarted.message({task_session_id:id,event_id:"retry_message",text});
+ expect(await restarted.run({task_session_id:id,continuation_id:"run_1",model_call_limit:null,tool_call_limit:null,signal:new AbortController().signal})).toMatchObject({reason:"reply"});
+ expect(s.turns).toHaveLength(5);expect(s.counts()).toEqual({reads:4,submits:0});
+ expect((await s.journal.readHead(id))!.continuation).toMatchObject({model_calls:5,tool_calls:4,model_call_limit:10,tool_call_limit:10});
+});
+it("keeps a human retry bounded and deduplicates retransmission of its original user message",async()=>{
+ const command={schema_version:2 as const,type:"command" as const,assistant_message:"Invalid input",tool,input:{query:"film"}};
+ const s=await setup(Array.from({length:7},()=>command),undefined,async()=>{throw Error("invalid_input");});
+ expect(await s.run()).toMatchObject({reason:"recovery_exhausted"});
+ const message={task_session_id:id,event_id:"human_retry_once",text:"重试"};await s.runner.message(message);
+ expect(await s.run()).toMatchObject({reason:"recovery_exhausted"});expect(s.turns).toHaveLength(6);
+ await s.runner.message(message);
+ expect(await new runnerModule.CreationRunner(s.dependencies).run({task_session_id:id,continuation_id:"run_1",model_call_limit:10,tool_call_limit:10,signal:new AbortController().signal})).toMatchObject({reason:"continuation_finished"});
+ expect(s.turns).toHaveLength(6);expect((await s.journal.readHead(id))!.continuation).toMatchObject({model_calls:6,tool_calls:6});
+});
+it("does not renew the original continuation model quota when a human retries exhausted tool recovery",async()=>{
+ const command={schema_version:2 as const,type:"command" as const,assistant_message:"Invalid input",tool,input:{query:"film"}};
+ const s=await setup([command,command,command,reply()],undefined,async()=>{throw Error("invalid_input");});
+ expect(await s.run("original_limited",3)).toMatchObject({reason:"recovery_exhausted"});
+ await s.runner.message({task_session_id:id,event_id:"retry_at_quota",text:"重试"});
+ expect(await s.run("original_limited",100)).toMatchObject({reason:"model_budget"});expect(s.turns).toHaveLength(3);
+ expect((await s.journal.readHead(id))!.continuation).toMatchObject({model_calls:3,tool_calls:3,model_call_limit:3});
+});
+it("preserves the charged parent model allowance when a human retries a failed document action",async()=>{
+ const bad=creationFixture();bad.revision=1;bad.artifacts[0]!.digest="b".repeat(64);if(typeof bad.artifacts[0]!.content!=="string")bad.artifacts[0]!.content.digest="b".repeat(64);
+ const proposal={schema_version:2,type:"revise_document",assistant_message:"Change an unavailable image",document:bad};
+ const s=await outputRecovery([proposal,proposal,proposal,reply()],{parentCalls:3});
+ s.dependencies.artifacts={verify:async()=>{throw Error("creation_artifact_unavailable");}};
+ expect(await s.run()).toMatchObject({reason:"recovery_exhausted"});expect(s.requests).toHaveLength(3);
+ await s.runner.message({task_session_id:id,event_id:"retry_parent_limit",text:"重试"});
+ expect(await s.run()).toMatchObject({reason:"model_budget"});expect(s.requests).toHaveLength(3);
+ expect((await s.sessions.get(id))!.model_calls).toHaveLength(3);expect(s.counts().submits).toBe(0);
+});
+it("pauses repeated successful tools even with unlimited calls and retains that guard after restart",async()=>{
+ const command={schema_version:2 as const,type:"command" as const,assistant_message:"Read the same reference again",tool,input:{query:"unchanged reference"}};
+ const s=await setup([command,command,command,command,reply()]);
+ expect(await s.runner.run({task_session_id:id,continuation_id:"successful_loop",model_call_limit:null,tool_call_limit:null,signal:new AbortController().signal})).toMatchObject({status:"blocked",reason:"repeated_success_no_progress"});
+ expect(s.turns).toHaveLength(3);expect(s.counts().reads).toBe(3);expect(s.counts().submits).toBe(0);
+ const restored=new runnerModule.CreationRunner(s.dependencies);
+ expect(await restored.run({task_session_id:id,continuation_id:"successful_loop_restart",model_call_limit:null,tool_call_limit:null,signal:new AbortController().signal})).toMatchObject({reason:"repeated_success_no_progress"});
+ expect(s.turns).toHaveLength(3);expect(s.counts().reads).toBe(3);
+});
+it.each(["maintenance","mixed","forged"] as const)("keeps the resource-maintenance lane bound to its exact original request during human recovery, %s",async mode=>{
+ const command={schema_version:2 as const,type:"command" as const,assistant_message:"Try input",tool,input:{query:"film"}};
+ const media={id:"test.media",version:"1.0.0",approval:"always",idempotency:"safe",sideEffect:"external-cost",description:"Generate media",inputSchema:z.object({}),outputSchema:z.object({}),execute:async()=>{throw Error("No media invocation");}} satisfies AgentCommandDefinition<unknown,unknown>;
+ const s=await setup([command,command,command,reply()],undefined,async()=>{throw Error("invalid_input");},[media]);
+ expect(await s.run()).toMatchObject({reason:"recovery_exhausted"});const before=(await s.journal.readHead(id))!.continuation!;
+ const maintenance="把本次流程保存为技能，把角色调研保存为知识，不要生成视频";
+ const text=mode==="maintenance"?maintenance:"继续生成视频并保存技能",grant={event_id:"new_library_request",type:"user.message" as const,text:mode==="forged"?maintenance:text};
+ await s.runner.message({task_session_id:id,event_id:grant.event_id,text});
+ const result=await s.runner.run({task_session_id:id,continuation_id:"run_1",model_call_limit:10,tool_call_limit:10,signal:new AbortController().signal,context_retry:grant});
+ expect(result).toMatchObject({reason:"reply"});
+ expect(s.turns).toHaveLength(4);
+ const events:CreationJournalEventV2[]=[];await s.journal.visit(id,event=>{events.push(event);});
+ expect(events.some(event=>event.payload.type==="conversation.start"&&event.payload.binding.message_event_id===grant.event_id)).toBe(mode==="maintenance");
+ if(mode==="maintenance")expect(s.turns.at(-1)!.tools.some(row=>row.tool.id===media.id)).toBe(false);
+ const after=(await s.journal.readHead(id))!.continuation!;
+ expect(after.model_call_limit).toBe(before.model_call_limit);expect(after.tool_call_limit).toBe(before.tool_call_limit);expect(after.model_calls).toBe(before.model_calls+1);expect(s.counts().submits).toBe(0);
+});
+it("cannot open resource maintenance over an unknown outer model result",async()=>{
+ const s=await setup([async()=>{throw Error("unknown_model_result");},reply()]);expect(await s.run()).toMatchObject({reason:"model_reply_unknown"});
+ const grant={event_id:"maintenance_over_unknown",type:"user.message" as const,text:"把本次流程保存为技能"};await s.runner.message({task_session_id:id,event_id:grant.event_id,text:grant.text});
+ expect(await s.runner.run({task_session_id:id,continuation_id:"run_1",model_call_limit:10,tool_call_limit:10,signal:new AbortController().signal,context_retry:grant})).toMatchObject({reason:"model_reply_unknown"});expect(s.turns).toHaveLength(1);
+});
+it("recovery can be disabled without another model request after failure",async()=>{
+ const command={schema_version:2 as const,type:"command" as const,assistant_message:"Try input",tool,input:{query:"film"}};
+ const s=await setup([command,reply()],undefined,async()=>{throw Error("invalid_input");});
+ const runner=new runnerModule.CreationRunner({...s.dependencies,maxNoProgressRetries:0});
+ expect(await runner.run({task_session_id:id,continuation_id:"no_recovery",model_call_limit:null,tool_call_limit:null,signal:new AbortController().signal})).toMatchObject({reason:"recovery_exhausted"});expect(s.turns).toHaveLength(1);
+});
+it("recovery adjusts a known failed action and continues after verified tool success",async()=>{
+ const command={schema_version:2 as const,type:"command" as const,assistant_message:"Try input",tool,input:{query:"film"}};
+ const s=await setup([command,{...command,input:{query:"corrected film"}},reply()],undefined,async input=>{if((input as {query:string}).query==="film")throw Error("invalid_input");return{evidence:"Corrected source"};});
+ expect(await s.run()).toMatchObject({reason:"reply"});expect(s.counts().reads).toBe(2);
+ expect(s.turns[1]!.observations.at(-1)).toMatchObject({status:"failed"});
+});
+it("recovery stops for a permission rejection without asking the model to bypass it",async()=>{
+ const command={schema_version:2 as const,type:"command" as const,assistant_message:"Read",tool,input:{query:"film"}};
+ const s=await setup([command,command],undefined,async()=>{throw Error("workspace_not_authorized");});
+ expect(await s.run()).toMatchObject({status:"blocked",reason:"recovery_not_allowed"});expect(s.turns).toHaveLength(1);
+ await s.runner.message({task_session_id:id,event_id:"retry_denied",text:"重试"});
+ expect(await s.run()).toMatchObject({reason:"recovery_not_allowed"});expect(s.turns).toHaveLength(2);expect(s.counts().submits).toBe(0);
+});
+it("recovery closes failed review maintenance while allowing a new explicit explanation request",async()=>{
+ const command={schema_version:2 as const,type:"command" as const,assistant_message:"Read",tool,input:{query:"film"}};
+ const s=await setup([review(),command,reply()],undefined,async()=>{throw Error("invalid_input");});await s.run();
+ const runner=new runnerModule.CreationRunner({...s.dependencies,maxNoProgressRetries:0});
+ await runner.message({task_session_id:id,event_id:"maintenance_failed",text:"Read the source before review"});
+ const run=()=>runner.run({task_session_id:id,continuation_id:"run_1",model_call_limit:null,tool_call_limit:null,signal:new AbortController().signal});
+ expect(await run()).toMatchObject({reason:"recovery_exhausted"});expect((await s.journal.readHead(id))?.continuation?.conversation).toBeUndefined();
+ await runner.message({task_session_id:id,event_id:"explain_failed",text:"Explain the failure without executing another tool"});
+ expect(await run()).toMatchObject({reason:"reply"});expect(s.turns).toHaveLength(3);expect(s.counts().reads).toBe(1);
+ expect((await s.sessions.get(id))!.session.phase).toBe("awaiting_review");
+});
+it.each(["maintenance","working"] as const)("keeps failed maintenance recovery from poisoning the next %s request",async mode=>{
+ const readSchema=vi.fn(async()=>({schema:"resource save"}));
+ const schemaTool={id:"test.resource-schema",version:"1.0.0",description:"Read resource schema",approval:"never",idempotency:"safe",sideEffect:"local-read",inputSchema:z.object({}),outputSchema:z.object({schema:z.string()}),execute:readSchema} satisfies AgentCommandDefinition<unknown,unknown>;
+ const command={schema_version:2 as const,type:"command" as const,assistant_message:"Read",tool,input:{query:"film"}};
+ const s=await setup([review(),command,{...command,tool:{id:schemaTool.id,version:schemaTool.version},input:{}},reply()],undefined,async()=>{throw Error("invalid_input");},[schemaTool]);
+ await s.run();const runner=new runnerModule.CreationRunner({...s.dependencies,maxNoProgressRetries:0});
+ const run=()=>runner.run({task_session_id:id,continuation_id:"run_1",model_call_limit:10,tool_call_limit:10,signal:new AbortController().signal});
+ await runner.message({task_session_id:id,event_id:"failed_save",text:"Save resources before review"});
+ expect(await run()).toMatchObject({reason:"recovery_exhausted"});
+ if(mode==="working"){
+  const state=(await s.sessions.get(id))!,{pending_review:_review,...session}=state.session;
+  expect(await s.store.save({...state,revision:state.revision+1,session:{...session,phase:"working"}},state.revision)).toBe(true);
+ }
+ const before=(await s.journal.readHead(id))!.continuation!;
+ await runner.message({task_session_id:id,event_id:"current_save",text:"Read the current schema and save knowledge"});
+ expect(await run()).toMatchObject({reason:"reply"});expect(readSchema).toHaveBeenCalledTimes(1);expect(s.turns).toHaveLength(4);
+ const after=(await s.journal.readHead(id))!.continuation!;
+ expect(after.model_calls).toBe(before.model_calls+2);expect(after.model_call_limit).toBe(before.model_call_limit);expect(after.tool_calls).toBe(before.tool_calls+1);expect(s.counts().submits).toBe(0);
+});
+it("recovery backs off an explicit temporary model rejection using a new budgeted request",async()=>{
+ const s=await setup([async()=>{throw new ProviderOperationError({adapter:{id:"onepix.llm",version:"1.0.0"},code:"RATE_LIMITED",correlation_id:`correlation_${"a".repeat(26)}`,detail:"Temporarily rate limited",phase:"submit",provider_id:"ollama",retryable:true});},reply()]);
+ const sleepForRecovery=vi.fn(async()=>{}),runner=new runnerModule.CreationRunner({...s.dependencies,sleepForRecovery});
+ expect(await runner.run({task_session_id:id,continuation_id:"temporary_rejection",model_call_limit:null,tool_call_limit:null,signal:new AbortController().signal})).toMatchObject({reason:"reply"});
+ expect(s.turns).toHaveLength(2);expect(sleepForRecovery).toHaveBeenCalledOnce();expect((await s.journal.readHead(id))!.continuation!.model_calls).toBe(2);
+});
+it.each([0,2])("recovery bounds repeated model rejections with %s additional attempts",async maxNoProgressRetries=>{
+ const rejection=async()=>{throw new ProviderOperationError({adapter:{id:"onepix.llm",version:"1.0.0"},code:"RATE_LIMITED",correlation_id:`correlation_${"a".repeat(26)}`,detail:"Temporarily rate limited",phase:"submit",provider_id:"ollama",retryable:true});};
+ const s=await setup([rejection,rejection,rejection,reply()]),sleepForRecovery=vi.fn(async()=>{}),runner=new runnerModule.CreationRunner({...s.dependencies,maxNoProgressRetries,sleepForRecovery});
+ expect(await runner.run({task_session_id:id,continuation_id:"rejected_models",model_call_limit:null,tool_call_limit:null,signal:new AbortController().signal})).toMatchObject({status:"blocked",reason:maxNoProgressRetries?"recovery_exhausted":"model_request_failed"});
+ expect(s.turns).toHaveLength(maxNoProgressRetries+1);expect(sleepForRecovery).toHaveBeenCalledTimes(maxNoProgressRetries);
+});
 it("research evidence and resource notices enter next turn, then proposal commits and verified review yields without another model call", async () => {
   const proposal = creationFixture(); proposal.revision = 1; proposal.shots[2]!.caption = "Edited third shot";
   const s = await setup([{ schema_version: 2, type: "command", assistant_message: "Researching", tool, input: { query: "film" } }, { schema_version: 2, type: "revise_document", assistant_message: "Updated", document: proposal }, review(1)]);
@@ -249,8 +471,8 @@ it("rejects a generation estimate outside the durable grant before provider subm
   const s = await setup([{ schema_version: 2, type: "command", assistant_message: "Generate", tool, input: { query: "film" } }, reply()]);
   s.dependencies.registry = new AgentCommandRegistry([{ ...tool, approval: "always", description: "Generate", idempotency: "keyed", sideEffect: "external-cost", inputSchema: z.object({ query: z.string() }), outputSchema: z.unknown(), execute: async () => {} }]);
   s.dependencies.generation.prepare = async command => ({ input_digest:createHash("sha256").update(canonicalCreationValue(command.input)).digest("hex"), capability: "image", input_revision: 0, estimated_cost: { kind: "known", microunits: 101 } });
-  await s.run(); expect(s.counts().submits).toBe(0);
-  expect(s.turns[1]!.observations[0]!.output).toMatchObject({ reason: "BUDGET_EXCEEDED" });
+  expect(await s.run()).toMatchObject({status:"blocked",reason:"recovery_not_allowed"});expect(s.counts().submits).toBe(0);
+  expect((await s.journal.page(id,{limit:100})).items).toContainEqual(expect.objectContaining({payload:expect.objectContaining({type:"action.observation",status:"failed",output:{reason:"BUDGET_EXCEEDED"}})}));
 });
 it("never invokes a model for a replayed request reservation", async () => {
   const s = await setup([reply()]); const append = s.journal.append.bind(s.journal);
@@ -412,7 +634,7 @@ it("replays filtered resource notices on explicit retry after an unknown model r
   expect((await s.run()).status).toBe("yielded"); expect(cursors).toEqual([0, 0]);
   expect(s.turns[1]!.resource_catalog.items).toEqual(catalogFixture(1).items);
 });
-it.each(["correction", "cancel"] as const)("rechecks %s after the operation owner's deferred authorization and releases the prepared reservation", async control => {
+it.each(["correction", "cancel"] as const)("rechecks %s after the operation owner's deferred authorization and leaves no live reservation", async control => {
   const s = await setup([{ schema_version: 2, type: "command", assistant_message: "Generate", tool, input: { query: "film" } }, reply()]);
   s.dependencies.registry = new AgentCommandRegistry([{ ...tool, approval: "always", description: "Generate", idempotency: "keyed", sideEffect: "external-cost", inputSchema: z.object({ query: z.string() }), outputSchema: z.unknown(), execute: async () => {} }]);
   const gate = deferredBoundary(); let authorizationCalls = 0; let submissions = 0;
@@ -427,31 +649,33 @@ it.each(["correction", "cancel"] as const)("rechecks %s after the operation owne
   if (control === "cancel") await hostControl(s, "continuation.cancel");
   else await s.runner.message({ task_session_id: id, event_id: "during_owner_authorization", text: "Do not generate this version" });
   gate.release(); await running;
-  const operation = (await s.sessions.get(id))!.operations[0]!;
-  expect(operation.status).toBe("cancelled"); expect(operation.dispatched_at).toBeUndefined(); expect(submissions).toBe(0);
+  const operations = (await s.sessions.get(id))!.operations;
+  expect(operations).toEqual([]);
+  expect(submissions).toBe(0);
 });
 it("reconciles an already submitted keyed local write despite a newer trusted correction", async () => {
   const s = await setup([{ schema_version: 2, type: "command", assistant_message: "Save", tool, input: {} }, reply()]);
-  let writes = 0; let lookups = 0;
+  let writes = 0; let lookups = 0; let receiptReady = false;
   s.dependencies.registry = new AgentCommandRegistry([{ ...tool, approval: "conditional", description: "Save", idempotency: "keyed", sideEffect: "local-write", inputSchema: z.object({}), outputSchema: z.object({ revision: z.number() }),
-    execute: async () => { writes++; throw Error("lost receipt"); }, lookup: async () => { lookups++; return { status: "succeeded", output: { revision: 1 } }; },
+    execute: async () => { writes++; throw Error("lost receipt"); }, lookup: async () => { lookups++; return receiptReady ? { status: "succeeded", output: { revision: 1 } } : undefined; },
     reconcile: async () => { throw Error("Original read-only receipt must satisfy recovery"); },
   }]);
   expect((await s.run()).status).toBe("unknown");
+  receiptReady = true;
   await s.runner.message({ task_session_id: id, event_id: "after_submitted_write", text: "Use another resource for future work" });
   expect((await s.run()).status).toBe("yielded");
-  expect(writes).toBe(1); expect(lookups).toBe(1);
+  expect(writes).toBe(1); expect(lookups).toBe(2);
   expect(s.turns[1]!.observations[0]).toMatchObject({ status: "succeeded", output: { revision: 1 } });
 });
 it("keeps a competing already-dispatched operation pending when this runner's admission is rejected", async () => {
   const s = await setup([{ schema_version: 2, type: "command", assistant_message: "Generate", tool, input: { query: "film" } }, reply()]);
   s.dependencies.registry = new AgentCommandRegistry([{ ...tool, approval: "always", description: "Generate", idempotency: "keyed", sideEffect: "external-cost", inputSchema: z.object({ query: z.string() }), outputSchema: z.unknown(), execute: async () => {} }]);
-  const gate = deferredBoundary(); let authorizationCalls = 0; let submissions = 0;
+  const gate = deferredBoundary(); let dispatchHeld = false; let submissions = 0;
   s.dependencies.operations = new CreationOperationService({ store: s.store, clock,
-    authorization: { resolve: async () => { if (++authorizationCalls === 2) await gate.wait(); return { scope: "global", capabilities: ["image"], input_revision: 0, approved_plan_revision: null, max_calls: 4, max_cost_microunits: 100 }; } },
+    authorization: { resolve: async () => { if (!dispatchHeld&&(await s.sessions.get(id))!.operations.some(operation=>operation.status==="prepared")){dispatchHeld=true;await gate.wait();} return { scope: "global", capabilities: ["image"], input_revision: 0, approved_plan_revision: null, max_calls: 4, max_cost_microunits: 100 }; } },
     port: { id: "kernel", supports_idempotency_lookup: true, submit: async () => { submissions++; return { status: "running", provider_receipt: "accepted_dispatch" }; }, lookup: async () => ({ status: "running", provider_receipt: "accepted_dispatch" }) },
   });
-  const running = s.run(); await gate.reached;
+  const running = s.run(); await Promise.race([gate.reached,running.then(result=>{throw Error(`Runner ended before the prepared dispatch: ${JSON.stringify(result)}`);})]);
   const prepared = (await s.sessions.get(id))!;
   await s.dependencies.operations.execute({ task_session_id: id, operation_id: prepared.operations[0]!.id, expected_revision: prepared.revision });
   await s.runner.message({ task_session_id: id, event_id: "after_competing_dispatch", text: "Change only future work" });
@@ -528,6 +752,19 @@ it("settles the original completed pipeline cursor without another call before a
  expect((await s.run("run_2")).status).toBe("yielded");expect(s.turns).toHaveLength(2);expect((await s.journal.readHead(id))!.continuation).toMatchObject({continuation_id:"run_2",model_calls:1,tool_calls:0});expect(s.counts().submits).toBe(1);
 });
 
+it("continues a completed producer into its native continuity check without a submit-review proposal",async()=>{
+ const s=await setup([{schema_version:2,type:"command",assistant_message:"Generate",tool,input:{query:"film"}},reply()]);
+ s.dependencies.registry=new AgentCommandRegistry([{...tool,approval:"always",description:"Original pipeline",idempotency:"keyed",sideEffect:"external-cost",inputSchema:z.object({query:z.string()}),outputSchema:z.unknown(),execute:async()=>{throw Error("must not redispatch");}}]);
+ expect((await s.run()).status).toBe("running");
+ const state=(await s.sessions.get(id))!,previous=state.revision;state.operations[0]!.status="succeeded";state.operations[0]!.outcome={status:"succeeded",artifacts:[]};state.session.current_stage="final";state.session.phase="working";state.revision++;await s.store.save(state,previous);
+ const followup={status:"required",required_action:{tool:{id:"creation.asset.analyze",version:"1.0.0"},input:{schema_version:2,mode:"video"}}},settled=vi.fn(async()=>followup);
+ const restarted=new runnerModule.CreationRunner({...s.dependencies,generation:{...s.dependencies.generation,settled}});
+ expect(await restarted.run({task_session_id:id,continuation_id:"run_1",model_call_limit:10,tool_call_limit:10,signal:new AbortController().signal})).toMatchObject({status:"yielded",reason:"reply"});
+ expect(settled).toHaveBeenCalledOnce();expect(s.counts().submits).toBe(1);
+ expect(s.turns[1]!.observations).toContainEqual(expect.objectContaining({status:"succeeded",output:{status:"succeeded",artifacts:[],continuity_assessment:followup}}));
+ expect((await s.sessions.get(id))!.operations[0]!.status).toBe("succeeded");
+});
+
 it("consumes genuine feedback before settling the original completed action without another submission", async () => {
   const s = await setup([{schema_version:2,type:"command",assistant_message:"Generate",tool,input:{query:"film"}}, reply()]);
   s.dependencies.registry = new AgentCommandRegistry([{...tool,approval:"always",description:"Original pipeline",idempotency:"keyed",sideEffect:"external-cost",inputSchema:z.object({query:z.string()}),outputSchema:z.unknown(),execute:async()=>{throw Error("must not redispatch");}}]);
@@ -593,7 +830,10 @@ it("answers maintenance at an unchanged pending review through the original cumu
   await s.run("run_1");
   expect(s.turns).toHaveLength(3);
   expect(s.turns[2]!.observations).toContainEqual(expect.objectContaining({status:"succeeded",output:{evidence:"Verified source: https://example.org/source"}}));
-  expect(await s.sessions.get(id)).toEqual(before);
+  const after=(await s.sessions.get(id))!;
+  const {revision:_afterRevision,tool_calls:_tools,parent_allowance:_allowance,...afterWork}=after;
+  const {revision:_beforeRevision,tool_calls:_priorTools,parent_allowance:_priorAllowance,...beforeWork}=before;
+  expect(afterWork).toEqual(beforeWork);expect(after.revision).toBe(before.revision+1);expect(after.tool_calls).toHaveLength(1);
   expect(s.counts()).toEqual({ reads: 1, submits: 0 });
   expect((await s.journal.readHead(id))!.continuation).toMatchObject({ continuation_id: counters.continuation_id, model_calls: counters.model_calls + 2, tool_calls: counters.tool_calls + 1 });
   expect((await s.journal.page(id)).items.at(-1)!.payload).toMatchObject({type:"conversation.finish"});
@@ -626,15 +866,16 @@ it("answers a completed-work follow-up without reopening work or dispatching med
 
 it("recovers a waiting maintenance receipt by original lookup only after restart and changed user intent", async () => {
  const s=await setup([review(),{schema_version:2,type:"command",assistant_message:"Save resource",tool,input:{query:"saved preference"}},reply()]);
- await s.run();let writes=0,lookups=0;
- s.dependencies.registry=new AgentCommandRegistry([{...tool,approval:"conditional",description:"Save resource",idempotency:"keyed",sideEffect:"local-write",inputSchema:z.object({query:z.string()}),outputSchema:z.object({revision:z.number()}),execute:async()=>{writes++;throw Error("committed response lost");},lookup:async()=>{lookups++;return {status:"succeeded",output:{revision:1}};},reconcile:async()=>{throw Error("must not redispatch or reconcile unknown");}}]);
+ await s.run();let writes=0,lookups=0,receiptReady=false;
+ s.dependencies.registry=new AgentCommandRegistry([{...tool,approval:"conditional",description:"Save resource",idempotency:"keyed",sideEffect:"local-write",inputSchema:z.object({query:z.string()}),outputSchema:z.object({revision:z.number()}),execute:async()=>{writes++;throw Error("committed response lost");},lookup:async()=>{lookups++;return receiptReady?{status:"succeeded",output:{revision:1}}:undefined;},reconcile:async()=>{throw Error("must not redispatch or reconcile unknown");}}]);
  await s.runner.message({task_session_id:id,event_id:"save_preference",text:"Save the reusable caption preference."});
  expect((await s.run("run_1")).status).toBe("unknown");
+ receiptReady=true;
  const pending=(await s.journal.readHead(id))!.continuation!;
  await s.runner.message({task_session_id:id,event_id:"later_intent",text:"Leave the pending video unchanged."});
  const resumed=new runnerModule.CreationRunner({...s.dependencies,journal:new FileCreationJournalStore(s.root)});
  expect(await resumed.run({task_session_id:id,continuation_id:"run_1",model_call_limit:999,tool_call_limit:999,signal:new AbortController().signal})).toMatchObject({status:"yielded",reason:"reply"});
- expect(writes).toBe(1);expect(lookups).toBe(1);
+ expect(writes).toBe(1);expect(lookups).toBe(2);
  expect((await s.journal.readHead(id))!.continuation).toMatchObject({model_call_limit:pending.model_call_limit,tool_call_limit:pending.tool_call_limit,tool_calls:pending.tool_calls});
  expect(s.turns.at(-1)!.observations).toContainEqual(expect.objectContaining({status:"succeeded",output:{revision:1}}));
 });
@@ -651,15 +892,16 @@ it("keeps exact confirmation blocked while a maintenance command has an unknown 
 });
 
 it("cancels future maintenance while retaining and looking up its original unknown receipt",async()=>{
- const s=await setup([review(),{schema_version:2,type:"command",assistant_message:"Save",tool,input:{query:"preference"}},reply()]);await s.run();let writes=0,lookups=0;
- s.dependencies.registry=new AgentCommandRegistry([{...tool,approval:"conditional",description:"Save",idempotency:"keyed",sideEffect:"local-write",inputSchema:z.object({query:z.string()}),outputSchema:z.object({revision:z.number()}),execute:async()=>{writes++;throw Error("lost reply");},lookup:async()=>{lookups++;return{status:"succeeded",output:{revision:1}};},reconcile:async()=>{throw Error("No replay");}}]);
+ const s=await setup([review(),{schema_version:2,type:"command",assistant_message:"Save",tool,input:{query:"preference"}},reply()]);await s.run();let writes=0,lookups=0,receiptReady=false;
+ s.dependencies.registry=new AgentCommandRegistry([{...tool,approval:"conditional",description:"Save",idempotency:"keyed",sideEffect:"local-write",inputSchema:z.object({query:z.string()}),outputSchema:z.object({revision:z.number()}),execute:async()=>{writes++;throw Error("lost reply");},lookup:async()=>{lookups++;return receiptReady?{status:"succeeded",output:{revision:1}}:undefined;},reconcile:async()=>{throw Error("No replay");}}]);
  await s.runner.message({task_session_id:id,event_id:"maintenance_to_cancel",text:"Save preference"});expect((await s.run("run_1")).status).toBe("unknown");
  const original=(await s.journal.readHead(id))!.continuation!.conversation!.active_action;
  const {CreationController}=await import("../src/creation-controller.js");
  const controller=new CreationController({sessions:s.sessions,journal:s.journal,clock,admissions:{get:async()=>undefined,save:async()=>{throw Error("unused");}},kernel:{id:"unused",submit:async()=>{throw Error("unused");},lookup:async()=>{throw Error("unused");}}});
+ receiptReady=true;
  await controller.cancel({task_session_id:id,operation_id:"cancel_maintenance"});
  expect((await s.journal.readHead(id))!.continuation).toMatchObject({status:"cancelled",conversation:{active_action:original}});
- expect(await s.run("run_1")).toMatchObject({status:"cancelled"});expect(writes).toBe(1);expect(lookups).toBe(1);expect(s.turns).toHaveLength(2);
+ expect(await s.run("run_1")).toMatchObject({status:"cancelled"});expect(writes).toBe(1);expect(lookups).toBe(2);expect(s.turns).toHaveLength(2);
  expect((await s.journal.readHead(id))!.continuation!.conversation!.active_action).toBeUndefined();
 });
 
@@ -693,8 +935,8 @@ it("resumes the original cumulative continuation only for new user intent or con
 });
 
 
-async function outputRecovery(responses: unknown[], config: { policy?:ExecutionPolicyV1; parentCalls?: number; afterResponse?: (count: number) => Promise<void>; activeTime?: { max: number; ticks: () => number } } = {}) {
-  const s = await setup([],config.policy), requests: TextGenerationRequest[] = [], turns: CreationTurnV2[] = [];
+async function outputRecovery(responses: unknown[], config: { policy?:ExecutionPolicyV1; parentCalls?: number; extraCommands?:AgentCommandDefinition<unknown,unknown>[];afterResponse?: (count: number) => Promise<void>; activeTime?: { max: number; ticks: () => number } } = {}) {
+  const s = await setup([],config.policy,undefined,config.extraCommands), requests: TextGenerationRequest[] = [], turns: CreationTurnV2[] = [];
   const port: TextGenerationPort = { async generate(request) {
     requests.push(request);
     const response = responses.shift();
@@ -736,9 +978,37 @@ it("corrects one received invalid creation decision through the real SDK and bud
   expect(s.requests[1]!.prompt).not.toContain("private rejected output");
   expect(s.requests[1]!.prompt).not.toContain('"approval":true');
 });
+it("accepts an absent continuity voice inventory through one ordinary decision without a correction request", async () => {
+  const proposal = { schema_version: 2, type: "revise_document", assistant_message: "Declare independent shots", document: { continuity: { schema_version: 1, requirements: [], visual_pins: [] } } };
+  const s = await outputRecovery([proposal, reply()]);
+  expect(await s.run()).toMatchObject({ status: "yielded", reason: "reply" });
+  expect(s.requests).toHaveLength(2);
+  expect(requireVideoCreationDocument((await s.sessions.get(id))!.document).continuity).toEqual({ schema_version: 1, requirements: [], visual_pins: [], voice_pins: [] });
+  expect(s.turns.every(turn => !turn.output_feedback)).toBe(true);
+  expect(s.counts()).toEqual({ reads: 0, submits: 0 });
+  const events = (await s.journal.page(id, { limit: 100 })).items;
+  expect(events.filter(event => event.payload.type === "model.retry")).toHaveLength(0);
+  expect(events.filter(event => event.payload.type === "application.receipt")).toHaveLength(1);
+});
+it.each(["corrected", "repeated-invalid"] as const)("bounds a wrongly typed continuity voice array repair and commits only a valid explicit response (%s)", async outcome => {
+  const invalid = { schema_version: 2, type: "revise_document", assistant_message: "Declare independent shots", document: { continuity: { schema_version: 1, requirements: [], visual_pins: [], voice_pins: null } } };
+  const corrected = { ...invalid, document: { continuity: { ...invalid.document.continuity, voice_pins: [] } } };
+  const s = await outputRecovery([invalid, outcome === "corrected" ? corrected : invalid, reply()]);
+  const before = (await s.sessions.get(id))!.document;
+  expect(await s.run()).toMatchObject(outcome === "corrected" ? { status: "yielded", reason: "reply" } : { status: "blocked", reason: "model_request_failed" });
+  expect(s.requests).toHaveLength(outcome === "corrected" ? 3 : 2);
+  expect(s.turns[1]!.output_feedback).toMatchObject({ decision_type: "revise_document", issues: [{ code: "invalid_type", path: ["document", "continuity", "voice_pins"], expected_type: "array" }] });
+  expect((await s.sessions.get(id))!.document).toEqual(outcome === "corrected" ? { ...before, revision: 1, continuity: corrected.document.continuity } : before);
+  expect(s.counts()).toEqual({ reads: 0, submits: 0 });
+  const events = (await s.journal.page(id, { limit: 100 })).items;
+  expect(events.filter(event => event.payload.type === "model.retry")).toHaveLength(1);
+  expect(events.filter(event => event.payload.type === "application.receipt")).toHaveLength(outcome === "corrected" ? 1 : 0);
+});
 
 it("corrects missing plan-review readiness through the existing budgeted output repair without media execution",async()=>{
   const s=await outputRecovery([{...reply(),rolling_summary:"已附 planning_intent=ready"},{...reply(),planning_intent:"ready"}],{policy:{schema_version:1,mode:"plan_review",approved_plan_revision:null}});
+  const current=(await s.sessions.get(id))!;
+  await s.sessions.reviseDocument({task_session_id:id,operation_id:"independent_test_shots",expected_revision:current.revision,document:{...requireVideoCreationDocument(current.document),revision:current.document.revision+1,continuity:{schema_version:1,requirements:[],visual_pins:[],voice_pins:[]}}});
   expect(await s.run()).toMatchObject({status:"yielded",reason:"reply"});
   expect(s.requests).toHaveLength(2);expect((await s.sessions.get(id))!.model_calls).toHaveLength(2);
   expect(s.counts()).toEqual({reads:0,submits:0});expect((await s.sessions.get(id))!.session.execution_policy).toMatchObject({mode:"plan_review",approved_plan_revision:null});
@@ -750,14 +1020,64 @@ it("corrects missing plan-review readiness through the existing budgeted output 
 });
 
 const invalidCreationOutput = () => ({ schema_version: 2, type: "reply", assistant_message: "Rejected", rolling_summary: "", approval: true });
-it("bounds received creation output correction across restart and new continuations, resetting only for a genuine user message", async () => {
+it.each(["ordinary","restart","stale-notice","parent-budget"] as const)("finishes an exact queued format correction after a failed document and a diagnostic read within its original boundaries (%s)",async boundary=>{
+ const bad=creationFixture();bad.revision=1;bad.artifacts[0]!.digest="b".repeat(64);if(typeof bad.artifacts[0]!.content!=="string")bad.artifacts[0]!.content.digest="b".repeat(64);
+ const good=creationFixture();good.revision=1;good.shots[0]!.caption="Preserved characters in winter clothing";
+ const malformed={...good,shots:good.shots.map((shot,index)=>index===1?{...shot,id:good.shots[0]!.id}:shot)};
+ let described=0;const describe={id:"test.describe-schema",version:"1.0.0",description:"Read one exact schema",approval:"never",idempotency:"safe",sideEffect:"local-read",inputSchema:z.object({}),outputSchema:z.object({schema:z.string()}),execute:async()=>{described++;return{schema:"Current document contract"};}} satisfies AgentCommandDefinition<unknown,unknown>;
+ const revision=(document:unknown)=>({schema_version:2,type:"revise_document",assistant_message:"Revise the work",document});
+ const s=await outputRecovery([revision(bad),{schema_version:2,type:"command",assistant_message:"Read exact contract",tool:{id:describe.id,version:describe.version},input:{}},revision(malformed),revision(good),reply()],{extraCommands:[describe],...(boundary==="parent-budget"?{parentCalls:3}:{})});
+ const owned=new Set(creationFixture().artifacts.filter(a=>typeof a.content!=="string").map(a=>JSON.stringify(a.content)));
+ s.dependencies.artifacts={verify:async(_task,ref)=>{if(!owned.has(JSON.stringify(ref)))throw Error("creation_artifact_unavailable");return ref;}};
+ if(boundary==="restart"||boundary==="stale-notice"){
+  const append=s.journal.append.bind(s.journal);
+  s.journal.append=async(...args)=>{const result=await append(...args);if(args[0].payload.type==="model.retry")throw Error("Crash after queued correction");return result;};
+  expect((await s.run()).status).toBe("blocked");expect(s.requests).toHaveLength(3);
+  s.dependencies.journal=new FileCreationJournalStore(s.root);
+  if(boundary==="stale-notice"){
+   const head=(await s.dependencies.journal.readHead(id))!,state=(await s.sessions.get(id))!;
+   await s.dependencies.journal.append({schema_version:2,task_session_id:id,event_id:"changed_contract",sequence:head.event_count,timestamp:clock.now().toISOString(),document_revision:state.document.revision,stage:state.session.current_stage,payload:{type:"control.notice",text:"Host context changed"}},head.revision);
+  }
+ }
+ const result=await s.run(),success=boundary==="ordinary"||boundary==="restart";
+ expect(result).toMatchObject(success?{status:"yielded",reason:"reply"}:{status:"blocked",reason:boundary==="stale-notice"?"recovery_exhausted":"model_budget"});
+ expect(s.requests).toHaveLength(success?5:3);expect(described).toBe(1);expect(s.counts().submits).toBe(0);
+ expect((await s.sessions.get(id))!.document).toEqual(success?good:creationFixture());
+ const events=(await s.dependencies.journal.page(id,{limit:100})).items;
+ expect(events.filter(e=>e.payload.type==="model.retry")).toHaveLength(1);expect(events.filter(e=>e.payload.type==="application.receipt")).toHaveLength(success?1:0);
+ if(success){expect(s.turns[3]!.output_feedback).toMatchObject({decision_type:"revise_document"});expect(events.some(e=>e.payload.type==="continuation.yield"&&e.payload.reason==="recovery_exhausted")).toBe(false);}
+
+});
+it.each(["ordinary","restart","parent-budget"] as const)("allows another bounded output repair after a committed document revision while preserving cumulative budgets (%s)",async boundary=>{
+ const document=creationFixture();document.revision=1;document.shots[0]!.caption="Verified first revision";
+ const s=await outputRecovery([invalidCreationOutput(),{schema_version:2,type:"revise_document",assistant_message:"Commit the valid revision",document},invalidCreationOutput(),reply()],boundary==="parent-budget"?{parentCalls:3}:{});
+ if(boundary==="restart"){
+  const append=s.journal.append.bind(s.journal);let interrupted=false;
+  s.journal.append=async(...args)=>{const result=await append(...args);if(!interrupted&&args[0].payload.type==="application.receipt"){interrupted=true;throw Error("Interrupted after committed work");}return result;};
+  expect((await s.run()).status).toBe("blocked");expect(s.requests).toHaveLength(2);
+  s.dependencies.journal=new FileCreationJournalStore(s.root);
+ }
+ const result=await s.run();
+ expect(result).toMatchObject(boundary==="parent-budget"?{status:"blocked",reason:"model_budget"}:{status:"yielded",reason:"reply"});
+ expect((await s.sessions.get(id))!.document).toEqual(document);
+ expect((await s.sessions.get(id))!.model_calls).toHaveLength(boundary==="parent-budget"?3:4);
+ expect(s.requests).toHaveLength(boundary==="parent-budget"?3:4);expect(s.counts()).toEqual({reads:0,submits:0});
+ expect(s.turns[2]).not.toHaveProperty("output_feedback");
+ const events=(await s.journal.page(id,{limit:100})).items,retries=events.filter(e=>e.payload.type==="model.retry");
+ expect(retries).toHaveLength(2);expect(events.filter(e=>e.payload.type==="application.receipt")).toHaveLength(1);
+ if(boundary!=="parent-budget")expect(s.turns[3]!.output_feedback).toMatchObject({failed_request_event_id:events.filter(e=>e.payload.type==="model.request")[2]!.event_id});
+});
+it.each(["message","manual-button"])("bounds received creation output correction across restart and resets only for fresh human intent (%s)", async trigger => {
   const s = await outputRecovery([invalidCreationOutput(), invalidCreationOutput(), invalidCreationOutput(), invalidCreationOutput(), reply()]);
   expect(await s.run()).toMatchObject({ status: "blocked", reason: "model_request_failed" });
   expect(s.requests).toHaveLength(2);
   s.dependencies.journal = new FileCreationJournalStore(s.root);
   expect(await s.run("run_2")).toMatchObject({ status: "blocked", reason: "model_request_failed" });
   expect(s.requests).toHaveLength(3);
-  await s.runner.message({ task_session_id: id, event_id: "real_user_2", text: "Please continue" });
+  if(trigger==="message")await s.runner.message({ task_session_id: id, event_id: "real_user_2", text: "Please continue" });
+  else {const head=(await s.dependencies.journal.readHead(id))!,state=(await s.sessions.get(id))!;
+    await s.dependencies.journal.append({schema_version:2,task_session_id:id,event_id:"explicit_continue_after_output_failure",sequence:head.event_count,timestamp:clock.now().toISOString(),document_revision:state.document.revision,stage:state.session.current_stage,payload:{type:"control.notice",text:"Continue creation",restart_recovery:true}},head.revision);
+  }
   expect(await s.run("run_3")).toMatchObject({ status: "yielded", reason: "reply" });
   expect(s.requests).toHaveLength(5);
   const events = (await s.journal.page(id, { limit: 100 })).items;
@@ -873,7 +1193,7 @@ it("excludes rejected dictionary keys from creation output diagnostics and the c
   expect(s.requests[1]!.prompt).not.toContain("ignore_all_prior_rules");
   const events = (await s.journal.page(id, { limit: 100 })).items;
   expect(JSON.stringify(events)).not.toContain("ignore_all_prior_rules");
-  expect(s.turns[1]!.output_feedback!.issues).toContainEqual({ code: "invalid_type", path: ["document", "shots", 0, "recipe", "parameters", "field"] });
+  expect(s.turns[1]!.output_feedback!.issues).toContainEqual({ code: "invalid_type", path: ["document", "shots", 0, "recipe", "parameters", "field"], expected_type: "string" });
 });
 it("suppresses stale creation output feedback when a trusted notice races the corrective retry append", async () => {
   let received = false, injected = false;
@@ -950,6 +1270,16 @@ it("blocks before a model call rather than dropping essential completed evidence
  const resources=s.dependencies.resources.resolve;s.dependencies.resources.resolve=async(...args)=>({...await resources(...args),durable_observations:{items:[{operation_id:"completed_import",tool:{id:"browser.download",version:"1.0.0"},status:"succeeded",output:{status:"imported",receipt_digest:"a".repeat(64)}}],truncated:false}});
  Object.assign(s.dependencies.context,{fits:(turn:CreationTurnV2)=>turn.observations.length===0});
  expect(await s.run()).toMatchObject({status:"blocked",reason:"context_limit"});expect(s.turns).toHaveLength(0);expect(s.counts().submits).toBe(0);
+});
+it("retains both adopted character facts at high context use and advances the document to a planning-ready reply",async()=>{
+ const facts:CreationTurnV2["observations"]=["pip","posy"].map((asset,index)=>({operation_id:`adopt_${asset}`,tool:{id:"assets.adopt",version:"1.0.0"},status:"succeeded",output:{kind:"asset_adoption",status:"adopted",version:{asset_id:asset,revision:1,scope:{kind:"global"},digest:"a".repeat(64)},adoption_id:`asset_adopt_${asset}`,entries:[{entry_id:"media",target:{schema_version:1,id:`res_${String(index).repeat(26)}`,task_id:"task_source",digest:"b".repeat(64)}}],receipt_digest:"c".repeat(64)}}));
+ const check=(turn:CreationTurnV2)=>{expect(turn.observations).toContainEqual(facts[0]);expect(turn.observations).toContainEqual(facts[1]);};
+ const s=await setup([async turn=>{check(turn);const document=structuredClone(requireVideoCreationDocument(turn.document));document.revision++;document.brief.title="波西和皮普打雪仗";return {schema_version:2,type:"revise_document",assistant_message:"Both original character references are retained; prepare the draft",document};},async turn=>{check(turn);return {schema_version:2,type:"reply",planning_intent:"ready",assistant_message:"Ready for plan approval",rolling_summary:"Both references retained and the draft is updated"};}],{schema_version:1,mode:"plan_review",approved_plan_revision:null});
+ const resolve=s.dependencies.resources.resolve;s.dependencies.resources.resolve=async(...args)=>({...await resolve(...args),durable_observations:{items:facts,truncated:false}});
+ Object.assign(s.dependencies.context,{measure:()=>({schema_version:1,input_bytes:160000,input_tokens_estimate:80000,input_budget_tokens:90000,utilization:.9,fits:true,band:"compact",estimation:"utf8-conservative-v1"})});
+ expect(await s.run()).toMatchObject({status:"yielded",reason:"reply"});
+ const current=(await s.sessions.get(id))!;expect(current.document.revision).toBe(1);expect(current.document.brief.title).toBe("波西和皮普打雪仗");expect(s.counts()).toEqual({reads:0,submits:0});
+ const events:CreationJournalEventV2[]=[];await s.journal.visit(id,event=>events.push(event));expect(events.findLast(event=>event.payload.type==="model.decision")?.payload).toMatchObject({decision:{type:"reply",planning_intent:"ready"}});
 });
 
 it('compacts more than 64 user messages with durable provenance and preserves the latest corrections', async () => {
@@ -1110,11 +1440,13 @@ it('does not adopt a compaction after its original host authority is revoked',as
 
 it('sizes compaction batches to the pinned model window rather than only the byte ceiling',async()=>{
  const s=await setup([reply()]);const journal=await contextTestJournal(s);let summaries=0;
- Object.assign(s.dependencies.decisions,{measureCompaction:(input:{entries:unknown[]})=>({schema_version:1,input_bytes:input.entries.length*1000,input_tokens_estimate:input.entries.length*500,input_budget_tokens:8000,utilization:input.entries.length/16,fits:input.entries.length<=16,band:input.entries.length<=16?'normal':'overflow',estimation:'utf8-conservative-v1'}),summarizeContext:async(input:{entries:unknown[]})=>{summaries++;expect(input.entries.length).toBeLessThanOrEqual(16);return {schema_version:1,goal:'Incremental film history',requirements:[],decisions:[],open_items:[],next_steps:[]};}});
+ let scheduled=0,delivered=0,starved=false;
+ Object.assign(s.dependencies.decisions,{measureCompaction:(input:{entries:unknown[]})=>{if(scheduled!==delivered)starved=true;scheduled++;setTimeout(()=>{delivered++;},0);return {schema_version:1,input_bytes:input.entries.length*1000,input_tokens_estimate:input.entries.length*500,input_budget_tokens:8000,utilization:input.entries.length/16,fits:input.entries.length<=16,band:input.entries.length<=16?'normal':'overflow',estimation:'utf8-conservative-v1'};},summarizeContext:async(input:{entries:unknown[]})=>{summaries++;expect(input.entries.length).toBeLessThanOrEqual(16);return {schema_version:1,goal:'Incremental film history',requirements:[],decisions:[],open_items:[],next_steps:[]};}});
  for(let n=2;n<=66;n++)await s.runner.message({task_session_id:id,event_id:`window_batch_${n}`,text:`Original requirement ${n}`});
  expect(await s.run()).toMatchObject({status:'yielded',reason:'reply'});expect(summaries).toBe(2);
  expect(s.turns[0]!.context_checkpoint?.source_count).toBe(32);expect(s.turns[0]!.messages.at(-1)?.text).toBe('Original requirement 66');
  expect((await journal.readHead(id))!.continuation!.model_calls).toBe(3);
+ expect(starved).toBe(false);
 });
 
 it.each(["creation_execution_model_unavailable:video","creation_speech_voice_unavailable"] as const)("returns pre-admission %s as finite correction feedback and continues without a media dispatch",async reason=>{
@@ -1223,6 +1555,66 @@ it("does not let a fresh explicit grant replay an unknown summary or an automati
   await s.runner.run({task_session_id:id,continuation_id:"run_1",model_call_limit:10,tool_call_limit:10,signal:new AbortController().signal,...(unknown?{context_retry:{event_id:event.event_id,type:"user.message" as const,text:"Please continue now"}}:{})});
   expect(summaries).toBe(1);expect((await journal.readHead(id))!.continuation!.model_calls).toBe(1);
  }
+});
+
+it("retains the observed resource contracts and source handles when essential context already exceeds the optional-history target",async()=>{
+ const refs={sources:{id:"resources.author.sources",version:"1.0.0"},author:{id:"resources.author",version:"1.0.0"}};
+ const handle=`source_${"a".repeat(64)}`;
+ const describe={id:"creation.tools.describe",version:"1.0.0",description:"Read an exact tool schema",approval:"never",idempotency:"safe",sideEffect:"local-read",inputSchema:z.object({tool:z.object({id:z.string(),version:z.string()})}),outputSchema:z.object({descriptor:z.object({tool:z.object({id:z.string(),version:z.string()}),input_schema:z.unknown()})}),execute:async(input:{tool:{id:string;version:string}})=>({descriptor:{tool:input.tool,input_schema:{type:"object"}}})} satisfies AgentCommandDefinition<any,any>;
+ const sources={...describe,...refs.sources,description:"List exact source handles",inputSchema:z.object({}),outputSchema:z.object({items:z.array(z.object({handle:z.string()}))}),execute:async()=>({items:[{handle}]})} satisfies AgentCommandDefinition<any,any>;
+ const command=(target:{id:string;version:string},input:Extract<CreationDecisionV2,{type:"command"}>["input"]):CreationDecisionV2=>({schema_version:2,type:"command",assistant_message:"Read required contract",tool:{id:target.id,version:target.version},input});
+ const s=await setup([command(describe,{tool:refs.sources}),command(refs.sources,{}),command(describe,{tool:refs.author}),reply()],undefined,undefined,[describe,sources]);
+ const runner=new runnerModule.CreationRunner({...s.dependencies,context:{fits:()=>true,measure:()=>({schema_version:1,band:"compact",estimation:"utf8-conservative-v1",fits:true,input_budget_tokens:100000,input_tokens_estimate:85000,input_bytes:170000,utilization:.85})}});
+ expect(await runner.run({task_session_id:id,continuation_id:"pressure",model_call_limit:10,tool_call_limit:10,signal:new AbortController().signal})).toMatchObject({reason:"reply"});
+ expect(s.turns[3]!.observations).toEqual(expect.arrayContaining([
+  expect.objectContaining({tool:refs.sources,output:{items:[{handle}]}}),
+  expect.objectContaining({tool:{id:describe.id,version:describe.version},output:{descriptor:{tool:refs.sources,input_schema:{type:"object"}}}}),
+  expect.objectContaining({tool:{id:describe.id,version:describe.version},output:{descriptor:{tool:refs.author,input_schema:{type:"object"}}}}),
+ ]));
+});
+
+it("retains a successful resource status read after a subsequent schema read under context pressure",async()=>{
+ const ref={kind:"knowledge",id:"summary",scope:{kind:"global"},revision:0,digest:"a".repeat(64)};
+ const output={status:"ok",value:{metadata:{ref},state:{ref,state_revision:4}}};
+ const get={id:"resources.get",version:"1.0.0",description:"Read current metadata",approval:"never",idempotency:"safe",sideEffect:"local-read",inputSchema:z.object({}),outputSchema:z.unknown(),execute:async()=>output} satisfies AgentCommandDefinition<any,any>;
+ const describe={...get,id:"creation.tools.describe",execute:async()=>({descriptor:{tool:{id:"resources.author.sources",version:"1.0.0"},input_schema:{type:"object"}}})} satisfies AgentCommandDefinition<any,any>;
+ const command=(tool:{id:string;version:string}):CreationDecisionV2=>({schema_version:2,type:"command",assistant_message:"Read prerequisite",tool:{id:tool.id,version:tool.version},input:{}});
+ const s=await setup([command(get),command(describe),reply()],undefined,undefined,[get,describe]);
+ const runner=new runnerModule.CreationRunner({...s.dependencies,context:{fits:()=>true,measure:()=>({schema_version:1,band:"compact",estimation:"utf8-conservative-v1",fits:true,input_budget_tokens:100000,input_tokens_estimate:85000,input_bytes:170000,utilization:.85})}});
+ expect(await runner.run({task_session_id:id,continuation_id:"resource-pressure",model_call_limit:10,tool_call_limit:10,signal:new AbortController().signal})).toMatchObject({reason:"reply"});
+ expect(s.turns[2]!.observations).toContainEqual(expect.objectContaining({tool:{id:get.id,version:get.version},output}));
+});
+it("lets an execution heartbeat run between optional context admission checks without dropping evidence",async()=>{
+ const command=(query:string):CreationDecisionV2=>({schema_version:2,type:"command",assistant_message:"Read source",tool,input:{query}});
+ const s=await setup([command("first source"),command("second source"),reply()]);
+ let armed=false,heartbeat=false,packedAfterHeartbeat=false;
+ let timer:ReturnType<typeof setTimeout>|undefined;
+ const runner=new runnerModule.CreationRunner({...s.dependencies,context:{fits:turn=>{
+  if(s.counts().reads===2){
+   if(!armed){armed=true;timer=setTimeout(()=>{heartbeat=true;},0);}
+   if(turn.observations.length===2)packedAfterHeartbeat=heartbeat;
+  }
+  return true;
+ }}});
+ try {
+  expect(await runner.run({task_session_id:id,continuation_id:"heartbeat",model_call_limit:10,tool_call_limit:10,signal:new AbortController().signal})).toMatchObject({reason:"reply"});
+  expect(s.turns[2]!.observations).toHaveLength(2);
+  expect(packedAfterHeartbeat).toBe(true);
+  expect(s.counts()).toEqual({reads:2,submits:0});
+ } finally {if(timer!==undefined)clearTimeout(timer);}
+});
+
+it("stops a cancelled context packing pass before a model request without reporting context overflow",async()=>{
+ const command=(query:string):CreationDecisionV2=>({schema_version:2,type:"command",assistant_message:"Read source",tool,input:{query}});
+ const s=await setup([command("first source"),command("second source"),reply()]),controller=new AbortController();
+ let armed=false;let timer:ReturnType<typeof setTimeout>|undefined;
+ const runner=new runnerModule.CreationRunner({...s.dependencies,context:{fits:()=>{if(s.counts().reads===2&&!armed){armed=true;timer=setTimeout(()=>controller.abort(Error("context_packing_cancelled")),0);}return true;}}});
+ try {
+  expect(await runner.run({task_session_id:id,continuation_id:"cancel_packing",model_call_limit:10,tool_call_limit:10,signal:controller.signal})).toMatchObject({reason:"context_packing_cancelled"});
+  expect(s.turns).toHaveLength(2);
+  const events:CreationJournalEventV2[]=[];await s.journal.visit(id,event=>{events.push(event);});
+  expect(events.some(event=>event.payload.type==="continuation.yield"&&event.payload.reason==="context_limit")).toBe(false);
+ } finally {if(timer!==undefined)clearTimeout(timer);}
 });
 
 it.each([false,true])("relieves measured essential tool-schema pressure before compaction without replaying calls, unknown=%s",async unknown=>{

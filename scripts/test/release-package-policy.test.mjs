@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { createRequire } from "node:module";
-import { link, mkdir, mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises";
+import { link, lstat, mkdir, mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { test } from "node:test";
@@ -142,6 +142,68 @@ test("afterPack binds manifests to final signed helper bytes before outer sealin
     assert.equal(manifest.targets[0].sha256, sha256(helperBytes));
     assert.equal(manifest.targets[0].byte_size, helperBytes.byteLength);
     assert.equal(manifest.targets[0].target, "darwin-x64");
+  } finally {
+    await rm(rootDirectory, { force: true, recursive: true });
+  }
+});
+
+test("afterPack preserves an unchanged canonical read-only Windows manifest", async () => {
+  const { finalizePackagedNativeFsGuard } = await import("../native-fs-guard/after-pack.mjs");
+  const { canonicalNativeFsGuardManifest, createNativeFsGuardTargetManifest, loadNativeFsGuardPolicy } =
+    await import("../native-fs-guard/manifest.mjs");
+  const rootDirectory = await mkdtemp(join(tmpdir(), "onepix-native-after-pack-unchanged-"));
+  try {
+    const appOutDir = join(rootDirectory, "win-unpacked");
+    const directory = join(appOutDir, "resources/native/onepix-fs-guard");
+    const helperPath = join(directory, "onepix-fs-guard.exe");
+    const manifestPath = join(directory, "manifest.json");
+    const helperBytes = Buffer.from("unchanged unsigned Windows helper");
+    const policy = await loadNativeFsGuardPolicy(root);
+    const manifestBytes = Buffer.from(canonicalNativeFsGuardManifest(
+      createNativeFsGuardTargetManifest(policy, "win32-x64", helperBytes),
+    ));
+    await mkdir(directory, { recursive: true });
+    await writeFile(helperPath, helperBytes, { mode: 0o500 });
+    await writeFile(manifestPath, manifestBytes, { mode: 0o400 });
+    const before = await lstat(manifestPath, { bigint: true });
+
+    const result = await finalizePackagedNativeFsGuard({ appOutDir, arch: 1, electronPlatformName: "win32" });
+
+    const after = await lstat(manifestPath, { bigint: true });
+    assert.equal(result.manifestPath, manifestPath);
+    assert.equal(result.target, "win32-x64");
+    assert.deepEqual(await readFile(manifestPath), manifestBytes);
+    for (const field of ["dev", "ino", "size", "mode", "nlink", "mtimeNs", "ctimeNs"]) {
+      assert.equal(after[field], before[field], `unchanged manifest ${field} must be preserved`);
+    }
+    assert.deepEqual(await readFile(helperPath), helperBytes);
+  } finally {
+    await rm(rootDirectory, { force: true, recursive: true });
+  }
+});
+
+test("afterPack rejects a linked canonical manifest before no-op comparison", async () => {
+  const { finalizePackagedNativeFsGuard } = await import("../native-fs-guard/after-pack.mjs");
+  const { canonicalNativeFsGuardManifest, createNativeFsGuardTargetManifest, loadNativeFsGuardPolicy } =
+    await import("../native-fs-guard/manifest.mjs");
+  const rootDirectory = await mkdtemp(join(tmpdir(), "onepix-native-after-pack-linked-manifest-"));
+  try {
+    const appOutDir = join(rootDirectory, "win-unpacked");
+    const directory = join(appOutDir, "resources/native/onepix-fs-guard");
+    const helperBytes = Buffer.from("unsigned Windows helper");
+    const manifestBytes = Buffer.from(canonicalNativeFsGuardManifest(
+      createNativeFsGuardTargetManifest(await loadNativeFsGuardPolicy(root), "win32-x64", helperBytes),
+    ));
+    const originalPath = join(rootDirectory, "original-manifest.json");
+    await mkdir(directory, { recursive: true });
+    await writeFile(join(directory, "onepix-fs-guard.exe"), helperBytes, { mode: 0o500 });
+    await writeFile(originalPath, manifestBytes, { mode: 0o400 });
+    await link(originalPath, join(directory, "manifest.json"));
+
+    await assert.rejects(finalizePackagedNativeFsGuard({
+      appOutDir, arch: 1, electronPlatformName: "win32",
+    }), /copied manifest.*single-link regular file/iu);
+    assert.deepEqual(await readFile(originalPath), manifestBytes);
   } finally {
     await rm(rootDirectory, { force: true, recursive: true });
   }

@@ -3,6 +3,8 @@ import {createHash} from "node:crypto";
 import {canonicalCreationValue} from "@onepix/application";
 import {creationAdmissionAuthorization,creationAdmissionIdentity} from "@onepix/agent-contracts";
 import {fixture} from "./creation-provider-recovery-fixture.js";
+import {reconstructAcceptedStandardVideoRequest} from "../../../../packages/node-engine/src/internal/utility/task-session/creation-provider-recovery.js";
+import {requireVideoCreationDocument} from "@onepix/domain";
 const hash=(value:unknown)=>createHash("sha256").update(canonicalCreationValue(value)).digest("hex");
 
 it("prepares a running Agent-owned original call with its active continuation",async()=>{
@@ -23,6 +25,28 @@ it("revalidates a stopped owner after a post-CAS crash without another state tra
  const f=fixture(true),before=structuredClone(f.state);
  await f.recovery.resumeOwner(f.admission,new AbortController().signal);
  expect(f.state).toEqual(before);expect(f.save).not.toHaveBeenCalled();expect(f.prepare).toHaveBeenCalledTimes(2);expect(f.execute).not.toHaveBeenCalled();
+});
+
+it("recovers the exact accepted manual request with an explicit independent continuity declaration",async()=>{
+ const f=fixture(true),continuity={schema_version:1 as const,requirements:[],visual_pins:[],voice_pins:[]};
+ requireVideoCreationDocument(f.admission.document).continuity=structuredClone(continuity);
+ requireVideoCreationDocument(f.state.document).continuity=structuredClone(continuity);
+ f.state.production_phase!.production!.document.continuity=structuredClone(continuity);
+ f.admission.identity_digest=hash(creationAdmissionIdentity(f.admission));f.operation.authorization=creationAdmissionAuthorization(f.admission);f.state.parent_allowance=f.operation.authorization.parent_allowance;
+ expect(reconstructAcceptedStandardVideoRequest(f.state,f.admission.task_id)).toEqual(f.request);
+ const before=structuredClone(f.state);
+ await f.recovery.resumeOwner(f.admission,new AbortController().signal);
+ expect(f.state).toEqual(before);expect(f.prepare).toHaveBeenCalledTimes(2);expect(f.execute).not.toHaveBeenCalled();expect(f.save).not.toHaveBeenCalled();
+});
+
+it.each(["requirements","visual_pins","voice_pins"] as const)("keeps actual %s outside automatic text-only accepted-request reconstruction",kind=>{
+ const f=fixture(true),document=f.state.production_phase!.production!.document;
+ document.continuity={schema_version:1,requirements:[],visual_pins:[],voice_pins:[]};
+ if(kind==="requirements")document.continuity.requirements!.push({id:"shared_look",kind:"style",shot_ids:[document.shots[0]!.id],invariants:"Keep the exact shared watercolor treatment.",visual_inputs:[]});
+ if(kind==="visual_pins")document.continuity.visual_pins.push({id:"hero",kind:"character",artifact:{id:"image_a",revision:0},locked:true});
+ if(kind==="voice_pins")document.continuity.voice_pins.push({id:"narrator",selection:f.request.selection,voice_id:"retained_voice",speed:1,locked:true});
+ expect(()=>reconstructAcceptedStandardVideoRequest(f.state,f.admission.task_id)).toThrow("creation_accepted_video_recovery_denied");
+ expect(f.prepare).not.toHaveBeenCalled();expect(f.save).not.toHaveBeenCalled();
 });
 
 it("refuses post-submission intent changes before binding preparation after a reopen crash",async()=>{

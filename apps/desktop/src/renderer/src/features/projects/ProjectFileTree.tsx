@@ -22,10 +22,12 @@ export interface ProjectFileTreeProps {
   readonly api: Pick<OnePixApi["project"], "listFiles" | "onFilesChanged">;
   readonly onInvalidate?: () => void;
   readonly onSelect: (node: ProjectFileNodeV1) => void;
+  readonly onSelectRoot?:(()=>void)|undefined;
   readonly refreshKey?: string | number | undefined;
   readonly scope: WorkspaceFileScopeV1;
   readonly scopeRevision?: number | undefined;
   readonly selectedNodeId?: string | undefined;
+  readonly rootLabel?: string | undefined;
   readonly permissions?: {
     readonly policy: WorkspacePathPolicy;
     readonly busy: boolean;
@@ -36,11 +38,13 @@ export interface ProjectFileTreeProps {
 export function ProjectFileTree({
   api,
   onSelect,
+  onSelectRoot,
   onInvalidate,
   refreshKey,
   scope,
   scopeRevision,
   selectedNodeId,
+  rootLabel,
   permissions,
 }: ProjectFileTreeProps): React.JSX.Element {
   const { t } = useI18n();
@@ -48,6 +52,7 @@ export function ProjectFileTree({
     () => new Map(),
   );
   const [expanded, setExpanded] = useState<ReadonlySet<string>>(() => new Set());
+  const [rootExpanded, setRootExpanded] = useState(true);
   const mounted = useRef(false);
   const scopeGeneration = useRef(0);
   const requestGeneration = useRef(new Map<string, number>());
@@ -117,6 +122,7 @@ export function ProjectFileTree({
     revision.current = refreshKey === undefined ? scopeRevision : undefined;
     setBranches(new Map());
     setExpanded(new Set());
+    setRootExpanded(true);
     load(null, null);
     return () => {
       mounted.current = false;
@@ -159,8 +165,18 @@ export function ProjectFileTree({
   };
 
   const root = branches.get(ROOT);
+  const label = rootLabel ?? t(scope.kind === "project" ? "workspace.files.projectRoot" : "workspace.files.globalRoot");
   return (
     <div className="project-file-tree" aria-busy={root?.loading === true}>
+      <div className="workspace-file-permission-row">
+        <button className="project-file-row" type="button" aria-expanded={rootExpanded} title={label}
+          onClick={() => { setRootExpanded(value => !value); if(onSelectRoot)onSelectRoot();else onInvalidate?.(); }}>
+          {rootExpanded ? <ChevronDown aria-hidden="true" size={14}/> : <ChevronRight aria-hidden="true" size={14}/>}
+          <Folder aria-hidden="true" size={15}/><span>{label}</span>
+        </button>
+        <PathPermissions path="" label={label} permissions={permissions}/>
+      </div>
+      {rootExpanded ? <div className="project-file-root-children">
       {root === undefined || (root.loading && root.items.length === 0) ? (
         <p className="file-panel-state" role="status">{t("workspace.files.loading")}</p>
       ) : (
@@ -185,6 +201,7 @@ export function ProjectFileTree({
       {root !== undefined && !root.loading && root.items.length === 0 && root.error === undefined ? (
         <p className="file-panel-state">{t("workspace.files.empty")}</p>
       ) : null}
+      </div> : null}
     </div>
   );
 }
@@ -239,14 +256,7 @@ function FileBranch({
               <span>{node.label}</span>
               {node.label==="asset-manifest.v1.json"||node.label==="asset-transfer.v1.json"?<small className="muted">{t("assets.file.manifest")}</small>:null}
             </button>
-            {permissions ? <div className="workspace-file-permission-checks">
-              {(["read", "write"] as const).map(dimension => <label key={dimension} title={t(dimension === "read" ? "workspace.files.readPath" : "workspace.files.writePath", { path: node.relative_path })}>
-                <input type="checkbox" aria-label={t(dimension === "read" ? "workspace.files.readPath" : "workspace.files.writePath", { path: node.relative_path })}
-                  checked={workspacePathAllows(permissions.policy, node.relative_path, dimension)} disabled={permissions.busy}
-                  onChange={event => permissions.onChange(node.relative_path, dimension, event.target.checked)} />
-                <span>{t(dimension === "read" ? "workspace.files.read" : "workspace.files.write")}</span>
-              </label>)}
-            </div> : null}
+            <PathPermissions path={node.relative_path} label={node.relative_path} permissions={permissions}/>
             </div>
             {open && child !== undefined ? (
               <>
@@ -289,6 +299,19 @@ function FileBranch({
       ) : null}
     </ul>
   );
+}
+
+function PathPermissions({path,label,permissions}:{readonly path:string;readonly label:string;readonly permissions:ProjectFileTreeProps["permissions"]}):React.JSX.Element|null {
+  const {t}=useI18n();
+  if(!permissions)return null;
+  return <div className="workspace-file-permission-checks">
+    {(["read","write"] as const).map(dimension=><label key={dimension} title={t(dimension==="read"?"workspace.files.readPath":"workspace.files.writePath",{path:label})}>
+      <input type="checkbox" aria-label={t(dimension==="read"?"workspace.files.readPath":"workspace.files.writePath",{path:label})}
+        checked={workspacePathAllows(permissions.policy,path,dimension)} disabled={permissions.busy}
+        onChange={event=>permissions.onChange(path,dimension,event.target.checked)}/>
+      <span>{t(dimension==="read"?"workspace.files.read":"workspace.files.write")}</span>
+    </label>)}
+  </div>;
 }
 
 function BranchError({

@@ -1,5 +1,5 @@
 import {dramaStoryboardCompositionOwner} from "../short-drama/phase-owner.js";
-import { requireVideoCreationDocument } from "@onepix/domain";
+import { assertCreationContinuityGraph, requireVideoCreationDocument } from "@onepix/domain";
 import {prepareRetainedAudioSources} from "./retained-audio-sources.js";
 import {allocateAutomaticAssetClock,continuitySourceSelectors,validateContinuityPreparation,type AutomaticAssetClockEvidence,type ContinuityGenerationSource} from "@onepix/application";
 import { realpath,lstat } from "node:fs/promises";
@@ -62,6 +62,7 @@ export class DesktopProductionPhaseService implements ProductionPhasePort {
   const workspace_root_digest=compositionDigest({path:resolved,dev:stat.dev,ino:stat.ino});
   const original=run.origin.kind==="creation"?await this.options.creationAuthority?.resolveProducerOwner(run.origin.operation_id,signal):undefined;
   if(run.origin.kind==="creation"&&(!original||original.parent.task_id!==run.task_id||original.parent.task_session_id!==run.origin.task_session_id||!same(original.parent.request,request)))throw Error("production_phase_original_admission_mismatch");
+  if(original)assertCreationContinuityGraph(original.parent.document,input.shots.map(shot=>shot.id));
   const trace=standardProviderSnapshotTraceSchema.parse(checkpoint.context.provider_snapshot);if(!trace)throw Error("production_phase_original_provider_missing");
   const id=`pipeline_${compositionDigest(identity)}_storyboard`,phase_id=`phase_${compositionDigest([identity,checkpoint.request_sha256,compositionDigest(checkpoint)]).slice(0,40)}`;
   const store=new FilePipelineRunCompositionStore(this.options.root);
@@ -77,7 +78,7 @@ export class DesktopProductionPhaseService implements ProductionPhasePort {
    const frames:import("@onepix/pipelines").AuthoredWorkFacts["frames"][number][]=[];
    const materializer=new DesktopPipelineSourceOwner(this.options);
    for(const [index,shot] of input.shots.entries()){
-    signal.throwIfAborted();let artifact:ArtifactRef,record:ArtifactRecord|undefined;
+    signal.throwIfAborted();let artifact:ArtifactRef,record:ArtifactRecord|undefined,sourceReceipt:import("@onepix/domain").ResourceRef|undefined;
     if(shot.source){
      let kind:"image"|"video";
      if(shot.source.kind==="specialized-output")kind="video";
@@ -87,6 +88,7 @@ export class DesktopProductionPhaseService implements ProductionPhasePort {
      }
      else{const value=await this.options.resources.resolve(shot.source.ref,signal);if(!value.mediaType.startsWith("image/")&&!value.mediaType.startsWith("video/"))throw Error("production_phase_visual_source_invalid");kind=value.mediaType.startsWith("image/")?"image":"video";}
      const materialized=await materializer.materialize({task_id:run.task_id,pipeline_id:pipeline_id,context:checkpoint.context,phase:"storyboard",kind,source:shot.source},signal);
+     sourceReceipt=materialized.source_receipt;
      artifact=materialized.artifact;if(shot.source.kind==="creation-work")logicalCopies.set(canonicalCreationValue(artifact),shot.source.original);record=(await this.options.artifacts.list(run.task_id)).find(row=>row.path===materialized.path&&row.sha256===artifact.digest);
      if(!record)throw Error("production_phase_materialized_record_missing");
     }else{
@@ -98,11 +100,14 @@ export class DesktopProductionPhaseService implements ProductionPhasePort {
     }
     await verifiedCompositionBytes(this.options.artifacts,artifact,record,signal);
     const fact={artifact};facts.push(fact);frames.push({index,narration:shot.text,visual:fact,graphicCaption:true});
-    if(!sources.some(source=>same(source.artifact,artifact))){
+    const existingSource=sources.find(source=>same(source.artifact,artifact));
+    if(existingSource){
+     if(sourceReceipt&&!existingSource.materializations?.some(ref=>same(ref,sourceReceipt)))existingSource.materializations=[...(existingSource.materializations??[]),sourceReceipt];
+    }else{
      const executor=new FfmpegMediaExecutor({artifactStore:this.options.artifacts,runtime:this.options.runtime,utilityRoot:this.options.utilityRoot,inputBytes:{resolve:async ref=>same(ref,artifact)?verifiedCompositionBytes(this.options.artifacts,artifact,record,signal):undefined}});
      const probe=await executor.execute({kind:"probe",operation:"collect_stable_probe",inspection:"composition",media:artifact},{taskId:run.task_id,correlationId:`correlation_${compositionDigest([phase_id,artifact.id,"probe"]).slice(0,26)}`,signal});
      if(probe.kind!=="composition-source")throw Error("production_phase_source_probe_missing");
-     sources.push({artifact,record,original:{id:`visual_${index}`,revision:0,digest:artifact.digest},evidence:historyJsonValueSchema.parse(compositionSourceEvidenceSchema.parse(probe.evidence))});
+     sources.push({artifact,record,original:{id:`visual_${index}`,revision:0,digest:artifact.digest},evidence:historyJsonValueSchema.parse(compositionSourceEvidenceSchema.parse(probe.evidence)),...(sourceReceipt?{materializations:[sourceReceipt]}:{})});
     }
    }
    const canAllocate=pipeline_id==="asset-based"&&(!original||original.parent.source.kind!=="approved_plan"&&requireVideoCreationDocument(original.parent.document).shots.length===0&&requireVideoCreationDocument(original.parent.document).audio_tracks.length===0);

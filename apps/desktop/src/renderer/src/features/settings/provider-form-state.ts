@@ -5,6 +5,8 @@ import {
   type SafeProviderProfileV4,
   type StrictJsonRecord,
 } from "@onepix/model-ports";
+import type { AppLocale } from "../../localization/core.js";
+import { localizedProviderAlias, localizedProviderName } from "../../localization/provider-names.js";
 
 type Api = Window["onePix"];
 export type RendererProviderProfile = Awaited<
@@ -79,8 +81,9 @@ export function providerAliasConflict(
 export function suggestedProviderAlias(
   template: RendererProviderTemplate,
   profiles: readonly RendererProviderProfile[],
+  locale?: AppLocale,
 ): string {
-  const cleanedDisplayName = template.display_name
+  const cleanedDisplayName = (locale === undefined ? template.display_name : localizedProviderName(template, locale))
     .replace(/[\p{Cc}\p{Cf}]/gu, " ")
     .trim()
     .replace(/[\p{White_Space}]+/gu, " ");
@@ -88,7 +91,7 @@ export function suggestedProviderAlias(
   const base = canonicalProviderAlias(truncatedDisplayName) ?? template.provider_id;
   const used = new Set(profiles.filter(({ provider_id }) =>
     provider_id === template.provider_id
-  ).map(({ alias }) => normalizedProviderAlias(alias)));
+  ).map(profile => normalizedProviderAlias(locale === undefined ? profile.alias : localizedProviderAlias(profile, locale))));
   if (!used.has(normalizedProviderAlias(base))) return base;
   for (let ordinal = 2; ordinal <= profiles.length + 2; ordinal += 1) {
     const suffix = ` ${String(ordinal)}`;

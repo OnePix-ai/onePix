@@ -50,15 +50,15 @@ function originalPlanningReadiness(response: CreationJournalEventV2, decision: C
 }
 
 /** Shared by page presentation and original-message evidence; internal notices are not user messages. */
-export function projectCreationConversationEvent(raw: CreationJournalEventV2, resourceActivity?: Extract<TaskConversationEventV1["payload"], { type: "resource.activity" }>, originalDecision?: CreationJournalEventV2): TaskConversationEventV1 | undefined {
+export function projectCreationConversationEvent(raw: CreationJournalEventV2, resourceActivity?: Extract<TaskConversationEventV1["payload"], { type: "resource.activity" }>, originalDecision?: CreationJournalEventV2, relatedEvents:readonly CreationJournalEventV2[]=[]): TaskConversationEventV1 | undefined {
   const event = creationJournalEventSchema.parse(raw), payload = event.payload;
   // Internal control text contains authority data and is deliberately not displayed.
-  const card = projectCreationJournalPage(event.task_session_id,{items:[event]}, {display_text:text=>text}).items[0];
+  const card = projectCreationJournalPage(event.task_session_id,{items:[event]}, {display_text:text=>text,related_events:relatedEvents}).items[0];
   const visible = resourceActivity ?? (payload.type === "user.message" ? { type: "user.message", message: payload.text }
     : payload.type === "assistant.response" || payload.type === "phase.feedback.response" ? { type: "assistant.reply", decision: originalPlanningReadiness(event, originalDecision) ? "plan" : "continue", message: payload.text, rolling_summary: payload.text, rolling_summary_revision: event.sequence + 1, previews:payload.verified_previews }
-    : payload.type === "control.notice" && /^Creation capability unavailable: [a-z0-9_]{1,64}$/u.test(payload.text) ? { type: "system.notice", notice: "process_unavailable", code: payload.text.slice("Creation capability unavailable: ".length) }
+    : payload.type === "control.notice" && /^Creation capability unavailable: [a-z0-9_]{1,64}$/u.test(payload.text) ? { type: "system.notice", notice: payload.text==="Creation capability unavailable: repeated_success_no_progress"?"creation_no_progress":"process_unavailable", code: payload.text.slice("Creation capability unavailable: ".length) }
     : payload.type === "model.failure" && modelFailurePattern.test(payload.message) ? modelFailure(payload.message)
-    : card?.kind === "process" ? {type:"creation.stage",label:card.label,status:card.status,review:card.review !== undefined}
+    : card?.kind === "process" ? {type:"creation.stage",label:card.label,status:card.status,review:card.review !== undefined,...(card.summary?{summary:card.summary}:{})}
     : undefined);
   if (!visible) return undefined;
   return taskConversationEventSchema.parse({
@@ -78,27 +78,30 @@ export class CreationConversationReader implements Pick<TaskConversationStore, "
     if (!Number.isSafeInteger(after) || after < -1 || !Number.isSafeInteger(limit) || limit < 1 || limit > 100) throw new Error("creation_conversation_invalid_query");
     const items: TaskConversationEventV1[] = [];
     let previous = -1, more = false;
-    const decisions = new Map<string, CreationJournalEventV2>(), actions = new Map<string, CreationJournalEventV2>();
+    const decisions = new Map<string, CreationJournalEventV2>(), actions = new Map<string, CreationJournalEventV2>(), requests=new Map<string,CreationJournalEventV2>();
     await this.#journal.visit(task, raw => {
       const event = creationJournalEventSchema.parse(raw);
       if (event.task_session_id !== task || event.sequence <= previous) throw new Error("creation_conversation_invalid_source");
       previous = event.sequence;
       if (event.payload.type === "model.decision" && ["reply", "command", "revise_document"].includes(event.payload.decision.type)) decisions.set(event.event_id, event);
       if (event.payload.type === "action.intent") actions.set(event.event_id, event);
+      if(event.payload.type==="model.request"||event.payload.type==="phase.feedback.request")requests.set(event.event_id,event);
       const action = event.payload.type === "action.observation" || event.payload.type === "application.receipt" ? actions.get(event.payload.action_event_id) : undefined;
-      const decision = action?.payload.type === "action.intent" ? decisions.get(action.payload.decision_event_id) : undefined;
+      const originalAction=event.payload.type==="action.intent"?event:action;
+      const decision = originalAction?.payload.type === "action.intent" ? decisions.get(originalAction.payload.decision_event_id) : undefined;
+      const request="request_event_id"in event.payload?requests.get(event.payload.request_event_id):undefined;
       const replyDecision = event.payload.type === "assistant.response" ? decisions.get(event.payload.decision_event_id) : undefined;
       if (event.payload.type === "assistant.response") decisions.delete(event.payload.decision_event_id);
       if (event.payload.type === "action.observation" && ["succeeded", "failed"].includes(event.payload.status) && action?.payload.type === "action.intent") {
         actions.delete(action.event_id); decisions.delete(action.payload.decision_event_id);
       }
       // Retain only in-flight links, including when reading a later conversation page.
-      for (const index of [actions, decisions]) if (index.size > 128) index.delete(index.keys().next().value!);
+      for (const index of [actions, decisions, requests]) if (index.size > 128) index.delete(index.keys().next().value!);
       if (event.sequence <= after || !isCreationConversationEvent(event)) return;
       if (event.payload.type === "application.receipt" && (decision?.payload.type !== "model.decision" || decision.payload.decision.type !== "revise_document" || !decision.payload.decision.document.resource_bindings.length)) return;
       if (items.length < limit) {
         const activity = projectCreationResourceReceipt(event, action, decision) ?? projectCreationResourceApplication(event, action, decision);
-        const projected = projectCreationConversationEvent(event, activity, replyDecision);
+        const projected = projectCreationConversationEvent(event, activity, replyDecision,[decision,action,request].filter((item):item is CreationJournalEventV2=>item!==undefined));
         if (projected) items.push(projected);
       } else more = true;
     });

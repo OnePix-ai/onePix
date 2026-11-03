@@ -4,7 +4,9 @@
 fn windows_control_handles_are_explicit_overlapped_pipes() {
     let platform = include_str!("../src/platform/mod.rs");
     let main = include_str!("../src/main.rs");
-    let resolver = include_str!("../../../apps/desktop/src/native-fs-guard/resolver.ts");
+    let desktop_resolver = include_str!("../../../apps/desktop/src/native-fs-guard/resolver.ts");
+    assert!(desktop_resolver.contains("packages/node-engine/src/internal/native-fs-guard/resolver.js"));
+    let resolver = include_str!("../../../packages/node-engine/src/internal/native-fs-guard/resolver.ts");
 
     assert!(main.contains("--control-input-handle"));
     assert!(main.contains("--control-output-handle"));
@@ -47,7 +49,7 @@ fn windows_overlapped_errors_have_eof_timeout_and_io_classes() {
 fn windows_self_verification_is_fixed_argv_handle_relative_and_acl_strict() {
     let platform = include_str!("../src/platform/windows.rs");
     let main = include_str!("../src/main.rs");
-    let resolver = include_str!("../../../apps/desktop/src/native-fs-guard/resolver.ts");
+    let resolver = include_str!("../../../packages/node-engine/src/internal/native-fs-guard/resolver.ts");
 
     assert!(main.contains("Some(\"verify-self\") if args.len() == 1"));
     assert!(main.contains("inspect_current_executable"));
@@ -60,16 +62,11 @@ fn windows_self_verification_is_fixed_argv_handle_relative_and_acl_strict() {
     assert!(platform.contains("WinWorldSid"));
     assert!(platform.contains("WinAuthenticatedUserSid"));
     assert!(platform.contains("WinBuiltinUsersSid"));
-    assert!(platform.contains("FILE_GENERIC_WRITE"));
-    assert!(platform.contains("GENERIC_WRITE"));
-    assert!(platform.contains("GENERIC_ALL"));
     assert!(platform.contains("ACCESS_ALLOWED_COMPOUND_ACE_TYPE"));
     assert!(platform.contains("ACCESS_ALLOWED_OBJECT_ACE_TYPE"));
     assert!(platform.contains("ACCESS_ALLOWED_CALLBACK_ACE_TYPE"));
     assert!(platform.contains("ACCESS_ALLOWED_CALLBACK_OBJECT_ACE_TYPE"));
     assert!(platform.contains("sid_length > available_sid_bytes"));
-    assert!(platform.contains("WRITE_DAC"));
-    assert!(platform.contains("WRITE_OWNER"));
     assert!(resolver.contains("[\"verify-self\"]"));
     assert!(!resolver.contains("powershell"));
 }

@@ -41,17 +41,35 @@ export type NativeFsGuardClientErrorCode =
   | "NATIVE_FS_GUARD_ACKNOWLEDGMENT_FAILED"
   | "NATIVE_FS_GUARD_AUTHORITY_INVALID"
   | "NATIVE_FS_GUARD_BUSY"
+  | "NATIVE_FS_GUARD_EXECUTION_LOST"
   | "NATIVE_FS_GUARD_FAILED"
   | "NATIVE_FS_GUARD_RETAINED";
 
 export class NativeFsGuardClientError extends Error {
   readonly code: NativeFsGuardClientErrorCode;
+  readonly loss: NativeExecutionLeaseLoss | undefined;
 
-  constructor(code: NativeFsGuardClientErrorCode) {
+  constructor(code: NativeFsGuardClientErrorCode, loss?: NativeExecutionLeaseLoss) {
     super(messageForCode(code));
     this.name = "NativeFsGuardClientError";
     this.code = code;
+    this.loss = loss === undefined ? undefined : Object.freeze({...loss});
   }
+}
+
+/** Fixed protocol facts only; never native output text, paths or error messages. */
+export interface NativeExecutionLeaseLoss {
+  readonly reason: "keepalive" | "unexpected_output" | "helper_exit" | "release";
+  readonly heartbeat_gap_ms: number;
+  readonly next_input_sequence: number;
+  readonly next_output_sequence: number;
+  readonly received_type?: "failed" | "retained";
+  readonly received_sequence?: number;
+  readonly native_code?: NativeFsGuardCode;
+  readonly occurred_at_ms?: number;
+  readonly keepalive_started_gap_ms?: number;
+  readonly keepalive_phase?: "idle" | "send" | "ack";
+  readonly transport_code?: "EPIPE" | "ECONNRESET" | "ERR_STREAM_DESTROYED";
 }
 
 export interface NativeFsGuardArtifact {
@@ -126,10 +144,14 @@ type NativeFsGuardChild = ResolvedNativeFsGuardChild;
 
 interface LeaseRecord {
   readonly authority: object;
+  readonly execution: boolean;
   consumed: boolean;
   readonly controller: AbortController;
   disposed: boolean;
   lane: Promise<void>;
+  lastAcknowledgmentAt: number;
+  keepalivePhase: "idle" | "send" | "ack";
+  keepaliveStartedGap: number;
   loss: Promise<void> | undefined;
   nextInputSequence: number;
   nextOutputSequence: number;
@@ -278,10 +300,14 @@ export class NativeFsGuardClient {
       Object.freeze(lease);
       const record: LeaseRecord = {
         authority: lease as object,
+        execution: command === "execution",
         consumed: false,
         controller,
         disposed: false,
         lane: Promise.resolve(),
+        lastAcknowledgmentAt: performance.now(),
+        keepalivePhase: "idle",
+        keepaliveStartedGap: 0,
         loss: undefined,
         nextInputSequence: 2,
         nextOutputSequence: 2,
@@ -294,7 +320,7 @@ export class NativeFsGuardClient {
       };
       leaseRecords.set(lease, record);
       process.watchUnexpectedOutput(() => {
-        if (record.phase === "active") void markLeaseLost(record);
+        if (record.phase === "active") void markLeaseLost(record,"unexpected_output");
       });
       scheduleLeaseKeepalive(record);
       observeLeaseExit(record);
@@ -333,7 +359,7 @@ export class NativeFsGuardClient {
       record.phase = "released";
       finalizeLease(record);
     } catch {
-      await markLeaseLost(record);
+      await markLeaseLost(record,"release");
       throw failed();
     }
   }
@@ -388,16 +414,21 @@ function scheduleLeaseKeepalive(record: LeaseRecord): void {
 function enqueueLeaseKeepalive(record: LeaseRecord): Promise<void> {
   const command = record.lane.then(async () => {
     if (record.phase !== "active" && record.phase !== "releasing") throw failed();
+    record.keepaliveStartedGap=boundedGap(record.lastAcknowledgmentAt);
+    record.keepalivePhase="send";
     const inputSequence = record.nextInputSequence++;
     const acknowledgment = record.process.nextFrame();
     void acknowledgment.catch(() => undefined);
     await record.process.send({ frame_sequence: inputSequence, type: "keepalive" });
+    record.keepalivePhase="ack";
     const outputSequence = record.nextOutputSequence++;
     assertFrameType(await acknowledgment, "lease-alive", outputSequence);
+    record.lastAcknowledgmentAt = performance.now();
     if (leaseIsLost(record) || record.process.hasUnexpectedOutput()) throw failed();
+    record.keepalivePhase="idle";
   });
-  const observed = command.catch(async () => {
-    await markLeaseLost(record);
+  const observed = command.catch(async error => {
+    await markLeaseLost(record,"keepalive",error);
     throw failed();
   });
   record.lane = observed.catch(() => undefined);
@@ -407,10 +438,10 @@ function enqueueLeaseKeepalive(record: LeaseRecord): Promise<void> {
 function observeLeaseExit(record: LeaseRecord): void {
   void record.process.observeExit().then(
     () => {
-      if (record.phase === "active") void markLeaseLost(record);
+      if (record.phase === "active") void markLeaseLost(record,"helper_exit");
     },
     () => {
-      if (record.phase === "active") void markLeaseLost(record);
+      if (record.phase === "active") void markLeaseLost(record,"helper_exit");
     },
   );
 }
@@ -425,7 +456,7 @@ function clearLeaseTimer(record: LeaseRecord): void {
   record.timer = undefined;
 }
 
-function markLeaseLost(record: LeaseRecord): Promise<void> {
+function markLeaseLost(record: LeaseRecord, reason: NativeExecutionLeaseLoss["reason"], error?:unknown): Promise<void> {
   if (record.loss !== undefined) return record.loss;
   if (record.phase === "released") return Promise.resolve();
   record.phase = "lost";
@@ -440,8 +471,24 @@ function markLeaseLost(record: LeaseRecord): Promise<void> {
     }
   });
   record.loss = loss;
-  record.controller.abort();
+  record.controller.abort(record.execution ? new NativeFsGuardClientError("NATIVE_FS_GUARD_EXECUTION_LOST",{
+    reason,
+    heartbeat_gap_ms:boundedGap(record.lastAcknowledgmentAt),
+    occurred_at_ms:Date.now(),keepalive_started_gap_ms:record.keepaliveStartedGap,keepalive_phase:record.keepalivePhase,
+    next_input_sequence:record.nextInputSequence,
+    next_output_sequence:record.nextOutputSequence,
+    ...record.process.terminalEvidence(),
+    ...transportEvidence(error),
+  }) : undefined);
   return loss;
+}
+
+function boundedGap(start:number):number {return Math.min(86_400_000,Math.max(0,Math.round(performance.now()-start)));}
+function transportEvidence(error:unknown):Pick<NativeExecutionLeaseLoss,"transport_code"> {
+  try {
+    const code=error instanceof Error?Reflect.get(error,"code"):undefined;
+    return code==="EPIPE"||code==="ECONNRESET"||code==="ERR_STREAM_DESTROYED"?{transport_code:code}:{};
+  } catch {return {};}
 }
 
 function finalizeLease(record: LeaseRecord): void {
@@ -583,11 +630,22 @@ class RunningNativeProcess {
 
   async nextFrame(): Promise<NativeFsGuardOutputFrame> {
     const line = await this.#bounded(this.#frames.next(this.#settings.idleTimeoutMs));
-    return parseNativeFsGuardOutputFrame(line);
+    const frame = parseNativeFsGuardOutputFrame(line);
+    if (this.#executionLease && frame.type === "lease-alive") {
+      // An execution owner has no whole-process lifetime. Bound each acknowledged
+      // exchange; healthy keepalives must not exhaust a publication payload quota.
+      this.#frames.resetAcknowledgedBudget();
+      this.#inputBytes = 0;
+    }
+    return frame;
   }
 
   hasUnexpectedOutput(): boolean {
     return this.#frames.hasUnexpectedData();
+  }
+
+  terminalEvidence(): Pick<NativeExecutionLeaseLoss,"received_type"|"received_sequence"|"native_code"> {
+    return this.#frames.terminalEvidence();
   }
 
   observeExit(): Promise<Readonly<{ code: number | null; signal: NodeJS.Signals | null }>> {
@@ -702,6 +760,7 @@ function inputFrameUpperBound(frame: Readonly<Record<string, unknown>>): number 
 }
 
 class FrameChannel {
+  #lastLine: string | undefined;
   #buffer = Buffer.alloc(0);
   #error: Error | undefined;
   #finished = false;
@@ -760,6 +819,21 @@ class FrameChannel {
     return this.#finishedPromise;
   }
 
+  terminalEvidence(): Pick<NativeExecutionLeaseLoss,"received_type"|"received_sequence"|"native_code"> {
+    if (this.#lastLine === undefined) return {};
+    try {
+      const frame=parseNativeFsGuardOutputFrame(this.#lastLine);
+      return frame.type === "failed" || frame.type === "retained"
+        ? {received_type:frame.type,received_sequence:frame.frame_sequence,native_code:frame.code}
+        : {};
+    } catch {return {};}
+  }
+
+  resetAcknowledgedBudget(): void {
+    if (this.#error !== undefined || this.hasUnexpectedData()) throw failed();
+    this.#outputBytes = 0;
+  }
+
   hasTrailingData(): boolean {
     return this.#error !== undefined || this.#lines.length !== 0 || this.#buffer.byteLength !== 0;
   }
@@ -814,6 +888,7 @@ class FrameChannel {
         return;
       }
       const waiter = this.#waiters.shift();
+      this.#lastLine = line;
       if (waiter === undefined) {
         this.#lines.push(line);
         this.#unexpectedData?.();
@@ -969,6 +1044,7 @@ function messageForCode(code: NativeFsGuardClientErrorCode): string {
     return "Native filesystem guard authority invalid";
   }
   if (code === "NATIVE_FS_GUARD_BUSY") return "Native filesystem guard busy";
+  if (code === "NATIVE_FS_GUARD_EXECUTION_LOST") return "Native execution ownership lost";
   if (code === "NATIVE_FS_GUARD_RETAINED") return "Native filesystem guard retained";
   return "Native filesystem guard failed";
 }

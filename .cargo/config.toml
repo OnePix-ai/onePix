@@ -1,0 +1,4 @@
+# Native tests fork real children. Parallel fixtures can inherit each other's
+# live lock and pipe handles; each test still exercises its own concurrent actors.
+[env]
+RUST_TEST_THREADS = "1"

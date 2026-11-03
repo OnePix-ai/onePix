@@ -67,7 +67,7 @@ it("makes actual packaged knowledge usable through original validation, indexing
   expect(search.indexed).toBe(true); expect(search.items).toHaveLength(1);
   expect(search.items[0]!.citation).toMatchObject({ resource_ref: f.ref, section_id: "content", interpretation: "source_material", usage: { state: "unknown" } });
   const slot = { scope, kind: "knowledge", purpose: "research" } as const;
-  unwrapResource(await f.knowledge.mutate({ ...access, operation_id: "resource_operation_builtin_default", timestamp: "2026-09-08T01:01:00Z" }, { schema_version: 1, action: "set_default", change: { slot, expected_revision: null, target: f.ref }, reason: "Use the validated packaged research source" }));
+  unwrapResource(await f.knowledge.mutate({ ...access, allow_global_write: true, operation_id: "resource_operation_builtin_default", timestamp: "2026-09-08T01:01:00Z" }, { schema_version: 1, action: "set_default", change: { slot, expected_revision: null, target: f.ref }, reason: "Use the validated packaged research source" }));
   expect(unwrapResource(await f.catalog.getDefault(access, slot))!.target).toEqual(f.ref);
   expect(unwrapResource(await f.catalog.list(access, query)).catalog_revision).toBe(before.catalog_revision + 1);
   const restart = await setup(f.root);
@@ -141,8 +141,12 @@ it("rejects foreign callers, custom identities, changed source pins and projecti
   expect(await f.knowledge.validateVersion(system, { ...f.ref, id: "knowledge.custom" })).toMatchObject({ status: "error", error: { code: "protected_resource" } });
   expect(await f.availability.read(f.ref)).toBeUndefined();
   const identity = { id: f.ref.id, kind: "knowledge", scope } as const;
-  expect(await f.knowledge.mutate({ ...system, actor: "agent" }, { schema_version: 1, action: "set_enabled", identity, expected_revision: 0, expected_state_revision: 0, enabled: true, reason: "Cannot bypass protected availability" })).toMatchObject({ status: "error", error: { code: "protected_resource" } });
-  expect(await f.inventory.files.put(access, identity, { media_type: "text/plain", bytes: new TextEncoder().encode("alter builtin") })).toMatchObject({ status: "error", error: { code: "protected_resource" } });
+  const mutation = { schema_version: 1, action: "set_enabled", identity, expected_revision: 0, expected_state_revision: 0, enabled: true, reason: "Cannot bypass protected availability" };
+  expect(await f.knowledge.mutate({ ...system, actor: "agent" }, mutation)).toMatchObject({ status: "error", error: { code: "scope_denied" } });
+  expect(await f.knowledge.mutate({ ...system, actor: "agent", allow_global_write: true }, mutation)).toMatchObject({ status: "error", error: { code: "protected_resource" } });
+  const alteration = { media_type: "text/plain", bytes: new TextEncoder().encode("alter builtin") };
+  expect(await f.inventory.files.put(access, identity, alteration)).toMatchObject({ status: "error", error: { code: "scope_denied" } });
+  expect(await f.inventory.files.put({ ...access, allow_global_write: true }, identity, alteration)).toMatchObject({ status: "error", error: { code: "protected_resource" } });
 });
 
 it("recovers the original ready publication after lost acknowledgement without rerunning the index", async () => {

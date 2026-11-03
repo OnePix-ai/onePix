@@ -154,7 +154,7 @@ describe("desktop toolchain", () => {
       "react-dom": "19.2.7",
     });
     expect(desktopPackage.scripts).toMatchObject({
-      build: "electron-vite build",
+      build: "electron-vite build && node ../../scripts/check-desktop-javascript.mjs",
       dev: "electron-vite dev -- --force-color-profile=srgb",
       package: "electron-builder --config ../../electron-builder.yml --publish never",
       preview: "electron-vite preview -- --force-color-profile=srgb",
@@ -215,6 +215,7 @@ describe("desktop toolchain", () => {
       "@onepix/tools",
       "electron-updater",
       "json-dup-key-validator",
+      "parse5",
       "pngjs",
       "undici",
       "ws",

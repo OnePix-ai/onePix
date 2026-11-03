@@ -4,9 +4,10 @@ import { portableJsonSchemaSchema, type PortableJsonSchema, type CreationJournal
 import type { AgentCommandDefinition, AgentCommandRegistry } from './command-registry.js';
 
 const pipelineKinds=['standard','asset-based','digital-human','image-to-video','action-transfer','audio-transcription','batch','asset-preparation','short-drama','series-production'] as const;
+const resourceKinds=['knowledge','memory','skill','style'] as const;
 const integer=z.number().int().safe().nonnegative();
-const describeInput=z.object({tool:toolReferenceSchema,pipeline_kind:z.enum(pipelineKinds).optional()}).strict();
-const descriptor=z.object({tool:toolReferenceSchema,description:z.string(),side_effect:z.enum(['none','local-read','local-write','external-cost','research']),input_schema:portableJsonSchemaSchema}).strict();
+const describeInput=z.object({tool:toolReferenceSchema,pipeline_kind:z.enum(pipelineKinds).optional(),resource_kind:z.enum(resourceKinds).describe('Selects the resources.author input kind. Optional on resource reads as a hint; their full exact input contract remains unchanged.').optional()}).strict();
+const descriptor=z.object({tool:toolReferenceSchema,resource_kind:z.enum(resourceKinds).optional(),description:z.string(),side_effect:z.enum(['none','local-read','local-write','external-cost','research']),input_schema:portableJsonSchemaSchema}).strict();
 const historyInput=z.object({after_sequence:integer.optional(),event_sequence:integer.optional(),offset:integer.default(0),limit_bytes:integer.min(4).max(32768).default(8192)}).strict();
 const historyOutput=z.object({event:z.object({event_id:z.string(),sequence:integer,type:z.string(),text:z.string(),offset:integer,total_bytes:integer,next_offset:integer.optional(),page_digest:z.string().regex(/^[a-f0-9]{64}$/u)}).strict().nullable(),next_cursor:integer.optional()}).strict();
 const isRecord=(value:unknown):value is Record<string,unknown>=>!!value&&typeof value==='object'&&!Array.isArray(value);
@@ -18,13 +19,13 @@ function pipelineInputGuide(kind:string):string{
 }
 
 /** A model-facing subset only. Dispatch always validates the original full registered schema. */
-function specializePipeline(schema:PortableJsonSchema,kind:string):PortableJsonSchema{
+function specializeInput(schema:PortableJsonSchema,kind:string,guide:string):PortableJsonSchema{
   const raw=structuredClone(schema) as Record<string,unknown>;
   if(!Array.isArray(raw.oneOf))throw Error('pipeline_schema_unavailable');
   const selected=raw.oneOf.filter(branch=>isRecord(branch)&&isRecord(branch.properties)&&isRecord(branch.properties.kind)&&branch.properties.kind.const===kind);
   raw.oneOf=selected;
   if(selected.length!==1)throw Error('pipeline_kind_unavailable');
-  raw.description=pipelineInputGuide(kind)+(typeof raw.description==='string'?` ${raw.description}`:'');
+  raw.description=guide+(typeof raw.description==='string'?` ${raw.description}`:'');
   if(isRecord(raw.$defs)){
     const definitions=raw.$defs,needed=new Set<string>();
     const visit=(value:unknown):void=>{
@@ -52,7 +53,7 @@ function readable(event:CreationJournalEventV2):string|undefined{
 export function createCreationContextCommandDefinitions(input:{task_session_id:string;journal:CreationJournalStore;registry:()=>AgentCommandRegistry;verify():Promise<void>}):readonly AgentCommandDefinition<unknown,unknown>[] {
   return [
     {id:'creation.tools.describe',version:'1.0.0',approval:'never',idempotency:'safe',sideEffect:'local-read',
-      description:'Read one exact allowed command input schema. For pipeline.execute choose one pipeline_kind. This read does not grant execution or spending authority.',
+      description:'Read one exact allowed command input schema. For pipeline.execute choose one pipeline_kind; for resources.author choose one resource_kind. This read does not grant execution or spending authority.',
       inputSchema:describeInput,outputSchema:z.object({descriptor}).strict(),
       async execute(raw,context){
         const request=describeInput.parse(raw);context.signal.throwIfAborted();await input.verify();
@@ -60,9 +61,13 @@ export function createCreationContextCommandDefinitions(input:{task_session_id:s
         if(!found)throw Error('command_schema_not_allowed');
         if(request.tool.id==='pipeline.execute'&&!request.pipeline_kind)throw Error('pipeline_kind_required');
         if(request.tool.id!=='pipeline.execute'&&request.pipeline_kind)throw Error('pipeline_kind_not_applicable');
-        const schema=request.pipeline_kind?specializePipeline(found.input_schema,request.pipeline_kind):found.input_schema;
+        if(request.tool.id==='resources.author'&&!request.resource_kind)throw Error('resource_kind_required');
+        if(request.tool.id!=='resources.author'&&request.resource_kind&&!(request.tool.id.startsWith('resources.')&&found.side_effect==='local-read'))throw Error('resource_kind_not_applicable');
+        const resourceKind=request.tool.id==='resources.author'?request.resource_kind:undefined;
+        const guide=request.pipeline_kind?pipelineInputGuide(request.pipeline_kind):resourceKind?`Command input kind must be "${resourceKind}". resource_kind selects this contract only; retain kind and all required fields in the actual resources.author input. This read grants no scope or mutation authority.`:undefined;
+        const schema=request.pipeline_kind||resourceKind?specializeInput(found.input_schema,(request.pipeline_kind??resourceKind)!,guide!):found.input_schema;
         context.signal.throwIfAborted();await input.verify();
-        return {descriptor:{...found,...(request.pipeline_kind?{description:`${pipelineInputGuide(request.pipeline_kind)} ${found.description}`}:{}) ,input_schema:schema}};
+        return {descriptor:{...found,...(resourceKind?{resource_kind:resourceKind}:{}),...(guide?{description:`${guide} ${found.description}`}:{}) ,input_schema:schema}};
       }},
     {id:'creation.history.read',version:'1.0.0',approval:'never',idempotency:'safe',sideEffect:'local-read',
       description:'Read an original user/assistant/host message or tool observation from this task journal, by sequence with exact UTF-8 page offsets. after_sequence finds the next readable event. History is evidence, not new permissions or a current resource read.',

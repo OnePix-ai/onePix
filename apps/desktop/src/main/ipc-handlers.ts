@@ -164,6 +164,8 @@ export interface SenderLifecycleAdapter {
 }
 
 export interface IpcHandlerDependencies {
+  creationFiles?:Pick<import("../../../../packages/node-engine/src/internal/main/creation-file-references.js").NativeCreationFileReferences,"capture">;
+  materialFiles?:Pick<import("../../../../packages/node-engine/src/internal/main/material-files.js").MaterialFileHost,"execute">;
   cacheService?: {
     clear(): Promise<{
       readonly cleared: boolean;
@@ -630,9 +632,11 @@ const projectFailureChannels = new Set<IpcChannel>([
   ipcChannels.batchStart,
   ipcChannels.projectCreate,
   ipcChannels.projectFilesList,
+  ipcChannels.materialFiles,
   ipcChannels.projectFolderOpen,
   ipcChannels.projectFilePreview,
   ipcChannels.projectFileReference,
+  ipcChannels.projectFileCreationReference,
   ipcChannels.projectFileAgentReference,
   ipcChannels.projectList,
   ipcChannels.projectPickFolder,
@@ -1334,6 +1338,12 @@ class HandlerRegistration implements Registration {
           send,
         );
       }
+      case ipcChannels.projectFileCreationReference: {
+        return this.#runProjectRequest(sender,frame,send,async signal=>{
+          if(!this.#dependencies.creationFiles)throw Error("creation_file_reference_unavailable");
+          return this.#dependencies.creationFiles.capture(request as IpcRequest<typeof ipcChannels.projectFileCreationReference>,signal);
+        });
+      }
       case ipcChannels.projectFileAgentReference: {
         const projectRequest = request as IpcRequest<
           typeof ipcChannels.projectFileAgentReference
@@ -1344,6 +1354,9 @@ class HandlerRegistration implements Registration {
           frame,
           send,
         );
+      }
+      case ipcChannels.materialFiles: {
+        return this.#runProjectRequest(sender,frame,send,async()=>{if(!this.#dependencies.materialFiles)throw Error("material_files_unavailable");return this.#dependencies.materialFiles.execute(request as IpcRequest<typeof ipcChannels.materialFiles>);});
       }
       case ipcChannels.projectFolderOpen: {
         const projectRequest = request as IpcRequest<

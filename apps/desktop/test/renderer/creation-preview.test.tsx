@@ -1,3 +1,4 @@
+import {openCreationDetails} from "../creation-detail-fixtures.js";
 import {LocaleProvider} from "../../src/renderer/src/localization/LocaleProvider.js";
 // @vitest-environment happy-dom
 import { afterEach, expect, it, vi } from "vitest";
@@ -68,24 +69,21 @@ it("keeps the editing surface open when an edit invalidates the displayed review
   const detail = {
     task_session_id: `task_session_${"a".repeat(26)}`,
     creation: { aggregate_revision: 1, current_mode: "interactive", current_stage: "script", pending_review: {stage: "script", document_revision: 1} },
-    creation_document: { revision: 1, shots: [], audio_tracks: [], artifacts: [{id:"script", revision:1, kind:"text", content:"Draft"}] },
+    creation_document: { work_kind:"video", revision: 1, shots: [], audio_tracks: [], artifacts: [{id:"script", revision:1, kind:"text", content:"Draft"}] },
   } as unknown as TaskSessionDetailViewV1;
   const props = { api: {} as TaskSessionApi, busy: false, apply: vi.fn(), onFeedback: vi.fn() };
-  const view = render(<ChineseWork {...props} detail={detail} />);
-  expect(view.container.querySelector(".creation-work")).toHaveProperty("open", true);
+  const view = render(<ChineseWork {...props} detail={detail} />); openCreationDetails();
+  expect(screen.getByRole("dialog")).toBeDefined();
   const {pending_review: _review, ...withoutReview} = detail.creation!;
   const edited = {...detail, creation: withoutReview};
   view.rerender(<ChineseWork {...props} detail={edited} />);
-  expect(view.container.querySelector(".creation-work")).toHaveProperty("open", true);
-  const disclosure = view.container.querySelector<HTMLDetailsElement>(".creation-work")!;
-  disclosure.open = false;
-  fireEvent(disclosure, new Event("toggle"));
+  expect(screen.getByRole("dialog")).toBeDefined();
+  fireEvent.click(screen.getByRole("button",{name:"关闭"}));
   view.rerender(<ChineseWork {...props} detail={{...edited, creation_document: {...edited.creation_document!, revision:2}}} />);
-  expect(disclosure.open).toBe(false);
-  disclosure.open = true;
-  fireEvent(disclosure, new Event("toggle"));
+  expect(screen.queryByRole("dialog")).toBeNull();
+  openCreationDetails();
   view.rerender(<ChineseWork {...props} detail={{...edited, task_session_id:`task_session_${"b".repeat(26)}`}} />);
-  expect(disclosure.open).toBe(false);
+  expect(screen.queryByRole("dialog")).toBeNull();
 });
 
 
@@ -93,7 +91,7 @@ it("offers a named drag handle and moves a shot before its target", async () => 
   const detail = {
     task_session_id: `task_session_${"a".repeat(26)}`,
     creation: { aggregate_revision: 1, current_mode: "interactive", current_stage: "script" },
-    creation_document: { revision: 1, shots: ["first", "second"].map(id => ({
+    creation_document: { work_kind:"video", revision: 1, shots: ["first", "second"].map(id => ({
       id, intent: id, caption: "", duration_frames: 30, candidates: [],
       locked: { visual: false, caption: false, duration: false },
     })), audio_tracks: [], artifacts: [] },
@@ -101,14 +99,14 @@ it("offers a named drag handle and moves a shot before its target", async () => 
   const creationEdit = vi.fn(async () => detail);
   const apply = vi.fn(async (action: () => Promise<unknown>) => action());
   const props = { api: { creationEdit } as unknown as TaskSessionApi, busy: false, apply, onFeedback: vi.fn() };
-  const view = render(<ChineseWork {...props} detail={detail} />);
+  const view = render(<ChineseWork {...props} detail={detail} />); openCreationDetails();
   const handle = screen.getByRole("button", { name: "拖动镜头 2 到目标镜头之前" });
   expect(handle.getAttribute("draggable")).toBe("true");
   fireEvent.dragStart(screen.getByLabelText("镜头 2 字幕"));
-  fireEvent.drop(view.container.querySelector(".creation-shots > li")!);
+  fireEvent.drop(document.querySelector(".creation-shots > li")!);
   expect(creationEdit).not.toHaveBeenCalled();
   fireEvent.dragStart(handle);
-  fireEvent.drop(view.container.querySelector(".creation-shots > li")!);
+  fireEvent.drop(document.querySelector(".creation-shots > li")!);
   await waitFor(() => expect(creationEdit).toHaveBeenCalledWith(expect.objectContaining({
     edit: expect.objectContaining({ type: "reorder_shots", shot_ids: ["second", "first"] }),
   })));
@@ -124,12 +122,12 @@ it("names immutable media by exact shot and audio associations rather than ambig
   const detail = {
     task_session_id: `task_session_${"a".repeat(26)}`,
     creation: { aggregate_revision: 1, current_mode: "interactive", current_stage: "final" },
-    creation_document: { revision: 4, shots: [{ id: "shot", intent: "First", caption: "", duration_frames: 30, locked: {}, candidates: [{id:"visual",revision:0}], selected_visual:{id:"visual",revision:0} }],
+    creation_document: { work_kind:"video", revision: 4, shots: [{ id: "shot", intent: "First", caption: "", duration_frames: 30, locked: {}, candidates: [{id:"visual",revision:0}], selected_visual:{id:"visual",revision:0} }],
       audio_tracks: [{id:"voice",role:"narration",locked:true,clips:[{artifact:{id:"voice",revision:0}}]}],
       artifacts: [media("visual","image"),media("voice","audio"),media("visual","image",1),media("result","video")],
     },
   } as unknown as TaskSessionDetailViewV1;
-  render(<ChineseWork api={{} as TaskSessionApi} detail={detail} busy={false} apply={vi.fn()} onFeedback={vi.fn()} />);
+  render(<ChineseWork api={{} as TaskSessionApi} detail={detail} busy={false} apply={vi.fn()} onFeedback={vi.fn()} />); openCreationDetails();
   expect(screen.getByText("镜头 1 图像候选（已选） · 版本 0")).toBeTruthy();
   expect(screen.getByText("旁白 · 版本 0")).toBeTruthy();
   expect(screen.getByText("图像素材 3 · 版本 1")).toBeTruthy();

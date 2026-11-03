@@ -69,7 +69,7 @@ impl Frame {
 }
 
 #[derive(Clone)]
-enum Mode { Namespace, Publication(String), ProjectIndex, InitialGlobal }
+enum Mode { Namespace, Publication(String), ProjectIndex, InitialGlobal, GlobalRegistration }
 
 struct Prepared {
     file: File,
@@ -153,6 +153,7 @@ impl Session {
                     Mode::Publication(task)
                 },
                 "project-index-v2" if task_id.is_none() && self.path==self.root => Mode::ProjectIndex,
+                "workspace-root-registrations-v2" if task_id.is_none() && self.path==self.root.join("workspace-root-registrations-v2") => Mode::GlobalRegistration,
                 _ if self.path.parent()==Some(self.root.as_path()) && task_id.is_none() && valid_namespace(&namespace) && self.path.file_name().and_then(|name|name.to_str())==Some(namespace.as_str()) => Mode::Namespace,
                 _ => return Err("record_authority_invalid"),
             };
@@ -220,7 +221,7 @@ impl Session {
                 let envelope: Value =
                     serde_json::from_slice(&bytes).map_err(|_| "record_bytes_invalid")?;
                 let object = envelope.as_object().ok_or("record_bytes_invalid")?;
-                if matches!(self.mode,Mode::Namespace|Mode::InitialGlobal) && (object.len() != 3
+                if matches!(self.mode,Mode::Namespace|Mode::InitialGlobal|Mode::GlobalRegistration) && (object.len() != 3
                     || object.get("schema_version") != Some(&json!(1))
                     || !object.contains_key("record")
                     || object
@@ -240,9 +241,10 @@ impl Session {
                         if object.get("state") != Some(&json!(state)) {return Err("record_bytes_invalid");}
                     },
                     Mode::ProjectIndex => if object.len()!=2 || object.get("version")!=Some(&json!("1.0")) || !object.get("projects").is_some_and(Value::is_array){return Err("record_bytes_invalid");},
-                    Mode::InitialGlobal=>{
+                    Mode::InitialGlobal|Mode::GlobalRegistration=>{
                         let record=object["record"].as_object().ok_or("record_bytes_invalid")?;
-                        if record.len()!=4 || record.get("schema_version")!=Some(&json!(2)) || record.get("id")!=Some(&json!("global")) || !record.get("root_path").and_then(Value::as_str).is_some_and(|path|Path::new(path).is_absolute()) || !record.get("root_identity").and_then(Value::as_str).is_some_and(|identity|identity.starts_with("nfi1:")){return Err("record_bytes_invalid")}
+                        if record.len()!=4+usize::from(record.contains_key("root_fingerprint")) || record.get("root_fingerprint").is_some_and(|value|!value.as_str().is_some_and(valid_digest)) || record.get("schema_version")!=Some(&json!(2)) || record.get("id")!=Some(&json!("global")) || !record.get("root_path").and_then(Value::as_str).is_some_and(|path|Path::new(path).is_absolute()) || !record.get("root_identity").and_then(Value::as_str).is_some_and(|identity|identity.starts_with("nfi1:")){return Err("record_bytes_invalid")}
+                        if matches!(self.mode,Mode::GlobalRegistration){self.validate_global_continuity(record)?;}
                     },
                     Mode::Namespace=>{},
                 }
@@ -407,6 +409,26 @@ impl Session {
             Frame::Acquire { .. } => Err("record_protocol_invalid"),
         }
     }
+    fn validate_global_continuity(&self,record:&serde_json::Map<String,Value>)->Result<(), &'static str>{
+        let directory=self.directory.as_ref().ok_or("record_protocol_invalid")?;
+        let name=c(&format!("r{}.json",&hex(b"global")[..58]))?;
+        let mut original=platform::open_regular_at(directory,&name).map_err(|_|"record_authority_invalid")?;
+        let identity=platform::identity(&original).map_err(storage)?;
+        let mut bytes=Vec::new();Read::by_ref(&mut original).take(MAX_BYTES as u64+1).read_to_end(&mut bytes).map_err(|_|"record_storage_failed")?;
+        if bytes.len()>MAX_BYTES{return Err("record_bytes_invalid")}
+        let saved:Value=serde_json::from_slice(&bytes).map_err(|_|"record_bytes_invalid")?;
+        let previous=saved["record"].as_object().ok_or("record_bytes_invalid")?;
+        if saved.as_object().is_none_or(|object|object.len()!=3) || saved["schema_version"]!=json!(1) ||
+            saved["digest"]!=json!(hex(&serde_json::to_vec(previous).map_err(|_|"record_bytes_invalid")?)){return Err("record_bytes_invalid")}
+        if previous.get("root_path")!=record.get("root_path") || previous.get("id")!=record.get("id"){return Err("record_authority_invalid")}
+        let path=record["root_path"].as_str().ok_or("record_bytes_invalid")?;
+        let root=platform::open_root(Path::new(path)).map_err(|_|"record_authority_invalid")?;
+        let current=platform::opaque(platform::identity(&root).map_err(storage)?);
+        let fingerprint=platform::directory_continuity(&root).map_err(|_|"record_authority_invalid")?;
+        if record.get("root_identity")!=Some(&json!(current)) || record.get("root_fingerprint")!=Some(&json!(fingerprint)) ||
+            previous.get("root_fingerprint").map_or(previous.get("root_identity")!=Some(&json!(current)),|value|value!=&json!(fingerprint)){return Err("record_authority_invalid")}
+        platform::revalidate_at(directory,&name,identity,false).map_err(storage)?;self.stable()
+    }
     fn validate_publication_observation(&self,object:&serde_json::Map<String,Value>,sequence:u64)->Result<(), &'static str>{
         if object.len()!=16{return Err("record_bytes_invalid")}
         let proof=object.get("observation").and_then(Value::as_object).ok_or("record_bytes_invalid")?;
@@ -431,7 +453,7 @@ impl Session {
         match self.mode {
             Mode::Namespace=>valid_record_name(name),
             Mode::ProjectIndex=>name=="projects.json",
-            Mode::InitialGlobal=>name==format!("r{}.json",&hex(b"global")[..58]),
+            Mode::InitialGlobal|Mode::GlobalRegistration=>name==format!("r{}.json",&hex(b"global")[..58]),
             Mode::Publication(_)=>matches!(name,"project-output-intent.prepared.json"|"project-output-intent.committed.json"|"project-output-intent.retained.json"|"project-output-intent.reconciled.json")||publication_observation_sequence(name).is_some(),
         }
     }
@@ -514,6 +536,8 @@ fn valid_namespace(value: &str) -> bool {
             | "workspace-operations-v1"
             | "workspace-imports-v1"
             | "creation-source-adoptions-v1"
+            | "creation-file-captures-v1" | "creation-file-claims-v1" | "creation-file-artifacts-v1"
+            | "manual-materials-v1"
             | "series-runs-v1"
             | "asset-references-v1"
             | "asset-adoptions-v1"

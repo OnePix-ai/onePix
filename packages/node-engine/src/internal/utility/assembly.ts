@@ -1,3 +1,11 @@
+import {resolveCreationFileArtifact,createCreationFileReadCommand,resolveCreationPlanningFileContexts,verifyCreationFileSelection} from "./task-session/creation-file-references.js";
+import {creationFileContextSchema} from "@onepix/agent-contracts";
+import {resolveCreationAdoptedImage} from "./assets/adopted-image-sources.js";
+import {NativeMaterialLifecycle} from "./assets/material-lifecycle.js";
+import {NativeMaterialFileCleanup} from "./assets/material-file-cleanup.js";
+import {NativeWorkspaceClient} from "../native-fs-guard/workspace-client.js";
+import {NativeManualMaterialService} from "./assets/manual-materials.js";
+import {FileMaterialManagementStore} from "@onepix/persistence";
 import {createRetainedImageConfigurationReader} from "./composition/retained-image-configuration.js";
 import type {CreationContextMetrics,AgentPlanningContextMetrics} from "@onepix/agent-runtime";
 import {type CreationRuntimeFailureDiagnostic} from "./task-session/creation-runtime-diagnostic.js";
@@ -329,7 +337,7 @@ export interface NodeCreationHostOptions {
   adapters(context:{layout:ReturnType<typeof createOnePixUserDataLayoutFromRoot>;clock:{now():Date};artifactStore:FsArtifactStore;taskResourceStore:TaskResourceStore;bundleLoader:CompositeTemplateBundleLoader;providerRemovals:ProviderRemovalReservationBarrier}):Promise<{
     render:Pick<UtilityRenderBridgeClient,"render">;
     credentials:Pick<ProviderCredentialBridgeClient,"resolve"> & {assertSnapshot?(snapshot:import("@onepix/model-ports").ProviderConfigSnapshot):void};
-    workspace:Pick<WorkspaceBridgeClient,"describe"|"skillGrant"|"execute"|"lookup"|"sourceRefresh"|"sourceAdmission"> & Partial<Pick<WorkspaceBridgeClient,"assetAdmission"|"assetDirectoryAdmission">>;
+    workspace:Pick<WorkspaceBridgeClient,"describe"|"skillGrant"|"execute"|"lookup"|"sourceRefresh"|"sourceAdmission"> & Partial<Pick<WorkspaceBridgeClient,"assetAdmission"|"assetDirectoryAdmission"|"fileReference">>;
     browser:Pick<BrowserResearchBridgeClient,"open"|"read"|"find"|"follow"|"close"|"creator">;
     search:Pick<ExternalSearchBridgeClient,"search"|"searchAdmitted"|"available">;
   }>;
@@ -429,7 +437,7 @@ const assetPackages = new NativeAssetPackageReader({ source: assetSource, locate
   if (!registration || registration.root_path !== layout.workspaceRoot) throw Error("asset_root_unbound");
   return { path: registration.root_path, identity: registration.root_identity, revision: 0, binding: (await assetPublications.loadLocation(publication.version)).binding };
 } });
-const assetRetention = new AssetRetentionOwner({ references: assetReferences, publications: assetPublications, closure: assetPackages });
+const assetRetention = new AssetRetentionOwner({canRetireHistoryTask:async task=>{const sessions=new FileTaskSessionStore(agentRoot);let cursor:import("@onepix/domain").TaskSessionId|undefined;do{const page=await sessions.list({limit:100,...(cursor?{cursor}:{})});if(page.items.some(row=>row.run_task_ids.includes(task)))return false;cursor=page.next_cursor;}while(cursor);return true;}, references: assetReferences, publications: assetPublications, closure: assetPackages });
 const historyService = createDesktopHistoryService(
   historyRepository,
   new HistoryExportService(tasksRoot, historyRepository),
@@ -457,7 +465,7 @@ const nativeFsGuardClient = new NativeFsGuardClient({
 const projectOutputPublisher:ProjectOutputPublisher = new ProjectOutputPublisher({
   globalRootIdentity:async()=>{const registration=await readNativeWorkspaceRegistration(agentRoot);if(!registration||registration.root_path!==layout.workspaceRoot)throw Error("workspace_registration_unavailable");return registration.root_identity;},
   globalWorkspaceRoot: layout.workspaceRoot,
-  outputOwner: new WorkspacePublicationOwnerResolver({ root: agentRoot, tasksRoot,series:{resolve:(admission,workspace)=>seriesHost.publicationOwner(admission,workspace)},assets:new AssetPublicationWorkspaceOwner({store:assetPublications,workspaces:taskWorkspaceStore,verify:intent=>intent.operation_id.startsWith("asset_command_")?assetCommandFlows.verifyIntent(intent):preparedAssetPublications.verifyIntent(intent)}) }),
+  outputOwner: new WorkspacePublicationOwnerResolver({ root: agentRoot, tasksRoot,series:{resolve:(admission,workspace)=>seriesHost.publicationOwner(admission,workspace)},assets:new AssetPublicationWorkspaceOwner({store:assetPublications,workspaces:taskWorkspaceStore,verify:intent=>intent.operation_id.startsWith("material_publication_") ? manualMaterials.verifyIntent(intent) : intent.operation_id.startsWith("asset_command_")?assetCommandFlows.verifyIntent(intent):preparedAssetPublications.verifyIntent(intent)}) }),
   artifacts: artifactStore,
   intents: projectOutputIntentStore,
   nativeClient: nativeFsGuardClient,
@@ -520,7 +528,10 @@ const workflowCatalog = await loadUtilityWorkflowCatalog({
   onePixRoot: layout.root,
   resourcesRoot,
 });
-const executionOwnership = new NativeExecutionOwnership(options.installation);
+const executionOwnership = new NativeExecutionOwnership({ ...options.installation,
+  onActivity: active => utilityPort.postMessage({ schema_version: 1, request_id: "execution_activity",
+    timestamp: new Date().toISOString(), type: "execution.activity", active }),
+});
 const bindingCommitLease = new NativeProviderBindingCommitLease({
   tasksRoot,
   ownership: executionOwnership,
@@ -895,6 +906,9 @@ const actionTransferTaskServices = createUtilityActionTransferTaskServiceFactory
 });
 const inspectAssetImage=createNativeAssetImageInspector({artifacts:artifactStore,runtime:resolveFfmpegRuntime,utilityRoot:mediaRoot});
 const assetCommandFlows=new NativeAssetCommandFlows({root:agentRoot,artifacts:artifactStore,resources:taskResourceStore,packages:assetPackages,workspaces:taskWorkspaceStore,clock,publisher:projectOutputPublisher,intents:projectOutputIntentStore,admit:(request,signal)=>{if(!creatorWorkspace.assetAdmission)throw Error("asset_admission_unavailable");return creatorWorkspace.assetAdmission(request,signal);},inspect:createNativeAssetMediaInspector({artifacts:artifactStore,runtime:resolveFfmpegRuntime,utilityRoot:mediaRoot})});
+const manualMaterials=new NativeManualMaterialService({recoverPending:(scope,signal,check)=>manualMaterialLifecycle.recoverPending(scope,signal,check),deletion:(...args)=>manualMaterialLifecycle.execute(...args),root:agentRoot,store:new FileMaterialManagementStore(agentRoot),artifacts:artifactStore,packages:assetPackages,workspaces:taskWorkspaceStore,clock,publisher:projectOutputPublisher,intents:projectOutputIntentStore,inspect:createNativeAssetMediaInspector({artifacts:artifactStore,runtime:resolveFfmpegRuntime,utilityRoot:mediaRoot}),rootBinding:async scope=>{if(scope.kind==="project"){const project=await projectRepository.get(scope.project_id);if(!project?.root_identity)throw Error("material_root_unbound");return{scope,root_id:`root_${scope.project_id}`,identity:project.root_identity,revision:project.revision};}const registration=await readNativeWorkspaceRegistration(agentRoot);if(!registration||registration.root_path!==layout.workspaceRoot)throw Error("material_root_unbound");return{scope,root_id:"root_global",identity:registration.root_identity,revision:0};}});
+const manualMaterialCleanup=new NativeMaterialFileCleanup({tasksRoot,artifacts:artifactStore,store:manualMaterials.options.store,source:assetSource,binding:async version=>(await assetPublications.loadLocation(version)).binding,native:new NativeWorkspaceClient({leaseRoot:projectLeaseRoot,resolver:new NativeFsGuardResolver({executionMode,platform:process.platform,resourcesRoot:nativeFsGuardResourcesRoot,target:nativeFsGuardTarget(process.platform,process.arch)})}),locate:async scope=>{const binding=await manualMaterials.options.rootBinding(scope);if(scope.kind==="project"){const project=await projectRepository.get(scope.project_id);if(!project)throw Error("material_root_unbound");return{path:project.root_path,identity:binding.identity,revision:binding.revision};}return{path:layout.workspaceRoot,identity:binding.identity,revision:0};}});
+const manualMaterialLifecycle=new NativeMaterialLifecycle({root:agentRoot,store:manualMaterials.options.store,packages:assetPackages,workspaces:taskWorkspaceStore,rootBinding:scope=>manualMaterials.options.rootBinding(scope),cleanup:manualMaterialCleanup});
 const productionCanvas=new ProductionCanvasNormalizer({resolveRuntime:resolveFfmpegRuntime,utilityRoot:mediaRoot});
 const preparedAssetPublications:NativePreparedAssetPublication=new NativePreparedAssetPublication({entry:()=>creationEntry,artifacts:artifactStore,resources:taskResourceStore,manifest:artifactManifest,publications:assetPublications,catalog:new FileAssetCatalogStore(agentRoot),workspaces:taskWorkspaceStore,clock,publisher:projectOutputPublisher,intents:projectOutputIntentStore,packages:assetPackages,binding:async(admission,signal)=>{signal.throwIfAborted();if(admission.scope==="project"){const project=await projectRepository.get(admission.project_id!);if(!project?.root_identity)throw Error("asset_root_unbound");return{scope:{kind:"project",project_id:admission.project_id!},root_id:`root_${admission.project_id}`,identity:project.root_identity,revision:project.revision};}const registration=await readNativeWorkspaceRegistration(agentRoot);if(!registration||registration.root_path!==layout.workspaceRoot)throw Error("asset_root_unbound");return{scope:{kind:"global"},root_id:"root_global",identity:registration.root_identity,revision:0};}});
 const productionAssessments=new NativeProductionAssessments({entry:()=>creationEntry});
@@ -995,6 +1009,8 @@ const producerCheckpointStore = new DesktopProducerCheckpointStore({
   checkpoints: checkpointStore,
   captures: producerCheckpointCaptures,
   authority: new DesktopCreationCompositionAuthority({
+    assetSource:(sessionId,ref,signal)=>resolveCreationAdoptedImage({root:agentRoot,resources:taskResourceStore,artifacts:artifactStore},sessionId,ref,signal),
+    fileSource:(sessionId,ref,signal)=>resolveCreationFileArtifact({root:agentRoot,tasksRoot,sessions:new FileCreationSessionStore(agentRoot),artifacts:artifactStore},sessionId,ref,signal),
     workspaceSource: (sessionId,ref) => resolveCreationWorkspaceArtifact({root:agentRoot,tasksRoot,sessions:new FileCreationSessionStore(agentRoot),artifacts:artifactStore},sessionId,ref),
     researchSource: (sessionId,ref) => resolveCreationResearchArtifact({root:agentRoot,sessions:new FileCreationSessionStore(agentRoot),artifacts:artifactStore},sessionId,ref),
     admissions: new FileCreationAdmissionStore(agentRoot), journal: new FileCreationJournalStore(agentRoot), sessions: new FileCreationSessionStore(agentRoot),
@@ -1133,7 +1149,9 @@ const coordinator=new OwnedTaskCoordinator({ownership:executionOwnership,coordin
 const taskSessions = new FileTaskSessionStore(agentRoot);
 const workspaceAssetAnalysis=new NativeWorkspaceAssetAnalysisSources({root:agentRoot,entry:()=>creationEntry,resources:taskResourceStore,artifacts:artifactStore});
 const seriesAssessments=new NativeSeriesAssessments({entry:()=>creationEntry,current:(id,signal)=>seriesHost.currentAssessment(id,signal)});
-const creationEntry = new DesktopCreationEntry({cancelledResearchLookup:(request,signal)=>browserResearch.creator(request,"lookup",signal),seriesAssessments,ownership:executionOwnership,series:{resumeRoot:(...args)=>seriesHost.resumeRoot(...args),prepare:(...args)=>seriesHost.children.prepare(...args),verify:(...args)=>seriesHost.children.verify(...args)},assessments:productionAssessments,production:{singleAcceptance:(root,signal)=>productionAssessments.assertSingleAccepted(root,signal),verifySeries:(...args)=>seriesHost.verify(...args),verifyDrama:(admission,output,signal)=>dramaDelivery.verify(admission,output,signal),verifyAsset:(admission,output,signal)=>assetDelivery.verify(admission,output,signal)},analysis:{source:async(id,artifact,signal)=>await productionWorkView.analysisSource(id,artifact,signal)??workspaceAssetAnalysis.source(id,artifact,signal),verifySource:async(admission,source,signal,mode)=>await workspaceAssetAnalysis.source(admission.task_session_id,source.artifact,signal)?workspaceAssetAnalysis.verify(admission,source,signal,mode):productionWorkView.verifyAnalysisSource(admission,source,signal,mode),verify:(admission,output)=>verifyCreationAnalysis({entry:()=>creationEntry,resources:taskResourceStore},admission,output)},
+const creationEntry = new DesktopCreationEntry({
+  ...(executionMode==="development"?{recordFailure:createBoundedDevelopmentDiagnosticWriter<CreationRuntimeFailureDiagnostic>(join(layout.cacheRoot,"creation-runtime-failures.jsonl"))}:{}),
+  fileReferences:{materialize:async(session_id,reference,signal)=>{if(!creatorWorkspace.fileReference)throw Error("file_reference_native_owner_unavailable");return creationFileContextSchema.parse(await creatorWorkspace.fileReference({session_id,reference},signal));}},cancelledResearchLookup:(request,signal)=>browserResearch.creator(request,"lookup",signal),seriesAssessments,ownership:executionOwnership,series:{resumeRoot:(...args)=>seriesHost.resumeRoot(...args),prepare:(...args)=>seriesHost.children.prepare(...args),verify:(...args)=>seriesHost.children.verify(...args)},assessments:productionAssessments,production:{singleAcceptance:(root,signal)=>productionAssessments.assertSingleAccepted(root,signal),verifySeries:(...args)=>seriesHost.verify(...args),verifyDrama:(admission,output,signal)=>dramaDelivery.verify(admission,output,signal),verifyAsset:(admission,output,signal)=>assetDelivery.verify(admission,output,signal)},analysis:{source:async(id,artifact,signal)=>await productionWorkView.analysisSource(id,artifact,signal)??workspaceAssetAnalysis.source(id,artifact,signal),verifySource:async(admission,source,signal,mode)=>await workspaceAssetAnalysis.source(admission.task_session_id,source.artifact,signal)?workspaceAssetAnalysis.verify(admission,source,signal,mode):productionWorkView.verifyAnalysisSource(admission,source,signal,mode),verify:(admission,output)=>verifyCreationAnalysis({entry:()=>creationEntry,resources:taskResourceStore},admission,output)},
   analysisSnapshot:async()=>{const lease=providerHost.retainCurrent();try{return lease.snapshot;}finally{lease.release();}},root:agentRoot,sourceTasksRoot:tasksRoot,clock,metadata:taskSessions,workspaces:taskWorkspaceStore,tasks:taskStore,artifacts:artifactStore,events:eventJournal,inputs:{async verify(ref){await taskResourceResolver.resolve(ref,new AbortController().signal);}},savedSnapshots:providerSnapshotStore,resources:{managedDirectory:(task,signal,request)=>creationResourceAccess.managedDirectory(task,signal,request),directory:(scope,signal)=>creationResourceAccess.directory(scope,signal),validateBindings:(...args)=>creationResourceAccess.validateBindings(...args),get signal(){return creatorResourcePublication.signal;},observe(taskSession,signal,style,document){return creationResourceAccess.observe(taskSession,signal,style,document);},resolve(taskSession,boundary){return creationResourceAccess.resolve(taskSession,boundary);},recheck(taskSession,boundary){return creationResourceAccess.recheck(taskSession,boundary);}},kernel:coordinator,snapshots:execution});
 creationEntry.dependencies.providerRecovery = providerRecovery;
 if(fixtureCapabilities)appendFileSync(join(layout.cacheRoot,"product-entry-runtime-bindings.jsonl"),JSON.stringify({
@@ -1348,7 +1366,7 @@ const agentRuntime = createAgentRuntimeFactory({
   resourceUsage: agentTaskResourceUsageRecorder,
 });
 const settingsResourcePublication = new AbortController();
-const planningGuidance=new DesktopPlanningGuidance({analysisScope:id=>originalCreationAnalysisScope(creationEntry,id),attachments:new FilePlanningAttachmentStore(agentRoot),documents:agentDocuments,sessions:agentSessions,sources:()=>creationResourceAccess.sources(),tasks:taskSessions,projectExists:async id=>Boolean(await projectRepository.get(id)),signal:creatorResourcePublication.signal});
+const planningGuidance=new DesktopPlanningGuidance({fileReferences:{resolve:(sessionId,references,signal)=>resolveCreationPlanningFileContexts(creationEntry,sessionId,references,signal),verify:(sessionId,references,signal)=>verifyCreationFileSelection(creationEntry,sessionId,references,signal)},analysisScope:id=>originalCreationAnalysisScope(creationEntry,id),attachments:new FilePlanningAttachmentStore(agentRoot),documents:agentDocuments,sessions:agentSessions,sources:()=>creationResourceAccess.sources(),tasks:taskSessions,projectExists:async id=>Boolean(await projectRepository.get(id)),signal:creatorResourcePublication.signal});
 const agentPlanningResearch = new DesktopPlanningResearchPort({
   ...(executionMode === "development" ? { recordFailure: createBoundedPlanningResearchDiagnosticWriter(join(layout.cacheRoot, "planning-research-failures.jsonl")) } : {}),
   browser: browserResearch,
@@ -1518,17 +1536,19 @@ creationEntry.controller.dependencies.runners = new DesktopCreationRunnerFactory
       ids: { ...standardIds, nextTaskId: () => `task_${randomBytes(13).toString("hex")}` },
       publicationSignal: creatorResourcePublication.signal,
     }));
-    return [...createCreatorManagedDiscoveryCommands({binding,discover:async(id,request,signal,stage)=>{const task=await taskSessions.get(id);if(!task)throw Error("creation_session_missing");return creationResourceAccess.managedDirectory(task,signal,{query:request.query,limit:request.limit,stage,...(request.kind?{kinds:[request.kind]}:{}),...(request.cursor?{cursor:request.cursor}:{})});}}),...createCreatorProductionCommands({binding,assessments:productionAssessments,impact:seriesImpact,wording:wordingRevisions}),...(creatorWorkspace.assetAdmission?createCreatorAssetCommands({root:agentRoot,flows:assetCommandFlows,binding,bridge:{assetAdmission:creatorWorkspace.assetAdmission.bind(creatorWorkspace)},packages:assetPackages,resources:taskResourceStore,artifacts:artifactStore,inspectImage:inspectAssetImage}):[]),...createCreatorQualityCommands({entry:creationEntry,taskSessionId:state.session.task_session_id,binding,quality:creationCompositionHost.quality,scope:creationCompositionHost.repairScope.resolve.bind(creationCompositionHost.repairScope)}),...createCreatorSourceCommands({entry:creationEntry,taskSessionId:state.session.task_session_id,binding,resources:taskResourceStore,artifacts:artifactStore,sourceRefresh:(request,signal)=>creatorWorkspace.sourceRefresh(request,signal),sourceAdmission:(request,signal)=>creatorWorkspace.sourceAdmission(request,signal)}),...resourceCommands, ...workspaceCommands,...(options.availableResearch===false?[]:createCreatorResearchCommands(binding,browserResearch)),createCreationComposeCommand(),createCreationAnalysisCommand(),createPipelineCommandDefinition({async start(){throw new Error("creation_operation_required");}})];
+    return [createCreationFileReadCommand({entry:creationEntry,binding}),...createCreatorManagedDiscoveryCommands({binding,discover:async(id,request,signal,stage)=>{const task=await taskSessions.get(id);if(!task)throw Error("creation_session_missing");return creationResourceAccess.managedDirectory(task,signal,{query:request.query,limit:request.limit,stage,...(request.kind?{kinds:[request.kind]}:{}),...(request.cursor?{cursor:request.cursor}:{})});}}),...createCreatorProductionCommands({binding,assessments:productionAssessments,impact:seriesImpact,wording:wordingRevisions}),...(creatorWorkspace.assetAdmission?createCreatorAssetCommands({root:agentRoot,flows:assetCommandFlows,binding,bridge:{assetAdmission:creatorWorkspace.assetAdmission.bind(creatorWorkspace)},packages:assetPackages,resources:taskResourceStore,artifacts:artifactStore,inspectImage:inspectAssetImage}):[]),...createCreatorQualityCommands({entry:creationEntry,taskSessionId:state.session.task_session_id,binding,quality:creationCompositionHost.quality,scope:creationCompositionHost.repairScope.resolve.bind(creationCompositionHost.repairScope)}),...createCreatorSourceCommands({entry:creationEntry,taskSessionId:state.session.task_session_id,binding,resources:taskResourceStore,artifacts:artifactStore,sourceRefresh:(request,signal)=>creatorWorkspace.sourceRefresh(request,signal),sourceAdmission:(request,signal)=>creatorWorkspace.sourceAdmission(request,signal)}),...resourceCommands, ...workspaceCommands,...(options.availableResearch===false?[]:createCreatorResearchCommands(binding,browserResearch)),createCreationComposeCommand(),createCreationAnalysisCommand(),createPipelineCommandDefinition({async start(){throw new Error("creation_operation_required");}})];
   },
   verifyArtifact: createCreationArtifactVerifier({entry:creationEntry,workspaces:taskWorkspaceStore,artifacts:artifactStore,manifest:artifactManifest,
     workspace:(id,ref)=>resolveCreationWorkspaceArtifact({root:agentRoot,tasksRoot,sessions:creationEntry.sessions.store,artifacts:artifactStore},id,ref),
     research:(id,ref)=>resolveCreationResearchArtifact({root:agentRoot,sessions:creationEntry.sessions.store,artifacts:artifactStore},id,ref),
+    retainedAsset:async(id,ref,revision,signal)=>!!await resolveCreationAdoptedImage({root:agentRoot,resources:taskResourceStore,artifacts:artifactStore},id,ref,signal,revision),
     retainedStoryboard:(id,ref,signal)=>creationCompositionHost.fullPipeline.verifyRetainedStoryboardArtifact(id,ref,signal),
   }),
 });
 const verifyCreationPreviewArtifact=createCreationArtifactVerifier({entry:creationEntry,workspaces:taskWorkspaceStore,artifacts:artifactStore,manifest:artifactManifest,
   workspace:(id,ref)=>resolveCreationWorkspaceArtifact({root:agentRoot,tasksRoot,sessions:creationEntry.sessions.store,artifacts:artifactStore},id,ref),
   research:(id,ref)=>resolveCreationResearchArtifact({root:agentRoot,sessions:creationEntry.sessions.store,artifacts:artifactStore},id,ref),
+  retainedAsset:async(id,ref,revision,signal)=>!!await resolveCreationAdoptedImage({root:agentRoot,resources:taskResourceStore,artifacts:artifactStore},id,ref,signal,revision),
   retainedStoryboard:(id,ref,signal)=>creationCompositionHost.fullPipeline.verifyRetainedStoryboardArtifact(id,ref,signal),
 });
 const taskSessionService = new CreationTaskSessionService({
@@ -1549,7 +1569,7 @@ const taskSessionService = new CreationTaskSessionService({
   },
 });
 taskSessionServiceRef = taskSessionService;
-const taskResources = new DesktopTaskResourceService({readAsset:(version,signal,check)=>readAssetSettingsDetail({publications:assetPublications,packages:assetPackages,catalog:new FileAssetCatalogStore(agentRoot),references:assetReferences},version,signal,check),previewCases:systemStylePreparation.previewCases,
+const taskResources = new DesktopTaskResourceService({materials:manualMaterials.execute,readAsset:(version,signal,check)=>readAssetSettingsDetail({publications:assetPublications,packages:assetPackages,catalog:new FileAssetCatalogStore(agentRoot),references:assetReferences},version,signal,check),previewCases:systemStylePreparation.previewCases,
  prepareSystem:(trigger,signal,check)=>trigger.action.ref.kind==="style"?systemStylePreparation.prepareSettings(trigger,signal,check):systemKnowledgePreparation.prepareSettings(trigger,signal,check),
 
  previewResources:taskResourceStore,
@@ -1579,9 +1599,10 @@ return {
   publishOutput:async(taskId:import("@onepix/domain").TaskId,signal:AbortSignal,verify:()=>Promise<void>)=>executionOwnership.withTask(taskId,signal,async()=>{await verify();await executionOwnership.verifyTask(taskId);await projectOutputPublisher.complete(taskId);}),
   taskSessions, creationEntry, taskSessionService, taskResources, creationCompositionHost, creationResourceAccess,
   agentRuntime, agentSkills, registeredExecutionCommands, providerHost, providerSnapshotStore,
-  runtimeOptions:{settleOwnedWork:async()=>{await executionOwnership.settle();await coordinator.settle();},creation:creationEntry,agentBatches:agentBatchExecution,agentService,batchService,coordinator,
+  runtimeOptions:{beginShutdown:()=>taskSessionService.stopAutomaticRecovery(),settleOwnedWork:async()=>{await executionOwnership.settle();await coordinator.settle();},creation:creationEntry,agentBatches:agentBatchExecution,agentService,batchService,coordinator,
     historyService,mediaRecovery,previewService,providerHost:runtimeProviderHost,providerRemovals,providerReferences,taskResources},
   async close(originalDrain?:Promise<PromiseSettledResult<void>[]>) {
+    taskSessionService.stopAutomaticRecovery();
     const originalResults=await originalDrain;
     await coordinator.close();
     const executionResult=await Promise.allSettled([executionOwnership.settle()]);
@@ -1626,9 +1647,10 @@ async function createAgentToolMetadata(
 }
 
 
-function fixtureProviderControl(
+export function fixtureProviderControl(
   host: ProviderUtilityControl & { dispose?(): void },
 ): ProviderUtilityControl & { dispose?(): void } {
+  const probe = host.probeModelCapabilities;
   const control: ProviderUtilityControl & { dispose?(): void } = {
     activatePrepared: (preparedId) => host.activatePrepared(preparedId),
     applyStartupSnapshot: (snapshot) => host.applyStartupSnapshot(snapshot),
@@ -1641,6 +1663,7 @@ function fixtureProviderControl(
       Object.freeze([fixtureImageToVideoCapability]),
     listWorkflowCatalog: () => host.listWorkflowCatalog(),
     listVoices: (profileId, modelId) => host.listVoices(profileId, modelId),
+    ...(probe === undefined ? {} : { probeModelCapabilities: probe.bind(host) }),
     prepareSnapshot: (snapshot) => host.prepareSnapshot(snapshot),
     refreshModels: (profileId, signal) => host.refreshModels(profileId, signal),
     refreshVoices: (profileId, modelId, signal) =>

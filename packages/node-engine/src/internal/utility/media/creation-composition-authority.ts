@@ -1,3 +1,4 @@
+import type {AdoptedImageSource} from "../assets/adopted-image-sources.js";
 import {resolveActivatedCreationIntent} from "../../creation-intent-authority.js";
 import {shortDramaSourceInventoryItemSchema} from "@onepix/pipelines/composition-sources";
 import { requireVideoCreationDocument } from "@onepix/domain";
@@ -8,7 +9,7 @@ import { createHash } from "node:crypto";
 import { extname } from "node:path";
 import { creationArtifactSourceSelectionSchema, type CreationArtifactSourceSelection, canonicalCreationValue, compositionAdmissionSchema, compositionRequestSchema, selectedCompositionArtifacts, type CreationSourceAdoption, type ProducerCheckpointCaptureStore, type ArtifactStore, type CheckpointStore, type CompositionRequest, type CreationCompositionAdmission, type CreationCompositionAuthority, type CreationSessionStore, type ResourceOwnerRepository, type ResourceCatalogPort, type TaskStore } from "@onepix/application";
 import { creationAdmissionSchema, type CreationAdmissionStore, type CreationAdmissionV2, type CreationResearchImportV1 } from "@onepix/agent-contracts";
-import { sameResourceScope, type ArtifactRecord, type ArtifactRef, type PipelineCheckpointV1, type ResourceScope } from "@onepix/domain";
+import { sameResourceScope, type ArtifactRecord, type ArtifactRef, type PipelineCheckpointV1, type ResourceScope, type TaskRunV1, type VideoCreationDocumentV2 } from "@onepix/domain";
 import { compositionLimits } from "@onepix/media";
 import type { FileCreationInitializationStore, TaskWorkspaceStore } from "@onepix/persistence";
 import { assetBasedArtifactInventoryItemSchema, standardArtifactInventoryItemSchema } from "@onepix/pipelines/composition-sources";
@@ -29,6 +30,9 @@ export function assertInventoryArtifactIdentity(entries: readonly { artifact: Ar
   }
 }
 export interface DesktopCreationCompositionAuthorityOptions {
+  readonly retainedAudioSource?:(input:CompletedRetainedAudioRequest,signal:AbortSignal)=>Promise<ArtifactRecord>;
+  readonly fileSource?:(sessionId:string,ref:ArtifactRef,signal:AbortSignal)=>Promise<import("@onepix/application").CreationFileMaterialization|undefined>;
+  readonly assetSource?:(sessionId:string,ref:ArtifactRef,signal:AbortSignal)=>Promise<AdoptedImageSource|undefined>;
   readonly workspaceSource?: (sessionId: string, ref: ArtifactRef) => Promise<CreationSourceAdoption | undefined>;
   readonly researchSource?: (sessionId: string, ref: ArtifactRef) => Promise<CreationResearchImportV1 | undefined>;
   readonly admissions: CreationAdmissionStore;
@@ -42,6 +46,11 @@ export interface DesktopCreationCompositionAuthorityOptions {
   readonly artifacts: ArtifactStore;
   readonly styles?: Pick<ResourceOwnerRepository<unknown>, "readRevision" | "get">;
   readonly catalog?: Pick<ResourceCatalogPort, "getDefault">;
+}
+export interface CompletedRetainedAudioRequest {
+ readonly parent:CreationAdmissionV2;readonly producer:CreationAdmissionV2;readonly run:TaskRunV1;
+ readonly checkpoint:PipelineCheckpointV1;readonly artifact:Exclude<CreationAdmissionV2["document"]["artifacts"][number],{kind:"text"}>;
+ readonly document:VideoCreationDocumentV2;
 }
 /** Resolves original owners, not user-supplied artifact ID/digest assertions. */
 export class DesktopCreationCompositionAuthority implements CreationCompositionAuthority {
@@ -153,6 +162,17 @@ export class DesktopCreationCompositionAuthority implements CreationCompositionA
     if(!parent.document.artifacts.some(item=>item.kind!=="text"&&same(item.content,ref)&&item.digest===ref.digest))return fail("composition_source_not_adopted");
     return receipt.record;
   }
+  private async fileSource(parent:CreationAdmissionV2,ref:ArtifactRef,proof:NonNullable<CreationCompositionAdmission["sources"][number]["file_reference"]>,signal:AbortSignal){
+    const receipt=await this.options.fileSource?.(parent.task_session_id,ref,signal);
+    if(!receipt?.artifact||!receipt.record||receipt.id!==proof.id||compositionDigest(receipt)!==proof.receipt_digest||receipt.task_session_id!==parent.task_session_id||receipt.work_id!==parent.document.id||!same(receipt.reference.scope,scopeOf(parent))||!same(receipt.artifact,ref))return fail("composition_file_source_mismatch");
+    if(!parent.document.artifacts.some(item=>item.kind!=="text"&&same(item.content,ref)&&item.digest===ref.digest))return fail("composition_source_not_adopted");return receipt.record;
+  }
+  private async assetSource(parent:CreationAdmissionV2,ref:ArtifactRef,proof:NonNullable<CreationCompositionAdmission["sources"][number]["asset_adoption"]>,signal:AbortSignal){
+    const source=await this.options.assetSource?.(parent.task_session_id,ref,signal);
+    if(!source||source.adoption_id!==proof.id||source.entry_id!==proof.entry_id||source.receipt_digest!==proof.receipt_digest||source.work_id!==parent.document.id||!same(source.scope,scopeOf(parent))||!same(source.artifact,ref))return fail("composition_asset_source_mismatch");
+    if(!parent.document.artifacts.some(item=>item.kind!=="text"&&same(item.content,ref)&&item.digest===ref.digest))return fail("composition_source_not_adopted");
+    return source.record;
+  }
   /** Resolve an original proof without dispatch, copy or generation. The caller still authenticates target selection. */
   async originalSourceSelection(operationId:string,ref:CreationArtifactSourceSelection["original"],target:CreationArtifactSourceSelection["target"],signal:AbortSignal):Promise<CreationArtifactSourceSelection>{
     const {parent}=await this.resolveProducerOwner(operationId,signal);
@@ -161,8 +181,12 @@ export class DesktopCreationCompositionAuthority implements CreationCompositionA
     let origin:CompositionRequest["origins"][number];
     const adopted=await this.options.workspaceSource?.(parent.task_session_id,artifact.content);
     const imported=await this.options.researchSource?.(parent.task_session_id,artifact.content);
-    if(adopted&&imported)return fail("composition_original_source_ambiguous");
-    if(adopted)origin={artifact:ref,workspace_adoption:{id:adopted.id,receipt_digest:compositionDigest(adopted)}};
+    const asset=await this.options.assetSource?.(parent.task_session_id,artifact.content,signal);
+    const file=await this.options.fileSource?.(parent.task_session_id,artifact.content,signal);
+    if([adopted,imported,asset,file].filter(Boolean).length>1)return fail("composition_original_source_ambiguous");
+    if(file)origin={artifact:ref,file_reference:{id:file.id,receipt_digest:compositionDigest(file)}};
+    else if(asset)origin={artifact:ref,asset_adoption:{id:asset.adoption_id,entry_id:asset.entry_id,receipt_digest:asset.receipt_digest}};
+    else if(adopted)origin={artifact:ref,workspace_adoption:{id:adopted.id,receipt_digest:compositionDigest(adopted)}};
     else {
       if(imported)origin={artifact:ref,research_import:{id:imported.id,task_id:imported.task_id,receipt_digest:compositionDigest(imported)}};
       else {
@@ -183,15 +207,17 @@ export class DesktopCreationCompositionAuthority implements CreationCompositionA
     if (compositionDigest(parent) !== selection.admission_digest || !same(selection.work, { id: parent.document.id, revision: parent.document.revision, digest: compositionDigest(parent.document) })) return fail("composition_original_work_mismatch");
     const artifact = parent.document.artifacts.find(value => value.id === selection.original.id && value.revision === selection.original.revision);
     if (!artifact || artifact.kind === "text" || !same(artifact.content, selection.artifact) || artifact.digest !== selection.artifact.digest || artifact.kind !== selection.artifact.kind) return fail("composition_source_not_adopted");
-    const result = await this.readMediaOrigin(parent, artifact, selection.origin, signal, true);
+    const result = await this.readMediaOrigin(parent, artifact, selection.origin, signal, true,compositionLimits.maxAggregateInputBytes,selection.target);
     await this.resolveProducerOwner(selection.parent_operation_id, signal);
     return result;
   }
-  private async readMediaOrigin(parent: CreationAdmissionV2, artifact: Exclude<CreationAdmissionV2["document"]["artifacts"][number], { kind: "text" }>, origin: CompositionRequest["origins"][number], signal: AbortSignal, requireFinal = false, remainingBytes = compositionLimits.maxAggregateInputBytes) {
+  private async readMediaOrigin(parent: CreationAdmissionV2, artifact: Exclude<CreationAdmissionV2["document"]["artifacts"][number], { kind: "text" }>, origin: CompositionRequest["origins"][number], signal: AbortSignal, requireFinal = false, remainingBytes = compositionLimits.maxAggregateInputBytes,target?:CreationArtifactSourceSelection["target"],document=parent.document) {
     if (!same(origin.artifact, { id: artifact.id, revision: artifact.revision }) || artifact.kind !== artifact.content.kind || artifact.digest !== artifact.content.digest) return fail("composition_source_selection_mismatch");
     let record: ArtifactRecord;
     let provenance: CreationCompositionAdmission["provenance"][number] | undefined;
-    if ("workspace_adoption" in origin) record = await this.workspaceSource(parent, artifact.content, origin.workspace_adoption);
+    if("file_reference"in origin)record=await this.fileSource(parent,artifact.content,origin.file_reference,signal);
+    else if("asset_adoption"in origin) record=await this.assetSource(parent,artifact.content,origin.asset_adoption,signal);
+    else if ("workspace_adoption" in origin) record = await this.workspaceSource(parent, artifact.content, origin.workspace_adoption);
     else if ("research_import" in origin) record = await this.researchSource(parent, artifact.content, origin.research_import);
     else {
       const { parent: producer, run: producerRun } = await this.resolveProducerOwner(origin.producer_operation_id, signal, true);
@@ -209,10 +235,19 @@ export class DesktopCreationCompositionAuthority implements CreationCompositionA
       }
       provenance = { operation_id: producer.operation_id, admission_digest: compositionDigest(producer), checkpoint_digest: origin.checkpoint_digest, checkpoint };
       const item = this.inventory(checkpoint, producer).find(item => same(item.artifact, artifact.content));
-      if (!item) return fail("composition_inventory_source_missing");
-      const match = (await this.options.artifacts.list(producer.task_id)).find(value => value.path === item.path && value.size === item.size_bytes && value.kind === artifact.kind && value.sha256 === artifact.digest && value.task_id === producer.task_id);
-      if (!match) return fail("composition_artifact_record_mismatch");
-      record = match;
+      if (!item) {
+        const ref={id:artifact.id,revision:artifact.revision};
+        const tracks=document.work_kind==="video"?document.audio_tracks.filter(track=>track.clips.some(clip=>same(clip.artifact,ref))):[];
+        if(!this.options.retainedAudioSource||artifact.kind!=="video"||producerRun.status!=="completed"||checkpoint.completed_stage!=="finalize"||checkpoint.next_stage!==null||
+          !tracks.length||parent.document.work_kind!=="video"||tracks.some(track=>!track.locked||track.role!=="source"||!requireVideoCreationDocument(parent.document).audio_tracks.some(original=>same(original,track)))||document.work_kind!=="video"||
+          document.shots.some(shot=>same(shot.selected_visual,ref))||document.timeline.clips.some(clip=>same(clip.artifact,ref))||
+          target&&(target.role!=="audio"||!tracks.some(track=>track.id===target.track_id&&track.role===target.audio_role&&track.clips.some(clip=>clip.id===target.clip_id&&same(clip.artifact,ref)))))return fail("composition_inventory_source_missing");
+        record=await this.options.retainedAudioSource({parent,producer,run:producerRun,checkpoint,artifact,document},signal);
+      } else {
+        const match = (await this.options.artifacts.list(producer.task_id)).find(value => value.path === item.path && value.size === item.size_bytes && value.kind === artifact.kind && value.sha256 === artifact.digest && value.task_id === producer.task_id);
+        if (!match) return fail("composition_artifact_record_mismatch");
+        record = match;
+      }
     }
     if(record.size > remainingBytes) return fail("composition_source_byte_limit");
     const bytes = await verifiedCompositionBytes(this.options.artifacts, artifact.content, record, signal);
@@ -230,7 +265,7 @@ export class DesktopCreationCompositionAuthority implements CreationCompositionA
     let aggregateBytes = 0;
     for (const artifact of selected) {
       const origin = request.origins.find(origin => origin.artifact.id === artifact.id && origin.artifact.revision === artifact.revision); if (!origin) return fail("composition_source_selection_mismatch");
-      const resolved = await this.readMediaOrigin(parent, artifact, origin, signal, false, compositionLimits.maxAggregateInputBytes - aggregateBytes);
+      const resolved = await this.readMediaOrigin(parent, artifact, origin, signal, false, compositionLimits.maxAggregateInputBytes - aggregateBytes,undefined,document);
       if (resolved.provenance) {
         const previous = provenance.find(value => value.operation_id === resolved.provenance!.operation_id);
         if (previous && !same(previous, resolved.provenance)) return fail("composition_checkpoint_mismatch");
@@ -242,7 +277,7 @@ export class DesktopCreationCompositionAuthority implements CreationCompositionA
       const token = compositionDigest([request.id, compositionDigest(request), artifact.id, artifact.revision]).slice(0, 26);
       const extension = extname(record.path).toLowerCase();
       sources.push({ original: { id: artifact.id, revision: artifact.revision, digest: artifact.digest }, source: artifact.content, record,
-        ...("workspace_adoption" in origin ? { workspace_adoption: origin.workspace_adoption } : "research_import" in origin ? { research_import: origin.research_import } : { producer_operation_id: origin.producer_operation_id }),
+        ...("file_reference"in origin?{file_reference:origin.file_reference}:"asset_adoption"in origin?{asset_adoption:origin.asset_adoption}:"workspace_adoption" in origin ? { workspace_adoption: origin.workspace_adoption } : "research_import" in origin ? { research_import: origin.research_import } : { producer_operation_id: origin.producer_operation_id }),
         intended: { schema_version: 1, id: `art_${token}`, task_id: parent.task_id, kind: artifact.kind, digest: artifact.digest, path: `composition/${token}${/^\.[a-z0-9]{1,8}$/u.test(extension) ? extension : ".bin"}` } });
     }
     const candidateCheckpoint = request.work.kind === "generated_candidate" ? request.work.checkpoint_digest : undefined;
@@ -256,6 +291,13 @@ export class DesktopCreationCompositionAuthority implements CreationCompositionA
     if (compositionDigest(parent) !== admission.parent.admission_digest || parent.task_id !== admission.task_id || parent.task_session_id !== admission.task_session_id || !same(scopeOf(parent), admission.scope) || parent.identity_digest !== admission.parent.identity_digest || parent.input_digest !== admission.parent.input_digest || parent.document.revision !== admission.parent.document_revision || run.created_at !== admission.parent.run_created_at || run.pipeline_id !== admission.parent.pipeline_id || run.pipeline_version !== admission.parent.pipeline_version || compositionDigest(admission.document) !== admission.document_digest) return fail("composition_admission_mismatch");
     if (admission.request.work.kind === "existing" ? !same(admission.document, parent.document) : admission.document.revision !== parent.document.revision + 1 || admission.document.id !== parent.document.id || !same(admission.document, admission.request.work.document)) return fail("composition_work_snapshot_mismatch");
     for (const pin of admission.sources) {
+      if(pin.file_reference){const origin=admission.request.origins.find(origin=>same(origin.artifact,{id:pin.original.id,revision:pin.original.revision}));if(!origin||!("file_reference"in origin)||!same(origin.file_reference,pin.file_reference))return fail("composition_file_source_mismatch");const record=await this.fileSource(parent,pin.source,pin.file_reference,signal);if(!same(record,pin.record))return fail("composition_file_source_mismatch");await verifiedCompositionBytes(this.options.artifacts,pin.source,pin.record,signal);continue;}
+      if(pin.asset_adoption){
+        const origin=admission.request.origins.find(origin=>same(origin.artifact,{id:pin.original.id,revision:pin.original.revision}));
+        if(!origin||!("asset_adoption"in origin)||!same(origin.asset_adoption,pin.asset_adoption))return fail("composition_asset_source_mismatch");
+        const record=await this.assetSource(parent,pin.source,pin.asset_adoption,signal);if(!same(record,pin.record))return fail("composition_asset_source_mismatch");
+        await verifiedCompositionBytes(this.options.artifacts,pin.source,pin.record,signal);continue;
+      }
       if(pin.workspace_adoption){
         const origin=admission.request.origins.find(origin=>same(origin.artifact,{id:pin.original.id,revision:pin.original.revision}));
         if(!origin||!("workspace_adoption" in origin)||!same(origin.workspace_adoption,pin.workspace_adoption))return fail("composition_workspace_source_mismatch");
@@ -273,7 +315,13 @@ export class DesktopCreationCompositionAuthority implements CreationCompositionA
       const { parent: producer } = await this.resolveProducerOwner(proof.operation_id, signal, true);
       if (compositionDigest(producer) !== proof.admission_digest || compositionDigest(proof.checkpoint) !== proof.checkpoint_digest || !sourceScopeAllowed(admission.scope, scopeOf(producer))) return fail("composition_source_scope_denied");
       const item = this.inventory(proof.checkpoint, producer).find(item => same(item.artifact, pin.source));
-      if (!item || item.path !== pin.record.path || item.size_bytes !== pin.record.size) return fail("composition_inventory_source_missing");
+      if (!item) {
+        const artifact=admission.document.artifacts.find(row=>row.kind!=="text"&&same({id:row.id,revision:row.revision},{id:pin.original.id,revision:pin.original.revision}));
+        const origin=admission.request.origins.find(row=>same(row.artifact,{id:pin.original.id,revision:pin.original.revision}));
+        if(!artifact||artifact.kind==="text"||!origin)return fail("composition_inventory_source_missing");
+        const current=await this.readMediaOrigin(parent,artifact,origin,signal,false,compositionLimits.maxAggregateInputBytes,undefined,admission.document);
+        if(!same(current.record,pin.record)||!same(current.provenance,proof))return fail("composition_inventory_source_missing");
+      } else if(item.path !== pin.record.path || item.size_bytes !== pin.record.size) return fail("composition_inventory_source_missing");
       await verifiedCompositionBytes(this.options.artifacts, pin.source, pin.record, signal);
     }
     await this.verifyStyles(admission, parent, false, signal);

@@ -1,0 +1,29 @@
+.material-library,.material-detail { display:grid; gap:12px; min-width:0; font-size:var(--font-size-ui,13px); }
+.material-library-toolbar,.material-detail-actions,.material-pagination,.material-detail-version { display:flex; align-items:center; flex-wrap:wrap; gap:8px; }
+.material-library-toolbar button,.material-detail-actions button,.material-pagination button { min-height:34px; padding:5px 11px; font-size:inherit; }
+.material-library-filters { display:grid; grid-template-columns:minmax(160px,1fr) minmax(100px,150px) minmax(110px,150px); gap:10px; }
+.material-library-filters label,.material-detail label { display:grid; gap:5px; color:var(--color-text-muted); font-size:var(--font-size-label,12px); min-width:0; }
+.material-library-filters input,.material-library-filters select,.material-detail input,.material-detail select,.material-detail textarea { box-sizing:border-box; width:100%; min-width:0; border:1px solid var(--color-border); border-radius:7px; background:var(--color-surface); color:var(--color-text); padding:7px 9px; font:inherit; font-size:var(--font-size-ui,13px); }
+.material-library-filters input,.material-library-filters select,.material-detail input,.material-detail select { height:36px; }
+.material-detail textarea { resize:vertical; line-height:1.55; }
+.material-table-scroll { overflow-x:auto; border:1px solid var(--color-border); border-radius:9px; min-width:0; }
+.material-table { border-collapse:collapse; width:100%; min-width:650px; font-size:var(--font-size-label,12px); table-layout:fixed; }
+.material-table th,.material-table td { padding:9px 10px; text-align:left; border-bottom:1px solid var(--color-border); vertical-align:middle; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.material-table th { font-weight:600; color:var(--color-text-muted); background:var(--color-surface-subtle); }
+.material-table th:first-child { width:34%; }.material-table th:last-child { width:17%; }
+.material-table tbody tr:last-child td { border-bottom:0; }.material-table tr[data-selected="true"] { background:color-mix(in srgb,var(--color-accent) 12%,transparent); }
+.material-table td small { color:var(--color-text-muted); display:block; overflow:hidden; text-overflow:ellipsis; margin-top:3px; }
+.material-name { display:block; color:var(--color-text); background:none; border:0; padding:0; max-width:100%; font:inherit; font-weight:600; overflow:hidden; text-overflow:ellipsis; text-align:left; white-space:nowrap; cursor:pointer; }
+.material-name:focus-visible { outline:2px solid var(--color-accent); outline-offset:2px; }
+.material-pagination { justify-content:flex-end; }.material-pagination small,.material-empty { color:var(--color-text-muted); }
+.material-detail { padding:16px; align-content:start; }
+.material-detail header { border-bottom:1px solid var(--color-border); padding-bottom:10px; }.material-detail header strong { font-size:var(--font-size-ui,13px); }
+.material-detail-version { justify-content:space-between; }.material-detail-version label { min-width:100px; }.material-detail-version small { color:var(--color-text-muted); }
+.material-version-digest { display:block; color:var(--color-text-muted); overflow-wrap:anywhere; font-size:11px; }
+.material-media-preview img,.material-media-preview video { display:block; max-width:100%; max-height:320px; margin:auto; border-radius:6px; object-fit:contain; }.material-media-preview audio { width:100%; }
+.material-delete-button { color:var(--color-danger,#bc3026); }.material-delete-confirm { border:1px solid var(--color-border); border-radius:9px; padding:12px; display:grid; gap:9px; background:var(--color-surface-subtle); }.material-delete-confirm p { margin:0; }.material-delete-confirm ul { margin:0; padding-left:18px; overflow-wrap:anywhere; }
+@media(max-width:850px){.material-library-filters{grid-template-columns:1fr 1fr}.material-library-filters label:first-child{grid-column:1/-1}.material-detail{padding:12px}}
+
+.material-table tbody tr { cursor:pointer; }
+.material-table tbody tr:focus-visible { outline:2px solid var(--color-accent); outline-offset:-2px; }
+.material-table tbody tr:hover { background:color-mix(in srgb,var(--color-accent) 8%,transparent); }

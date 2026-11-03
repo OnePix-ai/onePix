@@ -53,6 +53,27 @@ const LIMITS = {
 } as const;
 
 describe("Utility direct-media composition", () => {
+  it.each([false, true])("composes Agent Plan text/image/video without submitting media (enabled=%s)", enabled => {
+    const created = createProfileFromTemplate({ alias: "Agent Plan", profile_id: PROFILE_ID, template_id: "volcengine-agent-plan" });
+    const p = { ...created, enabled, ...(enabled ? { credential_ref: CREDENTIAL_REF } : {}) };
+    const snapshot = providerSnapshot(p, 30);
+    const clock = providerClock();
+    const concurrency = new ProviderConcurrencyRegistry(clock);
+    const http = { request: vi.fn() } as unknown as ProviderHttpTransport;
+    const registration = compositionFixture().createRegistration({ profile: snapshot.profiles[0]!, snapshot, concurrency, http });
+    expect(registration.descriptor.capabilities).toEqual(["text", "image", "video"]);
+    expect(registration.directMediaBindings).toHaveLength(6);
+    expect(registration.connection.mode).toBe(enabled ? "remote-safe" : "local-validation");
+    if (enabled) {
+      const context = { profile: snapshot.profiles[0]!, snapshot_id: snapshot.snapshot_id, concurrency, http };
+      expect(registration.createText!(p.models.find(m => m.capabilities.includes("text"))!, context)).toBeDefined();
+      expect(registration.createImage!(p.models.find(m => m.capabilities.includes("image"))!, context)).toBeDefined();
+      expect(registration.createVideo!(p.models.find(m => m.capabilities.includes("video"))!, context)).toBeDefined();
+      expect(() => registration.createText!(p.models.find(m => m.capabilities.includes("image"))!, context)).toThrow();
+    }
+    expect(http.request).not.toHaveBeenCalled();
+  });
+
   it("constructs all exact production registrations without network I/O", () => {
     const profiles = [
       openAiProfile(),

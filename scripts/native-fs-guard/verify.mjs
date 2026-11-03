@@ -176,6 +176,27 @@ export function runOwnedNativeFsGuardProcess(input) {
   });
 }
 
+function windowsSelfVerificationDiagnostic(result) {
+  let report = "unavailable";
+  try {
+    const source = result.stdout.toString("utf8");
+    const value = parseWithoutDuplicateKeys(source.trimEnd(), false);
+    if (source === `${JSON.stringify(value)}\n` &&
+        value !== null && typeof value === "object" && !Array.isArray(value) &&
+        Object.keys(value).sort().join("\n") === [
+          "acl_safe", "executable_type", "reparse_point", "schema_version",
+        ].join("\n") && value.schema_version === 1 &&
+        typeof value.acl_safe === "boolean" && typeof value.executable_type === "boolean" &&
+        typeof value.reparse_point === "boolean") {
+      report = JSON.stringify(value);
+    }
+  } catch {
+    // Only the fixed native safety report is safe to include in a diagnostic.
+  }
+  return `code=${result.code ?? "none"} signal=${result.signal ?? "none"} ` +
+    `stdout_bytes=${result.stdout.byteLength} stderr_bytes=${result.stderr.byteLength} report=${report}`;
+}
+
 export async function runWindowsNativeFsGuardSelfVerification(binaryPath, timeoutMs = 2_000) {
   if (!isAbsolute(binaryPath) || !Number.isSafeInteger(timeoutMs) || timeoutMs <= 0 ||
       timeoutMs > 2_000) {
@@ -250,7 +271,7 @@ export async function runWindowsNativeFsGuardSelfVerification(binaryPath, timeou
   if (result.code !== 0 || result.signal !== null || result.stderr.byteLength !== 0 ||
       result.stdout.byteLength === 0 ||
       result.stdout.byteLength > maximumWindowsSelfVerificationBytes) {
-    fail("Windows self-verification process failed");
+    fail(`Windows self-verification process failed: ${windowsSelfVerificationDiagnostic(result)}`);
   }
   const source = result.stdout.toString("utf8");
   let value;
@@ -274,6 +295,98 @@ export async function runWindowsNativeFsGuardSelfVerification(binaryPath, timeou
     fail("Windows self-verification output is unsafe");
   }
   return Object.freeze({ aclSafe: true, executableType: true, reparsePoint: false });
+}
+
+function nativeApiDiagnostic(stderr) {
+  if (stderr.length === 0) return "[]";
+  if (Buffer.byteLength(stderr) > 4_096 || !stderr.endsWith("\n")) return "unavailable";
+  const lines = stderr.slice(0, -1).split("\n");
+  if (lines.length > 8) return "unavailable";
+  const reports = [];
+  for (const line of lines) {
+    const match = /^onepix-native-api ReOpenFile win32=Some\(([0-9]{1,10})\) access=0x([0-9a-f]{8}) share=0x([0-9a-f]{8})\r?$/u.exec(line);
+    if (match !== null && Number(match[1]) <= 0xffff_ffff) {
+      reports.push({
+        api: "ReOpenFile", win32: Number(match[1]),
+        access: Number.parseInt(match[2], 16), share: Number.parseInt(match[3], 16),
+      });
+      continue;
+    }
+    const sameHandle = /^onepix-native-api NtCreateFileReopen ntstatus=0x([0-9a-f]{8}) access=0x([0-9a-f]{8}) share=0x([0-9a-f]{8})\r?$/u.exec(line);
+    if (sameHandle !== null) {
+      reports.push({
+        api: "NtCreateFileReopen", ntstatus: Number.parseInt(sameHandle[1], 16),
+        access: Number.parseInt(sameHandle[2], 16), share: Number.parseInt(sameHandle[3], 16),
+      });
+      continue;
+    }
+    const child = /^onepix-native-api NtCreateFileChild ntstatus=0x([0-9a-f]{8}) access=0x([0-9a-f]{8}) share=0x([0-9a-f]{8}) disposition=0x([0-9a-f]{8}) kind=0x([0-9a-f]{8})\r?$/u.exec(line);
+    if (child !== null) {
+      reports.push({
+        api: "NtCreateFileChild", ntstatus: Number.parseInt(child[1], 16),
+        access: Number.parseInt(child[2], 16), share: Number.parseInt(child[3], 16),
+        disposition: Number.parseInt(child[4], 16), kind: Number.parseInt(child[5], 16),
+      });
+      continue;
+    }
+    const nativeRename = /^onepix-native-api NtSetInformationFileRename ntstatus=0x([0-9a-f]{8}) replace=([01])\r?$/u.exec(line);
+    if (nativeRename !== null) {
+      reports.push({
+        api: "NtSetInformationFileRename", ntstatus: Number.parseInt(nativeRename[1], 16), replace: Number(nativeRename[2]),
+      });
+      continue;
+    }
+    const rename = /^onepix-native-api SetFileInformationByHandleRename win32=0x([0-9a-f]{8}) replace=([01])\r?$/u.exec(line);
+    if (rename === null) return "unavailable";
+    reports.push({
+      api: "SetFileInformationByHandleRename", win32: Number.parseInt(rename[1], 16), replace: Number(rename[2]),
+    });
+  }
+  return JSON.stringify(reports);
+}
+
+export function formatNativeFsGuardProcessDiagnostic(result) {
+  const lines = result.stdout.length === 0 ? [] : result.stdout.trimEnd().split("\n");
+  const codes = new Set([
+    "TARGET_EXISTS", "CAPACITY_FULL", "SLOT_OCCUPIED", "IDENTITY_CHANGED",
+    "UNSUPPORTED_FILESYSTEM", "LEASE_BUSY", "INVALID_REQUEST", "PROTOCOL", "IO",
+    "FAILED", "RETAINED", "ABORTED", "TIMEOUT", "PARENT_CLOSED",
+  ]);
+  const frames = lines.slice(0, 8).map((line) => {
+    try {
+      const value = parseWithoutDuplicateKeys(line, false);
+      if (value === null || typeof value !== "object" || Array.isArray(value) ||
+          !Number.isSafeInteger(value.frame_sequence) || value.frame_sequence < 0) {
+        return { type: "unrecognized" };
+      }
+      let keys = ["type", "frame_sequence"];
+      if (value.type === "ready" && value.protocol_version === "2.0") keys.push("protocol_version");
+      else if (value.type === "lease-acquired" && typeof value.root_identity === "string" &&
+          value.root_identity.length > 0) keys.push("root_identity");
+      else if (["artifact-ready", "artifact-verified"].includes(value.type) &&
+          Number.isInteger(value.index) && value.index >= 0 && value.index <= 0xffff_ffff) keys.push("index");
+      else if (["committed", "exact-publication-proof"].includes(value.type) &&
+          typeof value.attempt_id === "string" && /^[A-Za-z0-9_-]{1,255}$/u.test(value.attempt_id) &&
+          typeof value.manifest_sha256 === "string" && /^[a-f0-9]{64}$/u.test(value.manifest_sha256)) {
+        keys.push("attempt_id", "manifest_sha256");
+      }
+      else if (["failed", "retained"].includes(value.type) && codes.has(value.code)) keys.push("code");
+      else if (!["released", "lease-alive"].includes(value.type)) return { type: "unrecognized" };
+      if (Object.keys(value).sort().join("\n") !== keys.sort().join("\n")) {
+        return { type: "unrecognized" };
+      }
+      return {
+        type: value.type, frame_sequence: value.frame_sequence,
+        ...(["failed", "retained"].includes(value.type) ? { code: value.code } : {}),
+      };
+    } catch {
+      return { type: "unrecognized" };
+    }
+  });
+  const summary = { frameCount: lines.length, frames, truncated: lines.length > 8 };
+  return `code=${result.code ?? "none"} signal=${result.signal ?? "none"} ` +
+    `stdout_bytes=${Buffer.byteLength(result.stdout)} stderr_bytes=${Buffer.byteLength(result.stderr)} ` +
+    `frame_summary=${JSON.stringify(summary)} native_api=${nativeApiDiagnostic(result.stderr)}`;
 }
 
 export async function runNativeFsGuardProtocolSelfTest(input) {
@@ -304,14 +417,14 @@ export async function runNativeFsGuardProtocolSelfTest(input) {
       timeoutMs: protocolTimeoutMs,
     });
     if (result.code !== 0 || result.signal !== null || result.stderr.length !== 0) {
-      fail("protocol self-test process failed");
+      fail(`protocol self-test process failed: ${formatNativeFsGuardProcessDiagnostic(result)}`);
     }
     const lines = result.stdout.trimEnd().split("\n");
     let outputFrames;
     try {
       outputFrames = lines.map((line) => parseWithoutDuplicateKeys(line, false));
     } catch {
-      fail("protocol self-test output is malformed");
+      fail(`protocol self-test output is malformed: ${formatNativeFsGuardProcessDiagnostic(result)}`);
     }
     if (JSON.stringify(outputFrames) !== JSON.stringify([
       { type: "ready", frame_sequence: 0, protocol_version: "2.0" },
@@ -319,7 +432,7 @@ export async function runNativeFsGuardProtocolSelfTest(input) {
       { type: "released", frame_sequence: 2 },
     ]) || typeof outputFrames[1]?.root_identity !== "string" ||
       outputFrames[1].root_identity.length === 0) {
-      fail("protocol self-test output is invalid");
+      fail(`protocol self-test output is invalid: ${formatNativeFsGuardProcessDiagnostic(result)}`);
     }
   } finally {
     await rm(root, { force: true, recursive: true });

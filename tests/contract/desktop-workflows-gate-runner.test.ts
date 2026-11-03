@@ -310,6 +310,18 @@ describe("Desktop Workflows consolidated production scan", () => {
       mutate: (source: string) => `${source}\nexport const Injected = () => <p aria-label="Injected label">Injected copy</p>;\n`,
     },
     {
+      file: "apps/desktop/src/renderer/src/App.tsx",
+      label: "unreviewed option copy",
+      expectedError: "Desktop Workflows hard-coded visible Renderer copy: apps/desktop/src/renderer/src/App.tsx",
+      mutate: (source: string) => `${source}\nexport const InjectedOption = () => <select><option>Injected shortcut</option></select>;\n`,
+    },
+    {
+      file: "apps/desktop/src/renderer/src/App.tsx",
+      label: "protocol option text outside an option",
+      expectedError: "Desktop Workflows hard-coded visible Renderer copy: apps/desktop/src/renderer/src/App.tsx",
+      mutate: (source: string) => `${source}\nexport const InjectedProtocol = () => <p>Enter</p>;\n`,
+    },
+    {
       file: "apps/desktop/src/renderer/src/localization/core.ts",
       label: "fourth locale preference",
       expectedError: "Desktop Workflows locale preferences must remain exactly system, en-US, zh-CN",
@@ -320,9 +332,9 @@ describe("Desktop Workflows consolidated production scan", () => {
     },
     {
       file: "apps/desktop/src/renderer/src/App.tsx",
-      label: "duplicate Render Styles band",
+      label: "duplicate Assets band",
       expectedError: "Desktop Workflows route surfaces changed outside the reviewed workspace",
-      mutate: duplicateRenderStyleWorkbench,
+      mutate: duplicateMaterialWorkbench,
     },
     {
       file: "apps/desktop/src/renderer/src/App.tsx",
@@ -422,8 +434,8 @@ function mutateAfter(
     source.slice(index).replace(search, replacement);
 }
 
-function duplicateRenderStyleWorkbench(source: string): string {
-  const block = source.match(/\n      <RenderStyleWorkbench[\s\S]*?\n      \/>/u)?.[0];
+function duplicateMaterialWorkbench(source: string): string {
+  const block = source.match(/\n      <MaterialWorkbench[\s\S]*?\n      \/>/u)?.[0];
   return block === undefined ? source : source.replace(block, `<>${block}${block}</>`);
 }
 

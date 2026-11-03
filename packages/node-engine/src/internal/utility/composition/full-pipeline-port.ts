@@ -9,7 +9,7 @@ import {z} from "zod";
 import {artifactRefSchema,resourceRefSchema} from "@onepix/domain";
 import {localStyleExecutionReport} from "./style-local-effects.js";
 import {finalProductionTimingSchema,finalProductionTimingContext,resolvedStylePlanSchema} from "@onepix/application";
-import {retainedAudioSource,retainedAudioTargets} from "./retained-audio-sources.js";
+import {assertRetainedAudioSourceProofs,completedRetainedAudioSource,retainedAudioSource,retainedAudioTargets} from "./retained-audio-sources.js";
 import { readPipelineStyleExecution,recordPipelineStyleExecution } from "./style-execution.js";
 import {readSealedProductionPlan} from "./production-plan-owner.js";
 import {verifyFeedbackStoryboardSources} from "./phase-feedback-storyboard.js";
@@ -238,7 +238,10 @@ export class DesktopPipelineRunCompositionPort implements FullPipelineCompositio
       if(existing.phase.kind==="final"&&existing.checkpoint.context.final_timing){const timing=await verifyFinalProductionTiming(this.options,finalProductionTimingSchema.parse(existing.checkpoint.context.final_timing),requestContext,signal,historical);if(!same(timing.document,request.document)||!same(timing.checkpoint,existing.checkpoint))throw Error("pipeline_final_timing_owner_mismatch");}
       if(!same(existing.phase.kind==="storyboard"?existing.phase.feedback_derivation:undefined,request.feedback_derivation))throw Error("pipeline_composition_feedback_binding_mismatch");
       if (!same(existing.snapshots.creation ?? null, creation ?? null)) throw Error("pipeline_composition_original_creation_mismatch");
-      if (!same(existing.run, identity) || !same(existing.document, request.document) || !same(existing.checkpoint.context, request.context) || !same(existing.workspace, workspace.workspace) || existing.workspace_root_digest !== workspace.root_digest) throw Error("pipeline_composition_original_binding_conflict");
+      // Closed publication reads authenticate immutable owners and bytes below;
+      // an OS mount number is not persistent media provenance after a reboot.
+      const closedPublicationRead=historical&&!freshDerivative&&run.status==="completed"&&existing.phase.kind==="final";
+      if (!same(existing.run, identity) || !same(existing.document, request.document) || !same(existing.checkpoint.context, request.context) || !same(existing.workspace, workspace.workspace) || !closedPublicationRead&&existing.workspace_root_digest !== workspace.root_digest) throw Error("pipeline_composition_original_binding_conflict");
       if(freshDerivative&&existing.phase.kind==="final"&&existing.checkpoint.context.production_plan){
         const sealed=await readSealedProductionPlan(this.options,run.task_id,signal);
         if(!same(sealed.plan,existing.checkpoint.context.production_plan)||sealed.creation&&(!same(sealed.creation.state.document,sealed.plan.document)||sealed.creation.state.session.pending_review))throw Error("pipeline_composition_sealed_plan_mismatch");
@@ -276,11 +279,11 @@ export class DesktopPipelineRunCompositionPort implements FullPipelineCompositio
       });
       const item = inventory.find(item => same(item.artifact, source.content))??copied[0];
       const retained=sealed&&!item&&retainedAudioTargets(sealed.plan.document,{id:source.id,revision:source.revision}).length?retainedAudioSource(document,source,sealed.owner):undefined;
-      if(retained){
+      if(retained&&sealed){
         if(retained.original.digest!==source.digest||item&&item.artifact.digest!==retained.artifact.digest)throw Error("pipeline_composition_retained_audio_conflict");
-        const targets=retainedAudioTargets(document,{id:source.id,revision:source.revision}),proofs:import("@onepix/application").PipelineSourceMaterialization[]=[];
+        const proofs:import("@onepix/application").PipelineSourceMaterialization[]=[];
         for(const receipt of retained.materializations??[])proofs.push(await new DesktopPipelineSourceOwner(this.options).verifyReceipt(receipt,signal));
-        if(targets.some(target=>!proofs.some(proof=>proof.selection.kind==="creation-artifact"&&same(proof.selection.original,{id:source.id,revision:source.revision})&&same(proof.selection.target,target)&&proof.intended.artifact.digest===source.digest))||!proofs.some(proof=>same(proof.intended.artifact,retained.artifact)))throw Error("pipeline_composition_retained_audio_proof_mismatch");
+        assertRetainedAudioSourceProofs(document,source,sealed.owner,retained,proofs);
         await verifiedCompositionBytes(this.options.artifacts,retained.artifact,retained.record,signal);
         if(!item){sources.push(retained);continue;}
       }
@@ -382,6 +385,9 @@ export class DesktopPipelineRunCompositionPort implements FullPipelineCompositio
   }
   /** Restore only the authenticated immutable authored work of a completed producer. */
   async readCompletedWork(taskId: string, signal: AbortSignal) {
+    return videoCreationDocumentSchema.parse((await this.#completedOwner(taskId,signal)).document);
+  }
+  async #completedOwner(taskId:string,signal:AbortSignal){
     const run=await this.options.tasks.loadRun(taskId);
     if(!run||run.status!=="completed"||run.origin?.kind!=="creation")throw Error("pipeline_completed_work_unavailable");
     const identity=pipelineRunCompositionIdentitySchema.parse({task_id:run.task_id,created_at:run.created_at,pipeline_id:run.pipeline_id,pipeline_version:run.pipeline_version,provider_invocation_scope:run.provider_invocation_scope,origin:run.origin});
@@ -392,7 +398,19 @@ export class DesktopPipelineRunCompositionPort implements FullPipelineCompositio
     if(!terminal||!execution||!same(original.owner,owner)||terminal.owner_digest!==compositionDigest(owner)||!same(execution.binding.document,owner.document)||execution.binding.document_digest!==compositionDigest(owner.document))throw Error("pipeline_completed_work_binding_mismatch");
     const common=new CompositionExecutionService({...this.options,store:this.#executions,authority:{resolve:async()=>{throw Error("completed_work_is_readonly");}}});
     await common.verifyPublished(execution.binding,terminal.receipt_ref,signal,execution.originalPolicy);
-    return videoCreationDocumentSchema.parse(owner.document);
+    return owner;
+  }
+  /** Recover the exact old audio reference through the verified final owner, never an inferred copy. */
+  async readCompletedRetainedAudio(input:import("../media/creation-composition-authority.js").CompletedRetainedAudioRequest,signal:AbortSignal){
+    const owner=await this.#completedOwner(input.producer.task_id,signal),source=completedRetainedAudioSource(input,owner);
+    const sealed=await readSealedProductionPlan(this.options,input.producer.task_id,signal);
+    if(!same(owner.checkpoint.context.production_plan,sealed.plan))throw Error("composition_retained_audio_binding_mismatch");
+    const proofs=[];
+    for(const receipt of source.materializations??[])proofs.push(await new DesktopPipelineSourceOwner(this.options).verifyCompletedReceipt(receipt,owner.run,signal));
+    assertRetainedAudioSourceProofs(owner.document,input.artifact,sealed.owner,source,proofs);
+    await verifiedCompositionBytes(this.options.artifacts,source.artifact,source.record,signal);
+    if(!same(await this.#owners.get(owner.id),owner))throw Error("composition_retained_audio_owner_changed");
+    signal.throwIfAborted();return source.record;
   }
   /** Read a retained storyboard through its immutable original owner, including completed history. */
   async readStoryboardPublication(ownerId:string,signal:AbortSignal,mode:"current"|"accepted-recovery"|"retained-read"="current"){

@@ -28,6 +28,19 @@ function harness(profile: SafeProviderProfileV4, reply: (input: ProviderHttpRequ
 afterEach(() => vi.useRealTimers());
 
 describe("explicit bounded JSON Object verification", () => {
+  it("probes the configured credentialless local model through its actual reviewed chat contract", async () => {
+    const created = createProfileFromTemplate({ alias: "Local probe", template_id: "ollama", profile_id: "provider_profile_01j10000000000000000000000" });
+    const profile: SafeProviderProfileV4 = { ...created, enabled: true, endpoint: { kind: "local-http", origin: "http://127.0.0.1:9876", proxy: null },
+      models: [{ ...created.models[0]!, model_id: "entry-model" }] };
+    const original = structuredClone(profile);
+    const { calls, run } = harness(profile, async input => completion(input));
+    const observation = await run();
+    expect(observation).toMatchObject({ state: "supported", source: "probe", feature: "json_object", execution_fingerprint: modelCapabilityFingerprint(profile, profile.models[0]!) });
+    expect(calls).toHaveLength(1);
+    expect("target" in calls[0]! ? String(calls[0]!.target) : undefined).toBe("http://127.0.0.1:9876/v1/chat/completions");
+    expect(calls[0]!.credential).toBeUndefined();
+    expect(profile).toEqual(original);
+  });
   it.each(["openai", "oneapi", "openai-compatible", "aliyun-token-plan-personal"])("proves the actual %s chat contract with one small request", async (templateId) => {
     const profile = profileFor(templateId); const original = structuredClone(profile);
     const { calls, run } = harness(profile, async (input) => completion(input));

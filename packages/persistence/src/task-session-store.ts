@@ -1,3 +1,7 @@
+import {z} from "zod";
+import {taskSessionDeletionReceiptSchema} from "./task-session-deletion-receipt.js";
+import {FileAssetReferenceStore} from "./asset-reference-store.js";
+import {FileWorkspaceOwnerStore} from "./workspace-owner-store.js";
 import {
   taskSessionIdSchema,
   taskSessionSchema,
@@ -15,7 +19,6 @@ import {
   AgentRecordParseCache,
   canonicalAgentJson,
   deleteAgentRecord,
-  deleteAgentRecordWithLease,
   listAgentRecords,
   readAgentRecord,
   withAgentRecordLease,
@@ -25,7 +28,9 @@ import {
 const sessionNamespace = "task-sessions";
 const searchNamespace = "task-session-search";
 const MAX_SEARCH_MESSAGE_CODE_POINTS = 2_048;
-const parseSessionRecord = (value: unknown): TaskSessionV1 => taskSessionSchema.parse(value);
+const storedSessionSchema=z.union([taskSessionSchema,taskSessionDeletionReceiptSchema]);
+type StoredSession=z.infer<typeof storedSessionSchema>;
+const parseSessionRecord = (value: unknown): StoredSession => storedSessionSchema.parse(value);
 
 interface TaskSessionSearchProjectionV1 {
   readonly display_title: string;
@@ -152,7 +157,7 @@ function validateListQuery(query: TaskSessionListQuery): {
 
 export class FileTaskSessionStore implements TaskSessionStore {
   readonly root: string;
-  readonly #sessionsCache = new AgentRecordParseCache<TaskSessionV1>();
+  readonly #sessionsCache = new AgentRecordParseCache<StoredSession>();
   readonly #searchCache = new AgentRecordParseCache<TaskSessionSearchProjectionV1>();
 
   constructor(root: string) {
@@ -161,13 +166,14 @@ export class FileTaskSessionStore implements TaskSessionStore {
 
   async get(rawTaskSessionId: TaskSessionId): Promise<TaskSessionV1 | undefined> {
     const taskSessionId = parseTaskSessionId(rawTaskSessionId);
-    return readAgentRecord(
+    const record=await readAgentRecord(
       this.root,
       sessionNamespace,
       taskSessionId,
-      (value) => taskSessionSchema.parse(value),
+      parseSessionRecord,
       (session) => session.task_session_id,
     );
+    return record&&!("deleted"in record)?record:undefined;
   }
 
   async list(rawQuery: TaskSessionListQuery = {}): Promise<TaskSessionPage> {
@@ -194,7 +200,7 @@ export class FileTaskSessionStore implements TaskSessionStore {
       projection.task_session_id,
       projection,
     ]));
-    const filtered = sessions.filter((session) => {
+    const filtered = sessions.filter((session):session is TaskSessionV1=>!("deleted"in session)).filter((session) => {
       if (query.kind !== undefined && session.kind !== query.kind) return false;
       if (query.phase !== undefined && session.phase !== query.phase) return false;
       if ("project_id" in query) {
@@ -233,16 +239,18 @@ export class FileTaskSessionStore implements TaskSessionStore {
     if (!Number.isSafeInteger(expectedRevision) || expectedRevision < 0) {
       throw new AgentStoreError("invalid_revision");
     }
-    const removed = await withAgentRecordLease(
+    const snapshot=await this.get(taskSessionId);if(!snapshot||snapshot.revision!==expectedRevision)return false;
+    const owner=await new FileWorkspaceOwnerStore(this.root).get(taskSessionId);const taskIds=[...new Set([...snapshot.run_task_ids,...(owner?[owner.task_id]:[])])];
+    const removed = await new FileAssetReferenceStore(this.root).withSessionRetirement(taskSessionId,expectedRevision,taskIds,()=>withAgentRecordLease(
       this.root,
       sessionNamespace,
       taskSessionId,
       async () => {
         const current = await this.get(taskSessionId);
         if (current?.revision !== expectedRevision) return false;
-        return deleteAgentRecordWithLease(this.root, sessionNamespace, taskSessionId);
+        await writeAgentRecord(this.root,sessionNamespace,taskSessionId,taskSessionDeletionReceiptSchema.parse({schema_version:1,deleted:true,task_session_id:taskSessionId,revision:expectedRevision,task_ids:taskIds}));return true;
       },
-    );
+    ));
     if (removed) await deleteAgentRecord(this.root, searchNamespace, taskSessionId);
     return removed;
   }
@@ -263,7 +271,8 @@ export class FileTaskSessionStore implements TaskSessionStore {
       sessionNamespace,
       session.task_session_id,
       async () => {
-        const current = await this.get(session.task_session_id);
+        const stored=await readAgentRecord(this.root,sessionNamespace,session.task_session_id,parseSessionRecord,row=>row.task_session_id);if(stored&&"deleted"in stored)return false;
+        const current = stored;
         if (expectedRevision === null) {
           if (current !== undefined || session.revision !== 0) return false;
         } else if (

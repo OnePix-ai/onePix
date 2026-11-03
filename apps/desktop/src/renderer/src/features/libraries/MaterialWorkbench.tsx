@@ -1,18 +1,20 @@
-import {PinnedAssetDetail} from "./PinnedAssetDetail.js";
+import "./materials.css";
+import {MaterialTable} from "./MaterialTable.js";
+import {MaterialDetail} from "./MaterialDetail.js";
+import {nextMaterialOperation,type MaterialSelection} from "./material-client.js";
+import {sameResourceScope,type AssetVersionRefV1} from "@onepix/domain";
 import type {ComponentProps,KeyboardEvent} from "react";
-import {useEffect,useState} from "react";
-import type {ProjectFileNodeV1,WorkspaceFileScopeV1} from "@onepix/contracts";
+import {useEffect,useState,useMemo,useCallback} from "react";
+import type {WorkspaceFileScopeV1} from "@onepix/contracts";
 import {useI18n} from "../../localization/LocaleProvider.js";
 import {RenderStyleWorkbench} from "../render-styles/RenderStyleWorkbench.js";
-import {ProjectFileTree} from "../projects/ProjectFileTree.js";
-import {ProjectFilePreview} from "../projects/ProjectFilePreview.js";
 
 type Props=Omit<ComponentProps<typeof RenderStyleWorkbench>,"embedded"|"scopeFilter"> & {readonly initialAsset?: import("@onepix/domain").AssetVersionRefV1 | undefined};
 type Category="files"|"styles";
 /** A presentation grouping. Native style and file owners keep their own exact version and access contracts. */
 export function MaterialWorkbench(props:Props):React.JSX.Element{
  const {t}=useI18n();
- const [category,setCategory]=useState<Category>(props.initialAsset?"files":"styles");
+ const [category,setCategory]=useState<Category>(props.initialReference&&!props.initialAsset?"styles":"files");
  const [scopeFilter,setScopeFilter]=useState((props.initialAsset??props.initialReference)?.scope.kind === "project" ? `project:${((props.initialAsset??props.initialReference)!.scope as {project_id:string}).project_id}` : "global");
  const project=props.projects.find(row=>`project:${row.project_id}`===scopeFilter);
  const scope:WorkspaceFileScopeV1=project?{kind:"project",project_id:project.project_id}:{kind:"global"};
@@ -29,8 +31,11 @@ export function MaterialWorkbench(props:Props):React.JSX.Element{
   </div>
  </div></section>;
 }
-function MaterialFiles({api,onDetailChange,scope,scopeRevision,available,utilityReady,initialAsset}:Props&{scope:WorkspaceFileScopeV1;scopeRevision:number|undefined;available:boolean}):React.JSX.Element{
- const {t}=useI18n();const [selected,setSelected]=useState<ProjectFileNodeV1>();const [openFailed,setOpenFailed]=useState(false);
- useEffect(()=>{onDetailChange(!selected&&initialAsset&&initialAsset.scope.kind===scope.kind&&(scope.kind!=="project"||initialAsset.scope.kind==="project"&&initialAsset.scope.project_id===scope.project_id)?<PinnedAssetDetail api={api.taskResources} reference={initialAsset}/>:<ProjectFilePreview api={api.project} node={selected} scope={scope}/>);return()=>onDetailChange(undefined);},[api.project,api.taskResources,initialAsset,onDetailChange,selected,scope.kind,scope.kind==="project"?scope.project_id:undefined]);
- return <div className="render-style-content"><div className="render-style-heading"><p>{t("materials.filesDescription")}</p><button className="secondary-button" disabled={!utilityReady||!available} type="button" onClick={()=>{setOpenFailed(false);void api.project.openFolder(scope).catch(()=>setOpenFailed(true));}}>{t("materials.openFolder")}</button></div>{openFailed?<p role="alert">{t("workspace.files.openFailed")}</p>:null}{!utilityReady?<p role="status">{t("common.loading")}</p>:!available?<p role="status">{t("materials.unavailable")}</p>:<ProjectFileTree api={api.project} scope={scope} scopeRevision={scopeRevision} selectedNodeId={selected?.node_id} onSelect={setSelected} onInvalidate={()=>setSelected(undefined)}/>}</div>;
+function MaterialFiles({api,onDetailChange,scope,available,utilityReady,initialAsset}:Props&{scope:WorkspaceFileScopeV1;scopeRevision:number|undefined;available:boolean}):React.JSX.Element{
+ const {t}=useI18n();const stableScope=useMemo(()=>scope,[scope.kind,scope.kind==="project"?scope.project_id:undefined]);
+ const [selected,setSelected]=useState<MaterialSelection|undefined>(()=>initialAsset&&sameResourceScope(initialAsset.scope,scope)?{mode:"existing",version:initialAsset}:undefined),[refresh,setRefresh]=useState(0),[failed,setFailed]=useState(false),[busy,setBusy]=useState(false);
+ const select=useCallback((version:AssetVersionRefV1)=>setSelected({mode:"existing",version}),[]),saved=useCallback((version:AssetVersionRefV1)=>{setSelected({mode:"existing",version});setRefresh(n=>n+1);},[]),deleted=useCallback(()=>{setSelected(undefined);setRefresh(n=>n+1);},[]);
+ useEffect(()=>{onDetailChange(<MaterialDetail key={selected?.mode==="existing"?selected.version.digest:selected?.operation_id??"empty"} api={api} scope={stableScope} selection={selected} onSelect={select} onSaved={saved} onDeleted={deleted}/>);return()=>onDetailChange(undefined);},[api,onDetailChange,stableScope,selected,select,saved,deleted]);
+ const pick=async()=>{setFailed(false);setBusy(true);try{if(!api.project.materialFiles)throw Error("material_files_unavailable");const operation_id=nextMaterialOperation(),value=await api.project.materialFiles({kind:"pick_import",scope:stableScope,operation_id});if(value.kind==="picked")setSelected({mode:"import",operation_id,picked:value});}catch{setFailed(true);}finally{setBusy(false);}};
+ return <>{failed?<p role="alert">{t("materialLibrary.importFailed")}</p>:null}{!utilityReady?<p role="status">{t("common.loading")}</p>:!available?<p role="status">{t("materials.unavailable")}</p>:<MaterialTable api={api.taskResources} scope={stableScope} refresh={refresh} selected={selected?.mode==="existing"?selected.version:undefined} onSelect={select} onCreate={()=>setSelected({mode:"create",operation_id:nextMaterialOperation()})} onImport={()=>void pick()} available={!busy}/>}</>;
 }

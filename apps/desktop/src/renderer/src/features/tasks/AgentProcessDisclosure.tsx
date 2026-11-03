@@ -16,7 +16,8 @@ import { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 
 import { useI18n } from "../../localization/LocaleProvider.js";
 import type { MessageKey } from "../../localization/catalogs.js";
-import type { Translate } from "../../localization/core.js";
+import type { AppLocale, Translate } from "../../localization/core.js";
+import { localizedProviderName } from "../../localization/provider-names.js";
 import {
   agentDiagnosticFailureLabel,
   agentFailureStageLabel,
@@ -33,7 +34,7 @@ export function AgentProcessDisclosure({
   onLayoutChange,
   snapshot,
 }: AgentProcessDisclosureProps): React.JSX.Element {
-  const { t } = useI18n();
+  const { t, locale } = useI18n();
   const regionId = useId();
   const [expanded, setExpanded] = useState(false);
   const sessionId = activitySessionId(snapshot);
@@ -119,7 +120,7 @@ export function AgentProcessDisclosure({
                     {t(activityKindKey(activity.kind))}
                   </span>
                   <span className="agent-process__meta">
-                    {activityDetail(activity, t)}
+                    {activityDetail(activity, t, locale)}
                   </span>
                 </span>
                 <span className="agent-process__state">
@@ -230,14 +231,14 @@ function processSummary(
   );
 }
 
-function activityDetail(activity: AgentActivityEventV1, t: Translate): string {
-  const evidence = activityEvidenceDetail(activity, t);
+function activityDetail(activity: AgentActivityEventV1, t: Translate, locale: AppLocale): string {
+  const evidence = activityEvidenceDetail(activity, t, locale);
   return activity.error === undefined
     ? evidence
     : `${evidence} · ${activityFailureDetail(activity.error, t)}`;
 }
 
-function activityEvidenceDetail(activity: AgentActivityEventV1, t: Translate): string {
+function activityEvidenceDetail(activity: AgentActivityEventV1, t: Translate, locale: AppLocale): string {
   if (activity.detail === undefined) return t(activityStatusKey(activity.status));
   switch (activity.kind) {
     case "request_resolution": {
@@ -252,11 +253,11 @@ function activityEvidenceDetail(activity: AgentActivityEventV1, t: Translate): s
       return detail.workflow_display_name === undefined
         ? t("agent.process.model", {
           model: detail.model_display_name,
-          provider: detail.provider_display_name,
+          provider: localizedProviderName({ display_name: detail.provider_display_name }, locale),
         })
         : t("agent.process.modelWorkflow", {
           model: detail.model_display_name,
-          provider: detail.provider_display_name,
+          provider: localizedProviderName({ display_name: detail.provider_display_name }, locale),
           workflow: detail.workflow_display_name,
         });
     }

@@ -244,8 +244,9 @@ export class TypedResourceOwner<T> {
     if (!sameResourceRevision(saved.metadata.ref, ref) || saved.metadata.origin !== "system") throw new ResourceOwnerError("validation_failed", "Package source identity does not match its owner");
     return saved;
   }
-  mutate(rawContext: ResourceMutationContext, rawIntent: unknown): Promise<ResourceResult<ResourceMutationOutcome>> {
-    return result(async () => {
+  async mutate(rawContext: ResourceMutationContext, rawIntent: unknown): Promise<ResourceResult<ResourceMutationOutcome>> {
+    let committed = false;
+    const outcome = await result<ResourceMutationOutcome>(async () => {
       const context = snapshot(rawContext, contextSchema);
       const intent = snapshot(rawIntent, this.intentSchema);
       this.#requireMutationScope(context, intent, true);
@@ -260,12 +261,18 @@ export class TypedResourceOwner<T> {
         }));
       }
       const receipt = unwrapResource(await this.#commit(context, admission));
+      committed = true;
       if (admission.command.action !== "validate" && admission.command.action !== "rebuild_projection") return {
         receipt,
         settlement: "not_required"
       };
       return this.#settle(context, admission, receipt);
     });
+    // Validation/projection may fail after the pending state is durably committed.
+    // Its ordinary error code cannot prove that the original mutation had no effect.
+    return committed && outcome.status === "error" && outcome.error.code !== "recovery_required"
+      ? { status: "error", error: { ...outcome.error, code: "recovery_required", message: `Original commit requires settlement recovery (${outcome.error.code}): ${outcome.error.message}` } }
+      : outcome;
   }
   /** Reads only already committed original outcomes; never admits or resumes effects. */
   lookupMutation(rawContext: ResourceMutationContext, rawIntent: unknown): Promise<ResourceResult<ResourceMutationOutcome | undefined>> {

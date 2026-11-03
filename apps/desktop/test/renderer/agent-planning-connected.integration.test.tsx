@@ -25,6 +25,7 @@ import {
 import { templateBundleRefSchema } from "@onepix/domain";
 import { InMemoryMemoryStore } from "@onepix/memory";
 import type { ProviderRegistryLease } from "@onepix/model-ports";
+import { createProviderConfigSnapshot } from "@onepix/provider-adapters";
 import type { TaskWorkspaceOwnership } from "@onepix/persistence";
 import {
   DeterministicTokenRetriever,
@@ -40,6 +41,7 @@ import { installCleanupNativeEvidence, runCleanupOwnerOperation } from "../../..
 import { describeResource, SkillResourceOwner } from "@onepix/library-management";
 import { unwrapResource } from "@onepix/application";
 import type { ResourceDescriptor } from "@onepix/domain";
+import { provenEvaluationProfile } from "../utility/evaluation-model-capability-fixture.js";
 interface ConnectedFixtureState {
   readonly root: string;
   readonly signal: AbortSignal;
@@ -62,6 +64,7 @@ const it = originalIt.extend<{ ownerEvidence: Awaited<ReturnType<typeof installC
   }, { auto: true }],
 });
 import { z } from "zod";
+import { SettingsProvider } from "../../src/renderer/src/settings/SettingsProvider.js";
 import { appendFile } from "node:fs/promises";
 import { appendFileSync } from "node:fs";
 import { join } from "node:path";
@@ -116,7 +119,7 @@ const MODEL_ID = "connected-model";
 const RAW_PROVIDER_TEXT = "raw-provider-diagnostic-value";
 const RAW_MODEL_TEXT = "raw-model-diagnostic-value";
 const RAW_ENDPOINT = "https://raw-provider-endpoint.invalid";
-const RAW_CREDENTIAL = "credential_raw_secret_value";
+const RAW_CREDENTIAL = `credential_${"e".repeat(26)}`;
 const PIPELINE = { id: "standard", version: "1.0.0" } as const;
 const SKILL = { id: "script-to-video", version: "1.0.0" } as const;
 const TOOL = { id: "media.render", version: "1.0.0" } as const;
@@ -177,6 +180,7 @@ describe("connected Renderer to Utility Agent creation", () => {
         vision: productionSelection,
       },
       planning: stagingSelection,
+      reasoning_mode: "auto",
       schema_version: 2,
     });
     expect(harness.runtimePlans[0]?.context.resolved_model_policy)
@@ -253,14 +257,15 @@ describe("connected Renderer to Utility Agent creation", () => {
 
 async function planFromRenderedWorkspace(harness: ConnectedAgentHarness,withGuidance=false) {
   const user = userEvent.setup();
+  const settings = { get: async () => ({}), update: async (value: Record<string, unknown>) => value };
   const rendered = render(
-    <AgentPlanningWorkspace
+    <SettingsProvider settings={settings}><AgentPlanningWorkspace
       api={harness.api}
       resourceApi={taskResourceApi(withGuidance?[harness.descriptor]:[])}
       onExecutionStarted={() => undefined}
       utilityReady
       workspace={{ display_title: "Connected task", output_policy: "global" }}
-    />,
+    /></SettingsProvider>,
   );
 
   await user.click(await screen.findByRole("button", { name: "Model settings" }));
@@ -734,12 +739,12 @@ function providerLease(stagingVisual: boolean): ProviderRegistryLease {
   const stagingCapabilities = stagingVisual
     ? capabilities
     : (["speech", "text", "transcription", "vision"] as const);
-  const model = (selectedCapabilities: readonly string[]) => ({
+  const model = (selectedCapabilities: readonly (typeof capabilities)[number][]) => ({
     adapter,
     capabilities: selectedCapabilities,
-    input_modalities: ["text"],
+    input_modalities: ["text"] as const,
     model_id: MODEL_ID,
-    output_modalities: ["text", "json"],
+    output_modalities: ["text", "json"] as const,
     parameter_schema: {
       internal_model_note: RAW_MODEL_TEXT,
       raw_model_setting: { type: "string" },
@@ -751,48 +756,66 @@ function providerLease(stagingVisual: boolean): ProviderRegistryLease {
   const profile = (
     alias: string,
     profileId: string,
-    selectedCapabilities: readonly string[],
-  ) => ({
+    selectedCapabilities: readonly (typeof capabilities)[number][],
+  ) => provenEvaluationProfile({
+    adapter,
     alias,
     config: {
       raw_private_setting: "raw-private-value",
       raw_provider_note: RAW_PROVIDER_TEXT,
     },
+    credential_kind: "bearer",
     credential_ref: RAW_CREDENTIAL,
     display_name: "Reviewed Provider",
     enabled: true,
     endpoint: { kind: "https", origin: RAW_ENDPOINT, proxy: null },
+    limits: {
+      concurrency: 1, connect_timeout_ms: 5_000, first_byte_timeout_ms: 30_000,
+      idle_timeout_ms: 30_000, max_attempts: 1, retry_base_delay_ms: 250,
+      retry_max_delay_ms: 250, total_timeout_ms: 60_000,
+    },
     models: [model(selectedCapabilities)],
     profile_id: profileId,
     provider_id: PROVIDER_ID,
+    result_origins: [RAW_ENDPOINT],
+    template_id: "openai-compatible",
+    template_version: 1,
   });
   const production = profile("Production", PRODUCTION_PROFILE_ID, capabilities);
   const staging = profile("Staging", STAGING_PROFILE_ID, stagingCapabilities);
+  const snapshot = createProviderConfigSnapshot({
+    agent_defaults: { planning: productionSelection },
+    defaults: {
+      image: productionSelection, speech: productionSelection, text: productionSelection,
+      transcription: productionSelection, video: productionSelection, vision: productionSelection,
+    },
+    profiles: [production, staging],
+    revision: stagingVisual ? 1 : 2,
+    schema_version: 6,
+  });
+  const unrelated = (): never => { throw new Error("Unrelated provider capability"); };
   return {
     catalog: [
       { alias: production.alias, model: production.models[0]!, profile_id: production.profile_id },
       { alias: staging.alias, model: staging.models[0]!, profile_id: staging.profile_id },
     ],
-    defaults: {
-      image: productionSelection,
-      speech: productionSelection,
-      text: productionSelection,
-      transcription: productionSelection,
-      video: productionSelection,
-      vision: productionSelection,
-    },
+    defaults: snapshot.defaults,
+    retain() { return this; },
     release() {},
     resolveText() {
       return { async generate() { throw new Error("Provider generation is deterministic in this test"); } };
     },
-    snapshot: {
-      agent_defaults: { planning: productionSelection },
-      profiles: [production, staging],
-      snapshot_id: `provider_snapshot_${"a".repeat(64)}`,
-    },
-    snapshot_id: `provider_snapshot_${"a".repeat(64)}`,
+    resolveTranscription: unrelated,
+    resolveVision: unrelated,
+    resolveImage: unrelated,
+    videoInputRoles: unrelated,
+    resolveVideo: unrelated,
+    resolveSpeech: unrelated,
+    resolveWorkflow: unrelated,
+    snapshot,
+    snapshot_id: snapshot.snapshot_id,
     workflow_catalog: [],
-  } as unknown as ProviderRegistryLease;
+  };
 }
 
 const scriptToVideoSkill = {

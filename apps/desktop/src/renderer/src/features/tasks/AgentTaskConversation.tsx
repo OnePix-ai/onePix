@@ -1,10 +1,14 @@
 import { automaticPlanningClaim, type AutomaticPlanningClaim } from "./automatic-plan-handoff.js";
+import { ComposerSendControls, useComposerSendShortcut } from "./ComposerSendControls.js";
 import { ResourceActivityCard } from "./ResourceActivityCard.js";
+import {CreationStageCard} from "./CreationStageCard.js";
 import {useTaskConfiguration} from "../../settings/useTaskConfiguration.js";
 import {taskResearchAuthorization} from "./task-research-authorization.js";
 import {creationBudgetExpansion} from "./creation-budget.js";
 import { CreationWork, CreationPreview } from "./CreationWork.js";
 import { CreationIntentSettings, creationIntentAuthorization, useCreationIntentOptions, validCreationIntentOptions } from "./CreationIntentSettings.js";
+import { ConversationDetails } from "./ConversationDetails.js";
+import { requiresConversationDefaults } from "./creation-defaults.js";
 import type { AgentModelOverrides } from "@onepix/agent-contracts";
 import type { AgentPlanSummaryV1, TaskSessionDetailViewV1 } from "@onepix/contracts";
 import {currentTaskComposition, isCreationResourceMaintenance, type ManagedReference, type ResourceActivity, type TaskAgentCompositionV1 } from "@onepix/domain";
@@ -28,6 +32,8 @@ import { AgentModelSettings, areAgentModelSelectionsValid } from "./AgentModelSe
 import { AssistantMarkdown } from "./AssistantMarkdown.js";
 import { TaskSourceControls } from "./TaskSourceControls.js";
 import {buildTaskComposition} from "./task-source-composition.js";
+import {appendAgentFileReference} from "./AgentFileReferences.js";
+import type {TaskFileReferenceTarget} from "./task-file-reference.js";
 import { newTaskSessionOperationId } from "./task-session-identities.js";
 import { formatTaskConversationFailure } from "./task-failure-format.js";
 import {agentDiagnosticFailureLabel} from "./agent-failure-format.js";
@@ -57,6 +63,7 @@ export function AgentTaskConversation({
   run,
   streamingReply,
   utilityReady,onOpenTaskSession,onOpenResource,
+  onFileReferenceTargetChange,
 }: {
   readonly api: OnePixApi;
   readonly detail: TaskSessionDetailViewV1;
@@ -69,6 +76,7 @@ export function AgentTaskConversation({
   readonly utilityReady: boolean;
   readonly onOpenTaskSession?:((id:string)=>void)|undefined;
   readonly onOpenResource?:((reference:ManagedReference)=>void)|undefined;
+  readonly onFileReferenceTargetChange?:((target:TaskFileReferenceTarget|undefined)=>void)|undefined;
 }): React.JSX.Element {
   const { t } = useI18n();
   const [message, setMessage] = useState("");
@@ -132,7 +140,7 @@ export function AgentTaskConversation({
     availability !== undefined && areAgentModelSelectionsValid(availability, modelOverrides);
   const canStart = canSubmit && message.trim().length > 0;
   const planningFailure=retryAction?.operation==="generating"||operation==="generating"||detail.phase==="planning"?undefined:detail.planning_failure;
-  const continueNeedsIntent = detail.creation_intent_required || pendingIntent.current !== undefined || intent.changed || cancelledCreation || stoppedUnknownModel && !canRetryUnknownModel;
+  const continueNeedsIntent = detail.creation_intent_required || pendingIntent.current !== undefined || intent.changed || cancelledCreation || requiresConversationDefaults(detail) && !canResumeConfirmed || stoppedUnknownModel && !canRetryUnknownModel;
   const invoke = (
     nextOperation: Exclude<TaskSessionOperation, "loading">,
     method: (revision: number) => Promise<TaskSessionDetailViewV1>,
@@ -152,7 +160,7 @@ export function AgentTaskConversation({
     if (followLatest.current) timeline.scrollTop = timeline.scrollHeight;
   }, [detail.task_session_id, operation, streamingReply?.text, turns]);
 
-  const persistComposition = async (next: TaskAgentCompositionV1): Promise<void> => {
+  const persistComposition = async (next: TaskAgentCompositionV1): Promise<boolean> => {
     pendingIntent.current = undefined;
     pendingBudget.current=undefined;
     setSavingComposition(true);
@@ -166,14 +174,32 @@ export function AgentTaskConversation({
       task_session_id: detail.task_session_id,
     }));
     if (result === undefined) setComposition(detail.agent_composition ?? emptyComposition);
-    } catch {setComposition(detail.agent_composition ?? emptyComposition);} finally {setSavingComposition(false);}
+    return result!==undefined;
+    } catch {setComposition(detail.agent_composition ?? emptyComposition);return false;} finally {setSavingComposition(false);}
   };
+  const fileReceiver=useRef({composition:resolvedComposition,persist:persistComposition});
+  fileReceiver.current={composition:resolvedComposition,persist:persistComposition};
+  useEffect(()=>{
+    if(!onFileReferenceTargetChange)return;
+    if(composerBusy||!utilityReady||!api.project?.captureFileForCreation||!fileReceiver.current.composition){onFileReferenceTargetChange(undefined);return;}
+    let active=true;
+    const scope=detail.project_id?{kind:"project" as const,project_id:detail.project_id}:{kind:"global" as const};
+    onFileReferenceTargetChange({kind:"creation",taskSessionId:detail.task_session_id,scope,async receive(reference){
+      if(!active)throw Error("agent_file_receiver_closed");
+      if(JSON.stringify(reference.scope)!==JSON.stringify(scope))throw Error("agent_file_scope_mismatch");
+      const current=fileReceiver.current.composition;
+      if(!current)throw Error("agent_file_composition_unavailable");
+      const next={...current,file_references:appendAgentFileReference(current.file_references??[],reference)};
+      if(!await fileReceiver.current.persist(next))throw Error("agent_file_reference_not_saved");
+    }});
+    return ()=>{active=false;onFileReferenceTargetChange(undefined);};
+  },[api.project,composerBusy,detail.project_id,detail.task_session_id,onFileReferenceTargetChange,utilityReady,resolvedComposition!==undefined]);
 
   const send = async (text = message.trim(), fromComposer = true): Promise<void> => {
     if (!canSubmit || text.length === 0) return;
     if (fromComposer) setMessage("");
     const management = isCreationResourceMaintenance(text);
-    const needsIntent = detail.creation !== undefined && (detail.creation_intent_required === true || pendingIntent.current !== undefined || cancelledCreation || !management && (detail.kind === "manual" || intent.changed ||
+    const needsIntent = detail.creation !== undefined && (detail.creation_intent_required === true || pendingIntent.current !== undefined || cancelledCreation || requiresConversationDefaults(detail) || !management && (detail.kind === "manual" || intent.changed ||
       !canRetryUnknownModel && (detail.creation.phase === "completed" || detail.last_outcome === "failed" ||
         detail.creation.recoverable_status.code === "model_result_unknown")));
     const result = await run("sending", async current => {
@@ -241,7 +267,7 @@ export function AgentTaskConversation({
       freshEvents.some(({payload, sequence}) =>
         payload.type === "creation.stage" && ["unknown", "cancelled"].includes(payload.status) ||
         sequence > readySequence && (payload.type === "assistant.failure" ||
-          payload.type === "system.notice" && payload.notice === "process_unavailable" ||
+          payload.type === "system.notice" && ["process_unavailable","creation_no_progress"].includes(payload.notice) ||
           payload.type === "creation.stage" && payload.status === "failed"))) return;
     if (!revise) return;
     setRevisePlanAfterMessage(false);
@@ -323,6 +349,8 @@ export function AgentTaskConversation({
       task_session_id: detail.task_session_id,
     })).then(result => { if (result) setRevisePlanAfterMessage(true); });
   };
+  const sendShortcut = useComposerSendShortcut(() => { void send(); }, canStart);
+
   return (
     <section className="task-session-conversation" aria-label={t("agent.conversation.label")}>
       <div
@@ -358,7 +386,7 @@ export function AgentTaskConversation({
                       const payload=item.payload;
                       if(payload.type==="resource.activity")return <div key={item.event_id}>{payload.activities.map(activity=><ResourceActivityCard key={`${activity.operation_id}:${JSON.stringify(activity.reference)}`} activity={activity} onOpen={onOpenResource} onRestore={restoreResource} busy={composerBusy}/>)}</div>;
                       if(payload.type==="assistant.reply")return <div className="task-session-assistant-reply" key={item.event_id}><AssistantMarkdown>{payload.message}</AssistantMarkdown>{payload.previews?.map(ref=><CreationPreview key={ref.id+ref.digest} api={api.taskSession} detail={detail} artifact={ref} documentRevision={item.creation?.document_revision}/>)}</div>;
-                      if(payload.type==="creation.stage")return <section className="creation-stage-card" key={item.event_id} data-stage-status={payload.status}><small>{item.creation?.stage} · 第 {item.creation?.document_revision} 版 · {payload.status}</small><p>{payload.label}</p></section>;
+                      if(payload.type==="creation.stage")return <CreationStageCard key={item.event_id} payload={payload} stage={item.creation?.stage} revision={item.creation?.document_revision}/>;
                       if(item.creation&&payload.type==="process.activity")return <TurnProcessDisclosure key={item.event_id} activities={[{kind:payload.kind,status:payload.status,itemCount:payload.item_count}]} live={latest&&active}/>;
                       return null;
                     })}
@@ -431,6 +459,7 @@ export function AgentTaskConversation({
               disabled={composerBusy}
               id="task-session-message"
               onChange={(event) => {pendingIntent.current = undefined; pendingBudget.current=undefined; setMessage(event.currentTarget.value);}}
+              {...sendShortcut.inputProps}
               placeholder={t("taskSession.message.placeholder")}
               rows={4}
               value={message}
@@ -454,15 +483,15 @@ export function AgentTaskConversation({
         <div className="agent-planning-actions">
           <div className="agent-composer-toolbar">
             {detail.creation?<CreationIntentSettings projectApi={api.project} currentProject={detail.project_id} value={intent.value} disabled={settingsBusy} onChange={next=>{pendingIntent.current=undefined;pendingBudget.current=undefined;intent.update(next);}}/>:null}
-            <TaskSourceControls api={api.taskResources} target={{kind:"task",task_session_id:detail.task_session_id}} selected={resolvedComposition?.source_selections??{knowledge:[],skills:[]}} disabled={settingsBusy} onChange={selected=>persistComposition(buildTaskComposition(selected,modelOverrides))} onValidityChange={setSelectedSkillsValid}/>
+            <TaskSourceControls api={api.taskResources} target={{kind:"task",task_session_id:detail.task_session_id}} selected={resolvedComposition?.source_selections??{knowledge:[],skills:[]}} disabled={settingsBusy} onChange={selected=>{void persistComposition(buildTaskComposition(selected,modelOverrides,resolvedComposition?.file_references));}} onValidityChange={setSelectedSkillsValid} fileContext={api.project?{api:api.project,scope:detail.project_id?{kind:"project",project_id:detail.project_id}:{kind:"global"},taskSessionId:detail.task_session_id,references:resolvedComposition?.file_references??[],onAdd:async reference=>{const current=fileReceiver.current.composition;if(!current)throw Error("agent_file_composition_unavailable");const scope=detail.project_id?{kind:"project",project_id:detail.project_id}:{kind:"global"};if(JSON.stringify(reference.scope)!==JSON.stringify(scope))throw Error("agent_file_scope_mismatch");if(!await fileReceiver.current.persist({...current,file_references:appendAgentFileReference(current.file_references??[],reference)}))throw Error("agent_file_reference_not_saved");},onRemove:id=>{if(resolvedComposition)void persistComposition({...resolvedComposition,file_references:(resolvedComposition.file_references??[]).filter(reference=>reference.id!==id)});}}:undefined}/>
 
           </div>
-          <button
+          <ComposerSendControls shortcut={sendShortcut}><button
             aria-label={t(active ? "taskSession.action.cancel" : "agent.action.start")}
             className={`agent-run-control ${active
               ? "icon-button icon-button--danger"
               : "action-button"}`}
-            disabled={active ? operation === "cancelling" : !canStart}
+            disabled={active ? operation === "loading" || operation === "cancelling" : !canStart}
             onClick={() => active ? cancel() : void send()}
             title={t(active ? "taskSession.action.cancel" : "agent.action.start")}
             type="button"
@@ -470,7 +499,7 @@ export function AgentTaskConversation({
             {active
               ? <Square aria-hidden="true" size={15} />
               : <Play aria-hidden="true" fill="currentColor" size={15} />}
-          </button>
+          </button></ComposerSendControls>
         </div>
       </div>
     </section>
@@ -575,11 +604,16 @@ function TaskSessionPlanReview({
   readonly budget: TaskSessionDetailViewV1["creation_budget"];
 }): React.JSX.Element {
   const { t } = useI18n();
+  const actions = (close?: () => void) => !interactive ? null : <div className="agent-plan-actions">
+    <button className="secondary-button secondary-button--danger" disabled={busy} onClick={()=>{close?.();onReject();}} type="button">
+      {t("agent.action.revise")}
+    </button>
+    <button className="action-button" disabled={busy} onClick={()=>{close?.();onApprove();}} type="button">
+      {t("taskSession.action.approve")}
+    </button>
+  </div>;
   return (
-    <section className="agent-plan-review task-session-plan">
-      <div className="agent-plan-heading">
-        <div><p className="section-kicker">{t("agent.review.kicker")}</p><h3>{t("agent.review.heading")}</h3></div>
-      </div>
+    <ConversationDetails actions={actions()} ownerKey={`${plan.plan_id}:${plan.bundle_digest}`} title={t("agent.review.heading")} summary={t("conversation.review.summary", {steps:plan.steps.length,seconds:Math.ceil(plan.estimates.time_ms/1000)})}>{close=><section className="agent-plan-review">
       <ol className="agent-step-list">
         {plan.steps.map((step) => <li key={step.id}><strong>{step.description}</strong></li>)}
       </ol>
@@ -591,16 +625,7 @@ function TaskSessionPlanReview({
       </dl>
       <p className="quiet-text">{budget?.cost_policy.kind==="bounded"?`${t("creation.boundedCost")}: ${budget.cost_policy.max_cost_microunits/1000000}. ${t("creation.boundedHint")}`:t("creation.unknownCost")} · {t("creation.maxCalls")}: {budget?.max_calls===null?t("settings.task.unlimited"):Math.min(budget?.max_calls??plan.budget.max_tool_calls,plan.budget.max_tool_calls)}</p>
       <p className="quiet-text agent-plan-estimate-note">{t("agent.review.estimateNote")}</p>
-      {!interactive ? null : (
-        <div className="agent-plan-actions">
-          <button className="secondary-button secondary-button--danger" disabled={busy} onClick={onReject} type="button">
-            {t("agent.action.revise")}
-          </button>
-          <button className="action-button" disabled={busy} onClick={onApprove} type="button">
-            {t("taskSession.action.approve")}
-          </button>
-        </div>
-      )}
-    </section>
+      {actions(close)}
+    </section>}</ConversationDetails>
   );
 }

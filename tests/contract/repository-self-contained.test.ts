@@ -349,6 +349,19 @@ describe("repository self-contained policy", () => {
     }])).toThrow(/static|string|limit/iu);
   });
 
+  it("inspects large literal prompts and still detects decoded forbidden paths", () => {
+    const padding = "Guidance ".repeat(2_048);
+    const literal = (value: string) => `export const instructions = ${String.fromCharCode(96)}${value}${String.fromCharCode(96)};`;
+    const path = "src/creation-prompt.ts";
+    expect(scanTrackedFiles([{ path, bytes: Buffer.from(literal(padding)) }])).toEqual([]);
+    const [firstToken, secondToken] = sourceName.split("-");
+    const encodedPath = `../${firstToken}\\x2d${secondToken}/runtime.js`;
+    expect(scanTrackedFiles([{ path, bytes: Buffer.from(literal(padding + encodedPath)) }])).toEqual([
+      { code: "constructed-legacy-name", path },
+      { code: "sibling-path", path },
+    ]);
+  });
+
   it("fails closed when a Markdown fence opener exceeds the line bound", () => {
     const oversizedOpener = `\`\`\`bash${" ".repeat((16 * 1024) + 1)}`;
     expect(() => scanTrackedFiles([{

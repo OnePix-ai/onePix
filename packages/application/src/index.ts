@@ -27,6 +27,7 @@ export type {
   TaskStore,
   TraceSink,
 } from "./ports.js";
+export {creationFileReferenceOriginSchema,creationFileMaterializationSchema,type CreationFileMaterialization} from "./creation/file-reference.js";
 export {
   parseCheckpoint,
   pipelineCheckpointSchema,
@@ -183,6 +184,7 @@ export {
 
 export {
   CreationSessionError,
+  CreationModelNotDispatchedError,
   creationStateSchema,
   creationSessionSchema,
   creationReviewSchema,
@@ -302,6 +304,7 @@ export { resolveAssetShotStrategy, resolveAssetShotAnimation } from "./creation/
 export { creationSourceAdoptInputSchema, creationSourceAdmissionSchema, creationSourceAdoptionOriginSchema, creationSourceAdoptionSchema, type CreationSourceAdmission, type CreationSourceAdoption, type CreationSourceAdoptionPort } from "./creation/source-adoption.js";
 
 export {creationDocumentSourceSchema,creationAssetAnalysisCommandSchema,creationMaterializationSourceSchema,creationMaterializationProofSchema,creationAssetAnalysisInputSchema,creationAssetAnalysisEvidenceSchema,creationAssetAnalysisOutputSchema,type CreationMaterializationProof,type CreationAssetAnalysisInput,type CreationAssetAnalysisEvidence,type CreationAssetAnalysisOutput,type CreationAssetAnalysisPort} from "./creation/asset-analysis.js";
+export {sampledVideoJointObservationSchema,sampledVideoContinuitySchema,sampledVideoContinuityRequirements,sampledVideoShotId,createSampledVideoContinuity} from "./creation/sampled-video-continuity.js";
 
 export {documentExtractionRequestSchema,documentExtractionResultSchema,type DocumentExtractionRequest,type DocumentExtractionResult,type DocumentExtractionPort} from "./documents.js";
 
@@ -336,15 +339,17 @@ export {pipelineWorkflowCollectionSchema,pipelineWorkflowCollectionTerminalSchem
 
 export {creationRepairChangeSchema,deriveCreationRepairDocument,type CreationRepairChange} from "./creation/repair-document.js";
 export {CreationRepairService,type CreationRepairAuthority} from "./creation/repair-service.js";
-export {creationRepairRequestSchema,type CreationRepairRequest,type CreationRepairAttempt} from "./creation/repair-contracts.js";
+export {creationRepairRequestSchema,creationRepairAttemptSchema,type CreationRepairRequest,type CreationRepairAttempt} from "./creation/repair-contracts.js";
 export {creationCompositionAnalysisSourceSchema,type CreationCompositionAnalysisSource} from "./creation/asset-analysis.js";
 
 export {localCompositionRepairSchema,localCompositionRepairLinkSchema,deriveLocalCompositionRepair,validateLocalCompositionRepair,type LocalCompositionRepairV1} from "./creation/local-composition-repair.js";
 
 export { assetEntryObservationSchema, validateAssetClosure, type AssetEntryObservationV1 } from "./assets/index.js";
 export { AssetPublicationService, assetPublishRequestSchema, assetPublicationIntentSchema, type AssetPublicationPort, type AssetPublishRequestV1, type AssetPublicationIntentV1, type AssetPublicationStateV1, type AssetPublicationStore, type AssetPublicationDependencies } from "./assets/index.js";
-export { AssetAdoptionService, assetAdoptionRequestSchema, assetAdoptionAdmissionSchema, type AssetAdoptionPort, type AssetAdoptionRequestV1, type AssetAdoptionAdmissionV1, type AssetAdoptionEntryV1, type AssetAdoptionStateV1, type AssetAdoptionStore, type AssetAdoptionDependencies } from "./assets/index.js";
+export { AssetAdoptionService, assetAdoptionRequestSchema, assetAdoptionAdmissionSchema, assetAdoptionRejectionSchema, type AssetAdoptionRejectionV1, type AssetAdoptionPort, type AssetAdoptionRequestV1, type AssetAdoptionAdmissionV1, type AssetAdoptionEntryV1, type AssetAdoptionStateV1, type AssetAdoptionStore, type AssetAdoptionDependencies } from "./assets/index.js";
 export { compileAssetScopeTransform } from "./assets/index.js";
+export {materialActionSchema,materialValueSchema,materialRowSchema,materialPageSchema,materialQuerySchema,materialCursorSchema,materialDeletionImpactSchema,materialOperationIdSchema,materialImportHandleSchema,materialNameSchema,materialTextSchema,type MaterialActionV1,type MaterialValueV1,type MaterialQueryV1,type MaterialRowV1,type MaterialManagementPort} from "./assets/material-contracts.js";
+export {compileMaterialText,compileMaterialMetadataRevision,selectMaterialPage} from "./assets/material-management.js";
 export { AssetLifecycleService, type AssetReferenceStore, type AssetRetentionPort, type AssetLifecycleStateV1 } from "./assets/index.js";
 
 export {AssetLocationService,assetLocationBindingSchema,assetRootRebindRequestSchema,type AssetLocationPort,type AssetLocationStatusV1,type AssetRootRebindRequestV1,type AssetLocationBindingV1,type AssetLocationDependencies} from "./assets/location-service.js";
@@ -422,3 +427,4 @@ export {synchronizeWordingCaptions,screenplayWordingChangesSchema,reviseScreenpl
 export { creationShotVisualIntent, inheritPipelineVisualIntent } from "./creation/visual-intent.js";
 
 export {ProductionProjectionViolation,type ProductionProjectionViolationReason} from "./creation/production-projection-violation.js";
+export { creationContinuityReadiness, assertCreationContinuityReady, assertContinuityAuthoring, assertContinuityNativeProduction, creationContinuityInvariantGuidance, type CreationContinuityIssue } from "./creation/continuity-readiness.js";

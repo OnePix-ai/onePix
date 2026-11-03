@@ -4,9 +4,9 @@ import {tmpdir} from "node:os";
 import {join} from "node:path";
 import {afterEach,expect,it,vi} from "vitest";
 import {canonicalCreationValue,CreationSessionService,compileMediaAssetManifest,assetPublicationIntentSchema} from "@onepix/application";
-import {artifactRefSchema,assetPublicationSchema,resourceRefSchema} from "@onepix/domain";
+import {artifactRefSchema,assetPublicationSchema,assetAdoptionReceiptSchema,resourceRefSchema} from "@onepix/domain";
 import {creationJournalEventSchema,creationResearchGrantSchema,creationResearchImportSchema,type CreationJournalEventV2,type CreationTurnV2} from "@onepix/agent-contracts";
-import {FileAssetPublicationStore,FileCreationResearchStore,FileCreationSessionStore,FileWorkspaceOwnerStore} from "@onepix/persistence";
+import {FileAssetAdoptionStore,FileAssetPublicationStore,FileCreationResearchStore,FileCreationSessionStore,FileWorkspaceOwnerStore} from "@onepix/persistence";
 import {creationFixture} from "../../../../packages/application/test/creation-fixture.js";
 import {projectResearchEvidence} from "../../../../packages/node-engine/src/internal/utility/task-session/creation-research-observation.js";
 import {creationDurableActionEvidence,boundCreationDurableObservations} from "../../../../packages/node-engine/src/internal/utility/task-session/creation-durable-action-evidence.js";
@@ -41,8 +41,37 @@ async function fixture(){
   await store.retainCommandEvidence(hash({task,path:`asset-commands/${operation_id}.receipt.json`}),{command:owned.decision.payload.type==="model.decision"&&owned.decision.payload.decision.type==="command"?owned.decision.payload.decision.input:{},action_digest:hash(owned.action),output:{schema_version:1,status:"published",publication:receipt}},async()=>{});
   const observation=add(`observation_${key}`,{type:"action.observation",continuation_id:"original_run",action_event_id:owned.action.event_id,operation_id:`operation_${key}`,status:"succeeded",output:{schema_version:1,status:"published",publication:receipt}});return {...owned,receipt,observation};
  };
- return {root,state,sessions,events,artifacts,data,imported,publication};
+ const adopted=async(key:string,asset="pip")=>{
+  const version={asset_id:asset,revision:1,digest:hash(asset),scope:{kind:"global" as const}},owned=command(key,"assets.adopt",{schema_version:1,operation:"adopt",version});
+  const operation=owned.action.payload.type==="action.intent"?owned.action.payload.operation_id:"",keyed=hash({task_session_id:id,operation_id:operation}),adoptionId=`asset_adopt_${hash({task:`agtask_${hash(id).slice(0,32)}`,key:keyed}).slice(0,40)}`;
+  const bytes=new Uint8Array([1,2,3]),digest=bytesHash(bytes),resource=resourceRefSchema.parse({schema_version:1,id:`res_${hash(key).slice(0,26)}`,task_id:task,digest});data.set(resource.id,bytes);
+  const request={schema_version:1 as const,id:adoptionId,version,target_task_id:task,target_work:{id:state.document.id,revision:state.document.revision,digest:hash(state.document)},target_scope:{kind:"global" as const}},store=new FileAssetAdoptionStore(root);
+  const admission={schema_version:1 as const,request,request_digest:hash(request),source_authorization_digest:"a".repeat(64),target_admission_digest:"b".repeat(64),source_root:{root_id:"root_global",identity,revision:0,scope:{kind:"global" as const}}};
+  await store.reserve(admission);const entry={entry_id:"media",source_digest:digest,target:resource,transform:"identity" as const};await store.recordEntry(adoptionId,0,entry);
+  const receipt=assetAdoptionReceiptSchema.parse({schema_version:1,id:adoptionId,version,publication_digest:"c".repeat(64),target_task_id:task,target_work:request.target_work,target_scope:request.target_scope,source_authorization_digest:admission.source_authorization_digest,target_admission_digest:admission.target_admission_digest,entries:[entry]});await store.commit(adoptionId,receipt);
+  const observation=add(`observation_${key}`,{type:"action.observation",continuation_id:"original_run",action_event_id:owned.action.event_id,operation_id:operation,status:"succeeded",output:receipt});
+  return {...owned,receipt,observation,resource};
+ };
+ const verifyResource=async(ref:ReturnType<typeof resourceRefSchema.parse>)=>{const bytes=data.get(ref.id);if(!bytes||bytesHash(bytes)!==ref.digest)throw Error("changed owned resource bytes");};
+ return {root,state,sessions,events,artifacts,data,imported,publication,adopted,verifyResource};
 }
+it("retains both exact adopted character resources across later operations and restart without repeating adoption",async()=>{
+ const f=await fixture(),pip=await f.adopted("pip"),posy=await f.adopted("posy","posy");await f.adopted("pip_again");
+ const before=await import("node:fs/promises").then(fs=>fs.readdir(f.root,{recursive:true})),facts=await creationDurableActionEvidence(f);
+ expect(facts.truncated).toBe(false);expect(facts.items).toHaveLength(2);
+ expect(facts.items.find(row=>row.operation_id==="operation_pip")?.output).toMatchObject({kind:"asset_adoption",status:"adopted",version:pip.receipt.version,adoption_id:pip.receipt.id,entries:[{entry_id:"media",target:pip.resource}],receipt_digest:hash(pip.receipt)});
+ expect(facts.items.find(row=>row.operation_id==="operation_posy")?.output).toMatchObject({entries:[{target:posy.resource}]});
+ expect(await creationDurableActionEvidence({...f,sessions:new FileCreationSessionStore(f.root)})).toEqual(facts);
+ expect(await import("node:fs/promises").then(fs=>fs.readdir(f.root,{recursive:true}))).toEqual(before);
+});
+it.each(["bytes","foreign action","foreign task","revoked"])("does not retain an adoption when its original owner proof fails: %s",async fault=>{
+ const f=await fixture(),row=await f.adopted("pip");
+ if(fault==="bytes")f.data.set(row.resource.id,new Uint8Array([9]));
+ if(fault==="foreign action"&&row.action.payload.type==="action.intent")row.action.payload.operation_id="other_operation";
+ if(fault==="foreign task")f.state.document.id="other_work";
+ if(fault==="revoked")await new FileWorkspaceOwnerStore(f.root).updateGrant(id,0,{writable_prefixes:[],revoked:true});
+ const facts=await creationDurableActionEvidence(f);expect(facts.items).toEqual([]);if(fault!=="foreign action")expect(facts.truncated).toBe(true);
+});
 it("projects original imported media and native-backed published assets without retaining browser prose or paths",async()=>{
  const f=await fixture(),image=await f.imported("download_a","https://example.org/reference-a.png"),asset=await f.publication("published_a");
  const evidence=await creationDurableActionEvidence(f);

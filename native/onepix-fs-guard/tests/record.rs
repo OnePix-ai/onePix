@@ -474,3 +474,19 @@ fn competing_first_record_acquisitions_use_one_stable_lock() {
         platform::identity(&lock).unwrap();
     }
 }
+
+#[test]
+fn creation_file_namespaces_keep_exact_directory_authority() {
+    for namespace in ["creation-file-captures-v1", "creation-file-claims-v1", "creation-file-artifacts-v1"] {
+        let root = std::env::temp_dir().join(format!("onepix-creation-file-native-{}-{}", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed)));
+        std::fs::create_dir(&root).unwrap();
+        let root = std::fs::canonicalize(root).unwrap();
+        let directory = root.join(namespace);
+        std::fs::create_dir(&directory).unwrap();
+        let mut session = Session::new(&directory, platform::open_root(&directory).unwrap());
+        assert_eq!(session.handle(frame(json!({"schema_version":2,"type":"acquire","namespace":namespace}))).unwrap().unwrap()["type"], "acquired");
+        session.handle(frame(json!({"schema_version":2,"type":"release"}))).unwrap();
+        let mut foreign = Session::new(&directory, platform::open_root(&directory).unwrap());
+        assert_eq!(foreign.handle(frame(json!({"schema_version":2,"type":"acquire","namespace":"creation-file-arbitrary"}))).unwrap_err(), "record_authority_invalid");
+    }
+}

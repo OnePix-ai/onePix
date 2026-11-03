@@ -9,7 +9,7 @@ import {
 import { z } from "zod";
 
 import type { ProviderHttpResponse } from "../http/contracts.js";
-import { parseBoundedProviderJson } from "../llm/response.js";
+import { parseAssistantJsonText, parseBoundedProviderJson } from "../llm/response.js";
 import type { TokenPlanTextAuthority } from "./chat-request.js";
 
 type TokenPlanChatResponseFailureDetail =
@@ -125,9 +125,7 @@ export function parseTokenPlanChatResponse(
     let content: unknown = parsed.choices[0]!.message.content;
     if (authority.request.response_format === "json") {
       try {
-        content = strictJsonValueSchema.parse(parseBoundedProviderJson(
-          new TextEncoder().encode(parsed.choices[0]!.message.content),
-        ));
+        content = strictJsonValueSchema.parse(parseAssistantJsonText(parsed.choices[0]!.message.content));
       } catch {
         throw invalidResponse("provider_json_content_invalid");
       }

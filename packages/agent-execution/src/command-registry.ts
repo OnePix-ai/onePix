@@ -41,6 +41,13 @@ export interface AgentCommandExecutionContext {
 
 export type AgentCommandRunContext = Omit<AgentCommandExecutionContext, "request">;
 
+/** Trusted command-owner proof of rejection before any original effect reservation. */
+export interface AgentCommandPreflightRejection {
+  readonly code: string;
+  readonly message: string;
+  readonly retryable: boolean;
+}
+
 export interface AgentCommandDefinition<I, O> {
   readonly approval: "always" | "conditional" | "never";
   readonly description: string;
@@ -51,10 +58,18 @@ export interface AgentCommandDefinition<I, O> {
   /** Model-facing structure for guarded parsers whose Zod input is unknown. */
   readonly inputJsonSchema?: PortableJsonSchema;
   readonly outputSchema: ZodType<O>;
+  /** Synchronous owner-contract classification after output validation. Never infer
+   * status from arbitrary content; explicit non-success original outcomes stay intact. */
+  outcomeStatus?(output:O):AgentCommandReconciliation["status"];
   readonly sideEffect: "external-cost" | "research" | "local-read" | "local-write" | "none";
   readonly version: ContractVersion;
+  /** Read-only, also on recovery. Missing/unreadable receipts alone are not proof of rejection. */
+  preflight?(input: I, context: AgentCommandExecutionContext, recovering: boolean): Promise<AgentCommandPreflightRejection | undefined>;
   /** Read only the original durable receipt; absence must never execute or repair. */
   lookup?(input: I, context: AgentCommandExecutionContext): Promise<AgentCommandReconciliation | undefined>;
+  /** Trusted owner may seal only a proven pre-reservation rejection of this original
+   * operation. May persist failure evidence, never reserve or execute target effects. */
+  settlePreflight?(input:I,context:AgentCommandExecutionContext):Promise<AgentCommandPreflightRejection|undefined>;
   /** Owner must persist keyed receipts and reconcile without blind resubmission. */
   reconcile?(input: I, context: AgentCommandExecutionContext): Promise<AgentCommandReconciliation>;
 }
@@ -130,7 +145,7 @@ export class AgentCommandRegistry {
     return commands.map(command=>{
       const key=commandKey(command),deferred=progressive&&!inline.has(key);
       return deepFreeze({tool:{id:command.id,version:command.version},description:command.description,side_effect:command.sideEffect,
-        ...(deferred?{schema_state:"deferred" as const}:{}),input_schema:deferred?{type:"object",description:"Input schema deferred. Request creation.tools.describe for this exact tool before forming inputs. For pipeline.execute select one pipeline_kind."}:schemas.get(key)!.schema});
+        ...(deferred?{schema_state:"deferred" as const}:{}),input_schema:deferred?{type:"object",description:"Input schema deferred. Request creation.tools.describe for this exact tool before forming inputs. For pipeline.execute select one pipeline_kind; for resources.author select one resource_kind."}:schemas.get(key)!.schema});
     });
   }
 
@@ -173,6 +188,8 @@ export class AgentCommandRegistry {
   async lookupCreation(raw: AgentCommandRequestV1, context: AgentCommandRunContext): Promise<AgentCommandReconciliation | undefined> {
     const request = this.authorize(raw, context);
     const definition = this.#commands.get(commandKey(request.command))!;
+    const rejected=await this.preflightCreation(definition,request,context,true);
+    if(rejected)return rejected;
     if (!definition.lookup) return undefined;
     const result = await definition.lookup(definition.inputSchema.parse(request.input), { ...context, request });
     context.signal.throwIfAborted();
@@ -180,28 +197,66 @@ export class AgentCommandRegistry {
     const safe = preflightSafeJsonValue(result, { maxSerializedBytes: 256 * 1024, maxStringBytes: 256 * 1024, maxArrayItems: 4096, maxObjectKeys: 2048, maxDepth: 64, maxNodes: 65536 });
     if (!safe.ok) throw Error("Invalid original command receipt");
     const parsed = z.object({ status: z.enum(["succeeded", "failed", "running", "unknown"]), output: z.unknown() }).strict().parse(safe.value);
-    return { status: parsed.status, output: parsed.status === "succeeded" ? definition.outputSchema.parse(parsed.output) : parsed.output };
+    return this.observeOutcome(definition,parsed);
   }
 
   async executeCreation(raw: AgentCommandRequestV1, context: AgentCommandRunContext, recovering: boolean): Promise<AgentCommandReconciliation> {
     const request = this.authorize(raw, context);
     const definition = this.#commands.get(commandKey(request.command))!;
     if (definition.sideEffect === "external-cost") throw new Error("creation_operation_required");
+    const rejected=await this.preflightCreation(definition,request,context,recovering);
+    if(rejected)return rejected;
     if (definition.sideEffect === "local-write" || definition.idempotency === "keyed") {
       if (!definition.reconcile || definition.idempotency !== "keyed") throw new Error("durable_reconciliation_required");
       if (recovering || definition.sideEffect === "research") {
         try {
           const outcome = await definition.reconcile(definition.inputSchema.parse(request.input), { ...context, request });
-          if (outcome.status === "succeeded") return { status: "succeeded", output: definition.outputSchema.parse(outcome.output) };
-          return outcome;
+          return this.observeOutcome(definition,outcome);
         } catch { return { status: "unknown", output: { reason: "durable_reconciliation_unknown" } }; }
       }
     }
-    try { return { status: "succeeded", output: await this.execute(request, context) }; }
+    try {
+      const outcome=this.observeOutcome(definition,{status:"succeeded",output:await this.execute(request,context)});
+      if(outcome.status==="unknown"&&definition.idempotency==="keyed"){
+        try{const receipt=await this.lookupCreation(request,context);if(receipt&&receipt.status!=="unknown")return receipt;}catch{/* Original uncertainty cannot be repaired by a read. */}
+      }
+      return outcome;
+    }
     catch (error) {
-      if (definition.idempotency === "keyed") return { status: "unknown", output: { reason: "durable_command_reply_unknown" } };
+      if (definition.idempotency === "keyed") {
+        // A lost response is not a lost outcome. Only inspect the original receipt;
+        // never reconcile by dispatching or execute the effect again here.
+        try { const outcome = await this.lookupCreation(request, context); if (outcome) return outcome; } catch { /* unreadable evidence remains uncertain */ }
+        return { status: "unknown", output: { reason: "durable_command_reply_unknown" } };
+      }
       throw error;
     }
+  }
+
+  private observeOutcome(definition:RegisteredDefinition,outcome:AgentCommandReconciliation):AgentCommandReconciliation{
+    const status=z.enum(["succeeded","failed","running","unknown"]).parse(outcome.status);
+    if(status!=="succeeded")return outcome;
+    const output=definition.outputSchema.parse(outcome.output);
+    return{status:z.enum(["succeeded","failed","running","unknown"]).parse(definition.outcomeStatus?.(output)??"succeeded"),output};
+  }
+
+  async settlePreflightCreation(raw:AgentCommandRequestV1,context:AgentCommandRunContext):Promise<AgentCommandReconciliation|undefined>{
+    const request=this.authorize(raw,context),definition=this.#commands.get(commandKey(request.command))!;
+    if(definition.idempotency!=="keyed"||definition.sideEffect!=="local-write"||!definition.settlePreflight)return undefined;
+    const rejection=await definition.settlePreflight(definition.inputSchema.parse(request.input),{...context,request});
+    context.signal.throwIfAborted();
+    if(!rejection)return undefined;
+    const proof=z.object({code:z.string().min(1).max(128),message:z.string().min(1).max(2048),retryable:z.boolean()}).strict().parse(rejection);
+    return{status:"failed",output:{...proof,reason:proof.code,applied:false,phase:"preflight"}};
+  }
+
+  private async preflightCreation(definition:RegisteredDefinition,request:AgentCommandRequestV1,context:AgentCommandRunContext,recovering:boolean):Promise<AgentCommandReconciliation|undefined>{
+    const rejection = await definition.preflight?.(definition.inputSchema.parse(request.input), {...context,request}, recovering);
+    if (rejection !== undefined) {
+      const proof = z.object({code:z.string().min(1).max(128),message:z.string().min(1).max(2048),retryable:z.boolean()}).strict().parse(rejection);
+      return {status:"failed",output:{...proof,reason:proof.code,applied:false,phase:"preflight"}};
+    }
+    return undefined;
   }
 
   async execute(rawRequest: AgentCommandRequestV1, context: AgentCommandRunContext): Promise<unknown> {
@@ -282,8 +337,11 @@ function validateDefinition(rawDefinition: RegisteredDefinition): RegisteredDefi
     "inputSchema",
     "inputJsonSchema",
     "outputSchema",
+    "outcomeStatus",
     "reconcile",
     "lookup",
+    "preflight",
+    "settlePreflight",
     "sideEffect",
     "version",
   ]);
@@ -298,6 +356,9 @@ function validateDefinition(rawDefinition: RegisteredDefinition): RegisteredDefi
     typeof rawDefinition.execute !== "function" ||
     (rawDefinition.lookup !== undefined && typeof rawDefinition.lookup !== "function") ||
     (rawDefinition.reconcile !== undefined && typeof rawDefinition.reconcile !== "function") ||
+    (rawDefinition.preflight !== undefined && typeof rawDefinition.preflight !== "function") ||
+    (rawDefinition.outcomeStatus !== undefined && typeof rawDefinition.outcomeStatus !== "function") ||
+    (rawDefinition.settlePreflight !== undefined && (typeof rawDefinition.settlePreflight !== "function" || rawDefinition.idempotency !== "keyed" || rawDefinition.sideEffect !== "local-write" || !rawDefinition.lookup)) ||
     typeof rawDefinition.description !== "string" ||
     rawDefinition.description.length === 0 ||
     rawDefinition.description.length > 1_024 ||

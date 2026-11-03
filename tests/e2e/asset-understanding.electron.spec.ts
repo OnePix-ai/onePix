@@ -23,7 +23,7 @@ test("retained genuine local-source work opens through built Main Utility and ex
  try{
   const page=await original.application.firstWindow({timeout:20000});await expect.poll(()=>page.evaluate(async()=>{try{await window.onePix.health.get();return true;}catch{return false;}})).toBe(true);
   await page.getByRole("button",{name:"Local source work",exact:true}).first().click();
-  const work=page.locator(".creation-work");await expect(work).toBeVisible({timeout:90000});if(!await work.evaluate((element:HTMLDetailsElement)=>element.open))await work.locator(":scope > summary").click();
+  await page.getByRole("button",{name:/查看当前作品/}).click({timeout:90000});const work=page.getByRole("dialog").locator(".creation-work");
   const sources=work.getByRole("region",{name:"素材来源"});await expect(sources).toBeVisible();await expect(sources.locator(":scope > details")).toHaveCount(6);
   const changed=sources.locator(":scope > details").filter({hasText:"来源内容已变更"}).first();await changed.locator(":scope > summary").click();await expect(changed).toContainText("受影响镜头：3");
   await expect(changed.getByRole("button",{name:"请求刷新来源",exact:true})).toBeEnabled();
@@ -31,13 +31,14 @@ test("retained genuine local-source work opens through built Main Utility and ex
   await page.screenshot({path:info.outputPath("retained-source-status.png"),fullPage:true});
   const videoDetails=work.locator(":scope > details").filter({hasText:"视频产物"}).last();await videoDetails.locator(":scope > summary").click();await videoDetails.getByText("查看视频预览",{exact:true}).click();const video=videoDetails.locator("video");await expect.poll(()=>video.evaluate((element:HTMLVideoElement)=>element.readyState)).toBeGreaterThanOrEqual(1);await expect.poll(()=>video.evaluate((element:HTMLVideoElement)=>element.duration)).toBeGreaterThan(5.9);
   await video.evaluate(async(element:HTMLVideoElement)=>{element.muted=true;await element.play();});await expect.poll(()=>video.evaluate((element:HTMLVideoElement)=>element.currentTime)).toBeGreaterThan(0.2);await video.evaluate((element:HTMLVideoElement)=>{element.pause();element.currentTime=5.2;});await expect.poll(()=>video.evaluate((element:HTMLVideoElement)=>element.seeking)).toBe(false);await page.screenshot({path:info.outputPath("retained-current-export-preview.png"),fullPage:true});
-  await page.getByTestId("configuration-nav").getByRole("button",{name:/^(Settings|设置)$/u}).click();await page.locator(".language-preference__control").selectOption("en-US");
+  await page.getByRole("dialog").getByRole("button",{name:"关闭",exact:true}).click();await page.getByTestId("configuration-nav").getByRole("button",{name:/^(Settings|设置)$/u}).click();await page.locator(".language-preference__control").selectOption("en-US");
   await page.getByRole("button",{name:"Local source work",exact:true}).first().click();
-  await expect(work).toBeVisible({timeout:90000});if(!await work.evaluate((element:HTMLDetailsElement)=>element.open))await work.locator(":scope > summary").click();
+  await page.getByRole("button",{name:/^View Current work/}).click({timeout:90000});await expect(work).toBeVisible();
   const englishSources=work.getByRole("region",{name:"Source materials"});await expect(englishSources).toBeVisible();
   const englishChanged=englishSources.locator(":scope > details").filter({hasText:"Source content changed"}).first();if(!await englishChanged.evaluate((element:HTMLDetailsElement)=>element.open))await englishChanged.locator(":scope > summary").click();
   await expect(englishChanged).toContainText("Affected shots: 3");await expect(englishChanged).toContainText("Last checked:");await expect(englishChanged.getByRole("button",{name:"Request source refresh",exact:true})).toBeEnabled();
   await page.screenshot({path:info.outputPath("retained-source-status-en.png"),fullPage:true});
+  await page.getByRole("dialog").getByRole("button",{name:"Close",exact:true}).click();
   for(const name of ["Styles","Knowledge","Memory","Skill library","Settings"])await expect(page.getByTestId("configuration-nav").getByRole("button",{name,exact:true})).toBeVisible();
   await page.locator(".new-task-button").click();await expect(page.locator(".new-agent-task-composer")).toBeVisible();await page.screenshot({path:info.outputPath("existing-agent-surface.png"),fullPage:true});await page.locator(".creation-mode-switch").click();await expect(page.locator(".quick-create-form")).toBeVisible();await page.screenshot({path:info.outputPath("existing-one-click-surface.png"),fullPage:true});
  }catch(error){bodyError=error;}finally{

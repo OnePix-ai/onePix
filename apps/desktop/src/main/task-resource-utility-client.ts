@@ -20,7 +20,7 @@ export class TaskResourceUtilityClient {
   if(input.kind!=="import")input=taskResourceInputSchema.parse(input) as Exclude<TaskResourceInput,{kind:"import"}>;
   const target=structuredClone(input.target),scope=await this.dependencies.resolve(target,signal);signal.throwIfAborted();
   const check=async()=>{signal.throwIfAborted();if(!sameResourceScope(scope,await this.dependencies.resolve(target,signal)))throw Error("scope_denied");signal.throwIfAborted();};
-  if(input.kind==="settings" && (isSettingsResourceMutation(input.action) || input.action.kind==="pending" || input.action.kind==="retry")) return this.#invokeSettings(input,scope,signal,check);
+  if(input.kind==="settings" && input.action.kind!=="material" && (isSettingsResourceMutation(input.action) || input.action.kind==="pending" || input.action.kind==="retry")) return this.#invokeSettings(input,scope,signal,check);
   let operation_id=`resource_operation_${this.dependencies.nextId()}`,timestamp=this.dependencies.now();
   let payload:TaskResourceInput;
   const key=JSON.stringify(target);

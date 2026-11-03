@@ -1,5 +1,5 @@
 import type { AgentDocumentViewV1, TaskWorkspaceSelectionV1 } from "@onepix/contracts";
-import type { ResourceRef, TaskId } from "@onepix/domain";
+import type { ResourceRef, TaskId, TaskAgentFileReference, ResourceScope } from "@onepix/domain";
 
 export interface DirectFileReferenceValue {
   readonly displayName: string;
@@ -8,6 +8,12 @@ export interface DirectFileReferenceValue {
 }
 
 export type TaskFileReferenceTarget =
+  | {
+    readonly kind: "creation";
+    readonly taskSessionId?: string;
+    readonly scope: ResourceScope;
+    receive(reference: TaskAgentFileReference): void | Promise<void>;
+  }
   | {
     readonly kind: "agent";
     readonly planning: {

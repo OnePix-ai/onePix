@@ -94,6 +94,7 @@ describe("workspace central/context navigation", () => {
 
     expect(screen.getByRole("heading", { name: "任务预览" })).toBeDefined();
     expect(screen.getByLabelText("最终视频")).toBeDefined();
+    expect(screen.getByLabelText("最终视频").hasAttribute("disablepictureinpicture")).toBe(true);
     expect(screen.getByRole("img", { name: "分镜 1 预览" })).toBeDefined();
     expect(screen.queryByText("任务信息")).toBeNull();
     expect(document.body.textContent).not.toMatch(/file:|\/Users|root_path/iu);

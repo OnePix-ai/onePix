@@ -62,7 +62,7 @@ export function projectCreationResourceReceipt(
     const action = command === "assets.copy" ? "copy" : command === "assets.edit" ? "edit" : "create";
     activities.push({ ...base, ...before, operation_id: parsed.data.operation_id, action, reference: { kind: "asset", ref: parsed.data.version }, state: "saved" });
   } else if (command === "assets.adopt") {
-    const { asset_package: _package, ...receipt } = output ?? {};
+    const { asset_package: _package, adopted_images:_images, ...receipt } = output ?? {};
     const parsed = assetAdoptionReceiptSchema.safeParse(receipt);
     if (!parsed.success || !same(input?.version, parsed.data.version)) return;
     activities.push({ ...base, ...before, operation_id: parsed.data.id, action: "adopt", reference: { kind: "asset", ref: parsed.data.version }, state: "applied", applied: true });

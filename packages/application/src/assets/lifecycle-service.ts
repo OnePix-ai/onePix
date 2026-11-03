@@ -1,6 +1,8 @@
 import { sameResourceScope, type AssetReferenceEdgeV1, type AssetVersionRefV1 } from "@onepix/domain";
 export interface AssetLifecycleStateV1 { readonly revision: number; readonly archived: boolean; }
 export interface AssetReferenceStore {
+ isDeleted?(version:AssetVersionRefV1):Promise<boolean>;
+ unregisterTask?(taskId:string):Promise<void>;
  addEdges(edges: readonly AssetReferenceEdgeV1[]): Promise<void>;
  forTask(taskId: string): Promise<readonly AssetReferenceEdgeV1[]>;
  forVersion(version: AssetVersionRefV1): Promise<readonly AssetReferenceEdgeV1[]>;

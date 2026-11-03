@@ -1,9 +1,10 @@
+import {AsyncLocalStorage} from "node:async_hooks";
 import {type Clock,type TaskCoordinator,type TaskStartOperation,type DefaultTaskCoordinator} from "@onepix/application";
 import type {FsTaskStore} from "@onepix/persistence";
 import type {TaskId} from "@onepix/domain";
 import type {NativeExecutionOwnership} from "./execution-ownership.js";
-interface Dependencies {ownership:Pick<NativeExecutionOwnership,"withTask"|"verifyTask">;coordinator:Pick<DefaultTaskCoordinator,"startWithAcceptance"|"cancel"|"interrupt"|"resume">;tasks:Pick<FsTaskStore,"observeRunForRecovery"|"interruptObservedRun">;clock:Clock}
-interface LocalOwner {stopped?:Error;transition:Promise<void>;stop?:Promise<void>}
+interface Dependencies {ownership:Pick<NativeExecutionOwnership,"withTask"|"withTaskControl"|"verifyTask">;coordinator:Pick<DefaultTaskCoordinator,"startWithAcceptance"|"cancel"|"interrupt"|"resume">;tasks:Pick<FsTaskStore,"observeRunForRecovery"|"interruptObservedRun">;clock:Clock}
+interface LocalOwner {scope:ReturnType<typeof AsyncLocalStorage.snapshot>;stopped?:Error;transition:Promise<void>;stop?:Promise<void>}
 const busy=()=>Object.assign(Error("execution_busy"),{code:"EXECUTION_BUSY"});
 const interrupted=()=>Object.assign(Error("execution_interrupted"),{code:"TASK_INTERRUPTED"});
 /** Ownership adapter only: media execution and terminal accounting stay in the current coordinator. */
@@ -30,7 +31,16 @@ export class OwnedTaskCoordinator implements TaskCoordinator {
   signal.throwIfAborted();if(owner.stopped)throw owner.stopped;
   await this.dependencies.coordinator.resume(taskId);
  });}
- async cancel(taskId:TaskId):Promise<void>{const owner=this.#held.get(taskId);if(owner)return this.#stop(taskId,owner,true);return this.#owned(taskId,()=>this.dependencies.coordinator.cancel(taskId));}
+ async cancel(taskId:TaskId):Promise<void>{
+  const owner=this.#held.get(taskId);
+  if(owner){
+   // Validate the caller before entering the captured original scope: an old
+   // callback must not stop a newer owner with the same task ID. The second
+   // control validates that original scope and supplies an independent signal.
+   return this.dependencies.ownership.withTaskControl(taskId,this.#lifetime.signal,()=>owner.scope(()=>this.dependencies.ownership.withTaskControl(taskId,this.#lifetime.signal,()=>this.#stop(taskId,owner,true))));
+  }
+  return this.#owned(taskId,()=>this.dependencies.coordinator.cancel(taskId));
+ }
  async interrupt(taskId:TaskId):Promise<void>{const owner=this.#held.get(taskId);if(owner)await this.#stop(taskId,owner,false);}
  async interruptAll():Promise<readonly TaskId[]>{const tasks=[...this.#held.keys()];await Promise.all(tasks.map(id=>this.interrupt(id)));return tasks;}
  #stop(taskId:TaskId,owner:LocalOwner,cancel:boolean):Promise<void>{
@@ -45,7 +55,7 @@ export class OwnedTaskCoordinator implements TaskCoordinator {
   if(this.#closed)return Promise.reject(interrupted());
   if(this.#running.has(taskId))return Promise.reject(busy());
   const result=this.dependencies.ownership.withTask(taskId,this.#lifetime.signal,async signal=>{
-   const owner:LocalOwner={transition:Promise.resolve()};this.#held.set(taskId,owner);
+   const owner:LocalOwner={scope:AsyncLocalStorage.snapshot(),transition:Promise.resolve()};this.#held.set(taskId,owner);
    const abort=()=>{void this.#stop(taskId,owner,false).catch(()=>{});};signal.addEventListener("abort",abort,{once:true});
    try{signal.throwIfAborted();await operation(owner,signal);signal.throwIfAborted();if(owner.stopped)throw owner.stopped;}
    finally{try{await owner.stop;}finally{this.#held.delete(taskId);signal.removeEventListener("abort",abort);}}

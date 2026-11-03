@@ -15,6 +15,12 @@ import {
   type StrictJsonRecord,
 } from "@onepix/model-ports";
 
+import {
+  agentPlanImageModelIds,
+  agentPlanImageParameterValidator,
+  agentPlanImageRequestSchema,
+  parseAgentPlanImageResponse,
+} from "../ark-agent-plan/image-contracts.js";
 import { canonicalProviderJson } from "../core/canonical-json.js";
 import { createProviderFailure } from "../core/failure.js";
 import { executeProviderOperation } from "../core/operation.js";
@@ -52,6 +58,7 @@ const FALLBACK_CORRELATION_ID = "correlation_00000000000000000000000000";
 const SUPPORTED_SIZES = new Set(["1920x1080", "1080x1920", "2048x2048"]);
 
 type SeedreamImageParameters = {
+  readonly output_format?: "png" | "jpeg";
   readonly guidance_scale?: number;
   readonly seed?: number;
   readonly watermark: boolean;
@@ -108,7 +115,11 @@ export class SeedreamImageAdapter implements ImageGenerationPort {
     let parameters: SeedreamImageParameters;
     try {
       parameters = this.#binding.parameters.parse(request.parameters) as SeedreamImageParameters;
-      assertRequestShape(request);
+      if (this.#isAgentPlan()) {
+        const pixels = request.width * request.height;
+        const ratio = request.width / request.height;
+        if (request.inputs.length > 10 || pixels < 921_600 || pixels > 4_624_220 || ratio < 1 / 16 || ratio > 16) throw new TypeError();
+      } else assertRequestShape(request);
     } catch {
       throw this.#failure("CONFIG_INVALID", request.correlation_id, "configure", false);
     }
@@ -167,7 +178,7 @@ export class SeedreamImageAdapter implements ImageGenerationPort {
 
     let json: StrictJsonRecord;
     try {
-      json = seedreamImageRequestSchema.parse(
+      json = (this.#isAgentPlan() ? agentPlanImageRequestSchema : seedreamImageRequestSchema).parse(
         this.#requestBody(request, parameters, image, true),
       ) as StrictJsonRecord;
     } catch {
@@ -184,7 +195,7 @@ export class SeedreamImageAdapter implements ImageGenerationPort {
       method: "POST",
       operation: "non-idempotent-submit",
       origin: this.#profile.endpoint.origin,
-      path: GENERATION_PATH,
+      path: this.#isAgentPlan() ? "/api/plan/v3/images/generations" : GENERATION_PATH,
       proxy: this.#profile.endpoint.proxy,
       redirectPolicy: "reject",
     }, signal, deadlineAtMs, request.correlation_id);
@@ -192,8 +203,10 @@ export class SeedreamImageAdapter implements ImageGenerationPort {
 
     let base64: string;
     try {
-      const parsed = seedreamImageResponseSchema.parse(parseSeedreamProviderJson(response.body));
-      base64 = parsed.data[0]!.b64_json;
+      const value = parseSeedreamProviderJson(response.body);
+      base64 = this.#isAgentPlan()
+        ? parseAgentPlanImageResponse(value, this.#model.model_id)
+        : seedreamImageResponseSchema.parse(value).data[0]!.b64_json;
     } catch {
       throw this.#failure("OUTPUT_INVALID", request.correlation_id, "decode", false, "Provider output was invalid");
     }
@@ -214,7 +227,7 @@ export class SeedreamImageAdapter implements ImageGenerationPort {
       );
       if (materialized.kind !== "image") throw new TypeError();
       return imageGenerationResultSchema.parse({
-        adapter: ADAPTER,
+        adapter: this.#profile.adapter,
         artifact: materialized.artifact,
         diagnostics: [],
         height: materialized.height,
@@ -234,6 +247,15 @@ export class SeedreamImageAdapter implements ImageGenerationPort {
     image: readonly string[],
     _final: boolean,
   ): StrictJsonRecord {
+    if (this.#isAgentPlan()) return {
+      ...(image.length === 0 ? {} : { image: [...image] }),
+      model: this.#model.model_id,
+      output_format: parameters.output_format!,
+      prompt: request.prompt,
+      response_format: "b64_json",
+      size: `${request.width}x${request.height}`,
+      watermark: parameters.watermark,
+    };
     return {
       ...(parameters.guidance_scale === undefined ? {} : { guidance_scale: parameters.guidance_scale }),
       image: [...image],
@@ -262,7 +284,7 @@ export class SeedreamImageAdapter implements ImageGenerationPort {
       );
     } catch (value) {
       if (value instanceof MediaStopError) throw this.#stopFailure(value.reason, correlationId);
-      if (value instanceof ProviderOperationError && value.failure.adapter.id === ADAPTER.id) throw value;
+      if (value instanceof ProviderOperationError && value.failure.adapter.id === this.#profile.adapter.id) throw value;
       if (signal.aborted) throw this.#failure("CANCELLED", correlationId, "cancel", false);
       if (value instanceof ProviderOperationError) {
         throw this.#failure(
@@ -308,24 +330,32 @@ export class SeedreamImageAdapter implements ImageGenerationPort {
     throw this.#failure("UPSTREAM_REJECTED", correlationId, "submit", false);
   }
 
+  #isAgentPlan(): boolean { return this.#profile.provider_id === "volcengine-agent-plan"; }
+
   #assertConfiguration(): void {
+    const plan = this.#isAgentPlan();
+    const adapter = plan ? { id: "volcengine-agent-plan", version: "1.0.0" } : ADAPTER;
+    if (plan && (this.#profile.endpoint.kind !== "https" ||
+      this.#profile.endpoint.origin !== "https://ark.cn-beijing.volces.com" ||
+      this.#profile.config.base_path !== "/api/plan/v3" ||
+      this.#profile.template_id !== "volcengine-agent-plan")) throw new TypeError();
     if (
-      this.#profile.adapter.id !== ADAPTER.id ||
-      this.#profile.adapter.version !== ADAPTER.version ||
-      this.#profile.provider_id !== "volcengine-ark" ||
+      this.#profile.adapter.id !== adapter.id ||
+      this.#profile.adapter.version !== adapter.version ||
+      this.#profile.provider_id !== (plan ? "volcengine-agent-plan" : "volcengine-ark") ||
       this.#profile.endpoint.kind !== "https" ||
       this.#profile.credential_kind !== "bearer" ||
       this.#profile.credential_ref === undefined ||
-      this.#model.adapter.id !== ADAPTER.id ||
-      this.#model.adapter.version !== ADAPTER.version ||
+      this.#model.adapter.id !== adapter.id ||
+      this.#model.adapter.version !== adapter.version ||
       this.#model.provider_id !== this.#profile.provider_id ||
-      this.#model.model_id !== MODEL_ID ||
-      this.#model.version !== MODEL_VERSION ||
+      (plan ? !(agentPlanImageModelIds as readonly string[]).includes(this.#model.model_id) : this.#model.model_id !== MODEL_ID) ||
+      this.#model.version !== (plan ? "2026-10-27" : MODEL_VERSION) ||
       canonicalProviderJson(this.#model.capabilities) !== canonicalProviderJson(["image"]) ||
       canonicalProviderJson(this.#model.input_modalities) !== canonicalProviderJson(["text", "image"]) ||
       canonicalProviderJson(this.#model.output_modalities) !== canonicalProviderJson(["image"]) ||
       !this.#model.verified ||
-      canonicalProviderJson(this.#model.parameter_schema) !== canonicalProviderJson(seedreamImageParameterValidator.parameter_schema) ||
+      canonicalProviderJson(this.#model.parameter_schema) !== canonicalProviderJson((plan ? agentPlanImageParameterValidator : seedreamImageParameterValidator).parameter_schema) ||
       !directMediaModelBindingMatchesModel(
         this.#binding,
         this.#profile.profile_id,
@@ -334,7 +364,7 @@ export class SeedreamImageAdapter implements ImageGenerationPort {
       this.#binding.protocol.capability !== "image" ||
       this.#binding.protocol.operation !== "ark-image" ||
       this.#binding.protocol.output_policy !== "base64-only" ||
-      this.#binding.protocol.protocol !== PROTOCOL ||
+      this.#binding.protocol.protocol !== (plan ? "ark-agent-plan-image-v3-sync" : PROTOCOL) ||
       this.#binding.protocol.version !== "1.0.0" ||
       this.#binding.protocol.submission !== "synchronous" ||
       this.#binding.protocol.supports_cancel ||
@@ -403,7 +433,7 @@ export class SeedreamImageAdapter implements ImageGenerationPort {
     retryAfterMs?: number,
   ): ProviderOperationError {
     return new ProviderOperationError(createProviderFailure({
-      adapter: ADAPTER,
+      adapter: this.#profile.adapter,
       code,
       correlation_id: correlationId,
       detail,
@@ -418,8 +448,8 @@ export class SeedreamImageAdapter implements ImageGenerationPort {
   #remapFailure(value: unknown, correlationId: string): ProviderOperationError {
     if (
       value instanceof ProviderOperationError &&
-      value.failure.adapter.id === ADAPTER.id &&
-      value.failure.adapter.version === ADAPTER.version
+      value.failure.adapter.id === this.#profile.adapter.id &&
+      value.failure.adapter.version === this.#profile.adapter.version
     ) return value;
     if (
       value instanceof ProviderOperationError &&

@@ -34,7 +34,8 @@ test("current shared sources appear on the four existing pages and protected clo
     expect((await settings(page, { kind: "save_collection", id: "cleanup.collection", expected_revision: null, fields: { ...fields, name: "Cleanup shared facts" }, description: "Preserved authored current facts" })).kind).toBe("mutation");
     const nav = page.getByTestId("configuration-nav");
     for (const [kind, label] of [["memory", "Memory"], ["knowledge", "Knowledge"], ["skill", "Skill library"], ["style", "Styles"]] as const) {
-      await nav.getByRole("button", { name: label, exact: true }).click();
+      await nav.getByRole("button", { name: kind === "style" ? "Assets" : label, exact: true }).click();
+      if (kind === "style") await page.getByRole("tab", { name: "Styles", exact: true }).click();
       const records = await list(page, kind);
       expect(records.length).toBeGreaterThan(0);
       if (kind === "memory" || kind === "knowledge") {
@@ -48,8 +49,10 @@ test("current shared sources appear on the four existing pages and protected clo
           await expect(page.getByLabel("Asset type", { exact: true })).toHaveValue("preset");
           expect(protectedSource.style_type).toBe("preset");
         }
-        const select = kind === "style" ? page.locator(".render-style-card-main") : page.locator(".library-row-select");
+        const select = kind === "style" ? page.locator(".render-style-table tbody tr") : page.locator(".library-row-select");
         await select.filter({ hasText: protectedSource.name }).first().click();
+        const openDetail = page.getByRole("button", { name: kind === "style" ? "Open assets" : "Open skill", exact: true });
+        if (await openDetail.isVisible()) await openDetail.click();
         await expect(page.locator(".typed-resource-editor").getByLabel("Name", { exact: true })).toBeDisabled();
         const cloneId = `cleanup.${kind}`;
         await page.getByLabel("New custom ID", { exact: true }).fill(cloneId);
@@ -60,7 +63,7 @@ test("current shared sources appear on the four existing pages and protected clo
         expect(clone.allowed_operations).toContain("update");
         expect((await list(page, kind)).find(record => record.ref.id === protectedSource.ref.id)?.ref).toEqual(protectedSource.ref);
         // Clone preserves the source name; the existing origin badge identifies the custom row.
-        const customRow = select.filter({ hasText: clone.name }).filter({ hasText: kind === "style" ? "Custom" : "Human added" });
+        const customRow = select.filter({ hasText: clone.name }).filter({ hasText: "Human added" });
         await expect(customRow).toHaveCount(1);
         await customRow.click();
         const editedName = `Current editable ${kind}`;

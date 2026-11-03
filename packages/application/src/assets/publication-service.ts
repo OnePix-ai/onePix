@@ -18,6 +18,7 @@ export const assetPublicationIntentSchema = z.object({
 export type AssetPublicationIntentV1 = z.infer<typeof assetPublicationIntentSchema>;
 export interface AssetPublicationStateV1 { readonly schema_version: 1; readonly id: string; readonly intent: AssetPublicationIntentV1; readonly receipt?: AssetPublicationV1 | undefined; }
 export interface AssetPublicationStore {
+ withPublication?<T>(request:AssetPublishRequestV1,operation:()=>Promise<T>):Promise<T>;
  load(operationId: string): Promise<AssetPublicationStateV1 | undefined>;
  createIntent(intent: AssetPublicationIntentV1): Promise<AssetPublicationStateV1>;
  commitReceipt(operationId: string, receipt: AssetPublicationV1): Promise<AssetPublicationV1>;
@@ -40,7 +41,11 @@ export class AssetPublicationService implements AssetPublicationPort {
 
  constructor(ports: AssetPublicationDependencies) {this.ports=ports;}
  async publish(raw: AssetPublishRequestV1, signal: AbortSignal): Promise<AssetPublicationV1> {
-  const request = assetPublishRequestSchema.parse(raw); signal.throwIfAborted();
+  const request = assetPublishRequestSchema.parse(raw);
+  return this.ports.store.withPublication?this.ports.store.withPublication(request,()=>this.publishLocked(request,signal)):this.publishLocked(request,signal);
+ }
+ private async publishLocked(request:AssetPublishRequestV1,signal:AbortSignal):Promise<AssetPublicationV1>{
+  signal.throwIfAborted();
   const intent = assetPublicationIntentSchema.parse(await this.ports.authority.admit(request, signal));
   if (intent.operation_id !== request.operation_id || intent.request_digest !== await digest(request) || intent.version.digest !== await digest(intent.manifest) || intent.source_task_id !== request.source_task_id || canonicalCreationValue(intent.source_work) !== canonicalCreationValue(request.source_work) || !sameResourceScope(intent.root_binding.scope, request.target_scope) || intent.expected_catalog_revision !== request.expected_catalog_revision) throw Error("asset_publication_admission_mismatch");
   const prior = await this.ports.store.load(intent.operation_id);

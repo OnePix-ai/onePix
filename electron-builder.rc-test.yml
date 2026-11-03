@@ -1,0 +1,18 @@
+extends: ../../electron-builder.yml
+
+directories:
+  output: ../../release/rc-test
+
+artifactName: ${productName}-${version}-${os}-${arch}-unsigned.${ext}
+publish: null
+
+mac:
+  identity: null
+  target:
+    - target: dmg
+    - target: zip
+
+win:
+  signExecutable: false
+  target:
+    - target: nsis

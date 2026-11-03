@@ -8,15 +8,14 @@ import {
   type TextGenerationRequest,
   type TextGenerationResult,
 } from "@onepix/model-ports";
-import { parse as parseWithoutDuplicateKeys } from "json-dup-key-validator";
 import { z } from "zod";
 
+import { parseAssistantJsonText, parseBoundedProviderJson } from "../core/provider-json.js";
 import type { ProviderHttpResponse } from "../http/contracts.js";
 import type { LlmProtocolBinding } from "./binding.js";
 import { validateLlmRequestAuthority } from "./request.js";
 
 const MAX_PROVIDER_JSON_BYTES = 1024 * 1024;
-const MAX_PROVIDER_JSON_DEPTH = 64;
 const typedArrayByteLengthGetter = Object.getOwnPropertyDescriptor(
   Object.getPrototypeOf(Uint8Array.prototype),
   "byteLength",
@@ -109,6 +108,9 @@ export const openAiModelsListSchema = z.object({
   data: z.array(z.object({
     id: z.string().min(1).max(256),
     object: z.literal("model"),
+    created: z.number().int().safe().nonnegative().optional(),
+    owned_by: z.string().min(1).max(256).optional(),
+    shutdown_date: z.iso.date().nullable().optional(),
   }).strict()).max(10_000),
   object: z.literal("list"),
 }).strict();
@@ -132,7 +134,7 @@ export function parseLlmChatResponse(
       diagnostics: [],
       ...(authority.request.reasoning === undefined ? {} : { reasoning_effective: textReasoningEffective(authority.model, authority.request) }),
       response: authority.request.response_format === "json"
-        ? strictJsonValueSchema.parse(parseModelJsonContent(
+        ? strictJsonValueSchema.parse(parseAssistantJsonText(
           choice.message.content,
         ))
         : choice.message.content,
@@ -147,26 +149,7 @@ export function parseLlmChatResponse(
   }
 }
 
-function parseModelJsonContent(content: string): unknown {
-  const fenced = /^```json[ \t]*\r?\n([\s\S]*?)\r?\n```$/iu.exec(content);
-  return parseBoundedProviderJson(
-    new TextEncoder().encode(fenced?.[1] ?? content),
-  );
-}
-
-export function parseBoundedProviderJson(body: Uint8Array): unknown {
-  try {
-    if (!(body instanceof Uint8Array) || body.byteLength > MAX_PROVIDER_JSON_BYTES) {
-      throw new TypeError();
-    }
-    const text = new TextDecoder("utf-8", { fatal: true }).decode(body);
-    assertBoundedJsonDepth(text);
-    parseWithoutDuplicateKeys(text, false);
-    return JSON.parse(text) as unknown;
-  } catch {
-    throw new TypeError("Provider JSON was invalid");
-  }
-}
+export { parseAssistantJsonText, parseBoundedProviderJson };
 
 export function snapshotLlmHttpResponse(
   response: ProviderHttpResponse,
@@ -294,37 +277,6 @@ function ownEnumerableData(value: object, name: string): unknown {
     throw invalidResponse();
   }
   return descriptor.value;
-}
-
-function assertBoundedJsonDepth(text: string): void {
-  let depth = 0;
-  let escaped = false;
-  let inString = false;
-
-  for (let index = 0; index < text.length; index += 1) {
-    const character = text[index];
-    if (inString) {
-      if (escaped) {
-        escaped = false;
-      } else if (character === "\\") {
-        escaped = true;
-      } else if (character === "\"") {
-        inString = false;
-      }
-      continue;
-    }
-    if (character === "\"") {
-      inString = true;
-      continue;
-    }
-    if (character === "{" || character === "[") {
-      depth += 1;
-      if (depth > MAX_PROVIDER_JSON_DEPTH) throw invalidResponse();
-    } else if (character === "}" || character === "]") {
-      depth -= 1;
-      if (depth < 0) throw invalidResponse();
-    }
-  }
 }
 
 function invalidResponse(): TypeError {

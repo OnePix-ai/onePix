@@ -1,5 +1,5 @@
 import type {ContextBudgetV1,ContextMeasurementV1,CreationTurnV2} from "@onepix/agent-contracts";
-const envelopeFields=["capabilities","trusted_state","conversation","available_tools","current_document","historical_context","applied_resources","resource_notices","resource_context_issues","execution_inputs","evidence","output_feedback"] as const;
+const envelopeFields=["capabilities","trusted_state","current_user_request","conversation","read_progress","available_tools","current_document","historical_context","applied_resources","resource_notices","resource_context_issues","execution_inputs","evidence","output_feedback"] as const;
 const executionFields=["provider_snapshot","capability_catalog","capability_defaults","resolved_model_policy","approved_execution_request","authoring_recipes","managed_resource_directory","resource_directory","standard_template","standard_template_issue"] as const;
 const resourceFields=["method_guidance","creative_constraints","knowledge_evidence"] as const;
 const size=(value:unknown)=>new TextEncoder().encode(JSON.stringify(value)).byteLength;
@@ -25,7 +25,8 @@ export function creationContextMetrics(turn:CreationTurnV2,input:string,outputTy
  const envelope=JSON.parse(input) as Record<string,unknown>;
  const inline=turn.tools.filter(tool=>tool.schema_state!=="deferred").map(tool=>size(tool.input_schema));
  const deferred=turn.tools.filter(tool=>tool.schema_state==="deferred");
- const observations=turn.observations.map(row=>({kind:kind(row.tool.id),status:row.status,output_bytes:size(row.output)}));
+ const evidence=envelope.evidence as {observations:CreationTurnV2["observations"]};
+ const observations=evidence.observations.map(row=>({kind:kind(row.tool.id),status:row.status,output_bytes:size(row.output)}));
  return {schema_version:1,task_session_id:turn.task_session_id,prompt_bytes:measured.input_bytes,input_tokens_estimate:measured.input_tokens_estimate,input_budget_tokens:measured.input_budget_tokens,
   budget,system_bytes:new TextEncoder().encode(instructions).byteLength,output_type_bytes:size(outputType),envelope_bytes:new TextEncoder().encode(input).byteLength,
   fields:fields(envelope,envelopeFields),execution_input_fields:fields((envelope.execution_inputs??{}) as Record<string,unknown>,executionFields),applied_resource_fields:fields((envelope.applied_resources??{}) as Record<string,unknown>,resourceFields),
@@ -38,6 +39,6 @@ export function creationContextMetrics(turn:CreationTurnV2,input:string,outputTy
 /** Pure diagnostic copy; the actual model request never receives these stubs. */
 export function deferredToolDiagnosticInput(input:string):string {
  const envelope=JSON.parse(input) as {available_tools:{tool:{id:string};schema_state?:string;input_schema:unknown}[]};
- envelope.available_tools=envelope.available_tools.map(tool=>tool.tool.id==="creation.tools.describe"||tool.schema_state==="deferred"?tool:{...tool,schema_state:"deferred",input_schema:{type:"object",description:"Input schema deferred. Request creation.tools.describe for this exact tool before forming inputs. For pipeline.execute select one pipeline_kind."}});
+ envelope.available_tools=envelope.available_tools.map(tool=>tool.tool.id==="creation.tools.describe"||tool.schema_state==="deferred"?tool:{...tool,schema_state:"deferred",input_schema:{type:"object",description:"Input schema deferred. Request creation.tools.describe for this exact tool before forming inputs. For pipeline.execute select one pipeline_kind; for resources.author select one resource_kind."}});
  return JSON.stringify(envelope);
 }

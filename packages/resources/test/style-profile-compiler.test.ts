@@ -221,10 +221,29 @@ it("binds an exact brand logo attachment to layout geometry without treating it 
  expect(result.layers.find(layer=>layer.kind==="logo")).toMatchObject({file,fit:"contain",opacity:1});
 });
 
-it("exercises accent and muted in the declared standalone brand preview companion",async()=>{
+it("renders a standalone brand without injecting a synthetic accent rule",async()=>{
  const body:StyleSourceBody={schema_version:2,style_type:"brand",description:"",spec:{...defaultStyleBrand,colors:{...defaultStyleBrand.colors,accent:"#1234FA",muted:"#336699"}}};
  const original=source(),profile={metadata:{...original.metadata,ref:{...original.metadata.ref,digest:resourceContentDigest({metadata:original.metadata,body})}},body};
  const result=await prepareStyleScene(context,profile,scene(),await fonts());
- expect(result.layers).toContainEqual(expect.objectContaining({kind:"shape",color:"#1234FA"}));
+ expect(result.layers.some(layer=>layer.kind==="shape")).toBe(false);
+ const caption=result.text_planes.find(plane=>plane.role==="caption")!;
+ expect(new TextDecoder().decode(caption.files.find(file=>file.record.path==="styles/text.css")!.bytes)).toContain("color:#336699");
  expect(result.companion_policy).toBe("brand-layout-companion-1");
+});
+
+it.each([{width:1080,height:1920},{width:1920,height:1080},{width:720,height:1280},{width:1280,height:720}])("renders clean short-drama captions on $width × $height without a title", async output => {
+ const original=source();
+ const body:StyleSourceBody= {schema_version:2,style_type:"layout",description:"Short drama",spec:{...defaultStyleLayout,title_visible:false,typography_scale:"short-edge",composition:{density:"balanced",text_align:"center"},typography:{...defaultStyleLayout.typography,body_size_px:48},caption:{...defaultStyleLayout.caption,max_lines:2}}};
+ const profile={metadata:{...original.metadata,ref:{...original.metadata.ref,digest:resourceContentDigest({metadata:original.metadata,body})}},body};
+ const prepared=await prepareStyleScene(context,profile,{...scene(),output},await fonts());
+ expect(prepared.media.rect).toEqual({x:0,y:0,...output});
+ expect(prepared.layers).toEqual([{kind:"media"},{kind:"text",role:"caption"}]);
+ expect(prepared.text_planes.map(plane=>plane.role)).toEqual(["caption"]);
+ const caption=prepared.text_planes[0]!;
+ const css=new TextDecoder().decode(caption.files.find(file=>file.record.path==="styles/text.css")!.bytes);
+ expect(css).toContain(`font-size:${Math.round(48*Math.min(output.width,output.height)/1080)}px`);
+ expect(css).toContain("text-align:center");
+ expect(css).toContain("height:auto");
+ expect(caption.max_lines).toBe(2);
+ expect(caption.region.y+caption.region.height).toBeLessThanOrEqual(caption.safe_area.y+caption.safe_area.height);
 });

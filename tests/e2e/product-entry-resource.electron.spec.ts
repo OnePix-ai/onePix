@@ -9,6 +9,7 @@ import type {TaskSessionDetailViewV1} from "@onepix/contracts";
 import {onePixElectronArgs} from "./support/onepix-electron-launch.js";
 import {originalCreationRecords} from "./support/product-entry-records.js";
 import {listenProductEntryModel} from "./fixtures/product-entry-model.js";
+import {configureEntryTextProvider} from "./support/entry-text-provider.js";
 const root=resolve("."),electron=createRequire(import.meta.url)("electron") as string;
 const scenario=process.env.ONEPIX_ENTRY_SCENARIO??"script";
 if(!["script","resources","lifecycle","files","research","files-research"].includes(scenario))throw Error("Unknown bounded entry scenario");
@@ -52,15 +53,15 @@ test(`original interactive form ${scenario} across cold restart`,async({},info)=
   await launch();
   await page!.getByTestId("configuration-nav").getByRole("button",{name:/^(Settings|设置)$/u}).click();await page!.locator(".language-preference__control").selectOption("en-US");
   // User provider configuration only. No task, document, review, resource or pipeline record is seeded.
-  await page!.evaluate(async origin=>{const p=await window.onePix.providers.create({alias:"Product entry local text",template_id:"ollama"});await window.onePix.providers.update({profile_id:p.profile_id,enabled:true,endpoint:{origin},model_ids:["entry-model"]});await window.onePix.providers.setDefault({capability:"text",model_id:"entry-model",profile_id:p.profile_id});},model.origin);
+  await page!.evaluate(configureEntryTextProvider,{alias:"Product entry local text",origin:model.origin});
   if(["research","files-research"].includes(scenario))await page!.evaluate(async()=>{const api=window.onePix.searchConnectors;if(!api)throw Error("Actual search settings unavailable");await api.setCredential("tavily","synthetic-local-fixture-only");await api.setEnabled("tavily",true);await api.setPrimary("tavily");});
   await page!.locator(".new-task-button").click();await page!.locator('.new-agent-task-composer select:has(option[value="interactive"])').selectOption("interactive");
-  await expect(page!.getByRole("checkbox",{name:"Understand",exact:true})).toBeChecked();
+  await expect(page!.getByRole("checkbox",{name:"Understand",exact:true})).toHaveCount(0);await expect(page!.getByRole("checkbox",{name:"Allow saving global assets",exact:true})).toHaveCount(0);
   await expect(page!.getByRole("checkbox",{name:"Explore",exact:true})).toBeChecked();
   await expect(page!.getByRole("checkbox",{name:"Limit research cost",exact:true})).toHaveCount(0);
   await page!.locator("#new-agent-task-message").fill("Create a short video. Review the script before producing any media. Keep source facts accurate.");
   await snapshot("interactive-form");
-  for(const control of [page!.locator(".new-agent-task-composer").getByRole("button",{name:"Task settings",exact:true}),page!.locator(".new-agent-task-composer").getByRole("button",{name:"Model settings",exact:true}),page!.getByRole("checkbox",{name:"Understand",exact:true}),page!.getByRole("checkbox",{name:"Explore",exact:true})]){
+  for(const control of [page!.locator(".new-agent-task-composer").getByRole("group",{name:"Task settings",exact:true}),page!.locator(".new-agent-task-composer").getByRole("button",{name:"Model settings",exact:true}),page!.getByRole("checkbox",{name:"Explore",exact:true})]){
    await expect(control).toBeVisible();
    const rects=await control.evaluateAll(elements=>elements.map(element=>element.getBoundingClientRect().toJSON()));
    expect(rects.length).toBeGreaterThan(0);expect(rects.every(rect=>rect.height>=16&&rect.width>=16)).toBe(true);
@@ -79,7 +80,12 @@ test(`original interactive form ${scenario} across cold restart`,async({},info)=
   for(const stage of ["brief","research"]){
    await expect.poll(async()=>{const d=await detail(id);return d.creation?.pending_review?.stage;},{timeout:scenario==="script"?90000:60000,intervals:[2000,5000]}).toBe(stage);
    await waitForIdle(id);
-   await page!.getByRole("button",{name:"Confirm this version and continue",exact:true}).click();
+   const reviewDialog=page!.getByRole("dialog",{name:/^(?:Current work|当前作品)/u});
+   if(!await reviewDialog.count())await page!.getByRole("button",{name:/^(?:View Current work|查看当前作品)/}).click();
+   await expect(reviewDialog).toBeVisible();
+   await reviewDialog.getByRole("button",{name:"Confirm this version and continue",exact:true}).click();
+   if(await reviewDialog.count())await reviewDialog.getByRole("button",{name:/^(?:Close|关闭)$/u}).click();
+   await expect(reviewDialog).toHaveCount(0);
   }
   await expect.poll(async()=>{const d=await detail(id);return d.creation?.pending_review?.stage;},{timeout:scenario==="script"?90000:60000,intervals:[2000,5000]}).toBe("script");
   await waitForIdle(id);
@@ -106,9 +112,9 @@ test(`original interactive form ${scenario} across cold restart`,async({},info)=
    const reply=`Lifecycle complete. I read and will use this permitted content: ${lifecycle.marker} The confirmed work pins and pending review are unchanged.`;
    await waitReply(reply,0);
    const after=await detail(id);expect(after.creation!.pending_review).toEqual(before.creation!.pending_review);expect(after.creation_document).toEqual(before.creation_document);await save(`lifecycle-${kind}-waiting-maintenance`,{detail:after,observed:lifecycle.observed,ref:lifecycle.ref});await snapshot(`lifecycle-${kind}-waiting-maintenance`);
-   const label=({style:"Styles",knowledge:"Knowledge",memory:"Memory",skill:"Skill library"} as Record<string,string>)[kind]!;
-   await page!.getByTestId("configuration-nav").getByRole("button",{name:label,exact:true}).click();await expect(page!.getByText(`Entry ${kind}`,{exact:true}).first()).toBeVisible();await snapshot(`lifecycle-${lifecycle.group}-${kind}`);
-   if(kind==="style"&&lifecycle.group==="publication"){const card=page!.locator(".render-style-card").filter({has:page!.getByText("Entry style",{exact:true})});await expect(card.getByRole("button",{name:"Use for task",exact:true})).toBeEnabled();await card.getByRole("button",{name:"Use for task",exact:true}).click();await expect(page!.locator(".new-agent-task-composer")).toBeVisible();await snapshot("style-used-in-current-composer");await page!.locator(`.project-task-item[data-task-session-id="${id}"] .project-task-label`).click();}
+   const label=({style:"Assets",knowledge:"Knowledge",memory:"Memory",skill:"Skill library"} as Record<string,string>)[kind]!;
+   await page!.getByTestId("configuration-nav").getByRole("button",{name:label,exact:true}).click();if(kind==="style")await page!.getByRole("tab",{name:"Styles",exact:true}).click();await expect(page!.getByText(`Entry ${kind}`,{exact:true}).first()).toBeVisible();await snapshot(`lifecycle-${lifecycle.group}-${kind}`);
+   if(kind==="style"&&lifecycle.group==="publication"){const card=page!.locator(".render-style-table tbody tr").filter({has:page!.getByText("Entry style",{exact:true})});await expect(card.getByRole("button",{name:"Use for task",exact:true})).toBeEnabled();await card.getByRole("button",{name:"Use for task",exact:true}).click();await expect(page!.locator(".new-agent-task-composer")).toBeVisible();await snapshot("style-used-in-current-composer");await page!.locator(`.project-task-item[data-task-session-id="${id}"] .project-task-label`).click();}
    await page!.locator(`.project-task-item[data-task-session-id="${id}"] .project-task-label`).click();
    if((process.env.ONEPIX_RESOURCE_CLONE_AFTER??"").split(",").includes(kind)){
     await page!.locator("#task-session-message").fill(`Exercise the complete resource lifecycle for ${kind}, Continue cloning the published original: clone its exact current ref, trash the clone, restore it and fully read it. Preserve the published original/default and this exact work/review.`);await page!.getByRole("button",{name:"Start",exact:true}).click();await waitReply(reply,1);
@@ -150,7 +156,7 @@ test(`original interactive form ${scenario} across cold restart`,async({},info)=
   const after=await detail(id);expect(after.creation!.pending_review).toEqual(before.creation!.pending_review);expect(after.creation_document).toEqual(before.creation_document);await save("waiting-maintenance",after);
   expect(model.receipts.size).toBe(4);await snapshot("waiting-resource-maintenance");
   for(const [kind,label] of [["style","Styles"],["knowledge","Knowledge"],["memory","Memory"],["skill","Skill library"]] as const){
-   await page!.getByTestId("configuration-nav").getByRole("button",{name:label,exact:true}).click();await expect(page!.getByText(`Entry ${kind}`,{exact:true}).first()).toBeVisible({timeout:20000});await snapshot(`resource-${kind}`);
+   await page!.getByTestId("configuration-nav").getByRole("button",{name:label,exact:true}).click();if(kind==="style")await page!.getByRole("tab",{name:"Styles",exact:true}).click();await expect(page!.getByText(`Entry ${kind}`,{exact:true}).first()).toBeVisible({timeout:20000});await snapshot(`resource-${kind}`);
   }
   }
   await expect.poll(async()=>{const rows=readJsonl(ipc).trim().split("\n").map(line=>JSON.parse(line));const request=rows.findLast(row=>row.event==="request"&&row.channel==="task-session:send");return rows.find(row=>row.event==="response"&&row.id===request?.id)?.response?.ok??false;},{timeout:90000,intervals:[2000,5000]}).toBe(true);

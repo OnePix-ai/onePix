@@ -14,6 +14,7 @@ import { packagedStyleHistory } from "./packaged-style-history.js";
 import { previousPackagedTemplateStyles } from "./packaged-style-history-v0.js";
 import { packagedStyleProfile } from "./packaged-style-profile.js";
 import { packagedStyleAssets } from "./packaged-style-assets.js";
+import { shortDramaStyle } from "./short-drama-style.js";
 import { loadCompiledAgentSkills } from "../agent/compiled-skills.js";
 
 const scope = { kind: "global" } as const;
@@ -115,13 +116,22 @@ export async function loadPackagedCreationResources(options: { readonly root: st
   const previousCurrentStyles = [...owned.values()].filter(value => value.content.metadata.ref.kind === "style").map(value => structuredClone(value.content));
   // Keep old exact revisions in immutable source history; publish active V2 leaves/presets.
   for (const old of previousCurrentStyles) {
-    const profile = styleProfileBodySchema.parse(old.body), split = packagedStyleAssets(profile), { id } = old.metadata.ref;
+    const profile = styleProfileBodySchema.parse(old.body), { id } = old.metadata.ref;
+    const drama = id === "onepix-neutral" ? shortDramaStyle("adaptive") : undefined;
+    const split = drama ?? packagedStyleAssets(profile);
     owned.delete(key(old.metadata.ref));
-    const name = old.metadata.name.replace(/毛玻璃/gu, "半透明卡片").replace(/玻璃/gu, "卡片");
-    const layout = add("style", `${id}.layout`, `${name} · 排版`, "区域、字级、安全区和强调线", split.layout);
-    const brand = add("style", `${id}.brand`, `${name} · 品牌`, "颜色角色与字体；不对原素材调色", split.brand);
-    add("style", id, name, old.metadata.summary.replace(/毛玻璃/gu, "半透明卡片"), { schema_version: 2, style_type: "preset", description: profile.description,
-      spec: { schema_version: 1, layout, brand, art: null, camera: null } }, [layout, brand], 2);
+    const name = drama?.name ?? old.metadata.name.replace(/毛玻璃/gu, "半透明卡片").replace(/玻璃/gu, "卡片");
+    const layout = add("style", `${id}.layout`, `${name} · 排版`, "区域、字级和字幕安全区", split.layout, [], 1);
+    const brand = add("style", `${id}.brand`, `${name} · 品牌`, "颜色角色与字体；不对原素材调色", split.brand, [], 1);
+    add("style", id, name, drama?.summary ?? old.metadata.summary.replace(/毛玻璃/gu, "半透明卡片"), { schema_version: 2, style_type: "preset", description: drama?.summary ?? profile.description,
+      spec: { schema_version: 1, layout, brand, art: null, camera: null } }, [layout, brand], 3);
+  }
+  for (const orientation of ["portrait", "landscape"] as const) {
+    const example = shortDramaStyle(orientation), id = `onepix.short-drama.${orientation}`;
+    const layout = add("style", `${id}.layout`, `${example.name} · 排版`, example.summary, example.layout);
+    const brand = add("style", `${id}.brand`, `${example.name} · 品牌`, example.summary, example.brand);
+    add("style", id, example.name, example.summary, { schema_version: 2, style_type: "preset", description: example.summary,
+      spec: { schema_version: 1, layout, brand, art: null, camera: null } }, [layout, brand], 0, ["recommended", "short-drama", orientation]);
   }
   for(const example of curatedGenerationStyles())add("style",example.id,example.name,"可组合的生成意图；样片未评估",example.body);
   for(const example of curatedStyleExamples()){

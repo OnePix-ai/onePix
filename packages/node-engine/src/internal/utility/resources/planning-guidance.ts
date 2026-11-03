@@ -76,6 +76,7 @@ export interface PlanningGenerateOrigin {
 /** The existing durable goal stores this host-only binding; restart never requires a process-local map. */
 export class DesktopPlanningGuidance {
   constructor(readonly dependencies: {
+    fileReferences?:{resolve(sessionId:string,references:readonly import("@onepix/domain").TaskAgentFileReference[],signal:AbortSignal):Promise<import("@onepix/agent-contracts").CreationFileContext[]>;verify(sessionId:string,references:readonly import("@onepix/domain").TaskAgentFileReference[],signal:AbortSignal):Promise<void>};
     analysisScope?:(id:string)=>Promise<import("@onepix/domain").CreationAnalysisScopeV1|undefined>;
     attachments: FilePlanningAttachmentStore;
     documents: DocumentStore;
@@ -181,7 +182,10 @@ export class DesktopPlanningGuidance {
     if (binding.task_session_id) {
       const task = await this.dependencies.tasks.get(binding.task_session_id);
       if (!task || task.project_id !== (binding.scope.kind === "project" ? binding.scope.project_id : undefined) || canonicalCreationValue(currentTaskComposition(task.agent_composition)?.source_selections) !== canonicalCreationValue(goal.source_guidance)) throw Error("planning_resource_task_changed");
+      if(canonicalCreationValue(currentTaskComposition(task.agent_composition)?.file_references??[])!==canonicalCreationValue(goal.file_references??[]))throw Error("planning_file_selection_changed");
+      if(goal.file_references?.length){if(!this.dependencies.fileReferences)throw Error("planning_file_native_owner_unavailable");await this.dependencies.fileReferences.verify(binding.task_session_id,goal.file_references,signal);}
     }
+    else if(goal.file_references?.length)throw Error("planning_file_task_required");
     signal.throwIfAborted();
   }
   async verifyOriginal(rawGoal: AgentGoalRequestV1, originalSignal: AbortSignal | undefined, agentSessionId: string) {
@@ -326,9 +330,11 @@ export class DesktopPlanningGuidance {
     });
     const resources = mergePlanningResourceContext({ pageGroups: [requiredContext.pages], citations: knowledge.citations, ...(requiredContext.method_metadata ? { method_metadata: requiredContext.method_metadata } : {}) });
     const resource_directory=await readCreationResourceDirectory(await this.dependencies.sources(),{actor:"agent",task_scope:binding.scope,allow_global:true},signal);
+    const file_context=goal.file_references?.length&&binding.task_session_id?await this.dependencies.fileReferences!.resolve(binding.task_session_id,goal.file_references,signal):[];
     await check();
     return {
       resource_directory,
+      ...(file_context.length?{file_context}:{}),
       ...guidance,
       ...(analysisScope?{analysis_scope:analysisScope}:{}),
       pages: resources.pages,
