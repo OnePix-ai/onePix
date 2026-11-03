@@ -130,7 +130,9 @@ const TEXT_EXTENSIONS = new Set([
   ".yaml",
   ".yml",
 ]);
-const SMOKE_TIMEOUT_MS = 20_000;
+// RC readiness observation includes cold Utility/resource initialization.
+// Protected startup performance supplies its own stricter deadline and budgets.
+const SMOKE_TIMEOUT_MS = 75_000;
 const CDP_TIMEOUT_MS = 3_000;
 let rendererProbeSequence = 0;
 const RENDERER_SETTLE_MS = 250;
@@ -5400,7 +5402,9 @@ async function smokeUnpackedApplication(packageRoot, context, runtimeTarget) {
   const output = [];
   let child;
   let smokeFailure;
+  let readinessElapsedMs;
   try {
+    const startupStarted = performance.now();
     child = spawn(
       executable,
       [
@@ -5430,6 +5434,7 @@ async function smokeUnpackedApplication(packageRoot, context, runtimeTarget) {
       waitForRendererHealth(child, output, expectedTemplates),
       spawnFailure,
     ]);
+    readinessElapsedMs = Math.max(0, Math.round(performance.now() - startupStarted));
     if (child.exitCode !== null || child.signalCode !== null) {
       throw new Error("Unpacked app exited before the smoke window completed");
     }
@@ -5472,7 +5477,7 @@ async function smokeUnpackedApplication(packageRoot, context, runtimeTarget) {
   if (smokeFailure !== undefined) {
     throw smokeFailure;
   }
-  console.log(`Native unpacked-app smoke passed for ${executable}.`);
+  console.log(`Native unpacked-app smoke passed for ${executable}; readiness_ms=${readinessElapsedMs} readiness_budget_ms=${SMOKE_TIMEOUT_MS}.`);
 }
 
 export function isolatedSmokeEnvironment(platform, profilePath, environment) {
@@ -6200,7 +6205,12 @@ export async function waitForRendererHealth(
   const wait = dependencies.delay ?? delay;
   const evaluate = dependencies.evaluateRendererProbe ?? evaluateRendererProbe;
   const validate = dependencies.validateRendererProbe ?? validateRendererProbe;
-  const deadline = currentTime() + SMOKE_TIMEOUT_MS;
+  const startupTimeoutMs = dependencies.startupTimeoutMs === undefined
+    ? SMOKE_TIMEOUT_MS : dependencies.startupTimeoutMs;
+  if (!Number.isSafeInteger(startupTimeoutMs) || startupTimeoutMs <= 0 || startupTimeoutMs > SMOKE_TIMEOUT_MS) {
+    throw new TypeError("Packaged startup readiness timeout is invalid");
+  }
+  const deadline = currentTime() + startupTimeoutMs;
   let lastProbeError = "DevTools endpoint has not appeared";
   let targetObservation;
   while (currentTime() < deadline) {

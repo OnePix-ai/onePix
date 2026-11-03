@@ -2174,6 +2174,54 @@ describe("desktop package configuration", () => {
     )).rejects.toThrow(/Timed out.*exactly one page/iu);
   });
 
+  it("waits for a healthy cold-start renderer within the bounded RC readiness budget", async () => {
+    const verifier = await import(pathToFileURL(verifierRuntimePath).href);
+    let clock = 0;
+    const target = {
+      id: "cold-start", type: "page", url: "onepix://app/index.html",
+      webSocketDebuggerUrl: "ws://127.0.0.1:45123/devtools/page/cold-start",
+    };
+    await expect(verifier.waitForRendererHealth(
+      { exitCode: null, signalCode: null },
+      ["DevTools listening on ws://127.0.0.1:45123/devtools/browser/id"], [],
+      {
+        now: () => clock,
+        delay: async (milliseconds: number) => { clock += milliseconds; },
+        fetch: async () => ({ ok: true, json: async () => clock < 45_000 ? [] : [target] }),
+        evaluateRendererProbe: async () => ({}),
+        validateRendererProbe: () => undefined,
+      },
+    )).resolves.toBeUndefined();
+    expect(clock).toBeGreaterThanOrEqual(45_000);
+    expect(clock).toBeLessThan(75_000);
+  });
+
+  it("retains the explicit 20-second protected startup deadline", async () => {
+    const verifier = await import(pathToFileURL(verifierRuntimePath).href);
+    let clock = 0;
+    await expect(verifier.waitForRendererHealth(
+      { exitCode: null, signalCode: null },
+      ["DevTools listening on ws://127.0.0.1:45123/devtools/browser/id"], [],
+      {
+        startupTimeoutMs: 20_000,
+        now: () => clock,
+        delay: async (milliseconds: number) => { clock += milliseconds; },
+        fetch: async () => ({ ok: true, json: async () => [] }),
+      },
+    )).rejects.toThrow(/Timed out/iu);
+    expect(clock).toBe(20_000);
+  });
+
+  it.each([0, -1, 75_001, Number.NaN, Number.POSITIVE_INFINITY, null, "75000"])(
+    "rejects an invalid packaged readiness budget %s",
+    async (startupTimeoutMs) => {
+      const verifier = await import(pathToFileURL(verifierRuntimePath).href);
+      await expect(verifier.waitForRendererHealth(
+        { exitCode: null, signalCode: null }, [], [], { startupTimeoutMs },
+      )).rejects.toThrow("Packaged startup readiness timeout is invalid");
+    },
+  );
+
   it("reports a bounded classification of the final smoke target list without page contents", async () => {
     const verifier = (await import(
       `${pathToFileURL(verifierRuntimePath).href}?renderer-target-diagnostic=${Date.now()}`
@@ -2227,7 +2275,7 @@ describe("desktop package configuration", () => {
     expect(failure?.message?.match(/"classification":/gu)).toHaveLength(8);
     expect(failure?.message).not.toContain("must-not-leak");
     expect(failure?.message?.length).toBeLessThan(1_500);
-    expect(clock).toBe(20_000);
+    expect(clock).toBe(75_000);
   });
 
   it.each([

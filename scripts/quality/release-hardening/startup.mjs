@@ -314,7 +314,9 @@ async function launchOnce(executable, profilePath, templates, context, state) {
   state.child = child;
   child.stdout.on("data", (chunk) => output.push(chunk.toString("utf8")));
   child.stderr.on("data", (chunk) => output.push(chunk.toString("utf8")));
-  await waitForRendererHealth(child, output, templates);
+  await waitForRendererHealth(child, output, templates, {
+    startupTimeoutMs: RELEASE_HARDENING_STARTUP_PROTOCOL.max_launch_ms,
+  });
   const ready = process.hrtime.bigint();
   const durationMs = Number((ready - started) / 1_000_000n);
   return {

@@ -322,7 +322,7 @@ function nativeApiDiagnostic(stderr) {
   return JSON.stringify(reports);
 }
 
-function protocolSelfTestDiagnostic(result) {
+export function formatNativeFsGuardProcessDiagnostic(result) {
   const lines = result.stdout.length === 0 ? [] : result.stdout.trimEnd().split("\n");
   const codes = new Set([
     "TARGET_EXISTS", "CAPACITY_FULL", "SLOT_OCCUPIED", "IDENTITY_CHANGED",
@@ -340,6 +340,13 @@ function protocolSelfTestDiagnostic(result) {
       if (value.type === "ready" && value.protocol_version === "2.0") keys.push("protocol_version");
       else if (value.type === "lease-acquired" && typeof value.root_identity === "string" &&
           value.root_identity.length > 0) keys.push("root_identity");
+      else if (["artifact-ready", "artifact-verified"].includes(value.type) &&
+          Number.isInteger(value.index) && value.index >= 0 && value.index <= 0xffff_ffff) keys.push("index");
+      else if (["committed", "exact-publication-proof"].includes(value.type) &&
+          typeof value.attempt_id === "string" && /^[A-Za-z0-9_-]{1,255}$/u.test(value.attempt_id) &&
+          typeof value.manifest_sha256 === "string" && /^[a-f0-9]{64}$/u.test(value.manifest_sha256)) {
+        keys.push("attempt_id", "manifest_sha256");
+      }
       else if (["failed", "retained"].includes(value.type) && codes.has(value.code)) keys.push("code");
       else if (!["released", "lease-alive"].includes(value.type)) return { type: "unrecognized" };
       if (Object.keys(value).sort().join("\n") !== keys.sort().join("\n")) {
@@ -387,14 +394,14 @@ export async function runNativeFsGuardProtocolSelfTest(input) {
       timeoutMs: protocolTimeoutMs,
     });
     if (result.code !== 0 || result.signal !== null || result.stderr.length !== 0) {
-      fail(`protocol self-test process failed: ${protocolSelfTestDiagnostic(result)}`);
+      fail(`protocol self-test process failed: ${formatNativeFsGuardProcessDiagnostic(result)}`);
     }
     const lines = result.stdout.trimEnd().split("\n");
     let outputFrames;
     try {
       outputFrames = lines.map((line) => parseWithoutDuplicateKeys(line, false));
     } catch {
-      fail(`protocol self-test output is malformed: ${protocolSelfTestDiagnostic(result)}`);
+      fail(`protocol self-test output is malformed: ${formatNativeFsGuardProcessDiagnostic(result)}`);
     }
     if (JSON.stringify(outputFrames) !== JSON.stringify([
       { type: "ready", frame_sequence: 0, protocol_version: "2.0" },
@@ -402,7 +409,7 @@ export async function runNativeFsGuardProtocolSelfTest(input) {
       { type: "released", frame_sequence: 2 },
     ]) || typeof outputFrames[1]?.root_identity !== "string" ||
       outputFrames[1].root_identity.length === 0) {
-      fail(`protocol self-test output is invalid: ${protocolSelfTestDiagnostic(result)}`);
+      fail(`protocol self-test output is invalid: ${formatNativeFsGuardProcessDiagnostic(result)}`);
     }
   } finally {
     await rm(root, { force: true, recursive: true });

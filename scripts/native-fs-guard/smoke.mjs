@@ -4,7 +4,7 @@ import { dirname, join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 
 import { nativeFsGuardRepositoryRoot } from "./manifest.mjs";
-import { runOwnedNativeFsGuardProcess, verifyNativeFsGuardBundle } from "./verify.mjs";
+import { formatNativeFsGuardProcessDiagnostic, runOwnedNativeFsGuardProcess, verifyNativeFsGuardBundle } from "./verify.mjs";
 import { writeCanonicalJsonAtomic } from "../release/canonical-json.mjs";
 
 const maximumOutputBytes = 1024 * 1024;
@@ -143,7 +143,7 @@ export async function smokeNativeFsGuard(input) {
     );
     if (first.code !== 0 || first.signal !== null || first.stderr.length !== 0 ||
         !first.stdout.includes('"type":"committed"')) {
-      fail("two-file publication failed");
+      fail(`two-file publication failed: ${formatNativeFsGuardProcessDiagnostic(first)}`);
     }
     const finalRoot = join(projectRoot, "onepix-output", "native-smoke-owner", "media", "native-smoke-task");
     const before = await Promise.all([
@@ -151,7 +151,7 @@ export async function smokeNativeFsGuard(input) {
       readFile(join(finalRoot, "nested/second.txt")),
     ]);
     if (!before[0].equals(firstBytes[0]) || !before[1].equals(firstBytes[1])) {
-      fail("published bytes changed");
+      fail(`published bytes changed: ${formatNativeFsGuardProcessDiagnostic(first)}`);
     }
     const replacementBytes = [Buffer.from("replacement\n")];
     const replacementArtifacts = [artifact(0, "first.txt", replacementBytes[0])];
@@ -163,14 +163,14 @@ export async function smokeNativeFsGuard(input) {
       publicationFrames(replacementArtifacts, replacementBytes, "smoke-attempt-two", 1),
     );
     if (conflict.code === 0 || !conflict.stdout.includes('"code":"TARGET_EXISTS"')) {
-      fail("existing-target attempt did not fail closed");
+      fail(`existing-target attempt did not fail closed: ${formatNativeFsGuardProcessDiagnostic(conflict)}`);
     }
     const after = await Promise.all([
       readFile(join(finalRoot, "first.txt")),
       readFile(join(finalRoot, "nested/second.txt")),
     ]);
     if (!after[0].equals(before[0]) || !after[1].equals(before[1])) {
-      fail("existing target was overwritten");
+      fail(`existing target was overwritten: ${formatNativeFsGuardProcessDiagnostic(conflict)}`);
     }
     return parseNativeFsGuardSmokeResult({
       artifacts: 2,
