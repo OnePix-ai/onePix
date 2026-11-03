@@ -146,6 +146,13 @@ function fixture(
 }
 
 describe("Token Plan TTS", () => {
+  it.each(["longanlingxin","longanlufeng"])("preserves the selected documented dialogue voice %s in the actual TTS request",async voice=>{
+    const current=fixture();
+    await current.adapter.synthesize(request({voice}),new AbortController().signal);
+    expect(JSON.parse(new TextDecoder().decode(current.speechRequests[0]!.body))).toMatchObject({input:{voice,text:"你好，一素。"}});
+    expect(current.finalize).toHaveBeenCalledOnce();
+    expect(current.registration.speech_configurations?.[model.model_id]?.voice_ids).toContain(voice);
+  });
   it("publishes the same real voice configuration through registration as its built-in catalogue without I/O",()=>{
     const current=fixture();
     const catalogue=createTtsVoiceCatalogSource(profile,model,directTtsProtocolBindingForProfile(profile),{clock:new Clock(),concurrency:new ProviderConcurrencyRegistry(new Clock()),http:{request:vi.fn()},snapshot_id:SNAPSHOT_ID}).list();
@@ -304,7 +311,7 @@ describe("Token Plan TTS", () => {
     expect(current.finalize).not.toHaveBeenCalled();
   });
 
-  it("publishes one immutable built-in voice without network I/O", async () => {
+  it("publishes immutable characterized dialogue voices without network I/O", async () => {
     const clock = new Clock();
     const source = createTtsVoiceCatalogSource(
       profile,
@@ -320,11 +327,11 @@ describe("Token Plan TTS", () => {
 
     expect(source.list()).toMatchObject({
       catalog: {
-        voices: [{
+        voices: expect.arrayContaining([expect.objectContaining({
           model_id: "qwen-audio-3.0-tts-plus",
           provider_id: "aliyun-token-plan",
           voice_id: "longanhuan_v3.6",
-        }],
+        }),expect.objectContaining({voice_id:"longanlingxin"}),expect.objectContaining({voice_id:"longanlufeng"})]),
       },
       custom_voice_id_allowed: false,
     });

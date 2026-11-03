@@ -4,6 +4,7 @@ import {
   type DirectMediaParameterValidator,
 } from "../direct-media/index.js";
 import type { ModelDescriptor } from "@onepix/model-ports";
+import {tokenPlanSpeechVoiceIds} from "./speech-voices.js";
 
 type TokenPlanMediaModel = string | Pick<
   ModelDescriptor,
@@ -131,8 +132,12 @@ export function tokenPlanVideoParameterValidator(
 export function tokenPlanTtsParameterValidator(
   modelValue: TokenPlanMediaModel,
 ): DirectMediaParameterValidator {
-  modelIdFor(modelValue, "speech");
-  return ttsParameters;
+  const voices=tokenPlanSpeechVoiceIds(modelIdFor(modelValue, "speech"));
+  return voices.length===1?ttsParameters:createDirectMediaParameterValidator({
+    format:{default:"mp3",kind:"enum",values:["mp3"]},
+    sample_rate:{default:24_000,kind:"enum",values:[24_000]},
+    voice:{default:"longanhuan_v3.6",kind:"enum",values:voices},
+  });
 }
 
 function modelIdFor(
