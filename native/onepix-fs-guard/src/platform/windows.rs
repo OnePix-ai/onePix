@@ -18,7 +18,7 @@ use windows_sys::Win32::Security::{
 use windows_sys::Win32::Storage::FileSystem::{
     CreateFileW, FileAttributeTagInfo, FileIdBothDirectoryInfo, FileIdBothDirectoryRestartInfo,
     FileIdInfo, FileRenameInfo, FileStandardInfo, GetFileInformationByHandleEx, GetFileType,
-    SetFileInformationByHandle, ReOpenFile, GetVolumeInformationByHandleW, GetDriveTypeW, FILE_ATTRIBUTE_REPARSE_POINT, FILE_ATTRIBUTE_TAG_INFO,
+    SetFileInformationByHandle, GetVolumeInformationByHandleW, GetDriveTypeW, FILE_ATTRIBUTE_REPARSE_POINT, FILE_ATTRIBUTE_TAG_INFO,
     FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT,
     FILE_ID_BOTH_DIR_INFO, FILE_ID_INFO, FILE_RENAME_INFO, FILE_SHARE_DELETE,
     FILE_SHARE_READ, FILE_SHARE_WRITE, FILE_STANDARD_INFO, FILE_TYPE_DISK, OPEN_EXISTING,
@@ -430,7 +430,7 @@ pub fn revalidate_at(
 }
 
 pub fn sync_dir(directory: &File) -> Result<(), NativeError> {
-    // ReOpenFile targets this admitted object, never a newly resolved current path.
+    // Reopen targets this admitted object, never a newly resolved current path.
     // Only directories whose namespace was mutated acquire metadata-write rights.
     let writable = reopen(directory, FILE_LIST_DIRECTORY | FILE_WRITE_DATA | FILE_APPEND_DATA | FILE_WRITE_ATTRIBUTES | 0x10 | FILE_READ_ATTRIBUTES | SYNCHRONIZE, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE)?;
     let mut status=IoStatusBlock{status:0,information:0};
@@ -943,16 +943,166 @@ pub fn record_entry_exists(parent: &File, name: &CStr) -> Result<bool, NativeErr
 fn nt_status(status:i32)->Result<(),NativeError>{
     match status as u32 {0=>Ok(()),0xc0000034|0xc000003a=>Err(NativeError::NotFound),0xc0000035=>Err(NativeError::Exists),0xc00000bb|0xc0000010=>Err(NativeError::Unsupported),_=>Err(NativeError::Io)}
 }
-fn reopen(file:&File,access:u32,share:u32)->Result<File,NativeError>{
-    let handle=unsafe{ReOpenFile(file.as_raw_handle() as HANDLE,access,share,FILE_FLAG_BACKUP_SEMANTICS|FILE_FLAG_OPEN_REPARSE_POINT)};
-    if handle==INVALID_HANDLE_VALUE{eprintln!("onepix-native-api ReOpenFile win32={:?} access=0x{:08x} share=0x{:08x}",std::io::Error::last_os_error().raw_os_error(),access,share);return Err(NativeError::Io)}
-    let opened=unsafe{File::from_raw_handle(handle)};
-    if identity(file)?!=identity(&opened)?{return Err(NativeError::IdentityChanged)}
-    verify_not_reparse(&opened)?;Ok(opened)
+fn reopen(file: &File, access: u32, share: u32) -> Result<File, NativeError> {
+    // ReOpenFile forces FILE_NON_DIRECTORY_FILE, even with BACKUP_SEMANTICS.
+    // An empty name reopens this admitted object without resolving a path.
+    // See https://github.com/libuv/libuv/pull/5321.
+    let mut name = UnicodeString {
+        length: 0,
+        maximum_length: 0,
+        buffer: std::ptr::null_mut(),
+    };
+    let mut attributes = ObjectAttributes {
+        length: size_of::<ObjectAttributes>() as u32,
+        root_directory: file.as_raw_handle() as HANDLE,
+        object_name: &mut name,
+        attributes: 0,
+        security_descriptor: std::ptr::null_mut(),
+        security_quality_of_service: std::ptr::null_mut(),
+    };
+    let mut status = IoStatusBlock { status: 0, information: 0 };
+    let mut handle: HANDLE = std::ptr::null_mut();
+    let result = unsafe {
+        NtCreateFile(
+            &mut handle,
+            access,
+            &mut attributes,
+            &mut status,
+            std::ptr::null_mut(),
+            0,
+            share,
+            FILE_OPEN,
+            FILE_OPEN_REPARSE_POINT | FILE_SYNCHRONOUS_IO_NONALERT,
+            std::ptr::null_mut(),
+            0,
+        )
+    };
+    if result != STATUS_SUCCESS || handle.is_null() || handle == INVALID_HANDLE_VALUE {
+        eprintln!(
+            "onepix-native-api NtCreateFileReopen ntstatus=0x{:08x} access=0x{:08x} share=0x{:08x}",
+            result as u32, access, share,
+        );
+        return Err(NativeError::Io);
+    }
+    let opened = unsafe { File::from_raw_handle(handle) };
+    if status.information != FILE_OPENED {
+        return Err(NativeError::Io);
+    }
+    if identity(file)? != identity(&opened)? {
+        return Err(NativeError::IdentityChanged);
+    }
+    verify_not_reparse(&opened)?;
+    Ok(opened)
 }
 pub fn pin_directory(file:&File)->Result<File,NativeError>{
     reopen(file,FILE_LIST_DIRECTORY|FILE_READ_ATTRIBUTES|SYNCHRONIZE,FILE_SHARE_READ|FILE_SHARE_WRITE)
 }
+
+#[cfg(test)]
+mod windows_same_object_reopen_tests {
+    use super::*;
+    use std::os::windows::ffi::OsStrExt;
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    struct Fixture {
+        original_path: std::path::PathBuf,
+        moved_path: std::path::PathBuf,
+    }
+
+    impl Fixture {
+        fn new() -> Self {
+            static NEXT: AtomicU64 = AtomicU64::new(0);
+            let path = std::env::temp_dir().join(format!(
+                "onepix-same-object-reopen-{}-{}",
+                std::process::id(),
+                NEXT.fetch_add(1, Ordering::Relaxed),
+            ));
+            std::fs::create_dir(&path).unwrap();
+            let original_path = std::fs::canonicalize(path).unwrap();
+            let moved_path = original_path.with_extension("moved");
+            Self { original_path, moved_path }
+        }
+    }
+
+    impl Drop for Fixture {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.original_path);
+            let _ = std::fs::remove_dir_all(&self.moved_path);
+        }
+    }
+
+    fn admit_directory(path: &Path) -> File {
+        let wide: Vec<u16> = path.as_os_str().encode_wide().chain(Some(0)).collect();
+        let handle = unsafe {
+            CreateFileW(
+                wide.as_ptr(),
+                FILE_LIST_DIRECTORY | FILE_READ_ATTRIBUTES | SYNCHRONIZE,
+                FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                std::ptr::null(),
+                OPEN_EXISTING,
+                FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT,
+                std::ptr::null_mut(),
+            )
+        };
+        assert_ne!(handle, INVALID_HANDLE_VALUE, "directory admission: {:?}", std::io::Error::last_os_error());
+        let directory = unsafe { File::from_raw_handle(handle) };
+        verify_directory(&directory).unwrap();
+        require_ntfs(&directory).unwrap();
+        directory
+    }
+
+    #[test]
+    fn drive_root_and_private_directory_pins_keep_identity_and_deny_rename() {
+        let fixture = Fixture::new();
+        let letter = match fixture.original_path.components().next().unwrap() {
+            Component::Prefix(prefix) => match prefix.kind() {
+                Prefix::Disk(letter) | Prefix::VerbatimDisk(letter) => letter,
+                _ => panic!("fixed local NTFS drive is required"),
+            },
+            _ => panic!("absolute local directory is required"),
+        };
+        let drive = admit_directory(Path::new(&format!("{}:\\", letter as char)));
+        let drive_pin = pin_directory(&drive).expect("same-object drive-root pin must work");
+        assert_eq!(identity(&drive).unwrap(), identity(&drive_pin).unwrap());
+
+        std::fs::write(fixture.original_path.join("original.txt"), b"original").unwrap();
+        let original = admit_directory(&fixture.original_path);
+        let original_identity = identity(&original).unwrap();
+        let pin = pin_directory(&original).expect("same-object private-directory pin must work");
+        assert_eq!(identity(&pin).unwrap(), original_identity);
+        assert!(std::fs::rename(&fixture.original_path, &fixture.moved_path).is_err());
+        drop(pin);
+
+        std::fs::rename(&fixture.original_path, &fixture.moved_path).unwrap();
+        std::fs::create_dir(&fixture.original_path).unwrap();
+        std::fs::write(fixture.original_path.join("replacement.txt"), b"replacement").unwrap();
+        let replacement = admit_directory(&fixture.original_path);
+        assert_ne!(identity(&replacement).unwrap(), original_identity);
+        let original_pin = pin_directory(&original).expect("pin must retain the renamed admitted directory");
+        assert_eq!(identity(&original_pin).unwrap(), original_identity);
+        assert_eq!(std::fs::read(fixture.moved_path.join("original.txt")).unwrap(), b"original");
+        assert_eq!(std::fs::read(fixture.original_path.join("replacement.txt")).unwrap(), b"replacement");
+    }
+
+    #[test]
+    fn directory_sync_reopens_the_original_after_rename_and_path_replacement() {
+        let fixture = Fixture::new();
+        std::fs::write(fixture.original_path.join("original.txt"), b"original").unwrap();
+        let original = admit_directory(&fixture.original_path);
+        let original_identity = identity(&original).unwrap();
+        std::fs::rename(&fixture.original_path, &fixture.moved_path).unwrap();
+        std::fs::create_dir(&fixture.original_path).unwrap();
+        std::fs::write(fixture.original_path.join("replacement.txt"), b"replacement").unwrap();
+
+        sync_dir(&original).expect("flush must reopen the original directory without resolving its old path");
+
+        assert_eq!(identity(&original).unwrap(), original_identity);
+        assert_ne!(identity(&admit_directory(&fixture.original_path)).unwrap(), original_identity);
+        assert_eq!(std::fs::read(fixture.moved_path.join("original.txt")).unwrap(), b"original");
+        assert_eq!(std::fs::read(fixture.original_path.join("replacement.txt")).unwrap(), b"replacement");
+    }
+}
+
 pub fn open_mutation_at(parent:&File,name:&CStr,directory:bool)->Result<File,NativeError>{
     let (held,_)=nt_open_shared(parent,name,FILE_OPEN,if directory{FILE_DIRECTORY_FILE}else{FILE_NON_DIRECTORY_FILE},!directory,true,if directory{FILE_SHARE_READ|FILE_SHARE_WRITE}else{FILE_SHARE_READ})?;
     if directory{verify_directory(&held)?}else{verify_regular(&held)?}Ok(held)

@@ -305,10 +305,18 @@ function nativeApiDiagnostic(stderr) {
   const reports = [];
   for (const line of lines) {
     const match = /^onepix-native-api ReOpenFile win32=Some\(([0-9]{1,10})\) access=0x([0-9a-f]{8}) share=0x([0-9a-f]{8})\r?$/u.exec(line);
-    if (match === null || Number(match[1]) > 0xffff_ffff) return "unavailable";
+    if (match !== null && Number(match[1]) <= 0xffff_ffff) {
+      reports.push({
+        api: "ReOpenFile", win32: Number(match[1]),
+        access: Number.parseInt(match[2], 16), share: Number.parseInt(match[3], 16),
+      });
+      continue;
+    }
+    const sameHandle = /^onepix-native-api NtCreateFileReopen ntstatus=0x([0-9a-f]{8}) access=0x([0-9a-f]{8}) share=0x([0-9a-f]{8})\r?$/u.exec(line);
+    if (sameHandle === null) return "unavailable";
     reports.push({
-      api: "ReOpenFile", win32: Number(match[1]),
-      access: Number.parseInt(match[2], 16), share: Number.parseInt(match[3], 16),
+      api: "NtCreateFileReopen", ntstatus: Number.parseInt(sameHandle[1], 16),
+      access: Number.parseInt(sameHandle[2], 16), share: Number.parseInt(sameHandle[3], 16),
     });
   }
   return JSON.stringify(reports);

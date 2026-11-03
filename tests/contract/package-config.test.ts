@@ -19,6 +19,7 @@ import {
 import { tmpdir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 import { execFile } from "node:child_process";
+import { runInNewContext } from "node:vm";
 import { promisify } from "node:util";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
@@ -2259,6 +2260,130 @@ describe("desktop package configuration", () => {
         validateRendererProbe: () => undefined,
       },
     )).rejects.toThrow(`selection_reason=${reason}`);
+  });
+
+  it.each([
+    ["connecting", "unavailable", false],
+    ["evaluation", "unavailable", true],
+    ["health", "health_pending", true],
+    ["templates", "templates_pending", true],
+  ])("identifies a packaged CDP probe stalled at %s", async (blockedAt, expectedStage, opened) => {
+    const verifier = (await import(
+      `${pathToFileURL(verifierRuntimePath).href}?renderer-cdp-stage=${Date.now()}`
+    )) as {
+      evaluateRendererProbe(url: string, dependencies: Readonly<Record<string, unknown>>): Promise<RendererProbe>;
+    };
+    expect(typeof verifier.evaluateRendererProbe).toBe("function");
+    let expire: () => void = () => { throw Error("probe timer was not installed"); };
+    let timeoutMs = 0;
+    const context: Record<string, unknown> = {
+      document: { readyState: "complete", title: "onePix / 一素", querySelector: () => ({ textContent: "workbench" }) },
+      location: { href: "onepix://app/index.html" },
+      onePix: {
+        health: { get: () => blockedAt === "health" ? new Promise(() => {}) : Promise.resolve({}) },
+        templates: { list: () => new Promise(() => {}) },
+      },
+    };
+    class ProbeSocket {
+      readonly listeners = new Map<string, Array<(event: { data?: string }) => void>>();
+      constructor() {
+        queueMicrotask(() => blockedAt === "connecting" ? expire() : this.emit("open", {}));
+      }
+      addEventListener(type: string, callback: (event: { data?: string }) => void): void {
+        this.listeners.set(type, [...(this.listeners.get(type) ?? []), callback]);
+      }
+      emit(type: string, event: { data?: string }): void {
+        for (const callback of this.listeners.get(type) ?? []) callback(event);
+      }
+      send(source: string): void {
+        const command = JSON.parse(source) as { id: number; method: string; params: { name?: string; expression?: string } };
+        if (command.method === "Runtime.addBinding") {
+          context[command.params.name!] = (payload: string) => {
+            this.emit("message", { data: JSON.stringify({
+              method: "Runtime.bindingCalled", params: { name: command.params.name, payload },
+            }) });
+            const progress = JSON.parse(payload) as { stage: string };
+            if (progress.stage === expectedStage) queueMicrotask(() => expire());
+          };
+          this.emit("message", { data: JSON.stringify({ id: command.id, result: {} }) });
+        } else if (command.method === "Runtime.evaluate") {
+          if (blockedAt === "evaluation") queueMicrotask(() => expire());
+          else void runInNewContext(command.params.expression!, context);
+        }
+      }
+      close(): void { this.emit("close", {}); }
+    }
+    const operation = verifier.evaluateRendererProbe("ws://127.0.0.1:45123/devtools/page/trusted", {
+      WebSocket: ProbeSocket,
+      setTimeout: (callback: () => void, milliseconds: number) => { expire = callback; timeoutMs = milliseconds; return 1; },
+      clearTimeout: () => undefined,
+    });
+    await expect(operation).rejects.toThrow(new RegExp(`socketOpened=${opened}.*renderer_stage=${expectedStage}`, "u"));
+    if (blockedAt === "health") {
+      await expect(operation).rejects.toThrow('"healthState":"pending","templatesState":"not_started"');
+    } else if (blockedAt === "templates") {
+      await expect(operation).rejects.toThrow('"healthState":"ready","templatesState":"pending"');
+    }
+    expect(timeoutMs).toBe(3_000);
+  });
+
+  it.each(["success", "cdp_error", "invalid_progress"])("keeps packaged CDP diagnostics safe for %s", async (outcome) => {
+    const verifier = (await import(
+      `${pathToFileURL(verifierRuntimePath).href}?renderer-cdp-safety=${Date.now()}`
+    )) as {
+      evaluateRendererProbe(url: string, dependencies: Readonly<Record<string, unknown>>): Promise<RendererProbe>;
+    };
+    let expire: () => void = () => { throw Error("probe timer was not installed"); };
+    let bindingName = "";
+    const context = {
+      document: { readyState: "complete", title: "onePix / 一素", querySelector: () => ({ textContent: "workbench" }) },
+      location: { href: "onepix://app/index.html" },
+      onePix: { health: { get: async () => ({}) }, templates: { list: async () => [] } },
+    };
+    class ProbeSocket {
+      readonly listeners = new Map<string, Array<(event: { data?: string }) => void>>();
+      constructor() { queueMicrotask(() => this.emit("open", {})); }
+      addEventListener(type: string, callback: (event: { data?: string }) => void): void {
+        this.listeners.set(type, [...(this.listeners.get(type) ?? []), callback]);
+      }
+      emit(type: string, event: { data?: string }): void {
+        for (const callback of this.listeners.get(type) ?? []) callback(event);
+      }
+      send(source: string): void {
+        const command = JSON.parse(source) as { id: number; method: string; params: { name?: string; expression?: string } };
+        if (command.method === "Runtime.addBinding") {
+          bindingName = command.params.name!;
+          this.emit("message", { data: JSON.stringify({ id: command.id, error: { code: -32601, message: "must-not-leak" } }) });
+        } else if (command.method === "Runtime.evaluate") {
+          if (outcome === "cdp_error") {
+            this.emit("message", { data: JSON.stringify({ id: command.id, error: { code: -32000, message: "must-not-leak", data: "must-not-leak" } }) });
+          } else if (outcome === "invalid_progress") {
+            this.emit("message", { data: JSON.stringify({ method: "Runtime.bindingCalled", params: {
+              name: bindingName, payload: JSON.stringify({ schema_version: 1, stage: "must-not-leak", detail: "must-not-leak" }),
+            } }) });
+            queueMicrotask(() => expire());
+          } else {
+            void Promise.resolve(runInNewContext(command.params.expression!, context)).then(value => {
+              this.emit("message", { data: JSON.stringify({ id: command.id, result: { result: { value } } }) });
+            });
+          }
+        }
+      }
+      close(): void { this.emit("close", {}); }
+    }
+    const operation = verifier.evaluateRendererProbe("ws://127.0.0.1:45123/devtools/page/trusted", {
+      WebSocket: ProbeSocket,
+      setTimeout: (callback: () => void) => { expire = callback; return 1; },
+      clearTimeout: () => undefined,
+    });
+    if (outcome === "success") {
+      await expect(operation).resolves.toMatchObject({ health: { ok: true }, templates: [], workbenchReady: true, url: "onepix://app/index.html" });
+    } else {
+      const error = await operation.catch((value: Error) => value) as Error;
+      expect(error.message).not.toContain("must-not-leak");
+      expect(error.message.length).toBeLessThan(800);
+      expect(error.message).toContain(outcome === "cdp_error" ? "code=-32000" : "renderer_stage=unavailable");
+    }
   });
 
   it("keeps probing a stable renderer after a validation failure", async () => {

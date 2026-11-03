@@ -132,6 +132,7 @@ const TEXT_EXTENSIONS = new Set([
 ]);
 const SMOKE_TIMEOUT_MS = 20_000;
 const CDP_TIMEOUT_MS = 3_000;
+let rendererProbeSequence = 0;
 const RENDERER_SETTLE_MS = 250;
 const PROCESS_EXIT_TIMEOUT_MS = 5_000;
 const TRUSTED_APP_URL = "onepix://app/index.html";
@@ -6343,22 +6344,72 @@ export function parseDevToolsPort(output) {
   return Number.isSafeInteger(port) && port >= 1 && port <= 65_535 ? port : undefined;
 }
 
-async function evaluateRendererProbe(webSocketDebuggerUrl) {
-  if (typeof globalThis.WebSocket !== "function") {
+function parseRendererProbeProgress(payload) {
+  if (typeof payload !== "string" || Buffer.byteLength(payload) > 1_024) return undefined;
+  try {
+    const value = JSON.parse(payload);
+    if (value === null || typeof value !== "object" || Array.isArray(value) ||
+        JSON.stringify(value) !== payload || Object.keys(value).sort().join("\n") !== [
+          "documentReadyState", "healthApiAvailable", "healthState", "schema_version", "stage", "templatesApiAvailable", "templatesState", "workbenchReady",
+        ].join("\n") || value.schema_version !== 1 ||
+        !["evaluation_started", "health_pending", "health_ready", "health_failed", "templates_pending", "templates_ready", "templates_failed", "complete"].includes(value.stage) ||
+        !["loading", "interactive", "complete", "unknown"].includes(value.documentReadyState) ||
+        !["not_started", "pending", "ready", "failed"].includes(value.healthState) ||
+        !["not_started", "pending", "ready", "failed"].includes(value.templatesState) ||
+        typeof value.healthApiAvailable !== "boolean" || typeof value.templatesApiAvailable !== "boolean" ||
+        typeof value.workbenchReady !== "boolean") return undefined;
+    return value;
+  } catch {
+    return undefined;
+  }
+}
+
+export async function evaluateRendererProbe(webSocketDebuggerUrl, dependencies = {}) {
+  const WebSocketImplementation = dependencies.WebSocket ?? globalThis.WebSocket;
+  const schedule = dependencies.setTimeout ?? setTimeout;
+  const cancel = dependencies.clearTimeout ?? clearTimeout;
+  if (typeof WebSocketImplementation !== "function") {
     throw new Error("This Node runtime does not provide WebSocket for the CDP smoke probe");
   }
+  const progressBinding = `__onepixPackageSmokeProgress${++rendererProbeSequence}`;
   const expression = `
     (async () => {
       const candidate = globalThis;
+      let healthState = "not_started";
+      let templatesState = "not_started";
+      const progress = (stage) => {
+        try {
+          const readyState = candidate.document.readyState;
+          candidate[${JSON.stringify(progressBinding)}]?.(JSON.stringify({
+            schema_version: 1,
+            stage,
+            documentReadyState: ["loading", "interactive", "complete"].includes(readyState) ? readyState : "unknown",
+            healthApiAvailable: typeof candidate.onePix?.health?.get === "function",
+            templatesApiAvailable: typeof candidate.onePix?.templates?.list === "function",
+            workbenchReady: candidate.document.querySelector('main[data-onepix-workbench="ready"]')?.textContent?.trim().length > 0,
+            healthState,
+            templatesState,
+          }));
+        } catch {}
+      };
+      progress("evaluation_started");
       let health;
       let templates = [];
       try {
+        healthState = "pending";
+        progress("health_pending");
         await candidate.onePix?.health?.get();
         health = { ok: true };
+        healthState = "ready";
+        progress("health_ready");
       } catch (error) {
         health = { ok: false, message: String(error) };
+        healthState = "failed";
+        progress("health_failed");
       }
       try {
+        templatesState = "pending";
+        progress("templates_pending");
         const listedTemplates = await candidate.onePix?.templates?.list();
         templates = Array.isArray(listedTemplates)
           ? listedTemplates
@@ -6369,9 +6420,14 @@ async function evaluateRendererProbe(webSocketDebuggerUrl) {
                 return leftKey < rightKey ? -1 : leftKey > rightKey ? 1 : 0;
               })
           : [];
+        templatesState = "ready";
+        progress("templates_ready");
       } catch {
         templates = [];
+        templatesState = "failed";
+        progress("templates_failed");
       }
+      progress("complete");
       return {
         apiKeys: Object.keys(candidate.onePix ?? {}).sort(),
         electron: typeof candidate.electron,
@@ -6388,16 +6444,24 @@ async function evaluateRendererProbe(webSocketDebuggerUrl) {
       };
     })()
   `;
-  const socket = new WebSocket(webSocketDebuggerUrl);
+  const socket = new WebSocketImplementation(webSocketDebuggerUrl);
 
   return new Promise((resolveProbe, rejectProbe) => {
     let settled = false;
+    let socketOpened = false;
+    let socketClosed = false;
+    let evaluationSent = false;
+    let bindingState = "not_requested";
+    let rendererProgress;
+    const diagnostic = () => `socketOpened=${socketOpened} socketClosed=${socketClosed} ` +
+      `evaluationSent=${evaluationSent} binding=${bindingState} renderer_stage=${rendererProgress?.stage ?? "unavailable"} ` +
+      `renderer_status=${JSON.stringify(rendererProgress ?? null)}`;
     const finish = (complete) => {
       if (settled) {
         return;
       }
       settled = true;
-      clearTimeout(timeout);
+      cancel(timeout);
       try {
         socket.close();
       } catch {
@@ -6405,13 +6469,24 @@ async function evaluateRendererProbe(webSocketDebuggerUrl) {
       }
       complete();
     };
-    const timeout = setTimeout(
-      () => finish(() => rejectProbe(new Error("CDP Renderer probe timed out"))),
+    const timeout = schedule(
+      () => {
+        const error = new Error(`CDP Renderer probe timed out: ${diagnostic()}`);
+        finish(() => rejectProbe(error));
+      },
       CDP_TIMEOUT_MS,
     );
     socket.addEventListener(
       "open",
       () => {
+        socketOpened = true;
+        bindingState = "pending";
+        try {
+          socket.send(JSON.stringify({ id: 2, method: "Runtime.addBinding", params: { name: progressBinding } }));
+        } catch {
+          bindingState = "failed";
+        }
+        evaluationSent = true;
         socket.send(
           JSON.stringify({
             id: 1,
@@ -6428,14 +6503,23 @@ async function evaluateRendererProbe(webSocketDebuggerUrl) {
           throw new Error("CDP Renderer probe returned non-text data");
         }
         const message = JSON.parse(event.data);
+        if (message?.method === "Runtime.bindingCalled" && message.params?.name === progressBinding) {
+          rendererProgress = parseRendererProbeProgress(message.params.payload) ?? rendererProgress;
+          return;
+        }
+        if (message?.id === 2) {
+          bindingState = message.error === undefined ? "ready" : "failed";
+          return;
+        }
         if (message?.id !== 1) {
           return;
         }
         if (message.error !== undefined) {
-          throw new Error(`CDP Renderer probe failed: ${JSON.stringify(message.error)}`);
+          const code = Number.isSafeInteger(message.error?.code) ? message.error.code : "unavailable";
+          throw new Error(`CDP Renderer probe failed: code=${code}; ${diagnostic()}`);
         }
         if (message.result?.exceptionDetails !== undefined) {
-          throw new Error("CDP Renderer probe evaluation threw");
+          throw new Error(`CDP Renderer probe evaluation threw: ${diagnostic()}`);
         }
         finish(() => resolveProbe(message.result?.result?.value));
       } catch (error) {
@@ -6444,9 +6528,13 @@ async function evaluateRendererProbe(webSocketDebuggerUrl) {
     });
     socket.addEventListener(
       "error",
-      () => finish(() => rejectProbe(new Error("CDP Renderer probe connection failed"))),
+      () => {
+        const error = new Error(`CDP Renderer probe connection failed: ${diagnostic()}`);
+        finish(() => rejectProbe(error));
+      },
       { once: true },
     );
+    socket.addEventListener("close", () => { socketClosed = true; }, { once: true });
   });
 }
 

@@ -154,12 +154,28 @@ test("protocol self-test reports only the fixed numeric native API stderr schema
   });
 });
 
+test("protocol self-test reports numeric same-handle reopen status without raw output", posixFixture, async () => {
+  const stderr = "onepix-native-api NtCreateFileReopen ntstatus=0xc0000022 access=0x00100081 share=0x00000003\n";
+  const executable = await selfVerifier("", stderr);
+  await assert.rejects(runNativeFsGuardProtocolSelfTest({
+    binaryPath: executable, target: "win32-x64", temporaryRoot: tmpdir(),
+  }), error => {
+    assert.ok(error.message.includes(`native_api=${JSON.stringify([{
+      api: "NtCreateFileReopen", ntstatus: 0xc0000022, access: 0x00100081, share: 3,
+    }])}`));
+    assert.doesNotMatch(error.message, /ntstatus=0x/u);
+    return true;
+  });
+});
+
 test("protocol self-test withholds mixed, excessive, or out-of-range native API stderr", posixFixture, async () => {
   const line = "onepix-native-api ReOpenFile win32=Some(5) access=0x00100000 share=0x00000007\n";
   for (const stderr of [
     `${line}must-not-leak\n`,
     line.repeat(9),
     line.replace("Some(5)", "Some(4294967296)"),
+    "onepix-native-api NtCreateFileReopen ntstatus=0x1c0000022 access=0x00100081 share=0x00000003\n",
+    "onepix-native-api NtCreateFileReopen ntstatus=0xc0000022 access=0x00100081 share=0x00000003 must-not-leak\n",
   ]) {
     const executable = await selfVerifier("", stderr);
     await assert.rejects(runNativeFsGuardProtocolSelfTest({
