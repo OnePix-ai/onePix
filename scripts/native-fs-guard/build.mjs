@@ -210,18 +210,23 @@ async function assertSafeExistingLeaf(path, label) {
   }
 }
 
-async function readExactSingleLinkFile(path, maximumBytes, label) {
+async function readExactBuildFile(path, maximumBytes, label, { allowHardlinks = false } = {}) {
   const before = await lstat(path, { bigint: true });
-  if (!before.isFile() || before.isSymbolicLink() || before.nlink !== 1n ||
-      before.size <= 0n || before.size > BigInt(maximumBytes)) {
-    fail(`${label} is invalid`);
+  if (!before.isFile() || before.isSymbolicLink()) {
+    fail(`${label} is not a regular file without a symlink`);
+  }
+  if (before.nlink < 1n || (!allowHardlinks && before.nlink !== 1n)) {
+    fail(`${label} link count is invalid: ${before.nlink}`);
+  }
+  if (before.size <= 0n || before.size > BigInt(maximumBytes)) {
+    fail(`${label} size is invalid: bytes=${before.size} maximum=${maximumBytes}`);
   }
   const handle = await open(path, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0));
   try {
     const opened = await handle.stat({ bigint: true });
     if (!opened.isFile() || opened.dev !== before.dev || opened.ino !== before.ino ||
-        opened.mode !== before.mode || opened.size !== before.size || opened.nlink !== 1n) {
-      fail(`${label} identity changed`);
+        opened.mode !== before.mode || opened.size !== before.size || opened.nlink !== before.nlink) {
+      fail(`${label} identity changed while opening`);
     }
     const bytes = Buffer.allocUnsafe(Number(opened.size));
     let offset = 0;
@@ -235,8 +240,8 @@ async function readExactSingleLinkFile(path, maximumBytes, label) {
     }
     const after = await handle.stat({ bigint: true });
     if (after.dev !== opened.dev || after.ino !== opened.ino || after.mode !== opened.mode ||
-        after.size !== opened.size || after.nlink !== 1n) {
-      fail(`${label} identity changed`);
+        after.size !== opened.size || after.nlink !== opened.nlink) {
+      fail(`${label} identity changed while reading`);
     }
     return bytes;
   } finally {
@@ -309,10 +314,12 @@ export async function buildNativeFsGuard(input) {
     "release",
     configuration.binary_name,
   );
-  const builtBytes = await readExactSingleLinkFile(
+  // Cargo can hardlink this output to its deps artifact; publish an independent byte copy.
+  const builtBytes = await readExactBuildFile(
     builtPath,
     policy.maximum_binary_bytes,
     "cargo output",
+    { allowHardlinks: true },
   );
   await ensureSafeDirectoryChain(repositoryRoot, cache);
   await Promise.all([
@@ -320,7 +327,7 @@ export async function buildNativeFsGuard(input) {
     assertSafeExistingLeaf(manifestPath, "cache manifest"),
   ]);
   await writeAtomic(binaryPath, builtBytes, policy.posix_executable_mode);
-  const binaryBytes = await readExactSingleLinkFile(
+  const binaryBytes = await readExactBuildFile(
     binaryPath,
     policy.maximum_binary_bytes,
     "published cache binary",

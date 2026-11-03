@@ -87,7 +87,7 @@ const installedElectronVersionPath = join(
 const validAppPackageJson = JSON.stringify({
   main: "out/main/index.js",
   name: "@onepix/desktop",
-  version: "0.1.0-rc.2",
+  version: (JSON.parse(await readFile(rootPackagePath, "utf8")) as { version: string }).version,
 });
 const reviewedFsPathArgumentIndexes = new Map<string, readonly number[]>([
   ["access", [0]],

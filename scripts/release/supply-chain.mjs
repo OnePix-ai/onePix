@@ -341,7 +341,9 @@ function npmComponent(record, metadata, licenseOverrides, reviewedCanvas = new M
     ? requireReviewedCanvasFallback(reviewedCanvas, identity)
     : reviewedCanvas.get(identity);
   let license;
-  if (installed !== undefined) {
+  if (reviewedSource !== undefined) {
+    license = reviewedSource.license;
+  } else {
     try {
       license = licenseOverrides.get(identity) ?? normalizeLicense(installed.manifest);
     } catch {
@@ -350,8 +352,6 @@ function npmComponent(record, metadata, licenseOverrides, reviewedCanvas = new M
         throw new TypeError(`Supply chain package license is missing: ${identity}`);
       }
     }
-  } else {
-    license = reviewedSource.license;
   }
   return {
     bom_ref: npmPurl(record.name, record.version),
@@ -360,9 +360,9 @@ function npmComponent(record, metadata, licenseOverrides, reviewedCanvas = new M
     kind: "npm",
     license,
     name: record.name,
-    ...(installed === undefined ? { metadata_origin: reviewedSource.metadataOrigin } : {}),
+    ...(reviewedSource === undefined ? {} : { metadata_origin: reviewedSource.metadataOrigin }),
     reviewed: true,
-    source: installed === undefined ? reviewedSource.source : npmSource(record.name, record.version),
+    source: reviewedSource?.source ?? npmSource(record.name, record.version),
     version: record.version,
   };
 }
@@ -555,7 +555,7 @@ function notices(components) {
     lines.push(`- License: ${component.license}`);
     lines.push(`- Identity: ${component.bom_ref}`);
     if (component.metadata_origin === "reviewed-source-manifest") {
-      lines.push("- Metadata: Reviewed own manifest from lock-SRI-verified tarball (not installed)");
+      lines.push("- Metadata: Reviewed own manifest from lock-SRI-verified tarball");
     }
     if (component.source !== null) lines.push(`- Source: ${component.source}`);
     for (const hash of component.hashes) {

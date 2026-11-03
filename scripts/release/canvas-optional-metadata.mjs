@@ -107,7 +107,7 @@ function validatedSnapshot(record, locked) {
     metadataOrigin: "reviewed-source-manifest" };
 }
 
-/** Resolve the exact reviewed foreign Canvas metadata without fabricating an installation. */
+/** Resolve reviewed Canvas source metadata and validate any installed copies. */
 export function resolveReviewedCanvasOptionalMetadata({ lockfile, installedMetadata, document,
   normalizeInstalledLicense }) {
   if (!sameKeys(document, ["schemaVersion", "parent", "verification", "packages"]) ||
@@ -134,7 +134,6 @@ export function resolveReviewedCanvasOptionalMetadata({ lockfile, installedMetad
   if (createHash("sha256").update(JSON.stringify(facts)).digest("hex") !== reviewedFactsSha256) {
     invalid("reviewed facts contradict independently authenticated source receipts");
   }
-  const fallback = new Map();
   for (const [identity, locked] of members) {
     const installed = installedMetadata.get(identity);
     const snapshot = snapshots.get(identity);
@@ -151,11 +150,9 @@ export function resolveReviewedCanvasOptionalMetadata({ lockfile, installedMetad
           (snapshot !== undefined && installedLicense.trim() !== snapshot.license)) {
         invalid(`installed manifest license contradicts reviewed source: ${identity}`);
       }
-    } else {
-      fallback.set(identity, snapshot);
     }
   }
-  return fallback;
+  return snapshots;
 }
 
 export function requireReviewedCanvasFallback(fallback, identity) {

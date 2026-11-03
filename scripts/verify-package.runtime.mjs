@@ -475,12 +475,13 @@ function relativePackagePath(packageRoot, path) {
   return relative(packageRoot, path).split(sep).join("/");
 }
 
-function macFrameworkLink(relativePath) {
+function macFrameworkLink(relativePath, packageRootName) {
   const marker = "Contents/Frameworks/";
   const markerIndex = relativePath.indexOf(marker);
   if (markerIndex === -1) return undefined;
   const bundlePrefix = relativePath.slice(0, markerIndex).replace(/\/$/u, "");
   if (
+    !(bundlePrefix === "" && packageRootName === "onePix.app") &&
     bundlePrefix !== "onePix.app" &&
     !/(?:^|\/)(?:mac|mac-arm64)\/onePix\.app$/u.test(bundlePrefix)
   ) {
@@ -488,12 +489,17 @@ function macFrameworkLink(relativePath) {
   }
   const suffix = relativePath.slice(markerIndex + marker.length);
   const target = MAC_FRAMEWORK_LINKS.get(suffix);
-  return target === undefined ? undefined : { bundlePrefix, target };
+  return target === undefined ? undefined : {
+    bundlePrefix,
+    framework: suffix.slice(0, suffix.indexOf("/")),
+    target,
+  };
 }
 
 async function validateMacFrameworkLink(packageRoot, path) {
   const relativePath = relativePackagePath(packageRoot, path);
-  const expected = macFrameworkLink(relativePath);
+  const physicalPackageRoot = await realpath(packageRoot);
+  const expected = macFrameworkLink(relativePath, basename(physicalPackageRoot));
   if (expected === undefined) {
     throw new TypeError("PROVIDER_CORE package evidence inventory is invalid");
   }
@@ -510,8 +516,17 @@ async function validateMacFrameworkLink(packageRoot, path) {
     throw new TypeError("PROVIDER_CORE package evidence inventory is invalid");
   }
   const resolvedDestination = await realpath(destination);
-  const resolvedChild = relative(packageRoot, resolvedDestination);
+  const resolvedChild = relative(physicalPackageRoot, resolvedDestination);
+  const physicalDestination = resolve(
+    physicalPackageRoot,
+    expected.bundlePrefix,
+    "Contents/Frameworks",
+    expected.framework,
+    "Versions/A",
+    expected.target === "A" ? "" : basename(path),
+  );
   if (
+    resolvedDestination !== physicalDestination ||
     resolvedChild === "" ||
     resolvedChild === ".." ||
     resolvedChild.startsWith(`..${sep}`) ||

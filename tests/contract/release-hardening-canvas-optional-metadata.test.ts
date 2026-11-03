@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
-import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { copyFile, mkdir, mkdtemp, readdir, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -127,7 +127,63 @@ function darwinManifest(change: Record<string, unknown> = {}) {
     os: ["darwin"], cpu: ["x64"], license: "MIT", ...change });
 }
 
+async function generateWithCanvasInstallation(installedNames: readonly string[]) {
+  const temporaryRoot = await mkdtemp(join(tmpdir(), "onepix-canvas-supply-chain-fixture-"));
+  try {
+    for (const path of ["pnpm-lock.yaml", "package.json"]) {
+      await copyFile(join(root, path), join(temporaryRoot, path));
+    }
+    for (const path of ["packages", "apps", "resources", "native"]) {
+      await symlink(join(root, path), join(temporaryRoot, path), "junction");
+    }
+    const { document } = fixture();
+    const canvasStoreNames = document.packages.map(({ name, version }) =>
+      `${name.replace("/", "+")}@${version}`);
+    const storeRoot = join(temporaryRoot, "node_modules", ".pnpm");
+    await mkdir(storeRoot, { recursive: true });
+    for (const entry of await readdir(join(root, "node_modules", ".pnpm"), { withFileTypes: true })) {
+      if (!entry.isDirectory() || canvasStoreNames.some((name) =>
+        entry.name === name || entry.name.startsWith(`${name}_`))) continue;
+      const storeEntry = join(storeRoot, entry.name);
+      await mkdir(storeEntry);
+      await symlink(join(root, "node_modules", ".pnpm", entry.name, "node_modules"),
+        join(storeEntry, "node_modules"), "junction");
+    }
+    for (const name of installedNames) {
+      const record = requireFixtureEntry(document.packages.find((entry) => entry.name === name));
+      const packageRoot = join(storeRoot, `${name.replace("/", "+")}@${record.version}`,
+        "node_modules", ...name.split("/"));
+      await mkdir(packageRoot, { recursive: true });
+      await writeFile(join(packageRoot, "package.json"), record.ownManifestText, "utf8");
+    }
+    return await generateSupplyChainArtifacts(temporaryRoot);
+  } finally {
+    await rm(temporaryRoot, { recursive: true, force: true });
+  }
+}
+
 describe("ReleaseHardening reviewed Canvas optional metadata", () => {
+  it("generates identical reviewed artifacts across host-specific Canvas installations", async () => {
+    const x64 = await generateWithCanvasInstallation(["@napi-rs/canvas-darwin-x64"]);
+    const digest = (bytes: string) => createHash("sha256").update(bytes).digest("hex");
+    for (const installedNames of [
+      ["@napi-rs/canvas-darwin-arm64"],
+      ["@napi-rs/canvas-win32-x64-msvc"],
+      [],
+      fixture().document.packages.map(({ name }) => name),
+    ]) {
+      const actual = await generateWithCanvasInstallation(installedNames);
+      expect(actual.components).toEqual(x64.components);
+      expect(digest(actual.sbom_bytes)).toBe(digest(x64.sbom_bytes));
+      expect(digest(actual.notices_bytes)).toBe(digest(x64.notices_bytes));
+    }
+    const optional = x64.components.filter(({ name }) => name.startsWith("@napi-rs/canvas-"));
+    expect(optional).toHaveLength(11);
+    expect(optional.every(({ metadata_origin }) => metadata_origin === "reviewed-source-manifest"))
+      .toBe(true);
+    expect(x64.notices_bytes).not.toContain("(not installed)");
+  });
+
   // Run this exact test first, after adding only the reviewed JSON and this
   // test file. The current generator must fail on absent Android metadata.
   it("generates reviewed Canvas source metadata without dropping lock closure", async () => {
@@ -151,17 +207,17 @@ describe("ReleaseHardening reviewed Canvas optional metadata", () => {
       name: "onepix:metadata-origin", value: "reviewed-source-manifest",
     });
     expect(generated.notices_bytes).toContain(
-      "Metadata: Reviewed own manifest from lock-SRI-verified tarball (not installed)",
+      "Metadata: Reviewed own manifest from lock-SRI-verified tarball",
     );
   });
 
-  it("accepts eleven exact reviewed records and keeps installed Darwin x64 authoritative", async () => {
-    const fallback = await resolve();
+  it("uses eleven reviewed source records after validating installed Darwin x64", async () => {
+    const reviewed = await resolve();
     const { document } = fixture();
-    expect(fallback.size).toBe(10);
-    expect(new Set(fallback.keys())).toEqual(new Set(document.packages
-      .map(({ name, version }) => `${name}@${version}`).filter((identity) => identity !== darwin)));
-    for (const value of fallback.values()) {
+    expect(reviewed.size).toBe(11);
+    expect(new Set(reviewed.keys())).toEqual(new Set(document.packages
+      .map(({ name, version }) => `${name}@${version}`)));
+    for (const value of reviewed.values()) {
       expect(value.metadataOrigin).toBe("reviewed-source-manifest");
       expect(value).not.toHaveProperty("packageRoot");
       expect(value).not.toHaveProperty("installed");
@@ -185,7 +241,8 @@ describe("ReleaseHardening reviewed Canvas optional metadata", () => {
     expect([...present.keys()]).toEqual([darwin]);
     const withInstalled = fixture();
     withInstalled.installedMetadata = present;
-    expect((await resolve(withInstalled)).has(darwin)).toBe(false);
+    expect((await resolve(withInstalled)).get(darwin)?.metadataOrigin)
+      .toBe("reviewed-source-manifest");
 
     const absent = await discoverFromActualStoreFixture({});
     expect(absent.size).toBe(0);

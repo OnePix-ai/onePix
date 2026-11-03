@@ -767,7 +767,7 @@ Generated deterministically from the frozen pnpm lockfile and reviewed onePix re
 
 - License: MIT
 - Identity: pkg:npm/%40napi-rs/canvas-android-arm64@1.0.9
-- Metadata: Reviewed own manifest from lock-SRI-verified tarball (not installed)
+- Metadata: Reviewed own manifest from lock-SRI-verified tarball
 - Source: https://registry.npmjs.org/@napi-rs/canvas-android-arm64/-/canvas-android-arm64-1.0.9.tgz
 - SHA-512: e0b197936ff41d5cc4dbd2bc4b330be56b9b802a7ef81d451f7aa0977e57992644fa52ddafa3fd5514049d9d0c08b64c4d2b893f8d72ca1b68895344bafad320
 
@@ -775,7 +775,7 @@ Generated deterministically from the frozen pnpm lockfile and reviewed onePix re
 
 - License: MIT
 - Identity: pkg:npm/%40napi-rs/canvas-darwin-arm64@1.0.9
-- Metadata: Reviewed own manifest from lock-SRI-verified tarball (not installed)
+- Metadata: Reviewed own manifest from lock-SRI-verified tarball
 - Source: https://registry.npmjs.org/@napi-rs/canvas-darwin-arm64/-/canvas-darwin-arm64-1.0.9.tgz
 - SHA-512: 60d75f2c1cd8d16fcf7a9f5fa362fa466a0d94d92c9e7d392d19d7eba5badd1de28f9f12db940e4dc8ddb44b76bfcf8f9c2112cea66c633528f903de211e3834
 
@@ -783,6 +783,7 @@ Generated deterministically from the frozen pnpm lockfile and reviewed onePix re
 
 - License: MIT
 - Identity: pkg:npm/%40napi-rs/canvas-darwin-x64@1.0.9
+- Metadata: Reviewed own manifest from lock-SRI-verified tarball
 - Source: https://registry.npmjs.org/@napi-rs/canvas-darwin-x64/-/canvas-darwin-x64-1.0.9.tgz
 - SHA-512: 71e6504a49d311ccb774e5e87a4bf9f4b4c29178ef9cbb2af955b93de34d0c710f41b452e44aef926d446836bb58b02389858c2ee4904d14c76a8d5d117e29ae
 
@@ -790,7 +791,7 @@ Generated deterministically from the frozen pnpm lockfile and reviewed onePix re
 
 - License: MIT
 - Identity: pkg:npm/%40napi-rs/canvas-linux-arm-gnueabihf@1.0.9
-- Metadata: Reviewed own manifest from lock-SRI-verified tarball (not installed)
+- Metadata: Reviewed own manifest from lock-SRI-verified tarball
 - Source: https://registry.npmjs.org/@napi-rs/canvas-linux-arm-gnueabihf/-/canvas-linux-arm-gnueabihf-1.0.9.tgz
 - SHA-512: 5e17c8d16c2fe2596177a9e7583b58de440a8ead2bfb2d62f753e5265248db86a0d94f56ae7c1b1b5a92dfe7c32c4ca8bb011515c8622a44c41e8ccafb989434
 
@@ -798,7 +799,7 @@ Generated deterministically from the frozen pnpm lockfile and reviewed onePix re
 
 - License: MIT
 - Identity: pkg:npm/%40napi-rs/canvas-linux-arm64-gnu@1.0.9
-- Metadata: Reviewed own manifest from lock-SRI-verified tarball (not installed)
+- Metadata: Reviewed own manifest from lock-SRI-verified tarball
 - Source: https://registry.npmjs.org/@napi-rs/canvas-linux-arm64-gnu/-/canvas-linux-arm64-gnu-1.0.9.tgz
 - SHA-512: d35da8898b4a684ee2f68c5cf2aee7ada4fb9033a92dc6829852f355ef53cb7e111c37680f36d62eb561f36ec2371621fc40035f57928a4037ca62e3a3f9cdbb
 
@@ -806,7 +807,7 @@ Generated deterministically from the frozen pnpm lockfile and reviewed onePix re
 
 - License: MIT
 - Identity: pkg:npm/%40napi-rs/canvas-linux-arm64-musl@1.0.9
-- Metadata: Reviewed own manifest from lock-SRI-verified tarball (not installed)
+- Metadata: Reviewed own manifest from lock-SRI-verified tarball
 - Source: https://registry.npmjs.org/@napi-rs/canvas-linux-arm64-musl/-/canvas-linux-arm64-musl-1.0.9.tgz
 - SHA-512: 2ece545981459faddc6ac4d911ccdb7b2120def443464bfd96c72e1b07dc86d639c8b2d0860381f12378606c667c9e6f4da070676614c414b736d9a326615774
 
@@ -814,7 +815,7 @@ Generated deterministically from the frozen pnpm lockfile and reviewed onePix re
 
 - License: MIT
 - Identity: pkg:npm/%40napi-rs/canvas-linux-riscv64-gnu@1.0.9
-- Metadata: Reviewed own manifest from lock-SRI-verified tarball (not installed)
+- Metadata: Reviewed own manifest from lock-SRI-verified tarball
 - Source: https://registry.npmjs.org/@napi-rs/canvas-linux-riscv64-gnu/-/canvas-linux-riscv64-gnu-1.0.9.tgz
 - SHA-512: 84b2841b157b662447aa775e3d3a2480331d065a3fac37f383b3f8a78408bfda5486e6286e7bb747634814b0918211b49f07e8facdacc3e735c5915e0a6100b3
 
@@ -822,7 +823,7 @@ Generated deterministically from the frozen pnpm lockfile and reviewed onePix re
 
 - License: MIT
 - Identity: pkg:npm/%40napi-rs/canvas-linux-x64-gnu@1.0.9
-- Metadata: Reviewed own manifest from lock-SRI-verified tarball (not installed)
+- Metadata: Reviewed own manifest from lock-SRI-verified tarball
 - Source: https://registry.npmjs.org/@napi-rs/canvas-linux-x64-gnu/-/canvas-linux-x64-gnu-1.0.9.tgz
 - SHA-512: ea46b3df0d10332efb3c35a4eab27592c22285d69ddeacc4c97da8da8193f06c026b2a5f4f99a18ebf1bb8e3b986cb722f17165c349cbb3e7a46c20d2ed04f21
 
@@ -830,7 +831,7 @@ Generated deterministically from the frozen pnpm lockfile and reviewed onePix re
 
 - License: MIT
 - Identity: pkg:npm/%40napi-rs/canvas-linux-x64-musl@1.0.9
-- Metadata: Reviewed own manifest from lock-SRI-verified tarball (not installed)
+- Metadata: Reviewed own manifest from lock-SRI-verified tarball
 - Source: https://registry.npmjs.org/@napi-rs/canvas-linux-x64-musl/-/canvas-linux-x64-musl-1.0.9.tgz
 - SHA-512: c6b1af992defe7986667cea5b3f9012d534c513622a377fa224d038ab79e986f7de157cf030880dd95c0d147f56c1c9cb64077350d527dbf87e5b91d5279f37d
 
@@ -838,7 +839,7 @@ Generated deterministically from the frozen pnpm lockfile and reviewed onePix re
 
 - License: MIT
 - Identity: pkg:npm/%40napi-rs/canvas-win32-arm64-msvc@1.0.9
-- Metadata: Reviewed own manifest from lock-SRI-verified tarball (not installed)
+- Metadata: Reviewed own manifest from lock-SRI-verified tarball
 - Source: https://registry.npmjs.org/@napi-rs/canvas-win32-arm64-msvc/-/canvas-win32-arm64-msvc-1.0.9.tgz
 - SHA-512: ca39954b702b65e45508fee3a9b3eae2ba596bf0614de23b10b1365ea260dec9c80900437af2d9c80af1b301e48939d3df829189cdf7ff87cb8abac723e498f0
 
@@ -846,7 +847,7 @@ Generated deterministically from the frozen pnpm lockfile and reviewed onePix re
 
 - License: MIT
 - Identity: pkg:npm/%40napi-rs/canvas-win32-x64-msvc@1.0.9
-- Metadata: Reviewed own manifest from lock-SRI-verified tarball (not installed)
+- Metadata: Reviewed own manifest from lock-SRI-verified tarball
 - Source: https://registry.npmjs.org/@napi-rs/canvas-win32-x64-msvc/-/canvas-win32-x64-msvc-1.0.9.tgz
 - SHA-512: 42549841d310b2507cd67940068f7035f43a9e916113bfcefac68265da951ae7866a7c919388c2a200f913041e9df3f7908abd7be9a6e86ade4018d7e4cac0f2
 
