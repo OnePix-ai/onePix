@@ -2,9 +2,9 @@ import {createSourceRefreshCommand} from "./creation-source-refresh.js";
 import { createHash } from "node:crypto";
 import { z } from "zod";
 import { canonicalCreationValue, creationSourceAdoptInputSchema, creationSourceAdmissionSchema, creationSourceAdoptionSchema, type ArtifactStore, type CreationSessionStore, type CreationSourceAdoption } from "@onepix/application";
-import { artifactRefSchema, relativeArtifactPathSchema } from "@onepix/domain";
+import { artifactRefSchema, relativeArtifactPathSchema, taskOwnershipScope } from "@onepix/domain";
 import { workspaceCommandSchema, type CreationJournalEventV2 } from "@onepix/agent-contracts";
-import { FileCreationSourceAdoptionStore, FileWorkspaceOwnerStore, FileWorkspaceOperationStore, FileCreationJournalStore, FileCreationInitializationStore, FileCreationAdmissionStore, FsTaskStore, FsTaskWorkspaceStore, TaskResourceStore } from "@onepix/persistence";
+import { FileCreationSourceAdoptionStore, FileWorkspaceOwnerStore, FileWorkspaceOperationStore, FileCreationJournalStore, FileCreationInitializationStore, FileCreationAdmissionStore, FileTaskSessionStore, FsTaskStore, FsTaskWorkspaceStore, TaskResourceStore } from "@onepix/persistence";
 import type { AgentCommandDefinition } from "@onepix/agent-execution";
 import type { CreationResourceExecutionBinding } from "./creation-runner-factory.js";
 import { creationAdmissionIdentity } from "@onepix/agent-contracts";
@@ -104,14 +104,16 @@ export async function verifyCreationSourceTask(root:string,tasksRoot:string|unde
  const owner=await new FileWorkspaceOwnerStore(root).get(source.task_session_id);
  if(!owner||owner.revoked||owner.task_id!==source.task_id||owner.original_sha256!==source.original_owner_digest||!same(owner.scope,source.scope))throw Error("source_adoption_work_access_denied");
  const tasks=new FsTaskStore(tasksRoot),workspace=await new FsTaskWorkspaceStore(tasksRoot).loadSnapshot(source.task_id),metadata=await tasks.loadMetadata(source.task_id);
- if(!workspace||!metadata||workspace.output_policy!==source.scope.kind||workspace.project_id!==(source.scope.kind==="project"?source.scope.project_id:undefined))throw Error("source_adoption_task_owner_mismatch");
+ if(!workspace||!metadata||!same(taskOwnershipScope(workspace),source.scope))throw Error("source_adoption_task_owner_mismatch");
  if(owner.source==="initialization"){
+  if(workspace.output_policy!==source.scope.kind)throw Error("source_adoption_task_owner_mismatch");
   const original=await new FileCreationInitializationStore(root).get(source.task_session_id);if(!original)throw Error("source_adoption_original_missing");
   const {schema_version:_schema,identity_digest,created_at:_at,...input}=original;
   if(digest(input)!==identity_digest||identity_digest!==source.original_owner_digest||original.document.id!==source.work_id||!same(metadata.input,{schema_version:1,kind:"creation-workspace",task_session_id:source.task_session_id,original_sha256:identity_digest}))throw Error("source_adoption_task_owner_mismatch");
  }else{
-  const original=await new FileCreationAdmissionStore(root).get(owner.source_operation_id),run=await tasks.loadRun(source.task_id);
-  if(!original||digest(creationAdmissionIdentity(original))!==original.identity_digest||original.identity_digest!==source.original_owner_digest||original.task_id!==source.task_id||original.document.id!==source.work_id||run?.origin?.kind!=="creation"||run.origin.task_session_id!==source.task_session_id||run.origin.operation_id!==original.operation_id)throw Error("source_adoption_task_owner_mismatch");
+  const original=await new FileCreationAdmissionStore(root).get(owner.source_operation_id),run=await tasks.loadRun(source.task_id),session=await new FileTaskSessionStore(root).get(source.task_session_id);
+  if(!session||session.task_session_id!==source.task_session_id||!same(taskOwnershipScope(session),source.scope)||session.output_policy!==workspace.output_policy||!session.run_task_ids.includes(source.task_id)||
+    !original||digest(creationAdmissionIdentity(original))!==original.identity_digest||original.identity_digest!==source.original_owner_digest||original.task_id!==source.task_id||original.task_session_id!==source.task_session_id||!same(taskOwnershipScope(original),source.scope)||original.document.id!==source.work_id||run?.origin?.kind!=="creation"||run.origin.task_session_id!==source.task_session_id||run.origin.operation_id!==original.operation_id)throw Error("source_adoption_task_owner_mismatch");
  }
  const resource=await new TaskResourceStore(tasksRoot).resolve(source.resource,signal);
  if(resource.size!==source.byte_count||createHash("sha256").update(resource.bytes).digest("hex")!==source.resource.digest)throw Error("source_adoption_resource_corrupt");

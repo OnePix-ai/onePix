@@ -62,3 +62,5 @@ it.each(["ambiguous-ledger", "foreign-request", "foreign-snapshot", "cancelled"]
  await expect(f.recovery.prepareCall({snapshot:mode==="foreign-snapshot"?{...f.snapshot,revision:99}:f.snapshot,request:mode==="foreign-request"?{...f.request,prompt:"New request"}:f.request,task_session_id:f.admission.task_session_id,operation_id:f.admission.operation_id},new AbortController().signal)).rejects.toBeDefined();
  expect(f.prepare).not.toHaveBeenCalled();expect(f.save).not.toHaveBeenCalled();
 });
+
+it.each([false,true])("recovers the original project video with global output (stopped=%s)",async stopped=>{const f=fixture(stopped,true);const prepared=await f.recovery.prepareCall({snapshot:f.snapshot,request:f.request,task_session_id:f.admission.task_session_id,operation_id:f.admission.operation_id},new AbortController().signal);expect(prepared).toBeDefined();expect(f.prepare).toHaveBeenCalledOnce();expect(f.execute).not.toHaveBeenCalled();prepared.close();});

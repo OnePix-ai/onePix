@@ -1,3 +1,4 @@
+import {taskOwnershipScope} from "@onepix/domain";
 import {creationVisibleTitle} from "@onepix/domain";
 import {shortDramaPipelineInputSchema} from "@onepix/application";
 import type {HistoricalCompositionParent} from "./historical-scene-policy.js";
@@ -306,7 +307,7 @@ export class DesktopPipelineRunCompositionPort implements FullPipelineCompositio
     if (authoring && typeof authoring === "object" && !Array.isArray(authoring) && Array.isArray(authoring.shots)) {
       for (const shot of authoring.shots) if (shot && typeof shot === "object" && !Array.isArray(shot)) { addModel(shot.selection); if (shot.animation && typeof shot.animation === "object" && !Array.isArray(shot.animation)) addModel(shot.animation); }
     }
-    const scope = workspace.workspace.output_policy === "global" ? { kind: "global" as const } : { kind: "project" as const, project_id: workspace.workspace.project_id! };
+    const scope = taskOwnershipScope(workspace.workspace);
     const resources = [...(originalCreation?.parent.resources.map(proof => proof.ref) ?? []), ...document.resource_bindings.map(binding => binding.ref)]
       .filter((ref, index, all) => all.findIndex(candidate => same(candidate, ref)) === index);
     const parentDigest = compositionDigest({ identity, request: originalRequest, checkpoint, document, workspace, creation: creation ?? null });

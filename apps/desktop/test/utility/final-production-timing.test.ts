@@ -25,11 +25,16 @@ it("refuses a cancelled batch root before measuring or issuing a child timing re
  }finally{visit.mockRestore();await f.close();}
 });
 
-it("extends a manual batch child's still clock without changing its original calls or budget owner",async()=>{
- const f=await finalTimingFixture({visualKind:"image",batch:true});try{
+it.each([false,true])("extends the original manual batch clock independently of output destination (project=%s)",async project=>{
+ const f=await finalTimingFixture({visualKind:"image",batch:true,project});try{
   const before=structuredClone(f.state.operations),owner=structuredClone(f.admission.batch_budget_owner),signal=new AbortController().signal;
   const timing=await new DesktopPipelineRunCompositionPort(f.options).resolveFinalTiming({task_id:f.taskId,pipeline_id:"standard",context:f.checkpoint.context},signal);
   expect(timing!.sources[0]!.visual.artifact.kind).toBe("image");expect(f.state.operations).toEqual(before);expect(f.admission.batch_budget_owner).toEqual(owner);
+  if(project){
+   f.batchMetadata!.output_policy="project";
+   await expect(verifyFinalProductionTiming(f.options,timing!,z.record(z.string(),z.json()).parse({...f.checkpoint.context,final_timing:timing}),signal)).rejects.toThrow("final_timing_batch_owner_denied");
+   f.batchMetadata!.output_policy="global";
+  }
   f.batchMetadata!.run_task_ids=["task_other_batch"];
   await expect(verifyFinalProductionTiming(f.options,timing!,z.record(z.string(),z.json()).parse({...f.checkpoint.context,final_timing:timing}),signal)).rejects.toThrow("final_timing_batch_owner_denied");
  }finally{await f.close();}

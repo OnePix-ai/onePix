@@ -1,3 +1,4 @@
+import {taskOwnershipScope} from "@onepix/domain";
 import {verifyAutomaticBatchOwner} from "./automatic-batch-owner.js";
 import { requireVideoCreationDocument } from "@onepix/domain";
 import {createHash} from "node:crypto";
@@ -76,7 +77,7 @@ async function readCompletedProductionBody(options:DesktopPipelineRunComposition
  const workspace=await options.workspaces.load(taskId),path=join(await realpath(options.tasksRoot),taskId),[resolved,stat]=await Promise.all([realpath(path),lstat(path)]);
  // Historical seals require the exact retained metadata, provider results and
  // media bytes; only fresh effects also require the current runtime directory fence.
- if(!workspace||!stat.isDirectory()||stat.isSymbolicLink()||resolved!==path||workspace.task_id!==taskId||workspace.output_policy!==admission.scope||workspace.project_id!==admission.project_id||!same(workspace,sealed.owner.workspace)||!historical&&hash({path:resolved,dev:stat.dev,ino:stat.ino})!==sealed.owner.workspace_root_digest)fail();
+ if(!workspace||!stat.isDirectory()||stat.isSymbolicLink()||resolved!==path||workspace.task_id!==taskId||taskOwnershipScope(workspace).kind!==admission.scope||workspace.project_id!==admission.project_id||!same(workspace,sealed.owner.workspace)||!historical&&hash({path:resolved,dev:stat.dev,ino:stat.ino})!==sealed.owner.workspace_root_digest)fail();
  const inventory=context.inventory;assertInventoryArtifactIdentity(inventory,taskId,"final_timing_inventory_identity");
  if(inventory.length!==plan.effective.shots.length*2||context.storyboard.frames.length!==plan.effective.shots.length)fail();
  const records=await options.artifacts.list(taskId),sources=[] as {artifact:typeof inventory[number]["artifact"];record:typeof records[number];provider_proof:Awaited<ReturnType<typeof readCreationProducedProviderResult>>;verified_bytes:{sha256:string;size:number}}[];

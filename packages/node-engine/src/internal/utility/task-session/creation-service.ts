@@ -1,3 +1,4 @@
+import {taskOwnershipScope} from "@onepix/domain";
 import {cancelledUnadmittedAssetAdoption,cancelledUnadmittedPipeline} from "./cancelled-pipeline-recovery.js";
 import {failedCreationContinue} from "./creation-failed-continue.js";
 import {confirmedCreationResume} from "./creation-confirmed-resume.js";
@@ -365,7 +366,7 @@ export class CreationTaskSessionService {
     if(intent?.grant.identity_digest!==originalIntent?.grant.identity_digest)return;
     const original=intent?.grant??await entry.initializations.get(id);
     if(!original||original.scope!==state.session.scope||original.project_id!==state.session.project_id||original.document.id!==state.document.id||
-        metadata.output_policy!==state.session.scope||metadata.project_id!==state.session.project_id)return;
+        taskOwnershipScope(metadata).kind!==state.session.scope||metadata.project_id!==state.session.project_id)return;
     if(events.some(event=>event.sequence>(intent?.activation.sequence??-1)&&event.payload.type==="control.notice"&&event.payload.text==="The user cancelled future progression."))return;
     const request=events.find(event=>event.event_id===lane.active_request!.event_id);
     const unknown=events.findLast(event=>event.payload.type==="model.unknown"&&event.payload.request_event_id===request?.event_id&&
@@ -538,7 +539,7 @@ export class CreationTaskSessionService {
           const admission = await this.dependencies.entry.admissions.get(operation.id);
           if (!admission || admission.source.kind !== "approved_plan" || "kind" in admission.request ||
               admission.source.plan_revision !== policy.approved_plan_revision ||
-              admission.task_session_id !== current.task_session_id || admission.scope !== current.output_policy || admission.project_id !== current.project_id ||
+              admission.task_session_id !== current.task_session_id || admission.scope !== taskOwnershipScope(current).kind || admission.project_id !== current.project_id ||
               admission.identity_digest !== intentDigest(creationAdmissionIdentity(admission)) || admission.input_digest !== intentDigest(admission.request)) continue;
           const approvalOperation = `approve_${intentDigest(admission.operation_id)}`;
           const receipt = state.receipts.find(row => row.operation_id === approvalOperation);
@@ -1379,7 +1380,9 @@ export class CreationTaskSessionService {
   private async readSessionState(metadata: TaskSessionV1) {
     const historical = await this.dependencies.entry.sessions.store.getHistorical?.(metadata.task_session_id);
     const state = historical ? undefined : await this.dependencies.entry.sessions.get(metadata.task_session_id);
-    if (state && (state.session.task_session_id !== metadata.task_session_id || state.session.scope !== metadata.output_policy || state.session.project_id !== metadata.project_id)) throw Error("task_session_original_scope_mismatch");
+    // Project ownership is independent from the destination chosen for output.
+    const scope = taskOwnershipScope(metadata).kind;
+    if (state && (state.session.task_session_id !== metadata.task_session_id || state.session.scope !== scope || state.session.project_id !== metadata.project_id)) throw Error("task_session_original_scope_mismatch");
     return { historical, state };
   }
   private async readRunSummary(metadata: TaskSessionV1, index: number): Promise<ipc.TaskSessionRunSummaryV1> {
@@ -1694,7 +1697,7 @@ export class CreationTaskSessionService {
       const state=await entry.sessions.get(id),originalHead=await entry.journal.readHead(id),current=await this.required(id),operation=state?.operations.find(row=>row.id===admission.operation_id),marker=state?.pending_continuity_analysis,cursor=originalHead?.continuation;
       if(admission.source.kind!=="approved_plan"||"kind"in admission.request||!["standard","asset-based","short-drama"].includes(admission.request.pipeline_id)||
           admission.task_session_id!==id||admission.identity_digest!==intentDigest(creationAdmissionIdentity(admission))||admission.input_digest!==intentDigest(admission.request)||
-          current.kind!=="agent"||current.run_task_ids.at(-1)!==admission.task_id||current.output_policy!==admission.scope||current.project_id!==admission.project_id||
+          current.kind!=="agent"||current.run_task_ids.at(-1)!==admission.task_id||taskOwnershipScope(current).kind!==admission.scope||current.project_id!==admission.project_id||
           !state||state.session.scope!==admission.scope||state.session.project_id!==admission.project_id||state.session.phase!=="working"||state.session.current_stage!=="final"||state.session.pending_review||state.document.work_kind!=="video"||
           state.session.execution_policy.mode!=="plan_review"||state.session.execution_policy.approved_plan_revision!==admission.source.plan_revision||
           !operation||operation.status!=="succeeded"||operation.outcome?.status!=="succeeded"||operation.cancel_requested_at||operation.provider_id!=="desktop_pipeline"||operation.provider_receipt!==admission.task_id||operation.input_digest!==admission.input_digest||operation.input_revision!==admission.input_revision||operation.document_revision!==admission.document.revision||operation.capability!==admission.request.pipeline_id||intentDigest(operation.resource_versions)!==intentDigest(admission.document.resource_bindings)||intentDigest(operation.authorization)!==intentDigest(creationAdmissionAuthorization(admission))||

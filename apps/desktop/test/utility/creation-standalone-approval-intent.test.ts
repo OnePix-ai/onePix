@@ -17,7 +17,8 @@ import {completedStandaloneApprovalProof,canRetireStandaloneApproval} from "../.
 import {intentDigest} from "../../src/utility/task-session/creation-intent.js";
 
 const now="2026-11-03T00:00:00Z",clock={now:()=>new Date(now)},fail=async():Promise<never>=>{throw Error("Unexpected external effect");};
-async function fixture(options:{legacy?:boolean;taskBound?:boolean}={}){
+async function fixture(options:{legacy?:boolean;taskBound?:boolean;project?:boolean}={}){
+ const project_id=`project_${"p".repeat(26)}`,binding=options.project?{project_id}:{};
  const root=await mkdtemp(join(tmpdir(),"onepix-standalone-intent-")),metadata=new FileTaskSessionStore(root),agents=new FileAgentSessionStore(root),runs=new Map<string,TaskRunV1>();
  const snapshot=createProviderConfigSnapshot({schema_version:6,revision:1,profiles:[],defaults:{},agent_defaults:{}});
  const selection={profile_id:`provider_profile_${"a".repeat(26)}`,provider_id:"fixture",model_id:"fixture"};
@@ -29,7 +30,7 @@ async function fixture(options:{legacy?:boolean;taskBound?:boolean}={}){
  const taskId=approvedTaskId(bundle.bundle_digest),bytes=Buffer.from("Original controlled kernel output"),ref=artifactRefSchema.parse({schema_version:1,task_id:taskId,id:`art_${"a".repeat(26)}`,kind:"video",digest:createHash("sha256").update(bytes).digest("hex")});
  const output=standardOutputSchema.parse({schema_version:1,task_id:taskId,pipeline:{id:"standard",version:"1.0.0"},duration_seconds:1,size_bytes:bytes.length,frame_count:0,inventory:[],warnings:[],final_video:ref,media_summary:{format:{duration:1,format_name:"mp4"},streams:[{codec_type:"video",codec_name:"h264",width:160,height:90,r_frame_rate:"30/1"}]},storyboard:{title:"Original source",config:{media_width:160,media_height:90},frames:[]}});
  const starts=vi.fn();
- const dependencies:DesktopCreationEntryDependencies={root,metadata,clock,workspaces:{load:async task_id=>({schema_version:1,task_id,display_title:"Original approved work",output_policy:"global",created_at:now,updated_at:now})},tasks:{loadRun:async id=>runs.get(id),loadMetadata:async()=>undefined},
+ const dependencies:DesktopCreationEntryDependencies={root,metadata,clock,workspaces:{load:async task_id=>({schema_version:1,task_id,display_title:"Original approved work",output_policy:"global",...binding,created_at:now,updated_at:now})},tasks:{loadRun:async id=>runs.get(id),loadMetadata:async()=>undefined},
   artifacts:{list:async()=>[artifactRecordSchema.parse({schema_version:1,task_id:taskId,path:"media/final.mp4",kind:"video",sha256:ref.digest,size:bytes.length,created_at:now})],get:async()=>bytes},
   events:{read:async()=>[taskEventRecordSchema.parse({schema_version:1,journal_sequence:0,task_id:taskId,kind:"pipeline",event:{schema_version:1,sequence:0,timestamp:now,type:"pipeline.completed",output}})]},
   savedSnapshots:{loadForTask:async()=>snapshot},snapshots:{retainForTasks:async()=>({snapshot,activate:async()=>{},release:async()=>{}})},
@@ -57,8 +58,8 @@ async function fixture(options:{legacy?:boolean;taskBound?:boolean}={}){
  return{root,entry,metadata,agents,service,plan,decision,admission,id,runs,taskId,starts,continuation,request,close:()=>rm(root,{recursive:true,force:true})};
 }
 
-it("renews a genuinely standalone completed approval through the public new-intent owner without inventing a planning binding",async()=>{
- const f=await fixture();try{
+it.each([false,true])("renews a completed standalone approval independently of output destination (project=%s)",async project=>{
+ const f=await fixture({project});try{
   const admissionPath=join(f.root,"creation-admissions-v2",recordFileName(f.admission.operation_id)),original=await readFile(admissionPath);
   const receipts=(await f.entry.sessions.get(f.id))!.receipts;
   expect(await f.entry.planning.getBinding(f.decision.agent_session_id)).toBeUndefined();

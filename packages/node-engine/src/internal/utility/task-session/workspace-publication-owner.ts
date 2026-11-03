@@ -3,8 +3,8 @@ import { creationAdmissionIdentity, creationAdmissionAuthorization } from "@onep
 import { canonicalCreationValue } from "@onepix/application";
 import { createHash } from "node:crypto";
 import { creationAdmissionSchema } from "@onepix/agent-contracts";
-import { pipelineRequestSchema, taskIdSchema, taskRunSchema, taskWorkspaceRecordSchema, type TaskWorkspaceRecordV1 } from "@onepix/domain";
-import { FileCreationJournalStore, FileCreationAdmissionStore, FileCreationSessionStore, FileWorkspaceOwnerStore, FsTaskStore, FsTaskWorkspaceStore } from "@onepix/persistence";
+import { pipelineRequestSchema, taskIdSchema, taskRunSchema, taskWorkspaceRecordSchema, taskOwnershipScope, type TaskWorkspaceRecordV1 } from "@onepix/domain";
+import { FileCreationJournalStore, FileCreationAdmissionStore, FileCreationSessionStore, FileTaskSessionStore, FileWorkspaceOwnerStore, FsTaskStore, FsTaskWorkspaceStore } from "@onepix/persistence";
 
 export interface WorkspacePublicationOwner {
   readonly output_owner_task_id: string;
@@ -16,6 +16,7 @@ interface Dependencies {
   series?:{resolve(admission:import("@onepix/agent-contracts").CreationAdmissionV2,workspace:TaskWorkspaceRecordV1):Promise<WorkspacePublicationOwner|undefined>};
   assets?: { resolve(taskId: string): Promise<WorkspacePublicationOwner | undefined> };
   tasks: Pick<FsTaskStore, "loadRun">;
+  metadata: Pick<FileTaskSessionStore, "get">;
   workspaces: Pick<FsTaskWorkspaceStore, "load">;
   admissions: Pick<FileCreationAdmissionStore, "get">;
   sessions: Pick<FileCreationSessionStore, "get" | "getDocument">;
@@ -43,7 +44,9 @@ export async function resolveWorkspacePublicationOwner(rawTaskId: string, depend
   if (admission.operation_id !== run.origin.operation_id || admission.task_session_id !== run.origin.task_session_id || admission.task_id !== taskId ||
       hash(admission.request) !== input_digest || hash(creationAdmissionIdentity(admission)) !== identity_digest || "kind" in admission.request) throw Error("workspace_publication_admission_invalid");
   const request = pipelineRequestSchema.parse(admission.request);
-  if (request.pipeline_id !== run.pipeline_id || request.pipeline_version !== run.pipeline_version || workspace.output_policy !== admission.scope || workspace.project_id !== admission.project_id) throw Error("workspace_publication_admission_invalid");
+  if (request.pipeline_id !== run.pipeline_id || request.pipeline_version !== run.pipeline_version || taskOwnershipScope(workspace).kind !== admission.scope || workspace.project_id !== admission.project_id) throw Error("workspace_publication_admission_invalid");
+  const metadata = await dependencies.metadata.get(admission.task_session_id);
+  if (!metadata || metadata.task_session_id !== admission.task_session_id || metadata.project_id !== admission.project_id || metadata.output_policy !== workspace.output_policy) throw Error("workspace_publication_destination_invalid");
   const [state, snapshot] = await Promise.all([dependencies.sessions.get(admission.task_session_id), dependencies.sessions.getDocument(admission.task_session_id, admission.document.revision)]);
   const operation = state?.operations.find(value => value.id === admission.operation_id);
   if (!state || !snapshot || !same(snapshot, admission.document) || state.session.scope !== admission.scope || state.session.project_id !== admission.project_id ||
@@ -64,13 +67,19 @@ export async function resolveWorkspacePublicationOwner(rawTaskId: string, depend
   if (!owner || owner.revoked || ref.task_session_id !== admission.task_session_id || owner.task_id !== ref.task_id || owner.original_sha256 !== ref.original_sha256 ||
       owner.scope.kind !== admission.scope || (owner.scope.kind === "project" ? owner.scope.project_id : undefined) !== admission.project_id) throw Error("workspace_publication_owner_invalid");
   const ownerWorkspace = taskWorkspaceRecordSchema.parse(await dependencies.workspaces.load(owner.task_id));
-  if (ownerWorkspace.task_id !== owner.task_id || ownerWorkspace.output_policy !== admission.scope || ownerWorkspace.project_id !== admission.project_id) throw Error("workspace_publication_owner_invalid");
+  if (ownerWorkspace.task_id !== owner.task_id || taskOwnershipScope(ownerWorkspace).kind !== admission.scope || ownerWorkspace.project_id !== admission.project_id ||
+      ownerWorkspace.output_policy !== (owner.source === "initialization" ? admission.scope : metadata.output_policy)) throw Error("workspace_publication_owner_invalid");
+  // The source owner authenticates project reads. A separately selected
+  // global destination uses the run's immutable destination and publisher fences.
+  if (owner.scope.kind !== workspace.output_policy) {
+    return { output_owner_task_id: owner.task_id, workspace: { ...workspace, task_id: owner.task_id } };
+  }
   return { output_owner_task_id: owner.task_id, workspace: ownerWorkspace, expected_root_identity: owner.root_identity, expected_root_revision: owner.root_revision };
 }
 export class WorkspacePublicationOwnerResolver {
   readonly #dependencies: Dependencies;
   constructor(options: { root: string; tasksRoot: string; series?:Dependencies["series"]; assets?: { resolve(taskId: string): Promise<WorkspacePublicationOwner | undefined> } }) {
-    this.#dependencies = { ...(options.series?{series:options.series}:{}),...(options.assets ? { assets: options.assets } : {}), journal: new FileCreationJournalStore(options.root), tasks: new FsTaskStore(options.tasksRoot), workspaces: new FsTaskWorkspaceStore(options.tasksRoot), admissions: new FileCreationAdmissionStore(options.root), sessions: new FileCreationSessionStore(options.root), owners: new FileWorkspaceOwnerStore(options.root) };
+    this.#dependencies = { ...(options.series?{series:options.series}:{}),...(options.assets ? { assets: options.assets } : {}), journal: new FileCreationJournalStore(options.root), tasks: new FsTaskStore(options.tasksRoot), metadata: new FileTaskSessionStore(options.root), workspaces: new FsTaskWorkspaceStore(options.tasksRoot), admissions: new FileCreationAdmissionStore(options.root), sessions: new FileCreationSessionStore(options.root), owners: new FileWorkspaceOwnerStore(options.root) };
   }
   resolve(taskId: string): Promise<WorkspacePublicationOwner> { return resolveWorkspacePublicationOwner(taskId, this.#dependencies); }
 }

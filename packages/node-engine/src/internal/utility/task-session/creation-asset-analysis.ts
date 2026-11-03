@@ -1,3 +1,4 @@
+import {taskOwnershipScope} from "@onepix/domain";
 import {resolveCreationFileArtifact} from "./creation-file-references.js";
 import { requireVideoCreationDocument } from "@onepix/domain";
 import {analyzeCreationImage,verifyCreationImageEvidence} from "./creation-image-analysis.js";
@@ -114,8 +115,8 @@ export function createUtilityAssetAnalysisTaskServiceFactory(options:Options){
  const analysis:CreationAssetAnalysisPort={
   async materialize(taskId,raw,signal){
    const input=creationAssetAnalysisInputSchema.parse(raw);const remaining=Math.min(input.limits.max_duration_ms,Date.parse(input.deadline)-options.entry().dependencies.clock.now().getTime());if(remaining<=0)throw Error("analysis_deadline_expired");signal=AbortSignal.any([signal,AbortSignal.timeout(remaining)]);const admission=await original(options,taskId,input),sources=await source(options,admission,input,signal,"current");
-   const entry=options.entry(),run=await entry.dependencies.tasks.loadRun(taskId),metadata=await entry.dependencies.tasks.loadMetadata(taskId),workspace=await entry.dependencies.workspaces.load(taskId);
-   if(run?.origin?.kind!=="creation"||run.origin.operation_id!==admission.operation_id||!metadata||!same(metadata.input,input)||metadata.created_at!==run.created_at||workspace?.output_policy!==admission.scope||workspace.project_id!==admission.project_id)throw Error("analysis_target_task_unowned");
+   const entry=options.entry(),run=await entry.dependencies.tasks.loadRun(taskId),metadata=await entry.dependencies.tasks.loadMetadata(taskId),workspace=await entry.dependencies.workspaces.load(taskId),destination=await entry.dependencies.metadata.get(admission.task_session_id);
+   if(run?.origin?.kind!=="creation"||run.origin.operation_id!==admission.operation_id||!metadata||!same(metadata.input,input)||metadata.created_at!==run.created_at||!workspace||taskOwnershipScope(workspace).kind!==admission.scope||workspace.project_id!==admission.project_id||!destination||destination.output_policy!==workspace.output_policy||destination.project_id!==workspace.project_id)throw Error("analysis_target_task_unowned");
    const admit=()=>current(options,admission,signal,true),proofs:import("@onepix/application").CreationMaterializationProof["comparisons"][number]["proof"][]=[];
    for(const [index,value] of sources.entries()){
     await admit();const target=value.resource?await options.resources.copyInto(taskId,value.resource,admit,signal):await options.resources.putDerivedMedia(taskId,{bytes:value.bytes,mediaType:value.mediaType,displayName:index===0?"Original review input":`Comparison ${index}`},admit,signal),bytes=await options.resources.resolve(target,signal);

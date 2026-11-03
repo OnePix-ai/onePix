@@ -1,3 +1,4 @@
+import {taskOwnershipScope} from "@onepix/domain";
 import {FileAssetAdoptionStore,FileWorkspaceOwnerStore} from "@onepix/persistence";
 import {assetWorkspaceCommandSchema,type CreationJournalEventV2} from "@onepix/agent-contracts";
 import {currentCreationIntent,intentDigest} from "./creation-intent.js";
@@ -33,7 +34,7 @@ async function cancelledUnadmittedAction(entry:DesktopCreationEntry,id:string,to
  const {schema_version:_schema,identity_digest,created_at:_at,...original}=initial;
  if(intentDigest(original)!==identity_digest)return;
  const owner=await new FileWorkspaceOwnerStore(entry.dependencies.root).get(id),metadata=await entry.dependencies.metadata.get(id);
- if(!owner||owner.revoked||owner.session_id!==id||owner.original_sha256!==initial.identity_digest||owner.source!=="initialization"||owner.source_operation_id!==initial.operation_id||owner.scope.kind!==state.session.scope||(owner.scope.kind==="project"?owner.scope.project_id:undefined)!==state.session.project_id||!metadata||metadata.task_session_id!==id||metadata.output_policy!==state.session.scope||metadata.project_id!==state.session.project_id)return;
+ if(!owner||owner.revoked||owner.session_id!==id||owner.original_sha256!==initial.identity_digest||owner.source!=="initialization"||owner.source_operation_id!==initial.operation_id||owner.scope.kind!==state.session.scope||(owner.scope.kind==="project"?owner.scope.project_id:undefined)!==state.session.project_id||!metadata||metadata.task_session_id!==id||taskOwnershipScope(metadata).kind!==state.session.scope||metadata.project_id!==state.session.project_id)return;
  const operation=action.payload.operation_id,task=creationStageTaskId(id,operation);
  if(state.operations.some(row=>row.id===operation||row.provider_receipt===task)||state.receipts.some(row=>row.operation_id===operation)||metadata.run_task_ids.includes(task))return;
  if(tool==="assets.adopt"){

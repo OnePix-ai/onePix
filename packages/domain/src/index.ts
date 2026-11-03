@@ -35,6 +35,7 @@ export {
   taskDisplayTitleSchema,
   taskOutputPolicySchema,
   taskWorkspaceRecordSchema,
+  taskOwnershipScope,
   planningWorkspaceSelectionSchema,
   type ProjectId,
   type TaskOutputPolicy,

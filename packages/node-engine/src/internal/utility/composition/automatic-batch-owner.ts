@@ -1,4 +1,5 @@
 import { creationInitializationSchema, type CreationAdmissionV2 } from "@onepix/agent-contracts";
+import {taskOwnershipScope} from "@onepix/domain";
 import { FileCreationInitializationStore, FileCreationJournalStore } from "@onepix/persistence";
 import { compositionDigest } from "../media/creation-composition-authority.js";
 import type { DesktopPipelineRunCompositionPortOptions } from "./full-pipeline-port.js";
@@ -14,7 +15,7 @@ export async function verifyAutomaticBatchOwner(options: Pick<DesktopPipelineRun
   const { schema_version: _schema, identity_digest, created_at: _created, ...input } = creationInitializationSchema.parse(raw);
   if (identity_digest !== proof.identity_digest || identity_digest !== compositionDigest(input) ||
     input.kind !== "manual" || input.manual_draft?.kind !== "batch" || input.scope !== child.scope || input.project_id !== child.project_id ||
-    metadata.kind !== "manual" || metadata.manual_draft?.kind !== "batch" || metadata.project_id !== child.project_id || metadata.output_policy !== child.scope || !metadata.run_task_ids.includes(proof.batch_id)) fail();
+    metadata.kind !== "manual" || metadata.manual_draft?.kind !== "batch" || metadata.project_id !== child.project_id || taskOwnershipScope(metadata).kind !== child.scope || metadata.output_policy !== input.output_policy || !metadata.run_task_ids.includes(proof.batch_id)) fail();
   if (!historical) {
     const journal = new FileCreationJournalStore(options.root), head = await journal.readHead(proof.task_session_id);
     await journal.visit(proof.task_session_id, event => {

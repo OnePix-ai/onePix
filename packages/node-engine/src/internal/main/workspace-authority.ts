@@ -2,7 +2,7 @@ import {AssetManagementAdmissions,assetManagementSourceTarget} from "../utility/
 import {requireAssetManagementIntent,assetManagementReadScopes} from "../utility/assets/management-authority.js";
 import {creationManagementEvidence} from "../utility/resources/resource-management-intent.js";
 import {assetWorkspaceCommandSchema,assetWorkspaceAdmissionSchema,type AssetWorkspaceCommandV1} from "@onepix/agent-contracts";
-import {assetVersionRefSchema,sameResourceScope,type AssetVersionRefV1,type ResourceScope} from "@onepix/domain";
+import {assetVersionRefSchema,sameResourceScope,taskOwnershipScope,type AssetVersionRefV1,type ResourceScope} from "@onepix/domain";
 import {FileAssetPublicationStore,FileAssetCatalogStore,FileAssetReferenceStore} from "@onepix/persistence";
 import {resolveActivatedCreationIntent} from "../creation-intent-authority.js";
 import { creationModelIdentitySchema } from "../creation-model-identity.js";
@@ -146,7 +146,7 @@ export class WorkspaceAuthority {
   }
   async #prepareOwner(id: TaskSessionId, allowCreation = true, requireSource = true): Promise<WorkspaceOwnerV1> {
     const { original, source, metadata } = await this.#original(id);
-    const scope = original.project_id ? { kind: "project" as const, project_id: original.project_id } : { kind: "global" as const };
+    const scope = taskOwnershipScope(original);
     let owner = await this.#owners.get(id);
     const root = requireSource || !owner ? await this.options.files.workspaceRoot(scope) : undefined;
     if (!owner) {
@@ -164,11 +164,13 @@ export class WorkspaceAuthority {
     const workspace = await readWorkspace();
     if (!workspace) {
       if (!allowCreation) throw Error("workspace_task_missing");
-      try { await this.#workspaces.create({ schema_version: 1, task_id: owner.task_id, created_at: owner.created_at, updated_at: owner.created_at, display_title: metadata.display_title, output_policy: scope.kind, ...(scope.kind === "project" ? { project_id: scope.project_id } : {}) }); }
+      try { await this.#workspaces.create({ schema_version: 1, task_id: owner.task_id, created_at: owner.created_at, updated_at: owner.created_at, display_title: metadata.display_title, output_policy: source === "initialization" ? scope.kind : metadata.output_policy, ...(scope.kind === "project" ? { project_id: scope.project_id } : {}) }); }
       catch (error) { if (!(await this.#workspaces.load(owner.task_id))) throw error; }
     }
     const savedWorkspace = await readWorkspace();
-    if (!savedWorkspace || savedWorkspace.project_id !== original.project_id || savedWorkspace.output_policy !== scope.kind) throw Error("workspace_task_mismatch");
+    if (!savedWorkspace || savedWorkspace.project_id !== original.project_id || !sameResourceScope(taskOwnershipScope(savedWorkspace), scope) ||
+        savedWorkspace.output_policy !== (source === "initialization" ? scope.kind : metadata.output_policy) ||
+        source === "admission" && (!("task_id" in original) || owner.task_id !== original.task_id)) throw Error("workspace_task_mismatch");
     if (source === "initialization") {
       const expected = { schema_version: 1, kind: "creation-workspace", task_session_id: id, original_sha256: original.identity_digest };
       const task = await this.#tasks.loadMetadata(owner.task_id);
@@ -287,11 +289,13 @@ export class WorkspaceAuthority {
   }
   /** Publication callbacks must not reenter the task mutation lock held by ArtifactStore. */
   async #sourceOwner(id:TaskSessionId,requireCurrentRoot=true) {
-    const {original,source}=await this.#original(id),owner=await this.#owners.get(id);
-    const scope=original.project_id?{kind:"project" as const,project_id:original.project_id}:{kind:"global" as const};
+    const {original,source,metadata}=await this.#original(id),owner=await this.#owners.get(id);
+    const scope=taskOwnershipScope(original);
     if(!owner||owner.original_sha256!==original.identity_digest||owner.source_operation_id!==original.operation_id||owner.source!==source||canonicalCreationValue(owner.scope)!==canonicalCreationValue(scope))throw Error("workspace_owner_mismatch");
     const workspace=await this.#workspaces.loadSnapshot(owner.task_id);
-    if(!workspace||workspace.project_id!==original.project_id||workspace.output_policy!==scope.kind)throw Error("workspace_owner_mismatch");
+    if(!workspace||workspace.project_id!==original.project_id||!sameResourceScope(taskOwnershipScope(workspace),scope)||
+      workspace.output_policy!==(source==="initialization"?scope.kind:metadata.output_policy)||
+      source==="admission"&&(!("task_id"in original)||owner.task_id!==original.task_id))throw Error("workspace_owner_mismatch");
     if(requireCurrentRoot){const root=await this.options.files.workspaceRoot(scope);if(owner.root_identity!==root.root_identity||owner.root_revision!==root.revision)throw Error("workspace_owner_mismatch");}
     return owner;
   }

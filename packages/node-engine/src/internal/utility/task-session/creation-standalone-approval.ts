@@ -1,3 +1,4 @@
+import {taskOwnershipScope} from "@onepix/domain";
 import {creationAdmissionAuthorization,creationAdmissionIdentity,type AgentSessionV1,type CreationAdmissionV2,type CreationIntentGrantV2} from "@onepix/agent-contracts";
 import {FileAgentSessionStore} from "@onepix/persistence";
 import type {CreationStateV2} from "@onepix/application";
@@ -16,7 +17,7 @@ export function completedStandaloneApprovalProof(current:TaskSessionV1,grant:Cre
   original.agent_session_ids.at(-1)!==current.current_agent_session_id||intentDigest(current.agent_session_ids)!==intentDigest(original.agent_session_ids)||
   grant.original_owner.source!=="admission"||grant.original_owner.operation_id!==admission.operation_id||grant.original_owner.identity_digest!==admission.identity_digest||
   grant.task_session_id!==current.task_session_id||original.task_session_id!==current.task_session_id||admission.task_session_id!==current.task_session_id||
-  original.output_policy!==admission.scope||current.output_policy!==admission.scope||grant.scope!==admission.scope||state.session.scope!==admission.scope||
+  original.output_policy!==current.output_policy||taskOwnershipScope(original).kind!==admission.scope||taskOwnershipScope(current).kind!==admission.scope||grant.scope!==admission.scope||state.session.scope!==admission.scope||
   original.project_id!==admission.project_id||current.project_id!==admission.project_id||grant.project_id!==admission.project_id||state.session.project_id!==admission.project_id||
   grant.document.id!==admission.document.id||state.document.id!==admission.document.id||state.session.task_session_id!==current.task_session_id||
   intentDigest(state.session.execution_policy)!==intentDigest(grant.execution_policy)||

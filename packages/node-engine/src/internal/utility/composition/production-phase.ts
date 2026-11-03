@@ -1,3 +1,4 @@
+import {taskOwnershipScope} from "@onepix/domain";
 import {dramaStoryboardCompositionOwner} from "../short-drama/phase-owner.js";
 import { assertCreationContinuityGraph, requireVideoCreationDocument } from "@onepix/domain";
 import {prepareRetainedAudioSources} from "./retained-audio-sources.js";
@@ -140,7 +141,7 @@ export class DesktopProductionPhaseService implements ProductionPhasePort {
      return {artifact:copied.artifact,record,evidence:historyJsonValueSchema.parse(compositionSourceEvidenceSchema.parse(probe.evidence)),materializations:[copied.source_receipt]};
     },signal);sources.splice(0,sources.length,...retained);
    }
-   const scope=workspace.output_policy==="global"?{kind:"global" as const}:{kind:"project" as const,project_id:workspace.project_id!};
+   const scope=taskOwnershipScope(workspace);
    const creation=original?{operation_id:original.parent.operation_id,task_session_id:original.parent.task_session_id,admission_digest:compositionDigest(original.parent),identity_digest:original.parent.identity_digest,input_digest:original.parent.input_digest,source_kind:original.parent.source.kind}:undefined;
    owner=pipelineRunCompositionRecordSchema.parse({schema_version:1,id,execution_id:`pipeline_execution_${compositionDigest(id)}`,phase:{kind:"storyboard",phase_id,source_map:maps},run:identity,request,request_digest:checkpoint.request_sha256,workspace,scope,workspace_root_digest,snapshots:{provider:{id:trace.provider_snapshot_id,digest:trace.provider_snapshot_sha256},resources:draft.resource_bindings.map(binding=>binding.ref),models:[],...(creation?{creation}:{})},checkpoint,checkpoint_digest:compositionDigest(checkpoint),sources,document:draft,document_digest:compositionDigest(draft),variant:{id:"storyboard",revision:0,purpose:"preview",policy_version:"production-phase-v1"},styles:draft.resource_bindings.filter(binding=>binding.ref.kind==="style").map(binding=>binding.ref),budget:{schema_version:1,id:`phase_media_${compositionDigest(id)}`,parent:{id,digest:compositionDigest([identity,checkpoint,draft,policy])},policy_version:"production-phase-v1",composition:{max_attempts:1,max_input_bytes:256*1024*1024,max_output_bytes:512*1024*1024,max_duration_ms:600000},thumbnail:{max_attempts:1,max_input_bytes:512*1024*1024,max_output_bytes:24*1024*1024,max_duration_ms:30000}}});
    await store.admit(owner);

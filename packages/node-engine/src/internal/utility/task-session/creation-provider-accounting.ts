@@ -1,3 +1,4 @@
+import {taskOwnershipScope} from "@onepix/domain";
 import {workflowSubmitRequestSchema,workflowSubmissionSchema,providerFailureSchema,providerProfileIdSchema} from "@onepix/model-ports";
 import {readDashScopeVideoSubmitRejection} from "@onepix/provider-adapters";
 import {speechSynthesisResultSchema,videoGenerationResultSchema,imageGenerationResultSchema} from "@onepix/model-ports";
@@ -96,8 +97,8 @@ export function createCreationProviderAccounting(options:CreationProviderAccount
   const callId=`provider_${hash({task_id:run.task_id,capability:input.capability,correlation_id:request.correlation_id}).slice(0,48)}`;
   const validateCurrentAuthority=async(owner:CreationAdmissionV2,live:boolean)=>{
    if(admission.series_parent&&owner.task_id!==admission.task_id){
-    const rootRun=await entry.dependencies.tasks.loadRun(owner.task_id),rootMetadata=await entry.dependencies.tasks.loadMetadata(owner.task_id),rootWorkspace=await entry.dependencies.workspaces.load(owner.task_id);
-    if(!rootRun||!rootMetadata||!rootWorkspace||"kind"in owner.request||rootRun.task_id!==owner.task_id||rootRun.pipeline_id!=="series-production"||rootRun.pipeline_version!==owner.request.pipeline_version||rootRun.origin?.kind!=="creation"||rootRun.origin.operation_id!==owner.operation_id||rootRun.origin.task_session_id!==owner.task_session_id||rootMetadata.created_at!==rootRun.created_at||!same(rootMetadata.input,owner.request.input)||rootWorkspace.output_policy!==owner.scope||rootWorkspace.project_id!==owner.project_id)throw Error("creation_provider_series_root_binding_changed");
+    const rootRun=await entry.dependencies.tasks.loadRun(owner.task_id),rootMetadata=await entry.dependencies.tasks.loadMetadata(owner.task_id),rootWorkspace=await entry.dependencies.workspaces.load(owner.task_id),rootDestination=await entry.dependencies.metadata.get(owner.task_session_id);
+    if(!rootRun||!rootMetadata||!rootWorkspace||"kind"in owner.request||rootRun.task_id!==owner.task_id||rootRun.pipeline_id!=="series-production"||rootRun.pipeline_version!==owner.request.pipeline_version||rootRun.origin?.kind!=="creation"||rootRun.origin.operation_id!==owner.operation_id||rootRun.origin.task_session_id!==owner.task_session_id||rootMetadata.created_at!==rootRun.created_at||!same(rootMetadata.input,owner.request.input)||taskOwnershipScope(rootWorkspace).kind!==owner.scope||rootWorkspace.project_id!==owner.project_id||!rootDestination||rootDestination.output_policy!==rootWorkspace.output_policy||rootDestination.project_id!==rootWorkspace.project_id)throw Error("creation_provider_series_root_binding_changed");
     if(live&&rootRun.status!=="running")throw Error("creation_provider_series_root_not_live");
    }
 
@@ -110,8 +111,8 @@ export function createCreationProviderAccounting(options:CreationProviderAccount
    }
    const currentOwner=await new FileWorkspaceOwnerStore(entry.dependencies.root).get(owner.task_session_id);
    if(currentOwner&&(currentOwner.revoked||currentOwner.scope.kind!==owner.scope||currentOwner.original_sha256!==owner.workspace_output_owner?.original_sha256&&owner.workspace_output_owner!==undefined))throw Error("creation_provider_work_access_denied");
-   const metadata=await entry.dependencies.tasks.loadMetadata(run.task_id),workspace=await entry.dependencies.workspaces.load(run.task_id);
-   if(!metadata||metadata.created_at!==run.created_at||!same(metadata.input,admission.request.input)||!workspace||workspace.output_policy!==admission.scope||workspace.project_id!==admission.project_id)throw Error("creation_provider_task_binding_changed");
+   const metadata=await entry.dependencies.tasks.loadMetadata(run.task_id),workspace=await entry.dependencies.workspaces.load(run.task_id),destination=await entry.dependencies.metadata.get(admission.task_session_id);
+   if(!metadata||metadata.created_at!==run.created_at||!same(metadata.input,admission.request.input)||!workspace||taskOwnershipScope(workspace).kind!==admission.scope||workspace.project_id!==admission.project_id||!destination||destination.output_policy!==workspace.output_policy||destination.project_id!==workspace.project_id)throw Error("creation_provider_task_binding_changed");
    if(live){
     if(originalVoice&&owner.operation_id===admission.operation_id){
      if(!entry.dependencies.productionPhase?.verifyVoice)throw Error("creation_provider_voice_authority_missing");

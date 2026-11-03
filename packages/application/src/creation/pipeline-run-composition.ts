@@ -7,7 +7,7 @@ import {
   creationArtifactRevisionRefSchema,
   artifactRecordSchema, artifactRefSchema, videoCreationDocumentSchema, historyJsonValueSchema,
   isoDateTimeSchema, pipelineCheckpointSchema, pipelineRequestSchema, resourceRevisionRefSchema,
-  resourceScopeSchema, resourceRefSchema, sha256Schema, taskIdSchema, taskRunOriginSchema, taskWorkspaceRecordSchema,
+  resourceScopeSchema, resourceRefSchema, sameResourceScope, sha256Schema, taskIdSchema, taskRunOriginSchema, taskWorkspaceRecordSchema, taskOwnershipScope,
 } from "@onepix/domain";
 import { capabilitySelectionSchema } from "../capability.js";
 import { compositionExecutionBudgetSchema, compositionExecutionVariantSchema } from "./composition-execution-contracts.js";
@@ -86,8 +86,7 @@ export const pipelineRunCompositionRecordSchema = z.object({
       c.addIssue({ code: "custom", message: "pipeline_storyboard_exact_source_map_required" });
     }
   }
-  if (v.workspace.output_policy !== v.scope.kind ||
-      (v.scope.kind === "project" && v.workspace.project_id !== v.scope.project_id)) {
+  if (!sameResourceScope(taskOwnershipScope(v.workspace), v.scope)) {
     c.addIssue({ code: "custom", message: "pipeline_composition_workspace_scope_mismatch" });
   }
 });

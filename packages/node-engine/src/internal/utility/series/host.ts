@@ -1,3 +1,4 @@
+import {taskOwnershipScope} from "@onepix/domain";
 import {assessNativeSeriesEpisode} from "./episode-assessment.js";
 import {assertCreationAdmissionNotCancelled} from "../task-session/creation-cancellation.js";
 import {NativeSeriesDependencies} from "./dependencies.js";
@@ -69,7 +70,28 @@ export class NativeSeriesHost {
   const state=(await this.options.entry().sessions.get(root.task_session_id))!,used=new Set([...(state.model_calls??[]).map(row=>row.call_id),...state.operations.flatMap(row=>(row.provider_calls??[]).map(call=>call.id))]).size,calls=input.scripts.filter(row=>!row.retained_screenplay).length+input.shared_assets.plan.assets.reduce((n,row)=>n+row.nodes.filter(node=>node.kind==="generate").length,0)+input.episodes.reduce((n,row)=>n+row.recipe.shots.length*2+row.recipe.shots.reduce((m,shot)=>m+shot.utterance_ids.length*(row.recipe.video.dialogue_route==="postprocess"?2:1),0),0),maximum=root.budget.max_calls;if(maximum!==null&&used+calls>maximum)throw Error("series_original_allowance_insufficient");
   const manifest=await this.files(root).putJson(input.manifest,signal);await this.stages(root).retain("series_environment",environment.parse({schema_version:1,project_id:root.project_id,root_identity:project.root_identity,revision:project.revision,manifest,provider_snapshot_digest:root.provider_snapshot.digest}),signal);
  }
- async publicationOwner(admission:CreationAdmissionV2,workspace:import("@onepix/domain").TaskWorkspaceRecordV1):Promise<import("../task-session/workspace-publication-owner.js").WorkspacePublicationOwner|undefined>{if(!admission.series_parent&&("kind"in admission.request||admission.request.pipeline_id!=="series-production"))return undefined;const signal=new AbortController().signal,root=admission.series_parent?await this.authority.resolve(admission,signal):admission;await this.authorize(root,signal,"retain");const env=environment.parse(await this.stages(root).readSnapshot("series_environment",signal));let output_owner_task_id=admission.task_id,ownerWorkspace=workspace;if(root.workspace_output_owner){const owner=await new FileWorkspaceOwnerStore(this.options.root).get(root.task_session_id);if(!owner||owner.revoked||owner.original_sha256!==root.workspace_output_owner.original_sha256||owner.root_identity!==env.root_identity||owner.root_revision!==env.revision)throw Error("series_publication_scope_revoked");if(!admission.series_parent){output_owner_task_id=owner.task_id;const original=await this.options.entry().dependencies.workspaces.load(owner.task_id);if(!original||original.output_policy!==root.scope||original.project_id!==root.project_id)throw Error("series_publication_scope_revoked");ownerWorkspace=original;}}return{output_owner_task_id,workspace:ownerWorkspace,expected_root_identity:env.root_identity,expected_root_revision:env.revision};}
+ async publicationOwner(admission:CreationAdmissionV2,workspace:import("@onepix/domain").TaskWorkspaceRecordV1):Promise<import("../task-session/workspace-publication-owner.js").WorkspacePublicationOwner|undefined>{
+  if(!admission.series_parent&&("kind"in admission.request||admission.request.pipeline_id!=="series-production"))return undefined;
+  const signal=new AbortController().signal,root=admission.series_parent?await this.authority.resolve(admission,signal):admission;
+  await this.authorize(root,signal,"retain");
+  const env=environment.parse(await this.stages(root).readSnapshot("series_environment",signal));
+  const destination=await this.options.entry().dependencies.metadata.get(admission.task_session_id);
+  if(!destination||destination.task_session_id!==admission.task_session_id||destination.output_policy!==workspace.output_policy||destination.project_id!==workspace.project_id||workspace.task_id!==admission.task_id||taskOwnershipScope(workspace).kind!==admission.scope||workspace.project_id!==admission.project_id||env.project_id!==root.project_id)throw Error("series_publication_scope_revoked");
+  let output_owner_task_id=admission.task_id,ownerWorkspace=workspace;
+  if(root.workspace_output_owner){
+   const owner=await new FileWorkspaceOwnerStore(this.options.root).get(root.task_session_id);
+   if(!owner||owner.revoked||owner.scope.kind!==root.scope||(owner.scope.kind==="project"?owner.scope.project_id:undefined)!==root.project_id||owner.original_sha256!==root.workspace_output_owner.original_sha256||owner.root_identity!==env.root_identity||owner.root_revision!==env.revision)throw Error("series_publication_scope_revoked");
+   if(!admission.series_parent){
+    output_owner_task_id=owner.task_id;
+    const original=await this.options.entry().dependencies.workspaces.load(owner.task_id);
+    if(!original||original.task_id!==owner.task_id||taskOwnershipScope(original).kind!==root.scope||original.project_id!==root.project_id||original.output_policy!==(owner.source==="initialization"?root.scope:destination.output_policy))throw Error("series_publication_scope_revoked");
+    ownerWorkspace=workspace.output_policy===root.scope?original:{...workspace,task_id:owner.task_id};
+   }
+  }
+  // Source project fences cannot fence a separately selected global destination.
+  // The publisher captures and rechecks that destination's own root and lease.
+  return {output_owner_task_id,workspace:ownerWorkspace,...(workspace.output_policy===root.scope?{expected_root_identity:env.root_identity,expected_root_revision:env.revision}:{})};
+ }
  private async episodeOutput(root:CreationAdmissionV2,node:import("@onepix/domain").SeriesRunNodeV1,signal:AbortSignal){if(!node.result)throw Error("series_child_original_result");const completed=await this.children.readCompleted(node.result,signal),output=shortDramaPipelineOutputSchema.parse(completed.output);if(completed.admission.series_parent?.task_id!==root.task_id)throw Error("series_child_original_root");const project_publication=completed.project_publication;if(!project_publication)throw Error("series_child_original_publication_missing");
   return{final_video:output.final_video,thumbnail:output.thumbnail,publication:output.publication,assessment:output.assessment,...(project_publication?{project_publication}:{})};}
  async currentAssessment(id:string,signal:AbortSignal){const entry=this.options.entry(),state=await entry.sessions.get(id);if(!state||state.document.work_kind!=="series"||!state.document.series.delivery)return undefined;const ref=state.document.series.delivery,root=await entry.originalAdmission(ref.task_id);if(!root||root.task_session_id!==id||root.document.id!==state.document.id)throw Error("series_assessment_original_root");await this.authorize(root,signal,"read");const delivery=seriesDeliverySchema.parse(await this.json(ref,signal)),assessment=await this.assessment(root,delivery,signal);return{current:assessment.episodes.every(row=>row.current),assessment};}

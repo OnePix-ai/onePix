@@ -1,3 +1,4 @@
+import {taskOwnershipScope} from "@onepix/domain";
 import {resolveCreationFileArtifact} from "./creation-file-references.js";
 import {TaskResourceStore} from "@onepix/persistence";
 import {resolveCreationAdoptedImage} from "../assets/adopted-image-sources.js";
@@ -57,7 +58,7 @@ export class DesktopCreationLiveStage {
  private async approvedPlan(state:CreationStateV2,revision:number,intentSequence:number|undefined){
   const metadata=await this.entry.dependencies.metadata.get(state.session.task_session_id),agent=metadata?.current_agent_session_id;
   const binding=agent?await this.entry.planning.getBinding(agent):undefined;
-  if(!metadata||metadata.task_session_id!==state.session.task_session_id||metadata.output_policy!==state.session.scope||metadata.project_id!==state.session.project_id||!agent||!binding||binding.agent_session_id!==agent||binding.attempt.task_session_id!==state.session.task_session_id||binding.attempt.scope!==state.session.scope||binding.attempt.project_id!==state.session.project_id||binding.attempt.document.id!==state.document.id||intentSequence!==undefined&&(binding.attempt.journal_revision??0)<=intentSequence)throw Error("creation_stage_plan_binding_mismatch");
+  if(!metadata||metadata.task_session_id!==state.session.task_session_id||taskOwnershipScope(metadata).kind!==state.session.scope||metadata.project_id!==state.session.project_id||!agent||!binding||binding.agent_session_id!==agent||binding.attempt.task_session_id!==state.session.task_session_id||binding.attempt.scope!==state.session.scope||binding.attempt.project_id!==state.session.project_id||binding.attempt.document.id!==state.document.id||intentSequence!==undefined&&(binding.attempt.journal_revision??0)<=intentSequence)throw Error("creation_stage_plan_binding_mismatch");
   let original:CreationAdmissionV2|undefined,selectedApproval=-1,lastApproval=-1;
   for(const operation of state.operations){
    const admission=await this.entry.admissions.get(operation.id);

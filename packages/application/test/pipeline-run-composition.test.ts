@@ -69,3 +69,11 @@ it("retains native series-child admission identity and rejects an unbound child 
   expect(application.pipelineRunCompositionRecordSchema.safeParse(owned).success).toBe(true);
   expect(application.pipelineRunCompositionRecordSchema.safeParse({ ...owned, snapshots: { ...owned.snapshots, creation: { ...snapshot, operation_id: "foreign" } } }).success).toBe(false);
 });
+
+it("keeps project resource ownership when the run publishes into global space",()=>{
+ const value=fixture(),project_id=`project_${"p".repeat(26)}`,workspace={...value.workspace,project_id},scope={kind:"project",project_id};
+ const owned={...value,workspace,scope};
+ expect(application.pipelineRunCompositionRecordSchema.parse(owned).workspace.output_policy).toBe("global");
+ expect(application.pipelineRunCompositionRecordSchema.safeParse({...owned,scope:{kind:"global"}}).success).toBe(false);
+ expect(application.pipelineRunCompositionRecordSchema.safeParse({...owned,scope:{kind:"project",project_id:`project_${"z".repeat(26)}`}}).success).toBe(false);
+});

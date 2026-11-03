@@ -1,6 +1,7 @@
 import { z } from "zod";
 
 import { isoDateTimeSchema, taskIdSchema } from "./ids.js";
+import type { ResourceScope } from "./resources.js";
 
 export const projectIdSchema = z.string().regex(/^project_[a-z0-9]{26}$/u);
 export const taskDisplayTitleSchema = z.string().trim().min(1).max(256)
@@ -46,3 +47,8 @@ export type ProjectId = z.infer<typeof projectIdSchema>;
 export type TaskDisplayTitle = z.infer<typeof taskDisplayTitleSchema>;
 export type TaskOutputPolicy = z.infer<typeof taskOutputPolicySchema>;
 export type TaskWorkspaceRecordV1 = z.infer<typeof taskWorkspaceRecordSchema>;
+
+/** Resource ownership follows project membership, independently of output destination. */
+export function taskOwnershipScope(task: { readonly project_id?: ProjectId | undefined }): ResourceScope {
+  return task.project_id === undefined ? { kind: "global" } : { kind: "project", project_id: task.project_id };
+}

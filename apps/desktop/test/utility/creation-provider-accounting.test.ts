@@ -42,7 +42,8 @@ it("settles an accepted original video on stage retry without another dispatch o
   expect(after.operations[0]!.provider_calls![0]).toMatchObject({id:call.id,request_digest:call.request_digest,status:"succeeded"});expect(after.parent_allowance).toEqual(before.parent_allowance);
  },{deadline_ms:90000});
 },110000);
-it("charges actual wrapped calls to the admitted one-click owner and reprojects only saved success",async()=>{
+it.each([false,true])("charges actual wrapped calls to the original one-click owner with project membership %s",async project=>{
+ const project_id=`project_${"p".repeat(26)}`,scope=project?{kind:"project" as const,project_id}:{kind:"global" as const};
  const evidence=await installCleanupNativeEvidence("provider-accounting",{evidence_root:resolve(".superpowers/sdd/2026-09-07-creation-resource-integration/asset-understanding/provider-fixtures")});
  await runCleanupOwnerOperation(evidence,async signal=>{
   const root=evidence.path,tasksRoot=join(root,"tasks"),tasks=new FsTaskStore(tasksRoot),workspaces=new FsTaskWorkspaceStore(tasksRoot),metadata=new FileTaskSessionStore(root),resources=new TaskResourceStore(tasksRoot);
@@ -50,9 +51,9 @@ it("charges actual wrapped calls to the admitted one-click owner and reprojects 
   const {snapshot_id:_snapshot,...body}=initial,selection=initial.agent_defaults.planning!;
   const snapshot=createProviderConfigSnapshot({...body,defaults:{text:selection}});
   const taskId="task_provider_original",at=clock.now().toISOString();
-  await workspaces.create({schema_version:1,task_id:taskId,display_title:"One-click provider fixture",output_policy:"global",created_at:at,updated_at:at});
+  await workspaces.create({schema_version:1,task_id:taskId,display_title:"One-click provider fixture",output_policy:"global",created_at:at,updated_at:at,...(project?{project_id}:{})});
   const entry=new DesktopCreationEntry({root,sourceTasksRoot:tasksRoot,clock,tasks,workspaces,metadata,artifacts:{list:async()=>[],get:async()=>undefined},snapshots:{retainForTasks:async()=>({snapshot,activate:async()=>{},release:async()=>{}})},kernel:{cancel:async()=>{},startWithAcceptance:(task_id,request,options)=>{
-   const accepted=(async()=>{const run={schema_version:1 as const,task_id,pipeline_id:request.pipeline_id,pipeline_version:request.pipeline_version,status:"running" as const,origin:options?.origin,provider_invocation_scope:"direct" as const,created_at:at,updated_at:at};await tasks.saveRun(run);await new FileTaskMetadataInitializer(tasksRoot).initialize({run,request,scope:{kind:"global"}});})();return {accepted,completion:accepted};
+   const accepted=(async()=>{const run={schema_version:1 as const,task_id,pipeline_id:request.pipeline_id,pipeline_version:request.pipeline_version,status:"running" as const,origin:options?.origin,provider_invocation_scope:"direct" as const,created_at:at,updated_at:at};await tasks.saveRun(run);await new FileTaskMetadataInitializer(tasksRoot).initialize({run,request,scope});})();return {accepted,completion:accepted};
   }}});
   await entry.start(taskId,{schema_version:1,pipeline_id:"standard",pipeline_version:"1.0.0",input:{topic:"source film"}});
   let dispatches=0,unknown=false;

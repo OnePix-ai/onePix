@@ -265,6 +265,28 @@ async function desktopFixture() {
     service
   };
 }
+it.each((["agent", "manual"] as const).flatMap(kind => [
+  {kind, label:"global task", output_policy:"global" as const, scope:"global" as const, project_id:undefined},
+  {kind, label:"project task with project output", output_policy:"project" as const, scope:"project" as const, project_id:`project_${"p".repeat(26)}`},
+  {kind, label:"project task with global output", output_policy:"global" as const, scope:"project" as const, project_id:`project_${"p".repeat(26)}`},
+]))("creates and reopens a $kind $label with its original project ownership", async ({kind,output_policy,scope,project_id}) => {
+  const f=await desktopFixture(),service=f.service(),id=`task_session_${"g".repeat(26)}`;
+  const request={schema_version:1 as const,task_session_id:id,idempotency_key:`task_session_operation_${"g".repeat(26)}`,display_title:"Task ownership and output",output_policy,...(project_id?{project_id}:{})};
+  const created=kind==="agent"?await service.createAgent(request):await service.createManual({...request,draft:defaultTaskCreationDraft("script")});
+  expect(created).toMatchObject({task_session_id:id,kind,output_policy,...(project_id?{project_id}:{})});
+  expect((await service.dependencies.entry.sessions.get(id))?.session).toMatchObject({task_session_id:id,scope,...(project_id?{project_id}:{})});
+  const reopened=await f.service().get({schema_version:1,task_session_id:id});
+  expect(reopened).toMatchObject({task_session_id:id,kind,output_policy,...(project_id?{project_id}:{})});
+  const page=await f.service().list({schema_version:1,page_size:10,...(project_id?{project_id}:{project_id:null})});
+  expect(page.items).toHaveLength(1);
+  expect(page.items[0]).toMatchObject({task_session_id:id,kind,output_policy,...(project_id?{project_id}:{})});
+  const revision=(await service.dependencies.entry.sessions.get(id))?.revision;
+  const retried=kind==="agent"?await service.createAgent(request):await service.createManual({...request,draft:defaultTaskCreationDraft("script")});
+  expect(retried.task_session_id).toBe(id);
+  expect((await service.dependencies.entry.sessions.get(id))?.revision).toBe(revision);
+  expect(f.starts).toEqual([]);
+});
+
 it.each(["script", "assets"] as const)("declares independent manual %s shots before initialization and direct admission are sealed", async kind => {
  const f=await desktopFixture(),service=f.service(),entry=service.dependencies.entry;
  const id=`task_session_${"i".repeat(26)}`,taskId=`task_manual_${kind}`,draft=defaultTaskCreationDraft(kind);
@@ -2103,13 +2125,13 @@ it("resolves historical preview membership at its immutable producing document r
 });
 
 
-async function workingIntentFixture(unchangedComposition = false) {
+async function workingIntentFixture(unchangedComposition = false, project = false) {
   const { creationFixture } = await import("../../../../packages/domain/test/creation-fixture.js");
   const f = await desktopFixture(), service = f.service();
   const id = `task_session_${"x".repeat(26)}`;
   await service.createAgent({ schema_version: 1, task_session_id: id,
     idempotency_key: `task_session_operation_${"x".repeat(26)}`,
-    display_title: "Working authored work", output_policy: "global",
+    display_title: "Working authored work", output_policy: "global", ...(project?{project_id:`project_${"p".repeat(26)}`} : {}),
     ...(unchangedComposition ? { agent_composition: { schema_version:3 as const,
       source_selections: { knowledge: [], skills: [] }, model_overrides: { schema_version: 2 as const, planning: null } } } : {}),
   });
@@ -2131,8 +2153,8 @@ async function workingIntentFixture(unchangedComposition = false) {
   return { f, service, id, authored, original, request };
 }
 
-async function unknownIntentFixture(timePolicy = true, recovery: {dispatch_ms?:number; unknown_calls?:number; conversation?:boolean} = {}) {
-  const fixture = await workingIntentFixture();
+async function unknownIntentFixture(timePolicy = true, recovery: {dispatch_ms?:number; unknown_calls?:number; conversation?:boolean; project?:boolean} = {}) {
+  const fixture = await workingIntentFixture(false,recovery.project);
   const { service, f, id, request } = fixture, entry = service.dependencies.entry;
   if(recovery.conversation){let state=(await entry.sessions.get(id))!;await entry.sessions.setPolicy({task_session_id:id,operation_id:"conversation-policy",expected_revision:state.revision,execution_policy:{schema_version:1,mode:"interactive"}});state=(await entry.sessions.get(id))!;await entry.sessions.submitReview({task_session_id:id,operation_id:"conversation-review",expected_revision:state.revision,stage:state.session.current_stage,document_revision:state.document.revision,artifacts:[],summary:"Keep the original review"});}
   const turns: import("@onepix/agent-contracts").CreationTurnV2[] = [];
@@ -2155,7 +2177,7 @@ async function unknownIntentFixture(timePolicy = true, recovery: {dispatch_ms?:n
       if (turns.length <= (recovery.unknown_calls??1)) throw Error("original_reply_lost");
       return { schema_version: 2, type: "reply", assistant_message: "New intent replied", rolling_summary: "" };
     } },
-    resources: { resolve: async (_state, after) => ({ catalog: catalogFixture(after, after), applied_resources: [] }) },
+    resources: { resolve: async (_state, after) => ({ catalog: {...catalogFixture(after, after),scope:recovery.project?{kind:"project" as const,project_id:`project_${"p".repeat(26)}`}:{kind:"global" as const}}, applied_resources: [] }) },
     context: { fits: () => true }, artifacts: { verify: async () => undefined },
     generation: { prepare: async () => { throw Error("unexpected_media_preparation"); } },
   }) }) };
@@ -3041,8 +3063,8 @@ it("recovers an original ready plan after its post-persist projection failed bef
 });
 
 
-it("projects retry proof only after the actual model owner clears and keeps eligible GET read-only",async()=>{
- const {f,service,id,turns}=await unknownIntentFixture(true,{dispatch_ms:300000,unknown_calls:2});
+it.each([false,true])("projects original unknown-model retry proof independently of output destination (project=%s)",async project=>{
+ const {f,service,id,turns}=await unknownIntentFixture(true,{dispatch_ms:300000,unknown_calls:2,project});
  const entry=service.dependencies.entry,before=await f.metadata.get(id),head=await entry.journal.readHead(id),restarted=new adapter.CreationTaskSessionService(service.dependencies);
  const eligible=await restarted.get({schema_version:1,task_session_id:id});expect(eligible.creation_model_retry_available).toBe(true);expect(eligible.creation_model_unknown_stopped).toBe(true);
  expect(await f.metadata.get(id)).toEqual(before);expect(await entry.journal.readHead(id)).toEqual(head);

@@ -1,3 +1,4 @@
+import {taskOwnershipScope} from "@onepix/domain";
 import { createHash } from "node:crypto";
 import { canonicalCreationValue, checkCreationCommitAdmission, compileStylePrompt, CreationOperationService, CreationSessionError, standardInputSchema, type CreationStateV2 } from "@onepix/application";
 import { creationAdmissionAuthorization, creationAdmissionIdentity, type CreationAdmissionV2 } from "@onepix/agent-contracts";
@@ -58,7 +59,7 @@ export function createCreationProviderRecovery(options: { entry: () => DesktopCr
     if (!state || !metadata || !workspace || !same(initial, admission.document) || !operation?.dispatched_at || operation.cancel_requested_at ||
       operation.provider_id !== "desktop_pipeline" || operation.input_digest !== admission.input_digest || !same(operation.authorization, creationAdmissionAuthorization(admission)) ||
       state.session.scope !== admission.scope || state.session.project_id !== admission.project_id || state.session.phase !== "working" || state.session.pending_review ||
-      metadata.output_policy !== workspace.output_policy || metadata.project_id !== workspace.project_id || workspace.output_policy !== admission.scope || workspace.project_id !== admission.project_id ||
+      metadata.output_policy !== workspace.output_policy || metadata.project_id !== workspace.project_id || taskOwnershipScope(workspace).kind !== admission.scope || workspace.project_id !== admission.project_id ||
       !taskMetadata || taskMetadata.created_at !== run.created_at || !same(taskMetadata.input, admission.request.input) || !snapshot || !admission.provider_snapshot ||
       snapshot.snapshot_id !== admission.provider_snapshot.id || hash(snapshot) !== admission.provider_snapshot.digest ||
       stopped && !isDrama && (metadata.kind !== "manual" || admission.source.kind !== "direct" || admission.request.pipeline_id !== "standard" || head?.continuation ||
