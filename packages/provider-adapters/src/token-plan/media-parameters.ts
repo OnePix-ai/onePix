@@ -43,6 +43,16 @@ const firstFrameVideoParameters = createDirectMediaParameterValidator({
   resolution: { default: "1080P", kind: "enum", values: ["720P", "1080P"] },
   watermark: { default: false, kind: "boolean" },
 });
+// Wan3 reference audio is a separate media item, not HappyHorse reference_voice.
+// The audio input's semantic effect still needs task-specific live validation.
+const wan3VideoParameters = createDirectMediaParameterValidator({
+  audio: { kind: "boolean" },
+  duration: { default: 5, kind: "integer", maximum: 30, minimum: 2 },
+  prompt_extend: { default: true, kind: "boolean" },
+  ratio: { default: "adaptive", kind: "enum", values: ["adaptive", "21:9", "16:9", "9:16", "1:1", "4:3", "3:4"] },
+  resolution: { default: "1080P", kind: "enum", values: ["480P", "720P", "1080P"] },
+  watermark: { default: false, kind: "boolean" },
+});
 
 const ttsParameters = createDirectMediaParameterValidator({
   format: { default: "mp3", kind: "enum", values: ["mp3"] },
@@ -55,6 +65,7 @@ const ttsParameters = createDirectMediaParameterValidator({
 });
 
 export interface TokenPlanVideoParameterAuthority {
+  readonly protocol: "token-plan-video-wan3" | "token-plan-video-reference" | "token-plan-video-first-frame" | "token-plan-video-text";
   readonly input_roles: readonly DirectMediaInputRole[];
   readonly parameters: DirectMediaParameterValidator;
 }
@@ -97,6 +108,9 @@ export function tokenPlanVideoParameterValidator(
       ? ["image"]
       : []
     : modelValue.input_modalities;
+  if (modelId === "wan3.0-video" && modalities.includes("audio")) {
+    return Object.freeze({protocol:"token-plan-video-wan3",input_roles:Object.freeze(["first_frame","last_frame","reference_image","reference_video","reference_audio"] as const),parameters:wan3VideoParameters});
+  }
   const inputRoles = modalities.includes("video")
     ? [
         ...(modalities.includes("image")
@@ -108,6 +122,7 @@ export function tokenPlanVideoParameterValidator(
     ? ["first_frame"] as const
     : [] as const;
   return Object.freeze({
+    protocol: inputRoles.some(role=>role==="reference_video") ? "token-plan-video-reference" : inputRoles.some(role=>role==="first_frame") ? "token-plan-video-first-frame" : "token-plan-video-text",
     input_roles: Object.freeze(inputRoles),
     parameters: inputRoles.some(role => role === "first_frame") ? firstFrameVideoParameters : videoParameters,
   });

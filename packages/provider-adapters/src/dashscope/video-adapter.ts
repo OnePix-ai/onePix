@@ -95,6 +95,7 @@ const MATERIALIZER_FAILURE_ALLOWLIST = new Set([
 ]);
 
 type DashScopeVideoProtocol =
+  | "token-plan-video-wan3"
   | "dashscope-video-edit"
   | "dashscope-video-legacy-first-frame"
   | "dashscope-video-reference"
@@ -595,7 +596,7 @@ export class DashScopeVideoAdapter implements VideoGenerationPort {
   }
 
   #assertRequest(request: VideoGenerationRequest, parameters: StrictJsonRecord): void {
-    if (request.prompt.length > 5_000) throw new TypeError();
+    if (request.prompt.length > (this.#protocol() === "token-plan-video-wan3" ? 20_000 : 5_000)) throw new TypeError();
     if (request.inputs.some(({ kind }) =>
       !this.#binding.protocol.input_roles.includes(kind)
     )) throw new TypeError();
@@ -610,7 +611,7 @@ export class DashScopeVideoAdapter implements VideoGenerationPort {
   }
 
   #parameters(request: VideoGenerationRequest): StrictJsonRecord {
-    const parsed = this.#binding.parameters.parse((this.#protocol() === "token-plan-video-text" || this.#protocol() === "token-plan-video-reference")
+    const parsed = this.#binding.parameters.parse((this.#protocol() === "token-plan-video-text" || this.#protocol() === "token-plan-video-reference" || this.#protocol() === "token-plan-video-wan3")
       ? tokenPlanCanvasParameters(request)
       : this.#protocol() === "token-plan-video-first-frame"
       ? { ...request.parameters, resolution: request.parameters.resolution ?? (Math.min(request.width, request.height) <= 720 ? "720P" : "1080P") }
@@ -754,7 +755,7 @@ function transportFailureCode(code: ProviderFailureCode): ProviderFailureCode {
 }
 
 function expectedProtocol(
-  model: Pick<ModelDescriptor, "input_modalities" | "model_id" | "version">,
+  model: Pick<ModelDescriptor, "capabilities" | "input_modalities" | "model_id" | "version">,
   tokenPlan: boolean,
 ): {
   readonly inputRoles: readonly VideoGenerationRequest["inputs"][number]["kind"][];
@@ -762,6 +763,8 @@ function expectedProtocol(
   readonly version: string;
 } | undefined {
   if (tokenPlan) {
+    const authority=tokenPlanVideoParameterValidator(model);
+    if(authority.protocol==="token-plan-video-wan3")return{inputRoles:authority.input_roles,protocol:authority.protocol,version:model.version};
     if (model.input_modalities.includes("video")) {
       return {
         inputRoles: [
@@ -818,6 +821,7 @@ function expectedProtocol(
 }
 
 const builders: Readonly<Record<DashScopeVideoProtocol, DashScopeVideoBuilder>> = Object.freeze({
+  "token-plan-video-wan3": (modelId,prompt,inputs,parameters)=>providerBody(modelId,{prompt,...(inputs.length?{media:inputs.map(({kind,url})=>({type:kind,url}))}:{})},parameters),
   "dashscope-video-edit": buildVideoEdit,
   "dashscope-video-legacy-first-frame": buildLegacyFirstFrame,
   "dashscope-video-reference": buildReferenceVideo,
@@ -961,6 +965,12 @@ function assertInputCombination(
 ): void {
   const count = (kind: PreparedVideoInput["kind"]) => kinds.filter((candidate) => candidate === kind).length;
   switch (protocol) {
+    case "token-plan-video-wan3": {
+      const framed=count("first_frame")+count("last_frame");
+      if(framed){if(count("first_frame")!==1||framed!==kinds.length)throw new TypeError();}
+      else if(kinds.some(kind=>!["reference_image","reference_video","reference_audio"].includes(kind))||count("reference_image")>10||count("reference_video")>5||count("reference_audio")>5)throw new TypeError();
+      return;
+    }
     case "token-plan-video-text":
       if (kinds.length !== 0) throw new TypeError();
       return;
@@ -1089,6 +1099,12 @@ function mediaConstraints(
   protocol: DashScopeVideoProtocol,
   role: PreparedVideoInput["kind"],
 ): { readonly maxBytes: number; readonly mimeTypes: ReadonlySet<string> } | undefined {
+  if(protocol==="token-plan-video-wan3"){
+    if(role==="reference_audio")return{maxBytes:15*1024*1024,mimeTypes:WAN27_AUDIO_MIME_TYPES};
+    if(role==="reference_video")return{maxBytes:MAX_PROVIDER_MEDIA_DATA_URL_DECODED_BYTES,mimeTypes:WAN27_VIDEO_MIME_TYPES};
+    if(["first_frame","last_frame","reference_image"].includes(role))return{maxBytes:MAX_PROVIDER_MEDIA_DATA_URL_DECODED_BYTES,mimeTypes:WAN27_IMAGE_MIME_TYPES};
+    return undefined;
+  }
   if (protocol === "token-plan-video-first-frame") {
     return role === "first_frame"
       ? { maxBytes: MAX_PROVIDER_MEDIA_DATA_URL_DECODED_BYTES, mimeTypes: WAN27_IMAGE_MIME_TYPES }
