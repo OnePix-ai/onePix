@@ -151,6 +151,44 @@ pub enum NativeError {
     Io,
 }
 
+#[cfg(any(windows, test))]
+fn windows_open_status_error(status: i32, create: bool) -> NativeError {
+    match status as u32 {
+        0xc000_0035 if create => NativeError::Exists,
+        0xc000_0034 | 0xc000_003a => NativeError::NotFound,
+        // Only type mismatches admit a second, fully verified opposite-kind
+        // probe in Held::new. Access/sharing failures must remain failures.
+        0xc000_0103 | 0xc000_00ba => NativeError::InvalidEntry,
+        _ => NativeError::Io,
+    }
+}
+
+#[cfg(test)]
+mod windows_open_status_tests {
+    use super::{windows_open_status_error, NativeError};
+
+    #[test]
+    fn ordinary_type_mismatches_are_invalid_entries_for_verified_opposite_probe() {
+        for status in [0xc000_0103_u32, 0xc000_00ba_u32] {
+            for create in [false, true] {
+                assert_eq!(windows_open_status_error(status as i32, create), NativeError::InvalidEntry);
+            }
+        }
+    }
+
+    #[test]
+    fn access_sharing_and_other_failures_do_not_become_ordinary_type_mismatches() {
+        for status in [0_u32, 0xc000_0022, 0xc000_0043, 0xc000_000d, 0xc000_00bb, u32::MAX] {
+            assert_eq!(windows_open_status_error(status as i32, false), NativeError::Io);
+        }
+        assert_eq!(windows_open_status_error(0xc000_0035_u32 as i32, true), NativeError::Exists);
+        assert_eq!(windows_open_status_error(0xc000_0035_u32 as i32, false), NativeError::Io);
+        for status in [0xc000_0034_u32, 0xc000_003a_u32] {
+            assert_eq!(windows_open_status_error(status as i32, false), NativeError::NotFound);
+        }
+    }
+}
+
 impl fmt::Display for NativeError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         formatter.write_str("native filesystem operation failed")

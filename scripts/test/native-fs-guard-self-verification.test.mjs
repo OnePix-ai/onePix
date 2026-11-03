@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, test } from "node:test";
 
-import { runNativeFsGuardProtocolSelfTest, runWindowsNativeFsGuardSelfVerification } from "../native-fs-guard/verify.mjs";
+import { formatNativeFsGuardProcessDiagnostic, runNativeFsGuardProtocolSelfTest, runWindowsNativeFsGuardSelfVerification } from "../native-fs-guard/verify.mjs";
 
 const roots = [];
 const posixFixture = { skip: process.platform === "win32" ? "fixture uses a POSIX executable" : false };
@@ -186,4 +186,42 @@ test("protocol self-test withholds mixed, excessive, or out-of-range native API 
       return true;
     });
   }
+});
+
+test("native API diagnostics parse only fixed child-open and rename numeric fields", () => {
+  const stderr = [
+    "onepix-native-api NtCreateFileChild ntstatus=0xc0000022 access=0x00100181 share=0x00000007 disposition=0x00000001 kind=0x00000001",
+    "onepix-native-api SetFileInformationByHandleRename win32=0x00000005 replace=0",
+    "onepix-native-api SetFileInformationByHandleRename win32=0xffffffff replace=1",
+  ].join("\n") + "\n";
+  const summary = formatNativeFsGuardProcessDiagnostic({ code: 1, signal: null, stdout: "", stderr });
+  assert.ok(summary.includes(`native_api=${JSON.stringify([
+    { api: "NtCreateFileChild", ntstatus: 0xc0000022, access: 0x00100181, share: 7, disposition: 1, kind: 1 },
+    { api: "SetFileInformationByHandleRename", win32: 5, replace: 0 },
+    { api: "SetFileInformationByHandleRename", win32: 0xffff_ffff, replace: 1 },
+  ])}`));
+  assert.doesNotMatch(summary, /ntstatus=0x|win32=0x/u);
+});
+
+test("native API diagnostics retain strict whole-stderr matching and caps for publication failures", () => {
+  const child = "onepix-native-api NtCreateFileChild ntstatus=0xc0000022 access=0x00100181 share=0x00000007 disposition=0x00000001 kind=0x00000001\n";
+  const rename = "onepix-native-api SetFileInformationByHandleRename win32=0x00000005 replace=0\n";
+  const validEight = formatNativeFsGuardProcessDiagnostic({ code: 1, signal: null, stdout: "", stderr: child.repeat(7) + rename });
+  assert.equal(validEight.match(/"api":/gu)?.length, 8);
+  for (const stderr of [
+    child.replace("0xc0000022", "0x1c0000022"),
+    child.replace("kind=0x00000001", "kind=must-not-leak"),
+    `${child}must-not-leak\n`,
+    rename.replace("replace=0", "replace=2"),
+    rename.replace("win32=0x00000005", "win32=-1"),
+    rename.replace("replace=0", "replace=0 must-not-leak"),
+    rename.trimEnd(),
+    child.repeat(8) + rename,
+  ]) {
+    const summary = formatNativeFsGuardProcessDiagnostic({ code: 1, signal: null, stdout: "", stderr });
+    assert.match(summary, /native_api=unavailable/u);
+    assert.doesNotMatch(summary, /"api":|must-not-leak/u);
+  }
+  const silent = formatNativeFsGuardProcessDiagnostic({ code: 1, signal: null, stdout: "", stderr: "" });
+  assert.match(silent, /native_api=\[\]$/u);
 });

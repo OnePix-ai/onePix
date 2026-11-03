@@ -313,10 +313,26 @@ function nativeApiDiagnostic(stderr) {
       continue;
     }
     const sameHandle = /^onepix-native-api NtCreateFileReopen ntstatus=0x([0-9a-f]{8}) access=0x([0-9a-f]{8}) share=0x([0-9a-f]{8})\r?$/u.exec(line);
-    if (sameHandle === null) return "unavailable";
+    if (sameHandle !== null) {
+      reports.push({
+        api: "NtCreateFileReopen", ntstatus: Number.parseInt(sameHandle[1], 16),
+        access: Number.parseInt(sameHandle[2], 16), share: Number.parseInt(sameHandle[3], 16),
+      });
+      continue;
+    }
+    const child = /^onepix-native-api NtCreateFileChild ntstatus=0x([0-9a-f]{8}) access=0x([0-9a-f]{8}) share=0x([0-9a-f]{8}) disposition=0x([0-9a-f]{8}) kind=0x([0-9a-f]{8})\r?$/u.exec(line);
+    if (child !== null) {
+      reports.push({
+        api: "NtCreateFileChild", ntstatus: Number.parseInt(child[1], 16),
+        access: Number.parseInt(child[2], 16), share: Number.parseInt(child[3], 16),
+        disposition: Number.parseInt(child[4], 16), kind: Number.parseInt(child[5], 16),
+      });
+      continue;
+    }
+    const rename = /^onepix-native-api SetFileInformationByHandleRename win32=0x([0-9a-f]{8}) replace=([01])\r?$/u.exec(line);
+    if (rename === null) return "unavailable";
     reports.push({
-      api: "NtCreateFileReopen", ntstatus: Number.parseInt(sameHandle[1], 16),
-      access: Number.parseInt(sameHandle[2], 16), share: Number.parseInt(sameHandle[3], 16),
+      api: "SetFileInformationByHandleRename", win32: Number.parseInt(rename[1], 16), replace: Number(rename[2]),
     });
   }
   return JSON.stringify(reports);
