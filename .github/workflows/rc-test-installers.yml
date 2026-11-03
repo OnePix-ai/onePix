@@ -76,6 +76,8 @@ jobs:
         run: corepack enable
       - name: Install pinned dependencies
         run: pnpm install --frozen-lockfile
+      - name: Test package bootstrap environment
+        run: node node_modules/vitest/vitest.mjs run tests/contract/provider-core-bootstrap.test.ts -t 'PROVIDER_CORE immutable execution context'
       - name: Validate RC version and local packaging policy
         run: |
           pnpm release:version -- "$RC_VERSION" rc --check

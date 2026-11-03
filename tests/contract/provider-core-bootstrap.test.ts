@@ -20,7 +20,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 // @ts-expect-error Executable Node scripts intentionally have no declarations.
 import { bootstrapProviderCoreGuard, captureProviderCoreBootstrapSnapshot } from "../../scripts/quality/provider-core/bootstrap.mjs";
 // @ts-expect-error Executable Node scripts intentionally have no declarations.
-import { createProviderCoreExecutionContext } from "../../scripts/quality/provider-core/execution-context.mjs";
+import { createProviderCoreExecutionContext, createProviderCoreGitEnvironment, snapshotEnvironment } from "../../scripts/quality/provider-core/execution-context.mjs";
 // @ts-expect-error Executable Node scripts intentionally have no declarations.
 import { captureProviderCoreGitSnapshot } from "../../scripts/quality/provider-core/git-snapshot.mjs";
 // @ts-expect-error Executable Node scripts intentionally have no declarations.
@@ -1163,6 +1163,82 @@ describe("PROVIDER_CORE bootstrap", () => {
 });
 
 describe("PROVIDER_CORE immutable execution context", () => {
+  it("captures reviewed Windows x86 directory variables once and strips every Windows Git override", () => {
+    let platformReads = 0;
+    const environment = {
+      PATH: "C:\\Windows\\System32",
+      "ProgramFiles(x86)": "C:\\Program Files (x86)",
+      "cOmMoNpRoGrAmFiLeS(x86)": "C:\\Program Files (x86)\\Common Files",
+      GIT_DIR: "must-not-forward",
+      git_config_count: "99",
+      Git_Config_Global: "must-not-forward",
+    };
+    const snapshot = captureProviderCoreBootstrapSnapshot({
+      arch: "x64", argv: ["node", "gate"], execArgv: [], execPath: process.execPath,
+      env: environment, pid: 123,
+      get platform() { platformReads += 1; return platformReads === 1 ? "win32" : "darwin"; },
+    });
+    expect(platformReads).toBe(1);
+    expect(snapshot.environment).toEqual({
+      PATH: "C:\\Windows\\System32",
+      "ProgramFiles(x86)": "C:\\Program Files (x86)",
+      "cOmMoNpRoGrAmFiLeS(x86)": "C:\\Program Files (x86)\\Common Files",
+    });
+    expect(Object.isFrozen(snapshot.environment)).toBe(true);
+    environment["ProgramFiles(x86)"] = "changed-after-snapshot";
+    expect(snapshot.environment["ProgramFiles(x86)"]).toBe("C:\\Program Files (x86)");
+    const git = createProviderCoreGitEnvironment(environment, snapshot.platform);
+    expect(git).toMatchObject({ GIT_CONFIG_COUNT: "1", GIT_CONFIG_GLOBAL: "NUL", GIT_CONFIG_NOSYSTEM: "1" });
+    expect(git).not.toHaveProperty("GIT_DIR");
+    expect(git).not.toHaveProperty("git_config_count");
+    expect(git).not.toHaveProperty("Git_Config_Global");
+    expect(git["cOmMoNpRoGrAmFiLeS(x86)"]).toBe("C:\\Program Files (x86)\\Common Files");
+    expect(Object.isFrozen(git)).toBe(true);
+  });
+
+  it.each(["darwin", "linux"])("keeps parenthesized Windows environment names invalid on %s", platform => {
+    for (const key of ["ProgramFiles(x86)", "CommonProgramFiles(x86)"]) {
+      expect(() => snapshotEnvironment({ [key]: "fixed-test-value" }, platform))
+        .toThrow("PROVIDER_CORE bootstrap environment is invalid");
+    }
+  });
+
+  it.each(["=C:", "Other(x86)", "ProgramFiles(arm64)", "ProgramFiles(x86)EXTRA", "PrefixProgramFiles(x86)", "BAD=KEY", "BAD-KEY", "BAD.KEY", "", "ProgramFiles(x86)\0", "ProgramFiles(x86)\n", "CommonProgramFiles(x86)\r"])(
+    "rejects an unreviewed Windows environment key %j", key => {
+      expect(() => snapshotEnvironment({ [key]: "fixed-test-value" }, "win32"))
+        .toThrow("PROVIDER_CORE bootstrap environment is invalid");
+    },
+  );
+
+  it.each([undefined, null, 42, true, "nul\0value"])("rejects invalid Windows directory values %j", value => {
+    expect(() => snapshotEnvironment({ "ProgramFiles(x86)": value }, "win32"))
+      .toThrow("PROVIDER_CORE bootstrap environment is invalid");
+  });
+
+  it.each(["win32", "darwin", "linux"])("rejects unrepresentable NUL environment values on %s", platform => {
+    expect(() => snapshotEnvironment({ SAFE: "nul\0value" }, platform))
+      .toThrow("PROVIDER_CORE bootstrap environment is invalid");
+  });
+
+  it("preserves case-sensitive POSIX environment filtering", () => {
+    expect(snapshotEnvironment({ GIT_DIR: "drop", git_dir: "keep", Git_Config_Count: "keep" }, "linux"))
+      .toEqual({ git_dir: "keep", Git_Config_Count: "keep" });
+  });
+
+  it("keeps Windows name exceptions subject to own-data descriptor and prototype validation", () => {
+    let reads = 0;
+    const accessor = Object.defineProperty({}, "ProgramFiles(x86)", {
+      enumerable: true, get() { reads += 1; throw Error("must-not-read"); },
+    });
+    const inherited = Object.assign(Object.create({ PATH: "must-not-forward" }), { "ProgramFiles(x86)": "fixed-test-value" });
+    const symbol = { "ProgramFiles(x86)": "fixed-test-value", [Symbol("invalid")]: "must-not-forward" };
+    for (const environment of [accessor, inherited, symbol]) {
+      expect(() => snapshotEnvironment(environment, "win32"))
+        .toThrow("PROVIDER_CORE bootstrap environment is invalid");
+    }
+    expect(reads).toBe(0);
+  });
+
   it("rejects accessor-bearing environment objects without invoking them", () => {
     let reads = 0;
     const environment = {};

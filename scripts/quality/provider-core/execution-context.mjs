@@ -2,6 +2,7 @@ import { realpathSync } from "node:fs";
 import { delimiter, isAbsolute, join } from "node:path";
 
 const environmentName = /^[A-Za-z_][A-Za-z0-9_]*$/u;
+const windowsDirectoryEnvironmentNames = new Set(["programfiles(x86)", "commonprogramfiles(x86)"]);
 const processEnvironmentPrototype = Object.getPrototypeOf(process.env);
 
 function invalidBootstrapEnvironment() {
@@ -69,7 +70,7 @@ function snapshotStringArray(value, error) {
   return Object.freeze(snapshot);
 }
 
-export function snapshotEnvironment(environment) {
+export function snapshotEnvironment(environment, platform = process.platform) {
   if (environment === null || typeof environment !== "object") {
     invalidBootstrapEnvironment();
   }
@@ -82,6 +83,7 @@ export function snapshotEnvironment(environment) {
     invalidBootstrapEnvironment();
   }
   const snapshot = {};
+  const windows = platform === "win32";
   for (const key of Reflect.ownKeys(environment)) {
     if (typeof key !== "string") invalidBootstrapEnvironment();
     const descriptor = Object.getOwnPropertyDescriptor(environment, key);
@@ -89,10 +91,12 @@ export function snapshotEnvironment(environment) {
       invalidBootstrapEnvironment();
     }
     if (!descriptor.enumerable) continue;
-    if (!environmentName.test(key) || typeof descriptor.value !== "string") {
+    const validName = environmentName.test(key) ||
+      (windows && windowsDirectoryEnvironmentNames.has(key.toLowerCase()));
+    if (!validName || typeof descriptor.value !== "string" || descriptor.value.includes("\0")) {
       invalidBootstrapEnvironment();
     }
-    if (!key.startsWith("GIT_")) snapshot[key] = descriptor.value;
+    if (!(windows ? key.toUpperCase() : key).startsWith("GIT_")) snapshot[key] = descriptor.value;
   }
   return Object.freeze(snapshot);
 }
@@ -115,9 +119,9 @@ export function captureProviderCoreBootstrapSnapshot(runtime = process, dependen
   const nodeExecutableValue = runtime.execPath;
   const argvValue = snapshotStringArray(runtime.argv, invalidExecutionContext);
   const execArgvValue = snapshotStringArray(runtime.execArgv, invalidExecutionContext);
-  const environmentValue = snapshotEnvironment(runtime.env);
-  const pidValue = runtime.pid;
   const platformValue = runtime.platform;
+  const environmentValue = snapshotEnvironment(runtime.env, platformValue);
+  const pidValue = runtime.pid;
   if (
     typeof architectureValue !== "string" ||
     typeof nodeExecutableValue !== "string" ||
@@ -141,7 +145,7 @@ export function captureProviderCoreBootstrapSnapshot(runtime = process, dependen
 export function createProviderCoreGitEnvironment(environment, platform = process.platform) {
   const nullDevice = platform === "win32" ? "NUL" : "/dev/null";
   return deepFreeze({
-    ...snapshotEnvironment(environment),
+    ...snapshotEnvironment(environment, platform),
     GIT_CONFIG_COUNT: "1",
     GIT_CONFIG_GLOBAL: nullDevice,
     GIT_CONFIG_KEY_0: "color.ui",

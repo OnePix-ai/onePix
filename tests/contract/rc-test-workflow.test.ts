@@ -4,6 +4,21 @@ import { describe, expect, it } from "vitest";
 import { parse } from "yaml";
 
 describe("unsigned RC native security regression gate", () => {
+  it("requires host bootstrap environment regressions before inspecting an installer", async () => {
+    const workflow = parse(await readFile(new URL(
+      "../../.github/workflows/rc-test-installers.yml", import.meta.url,
+    ), "utf8"));
+    const steps = workflow.jobs.package.steps as { name?: string; run?: string; if?: string }[];
+    const gate = steps.findIndex(step => step.name === "Test package bootstrap environment");
+    expect(gate).toBeGreaterThanOrEqual(0);
+    expect(steps[gate]?.if).toBeUndefined();
+    expect(steps[gate]?.run).toBe(
+      "node node_modules/vitest/vitest.mjs run tests/contract/provider-core-bootstrap.test.ts -t 'PROVIDER_CORE immutable execution context'",
+    );
+    expect(gate).toBeGreaterThan(steps.findIndex(step => step.name === "Install pinned dependencies"));
+    expect(gate).toBeLessThan(steps.findIndex(step => step.name === "Verify actual unpacked application"));
+  });
+
   it("runs pinned target ACL regressions before building and publishing any installer artifact", async () => {
     const workflow = parse(await readFile(new URL(
       "../../.github/workflows/rc-test-installers.yml", import.meta.url,
