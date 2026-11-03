@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, test } from "node:test";
 
-import { runWindowsNativeFsGuardSelfVerification } from "../native-fs-guard/verify.mjs";
+import { runNativeFsGuardProtocolSelfTest, runWindowsNativeFsGuardSelfVerification } from "../native-fs-guard/verify.mjs";
 
 const roots = [];
 const posixFixture = { skip: process.platform === "win32" ? "fixture uses a POSIX executable" : false };
@@ -78,4 +78,96 @@ test("native self-verification still accepts only a successful safe report", pos
   assert.deepEqual(await runWindowsNativeFsGuardSelfVerification(executable), {
     aclSafe: true, executableType: true, reparsePoint: false,
   });
+});
+
+test("protocol self-test failures report exit and fixed frame enums without identities or stderr", posixFixture, async () => {
+  const stdout = [
+    { type: "ready", frame_sequence: 0, protocol_version: "2.0" },
+    { type: "lease-acquired", frame_sequence: 1, root_identity: "C:\\private\\must-not-leak" },
+    { type: "failed", frame_sequence: 2, code: "IO" },
+  ].map(frame => JSON.stringify(frame)).join("\n") + "\n";
+  const stderr = "stderr-must-not-leak\n";
+  const executable = await selfVerifier(stdout, stderr);
+
+  await assert.rejects(runNativeFsGuardProtocolSelfTest({
+    binaryPath: executable, target: "win32-x64", temporaryRoot: tmpdir(),
+  }), error => {
+    assert.match(error.message, /protocol self-test process failed/iu);
+    assert.match(error.message, /code=1 signal=none/iu);
+    assert.ok(error.message.includes(`stdout_bytes=${Buffer.byteLength(stdout)} stderr_bytes=${Buffer.byteLength(stderr)}`));
+    assert.ok(error.message.includes('"frameCount":3'));
+    assert.ok(error.message.includes('"type":"lease-acquired","frame_sequence":1'));
+    assert.ok(error.message.includes('"type":"failed","frame_sequence":2,"code":"IO"'));
+    assert.doesNotMatch(error.message, /must-not-leak|root_identity/u);
+    return true;
+  });
+});
+
+test("protocol self-test diagnostics cap frames and withhold non-schema fields and codes", posixFixture, async () => {
+  const stdout = [
+    { type: "failed", frame_sequence: 0, code: "must-not-leak" },
+    { type: "failed", frame_sequence: 1, code: "IO", path: "must-not-leak" },
+    ...Array.from({ length: 10 }, (_, index) => ({ type: "failed", frame_sequence: index + 2, code: "PROTOCOL" })),
+  ].map(frame => JSON.stringify(frame)).join("\n") + "\n";
+  const executable = await selfVerifier(stdout, "", 7);
+
+  await assert.rejects(runNativeFsGuardProtocolSelfTest({
+    binaryPath: executable, target: "win32-x64", temporaryRoot: tmpdir(),
+  }), error => {
+    assert.match(error.message, /code=7 signal=none/iu);
+    assert.ok(error.message.includes('"frameCount":12'));
+    assert.ok(error.message.includes('"truncated":true'));
+    assert.equal(error.message.match(/"type":/gu)?.length, 8);
+    assert.ok(error.message.includes('"type":"unrecognized"'));
+    assert.doesNotMatch(error.message, /must-not-leak/u);
+    assert.ok(error.message.length < 1_500);
+    return true;
+  });
+});
+
+test("protocol self-test still requires the exact successful lease handshake", posixFixture, async () => {
+  const stdout = [
+    { type: "ready", frame_sequence: 0, protocol_version: "2.0" },
+    { type: "lease-acquired", frame_sequence: 1, root_identity: "opaque-identity" },
+    { type: "released", frame_sequence: 2 },
+  ].map(frame => JSON.stringify(frame)).join("\n") + "\n";
+  const executable = await selfVerifier(stdout, "", 0);
+  await runNativeFsGuardProtocolSelfTest({
+    binaryPath: executable, target: "win32-x64", temporaryRoot: tmpdir(),
+  });
+  const invalid = await selfVerifier(stdout.replace('"frame_sequence":2', '"frame_sequence":3'), "", 0);
+  await assert.rejects(runNativeFsGuardProtocolSelfTest({
+    binaryPath: invalid, target: "win32-x64", temporaryRoot: tmpdir(),
+  }), /protocol self-test output is invalid/iu);
+});
+
+test("protocol self-test reports only the fixed numeric native API stderr schema", posixFixture, async () => {
+  const stderr = "onepix-native-api ReOpenFile win32=Some(5) access=0x00100000 share=0x00000007\n";
+  const executable = await selfVerifier("", stderr);
+
+  await assert.rejects(runNativeFsGuardProtocolSelfTest({
+    binaryPath: executable, target: "win32-x64", temporaryRoot: tmpdir(),
+  }), error => {
+    assert.ok(error.message.includes('native_api=[{"api":"ReOpenFile","win32":5,"access":1048576,"share":7}]'));
+    assert.ok(error.message.includes('"frameCount":0'));
+    return true;
+  });
+});
+
+test("protocol self-test withholds mixed, excessive, or out-of-range native API stderr", posixFixture, async () => {
+  const line = "onepix-native-api ReOpenFile win32=Some(5) access=0x00100000 share=0x00000007\n";
+  for (const stderr of [
+    `${line}must-not-leak\n`,
+    line.repeat(9),
+    line.replace("Some(5)", "Some(4294967296)"),
+  ]) {
+    const executable = await selfVerifier("", stderr);
+    await assert.rejects(runNativeFsGuardProtocolSelfTest({
+      binaryPath: executable, target: "win32-x64", temporaryRoot: tmpdir(),
+    }), error => {
+      assert.match(error.message, /native_api=unavailable/iu);
+      assert.doesNotMatch(error.message, /ReOpenFile|must-not-leak/u);
+      return true;
+    });
+  }
 });

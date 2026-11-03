@@ -297,6 +297,60 @@ export async function runWindowsNativeFsGuardSelfVerification(binaryPath, timeou
   return Object.freeze({ aclSafe: true, executableType: true, reparsePoint: false });
 }
 
+function nativeApiDiagnostic(stderr) {
+  if (stderr.length === 0) return "[]";
+  if (Buffer.byteLength(stderr) > 4_096 || !stderr.endsWith("\n")) return "unavailable";
+  const lines = stderr.slice(0, -1).split("\n");
+  if (lines.length > 8) return "unavailable";
+  const reports = [];
+  for (const line of lines) {
+    const match = /^onepix-native-api ReOpenFile win32=Some\(([0-9]{1,10})\) access=0x([0-9a-f]{8}) share=0x([0-9a-f]{8})\r?$/u.exec(line);
+    if (match === null || Number(match[1]) > 0xffff_ffff) return "unavailable";
+    reports.push({
+      api: "ReOpenFile", win32: Number(match[1]),
+      access: Number.parseInt(match[2], 16), share: Number.parseInt(match[3], 16),
+    });
+  }
+  return JSON.stringify(reports);
+}
+
+function protocolSelfTestDiagnostic(result) {
+  const lines = result.stdout.length === 0 ? [] : result.stdout.trimEnd().split("\n");
+  const codes = new Set([
+    "TARGET_EXISTS", "CAPACITY_FULL", "SLOT_OCCUPIED", "IDENTITY_CHANGED",
+    "UNSUPPORTED_FILESYSTEM", "LEASE_BUSY", "INVALID_REQUEST", "PROTOCOL", "IO",
+    "FAILED", "RETAINED", "ABORTED", "TIMEOUT", "PARENT_CLOSED",
+  ]);
+  const frames = lines.slice(0, 8).map((line) => {
+    try {
+      const value = parseWithoutDuplicateKeys(line, false);
+      if (value === null || typeof value !== "object" || Array.isArray(value) ||
+          !Number.isSafeInteger(value.frame_sequence) || value.frame_sequence < 0) {
+        return { type: "unrecognized" };
+      }
+      let keys = ["type", "frame_sequence"];
+      if (value.type === "ready" && value.protocol_version === "2.0") keys.push("protocol_version");
+      else if (value.type === "lease-acquired" && typeof value.root_identity === "string" &&
+          value.root_identity.length > 0) keys.push("root_identity");
+      else if (["failed", "retained"].includes(value.type) && codes.has(value.code)) keys.push("code");
+      else if (!["released", "lease-alive"].includes(value.type)) return { type: "unrecognized" };
+      if (Object.keys(value).sort().join("\n") !== keys.sort().join("\n")) {
+        return { type: "unrecognized" };
+      }
+      return {
+        type: value.type, frame_sequence: value.frame_sequence,
+        ...(["failed", "retained"].includes(value.type) ? { code: value.code } : {}),
+      };
+    } catch {
+      return { type: "unrecognized" };
+    }
+  });
+  const summary = { frameCount: lines.length, frames, truncated: lines.length > 8 };
+  return `code=${result.code ?? "none"} signal=${result.signal ?? "none"} ` +
+    `stdout_bytes=${Buffer.byteLength(result.stdout)} stderr_bytes=${Buffer.byteLength(result.stderr)} ` +
+    `frame_summary=${JSON.stringify(summary)} native_api=${nativeApiDiagnostic(result.stderr)}`;
+}
+
 export async function runNativeFsGuardProtocolSelfTest(input) {
   if (!isAbsolute(input.temporaryRoot)) fail("protocol self-test temporary root is invalid");
   await mkdir(input.temporaryRoot, { recursive: true, mode: 0o700 });
@@ -325,14 +379,14 @@ export async function runNativeFsGuardProtocolSelfTest(input) {
       timeoutMs: protocolTimeoutMs,
     });
     if (result.code !== 0 || result.signal !== null || result.stderr.length !== 0) {
-      fail("protocol self-test process failed");
+      fail(`protocol self-test process failed: ${protocolSelfTestDiagnostic(result)}`);
     }
     const lines = result.stdout.trimEnd().split("\n");
     let outputFrames;
     try {
       outputFrames = lines.map((line) => parseWithoutDuplicateKeys(line, false));
     } catch {
-      fail("protocol self-test output is malformed");
+      fail(`protocol self-test output is malformed: ${protocolSelfTestDiagnostic(result)}`);
     }
     if (JSON.stringify(outputFrames) !== JSON.stringify([
       { type: "ready", frame_sequence: 0, protocol_version: "2.0" },
@@ -340,7 +394,7 @@ export async function runNativeFsGuardProtocolSelfTest(input) {
       { type: "released", frame_sequence: 2 },
     ]) || typeof outputFrames[1]?.root_identity !== "string" ||
       outputFrames[1].root_identity.length === 0) {
-      fail("protocol self-test output is invalid");
+      fail(`protocol self-test output is invalid: ${protocolSelfTestDiagnostic(result)}`);
     }
   } finally {
     await rm(root, { force: true, recursive: true });
