@@ -386,3 +386,12 @@ function jsonResponse(status: number, value: unknown): ProviderHttpResponse {
     status,
   };
 }
+
+it("decodes real Token Plan mirrored ASR metadata without losing or trusting conflicting text",async()=>{
+ const {adapter,media}=adapterFor(),sentence={sentence_id:1,begin_time:1240,end_time:3520,text:"你好，我们一起去散步吧。",channel_id:0,speaker_id:null,sentence_end:true,words:[{begin_time:1240,end_time:1680,text:"你好",punctuation:"，",fixed:true,speaker_id:null}]};
+ const body={sentence,text:sentence.text,request_id:"live-asr-request",output:{sentence,text:sentence.text,request_id:"live-asr-request"},usage:{duration:4}};
+ media.response=jsonResponse(200,body);
+ await expect(adapter.transcribe(transcriptionRequest(),new AbortController().signal)).resolves.toMatchObject({transcript:sentence.text});
+ media.response=jsonResponse(200,{...body,text:"conflicting mirror"});
+ await expect(adapter.transcribe(transcriptionRequest(),new AbortController().signal)).rejects.toMatchObject({failure:{code:"OUTPUT_INVALID"}});
+});

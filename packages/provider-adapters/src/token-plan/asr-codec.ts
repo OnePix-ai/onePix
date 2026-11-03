@@ -19,6 +19,7 @@ const wordSchema = z.object({
   end_time: z.number().int().safe().nonnegative(),
   fixed: z.boolean(),
   punctuation: z.string().max(32),
+  speaker_id:z.union([z.string().max(128),z.number().int().safe().nonnegative(),z.null()]).optional(),
   text: z.string().max(4_096),
 }).strict().superRefine((word, context) => {
   if (word.end_time < word.begin_time) {
@@ -30,38 +31,21 @@ const wordSchema = z.object({
   }
 });
 
-export const tokenPlanAsrResponseSchema = z.object({
-  output: z.object({
-    sentence: z.object({
-      begin_time: z.number().int().safe().nonnegative(),
-      channel_id: z.number().int().safe().nonnegative(),
-      end_time: z.number().int().safe().nonnegative(),
-      sentence_end: z.literal(true),
-      sentence_id: z.number().int().safe().positive(),
-      text: z.string().min(1).max(100_000),
-      words: z.array(wordSchema).max(100_000),
-    }).strict(),
-    text: z.string().min(1).max(100_000),
-  }).strict(),
-  request_id: z.string().min(1).max(256),
-  usage: z.object({
-    duration: z.number().int().safe().nonnegative(),
-  }).strict(),
-}).strict().superRefine((value, context) => {
-  if (value.output.sentence.text !== value.output.text) {
-    context.addIssue({
-      code: z.ZodIssueCode.custom,
-      message: "ASR transcript fields must agree",
-      path: ["output", "text"],
-    });
-  }
-  if (value.output.sentence.end_time < value.output.sentence.begin_time) {
-    context.addIssue({
-      code: z.ZodIssueCode.custom,
-      message: "ASR sentence time range is invalid",
-      path: ["output", "sentence", "end_time"],
-    });
-  }
+const sentenceSchema=z.object({
+ begin_time:z.number().int().safe().nonnegative(),channel_id:z.number().int().safe().nonnegative(),end_time:z.number().int().safe().nonnegative(),
+ sentence_end:z.literal(true),sentence_id:z.number().int().safe().positive(),text:z.string().min(1).max(100_000),words:z.array(wordSchema).max(100_000),
+ // Speaker metadata is retained for response integrity only, never target authority.
+ speaker_id:z.union([z.string().max(128),z.number().int().safe().nonnegative(),z.null()]).optional(),
+}).strict().refine(value=>value.end_time>=value.begin_time,"ASR sentence time range is invalid");
+export const tokenPlanAsrResponseSchema=z.object({
+ output:z.object({sentence:sentenceSchema,text:z.string().min(1).max(100_000),request_id:z.string().min(1).max(256).optional()}).strict(),
+ request_id:z.string().min(1).max(256),usage:z.object({duration:z.number().int().safe().nonnegative()}).strict(),
+ // Current Token Plan may mirror its output envelope at the top level.
+ sentence:sentenceSchema.optional(),text:z.string().min(1).max(100_000).optional(),
+}).strict().superRefine((value,context)=>{
+ if(value.output.sentence.text!==value.output.text||value.text!==undefined&&value.text!==value.output.text||value.sentence!==undefined&&JSON.stringify(value.sentence)!==JSON.stringify(value.output.sentence)||value.output.request_id!==undefined&&value.output.request_id!==value.request_id){
+  context.addIssue({code:"custom",message:"ASR mirrored transcript fields must agree",path:["output","text"]});
+ }
 });
 
 export function buildTokenPlanAsrRequest(
