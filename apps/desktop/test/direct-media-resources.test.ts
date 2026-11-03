@@ -1207,3 +1207,18 @@ it.each(["image","audio"] as const)("accepts an exact owned %s artifact referenc
  const result=await resolver.resolve({task_id:taskId,resource:ref,expected_kind:kind},new AbortController().signal);
  expect(result.size).toBe(bytes.length);expect(result.content_type).toBe(value.mediaType);
 });
+
+it.each(["string","symbol","accessor"])("rejects an unknown %s own key before reading an untagged reference",async kind=>{
+ const bytes=Uint8Array.of(1,2,3),ref={...resource(bytes)},resolve=vi.fn(async()=>resolution(bytes));
+ if(kind==="string")Object.assign(ref,{rogue:1});
+ if(kind==="symbol")Object.defineProperty(ref,Symbol("rogue"),{value:1,enumerable:true});
+ if(kind==="accessor")Object.defineProperty(ref,"rogue",{get(){throw Error("must not read");},enumerable:true});
+ await expect(resolverFor(resolve).resolver.resolve({task_id:taskId,resource:ref,expected_kind:"image"},new AbortController().signal)).rejects.toThrow();expect(resolve).not.toHaveBeenCalled();
+});
+it("rejects conflicting requested and returned artifact kinds before granting bytes",async()=>{
+ const bytes=Uint8Array.of(1,2,3),ref=resource(bytes,{id:"art_01j00000000000000000000000",kind:"image"});
+ const wrong=resolverFor(async()=>resolution(bytes,{reference:{...ref,kind:"audio"}}));
+ await expect(wrong.resolver.resolve({task_id:taskId,resource:ref,expected_kind:"image"},new AbortController().signal)).rejects.toThrow();
+ const resolve=vi.fn(async()=>resolution(bytes,{reference:ref,mediaType:"audio/mpeg"}));
+ await expect(resolverFor(resolve).resolver.resolve({task_id:taskId,resource:ref,expected_kind:"audio"},new AbortController().signal)).rejects.toThrow();expect(resolve).not.toHaveBeenCalled();
+});

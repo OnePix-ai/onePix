@@ -644,6 +644,7 @@ function snapshotOptions(
 function snapshotRequest(value: unknown): DirectMediaResourceResolutionRequest {
   const record = snapshotExactDataRecord(value, ["expected_kind", "resource", "task_id"]);
   const resource = generationResourceRefSchema.parse(snapshotReference(record.resource));
+  if("kind" in resource&&resource.kind!==record.expected_kind)throw new TypeError("Artifact kind differs from expected media");
   return directMediaResourceResolutionRequestSchema.parse(Object.freeze({
     expected_kind: record.expected_kind,
     resource: Object.freeze(resource),
@@ -679,6 +680,8 @@ function verifyResolution(
     returnedReference.digest !== expectedReference.digest ||
     returnedReference.schema_version !== expectedReference.schema_version ||
     returnedReference.task_id !== request.task_id ||
+    ("kind" in returnedReference ? returnedReference.kind : undefined) !== ("kind" in expectedReference ? expectedReference.kind : undefined) ||
+    ("kind" in returnedReference && returnedReference.kind !== request.expected_kind) ||
     !isOwnedUint8Array(record.bytes) ||
     !Number.isSafeInteger(record.size) ||
     (record.size as number) <= 0 ||
@@ -721,7 +724,8 @@ function snapshotExactDataRecord(
   const keys = Reflect.ownKeys(descriptors);
   if (
     keys.length < expectedKeys.length - optionalKeys.length ||
-    keys.length > expectedKeys.length
+    keys.length > expectedKeys.length ||
+    keys.some(key=>typeof key!=="string"||!expectedKeys.includes(key))
   ) throw new TypeError("Unexpected properties");
   const result: Record<string, unknown> = {};
   for (const key of expectedKeys) {

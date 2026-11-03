@@ -1,5 +1,5 @@
 import { z } from "zod";
-import {tokenPlanSpeechVoiceIds} from "../token-plan/speech-voices.js";
+import {retainedTokenPlanSpeechVoiceIds} from "../token-plan/speech-voices.js";
 
 import {
   voiceCatalogSchema,
@@ -150,7 +150,7 @@ export function initialCatalog(
         descriptor(profile, model, voiceId, displayName, locales)
       )
     : binding.provider_id === "aliyun-token-plan"
-    ? tokenPlanSpeechVoiceIds(model.model_id).map(voiceId=>descriptor(
+    ? retainedTokenPlanSpeechVoiceIds(model).map(voiceId=>descriptor(
         profile,
         model,
         voiceId,

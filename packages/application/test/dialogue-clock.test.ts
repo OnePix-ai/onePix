@@ -49,3 +49,11 @@ it("rejects noncanonical audio instead of silently rescaling its authoritative s
  const input=clockInput();input.dialogue[0]!.measurement.sample_rate=24000;
  expect(()=>deriveDialogueClock(input)).toThrow("dialogue_clock_canonical_audio_required");
 });
+
+it.each([1,7,61])("uses discrete exclusive sample boundaries at fractional fps after frame %i",start=>{
+ const input=clockInput();input.output.fps={numerator:30000,denominator:1001};input.lead_frames=0;input.tail_frames=0;
+ const begin=Math.ceil(start*48000*1001/30000),end=Math.ceil((start+5)*48000*1001/30000);
+ input.dialogue=[binding("A",end-begin)];input.shots=[{shot_id:"S1",duration_frames:start,duration_policy:"explicit",utterance_ids:[]},{shot_id:"S2",duration_policy:"auto",utterance_ids:["line_A"]}];
+ const clock=deriveDialogueClock(input);
+ expect(clock.shots[1]!.duration_frames).toBe(5);expect(clock.placements[0]).toMatchObject({start_frame:start,duration_frames:5,start_sample:begin,duration_samples:end-begin});
+});

@@ -5,7 +5,7 @@ import {tmpdir} from "node:os";
 import {join,resolve} from "node:path";
 import {FfmpegRuntimeResolver,type VerifiedFfmpegRuntime} from "../src/node/index.js";
 import {DialogueDrivingAudioProcessor,encodeDialogueWav,inspectDialogueWav} from "../src/node/dialogue-driving-audio.js";
-import {binding,taskId,fps} from "../../application/test/dialogue-fixture.js";
+import {binding,character,taskId,fps} from "../../application/test/dialogue-fixture.js";
 let root:string,runtime:VerifiedFfmpegRuntime;
 const signal=new AbortController().signal,sha=(bytes:Uint8Array)=>createHash("sha256").update(bytes).digest("hex"),correlation_id=`correlation_${"a".repeat(26)}`;
 beforeAll(async()=>{root=await realpath(await mkdtemp(join(tmpdir(),"onepix-dialogue-")));runtime=await new FfmpegRuntimeResolver().resolve({isPackaged:false,repositoryRoot:resolve(".")});});
@@ -36,12 +36,12 @@ it("rejects non-audio containers before decoding provider or adopted bytes",asyn
 });
 
 it("builds one role's full performance with exact A/B/A silence and no sample changes",async()=>{
- const processor=new DialogueDrivingAudioProcessor({resolveRuntime:async()=>runtime,utilityRoot:root});
+ const {productionValueDigest}=await import("@onepix/application"),actor=character("A"),actorDigest=await productionValueDigest(actor),processor=new DialogueDrivingAudioProcessor({resolveRuntime:async()=>runtime,utilityRoot:root});
  const cues=[{id:"A1",offset:1601,value:900},{id:"A2",offset:6403,value:1200}].map(row=>{
-  const bytes=encodeDialogueWav(new Int16Array(1601).fill(row.value),48000),audio=binding(row.id,1601);audio.canonical_audio.digest=sha(bytes);
+  const bytes=encodeDialogueWav(new Int16Array(1601).fill(row.value),48000),audio=binding(row.id,1601);audio.canonical_audio.digest=sha(bytes);audio.character_binding_digest=actorDigest;audio.voice=actor.voice!;
   return{binding:audio,bytes,offset_samples:row.offset};
  });
- const result=await processor.preparePerformance({schema_version:2,shot_id:"S2",role_id:"A",duration_frames:10,start_frame:61,fps:{numerator:30000,denominator:1001},cues,correlation_id},signal);
+ const result=await processor.preparePerformance({schema_version:2,shot_id:"S2",character:actor,duration_frames:10,start_frame:61,fps:{numerator:30000,denominator:1001},cues,correlation_id},signal);
  const decoded=inspectDialogueWav(result.bytes);
  expect(decoded.samples).toBe(Math.ceil(71*48000*1001/30000)-Math.ceil(61*48000*1001/30000));
  expect(decoded.pcm.slice(1601,3202).every(v=>v===900)).toBe(true);expect(decoded.pcm.slice(6403,8004).every(v=>v===1200)).toBe(true);
@@ -50,6 +50,14 @@ it("builds one role's full performance with exact A/B/A silence and no sample ch
 });
 it("refuses overlapping performance cues, duplicate speech and samples outside the shot",async()=>{
  const processor=new DialogueDrivingAudioProcessor({resolveRuntime:async()=>runtime,utilityRoot:root}),bytes=encodeDialogueWav(new Int16Array(1601),48000),audio=binding("A",1601);audio.canonical_audio.digest=sha(bytes);
- const cue={binding:audio,bytes,offset_samples:0},request={schema_version:2,shot_id:"S2",role_id:"A",duration_frames:3,start_frame:0,fps,cues:[cue],correlation_id};
+ const {productionValueDigest}=await import("@onepix/application"),actor=character("A");audio.character_binding_digest=await productionValueDigest(actor);
+ const cue={binding:audio,bytes,offset_samples:0},request={schema_version:2,shot_id:"S2",character:actor,duration_frames:3,start_frame:0,fps,cues:[cue],correlation_id};
  for(const cues of [[cue,{...cue,offset_samples:2000}],[cue,{...cue,binding:{...audio,utterance_id:"line_B"},offset_samples:1}],[{...cue,offset_samples:4800}]])await expect(processor.preparePerformance({...request,cues},signal)).rejects.toThrow();
+});
+
+it("binds every performance cue to the same authenticated character and task",async()=>{
+ const {character}=await import("../../application/test/dialogue-fixture.js"),{productionValueDigest}=await import("@onepix/application"),actor=character("A"),bytes=encodeDialogueWav(new Int16Array(1601),48000),audio=binding("A",1601);audio.canonical_audio.digest=sha(bytes);audio.character_binding_digest=await productionValueDigest(actor);
+ const processor=new DialogueDrivingAudioProcessor({resolveRuntime:async()=>runtime,utilityRoot:root}),request={schema_version:2,shot_id:"S2",character:actor,duration_frames:3,start_frame:0,fps,cues:[{binding:audio,bytes,offset_samples:0}],correlation_id};
+ const result=await processor.preparePerformance(request,signal);expect(result.receipt).toMatchObject({role_id:"A",instance_id:"person_A",character_binding_digest:audio.character_binding_digest,task_id:taskId});
+ for(const bad of [{...audio,character_binding_digest:"f".repeat(64)},{...audio,voice:{...audio.voice,voice_id:"B"}},{...audio,generation_receipt:{...audio.generation_receipt,task_id:`task_${"b".repeat(26)}`}}])await expect(processor.preparePerformance({...request,cues:[{binding:bad,bytes,offset_samples:0}]},signal)).rejects.toThrow();
 });

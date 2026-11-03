@@ -160,3 +160,10 @@ it("rejects exact sample timing that disagrees with its visible frame coverage o
   Object.assign(clip,{sample_timing:timing});expect(()=>media.planComposition(raw)).toThrow();
  }
 });
+
+it("accepts exact canonical audio ending at a rounded fractional frame boundary",()=>{
+ const raw=wholeNarrationInput(),track=raw.document.audio_tracks[0]!,clip=track.clips[0]!;raw.document.brief.output.fps={numerator:30000,denominator:1001};track.role="dialogue";delete clip.narration_binding;
+ Object.assign(clip,{start_frame:1,duration_frames:5,dialogue_binding:{schema_version:1,utterance_id:"A",role_id:"A",binding_digest:"b".repeat(64)},sample_timing:{sample_rate:48000,start_sample:1602,duration_samples:8008,source_in_sample:0}});
+ const source=raw.sources.at(-1)!;if(source.evidence.kind!=="audio")throw Error("Expected audio");source.evidence.audio.samples=8008;
+ expect(media.planComposition(raw).audio[0]).toMatchObject({start_sample:1602,duration_samples:8008});
+});

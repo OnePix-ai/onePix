@@ -1,7 +1,7 @@
 import {createHash} from "node:crypto";
 import {z} from "zod";
 import {taskIdSchema,sha256Schema,framesToSamplesCeil} from "@onepix/domain";
-import {performanceDrivingAudioInputSchema,performanceDrivingAudioReceiptSchema,dialogueDrivingAudioInputSchema,dialogueDrivingAudioReceiptSchema,type DialogueDrivingAudioPort} from "@onepix/application";
+import {canonicalCreationValue,productionValueDigest,performanceDrivingAudioInputSchema,performanceDrivingAudioReceiptSchema,dialogueDrivingAudioInputSchema,dialogueDrivingAudioReceiptSchema,type DialogueDrivingAudioPort} from "@onepix/application";
 import {TaskMediaWorkspace} from "./workspace.js";
 import {MediaProcessSupervisor} from "./process-supervisor.js";
 import {boundedCompositionBytes} from "./composition-inspection.js";
@@ -34,6 +34,9 @@ export class DialogueDrivingAudioProcessor implements DialogueDrivingAudioPort {
   const input=performanceDrivingAudioInputSchema.parse(raw);signal.throwIfAborted();
   const tasks=new Set(input.cues.map(cue=>cue.binding.canonical_audio.task_id));
   if(tasks.size!==1)throw Error("dialogue_audio_scope");
+  const characterDigest=await productionValueDigest(input.character),voice=input.character.voice;
+  if(!voice||input.cues.some(cue=>cue.binding.character_binding_digest!==characterDigest||canonicalCreationValue(cue.binding.voice)!==canonicalCreationValue(voice)||cue.binding.generation_receipt.task_id!==cue.binding.canonical_audio.task_id||cue.binding.voice.reference_audio&&cue.binding.voice.reference_audio.task_id!==cue.binding.canonical_audio.task_id))throw Error("dialogue_audio_character_binding");
+  const taskId=input.cues[0]!.binding.canonical_audio.task_id;
   const total=framesToSamplesCeil(input.start_frame+input.duration_frames,48000,input.fps)-framesToSamplesCeil(input.start_frame,48000,input.fps);
   if(total>maxSamples)throw Error("dialogue_audio_duration");
   const pcm=new Int16Array(total),used=new Set<string>();let end=0;
@@ -47,7 +50,7 @@ export class DialogueDrivingAudioProcessor implements DialogueDrivingAudioPort {
    return{utterance_id:binding.utterance_id,source_digest:binding.canonical_audio.digest,offset_samples:cue.offset_samples,speech_samples:measured.samples};
   });
   const bytes=encodeDialogueWav(pcm,48000);signal.throwIfAborted();
-  return{bytes,receipt:performanceDrivingAudioReceiptSchema.parse({schema_version:2,algorithm:"dialogue-performance-audio-2",shot_id:input.shot_id,role_id:input.role_id,output_digest:sha(bytes),sample_rate:48000,channels:1,output_samples:total,start_frame:input.start_frame,duration_frames:input.duration_frames,fps:input.fps,cues,rounding:"global-rational-frame-boundary"})};
+  return{bytes,receipt:performanceDrivingAudioReceiptSchema.parse({schema_version:2,algorithm:"dialogue-performance-audio-2",shot_id:input.shot_id,role_id:input.character.role_id,instance_id:input.character.instance_id,character_binding_digest:characterDigest,task_id:taskId,output_digest:sha(bytes),sample_rate:48000,channels:1,output_samples:total,start_frame:input.start_frame,duration_frames:input.duration_frames,fps:input.fps,cues,rounding:"global-rational-frame-boundary"})};
  }
  async prepare(raw:unknown,signal:AbortSignal){
   const input=dialogueDrivingAudioInputSchema.parse(raw),bytes=own(input.bytes);signal.throwIfAborted();if(sha(bytes)!==input.binding.canonical_audio.digest)throw Error("dialogue_audio_digest");const measured=inspectDialogueWav(bytes),measurement=input.binding.measurement;if(measured.sample_rate!==48000||measurement.sample_rate!==48000||measurement.channels!==1||measurement.samples!==measured.samples)throw Error("dialogue_audio_measurement_mismatch");

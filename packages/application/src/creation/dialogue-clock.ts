@@ -1,5 +1,5 @@
 import {z} from "zod";
-import {dialogueAudioBindingSchema,outputSpecSchema,productionIdSchema,samplesToFramesCeil,framesToSamplesCeil} from "@onepix/domain";
+import {dialogueAudioBindingSchema,outputSpecSchema,productionIdSchema,framesToSamplesCeil} from "@onepix/domain";
 const frame=z.number().int().safe().nonnegative().max(3600);
 export const dialogueClockInputSchema=z.object({schema_version:z.literal(1),output:outputSpecSchema,lead_frames:frame,tail_frames:frame,shots:z.array(z.object({shot_id:productionIdSchema,duration_frames:frame.optional(),duration_policy:z.enum(["auto","explicit","locked"]),utterance_ids:z.array(productionIdSchema).max(64)}).strict()).min(1).max(128),dialogue:z.array(dialogueAudioBindingSchema).max(1024)}).strict();
 export const dialogueClockSchema=z.object({schema_version:z.literal(2),policy_version:z.literal("dialogue-measured-clock-2"),output:outputSpecSchema,lead_frames:frame,tail_frames:frame,shots:z.array(z.object({shot_id:productionIdSchema,start_frame:frame,duration_frames:frame.min(1),utterance_ids:z.array(productionIdSchema).max(64),leading_samples:z.number().int().safe().nonnegative(),driving_samples:z.number().int().safe().nonnegative()}).strict()).min(1).max(128),placements:z.array(z.object({utterance_id:productionIdSchema,shot_id:productionIdSchema,canonical_audio:dialogueAudioBindingSchema.shape.canonical_audio,start_frame:frame,duration_frames:frame.min(1),source_in_frame:z.literal(0),offset_frames:frame,start_sample:z.number().int().safe().nonnegative(),duration_samples:z.number().int().safe().positive(),offset_samples:z.number().int().safe().nonnegative()}).strict()).max(1024)}).strict();
@@ -18,12 +18,12 @@ export function deriveDialogueClock(raw:unknown){
   let speechSamples=0;
   for(const id of shot.utterance_ids){
    const line=bindings.get(id);if(!line||used.has(id))throw Error("dialogue_clock_utterance_missing_or_duplicate");used.add(id);
-   const startSample=speechStartSample+speechSamples,durationSamples=line.measurement.samples,startFrame=sampleFrameFloor(startSample),endFrame=samplesToFramesCeil(startSample+durationSamples,48000,fps);
+   const startSample=speechStartSample+speechSamples,durationSamples=line.measurement.samples,startFrame=sampleFrameFloor(startSample),endFrame=sampleFrameFloor(startSample+durationSamples-1)+1;
    placements.push({utterance_id:id,shot_id:shot.shot_id,canonical_audio:line.canonical_audio,start_frame:startFrame,duration_frames:endFrame-startFrame,source_in_frame:0,offset_frames:startFrame-start,start_sample:startSample,duration_samples:durationSamples,offset_samples:startSample-shotStartSample});
    speechSamples+=durationSamples;if(!Number.isSafeInteger(speechSamples))throw Error("dialogue_clock_capacity");
   }
-  const speechFrames=speechSamples?samplesToFramesCeil(speechSamples,48000,fps):0;
-  const minimum=shot.utterance_ids.length?input.lead_frames+speechFrames+input.tail_frames:1;
+  const speechEndFrame=speechSamples?sampleFrameFloor(speechStartSample+speechSamples-1)+1:start;
+  const minimum=shot.utterance_ids.length?speechEndFrame-start+input.tail_frames:1;
   if(shot.duration_policy!=="auto"&&(shot.duration_frames===undefined||shot.duration_frames<minimum))throw Error("dialogue_clock_duration_conflict");
   const duration=Math.max(minimum,shot.duration_frames??0);if(duration>3600)throw Error("dialogue_clock_capacity");
   const result={shot_id:shot.shot_id,start_frame:start,duration_frames:duration,utterance_ids:shot.utterance_ids,leading_samples:shot.utterance_ids.length?framesToSamplesCeil(start+input.lead_frames,48000,fps)-framesToSamplesCeil(start,48000,fps):0,driving_samples:shot.utterance_ids.length?framesToSamplesCeil(start+duration,48000,fps)-framesToSamplesCeil(start,48000,fps):0};start+=duration;return result;

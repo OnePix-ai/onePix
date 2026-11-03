@@ -272,7 +272,7 @@ const resources: DirectMediaResourceResolver = {
   async resolve({ expected_kind, resource, task_id }) {
     if (resource.task_id !== task_id) throw new Error("wrong owner");
     const video = expected_kind === "video";
-    const bytes = video ? Uint8Array.of(2) : Uint8Array.of(1);
+    const bytes = video ? Uint8Array.of(2) : expected_kind === "audio" ? pcmReference(96000) : Uint8Array.of(1);
     const contentType = video ? "video/mp4" : expected_kind === "audio" ? "audio/wav" : "image/png";
     const filename = video ? "reference.mp4" : expected_kind === "audio" ? "voice.wav" : "reference.png";
     return {
@@ -307,6 +307,7 @@ function adapterFor(
   selected: ModelDescriptor,
   http: Http,
   persisted?: DirectMediaTaskRecovery,
+  resourceResolver:DirectMediaResourceResolver=resources,
 ) {
   const selectedProfile = profile(selected);
   const selectedBinding = binding(selected);
@@ -344,7 +345,7 @@ function adapterFor(
         observe_failure: observeFailure,
         poll_interval_ms: 1,
         ...(persisted === undefined ? {} : { recovery: persisted }),
-        resources,
+        resources:resourceResolver,
         sleeper: { async sleep(delayMs: number) { clock.nowMs += delayMs; } },
         snapshot: snapshot(selectedProfile),
         store,
@@ -362,7 +363,7 @@ describe("Token Plan Video adapter", () => {
   it("sends Wan3 reference audio as its own typed media input rather than a timbre field", async () => {
     const selected=model("wan3.0-video"),http=new Http(accepted(),succeeded()),f=adapterFor(selected,http);
     await f.adapter.generate(request(selected,{inputs:[resource("reference_image"),resource("reference_audio")],parameters:{duration:12,audio:true}}),new AbortController().signal);
-    expect(http.requests[0]!.json).toMatchObject({model:"wan3.0-video",input:{media:[{type:"reference_image",url:"data:image/png;base64,AQ=="},{type:"reference_audio",url:"data:audio/wav;base64,AQ=="}]},parameters:{duration:12,audio:true,resolution:"1080P",ratio:"16:9"}});
+    expect(http.requests[0]!.json).toMatchObject({model:"wan3.0-video",input:{media:[{type:"reference_image",url:"data:image/png;base64,AQ=="},{type:"reference_audio",url:expect.stringMatching(/^data:audio\/wav;base64,/)}]},parameters:{duration:12,audio:true,resolution:"1080P",ratio:"16:9"}});
     expect(JSON.stringify(http.requests[0]!.json)).not.toContain("reference_voice");
     expect(f.materialize).toHaveBeenCalledOnce();
   });
@@ -846,4 +847,33 @@ it("rejects text-video ratio parameters for source-aspect first-frame generation
   await expect(f.adapter.generate(request(selected, { inputs: [resource("first_frame")], parameters: { ratio: "1:1" } }), new AbortController().signal))
     .rejects.toMatchObject({ failure: { code: "CONFIG_INVALID" } });
   expect(http.requests).toHaveLength(0);
+});
+
+function referenceAudioResolver(samples:number,contentType="audio/wav"):DirectMediaResourceResolver{
+ return {async resolve({expected_kind}){
+  const bytes=contentType==="audio/wav"?pcmReference(samples):Uint8Array.of(73,68,51,4);
+  return {content_type:contentType,filename:"voice.wav",size:bytes.length,grant:mediaBoundary.grantIssuer.issue({byte_length:bytes.length,content_type:contentType,filename:"voice.wav",kind:expected_kind,async *open(){yield bytes;}})};
+ }};
+}
+function pcmReference(samples:number){
+ const bytes=new Uint8Array(44+samples*2),view=new DataView(bytes.buffer),tag=(at:number,value:string)=>bytes.set(new TextEncoder().encode(value),at);
+ tag(0,"RIFF");view.setUint32(4,bytes.length-8,true);tag(8,"WAVE");tag(12,"fmt ");view.setUint32(16,16,true);view.setUint16(20,1,true);view.setUint16(22,1,true);view.setUint32(24,48000,true);view.setUint32(28,96000,true);view.setUint16(32,2,true);view.setUint16(34,16,true);tag(36,"data");view.setUint32(40,samples*2,true);return bytes;
+}
+it("does not advertise or submit uncharacterized Wan3 reference-video uploads",async()=>{
+ const selected=model("wan3.0-video"),http=new Http(accepted(),succeeded()),f=adapterFor(selected,http);
+ expect(tokenPlanVideoParameterValidator(selected).input_roles).not.toContain("reference_video");
+ await expect(f.adapter.generate(request(selected,{inputs:[resource("reference_video")],parameters:{duration:30}}),new AbortController().signal)).rejects.toThrow();expect(http.requests).toHaveLength(0);
+});
+it("rejects more than fifteen measured seconds of Wan3 reference audio before submit",async()=>{
+ const selected=model("wan3.0-video"),http=new Http(accepted(),succeeded()),f=adapterFor(selected,http,undefined,referenceAudioResolver(8*48000)),a=resource("reference_audio"),b={...a,resource:{...a.resource,id:"res_01jv000000000000000000000b"}};
+ await expect(f.adapter.generate(request(selected,{inputs:[a,b]}),new AbortController().signal)).rejects.toThrow();expect(http.requests).toHaveLength(0);
+});
+it("refuses unmeasured Wan3 compressed reference audio before a paid submit",async()=>{
+ const selected=model("wan3.0-video"),http=new Http(accepted(),succeeded()),f=adapterFor(selected,http,undefined,referenceAudioResolver(48000,"audio/mpeg"));
+ await expect(f.adapter.generate(request(selected,{inputs:[resource("reference_audio")]}),new AbortController().signal)).rejects.toThrow();expect(http.requests).toHaveLength(0);
+});
+
+it("accepts exactly fifteen measured seconds of canonical Wan3 reference audio",async()=>{
+ const selected=model("wan3.0-video"),http=new Http(accepted(),succeeded()),f=adapterFor(selected,http,undefined,referenceAudioResolver(15*48000/2)),a=resource("reference_audio"),b={...a,resource:{...a.resource,id:"res_01jv000000000000000000000b"}};
+ await f.adapter.generate(request(selected,{inputs:[a,b]}),new AbortController().signal);expect(http.requests).toHaveLength(2);
 });

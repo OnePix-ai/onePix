@@ -337,3 +337,10 @@ describe("Token Plan TTS", () => {
     });
   });
 });
+
+it("does not widen an immutable historical Token Plan voice enum",async()=>{
+ const {retainedSpeechConfiguration}=await import("../src/tts/speech-configuration.js"),historical={...model,parameter_schema:{type:"object",properties:{voice:{type:"string",enum:["longanhuan_v3.6"]}},additionalProperties:false}},retained={...profile,models:profile.models.map(m=>m.model_id===model.model_id?historical:m)};
+ expect(retainedSpeechConfiguration(retained,historical,directTtsProtocolBindingForProfile(retained)).voice_ids).toEqual(["longanhuan_v3.6"]);
+ const {adapter,speechRequests}=fixture(retained,historical);
+ await expect(adapter.synthesize(request({voice:"longanlingxin"}),new AbortController().signal)).rejects.toThrow();expect(speechRequests).toHaveLength(0);
+});

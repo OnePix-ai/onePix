@@ -110,7 +110,7 @@ export function tokenPlanVideoParameterValidator(
       : []
     : modelValue.input_modalities;
   if (modelId === "wan3.0-video" && modalities.includes("audio")) {
-    return Object.freeze({protocol:"token-plan-video-wan3",input_roles:Object.freeze(["first_frame","last_frame","reference_image","reference_video","reference_audio"] as const),parameters:wan3VideoParameters});
+    return Object.freeze({protocol:"token-plan-video-wan3",input_roles:Object.freeze(["first_frame","last_frame","reference_image","reference_audio"] as const),parameters:wan3VideoParameters});
   }
   const inputRoles = modalities.includes("video")
     ? [

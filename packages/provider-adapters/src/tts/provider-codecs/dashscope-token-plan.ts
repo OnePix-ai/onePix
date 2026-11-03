@@ -4,7 +4,7 @@ import type {
   StrictJsonRecord,
 } from "@onepix/model-ports";
 import { z } from "zod";
-import {tokenPlanSpeechVoiceIds} from "../../token-plan/speech-voices.js";
+import {retainedTokenPlanSpeechVoiceIds} from "../../token-plan/speech-voices.js";
 
 const tokenPlanTtsAudioUrlSchema = z.string().min(1).max(65_536).transform((value, context) => {
   try {
@@ -46,7 +46,7 @@ export function buildDashScopeTokenPlanTtsPayload(
   if (
     !model.capabilities.includes("speech") ||
     request.format !== "mp3" ||
-    !tokenPlanSpeechVoiceIds(model.model_id).includes(request.voice) ||
+    !retainedTokenPlanSpeechVoiceIds(model).includes(request.voice) ||
     request.speed !== 1 ||
     request.reference_audio !== undefined
   ) {
