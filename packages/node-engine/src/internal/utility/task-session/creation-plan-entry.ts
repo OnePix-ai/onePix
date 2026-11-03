@@ -35,6 +35,7 @@ export class DesktopCreationPlanEntry {
   readonly #prepared = new Map<string, {
     input: CreationPlanInput;
     session: AgentSessionV1;
+    planning_origin: "standalone" | "task_bound";
     origin?: CreationPlanningAttemptV2;
   }>();
   constructor(dependencies: DesktopCreationPlanEntryDependencies) {
@@ -55,6 +56,7 @@ export class DesktopCreationPlanEntry {
         if (prepared.origin && !(await entry.planningOriginCurrent(prepared.origin))) throw Error("creation_plan_origin_stale");
         return {
           plan_revision: current.revision,
+          planning_origin: prepared.planning_origin,
           input: prepared.input,
           bundle
         };
@@ -209,6 +211,7 @@ export class DesktopCreationPlanEntry {
       this.#prepared.set(operation_id, {
         input,
         session,
+        planning_origin: bound ? "task_bound" : "standalone",
         ...(bound ? {
           origin: bound.attempt
         } : {})

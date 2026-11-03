@@ -8,6 +8,15 @@ const issue = (path: PropertyKey[], constraint: unknown = "not_a_host_constraint
 const object = (properties: Record<string, unknown>, additionalProperties: unknown = false) => ({ type: "object", properties, additionalProperties });
 
 describe("bounded schema-owned creation diagnostic paths", () => {
+  it("projects expected JSON types for missing required fields without reflecting issue prose or rejected types", () => {
+    const contract = z.object({ continuity: z.object({ voice_pins: z.array(z.string()) }).strict() }).strict();
+    const parsed = contract.safeParse({ continuity: {} });
+    if (parsed.success) throw Error("expected required array rejection");
+    expect(creationOutputDiagnosticIssues(portableJsonSchemaFromZod(contract), parsed.error.issues))
+      .toEqual([{ code: "invalid_type", path: ["continuity", "voice_pins"], expected_type: "array" }]);
+    expect(creationOutputDiagnosticIssues({}, [{ code: "invalid_type", path: [], message: "private_rejected_prose", expected: "private_rejected_type" } as unknown as z.ZodIssue]))
+      .toEqual([{ code: "invalid_type", path: [] }]);
+  });
   it("resolves actual nested decision constraints through reused schema definitions", () => {
     const document = creationFixture();
     document.artifacts[0]!.dependencies = [{ id: "private_missing_artifact", revision: 0 }];

@@ -1,20 +1,20 @@
-import { currentTaskComposition, requireVideoCreationDocument } from "@onepix/domain";
+import { assertCreationContinuityGraph, currentTaskComposition, requireVideoCreationDocument } from "@onepix/domain";
 import { createOnePixUserDataLayoutFromRoot, onePixPathFlavorForPlatform } from "../../../../packages/node-engine/src/internal/shared/onepix-user-data-layout.js";
 import { installCleanupNativeEvidence, runCleanupOwnerOperation } from "../../../../tests/support/configuration-cleanup-native-evidence.js";
 import { schemaPlanningSelectionFixture } from "../../../../tests/support/configuration-cleanup-planning-fixtures.js";
 import { taskSessionCreateAgentRequestSchema, taskSessionGenerateRequestSchema, type TaskSessionGenerateRequestV1 } from "@onepix/contracts";
-import { videoCreationDocumentSchema, artifactRefSchema, previewRefSchema, defaultTaskCreationDraft } from "@onepix/domain";
+import { videoCreationDocumentSchema, artifactRefSchema, pipelineRequestSchema, previewRefSchema, templateBundleRefSchema, defaultTaskCreationDraft } from "@onepix/domain";
 import { sourcePage } from "../../../../packages/agent-contracts/test/creation-source-fixture.js";
 import { creationFixture } from "../../../../packages/application/test/creation-fixture.js";
 import { creationAppliedResourceProof } from "@onepix/agent-contracts";
 import { AgentCommandRegistry, CreationRunner } from "@onepix/agent-execution";
-import { CreationOperationService } from "@onepix/application";
+import { createAssetBasedInput, createStandardInput, CreationOperationService } from "@onepix/application";
 import { catalogFixture } from "../../../../packages/agent-contracts/test/creation-catalog-fixture.js";
 import { createHash } from "node:crypto";
 import { mkdir, mkdtemp, readFile, realpath, writeFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { afterEach, expect, it as originalIt, vi } from "vitest";
-import { deleteAgentRecord } from "../../../../packages/persistence/src/agent-record-file.js";
+import { deleteAgentRecord, recordFileName } from "../../../../packages/persistence/src/agent-record-file.js";
 import { FileTaskSessionStore, FileCreationIntentStore, FsHistoryDeletion, FsTaskStore } from "@onepix/persistence";
 import { DesktopCreationEntry } from "../../src/utility/task-session/creation-entry.js";
 import * as adapter from "../../src/utility/task-session/creation-service.js";
@@ -265,26 +265,104 @@ async function desktopFixture() {
     service
   };
 }
+it.each(["script", "assets"] as const)("declares independent manual %s shots before initialization and direct admission are sealed", async kind => {
+ const f=await desktopFixture(),service=f.service(),entry=service.dependencies.entry;
+ const id=`task_session_${"i".repeat(26)}`,taskId=`task_manual_${kind}`,draft=defaultTaskCreationDraft(kind);
+ const request={schema_version:1 as const,task_session_id:id,idempotency_key:`task_session_operation_${"i".repeat(26)}`,display_title:"Independent manual scenes",output_policy:"global" as const,draft};
+ const created=await service.createManual(request),initial=(await entry.initializations.get(id))!;
+ const declaration={schema_version:1,requirements:[],visual_pins:[],voice_pins:[]};
+ expect(initial.document).toMatchObject({continuity:declaration});expect(created.creation_document).toEqual(initial.document);
+ const selection={provider_id:"fixture",profile_id:`provider_profile_${"0".repeat(26)}`,model_id:"fixture"};
+ const template=templateBundleRefSchema.parse({id:kind==="script"?"onepix.1080x1920.image-default":"onepix.1080x1920.asset-default",version:"1.0.0",digest:"a".repeat(64)});
+ const authoring={schema_version:1 as const,narration:false,visual_kind:"image" as const};
+ const input=kind==="script"?createStandardInput({schema_version:2,mode:"generate",text:"Five independent scenes",n_scenes:5,text_selection:selection,visual:selection,authoring},{defaultTemplate:template}):createAssetBasedInput({schema_version:2,intent:"Arrange these two original sources",analysis_selection:selection,text_selection:selection,authoring,assets:[{display_name:"portrait.png",kind:"image",resource:{schema_version:1,task_id:taskId,id:`res_${"a".repeat(26)}`,digest:"b".repeat(64)}},{display_name:"original.mp4",kind:"video",resource:{schema_version:1,task_id:taskId,id:`res_${"b".repeat(26)}`,digest:"c".repeat(64)}}]},{defaultTemplate:template});
+ const pipeline=pipelineRequestSchema.parse({schema_version:1,pipeline_id:kind==="script"?"standard":"asset-based",pipeline_version:"1.0.0",input});
+ await entry.start(taskId,pipeline,id);
+ const admission=(await entry.originalAdmission(taskId))!;
+ expect(admission.document).toMatchObject({continuity:declaration});expect(admission.request).toEqual(pipeline);
+ expect(()=>assertCreationContinuityGraph(admission.document,kind==="script"?["shot_0","shot_1","shot_2","shot_3","shot_4"]:["shot_0","shot_1"])).not.toThrow();
+ const before=await entry.sessions.get(id);await service.createManual(request);
+ expect(await entry.initializations.get(id)).toEqual(initial);expect(await entry.sessions.get(id)).toEqual(before);expect(f.starts).toEqual([taskId]);
+});
+it("declares independent manual batch scenes without starting a child or changing the draft",async()=>{
+ const f=await desktopFixture(),service=f.service(),id=`task_session_${"b".repeat(26)}`,draft=defaultTaskCreationDraft("batch");
+ await service.createManual({schema_version:1,task_session_id:id,idempotency_key:`task_session_operation_${"b".repeat(26)}`,display_title:"Independent batch",output_policy:"global",draft});
+ const initial=(await service.dependencies.entry.initializations.get(id))!;
+ expect(initial.document).toMatchObject({continuity:{schema_version:1,requirements:[],visual_pins:[],voice_pins:[]}});expect(initial.manual_draft).toEqual(draft);expect(f.starts).toEqual([]);
+});
+it.each(["avatar","motion","transfer"] as const)("does not infer independent shots for the manual %s workflow",async kind=>{
+ const f=await desktopFixture(),service=f.service(),id=`task_session_${"s".repeat(26)}`;
+ await service.createManual({schema_version:1,task_session_id:id,idempotency_key:`task_session_operation_${"s".repeat(26)}`,display_title:"Specialized source",output_policy:"global",draft:defaultTaskCreationDraft(kind)});
+ const initial=(await service.dependencies.entry.initializations.get(id))!;
+ expect(requireVideoCreationDocument(initial.document).continuity).toBeUndefined();expect(f.starts).toEqual([]);
+});
+it("keeps undeclared Agent multi-shot work fail-closed at the original graph guard",async()=>{
+ const f=await desktopFixture(),service=f.service(),id=`task_session_${"g".repeat(26)}`;
+ await service.createAgent({schema_version:1,task_session_id:id,idempotency_key:`task_session_operation_${"g".repeat(26)}`,display_title:"Agent must declare continuity",output_policy:"global"});
+ const initial=(await service.dependencies.entry.initializations.get(id))!;
+ expect(requireVideoCreationDocument(initial.document).continuity).toBeUndefined();expect(()=>assertCreationContinuityGraph(initial.document,["shot_0","shot_1"])).toThrow("creation_continuity_not_ready:declaration_required");expect(f.starts).toEqual([]);
+});
+it("preserves authored manual continuity and exact source pins on initialization replay",async()=>{
+ const f=await desktopFixture(),service=f.service(),entry=service.dependencies.entry,id=`task_session_${"p".repeat(26)}`;
+ const request={schema_version:1 as const,task_session_id:id,idempotency_key:`task_session_operation_${"p".repeat(26)}`,display_title:"Retained source constraints",output_policy:"global" as const,draft:defaultTaskCreationDraft("script")};
+ await service.createManual(request);const initial=(await entry.initializations.get(id))!,current=(await entry.sessions.get(id))!,source=creationFixture();
+ const document=videoCreationDocumentSchema.parse({...source,id:current.document.id,revision:current.document.revision+1,continuity:{schema_version:1,requirements:[{id:"original_character",kind:"character",shot_ids:["shot_1","shot_2"],invariants:"The exact original portrait",visual_inputs:[{pin_id:"original_portrait",role:"reference_image"}]}],visual_pins:[{id:"original_portrait",kind:"character",artifact:{id:"image_a",revision:0},locked:true}],voice_pins:[]}});
+ await entry.sessions.reviseDocument({task_session_id:id,operation_id:"retain_original_source_constraints",expected_revision:current.revision,document});
+ const retained=await entry.sessions.get(id);await service.createManual(request);
+ expect(await entry.sessions.get(id)).toEqual(retained);expect(await entry.initializations.get(id)).toEqual(initial);expect(f.starts).toEqual([]);
+});
+it("projects a detail page from one authenticated journal visit without replaying it for derived fields", async () => {
+ const f=await desktopFixture(),service=f.service(),entry=service.dependencies.entry,id=`task_session_${"j".repeat(26)}`;
+ await service.createAgent({schema_version:1,task_session_id:id,idempotency_key:`task_session_operation_${"j".repeat(26)}`,display_title:"Saved conversation",output_policy:"global"});
+ await entry.controller.send({task_session_id:id,event_id:"workspace-read:message",text:"Saved task message"});
+ const before=await entry.journal.readHead(id),visit=vi.spyOn(entry.journal,"visit"),head=vi.spyOn(entry.journal,"readHead");
+ const current=await service.get({schema_version:1,task_session_id:id,conversation_page_size:1});
+ expect(current.conversation.map(row=>row.payload)).toEqual([{type:"user.message",message:"Saved task message"}]);
+ expect(current.creation).toMatchObject({aggregate_revision:(await entry.sessions.get(id))!.revision,current_stage:"brief"});
+ // A snapshot without an unknown model request needs no separate recovery proof.
+ expect({visits:visit.mock.calls.length,heads:head.mock.calls.length}).toEqual({visits:1,heads:0});
+ expect(await entry.journal.readHead(id)).toEqual(before);
+ expect(f.starts).toEqual([]);
+});
+
+it("revalidates saved journal bytes on each detail read and rejects later corruption", async () => {
+ const f=await desktopFixture(),service=f.service(),entry=service.dependencies.entry,id=`task_session_${"k".repeat(26)}`;
+ await service.createAgent({schema_version:1,task_session_id:id,idempotency_key:`task_session_operation_${"k".repeat(26)}`,display_title:"Original journal",output_policy:"global"});
+ await entry.controller.send({task_session_id:id,event_id:"workspace-read:original",text:"Original saved message"});
+ expect((await service.get({schema_version:1,task_session_id:id})).conversation[0]?.payload).toEqual({type:"user.message",message:"Original saved message"});
+ const path=join(f.root,"creation-journals-v2",recordFileName(`${id}:event:0`));
+ const saved=JSON.parse(await readFile(path,"utf8"));
+ saved.record.payload.text="Altered without the original digest";
+ await writeFile(path,JSON.stringify(saved));
+ await expect(service.get({schema_version:1,task_session_id:id})).rejects.toThrow();
+ expect(f.starts).toEqual([]);
+});
+
 it("reads and paginates the creator conversation after internal application receipts", async () => {
   const f = await desktopFixture(), service = f.service(), entry = service.dependencies.entry;
   const id = `task_session_${"r".repeat(26)}`;
   await service.createAgent({schema_version:1,task_session_id:id,idempotency_key:`task_session_operation_${"r".repeat(26)}`,display_title:"Receipt projection",output_policy:"global"});
   const payloads = [
     {type:"user.message",text:"Create a short film"},
-    {type:"application.receipt",continuation_id:"run:1",action_event_id:"action:1",operation_id:"revise:1",receipt_revision:1},
-    {type:"assistant.response",continuation_id:"run:1",decision_event_id:"decision:1",text:"Brief ready for review",verified_previews:[]},
-    {type:"application.receipt",continuation_id:"run:1",action_event_id:"action:2",operation_id:"review:1",receipt_revision:2},
+    {type:"continuation.start",continuation_id:"run:1",model_call_limit:2,tool_call_limit:1},
+    {type:"model.request",continuation_id:"run:1",resource_catalog:catalogFixture(),applied_resources:[]},
+    {type:"model.decision",continuation_id:"run:1",request_event_id:"receipt-event:2",decision:{schema_version:2,type:"command",assistant_message:"Update the work",tool:{id:"test.tool",version:"1.0.0"},input:{}}},
+    {type:"action.intent",continuation_id:"run:1",decision_event_id:"receipt-event:3",operation_id:"revise:1"},
+    {type:"application.receipt",continuation_id:"run:1",action_event_id:"receipt-event:4",operation_id:"revise:1",receipt_revision:1},
+    {type:"action.observation",continuation_id:"run:1",action_event_id:"receipt-event:4",operation_id:"revise:1",status:"succeeded",output:null},
+    {type:"assistant.response",continuation_id:"run:1",decision_event_id:"receipt-event:3",text:"Brief ready for review",verified_previews:[]},
   ] as const;
   const {creationJournalEventSchema} = await import("@onepix/agent-contracts");
   const rows = payloads.map((payload,sequence)=>creationJournalEventSchema.parse({schema_version:2,task_session_id:id,event_id:`receipt-event:${sequence}`,sequence,timestamp:f.now,document_revision:0,stage:"brief",payload}));
-  vi.spyOn(entry.journal,"visit").mockImplementation(async (_id, visit) => { for(const row of rows) visit(row); });
+  for(const row of rows) await entry.journal.append(row,row.sequence === 0 ? null : row.sequence);
   const complete = await service.get({schema_version:1,task_session_id:id});
-  expect(complete.conversation.map(event=>event.payload.type)).toEqual(["user.message","assistant.reply"]);
+  expect(complete.conversation.map(event=>event.sequence)).toEqual([0,1,2,4,6,7]);
+  expect(complete.conversation.at(-1)?.payload).toMatchObject({type:"assistant.reply",message:"Brief ready for review"});
   const first = await service.get({schema_version:1,task_session_id:id,conversation_page_size:1});
   expect(first.conversation.map(event=>event.sequence)).toEqual([0]);
   expect(first.conversation_next_cursor).toBe(0);
-  const next = await service.get({schema_version:1,task_session_id:id,conversation_page_size:1,conversation_after_sequence:first.conversation_next_cursor});
-  expect(next.conversation.map(event=>event.sequence)).toEqual([2]);
+  const next = await service.get({schema_version:1,task_session_id:id,conversation_page_size:100,conversation_after_sequence:first.conversation_next_cursor});
+  expect(next.conversation.map(event=>event.sequence)).toEqual([1,2,4,6,7]);
   expect(next.conversation_next_cursor).toBeUndefined();
 });
 it.each(["direct", "interactive", "plan_review"] as const)("acknowledges durable creation messages at the workflow boundary (%s)", async mode => {
@@ -457,6 +535,26 @@ it.each(["interactive", "plan_review"] as const)("accepts durable new intent at 
     expect(accepted.conversation.some(event => event.payload.type === "user.message" && event.payload.message === "Refine this work")).toBe(true);
     expect(lifetimes).toHaveLength(1);
   } finally { finish.resolve(); await pending; await Promise.all(lifetimes); }
+});
+it("persists manual conversation ownership before accepting a still-pending new intent",async()=>{
+ const f=await desktopFixture(),service=f.service(),id=`task_session_${"m".repeat(26)}`;
+ await service.createManual({schema_version:1,task_session_id:id,idempotency_key:`task_session_operation_${"m".repeat(26)}`,display_title:"Manual continuation",output_policy:"global",draft:{...defaultTaskCreationDraft("script"),text:"Original source"}});
+ const before=(await f.entry.sessions.get(id))!,metadata=(await f.metadata.get(id))!,initial=await f.entry.initializations.get(id);
+ const lifetimes=retainFixtureOwnership(service),entered=Promise.withResolvers<void>(),finish=Promise.withResolvers<void>();
+ vi.spyOn(service.dependencies.entry.controller,"continue").mockImplementation(async()=>{entered.resolve();await finish.promise;return {status:"yielded",reason:"reply"};});
+ const request:import("@onepix/contracts").TaskSessionCreationNewIntentRequestV1={schema_version:1,task_session_id:id,operation_id:`task_session_operation_${"t".repeat(26)}`,expected_revision:before.revision,document_revision:before.document.revision,expected_metadata_revision:metadata.revision,message:"Read and edit the current original work",agent_composition:{schema_version:3,source_selections:{knowledge:[],skills:[]}},creation_authorization:{schema_version:1,execution_policy:{mode:"interactive"},capabilities:["creation.compose"],budget:{max_calls:8,cost_policy:{kind:"unknown_allowed"}}}};
+ const pending=service.creationNewIntent(request);
+ try{
+  await Promise.race([entered.promise,pending.then(()=>new Promise<never>(()=>{}))]);const accepted=await expectDurableAcceptance(pending);
+  expect(accepted.kind).toBe("agent");expect((await f.metadata.get(id))?.kind).toBe("agent");
+  expect((await new FileTaskSessionStore(f.root).get(id))?.kind).toBe("agent");
+  expect((await f.metadata.get(id))?.manual_draft).toBeUndefined();expect((await new FileCreationIntentStore(f.root).get(`task_session_operation_${"t".repeat(26)}`))?.original_metadata.manual_draft).toEqual(metadata.manual_draft);
+  expect(await f.entry.initializations.get(id)).toEqual(initial);expect(f.starts).toEqual([]);
+ }finally{finish.resolve();await pending;await Promise.all(lifetimes);}
+ expect((await f.service().get({schema_version:1,task_session_id:id})).kind).toBe("agent");
+ const grant=await new FileCreationIntentStore(f.root).get(request.operation_id),persisted=(await f.metadata.get(id))!;
+ await service.creationNewIntent(request);await Promise.all(lifetimes);expect((await f.metadata.get(id))?.kind).toBe("agent");expect((await f.metadata.get(id))?.manual_draft).toBeUndefined();
+ expect(await new FileCreationIntentStore(f.root).get(request.operation_id)).toEqual(grant);expect((await f.metadata.get(id))?.revision).toBe(persisted.revision);expect(await f.entry.initializations.get(id)).toEqual(initial);expect(f.starts).toEqual([]);
 });
 async function priorGenerationFixture(kind: "manual" | "agent" = "manual") {
  const f=await desktopFixture(),id=`task_session_${"j".repeat(26)}` as const,document=creationFixture();
@@ -1170,6 +1268,7 @@ it.each(["completed", "succeeded", "adopted", "concurrent", "two-gets", "paginat
         expect(changes[0] && "detail" in changes[0] ? changes[0].detail.conversation : []).toHaveLength(2);
       }
       const settled = (await entry.sessions.get(admission.task_session_id))!;
+      if(mode==="adopted")expect(detail.creation?.aggregate_revision).toBe(settled.revision);
       expect(settled.document.artifacts.some(artifact => artifact.digest === video.digest)).toBe(true);
       expect(settled.document.revision).toBe(admission.document.revision + 1);
       if (mode === "adopted") expect(settled.current_quality?.output).toEqual(video);

@@ -82,6 +82,7 @@ export class StyleRepresentativeCompositionAuthority implements CompositionExecu
       thumbnail: { ...value.source_policy.thumbnail, output: { schema_version: 1, id: outputId("thumbnail"), task_id: value.admission.task_id, kind: "image" } },
       budget, resolveBytes,
       representative_admission:value.admission,
+      representative_style:{source:structuredClone(value.profile),components:structuredClone(value.scene.style_sources??[])},
     };
   }
 }

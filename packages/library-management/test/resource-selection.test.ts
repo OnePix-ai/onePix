@@ -21,7 +21,7 @@ async function fixture() {
   const save = async (id: string, scope: ResourceScope = globalScope, actor: "user" | "agent" = "user", content = "以后使用简洁字幕。") => {
     const identity = { kind: "memory" as const, id, scope }, access = context(scope);
     const old = value(await owner.get(access, identity));
-    value(await owner.mutate({ ...access, actor }, { schema_version: 1, action: old ? "update" : "create", identity, ...(old ? { expected_revision: old.state.ref.revision } : {}), fields: { name: id, summary: "Subtitle preference", applicability: { stages: [], tags: [], languages: [], condition: "Subtitles" } }, body: { schema_version: 1, preference_key: "subtitles", content, basis: "explicit", evidence: [{ kind: "user_edit" }], merged_sources: [] }, reason: "Save original preference" }));
+    value(await owner.mutate({ ...access, actor, ...(actor === "agent" ? { allow_global_write: true } : {}) }, { schema_version: 1, action: old ? "update" : "create", identity, ...(old ? { expected_revision: old.state.ref.revision } : {}), fields: { name: id, summary: "Subtitle preference", applicability: { stages: [], tags: [], languages: [], condition: "Subtitles" } }, body: { schema_version: 1, preference_key: "subtitles", content, basis: "explicit", evidence: [{ kind: "user_edit" }], merged_sources: [] }, reason: "Save original preference" }));
     const current = value(await owner.get(access, identity))!;
     value(await owner.mutate(context(scope), { schema_version: 1, action: "validate", identity, expected_revision: current.state.ref.revision, expected_state_revision: current.state.state_revision, reason: "Verify original user save" }));
     return value(await owner.get(access, identity))!;

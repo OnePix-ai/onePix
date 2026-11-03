@@ -22,6 +22,7 @@ export interface ProjectFileTreeProps {
   readonly api: Pick<OnePixApi["project"], "listFiles" | "onFilesChanged">;
   readonly onInvalidate?: () => void;
   readonly onSelect: (node: ProjectFileNodeV1) => void;
+  readonly onSelectRoot?:(()=>void)|undefined;
   readonly refreshKey?: string | number | undefined;
   readonly scope: WorkspaceFileScopeV1;
   readonly scopeRevision?: number | undefined;
@@ -37,6 +38,7 @@ export interface ProjectFileTreeProps {
 export function ProjectFileTree({
   api,
   onSelect,
+  onSelectRoot,
   onInvalidate,
   refreshKey,
   scope,
@@ -168,7 +170,7 @@ export function ProjectFileTree({
     <div className="project-file-tree" aria-busy={root?.loading === true}>
       <div className="workspace-file-permission-row">
         <button className="project-file-row" type="button" aria-expanded={rootExpanded} title={label}
-          onClick={() => { setRootExpanded(value => !value); onInvalidate?.(); }}>
+          onClick={() => { setRootExpanded(value => !value); if(onSelectRoot)onSelectRoot();else onInvalidate?.(); }}>
           {rootExpanded ? <ChevronDown aria-hidden="true" size={14}/> : <ChevronRight aria-hidden="true" size={14}/>}
           <Folder aria-hidden="true" size={15}/><span>{label}</span>
         </button>

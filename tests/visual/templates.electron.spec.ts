@@ -22,7 +22,7 @@ import {
   compareReviewedTemplatePng,
   reviewedTemplateThresholds,
 } from "../support/png-metrics.js";
-import { awaitElectronFixture } from "../support/electron-fixture-launch.js";
+import { awaitElectronFixture, bundleElectronFixture } from "../support/electron-fixture-launch.js";
 import { visualFixtureTimeouts } from "../support/visual-fixture-timeouts.js";
 
 const require = createRequire(import.meta.url);
@@ -132,24 +132,9 @@ test("renders and compares all reviewed production templates in real Electron", 
 });
 
 async function buildFixture(output: string): Promise<void> {
-  await build({
-    build: {
-      emptyOutDir: true,
-      outDir: output,
-      rollupOptions: {
-        external: ["electron"],
-        input: fixtureEntry,
-        output: {
-          entryFileNames: "main.cjs",
-          format: "cjs",
-        },
-      },
-      sourcemap: true,
-      ssr: true,
-      target: "node24",
-    },
-    configFile: false,
-    logLevel: "silent",
+  await bundleElectronFixture({
+    entryPath: fixtureEntry,
+    outputPath: join(output, "main.cjs"),
   });
 }
 

@@ -3,7 +3,7 @@ import {nativeFileIdentitySchema,relativeArtifactPathSchema,taskAgentFileReferen
 import {creationFileMaterializationSchema,type CreationFileMaterialization} from "@onepix/application";
 import {canonicalAgentJson,readSourceAgentRecord,withAgentRecordLease,writeAgentRecord} from "./agent-record-file.js";
 
-export const creationFileCaptureSchema=z.object({schema_version:z.literal(1),id:taskAgentFileReferenceSchema.shape.id,reference:taskAgentFileReferenceSchema,relative_path:relativeArtifactPathSchema,root_identity:nativeFileIdentitySchema,root_revision:z.number().int().nonnegative(),source_identity:nativeFileIdentitySchema,media_type:z.string().min(1).max(128),byte_count:z.number().int().nonnegative().max(16*1024*1024),task_session_id:taskSessionIdSchema.optional()}).strict().refine(value=>value.id===value.reference.id);
+export const creationFileCaptureSchema=z.object({schema_version:z.literal(1),id:taskAgentFileReferenceSchema.shape.id,reference:taskAgentFileReferenceSchema,relative_path:z.union([z.literal(""),relativeArtifactPathSchema]),root_identity:nativeFileIdentitySchema,root_revision:z.number().int().nonnegative(),source_identity:nativeFileIdentitySchema,media_type:z.string().min(1).max(128),byte_count:z.number().int().nonnegative().max(16*1024*1024),task_session_id:taskSessionIdSchema.optional()}).strict().refine(value=>value.id===value.reference.id&&(value.relative_path!==""||value.reference.kind==="directory"));
 export type CreationFileCapture=z.infer<typeof creationFileCaptureSchema>;
 const bindingSchema=z.object({id:taskAgentFileReferenceSchema.shape.id,task_session_id:taskSessionIdSchema,task_id:taskIdSchema,work_id:z.string().min(1).max(128),original_owner_digest:sha256Schema}).strict();
 const claimSchema=bindingSchema.extend({receipt:creationFileMaterializationSchema.optional()}).strict();
@@ -11,7 +11,8 @@ type Binding=z.infer<typeof bindingSchema>;
 const captures="creation-file-captures-v1",claims="creation-file-claims-v1";
 const artifactIndexSchema=z.object({id:z.string().min(1).max(256),reference_id:taskAgentFileReferenceSchema.shape.id}).strict();
 export class FileCreationFileReferenceStore {
- constructor(readonly root:string){}
+ readonly root:string;
+ constructor(root:string){this.root=root;}
  get(id:string){const key=taskAgentFileReferenceSchema.shape.id.parse(id);return readSourceAgentRecord(this.root,captures,key,value=>creationFileCaptureSchema.parse(value),value=>value.id);}
  async capture(raw:CreationFileCapture){const value=creationFileCaptureSchema.parse(raw);await writeAgentRecord(this.root,captures,value.id,value,undefined,{createOnly:true});return value;}
  getClaim(id:string){const key=taskAgentFileReferenceSchema.shape.id.parse(id);return readSourceAgentRecord(this.root,claims,key,value=>claimSchema.parse(value),value=>value.id);}

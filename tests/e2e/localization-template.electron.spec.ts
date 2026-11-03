@@ -100,9 +100,9 @@ test("persists bilingual preferences and hands an exact render style to Quick Cr
     await selectPreference(runtime.page, 2, "zh-CN", "zh-CN");
     await runtime.page.locator(".new-task-button").click();
     await runtime.page.getByRole("switch", { exact: true, name: "手动参数" }).click();
-    await runtime.page.getByTestId("configuration-nav").getByRole("button", { exact: true, name: "样式" }).click();
-    await expect(runtime.page.getByRole("heading", { exact: true, name: "渲染样式" }))
-      .toBeVisible();
+    await runtime.page.getByTestId("configuration-nav").getByRole("button", { exact: true, name: "资产" }).click();
+    await runtime.page.getByRole("tab", { exact: true, name: "样式" }).click();
+    await expect(runtime.page.getByRole("tab", { exact: true, name: "样式" })).toHaveAttribute("aria-selected", "true");
     await runtime.close();
     runtime = undefined;
 
@@ -111,23 +111,26 @@ test("persists bilingual preferences and hands an exact render style to Quick Cr
     await expectPersisted(page, "zh-CN", "zh-CN");
     await page.locator(".new-task-button").click();
     await page.getByRole("switch", { exact: true, name: "手动参数" }).click();
-    await page.getByTestId("configuration-nav").getByRole("button", { exact: true, name: "样式" }).click();
+    await page.getByTestId("configuration-nav").getByRole("button", { exact: true, name: "资产" }).click();
+    await page.getByRole("tab", { exact: true, name: "样式" }).click();
     await expect(page.getByLabel("资产类型", { exact: true })).toHaveValue("preset");
     const template = await page.evaluate(async () => {
       const reply = await window.onePix.taskResources.settings({ target: { kind: "workspace" }, action: { kind: "list", resource_kind: "style", query: "", lifecycle: "live", style_type: "preset" } });
       if (reply.kind !== "settings" || reply.value.kind !== "list") throw Error("Current Style catalog unavailable");
       const selected = reply.value.page.items.find(item => item.system_protected);
       if (!selected || selected.ref.kind !== "style" || selected.style_type !== "preset") throw Error("Protected current preset unavailable");
-      return { name: selected.name, ref: { ...selected.ref, kind: "style" as const } };
+      return { name: selected.name, ref: { ...selected.ref, kind: "style" as const }, status: selected.status, state_revision: selected.state_revision };
     });
-    await page.locator(".render-style-card-main").filter({ hasText: template.name }).first().click();
-    await page.locator(".typed-resource-editor").getByRole("button", { name: "预览与使用", exact: true }).click();
-    await expect.poll(() => page.evaluate(async ref => {
+    await page.locator(".render-style-name").filter({ hasText: template.name }).first().click();
+    if (await page.getByRole("button", { name: "打开资产", exact: true }).isVisible()) await page.getByRole("button", { name: "打开资产", exact: true }).click();
+    await page.locator(".typed-resource-editor").getByRole("button", { name: "本地渲染预览", exact: true }).click();
+    await expect.poll(() => page.evaluate(async before => {
+      const ref = before.ref;
       const reply = await window.onePix.taskResources.settings({ target: { kind: "workspace" }, action: { kind: "get", identity: { kind: "style", id: ref.id, scope: ref.scope } } });
       if (reply.kind !== "settings" || reply.value.kind !== "get" || !reply.value.descriptor) return false;
       const current = reply.value.descriptor;
-      return current.ref.digest === ref.digest && current.status.projection.state === "ready" && current.status.effective_ref?.digest === ref.digest;
-    }, template.ref), { timeout: 90_000 }).toBe(true);
+      return current.ref.digest === before.ref.digest && current.state_revision === before.state_revision && JSON.stringify(current.status) === JSON.stringify(before.status);
+    }, template), { timeout: 90_000 }).toBe(true);
     const preview = page.getByTestId("style-preview-media").locator("video");
     await expect(preview).toBeVisible({ timeout: 30_000 });
     const decoded = await preview.evaluate(async video => {

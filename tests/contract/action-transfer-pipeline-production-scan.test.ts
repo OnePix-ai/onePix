@@ -12,7 +12,9 @@ describe("Action Transfer pipeline production scan", () => {
   it("accepts the current provider-task fixture guard", async () => {
     await expect(scanActionTransferPipelineProductionSources(repositoryRoot))
       .resolves.toBe("pass");
-  });
+  // Includes the inherited whole-repository native evidence scan, not only
+  // the local routing checks below (44 seconds on the development host).
+  }, 90_000);
 
   it.each([
     ["local fixture bypass", "actionTransferTaskServices: localTaskFixtures && !providerTaskFixtures", "actionTransferTaskServices: true && !providerTaskFixtures", "provider registration guard"],

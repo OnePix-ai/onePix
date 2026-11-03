@@ -4,6 +4,7 @@ import type { z } from "zod";
 
 type SchemaNode = Record<string, unknown> | true;
 const issueCodeSchema = creationOutputDiagnosticSchema.shape.issues.element.shape.code;
+const expectedTypeSchema = creationOutputDiagnosticSchema.shape.issues.element.shape.expected_type.unwrap();
 const isObject = (value: unknown): value is Record<string, unknown> => value !== null && typeof value === "object" && !Array.isArray(value);
 const own = (value: Record<string, unknown>, key: string): unknown => Object.getOwnPropertyDescriptor(value, key)?.value;
 const safeField = /^[A-Za-z_][A-Za-z0-9_-]{0,63}$/u;
@@ -82,10 +83,12 @@ function schemaOwnedPath(schema: unknown, path: readonly PropertyKey[]): (string
 export function creationOutputDiagnosticIssues(schema: unknown, issues: readonly z.ZodIssue[]): CreationOutputDiagnostic["issues"] {
   return issues.slice(0, 16).map(issue => {
     const parsedCode = issueCodeSchema.safeParse(issue.code);
+    const expectedType = issue.code === "invalid_type" ? expectedTypeSchema.safeParse(issue.expected) : undefined;
     const constraint = issue.code === "custom" ? creationDocumentConstraintSchema.safeParse(issue.params?.constraint) : undefined;
     return {
       code: parsedCode.success ? parsedCode.data : "custom",
       path: schemaOwnedPath(schema, issue.path),
+      ...(expectedType?.success ? { expected_type: expectedType.data } : {}),
       ...(constraint?.success ? { constraint: constraint.data } : {}),
     };
   });

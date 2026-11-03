@@ -371,11 +371,14 @@ test("renders a protected semantic style through Main, Utility, and the preview 
     return style;
   });
   expect(style.system_protected).toBe(true);
-  await page.getByTestId("configuration-nav").getByRole("button", { name: "Styles", exact: true }).click();
-  await page.locator(".render-style-card-main").filter({ hasText: style.name }).first().click();
+  await page.getByTestId("configuration-nav").getByRole("button", { name: "Assets", exact: true }).click();
+  await page.getByRole("tab", { name: "Styles", exact: true }).click();
+  await page.locator(".render-style-name").filter({ hasText: style.name }).first().click();
+  const openAssets = page.getByRole("button", { name: "Open assets", exact: true });
+  if (await openAssets.isVisible()) await openAssets.click();
   const form = page.locator(".typed-resource-editor");
   await expect(form.getByLabel("Name", { exact: true })).toBeDisabled();
-  await form.getByRole("button", { name: "Preview and use", exact: true }).click();
+  await form.getByRole("button", { name: "Render local preview", exact: true }).click();
   const video = form.getByTestId("style-preview-media").locator("video");
   await expect(video).toBeVisible({ timeout: 60_000 });
   const playback = await video.evaluate(async element => {
@@ -400,8 +403,8 @@ test("renders a protected semantic style through Main, Utility, and the preview 
     return response.value.page.items.find(item => item.ref.id === "onepix-neutral");
   });
   expect(current?.ref).toEqual(style.ref);
-  expect(current?.status.projection.state).toBe("ready");
-  expect(current?.status.projection.manifest_ref).toBeDefined();
+  expect(current?.status).toEqual(style.status);
+  expect(current?.state_revision).toBe(style.state_revision);
 });
 
 test("closes the native main window without reporting cleanup failure", async ({

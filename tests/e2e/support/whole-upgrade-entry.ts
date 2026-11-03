@@ -5,6 +5,7 @@ import {mkdir,appendFile} from "node:fs/promises";
 import {onePixElectronArgs} from "./onepix-electron-launch.js";
 import {completedCurrentCreation,type EntryRecord} from "../../support/current-entry-response.js";
 import {readJsonl} from "../fixtures/product-entry-jsonl.cjs";
+import {configureEntryTextProvider} from "./entry-text-provider.js";
 
 /** Current form and real production entry. Only provider configuration and owned dialog fixture vary. */
 export async function launchWholeUpgradeEntry(owned:string,origin:string,projectRoot?:string){
@@ -14,7 +15,7 @@ export async function launchWholeUpgradeEntry(owned:string,origin:string,project
  const page=await application.firstWindow();await page.waitForLoadState("domcontentloaded");await page.setViewportSize({width:1280,height:900});
  await expect.poll(()=>page.evaluate(async()=>{try{await window.onePix.health.get();return true;}catch{return false;}}),{timeout:20000}).toBe(true);
  await page.getByTestId("configuration-nav").getByRole("button",{name:/^(Settings|设置)$/u}).click();await page.locator(".language-preference__control").selectOption("en-US");
- await page.evaluate(async origin=>{const p=await window.onePix.providers.create({alias:"Whole upgrade local text",template_id:"ollama"});await window.onePix.providers.update({profile_id:p.profile_id,enabled:true,endpoint:{origin},model_ids:["entry-model"]});await window.onePix.providers.setDefault({capability:"text",model_id:"entry-model",profile_id:p.profile_id});},origin);
+ await page.evaluate(configureEntryTextProvider,{alias:"Whole upgrade local text",origin});
  const detail=(id:string)=>page.evaluate(id=>window.onePix.taskSession.get({schema_version:1,task_session_id:id}),id);
  const records=()=>readJsonl(ipc).trim().split("\n").filter(Boolean).map(line=>JSON.parse(line) as EntryRecord);
  const currentIds=()=>records().filter(row=>row.event==="request"&&row.channel==="task-session:create-agent").map(row=>row.request!.task_session_id!);

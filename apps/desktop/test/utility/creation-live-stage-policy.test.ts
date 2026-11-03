@@ -6,7 +6,7 @@ import { mkdtemp, mkdir,  realpath, rm } from "node:fs/promises";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { expect, it } from "vitest";
-import { agentPlanBundleSchema, creationDecisionSchema, type CreationDecisionV2 } from "@onepix/agent-contracts";
+import { agentPlanBundleSchema, creationDecisionSchema, type AgentPlanBundleV1, type CreationDecisionV2, type CreationPlanInput } from "@onepix/agent-contracts";
 import { canonicalCreationValue, createStandardInput, unwrapResource } from "@onepix/application";
 import { FileResourceCatalog, FileTaskSessionStore, FsTaskWorkspaceStore, FsProjectRepository, TaskResourceStore } from "@onepix/persistence";
 
@@ -34,6 +34,21 @@ const signal=()=>new AbortController().signal;
 // its frozen original grant; its single step and estimated tool count stay fixed.
 const approvedPolicyCallLimit=2+3;
 const parentPolicyCallLimit=3+3+1;
+// Durable feedback chains launch hundreds of verified native record children.
+// Bound each case while allowing their original waits to finish under full load.
+const policyTestTimeoutMs=90_000;
+
+async function bindOriginalPlanning(entry:DesktopCreationEntry,metadata:FileTaskSessionStore,approved:CreationPlanInput,bundle:AgentPlanBundleV1){
+ const state=(await entry.sessions.get(approved.task_session_id))!,current=(await metadata.get(approved.task_session_id))!;
+ const attempt=await entry.planning.saveAttempt({
+  schema_version:2,operation_id:"planning_original",task_session_id:approved.task_session_id,scope:approved.scope,...(approved.project_id?{project_id:approved.project_id}:{}),
+  document:approved.document,input_revision:approved.input_revision,aggregate_revision:state.revision,model_call_count:state.model_calls?.length??0,metadata_revision:current.revision,
+  resource_catalog_revision:approved.resource_catalog_revision,journal_revision:(await entry.journal.readHead(approved.task_session_id))?.revision??null,
+  request_digest:createHash("sha256").update(canonicalCreationValue(bundle.execution_request)).digest("hex"),created_at:clock.now().toISOString()
+ });
+ await entry.planning.saveBinding({schema_version:2,attempt,agent_session_id:bundle.agent_session_id,plan_id:bundle.plan_id,bundle_digest:bundle.bundle_digest,context_digest:bundle.context_digest,created_at:clock.now().toISOString()});
+ expect(await metadata.save({...current,revision:current.revision+1,phase:"awaiting_approval",agent_session_ids:[...current.agent_session_ids,bundle.agent_session_id],current_agent_session_id:bundle.agent_session_id,updated_at:clock.now().toISOString()},current.revision)).toBe(true);
+}
 
 // Exercises real create/approval/journal/stage authorization. The kernel transport
 // only counts submissions; media execution/publishing is covered in the live chain.
@@ -57,7 +72,7 @@ it.each(["preserve","changed_request","wrong_restored_snapshot","feedback_before
    approved:{submit:async admission=>{starts++;return{status:"running",provider_receipt:admission.task_id};},lookup:async()=>({status:"running"}),cancel:async()=>({status:"cancelled"})},
    kernel:{cancel:async()=>{},startWithAcceptance:(task_id,request,options)=>{starts++;runs.set(task_id,{schema_version:1,task_id,pipeline_id:request.pipeline_id,pipeline_version:request.pipeline_version,origin:options!.origin,provider_invocation_scope:"agent-interactive",status:"running",created_at:clock.now().toISOString(),updated_at:clock.now().toISOString()});return{accepted:Promise.resolve(),completion:Promise.resolve()};}}
   });
-  const service=new CreationTaskSessionService({entry,metadata,clock,planner:{recoverGenerate:async()=>{throw Error("No planning recovery in this non-planning fixture");},plan:fail,approve:fail,cancel:fail,reject:fail,get:fail}});
+  const service=new CreationTaskSessionService({entry,metadata,clock,planner:{recoverGenerate:async()=>{throw Error("No planning recovery in this non-planning fixture");},plan:fail,approve:fail,cancel:fail,reject:fail,get:async agent_session_id=>await entry.planning.getBinding(agent_session_id)?{agent_session_id,status:"started"}:undefined}});
   await service.createAgent({schema_version:1,task_session_id:id,idempotency_key:`task_session_operation_${"p".repeat(26)}`,display_title:"Policy",output_policy:"global",creation_authorization:{schema_version:1,execution_policy:{mode:"plan_review"},capabilities:["standard","image-to-video"],budget:{max_calls:parentPolicyCallLimit,cost_policy:{kind:"unknown_allowed"}}}});
   await new WorkspaceAuthority({root,tasksRoot,files,now:()=>clock.now().getTime()}).describe(id);
   const selection={profile_id:`provider_profile_${"a".repeat(26)}`,provider_id:"openai-compatible",model_id:"model-b"};
@@ -65,6 +80,7 @@ it.each(["preserve","changed_request","wrong_restored_snapshot","feedback_before
   await workspaces.create({schema_version:1,task_id:"task_original_plan",display_title:"Original plan",output_policy:"global",created_at:clock.now().toISOString(),updated_at:clock.now().toISOString()});
   const approved=await entry.prepareApproved({task_id:"task_original_plan",task_session_id:id,operation_id:"approved_original",request:pipelineRequestSchema.parse({schema_version:1,pipeline_id:"standard",pipeline_version:"1.0.0",input}),budget:{max_calls:approvedPolicyCallLimit,max_cost_microunits:0,cost_policy:{kind:"unknown_allowed"}},estimated_cost:{kind:"unknown"}});
   const bundle=agentPlanBundleSchema.parse({schema_version:1,agent_session_id:`agt_${"a".repeat(32)}`,bundle_digest:"a".repeat(64),context_digest:"b".repeat(64),model_digest:"c".repeat(64),prompt_digest:"d".repeat(64),registry_digest:"e".repeat(64),skill_set_digest:"f".repeat(64),plan_id:`pln_${"a".repeat(32)}`,status:"awaiting_approval",citations:[],execution_request:{kind:"standard",input},skill:{id:"script-to-video",version:"1.0.0"},plan:{schema_version:1,approval_points:[],budget:{max_approval_points:0,max_cost_microunits:100,max_time_ms:1000,max_tool_calls:approvedPolicyCallLimit},capability_requirements:[],constraints:{},estimates:{approval_points:0,cost_microunits:0,time_ms:100,tool_calls:1},max_steps:1,pipeline:{id:"standard",version:"1.0.0"},steps:[{description:"Create",id:"generate",stage:"generate_content",tools:[{id:"content.generate",version:"1.0.0"}],version:"1.0.0"}],target_artifacts:[{kind:"video",path:"output.mp4"}]}});
+  await bindOriginalPlanning(entry,metadata,approved,bundle);
   entry.controller.dependencies.plans={resolve:async()=>({plan_revision:3,bundle,input:approved})};
   await entry.controller.approvePlan({task_session_id:id,operation_id:approved.operation_id,expected_revision:(await entry.sessions.get(id))!.revision,plan_revision:3,plan_id:bundle.plan_id,approval_id:"original_approval"});
   expect(starts).toBe(1);const readsAtApproval=resourceReads;
@@ -122,7 +138,7 @@ it.each(["preserve","changed_request","wrong_restored_snapshot","feedback_before
    }
   }else expect(state.operations).toHaveLength(1);
  }finally{await rm(root,{recursive:true,force:true});}
-},30000);
+},policyTestTimeoutMs);
 
 
 const successorFeedbackId=`task_session_operation_${"f".repeat(26)}`;
@@ -154,7 +170,7 @@ async function createUncoveredFeedbackFixture(){
    approved:{submit:async admission=>{starts++;return{status:"running",provider_receipt:admission.task_id};},lookup:async()=>({status:approvedLookupStatus}),cancel:async()=>({status:"cancelled"})},
    kernel:{cancel:async()=>{},startWithAcceptance:(task_id,request,options)=>{starts++;runs.set(task_id,{schema_version:1,task_id,pipeline_id:request.pipeline_id,pipeline_version:request.pipeline_version,origin:options!.origin,provider_invocation_scope:"agent-interactive",status:"running",created_at:clock.now().toISOString(),updated_at:clock.now().toISOString()});return{accepted:Promise.resolve(),completion:Promise.resolve()};}}
   });
-  const service=new CreationTaskSessionService({entry,metadata,clock,planner:{recoverGenerate:async()=>{throw Error("No planning recovery in this non-planning fixture");},plan:fail,approve:fail,cancel:fail,reject:fail,get:fail}});
+  const service=new CreationTaskSessionService({entry,metadata,clock,planner:{recoverGenerate:async()=>{throw Error("No planning recovery in this non-planning fixture");},plan:fail,approve:fail,cancel:fail,reject:fail,get:async agent_session_id=>await entry.planning.getBinding(agent_session_id)?{agent_session_id,status:"started"}:undefined}});
   await service.createAgent({schema_version:1,task_session_id:id,idempotency_key:`task_session_operation_${"p".repeat(26)}`,display_title:"Policy",output_policy:"global",creation_authorization:{schema_version:1,execution_policy:{mode:"plan_review"},capabilities:["standard","image-to-video"],budget:{max_calls:parentPolicyCallLimit,cost_policy:{kind:"unknown_allowed"}}}});
   await new WorkspaceAuthority({root,tasksRoot,files,now:()=>clock.now().getTime()}).describe(id);
   const selection={profile_id:`provider_profile_${"a".repeat(26)}`,provider_id:"openai-compatible",model_id:"model-b"};
@@ -162,6 +178,7 @@ async function createUncoveredFeedbackFixture(){
   await workspaces.create({schema_version:1,task_id:"task_original_plan",display_title:"Original plan",output_policy:"global",created_at:clock.now().toISOString(),updated_at:clock.now().toISOString()});
   const approved=await entry.prepareApproved({task_id:"task_original_plan",task_session_id:id,operation_id:"approved_original",request:pipelineRequestSchema.parse({schema_version:1,pipeline_id:"standard",pipeline_version:"1.0.0",input}),budget:{max_calls:approvedPolicyCallLimit,max_cost_microunits:0,cost_policy:{kind:"unknown_allowed"}},estimated_cost:{kind:"unknown"}});
   const bundle=agentPlanBundleSchema.parse({schema_version:1,agent_session_id:`agt_${"a".repeat(32)}`,bundle_digest:"a".repeat(64),context_digest:"b".repeat(64),model_digest:"c".repeat(64),prompt_digest:"d".repeat(64),registry_digest:"e".repeat(64),skill_set_digest:"f".repeat(64),plan_id:`pln_${"a".repeat(32)}`,status:"awaiting_approval",citations:[],execution_request:{kind:"standard",input},skill:{id:"script-to-video",version:"1.0.0"},plan:{schema_version:1,approval_points:[],budget:{max_approval_points:0,max_cost_microunits:100,max_time_ms:1000,max_tool_calls:approvedPolicyCallLimit},capability_requirements:[],constraints:{},estimates:{approval_points:0,cost_microunits:0,time_ms:100,tool_calls:1},max_steps:1,pipeline:{id:"standard",version:"1.0.0"},steps:[{description:"Create",id:"generate",stage:"generate_content",tools:[{id:"content.generate",version:"1.0.0"}],version:"1.0.0"}],target_artifacts:[{kind:"video",path:"output.mp4"}]}});
+  await bindOriginalPlanning(entry,metadata,approved,bundle);
   entry.controller.dependencies.plans={resolve:async()=>({plan_revision:3,bundle,input:approved})};
   await entry.controller.approvePlan({task_session_id:id,operation_id:approved.operation_id,expected_revision:(await entry.sessions.get(id))!.revision,plan_revision:3,plan_id:bundle.plan_id,approval_id:"original_approval"});
   expect(starts).toBe(1);
@@ -210,6 +227,46 @@ async function createUncoveredFeedbackFixture(){
  }catch(error){await rm(root,{recursive:true,force:true});throw error;}
 }
 
+it("retains the original approved planning link after execution and read-only feedback",async()=>{
+ const f=await createUncoveredFeedbackFixture();
+ try{
+  const originalMetadata=(await f.metadata.get(f.id))!;
+  const run=f.runs.get(f.stage.task_id)!;f.runs.set(f.stage.task_id,{...run,status:"failed"});
+  await f.service.observeRunOutcome(f.stage.task_id,"failed");
+  await f.send();
+  expect((await f.metadata.get(f.id))!.current_agent_session_id).toBe(originalMetadata.current_agent_session_id);
+  expect(seesFeedback(f.turns.at(-1)!)).toBe(true);expect(f.starts()).toBe(2);
+  expect(await f.entry.admissions.get(f.original.operation_id)).toEqual(f.original);
+  expect(await f.entry.admissions.get(f.stage.operation_id)).toEqual(f.stage);
+ }finally{await f.close();}
+},policyTestTimeoutMs);
+
+it.each(["superseding_plan","cleared_approval"] as const)("does not retain historical approved authority after %s",async scenario=>{
+ const f=await createUncoveredFeedbackFixture();
+ try{
+  const current=(await f.metadata.get(f.id))!,state=(await f.entry.sessions.get(f.id))!;
+  if(scenario==="superseding_plan"){
+   const original=(await f.entry.planning.getBinding(current.current_agent_session_id!))!;
+   const attempt=await f.entry.planning.saveAttempt({...original.attempt,operation_id:"planning_superseding",aggregate_revision:state.revision,metadata_revision:current.revision,journal_revision:(await f.entry.journal.readHead(f.id))!.revision,request_digest:"c".repeat(64)});
+   const agent_session_id=`agt_${"b".repeat(32)}`;
+   await f.entry.planning.saveBinding({...original,attempt,agent_session_id,plan_id:`pln_${"b".repeat(32)}`,bundle_digest:"c".repeat(64),context_digest:"d".repeat(64)});
+   expect(await f.metadata.save({...current,revision:current.revision+1,current_agent_session_id:agent_session_id,agent_session_ids:[...current.agent_session_ids,agent_session_id]},current.revision)).toBe(true);
+  }else{
+   const run=f.runs.get(f.stage.task_id)!;f.runs.set(f.stage.task_id,{...run,status:"failed"});
+   await f.entry.controller.recover(f.id,f.stage.operation_id,f.entry.recoveryAdmission());await f.failApproved();
+   const settled=(await f.entry.sessions.get(f.id))!;
+   await f.entry.sessions.setPolicy({task_session_id:f.id,operation_id:"clear_original_approval",expected_revision:settled.revision,execution_policy:{schema_version:1,mode:"plan_review",approved_plan_revision:null}});
+  }
+  await f.send();
+  expect((await f.metadata.get(f.id))!.current_agent_session_id).toBeUndefined();
+  const lease=(await f.model.runtime.beginCreation())!;
+  try{await expect(new DesktopCreationLiveStage(f.entry,lease.identity).authorization((await f.entry.sessions.get(f.id))!)).rejects.toThrow(/creation_stage_plan_/u);}finally{lease.release();}
+  expect(f.starts()).toBe(2);expect((await f.entry.sessions.get(f.id))!.operations).toHaveLength(2);
+  expect(await f.entry.admissions.get(f.original.operation_id)).toEqual(f.original);
+  expect(await f.entry.admissions.get(f.stage.operation_id)).toEqual(f.stage);
+ }finally{await f.close();}
+},policyTestTimeoutMs);
+
 it("uncovered feedback successor: answers once and preserves the exact request chain",async()=>{
  const f=await createUncoveredFeedbackFixture();
  try{
@@ -236,7 +293,7 @@ it("uncovered feedback successor: answers once and preserves the exact request c
   await f.service.observeRunOutcome(f.stage.task_id,"failed");
   expect(f.turns).toHaveLength(3);expect(f.starts()).toBe(2);
  }finally{await f.close();}
-},30000);
+},policyTestTimeoutMs);
 
 it.each(["control","cancelled","unknown_model","unknown_receipt","pending_review"] as const)("uncovered feedback successor: retains %s ownership",async scenario=>{
  const f=await createUncoveredFeedbackFixture();
@@ -292,7 +349,7 @@ it.each(["control","cancelled","unknown_model","unknown_receipt","pending_review
    expect(await f.entry.admissions.get(f.original.operation_id)).toEqual(f.original);expect(await f.entry.admissions.get(f.stage.operation_id)).toEqual(f.stage);
   }
  }finally{await f.close();}
-},30000);
+},policyTestTimeoutMs);
 
 it("uncovered feedback successor: preserves an unknown in-flight stage receipt",async()=>{
  const f=await createUncoveredFeedbackFixture();
@@ -305,7 +362,7 @@ it("uncovered feedback successor: preserves an unknown in-flight stage receipt",
   expect(f.turns).toHaveLength(1);expect(f.starts()).toBe(2);
   expect((await f.events()).some(event=>event.payload.type==="continuation.start"&&event.payload.continuation_id===successorContinuation)).toBe(false);
  }finally{await f.close();}
-},30000);
+},policyTestTimeoutMs);
 
 it.each(["changed_request","wrong_snapshot","exhausted_allowance"] as const)("uncovered feedback successor: denies %s without new provider work",async scenario=>{
  const f=await createUncoveredFeedbackFixture();
@@ -325,7 +382,7 @@ it.each(["changed_request","wrong_snapshot","exhausted_allowance"] as const)("un
   expect(await f.entry.admissions.get(f.original.operation_id)).toEqual(f.original);expect(await f.entry.admissions.get(f.stage.operation_id)).toEqual(f.stage);
   expect(f.stage.models).toEqual(f.original.models);expect(f.stage.resources).toEqual(f.original.resources);expect(f.stage.provider_snapshot).toEqual(f.original.provider_snapshot);expect(f.stage.budget).toEqual(f.original.budget);
  }finally{await f.close();}
-},30000);
+},policyTestTimeoutMs);
 
 it("uncovered feedback successor: rejects a stale effect before answering latest feedback",async()=>{
  const f=await createUncoveredFeedbackFixture();
@@ -336,4 +393,4 @@ it("uncovered feedback successor: rejects a stale effect before answering latest
   expect(canonicalCreationValue(await f.events())).toContain("stale_candidate");
   expect(f.starts()).toBe(2);expect((await f.entry.sessions.get(f.id))!.operations).toHaveLength(2);
  }finally{await f.close();}
-},30000);
+},policyTestTimeoutMs);

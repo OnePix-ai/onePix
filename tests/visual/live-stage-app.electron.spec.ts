@@ -1,7 +1,10 @@
 import { requireVideoCreationDocument } from "@onepix/domain";
+import {creationStateSchema} from "@onepix/application";
 import {copyHistoricalProfile} from "../support/historical-profile.js";
 import {createHash} from "node:crypto";
 import {listenCreationModelFixture} from "./fixtures/live-stage-model-server.js";
+import {hasReviewedNewPreview} from "../support/live-stage-preview-review.js";
+import {liveStageIntentDispatch,liveStageIntentRequest,readLiveStageJournal,settledLiveStageTurn} from "../support/live-stage-turn-proof.js";
 import {execFile} from "node:child_process";
 import {mkdir,readFile,writeFile,appendFile,access,readdir} from "node:fs/promises";
 import {createRequire} from "node:module";
@@ -14,7 +17,10 @@ import {onePixElectronArgs} from "../e2e/support/onepix-electron-launch.js";
 const root=resolve("."),electron=createRequire(import.meta.url)("electron") as string,launch=promisify(execFile);
 const packet=join(root,".superpowers/sdd/2026-09-07-creation-entry-integration/live-stage-ui");
 test("existing product App explicit takeover and three editing rounds with real previews",async({},info)=>{
- test.setTimeout(900000);
+ // The retained 900s failure reached the first new preview at 864s, before its
+ // actual review was published. Cover 420s preparation plus both independent
+ // 720s composition waits and 120s of UI/review/export work per route.
+ test.setTimeout(2100000);
  const reuseSource=process.env.ONEPIX_LIVE_STAGE_REUSE;
  if(reuseSource)test.skip(process.env.ONEPIX_ORIGINAL_PROVENANCE_DIAGNOSTIC!=="1","Explicit copied-profile visual diagnostic");
  const reuse=reuseSource?await copyHistoricalProfile(reuseSource,info.outputPath("replayed-work")):undefined;
@@ -26,12 +32,17 @@ test("existing product App explicit takeover and three editing rounds with real 
  if(!reuse){const child=await launch(electron,["--force-color-profile=srgb",main,resultFile,host,join(root,"resources"),output],{timeout:420000,maxBuffer:256*1024,env:{...process.env,ONEPIX_FULL_PIPELINE_FIXTURE:"1",ONEPIX_VISUAL_MANAGED_ROOT:managed,ONEPIX_LIVE_STAGE_SHORT:"1",ONEPIX_LIVE_STAGE_APP_PROFILE:profile}});await writeFile(join(output,"preparation-child.json"),JSON.stringify(child,null,2));}
  const prepared=reuse?{fullPipeline:{summaries:await Promise.all((await Promise.all(["direct","approved"].map(async kind=>{try{await access(join(output,`${kind}-completed.json`));return kind;}catch{return undefined;}}))).filter((kind):kind is string=>kind!==undefined).map(async kind=>JSON.parse(await readFile(join(output,`${kind}-completed.json`),"utf8")).summary))}}:JSON.parse(await readFile(resultFile,"utf8"));expect(prepared.fatal).toBeUndefined();
  const model=await listenCreationModelFixture();
- const app=await _electron.launch({args:onePixElectronArgs(profile,["--force-color-profile=srgb","--lang=en-US"]).map(arg=>arg.endsWith("onepix-home-electron-main.cjs")?join(root,"tests/visual/fixtures/live-stage-electron-main.cjs"):arg),chromiumSandbox:true,cwd:root,executablePath:electron,env:{...process.env,ONEPIX_E2E_TEST_MODE:"1",ONEPIX_STANDARD_PIPELINE_FIXTURE_CAPABILITIES:"1",ONEPIX_LIVE_STAGE_IPC_LOG:info.outputPath("creation-ipc.jsonl")},timeout:30000});
+ const app=await _electron.launch({args:onePixElectronArgs(profile,["--force-color-profile=srgb","--lang=en-US"]).map(arg=>arg.endsWith("onepix-home-electron-main.cjs")?join(root,"tests/visual/fixtures/live-stage-electron-main.cjs"):arg),chromiumSandbox:true,cwd:root,executablePath:electron,env:{...process.env,ONEPIX_E2E_TEST_MODE:"1",ONEPIX_STANDARD_PIPELINE_FIXTURE_CAPABILITIES:"1",ONEPIX_LIVE_STAGE_IPC_LOG:info.outputPath("creation-ipc.jsonl")},timeout:30000}).catch(async error=>{await model.close();throw error;});
  try{
   app.process().stderr?.on("data",data=>{void appendFile(info.outputPath("app-stderr.log"),data);});
   app.process().stdout?.on("data",data=>{void appendFile(info.outputPath("app-stdout.log"),data);});
   const page=await app.firstWindow();await page.waitForLoadState("domcontentloaded");
   await expect.poll(()=>page.evaluate(async()=>{try{await window.onePix.health.get();return true;}catch{return false;}}),{timeout:30000}).toBe(true);
+  const openWork=async()=>{
+   if(!await page.getByRole("dialog").count())await page.getByRole("button",{name:/^(?:查看当前作品|View Current work)/}).click();
+   const dialog=page.getByRole("dialog");await expect(dialog.locator(".creation-work")).toBeVisible();return dialog;
+  };
+  const closeWork=async()=>{if(await page.getByRole("dialog").count())await page.getByRole("dialog").getByRole("button",{name:/^(?:关闭|Close)$/}).click();};
   const mutate = async (channel: string, action: () => Promise<unknown>) => {
     const log = info.outputPath("creation-ipc.jsonl");
     const offset = (await readFile(log, "utf8").catch(() => "")).length;
@@ -51,14 +62,18 @@ test("existing product App explicit takeover and three editing rounds with real 
       return response !== undefined;
     }, { timeout: 300000, intervals: [100, 500, 1000] }).toBe(true);
     expect(response).toMatchObject({ ok: true });
+    if(!dispatched)throw Error("mutation_request_missing");return dispatched.request;
   };
+  await page.evaluate(async()=>{const settings=await window.onePix.settings.get();await window.onePix.settings.update({...settings,ui_language:"zh-CN",task_configuration:{schema_version:2,max_calls:8,max_tool_calls:null,max_no_progress_retries:2,cost_policy:{kind:"unknown_allowed"}}});});
   await page.evaluate(async origin=>{
    const existing=(await window.onePix.providers.list()).find(item=>item.alias==="Local creation fixture");
    const provider=existing??await window.onePix.providers.create({alias:"Local creation fixture",template_id:"ollama"});
    try { await window.onePix.providers.update({enabled:true,endpoint:{origin},...(existing?{}:{model_ids:["live-stage-fixture"]}),profile_id:provider.profile_id}); } catch(error) { throw Error(`fixture provider update: ${String(error)} profile=${JSON.stringify(provider)}`); }
+   const catalog=await window.onePix.providers.refreshModels(provider.profile_id);if(!catalog.models.some(model=>model.model_id==="live-stage-fixture"))throw Error("fixture_model_catalog_missing");
    try { await window.onePix.providers.setDefault({capability:"text",model_id:"live-stage-fixture",profile_id:provider.profile_id}); } catch(error) { throw Error(`fixture provider default: ${String(error)}`); }
+   const probe=await window.onePix.providers.probeModelCapabilities({schema_version:1,model_id:"live-stage-fixture",profile_id:provider.profile_id,reuse_verified:true,probe_authorization:{allow_unknown_cost:true,max_calls:1}});if(probe.observation.state!=="supported")throw Error(`fixture_model_probe:${probe.observation.reason}`);
   },model.origin);
-  await page.evaluate(async()=>window.onePix.taskSession.createAgent({schema_version:1,task_session_id:`task_session_${"z".repeat(26)}`,idempotency_key:`task_session_operation_${"z".repeat(26)}`,display_title:"Live stage baseline",output_policy:"global",agent_composition:{schema_version:2,source_selections:{knowledge:[],skills:[]}}}));
+  await page.evaluate(async()=>window.onePix.taskSession.createAgent({schema_version:1,task_session_id:`task_session_${"z".repeat(26)}`,idempotency_key:`task_session_operation_${"z".repeat(26)}`,display_title:"Live stage baseline",output_policy:"global",agent_composition:{schema_version:3,source_selections:{knowledge:[],skills:[]}}}));
   await page.reload();await page.getByText("Live stage baseline",{exact:true}).first().click();await expect(page.locator(".task-session-conversation")).toBeVisible();
   await expect(page.locator(".agent-model-settings")).toBeVisible();
   await mkdir(uiEvidence,{recursive:true});
@@ -69,9 +84,13 @@ test("existing product App explicit takeover and three editing rounds with real 
    await writeFile(join(uiEvidence,`${size.width}x${size.height}.json`),JSON.stringify(geometry,null,2));
   }
   for(const item of prepared.fullPipeline.summaries.filter((item: {kind:string})=>!process.env.ONEPIX_LIVE_STAGE_KIND||item.kind===process.env.ONEPIX_LIVE_STAGE_KIND)){
+   await app.evaluate(({BrowserWindow})=>BrowserWindow.getAllWindows()[0]!.setContentSize(860,760));
+   const commandsBefore=model.calls.filter(call=>call.command).length;
+   const reviewsBefore=model.reviews.length;
    const id=item.origin.task_session_id as string;
    await page.getByText(item.kind,{exact:true}).first().click();
-   await writeFile(info.outputPath(`${item.kind}-entry-detail.json`),JSON.stringify(await page.evaluate(id=>window.onePix.taskSession.get({schema_version:1,task_session_id:id}),id),null,2));
+   const entryDetail=await page.evaluate(id=>window.onePix.taskSession.get({schema_version:1,task_session_id:id}),id);
+   await writeFile(info.outputPath(`${item.kind}-entry-detail.json`),JSON.stringify(entryDetail,null,2));
    if(process.env.ONEPIX_LIVE_STAGE_CANCEL_NEW&&await page.getByRole("button",{name:"取消任务",exact:true}).count()){
     await page.getByRole("button",{name:"取消任务",exact:true}).click();
     let cancellation: {ok:boolean;error?:unknown}|undefined;
@@ -88,47 +107,69 @@ test("existing product App explicit takeover and three editing rounds with real 
    }
    const resumeReorder = process.env.ONEPIX_LIVE_STAGE_RESUME_REORDER === "1";
    const resumeQuick = process.env.ONEPIX_LIVE_STAGE_RESUME_QUICK === "1";
+   const journalRoot=join(profile,"home/.onepix/data/agent");
+   let intentProof:{userEventId:string;dispatchMs:number}|undefined;
    if (!resumeReorder && !resumeQuick) {
-   await page.getByText("交互继续修改 · 新一轮授权",{exact:true}).click();
-   const intentInput=page.getByLabel("新一轮修改要求",{exact:true});
-   await (await intentInput.count()?intentInput:page.locator("#task-session-message")).fill("保留原素材和音轨，修改字幕与镜头顺序");
-   await page.getByLabel("允许价格未知的调用",{exact:true}).check();
+   if(entryDetail.kind==="manual")await page.getByRole("button",{name:/^(?:继续编辑|Continue editing)$/}).click();
+   else {expect(entryDetail.kind).toBe("agent");await expect(page.locator(".task-session-conversation")).toBeVisible({timeout:30000});}
+   await page.getByRole("combobox",{name:"创作方式",exact:true}).selectOption("interactive");
+   await page.getByRole("checkbox",{name:"研究探索",exact:true}).uncheck();
+   const initialMessage="保留原素材和音轨，修改字幕与镜头顺序",initialReply=`本地模型第 ${model.calls.length+1} 次回复：保留当前素材与音轨`;
+   let initialOperationId:string|undefined;
+   await page.locator("#task-session-message").fill(initialMessage);
    if(process.env.ONEPIX_LIVE_STAGE_RETRY_REQUEST){
     const records=(await readFile(process.env.ONEPIX_LIVE_STAGE_RETRY_REQUEST,"utf8")).trim().split("\n").map(line=>JSON.parse(line));
     const original=records.find(record=>record.type==="request"&&record.channel==="task-session:creation-new-intent").request;
     await page.evaluate(request=>window.onePix.taskSession.creationNewIntent(request),original);
+    initialOperationId=original.operation_id;
    }else {
-    await page.getByRole("button",{name:"授权并开始新一轮交互创作",exact:true}).click();
-    let terminal: {request: unknown; response: {ok: boolean; error?: unknown}} | undefined;
+    await page.getByRole("button",{name:"开始",exact:true}).click();
+    let terminal: {request: {operation_id?:string}; response: {ok: boolean; error?: unknown}} | undefined;
     await expect.poll(async()=>{
      const lines=(await readFile(info.outputPath("creation-ipc.jsonl"),"utf8")).trim().split("\n");
      const records=lines.flatMap(line=>{try{return [JSON.parse(line)];}catch{return [];}});
      const request=records.findLast(record=>record.type==="request"&&record.channel==="task-session:creation-new-intent"&&record.request.task_session_id===id);
      const response=request&&records.find(record=>record.type==="response"&&record.operation_id===request.request.operation_id);
-     if(response)terminal={request,response};
+     if(response)terminal={request:liveStageIntentRequest(request),response};
      return response!==undefined;
     },{timeout:60000}).toBe(true);
     if(!terminal?.response.ok){
      await writeFile(info.outputPath(`${item.kind}-grant-failure.json`),JSON.stringify({...terminal,detail:await page.evaluate(id=>window.onePix.taskSession.get({schema_version:1,task_session_id:id}),id)},null,2));
      throw Error(`new_intent_failed:${JSON.stringify(terminal?.response.error)}`);
     }
+    initialOperationId=terminal.request.operation_id;
    }
+   if(!initialOperationId)throw Error("initial_intent_request_missing");
+   intentProof=await liveStageIntentDispatch(journalRoot,id,initialOperationId);
+   await expect.poll(async()=>settledLiveStageTurn(await readLiveStageJournal(journalRoot,id),{userEventId:intentProof!.userEventId,message:initialMessage,reply:initialReply},"review"),{timeout:intentProof.dispatchMs,intervals:[500,1500]}).toBe(true);
    }
    await expect.poll(async()=>{const current=await page.evaluate(id=>window.onePix.taskSession.get({schema_version:1,task_session_id:id}),id);return requireVideoCreationDocument(current.creation_document)?.shots.length;},{timeout:30000}).toBe(3);
    if (!resumeReorder && !resumeQuick) await expect(page.getByRole("button",{name:/^(Confirm this version and continue|确认此版本并继续)$/u,exact:true})).toBeEnabled({timeout:30000});
-   await expect(page.locator(".creation-work")).toBeVisible({timeout:30000});
-   if(!await page.locator(".creation-work").evaluate(e=>(e as HTMLDetailsElement).open))await page.locator(".creation-work > summary").click();
+   await openWork();await closeWork();
    const before=await page.evaluate(id=>window.onePix.taskSession.get({schema_version:1,task_session_id:id}),id);
    expect(requireVideoCreationDocument(before.creation_document!).shots).toHaveLength(3);
+   const preparedWork=creationStateSchema.parse(JSON.parse(await readFile(join(output,`${item.kind}-session.json`),"utf8")));
+   expect(preparedWork.current_quality?.document_revision).toBe(preparedWork.document.revision);
+   const reviewed=model.reviews[reviewsBefore];expect(reviewed).toBeDefined();
+   expect(before.creation?.pending_review?.artifacts.items).toEqual([reviewed!.artifact]);
+   const selectedReview=before.creation_document!.artifacts.find(artifact=>artifact.id===reviewed!.artifact.id&&artifact.revision===reviewed!.artifact.revision);
+   expect(selectedReview?.content).toEqual(preparedWork.current_quality!.output);expect(reviewed!.content).toEqual(preparedWork.current_quality!.output);
+   expect(reviewed!.content.digest).toBe(createHash("sha256").update(await readFile(join(output,`${item.kind}.mp4`))).digest("hex"));
    const stage=before.creation!.current_stage;
    for(let round=0;round<(resumeReorder||process.env.ONEPIX_LIVE_STAGE_RESUME_ROUNDS||process.env.ONEPIX_LIVE_STAGE_CANCEL_NEW||process.env.ONEPIX_LIVE_STAGE_QUICK_ACCEPTANCE?0:3);round++){
-    await page.locator("#task-session-message").fill(`同阶段第 ${round+1} 轮：保留原音轨并完善当前版本`);
-    await mutate("task-session:send", () => page.getByRole("button",{name:"开始",exact:true}).click());
+    const replyIndex=model.calls.length+1;
+    const message=`同阶段第 ${round+1} 轮：保留原音轨并完善当前版本`;
+    await page.locator("#task-session-message").fill(message);
+    const request=await mutate("task-session:send", () => page.getByRole("button",{name:"开始",exact:true}).click());
+    if(!request.idempotency_key||!intentProof)throw Error("feedback_request_proof_missing");
+    await expect.poll(async()=>settledLiveStageTurn(await readLiveStageJournal(journalRoot,id),{userEventId:request.idempotency_key!,message,reply:`本地模型第 ${replyIndex} 次回复：保留当前素材与音轨`},"reply"),{timeout:intentProof.dispatchMs,intervals:[500,1500]}).toBe(true);
+    await expect(page.locator(".task-session-timeline").getByText(`本地模型第 ${replyIndex} 次回复：保留当前素材与音轨`,{exact:true})).toBeVisible({timeout:30000});
+    expect(model.calls).toHaveLength(replyIndex);
     await expect(page.getByRole("button",{name:/^(Confirm this version and continue|确认此版本并继续)$/u,exact:true})).toBeEnabled({timeout:30000});
     const current=await page.evaluate(id=>window.onePix.taskSession.get({schema_version:1,task_session_id:id}),id);
     expect(current.creation!.current_stage).toBe(stage);
     expect(current.creation!.confirmations.total_count).toBe(before.creation!.confirmations.total_count);
-    expect(model.calls.filter(call=>call.command)).toHaveLength(0);
+    expect(model.calls.filter(call=>call.command)).toHaveLength(commandsBefore);
    }
    if(process.env.ONEPIX_LIVE_STAGE_RESUME_ROUNDS){
     for(let round=1;round<=3;round++)await expect(page.getByText(`同阶段第 ${round} 轮：保留原音轨并完善当前版本`,{exact:true})).toBeVisible();
@@ -153,9 +194,10 @@ test("existing product App explicit takeover and three editing rounds with real 
     expect(requireVideoCreationDocument(before.creation_document!).shots[0]!.caption).toBe("第一轮：用户修改字幕");
     expect(model.calls).toHaveLength(0);
    } else {
-   const caption=page.getByLabel("镜头 1 字幕",{exact:true});await caption.fill("第一轮：用户修改字幕");await mutate("task-session:creation-edit", () => caption.press("Tab"));
+   const caption=(await openWork()).getByLabel("镜头 1 字幕",{exact:true});await caption.fill("第一轮：用户修改字幕");await mutate("task-session:creation-edit", () => caption.press("Tab"));
    await expect.poll(async()=>{const v=await page.evaluate(id=>window.onePix.taskSession.get({schema_version:1,task_session_id:id}),id);return requireVideoCreationDocument(v.creation_document)?.shots[0]?.caption;},{timeout:15000}).toBe("第一轮：用户修改字幕");
    }
+   await openWork();
    if (process.env.ONEPIX_LIVE_STAGE_QUICK_ACCEPTANCE) {
     await app.evaluate(({BrowserWindow})=>BrowserWindow.getAllWindows()[0]!.setContentSize(1280,1200));
     const handle = page.getByRole("button", {name: "拖动镜头 2 到目标镜头之前", exact: true});
@@ -169,7 +211,7 @@ test("existing product App explicit takeover and three editing rounds with real 
         events.push({type, at:Date.now(), tag:target.tagName, label:target.getAttribute("aria-label"), draggable:target.draggable});
       }, true);
     });
-    await writeFile(info.outputPath("drag-before.json"), JSON.stringify({draggable:await handle.getAttribute("draggable"), summary:await page.locator(".creation-work > summary").textContent(), detail:await page.evaluate(id=>window.onePix.taskSession.get({schema_version:1,task_session_id:id}),id)},null,2));
+    await writeFile(info.outputPath("drag-before.json"), JSON.stringify({draggable:await handle.getAttribute("draggable"), summary:await page.getByRole("dialog").locator("h2").textContent(), detail:await page.evaluate(id=>window.onePix.taskSession.get({schema_version:1,task_session_id:id}),id)},null,2));
     try {
       const target = page.getByRole("button", {name:"拖动镜头 1 到目标镜头之前",exact:true});
       await handle.scrollIntoViewIfNeeded();
@@ -194,12 +236,14 @@ test("existing product App explicit takeover and three editing rounds with real 
    } else await mutate("task-session:creation-edit", () => page.getByRole("button",{name:"下移镜头 1",exact:true}).click());
    await expect.poll(async()=>{const v=await page.evaluate(id=>window.onePix.taskSession.get({schema_version:1,task_session_id:id}),id);return requireVideoCreationDocument(v.creation_document)?.shots[0]?.id;},{timeout:15000}).toBe(requireVideoCreationDocument(before.creation_document!).shots[1]!.id);
    }
+   await closeWork();
    await mutate("task-session:creation-undo", () => page.getByRole("button",{name:"撤销",exact:true}).click());
    await expect.poll(async()=>{const v=await page.evaluate(id=>window.onePix.taskSession.get({schema_version:1,task_session_id:id}),id);return requireVideoCreationDocument(v.creation_document)?.shots[0]?.id;},{timeout:15000}).toBe(requireVideoCreationDocument(before.creation_document!).shots[resumeReorder ? 1 : 0]!.id);
    await mutate("task-session:creation-redo", () => page.getByRole("button",{name:"重做",exact:true}).click());
    await expect.poll(async()=>{const v=await page.evaluate(id=>window.onePix.taskSession.get({schema_version:1,task_session_id:id}),id);return requireVideoCreationDocument(v.creation_document)?.shots[0]?.id;},{timeout:15000}).toBe(requireVideoCreationDocument(before.creation_document!).shots[resumeReorder ? 0 : 1]!.id);
    const final=await page.evaluate(id=>window.onePix.taskSession.get({schema_version:1,task_session_id:id}),id);
    expect(requireVideoCreationDocument(final.creation_document!).audio_tracks).toEqual(requireVideoCreationDocument(before.creation_document!).audio_tracks);
+   await openWork();
    if (process.env.ONEPIX_LIVE_STAGE_QUICK_ACCEPTANCE) {
     await app.evaluate(({BrowserWindow})=>BrowserWindow.getAllWindows()[0]!.setContentSize(860,760));
     await page.locator(".creation-shots > li").first().getByRole("checkbox").first().check();
@@ -233,14 +277,16 @@ test("existing product App explicit takeover and three editing rounds with real 
     const progress=JSON.stringify({run:latest,phase:current.creation?.phase,executions});
     if(progress!==lastProgress){await appendFile(info.outputPath("compose-progress.jsonl"),JSON.stringify({at:Date.now(),progress:JSON.parse(progress)})+"\n");lastProgress=progress;}
     if(latest&&![...final.runs.map(run=>run.task_id)].includes(latest.task_id)&&["failed","cancelled"].includes(latest.status))terminalFailure=`compose_terminal:${progress}`;
-    return Boolean(terminalFailure)||(current.creation_document?.artifacts.filter(artifact=>artifact.kind!=="text"&&!final.creation_document!.artifacts.some(previous=>previous.id===artifact.id&&previous.revision===artifact.revision)).length??0)>0;
+    return Boolean(terminalFailure)||hasReviewedNewPreview(current,final.creation_document!);
    },{timeout:720000,intervals:[2000]}).toBe(true);
    if(terminalFailure)throw Error(terminalFailure);
+   expect(model.calls.filter(call=>call.command)).toHaveLength(commandsBefore+1);
    await expect(page.getByRole("button",{name:/^(Confirm this version and continue|确认此版本并继续)$/u,exact:true})).toBeEnabled({timeout:30000});
    const composed=await page.evaluate(id=>window.onePix.taskSession.get({schema_version:1,task_session_id:id}),id);
-   const newArtifact=composed.creation_document!.artifacts.find(artifact=>artifact.kind!=="text"&&!final.creation_document!.artifacts.some(previous=>previous.id===artifact.id&&previous.revision===artifact.revision));
-   if(!newArtifact||newArtifact.kind==="text")throw Error("new_preview_missing");
+   const newArtifact=composed.creation_document!.artifacts.find(artifact=>artifact.kind==="video"&&!final.creation_document!.artifacts.some(previous=>previous.id===artifact.id&&previous.revision===artifact.revision)&&composed.creation?.pending_review?.artifacts.items.some(ref=>ref.id===artifact.id&&ref.revision===artifact.revision));
+   if(!newArtifact||newArtifact.kind!=="video")throw Error("new_preview_missing");
    const previewIndex=composed.creation_document!.artifacts.indexOf(newArtifact);
+   await openWork();
    await page.locator(".creation-work > details").nth(previewIndex).locator(":scope > summary").click();
    await page.locator(".creation-work > details").nth(previewIndex).locator(".creation-preview-disclosure > summary").click();
    const video=page.locator(".creation-work > details").nth(previewIndex).locator("video");await expect(video).toBeVisible();
@@ -253,9 +299,17 @@ test("existing product App explicit takeover and three editing rounds with real 
    await page.screenshot({path:join(uiEvidence,`${item.kind}-interactive.png`),fullPage:true});
    await writeFile(join(uiEvidence,`${item.kind}-detail.json`),JSON.stringify(composed,null,2));
    await video.evaluate(v=>(v as HTMLVideoElement).pause());
+   await closeWork();
    const saved=join(output,`${item.kind}-user-saved.mp4`);
+   await app.evaluate(({BrowserWindow})=>BrowserWindow.getAllWindows()[0]!.setContentSize(1280,900));
+   await expect(page.locator(".workspace-root")).toHaveAttribute("data-viewport","wide",{timeout:30000});
+   const runPanel=page.locator(".task-run-panel");
+   const expand=page.getByRole("button",{name:/^(?:展开上下文面板|Expand context panel)$/});
+   if(await expand.isVisible())await expand.click();
+   await expect(runPanel).toBeVisible({timeout:30000});
+   await expect(runPanel.getByRole("combobox",{name:/^(?:选择生成版本|Select generated version)$/})).toHaveValue(newArtifact.content.task_id,{timeout:30000});
    await app.evaluate(({dialog},filePath)=>{dialog.showSaveDialog=async()=>({canceled:false,filePath});},saved);
-   await mutate("history:save-video", () => page.getByRole("button",{name:"保存最终视频",exact:true}).click());
+   await mutate("history:save-video", () => runPanel.getByRole("button",{name:"保存最终视频",exact:true}).click());
    await expect.poll(async()=>{try{return (await readFile(saved)).length;}catch{return 0;}},{timeout:15000}).toBeGreaterThan(0);
    const originalBytes=await readFile(join(output,`${item.kind}.mp4`)),savedBytes=await readFile(saved);
    expect(createHash("sha256").update(savedBytes).digest("hex")).toBe(newArtifact.content.digest);

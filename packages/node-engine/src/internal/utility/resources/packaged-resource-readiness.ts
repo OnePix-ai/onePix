@@ -27,7 +27,8 @@ export function createPackagedResourceReadiness(){
   options.signal.throwIfAborted();
   const context={actor:"system",task_scope:{kind:"global"},allow_global:true,operation_id:"resource_operation_builtinready",timestamp:options.now()} as const;
   const guard={check:async()=>options.signal.throwIfAborted(),assertActive:()=>options.signal.throwIfAborted()};
-  const validator=new StyleSourceValidator({files:options.files,fonts:new StyleFontLoader({packagedRoot:options.resourcesRoot,files:options.files}),styles:options.styles});
+  await new StyleFontLoader({packagedRoot:options.resourcesRoot,files:options.files}).withPackagedSnapshot(async fonts=>{
+  const validator=new StyleSourceValidator({files:options.files,fonts,styles:options.styles});
   const active=new Set<string>();
   const visit=async(ref:ResourceRevisionRef):Promise<void>=>{
    options.signal.throwIfAborted();if(states.has(key(ref)))return;
@@ -53,5 +54,6 @@ export function createPackagedResourceReadiness(){
   };
   for(const header of await options.inventory.headers())await visit(header.metadata.ref);
   options.signal.throwIfAborted();
+  });
  }});
 }

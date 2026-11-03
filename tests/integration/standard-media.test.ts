@@ -62,6 +62,9 @@ const fixtureSelection = Object.freeze({
   profile_id: fixtureProfileId,
   provider_id: "deterministic",
 });
+// Actual runtime verification, encoding/probes and native resource readiness run in sequence.
+const initializationDeadlineMs = 60_000;
+const initializationDrainMs = 20_000;
 
 describe("Standard real-media Utility integration", () => {
   let artifactStore: FsArtifactStore;
@@ -90,6 +93,12 @@ describe("Standard real-media Utility integration", () => {
   const clock = { now: () => new Date("2026-07-26T00:00:00.000Z") };
 
   beforeAll(() => {
+    const startedAt = performance.now();
+    const phase = (name: "ffmpeg_verified" | "source_probed" | "composition_encoded"
+      | "composition_probed" | "owner_initializing" | "owner_ready" | "failed") => console.info("standard-real-media-initialization-phase", JSON.stringify({
+      phase: name, elapsed_ms: Math.round(performance.now() - startedAt), cancelled: initializationController.signal.aborted,
+    }));
+    const deadline = setTimeout(() => initializationController.abort(Error("Standard media initialization deadline exceeded")), initializationDeadlineMs);
     initialization = (async () => {
     const signal = initializationController.signal;
     signal.throwIfAborted();
@@ -130,6 +139,7 @@ describe("Standard real-media Utility integration", () => {
         { cause },
       );
     });
+    phase("ffmpeg_verified");
     signal.throwIfAborted();
     const root = await mkdtemp(join(tmpdir(), "onepix-standard-integration-"));
     roots.push(root);
@@ -138,6 +148,7 @@ describe("Standard real-media Utility integration", () => {
     fixtureVideoBytes = new Uint8Array(await readFile(fixtureVideoPath, { signal }));
     signal.throwIfAborted();
     fixtureVideoProbe = await probeFixture(fixtureVideoPath, runtime, signal);
+    phase("source_probed");
     signal.throwIfAborted();
     bgmBytes = new Uint8Array(await readFile(join(fixtureRoot, "bgm.wav"), { signal }));
     signal.throwIfAborted();
@@ -155,8 +166,10 @@ describe("Standard real-media Utility integration", () => {
     ], { encoding: "utf8", maxBuffer: 1024 * 1024, shell: false,
       timeout: 15_000, signal: compositionFixtureSignal });
     await joinStandardMediaChild(encoding, encoding.child);
+    phase("composition_encoded");
     signal.throwIfAborted();
     const compositionFixtureProbe = await probeFixture(compositionFixturePath, runtime, compositionFixtureSignal);
+    phase("composition_probed");
     signal.throwIfAborted();
     const compositionVideo = compositionFixtureProbe.streams.find(stream => stream.codec_type === "video");
     const compositionAudio = compositionFixtureProbe.streams.find(stream => stream.codec_type === "audio");
@@ -169,6 +182,7 @@ describe("Standard real-media Utility integration", () => {
     }
     const compositionFixtureBytes = new Uint8Array(await readFile(compositionFixturePath, { signal: compositionFixtureSignal }));
     signal.throwIfAborted();
+    phase("owner_initializing");
     owned = await createStandardRealMediaOwnerFixture({ home: root, repositoryRoot, resourcesRoot,
       initializationSignal: signal,
       clock, runtime, fixtureVideoBytes: compositionFixtureBytes,
@@ -204,11 +218,12 @@ describe("Standard real-media Utility integration", () => {
         } finally { if (frame === 1) frameOneComplete(); runningHubInFlight -= 1; }
       },
     });
+    phase("owner_ready");
     artifactStore = owned.artifactStore; assembly = owned.assembly;
     initializationComplete = !signal.aborted;
-    })();
+    })().catch(error => { phase("failed"); throw error; }).finally(() => clearTimeout(deadline));
     return initialization;
-  });
+  }, initializationDeadlineMs + initializationDrainMs);
 
   // Vitest 4 marks the callback failure before invoking afterEach (see sealed references).
   afterEach(({ task }) => {
@@ -230,7 +245,7 @@ describe("Standard real-media Utility integration", () => {
         rm(root, { force: true, recursive: true })
       ));
     }
-  });
+  }, initializationDeadlineMs + initializationDrainMs);
 
   it("requires verified FFmpeg and a genuinely square video source", () => {
     expect(runtime.metadata.capabilities.ffprobeJson).toBe(true);

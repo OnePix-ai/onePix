@@ -6,6 +6,7 @@ import { unwrapResource, type ResourceMutationContext } from "@onepix/applicatio
 import { FileStylePreviewTaskOwner, FsTaskStore } from "@onepix/persistence";
 import { createStandardRealMediaFixtureIds, createStandardRealMediaOwnerFixture, joinStandardMediaChild, joinStandardMediaInitialization } from "../support/standard-real-media-owner-fixture.js";
 import { StandaloneRenderHost } from "../../packages/node-engine/src/render.js";
+import * as resourceSources from "../../apps/desktop/src/utility/resources/sources.js";
 import { FfmpegRuntimeResolver } from "@onepix/media/node";
 import { resolve } from "node:path";
 import { execFile } from "node:child_process";
@@ -48,6 +49,27 @@ it("closes the actual render owner when initialization rejects before transferri
     expect(available).toHaveBeenCalledTimes(1);
     expect(close).toHaveBeenCalledTimes(1);
   } finally { close.mockRestore(); available.mockRestore(); }
+});
+it("passes the original initialization cancellation to resource sources and closes the render owner", async () => {
+  const fixture = await setup(), controller = new AbortController();
+  const originalFailure = Error("controlled_resource_initialization_cancellation");
+  let observedSignal: AbortSignal | undefined;
+  const sources = vi.spyOn(resourceSources, "createDesktopCreationResourceSources").mockImplementation(async options => {
+    observedSignal = options.signal;
+    controller.abort(originalFailure);
+    options.signal.throwIfAborted();
+    throw Error("Resource source initialization lost its original cancellation");
+  });
+  const close = vi.spyOn(StandaloneRenderHost.prototype, "close");
+  try {
+    const runtime = await new FfmpegRuntimeResolver().resolve({ isPackaged: false, repositoryRoot: resolve(".") });
+    await expect(createStandardRealMediaOwnerFixture({ home: fixture.root, repositoryRoot: resolve("."),
+      resourcesRoot: resolve("resources"), runtime, clock: { now: () => new Date(context.timestamp) },
+      fixtureVideoBytes: new Uint8Array(), initializationSignal: controller.signal })).rejects.toBe(originalFailure);
+    expect(observedSignal).toBe(controller.signal);
+    expect(sources).toHaveBeenCalledTimes(1);
+    expect(close).toHaveBeenCalledTimes(1);
+  } finally { sources.mockRestore(); close.mockRestore(); }
 });
 it("joins actual child close after an early abort rejection", async () => {
   const fixture = await setup(), releasePath = join(fixture.root, "release-child"), stoppingPath = join(fixture.root, "stopping-child");

@@ -25,7 +25,7 @@ const LOCALE_PREFERENCES = Object.freeze(["system", "en-US", "zh-CN"]);
 const NAVIGATION_COMPONENTS = Object.freeze([
   "NewTaskWorkspace",
   "HistoryWorkbench",
-  "RenderStyleWorkbench",
+  "MaterialWorkbench",
   "SettingsPanel",
 ]);
 const UI_LITERAL_ATTRIBUTES = new Set([
@@ -34,7 +34,15 @@ const UI_LITERAL_ATTRIBUTES = new Set([
   "placeholder",
   "title",
 ]);
-const ALLOWED_PROTOCOL_TEXT = new Set(["HTTP", "WebSocket"]);
+const ALLOWED_PROTOCOL_TEXT = new Set([
+  "HTTP",
+  "WebSocket",
+  "reasoning_effort / reasoning.effort",
+  "enable_thinking",
+  "thinking.budget_tokens",
+  "Shift+Enter",
+  "Enter",
+]);
 
 export async function scanDesktopWorkflowsProductionSources(repositoryRoot, options = {}) {
   const root = resolve(repositoryRoot);

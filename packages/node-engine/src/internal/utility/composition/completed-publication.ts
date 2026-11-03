@@ -29,11 +29,19 @@ const captureSchema = z.object({ schema_version: z.literal(1), binding_digest: s
   host: z.object({ request_id: z.string(), correlation_id: z.string(), task_id: z.string(), bundle: templateBundleRefSchema, png_sha256: sha256Schema, renderer_id: z.literal("onepix.render-window"), renderer_version: z.literal("1") }).strict(),
   raster: artifactRefSchema, path: z.string(), width: z.number(), height: z.number(), has_alpha: z.boolean(), text_measurements: renderTextMeasurementsSchema }).strict();
 
+export interface CompletedCompositionRetainedAudioRequest {
+  readonly parent:CreationAdmissionV2;
+  readonly document:CreationCompositionAdmission["document"];
+  readonly pin:CreationCompositionAdmission["sources"][number];
+  readonly provenance:CreationCompositionAdmission["provenance"][number];
+}
+
 export interface DesktopCompletedCompositionPublicationOptions {
   readonly root: string;
   readonly tasksRoot: string;
   readonly resources: Pick<TaskResourceStore, "resolve">;
   readonly common: CompositionExecutionService;
+  readonly retainedAudioSource?:(input:CompletedCompositionRetainedAudioRequest,signal:AbortSignal)=>Promise<import("@onepix/domain").ArtifactRecord>;
 }
 /** Historical proof reader. No source bytes, current defaults, creative reconstruction or execution. */
 export class DesktopCompletedCompositionPublication {
@@ -92,7 +100,7 @@ export class DesktopCompletedCompositionPublication {
     }
     const scale = Math.min(1, 640 / Math.max(child.output.width, child.output.height));
     requireSame(binding.thumbnail, { frame: 0, width: Math.max(2, Math.floor(child.output.width * scale / 2) * 2), height: Math.max(2, Math.floor(child.output.height * scale / 2) * 2), fit: "contain", output: { schema_version: 1, id: `art_${compositionDigest([child.id, childDigest, "thumbnail"]).slice(0, 26)}`, task_id: child.task_id, kind: "image" } }, "original thumbnail policy");
-    await this.#sources(child, binding, signal);
+    await this.#sources(parent, child, binding, signal);
     const index = compositionPreparedScenesSchema.parse(await this.#preparation.store.getScenes(child.id));
     requireSame([index.id, index.preparation_digest, index.admission_digest], [child.id, compositionDigest(preparation), childDigest], "scene index parent");
     await this.#scenes(child, binding, index.manifests, signal);
@@ -116,7 +124,7 @@ export class DesktopCompletedCompositionPublication {
     if(!metadata||metadata.status!=="completed")throw Error("quality_composition_original_missing");
     const {owner,publication}=await this.readVerified(parent,metadata.result,signal);return {owner,publication};
   }
-  async #sources(child: CreationCompositionAdmission, binding: CompositionExecutionBinding, signal: AbortSignal) {
+  async #sources(parent:CreationAdmissionV2,child: CreationCompositionAdmission, binding: CompositionExecutionBinding, signal: AbortSignal) {
     if (binding.sources.length !== child.sources.length || binding.source_receipts.length !== child.sources.length || child.provenance.length !== new Set(child.sources.flatMap(pin => pin.producer_operation_id ? [pin.producer_operation_id] : [])).size) throw Error("Completed composition source inventory differs");
     for (const [i, pin] of child.sources.entries()) {
       const origin = child.request.origins.find(origin => same(origin.artifact, { id: pin.original.id, revision: pin.original.revision }));
@@ -146,7 +154,10 @@ export class DesktopCompletedCompositionPublication {
       const inventory = checkpoint.context.inventory.map(value => inventorySchema.parse(value));
       assertInventoryArtifactIdentity(inventory, pin.source.task_id, "Completed composition source inventory differs");
       const entries = inventory.filter(value => same(value.artifact, pin.source));
-      if (entries.length === 0 || entries.some(item => item.path !== pin.record.path || item.size_bytes !== pin.record.size)) throw Error("Completed composition source record differs");
+      if(entries.length===0){
+        if(!this.#options.retainedAudioSource||pin.source.kind!=="video")throw Error("Completed composition source record differs");
+        requireSame(await this.#options.retainedAudioSource({parent,document:child.document,pin,provenance},signal),pin.record,"retained audio record");
+      }else if(entries.some(item=>item.path!==pin.record.path||item.size_bytes!==pin.record.size))throw Error("Completed composition source record differs");
       }
       const publication = await this.#children.getPublication(child.id, pin.original), probe = await this.#children.getProbe(child.id, pin.original);
       if (!publication || !probe) throw Error("Completed composition original source receipt missing");

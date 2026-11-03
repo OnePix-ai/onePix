@@ -110,6 +110,8 @@ const admission = z.object({
     authorization: z.object({ kind: z.enum(["initialization", "approved_plan", "intent"]), operation_id: id, identity_digest: digest, approved_plan_revision: revision.nullable() }).strict(),
   }).strict(), z.object({
     kind: z.literal("approved_plan"),
+    // Missing on retained records; absence cannot prove a standalone planning origin.
+    planning_origin: z.enum(["standalone", "task_bound"]).optional(),
     plan_revision: revision,
     bundle: agentPlanBundleSchema,
     approval_id: id,

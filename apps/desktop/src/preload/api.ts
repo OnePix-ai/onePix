@@ -148,7 +148,7 @@ export interface OnePixApi {
       planning: Omit<IpcRequest<typeof ipcChannels.projectFileAgentReference>, "scope" | "node_id">,
     ): Promise<AgentDocumentViewV1>;
     captureFileForCreation?(
-      scope:WorkspaceFileScopeV1,nodeId:string,taskSessionId?:string,
+      scope:WorkspaceFileScopeV1,nodeId:string|null,taskSessionId?:string,
     ):Promise<import("@onepix/domain").TaskAgentFileReference>;
     openFolder(scope: WorkspaceFileScopeV1): Promise<void>;
     renameTask(
@@ -827,7 +827,7 @@ export function createOnePixApi(port: IpcRendererPort): OnePixApi {
         node_id: nodeId,
         scope,
       }),
-      captureFileForCreation:(scope:WorkspaceFileScopeV1,nodeId:string,taskSessionId?:string)=>invoke(ipcChannels.projectFileCreationReference,{scope,node_id:nodeId,...(taskSessionId?{task_session_id:taskSessionId}:{})}),
+      captureFileForCreation:(scope:WorkspaceFileScopeV1,nodeId:string|null,taskSessionId?:string)=>invoke(ipcChannels.projectFileCreationReference,{scope,node_id:nodeId,...(taskSessionId?{task_session_id:taskSessionId}:{})}),
       openFolder: async (scope: WorkspaceFileScopeV1) => {
         await invoke(ipcChannels.projectFolderOpen, { scope });
       },

@@ -2,7 +2,7 @@ import {creationControl} from "../creation-detail-fixtures.js";
 import {taskResourceApi,resourceDescriptor} from "../task-resource-fixtures.js";
 // @vitest-environment happy-dom
 
-import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import type {
   TaskSessionDetailViewV1,
@@ -82,7 +82,7 @@ function renderRoute(
     current = detail(current.revision + 1);
     return current;
   });
-  const creationNewIntent = vi.fn<OnePixApi["taskSession"]["creationNewIntent"]>(async () => ({...current, revision:current.revision+1}));
+  const creationNewIntent = vi.fn<OnePixApi["taskSession"]["creationNewIntent"]>(async request => {current={...current,manual_draft:undefined,kind:"agent",phase:"conversing",agent_composition:request.agent_composition,revision:current.revision+1};return current;});
   const generate = vi.fn<OnePixApi["taskSession"]["generate"]>(async () => current);
   const reject = vi.fn(async () => { current={...current,phase:"conversing",revision:current.revision+1};return current; });
   const cancel = vi.fn<OnePixApi["taskSession"]["cancel"]>(async () => ({ ...current, last_outcome: "cancelled" as const }));
@@ -128,6 +128,146 @@ afterEach(() => {
 });
 
 describe("TaskSessionRoute", () => {
+  it.each(["conversing","running"] as const)("opens the first task page while blocking %s actions and external authority until remaining history loads", async phase => {
+    let resolve!: (value: TaskSessionDetailViewV1) => void;
+    const tail = new Promise<TaskSessionDetailViewV1>(done => { resolve = done; });
+    const initial = { ...detail(), phase };
+    const get = vi.fn<OnePixApi["taskSession"]["get"]>().mockResolvedValueOnce({ ...initial, conversation: initial.conversation.slice(0, 1), conversation_next_cursor: 0 }).mockImplementationOnce(() => tail);
+    const send = vi.fn(async () => detail(2)), cancel = vi.fn(async () => detail(2)), changed = vi.fn(), publish = vi.fn();
+    const api = { agent: availableAgentApi(), taskResources: taskResourceApi(), taskSession: { get, send, cancel, subscribe: () => () => undefined } } as unknown as OnePixApi;
+    render(<LocaleProvider settings={{get: async () => ({ui_language:"zh-CN"}), update: async value => value}} systemLanguages={["zh-CN"]}>
+      <TaskSessionRoute api={api} taskSessionId={ID} utilityReady onChanged={changed} onDetailChange={publish}/>
+    </LocaleProvider>);
+    try {
+      expect(await screen.findByRole("heading", {name:"兔子短片"})).toBeDefined();
+      expect(screen.getByText("做一条兔子视频")).toBeDefined();
+      expect(screen.getByRole("textbox", {name:"对话消息"}).hasAttribute("disabled")).toBe(true);
+      const start = screen.getByRole("button", {name:phase === "running" ? "取消任务" : "开始"});
+      expect(start.hasAttribute("disabled")).toBe(true);
+      fireEvent.click(start);
+      expect(send).not.toHaveBeenCalled();
+      expect(cancel).not.toHaveBeenCalled();
+      expect(changed).not.toHaveBeenCalled();
+      expect(publish.mock.calls.every(([, value]) => value === undefined)).toBe(true);
+      expect(get).toHaveBeenCalledTimes(2);
+    } finally {
+      await act(async () => resolve({ ...initial, conversation: initial.conversation.slice(1) }));
+    }
+    expect(await screen.findByText("你希望画风偏卡通还是写实？")).toBeDefined();
+    await waitFor(() => expect(screen.getByRole("textbox", {name:"对话消息"}).hasAttribute("disabled")).toBe(phase === "running"));
+    expect(publish).toHaveBeenLastCalledWith(ID, expect.objectContaining({conversation: initial.conversation}));
+  });
+  it.each(["stage review","manual editing"] as const)("keeps first-page %s controls disabled until hydration completes", async mode => {
+    const {currentRoughCutDetailFixture}=await import("../../../../tests/support/current-roughcut-detail-fixture.js");
+    const initial=mode==="stage review"?await currentRoughCutDetailFixture():roughCutWaiting(),tail=Promise.withResolvers<TaskSessionDetailViewV1>();
+    if(mode==="manual editing"){
+      initial.kind="manual";initial.phase="idle";
+      initial.creation={...initial.creation!,phase:"completed",pending_review:undefined,current_stage:"final"};
+      initial.runs=initial.runs.map(run=>({...run,status:"completed"}));
+    }
+    const get=vi.fn<OnePixApi["taskSession"]["get"]>().mockResolvedValueOnce({...initial,conversation:initial.conversation.slice(0,1),conversation_next_cursor:0}).mockImplementationOnce(()=>tail.promise);
+    const effect=vi.fn(async()=>initial);
+    const api={agent:availableAgentApi(),taskResources:taskResourceApi(),taskSession:{get,creationConfirmReview:effect,creationUndo:effect,creationRedo:effect,creationContinue:effect,subscribe:()=>()=>undefined}} as unknown as OnePixApi;
+    render(<LocaleProvider settings={{get:async()=>({ui_language:"zh-CN"}),update:async value=>value}} systemLanguages={["zh-CN"]}><TaskSessionRoute api={api} taskSessionId={initial.task_session_id} utilityReady/></LocaleProvider>);
+    try {
+      expect(await screen.findByRole("heading",{name:initial.display_title})).toBeDefined();
+      for(const name of mode==="manual editing"?["继续编辑"]:["确认此版本并继续","撤销","重做","继续制作"]){
+        const button=screen.getByRole("button",{name});
+        expect(button).toHaveProperty("disabled",true);
+        fireEvent.click(button);
+      }
+      expect(effect).not.toHaveBeenCalled();
+    } finally {
+      await act(async()=>tail.resolve({...initial,conversation:initial.conversation.slice(1)}));
+    }
+  });
+  it("hides the old first page before publishing a newly selected task identity", async () => {
+    const oldTail=Promise.withResolvers<TaskSessionDetailViewV1>(),nextPage=Promise.withResolvers<TaskSessionDetailViewV1>(),initial=detail();
+    const get=vi.fn<OnePixApi["taskSession"]["get"]>().mockResolvedValueOnce({...initial,conversation:initial.conversation.slice(0,1),conversation_next_cursor:0}).mockImplementationOnce(()=>oldTail.promise).mockImplementationOnce(()=>nextPage.promise);
+    const api={agent:availableAgentApi(),taskResources:taskResourceApi(),taskSession:{get,subscribe:()=>()=>undefined}} as unknown as OnePixApi;
+    const staleHeadings:boolean[]=[];
+    const publish=(id:string)=>{if(id===NEXT_ID)staleHeadings.push(screen.queryByRole("heading",{name:"兔子短片"})!==null);};
+    const view=(id:typeof ID|typeof NEXT_ID)=><LocaleProvider settings={{get:async()=>({ui_language:"zh-CN"}),update:async value=>value}} systemLanguages={["zh-CN"]}><TaskSessionRoute api={api} taskSessionId={id} utilityReady onDetailChange={publish}/></LocaleProvider>;
+    const rendered=render(view(ID));
+    try {
+      expect(await screen.findByRole("heading",{name:"兔子短片"})).toBeDefined();
+      rendered.rerender(view(NEXT_ID));
+      expect(staleHeadings).toEqual([false]);
+      expect(screen.queryByRole("heading",{name:"兔子短片"})).toBeNull();
+    } finally {
+      await act(async()=>{oldTail.resolve({...initial,conversation:initial.conversation.slice(1)});nextPage.resolve({...detail(2),task_session_id:NEXT_ID,display_title:"新的任务"});});
+    }
+    expect(await screen.findByRole("heading",{name:"新的任务"})).toBeDefined();
+    expect(get).toHaveBeenCalledTimes(3);
+  });
+  it("opens completed manual work for voluntary editing without changing its original source authority",async()=>{
+    const {creationFixture}=await import("../../../../packages/domain/test/creation-fixture.js");
+    const original=roughCutWaiting();original.kind="manual";original.phase="idle";original.conversation=[];
+    original.creation_document=creationFixture();original.creation_capabilities=["standard"];
+    original.creation={...original.creation!,document_revision:0,current_stage:"final",current_mode:"direct",phase:"completed",pending_review:undefined,recoverable_status:{code:"completed",label:"Creation completed"}};
+    original.runs=[{...original.runs[0]!,status:"completed",artifact_available:true}];
+    const preserved=structuredClone({document:original.creation_document,runs:original.runs,kind:original.kind,capabilities:original.creation_capabilities});
+    const h=renderRoute(vi.fn(),original);
+    expect(await screen.findByText("此任务可在右侧预览或保存生成结果。")).toBeDefined();expect(screen.queryByRole("textbox",{name:"对话消息"})).toBeNull();
+    await userEvent.click(await screen.findByRole("button",{name:"继续编辑"}));
+    const composer=await screen.findByRole("textbox",{name:"对话消息"});
+    expect(composer.closest(".task-session-route")?.classList.contains("task-session-route--agent")).toBe(true);
+    expect(h.creationNewIntent).not.toHaveBeenCalled();expect(h.send).not.toHaveBeenCalled();expect(h.generate).not.toHaveBeenCalled();expect(h.api.taskSession.update).not.toHaveBeenCalled();
+    expect({document:original.creation_document,runs:original.runs,kind:original.kind,capabilities:original.creation_capabilities}).toEqual(preserved);
+    await waitFor(()=>expect(composer.hasAttribute("disabled")).toBe(false));
+    await userEvent.selectOptions(screen.getByRole("combobox",{name:"创作方式"}),"interactive");
+    await userEvent.type(composer,"保留原素材和音轨，修改当前字幕");await userEvent.click(screen.getByRole("button",{name:"开始"}));
+    await waitFor(()=>expect(h.creationNewIntent).toHaveBeenCalledOnce());expect(h.send).not.toHaveBeenCalled();expect(h.generate).not.toHaveBeenCalled();
+    expect(h.creationNewIntent.mock.calls[0]![0]).toMatchObject({task_session_id:ID,expected_revision:7,document_revision:0,expected_metadata_revision:original.revision,message:"保留原素材和音轨，修改当前字幕",agent_composition:{schema_version:3,source_selections:{knowledge:[],skills:[]}},creation_authorization:{execution_policy:{mode:"interactive"},capabilities:["standard","creation.compose","asset.analysis"],assets:{read_project_ids:[]}}});
+    expect({document:original.creation_document,runs:original.runs,kind:original.kind,capabilities:original.creation_capabilities}).toEqual(preserved);
+    const accepted=await h.creationNewIntent.mock.results[0]!.value;expect(accepted.kind).toBe("agent");
+    cleanup();
+    const reloaded={...accepted,phase:"running" as const,creation:{...accepted.creation!,phase:"working" as const}},pending=renderRoute(vi.fn(),reloaded);
+    expect(await screen.findByRole("textbox",{name:"对话消息"})).toBeDefined();expect(screen.queryByRole("button",{name:"继续编辑"})).toBeNull();
+    await userEvent.click(screen.getByRole("button",{name:"取消任务"}));await waitFor(()=>expect(pending.cancel).toHaveBeenCalledOnce());expect(pending.creationNewIntent).not.toHaveBeenCalled();
+    expect(reloaded.creation_document).toEqual(preserved.document);expect(reloaded.runs).toEqual(preserved.runs);
+  });
+  it("continues completed agent work through its existing composer with fresh composition authority",async()=>{
+    const {creationFixture}=await import("../../../../packages/domain/test/creation-fixture.js");
+    const original=roughCutWaiting();original.phase="idle";original.conversation=[];
+    original.creation_document=creationFixture();original.creation_capabilities=["standard"];
+    original.creation={...original.creation!,document_revision:0,current_stage:"final",current_mode:"plan_review",phase:"completed",pending_review:undefined,recoverable_status:{code:"completed",label:"Creation completed"}};
+    original.runs=[{...original.runs[0]!,status:"completed",artifact_available:true}];
+    const preserved=structuredClone({document:original.creation_document,runs:original.runs,kind:original.kind,capabilities:original.creation_capabilities});
+    const preservedMetadata=structuredClone(original);
+    const h=renderRoute(vi.fn(),original),composer=await screen.findByRole("textbox",{name:"对话消息"});
+    expect(screen.queryByRole("button",{name:"继续编辑"})).toBeNull();
+    expect(h.creationNewIntent).not.toHaveBeenCalled();expect(h.send).not.toHaveBeenCalled();expect(h.generate).not.toHaveBeenCalled();expect(h.api.taskSession.update).not.toHaveBeenCalled();
+    expect(original).toEqual(preservedMetadata);
+    await waitFor(()=>expect(composer.hasAttribute("disabled")).toBe(false));
+    await userEvent.selectOptions(screen.getByRole("combobox",{name:"创作方式"}),"interactive");
+    await userEvent.type(composer,"保留原素材和音轨，修改字幕与镜头顺序");await userEvent.click(screen.getByRole("button",{name:"开始"}));
+    await waitFor(()=>expect(h.creationNewIntent).toHaveBeenCalledOnce());expect(h.send).not.toHaveBeenCalled();expect(h.generate).not.toHaveBeenCalled();
+    expect(h.creationNewIntent.mock.calls[0]![0]).toMatchObject({task_session_id:ID,expected_revision:7,document_revision:0,expected_metadata_revision:original.revision,message:"保留原素材和音轨，修改字幕与镜头顺序",creation_authorization:{execution_policy:{mode:"interactive"},capabilities:["standard","creation.compose","asset.analysis"],assets:{read_project_ids:[]}}});
+    expect({document:original.creation_document,runs:original.runs,kind:original.kind,capabilities:original.creation_capabilities}).toEqual(preserved);
+    expect(original).toEqual(preservedMetadata);
+    expect(h.api.taskSession.update).not.toHaveBeenCalled();
+  });
+  it("keeps a fresh Agent without existing work on its ordinary explicit send path",async()=>{
+    const original={...detail(),creation_capabilities:["standard" as const]};
+    const preserved=structuredClone(original),h=renderRoute(vi.fn(),original);
+    const composer=await screen.findByRole("textbox",{name:"对话消息"});
+    expect(h.creationNewIntent).not.toHaveBeenCalled();expect(h.send).not.toHaveBeenCalled();expect(h.generate).not.toHaveBeenCalled();expect(h.api.taskSession.update).not.toHaveBeenCalled();
+    await userEvent.type(composer,"制作新的短片");await userEvent.click(screen.getByRole("button",{name:"开始"}));
+    await waitFor(()=>expect(h.send).toHaveBeenCalledOnce());
+    expect(h.creationNewIntent).not.toHaveBeenCalled();expect(h.generate).not.toHaveBeenCalled();expect(h.api.taskSession.update).not.toHaveBeenCalled();
+    expect(original).toEqual(preserved);
+  });
+  it.each(["running","planning"] as const)("keeps voluntary manual editing disabled during %s",async phase=>{
+    const original=roughCutWaiting();original.kind="manual";original.phase=phase;original.conversation=[];
+    const h=renderRoute(vi.fn(),original),button=await screen.findByRole("button",{name:"继续编辑"});
+    expect(button.hasAttribute("disabled")).toBe(true);await userEvent.click(button);
+    expect(screen.queryByRole("textbox",{name:"对话消息"})).toBeNull();expect(h.creationNewIntent).not.toHaveBeenCalled();expect(h.send).not.toHaveBeenCalled();expect(h.generate).not.toHaveBeenCalled();
+  });
+  it("leaves an unowned manual task without a continuation entry",async()=>{
+    const original={...detail(),kind:"manual" as const,phase:"idle" as const,conversation:[]};
+    renderRoute(vi.fn(),original);await screen.findByText("手动任务");expect(screen.queryByRole("button",{name:"继续编辑"})).toBeNull();
+  });
   it("persists an existing Agent file reference and preserves it while changing resource selections", async () => {
     const reference={schema_version:1 as const,id:`agent_file_${"a".repeat(32)}`,digest:"a".repeat(64),display_name:"剧本.md",kind:"text" as const,scope:{kind:"global" as const}};
     let target:import("../../src/renderer/src/features/tasks/task-file-reference.js").TaskFileReferenceTarget|undefined;

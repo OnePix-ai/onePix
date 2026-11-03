@@ -6,7 +6,7 @@ import {
   createDirectMediaParameterValidator,
   type DirectMediaParameterValidator,
 } from "../direct-media/parameters.js";
-import { parseAssistantJsonText } from "../llm/response.js";
+import { parseAssistantJsonText } from "../core/provider-json.js";
 
 const MAX_PROVIDER_JSON_BYTES = 1024 * 1024;
 const MAX_PROVIDER_JSON_DEPTH = 64;

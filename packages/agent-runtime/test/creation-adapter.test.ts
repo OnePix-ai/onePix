@@ -1,4 +1,5 @@
 import { requireVideoCreationDocument, templateBundleRefSchema } from "@onepix/domain";
+import { creationFixture } from "../../domain/test/creation-fixture.js";
 import { sourcePage } from "../../agent-contracts/test/creation-source-fixture.js";
 import { catalogFixture } from "../../agent-contracts/test/creation-catalog-fixture.js";
 import { describe, expect, it } from "vitest";
@@ -160,6 +161,69 @@ it("bounds read progress to the latest eight exact schemas and source pages with
  expect(JSON.stringify(progress)).not.toContain("source prose");
 });
 describe("creation decisions through the real SDK and bridge", () => {
+  it("normalizes absent continuity inventories once without inventing pins or another model request", async () => {
+    const current = turn(), before = structuredClone(current.document);
+    const port = new CountingPort([{ schema_version: 2, type: "revise_document", assistant_message: "Declare independent shots", document: { continuity: { requirements: [], visual_pins: [] } } }]);
+    await expect(adapter(port).decide(current, options())).resolves.toMatchObject({ type: "revise_document", document: { ...before, revision: 1, continuity: { schema_version: 1, requirements: [], visual_pins: [], voice_pins: [] } } });
+    expect(port.calls).toHaveLength(1);
+    expect(current.document).toEqual(before);
+  });
+  it("corrects a wrongly typed continuity inventory using an expected array type without inventing pins or applying the rejected draft", async () => {
+    const current = turn(), before = structuredClone(current.document);
+    const proposal = { schema_version: 2, type: "revise_document", assistant_message: "Declare independent shots", document: { continuity: { schema_version: 1, requirements: [], visual_pins: [], voice_pins: null } } };
+    const corrected = { ...proposal, document: { continuity: { ...proposal.document.continuity, voice_pins: [] } } };
+    const port = new CountingPort([proposal, corrected]), decision = adapter(port);
+    let failure: unknown;
+    try { await decision.decide(current, options()); } catch (error) { failure = error; }
+    expect(failure).toBeInstanceOf(CreationDecisionOutputFailure);
+    if (!(failure instanceof CreationDecisionOutputFailure)) throw Error("The wrongly typed inventory must be rejected");
+    expect(failure.diagnostic).toEqual({ schema_version: 1, decision_type: "revise_document", issues: [{ code: "invalid_type", path: ["document", "continuity", "voice_pins"], expected_type: "array" }] });
+    expect(current.document).toEqual(before);
+    const feedback = { ...failure.diagnostic, failed_request_event_id: "missing_voice_pins" };
+    await expect(decision.decide({ ...current, output_feedback: feedback }, options())).resolves.toMatchObject({ type: "revise_document", document: { ...before, revision: 1, continuity: { schema_version: 1, requirements: [], visual_pins: [], voice_pins: [] } } });
+    expect(payload(port.calls[1]!.prompt).output_feedback).toEqual(feedback);
+    expect(current.document).toEqual(before);
+  });
+  it.each(["voice", "visual"] as const)("does not manufacture an unresolved %s reference when normalizing an absent continuity inventory", async kind => {
+    const current = turn();
+    const shots = [{ id: "shot_1", intent: "Keep an actual reference", duration_frames: 90, candidates: [], locked: { visual: false, duration: false, caption: false }, continuity: { visuals: kind === "visual" ? [{ pin_id: "missing_reference", role: "reference_image" }] : [], ...(kind === "voice" ? { voice_pin_id: "missing_voice" } : {}) } }];
+    const port = new CountingPort([{ schema_version: 2, type: "revise_document", assistant_message: "Declare continuity", document: { continuity: { requirements: [] }, shots } }]);
+    await expect(adapter(port).decide(current, options())).rejects.toMatchObject({ diagnostic: { issues: [{ code: "custom", constraint: kind === "voice" ? "continuity_voice_pin_unresolved" : "continuity_visual_pin_unresolved" }] } });
+    expect(current.document).not.toHaveProperty("continuity");
+  });
+  it.each([{ voice_pins: null }, { visual_pins: {} }, { schema_version: 99 }])("keeps explicitly invalid new continuity values rejected instead of filling over them: %j", async continuity => {
+    const current = turn(), port = new CountingPort([{ schema_version: 2, type: "revise_document", assistant_message: "Invalid inventory", document: { continuity } }]);
+    await expect(adapter(port).decide(current, options())).rejects.toBeInstanceOf(CreationDecisionOutputFailure);
+    expect(current.document).not.toHaveProperty("continuity");
+  });
+  it.each(["new", "existing"] as const)("preserves an exact locked voice pin in a %s continuity inventory", async parent => {
+    const current = turn(), voice = { id: "narrator", selection: { provider_id: "original-provider", profile_id: "original-profile", model_id: "original-model" }, voice_id: "original-voice", speed: 1, locked: true };
+    if (parent === "existing") requireVideoCreationDocument(current.document).continuity = { schema_version: 1, visual_pins: [], voice_pins: [voice] };
+    const before = structuredClone(current.document);
+    const port = new CountingPort([{ schema_version: 2, type: "revise_document", assistant_message: "Declare independent shots", document: { continuity: { requirements: [], ...(parent === "new" ? { voice_pins: [voice] } : {}) } } }]);
+    await expect(adapter(port).decide(current, options())).resolves.toMatchObject({ type: "revise_document", document: { revision: 1, continuity: { schema_version: 1, requirements: [], visual_pins: [], voice_pins: [voice] } } });
+    expect(current.document).toEqual(before);
+  });
+  it("rejects preparation mixed with realized visual inputs and accepts an explicit correction preserving every real reference", async () => {
+    const current = turn(), document = creationFixture();
+    const pin = { id: "character_reference", kind: "character" as const, artifact: { id: "image_a", revision: 0 }, locked: true };
+    const visual = { pin_id: pin.id, role: "reference_image" as const };
+    document.continuity = { schema_version: 1, requirements: [], visual_pins: [pin], voice_pins: [] };
+    document.shots[0]!.continuity = { visuals: [visual] };
+    current.document = document;
+    const requirement = { id: "character", kind: "character", shot_ids: ["shot_1"], invariants: "Preserve the supplied illustrated identity", visual_inputs: [visual] };
+    const proposal = { schema_version: 2, type: "revise_document", assistant_message: "Keep realized references", document: { continuity: { requirements: [{ ...requirement, preparation: { pipeline: "short-drama", subject_ids: ["character"] } }] } } };
+    const corrected = { ...proposal, document: { continuity: { requirements: [requirement] } } };
+    const before = structuredClone(current.document), port = new CountingPort([proposal, corrected]), decision = adapter(port);
+    let failure: unknown;
+    try { await decision.decide(current, options()); } catch (error) { failure = error; }
+    expect(failure).toBeInstanceOf(CreationDecisionOutputFailure);
+    if (!(failure instanceof CreationDecisionOutputFailure)) throw Error("The conflicting preparation must be rejected");
+    expect(failure.diagnostic).toEqual({ schema_version: 1, decision_type: "revise_document", issues: [{ code: "custom", path: ["document", "continuity", "requirements", 0, "preparation"], constraint: "continuity_preparation_requires_pending_inputs" }] });
+    const result = await decision.decide({ ...current, output_feedback: { ...failure.diagnostic, failed_request_event_id: "preparation_conflict" } }, options());
+    expect(result).toMatchObject({ type: "revise_document", document: { revision: 1, continuity: { requirements: [requirement], visual_pins: [pin], voice_pins: [] }, shots: before.shots, artifacts: before.artifacts } });
+    expect(current.document).toEqual(before);
+  });
   it.each(["rolling_summary", "summary"])("locates a schema-owned foreign %s field on a rejected command without weakening strict output validation", async field => {
     const current = turn();
     const command = { schema_version: 2, type: "command", assistant_message: "Read", tool, input: { path: "intro.md" } };

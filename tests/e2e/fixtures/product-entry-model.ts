@@ -8,6 +8,7 @@ import {videoCreationDocumentSchema,creationStageSchema,type MemoryMessageEviden
 import {source} from "../../../packages/resources/test/style-profile-fixture.js";
 import {entryFiles} from "./product-entry-files.js";
 import {resourceLifecycle,lifecycleKinds} from "./product-entry-lifecycle.js";
+import {entryModelCatalog,entryModelProbeResponse} from "./entry-model-discovery.js";
 
 /** Controlled text endpoint only; requests, work revisions and tool results come from the actual App. */
 export async function listenProductEntryModel(log:string, options: {resourceKinds?: readonly typeof lifecycleKinds[number][];originalObservation?:ProductEntryObservationClock} = {}){
@@ -31,7 +32,10 @@ export async function listenProductEntryModel(log:string, options: {resourceKind
    observer.reserve("controlled");
    const chunks:Buffer[]=[];let size=0;for await(const chunk of request){size+=chunk.length;if(size>4*1024*1024)throw Error("fixture_request_limit");chunks.push(Buffer.from(chunk));}
    const served=research?.serve(request.url,request.method,Buffer.concat(chunks));if(served){appendJsonl(log,{at:new Date().toISOString(),kind:"controlled-research-source",...research!.requests.at(-1)!});response.writeHead(200,{"content-type":served.type});response.end(served.body);return;}
+   if(request.method==="GET"&&request.url==="/v1/models"){appendJsonl(log,{at:new Date().toISOString(),operation:"MODEL_CATALOG"});response.writeHead(200,{"content-type":"application/json"});response.end(JSON.stringify(entryModelCatalog()));return;}
    const body=JSON.parse(Buffer.concat(chunks).toString()) as {messages?:{content:string}[]};
+   const probe=request.method==="POST"&&request.url==="/v1/chat/completions"?entryModelProbeResponse(body):undefined;
+   if(probe){appendJsonl(log,{at:new Date().toISOString(),operation:"MODEL_CAPABILITY_PROBE"});response.writeHead(200,{"content-type":"application/json"});response.end(JSON.stringify(probe));return;}
    const prompt=body.messages?.map(message=>message.content).join("\n")??"",start=prompt.indexOf('{"capabilities"'),end=prompt.indexOf("\n\n[OUTPUT_JSON_SCHEMA]",start);
    if(start<0){
     let content:string;

@@ -20,6 +20,46 @@ const ACTIVE_SKILLS:Extract<TaskResourceResult,{kind:"list"}>={kind:"list",page:
 
 afterEach(cleanup);
 
+it("keeps imported context and explicit knowledge chips in their own groups after reload",async()=>{
+ const attachment=resourceDescriptor("imported","knowledge","Imported brief"),knowledge=resourceDescriptor("manual","knowledge","Knowledge notes"),api=taskResourceApi([attachment,knowledge]);
+ const selected=import("@onepix/domain").then(({taskSourceSelectionsSchema})=>taskSourceSelectionsSchema.parse({knowledge:[attachment.ref,knowledge.ref],skills:[],context_attachments:[attachment.ref]}));
+ const value=await selected;
+ const renderControls=()=> <LocaleProvider settings={{get:async()=>({ui_language:"en-US"}),update:async settings=>settings}} systemLanguages={["en-US"]}><TaskSourceControls api={api} target={{kind:"workspace"}} selected={value} onChange={()=>{}} onValidityChange={()=>{}}/></LocaleProvider>;
+ const view=render(renderControls());await screen.findByText("Imported brief");await screen.findByText("Knowledge notes");
+ const assertPlacement=()=>{
+  const imported=screen.getByText("Imported brief"),explicit=screen.getByText("Knowledge notes"),addContext=screen.getByRole("button",{name:"Add context"}),addKnowledge=screen.getByRole("button",{name:"Add knowledge"});
+  expect(addContext.compareDocumentPosition(imported)&Node.DOCUMENT_POSITION_FOLLOWING).not.toBe(0);
+  expect(imported.compareDocumentPosition(addKnowledge)&Node.DOCUMENT_POSITION_FOLLOWING).not.toBe(0);
+  expect(addKnowledge.compareDocumentPosition(explicit)&Node.DOCUMENT_POSITION_FOLLOWING).not.toBe(0);
+ };
+ assertPlacement();view.unmount();render(renderControls());await screen.findByText("Imported brief");await screen.findByText("Knowledge notes");assertPlacement();
+});
+
+it("removes context markers with their source and preserves them when explicit knowledge is removed",async()=>{
+ const attachment=resourceDescriptor("imported","knowledge","Imported brief"),knowledge=resourceDescriptor("manual","knowledge","Knowledge notes"),api=taskResourceApi([attachment,knowledge]),changed=vi.fn();
+ const {taskSourceSelectionsSchema}=await import("@onepix/domain"),selected=taskSourceSelectionsSchema.parse({knowledge:[attachment.ref,knowledge.ref],skills:[],context_attachments:[attachment.ref]});
+ render(<LocaleProvider settings={{get:async()=>({ui_language:"en-US"}),update:async settings=>settings}} systemLanguages={["en-US"]}><TaskSourceControls api={api} target={{kind:"workspace"}} selected={selected} onChange={changed} onValidityChange={()=>{}}/></LocaleProvider>);
+ await userEvent.click(await screen.findByRole("button",{name:"Remove Imported brief"}));
+ expect(changed).toHaveBeenLastCalledWith({knowledge:[knowledge.ref],skills:[],context_attachments:[]});
+ await userEvent.click(screen.getByRole("button",{name:"Remove Knowledge notes"}));
+ expect(changed).toHaveBeenLastCalledWith({knowledge:[attachment.ref],skills:[],context_attachments:[attachment.ref]});
+});
+
+it("disables external import at the knowledge attachment cap while allowing directory context",async()=>{
+ const records=Array.from({length:32},(_,index)=>resourceDescriptor(`knowledge-${index}`,"knowledge",`Knowledge ${index}`)),api=taskResourceApi(records);
+ api.importKnowledge=vi.fn(api.importKnowledge);
+ const {taskSourceSelectionsSchema}=await import("@onepix/domain"),selected=taskSourceSelectionsSchema.parse({knowledge:records.map(record=>record.ref),skills:[]});
+ const reference={schema_version:1 as const,id:`agent_file_${"c".repeat(32)}`,digest:"c".repeat(64),display_name:"Sources",kind:"directory" as const,scope:{kind:"global" as const}},onAdd=vi.fn();
+ const node={schema_version:1 as const,node_id:`project_node_${"c".repeat(26)}`,relative_path:"Sources",label:"Sources",kind:"directory" as const,expandable:true};
+ const project={captureFileForCreation:vi.fn(async()=>reference),listFiles:vi.fn(async(_scope,parent)=>({schema_version:1,scope:{kind:"global"},scope_revision:0,cursor:null,items:parent?[]:[node]}))} as unknown as OnePixApi["project"];
+ render(<LocaleProvider settings={{get:async()=>({ui_language:"en-US"}),update:async settings=>settings}} systemLanguages={["en-US"]}><TaskSourceControls api={api} target={{kind:"workspace"}} selected={selected} onChange={()=>{}} onValidityChange={()=>{}} fileContext={{api:project,scope:{kind:"global"},references:[],onAdd,onRemove:()=>{}}}/></LocaleProvider>);
+ const trigger=screen.getByRole("button",{name:"Add context"});expect(trigger).toHaveProperty("disabled",false);await userEvent.click(trigger);
+ const picker=screen.getByRole("dialog",{name:"Files and directories"});
+ expect(within(picker).getByRole("button",{name:"Import external file"})).toHaveProperty("disabled",true);
+ await userEvent.click(await within(picker).findByRole("button",{name:"Sources"}));await userEvent.click(within(picker).getByRole("button",{name:"Reference in current task"}));
+ await waitFor(()=>expect(onAdd).toHaveBeenCalledWith(reference));expect(api.importKnowledge).not.toHaveBeenCalled();
+});
+
 it("uses the chosen preset unchanged and replaces an existing choice without component overrides",async()=>{
  const first={...resourceDescriptor("preset","style","Preset"),style_type:"preset" as const};
  const second={...resourceDescriptor("second","style","Second preset",3),style_type:"preset" as const};

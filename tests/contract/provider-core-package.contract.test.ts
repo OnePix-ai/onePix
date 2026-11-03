@@ -394,6 +394,7 @@ describe("PROVIDER_CORE production package contract", () => {
       "packages/provider-adapters/src/core/failure.ts",
       "packages/provider-adapters/src/core/index.ts",
       "packages/provider-adapters/src/core/operation.ts",
+      "packages/provider-adapters/src/core/provider-json.ts",
       "packages/provider-adapters/src/core/registry.ts",
       "packages/provider-adapters/src/core/semaphore.ts",
       "packages/provider-adapters/src/core/snapshot.ts",

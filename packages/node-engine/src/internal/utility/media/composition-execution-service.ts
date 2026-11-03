@@ -1,8 +1,8 @@
 import { createHash } from "node:crypto";
 import {historicalCompositionTitlePolicy,type HistoricalCompositionParent} from "../composition/historical-scene-policy.js";
 import { z } from "zod";
-import { canonicalCreationValue, compositionExecutionBindingSchema, compositionExecutionIntentSchema, compositionExecutionJournalSchema, type CompositionExecutionAttempt, type CompositionExecutionStage } from "@onepix/application";
-import { artifactRecordSchema, artifactRefSchema, resourceRefSchema, sha256Schema, type ArtifactRecord } from "@onepix/domain";
+import { canonicalCreationValue, compositionExecutionBindingSchema, compositionExecutionIntentSchema, compositionExecutionJournalSchema, snapshotResourceOwnerInput, type CompositionExecutionAttempt, type CompositionExecutionStage } from "@onepix/application";
+import { artifactRecordSchema, artifactRefSchema, findStyleComponent, resourceRefSchema, sha256Schema, styleAssetDependencies, styleSourceRevisionSchema, type ArtifactRecord, type StyleSourceRevision } from "@onepix/domain";
 import { compositionEvidenceSchema, mediaJobSchema, normalizedProbeSchema, planComposition, type CompositionEvidence, type CompositionJob, type MediaJob, type NormalizedProbe } from "@onepix/media";
 import { FfmpegMediaExecutor, verifiedMediaOutputSchema, type VerifiedMediaOutput } from "@onepix/media/node";
 import type { ArtifactStore, CompositionExecutionBinding, CompositionExecutionBudget, CompositionExecutionIntent, CompositionExecutionStore, CompositionExecutionVariant, CompositionThumbnailPolicy } from "@onepix/application";
@@ -31,6 +31,8 @@ export interface AuthorizedCompositionExecution {
  readonly budget:CompositionExecutionBudget;
  /** Existing fixed-sample authority only; never persisted as a caller-selected policy. */
  readonly representative_admission?:StylePreviewTaskAdmission;
+ /** Exact sources authenticated by the representative scene owner, not a caller-selected visibility flag. */
+ readonly representative_style?:{readonly source:StyleSourceRevision;readonly components:readonly StyleSourceRevision[]};
  /** Owner authenticates original receipts; service grants only refs selected by the exact numeric job. */
  resolveBytes(reference:ArtifactRef|ResourceRef,signal:AbortSignal):Promise<Uint8Array|undefined>;
 }
@@ -61,15 +63,31 @@ export function verifiedCompositionTitlePolicy(publication:VerifiedCompositionPu
  const proof=verifiedTitlePolicies.get(publication);
  return proof&&proof.digest===digest(publication)?proof.policy:undefined;
 }
-type PresentationOwner=Pick<AuthorizedCompositionExecution,"owner"|"task_id"|"scope"|"document"|"document_digest"|"variant"|"budget">;
-type PublishedTitleProof=HistoricalCompositionParent|{readonly representative_admission:StylePreviewTaskAdmission};
-/** Fixed library previews explicitly present their packaged sample title. A
+type PresentationOwner=Pick<AuthorizedCompositionExecution,"owner"|"task_id"|"scope"|"document"|"document_digest"|"variant"|"budget"|"representative_style">;
+type PublishedTitleProof=HistoricalCompositionParent|Pick<AuthorizedCompositionExecution,"representative_style">&{readonly representative_admission:StylePreviewTaskAdmission};
+const representativeStyleSchema=z.object({source:styleSourceRevisionSchema,components:z.array(styleSourceRevisionSchema).max(64)}).strict();
+/** Fixed library previews bind visible sample titles to their exact saved styles. A
  * representative label or arbitrary brief text alone never selects this path. */
 export function representativeCompositionPresentation(owner:PresentationOwner,raw?:StylePreviewTaskAdmission):Parameters<typeof planComposition>[1]{
  if(!raw)return{};
  const admission=stylePreviewTaskAdmissionSchema.parse(raw),policy=stylePreviewSourcePolicy(admission.request.sample),shot=owner.document.shots[0],media=shot?.selected_visual&&owner.document.artifacts.find(value=>value.id===shot.selected_visual!.id&&value.revision===shot.selected_visual!.revision);
  const budget=admission.request.media_budget;
  if(owner.owner.kind!=="representative"||owner.owner.id!==admission.operation_id||owner.owner.digest!==digest(admission)||owner.task_id!==admission.task_id||!same(owner.scope,admission.scope)||admission.request.scene_digest!==digest({policy,style:admission.request.style})||!same(owner.variant,{id:"representative",revision:0,purpose:"preview",policy_version:policy.id})||!same(owner.budget,{schema_version:1,id:`style_media_${digest(admission)}`,parent:{id:admission.operation_id,digest:digest(admission)},policy_version:`${policy.id}:media-${budget.policy_version}`,composition:budget.composition,thumbnail:budget.thumbnail})||owner.document_digest!==digest(owner.document)||owner.document.id!==`style_preview_${admission.task_id}`||owner.document.revision!==0||owner.document.brief.title!==policy.title||!same(owner.document.brief.output,{schema_version:1,width:policy.width,height:policy.height,fps:policy.fps,duration_frames:policy.duration_frames,duration_tolerance_frames:0})||owner.document.shots.length!==1||shot?.id!=="representative"||shot.duration_frames!==policy.duration_frames||shot.caption!==policy.caption||shot.recipe||media?.kind!=="image"||media.digest!==policy.source.digest)throw Error("Representative explicit presentation differs from its fixed source policy");
+ if(owner.representative_style){
+  const proof=snapshotResourceOwnerInput(owner.representative_style,representativeStyleSchema),root=proof.source.metadata.ref;
+  if(!same(root,admission.request.style)||!owner.document.resource_bindings.some(binding=>same(binding.ref,root)&&(binding.target_shot_id===undefined||binding.target_shot_id===shot.id)))throw Error("Representative Style proof belongs to another source");
+  for(const source of [proof.source,...proof.components]){
+   const {digest:claimed,...ref}=source.metadata.ref;
+   if(digest({metadata:{...source.metadata,ref},body:source.body})!==claimed)throw Error("Representative Style proof differs from its exact source bytes");
+  }
+  const references=styleAssetDependencies(proof.source.body);
+  if(proof.components.length!==references.length||new Set(proof.components.map(source=>canonical(source.metadata.ref))).size!==proof.components.length||proof.components.some(source=>!references.some(ref=>same(ref,source.metadata.ref))))throw Error("Representative Style proof differs from its exact component inventory");
+  const body=proof.source.body,snapshots=proof.components.map(source=>({ref:source.metadata.ref,body:source.body}));
+  if(body.schema_version===2&&body.style_type==="preset"){
+   for(const slot of ["layout","brand","art","camera"] as const){const ref=body.spec[slot];if(ref)findStyleComponent(ref,slot,snapshots,root);}
+   if(findStyleComponent(body.spec.layout,"layout",snapshots,root).spec.title_visible===false)return{};
+  }else if(body.schema_version===2&&body.style_type==="layout"&&body.spec.title_visible===false)return{};
+ }
  return{explicitPresentationTitles:[{shot_id:shot.id,title:policy.title}]};
 }
 const terminalSchema=z.object({schema_version:z.literal(1),execution_id:z.string(),binding_digest:sha256Schema,stage:z.enum(["composition","thumbnail"]),capture_ref:resourceRefSchema,artifact:artifactRefSchema,record:artifactRecordSchema,parent_receipt:resourceRefSchema.optional()}).strict();
@@ -129,7 +147,7 @@ export class CompositionExecutionService{
  async verifyOriginal(intent:CompositionExecutionIntent,raw:CompositionExecutionBinding,ref:ResourceRef,signal:AbortSignal):Promise<VerifiedCompositionPublication>{
   const binding=compositionExecutionBindingSchema.parse(raw),prepared=await this.#prepare(compositionExecutionIntentSchema.parse(intent),signal);
   if(!same(prepared.binding,binding))throw Error("Composition original policy binding differs");
-  return this.verifyPublished(binding,ref,signal,prepared.authorized.representative_admission?{representative_admission:prepared.authorized.representative_admission}:undefined);
+  return this.verifyPublished(binding,ref,signal,prepared.authorized.representative_admission?{representative_admission:prepared.authorized.representative_admission,...(prepared.authorized.representative_style?{representative_style:prepared.authorized.representative_style}:{})}:undefined);
  }
  async verifyPublished(raw:CompositionExecutionBinding,rawRef:ResourceRef,signal:AbortSignal,originalPolicy?:PublishedTitleProof):Promise<VerifiedCompositionPublication>{
   signal.throwIfAborted();
@@ -145,7 +163,7 @@ export class CompositionExecutionService{
   }
   const sceneReceipts=[];
   for(const receipt of binding.scene_receipts)sceneReceipts.push(await this.#json(receipt,signal));
-  const producing=originalPolicy&&"representative_admission"in originalPolicy?representativeCompositionPresentation({owner:{kind:binding.intent.owner.kind,id:binding.intent.owner.admission_id,digest:binding.owner_digest},task_id:binding.task_id,scope:binding.scope,document:binding.document,document_digest:binding.document_digest,variant:binding.variant,budget:binding.budget},originalPolicy.representative_admission):historicalCompositionTitlePolicy(binding,sceneReceipts,originalPolicy);
+  const producing=originalPolicy&&"representative_admission"in originalPolicy?representativeCompositionPresentation({owner:{kind:binding.intent.owner.kind,id:binding.intent.owner.admission_id,digest:binding.owner_digest},task_id:binding.task_id,scope:binding.scope,document:binding.document,document_digest:binding.document_digest,variant:binding.variant,budget:binding.budget,...(originalPolicy.representative_style?{representative_style:originalPolicy.representative_style}:{})},originalPolicy.representative_admission):historicalCompositionTitlePolicy(binding,sceneReceipts,originalPolicy);
   const job=planComposition({document:binding.document,sources:binding.sources,scenes:binding.scenes,output:binding.output},producing);
   if(binding.document_digest!==digest(job.document)||!same(await this.#json(binding.work_ref,signal),job.document))throw Error("Composition immutable work differs");
   if(binding.job_digest!==digest(job)||!same(await this.#json(binding.job_ref,signal),job))throw Error("Composition numeric job differs");

@@ -1009,6 +1009,7 @@ mod execution_lease_lifecycle_tests {
     use std::fs::{File, OpenOptions};
     use std::io::{BufRead, BufReader, Write};
     use std::os::fd::{AsRawFd, FromRawFd};
+    use std::sync::atomic::{AtomicU64, Ordering};
     use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
     struct LeaseChild {
@@ -1023,9 +1024,11 @@ mod execution_lease_lifecycle_tests {
 
     impl LeaseChild {
         fn start(execution: bool, total: Duration) -> Self {
+            static NEXT: AtomicU64 = AtomicU64::new(0);
             let root = std::env::temp_dir().join(format!(
-                "onepix-execution-lifecycle-{}-{}",
+                "onepix-execution-lifecycle-{}-{}-{}",
                 std::process::id(),
+                NEXT.fetch_add(1, Ordering::Relaxed),
                 SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos()
             ));
             std::fs::create_dir(&root).unwrap();
@@ -1203,7 +1206,6 @@ mod execution_lease_lifecycle_tests {
         let mut child = LeaseChild::start(false, Duration::from_millis(250));
         child.acquire("project-a");
         for sequence in 2..=3 {
-            std::thread::sleep(Duration::from_millis(50));
             child.send(serde_json::json!({"frame_sequence":sequence,"type":"keepalive"}));
             assert_eq!(child.frame()["type"], "lease-alive");
         }

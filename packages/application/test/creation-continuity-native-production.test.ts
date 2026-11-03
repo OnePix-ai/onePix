@@ -27,6 +27,15 @@ it("allows fresh fictional cast preparation through the actual native recipe map
   expect(() => assertContinuityNativeProduction(document, input)).not.toThrow();
 });
 
+it("accepts only exact existing description guidance when the selected asset has no locked invariant",()=>{
+ const {document,input}=fixture(),definition=input.asset_preparation.plan.assets[0]!.definition,requirement=document.continuity!.requirements![0]!;
+ definition.invariants=[];requirement.invariants=definition.description;
+ expect(()=>assertContinuityNativeProduction(document,input)).not.toThrow();
+ requirement.invariants=definition.description.slice(1);expect(()=>assertContinuityNativeProduction(document,input)).toThrow("creation_continuity_native:invariants_missing");
+ requirement.invariants="New invented costume";expect(()=>assertContinuityNativeProduction(document,input)).toThrow("creation_continuity_native:invariants_missing");
+ requirement.invariants=definition.description;definition.invariants=[{id:"original_lock",kind:"identity",value:"Keep the original navy coat.",locked:true}];expect(()=>assertContinuityNativeProduction(document,input)).toThrow("creation_continuity_native:invariants_missing");
+});
+
 it("does not let explicit native preparation become independent text-only standard authoring", () => {
   const { document } = fixture();
   expect(() => assertContinuityAuthoring(document, { schema_version: 1, narration: false, visual_kind: "video", shots: document.shots.map(shot => ({ id: shot.id, visual_kind: "video" })) })).toThrow("creation_continuity_authoring:native_preparation_required");

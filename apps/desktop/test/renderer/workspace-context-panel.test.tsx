@@ -112,6 +112,27 @@ function localized(element: React.ReactNode): React.JSX.Element {
   );
 }
 
+it("references a selected directory into durable creation without treating it as a file preview",async()=>{
+ const directory:ProjectFileNodeV1={schema_version:1,node_id:`project_node_${"d".repeat(26)}`,relative_path:"素材",label:"素材",kind:"directory",expandable:true};
+ const reference={schema_version:1 as const,id:`agent_file_${"d".repeat(32)}`,digest:DIGEST,display_name:"素材",kind:"directory" as const,scope:SCOPE};
+ const captureFileForCreation=vi.fn(async()=>reference),receive=vi.fn(),api={...apiHarness().project,captureFileForCreation};
+ render(localized(<WorkspaceContextPanel api={api} available initialSelection={directory} onCollapse={()=>{}} referenceTarget={{kind:"creation",scope:SCOPE,receive}} scope={SCOPE}/>));
+ await userEvent.click(await screen.findByRole("button",{name:"引用到当前任务"}));
+ await waitFor(()=>expect(receive).toHaveBeenCalledWith(reference));
+ expect(captureFileForCreation).toHaveBeenCalledWith(SCOPE,directory.node_id,undefined);
+ expect(screen.getByRole("button",{name:"文件预览"})).toHaveProperty("disabled",true);
+});
+
+it("references the selected workspace root using the native root selection contract",async()=>{
+ const reference={schema_version:1 as const,id:`agent_file_${"e".repeat(32)}`,digest:DIGEST,display_name:"workspace",kind:"directory" as const,scope:SCOPE};
+ const captureFileForCreation=vi.fn(async()=>reference),receive=vi.fn(),api={...apiHarness().project,captureFileForCreation};
+ render(localized(<WorkspaceContextPanel api={api} available onCollapse={()=>{}} referenceTarget={{kind:"creation",scope:SCOPE,receive}} scope={SCOPE}/>));
+ await userEvent.click(await screen.findByRole("button",{name:"项目目录"}));
+ await userEvent.click(screen.getByRole("button",{name:"引用到当前任务"}));
+ await waitFor(()=>expect(receive).toHaveBeenCalledWith(reference));
+ expect(captureFileForCreation).toHaveBeenCalledWith(SCOPE,null,undefined);
+});
+
 function renderPanel(options: {
   readonly api?: ReturnType<typeof apiHarness>["project"];
   readonly onCollapse?: () => void;

@@ -10,7 +10,7 @@ import { useEffect, useRef, useState } from "react";
 
 import type { OnePixApi } from "../../../../preload/api.js";
 import { ProjectFilePreview } from "../projects/ProjectFilePreview.js";
-import { useProjectFileActions } from "../projects/useProjectFileActions.js";
+import { useProjectFileActions,workspaceRootFileSelection } from "../projects/useProjectFileActions.js";
 import { ProjectFileTree } from "../projects/ProjectFileTree.js";
 import type { TaskFileReferenceTarget } from
   "../tasks/task-file-reference.js";
@@ -210,6 +210,7 @@ function FileContextPanel({
           <ProjectFileTree
             api={api}
             onSelect={setSelected}
+            onSelectRoot={referenceTarget?.kind==="creation"?()=>setSelected(workspaceRootFileSelection(rootLabel??t(scope.kind==="project"?"workspace.files.projectRoot":"workspace.files.globalRoot"))):undefined}
             onInvalidate={() => setSelected(undefined)}
             refreshKey={refreshKey}
             scope={scope}

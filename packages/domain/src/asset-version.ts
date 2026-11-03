@@ -67,19 +67,19 @@ export const assetVersionManifestSchema = z.object({
   const entries = new Map(manifest.entries.map(entry => [entry.id, entry]));
   if (entries.size !== manifest.entries.length || new Set(manifest.entries.map(entry => entry.path.toLowerCase())).size !== manifest.entries.length) fail("asset_duplicate_entry");
   if (manifest.entries.reduce((sum, entry) => sum + BigInt(entry.byte_count), 0n) > 2n * 1024n ** 3n || new TextEncoder().encode(JSON.stringify(manifest)).byteLength > 1_000_000) fail("asset_closure_boundary");
-  const require = (entryId: string, role: AssetVersionEntryV1["role"]) => {
+  const requireEntry = (entryId: string, role: AssetVersionEntryV1["role"]) => {
     const entry = entries.get(entryId);
     if (!entry || !entry.required || entry.role !== role) fail("asset_required_entry_missing");
   };
   if (manifest.content.kind === "media") {
-    require(manifest.content.entry_id, "media");
+    requireEntry(manifest.content.entry_id, "media");
     if (entries.get(manifest.content.entry_id)?.metadata.kind === "json") fail("asset_media_not_json");
   } else {
-    require(manifest.content.definition_entry_id, "definition");
+    requireEntry(manifest.content.definition_entry_id, "definition");
     const selected = [...manifest.content.view_entry_ids, ...manifest.content.variant_entry_ids];
     if (new Set(selected).size !== selected.length) fail("asset_duplicate_view");
-    manifest.content.view_entry_ids.forEach(entryId => require(entryId, "view"));
-    manifest.content.variant_entry_ids.forEach(entryId => require(entryId, "variant"));
+    manifest.content.view_entry_ids.forEach(entryId => requireEntry(entryId, "view"));
+    manifest.content.variant_entry_ids.forEach(entryId => requireEntry(entryId, "variant"));
   }
   for (const proof of manifest.evidence) {
     const entry = entries.get(proof.entry_id);

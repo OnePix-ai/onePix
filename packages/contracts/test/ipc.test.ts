@@ -576,8 +576,10 @@ describe("ipcContract", () => {
       historyGet: "history:get",
       historyList: "history:list",
       historySaveVideo: "history:save-video",
+      materialFiles: "materials:files",
       projectCreate: "project:create",
       projectFileAgentReference: "project-files:agent-reference",
+      projectFileCreationReference: "project-files:creation-reference",
       projectFilePreview: "project-files:preview",
       projectFileReference: "project-files:reference",
       projectFilesList: "project-files:list",
@@ -665,6 +667,30 @@ describe("ipcContract", () => {
       taskSessionCreationConfirmReview: "task-session:creation-confirm-review",
     });
     expect(Object.keys(ipcContract).sort()).toEqual(Object.values(ipcChannels).sort());
+  });
+
+  it("keeps material files and creation references scoped and path-free", () => {
+    const scope = { kind: "global" };
+    const creationReference = { scope, node_id: `project_node_${"a".repeat(26)}` };
+    expect(ipcContract[ipcChannels.projectFileCreationReference].request.safeParse(creationReference).success)
+      .toBe(true);
+    expect(ipcContract[ipcChannels.projectFileCreationReference].request.safeParse({scope,node_id:null}).success).toBe(true);
+    expect(ipcContract[ipcChannels.projectFileCreationReference].request.safeParse({
+      ...creationReference, task_session_id: `task_session_${"a".repeat(26)}`,
+    }).success).toBe(true);
+    for (const extra of [{ path: "/private/source.md" }, { task_id: preparedTaskId }, { task_session_id: "invalid" }]) {
+      expect(ipcContract[ipcChannels.projectFileCreationReference].request.safeParse({
+        ...creationReference, ...extra,
+      }).success).toBe(false);
+    }
+    const openFolder = { kind: "open_folder", scope };
+    expect(ipcContract[ipcChannels.materialFiles].request.safeParse(openFolder).success)
+      .toBe(true);
+    expect(ipcContract[ipcChannels.materialFiles].request.safeParse({
+      ...openFolder, path: "/private/source.md",
+    }).success).toBe(false);
+    expect(ipcContract[ipcChannels.materialFiles].request.safeParse({ kind: "open_folder" }).success)
+      .toBe(false);
   });
 
   it("keeps the repository opener path-free and fixed by contract", () => {

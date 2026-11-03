@@ -420,11 +420,12 @@ it("keeps document edits outside the local command cap and still replies after i
 it("recovers the original keyed resource result after an actual lost command reply after expiry without duplicate mutation",async()=>{
  const f=await localFixture({policy:{...localPolicy(),max_tool_calls:1,max_time_ms:30000}});try{
   const resources=await memoryCommands(f);let submitted=0,reconciled=0,lookups=0;
-  f.state.commands=f.state.commands.map(def=>def.id!=="resources.memory.mutate"?def:{...def,execute:async(input,context)=>{submitted++;await def.execute(input,context);throw Error("lost original reply");},reconcile:async(input,context)=>{reconciled++;return def.reconcile!(input,context);},lookup:async(input,context)=>{lookups++;return def.lookup!(input,context);}});
+  // Both the execute reply and its immediate readonly receipt lookup are unavailable.
+  f.state.commands=f.state.commands.map(def=>def.id!=="resources.memory.mutate"?def:{...def,execute:async(input,context)=>{submitted++;await def.execute(input,context);throw Error("lost original reply");},reconcile:async(input,context)=>{reconciled++;return def.reconcile!(input,context);},lookup:async(input,context)=>{lookups++;if(lookups===1)return undefined;return def.lookup!(input,context);}});
   f.state.decide=async turn=>turn.observations.length?reply():command("resources.memory.mutate",resources.intent);
   expect((await f.run()).status).toBe("unknown");const before=unwrapResource(await resources.owners.memory.get({actor:"agent",task_scope:{kind:"global"},allow_global:true},{kind:"memory",id:"creator.saved",scope:{kind:"global"}}));expect(before).toBeDefined();
   f.clock.now=()=>new Date("2026-09-09T04:01:00Z");f.entry.controller.dependencies.runners=f.open();expect((await f.entry.controller.continue({task_session_id:f.id,continuation_id:"local-turn",model_call_limit:99,tool_call_limit:99,signal:new AbortController().signal})).status).toBe("yielded");
-  expect(submitted).toBe(1);expect(reconciled).toBe(0);expect(lookups).toBe(1);expect(unwrapResource(await resources.owners.memory.get({actor:"agent",task_scope:{kind:"global"},allow_global:true},{kind:"memory",id:"creator.saved",scope:{kind:"global"}}))).toEqual(before);
+  expect(submitted).toBe(1);expect(reconciled).toBe(0);expect(lookups).toBe(2);expect(unwrapResource(await resources.owners.memory.get({actor:"agent",task_scope:{kind:"global"},allow_global:true},{kind:"memory",id:"creator.saved",scope:{kind:"global"}}))).toEqual(before);
  }finally{await f.close();}
 });
 it.each(["project","replacement"])("rejects a changed original %s before an already selected local action executes",async fault=>{
@@ -513,7 +514,7 @@ it("does not create a missing original owner admission when an expired unknown a
   f.state.decide=async turn=>turn.observations.length?reply():command("resources.memory.mutate",resources.intent);
   expect((await f.run()).status).toBe("unknown");f.clock.now=()=>new Date("2026-09-09T04:01:00Z");
   const recovered=await f.entry.controller.continue({task_session_id:f.id,continuation_id:"local-turn",model_call_limit:8,tool_call_limit:8,signal:new AbortController().signal});
-  expect(recovered.status).toBe("unknown");expect(submits).toBe(1);expect(lookups).toBe(1);expect(reconciles).toBe(0);
+  expect(recovered.status).toBe("unknown");expect(submits).toBe(1);expect(lookups).toBe(2);expect(reconciles).toBe(0);
   expect(unwrapResource(await resources.owners.memory.get({actor:"agent",task_scope:{kind:"global"},allow_global:true},{kind:"memory",id:"creator.saved",scope:{kind:"global"}}))).toBeUndefined();
  }finally{await f.close();}
 });
@@ -611,7 +612,7 @@ it("keeps the original mutation action binding during expired readonly receipt r
    },
    lookup:async(input,context)=>{
     try{
-     lookups++;const frame=await f.state.binding!.resolve(context,"lookup");frames.push(frame);
+     lookups++;if(lookups===1)return undefined;const frame=await f.state.binding!.resolve(context,"lookup");frames.push(frame);
      await Promise.resolve();await frame.revalidate();
      const original=frames[0]!;
      expect(frame.phase).toBe("lookup");expect(frame.action).toEqual(original.action);expect(frame.request).toEqual(original.request);
@@ -631,7 +632,7 @@ it("keeps the original mutation action binding during expired readonly receipt r
   f.clock.now=()=>new Date("2026-09-09T04:01:00Z");f.model.changeModel();f.entry.controller.dependencies.runners=f.open();
   const recovered=await f.entry.controller.continue({task_session_id:f.id,continuation_id:"local-turn",model_call_limit:99,tool_call_limit:99,signal:new AbortController().signal});
   expect(errors).toEqual([]);expect(recovered.status).toBe("yielded");expect(frames).toHaveLength(2);
-  expect(submissions).toBe(1);expect(lookups).toBe(1);expect(reconciles).toBe(0);expect(recoveredOutput).toEqual(originalOutput);
+  expect(submissions).toBe(1);expect(lookups).toBe(2);expect(reconciles).toBe(0);expect(recoveredOutput).toEqual(originalOutput);
   expect(unwrapResource(await resources.owners.memory.get(frames[1]!.access,{kind:"memory",id:"creator.saved",scope:{kind:"global"}}))).toEqual(before);
   expect(f.turns.at(-1)?.observations[0]?.status).toBe("succeeded");expect(f.model.state.retains).toBe(1);expect(f.model.state.restored).toHaveLength(1);
   const actions:import("@onepix/agent-contracts").CreationJournalEventV2[]=[];
@@ -905,9 +906,9 @@ it.each(["native-read","passed-history","passed-history-explicit","pending-histo
       default:return reply();
      }
     };
-    expect((await runTrial("workspace-initial-pending")).status).toBe("yielded");
+    expect((await runTrial("workspace-initial-pending")).status).toBe("running");
     const pending=await commandEvidence("workspace-initial-pending");
-    expect(pending.map(value=>value.status)).toEqual(Array(2).fill("succeeded"));
+    expect(pending.map(value=>value.status)).toEqual(["succeeded","running"]);
     expect(pending[1]?.output).toMatchObject({status:"ok",value:{settlement:"pending",receipt:{result:{validation:"pending"}}}});
     const candidate=unwrapResource(await sources.repositories.skill.get({actor:"agent",task_scope:identity.scope,allow_global:true},identity))!;
     expect(candidate.state.status.validation.state).toBe("pending");expect(candidate.state.status.effective_ref).toBeNull();expectedStateRevision=candidate.state.state_revision;
@@ -947,7 +948,16 @@ it.each(["native-read","passed-history","passed-history-explicit","pending-histo
      default:return reply();
     }
    };
-   const result=await runTrial("workspace-skill-trial");
+   const proofContinuation=scenario==="pending-history"?"workspace-initial-pending":"workspace-skill-trial";
+   let result:Awaited<ReturnType<typeof runTrial>>;
+   if(scenario==="pending-history"){
+    const evidence={type:"user.message" as const,event_id:"workspace-new-proof-after-pending",text:"Validate global skill workspace.trial."};
+    await f.entry.controller.send({task_session_id:f.id,event_id:evidence.event_id,text:evidence.text});
+    const running=f.entry.controller.continue({task_session_id:f.id,continuation_id:proofContinuation,model_call_limit:8,tool_call_limit:8,signal:cancellation.signal,context_retry:evidence});
+    pending.add(running);try{result=await running;}finally{pending.delete(running);}
+    expect(result).toMatchObject({status:"yielded",reason:"model_budget"});
+    const cursor=(await f.entry.journal.readHead(f.id))!.continuation!;expect(cursor.model_calls).toBe(8);expect(cursor.tool_calls).toBe(8);
+   }else result=await runTrial(proofContinuation);
    if(scenario==="oversized"||scenario==="oversized-unknown"){
     expect(physicalWrites).toBe(0);
     if(scenario==="oversized-unknown"){
@@ -976,8 +986,9 @@ it.each(["native-read","passed-history","passed-history-explicit","pending-histo
     const rejected=await commandEvidence("workspace-skill-trial");expect(rejected.at(-1)?.status).toBe("unknown");return;
    }
    expect(result.status,JSON.stringify({result,failures})).toBe("yielded");
-   const completed=await commandEvidence("workspace-skill-trial");
-   expect(completed.map(value=>value.status)).toEqual(Array(7).fill("succeeded"));
+   const allCompleted=await commandEvidence(proofContinuation),completed=scenario==="pending-history"?allCompleted.slice(2):allCompleted;
+   if(scenario==="pending-history")expect(allCompleted.slice(0,2).map(value=>value.status)).toEqual(["succeeded","running"]);
+   expect(completed.map(value=>value.status)).toEqual(Array(scenario==="pending-history"?6:7).fill("succeeded"));
    if(scenario==="native-read"){
     const sha=createHash("sha256").update("Original method proof").digest("hex");
     expect(completed[3]?.output).toMatchObject({status:"committed",sha256:sha,byte_count:21});
@@ -996,9 +1007,10 @@ it.each(["native-read","passed-history","passed-history-explicit","pending-histo
    expect(current.content).toEqual(sourceBefore.content);expect(workspaceWrites).toBe(1);
    if(scenario==="native-read")return;
    f.entry.controller.dependencies.runners=open();
-   await f.entry.controller.continue({task_session_id:f.id,continuation_id:"workspace-skill-trial",model_call_limit:99,tool_call_limit:99,signal:cancellation.signal});
+   await f.entry.controller.continue({task_session_id:f.id,continuation_id:proofContinuation,model_call_limit:99,tool_call_limit:99,signal:cancellation.signal});
    expect(workspaceWrites).toBe(1);
    if(scenario==="pending-history"){
+    await f.entry.controller.cancel({task_session_id:f.id,operation_id:"close_original_pending_after_new_proof"});
     const historical=(await sources.skillTrials.read({actor:"agent",task_scope:identity.scope,allow_global:true},ref,f.clock.now)).trials;
     expect(historical.find(trial=>trial.trial_id===pendingTrialId)).toMatchObject({state:"closed"});
     expect(historical.find(trial=>trial.trial_id===trialId)).toMatchObject({state:"passed"});expect(workspaceWrites).toBe(1);return;
@@ -1006,7 +1018,7 @@ it.each(["native-read","passed-history","passed-history-explicit","pending-histo
    const firstTrialId=trialId;
    if(scenario==="passed-history"||scenario==="passed-history-explicit"){
     if(scenario==="passed-history")unwrapResource(await seed.mutate({actor:"user",task_scope:identity.scope,allow_global:true,operation_id:"resource_operation_genuine_method_default",timestamp:f.clock.now().toISOString()},{schema_version:1,action:"set_default",change:{slot:{kind:"skill",scope:identity.scope,purpose:"creation"},expected_revision:null,target:ref},reason:"Use genuinely proved method"}));
-    else {const metadata=(await f.metadata.get(f.id))!;await f.metadata.save(taskSessionSchema.parse({...metadata,revision:metadata.revision+1,agent_composition:{schema_version:2,source_selections:{knowledge:[],skills:[{...ref,kind:"skill"}]}}}),metadata.revision);}
+    else {const metadata=(await f.metadata.get(f.id))!;await f.metadata.save(taskSessionSchema.parse({...metadata,revision:metadata.revision+1,agent_composition:{schema_version:3,source_selections:{knowledge:[],skills:[{...ref,kind:"skill"}]}}}),metadata.revision);}
     let step=0;
     f.state.decide=async turn=>{
      switch(step++){
@@ -1016,11 +1028,15 @@ it.each(["native-read","passed-history","passed-history-explicit","pending-histo
       default:return reply();
      }
     };
-    expect((await runTrial("workspace-skill-trial-second")).status).toBe("yielded");
+    expect((await runTrial("workspace-skill-trial-second")).status).toBe(scenario==="passed-history"?"running":"yielded");
     const secondRequests:import("@onepix/agent-contracts").CreationJournalEventV2[]=[];await f.entry.journal.visit(f.id,event=>{if(event.payload.type==="model.request"&&event.payload.continuation_id==="workspace-skill-trial-second")secondRequests.push(event);});
     const applied=secondRequests[1]?.payload.type==="model.request"?secondRequests[1].payload.applied_resources:[];
     expect(applied.filter(page=>page.ref.id===ref.id&&page.source.kind==="skill_file"&&page.source.path==="SKILL.md")).toHaveLength(1);expect(applied).toContainEqual(expect.objectContaining({ref,trial_id:trialId}));
-    const pending=await commandEvidence("workspace-skill-trial-second");expect(pending.map(value=>value.status)).toEqual(Array(scenario==="passed-history-explicit"?2:3).fill("succeeded"));expect(trialId).not.toBe(firstTrialId);expect(pending.at(-1)?.output).toMatchObject({trial_id:trialId,state:scenario==="passed-history-explicit"?"admitted":"awaiting_evidence"});expect((await sources.skillTrials.read({actor:"agent",task_scope:identity.scope,allow_global:true},ref,f.clock.now)).trials.find(trial=>trial.trial_id===firstTrialId)).toMatchObject({state:"passed"});
+    const pending=await commandEvidence("workspace-skill-trial-second");expect(pending.map(value=>value.status)).toEqual(scenario==="passed-history-explicit"?["succeeded","succeeded"]:["succeeded","running"]);expect(trialId).not.toBe(firstTrialId);
+    if(scenario==="passed-history-explicit")expect(pending.at(-1)?.output).toMatchObject({trial_id:trialId,state:"admitted"});
+    else expect(pending.at(-1)?.output).toMatchObject({status:"ok",value:{settlement:"pending",receipt:{result:{validation:"pending"}}}});
+    const retainedTrials=(await sources.skillTrials.read({actor:"agent",task_scope:identity.scope,allow_global:true},ref,f.clock.now)).trials;
+    expect(retainedTrials.find(trial=>trial.trial_id===trialId)).toMatchObject(scenario==="passed-history-explicit"?{state:"closed",issues:["trial_context_closed"]}:{state:"awaiting_evidence"});expect(retainedTrials.find(trial=>trial.trial_id===firstTrialId)).toMatchObject({state:"passed"});
     const pendingCurrent=unwrapResource(await sources.repositories.skill.get({actor:"agent",task_scope:identity.scope,allow_global:true},identity))!;expect(pendingCurrent.state.status.validation.state).toBe(scenario==="passed-history-explicit"?"passed":"pending");expect(pendingCurrent.state.status.effective_ref).toEqual(scenario==="passed-history-explicit"?ref:null);expect(pendingCurrent.content).toEqual(sourceBefore.content);expect(workspaceWrites).toBe(1);expect(physicalWrites).toBe(1);return;
    }
    const changedBody={...body,markdown:"---\nname: workspace.trial\ndescription: Write a task-owned note\n---\nRead an expected note from this new trial.",examples:[{id:"note",input:"Read the expected note",execution:{kind:"effect" as const,schema_version:1 as const,checks:[{id:"output",kind:"workspace" as const,operation:"read" as const,path:"note.txt",readback:false,controlled_input:{schema_version:1 as const,literals:{schema_version:1,operation:"read",offset:0,length:262144},references:[{field:"root_id" as const,source:"workspace_root" as const},{field:"path" as const,source:"trial_path" as const,path:"note.txt"}]}}]},criteria:[{id:"output",instruction:"The expected note exists",assessment:"deterministic" as const}]}]};
@@ -1376,10 +1392,11 @@ it.each(["deterministic","semantic","semantic-reuse","semantic-budget","semantic
    return reply();
   };
   if(assessment==="swapped"||assessment==="wrong-claim"){
-   expect((await runResearch("research-skill-trial",8,8)).status).toBe("yielded");
+   expect((await runResearch("research-skill-trial",8,8)).status).toBe("running");
    const events:import("@onepix/agent-contracts").CreationJournalEventV2[]=[];await f.entry.journal.visit(f.id,event=>events.push(event));
    const decision=events.find(event=>event.payload.type==="model.decision"&&event.payload.decision.type==="command"&&event.payload.decision.tool.id==="browser.open"),action=events.find(event=>event.payload.type==="action.intent"&&event.payload.decision_event_id===decision?.event_id);
    expect(action?.payload.type).toBe("action.intent");expect(events.findLast(event=>event.payload.type==="action.observation"&&event.payload.action_event_id===action?.event_id)?.payload).toMatchObject({status:"failed",output:{reason:assessment==="swapped"?"skill_trial_case_input_mismatch":"skill_trial_case_binding_mismatch"}});
+   expect(events.findLast(event=>event.payload.type==="action.observation")?.payload).toMatchObject({status:"running",output:{status:"ok",value:{settlement:"pending",receipt:{result:{validation:"pending"}}}}});
    expect(physical).toBe(0);expect(semanticCalls).toBe(0);
    expect(unwrapResource(await sources.repositories.skill.get({actor:"agent",task_scope:{kind:"global"},allow_global:true},identity))?.state.status.effective_ref).toBeNull();await f.entry.controller.cancel({task_session_id:f.id,operation_id:"cancel_swapped_case"});return;
   }
@@ -1398,10 +1415,10 @@ it.each(["deterministic","semantic","semantic-reuse","semantic-budget","semantic
    expect(afterClosed).toEqual(beforeClosed);expect(physical).toBe(1);expect(semanticCalls).toBe(0);
    return;
   }
-  expect(result.status,JSON.stringify(result)).toBe("yielded");expect(physical).toBe(assessment==="failed-mixed"?2:1);expect(semanticCalls).toBe(assessment==="semantic"||assessment==="semantic-reuse"||assessment==="semantic-unknown"?1:0);
+  expect(result.status,JSON.stringify(result)).toBe(assessment==="semantic-unknown"||assessment==="unrelated"?"running":"yielded");expect(physical).toBe(assessment==="failed-mixed"?2:1);expect(semanticCalls).toBe(assessment==="semantic"||assessment==="semantic-reuse"||assessment==="semantic-unknown"?1:0);
   const researchEvents:import("@onepix/agent-contracts").CreationJournalEventV2[]=[];
   await f.entry.journal.visit(f.id,event=>{if(event.payload.type==="action.observation"&&event.payload.continuation_id==="research-skill-trial")researchEvents.push(event);});
-  expect(researchEvents.map(value=>value.payload.type==="action.observation"?value.payload.status:"wrong")).toEqual(assessment==="failed-mixed"?["succeeded","failed","succeeded","succeeded"]:failedCheck?["succeeded","failed","succeeded"]:["succeeded","succeeded","succeeded"]);
+  expect(researchEvents.map(value=>value.payload.type==="action.observation"?value.payload.status:"wrong")).toEqual(assessment==="failed-mixed"?["succeeded","failed","succeeded","succeeded"]:failedCheck?["succeeded","failed","succeeded"]:assessment==="semantic-unknown"||assessment==="unrelated"?["succeeded","succeeded","running"]:["succeeded","succeeded","succeeded"]);
   const validated=unwrapResource(await sources.repositories.skill.get({actor:"agent",task_scope:{kind:"global"},allow_global:true},identity));
   expect(validated?.state.status.validation.state).toBe(assessment==="visual"||assessment==="semantic-budget"||assessment==="semantic-unknown"||assessment==="unrelated"?"pending":failedCheck?"failed":"passed");
   if(failedCheck){expect((await sources.skillTrials.read({actor:"agent",task_scope:{kind:"global"},allow_global:true},ref,f.clock.now)).trials[0]?.issues).toContain("Example public-page did not pass all declared criteria");expect(validated?.state.status.effective_ref).toBeNull();expect(validated?.state.status.validation.issues).toContain("Example public-page did not pass all declared criteria");expect(researchEvents[1]?.payload.type==="action.observation"?researchEvents[1].payload.output:undefined).toMatchObject({reason:"research_operation_failed"});}
@@ -1410,7 +1427,9 @@ it.each(["deterministic","semantic","semantic-reuse","semantic-budget","semantic
    expect(decisions.find(event=>event.payload.type==="model.decision"&&event.payload.decision.type==="command"&&event.payload.decision.tool.id==="browser.open")?.payload).toMatchObject({decision:{input:{url:"https://example.com/unrelated"}}});
    expect(decisions.some(event=>event.payload.type==="model.decision"&&event.payload.decision.type==="command"&&event.payload.decision.skill_trial!==undefined)).toBe(false);
    expect(researchEvents[2]?.payload.type==="action.observation"?researchEvents[2].payload.output:undefined).toMatchObject({status:"ok",value:{settlement:"pending",receipt:{result:{validation:"pending"}}}});
-   expect((await sources.skillTrials.read({actor:"agent",task_scope:{kind:"global"},allow_global:true},ref,f.clock.now)).trials[0]).toMatchObject({state:"closed",issues:["skill_trial_original_validation_pending","trial_context_closed"]});expect(validated?.state.status.effective_ref).toBeNull();
+   expect((await sources.skillTrials.read({actor:"agent",task_scope:{kind:"global"},allow_global:true},ref,f.clock.now)).trials[0]).toMatchObject({state:"awaiting_evidence",issues:["skill_trial_original_validation_unavailable"]});expect(validated?.state.status.effective_ref).toBeNull();
+   await f.entry.controller.cancel({task_session_id:f.id,operation_id:"cancel_unrelated_effect_trial"});
+   expect((await sources.skillTrials.read({actor:"agent",task_scope:{kind:"global"},allow_global:true},ref,f.clock.now)).trials[0]).toMatchObject({state:"closed",issues:["skill_trial_original_validation_unavailable","trial_context_closed"]});
   }
   if(assessment==="visual"){expect(validated?.state.status.validation.issues).toContain("skill_trial_semantic_modality_unavailable:public-page:source");expect(validated?.state.status.effective_ref).toBeNull();}
   if(assessment==="semantic-budget"){expect(validated?.state.status.validation.issues).toContain("Original creator model allowance cannot cover effect judgment");expect(validated?.state.status.effective_ref).toBeNull();}
@@ -1421,6 +1440,16 @@ it.each(["deterministic","semantic","semantic-reuse","semantic-budget","semantic
   expect(auxiliary).toHaveLength(assessment==="semantic"||assessment==="semantic-reuse"||assessment==="semantic-unknown"?1:0);
   if(assessment==="semantic-reuse"||assessment==="semantic-budget"||assessment==="semantic-unknown"){
    const beforeReserves=[...auxiliary],beforeCalls=semanticCalls;
+   if(assessment==="semantic-unknown"){
+    expect(validated?.state.status.effective_ref).toBeNull();
+    const beforeTools=(await f.entry.sessions.get(f.id))!.tool_calls;
+    const replay=await f.entry.controller.continue({task_session_id:f.id,continuation_id:"research-skill-trial",model_call_limit:8,tool_call_limit:8,signal:cancellation.signal});
+    expect(replay.status).toBe("unknown");expect(semanticCalls).toBe(beforeCalls);expect(physical).toBe(1);expect((await f.entry.sessions.get(f.id))!.tool_calls).toEqual(beforeTools);
+    const afterReserves:unknown[]=[];let replayObservation:import("@onepix/agent-contracts").CreationJournalEventV2|undefined;
+    await f.entry.journal.visit(f.id,event=>{if(event.payload.type==="auxiliary.model.reserve")afterReserves.push(event);if(event.payload.type==="action.observation")replayObservation=event;});expect(afterReserves).toEqual(beforeReserves);
+    expect(replayObservation?.payload).toMatchObject({type:"action.observation",status:"unknown",output:{reason:"creation_active_time_reservation_missing"}});
+    await f.entry.controller.cancel({task_session_id:f.id,operation_id:"cancel_unknown_semantic_trial"});expect((await f.entry.journal.readHead(f.id))?.continuation?.status).toBe("cancelled");return;
+   }
    let laterStep=0;f.state.decide=async()=>laterStep++===0?command("resources.skill.mutate",{schema_version:1,action:"validate",identity,expected_revision:0,expected_state_revision:validated!.state.state_revision,trial_id:trialId,reason:"Read original semantic proof in a later continuation"}):reply();
    const later=await runResearch("research-skill-proof-read",8,8);expect(later.status).toBe("yielded");
    expect(laterStep).toBe(2);
@@ -1854,7 +1883,9 @@ it("admits waiting-review maintenance against its own durable conversation and o
   expect(result).toMatchObject({status:"yielded",reason:"reply"});expect(requests).toBe(1);
   const originalCalls=before!.model_calls??[];expect(originalCalls).toHaveLength(1);
   const mainCall=expect.objectContaining({kind:"main",model_digest:originalCalls[0]!.model_digest,estimated_cost:{kind:"unknown"},created_at:f.clock.now().toISOString()});
-  expect(await f.entry.sessions.get(f.id)).toEqual({...before,revision:before!.revision+2,model_calls:[...originalCalls,mainCall,mainCall]});
+  const actions:import("@onepix/agent-contracts").CreationJournalEventV2[]=[];await f.entry.journal.visit(f.id,event=>{if(event.payload.type==="action.intent"&&event.payload.conversation_id)actions.push(event);});expect(actions).toHaveLength(1);
+  const toolCall={call_id:`tool_${actions[0]!.event_id}`,request_digest:createHash("sha256").update(canonicalCreationValue(command("resources.memory.mutate",resources.intent))).digest("hex"),created_at:f.clock.now().toISOString()};
+  expect(await f.entry.sessions.get(f.id)).toEqual({...before,revision:before!.revision+3,model_calls:[...originalCalls,mainCall,mainCall],tool_calls:[...(before!.tool_calls??[]),toolCall]});
   expect(f.turns.at(-1)!.observations).toContainEqual(expect.objectContaining({tool:{id:"resources.memory.mutate",version:"1.0.0"},status:"succeeded"}));
   expect(await new FileCreationModelPinStore({root:f.root,modelSchema:creationModelIdentitySchema}).get({task_session_id:f.id,continuation_id:"local-turn",original_owner_digest:(await f.entry.initializations.get(f.id))!.identity_digest})).toEqual(pin);
  }finally{await f.close();}
@@ -1874,7 +1905,9 @@ it("performs Main-owned research at a pending review with the same original jour
   expect(result,JSON.stringify(result)).toMatchObject({status:"yielded"});expect(performed).toBe(1);
   const originalCalls=before!.model_calls??[];expect(originalCalls).toHaveLength(1);
   const mainCall=expect.objectContaining({kind:"main",model_digest:originalCalls[0]!.model_digest,estimated_cost:{kind:"unknown"},created_at:f.clock.now().toISOString()});
-  expect(await f.entry.sessions.get(f.id)).toEqual({...before,revision:before!.revision+2,model_calls:[...originalCalls,mainCall,mainCall]});
+  const actions:import("@onepix/agent-contracts").CreationJournalEventV2[]=[];await f.entry.journal.visit(f.id,event=>{if(event.payload.type==="action.intent"&&event.payload.conversation_id)actions.push(event);});expect(actions).toHaveLength(1);
+  const toolCall={call_id:`tool_${actions[0]!.event_id}`,request_digest:createHash("sha256").update(canonicalCreationValue(command("browser.open",{schema_version:1,url:"https://example.com/"}))).digest("hex"),created_at:f.clock.now().toISOString()};
+  expect(await f.entry.sessions.get(f.id)).toEqual({...before,revision:before!.revision+3,model_calls:[...originalCalls,mainCall,mainCall],tool_calls:[...(before!.tool_calls??[]),toolCall]});
   expect(f.turns.at(-1)!.observations).toContainEqual(expect.objectContaining({status:"succeeded",output:{text:"Original researched content",source_url:"https://example.com/"}}));
  }finally{await f.close();}
 });

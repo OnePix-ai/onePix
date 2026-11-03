@@ -1,4 +1,4 @@
-import {materialValueSchema,type MaterialActionV1,type MaterialValueV1,type MaterialFileValue} from "@onepix/contracts";
+import {materialValueSchema,type MaterialActionV1,type MaterialValueV1,type MaterialFileValue} from "@onepix/contracts/materials";
 import type {ResourceScope,AssetVersionRefV1} from "@onepix/domain";
 import type {OnePixApi} from "../../../../preload/api.js";
 export type MaterialSelection={mode:"existing";version:AssetVersionRefV1}|{mode:"create";operation_id:string}|{mode:"import";operation_id:string;picked:Extract<MaterialFileValue,{kind:"picked"}>};

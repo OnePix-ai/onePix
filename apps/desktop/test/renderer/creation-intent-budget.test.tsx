@@ -66,12 +66,16 @@ it("uses the same explicit submit action to expand a saved ceiling when global l
  expect(h.creationBudgetExpand.mock.calls[0]![0]).toMatchObject({expected_revision:2,expected_allowance_version:2,max_calls:null,cost_policy:{kind:"unknown_allowed"}});
  expect(h.creationBudgetExpand.mock.invocationCallOrder[0]).toBeLessThan(h.creationNewIntent.mock.invocationCallOrder[0]!);
 });
-it("preserves exact capabilities, narrow analysis and the current model when starting a new intent",async()=>{
+it.each(["working","completed"] as const)("retains narrow analysis and the current model on an explicit %s work intent",async phase=>{
  const analysis={schema_version:1 as const,modes:["vision" as const],limits:{max_source_bytes:100000,max_frames:1,max_pages:1,max_text_bytes:4096,max_duration_ms:30000,max_provider_calls:1,max_output_tokens:1024}};
  const selection={model_id:"planning-model",profile_id:profileId,provider_id:"studio"};
- const h=mount(fixture({creation_capabilities:["standard","asset.analysis"],creation_analysis:analysis,agent_composition:{schema_version:2,source_selections:{knowledge:[],skills:[]},model_overrides:{schema_version:2,planning:selection}}}));
+ const current=fixture({creation_intent_required:true,creation_capabilities:["standard","asset.analysis"],creation_analysis:analysis,agent_composition:{schema_version:2,source_selections:{knowledge:[],skills:[]},model_overrides:{schema_version:2,planning:selection}}});
+ current.creation!.phase=phase;current.creation!.recoverable_status=phase==="completed"?{code:"completed",label:"Creation completed"}:{code:"ready_to_continue",label:"Ready to continue"};
+ const preserved=structuredClone(current),h=mount(current);
+ expect(h.creationNewIntent).not.toHaveBeenCalled();expect(h.send).not.toHaveBeenCalled();expect(h.generate).not.toHaveBeenCalled();
  await start("观察保留的图片");await waitFor(()=>expect(h.creationNewIntent).toHaveBeenCalledOnce());
- expect(h.creationNewIntent.mock.calls[0]![0]).toMatchObject({agent_composition:{model_overrides:{planning:selection}},creation_authorization:{capabilities:["standard","asset.analysis"],analysis}});
+ expect(h.creationNewIntent.mock.calls[0]![0]).toMatchObject({agent_composition:{model_overrides:{planning:selection}},creation_authorization:{capabilities:phase==="completed"?["standard","asset.analysis","creation.compose"]:["standard","asset.analysis"],analysis}});
+ expect(current).toEqual(preserved);expect(h.send).not.toHaveBeenCalled();expect(h.generate).not.toHaveBeenCalled();
 });
 it.each(["running","conversing"] as const)("shows unknown-model recovery only after the current owner stops: %s",phase=>{
  mount(fixture({phase,creation:{aggregate_revision:2,document_revision:3,phase:"working",recoverable_status:{code:"model_result_unknown"}} as TaskSessionDetailViewV1["creation"]}));

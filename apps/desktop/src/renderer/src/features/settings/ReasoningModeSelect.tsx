@@ -3,7 +3,7 @@ import {
   type TextReasoningMode,
   textReasoningModeSchema,
   selectTextReasoningEffort,
-} from "@onepix/model-ports";
+} from "@onepix/model-ports/text-reasoning";
 import { useI18n } from "../../localization/LocaleProvider.js";
 
 export function ReasoningModeSelect({ value, capability, disabled, onChange }: {

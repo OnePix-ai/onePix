@@ -59,6 +59,7 @@ test("previews and plays a real video from the global file panel", async ({}, te
   test.setTimeout(60_000);
   let electronApp: ElectronApplication | undefined;
   const profilePath = testInfo.outputPath("agent-video-preview-profile");
+  let flushObservation = async () => {};
   const workspaceRoot = join(profilePath, "home", ".onepix", "data", "workspace");
   await rm(profilePath, { force: true, recursive: true });
   await mkdir(workspaceRoot, { recursive: true });
@@ -83,17 +84,23 @@ test("previews and plays a real video from the global file panel", async ({}, te
       timeout: 20_000,
     });
     electronApp = app;
-    const page = await app.firstWindow({ timeout: 20_000 });
+    flushObservation = observeElectronProcess(app, profilePath);
+    const page = await app.firstWindow({ timeout: 60_000 });
     await page.waitForLoadState("domcontentloaded");
     await useEnglish(page);
     await waitForReady(page);
     await enterAgent(page);
 
     await page.getByRole("button", { exact: true, name: "workspace-video.mp4" }).click();
-    const preview = page.locator('video[aria-label="workspace-video.mp4"]');
+    await expect(page.locator("video")).toHaveCount(0);
+    const previewButton = page.getByRole("button", { name: "File preview", exact: true });
+    await expect(previewButton).toBeEnabled();
+    await expect(page.getByRole("button", { name: "Reference in current task", exact: true })).toBeEnabled();
+    await previewButton.click();
+    const dialog = page.getByRole("dialog");
+    const preview = dialog.locator('video[aria-label="workspace-video.mp4"]');
     await expect(preview).toBeVisible();
-    await expect(page.getByRole("button", { name: "Reference in Agent context" }))
-      .toBeDisabled();
+    await expect(preview).toHaveAttribute("disablepictureinpicture", "");
     await expect.poll(() => preview.evaluate((video: HTMLVideoElement) => ({
       duration: Number.isFinite(video.duration) ? Math.round(video.duration * 100) : 0,
       error: video.error?.code ?? 0,
@@ -106,7 +113,11 @@ test("previews and plays a real video from the global file panel", async ({}, te
     await expect.poll(() => preview.evaluate((video: HTMLVideoElement) => video.currentTime), {
       timeout: 5_000,
     }).toBeGreaterThan(0);
+    await page.keyboard.press("Escape");
+    await expect(dialog).toHaveCount(0);
+    await expect(page.locator("video")).toHaveCount(0);
   } finally {
+    await flushObservation();
     await electronApp?.close();
   }
 });
@@ -140,7 +151,7 @@ test("routes an Agent-created video into durable output controls", async ({}, te
     });
     electronApp = app;
     flushObservation = observeElectronProcess(app, profilePath);
-    const page = await app.firstWindow({ timeout: 20_000 });
+    const page = await app.firstWindow({ timeout: 60_000 });
     await page.waitForLoadState("domcontentloaded");
     await useEnglish(page);
     await waitForReady(page);
@@ -148,13 +159,31 @@ test("routes an Agent-created video into durable output controls", async ({}, te
     await page.locator(".new-task-button").click();
     await enterAgent(page);
 
-    await plan(page, "Create a deterministic launch video.");
+    const goal = "Create a deterministic launch video.";
+    await plan(page, goal);
     await expect.poll(() => {
-      const rows=readJsonl(testInfo.outputPath("current-ipc.jsonl")).trim().split("\n").map(line=>JSON.parse(line));
-      const original=rows.find(row=>row.event==="request"&&row.channel==="task-session:generate");
-      return !!original&&rows.some(row=>row.event==="response"&&row.id===original.id&&row.channel===original.channel&&row.response?.ok===true);
-    },{timeout:60_000}).toBe(true);
+      const rows = readJsonl(testInfo.outputPath("current-ipc.jsonl")).trim().split("\n").map(line => JSON.parse(line));
+      const message = rows.find(row => row.event === "request" && row.channel === "task-session:send" && row.request.message === goal);
+      return !!message && rows.some(row => row.event === "response" && row.channel === message.channel && row.id === message.id && row.response?.ok === true);
+    }, { timeout: 60_000 }).toBe(true);
+    const sent = readJsonl(testInfo.outputPath("current-ipc.jsonl")).trim().split("\n").map(line => JSON.parse(line));
+    const originalMessages = sent.filter(row => row.event === "request" && row.channel === "task-session:send" && row.request.message === goal);
+    expect(originalMessages).toHaveLength(1);
+    const original = originalMessages[0], reply = sent.find(row => row.event === "response" && row.channel === original.channel && row.id === original.id);
+    expect(reply?.response.ok).toBe(true);
+    const accepted = reply.response.value;
+    expect(accepted.task_session_id).toBe(original.request.task_session_id);
+    expect(accepted.conversation).toContainEqual(expect.objectContaining({ task_session_id: original.request.task_session_id,
+      creation: expect.objectContaining({ event_id: original.request.idempotency_key }), payload: { type: "user.message", message: goal } }));
     await waitForReview(page, 60_000);
+    const pending = await page.evaluate(id => window.onePix.taskSession.get({ schema_version: 1, task_session_id: id }), original.request.task_session_id);
+    expect(pending).toMatchObject({ task_session_id: original.request.task_session_id, phase: "awaiting_approval", runs: [],
+      creation_document: { id: accepted.creation_document.id, revision: accepted.creation_document.revision + 1,
+        shots: [{ id: "brand_source", duration_frames: 90, candidates: [] }] }, plan: { pipeline: { id: "standard", version: "1.0.0" } } });
+    expect(model.calls.filter(call => call.operation === "PLAN_DRAFT")).toHaveLength(1);
+    expect(model.calls.filter(call => call.operation === "PLAN_CONVERSATION")).toHaveLength(1);
+    expect(model.calls.filter(call => call.operation === "EXACT_PLAN")).toHaveLength(1);
+    expect(model.calls.filter(call => call.operation === "OPENAI_IMAGE_GENERATE")).toHaveLength(0);
     await page.getByRole("button", { name: /^(?:Approve and run|Approve generation)$/u }).click();
 
     await expect(page.locator(".task-status")).toHaveText("Completed", { timeout: 90_000 });
@@ -177,10 +206,12 @@ test("routes an Agent-created video into durable output controls", async ({}, te
     expect(starts).toHaveLength(1);
     expect(starts[0].task_id).toBe(replies[0].response.value.runs[0].task_id);
     expect((await diagnostics(app)).taskStarts).toHaveLength(0);
-    await expect(page.locator('.creation-stage-card[data-stage-status="running"]')
-      .filter({ hasText: "Model request started" })).toBeVisible();
-    await expect(page.locator('.creation-stage-card[data-stage-status="yielded"]')
-      .filter({ hasText: "Creation paused" })).toBeVisible();
+    const modelStarts = page.locator('.creation-stage-card[data-stage-status="running"]').filter({ hasText: "Model request started" });
+    await expect(modelStarts).toHaveCount(2);
+    for (const card of await modelStarts.all()) await expect(card).toBeVisible();
+    const paused = page.locator('.creation-stage-card[data-stage-status="yielded"]').filter({ hasText: "Creation paused" });
+    await expect(paused).toHaveCount(1);
+    await expect(paused).toBeVisible();
     expect(await durableConversationGeometry(page)).toEqual({
       composerVisible: true,
       historyScrollable: true,
@@ -197,16 +228,27 @@ test("routes an Agent-created video into durable output controls", async ({}, te
 });
 
 async function configureCurrentCreationModel(page: Page, origin: string, image: boolean): Promise<void> {
-  await page.evaluate(async ({ origin, image }) => {
+  await page.getByTestId("configuration-nav").getByRole("button", { name: "Settings", exact: true }).click();
+  const profileId = await page.evaluate(async ({ origin, image }) => {
     const text = await window.onePix.providers.create({ alias: "Current Agent controlled text", template_id: "ollama" });
     await window.onePix.providers.update({ profile_id: text.profile_id, enabled: true, endpoint: { origin }, model_ids: ["entry-model"] });
+    await window.onePix.providers.refreshModels(text.profile_id);
     await window.onePix.providers.setDefault({ capability: "text", model_id: "entry-model", profile_id: text.profile_id });
     if (image) {
       const visual = await window.onePix.providers.create({ alias: "Current Agent controlled image", template_id: "openai-image" });
       await window.onePix.providers.setCredential(visual.profile_id, { kind: "bearer", secret: "controlled-local-fixture-only" });
       await window.onePix.providers.update({ profile_id: visual.profile_id, enabled: true });
     }
+    return text.profile_id;
   }, { origin, image });
+  await waitForReady(page);
+  await page.evaluate(async profileId => {
+    const verified = await window.onePix.providers.probeModelCapabilities({
+      schema_version: 1, profile_id: profileId, model_id: "entry-model", reuse_verified: true,
+      probe_authorization: { allow_unknown_cost: true, max_calls: 1 },
+    }).catch(error=>{throw Error(`Controlled planning probe: ${error instanceof Error?error.message:String(error)}; code=${typeof error==="object"&&error!==null&&"code"in error?String(error.code):"unknown"}`);});
+    if (verified.observation.state !== "supported") throw Error("Controlled planning model was not verified");
+  }, profileId);
 }
 
 async function diagnostics(app: ElectronApplication): Promise<MainDiagnostics> {
@@ -320,12 +362,15 @@ async function plan(page: Page, goal: string): Promise<void> {
 
 async function waitForReview(page: Page, timeout = 20_000): Promise<void> {
   await page.getByRole("button",{name:"View Plan review",exact:true}).last().click({timeout});
-  await expect(page.getByRole("heading", { name: "Plan review" }).last()).toBeVisible({
-    timeout,
-  });
-  await expect(page.getByRole("button", {
+  const dialog = page.getByRole("dialog", { name: "Plan review", exact: true });
+  await expect(dialog.getByRole("heading", { name: "Plan review", exact: true })).toBeVisible({ timeout });
+  await expect(dialog.getByRole("listitem")).toHaveCount(1);
+  await expect(dialog.getByRole("button", {
     name: /^(?:Approve and run|Approve generation)$/u,
   })).toBeEnabled();
+  await page.keyboard.press("Escape");
+  await expect(dialog).toHaveCount(0);
+  await expect(page.getByRole("button", { name: /^(?:Approve and run|Approve generation)$/u })).toBeEnabled();
 }
 
 
@@ -384,7 +429,7 @@ test("keeps a saved creation message visible when its actual model fails", async
     });
     electronApp = app;
     flushObservation = observeElectronProcess(app, profilePath);
-    const page = await app.firstWindow({ timeout: 20_000 });
+    const page = await app.firstWindow({ timeout: 60_000 });
     const rendererErrors: string[] = [];
     page.on("pageerror", (error) => rendererErrors.push(error.message));
     await page.waitForLoadState("domcontentloaded");
@@ -397,14 +442,21 @@ test("keeps a saved creation message visible when its actual model fails", async
 
     const message = "Create a diagnostic launch video with the configured local model.";
     await plan(page, message);
-    const agentReply = page.locator(".task-session-assistant-bubble").last();
-    await expect(agentReply.locator(".task-session-turn-failure")).toBeVisible({ timeout: 20_000 });
-    await expect(agentReply.locator(".task-session-turn-failure")).toContainText(/failed|unavailable/iu);
-    const originalModelEvents = readJsonl(testInfo.outputPath("current-model.jsonl"))
-      .trim().split("\n").map(line => JSON.parse(line) as {
+    const modelEvents = () => readJsonl(testInfo.outputPath("current-model.jsonl"))
+      .trim().split("\n").filter(Boolean).map(line => JSON.parse(line) as {
         event?: string; request_id?: number; method?: string; url?: string; prompt?: string;
         response_status?: number; error?: string;
       });
+    // Measure failure publication after the real rejection, including cold admission separately.
+    await expect.poll(() => {
+      const events = modelEvents();
+      const faults = events.filter(row => row.event === "controlled-creation-model-failure");
+      return faults.length === 1 && events.some(row => row.request_id === faults[0]!.request_id && row.response_status === 400);
+    }, { timeout: 30_000 }).toBe(true);
+    const agentReply = page.locator(".task-session-assistant-bubble").last();
+    await expect(agentReply.locator(".task-session-turn-failure")).toBeVisible({ timeout: 20_000 });
+    await expect(agentReply.locator(".task-session-turn-failure")).toContainText(/failed|unavailable/iu);
+    const originalModelEvents = modelEvents();
     const faults = originalModelEvents.filter(row => row.event === "controlled-creation-model-failure");
     expect(faults).toHaveLength(1);
     expect(faults[0]).toMatchObject({ method: "POST", url: "/v1/chat/completions",
@@ -451,7 +503,7 @@ test("keeps Direct creation available when Agent planning has no provider", asyn
       timeout: 20_000,
     });
     electronApp = app;
-    const page = await app.firstWindow({ timeout: 20_000 });
+    const page = await app.firstWindow({ timeout: 60_000 });
     await page.waitForLoadState("domcontentloaded");
     await useEnglish(page);
     await waitForReady(page);

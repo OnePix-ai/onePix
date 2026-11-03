@@ -10,7 +10,7 @@ import type {ProjectFileService} from "./project-file-service.js";
 import type {WorkspaceAuthority} from "./workspace-authority.js";
 import {verifyCreationFileMaterialization} from "../utility/task-session/creation-file-references.js";
 
-const captureRequest=z.object({scope:workspaceFileScopeSchema,node_id:z.string().regex(/^project_node_[a-z0-9]{26}$/u),task_session_id:taskSessionIdSchema.optional()}).strict();
+const captureRequest=z.object({scope:workspaceFileScopeSchema,node_id:z.string().regex(/^project_node_[a-z0-9]{26}$/u).nullable(),task_session_id:taskSessionIdSchema.optional()}).strict();
 const same=(a:unknown,b:unknown)=>canonicalCreationValue(a)===canonicalCreationValue(b);
 type AccessCapture=Pick<CreationFileCapture,"root_identity"|"root_revision"|"relative_path"|"task_session_id">&{reference:Pick<TaskAgentFileReference,"scope">};
 /** Native custody owner for explicit human file selections in durable conversations. */
@@ -44,16 +44,17 @@ export class NativeCreationFileReferences {
    const resource=await this.options.files.materializeCreationFile(capture,owner.task_id,check,signal),resolved=await this.options.resources.resolve(resource,signal);
    await check();
    let media:Pick<import("@onepix/application").CreationFileMaterialization,"artifact"|"record">={};
-   if(reference.kind!=="text"){
+   if(reference.kind!=="text"&&reference.kind!=="directory"){
     const artifact=artifactRefSchema.parse({schema_version:1,id:`art_${reference.id.slice(11,37)}`,task_id:owner.task_id,kind:reference.kind,digest:reference.digest});
     const extension=extname(reference.display_name).toLowerCase();if(!/^\.[a-z0-9]{1,8}$/u.test(extension))throw Error("file_reference_extension_invalid");
     const record=await this.options.artifacts.put({task_id:owner.task_id,kind:reference.kind,path:`references/${reference.id}${extension}`,bytes:resolved.bytes,admit:check});media={artifact,record};
    }
    receipt=await this.store.complete(creationFileMaterializationSchema.parse({schema_version:1,id:reference.id,reference,task_session_id:sessionId,task_id:owner.task_id,work_id:state.document.id,original_owner_digest:owner.original_sha256,resource,media_type:resolved.mediaType,byte_count:resolved.size,...media}),check);
-  }
+  }else if(reference.kind==="directory")await this.options.files.materializeCreationFile(capture,owner.task_id,check,signal);
   await verifyCreationFileMaterialization({root:this.options.root,tasksRoot:this.options.tasksRoot,sessions:new FileCreationSessionStore(this.options.root),artifacts:this.options.artifacts},receipt,signal);
   const resolved=await this.options.resources.resolve(receipt.resource,signal);await check();
   const materialization_digest=createHash("sha256").update(canonicalCreationValue(receipt)).digest("hex");
+  if(reference.kind==="directory")return creationFileContextSchema.parse({schema_version:1,reference,resource:receipt.resource,materialization_digest,media_type:receipt.media_type,byte_count:receipt.byte_count,directory:{relative_path:capture.relative_path}});
   if(reference.kind!=="text")return creationFileContextSchema.parse({schema_version:1,reference,resource:receipt.resource,materialization_digest,media_type:receipt.media_type,byte_count:receipt.byte_count,media:{artifact:receipt.artifact,record:receipt.record,assessment:"unassessed"}});
   const full=new TextDecoder("utf-8",{fatal:true,ignoreBOM:true}).decode(resolved.bytes);let content="",content_bytes=0;
   for(const character of full){const size=Buffer.byteLength(character);if(content_bytes+size>32768)break;content+=character;content_bytes+=size;}

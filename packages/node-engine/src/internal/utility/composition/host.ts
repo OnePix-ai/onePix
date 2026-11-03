@@ -29,6 +29,7 @@ import { StyleSceneRenderService } from "../media/style-scene-render-service.js"
 import { TemplateRenderService, type TemplateRenderServiceDependencies } from "../media/template-render-service.js";
 import { DesktopCreationTaskInitializer } from "../task-session/creation-task-initializer.js";
 import { DesktopCompletedCompositionPublication } from "./completed-publication.js";
+import {readCompletedRetainedAudioHistory} from "./completed-retained-audio-history.js";
 import { DesktopCreationCompositionPipelinePort } from "./pipeline-port.js";
 import { DesktopCompositionPreparation } from "./preparation.js";
 
@@ -98,6 +99,7 @@ export function createDesktopCompositionHost(options: DesktopCompositionHostOpti
   const store = new FileCreationCompositionStore(options.root);
   const preparation = new DesktopCompositionPreparation(new FileCompositionPreparationStore(options.root));
   const sourceAuthority = new DesktopCreationCompositionAuthority({
+    retainedAudioSource:(input,signal)=>fullPipeline.readCompletedRetainedAudio(input,signal),
     assetSource:(sessionId,ref,signal)=>resolveCreationAdoptedImage(options,sessionId,ref,signal),
     fileSource:(sessionId,ref,signal)=>resolveCreationFileArtifact(options,sessionId,ref,signal),
     workspaceSource: (sessionId,ref) => resolveCreationWorkspaceArtifact(options,sessionId,ref),
@@ -136,7 +138,8 @@ export function createDesktopCompositionHost(options: DesktopCompositionHostOpti
     if (!index) throw Error("composition_original_scene_index_missing");
     return new CreationCompositionExecutionAuthority({ owner, sources, artifacts: options.artifacts, resources: options.resources, scene: scene(id), scene_manifests: index.manifests }).resolve(intent, signal);
   } } });
-  const completed = new DesktopCompletedCompositionPublication({ root: options.root, tasksRoot: options.tasksRoot, resources: options.resources, common });
+  const completed = new DesktopCompletedCompositionPublication({ root: options.root, tasksRoot: options.tasksRoot, resources: options.resources, common,
+    retainedAudioSource:(input,signal)=>readCompletedRetainedAudioHistory(options,input,signal) });
   const phaseOwners=new FilePipelineRunCompositionStore(options.root),phaseJournal=new FileCreationJournalStore(options.root);
   const feedbackAuthority=new DesktopPhaseFeedbackAuthority({...options.dramaPreparation?{dramaPreparation:options.dramaPreparation}:{},owners:phaseOwners,sessions:options.sessions,journal:phaseJournal,checkpoints:options.checkpoints,creationAuthority:sourceAuthority});
   const fullPipeline = new DesktopPipelineRunCompositionPort({

@@ -42,11 +42,11 @@ it.each(["skill","knowledge","memory","style"] as const)("filters %s origin befo
  const source=screen.getByRole("combobox",{name:/来源/});
  fireEvent.change(source,{target:{value:"system"}});
  await waitFor(()=>expect(f.settings.mock.calls.some(([r])=>r.action.kind==="list"&&(r.action as any).origin==="system")).toBe(true));
- await screen.findByText(`内置 ${kind}`,{selector:kind==="style"?"strong":".library-row-title"});
+ await screen.findByText(`内置 ${kind}`,{selector:kind==="style"?".render-style-name":".library-row-title"});
  await waitFor(()=>expect((screen.getByRole("button",{name:"下一页"}) as HTMLButtonElement).disabled).toBe(true));
  fireEvent.change(source,{target:{value:"agent"}});
- await screen.findByText("波西和皮普",{selector:kind==="style"?"strong":".library-row-title"});
- expect(screen.queryByText(`内置 ${kind}`,{selector:kind==="style"?"strong":".library-row-title"})).toBeNull();
+ await screen.findByText("波西和皮普",{selector:kind==="style"?".render-style-name":".library-row-title"});
+ expect(screen.queryByText(`内置 ${kind}`,{selector:kind==="style"?".render-style-name":".library-row-title"})).toBeNull();
  expect(screen.getByText("第 1 页")).toBeDefined();
  await waitFor(()=>expect((screen.getByRole("button",{name:"下一页"}) as HTMLButtonElement).disabled).toBe(true));
 });

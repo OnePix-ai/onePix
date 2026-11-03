@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import {createHash} from "node:crypto";
 import { desktopCreationResourcePolicyKeys } from "../../../apps/desktop/src/utility/resources/creation-access.js";
 import { verifyPipelineSourceInventory } from "../../../apps/desktop/src/utility/composition/full-pipeline-port.js";
 import { DesktopPipelineSourceOwner } from "../../../apps/desktop/src/utility/composition/pipeline-source-owner.js";
@@ -17,9 +18,10 @@ import { DesktopCreationTaskInitializer } from "../../../apps/desktop/src/utilit
 import { DesktopProducerCheckpointStore } from "../../../apps/desktop/src/utility/composition/producer-checkpoint-store.js";
 import { CompositionExecutionService } from "../../../apps/desktop/src/utility/media/composition-execution-service.js";
 import { PNG } from "pngjs";
+import {inspectMediaBytePreservation} from "../../support/media-byte-preservation.js";
 import { open, mkdir, writeFile, readFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
-import { createStandardInput, createAssetBasedInput, assetBasedInputSchema, DefaultTaskCoordinator, selectedCompositionArtifacts } from "@onepix/application";
+import { createStandardInput, createAssetBasedInput, assetBasedInputSchema, DefaultTaskCoordinator, selectedCompositionArtifacts, qualityRenderInputs } from "@onepix/application";
 import { artifactRefSchema, videoCreationDocumentSchema, pipelineRequestSchema, templateBundleRefSchema } from "@onepix/domain";
 import { FsBatchSummaryStore, FileAgentSessionStore, FileTaskSessionStore, FsEventStore, FileProducerCheckpointStore, FsArtifactStore, FsTaskStore, FsTaskWorkspaceStore, FsCheckpointStore, TaskResourceStore, FileCreationAdmissionStore, FileCreationSessionStore, FilePipelineRunCompositionStore, FileCompositionExecutionStore } from "@onepix/persistence";
 import { PipelineRunner, assetBasedContextSchema } from "@onepix/pipelines";
@@ -59,10 +61,18 @@ export async function runLiveStageMediaFixture(options: { resourcesRoot: string;
   const sources = await createDesktopCreationResourceSources({now:()=>"2026-10-21T00:00:00Z",signal:new AbortController().signal, root, resourcesRoot: options.resourcesRoot, policyKeys: desktopCreationResourcePolicyKeys });
   const stylePreparation = new DesktopSystemStylePreparation({ root, tasksRoot, resourcesRoot: options.resourcesRoot, sources, tasks, workspaces, checkpoints, artifacts, resources, projects: { get: async () => undefined }, runtime, utilityRoot, managedPlaneRoot: options.managedRoot, clock, ids, bridge, creationAuthority: { resolveProducerOwner: (id, signal) => host.sourceAuthority.resolveProducerOwner(id, signal) } });
   const host = createDesktopCompositionHost({ root, tasksRoot, utilityRoot, tasks, workspaces, checkpoints, artifacts, resources, runtime, runtimeResolver: async () => runtime, styles: sources.repositories.style, catalog: sources.catalog, files: sources.files, packagedResourcesRoot: options.resourcesRoot, managedPlaneRoot: options.managedRoot, bridge, ids, clock, stylePreparation, recipeBundles: new ImmutableTemplateBundleLoader(options.resourcesRoot), admissions: new FileCreationAdmissionStore(root), sessions: new FileCreationSessionStore(root) });
+  const prepareOriginal = host.fullPipeline.prepare.bind(host.fullPipeline);
+  host.fullPipeline.prepare = async (...args) => {
+    try { return await prepareOriginal(...args); } catch (error) {
+      try { await writeFile(join(options.outputRoot, "pipeline-prepare-error.txt"),
+        (error instanceof Error ? error.stack ?? error.message : String(error)).slice(0, 64 * 1024), { flag: "wx" }); } catch { /* Preserve the original refusal. */ }
+      throw error;
+    }
+  };
   const sourceDependencyChecks: string[] = [];
   const composeOriginal = host.fullPipeline.compose.bind(host.fullPipeline);
   host.fullPipeline.compose = async (request, signal) => {
-    if (fix1 && request.pipeline_id === "asset-based" && !sourceDependencyChecks.includes(request.task_id)) {
+    if (fix1 && request.phase !== "storyboard" && request.pipeline_id === "asset-based" && !sourceDependencyChecks.includes(request.task_id)) {
       const context = assetBasedContextSchema.parse(request.context);
       const input = assetBasedInputSchema.parse(context.input);
       const inventory = context.inventory;
@@ -79,7 +89,11 @@ export async function runLiveStageMediaFixture(options: { resourcesRoot: string;
       await assert.rejects(verifyPipelineSourceInventory(inventory.map(item => item === dependency ? { ...item, source_receipt: other.source_receipt } : item), input, original, verify), /source_materialization_mismatch/);
       sourceDependencyChecks.push(request.task_id);
     }
-    return composeOriginal(request, signal);
+    try { return await composeOriginal(request, signal); } catch (error) {
+      try { await writeFile(join(options.outputRoot, "composition-port-error.txt"),
+        (error instanceof Error ? error.stack ?? error.message : String(error)).slice(0, 64 * 1024), { flag: "wx" }); } catch { /* Preserve the original refusal. */ }
+      throw error;
+    }
   };
   const bundle = templateBundleRefSchema.parse({ id: "onepix.1080x1920.video-default", version: "1.0.0", digest: "8d1fceaeacc456fe69592d2e11341c95c02e455ca58eabc9049e1d4dd1a12bfc" });
   const selection = { model_id: "fixture-text", profile_id: "provider_profile_00000000000000000000000000", provider_id: "fixture" };
@@ -108,15 +122,18 @@ export async function runLiveStageMediaFixture(options: { resourcesRoot: string;
     } }), resolveVideo: () => ({ generate: async (request: import("@onepix/model-ports").VideoGenerationRequest) => {
       generationCalls.push(request); const record = await artifacts.put({ task_id: request.task_id, path: `provider/${ids.nextArtifactId()}.mp4`, kind: "video", bytes: new Uint8Array(await readFile(join(options.outputRoot, "generated.mp4"))) });
       return { adapter: { id: "fixture", version: "1.0.0" }, artifact: artifactRefSchema.parse({ schema_version: 1, id: ids.nextArtifactId(), task_id: request.task_id, kind: "video", digest: record.sha256 }), diagnostics: [], duration_seconds: 1, task_id: request.task_id, width: request.width, height: request.height, mime_type: "video/mp4" };
-    } }), resolveWorkflow: forbidden, resolveTranscription: forbidden, videoInputRoles: forbidden,
+    } }), resolveWorkflow: forbidden, resolveTranscription: forbidden, videoInputRoles: candidate => {
+      if (compositionDigest(candidate) !== compositionDigest(animationSelection)) return forbidden();
+      return ["first_frame", "driving_audio"] as const;
+    },
     resolveVision: () => ({ analyze: async () => { visionCalls++; return { adapter: { id: "fixture", version: "1.0.0" }, diagnostics: [], response_format: "text", response: "A selected real local source" }; } }),
-    resolveText: () => ({ generate: async (request: { prompt: string; response_format: string }) => { textCalls++; if (request.prompt.includes("STANDARD_NARRATIONS_V1")) return { adapter: { id: "fixture", version: "1.0.0" }, diagnostics: [], response_format: "json", response: ["批量图文字幕"] }; const parsed = JSON.parse(request.prompt.slice(request.prompt.indexOf("\n") + 1)) as { assets: { asset_id: string }[] }; return { adapter: { id: "fixture", version: "1.0.0" }, diagnostics: [], response_format: "json", response: { scenes: parsed.assets.map((asset, index) => ({ asset_path: asset.asset_id, scene_number: index + 1, duration: 1, narrations: ["真实原始素材"] })) } }; } }),
+    resolveText: () => ({ generate: async (request: { prompt: string; response_format: string }) => { textCalls++; if (request.prompt.includes("STANDARD_NARRATIONS_V1")) return { adapter: { id: "fixture", version: "1.0.0" }, diagnostics: [], response_format: "json", response: ["批量图文字幕"] }; const marker = "\nINPUT_JSON\n", start = request.prompt.indexOf(marker); if (!request.prompt.startsWith("ASSET_BASED_SCRIPT_V1\n") || start < 0) throw Error("fixture_unexpected_text_prompt"); const parsed = JSON.parse(request.prompt.slice(start + marker.length)) as { assets: { asset_id: string }[] }; return { adapter: { id: "fixture", version: "1.0.0" }, diagnostics: [], response_format: "json", response: { scenes: parsed.assets.map((asset, index) => ({ asset_path: asset.asset_id, scene_number: index + 1, duration: 1, narrations: ["真实原始素材"] })) } }; } }),
   } as ProviderRegistryLease;
   const manifest = new StandardArtifactManifestRegistry();
-  const standard = createUtilityStandardServices({ composition: host.fullPipeline, artifactStore: artifacts, artifactManifest: manifest, taskStore: tasks, bundleLoader: new CompositeTemplateBundleLoader(options.resourcesRoot, options.managedRoot), templateCatalog: { list: async () => [bundle] }, clock, ids, utilityRoot, renderBridge: bridge, runtimeResolver: async () => runtime, fixtureCapabilities: false });
+  const standard = createUtilityStandardServices({ productionPhase: host.productionPhase, composition: host.fullPipeline, artifactStore: artifacts, artifactManifest: manifest, taskStore: tasks, bundleLoader: new CompositeTemplateBundleLoader(options.resourcesRoot, options.managedRoot), templateCatalog: { list: async () => [bundle] }, clock, ids, utilityRoot, renderBridge: bridge, runtimeResolver: async () => runtime, fixtureCapabilities: false });
   const assetFactory = createUtilityAssetBasedTaskServiceFactory({ artifactManifest: manifest, artifactStore: artifacts, generationMedia: new UtilityGenerationMediaStore({ artifactManifest: manifest, artifactStore: artifacts, resourceStore: resources }), ids, media: standard.media, standardTaskServices: standard.taskServices });
   const events = new FsEventStore(tasksRoot), metadata = new FileTaskSessionStore(root);
-  const completions: Promise<void>[] = [];
+  const completions: Promise<void>[] = [],kernelSubmissions:string[]=[];
   const directResults = new Map<string, import("@onepix/pipelines").PipelineRunResult<import("@onepix/application").JsonValue>>();
   const kernel = new DefaultTaskCoordinator({ clock, taskStore: tasks, eventJournal: events,
     initialization: new DesktopCreationTaskInitializer({ root, tasksRoot }), publisher: { publish: async () => {} },
@@ -139,15 +156,20 @@ export async function runLiveStageMediaFixture(options: { resourcesRoot: string;
     } }
   });
   const entry = new DesktopCreationEntry({ root, clock, metadata, workspaces, tasks, artifacts, events,
-    kernel: { cancel: kernel.cancel.bind(kernel), startWithAcceptance: (...args) => { const operation = kernel.startWithAcceptance(...args); completions.push(operation.completion); return operation; } },
+    kernel: { cancel: kernel.cancel.bind(kernel), startWithAcceptance: (...args) => { kernelSubmissions.push(args[0]);const operation = kernel.startWithAcceptance(...args); completions.push(operation.completion); return operation; } },
     snapshots: { retainForTasks: async () => ({ snapshot, activate: async () => {}, release: async () => {} }) },
-    savedSnapshots: { loadForTask: async () => snapshot }, ...(fix1 ? { resources: { resolve: async () => ({ pages: [sourcePage("Original knowledge", "knowledge"), sourcePage("Original memory", "memory"), sourcePage("Original skill", "skill")], diagnostics: [] }) } } : {}), composition: host.completed, completedWork:(id,signal)=>host.fullPipeline.readCompletedWork(id,signal), compositionPreparation: host.preparation,
+    productionPhase: { verifyVoice: (admission,state,input,signal) => host.phaseFeedback.verifyVoice(admission,state,input,signal),
+      verify: (admission,state,mode,signal) => host.phaseFeedback.verifyProduction(admission,state,mode,signal) },
+    savedSnapshots: { loadForTask: async () => snapshot }, ...(fix1 ? { resources: { resolve: async () => ({ pages: [sourcePage("Original knowledge", "knowledge"), sourcePage("Original memory", "memory"), sourcePage("Original skill", "skill")], diagnostics: [] }) } } : {}), quality:host.quality, composition: host.completed, completedWork:(id,signal)=>host.fullPipeline.readCompletedWork(id,signal), compositionPreparation: host.preparation,
   });
   const agentSessions = new FileAgentSessionStore(root);
   const bindWorkspace = async (_key: string, taskId: string) => {
     if (!await workspaces.load(taskId)) await workspaces.create({ schema_version: 1, task_id: taskId, display_title: "Approved graphic", output_policy: "global", created_at: clock.now().toISOString(), updated_at: clock.now().toISOString() });
   };
-  const delegate = new DesktopAgentExecutionStartPort({ batches: { start: forbidden }, tasks: { cancel: entry.cancel.bind(entry), start: (id, request, scope) => entry.startApprovedKernel(id, request, scope) }, workspace: { bindBeforeStart: bindWorkspace, ownsRollback: (_value): _value is object => false, retryRollback: forbidden } });
+  const delegate = new DesktopAgentExecutionStartPort({ batches: { start: forbidden }, tasks: { cancel: entry.cancel.bind(entry), start: (id, request, scope) => {
+    // The original completion includes terminal adoption and quality publication.
+    const operation=entry.startApprovedKernel(id,request,scope);completions.push(operation.completion);return operation;
+  } }, workspace: { bindBeforeStart: bindWorkspace, ownsRollback: (_value): _value is object => false, retryRollback: forbidden } });
   const planEntry = new DesktopCreationPlanEntry({ entry, sessions: agentSessions, revalidate: async value => value.bundle!, workspace: { bindBeforeStart: bindWorkspace }, delegate, batch: { lookup: forbidden, cancel: forbidden } });
   const summaries = [];
   let repair: unknown;
@@ -173,7 +195,9 @@ export async function runLiveStageMediaFixture(options: { resourcesRoot: string;
     const musicHandle=await open(join(options.outputRoot,"music.wav"),"r");
     const music=await resources.import(taskId,{handle:musicHandle,assertIdentity:async()=>undefined,displayName:"music.wav",mediaType:"audio/wav"});await musicHandle.close();
     const bgm = music ? { mode: fix1 || kind === "standard" ? "loop" : "truncate", music, volume: 0.3 } : { mode: "none" };
-    const authoring = { schema_version: 1, narration: fix1, ...(effect ? { effect_tracks: [{ id: "hits", locked: true, clips: [{ id: "hit_first", source: effect, start_frame: 9, duration_frames: 9, source_in_frame: 3, gain: 0.4 }, { id: "hit_second", source: effect, start_frame: 39, duration_frames: 9, source_in_frame: 6, gain: 0.4 }] }] } : {}), visual_kind: graphic ? "graphic" : "image", output: { schema_version: 1, width: 1080, height: 1920, fps: { numerator: 30, denominator: 1 }, duration_frames: short?90:1800, duration_tolerance_frames: 0 }, ...(graphic ? {} : { ...(kind === "asset-direct" ? {} : { recipe: { bundle, parameters: { title: "山河 · 一素", text: "真实字幕" } } }), shots: [{ id: "source", visual_kind: "image", source, duration_frames: short?30:900 }, { id: "video", visual_kind: "video", source: video, duration_frames: 30, ...(fix1 && isAsset ? { animation: { mode: "provider", selection: animationSelection, parameters: { use_narration_audio_as_driving_audio: true }, reference: "source" } } : {}), source_audio: { gain: 0.6, locked: true } }, {id:"graphic",visual_kind:"graphic",duration_frames:short?30:870}] }) };
+    const selectedStyle = (await sources.inventory.headers()).find(item => item.metadata.ref.kind === "style" && item.metadata.ref.id === "onepix.1080x1920.image-default")?.metadata.ref;
+    if (!selectedStyle) throw Error("fixture_explicit_style_missing");
+    const authoring = { schema_version: 1, style: selectedStyle, narration: fix1, ...(effect ? { effect_tracks: [{ id: "hits", locked: true, clips: [{ id: "hit_first", source: effect, start_frame: 9, duration_frames: 9, source_in_frame: 3, gain: 0.4 }, { id: "hit_second", source: effect, start_frame: 39, duration_frames: 9, source_in_frame: 6, gain: 0.4 }] }] } : {}), visual_kind: graphic ? "graphic" : "image", output: { schema_version: 1, width: 1080, height: 1920, fps: { numerator: 30, denominator: 1 }, duration_frames: short?90:1800, duration_tolerance_frames: 0 }, ...(graphic ? {} : { ...(kind === "asset-direct" ? {} : { recipe: { bundle, parameters: { title: "山河 · 一素", text: "真实字幕" } } }), shots: [{ id: "source", visual_kind: "image", source, duration_frames: short?30:900 }, { id: "video", visual_kind: "video", source: video, duration_frames: 30, ...(fix1 && isAsset ? { animation: { mode: "provider", selection: animationSelection, parameters: { use_narration_audio_as_driving_audio: true }, reference: "source" } } : {}), source_audio: { gain: 0.6, locked: true } }, {id:"graphic",visual_kind:"graphic",duration_frames:short?30:870}] }) };
     const input = isAsset ? createAssetBasedInput({ schema_version: 2, title: "原作品标题", intent: "真实本地素材成片", assets: [{ resource: source, display_name: "source.png", kind: "image" }, { resource: video, display_name: fix1 ? "second.png" : "input.mp4", kind: fix1 ? "image" : "video" }], ...(fix1 ? { speech: { mode: "direct", selection: speechSelection, speed: 1, voice_id: "fixture" } } : {}), bgm, analysis_selection: selection, text_selection: selection, authoring }, { defaultTemplate: bundle }) : createStandardInput({ schema_version: 2, mode: "fixed", title: "原作品标题", text: "清晰的画面，逐步讲述故事。\n保留视频原声和背景音乐。\n图文总结，继续创作。", split_mode: "line", ...(fix1 ? { speech: { mode: "direct", selection: speechSelection, speed: 1, voice_id: "fixture" } } : {}), bgm, visual: { mode: "none" }, text_selection: selection, authoring }, { defaultTemplate: bundle });
     if (!owned) await new DesktopCreationTaskInitializer({ root, tasksRoot }).prepare({ run, request: pipelineRequestSchema.parse({ schema_version: 1, pipeline_id: pipeline, pipeline_version: "1.0.0", input }) });
     const terminalCapture = new DesktopPipelineTerminalOwner({ root, tasksRoot, tasks, workspaces, checkpoints, artifacts });
@@ -183,6 +207,15 @@ export async function runLiveStageMediaFixture(options: { resourcesRoot: string;
     const services = { ...task.services, media: { ...task.services.media, concat: forbidden, mixBgm: forbidden } };
     const result = owned ? await (async () => {
       if (approved) {
+        // The original reviewed work declares independent shots before approval.
+        const workspace = await workspaces.load(taskId); assert.ok(workspace);
+        const task_session_id = await entry.bind(taskId, workspace);
+        await entry.sessions.create({ task_session_id, scope: "global", resource_catalog_revision: 0,
+          execution_policy: { schema_version: 1, mode: "plan_review", approved_plan_revision: null },
+          document: videoCreationDocumentSchema.parse({ schema_version: 2, work_kind: "video", id: next("work"), revision: 0,
+            brief: { title: workspace.display_title, objective: workspace.display_title, language: "zh-CN", output: authoring.output },
+            shots: [], artifacts: [], timeline: { clips: [] }, audio_tracks: [], resource_bindings: [],
+            continuity: { schema_version: 1, requirements: [], visual_pins: [], voice_pins: [] } }) });
         const budget = { max_approval_points: 1, max_cost_microunits: 5000000, max_time_ms: 300000, max_tool_calls: 3 };
         const agentId = `agt_${(isAsset ? "b" : "a").repeat(32)}`;
         const goal = agentGoalRequestSchema.parse({ schema_version: 1, budget, capability_requirements: [], constraints: {}, context_scopes: [], desired_artifact_kinds: ["video"], goal: "Approved graphic", preferred_pipeline: { id: pipeline, version: "1.0.0" }, prompt_version: "1.0.0", skill_set_version: "1.0.0" });
@@ -199,6 +232,16 @@ export async function runLiveStageMediaFixture(options: { resourcesRoot: string;
     if (result.status !== "completed") throw Error("Fixture requires a completed pipeline");
     const final = result.output;
     const completedRun = await tasks.loadRun(taskId); if (!completedRun) throw Error("completed_run_missing");
+    const settledOriginal=owned?await entry.originalAdmission(taskId):undefined;
+    if(owned){
+      assert.ok(completedRun.status==="completed"&&completedRun.origin?.kind==="creation");
+      assert.ok(settledOriginal);assert.equal(settledOriginal.task_id,taskId);
+      assert.equal(settledOriginal.task_session_id,completedRun.origin.task_session_id);assert.equal(settledOriginal.operation_id,completedRun.origin.operation_id);
+      const settled=await entry.sessions.get(settledOriginal.task_session_id),operation=settled?.operations.find(item=>item.id===settledOriginal.operation_id);
+      assert.ok(operation?.status==="succeeded"&&operation.outcome?.status==="succeeded");
+      assert.deepEqual(settled!.operations.map(item=>item.id),[settledOriginal.operation_id]);
+      assert.equal(kernelSubmissions.filter(id=>id===taskId).length,1);
+    }
     const identity = { task_id: taskId, created_at: completedRun.created_at, pipeline_id: pipeline, pipeline_version: completedRun.pipeline_version, origin: completedRun.origin, provider_invocation_scope: completedRun.provider_invocation_scope };
     const session = completedRun.origin?.kind === "creation" ? await entry.sessions.get(completedRun.origin.task_session_id) : undefined;
     if (owned && (completedRun.origin?.kind !== "creation" || !session || session.session.confirmations.length !== 0)) throw Error("direct_original_authorization_missing");
@@ -206,13 +249,28 @@ export async function runLiveStageMediaFixture(options: { resourcesRoot: string;
     if (!owner || owner.document.brief.title !== "原作品标题" || owner.run.origin.kind !== (owned ? "creation" : "standalone") || await checkpoints.load(taskId)) throw Error("factory_original_owner_missing");
     const restored = await host.fullPipeline.compose({ task_id: taskId, pipeline_id: pipeline, document: owner.document, context: owner.checkpoint.context }, new AbortController().signal);
     const bytes = await artifacts.get(taskId, restored.path); if (!bytes) throw Error("factory_output_missing");
+    if(session){
+      const quality=await host.quality.current(session.session.task_session_id,new AbortController().signal);
+      assert.ok(quality?.status==="current"&&quality.report.subject==="video");
+      assert.deepEqual(quality.publication,session.current_quality);
+      assert.deepEqual(quality.report.work,{id:session.document.id,revision:session.document.revision,digest:compositionDigest(session.document),render_input_digest:compositionDigest(qualityRenderInputs(videoCreationDocumentSchema.parse(session.document)))});
+      assert.equal(quality.report.stage,"final");assert.equal(quality.report.origin.publication?.owner_id,owner.id);
+      assert.equal(quality.publication.output.task_id,taskId);assert.equal(quality.publication.output.digest,createHash("sha256").update(bytes).digest("hex"));
+      assert.equal((await entry.sessions.get(session.session.task_session_id))?.revision,session.revision);
+    }
     await writeFile(join(options.outputRoot, `${kind}.mp4`), bytes);
     if(session) await writeFile(join(options.outputRoot,`${kind}-session.json`),JSON.stringify(session,null,2));
     assert.deepEqual(await host.fullPipeline.readCompletedWork(taskId,new AbortController().signal),owner.document);
     const admission = session ? await entry.admissions.get(session.operations[0]!.id) : undefined;
+    if(owned){assert.deepEqual(admission,settledOriginal);assert.deepEqual(await tasks.loadRun(taskId),completedRun);assert.equal(kernelSubmissions.filter(id=>id===taskId).length,1);}
     if (approved && (admission?.source.kind !== "approved_plan" || admission.source.approval_id !== "approval_factory_1" || session?.operations.length !== 1)) throw Error("approved_original_authorization_missing");
     const execution = await new FileCompositionExecutionStore(root).lookup({ execution_id: owner.execution_id, owner: { kind: "pipeline-run", admission_id: owner.id, task_id: taskId, run_created_at: owner.run.created_at, request_digest: owner.request_digest } });
-    summaries.push({ kind, admission, owner_record: owner, source_dependency_checks: sourceDependencyChecks.includes(taskId), snapshots: owner.snapshots, media_budget: owner.budget, execution: execution?.binding, checkpoint: owner.checkpoint, generationCalls: generationCalls.filter(value => (value as { task_id: string }).task_id === taskId), approval: admission?.source, origin: completedRun.origin, confirmations: session?.session.confirmations.length, task_id: taskId, final, owner: owner.id, styles: owner.styles, document: owner.document, probe: restored.probe, source_audio_preserved: fix1 && isAsset || !video || compositionDigest(new Uint8Array(await readFile(join(dirname(options.resourcesRoot), "tests/fixtures/media/input.mp4")))) === compositionDigest((await resources.resolve(video)).bytes), music_preserved: !music || compositionDigest(new Uint8Array(await readFile(join(options.outputRoot,"music.wav")))) === compositionDigest((await resources.resolve(music)).bytes), source_preserved: compositionDigest(new Uint8Array(await readFile(sourcePath))) === compositionDigest((await resources.resolve(source)).bytes), completed: result.status });
+    const bytePreservation={
+      source:inspectMediaBytePreservation(await readFile(sourcePath),(await resources.resolve(source)).bytes),
+      music:inspectMediaBytePreservation(await readFile(join(options.outputRoot,"music.wav")),(await resources.resolve(music)).bytes),
+      source_audio:fix1&&isAsset||!video?undefined:inspectMediaBytePreservation(await readFile(join(dirname(options.resourcesRoot),"tests/fixtures/media/input.mp4")),(await resources.resolve(video)).bytes),
+    };
+    summaries.push({ kind, admission, owner_record: owner, source_dependency_checks: sourceDependencyChecks.includes(taskId), snapshots: owner.snapshots, media_budget: owner.budget, execution: execution?.binding, checkpoint: owner.checkpoint, generationCalls: generationCalls.filter(value => (value as { task_id: string }).task_id === taskId), approval: admission?.source, origin: completedRun.origin, confirmations: session?.session.confirmations.length, task_id: taskId, final, owner: owner.id, styles: owner.styles, document: owner.document, probe: restored.probe, byte_preservation:bytePreservation, source_audio_preserved:bytePreservation.source_audio?.preserved??true, music_preserved:bytePreservation.music.preserved, source_preserved:bytePreservation.source.preserved, completed: result.status });
     if (fix1) await writeFile(join(options.outputRoot, `${kind}-completed.json`), JSON.stringify({ summary: summaries.at(-1), textCalls, visionCalls, captures, generationCalls, speechCalls }, null, 2));
     if (!fix1 && kind === "asset-direct") {
       if (!session || !admission) throw Error("repair_original_session_missing");

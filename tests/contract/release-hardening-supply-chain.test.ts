@@ -121,8 +121,8 @@ describe("ReleaseHardening deterministic release inventory", () => {
     const { components } = await generateSupplyChainArtifacts(repositoryRoot);
     const identities = new Set(components.map(({ bom_ref }) => bom_ref));
 
-    expect(identities).toContain("pkg:npm/onepix@0.1.0-rc.1");
-    expect(identities).toContain("pkg:npm/%40onepix/desktop@0.1.0-rc.1");
+    expect(identities).toContain("pkg:npm/onepix@0.1.0-rc.2");
+    expect(identities).toContain("pkg:npm/%40onepix/desktop@0.1.0-rc.2");
     expect(identities).toContain("pkg:npm/%40onepix/application@0.1.0");
     expect(identities).toContain("pkg:npm/electron@43.1.0");
     expect(identities).toContain("pkg:npm/ws@8.21.0");

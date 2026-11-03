@@ -267,6 +267,7 @@ test("actual effective public method uses original registry grants while a relea
       };
       unwrapResource(await owner.mutate({
         ...access,
+        allow_global_write: true,
         operation_id: "resource_operation_method_create",
         timestamp: "2026-10-01T00:00:00Z"
       }, {
@@ -289,6 +290,7 @@ test("actual effective public method uses original registry grants while a relea
       const unverified = unwrapResource(await owner.get(access, identity))!;
       unwrapResource(await owner.mutate({
         ...access,
+        allow_global_write: true,
         operation_id: "resource_operation_method_validate",
         timestamp: "2026-10-01T00:00:00Z"
       }, {
@@ -351,6 +353,7 @@ test("actual effective public method uses original registry grants while a relea
       };
       unwrapResource(await owner.mutate({
         ...access,
+        allow_global_write: true,
         operation_id: "resource_operation_method_global_default",
         timestamp: "2026-10-01T00:00:00Z"
       }, {

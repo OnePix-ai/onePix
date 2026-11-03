@@ -8,20 +8,22 @@ import { promisify } from "node:util";
 import { expect, test } from "@playwright/test";
 import { build } from "vite";
 import { bundleElectronFixture } from "../support/electron-fixture-launch.js";
+import { fullPipelineVisualTimeouts } from "../support/full-pipeline-visual-timeouts.js";
 const root = resolve(".");
 const electron = createRequire(import.meta.url)("electron") as string;
 const launch = promisify(execFile);
 test("runs real standard and asset snapshot factories with actual text rendering and common composition", async ({}, info) => {
-  test.setTimeout(520000);
+  test.setTimeout(fullPipelineVisualTimeouts.playwrightMs);
   const main = info.outputPath("main.cjs"), host = info.outputPath("host"), managed = info.outputPath("managed"), output = info.outputPath("output");
   await mkdir(managed, { recursive: true }); await mkdir(output, { recursive: true }); await buildHarness(main, host);
   const resultFile = join(output, "result.json");
   let failure: unknown;
-  try { await launch(electron, ["--force-color-profile=srgb", main, resultFile, host, join(root, "resources"), output], { timeout: 500000, maxBuffer: 256 * 1024, env: { ...process.env, ONEPIX_FULL_PIPELINE_FIXTURE: "1", ONEPIX_VISUAL_MANAGED_ROOT: managed } }); } catch(error) { failure = error; }
+  try { await launch(electron, ["--force-color-profile=srgb", main, resultFile, host, join(root, "resources"), output], { timeout: fullPipelineVisualTimeouts.childProcessMs, maxBuffer: 256 * 1024, env: { ...process.env, ONEPIX_FULL_PIPELINE_FIXTURE: "1", ONEPIX_VISUAL_MANAGED_ROOT: managed } }); } catch(error) { failure = error; }
   const result = JSON.parse(await readFile(resultFile, "utf8").catch(error => { throw failure ?? error; }));
   expect(result.fatal, String(failure ?? "")).toBeUndefined(); expect(failure).toBeUndefined();
   expect(result.fullPipeline.summaries.map((item: { kind: string }) => item.kind)).toEqual(["standard", "asset-based", "graphic", "approved", "asset-direct", "asset-approved"]);
   for (const item of result.fullPipeline.summaries) { expect(item.completed).toBe("completed"); expect(item.source_preserved).toBe(true); expect(item.document.brief.title).toBe("原作品标题"); expect(item.probe.streams).toEqual(expect.arrayContaining([expect.objectContaining({ codec_type: "video", width: 1080, height: 1920 })]));
+    expect({ text: item.model_calls.after.textCalls - item.model_calls.before.textCalls, vision: item.model_calls.after.visionCalls - item.model_calls.before.visionCalls }).toEqual(item.kind.startsWith("asset") ? { text: 1, vision: 2 } : { text: 0, vision: 0 });
     if (["standard", "asset-based", "asset-direct", "asset-approved"].includes(item.kind)) {
       expect(item.document.shots).toHaveLength(2); expect(item.source_audio_preserved).toBe(true); expect(item.music_preserved).toBe(true);
       expect(item.document.audio_tracks).toEqual([expect.objectContaining({ role: "source", locked: true }), expect.objectContaining({ role: "music", locked: true })]);
@@ -32,6 +34,7 @@ test("runs real standard and asset snapshot factories with actual text rendering
   expect(result.fullPipeline.summaries.find((item: { kind: string }) => item.kind === "graphic")).toMatchObject({ origin: { kind: "creation" }, confirmations: 0 });
   expect(result.fullPipeline.summaries.find((item: { kind: string }) => item.kind === "approved")).toMatchObject({ origin: { kind: "creation" }, confirmations: 0, approval: { kind: "approved_plan", approval_id: "approval_factory_1" } });
   expect(result.fullPipeline.batch).toMatchObject({ origin: { kind: "creation" }, confirmations: 0, result: { items: [{ status: "succeeded" }] } });
+  expect(result.fullPipeline.batch.model_calls.after).toEqual(result.fullPipeline.batch.model_calls.before);
   expect(result.fullPipeline.summaries.find((item: { kind: string }) => item.kind === "asset-direct")).toMatchObject({ origin: { kind: "creation" }, confirmations: 0, approval: { kind: "direct" } });
   expect(result.fullPipeline.summaries.find((item: { kind: string }) => item.kind === "asset-approved")).toMatchObject({ origin: { kind: "creation" }, confirmations: 0, approval: { kind: "approved_plan", approval_id: "approval_factory_1" } });
   expect(result.fullPipeline.repair.before_audio).toEqual(result.fullPipeline.repair.after_audio);
@@ -50,7 +53,7 @@ test("runs real standard and asset snapshot factories with actual text rendering
   expect(audio.repair.maxDifference).toBeLessThan(0.0001);
   const measurements = result.fullPipeline.captures.flatMap((capture: { measurements: unknown[] }) => capture.measurements);
   expect(measurements).toEqual(expect.arrayContaining([expect.objectContaining({ content: "山河 · 一素", visible: true, overflow: false }), expect.objectContaining({ content: "真实字幕", visible: true, overflow: false })]));
-  expect(result.fullPipeline.textCalls).toBe(4); expect(result.fullPipeline.visionCalls).toBe(6);
+  expect(result.fullPipeline.textCalls).toBe(3); expect(result.fullPipeline.visionCalls).toBe(6);
   expect(result.diagnostics.network).toEqual([]); expect(result.diagnostics.protocol).toEqual([]);
 });
 async function buildHarness(main: string, host: string): Promise<void> {
@@ -77,6 +80,7 @@ async function buildHarness(main: string, host: string): Promise<void> {
 }
 
 import { inspectIndependentTracks } from "./full-pipeline-audio.js";
+import { creationAdmissionIdentity } from "@onepix/agent-contracts";
 import { compositionDigest } from "../../apps/desktop/src/utility/media/creation-composition-authority.js";
 test("runs fix1 mixed narration animation and effects through original direct and approved factory owners", async ({}, info) => {
   test.setTimeout(360000);
@@ -96,7 +100,10 @@ test("runs fix1 mixed narration animation and effects through original direct an
   for (const item of result.fullPipeline.summaries) {
     expect(item.completed).toBe("completed"); expect(item.confirmations).toBe(0); expect(item.source_preserved).toBe(true);
     expect(item.admission.source.kind).toBe(item.kind === "asset-approved" ? "approved_plan" : "direct");
-    expect(item.snapshots.creation).toEqual({ operation_id: item.admission.operation_id, task_session_id: item.admission.task_session_id, admission_digest: compositionDigest(item.admission), admission: item.admission });
+    if (item.kind === "asset-approved") expect(item.admission.document.continuity).toEqual({ schema_version: 1, requirements: [], visual_pins: [], voice_pins: [] });
+    expect(item.snapshots.creation).toEqual({ operation_id: item.admission.operation_id, task_session_id: item.admission.task_session_id,
+      admission_digest: compositionDigest(item.admission), identity_digest: compositionDigest(creationAdmissionIdentity(item.admission)),
+      input_digest: compositionDigest(item.admission.request), source_kind: item.admission.source.kind });
     expect(item.admission.resources.map((proof: { ref: { kind: string } }) => proof.ref.kind).sort()).toEqual(["knowledge", "memory", "skill"]);
     expect(item.snapshots.resources).toEqual(expect.arrayContaining(item.admission.resources.map((proof: { ref: unknown }) => proof.ref)));
     expect(item.admission.models.map((model: { capability: string }) => model.capability).sort()).toEqual(["speech", "text", "video", "vision"]);
@@ -106,8 +113,11 @@ test("runs fix1 mixed narration animation and effects through original direct an
     expect(item.execution.owner_digest).toBe(compositionDigest(item.owner_record));
     expect(item.media_budget.parent.digest).toBe(compositionDigest({ identity: item.owner_record.run, request: item.owner_record.request, checkpoint: item.checkpoint, document: item.document, workspace: { workspace: item.owner_record.workspace, root_digest: item.owner_record.workspace_root_digest }, creation: item.snapshots.creation }));
     expect(item.media_budget.parent.id).toBe(item.owner);
-    expect(item.media_budget.composition.max_attempts).toBe(1); expect(item.admission.budget.max_calls).toBeGreaterThan(0);
-    expect(item.document.audio_tracks.map((track: { role: string }) => track.role)).toEqual(["narration", "source", "music", "effect"]);
+    expect(item.media_budget.composition.max_attempts).toBe(1);
+    expect(item.admission.budget).toEqual({ max_calls: item.kind === "asset-approved" ? 3 : 8,
+      max_cost_microunits: 0, cost_policy: { kind: "unknown_allowed" } });
+    expect(item.document.audio_tracks.map((track: { role: string }) => track.role)).toEqual(item.kind === "standard-fix1"
+      ? ["source", "narration", "music", "effect"] : ["narration", "source", "music", "effect"]);
     expect(item.document.audio_tracks[3]).toMatchObject({ id: "hits", locked: true, clips: [{ id: "hit_first", start_frame: 9, duration_frames: 9, source_in_frame: 3, gain: 0.4 }, { id: "hit_second", start_frame: 39, duration_frames: 9, source_in_frame: 6, gain: 0.4 }] });
     if (item.kind !== "standard-fix1") {
       expect(item.generationCalls).toHaveLength(1); expect(item.source_dependency_checks).toBe(true);

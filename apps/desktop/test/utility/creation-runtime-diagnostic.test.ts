@@ -1,7 +1,34 @@
 import {expect,it} from "vitest";
 import {z} from "zod";
+import {AgentStoreError,StorageFailure} from "@onepix/persistence";
 import {creationRuntimeFailureDiagnostic} from "../../../../packages/node-engine/src/internal/utility/task-session/creation-runtime-diagnostic.js";
 const id=`task_session_${"a".repeat(26)}`;
+const direct={task_id:`task_${"b".repeat(26)}`,phase:"binding" as const};
+it("retains the finite native ownership busy guard during direct startup",()=>{
+ expect(creationRuntimeFailureDiagnostic(Error("execution_busy"),id,"direct",undefined,undefined,{...direct,phase:"ownership"})).toMatchObject({kind:"guard",guard:"execution_busy",direct:{phase:"ownership"}});
+});
+it("retains only exact direct task IDs and finite phases",()=>{
+ expect(creationRuntimeFailureDiagnostic(Error("creation_session_binding_conflict"),id,"direct",undefined,undefined,direct)).toEqual({schema_version:1,task_session_id:id,stage:"direct",direct,kind:"guard",guard:"creation_session_binding_conflict"});
+ expect(creationRuntimeFailureDiagnostic(Error(),id,"direct",undefined,undefined,{...direct,task_id:"private-path"})).toBeUndefined();
+ expect(creationRuntimeFailureDiagnostic(Error(),id,"direct",undefined,undefined,{...direct,phase:"private-phase"} as never)).toBeUndefined();
+ expect(creationRuntimeFailureDiagnostic(Error(),id,"run",undefined,undefined,direct)).not.toHaveProperty("direct");
+ expect(creationRuntimeFailureDiagnostic(Error(),id,"private-stage" as never)).toBeUndefined();
+});
+it("classifies actual storage failures without leaking arbitrary codes, causes, paths or getters",()=>{
+ const classified=creationRuntimeFailureDiagnostic(new AgentStoreError("record_digest_invalid"),id,"direct",undefined,undefined,direct);
+ expect(classified).toMatchObject({kind:"storage",storage:{category:"agent_record",reason:"record_digest_invalid"}});
+ const arbitrary=creationRuntimeFailureDiagnostic(new AgentStoreError("Bearer private-code"),id,"direct",undefined,undefined,direct);
+ expect(arbitrary).toMatchObject({kind:"storage",storage:{category:"agent_record"}});expect(arbitrary?.storage).not.toHaveProperty("reason");
+ const cause=Object.assign(Error("private source path"),{code:"EACCES",path:"/private/source",details:"private prompt"});
+ expect(creationRuntimeFailureDiagnostic(new StorageFailure(cause),id,"direct",undefined,undefined,direct)).toMatchObject({kind:"storage",storage:{category:"atomic_json",errno:"EACCES"}});
+ let reads=0;const error=new StorageFailure();Object.defineProperty(error,"cause",{get(){reads++;throw Error("private cause getter");}});
+ expect(creationRuntimeFailureDiagnostic(error,id,"direct",undefined,undefined,direct)).toMatchObject({kind:"storage",storage:{category:"atomic_json"}});expect(reads).toBe(0);
+ const getterCause=Error();Object.defineProperty(getterCause,"code",{get(){reads++;throw Error("private errno getter");}});
+ expect(creationRuntimeFailureDiagnostic(new StorageFailure(getterCause),id,"direct",undefined,undefined,direct)?.storage).not.toHaveProperty("errno");expect(reads).toBe(0);
+ expect(creationRuntimeFailureDiagnostic(new StorageFailure({code:"EACCES"}),id,"direct",undefined,undefined,direct)?.storage).not.toHaveProperty("errno");
+ const serialized=JSON.stringify([classified,arbitrary,creationRuntimeFailureDiagnostic(new StorageFailure({code:"private-code",message:"private prompt"}),id,"direct",undefined,undefined,direct)]);
+ expect(serialized).not.toMatch(/Bearer|private|source|prompt|path|stack/);
+});
 it("records only finite known runtime guards and never an arbitrary error message or name",()=>{
  expect(creationRuntimeFailureDiagnostic(Error("creation_model_unavailable"),id,"model_lease")).toMatchObject({task_session_id:id,stage:"model_lease",kind:"guard",guard:"creation_model_unavailable"});
  const error=Object.assign(Error("Bearer synthetic-private-prompt"),{name:"private-model-name"});const record=creationRuntimeFailureDiagnostic(error,id,"run");
@@ -24,6 +51,13 @@ it("records the actual factory open failure stage without changing the rejected 
 });
 it("does not let an arbitrary runtime error getter escape classification",()=>{
  const error=Error();Object.defineProperty(error,"message",{get(){throw Error("private getter failure");}});expect(creationRuntimeFailureDiagnostic(error,id,"run")).toMatchObject({kind:"unexpected",error_type:"Other"});
+});
+it.each(["message","name"] as const)("does not evaluate an overridden error %s accessor or retain alternating private values",field=>{
+ const error=Error();let reads=0;
+ Object.defineProperty(error,field,{get(){return ++reads===1?(field==="message"?"creation_workspace_missing":"AbortError"):"Bearer private diagnostic";}});
+ const record=creationRuntimeFailureDiagnostic(error,id,"direct",undefined,undefined,direct);
+ expect(record).toMatchObject({kind:"unexpected",error_type:"Other"});expect(reads).toBe(0);
+ expect(JSON.stringify(record)).not.toMatch(/Bearer|private diagnostic/);
 });
 it("does not classify or read error getters when the factory has no diagnostic observer",async()=>{
  const {DesktopCreationRunnerFactory}=await import("../../src/utility/task-session/creation-runner-factory.js");let reads=0;const error=Error();Object.defineProperty(error,"message",{get(){reads++;throw Error("private getter failure");}});

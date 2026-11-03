@@ -1,3 +1,4 @@
+import {copyHistoricalProfile} from "../support/historical-profile.js";
 import { createRequire } from "node:module";
 import { createHash } from "node:crypto";
 import { readFile, readdir, writeFile } from "node:fs/promises";
@@ -8,10 +9,12 @@ import { listenCreationModelFixture } from "./fixtures/live-stage-model-server.j
 
 test("preserves resource navigation and narrow existing-task editing surfaces", async ({}, info) => {
   test.setTimeout(300000);
+  test.skip(process.env.ONEPIX_ORIGINAL_PROVENANCE_DIAGNOSTIC!=="1","Explicit historical-profile navigation diagnostic");
   const root = resolve(".");
   const reused = process.env.ONEPIX_LIVE_STAGE_REUSE;
   if (!reused) throw Error("Retained isolated profile required");
-  const profile = join(reused, "app-profile");
+  const isolated = await copyHistoricalProfile(reused,info.outputPath("replayed-work"));
+  const profile = join(isolated, "app-profile");
   const records = join(profile, "home/.onepix/data/agent/composition-executions-v1");
   const snapshot = async () => Object.fromEntries(await Promise.all((await readdir(records)).filter(name => name.endsWith(".json")).sort().map(async name => [name, createHash("sha256").update(await readFile(join(records,name))).digest("hex")])));
   const before = await snapshot();
@@ -30,14 +33,14 @@ test("preserves resource navigation and narrow existing-task editing surfaces", 
       const nav = page.getByRole("navigation",{name:"配置",exact:true});
       await expect(nav).toBeVisible();
       const baseline = await nav.boundingBox();
-      for(const [name,heading] of [["样式","渲染样式"],["记忆","记忆"],["知识","知识"],["技能","技能库"],["设置","服务商"]] as const) {
+      for(const [name,heading] of [["资产","资产"],["记忆","记忆"],["知识","知识"],["技能","技能库"],["设置","服务商"]] as const) {
         const button = nav.getByRole("button",{name,exact:true});
         await button.click();
         await expect(button).toHaveAttribute("aria-current","page");
         await expect(page.getByRole("heading",{name:heading,exact:true}).first()).toBeVisible({timeout:15000});
         await expect(page.locator("main").getByText("加载中",{exact:true})).toHaveCount(0,{timeout:60000});
         await expect(page.locator("main .render-style-state[role=alert], main .library-error")).toHaveCount(0);
-        if(name==="样式")await expect(page.locator(".render-style-toolbar")).toBeVisible();
+        if(name==="资产"){await page.getByRole("tab",{name:"样式",exact:true}).click();await expect(page.locator(".render-style-toolbar")).toBeVisible();}
         if(["记忆","知识","技能"].includes(name))await expect(page.locator(".library-list-region")).not.toBeEmpty();
         expect(await nav.boundingBox()).toEqual(baseline);
         await page.screenshot({path:info.outputPath(`${size.width}-${name}.png`),fullPage:true});

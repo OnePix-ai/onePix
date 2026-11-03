@@ -44,24 +44,24 @@
 | R5 | 声音驱动时钟 | [dialogue-driving-audio.test.ts](../../packages/media/test/dialogue-driving-audio.test.ts) | 实际测量和已审阅时长冲突会拒绝。 |
 | R6 | 样式适用性 | [production-style.test.ts](../../packages/application/test/production-style.test.ts) | 技术视角和资产锁定优先，未适用参数给出机制/原因。 |
 | R7 | CAS 与评估当前性 | [production-assessment.test.ts](../../packages/application/test/production-assessment.test.ts) | 旧结果可看，不能覆盖当前选定或复用过期通过。 |
-| M1 | 稳定剧集/分集身份 | [series-story-state.test.ts](../../packages/application/test/series-story-state.test.ts) | 标题、显示集号与稳定身份分离。 |
-| M2 | Root 与子工作 | [series-creation-flow.test.ts](../../apps/desktop/test/utility/series-creation-flow.test.ts) | 原生派发、原始身份和子任务跳转。 |
-| M3 | 规范剧情状态 | [series-story-state.test.ts](../../packages/application/test/series-story-state.test.ts) | 语义状态摘要与提交证明分别保留。 |
-| M4 | 实际有限上下文 | [series-context-pack.test.ts](../../packages/application/test/series-context-pack.test.ts) | 真实发送 body 有界，排除未来事实及未选正文。 |
-| M5 | 共享资产一次生成 | [series-production-pilot.test.ts](../../apps/desktop/test/utility/series-production-pilot.test.ts) | 受控三集实际 7 张共享图、9 张分镜；每集新采用回执。 |
-| M6 | 资产版本复用 | [prepared-asset-publication.test.ts](../../apps/desktop/test/utility/prepared-asset-publication.test.ts) | 全局/项目既有精确版本不重复发布；变化才走新版本。 |
-| M7 | 父子独立证明 | [series-child-admission.test.ts](../../packages/application/test/series-child-admission.test.ts) | 子任务不能自签父任务或升级执行范围。 |
-| M8 | 持久串行 DAG | [series-coordinator.test.ts](../../packages/application/test/series-coordinator.test.ts) | 媒体串行；故事、媒体、质量依赖分别检查。 |
-| M9 | 唯一累计预算 | [creation-allowance-ledger.test.ts](../../packages/persistence/test/creation-allowance-ledger.test.ts) | 调研、文本、图片、语音和视频共用原 Root owner。 |
-| M10 | 修复额度不增殖 | [production-revision.test.ts](../../packages/application/test/production-revision.test.ts) | 2 次本地/1 轮原授予付费且最多 3 节点；重启/跨集不重置。 |
-| M11 | 恢复与未知 | [series-root-recovery.test.ts](../../apps/desktop/test/utility/series-root-recovery.test.ts) / [creation-provider-recovery.test.ts](../../apps/desktop/test/utility/creation-provider-recovery.test.ts) | Root 记账与子集外部视频 Job 分开；原 Job 观察恢复不重交；批准路线同样保留原身份。 |
-| M12 | 取消与迟到归档 | [series-coordinator.test.ts](../../packages/application/test/series-coordinator.test.ts) | 先保存取消，后执行；迟到媒体/费用保留，选定不回退。 |
-| M13 | 只改一集 | [series-impact.test.ts](../../packages/application/test/series-impact.test.ts) | 字幕走原合成；声音走原生精确复用和原额度；Root 旧交付保持可追溯。 |
-| M14 | 真实消费依赖传播 | [series-impact-owner.test.ts](../../apps/desktop/test/utility/series-impact-owner.test.ts) / [series-impact.test.ts](../../packages/application/test/series-impact.test.ts) | `creation.series.impact` 从原生选定交付和分集快照读取；仅传播真实消费依赖，报告不授予执行权。 |
-| M15 | 旧人工结果过期 | [series-human-assessment.test.ts](../../apps/desktop/test/utility/series-human-assessment.test.ts) | 工作或输出变化后旧记录留档、当前性为 false。 |
-| M16 | 只生产指定 E2 | [series-coordinator.test.ts](../../packages/application/test/series-coordinator.test.ts) | 不展开未请求集数；必要前置状态只能准备并显式记录。 |
-| M17 | 原生项目发布 | [series-publication.test.ts](../../apps/desktop/test/utility/series-publication.test.ts) | 每集媒体及 Root 精确 JSON 清单；Root 回写无需伪造视频；失败/unknown 必须是 partial。 |
-| M18 | 三种策略与三集验收 | [series-stage-reviews.test.ts](../../apps/desktop/test/utility/series-stage-reviews.test.ts) | 受控原生三集通过；真实模型及真实人工验收仍待完成。 |
+| 剧集1 | 稳定剧集/分集身份 | [series-story-state.test.ts](../../packages/application/test/series-story-state.test.ts) | 标题、显示集号与稳定身份分离。 |
+| 剧集2 | Root 与子工作 | [series-creation-flow.test.ts](../../apps/desktop/test/utility/series-creation-flow.test.ts) | 原生派发、原始身份和子任务跳转。 |
+| 剧集3 | 规范剧情状态 | [series-story-state.test.ts](../../packages/application/test/series-story-state.test.ts) | 语义状态摘要与提交证明分别保留。 |
+| 剧集4 | 实际有限上下文 | [series-context-pack.test.ts](../../packages/application/test/series-context-pack.test.ts) | 真实发送 body 有界，排除未来事实及未选正文。 |
+| 剧集5 | 共享资产一次生成 | [series-production-pilot.test.ts](../../apps/desktop/test/utility/series-production-pilot.test.ts) | 受控三集实际 7 张共享图、9 张分镜；每集新采用回执。 |
+| 剧集6 | 资产版本复用 | [prepared-asset-publication.test.ts](../../apps/desktop/test/utility/prepared-asset-publication.test.ts) | 全局/项目既有精确版本不重复发布；变化才走新版本。 |
+| 剧集7 | 父子独立证明 | [series-child-admission.test.ts](../../packages/application/test/series-child-admission.test.ts) | 子任务不能自签父任务或升级执行范围。 |
+| 剧集8 | 持久串行 DAG | [series-coordinator.test.ts](../../packages/application/test/series-coordinator.test.ts) | 媒体串行；故事、媒体、质量依赖分别检查。 |
+| 剧集9 | 唯一累计预算 | [creation-allowance-ledger.test.ts](../../packages/persistence/test/creation-allowance-ledger.test.ts) | 调研、文本、图片、语音和视频共用原 Root owner。 |
+| 剧集10 | 修复额度不增殖 | [production-revision.test.ts](../../packages/application/test/production-revision.test.ts) | 2 次本地/1 轮原授予付费且最多 3 节点；重启/跨集不重置。 |
+| 剧集11 | 恢复与未知 | [series-root-recovery.test.ts](../../apps/desktop/test/utility/series-root-recovery.test.ts) / [creation-provider-recovery.test.ts](../../apps/desktop/test/utility/creation-provider-recovery.test.ts) | Root 记账与子集外部视频 Job 分开；原 Job 观察恢复不重交；批准路线同样保留原身份。 |
+| 剧集12 | 取消与迟到归档 | [series-coordinator.test.ts](../../packages/application/test/series-coordinator.test.ts) | 先保存取消，后执行；迟到媒体/费用保留，选定不回退。 |
+| 剧集13 | 只改一集 | [series-impact.test.ts](../../packages/application/test/series-impact.test.ts) | 字幕走原合成；声音走原生精确复用和原额度；Root 旧交付保持可追溯。 |
+| 剧集14 | 真实消费依赖传播 | [series-impact-owner.test.ts](../../apps/desktop/test/utility/series-impact-owner.test.ts) / [series-impact.test.ts](../../packages/application/test/series-impact.test.ts) | `creation.series.impact` 从原生选定交付和分集快照读取；仅传播真实消费依赖，报告不授予执行权。 |
+| 剧集15 | 旧人工结果过期 | [series-human-assessment.test.ts](../../apps/desktop/test/utility/series-human-assessment.test.ts) | 工作或输出变化后旧记录留档、当前性为 false。 |
+| 剧集16 | 只生产指定 E2 | [series-coordinator.test.ts](../../packages/application/test/series-coordinator.test.ts) | 不展开未请求集数；必要前置状态只能准备并显式记录。 |
+| 剧集17 | 原生项目发布 | [series-publication.test.ts](../../apps/desktop/test/utility/series-publication.test.ts) | 每集媒体及 Root 精确 JSON 清单；Root 回写无需伪造视频；失败/unknown 必须是 partial。 |
+| 剧集18 | 三种策略与三集验收 | [series-stage-reviews.test.ts](../../apps/desktop/test/utility/series-stage-reviews.test.ts) | 受控原生三集通过；真实模型及真实人工验收仍待完成。 |
 | G1 | 有范围的文件与快照 | [workspace-snapshot-admission.test.ts](../../packages/persistence/test/workspace-snapshot-admission.test.ts) | 项目/全局有界读取，JSON 指针不等于读取授权。 |
 | G2 | 全局/选定项目版本采用 | [asset-command-flows-entry.test.ts](../../apps/desktop/test/utility/asset-command-flows-entry.test.ts) | 现有任务控件可显式选择来源项目；Main 按本次意图授权只读，新副本及采用回执；无跨项目写权限。 |
 | G3 | 输出与全局推广分开 | [asset-publication-owner.test.ts](../../apps/desktop/test/utility/asset-publication-owner.test.ts) | `assets.promote` 需要原生用户全局发布授权，生成新全局身份；普通输出不自动推广。 |

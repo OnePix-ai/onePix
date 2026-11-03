@@ -25,6 +25,8 @@ export interface AgentSkillPickerProps {
   readonly onChange: (selected: readonly ResourceRevisionRef[]) => void;
   readonly onValidityChange?: (valid: boolean) => void;
   readonly selected: readonly ResourceRevisionRef[];
+  readonly tagsOnly?:boolean;
+  readonly hiddenTags?:readonly ResourceRevisionRef[];
 }
 
 type LoadState = "error" | "idle" | "loading" | "ready";
@@ -36,6 +38,7 @@ export function AgentSkillPicker({
   onChange,
   onValidityChange,
   selected,
+  tagsOnly=false,hiddenTags=[],
 }: AgentSkillPickerProps): React.JSX.Element {
   const { t } = useI18n();
   const copyPrefix = kind === "knowledge" ? "agent.knowledgePicker" : kind === "style" ? "agent.stylePicker" : "agent.skillPicker";
@@ -108,7 +111,7 @@ export function AgentSkillPicker({
 
   return (
     <div className="agent-skill-picker">
-      <TaskSourcePopover triggerLabel={kind==="style"?t("renderStyles.heading"):t(`${copyPrefix}.add`)} label={t(`${copyPrefix}.label`)} icon={<ResourceIcon aria-hidden="true" size={16}/>} disabled={disabled} onOpen={()=>void load()}>
+      {tagsOnly?null:<TaskSourcePopover triggerLabel={kind==="style"?t("renderStyles.heading"):t(`${copyPrefix}.add`)} label={t(`${copyPrefix}.label`)} icon={<ResourceIcon aria-hidden="true" size={16}/>} disabled={disabled} onOpen={()=>void load()}>
       {state === "loading" || state === "idle" ? (
         <p className="quiet-text" role="status">{t(`${copyPrefix}.loading`)}</p>
       ) : state === "error" ? (
@@ -142,11 +145,11 @@ export function AgentSkillPicker({
         </div>
       )}
 
-      </TaskSourcePopover>
+      </TaskSourcePopover>}
 
       {selected.length > 0 ? (
         <div aria-label={t(`${copyPrefix}.selected`)} className="agent-skill-tags">
-          {selected.map((reference) => {
+          {selected.filter(reference=>!hiddenTags.some(hidden=>sameResourceRevision(hidden,reference))).map((reference) => {
             const record = available.get(skillIdentity(reference));
             const unavailable = state === "ready" && record === undefined;
             const label = record?.name ?? reference.id;

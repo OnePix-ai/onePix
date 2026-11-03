@@ -721,6 +721,23 @@ describe("UtilityProviderHost", () => {
     expect(http.requests).toHaveLength(0); host.dispose();
   });
 
+  it("probes the exact credentialless local model after activating its current snapshot", async () => {
+    const { host, http } = hostHarness();
+    const created = createProfileFromTemplate({ alias: "Local capability probe", profile_id: PROFILE_ID, template_id: "ollama" });
+    const profile: SafeProviderProfileV4 = { ...created, enabled: true, endpoint: { kind: "local-http", origin: "http://127.0.0.1:9876", proxy: null }, models: [{ ...created.models[0]!, model_id: "entry-model" }] };
+    const candidate = createProviderConfigSnapshot({ schema_version: 6, revision: 1, defaults: {}, agent_defaults: {}, profiles: [profile] });
+    http.operation = async request => {
+      const body = JSON.parse(new TextDecoder().decode(request.body)) as { messages: { content: string }[]; model: string };
+      const nonce = /nonce ([a-f0-9]{32})/u.exec(body.messages[0]!.content)?.[1];
+      return { status: 200, headers: {}, body: new TextEncoder().encode(JSON.stringify({ model: body.model, choices: [{ index: 0, finish_reason: "stop", message: { role: "assistant", content: JSON.stringify({ nonce, result: { ok: true, values: [1, 2] } }) } }] })) };
+    };
+    const prepared = await host.prepareSnapshot(candidate); await host.activatePrepared(prepared.prepared_id);
+    try {
+      await expect(host.probeModelCapabilities(profile.profile_id, "entry-model", new AbortController().signal)).resolves.toMatchObject({ snapshot_id: candidate.snapshot_id, profile_id: profile.profile_id, model_id: "entry-model", observation: { state: "supported", source: "probe" } });
+      expect(http.requests).toHaveLength(1); expect(http.requests[0]!.credential).toBeUndefined();
+    } finally { host.dispose(); }
+  });
+
   it("discovers Token Plan models for a disabled credentialed profile with one safe GET", async () => {
     const created = createProfileFromTemplate({
       alias: "Token Plan Personal",

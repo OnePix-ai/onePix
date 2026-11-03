@@ -5,7 +5,7 @@ const observer=require('./product-entry-observer.cjs').installProductEntryObserv
 observer.installUtility(utilityProcess);
 const handle=ipcMain.handle.bind(ipcMain);let sequence=0;
 ipcMain.handle=(channel,listener)=>handle(channel,async(event,request)=>{
- const tracked=channel.startsWith('task-session:')||channel==='task:start'||channel==='task:prepare'||channel.startsWith('history:')||channel.startsWith('resource:')||channel.startsWith('workspace-grant:')||channel.startsWith('project-file:')||channel.startsWith('project:');
+ const tracked=channel==='provider:model-refresh'||channel==='provider:model-capability-probe'||channel.startsWith('task-session:')||channel==='task:start'||channel==='task:prepare'||channel.startsWith('history:')||channel.startsWith('resource:')||channel.startsWith('workspace-grant:')||channel.startsWith('project-file:')||channel.startsWith('project:');
  const id=sequence++,log=process.env.ONEPIX_PRODUCT_ENTRY_IPC;
  if(tracked&&log)appendJsonl(log,{event:'request',id,channel,request,at:Date.now()});
  try{const response=await listener(event,request);if(tracked&&log)appendJsonl(log,{event:'response',id,channel,response,at:Date.now()});return response;}

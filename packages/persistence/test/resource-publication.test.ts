@@ -20,12 +20,12 @@ function contentCommand(previous?: ResourceOwnerCommit<Body>): ResourceOwnerComm
  content.metadata.ref.digest = resourceContentDigest(content); const ref = content.metadata.ref;
  return { schema_version: 1, action: old ? "update" : "create", primary: { kind: "content", expected_revision: old?.state.ref.revision ?? null, expected_state_revision: old?.state.state_revision ?? null, content, state: { ref, state_revision: old ? old.state.state_revision + 1 : 0, status: { lifecycle: "live", requested_enabled: true, effective_ref: ref, validation: { ref, state: "passed", issues: [] }, projection: { ref, state: "not_required", issues: [] } } } }, default_changes: [] };
 }
-function context(command: ResourceOwnerCommit<Body>, id: string, actor: ResourceAccessContext["actor"]) { const base = { ...access, actor, timestamp, operation_id: `resource_operation_${id}` }; return { ...base, command_digest: resourceOwnerCommandDigest(command, base) }; }
+function context(command: ResourceOwnerCommit<Body>, id: string, actor: ResourceAccessContext["actor"], write: Pick<ResourceAccessContext, "allow_global_write"> = {}) { const base = { ...access, ...write, actor, timestamp, operation_id: `resource_operation_${id}` }; return { ...base, command_digest: resourceOwnerCommandDigest(command, base) }; }
 it("returns each exact revision's committed writer instead of inherited origin or later lifecycle actor", async () => {
  const f = await setup(); const original = contentCommand(), originalContext = context(original, "user_save", "user");
  const receipt = unwrapResource(await f.owner.commit(originalContext, original)); const ref = original.primary!.state.ref;
  expect(await f.owner.readPublication(access, ref)).toEqual({ status: "ok", value: { schema_version: 1, ref, actor: "user", task_scope: scope, operation_id: receipt.operation_id, command_digest: receipt.command_digest, committed_at: receipt.committed_at } });
- const edit = contentCommand(original), editContext = context(edit, "agent_edit", "agent"); unwrapResource(await f.owner.commit(editContext, edit)); const edited = edit.primary!.state.ref;
+ const edit = contentCommand(original), editContext = context(edit, "agent_edit", "agent", { allow_global_write: true }); unwrapResource(await f.owner.commit(editContext, edit)); const edited = edit.primary!.state.ref;
  expect(unwrapResource(await f.owner.readRevision(access, edited))?.metadata.origin).toBe("user");
  const prior = edit.primary!.state;
  const trash: ResourceOwnerCommit<Body> = { schema_version: 1, action: "trash", default_changes: [], primary: { kind: "state", expected_revision: edited.revision, expected_state_revision: prior.state_revision, state: { ...prior, state_revision: prior.state_revision + 1, status: { ...prior.status, lifecycle: "trashed", requested_enabled: false, effective_ref: null } } } };

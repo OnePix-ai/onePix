@@ -23,6 +23,7 @@ export const PROVIDER_CORE_PROVIDER_SOURCE_ALLOWLIST = Object.freeze([
   "packages/provider-adapters/src/core/failure.ts",
   "packages/provider-adapters/src/core/index.ts",
   "packages/provider-adapters/src/core/operation.ts",
+  "packages/provider-adapters/src/core/provider-json.ts",
   "packages/provider-adapters/src/core/registry.ts",
   "packages/provider-adapters/src/core/semaphore.ts",
   "packages/provider-adapters/src/core/snapshot.ts",

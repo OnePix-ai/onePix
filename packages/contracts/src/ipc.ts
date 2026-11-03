@@ -323,7 +323,7 @@ const projectFileRequestSchema = z.object({
 const projectFileReferenceRequestSchema = projectFileRequestSchema.extend({
   task_id: taskIdSchema,
 }).strict();
-const projectFileCreationReferenceRequestSchema=projectFileRequestSchema.extend({task_session_id:taskSessionIdSchema.optional()}).strict();
+const projectFileCreationReferenceRequestSchema=projectFileRequestSchema.extend({node_id:projectFileNodeSchema.shape.node_id.nullable(),task_session_id:taskSessionIdSchema.optional()}).strict();
 const projectFileAgentReferenceRequestSchema = projectFileRequestSchema.extend({
   workspace: taskWorkspaceSelectionSchema,
   task_session_id: taskSessionIdSchema.optional(),

@@ -1,4 +1,6 @@
-import { speechConfigurationSchema, type SpeechConfiguration, type VideoGenerationInput, modelContextWindowTokensSchema, modelReasoningCapabilityV1Schema, type ModelReasoningCapabilityV1, textReasoningModeSchema, planningVerificationConfigurationsSchema, type PlanningVerificationConfigurations } from "@onepix/model-ports";
+import type { VideoGenerationInput } from "@onepix/model-ports";
+import { speechConfigurationSchema, type SpeechConfiguration } from "@onepix/model-ports/speech-configuration";
+import { modelContextWindowTokensSchema, modelReasoningCapabilityV1Schema, type ModelReasoningCapabilityV1, textReasoningModeSchema, planningVerificationConfigurationsSchema, type PlanningVerificationConfigurations } from "@onepix/model-ports/text-reasoning";
 import {portableJsonSchemaFromZod} from "./portable-json-schema.js";
 import {imageGenerationConstraintsSchema,type ImageGenerationConstraints} from "@onepix/model-ports/image-configuration";
 import {creationAnalysisScopeSchema} from "@onepix/domain";

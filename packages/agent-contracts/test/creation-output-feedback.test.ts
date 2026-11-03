@@ -15,6 +15,13 @@ it("retains a finite host document constraint for corrective feedback", () => {
   const error = new CreationDecisionOutputFailure({ failure, diagnostic: { schema_version: 1, issues: [{ code: "custom", path: ["document", "shots", 0, "visual_motion"], constraint: "visual_motion_requires_selected_visual" }] } });
   expect(error.diagnostic.issues).toEqual([{ code: "custom", path: ["document", "shots", 0, "visual_motion"], constraint: "visual_motion_requires_selected_visual" }]);
 });
+it("retains a finite expected JSON type without accepting rejected values as correction instructions", () => {
+  const error = new CreationDecisionOutputFailure({ failure, diagnostic: { schema_version: 1, issues: [{ code: "invalid_type", path: ["document", "continuity", "voice_pins"], expected_type: "array" }] } });
+  expect(error.diagnostic.issues).toEqual([{ code: "invalid_type", path: ["document", "continuity", "voice_pins"], expected_type: "array" }]);
+  for (const expected_type of ["private_rejected_value", "undefined", {}, ["array"]]) {
+    expect(() => new CreationDecisionOutputFailure({ failure, diagnostic: { schema_version: 1, issues: [{ code: "invalid_type", path: [], expected_type }] } })).toThrow();
+  }
+});
 it.each(["reply", "command", "revise_document", "submit_review"])("retains only a finite rejected decision type %s", decision_type => {
   const error = new CreationDecisionOutputFailure({ failure, diagnostic: { schema_version: 1, decision_type, issues: [{ code: "unrecognized_keys", path: [] }] } });
   expect(error.diagnostic).toEqual({ schema_version: 1, decision_type, issues: [{ code: "unrecognized_keys", path: [] }] });

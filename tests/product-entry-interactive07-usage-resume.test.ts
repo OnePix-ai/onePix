@@ -3,7 +3,7 @@ import { readFileSync, statSync, mkdirSync, mkdtempSync } from "node:fs";
 import { resolve, join } from "node:path";
 import { expect, it, vi } from "vitest";
 import { canonicalCreationValue, type PipelineExecutionObserver } from "@onepix/application";
-import { pipelineEventSchema, type PipelineEventV1 } from "@onepix/domain";
+import { pipelineEventSchema, videoCreationDocumentSchema, type PipelineEventV1 } from "@onepix/domain";
 import { FsTaskResourceUsageStore } from "@onepix/persistence";
 import { PipelineRunner } from "../packages/pipelines/src/runner.js";
 import { createStandardDefinition } from "../packages/pipelines/src/standard/definition.js";
@@ -64,7 +64,7 @@ it("the real original review pauses its usage interval before a same-epoch resum
   expect((await recorder.load(taskId))?.active_execution_ms).toBe(1000);
 });
 
-it("actual checkpoint publishes resumed before the controlled event boundary without effects", async () => {
+it("the current typed checkpoint publishes resumed before the controlled event boundary without effects", async () => {
   const { recorder, advance, rejects } = setup();
   await recorder.observePipelineEvent(taskId, started);
   advance(2000);
@@ -74,12 +74,15 @@ it("actual checkpoint publishes resumed before the controlled event boundary wit
   const boundaries: Error[] = [];
   const snapshotId = original.modelPin.model.provider_snapshot.snapshot_id;
   const definition = createStandardDefinition({ provider_snapshot: { provider_snapshot_id: snapshotId, provider_snapshot_sha256: snapshotId.slice("provider_snapshot_".length) } });
+  const checkpoint = structuredClone(original.checkpoint);
+  // The immutable capture remains historical evidence; resume a current typed control.
+  checkpoint.context.production_preparation.draft = videoCreationDocumentSchema.parse({ ...checkpoint.context.production_preparation.draft, schema_version: 2, work_kind: "video" });
   const clock = { now: () => new Date("2026-10-07T05:37:54.000Z") };
   const events: PipelineEventV1[] = [];
   const execution = new UtilityPipelineExecutionAdapter({ clock, registry: { get: () => definition }, services: new Proxy({}, { get: effect }), resourceUsage: recorder,
     taskRuns: { loadRun: async () => original.run },
     createRunner(observer: PipelineExecutionObserver) {
-      const runner = new PipelineRunner({ clock, checkpointStore: { load: async () => original.checkpoint, save: effect, remove: effect },
+      const runner = new PipelineRunner({ clock, checkpointStore: { load: async () => checkpoint, save: effect, remove: effect },
         requestHasher: { hash: async request => createHash("sha256").update(canonicalCreationValue(request)).digest("hex") },
         terminalCapture: { capture: effect }, sleeper: { sleep: effect }, traceSink: { emit: effect },
         pipelineEventSink: { emit: event => observer.onEvent({ kind: "pipeline", event }) } });

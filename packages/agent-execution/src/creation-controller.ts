@@ -29,6 +29,7 @@ export interface CreationControllerDependencies {
   plans?: {
     resolve(input: CreationPlanApprovalIntent): Promise<{
       plan_revision: number;
+      planning_origin?: "standalone" | "task_bound";
       input: CreationPlanInput;
       bundle: unknown;
     }>;
@@ -223,6 +224,7 @@ export class CreationController {
     if (resolved.plan_revision !== intent.plan_revision || input.task_session_id !== intent.task_session_id || input.operation_id !== intent.operation_id || bundle.plan_id !== intent.plan_id || bundle.execution_request.kind !== ("kind" in input.request ? input.request.kind : input.request.pipeline_id) || canonicalCreationValue(bundle.execution_request.input) !== canonicalCreationValue(input.request.input) || input.budget.max_cost_microunits > bundle.plan.budget.max_cost_microunits || input.budget.max_calls !== null && input.budget.max_calls > bundle.plan.budget.max_tool_calls || (await this.state(intent.task_session_id)).revision !== before.revision || (await this.dependencies.journal.readHead(intent.task_session_id))?.revision !== head?.revision) throw Error("plan_approval_mismatch");
     const source = {
       kind: "approved_plan" as const,
+      ...(resolved.planning_origin?{planning_origin:resolved.planning_origin}:{}),
       plan_revision: intent.plan_revision,
       bundle,
       approval_id: intent.approval_id,

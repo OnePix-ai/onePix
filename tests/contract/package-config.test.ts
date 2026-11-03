@@ -87,7 +87,7 @@ const installedElectronVersionPath = join(
 const validAppPackageJson = JSON.stringify({
   main: "out/main/index.js",
   name: "@onepix/desktop",
-  version: "0.1.0-rc.1",
+  version: "0.1.0-rc.2",
 });
 const reviewedFsPathArgumentIndexes = new Map<string, readonly number[]>([
   ["access", [0]],
@@ -1160,7 +1160,7 @@ describe("desktop package configuration", () => {
     }
   }, 60_000);
 
-  it("accepts only the two repository-owned knowledge resources as Main build inputs", async () => {
+  it("accepts only reviewed repository-owned resources as Main build inputs", async () => {
     const fixture = await createArchiveFixture();
     const knowledgeInputs = [
       "resources/knowledge/creative-briefing.v1.json",
@@ -1181,10 +1181,13 @@ describe("desktop package configuration", () => {
         stdout: expect.stringContaining("Verified 1 app.asar archive"),
       });
 
-      const unknown = "resources/template-sources/catalog.ts";
+      const unknown = JSON.parse(await buildInputManifest([], ["resources/template-sources/catalog.ts"])) as {
+        inputs: Array<{ path: string; sha256: string }>; schemaVersion: number;
+      };
+      unknown.inputs.find(input => input.path === "resources/template-sources/catalog.ts")!.path = "resources/template-sources/unreviewed.ts";
       await writeFile(
         join(fixture.archiveSource, "out", "main", "provider-core-build-inputs.json"),
-        await buildInputManifest([], [unknown]),
+        JSON.stringify(unknown),
         "utf8",
       );
       await createPackage(fixture.archiveSource, fixture.archivePath);

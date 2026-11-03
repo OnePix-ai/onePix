@@ -35,13 +35,16 @@ function requestsCreativeProduction(text:string):boolean {
  const clauses=text.split(/[，,。.!！;；\n]+|然后|并且|接着|\band\b|(?:并|再)(?=重新|生成|制作|创作|创建|新建|编辑|修改|更新)/iu);
  const library= /知识|技能|记忆|样式|素材|资产|\b(?:knowledge|skill|memory|style|asset|library)\b/iu;
  const creation= /创建|新建|新增|生成|制作|创作|\b(?:create|make|generate|produce)\b/iu;
- const production= /(?:生成|制作|创作|创建|新建|重做|重拍|重建|\b(?:render|generate|make|create|recreate|produce)\b).{0,96}(?:视频|短剧|影片|成片|镜头|\b(?:video|film|movie|episode|shot)\b)/iu;
+ const production= /(?:生成|制作|创作|创建|新建|重做|重拍|重建|\b(?:render|compose|generate|make|create|recreate|produce)\b).{0,96}(?:视频|短剧|影片|成片|镜头|预览|\b(?:video|film|movie|episode|shot|preview)\b)/iu;
+ const composeWork=/(?:^\s*(?:请)?|请|重新|继续|修改)合成(?:新的?|一个|当前|现有)?(?:视频|短剧|影片|成片|预览)/iu;
+ const sourcePreview=/\buse\b.{0,32}\b(?:generated|selected|current|existing|original)\b.{0,32}\b(?:images?|frames?|sources?|video|audio)\b.{0,24}\b(?:in|into)\b.{0,48}\bpreview\b/iu;
  const videoEdit= /(?:把|将)?(?:视频|短剧|影片|成片).{0,48}(?:改为|改成|调整|修改)|\b(?:change|edit|update)\b.{0,24}\bvideo\b/iu;
+ const workEdit=/(?:修改|调整|编辑|更新|更改).{0,24}(?:字幕|镜头(?:顺序|排序)|音轨)|\b(?:edit|change|update|adjust)\b.{0,48}\b(?:captions?|subtitles?|audio\s+tracks?)\b|\breorder\b.{0,16}\bshots?\b/iu;
  // A follow-up can refer to the current work without repeating “video”.
  const continuation=/(?:继续|重新).{0,12}(?:创作|制作|生成)|(?:继续|接着|恢复)(?:当前|现有|这个|这段|原有|之前|上述|该).{0,64}(?:视频|短剧|影片|成片|镜头)|\bcontinue\s+(?:creating|making|generating|producing|creation)\b|\b(?:continue|resume)\s+(?:the\s+)?(?:current|existing|original|same|previous)\b.{0,64}\b(?:video|film|movie|episode|shot)\b/iu;
  const planning=/(?:准备|制定).{0,24}(?:执行|制作|创作)(?:方案|计划).{0,24}(?:审批|审核)|\b(?:prepare|draft)\b.{0,32}\b(?:execution|production)\s+plan\b.{0,32}\b(?:approval|review)\b/iu;
  return clauses.some(clause=>{
-  if(/^\s*(?:不要|别|不必|不用|do not|don.t|never)/iu.test(clause)||!production.test(clause)&&!videoEdit.test(clause)&&!((continuation.test(clause)||planning.test(clause))&&!library.test(clause)))return false;
+  if(/^\s*(?:请\s*)?(?:不要|别|不必|不用|do not|don.t|never)/iu.test(clause)||!production.test(clause)&&!((sourcePreview.test(clause)||continuation.test(clause)||planning.test(clause)||workEdit.test(clause)||composeWork.test(clause))&&!library.test(clause))&&!videoEdit.test(clause))return false;
   const resource=library.exec(clause),create=creation.exec(clause);
   // Editing an explicitly named library record's metadata does not edit the video itself.
   if(resource&&/(?:名称|名字|元数据|标签|描述|改名|重命名|\b(?:name|metadata|tags|description|rename)\b)/iu.test(clause.slice(resource.index)))return false;

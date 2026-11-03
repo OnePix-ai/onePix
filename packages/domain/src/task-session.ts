@@ -132,11 +132,15 @@ const preservedTaskSourceSelectionsV2Schema = z.object({
 });
 export const taskSourceSelectionsSchema = z.object({
   knowledge: z.array(resourceRevisionRefSchema.extend({ kind: z.literal("knowledge") }).strict()).max(32),
+  context_attachments: z.array(resourceRevisionRefSchema.extend({kind:z.literal("knowledge")}).strict()).max(32).optional(),
   skills: z.array(resourceRevisionRefSchema.extend({ kind: z.literal("skill") }).strict()).max(64),
   style: styleSelectionSchema.optional(),
 }).strict().superRefine((value, context) => {
   for (const key of ["knowledge", "skills"] as const) value[key].forEach((ref, index) => {
     if (value[key].slice(0, index).some(previous => sameResourceRevision(previous, ref))) context.addIssue({ code: "custom", path: [key, index], message: "Duplicate exact source selection" });
+  });
+  value.context_attachments?.forEach((ref,index)=>{
+    if(!value.knowledge.some(item=>sameResourceRevision(item,ref))||value.context_attachments!.slice(0,index).some(item=>sameResourceRevision(item,ref)))context.addIssue({code:"custom",path:["context_attachments",index],message:"Context attachments must be an exact unique subset of knowledge sources"});
   });
 });
 export const currentTaskAgentCompositionSchema = z.object({

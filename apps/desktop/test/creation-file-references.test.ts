@@ -1,10 +1,13 @@
 import { createHash } from "node:crypto";
-import { mkdir, mkdtemp, readFile, realpath, rename, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, realpath, rename, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect, it } from "vitest";
 import { taskSessionSchema, videoCreationDocumentSchema } from "@onepix/domain";
 import { FileTaskSessionStore, FsArtifactStore, TaskResourceStore } from "@onepix/persistence";
+import { createHostWorkspaceCommandDefinitions } from "@onepix/agent-execution";
+import { WorkspaceHost } from "../src/main/workspace-host.js";
+import { workspaceOperationEvidenceFixture } from "../../../tests/support/workspace-operation-evidence-fixture.js";
 import { ProjectFileService } from "../src/main/project-file-service.js";
 import { ProjectPreviewProtocol } from "../src/main/project-preview-protocol.js";
 import { WorkspaceAuthority } from "../src/main/workspace-authority.js";
@@ -25,10 +28,12 @@ import type {TextGenerationRequest,TextGenerationResult} from "@onepix/model-por
 const scope = { kind: "global" as const };
 const id = `task_session_${"f".repeat(26)}`;
 const PNG = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=", "base64");
-async function fixture(name = "brief.txt", bytes: Uint8Array = Buffer.from("用户明确要求：使用真正的文件内容。"),existing=false) {
+async function fixture(name = "brief.txt", bytes: Uint8Array = Buffer.from("用户明确要求：使用真正的文件内容。"),existing=false,directory=false) {
  const temporary = await realpath(await mkdtemp(join(tmpdir(), "onepix-creation-file-")));
  const root = join(temporary,"agent"), tasksRoot = join(temporary,"tasks"), workspace = join(temporary,"workspace");
- await mkdir(workspace,{recursive:true}); await writeFile(join(workspace,name),bytes);
+ await mkdir(workspace,{recursive:true});
+ if(directory){await mkdir(join(workspace,name));await writeFile(join(workspace,name,"brief.txt"),bytes);await writeFile(join(workspace,name,"private.txt"),"private source must remain unreadable");await symlink(join(temporary,"outside"),join(workspace,name,"escape"));}
+ else await writeFile(join(workspace,name),bytes);
  const native = await productEntryNativeFixture(workspace), clock = {now:()=>new Date("2026-11-02T00:00:00Z")};
  const resources = new TaskResourceStore(tasksRoot), artifacts = new FsArtifactStore(tasksRoot,clock);
  const projects = { get:async()=>undefined,list:async()=>[],create:async()=>{throw Error("unused");},rename:async()=>{throw Error("unused");},relocate:async()=>{throw Error("unused");},remove:async()=>{throw Error("unused");} };
@@ -126,4 +131,55 @@ it.each([false,true])("puts actual selected file bytes into durable model reques
  const second=JSON.parse(requests[1]!.prompt.split("[USER]\n")[1]!.split("\n\n[OUTPUT_JSON_SCHEMA]")[0]!);
  expect(second.evidence.observations).toEqual(expect.arrayContaining([expect.objectContaining({tool:{id:"creation.files.read",version:"1.0.0"},status:"succeeded",output:expect.objectContaining({content:expect.stringContaining("真实结尾")})})]));
  const context=await f.service.materialize(id,f.reference);expect(context.text?.truncated).toBe(true);expect(context.text?.total_bytes).toBe(bytes.length);
+});
+
+it.each([false,true])("exposes a selected directory to the model and reads permitted files on demand (existing=%s)",async existing=>{
+ const f=await fixture("Sources",Buffer.from("actual lazy directory source"),existing,true),requests:TextGenerationRequest[]=[];
+ const grant=await f.authority.viewGrant(id);
+ await f.authority.updateGrant(id,grant.revision,[],false,false,[{schema_version:1,path:"Sources/private.txt",read:false}]);
+ f.entry.dependencies.fileReferences={materialize:(session,reference,signal)=>f.service.materialize(session,reference,signal)};
+ const info=await f.authority.describe(id);
+ const host=new WorkspaceHost({files:f.files,evidence:workspaceOperationEvidenceFixture(),authenticate:(request,phase,signal)=>f.authority.authenticate(request,phase,signal),native:{mutate:async()=>{throw Error("writes forbidden");},lookup:async()=>{throw Error("writes forbidden");},reconcile:async()=>{throw Error("writes forbidden");},digest:async()=>{throw Error("recursive digest forbidden");}},now:()=>new Date("2026-11-02T00:00:00Z").getTime()});
+ const decision=new OpenAiAgentsCreationAdapter({model_id:"model-b",model_provider:createOnePixAgentsModelProvider({max_output_tokens:2048,model_id:"model-b",profile_id:`provider_profile_${"a".repeat(26)}`,provider_id:"openai-compatible",text_generation:{async generate(request){
+  requests.push(request);const base={schema_version:1,root_id:info.root_id};
+  const next=requests.length===1?{tool:"workspace.list",input:{...base,operation:"list",path:"Sources",cursor:null}}:requests.length===2?{tool:"workspace.read",input:{...base,operation:"read",path:"Sources/brief.txt",offset:0,length:32768}}:requests.length===3?{tool:"workspace.read",input:{...base,operation:"read",path:"Sources/private.txt",offset:0,length:32768}}:undefined;
+  return {adapter:{id:"fixture",version:"1.0.0"},diagnostics:[],response_format:"json",response:next?{schema_version:2,type:"command",assistant_message:"Read selected directory",tool:{id:next.tool,version:"1.0.0"},input:next.input}:{schema_version:2,type:"reply",assistant_message:"Read allowed source",rolling_summary:"Allowed directory source read"}} as TextGenerationResult;
+ }}})});
+ const skill=await loadCurrentScriptToVideoSkill();
+ f.entry.controller.dependencies.runners=new DesktopCreationRunnerFactory({entry:f.entry,runtime:creationModelFixture(decision).runtime,catalogChanges:async()=>catalogFixture(0),commands:async(_state,binding)=>createHostWorkspaceCommandDefinitions({async execute(input,context){const owned=await binding.resolve(context,"execute");await owned.revalidate();return host.execute({session_id:owned.task_session_id,action_id:owned.action.event_id,command:input},context.signal);},async lookup(){throw Error("writes forbidden");}}),skills:{resolve:()=>skill},verifyArtifact:async()=>{throw Error("no media");}});
+ await f.entry.controller.send({task_session_id:id,event_id:"read-selected-directory",text:"Read the selected directory"});
+ await f.entry.controller.continue({task_session_id:id,continuation_id:"read-selected-directory",model_call_limit:4,tool_call_limit:3,signal:new AbortController().signal});
+ expect(requests).toHaveLength(3);
+ expect(requests[0]!.prompt).toContain('"directory":{"relative_path":"Sources"}');
+ expect(requests[0]!.prompt).not.toContain("actual lazy directory source");
+ const evidence=(index:number)=>JSON.parse(requests[index]!.prompt.split("[USER]\n")[1]!.split("\n\n[OUTPUT_JSON_SCHEMA]")[0]!).evidence.observations;
+ expect(evidence(1)).toEqual(expect.arrayContaining([expect.objectContaining({tool:{id:"workspace.list",version:"1.0.0"},status:"succeeded",output:expect.objectContaining({items:[expect.objectContaining({label:"brief.txt"})]})})]));
+ expect(evidence(2)).toEqual(expect.arrayContaining([expect.objectContaining({tool:{id:"workspace.read",version:"1.0.0"},status:"succeeded",output:expect.objectContaining({text:"actual lazy directory source"})})]));
+ const events:import("@onepix/agent-contracts").CreationJournalEventV2[]=[];await f.entry.journal.visit(id,event=>{events.push(event);});
+ expect(events).toEqual(expect.arrayContaining([expect.objectContaining({payload:expect.objectContaining({type:"action.observation",status:"failed"})})]));
+ expect(requests.every(request=>!request.prompt.includes("private source must remain unreadable"))).toBe(true);
+ const current=await f.authority.viewGrant(id);await f.authority.updateGrant(id,current.revision,[],false,true);
+ await expect(f.service.materialize(id,f.reference)).rejects.toThrow();
+});
+
+it("distinguishes replacement directory selections while accepting new files in the same selected directory",async()=>{
+ const f=await fixture("Sources",Buffer.from("original"),false,true);
+ const original=await f.service.materialize(id,f.reference);
+ await writeFile(join(f.workspace,"Sources","new.txt"),"new live source");
+ expect((await f.service.materialize(id,f.reference)).directory).toEqual({relative_path:"Sources"});
+ await rename(join(f.workspace,"Sources"),join(f.workspace,"Sources-retained"));await mkdir(join(f.workspace,"Sources"));await writeFile(join(f.workspace,"Sources","brief.txt"),"replacement");
+ await expect(f.service.materialize(id,f.reference)).rejects.toThrow();
+ const replacement=(await f.files.list({scope,parent_node_id:null,cursor:null})).items.find(node=>node.label==="Sources")!;
+ const fresh=await f.service.capture({scope,node_id:replacement.node_id});
+ expect(fresh.digest).not.toBe(f.reference.digest);
+ expect((await f.service.materialize(id,fresh)).resource.digest).not.toBe(original.resource.digest);
+ expect(await readFile(join(f.workspace,"Sources-retained","brief.txt"),"utf8")).toBe("original");
+});
+
+it("captures the current workspace root as a lazy directory without recursively reading its files",async()=>{
+ const f=await fixture();
+ const reference=await f.service.capture({scope,node_id:null});
+ const context=await f.service.materialize(id,reference);
+ expect(reference.kind).toBe("directory");expect(context.directory).toEqual({relative_path:""});expect(context.text).toBeUndefined();expect(context.media).toBeUndefined();
+ expect(Buffer.from((await f.resources.resolve(context.resource)).bytes).toString("utf8")).not.toContain("用户明确要求");
 });

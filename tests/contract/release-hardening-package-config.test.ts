@@ -153,7 +153,7 @@ describe("ReleaseHardening package configuration split", () => {
     await expect(readExpectedDesktopPackageMetadata(repositoryRoot)).resolves.toEqual({
       main: "out/main/index.js",
       name: "@onepix/desktop",
-      version: "0.1.0-rc.1",
+      version: "0.1.0-rc.2",
     });
     const verifier = await readFile(
       join(repositoryRoot, "scripts", "verify-package.runtime.mjs"),

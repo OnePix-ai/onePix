@@ -39,6 +39,11 @@ export interface LoadedStyleFont {
   readonly license: "OFL-1.1" | "unspecified";
 }
 
+interface PackagedFontSnapshot {
+  active: boolean;
+  readonly fonts: Map<string, LoadedStyleFont>;
+}
+
 /** Loads exact source bytes. Bundle/font parsing and real glyph/layout rendering still follow. */
 export class StyleFontLoader {
   readonly #root: string;
@@ -48,7 +53,23 @@ export class StyleFontLoader {
     this.#files = options.files;
   }
 
+  /** One initialization may share verified package bytes; later tasks still read live sources. */
+  async withPackagedSnapshot<T>(use: (fonts: Pick<StyleFontLoader, "load">) => Promise<T>): Promise<T> {
+    const snapshot: PackagedFontSnapshot = { active: true, fonts: new Map() };
+    try {
+      return await use({ load: (context, owner, font, signal) => this.#load(context, owner, font, signal, snapshot) });
+    } finally {
+      snapshot.active = false;
+      snapshot.fonts.clear();
+    }
+  }
+
   async load(rawContext: ResourceAccessContext, rawOwner: ResourceIdentity, rawFont: StyleFontReference, signal?: AbortSignal): Promise<LoadedStyleFont> {
+    return this.#load(rawContext, rawOwner, rawFont, signal);
+  }
+
+  async #load(rawContext: ResourceAccessContext, rawOwner: ResourceIdentity, rawFont: StyleFontReference, signal?: AbortSignal, snapshot?: PackagedFontSnapshot): Promise<LoadedStyleFont> {
+    if (snapshot && !snapshot.active) throw new Error("Packaged font snapshot is closed");
     const context = snapshotResourceAccessContext(rawContext);
     const owner = snapshotResourceOwnerInput(rawOwner, resourceIdentitySchema);
     const font = snapshotResourceOwnerInput(rawFont, styleFontReferenceSchema);
@@ -58,15 +79,26 @@ export class StyleFontLoader {
     if (font.kind === "packaged") {
       const source = packagedFonts[font.id];
       if (font.digest !== source.digest) throw new ResourceOwnerError("validation_failed", "Packaged font digest does not match the protected source");
+      const key = JSON.stringify(font);
+      const verified = snapshot?.fonts.get(key);
+      if (verified) return { ...verified, bytes: new Uint8Array(verified.bytes) };
       const opened = await openPinnedFile(this.#root, ["fonts", source.file], MAX_RESOURCE_ATTACHMENT_BYTES, undefined, signal);
+      let loaded: LoadedStyleFont;
       try {
         if (opened.sha256 !== source.digest) throw new ResourceOwnerError("recovery_required", "Packaged font bytes differ from their pinned source");
         signal?.throwIfAborted();
-        return { family: source.family, bytes: opened.bytes, digest: opened.sha256, media_type: "font/woff2", license: "OFL-1.1" };
+        loaded = { family: source.family, bytes: opened.bytes, digest: opened.sha256, media_type: "font/woff2", license: "OFL-1.1" };
       } finally { await opened.close(); }
+      signal?.throwIfAborted();
+      if (snapshot) {
+        if (!snapshot.active) throw new Error("Packaged font snapshot is closed");
+        snapshot.fonts.set(key, { ...loaded, bytes: new Uint8Array(loaded.bytes) });
+      }
+      return loaded;
     }
     if (!sameResourceIdentity(owner, font.file.owner)) throw new ResourceOwnerError("scope_denied", "Custom font bytes must belong to this style");
     const bytes = await readStyleAttachment(this.#files, context, font.file, signal);
+    if (snapshot && !snapshot.active) throw new Error("Packaged font snapshot is closed");
     const digest = createHash("sha256").update(bytes).digest("hex");
     if (digest !== font.file.digest) throw new ResourceOwnerError("recovery_required", "Custom font bytes do not match the pinned attachment");
     return { family: font.family, bytes, digest, media_type: font.file.media_type as "font/woff" | "font/woff2", license: "unspecified" };

@@ -32,7 +32,7 @@ import { AgentModelSettings, areAgentModelSelectionsValid } from "./AgentModelSe
 import { AssistantMarkdown } from "./AssistantMarkdown.js";
 import { TaskSourceControls } from "./TaskSourceControls.js";
 import {buildTaskComposition} from "./task-source-composition.js";
-import {AgentFileReferences,appendAgentFileReference} from "./AgentFileReferences.js";
+import {appendAgentFileReference} from "./AgentFileReferences.js";
 import type {TaskFileReferenceTarget} from "./task-file-reference.js";
 import { newTaskSessionOperationId } from "./task-session-identities.js";
 import { formatTaskConversationFailure } from "./task-failure-format.js";
@@ -466,7 +466,6 @@ export function AgentTaskConversation({
             />
           </label>
           {resolvedComposition ? null : <p className="inline-status" role="status">旧上下文已保留。请重新选择或导入知识与技能参考后继续。</p>}
-          <AgentFileReferences references={resolvedComposition?.file_references??[]} disabled={settingsBusy} onRemove={id=>{if(resolvedComposition)void persistComposition({...resolvedComposition,file_references:(resolvedComposition.file_references??[]).filter(reference=>reference.id!==id)});}}/>
           {availability === undefined ? null : (
             <AgentModelSettings
               providers={api.providers}
@@ -484,7 +483,7 @@ export function AgentTaskConversation({
         <div className="agent-planning-actions">
           <div className="agent-composer-toolbar">
             {detail.creation?<CreationIntentSettings projectApi={api.project} currentProject={detail.project_id} value={intent.value} disabled={settingsBusy} onChange={next=>{pendingIntent.current=undefined;pendingBudget.current=undefined;intent.update(next);}}/>:null}
-            <TaskSourceControls api={api.taskResources} target={{kind:"task",task_session_id:detail.task_session_id}} selected={resolvedComposition?.source_selections??{knowledge:[],skills:[]}} disabled={settingsBusy} onChange={selected=>{void persistComposition(buildTaskComposition(selected,modelOverrides,resolvedComposition?.file_references));}} onValidityChange={setSelectedSkillsValid}/>
+            <TaskSourceControls api={api.taskResources} target={{kind:"task",task_session_id:detail.task_session_id}} selected={resolvedComposition?.source_selections??{knowledge:[],skills:[]}} disabled={settingsBusy} onChange={selected=>{void persistComposition(buildTaskComposition(selected,modelOverrides,resolvedComposition?.file_references));}} onValidityChange={setSelectedSkillsValid} fileContext={api.project?{api:api.project,scope:detail.project_id?{kind:"project",project_id:detail.project_id}:{kind:"global"},taskSessionId:detail.task_session_id,references:resolvedComposition?.file_references??[],onAdd:async reference=>{const current=fileReceiver.current.composition;if(!current)throw Error("agent_file_composition_unavailable");const scope=detail.project_id?{kind:"project",project_id:detail.project_id}:{kind:"global"};if(JSON.stringify(reference.scope)!==JSON.stringify(scope))throw Error("agent_file_scope_mismatch");if(!await fileReceiver.current.persist({...current,file_references:appendAgentFileReference(current.file_references??[],reference)}))throw Error("agent_file_reference_not_saved");},onRemove:id=>{if(resolvedComposition)void persistComposition({...resolvedComposition,file_references:(resolvedComposition.file_references??[]).filter(reference=>reference.id!==id)});}}:undefined}/>
 
           </div>
           <ComposerSendControls shortcut={sendShortcut}><button
@@ -492,7 +491,7 @@ export function AgentTaskConversation({
             className={`agent-run-control ${active
               ? "icon-button icon-button--danger"
               : "action-button"}`}
-            disabled={active ? operation === "cancelling" : !canStart}
+            disabled={active ? operation === "loading" || operation === "cancelling" : !canStart}
             onClick={() => active ? cancel() : void send()}
             title={t(active ? "taskSession.action.cancel" : "agent.action.start")}
             type="button"

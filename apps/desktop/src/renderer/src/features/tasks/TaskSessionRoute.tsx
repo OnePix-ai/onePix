@@ -3,7 +3,7 @@ import {ProductionAssessmentDetails} from "./ProductionAssessmentDetails.js";
 import type { TaskCreationPresetV1, TaskSessionDetailViewV1 } from "@onepix/contracts";
 import type { ManagedReference, TaskSessionId } from "@onepix/domain";
 import { AlertCircle, RefreshCw } from "lucide-react";
-import { useEffect } from "react";
+import { useEffect, useState } from "react";
 
 import type { OnePixApi } from "../../../../preload/api.js";
 import { useTaskSession } from "../../hooks/useTaskSession.js";
@@ -39,6 +39,8 @@ export function TaskSessionRoute({
   readonly onFileReferenceTargetChange?:((target:TaskFileReferenceTarget|undefined)=>void)|undefined;
 }): React.JSX.Element {
   const { t } = useI18n();
+  const [manualConversationOwner,setManualConversationOwner]=useState<TaskSessionId>();
+  useEffect(()=>setManualConversationOwner(undefined),[taskSessionId]);
   const state = useTaskSession(api.taskSession, taskSessionId, utilityReady, api.task);
   const revision = state.detail?.revision;
   const publishedDetail = state.detail?.task_session_id === taskSessionId
@@ -50,7 +52,8 @@ export function TaskSessionRoute({
   useEffect(() => {
     onDetailChange?.(taskSessionId, publishedDetail);
   }, [onDetailChange, publishedDetail, taskSessionId]);
-  if (state.detail === undefined) {
+  const visibleDetail = publishedDetail ?? (state.loadingDetail?.task_session_id === taskSessionId ? state.loadingDetail : undefined);
+  if (visibleDetail === undefined) {
     return (
       <section className="task-session-route task-session-route--state">
         {state.error === undefined ? (
@@ -69,7 +72,8 @@ export function TaskSessionRoute({
       </section>
     );
   }
-  const detail = state.detail;
+  const detail = visibleDetail;
+  const showConversation = detail.kind === "agent" || manualConversationOwner === detail.task_session_id;
   const editManual = async (current: TaskSessionDetailViewV1, surface: "agent" | "direct") => {
     let preset: TaskCreationPresetV1 | undefined;
     for (const linked of [...current.runs].reverse()) {
@@ -87,7 +91,7 @@ export function TaskSessionRoute({
     latestConversationEvent?.payload.type === "assistant.failure";
   return (
     <section
-      className={`task-session-route task-session-route--${detail.kind}`}
+      className={`task-session-route task-session-route--${showConversation ? "agent" : "manual"}`}
       data-task-session-id={taskSessionId}
     >
       <header className="task-session-header">
@@ -99,6 +103,7 @@ export function TaskSessionRoute({
           {t(`taskSession.phase.${detail.phase}`)}
         </span>
       </header>
+      {state.loadingDetail !== undefined ? <p role="status">{t("taskSession.loading")}</p> : null}
       {state.error?.code === "refresh_required" ? (
         <p className="inline-error" role="alert">
           最新状态读取失败；已保存的操作不会重复执行。
@@ -112,7 +117,7 @@ export function TaskSessionRoute({
       {detail.persistence_warning ? (
         <p className="inline-error" role="alert">{t("taskSession.persistenceWarning")}</p>
       ) : null}
-      {detail.kind === "agent" ? (
+      {showConversation ? (
         <AgentTaskConversation
           onOpenResource={onOpenResource}
           onOpenTaskSession={onOpenTaskSession}
@@ -128,6 +133,7 @@ export function TaskSessionRoute({
         />
       ) : (
         <>
+        {detail.creation?<button className="secondary-button" disabled={!utilityReady||state.operation!==undefined||detail.phase==="running"||detail.phase==="planning"} onClick={()=>setManualConversationOwner(detail.task_session_id)} type="button">{t("taskSession.manual.continueEditing")}</button>:null}
         {detail.creation_production?<ProductionWorkDetails api={api.taskSession} detail={detail} onOpenTaskSession={onOpenTaskSession}/>:null}
         <ProductionAssessmentDetails api={api.taskSession} detail={detail} busy={state.operation!==undefined} apply={action=>{void state.run("updating",action);}}/>
         <ManualTaskEditor

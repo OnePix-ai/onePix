@@ -16,7 +16,8 @@ const operationSchema=operationInputSchema.extend({schema_version:z.literal(1),r
 export type ManualMaterialOperationV1=z.infer<typeof operationSchema>;
 /** User admissions and picked snapshots live beside the existing asset records, never in Agent journals. */
 export class FileMaterialManagementStore {
- constructor(readonly root:string){}
+ readonly root:string;
+ constructor(root:string){this.root=root;}
  async imported(id:string){return readOnlyAssetRecord(this.root,namespace,materialImportHandleSchema.parse(id),value=>materialImportRecordSchema.parse(value),value=>value.id);}
  async capture(raw:MaterialImportRecordV1,check:()=>Promise<void>){
   const value=materialImportRecordSchema.parse(raw);

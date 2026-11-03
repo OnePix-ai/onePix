@@ -247,7 +247,7 @@ function createCharacterizationPhase(taskId, input, record, currentCheckpoint) {
       });
       let start = 0;
       const draft = creationDocumentSchema.parse({
-        schema_version: 1, id: `work_${taskId}`, revision: 0,
+        schema_version: 2, work_kind: "video", id: `work_${taskId}`, revision: 0,
         brief: { title: original.title, objective: original.objective, language: "zh-CN", output: original.output },
         artifacts,
         shots: original.shots.map((shot, index) => {

@@ -27,6 +27,9 @@ function fileExtension(label: string): string {
   return dot > 0 ? label.slice(dot).toLowerCase() : "";
 }
 
+/** Local root row marker. Only the creation capture API accepts its explicit null native selection. */
+export function workspaceRootFileSelection(label:string):ProjectFileNodeV1{return {schema_version:1,node_id:"__root__",relative_path:"",label,kind:"directory",expandable:true};}
+
 /** Metadata gate only; the native owner still validates bytes, identity and access. */
 function supportsPreview(node: ProjectFileNodeV1 | undefined): boolean {
   if (node?.kind !== "file" || node.size === undefined) return false;
@@ -92,11 +95,11 @@ export function useProjectFileActions({ api, available, node, referenceTarget, s
     });
   };
 
-  const canReference = available && node?.kind === "file" && (
+  const canReference = available && node!==undefined && (
     referenceTarget?.kind === "creation"
       ? referenceAllowed && api.captureFileForCreation!==undefined && JSON.stringify(referenceTarget.scope)===JSON.stringify(scope) && supportsCreationReference(node)
       : referenceTarget?.kind === "direct"
-      ? node.media_type !== undefined && referenceTarget.accepts(node.media_type)
+      ? node.kind==="file" && node.media_type !== undefined && referenceTarget.accepts(node.media_type)
       : referenceTarget?.kind === "agent" && acceptsAgentContextFile(node)
   );
   const reference = (): void => {
@@ -115,7 +118,7 @@ export function useProjectFileActions({ api, available, node, referenceTarget, s
       }
     }
     const operation = target.kind === "creation"
-      ? api.captureFileForCreation!(scope,node.node_id,target.taskSessionId)
+      ? api.captureFileForCreation!(scope,node.relative_path===""?null:node.node_id,target.taskSessionId)
       : target.kind === "agent"
       ? api.referenceFileForAgent(scope, node.node_id, { ...target.planning, operation_id: originalOperation! })
       : api.referenceFile(scope, node.node_id, target.taskId);
@@ -147,6 +150,7 @@ export function useProjectFileActions({ api, available, node, referenceTarget, s
 }
 
 function supportsCreationReference(node:ProjectFileNodeV1):boolean{
+  if(node.kind==="directory")return true;
   if(node.size===undefined||node.size<=0)return false;
   const extension=fileExtension(node.label);
   if([".md",".txt",".srt",".vtt",".json",".yaml",".yml"].includes(extension))return node.size<=262_144;

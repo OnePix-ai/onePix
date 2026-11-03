@@ -13,7 +13,10 @@ export interface CreationIntentOptions {
  readProjectIds?:import("@onepix/domain").ProjectId[];
 }
 function originalOptions(detail:TaskSessionDetailViewV1):CreationIntentOptions {
- return {mode:detail.creation?.current_mode??"plan_review",capabilities:conversationCapabilities(detail.creation_capabilities),research:true,readProjectIds:detail.creation_assets?.read_project_ids??[]};
+ // Recomposition belongs to the next explicit intent; retained capabilities stay unchanged.
+ const existingWork=detail.kind==="manual"||detail.kind==="agent"&&detail.creation?.phase==="completed";
+ const capabilities=existingWork&&detail.creation_capabilities&&!detail.creation_capabilities.includes("creation.compose")?[...detail.creation_capabilities,"creation.compose" as const]:detail.creation_capabilities;
+ return {mode:detail.creation?.current_mode??"plan_review",capabilities:conversationCapabilities(capabilities),research:true,readProjectIds:detail.creation_assets?.read_project_ids??[]};
 }
 export function useCreationIntentOptions(detail:TaskSessionDetailViewV1) {
  const [value,setValue]=useState(()=>originalOptions(detail));

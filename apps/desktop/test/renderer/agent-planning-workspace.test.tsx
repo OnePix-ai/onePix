@@ -1921,7 +1921,7 @@ describe("inline Agent planning workspace", () => {
         ],
         capability_requirements: [],
         goal: "Create a concise launch video.",
-        source_guidance:{knowledge:[resourceDescriptor("brief","knowledge","brief.md",0).ref],skills:[resourceDescriptor().ref]},
+        source_guidance:{knowledge:[resourceDescriptor("brief","knowledge","brief.md",0).ref],context_attachments:[resourceDescriptor("brief","knowledge","brief.md",0).ref],skills:[resourceDescriptor().ref]},
       }),
       workspace: { display_title: "新任务", output_policy: "global" },
     }));

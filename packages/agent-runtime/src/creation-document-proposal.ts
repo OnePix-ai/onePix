@@ -34,5 +34,11 @@ function merge(base:Record<string,unknown>,patch:Record<string,unknown>,schema:z
 }
 /** A model proposal never becomes state until the complete canonical validator and owner admit it. */
 export function compileCreationDocumentProposal(document:CreationDocumentV2,proposal:Record<string,unknown>):unknown{
- return {...merge(document as unknown as Record<string,unknown>,proposal,shape(document)),id:document.id,revision:document.revision+1};
+ // A newly proposed continuity section has no existing inventory to preserve.
+ // Seed only its host version and empty collections; explicit values still merge
+ // unchanged and the complete document validator must resolve every reference.
+ const continuity=proposal.continuity;
+ const base=document.work_kind==="video"&&document.continuity===undefined&&continuity!==null&&typeof continuity==="object"&&!Array.isArray(continuity)?
+  {...document,continuity:{schema_version:1,visual_pins:[],voice_pins:[]}}:document;
+ return {...merge(base as unknown as Record<string,unknown>,proposal,shape(document)),id:document.id,revision:document.revision+1};
 }

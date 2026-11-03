@@ -29,6 +29,7 @@ describe("@onepix/agent-runtime package boundary", () => {
     });
     expect(runtime.dependencies).toEqual({
       "@onepix/agent-contracts": "workspace:*",
+      "@onepix/domain": "workspace:*",
       "@onepix/model-ports": "workspace:*",
       "@openai/agents": "0.13.5",
       zod: "4.4.3",
@@ -46,6 +47,7 @@ describe("@onepix/agent-runtime package boundary", () => {
     expect(Object.keys(publicEntry).sort()).toEqual([
       "AGENT_RUNTIME_ADAPTER_IDENTITY",
       "AgentConversationJsonStreamDecoder",
+      "BoundedSeriesScriptAdapter",
       "OnePixAgentsModelProvider",
       "OpenAiAgentsConfigurationPlanningAdapter",
       "OpenAiAgentsConversationAdapter",

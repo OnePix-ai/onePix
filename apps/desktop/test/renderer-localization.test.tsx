@@ -243,9 +243,11 @@ describe("Renderer task localization", () => {
 
     await userEvent.click(within(screen.getByRole("navigation", { name: "配置" })).getByRole("button", { name: "资产" }));
     expect(await screen.findByRole("heading", { name: "资产" })).toBeDefined();
+    expect(screen.getByRole("tab", { name: "素材" }).getAttribute("aria-selected")).toBe("true");
+    await userEvent.click(screen.getByRole("tab", { name: "样式" }));
     expect(screen.getByRole("tab", { name: "样式" }).getAttribute("aria-selected")).toBe("true");
-    expect(screen.getByRole("heading", { name: "样式" })).toBeDefined();
-    expect(await screen.findByRole("list", { name: "样式目录" })).toBeDefined();
+    expect(screen.getByRole("tabpanel", { name: "样式" })).toBeDefined();
+    expect(await screen.findByRole("table", { name: "样式目录" })).toBeDefined();
     expect(screen.getByRole("button", { name: "用于任务" })).toBeDefined();
 
     await userEvent.click(screen.getByRole("button", { name: "用于任务" }));

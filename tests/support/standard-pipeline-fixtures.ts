@@ -534,9 +534,10 @@ function logicalDraft(canonical: ProductionPhaseDraft): VideoCreationDocumentV2 
   let start = 0;
   const artifacts = canonical.shots.map((shot, index) => {
     const hash = digest({ kind: "logical-placeholder", task_id: canonical.task_id, shot_id: shot.id });
-    return { id: `placeholder_${index}`, revision: 0, kind: "image", digest: hash, dependencies: [],
+    const kind = shot.visual_motion?.kind === "native_video" ? "video" : "image";
+    return { id: `placeholder_${index}`, revision: 0, kind, digest: hash, dependencies: [],
       content: artifactRefSchema.parse({ schema_version: 1, task_id: canonical.task_id,
-        id: `art_${String(index).padStart(26, "0")}`, kind: "image", digest: hash }),
+        id: `art_${String(index).padStart(26, "0")}`, kind, digest: hash }),
       placeholder: { schema_version: 1, kind: "storyboard", phase_id: PHASE_ID } };
   });
   return videoCreationDocumentSchema.parse({ schema_version: 2, work_kind: "video", id: `work_${canonical.task_id}`, revision: 0,

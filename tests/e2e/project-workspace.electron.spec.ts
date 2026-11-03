@@ -9,12 +9,14 @@ import {
   writeFile,
 } from "node:fs/promises";
 import { createRequire } from "node:module";
+import { createHash } from "node:crypto";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { _electron, expect, test, type ElectronApplication } from "@playwright/test";
-import { taskSessionPageViewSchema } from "@onepix/contracts";
+import { taskSessionPageViewSchema,taskSessionDetailViewSchema,type TaskSessionDetailViewV1 } from "@onepix/contracts";
+import {projectIdSchema,taskAgentFileReferenceSchema,type TaskAgentFileReference} from "@onepix/domain";
 import react from "@vitejs/plugin-react";
 import { createServer, type ViteDevServer } from "vite";
 
@@ -43,6 +45,7 @@ async function workspaceFixtureCalls(application: ElectronApplication): Promise<
   readonly operation: string;
   readonly scope?: { readonly kind: string; readonly project_id?: string };
   readonly workspace?: { readonly output_policy: string; readonly project_id?: string };
+  readonly receipt?: TaskAgentFileReference;
 }[]> {
   return application.evaluate(({ app }) => {
     const hook = (app as typeof app & Record<symbol, unknown>)[
@@ -117,12 +120,15 @@ async function launchWorkspaceFixture(
   profile: string,
   width = 1280,
   height = 800,
+  durableTasks = false,
+  conversationDetail?:TaskSessionDetailViewV1,
 ): Promise<ElectronApplication> {
   return _electron.launch({
     args: [fixtureMain, origin, profile, String(width), String(height)],
     chromiumSandbox: true,
     cwd: desktopRoot,
     executablePath: electronExecutable,
+    env: { ...process.env, ONEPIX_LAYOUT_DURABLE_TASKS: durableTasks ? "true" : "false",...(conversationDetail?{ONEPIX_LAYOUT_CONVERSATION_DETAIL:JSON.stringify(taskSessionDetailViewSchema.parse(conversationDetail))}:{}) },
     timeout: 20_000,
   });
 }
@@ -144,8 +150,7 @@ async function ensureManualCreation(page: import("@playwright/test").Page): Prom
 }
 
 async function openTaskSettings(page: import("@playwright/test").Page): Promise<void> {
-  const toggle = page.getByRole("button", { exact: true, name: "Task settings" });
-  if (await toggle.getAttribute("aria-expanded") !== "true") await toggle.click();
+  await expect(page.getByRole("group", { exact: true, name: "Task settings" })).toBeVisible();
 }
 
 async function startBatchTask(
@@ -156,9 +161,9 @@ async function startBatchTask(
   await page.getByRole("button", { exact: true, name: "New task" }).click();
   await ensureManualCreation(page);
   await openTaskSettings(page);
-  await page.getByRole("textbox", { exact: true, name: "Task title" }).fill(title);
+  await page.getByRole("textbox", { exact: true, name: "Name" }).fill(title);
   if (projectName !== undefined) {
-    await page.getByLabel("Project (optional)").selectOption({ label: projectName });
+    await page.getByRole("combobox", { exact: true, name: "Project" }).selectOption({ label: projectName });
   }
   await page.getByRole("button", { exact: true, name: "Batch" }).click();
   await page.getByRole("textbox", { name: "Topics" }).fill(`${title} topic`);
@@ -235,9 +240,12 @@ test("creates, restores, and browses an opaque folder-backed project through rea
     })).toBeVisible();
     await expect(page.getByRole("heading", { exact: true, name: "Project files" })).toBeVisible();
     await page.getByRole("button", { exact: true, name: "Source" }).click();
-    await expect(page.getByTitle("Source/reference.png")).toBeVisible();
+    await expect(page.getByTitle("Source/reference.png", { exact: true })).toBeVisible();
     await page.getByRole("button", { exact: true, name: "brief.txt" }).click();
-    await expect(page.locator(".project-file-text-preview")).toHaveText("Safe fixture preview");
+    await page.getByRole("button", { exact: true, name: "File preview" }).click();
+    const preview = page.getByRole("dialog", { exact: true, name: "brief.txt" });
+    await expect(preview.locator(".project-file-text-preview")).toHaveText("Safe fixture preview");
+    await preview.getByRole("button", { exact: true, name: "Close" }).click();
     await page.getByRole("button", { exact: true, name: "Open project folder" }).click();
     expect((await workspaceFixtureCalls(application)).findLast((call) =>
       call.operation === "openFolder"
@@ -432,8 +440,8 @@ test("starts one project task and one global task then groups them under the pro
     await page.getByRole("button", { exact: true, name: "New task" }).click();
     await ensureManualCreation(page);
     await openTaskSettings(page);
-    await page.getByRole("textbox", { exact: true, name: "Task title" }).fill("Project batch");
-    await page.getByLabel("Project (optional)").selectOption({ label: "Spring launch" });
+    await page.getByRole("textbox", { exact: true, name: "Name" }).fill("Project batch");
+    await page.getByRole("combobox", { exact: true, name: "Project" }).selectOption({ label: "Spring launch" });
     await page.getByRole("button", { exact: true, name: "Batch" }).click();
     await page.getByRole("textbox", { name: "Topics" }).fill("Project topic");
     await selectBatchCapabilities(page);
@@ -442,7 +450,7 @@ test("starts one project task and one global task then groups them under the pro
     await page.getByRole("button", { exact: true, name: "New task" }).click();
     await ensureManualCreation(page);
     await openTaskSettings(page);
-    await page.getByRole("textbox", { exact: true, name: "Task title" }).fill("Global batch");
+    await page.getByRole("textbox", { exact: true, name: "Name" }).fill("Global batch");
     await page.getByRole("button", { exact: true, name: "Batch" }).click();
     await page.getByRole("textbox", { name: "Topics" }).fill("Global topic");
     await selectBatchCapabilities(page);
@@ -480,7 +488,7 @@ test("explicitly references a project image into the prepared Motion task", asyn
     await page.getByRole("button", { exact: true, name: "New task" }).click();
     await ensureManualCreation(page);
     await openTaskSettings(page);
-    await page.getByLabel("Project (optional)").selectOption({ label: "Spring launch" });
+    await page.getByRole("combobox", { exact: true, name: "Project" }).selectOption({ label: "Spring launch" });
     await page.getByRole("button", { exact: true, name: "Motion" }).click({ timeout: 3_000 });
     await expect.poll(async () => (await workspaceFixtureCalls(application!)).some((call) =>
       call.operation === "listFiles" && call.scope?.kind === "project" &&
@@ -501,25 +509,63 @@ test("explicitly references a project image into the prepared Motion task", asyn
   }
 });
 
-test("explicitly references a project document into Agent context", async () => {
+test("explicitly captures a project document into the current Agent task", async () => {
   const profile = await mkdtemp(join(tmpdir(), "onepix-project-agent-reference-"));
   let application: ElectronApplication | undefined;
   try {
-    application = await launchWorkspaceFixture(profile);
+    application = await launchWorkspaceFixture(profile, 1280, 800, true);
     const page = await application.firstWindow({ timeout: 20_000 });
     await createNamedProject(page, "Spring launch");
     await page.getByRole("button", { exact: true, name: "New task" }).click();
     await openTaskSettings(page);
-    await page.getByLabel("Project (optional)").selectOption({ label: "Spring launch" });
+    await page.getByRole("combobox", { exact: true, name: "Project" }).selectOption({ label: "Spring launch" });
     await page.getByRole("button", { exact: true, name: "brief.txt" }).click();
-    await page.getByRole("button", { exact: true, name: "Reference in Agent context" }).click();
-    expect((await workspaceFixtureCalls(application)).findLast((call) =>
-      call.operation === "referenceFileForAgent"
-    )).toMatchObject({ scope: { kind: "project", project_id: fixtureProjectId } });
+    const original = await readFile(join(profile, "selected-project-root", "brief.txt"));
+    await page.getByRole("button", { exact: true, name: "Reference in current task" }).click();
+    const references = page.getByRole("group", { exact: true, name: "Referenced files" });
+    await expect(references.getByText("brief.txt", { exact: true })).toBeVisible();
+    const capture = (await workspaceFixtureCalls(application)).findLast(call => call.operation === "captureFileForCreation");
+    expect(capture).toMatchObject({ scope: { kind: "project", project_id: fixtureProjectId } });
+    expect(taskAgentFileReferenceSchema.parse(capture?.receipt)).toMatchObject({ display_name: "brief.txt", kind: "text", digest: createHash("sha256").update(original).digest("hex"), scope: { kind: "project", project_id: fixtureProjectId } });
+    expect(await readFile(join(profile, "selected-project-root", "brief.txt"))).toEqual(original);
+    expect(await page.evaluate(async scope => {
+      try { await window.onePix.project.captureFileForCreation!(scope,`project_node_${"t".repeat(26)}`); return false; } catch { return true; }
+    }, {kind:"project" as const,project_id:projectIdSchema.parse(`project_${"x".repeat(26)}`)})).toBe(true);
   } finally {
     await application?.close().catch(() => undefined);
     await rm(profile, { force: true, recursive: true });
   }
+});
+
+for(const existing of [false,true])test(`selects directory context in ${existing?"an existing":"a new"} Agent task`,async()=>{
+ const profile=await mkdtemp(join(tmpdir(),"onepix-project-directory-reference-"));let application:ElectronApplication|undefined;
+ try{
+  await prepareFixtureRoot(profile);
+  const detail=taskSessionDetailViewSchema.parse({schema_version:1,task_session_id:`task_session_${"d".repeat(26)}`,created_at:"2026-11-02T00:00:00Z",updated_at:"2026-11-02T00:00:00Z",display_title:"Directory task",kind:"agent",phase:"draft",revision:0,output_policy:"project",project_id:fixtureProjectId,agent_attempt_ids:[],agent_composition:{schema_version:3,source_selections:{knowledge:[],skills:[]}},conversation:[],runs:[]});
+  application=await launchWorkspaceFixture(profile,1280,800,true,existing?detail:undefined);
+  const page=await application.firstWindow({timeout:20_000});await createNamedProject(page,"Spring launch");
+  if(existing){await page.getByRole("button",{exact:true,name:"Expand Spring launch"}).click();await page.getByRole("button",{exact:true,name:"Directory task"}).click();}
+  else{await page.getByRole("button",{exact:true,name:"New task"}).click();await openTaskSettings(page);await page.getByRole("combobox",{exact:true,name:"Project"}).selectOption({label:"Spring launch"});}
+  await page.getByRole("button",{exact:true,name:"Add context"}).click();
+  const picker=page.getByRole("dialog",{exact:true,name:"Files and directories"});
+  await picker.getByRole("button",{exact:true,name:"Source"}).click();
+  await picker.getByRole("button",{exact:true,name:"Reference in current task"}).click();
+  await expect(page.getByRole("group",{exact:true,name:"Referenced files"}).getByText("Source",{exact:true})).toBeVisible();
+  await page.keyboard.press("Escape");
+  const capture=(await workspaceFixtureCalls(application)).findLast(call=>call.operation==="captureFileForCreation");
+  expect(taskAgentFileReferenceSchema.parse(capture?.receipt)).toMatchObject({kind:"directory",display_name:"Source",scope:{kind:"project",project_id:fixtureProjectId}});
+  const grouping=await page.evaluate(()=>{
+   const addContext=document.querySelector('[aria-label="Add context"]'),chip=document.querySelector('[aria-label="Referenced files"]'),addKnowledge=document.querySelector('[aria-label="Add knowledge"]');
+   return !!addContext&&!!chip&&!!addKnowledge&&(addContext.compareDocumentPosition(chip)&Node.DOCUMENT_POSITION_FOLLOWING)!==0&&(chip.compareDocumentPosition(addKnowledge)&Node.DOCUMENT_POSITION_FOLLOWING)!==0;
+  });expect(grouping).toBe(true);
+  if(existing){
+   const readSaved=async()=>taskSessionDetailViewSchema.parse(await page.evaluate(task_session_id=>window.onePix.taskSession.get({schema_version:1,task_session_id}),detail.task_session_id));
+   const saved=await readSaved();expect(saved.agent_composition).toMatchObject({schema_version:3,file_references:[capture?.receipt]});
+   await page.reload();expect((await readSaved()).agent_composition).toEqual(saved.agent_composition);
+   await page.getByRole("button",{exact:true,name:"Expand Spring launch"}).click();await page.getByRole("button",{exact:true,name:"Directory task"}).click();
+   await expect(page.getByRole("group",{exact:true,name:"Referenced files"}).getByText("Source",{exact:true})).toBeVisible();
+  }
+ }finally{await application?.close().catch(()=>undefined);await rm(profile,{force:true,recursive:true});}
 });
 
 test("renames then removes a project without changing an unrelated disk sentinel", async () => {
@@ -563,8 +609,8 @@ test("renames and deletes a completed task through icon-only task actions", asyn
     await page.getByRole("button", { exact: true, name: "New task" }).click();
     await ensureManualCreation(page);
     await openTaskSettings(page);
-    await page.getByRole("textbox", { exact: true, name: "Task title" }).fill("Completed task");
-    await page.getByLabel("Project (optional)").selectOption({ label: "Spring launch" });
+    await page.getByRole("textbox", { exact: true, name: "Name" }).fill("Completed task");
+    await page.getByRole("combobox", { exact: true, name: "Project" }).selectOption({ label: "Spring launch" });
     await page.getByRole("button", { exact: true, name: "Batch" }).click();
     await page.getByRole("textbox", { name: "Topics" }).fill("topic");
     await selectBatchCapabilities(page);

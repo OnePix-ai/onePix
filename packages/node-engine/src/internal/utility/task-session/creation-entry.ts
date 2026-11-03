@@ -1,4 +1,5 @@
 import {currentCreationIntent} from "./creation-intent.js";
+import {creationRuntimeFailureDiagnostic,type CreationRuntimeFailureDiagnostic,type CreationRuntimeDirectFailureFacts} from "./creation-runtime-diagnostic.js";
 import {requiresCreationContinuityAnalysis} from "./creation-continuity-analysis-readiness.js";
 import {safeVideoProviderRejection} from "../provider/dashscope-video-failure.js";
 import { requireVideoCreationDocument } from "@onepix/domain";
@@ -26,6 +27,7 @@ import type { DefaultTaskCoordinator } from "@onepix/application";
 const originalDigest = (value: unknown) => createHash("sha256").update(canonicalCreationValue(value)).digest("hex");
 const hash = (value: unknown) => createHash("sha256").update(canonicalJson(value)).digest("hex");
 export interface DesktopCreationEntryDependencies {
+  recordFailure?:(record:CreationRuntimeFailureDiagnostic)=>void;
   fileReferences?:{materialize(sessionId:string,reference:import("@onepix/domain").TaskAgentFileReference,signal:AbortSignal):Promise<import("@onepix/agent-contracts").CreationFileContext>};
   ownership?:Pick<NativeExecutionOwnership,"withTask"|"withSession"|"withTaskControl"|"withSessionControl"|"untilAccepted"|"retain"|"admission">;
   root: string;
@@ -852,7 +854,9 @@ export class DesktopCreationEntry {
       // UNKNOWN alone never dispatches. An exact stopped run proves that the
       // original worker must be resumed rather than merely looked up again.
       const stopped = run?.status === "interrupted" || run?.status === "failed" && (this.isLocal(admission) || run.error?.retryable === true);
-      if ((["running", "dispatched"].includes(original.status) || original.status === "unknown" && stopped) && run && ["running", "pending", "failed", "interrupted"].includes(run.status)) {
+      // Approved work is resumed below only after revalidating its original
+      // approval and pinned snapshot; this generic route cannot dispatch it.
+      if (admission.source.kind !== "approved_plan" && (["running", "dispatched"].includes(original.status) || original.status === "unknown" && stopped) && run && ["running", "pending", "failed", "interrupted"].includes(run.status)) {
         if (!this.dependencies.kernel.resume) throw Error("creation_local_resume_unavailable");
         await this.dependencies.kernel.resume(taskId);
       }
@@ -870,34 +874,47 @@ export class DesktopCreationEntry {
   start(taskId: TaskId, raw: PipelineRequestV1, binding?: string, options:{signal?:AbortSignal;prepare?:()=>Promise<unknown>;creation_authorization?:CreationAuthorizationV1}={}): Promise<void> {
     const authorization=options.creation_authorization?creationAuthorizationSchema.parse(options.creation_authorization):undefined;
     const session=taskSessionIdSchema.parse(binding??`task_session_${hash(taskId).slice(0,26)}`);
+    let phase:CreationRuntimeDirectFailureFacts["phase"]="ownership";
     const operation=async()=>{
       options.signal?.throwIfAborted();
+      phase="submission";
       const request=pipelineRequestSchema.parse(raw);
       const intentRevision=await this.directSubmission(session,taskId,request);
+      phase="cancellation_check";
       await this.checkDirectSubmission(session,intentRevision);
+      phase="preparation";
       await options.prepare?.();
-      return this.startOwned(taskId,request,binding,undefined,intentRevision,authorization);
+      return this.startOwned(taskId,request,binding,undefined,intentRevision,authorization,next=>{phase=next;});
     };
-    const owner=this.dependencies.ownership;if(!owner)return operation();
-    return owner.withSession(session,options.signal??new AbortController().signal,signal=>owner.withTask(taskId,signal,operation));
+    const failed=(error:unknown):never=>{
+      try{const observer=this.dependencies.recordFailure;if(observer){const record=creationRuntimeFailureDiagnostic(error,session,"direct",undefined,undefined,{task_id:taskId,phase});if(record)observer.call(this.dependencies,record);}}catch{/* Observation cannot alter the original failure. */}
+      throw error;
+    };
+    try{const owner=this.dependencies.ownership;return (owner?owner.withSession(session,options.signal??new AbortController().signal,signal=>owner.withTask(taskId,signal,operation)):operation()).catch(failed);}
+    catch(error){return failed(error);}
   }
   private async startOwned(taskId: TaskId, raw: PipelineRequestV1, binding?: string, pin?: {
     snapshot: ProviderConfigSnapshot | undefined;
     batch_parent?: CreationPlanInput["batch_parent"];
     batch_budget_owner?:CreationPlanInput["batch_budget_owner"];
-  }, originalIntentJournalRevision?: number | null, authorization?:CreationAuthorizationV1): Promise<void> {
+  }, originalIntentJournalRevision?: number | null, authorization?:CreationAuthorizationV1,directPhase?:(phase:CreationRuntimeDirectFailureFacts["phase"])=>void): Promise<void> {
+    directPhase?.("admission_read");
     const request = pipelineRequestSchema.parse(raw);
     const operation_id = `direct_${hash(taskId).slice(0, 40)}`;
     const previous = await this.admissions.get(operation_id);
     if (previous) {
       if (hash(previous.request) !== hash(request) || binding && previous.task_session_id !== binding) throw Error("admission_identity_conflict");
+      directPhase?.("execution");
       if (this.isLocal(previous)) await this.resume(taskId, previous.task_session_id);
       else await this.controller.recover(previous.task_session_id, operation_id, this.recoveryAdmission());
       return;
     }
+    directPhase?.("workspace");
     const workspace = await this.dependencies.workspaces.load(taskId);
     if (!workspace) throw Error("creation_workspace_missing");
+    directPhase?.("binding");
     const task_session_id = await this.bind(taskId, workspace, binding);
+    directPhase?.("execution");
     const existing = await this.sessions.get(task_session_id);
     const firstInitialization=await this.initializations.get(task_session_id);
     const firstAdmission=existing?.operations[0]?await this.admissions.get(existing.operations[0].id):undefined;
@@ -1044,7 +1061,19 @@ export class DesktopCreationEntry {
         },
         request
       }, manualGeneration ? this.recoveryAdmission() : undefined, originalIntentJournalRevision);
-      await this.#completion.get(taskId);
+      try {
+        await this.#completion.get(taskId);
+      } catch (error) {
+        // The owned worker rejects after an explicit cancellation even when its
+        // exact terminal is durable. Reconcile that original instead of turning
+        // the settled start command into a second, generic failure.
+        if (!(error instanceof Error) || !("code" in error) || error.code !== "TASK_CANCELLED") throw error;
+        const admission = await this.admissions.get(operation_id), stopped = await this.dependencies.tasks.loadRun(taskId);
+        if (!admission || admission.task_id !== taskId || admission.task_session_id !== task_session_id || hash(admission.request) !== hash(request) ||
+            !stopped || stopped.task_id !== taskId || stopped.pipeline_id !== request.pipeline_id || stopped.pipeline_version !== request.pipeline_version ||
+            stopped.status !== "cancelled" || stopped.error?.code !== "TASK_CANCELLED" || stopped.origin?.kind !== "creation" ||
+            stopped.origin.operation_id !== operation_id || stopped.origin.task_session_id !== task_session_id || (await this.lookup(admission)).status !== "cancelled") throw error;
+      }
       await this.controller.recover(task_session_id, operation_id, this.recoveryAdmission());
     } finally {
       this.#completion.delete(taskId);

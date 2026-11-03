@@ -17,6 +17,7 @@ test("real 60 second authored direct and approved media",async({},info)=>{
  const result=JSON.parse(await readFile(resultFile,"utf8").catch(error=>{throw failure??error;}));
  expect(result.fatal,String(failure??"")).toBeUndefined();expect(failure).toBeUndefined();
  for(const item of result.fullPipeline.summaries){
+  if(item.kind==="approved")expect(item.admission.document.continuity).toEqual({schema_version:1,requirements:[],visual_pins:[],voice_pins:[]});
   expect(item.completed).toBe("completed");expect(item.confirmations).toBe(0);expect(item.source_preserved).toBe(true);expect(item.music_preserved).toBe(true);expect(item.source_audio_preserved).toBe(true);
   expect(item.document.brief.output).toMatchObject({width:1080,height:1920,fps:{numerator:30,denominator:1},duration_frames:1800});
   expect(item.document.shots).toHaveLength(3);

@@ -1,4 +1,4 @@
-import { textOutputTokenAllowance } from "@onepix/model-ports";
+import { textOutputTokenAllowance } from "@onepix/model-ports/text-reasoning";
 import { ReasoningModeSelect } from "../settings/ReasoningModeSelect.js";
 import type {
   AgentAvailabilityV1,

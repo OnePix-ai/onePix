@@ -27,7 +27,8 @@ async function setup(selected:boolean){
  if(selected){const resources=await access.resolve(task,{purpose:"selection",stage:"brief"});document=requireVideoCreationDocument(rebindCreationStyles({...document,resource_bindings:bindings},resources));}
  await sessions.create({task_session_id:id,scope:"global",document,execution_policy:{schema_version:1,mode:"interactive"},resource_catalog_revision:0});
  let writes=0;const captured:{turn:CreationTurnV2;pages:readonly CreationAppliedResourceV1[]}[]=[];
- const operations=new CreationOperationService({store,clock,authorization:{resolve:async()=>undefined},port:{id:"local-test-kernel",supports_idempotency_lookup:true,submit:async()=>{throw Error("External generation is outside this focused check");},lookup:async()=>({status:"unknown"})}});
+ // Tool accounting is independent from media or command execution authority.
+ const operations=new CreationOperationService({store,clock,authorization:{resolve:async task=>task===id?{scope:"global",capabilities:[],input_revision:(await sessions.get(id))!.document.revision,approved_plan_revision:null,max_calls:0,max_tool_calls:8,max_cost_microunits:0}:undefined},port:{id:"local-test-kernel",supports_idempotency_lookup:true,submit:async()=>{throw Error("External generation is outside this focused check");},lookup:async()=>({status:"unknown"})}});
  const open=async(currentAccess=access)=>{
   const state=(await sessions.get(id))!,commands=await currentAccess.commands(state.session);
   const forbidden={id:"workspace.write-text",version:"1.0.0",approval:"conditional" as const,description:"Write",idempotency:"safe" as const,sideEffect:"local-write" as const,inputSchema:z.object({text:z.string()}),outputSchema:z.object({ok:z.boolean()}),execute:async()=>{writes++;return {ok:true};}};
@@ -56,6 +57,8 @@ it("builtin flow: selected resources reach model and deterministic pipeline inpu
  const denied=(await f.open())(async turn=>turn.observations.length?reply():{schema_version:2,type:"command",assistant_message:"Try write",tool:{id:"workspace.write-text",version:"1.0.0"},input:{text:"No grant"}});
  expect(await f.run(denied,"denied")).toMatchObject({status:"yielded"});expect(f.writes()).toBe(0);
  expect(f.captured.at(-1)!.turn.observations.at(-1)).toMatchObject({status:"failed",output:{reason:expect.stringContaining("not allowed")}});
+ const deniedState=(await f.sessions.get(id))!;expect(deniedState.tool_calls).toHaveLength(1);expect(deniedState.operations).toEqual([]);
+ expect(deniedState.parent_allowance).toMatchObject({max_calls:0,max_tool_calls:8,max_cost_microunits:0});
 });
 it("builtin flow: autonomous adoption survives restart and later style rebinding",async()=>{
  const f=await setup(false);let step=0;let discovered:ResourceRevisionRef|undefined;
@@ -67,6 +70,7 @@ it("builtin flow: autonomous adoption survives restart and later style rebinding
   return reply();
  });
  expect(await f.run(runner,"adopt")).toMatchObject({status:"yielded"});expect(f.captured.at(-1)!.pages.some(page=>page.ref.digest===f.skill.metadata.ref.digest)).toBe(true);
+ expect((await f.sessions.get(id))!.tool_calls).toHaveLength(3);expect((await f.sessions.get(id))!.operations).toEqual([]);
  const adopted=(await f.sessions.get(id))!.document,reopened=createDesktopCreationResourceAccess(f.options);await reopened.initialize();
  expect(await f.run((await f.open(reopened))(async()=>reply()),"restart")).toMatchObject({status:"yielded"});
  expect((await f.sessions.get(id))!.document.resource_bindings).toEqual(adopted.resource_bindings);

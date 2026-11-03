@@ -1,6 +1,6 @@
 import {useEffect,useState,useRef} from "react";
 import {sameResourceScope,type AssetVersionRefV1,type ResourceScope} from "@onepix/domain";
-import {materialActionSchema,type MaterialActionV1,type MaterialValueV1,type MaterialFileValue} from "@onepix/contracts";
+import {materialActionSchema,type MaterialActionV1,type MaterialValueV1,type MaterialFileValue} from "@onepix/contracts/materials";
 import type {OnePixApi} from "../../../../preload/api.js";
 import {useI18n} from "../../localization/LocaleProvider.js";
 import {nextMaterialOperation,requestMaterial,type MaterialSelection} from "./material-client.js";

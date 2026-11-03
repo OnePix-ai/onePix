@@ -24,7 +24,7 @@ import {resourceRefSchema} from "@onepix/domain";
 import {parseCreationDecision} from "@onepix/agent-contracts";
 import {PipelineRunner} from "@onepix/pipelines";
 import {createProviderConfigSnapshot} from "@onepix/provider-adapters/snapshot";
-import type {ProviderRegistryLease} from "@onepix/model-ports";
+import type {ProviderRegistryLease,VisionAnalysisRequest,VisionAnalysisResult} from "@onepix/model-ports";
 import {FsEventStore,FsCheckpointStore,FsTaskResourceUsageStore} from "@onepix/persistence";
 import {DesktopCreationTaskInitializer} from "../../src/utility/task-session/creation-task-initializer.js";
 import {createCreationAnalysisCommand,createCreationComposeCommand} from "../../src/utility/task-session/creation-live-stage.js";
@@ -59,6 +59,45 @@ const forbidden = (): never => { throw Error("Unrelated provider or native mutat
 const mixedSourceModelCallAllowance = 25 + 2 + 13;
 const mixedSourceInitialCallLimit = 20 + mixedSourceModelCallAllowance;
 const mixedSourceExpandedCallLimit = mixedSourceInitialCallLimit + 2;
+
+async function observeMixedSourceImages(request:Pick<VisionAnalysisRequest,"task_id"|"inputs"|"response_format"|"prompt">,resolveInput:(reference:import("@onepix/domain").ResourceRef)=>Promise<Uint8Array>,textImage:Uint8Array):Promise<VisionAnalysisResult>{
+ if(request.prompt.startsWith("Review these actual video samples together.")){
+  expect(request.response_format).toBe("json");
+  expect(request.prompt).toContain("Host-declared continuity requirements: []");
+  const frames=[];
+  for(const [sample_index,input] of request.inputs.entries()){
+   expect(input.resource.task_id).toBe(request.task_id);
+   const image=PNG.sync.read(Buffer.from(await resolveInput(resourceRefSchema.parse(input.resource))));
+   const color=image.data[1]!>image.data[0]!&&image.data[1]!>image.data[2]! ? "Green" : image.data[2]!>image.data[0]!&&image.data[2]!>image.data[1]! ? "Blue" : "Red";
+   frames.push({sample_index,description:`${color} sampled footage`});
+  }
+  return {adapter:{id:"controlled-vision",version:"1.0.0"},diagnostics:[],response_format:"json",response:{frames,continuity:[]}};
+ }
+ expect(request.inputs[0]?.resource.task_id).toBe(request.task_id);
+ const data=Buffer.from(await resolveInput(resourceRefSchema.parse(request.inputs[0]!.resource))),image=PNG.sync.read(data);
+ if(request.response_format==="json"){
+  if(!data.equals(textImage)){
+   const color=image.data[1]!>image.data[0]!&&image.data[1]!>image.data[2]! ? "green" : image.data[2]!>image.data[0]!&&image.data[2]!>image.data[1]! ? "blue" : "red";
+   return {adapter:{id:"controlled-vision",version:"1.0.0"},diagnostics:[],response_format:"json",response:{description:`Solid ${color} image`,text:"",regions:[]}};
+  }
+  expect(data).toEqual(textImage);
+  return {adapter:{id:"controlled-vision",version:"1.0.0"},diagnostics:[],response_format:"json",response:{description:"ONEPIX text on black",text:"ONEPIX",regions:[{text:"ONEPIX",bounds:{x:0,y:0,width:1,height:1}}]}};
+ }
+ return {adapter:{id:"controlled-vision",version:"1.0.0"},diagnostics:[],response_format:"text",response:image.data[0]!>image.data[2]! ? "Red sampled footage" : "Blue sampled footage"};
+}
+
+it("preflights joint video observations from every requested sample, including a single sample",async()=>{
+ const task_id="task_mixed_video",colors=[[180,0,0],[0,0,180],[0,180,0]] as const;
+ const samples=colors.map((color,index)=>{
+  const bytes=imageBytes([...color]);
+  return {bytes,reference:resourceRefSchema.parse({schema_version:1,id:`res_${String(index).repeat(26)}`,task_id,digest:createHash("sha256").update(bytes).digest("hex")})};
+ });
+ for(const count of [1,3]){
+  const supplied=samples.slice(0,count),request={task_id,response_format:"json" as const,inputs:supplied.map(row=>({kind:"image" as const,resource:row.reference})),prompt:"Review these actual video samples together. Host-declared continuity requirements: []. Return JSON only: {\"frames\":[],\"continuity\":[]}."};
+  const result=await observeMixedSourceImages(request,async reference=>samples.find(row=>row.reference.id===reference.id)!.bytes,Buffer.alloc(0));
+  expect(result).toMatchObject({response_format:"json",response:{frames:[{sample_index:0,description:"Red sampled footage"},...(count===3?[{sample_index:1,description:"Blue sampled footage"},{sample_index:2,description:"Green sampled footage"}]:[])],continuity:[]}});
+ }
+});
 
 type CandidateObservation={mode:string;basis:string;confidence:string;description:string;task_id:string;result_ref:import("@onepix/domain").ResourceRef;source:{source:{kind:string;artifact:ArtifactRef};target:import("@onepix/domain").ResourceRef}};
 function observedCandidate(ref:ArtifactRef,observations:Map<string,CandidateObservation>|undefined,wanted:"blue"|"green"){
@@ -111,7 +150,7 @@ it("authors mixed local sources through the actual creator and preserves untimed
   const snapshot=createProviderConfigSnapshot({...body,profiles:body.profiles.map(profile=>({...profile,models:profile.models.map(model=>({...model,capabilities:[...model.capabilities,"transcription","vision"]}))})),defaults:{transcription:selection,vision:selection}});
   const events=new FsEventStore(tasksRoot),checkpoints=new FsCheckpointStore(tasksRoot),retained=new Map<string,typeof snapshot>();
   let entry!:DesktopCreationEntry;let visionCalls=0;let imageCalls=0;let composition!:DesktopCompositionHost;
-  const lease={snapshot,snapshot_id:snapshot.snapshot_id,defaults:snapshot.defaults,catalog:[],workflow_catalog:[],release(){},resolveVision:()=>({analyze:async(request:import("@onepix/model-ports").VisionAnalysisRequest)=>{imageCalls++;expect(request.inputs[0]?.resource.task_id).toBe(request.task_id);const data=Buffer.from((await resources.resolve(resourceRefSchema.parse(request.inputs[0]!.resource),signal)).bytes);const image=PNG.sync.read(data);if(request.response_format==="json"){if(!data.equals(textImage)){const color=image.data[1]!>image.data[0]!&&image.data[1]!>image.data[2]! ? "green" : image.data[2]!>image.data[0]!&&image.data[2]!>image.data[1]! ? "blue" : "red";return {adapter:{id:"controlled-vision",version:"1.0.0"},diagnostics:[],response_format:"json",response:{description:`Solid ${color} image`,text:"",regions:[]}};}expect(data).toEqual(textImage);return {adapter:{id:"controlled-vision",version:"1.0.0"},diagnostics:[],response_format:"json",response:{description:"ONEPIX text on black",text:"ONEPIX",regions:[{text:"ONEPIX",bounds:{x:0,y:0,width:1,height:1}}]}};}return {adapter:{id:"controlled-vision",version:"1.0.0"},diagnostics:[],response_format:"text",response:image.data[0]!>image.data[2]! ? "Red sampled footage" : "Blue sampled footage"};}}),resolveTranscription:()=>({transcribe:async(request:import("@onepix/model-ports").AudioTranscriptionRequest)=>{visionCalls++;expect(request.audio.task_id).toBe(request.task_id);expect(Buffer.from((await resources.resolve(resourceRefSchema.parse(request.audio),signal)).bytes)).toEqual(bytes);return {adapter:{id:"controlled-transcription",version:"1.0.0"},diagnostics:[],transcript:sentence};}})} as unknown as ProviderRegistryLease;
+  const lease={snapshot,snapshot_id:snapshot.snapshot_id,defaults:snapshot.defaults,catalog:[],workflow_catalog:[],release(){},resolveVision:()=>({analyze:async(request:VisionAnalysisRequest)=>{imageCalls++;return observeMixedSourceImages(request,async reference=>(await resources.resolve(reference,signal)).bytes,textImage);}}),resolveTranscription:()=>({transcribe:async(request:import("@onepix/model-ports").AudioTranscriptionRequest)=>{visionCalls++;expect(request.audio.task_id).toBe(request.task_id);expect(Buffer.from((await resources.resolve(resourceRefSchema.parse(request.audio),signal)).bytes)).toEqual(bytes);return {adapter:{id:"controlled-transcription",version:"1.0.0"},diagnostics:[],transcript:sentence};}})} as unknown as ProviderRegistryLease;
   const wrapped=createTaskResourceUsageProviderHost({accounting:createCreationProviderAccounting({entry:()=>entry,resources}),recorder:new TaskResourceUsageRecorder({clock:{now:()=>1},epoch_id:`task_usage_epoch_${"a".repeat(26)}`,store:new FsTaskResourceUsageStore(tasksRoot)}),host:{retainCurrent:()=>lease,retainAgentCurrent:()=>lease,restore:async()=>lease}});
   const media=new StandardMediaService({artifactManifest:new StandardArtifactManifestRegistry(),artifactStore:artifacts,runtimeResolver:async()=>h.runtime,utilityRoot:h.root,resourceBytes:{resolve:async(reference,signal)=>({reference,bytes:(await resources.resolve(reference,signal)).bytes})}});
   const analysisFactory=createUtilityAssetAnalysisTaskServiceFactory({entry:()=>entry,resources,documents,media});
@@ -148,7 +187,7 @@ it("authors mixed local sources through the actual creator and preserves untimed
      contentObservations.set(ref.digest,value as unknown as CandidateObservation);
      await evidence.record({event:"candidate_content_verified",creator_operation_id:observation.operation_id,admission_task_id:admission!.task_id,artifact:ref,imported,result_ref:resultRef,materialization:saved!.source,description:saved!.description});
      if(active==="text.png")expect(value).toMatchObject({text:"ONEPIX"});
-    }if(value?.mode==="video")expect(value).toMatchObject({coverage:{kind:"sampled-video",complete:false}});}
+    }if(value?.mode==="video")expect(value).toMatchObject({coverage:{kind:"sampled-video",sample_count:3,complete:false},text:expect.stringMatching(/^\[Sample 1; native PTS \d+\] Red sampled footage\n\[Sample 2; native PTS \d+\] Red sampled footage\n\[Sample 3; native PTS \d+\] Blue sampled footage$/u),video:{frames:[{frame_index:0},{frame_index:2},{frame_index:5}]}});}
    lastDocument=requireVideoCreationDocument(turn.document);
    const next=queue.shift();if(next)return parseCreationDecision(next(turn));
    return {schema_version:2,type:"reply",assistant_message:"Continue within this work's authorized scope",rolling_summary:"Retain exact source observations"};
@@ -170,7 +209,7 @@ it("authors mixed local sources through the actual creator and preserves untimed
    if(mode)steps.push(()=>command("creation.asset.analyze",{schema_version:2,mode,question:"Read this exact source and report content without invented timing.",...(mode==="document"?{document:imports.get(name)!.resource,import_operation_id:imports.get(name)!.operation_id}:{artifact:adopted.get(name)!})}));
    await run(name,steps);
   }
-  expect(visionCalls).toBe(1);expect(imageCalls).toBe(5);
+  expect(visionCalls).toBe(1);expect(imageCalls).toBe(3);
   const allowanceBefore=(await entry.sessions.get(id))!;
   const expansion={schema_version:1 as const,task_session_id:id,operation_id:`task_session_operation_${"e".repeat(26)}`,expected_revision:allowanceBefore.revision,expected_allowance_version:allowanceBefore.parent_allowance!.version,max_calls:mixedSourceExpandedCallLimit,cost_policy:{kind:"unknown_allowed" as const}};
   await service.creationBudgetExpand(expansion,signal);const expanded=(await entry.sessions.get(id))!;expect(expanded.operations).toEqual(allowanceBefore.operations);expect(expanded.parent_allowance).toMatchObject({owner_id:allowanceBefore.parent_allowance!.owner_id,max_calls:mixedSourceExpandedCallLimit,version:allowanceBefore.parent_allowance!.version+1});await expect(service.creationBudgetExpand({...expansion,operation_id:`task_session_operation_${"f".repeat(26)}`,max_calls:mixedSourceExpandedCallLimit+2},signal)).rejects.toThrow();
@@ -186,7 +225,7 @@ it("authors mixed local sources through the actual creator and preserves untimed
   const changed=await service.get({schema_version:1,task_session_id:id});expect(changed.creation_source_links!.find(link=>link.artifact?.id===selectedBefore.id)).toMatchObject({status:"changed",affected_shots:["shot_3"],snapshot_status:"retained"});expect((await entry.sessions.get(id))!.document).toEqual(beforeChange);
   await entry.controller.send({task_session_id:id,event_id:"replace_only_shot3",text:"Inspect the changed blue.png candidate and replace only shot3 if its observed content is a solid green image. Keep shot1, shot2, voice and music exactly unchanged."});
   await run("blue.png",[()=>command("workspace.import",{schema_version:1,root_id:"root_global",operation:"import",path:"blue.png",expected_sha256:createHash("sha256").update(replacement).digest("hex")}),()=>command("creation.source.adopt",{schema_version:1,import_operation_id:imports.get("blue.png")!.operation_id}),()=>command("creation.asset.analyze",{schema_version:2,mode:"vision",question:"Describe the actual visible content and any text in this candidate.",artifact:adopted.get("blue.png")!}),turn=>{const ref=adopted.get("blue.png")!;expect(ref.id).not.toBe(selectedBefore.id);return replaceObservedCandidate(requireVideoCreationDocument(turn.document),ref,contentObservations);}]);
-  const replaced=(await entry.sessions.get(id))!.document;expect(replaced.id).toBe(first.id);expect(requireVideoCreationDocument(replaced).shots.slice(0,2)).toEqual(first.shots.slice(0,2));expect(requireVideoCreationDocument(replaced).audio_tracks).toEqual(first.audio_tracks);for(const index of [0,1,3,4])expect(replaced.artifacts.find(a=>a.id===`source_${index}`&&a.revision===0)).toEqual(first.artifacts.find(a=>a.id===`source_${index}`&&a.revision===0));expect(visionCalls).toBe(1);expect(imageCalls).toBe(6);
+  const replaced=(await entry.sessions.get(id))!.document;expect(replaced.id).toBe(first.id);expect(requireVideoCreationDocument(replaced).shots.slice(0,2)).toEqual(first.shots.slice(0,2));expect(requireVideoCreationDocument(replaced).audio_tracks).toEqual(first.audio_tracks);for(const index of [0,1,3,4])expect(replaced.artifacts.find(a=>a.id===`source_${index}`&&a.revision===0)).toEqual(first.artifacts.find(a=>a.id===`source_${index}`&&a.revision===0));expect(visionCalls).toBe(1);expect(imageCalls).toBe(4);
   await run("export",[()=>command("creation.compose",{purpose:"export"})]);const exported=await rendered();expect(exported.output.work.revision).toBe(replaced.revision);
   const pcm=async(path:string)=>h.run(["-i",path,"-map","0:a:0","-c:a","pcm_f32le","-f","f32le"],"f32");const firstAudio=await pcm(preview.path),lastAudio=await pcm(exported.path);expect(firstAudio.bytes.byteLength).toBeGreaterThan(100000);expect(lastAudio.bytes).toEqual(firstAudio.bytes);
   const finalVisual=await h.run(["-i",exported.path,"-vf","select=eq(n\\,150),scale=1:1","-frames:v","1","-pix_fmt","rgb24","-f","rawvideo"],"rgb");expect(finalVisual.bytes).toHaveLength(3);expect(finalVisual.bytes[1]).toBeGreaterThan(finalVisual.bytes[0]!);expect(finalVisual.bytes[1]).toBeGreaterThan(finalVisual.bytes[2]!);

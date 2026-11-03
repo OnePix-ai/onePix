@@ -43,7 +43,9 @@ export function assertContinuityNativeProduction(document: CreationDocumentV2, r
     const scene=requirement.kind==="scene"||requirement.kind==="style"?input.asset_preparation.plan.assets.find(row=>row.definition.category==="scene"&&row.definition.asset_id===subjectId):undefined;
     if(!instance&&!scene)throw Error("creation_continuity_native:subject_missing");
     const asset=instance?input.asset_preparation.plan.assets.find(row=>row.definition.asset_id===instance.asset_id):scene;
-    if(!asset?.definition.invariants.some(value=>value.locked&&value.value.includes(requirement.invariants)))throw Error("creation_continuity_native:invariants_missing");
+    const locked=asset?.definition.invariants.filter(value=>value.locked)??[];
+    const retained=locked.length?locked.some(value=>value.value.includes(requirement.invariants)):asset&&[asset.definition.description,asset.definition.name].some(value=>value.trim().length>0&&value===requirement.invariants);
+    if(!retained)throw Error("creation_continuity_native:invariants_missing");
     for(const shotId of requirement.shot_ids){
       const shot=input.shots.find(row=>row.shot_id===shotId)!,layout=input.layouts.find(row=>row.id===shot.layout_id);
       const visible=instance&&shot.visible_instance_ids.includes(instance.instance_id)&&shot.views.some(view=>view.instance_id===instance.instance_id);

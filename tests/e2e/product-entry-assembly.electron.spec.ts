@@ -54,7 +54,8 @@ test("diagnoses the original rendered form through its first plan review",async(
   const rows=readJsonl(ipc).trim().split("\n").map(line=>JSON.parse(line));
   const records=(await readFile(join(profile,"home/.onepix/cache/product-entry-assembly-diagnostic.jsonl"),"utf8")).trim().split("\n").map(line=>JSON.parse(line));
   await writeFile(join(owned,"diagnostic-result.json"),JSON.stringify({scope:"Rendered form to first plan only, no approval or media",records,modelCalls:model.calls,send:rows.filter(row=>row.channel==="task-session:send"),firstFailedStage:records.find(row=>row.status==="failed")},null,2));
-  expect(records.some(row=>row.status==="failed")).toBe(false);expect(model.calls.map(call=>call.operation)).toEqual(["PLAN_CONVERSATION","EXACT_PLAN"]);
+  // The current native workflow saves its shot draft before declaring the exact plan ready.
+  expect(records.some(row=>row.status==="failed")).toBe(false);expect(model.calls.map(call=>call.operation)).toEqual(["PLAN_DRAFT","PLAN_CONVERSATION","EXACT_PLAN"]);
   expect(rows.filter(row=>row.event==="request"&&row.channel==="task-session:approve")).toHaveLength(0);
  }finally{await app?.close();await model.close();}
 });

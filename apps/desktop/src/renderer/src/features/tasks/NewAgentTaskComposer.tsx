@@ -10,7 +10,7 @@ import { useTaskConfiguration } from "../../settings/useTaskConfiguration.js";
 import type { AgentModelOverrides } from "@onepix/agent-contracts";
 import type { WorkspacePathPermissionV1 } from "@onepix/agent-contracts";
 import {applyInitialWorkspacePermissions} from "../workspace/initial-workspace-permissions.js";
-import {AgentFileReferences,appendAgentFileReference} from "./AgentFileReferences.js";
+import {appendAgentFileReference} from "./AgentFileReferences.js";
 import type {TaskFileReferenceTarget} from "./task-file-reference.js";
 import type {TaskAgentFileReference} from "@onepix/domain";
 import type { TaskWorkspaceSelectionV1 } from "@onepix/contracts";
@@ -255,7 +255,6 @@ export function NewAgentTaskComposer({
             value={message}
           />
         </label>
-        <AgentFileReferences references={fileReferences} disabled={settingsLocked} onRemove={id=>setFileReferences(current=>current.filter(reference=>reference.id!==id))}/>
         {availability === undefined ? null : (
           <AgentModelSettings
             providers={api.providers}
@@ -275,7 +274,7 @@ export function NewAgentTaskComposer({
         <div className="agent-composer-toolbar">
           <TaskCreationControls mode={mode} research={researchEnabled} disabled={settingsLocked} onModeChange={setMode} onResearchChange={setResearchEnabled}/>
           <AssetProjectReads api={api.project} currentProject={workspace.project_id} selected={readProjectIds} disabled={settingsLocked} onChange={setReadProjectIds}/>
-          <TaskSourceControls api={api.taskResources} target={{kind:"workspace",...(workspace.project_id?{project_id:workspace.project_id}:{})}} selected={sourceSelections} disabled={settingsLocked} onChange={setSourceSelections} onValidityChange={setSelectedSkillsValid}/>
+          <TaskSourceControls api={api.taskResources} target={{kind:"workspace",...(workspace.project_id?{project_id:workspace.project_id}:{})}} selected={sourceSelections} disabled={settingsLocked} onChange={setSourceSelections} onValidityChange={setSelectedSkillsValid} fileContext={api.project?{api:api.project,scope:fileScope,permissions:workspacePermissions,references:fileReferences,onAdd:reference=>{if(JSON.stringify(reference.scope)!==JSON.stringify(fileScope))throw Error("agent_file_scope_mismatch");const next=appendAgentFileReference(fileReferencesRef.current,reference);fileReferencesRef.current=next;setFileReferences(next);},onRemove:id=>{const next=fileReferencesRef.current.filter(reference=>reference.id!==id);fileReferencesRef.current=next;setFileReferences(next);}}:undefined}/>
         </div>
         <ComposerSendControls shortcut={sendShortcut}><button
           aria-label={t(activeAttempt === undefined ? "agent.action.start" : "taskSession.action.cancel")}

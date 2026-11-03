@@ -1,6 +1,7 @@
 import { assertCreationContinuityGraph,requireVideoCreationDocument } from "@onepix/domain";
 import {materializeProducedSource} from "./pipeline-produced-source.js";
 import {copyContinuityResource,verifyContinuityResource} from "./continuity-resource.js";
+import {createHash} from "node:crypto";
 import { lstat, realpath } from "node:fs/promises";
 import { extname, join } from "node:path";
 import { assertContinuityAuthoring, creationWorkSourceSelectorSchema, assertOriginalCreationSourceTarget, productionPhasePolicySchema, assetBasedInputSchema, canonicalCreationValue, pipelineRunCompositionIdentitySchema, pipelineSourceMaterializationSchema, pipelineSourceSelectionSchema, standardInputSchema } from "@onepix/application";
@@ -13,6 +14,7 @@ import { compositionDigest, verifiedCompositionBytes } from "../media/creation-c
 import type { DesktopPipelineRunCompositionPortOptions } from "./full-pipeline-port.js";
 import { readSealedProductionPlan } from "./production-plan-owner.js";
 import { DesktopPipelineTerminalOwner } from "./pipeline-terminal-owner.js";
+import {readCompletedSourceReceiptProof} from "./completed-source-proof.js";
 const same = (a: unknown, b: unknown) => canonicalCreationValue(a) === canonicalCreationValue(b);
 export class DesktopPipelineSourceOwner {
   readonly #store: FilePipelineSourceStore;
@@ -85,6 +87,35 @@ export class DesktopPipelineSourceOwner {
     const verified = await this.materialize({ task_id: owner.run.task_id, pipeline_id: owner.run.pipeline_id, context: owner.checkpoint.context, phase: owner.phase, ...(owner.production_plan?{production_plan:owner.production_plan}:{}), ...(owner.feedback_derivation?{feedback_derivation:owner.feedback_derivation}:{}), kind: owner.intended.artifact.kind as "image" | "video" | "audio", source: owner.logical_selection ?? owner.selection }, signal, "read");
     if (!same(verified.artifact, publication.artifact)) throw Error("pipeline_source_receipt_artifact_mismatch");
     return owner;
+  }
+  /** Closed native-video receipts are evidence reads only; never replay materialization. */
+  async verifyCompletedReceipt(ref:import("@onepix/domain").ResourceRef,expected:import("@onepix/application").PipelineRunCompositionRecord["run"],signal:AbortSignal){
+    signal.throwIfAborted();
+    const {owner,publication}=await readCompletedSourceReceiptProof({resources:this.options.resources,store:this.#store},ref,expected,signal);
+    // The shared proof reader deliberately grants no current authority or bytes.
+    if(owner.selection.kind!=="task-resource"||owner.source.kind!=="task-resource")throw Error("pipeline_source_completed_receipt_mismatch");
+    const selection=owner.selection;
+    const revalidate=async()=>{
+      const [run,workspace]=await Promise.all([this.options.tasks.loadRun(owner.run.task_id),this.options.workspaces.load(owner.run.task_id)]);
+      signal.throwIfAborted();
+      if(!run||run.status!=="completed"||!same(pipelineRunCompositionIdentitySchema.parse({task_id:run.task_id,created_at:run.created_at,pipeline_id:run.pipeline_id,pipeline_version:run.pipeline_version,provider_invocation_scope:run.provider_invocation_scope,origin:run.origin}),owner.run)||!same(workspace,owner.workspace))throw Error("pipeline_source_completed_owner_mismatch");
+      const path=join(await realpath(this.options.tasksRoot),owner.run.task_id),[resolvedPath,stat]=await Promise.all([realpath(path),lstat(path)]);
+      if(resolvedPath!==path||!stat.isDirectory()||stat.isSymbolicLink()||compositionDigest({path:resolvedPath,dev:stat.dev,ino:stat.ino})!==owner.workspace_root_digest)throw Error("pipeline_source_workspace_missing");
+      const origin=owner.run.origin;if(origin.kind!=="creation")throw Error("pipeline_source_completed_owner_mismatch");
+      const original=await this.options.creationAuthority?.resolveProducerOwner(origin.operation_id,signal,true);
+      if(!original||original.run.status!=="completed"||original.parent.task_id!==owner.run.task_id||original.parent.task_session_id!==origin.task_session_id||
+        !same(original.parent.request,owner.request)||original.parent.input_digest!==owner.request_digest||!same(owner.creation_proof,{operation_id:origin.operation_id,admission_digest:compositionDigest(original.parent)})||
+        (workspace!.project_id?"project":"global")!==original.parent.scope||workspace!.project_id!==original.parent.project_id)throw Error("pipeline_source_original_creation_mismatch");
+    };
+    await revalidate();
+    const source=await this.options.resources.resolve(selection.ref,signal),extension=owner.source.media_type==="video/mp4"?"mp4":owner.source.media_type==="video/quicktime"?"mov":undefined;
+    if(!extension||!same(source.reference,selection.ref)||source.mediaType!==owner.source.media_type||source.displayName!==owner.source.display_name||source.size!==owner.source.size||source.bytes.length!==source.size||
+      createHash("sha256").update(source.bytes).digest("hex")!==selection.ref.digest||owner.intended.path!==`assets/${owner.intended.artifact.id}.${extension}`)throw Error("pipeline_source_completed_bytes_mismatch");
+    await verifiedCompositionBytes(this.options.artifacts,publication.artifact,publication.record,signal);
+    await revalidate();
+    const current=await this.#store.get(owner.id),published=await this.#store.publication(owner.id);
+    if(!same(current,owner)||!same(published,publication))throw Error("pipeline_source_completed_receipt_changed");
+    signal.throwIfAborted();return owner;
   }
   async materialize(raw: FullPipelineMaterializeRequest, signal: AbortSignal, mode:import("@onepix/application").PhaseFeedbackAuthorityMode="fresh_effect"): Promise<FullPipelineMaterializedSource> {
     signal.throwIfAborted();

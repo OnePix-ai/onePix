@@ -429,6 +429,13 @@ contextBridge.exposeInMainWorld("onePix", {
       operation: "referenceFileForAgent",
       scope,
     }),
+    captureFileForCreation: async (scope, nodeId, taskSessionId) => ipcRenderer.invoke(workspaceFixtureChannel, {
+      nodeId,
+      operation: "captureFileForCreation",
+      scope,
+      ...(taskSessionId === undefined ? {} : { taskSessionId }),
+    }),
+    getWorkspaceGrant: async taskSessionId => ipcRenderer.invoke(workspaceFixtureChannel, {operation:"getWorkspaceGrant",taskSessionId}),
     relocate: async (projectId, expectedRevision) => ipcRenderer.invoke(workspaceFixtureChannel, {
       expectedRevision,
       operation: "relocate",

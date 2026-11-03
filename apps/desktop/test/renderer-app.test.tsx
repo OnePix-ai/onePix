@@ -1087,7 +1087,12 @@ it("binds the existing zero-run session file panel to its exact grant owner", as
   expect(screen.queryByRole("checkbox",{name:"Write entry-global"})).toBeNull();
   await userEvent.click(screen.getByRole("button",{name:"New task"}));
   expect(getGrant).not.toHaveBeenCalled();
-  await waitFor(()=>expect(screen.queryByRole("checkbox",{name:"Write entry-global"})).toBeNull());
+  const draftWrite=await screen.findByRole("checkbox",{name:"Write entry-global"});
+  expect(draftWrite).toHaveProperty("checked",false);
+  await userEvent.click(draftWrite);
+  expect(draftWrite).toHaveProperty("checked",true);
+  expect(getGrant).not.toHaveBeenCalled();
+  expect(updateGrant).toHaveBeenCalledTimes(1);
   workbench.unmount();
 });
 
@@ -1553,6 +1558,8 @@ describe("Standard Quick Create", () => {
     await userEvent.click(configurationAssetsControl());
     expect(await within(main).findByRole("heading", { name: "Assets" }))
       .toBeDefined();
+    expect(within(main).getByRole("tab", { name: "Materials" }).getAttribute("aria-selected")).toBe("true");
+    await userEvent.click(within(main).getByRole("tab", { name: "Styles" }));
     expect(within(main).getByRole("tab", { name: "Styles" }).getAttribute("aria-selected")).toBe("true");
     const context = screen.getByRole("complementary", { name: "Workspace context" });
     expect(within(main).queryByTestId("style-preview-media")).toBeNull();
@@ -1562,10 +1569,10 @@ describe("Standard Quick Create", () => {
       expect(preview.querySelector("video")?.getAttribute("poster")).toBe(style.thumbnail.url);
     });
     expect(within(context).queryByRole("heading", { name: "Utility" })).toBeNull();
-    const card = (await within(main).findByRole("button", { name: "Select Documentary" }))
-      .closest<HTMLElement>('[role="listitem"]');
-    expect(card).not.toBeNull();
-    await userEvent.click(within(card!).getByRole("button", { name: "Use for task" }));
+    const styleRow = (await within(main).findByRole("button", { name: "Select Documentary" }))
+      .closest("tr");
+    expect(styleRow).not.toBeNull();
+    await userEvent.click(within(styleRow!).getByRole("button", { name: "Use for task" }));
     expect(await within(main).findByRole("heading", { name: "Quick Create" }))
       .toBeDefined();
 
@@ -1627,6 +1634,8 @@ describe("Standard Quick Create", () => {
     await user.click(configurationAssetsControl());
     expect(await within(main).findByRole("heading", { name: "Assets" }))
       .toBeDefined();
+    expect(within(main).getByRole("tab", { name: "Materials" }).getAttribute("aria-selected")).toBe("true");
+    await user.click(within(main).getByRole("tab", { name: "Styles" }));
     expect(within(main).getByRole("tab", { name: "Styles" }).getAttribute("aria-selected")).toBe("true");
 
     const trigger = screen.getByRole("button", { name: "Open Assets" });
@@ -1838,12 +1847,13 @@ describe("Standard Quick Create", () => {
     expect(document.querySelector("#tasks")).not.toBeNull();
     await user.click(configurationAssetsControl());
     expect(document.querySelector("#tasks")).toBeNull();
+    await user.click(screen.getByRole("tab", { name: "Styles" }));
     const styles = screen.getByTestId("render-style-workbench");
     const select = await within(styles).findByRole("button", { name: "Select Documentary" });
     await user.click(select);
-    const card = select.closest<HTMLElement>('[role="listitem"]');
-    expect(card).not.toBeNull();
-    await user.click(within(card!).getByRole("button", { name: "Use for task" }));
+    const styleRow = select.closest("tr");
+    expect(styleRow).not.toBeNull();
+    await user.click(within(styleRow!).getByRole("button", { name: "Use for task" }));
 
     expect(window.location.hash).toBe("#tasks");
     expect(document.querySelector("#tasks")).not.toBeNull();
@@ -3314,7 +3324,9 @@ describe("Standard Quick Create", () => {
     expect(providerRow.getAttribute("aria-expanded")).toBe("true");
     expect(document.querySelectorAll("[data-provider-editor]")).toHaveLength(1);
     expect(document.querySelector("[data-provider-editor] dialog")).toBeNull();
-    expect(document.querySelector("[data-provider-editor] details")).toBeNull();
+    const advanced=screen.getByText("Advanced model capabilities",{selector:"summary"}).closest("details");
+    expect([...document.querySelectorAll("[data-provider-editor] details")]).toEqual([advanced]);
+    expect(advanced).toHaveProperty("open",false);
 
     await userEvent.clear(screen.getByLabelText("Model ID"));
     await userEvent.type(screen.getByLabelText("Model ID"), "gpt-4.1-nano");
@@ -3819,12 +3831,19 @@ describe("Standard Quick Create", () => {
     await userEvent.click(row);
     expect(document.activeElement).toBe(row);
 
+    // user-event does not include native summary elements in its focus selector.
+    // Open the disclosure explicitly, then verify every expanded editable control.
+    const advanced = screen.getByText("Advanced model capabilities", { selector: "summary" });
+    await userEvent.click(advanced);
+    expect(advanced.closest("details")).toHaveProperty("open", true);
+    row.focus();
+
     const orderedControls = [
       screen.getByLabelText("Alias"),
       screen.getByLabelText("Base URL"),
       screen.getByLabelText("Model ID"),
-      screen.getByLabelText("Model to verify"),
-      screen.getByRole("button", { name: "Verify planning capability" }),
+      screen.getByLabelText("Context window (tokens)"),
+      screen.getByLabelText("Thinking interface"),
       screen.getByLabelText("Timeout (ms)"),
       screen.getByLabelText("Concurrency"),
       screen.getByLabelText("Proxy URL (optional)"),
@@ -3852,8 +3871,6 @@ describe("Standard Quick Create", () => {
     const orderedControls = [
       screen.getByLabelText("Alias"),
       screen.getByLabelText("Base URL"),
-      screen.getByLabelText("Model to verify"),
-      screen.getByRole("button", { name: "Verify planning capability" }),
       screen.getByLabelText("Timeout (ms)"),
       screen.getByLabelText("Concurrency"),
       screen.getByLabelText("Proxy URL (optional)"),
@@ -4326,7 +4343,9 @@ describe("Standard Quick Create", () => {
     expect(appCss).toMatch(/\.history-final-media\s*[^}]*\{[^}]*aspect-ratio:\s*16\s*\/\s*9/s);
     expect(appCss).toMatch(/@media\s*\(max-width:\s*859px\)[\s\S]*\.history-workbench\s*\{[^}]*grid-template-columns:\s*minmax\(0, 1fr\)/s);
     expect(appCss).not.toMatch(/gradient|\.orb|overflow-x\s*:\s*(?:clip|hidden)/i);
-    expect(appCss).not.toMatch(/border-radius:\s*(?:9|[1-9][0-9]+)px/);
+    // File and conversation dialogs have their own overlay geometry; compact workbench surfaces stay bounded.
+    const compactSurfaceCss=appCss.replace(/\.(?:project-file-preview|conversation-detail)-dialog\s*\{[^}]*\}/gu,"");
+    expect(compactSurfaceCss).not.toMatch(/border-radius:\s*(?:9|[1-9][0-9]+)px/);
     workbench.unmount();
   });
 });

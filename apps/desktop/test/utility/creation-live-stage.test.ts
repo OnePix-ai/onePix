@@ -533,7 +533,7 @@ describe.sequential("live stage and common composition with one original owner",
   const target=nativeFsGuardTarget(process.platform,process.arch);
   const publication=new ProjectOutputPublisher({globalRootIdentity:async()=>(await productEntryNativeFixture(globalRoot)).globalRootIdentity,globalWorkspaceRoot:globalRoot,outputOwner:new WorkspacePublicationOwnerResolver({root,tasksRoot}),artifacts,intents:new FsProjectOutputIntentStore(tasksRoot,clock),nativeClient:new NativeFsGuardClient({executionMode:"development",leaseRoot,resourcesRoot:resolve(".cache/native-fs-guard",target),target}),projects,workspaces});
   const template = templateBundleRefSchema.parse({id:"onepix.1080x1920.fixture",version:"1.0.0",digest:"a".repeat(64)});
-  const input = createStandardInput({schema_version:2,mode:"fixed",text:"光影之间，看见故事。",title:"山河 · 一素",split_mode:"line",speech:{mode:"direct",selection},text_selection:selection,visual:{mode:"none"}}, {defaultTemplate:template});
+  const input = createStandardInput({schema_version:2,mode:"fixed",text:"光影之间，看见故事。",title:"山河 · 一素",split_mode:"line",speech:{mode:"direct",selection},text_selection:selection,visual:{mode:"none"},authoring:{schema_version:1,narration:true,visual_kind:"graphic",shots:[{id:"shot_0",visual_kind:"graphic"}]}}, {defaultTemplate:template});
   if(!input.speech)throw Error("Original Standard speech required");
   const voiceConfiguration=speechConfigurationSchema.parse({voice_ids:[input.speech.voice_id],custom_voice_id_allowed:false,speed:{min:0.5,max:2},reference_audio:false});
   const command = parseCreationDecision({schema_version:2 as const,type:"command" as const,tool:{id:"pipeline.execute",version:"1.0.0"},input:{kind:"standard",input},assistant_message:"Generate this stage"});

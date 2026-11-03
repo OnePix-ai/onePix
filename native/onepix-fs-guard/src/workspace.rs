@@ -2247,7 +2247,7 @@ mod implementation {
         #[test]
         fn history_current_trash_uses_only_bounded_control_reads_after_actual_alias_replacement(){
             let case=Case::new();let request=case.request("bounded-trash","trash","a.txt");let completed=case.mutate(&request);let frame=case.history(&[(&request,&completed,true)]);
-            let first=Workspace::new(&case.lease,&case.root).frame(frame.clone());assert_eq!(first["type"],"historical-transition-proof");assert_eq!(first["proofs"].as_array().unwrap().len(),1);
+            let first=Workspace::new(&case.lease,&case.root).frame(frame.clone());assert_eq!(first["type"],"historical-transition-proof","{first}");assert_eq!(first["proofs"].as_array().unwrap().len(),1);
             let slot=case.slot(&request);let raw=std::fs::read_to_string(slot.join("effect.json")).unwrap();let padded=format!("{}{}"," ".repeat(65537),raw);assert!(padded.len()<262144);
             let calls=Rc::new(RefCell::new(0usize));let unmetered=Rc::new(RefCell::new(Vec::new()));let bounded=Rc::new(RefCell::new(Vec::new()));let rejected=Rc::new(RefCell::new(Vec::new()));let after_alias=Rc::new(RefCell::new(None));
             let (seen,reads,metered,denied,snapshot)=(calls.clone(),unmetered.clone(),bounded.clone(),rejected.clone(),after_alias.clone());let lease=case.lease.clone();let base=case.base.clone();

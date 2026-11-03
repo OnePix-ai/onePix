@@ -1,6 +1,7 @@
 const { app, BrowserWindow, ipcMain } = require("electron");
 const fs = require("node:fs");
 const path = require("node:path");
+const { createHash } = require("node:crypto");
 
 const [origin, userDataDirectory, widthValue, heightValue] = process.argv.slice(-4);
 const width = Number.parseInt(widthValue, 10);
@@ -907,6 +908,30 @@ ipcMain.handle(workspaceFixtureChannel, (_event, request) => {
         scope: Object.freeze({ id: fixtureProjectId, kind: "project" }),
         source_sha256: "c".repeat(64),
       });
+    case "captureFileForCreation": {
+      // Controlled renderer receipt only. This fixture does not attest native custody.
+      if (request.scope?.kind !== "project" || request.scope.project_id !== fixtureProjectId ||
+          project === undefined || fixtureProjectAvailability(project) !== "available") {
+        throw new Error("Project fixture capture scope is unavailable");
+      }
+      if (request.taskSessionId !== undefined && !(state.tasks ?? []).some(task =>
+        fixtureTaskSessionSummary(task).task_session_id === request.taskSessionId &&
+        task.project_id === request.scope.project_id) && !(conversationDetail?.task_session_id===request.taskSessionId&&conversationDetail.project_id===request.scope.project_id)) throw new Error("Project fixture capture task scope is unavailable");
+      const node = fixtureProjectFiles(request.scope, null, null).items.find(item => item.node_id === request.nodeId);
+      if (!node || node.kind === "file" && (node.size < 1 || node.size > 16 * 1024 * 1024)) throw new Error("Unknown project fixture capture node");
+      const selected = path.join(fixtureProjectRoot(project), node.relative_path);
+      if (fs.lstatSync(selected).isSymbolicLink() || !(node.kind==="directory"?fs.lstatSync(selected).isDirectory():fs.lstatSync(selected).isFile())) throw new Error("Project fixture capture requires a regular node");
+      const bytes = node.kind==="directory"?Buffer.from(JSON.stringify({kind:"directory",relative_path:node.relative_path,schema_version:1})+"\n"):fs.readFileSync(selected), digest = createHash("sha256").update(bytes).digest("hex"),
+        kind = node.kind==="directory"?"directory":node.media_type?.startsWith("image/") ? "image" : /\.(?:txt|md|json|srt|vtt|yaml|yml)$/u.test(node.label) ? "text" : undefined;
+      if (kind === undefined) throw new Error("Unsupported project fixture capture type");
+      const receipt = Object.freeze({ schema_version: 1, id: `agent_file_${createHash("sha256").update(JSON.stringify([request.scope, request.nodeId, digest])).digest("hex").slice(0, 32)}`, digest, display_name: node.label, kind, scope: request.scope });
+      recordWorkspaceFixtureCall("captureFileForCreation", { node_id: request.nodeId, scope: request.scope, ...(request.taskSessionId === undefined ? {} : { task_session_id: request.taskSessionId }), receipt });
+      return receipt;
+    }
+    case "getWorkspaceGrant": {
+      if(!conversationDetail||request.taskSessionId!==conversationDetail.task_session_id)throw Error("Unknown conversation workspace fixture");
+      return {schema_version:1,root_id:"root_fixture",task_id:"task_workspace_fixture",output_prefix:"onepix-output/task_workspace_fixture",writable_prefixes:[],revoked:false,revision:0};
+    }
     case "openFolder":
       recordWorkspaceFixtureCall("openFolder", { scope: request.scope });
       if (request.scope?.kind === "project") {
@@ -939,13 +964,18 @@ ipcMain.handle(workspaceFixtureChannel, (_event, request) => {
     }
     case "listTaskSessions": {
       const query = request.request;
-      const items = [currentLayoutTask, ...(conversationDetail ? [{schema_version:1,task_session_id:conversationDetail.task_session_id,display_title:conversationDetail.display_title,kind:conversationDetail.kind,phase:conversationDetail.phase,revision:conversationDetail.revision,output_policy:conversationDetail.output_policy,created_at:conversationDetail.created_at,updated_at:conversationDetail.updated_at,run_count:0}] : []), ...(state.tasks ?? []).map(fixtureTaskSessionSummary)].filter(item =>
+      const items = [currentLayoutTask, ...(conversationDetail ? [{schema_version:1,task_session_id:conversationDetail.task_session_id,display_title:conversationDetail.display_title,kind:conversationDetail.kind,phase:conversationDetail.phase,revision:conversationDetail.revision,output_policy:conversationDetail.output_policy,...(conversationDetail.project_id?{project_id:conversationDetail.project_id}:{}),created_at:conversationDetail.created_at,updated_at:conversationDetail.updated_at,run_count:0}] : []), ...(state.tasks ?? []).map(fixtureTaskSessionSummary)].filter(item =>
         query.project_id === null ? item.project_id === undefined : query.project_id === undefined || item.project_id === query.project_id);
       return { schema_version: 1, items };
     }
     case "updateTaskSession":
     case "deleteTaskSession": {
       const input = request.request;
+      if(request.operation==="updateTaskSession"&&conversationDetail?.task_session_id===input.task_session_id){
+        if(conversationDetail.revision!==input.expected_revision)throw Error("Conversation fixture revision conflict");
+        Object.assign(conversationDetail,{...(input.agent_composition?{agent_composition:input.agent_composition}:{}),revision:input.expected_revision+1});
+        recordWorkspaceFixtureCall("updateTaskSession",{task_session_id:input.task_session_id,agent_composition:conversationDetail.agent_composition});return conversationDetail;
+      }
       const index = (state.tasks ?? []).findIndex(task => fixtureTaskSessionSummary(task).task_session_id === input.task_session_id);
       if (index < 0) throw Error("Current fixture task is unavailable");
       const task = state.tasks[index];

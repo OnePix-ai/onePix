@@ -1,4 +1,4 @@
-import type {ProductionMediaImportInputV1} from "@onepix/application";
+import {canonicalCreationValue,type ProductionMediaImportInputV1} from "@onepix/application";
 import {summarizeAssetManifest} from "@onepix/contracts";
 import type { NativeSourceClient, NativeSourceReader } from "../native-fs-guard/source-client.js";
 import { nativeFileIdentitySchema, type NativeFileIdentity } from "@onepix/domain";
@@ -12,7 +12,7 @@ import {
   realpath,
   type FileHandle,
 } from "node:fs/promises";
-import { extname, isAbsolute, join, normalize, relative } from "node:path";
+import { basename, extname, isAbsolute, join, normalize, relative } from "node:path";
 
 import {
   agentDocumentViewSchema,
@@ -90,6 +90,7 @@ export function createProjectDirectoryScanLimiter(
 const processDirectoryScanLimiter = createProjectDirectoryScanLimiter();
 
 interface ResourceImportPort {
+  putJson?(taskId:string,value:unknown,signal?:AbortSignal,admit?:()=>Promise<void>):Promise<ResourceRef>;
   importProductionMedia?(input:ProductionMediaImportInputV1,signal?:AbortSignal):Promise<ResourceRef>;
   importDocument?(taskId:string,source:TaskResourceImportSource,signal?:AbortSignal):Promise<ResourceRef>;
   import(
@@ -627,9 +628,16 @@ export class ProjectFileService {
   }
 
   /** Bounded native selection proof for the durable creation composer. No planning document is published. */
-  async captureCreationFile(request:ProjectFileRequest,signal:AbortSignal=new AbortController().signal,authorize?:(source:{scope:WorkspaceFileScopeV1;relative_path:string;root_identity:NativeFileIdentity;root_revision:number})=>Promise<void>){
-    const parsed=parseFileRequest(request),root=await this.#resolveRoot(parsed.scope);this.#synchronizeScope(root);
-    const node=this.#resolveNode(parsed.scope,parsed.node_id,root),extension=extname(node.label).toLowerCase();
+  async captureCreationFile(request:{scope:WorkspaceFileScopeV1;node_id:string|null},signal:AbortSignal=new AbortController().signal,authorize?:(source:{scope:WorkspaceFileScopeV1;relative_path:string;root_identity:NativeFileIdentity;root_revision:number})=>Promise<void>){
+    if(request.node_id===null&&!plainExactObject(request,["node_id","scope"]))throw invalidNode();
+    const parsed=request.node_id===null?{scope:workspaceFileScopeSchema.parse(request.scope),node_id:null}:parseFileRequest(request),root=await this.#resolveRoot(parsed.scope);this.#synchronizeScope(root);
+    const node=parsed.node_id===null?this.#creationRootNode(root):this.#resolveNode(parsed.scope,parsed.node_id,root),extension=extname(node.label).toLowerCase();
+    if(node.kind==="directory"){
+      await authorize?.({scope:root.scope,relative_path:node.relativePath,root_identity:root.nativeIdentity,root_revision:root.revision});
+      await this.#assertDirectory(node,root);signal.throwIfAborted();
+      const descriptor=creationDirectoryDescriptor(node.relativePath,root.nativeIdentity,root.revision,node.nativeIdentity),bytes=Buffer.from(`${canonicalCreationValue(descriptor)}\n`);
+      return {digest:createHash("sha256").update(bytes).digest("hex"),display_name:node.label,kind:"directory" as const,scope:root.scope,relative_path:node.relativePath,root_identity:root.nativeIdentity,root_revision:root.revision,source_identity:node.nativeIdentity,media_type:"application/json",byte_count:bytes.length};
+    }
     const kind=[".md",".txt",".json",".yaml",".yml",".srt",".vtt"].includes(extension)?"text" as const:undefined;
     const media_type=kind?"text/plain":resourceMediaType(extension);
     if(node.kind!=="file"||!media_type)throw unavailable();
@@ -648,8 +656,18 @@ export class ProjectFileService {
   /** Reopen only the exact selected native file, then publish a task-owned immutable copy. */
   async materializeCreationFile(capture:import("@onepix/persistence").CreationFileCapture,taskId:string,admit:()=>Promise<void>,signal:AbortSignal){
     signal.throwIfAborted();await admit();
-    const {root,node}=await this.#relativeNode(capture.reference.scope,capture.relative_path);
-    if(root.nativeIdentity!==capture.root_identity||root.revision!==capture.root_revision||node.nativeIdentity!==capture.source_identity||node.label!==capture.reference.display_name||node.kind!=="file")throw unavailable();
+    const resolved=capture.relative_path===""?await this.#resolveRoot(capture.reference.scope):undefined;
+    const {root,node}=resolved?{root:resolved,node:this.#creationRootNode(resolved)}:await this.#relativeNode(capture.reference.scope,capture.relative_path);
+    if(root.nativeIdentity!==capture.root_identity||root.revision!==capture.root_revision||node.nativeIdentity!==capture.source_identity||node.label!==capture.reference.display_name)throw unavailable();
+    if(capture.reference.kind==="directory"){
+      if(node.kind!=="directory"||!this.#resources.putJson)throw unavailable();
+      await this.#assertDirectory(node,root);signal.throwIfAborted();await admit();
+      const resource=await this.#resources.putJson(taskId,creationDirectoryDescriptor(node.relativePath,root.nativeIdentity,root.revision,node.nativeIdentity),signal,admit);
+      await this.#assertDirectory(node,root);signal.throwIfAborted();await admit();
+      if(resource.task_id!==taskId||resource.digest!==capture.reference.digest)throw unavailable();
+      return resource;
+    }
+    if(node.kind!=="file")throw unavailable();
     const opened=await this.#openNode(node,root,capture.reference.kind==="text"?262144:16*1024*1024,signal);
     try{
       if(opened.identity.size!==capture.byte_count)throw unavailable();
@@ -1119,8 +1137,10 @@ export class ProjectFileService {
   }
 
   async #assertDirectory(node:NodeGrant,root:RootGrant):Promise<void>{
-    const directory=await this.#openDirectory(confinedTarget(root.canonical,node.relativePath),{identity:node.identity,nativeIdentity:node.nativeIdentity,relativePath:node.relativePath},root);await directory.close();
+    const directory=await this.#openDirectory(node.relativePath===""?root.canonical:confinedTarget(root.canonical,node.relativePath),{identity:node.identity,nativeIdentity:node.nativeIdentity,relativePath:node.relativePath||null},root);await directory.close();
   }
+
+  #creationRootNode(root:RootGrant):NodeGrant{return {nativeIdentity:root.nativeIdentity,identity:root.identity,kind:"directory",label:basename(root.canonical),nodeId:"",relativePath:"",root};}
 
   async #openNode(node: NodeGrant, root: RootGrant, maxBytes: number, signal?:AbortSignal): Promise<OpenedAuthorizedFile> {
     const path = confinedTarget(root.canonical, node.relativePath);
@@ -1482,6 +1502,10 @@ function confinedTarget(root: string, relativePath: string): string {
   const target = join(root, ...relativePath.split("/"));
   assertConfined(root, target);
   return target;
+}
+
+function creationDirectoryDescriptor(relative_path:string,rootIdentity:NativeFileIdentity,rootRevision:number,sourceIdentity:NativeFileIdentity){
+  return {schema_version:1,kind:"directory",relative_path,identity_digest:createHash("sha256").update(canonicalCreationValue([rootIdentity,rootRevision,sourceIdentity])).digest("hex")};
 }
 
 function assertConfined(root: string, candidate: string): void {

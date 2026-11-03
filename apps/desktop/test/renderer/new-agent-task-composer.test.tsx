@@ -16,6 +16,27 @@ const profileId = `provider_profile_${"a".repeat(26)}`;
 afterEach(() => cleanup());
 
 describe("NewAgentTaskComposer", () => {
+  it("selects a workspace directory from Add context and keeps its chip before Add knowledge",async()=>{
+    const reference={schema_version:1 as const,id:`agent_file_${"c".repeat(32)}`,digest:"c".repeat(64),display_name:"Sources",kind:"directory" as const,scope:{kind:"global" as const}};
+    const node={schema_version:1 as const,node_id:`project_node_${"c".repeat(26)}`,relative_path:"Sources",label:"Sources",kind:"directory" as const,expandable:true};
+    const createAgent=vi.fn(async request=>createdDetail(request.task_session_id)),captureFileForCreation=vi.fn(async()=>reference);
+    const api={...composerApi({createAgent,send:vi.fn(async request=>createdDetail(request.task_session_id,1))}),project:{captureFileForCreation,listFiles:vi.fn(async(_scope,parent)=>({schema_version:1,scope:{kind:"global"},scope_revision:0,cursor:null,items:parent?[]:[node]}))} as unknown as OnePixApi["project"]};
+    api.taskResources.importKnowledge=vi.fn(api.taskResources.importKnowledge);
+    renderComposer(api,vi.fn());const user=userEvent.setup();
+    await user.click(await screen.findByRole("button",{name:"Add context"}));
+    await user.click(await screen.findByRole("button",{name:"Sources"}));
+    await user.click(screen.getByRole("button",{name:"Reference in current task"}));
+    await waitFor(()=>expect(captureFileForCreation).toHaveBeenCalledWith({kind:"global"},node.node_id,undefined));
+    await user.keyboard("{Escape}");
+    const chip=await screen.findByRole("group",{name:"Referenced files"});
+    expect(chip.textContent).toContain("Sources");
+    expect(screen.getByRole("button",{name:"Add context"}).compareDocumentPosition(chip)&Node.DOCUMENT_POSITION_FOLLOWING).not.toBe(0);
+    expect(chip.compareDocumentPosition(screen.getByRole("button",{name:"Add knowledge"}))&Node.DOCUMENT_POSITION_FOLLOWING).not.toBe(0);
+    await user.type(screen.getByRole("textbox",{name:"Describe what you want to create"}),"Read selected directory");await user.click(screen.getByRole("button",{name:"Start"}));
+    await waitFor(()=>expect(createAgent).toHaveBeenCalledOnce());
+    expect(createAgent.mock.calls[0]![0].agent_composition.file_references).toEqual([reference]);
+    expect(api.taskResources.importKnowledge).not.toHaveBeenCalled();
+  });
   it("keeps a native captured file in the first task composition and exposes removable references", async () => {
     const reference={schema_version:1 as const,id:`agent_file_${"a".repeat(32)}`,digest:"a".repeat(64),display_name:"剧本.md",kind:"text" as const,scope:{kind:"global" as const}};
     let target:import("../../src/renderer/src/features/tasks/task-file-reference.js").TaskFileReferenceTarget|undefined;
@@ -269,7 +290,7 @@ describe("NewAgentTaskComposer", () => {
     await user.click(screen.getByRole("button",{name:"Add skill"}));await user.click(await screen.findByRole("checkbox",{name:/Brand tone/}));await user.keyboard("{Escape}");
     await user.type(screen.getByRole("textbox"),"Use these sources");await user.click(screen.getByRole("button",{name:"Start"}));
     await waitFor(()=>expect(send).toHaveBeenCalledTimes(1));
-    expect(createAgent.mock.calls[0]![0].agent_composition).toEqual({schema_version:3,source_selections:{knowledge:[resource.ref],skills:[resourceDescriptor().ref]}});
+    expect(createAgent.mock.calls[0]![0].agent_composition).toEqual({schema_version:3,source_selections:{knowledge:[resource.ref],context_attachments:[resource.ref],skills:[resourceDescriptor().ref]}});
     expect(api.taskResources.importKnowledge).toHaveBeenCalledWith({target:{kind:"workspace"}});
   });
 

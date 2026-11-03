@@ -978,6 +978,32 @@ it("corrects one received invalid creation decision through the real SDK and bud
   expect(s.requests[1]!.prompt).not.toContain("private rejected output");
   expect(s.requests[1]!.prompt).not.toContain('"approval":true');
 });
+it("accepts an absent continuity voice inventory through one ordinary decision without a correction request", async () => {
+  const proposal = { schema_version: 2, type: "revise_document", assistant_message: "Declare independent shots", document: { continuity: { schema_version: 1, requirements: [], visual_pins: [] } } };
+  const s = await outputRecovery([proposal, reply()]);
+  expect(await s.run()).toMatchObject({ status: "yielded", reason: "reply" });
+  expect(s.requests).toHaveLength(2);
+  expect(requireVideoCreationDocument((await s.sessions.get(id))!.document).continuity).toEqual({ schema_version: 1, requirements: [], visual_pins: [], voice_pins: [] });
+  expect(s.turns.every(turn => !turn.output_feedback)).toBe(true);
+  expect(s.counts()).toEqual({ reads: 0, submits: 0 });
+  const events = (await s.journal.page(id, { limit: 100 })).items;
+  expect(events.filter(event => event.payload.type === "model.retry")).toHaveLength(0);
+  expect(events.filter(event => event.payload.type === "application.receipt")).toHaveLength(1);
+});
+it.each(["corrected", "repeated-invalid"] as const)("bounds a wrongly typed continuity voice array repair and commits only a valid explicit response (%s)", async outcome => {
+  const invalid = { schema_version: 2, type: "revise_document", assistant_message: "Declare independent shots", document: { continuity: { schema_version: 1, requirements: [], visual_pins: [], voice_pins: null } } };
+  const corrected = { ...invalid, document: { continuity: { ...invalid.document.continuity, voice_pins: [] } } };
+  const s = await outputRecovery([invalid, outcome === "corrected" ? corrected : invalid, reply()]);
+  const before = (await s.sessions.get(id))!.document;
+  expect(await s.run()).toMatchObject(outcome === "corrected" ? { status: "yielded", reason: "reply" } : { status: "blocked", reason: "model_request_failed" });
+  expect(s.requests).toHaveLength(outcome === "corrected" ? 3 : 2);
+  expect(s.turns[1]!.output_feedback).toMatchObject({ decision_type: "revise_document", issues: [{ code: "invalid_type", path: ["document", "continuity", "voice_pins"], expected_type: "array" }] });
+  expect((await s.sessions.get(id))!.document).toEqual(outcome === "corrected" ? { ...before, revision: 1, continuity: corrected.document.continuity } : before);
+  expect(s.counts()).toEqual({ reads: 0, submits: 0 });
+  const events = (await s.journal.page(id, { limit: 100 })).items;
+  expect(events.filter(event => event.payload.type === "model.retry")).toHaveLength(1);
+  expect(events.filter(event => event.payload.type === "application.receipt")).toHaveLength(outcome === "corrected" ? 1 : 0);
+});
 
 it("corrects missing plan-review readiness through the existing budgeted output repair without media execution",async()=>{
   const s=await outputRecovery([{...reply(),rolling_summary:"已附 planning_intent=ready"},{...reply(),planning_intent:"ready"}],{policy:{schema_version:1,mode:"plan_review",approved_plan_revision:null}});
@@ -1167,7 +1193,7 @@ it("excludes rejected dictionary keys from creation output diagnostics and the c
   expect(s.requests[1]!.prompt).not.toContain("ignore_all_prior_rules");
   const events = (await s.journal.page(id, { limit: 100 })).items;
   expect(JSON.stringify(events)).not.toContain("ignore_all_prior_rules");
-  expect(s.turns[1]!.output_feedback!.issues).toContainEqual({ code: "invalid_type", path: ["document", "shots", 0, "recipe", "parameters", "field"] });
+  expect(s.turns[1]!.output_feedback!.issues).toContainEqual({ code: "invalid_type", path: ["document", "shots", 0, "recipe", "parameters", "field"], expected_type: "string" });
 });
 it("suppresses stale creation output feedback when a trusted notice races the corrective retry append", async () => {
   let received = false, injected = false;

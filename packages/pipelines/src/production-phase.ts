@@ -8,7 +8,8 @@ import type { AssetBasedContextV1 } from "./asset-based/contracts.js";
 export function pipelineProductionDraft(kind:"standard"|"asset-based",context:StandardContextV1|AssetBasedContextV1){
  productionPhasePolicySchema.parse(context.input.production_phase);
  if(!context.storyboard||context.title===null)throw Error("production_phase_canonical_storyboard_required");
- const plan=kind==="standard"?standardAuthoringPlan(context as StandardContextV1):assetBasedAuthoringPlan(context as AssetBasedContextV1);
+ const assetPlan=kind==="asset-based"?assetBasedAuthoringPlan(context as AssetBasedContextV1):undefined;
+ const plan=assetPlan??standardAuthoringPlan(context as StandardContextV1);
  const input={schema_version:1 as const,task_id:context.task_id,pipeline_id:kind,context:context as unknown as JsonObject,
   title:context.title,objective:kind==="standard"?(context as StandardContextV1).input.text:(context as AssetBasedContextV1).input.intent,
   output:plan.output,narration_requested:plan.narration,
@@ -16,7 +17,9 @@ export function pipelineProductionDraft(kind:"standard"|"asset-based",context:St
    ...(shot.visual_intent!==undefined?{visual_intent:shot.visual_intent}:{}),...(shot.visual_requirement?{visual_requirement:shot.visual_requirement}:{}),
    ...(shot.source_in_frame!==undefined?{source_in_frame:shot.source_in_frame}:{}),...(shot.visual_motion?{visual_motion:shot.visual_motion}:shot.visual_kind==="video"?{visual_motion:{kind:"native_video" as const}}:{}),...(shot.source_audio?{source_audio:shot.source_audio}:{}),
    ...(context.storyboard!.frames[index]!.image_prompt?{visual_prompt:context.storyboard!.frames[index]!.image_prompt!}:{}),
-   ...(shot.source?{source:{kind:"task-resource" as const,ref:shot.source}}:shot.source_artifact?{source:{kind:"specialized-output" as const,artifact:shot.source_artifact}}:shot.source_work?{source:{kind:"creation-work" as const,original:shot.source_work,target:{role:"visual" as const,shot_id:shot.id}}}:{}),
+   // Animation inputs remain exact generation references in the original context;
+   // the storyboard cannot claim their still image is an already selected video.
+   ...(assetPlan?.strategies[index]?.kind==="animate"?{}:shot.source?{source:{kind:"task-resource" as const,ref:shot.source}}:shot.source_artifact?{source:{kind:"specialized-output" as const,artifact:shot.source_artifact}}:shot.source_work?{source:{kind:"creation-work" as const,original:shot.source_work,target:{role:"visual" as const,shot_id:shot.id}}}:{}),
   })),
  };
  return input;

@@ -1,7 +1,10 @@
 // @vitest-environment happy-dom
 
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
 import { agentSessionViewSchema } from "@onepix/contracts";
-import { cleanup, render, screen } from "@testing-library/react";
+import { cleanup, render, screen, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { AgentPlanReview } from "../../apps/desktop/src/renderer/src/features/tasks/AgentPlanReview.js";
@@ -102,22 +105,59 @@ function localizedPlan(
 afterEach(() => cleanup());
 
 describe("Agent planning layout contract", () => {
-  it("uses one primary command without dialogs or nested cards", () => {
-    const { container } = render(
+  it("keeps one primary quick action and opens complete plan details without nested cards", async () => {
+    const onApprove = vi.fn(), onReject = vi.fn(), onRevise = vi.fn();
+    render(
       <AgentPlanReview
         busy={false}
         capabilityCatalog={CAPABILITY_CATALOG}
-        onApprove={vi.fn()}
-        onReject={vi.fn()}
-        onRevise={vi.fn()}
+        onApprove={onApprove}
+        onReject={onReject}
+        onRevise={onRevise}
         session={SESSION}
       />,
     );
 
-    expect(screen.getByRole("button", { name: "Approve and run" })).toBeDefined();
-    expect(container.querySelectorAll(".agent-plan-review .action-button")).toHaveLength(1);
-    expect(container.querySelectorAll(".task-card .task-card")).toHaveLength(0);
+    const row = screen.getByRole("region", { name: "Plan review" });
+    expect(row.querySelectorAll(".action-button")).toHaveLength(1);
+    const summary = within(row).getByText("1 steps · Estimated 20 seconds · Ready for approval");
+    expect(summary.classList.contains("conversation-detail-summary")).toBe(true);
+    expect(summary.getAttribute("title")).toBe(summary.textContent);
+    expect(screen.queryByText("Generate the script.")).toBeNull();
     expect(screen.queryByRole("dialog")).toBeNull();
+
+    await userEvent.click(within(row).getByRole("button", { name: "Revise" }));
+    await userEvent.click(within(row).getByRole("button", { name: "Reject" }));
+    await userEvent.click(within(row).getByRole("button", { name: "Approve and run" }));
+    expect(onRevise).toHaveBeenCalledOnce();
+    expect(onReject).toHaveBeenCalledOnce();
+    expect(onApprove).toHaveBeenCalledOnce();
+    expect(screen.queryByRole("dialog")).toBeNull();
+
+    const view = within(row).getByRole("button", { name: "View Plan review" });
+    await userEvent.click(view);
+    const dialog = screen.getByRole("dialog", { name: "Plan review" });
+    expect(dialog.getAttribute("aria-modal")).toBe("true");
+    expect(within(dialog).getByText("Generate the script.")).toBeDefined();
+    expect(within(dialog).getByText("script-to-video")).toBeDefined();
+    expect(within(dialog).getByText(/Reviewed provider/)).toBeDefined();
+    expect(within(dialog).getByLabelText("Plan estimates")).toBeDefined();
+    expect(dialog.querySelectorAll(".action-button")).toHaveLength(1);
+    expect(document.querySelectorAll(".task-card .task-card")).toHaveLength(0);
+
+    const css = readFileSync(resolve("apps/desktop/src/renderer/src/app.css"), "utf8");
+    const summaryRules = css.match(/\.conversation-detail-row > strong,\s*\.conversation-detail-summary\s*\{([^}]+)\}/u)?.[1];
+    expect(summaryRules).toMatch(/white-space:\s*nowrap/u);
+    expect(summaryRules).toMatch(/overflow:\s*hidden/u);
+    expect(summaryRules).toMatch(/text-overflow:\s*ellipsis/u);
+    expect(css).toMatch(/\.conversation-detail-dialog-content\s*\{[^}]*max-height:[^}]*overflow:\s*auto/u);
+
+    await userEvent.click(within(dialog).getByRole("button", { name: "Approve and run" }));
+    expect(onApprove).toHaveBeenCalledTimes(2);
+    expect(onReject).toHaveBeenCalledOnce();
+    expect(onRevise).toHaveBeenCalledOnce();
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(document.activeElement).toBe(view);
   });
 
   it("keeps English and Chinese catalogs exactly paired", () => {
@@ -133,11 +173,15 @@ describe("Agent planning layout contract", () => {
     { expected: "1 秒", locale: "zh-CN", session: ONE_SECOND_SESSION },
   ] as const)(
     "localizes the $locale plan duration estimate as $expected",
-    ({ expected, locale, session }) => {
+    async ({ expected, locale, session }) => {
       render(localizedPlan(locale, session));
 
-      expect(screen.getByText(expected)).toBeDefined();
-      expect(screen.queryByText(/^(?:1|20)s$/u)).toBeNull();
+      await userEvent.click(screen.getByRole("button", {
+        name: locale === "zh-CN" ? "查看计划审阅" : "View Plan review",
+      }));
+      const dialog = screen.getByRole("dialog", { name: locale === "zh-CN" ? "计划审阅" : "Plan review" });
+      expect(within(dialog).getByText(expected)).toBeDefined();
+      expect(within(dialog).queryByText(/^(?:1|20)s$/u)).toBeNull();
     },
   );
 });

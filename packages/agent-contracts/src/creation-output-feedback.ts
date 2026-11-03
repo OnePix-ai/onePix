@@ -5,6 +5,7 @@ const identifier = z.string().min(1).max(128).regex(/^[a-zA-Z0-9][a-zA-Z0-9._:-]
 const issue = z.object({
   code: z.enum(["invalid_type", "too_big", "too_small", "invalid_format", "not_multiple_of", "unrecognized_keys", "invalid_union", "invalid_key", "invalid_element", "invalid_value", "custom", "invalid_json"]),
   path: z.array(z.union([z.string().max(64).regex(/^[A-Za-z_][A-Za-z0-9_-]*$/u), z.number().int().safe().nonnegative()])).max(16),
+  expected_type: z.enum(["string", "number", "boolean", "object", "array", "null"]).optional(),
   constraint: creationDocumentConstraintSchema.optional(),
 }).strict();
 export const creationOutputDecisionTypeSchema = z.enum(["reply", "command", "revise_document", "submit_review"]);

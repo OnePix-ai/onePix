@@ -26,6 +26,10 @@ test("four distinct fresh current tasks automatically receive each exact full de
     expect(result.kind).toBe("settings");if(result.kind!=="settings"||result.value.kind!=="mutation")throw Error("Original publication receipt unavailable");current=publishedSetupReceipt(result.value.outcome,kind);receipts.push(current.receipt);
    }
    const ref=current.ref;
+   if(kind==="skill"){
+    const ready=await page.evaluate(ref=>window.onePix.taskResources.resolve({target:{kind:"workspace"},ref}),ref);
+    expect(ready).toMatchObject({kind:"resolve",descriptor:{ref,status:{effective_ref:ref,validation:{state:"passed"}}}});
+   }
    const get=await page.evaluate(kind=>window.onePix.taskResources.settings({target:{kind:"workspace"},action:{kind:"get_default",resource_kind:kind}}),kind);
    if(get.kind!=="settings"||get.value.kind!=="get_default")throw Error("Current default observation unavailable");
    const set=await page.evaluate(({kind,ref,expected})=>window.onePix.taskResources.settings({target:{kind:"workspace"},action:{kind:"set_default",resource_kind:kind,expected_revision:expected,target:ref}}),{kind,ref,expected:get.value.binding?.revision??null});
