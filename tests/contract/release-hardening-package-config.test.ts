@@ -150,10 +150,11 @@ describe("ReleaseHardening package configuration split", () => {
   });
 
   it("reads the expected package identity from the sealed desktop manifest", async () => {
+    const rootPackage = JSON.parse(await readFile(join(repositoryRoot, "package.json"), "utf8"));
     await expect(readExpectedDesktopPackageMetadata(repositoryRoot)).resolves.toEqual({
       main: "out/main/index.js",
       name: "@onepix/desktop",
-      version: "0.1.0-rc.2",
+      version: rootPackage.version,
     });
     const verifier = await readFile(
       join(repositoryRoot, "scripts", "verify-package.runtime.mjs"),

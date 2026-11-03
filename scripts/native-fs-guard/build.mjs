@@ -173,6 +173,12 @@ export async function resolvePinnedNativeFsGuardToolchain() {
   return Object.freeze({ cargoPath, rustcPath });
 }
 
+export function isSafeNativeFsGuardCacheDirectory(metadata, platform = process.platform) {
+  // Windows exposes synthetic POSIX mode bits; verify-self checks the helper's ACL.
+  return metadata.isDirectory() && !metadata.isSymbolicLink() &&
+    (platform === "win32" || (metadata.mode & 0o022) === 0);
+}
+
 async function ensureSafeDirectoryChain(root, path) {
   const child = relative(root, path);
   if (child === "" || child === ".." || child.startsWith(`..${sep}`) || isAbsolute(child)) {
@@ -185,7 +191,7 @@ async function ensureSafeDirectoryChain(root, path) {
       if (error?.code !== "EEXIST") throw error;
     });
     const metadata = await lstat(current);
-    if (!metadata.isDirectory() || metadata.isSymbolicLink() || (metadata.mode & 0o022) !== 0) {
+    if (!isSafeNativeFsGuardCacheDirectory(metadata)) {
       fail("cache path contains an unsafe link or writable directory");
     }
   }

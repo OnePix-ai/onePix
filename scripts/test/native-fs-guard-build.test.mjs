@@ -165,6 +165,42 @@ test("Windows build preserves only reviewed linker environment with a target del
   assert.equal(Object.hasOwn(invocation.options.env, "SECRET_TOKEN"), false);
 });
 
+test("build cache directories accept synthetic NTFS modes only on Windows", () => {
+  const isSafeDirectory = nativeFsGuardBuild.isSafeNativeFsGuardCacheDirectory;
+  assert.equal(typeof isSafeDirectory, "function");
+  const metadata = {
+    isDirectory: () => true,
+    isSymbolicLink: () => false,
+    mode: 0o40777,
+  };
+
+  assert.equal(isSafeDirectory(metadata, "win32"), true);
+  assert.equal(isSafeDirectory(metadata, "darwin"), false);
+  assert.equal(isSafeDirectory(metadata, "linux"), false);
+  assert.equal(isSafeDirectory(metadata), process.platform === "win32");
+});
+
+test("build cache directory policy preserves POSIX permission and all-host link guards", () => {
+  const isSafeDirectory = nativeFsGuardBuild.isSafeNativeFsGuardCacheDirectory;
+  assert.equal(typeof isSafeDirectory, "function");
+  const directory = {
+    isDirectory: () => true,
+    isSymbolicLink: () => false,
+    mode: 0o40700,
+  };
+
+  for (const platform of ["darwin", "linux", "win32"]) {
+    assert.equal(isSafeDirectory(directory, platform), true);
+    assert.equal(isSafeDirectory({ ...directory, isSymbolicLink: () => true }, platform), false);
+    assert.equal(isSafeDirectory({ ...directory, isDirectory: () => false }, platform), false);
+  }
+  for (const platform of ["darwin", "linux"]) {
+    assert.equal(isSafeDirectory({ ...directory, mode: 0o40720 }, platform), false);
+    assert.equal(isSafeDirectory({ ...directory, mode: 0o40702 }, platform), false);
+    assert.equal(isSafeDirectory({ ...directory, mode: 0o40755 }, platform), true);
+  }
+});
+
 async function fakeBuildRepository() {
   const root = await mkdtemp(join(tmpdir(), "onepix-native-build-"));
   temporaryRoots.push(root);
