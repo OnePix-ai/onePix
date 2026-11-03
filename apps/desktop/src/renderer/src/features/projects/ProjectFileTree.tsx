@@ -2,21 +2,14 @@ import type {
   ProjectFileNodeV1,
   WorkspaceFileScopeV1,
 } from "@onepix/contracts";
-import { ChevronDown, ChevronRight, File, Folder, RotateCcw } from "lucide-react";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { ChevronDown, ChevronRight, File, Folder, RotateCcw, Search, X } from "lucide-react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 import type { OnePixApi } from "../../../../preload/api.js";
 import { workspacePathAllows, type WorkspacePathPolicy } from "@onepix/agent-contracts";
 import { useI18n } from "../../localization/LocaleProvider.js";
+import {FILE_TREE_ROOT as ROOT,matchingFileBranches,useProjectFileSearch,type FileBranchState as BranchState} from "./useProjectFileSearch.js";
 
-const ROOT = "__root__";
-
-interface BranchState {
-  readonly cursor: string | null;
-  readonly error?: "load" | "stale";
-  readonly items: readonly ProjectFileNodeV1[];
-  readonly loading: boolean;
-}
 
 export interface ProjectFileTreeProps {
   readonly api: Pick<OnePixApi["project"], "listFiles" | "onFilesChanged">;
@@ -58,6 +51,23 @@ export function ProjectFileTree({
   const requestGeneration = useRef(new Map<string, number>());
   const revision = useRef<number | undefined>(scopeRevision);
   const scopeIdentity = scopeKey(scope);
+  const treeKey = JSON.stringify([scopeIdentity,scopeRevision,refreshKey]);
+  const branchIdentity = useRef({api,key:treeKey});
+  const currentTree = branchIdentity.current.api === api && branchIdentity.current.key === treeKey;
+  const [query,setQuery] = useState("");
+  const [searchQuery,setSearchQuery] = useState("");
+  const [searchVersion,setSearchVersion] = useState(0);
+  const [searchCollapsed,setSearchCollapsed] = useState<ReadonlySet<string>>(()=>new Set());
+  const [searchRootExpanded,setSearchRootExpanded] = useState(true);
+  useEffect(()=>{setQuery("");setSearchQuery("");},[api,scopeIdentity]);
+  useEffect(()=>{const timer=setTimeout(()=>setSearchQuery(query.trim()),180);return()=>clearTimeout(timer);},[query]);
+  useEffect(()=>{setSearchCollapsed(new Set());setSearchRootExpanded(true);},[searchQuery]);
+  const searching = searchQuery !== "";
+  const search = useProjectFileSearch({api,scope,revision:currentTree?revision.current:scopeRevision,cacheKey:JSON.stringify([treeKey,searchVersion]),active:searching,initialBranches:currentTree?branches:new Map()});
+  const matches = useMemo(()=>searching?matchingFileBranches(search.branches,searchQuery):{branches:new Map<string,BranchState>(),expanded:new Set<string>()},[search.branches,searchQuery]);
+  const visibleBranches = searching ? matches.branches : branches;
+  const visibleExpanded = searching ? new Set([...matches.expanded].filter(id=>!searchCollapsed.has(id))) : expanded;
+  const visibleRootExpanded = searching ? searchRootExpanded : rootExpanded;
 
   const load = useCallback((parentNodeId: string | null, cursor: string | null) => {
     const parentKey = parentNodeId ?? ROOT;
@@ -116,6 +126,7 @@ export function ProjectFileTree({
   }, [api, scopeIdentity]);
 
   useEffect(() => {
+    branchIdentity.current = {api,key:treeKey};
     mounted.current = true;
     scopeGeneration.current += 1;
     requestGeneration.current.clear();
@@ -136,6 +147,7 @@ export function ProjectFileTree({
   const currentBranches = useRef(branches);
   currentBranches.current = branches;
   useEffect(() => api.onFilesChanged?.(scope, paths => {
+    setSearchVersion(value=>value+1);
     invalidateSelection.current?.();
     if (!paths) {
       scopeGeneration.current += 1; requestGeneration.current.clear(); revision.current = undefined;
@@ -154,6 +166,10 @@ export function ProjectFileTree({
 
   const toggle = (node: ProjectFileNodeV1): void => {
     onSelect(node);
+    if(searching){
+      setSearchCollapsed(current=>{const next=new Set(current);if(visibleExpanded.has(node.node_id))next.add(node.node_id);else next.delete(node.node_id);return next;});
+      return;
+    }
     const opening = !expanded.has(node.node_id);
     setExpanded((current) => {
       const next = new Set(current);
@@ -164,26 +180,34 @@ export function ProjectFileTree({
     if (opening && !branches.has(node.node_id)) load(node.node_id, null);
   };
 
-  const root = branches.get(ROOT);
+  const root = visibleBranches.get(ROOT);
   const label = rootLabel ?? t(scope.kind === "project" ? "workspace.files.projectRoot" : "workspace.files.globalRoot");
   return (
-    <div className="project-file-tree" aria-busy={root?.loading === true}>
+    <>
+    <label className="project-file-search">
+      <Search aria-hidden="true" size={14}/>
+      <input type="search" aria-label={t("workspace.files.search")} placeholder={t("workspace.files.search")} maxLength={256} value={query}
+        onChange={event=>{setQuery(event.target.value);if(!event.target.value.trim())setSearchQuery("");onInvalidate?.();}}/>
+      {query?<button type="button" className="icon-button" aria-label={t("workspace.files.clearSearch")} title={t("workspace.files.clearSearch")}
+        onClick={()=>{setQuery("");setSearchQuery("");onInvalidate?.();}}><X aria-hidden="true" size={14}/></button>:null}
+    </label>
+    <div className="project-file-tree" aria-busy={searching ? search.loading : root?.loading === true}>
       <div className="workspace-file-permission-row">
-        <button className="project-file-row" type="button" aria-expanded={rootExpanded} title={label}
-          onClick={() => { setRootExpanded(value => !value); if(onSelectRoot)onSelectRoot();else onInvalidate?.(); }}>
-          {rootExpanded ? <ChevronDown aria-hidden="true" size={14}/> : <ChevronRight aria-hidden="true" size={14}/>}
+        <button className="project-file-row" type="button" aria-expanded={visibleRootExpanded} title={label}
+          onClick={() => { if(searching)setSearchRootExpanded(value=>!value);else setRootExpanded(value => !value); if(onSelectRoot)onSelectRoot();else onInvalidate?.(); }}>
+          {visibleRootExpanded ? <ChevronDown aria-hidden="true" size={14}/> : <ChevronRight aria-hidden="true" size={14}/>}
           <Folder aria-hidden="true" size={15}/><span>{label}</span>
         </button>
         <PathPermissions path="" label={label} permissions={permissions}/>
       </div>
-      {rootExpanded ? <div className="project-file-root-children">
+      {visibleRootExpanded ? <div className="project-file-root-children">
       {root === undefined || (root.loading && root.items.length === 0) ? (
         <p className="file-panel-state" role="status">{t("workspace.files.loading")}</p>
       ) : (
         <FileBranch
           branch={root}
-          branches={branches}
-          expanded={expanded}
+          branches={visibleBranches}
+          expanded={visibleExpanded}
           load={load}
           onSelect={onSelect}
           parentNodeId={null}
@@ -198,11 +222,14 @@ export function ProjectFileTree({
           onRetry={() => load(null, null)}
         />
       )}
-      {root !== undefined && !root.loading && root.items.length === 0 && root.error === undefined ? (
-        <p className="file-panel-state">{t("workspace.files.empty")}</p>
+      {searching&&search.loading?<p className="file-panel-state" role="status">{t("workspace.files.searching")}</p>:null}
+      {searching&&search.error?<BranchError error={search.error} onRetry={search.retry}/>:null}
+      {root !== undefined && !root.loading && root.items.length === 0 && root.error === undefined && (!searching||(!search.loading&&!search.error)) ? (
+        <p className="file-panel-state">{t(searching?"workspace.files.noMatches":"workspace.files.empty")}</p>
       ) : null}
       </div> : null}
     </div>
+    </>
   );
 }
 

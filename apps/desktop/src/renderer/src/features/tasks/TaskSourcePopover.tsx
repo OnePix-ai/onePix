@@ -4,8 +4,8 @@ import {X} from "lucide-react";
 import {useI18n} from "../../localization/LocaleProvider.js";
 
 /** Shared viewport-bound surface for task resource and project-source choices. */
-export function TaskSourcePopover({triggerLabel,label,icon,disabled=false,onOpen,children}:{
-  triggerLabel:string;label:string;icon:ReactNode;disabled?:boolean;onOpen?:()=>void;children:ReactNode;
+export function TaskSourcePopover({triggerLabel,label,icon,disabled=false,onOpen,children,popupClassName}:{
+  triggerLabel:string;label:string;icon:ReactNode;disabled?:boolean;onOpen?:()=>void;children:ReactNode;popupClassName?:string;
 }):React.JSX.Element {
   const {t}=useI18n(),id=useId();
   const [open,setOpen]=useState(false);
@@ -26,7 +26,9 @@ export function TaskSourcePopover({triggerLabel,label,icon,disabled=false,onOpen
       setLayout({left,top:opensAbove?rect.top-gap-height:rect.bottom+gap,width,maxHeight});
     };
     update();window.addEventListener("resize",update);window.addEventListener("scroll",update,true);
-    return()=>{window.removeEventListener("resize",update);window.removeEventListener("scroll",update,true);};
+    const observer=typeof ResizeObserver==="undefined"?undefined:new ResizeObserver(update);
+    observer?.observe(popup.current!);
+    return()=>{observer?.disconnect();window.removeEventListener("resize",update);window.removeEventListener("scroll",update,true);};
   },[open,children]);
   useEffect(()=>{
     if(!open)return;
@@ -37,7 +39,7 @@ export function TaskSourcePopover({triggerLabel,label,icon,disabled=false,onOpen
   return <>
     <button aria-label={triggerLabel} aria-controls={id} aria-expanded={open} aria-haspopup="dialog" className="agent-attachment-button" disabled={disabled} ref={trigger} title={triggerLabel} type="button" onClick={()=>{if(open)close(false);else{setOpen(true);onOpen?.();}}}>{icon}{triggerLabel}</button>
     {open?createPortal(<div className="agent-skill-picker__backdrop" onPointerDown={event=>{if(event.target===event.currentTarget)close(true);}}>
-      <div aria-label={label} className="agent-skill-picker__popup" id={id} ref={popup} role="dialog" style={layout??{visibility:"hidden"}}>
+      <div aria-label={label} className={["agent-skill-picker__popup",popupClassName].filter(Boolean).join(" ")} id={id} ref={popup} role="dialog" style={layout??{visibility:"hidden"}}>
         <div className="agent-skill-picker__heading"><strong>{label}</strong><button aria-label={t("common.close")} className="icon-button" type="button" onClick={()=>close(true)}><X aria-hidden="true" size={14}/></button></div>
         {children}
       </div>

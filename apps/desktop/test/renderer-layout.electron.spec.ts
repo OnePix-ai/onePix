@@ -1961,6 +1961,34 @@ describe("onePix renderer Electron layout fixture", () => {
     }
   }, 20_000);
 
+  it.each([390, 1280])("keeps context file search and compact footer visible at %ipx",async width=>{
+    let runtime:LayoutRuntime|undefined;
+    try {
+      runtime=await launchRuntime(width,800,true,undefined,true);
+      const {page}=runtime;
+      page.setDefaultTimeout(5_000);
+      await navigateCentralSurface(runtime,"New task",width,800);
+      if(width===1280)await page.getByRole("searchbox",{name:"Search files and folders"}).waitFor();
+      await page.getByRole("button",{name:"Add context",exact:true}).click();
+      const popup=page.getByRole("dialog",{name:"Files and directories"});
+      await popup.getByRole("searchbox",{name:"Search files and folders"}).waitFor();
+      const geometry=await popup.evaluate(async popup=>{
+        const tree=popup.querySelector<HTMLElement>(".project-file-tree")!,footer=popup.querySelector<HTMLElement>(".agent-context-picker__actions")!;
+        for(let index=0;index<80;index++){const row=document.createElement("button");row.className="project-file-row";row.textContent=`Context file ${index}`;tree.append(row);}
+        await new Promise<void>(resolve=>requestAnimationFrame(()=>requestAnimationFrame(()=>resolve())));
+        const buttons=[...footer.querySelectorAll("button")].map(button=>({label:button.textContent,top:button.getBoundingClientRect().top,height:button.getBoundingClientRect().height}));
+        const box=popup.getBoundingClientRect(),treeBox=tree.getBoundingClientRect(),footerBox=footer.getBoundingClientRect(),searchBox=popup.querySelector(".project-file-search")!.getBoundingClientRect();
+        tree.scrollTop=tree.scrollHeight;
+        return {buttons,scrolls:tree.scrollTop>0,footerBelowTree:footerBox.top>=treeBox.bottom,searchAboveTree:searchBox.bottom<=treeBox.top,popupOverflows:popup.scrollHeight>popup.clientHeight+1,inViewport:box.left>=0&&box.top>=0&&box.right<=innerWidth&&box.bottom<=innerHeight};
+      });
+      expect(geometry.buttons.map(button=>button.label)).toEqual(["Import external file","Reference in current task"]);
+      expect(geometry.buttons[0]!.top).toBeCloseTo(geometry.buttons[1]!.top,0);
+      expect(geometry.buttons.every(button=>button.height<=30)).toBe(true);
+      expect(geometry).toMatchObject({scrolls:true,footerBelowTree:true,searchAboveTree:true,popupOverflows:false,inViewport:true});
+      await page.screenshot({path:join(tmpdir(),`onepix-context-picker-layout-${width}.png`)});
+    } finally {await closeRuntime(runtime);}
+  },20_000);
+
   it.each([false, true])("fills the available file pane with one scrolling tree (task output: %s)", async (withOutput) => {
     let runtime: LayoutRuntime | undefined;
     try {
