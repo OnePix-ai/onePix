@@ -87,7 +87,7 @@ export const creationAudioTrackSchema = z.object({
   id: identity,
   role: z.enum(["narration", "dialogue", "music", "source", "effect"]),
   locked: z.boolean(),
-  clips: z.array(z.object({ ...clipFields, ...creationAudioEnvelopeFields, dialogue_binding: z.object({schema_version:z.literal(1),utterance_id:identity,role_id:identity,binding_digest:sha256Schema}).strict().optional(), narration_binding: z.object({schema_version:z.literal(1),shot_id:identity,parts:z.array(z.string().min(1).max(20000)).min(1).max(5)}).strict().optional() }).strict()),
+  clips: z.array(z.object({ ...clipFields, ...creationAudioEnvelopeFields, sample_timing:z.object({sample_rate:z.literal(48000),start_sample:safeFrame,duration_samples:positiveFrame,source_in_sample:safeFrame}).strict().optional(), dialogue_binding: z.object({schema_version:z.literal(1),utterance_id:identity,role_id:identity,binding_digest:sha256Schema}).strict().optional(), narration_binding: z.object({schema_version:z.literal(1),shot_id:identity,parts:z.array(z.string().min(1).max(20000)).min(1).max(5)}).strict().optional() }).strict()),
   ducking: creationAudioDuckingSchema.optional(),
 }).strict();
 export type CreationAudioTrack = z.infer<typeof creationAudioTrackSchema>;
@@ -148,7 +148,7 @@ export const creationDocumentConstraintSchema = z.enum([
   "clip_output_range_invalid", "clip_source_range_unsafe", "visual_clip_shot_unresolved", "visual_clip_requires_selected_visual",
   "visual_clip_order_invalid", "shot_clip_duration_mismatch", "transition_id_duplicate", "transition_boundary_duplicate",
   "transition_requires_adjacent_clips", "transition_window_out_of_bounds", "transition_window_unsafe", "transition_windows_overlap",
-  "dialogue_binding_requires_dialogue_track", "narration_binding_requires_narration_shot", "audio_fades_overlap",
+  "dialogue_binding_requires_dialogue_track", "audio_sample_timing_invalid", "narration_binding_requires_narration_shot", "audio_fades_overlap",
   "audio_envelope_range_or_order_invalid", "audio_clip_order_invalid", "ducking_source_duplicate", "ducking_source_invalid",
   "ducking_range_invalid", "ducking_dependency_cycle", "resource_binding_target_unresolved", "nonvideo_resource_binding_target_forbidden",
   "output_fps_out_of_range", "output_frame_limit_unsafe", "image_crop_out_of_bounds",
@@ -340,6 +340,10 @@ export const videoCreationDocumentSchema = documentShape.superRefine((doc, ctx) 
     for (const [clipIndex, clip] of track.clips.entries()) {
       const path = [...trackPath, "clips", clipIndex];
       if (clip.dialogue_binding && (track.role!=="dialogue" || clip.narration_binding)) issue(`Dialogue binding requires an exclusive dialogue track: ${clip.id}`, [...path, "dialogue_binding"], "dialogue_binding_requires_dialogue_track");
+      if(clip.sample_timing){
+        const timing=clip.sample_timing,fps=doc.brief.output.fps,denominator=48000n*BigInt(fps.denominator),frameFloor=(samples:number)=>Number(BigInt(samples)*BigInt(fps.numerator)/denominator),frameCeil=(samples:number)=>Number(BigInt(samples-1)*BigInt(fps.numerator)/denominator)+1,end=timing.start_sample+timing.duration_samples;
+        if(!Number.isSafeInteger(end)||!clip.dialogue_binding||track.role!=="dialogue"||clip.source_in_frame!==0||timing.source_in_sample!==0||frameFloor(timing.start_sample)!==clip.start_frame||frameCeil(end)!==clip.start_frame+clip.duration_frames||(clip.fade_in_frames??0)!==0||(clip.fade_out_frames??0)!==0||clip.gain_envelope?.length)issue(`Exact audio timing requires matching canonical dialogue coverage: ${clip.id}`,[...path,"sample_timing"],"audio_sample_timing_invalid");
+      }
       if (clip.narration_binding && (track.role!=="narration" || !shots.has(clip.narration_binding.shot_id))) issue(`Narration binding requires an original shot and narration track: ${clip.id}`, [...path, "narration_binding"], "narration_binding_requires_narration_shot");
       resolve(clip.artifact, [...path, "artifact"], ["audio", "video"]);
       checkRange(clip, path);

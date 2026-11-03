@@ -90,7 +90,7 @@ export {AssetSelectionService,assetSelectionCommandSchema,type AssetSelectionPor
 
 export {compileAssetPackagePublication,hydrateAdoptedAssetPackage,type AssetPackagePublicationPorts,type AssetPackageHydrationPorts,type AssetPackagePayloadV1} from "./asset-package-transport.js";
 
-export {deriveDialogueClock,dialogueClockInputSchema,dialogueClockSchema,type DialogueClockInputV1,type DialogueClockV1} from "./dialogue-clock.js";
+export {deriveDialogueClock,dialogueClockInputSchema,dialogueClockSchema,type DialogueClockInputV1,type DialogueClockV2} from "./dialogue-clock.js";
 export {DialogueProductionService,assertDistinctProductionVoices,dialogueProductionInputSchema,type DialogueProductionPort,type DialogueProductionPorts,type DialogueProductionInputV1} from "./dialogue-production.js";
 
 export {dialogueDrivingAudioInputSchema,dialogueDrivingAudioReceiptSchema,type DialogueDrivingAudioInputV1,type DialogueDrivingAudioReceiptV1,type DialogueDrivingAudioPort} from "./dialogue-driving-contracts.js";
@@ -127,3 +127,5 @@ export { creationShotVisualIntent, inheritPipelineVisualIntent } from "./visual-
 
 export {ProductionProjectionViolation,type ProductionProjectionViolationReason} from "./production-projection-violation.js";
 export { creationContinuityReadiness, assertCreationContinuityReady, assertContinuityAuthoring, assertContinuityNativeProduction, creationContinuityInvariantGuidance, type CreationContinuityIssue } from "./continuity-readiness.js";
+
+export {performanceDrivingAudioInputSchema,performanceDrivingAudioReceiptSchema,type PerformanceDrivingAudioInputV2,type PerformanceDrivingAudioReceiptV2,type PerformanceDrivingAudioPort} from "./dialogue-driving-contracts.js";

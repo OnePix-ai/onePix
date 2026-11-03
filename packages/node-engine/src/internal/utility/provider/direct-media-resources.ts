@@ -643,15 +643,11 @@ function snapshotOptions(
 
 function snapshotRequest(value: unknown): DirectMediaResourceResolutionRequest {
   const record = snapshotExactDataRecord(value, ["expected_kind", "resource", "task_id"]);
-  const resource = snapshotExactDataRecord(record.resource, ["digest", "id", "schema_version", "task_id"]);
+  const resource = generationResourceRefSchema.parse(snapshotReference(record.resource));
+  if("kind" in resource&&resource.kind!==record.expected_kind)throw new TypeError("Artifact kind differs from expected media");
   return directMediaResourceResolutionRequestSchema.parse(Object.freeze({
     expected_kind: record.expected_kind,
-    resource: Object.freeze({
-      digest: resource.digest,
-      id: resource.id,
-      schema_version: resource.schema_version,
-      task_id: resource.task_id,
-    }),
+    resource: Object.freeze(resource),
     task_id: record.task_id,
   }));
 }
@@ -684,6 +680,8 @@ function verifyResolution(
     returnedReference.digest !== expectedReference.digest ||
     returnedReference.schema_version !== expectedReference.schema_version ||
     returnedReference.task_id !== request.task_id ||
+    ("kind" in returnedReference ? returnedReference.kind : undefined) !== ("kind" in expectedReference ? expectedReference.kind : undefined) ||
+    ("kind" in returnedReference && returnedReference.kind !== request.expected_kind) ||
     !isOwnedUint8Array(record.bytes) ||
     !Number.isSafeInteger(record.size) ||
     (record.size as number) <= 0 ||
@@ -704,12 +702,13 @@ function verifyResolution(
 }
 
 function snapshotReference(value: unknown): Readonly<Record<string, unknown>> {
-  const record = snapshotExactDataRecord(value, ["digest", "id", "schema_version", "task_id"]);
+  const record = snapshotExactDataRecord(value, ["digest", "id", "schema_version", "task_id", "kind"], ["kind"]);
   return Object.freeze({
     digest: record.digest,
     id: record.id,
     schema_version: record.schema_version,
     task_id: record.task_id,
+    ...(Object.hasOwn(record,"kind")?{kind:record.kind}:{}),
   });
 }
 
@@ -725,7 +724,8 @@ function snapshotExactDataRecord(
   const keys = Reflect.ownKeys(descriptors);
   if (
     keys.length < expectedKeys.length - optionalKeys.length ||
-    keys.length > expectedKeys.length
+    keys.length > expectedKeys.length ||
+    keys.some(key=>typeof key!=="string"||!expectedKeys.includes(key))
   ) throw new TypeError("Unexpected properties");
   const result: Record<string, unknown> = {};
   for (const key of expectedKeys) {

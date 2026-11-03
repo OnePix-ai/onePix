@@ -186,11 +186,7 @@ export function createTokenPlanVideoBindings(
       .filter((model) => model.capabilities.includes("video"))
       .map((model) => {
         const authority = tokenPlanVideoParameterValidator(model);
-        const protocol = authority.input_roles.includes("reference_video")
-          ? "token-plan-video-reference"
-          : authority.input_roles.includes("first_frame")
-          ? "token-plan-video-first-frame"
-          : "token-plan-video-text";
+        const protocol = authority.protocol;
         return createDirectMediaModelBinding({
           model,
           parameters: authority.parameters,

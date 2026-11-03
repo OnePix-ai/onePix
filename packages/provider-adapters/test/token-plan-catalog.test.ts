@@ -7,6 +7,8 @@ import {
   assertProfileMatchesTemplate,
   createTokenPlanImageBindings,
   listTokenPlanModelBindings,
+  listTokenPlanReviewedModelDescriptors,
+  normalizeTokenPlanModelParameterSchemas,
   providerTemplateById,
   TOKEN_PLAN_ADAPTER,
   TOKEN_PLAN_CHAT_BASE_PATH,
@@ -37,6 +39,7 @@ const TEXT_AND_VISION_MODEL_IDS = [
   "qwen3.8-max",
 ] as const;
 const MEDIA_MODEL_IDS = [
+  "wan3.0-video",
   "happyhorse-1.1-i2v",
   "happyhorse-1.1-r2v",
   "happyhorse-1.1-t2v",
@@ -90,7 +93,7 @@ describe("Token Plan Personal catalog", () => {
         expect(binding.chat_path).toBeNull();
       }
       expect(Object.isFrozen(binding)).toBe(true);
-      expect(evidence.models).toContainEqual({
+      if(binding.model_id!=="wan3.0-video")expect(evidence.models).toContainEqual({
         capabilities: binding.capabilities,
         harness_tools: binding.harness_tools,
         input_modalities: binding.input_modalities,
@@ -197,7 +200,7 @@ describe("Token Plan Personal catalog", () => {
     ]));
 
     expect(models.map(({ model_id }) => model_id)).toEqual(
-      [...TEXT_AND_VISION_MODEL_IDS, ...MEDIA_MODEL_IDS].sort(),
+      [...TEXT_AND_VISION_MODEL_IDS, ...MEDIA_MODEL_IDS.filter(id=>id!=="wan3.0-video")].sort(),
     );
     expect(models).toHaveLength(17);
     const discoveredManaged = models.find(({ model_id }) =>
@@ -346,3 +349,15 @@ function openAiCatalogBytes(modelIds: readonly string[]): Uint8Array {
     object: "list",
   }));
 }
+
+it("refreshes the reviewed Wan3 multimodal contract only in editable current settings",()=>{
+ const descriptors=listTokenPlanReviewedModelDescriptors();
+ const wan=descriptors.find(model=>model.model_id==="wan3.0-video");
+ expect(wan?.input_modalities).toEqual(["text","image","video","audio"]);
+ const legacy={...wan!,input_modalities:["text" as const],parameter_schema:{}};
+ const profile={...createProfileFromTemplate({profile_id:"provider_profile_01jv0000000000000000000000",alias:"Saved Wan3",template_id:"aliyun-token-plan-personal"}),models:[legacy]};
+ const before=structuredClone(profile),updated=normalizeTokenPlanModelParameterSchemas(profile);
+ expect(updated.models[0]?.input_modalities).toEqual(["text","image","video","audio"]);
+ expect(updated.models[0]?.parameter_schema.properties).toHaveProperty("audio");
+ expect(profile).toEqual(before);
+});

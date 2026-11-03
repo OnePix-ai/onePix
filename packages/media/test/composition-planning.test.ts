@@ -142,3 +142,28 @@ it("keeps omitted recipe title metadata-only and replays old title policy only t
  expect(media.planComposition(raw).scenes.every(scene=>scene.layers.every(layer=>layer.kind==="media"))).toBe(true);
  expect(()=>media.planComposition(raw,{historicalTitleFallback:true})).toThrow(expect.objectContaining({code:"TEXT_EVIDENCE"}));
 });
+
+it("uses exact dialogue sample placement without adding frame-rounded silence",()=>{
+ const raw=wholeNarrationInput(),track=raw.document.audio_tracks[0]!,clip=track.clips[0]!;
+ track.role="dialogue";Reflect.deleteProperty(clip,"narration_binding");
+ Object.assign(clip,{start_frame:1,duration_frames:53,dialogue_binding:{schema_version:1,utterance_id:"line_A",role_id:"A",binding_digest:"b".repeat(64)},sample_timing:{sample_rate:48000,start_sample:1601,duration_samples:84000,source_in_sample:0}});
+ const job=media.planComposition(raw);
+ expect(job.audio[0]).toMatchObject({start_sample:1601,duration_samples:84000,source_start_sample:0,source_samples:84000,terminal_adjustment_samples:0});
+});
+it("rejects exact sample timing that disagrees with its visible frame coverage or finite source",()=>{
+ for(const change of ['start','duration','source']){
+  const raw=wholeNarrationInput(),clip=raw.document.audio_tracks[0]!.clips[0]!;
+  const timing={sample_rate:48000,start_sample:0,duration_samples:84000,source_in_sample:0};
+  if(change==='start')timing.start_sample=2000;
+  if(change==='duration')timing.duration_samples=90000;
+  if(change==='source')timing.source_in_sample=1;
+  Object.assign(clip,{sample_timing:timing});expect(()=>media.planComposition(raw)).toThrow();
+ }
+});
+
+it("accepts exact canonical audio ending at a rounded fractional frame boundary",()=>{
+ const raw=wholeNarrationInput(),track=raw.document.audio_tracks[0]!,clip=track.clips[0]!;raw.document.brief.output.fps={numerator:30000,denominator:1001};track.role="dialogue";delete clip.narration_binding;
+ Object.assign(clip,{start_frame:1,duration_frames:5,dialogue_binding:{schema_version:1,utterance_id:"A",role_id:"A",binding_digest:"b".repeat(64)},sample_timing:{sample_rate:48000,start_sample:1602,duration_samples:8008,source_in_sample:0}});
+ const source=raw.sources.at(-1)!;if(source.evidence.kind!=="audio")throw Error("Expected audio");source.evidence.audio.samples=8008;
+ expect(media.planComposition(raw).audio[0]).toMatchObject({start_sample:1602,duration_samples:8008});
+});

@@ -195,6 +195,8 @@ const tokenPlanModelBindings = Object.freeze([
     [],
     ["image"],
   ),
+  // Wan3 API 2026-11: independent reference media; reference audio is not exact driving.
+  binding("wan3.0-video", ["video"], ["text", "image", "video", "audio"], ["dashscope-video-generation"], [], ["video"]),
 ]);
 
 const bindingsByModelId = new Map(
@@ -244,7 +246,11 @@ export function normalizeTokenPlanModelParameterSchemas(
     models: profile.models.map(model => model.verified &&
       model.capabilities.some(capability =>
         capability === "video" || capability === "image" || capability === "speech")
-      ? { ...model, parameter_schema: parameterSchemaFor(tokenPlanModelBindingForDescriptor(model)) }
+      ? (()=>{
+          // This dated mapping refresh belongs only to mutable settings, never retained snapshots.
+          const current=model.model_id==="wan3.0-video"?{...model,input_modalities:tokenPlanModelBindingFor("wan3.0-video").input_modalities}:model;
+          return {...current,parameter_schema:parameterSchemaFor(tokenPlanModelBindingForDescriptor(current))};
+        })()
       : model),
   };
 }

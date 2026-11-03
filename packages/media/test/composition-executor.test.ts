@@ -939,3 +939,21 @@ it("preserves real non-square SAR, fractional scaling, alpha and odd transition 
     expect(alphas.some(value => value > 0 && value < 255)).toBe(true);
   }
 }, 60_000);
+
+it("places exact canonical dialogue between sample boundaries without frame padding",async()=>{
+ const h=await harness();roots.push(h.root);
+ const image=imageBytes([30,60,90]),raw:CompositionPlanInput=imagePlan([image]);h.values.set(raw.sources[0]!.artifact.digest,image);
+ raw.document.brief.output.duration_frames=60;raw.document.shots[0]!.duration_frames=60;raw.document.timeline.clips[0]!.duration_frames=60;
+ const generated=await h.run(["-f","lavfi","-i","sine=frequency=440:sample_rate=48000:duration=1.75","-c:a","pcm_s16le"],"wav");
+ const artifact=artifactRefSchema.parse({schema_version:1,id:`art_${"n".repeat(26)}`,task_id:taskId,kind:"audio",digest:digest(generated.bytes)});h.values.set(artifact.digest,generated.bytes);
+ const inspected=await h.executor.execute({kind:"probe",operation:"collect_stable_probe",inspection:"composition",media:artifact},context);
+ if(inspected.kind!=="composition-source")throw Error("Expected canonical source");
+ raw.document.artifacts.push({id:"canonical",revision:0,kind:"audio",digest:artifact.digest,content:artifact,dependencies:[]});raw.sources.push({original:{id:"canonical",revision:0,digest:artifact.digest},artifact,evidence:inspected.evidence});
+ raw.document.audio_tracks=[{id:"dialogue",role:"dialogue",locked:true,clips:[{id:"line_A",artifact:{id:"canonical",revision:0},start_frame:1,duration_frames:53,source_in_frame:0,gain:1,dialogue_binding:{schema_version:1,utterance_id:"A",role_id:"role_A",binding_digest:"b".repeat(64)},sample_timing:{sample_rate:48000,start_sample:1601,duration_samples:84000,source_in_sample:0}}]}];
+ const result=await h.executor.execute(planComposition({document:raw.document,sources:raw.sources,output:raw.output}),context);if(result.kind!=="composition-artifact"||!result.evidence.audio)throw Error("Expected composition");
+ const pcm=h.capturedPcms.get(result.evidence.audio.pre_encode_digest)!;
+ expect(pcm.subarray(0,1601*8).every(byte=>byte===0)).toBe(true);
+ expect(rms(pcm,1700,2000)).toBeGreaterThan(0.01);
+ expect(rms(pcm,85100,85600)).toBeGreaterThan(0.01);
+ expect(pcm.subarray(85601*8).every(byte=>byte===0)).toBe(true);
+},60000);

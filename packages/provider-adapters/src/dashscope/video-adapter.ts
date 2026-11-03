@@ -95,6 +95,7 @@ const MATERIALIZER_FAILURE_ALLOWLIST = new Set([
 ]);
 
 type DashScopeVideoProtocol =
+  | "token-plan-video-wan3"
   | "dashscope-video-edit"
   | "dashscope-video-legacy-first-frame"
   | "dashscope-video-reference"
@@ -595,7 +596,7 @@ export class DashScopeVideoAdapter implements VideoGenerationPort {
   }
 
   #assertRequest(request: VideoGenerationRequest, parameters: StrictJsonRecord): void {
-    if (request.prompt.length > 5_000) throw new TypeError();
+    if (request.prompt.length > (this.#protocol() === "token-plan-video-wan3" ? 20_000 : 5_000)) throw new TypeError();
     if (request.inputs.some(({ kind }) =>
       !this.#binding.protocol.input_roles.includes(kind)
     )) throw new TypeError();
@@ -610,7 +611,7 @@ export class DashScopeVideoAdapter implements VideoGenerationPort {
   }
 
   #parameters(request: VideoGenerationRequest): StrictJsonRecord {
-    const parsed = this.#binding.parameters.parse((this.#protocol() === "token-plan-video-text" || this.#protocol() === "token-plan-video-reference")
+    const parsed = this.#binding.parameters.parse((this.#protocol() === "token-plan-video-text" || this.#protocol() === "token-plan-video-reference" || this.#protocol() === "token-plan-video-wan3")
       ? tokenPlanCanvasParameters(request)
       : this.#protocol() === "token-plan-video-first-frame"
       ? { ...request.parameters, resolution: request.parameters.resolution ?? (Math.min(request.width, request.height) <= 720 ? "720P" : "1080P") }
@@ -754,7 +755,7 @@ function transportFailureCode(code: ProviderFailureCode): ProviderFailureCode {
 }
 
 function expectedProtocol(
-  model: Pick<ModelDescriptor, "input_modalities" | "model_id" | "version">,
+  model: Pick<ModelDescriptor, "capabilities" | "input_modalities" | "model_id" | "version">,
   tokenPlan: boolean,
 ): {
   readonly inputRoles: readonly VideoGenerationRequest["inputs"][number]["kind"][];
@@ -762,6 +763,8 @@ function expectedProtocol(
   readonly version: string;
 } | undefined {
   if (tokenPlan) {
+    const authority=tokenPlanVideoParameterValidator(model);
+    if(authority.protocol==="token-plan-video-wan3")return{inputRoles:authority.input_roles,protocol:authority.protocol,version:model.version};
     if (model.input_modalities.includes("video")) {
       return {
         inputRoles: [
@@ -818,6 +821,7 @@ function expectedProtocol(
 }
 
 const builders: Readonly<Record<DashScopeVideoProtocol, DashScopeVideoBuilder>> = Object.freeze({
+  "token-plan-video-wan3": (modelId,prompt,inputs,parameters)=>providerBody(modelId,{prompt,...(inputs.length?{media:inputs.map(({kind,url})=>({type:kind,url}))}:{})},parameters),
   "dashscope-video-edit": buildVideoEdit,
   "dashscope-video-legacy-first-frame": buildLegacyFirstFrame,
   "dashscope-video-reference": buildReferenceVideo,
@@ -961,6 +965,12 @@ function assertInputCombination(
 ): void {
   const count = (kind: PreparedVideoInput["kind"]) => kinds.filter((candidate) => candidate === kind).length;
   switch (protocol) {
+    case "token-plan-video-wan3": {
+      const framed=count("first_frame")+count("last_frame");
+      if(framed){if(count("first_frame")!==1||framed!==kinds.length)throw new TypeError();}
+      else if(kinds.some(kind=>!["reference_image","reference_audio"].includes(kind))||count("reference_image")>10||count("reference_audio")>5)throw new TypeError();
+      return;
+    }
     case "token-plan-video-text":
       if (kinds.length !== 0) throw new TypeError();
       return;
@@ -1032,7 +1042,7 @@ async function prepareDashScopeVideoDataUrls(
     return Object.freeze([]);
   }
   const scope = createPreparationScope(input);
-  const dataUrls: string[] = [];
+  const dataUrls: string[] = [];let referenceSamples=0;
   try {
     for (const item of input.inputs) {
       const expectedKind = inputKind(item.kind);
@@ -1043,6 +1053,10 @@ async function prepareDashScopeVideoDataUrls(
       }, scope.signal));
       if (!validResolvedInput(input.protocol, item.kind, resolved)) throw new TypeError();
       const bytes = await readResolvedInput(resolved, scope);
+      if(input.protocol==="token-plan-video-wan3"&&item.kind==="reference_audio"){
+        referenceSamples+=wan3CanonicalReferenceSamples(bytes);
+        if(referenceSamples>15*48000)throw new TypeError("Wan3 reference audio exceeds fifteen measured seconds");
+      }
       dataUrls.push(`data:${resolved.content_type};base64,${Buffer.from(bytes).toString("base64")}`);
       const placeholders = Array.from(
         { length: input.inputs.length - dataUrls.length },
@@ -1089,6 +1103,13 @@ function mediaConstraints(
   protocol: DashScopeVideoProtocol,
   role: PreparedVideoInput["kind"],
 ): { readonly maxBytes: number; readonly mimeTypes: ReadonlySet<string> } | undefined {
+  if(protocol==="token-plan-video-wan3"){
+    // Until a measured compressed-audio / HTTPS-video resolver is characterized,
+    // admit only canonical PCM WAV audio and the documented image Data URL route.
+    if(role==="reference_audio")return{maxBytes:15*1024*1024,mimeTypes:new Set(["audio/wav","audio/x-wav"])};
+    if(["first_frame","last_frame","reference_image"].includes(role))return{maxBytes:MAX_PROVIDER_MEDIA_DATA_URL_DECODED_BYTES,mimeTypes:WAN27_IMAGE_MIME_TYPES};
+    return undefined;
+  }
   if (protocol === "token-plan-video-first-frame") {
     return role === "first_frame"
       ? { maxBytes: MAX_PROVIDER_MEDIA_DATA_URL_DECODED_BYTES, mimeTypes: WAN27_IMAGE_MIME_TYPES }
@@ -1241,4 +1262,24 @@ function racePreparation<T>(
   operation: () => T | Promise<T>,
 ): Promise<T> {
   return Promise.race([scope.stop, Promise.resolve().then(operation)]);
+}
+
+/** Parse a bounded canonical WAV before spending; compressed input duration must be measured upstream. */
+function wan3CanonicalReferenceSamples(bytes:Uint8Array):number{
+ const view=new DataView(bytes.buffer,bytes.byteOffset,bytes.byteLength),tag=(at:number)=>String.fromCharCode(...bytes.subarray(at,at+4));
+ if(bytes.length<44||tag(0)!=="RIFF"||tag(8)!=="WAVE"||view.getUint32(4,true)+8!==bytes.length)throw new TypeError("Wan3 canonical reference audio required");
+ let at=12,format=false,samples=0;
+ while(at+8<=bytes.length){
+  const kind=tag(at),size=view.getUint32(at+4,true),start=at+8,end=start+size;
+  if(end>bytes.length)throw new TypeError("Wan3 WAV range invalid");
+  if(kind==="fmt "){
+   if(format||size<16||view.getUint16(start,true)!==1||view.getUint16(start+2,true)!==1||view.getUint32(start+4,true)!==48000||view.getUint32(start+8,true)!==96000||view.getUint16(start+12,true)!==2||view.getUint16(start+14,true)!==16)throw new TypeError("Wan3 canonical PCM required");
+   format=true;
+  }else if(kind==="data"){
+   if(samples||!size||size%2)throw new TypeError("Wan3 PCM data invalid");samples=size/2;
+  }
+  at=end+size%2;
+ }
+ if(at!==bytes.length||!format||!samples||samples>15*48000)throw new TypeError("Wan3 reference duration unavailable");
+ return samples;
 }

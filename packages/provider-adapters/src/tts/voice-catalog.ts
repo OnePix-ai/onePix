@@ -1,4 +1,5 @@
 import { z } from "zod";
+import {retainedTokenPlanSpeechVoiceIds} from "../token-plan/speech-voices.js";
 
 import {
   voiceCatalogSchema,
@@ -149,13 +150,13 @@ export function initialCatalog(
         descriptor(profile, model, voiceId, displayName, locales)
       )
     : binding.provider_id === "aliyun-token-plan"
-    ? [descriptor(
+    ? retainedTokenPlanSpeechVoiceIds(model).map(voiceId=>descriptor(
         profile,
         model,
-        "longanhuan_v3.6",
-        "longanhuan_v3.6",
-        ["zh-CN"],
-      )]
+        voiceId,
+        voiceId,
+        voiceId==="longanhuan_v3.6"?["zh-CN"]:["zh-CN","en"],
+      ))
     : [];
   if (voices.length === 0) throw invalidCatalog();
   return result(catalog(profile, model, voices), false);
