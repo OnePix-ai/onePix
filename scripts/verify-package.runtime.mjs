@@ -139,6 +139,9 @@ const RENDERER_SETTLE_MS = 250;
 const PROCESS_EXIT_TIMEOUT_MS = 5_000;
 const TRUSTED_APP_URL = "onepix://app/index.html";
 const MAXIMUM_EXTERNAL_TEXT_BYTES = 4 * 1024 * 1024;
+// Electron's root Chromium license inventory exceeds 16 MiB. Read and audit it
+// completely under its own bound without expanding other external text limits.
+const MAXIMUM_CHROMIUM_LICENSE_BYTES = 32 * 1024 * 1024;
 // The production Main/Utility bundles exceed 4 MiB; scan them completely within
 // a separate bound without expanding external resource or process-output limits.
 const MAXIMUM_PACKAGE_JS_BYTES = 8 * 1024 * 1024;
@@ -4870,7 +4873,9 @@ async function inspectFilesystem(root, packageRoot, failures, inspectText) {
         const bytes = isTextPath(label)
           ? await readRegularFileBounded(
             filePath,
-            MAXIMUM_EXTERNAL_TEXT_BYTES,
+            label === "LICENSES.chromium.html"
+              ? MAXIMUM_CHROMIUM_LICENSE_BYTES
+              : MAXIMUM_EXTERNAL_TEXT_BYTES,
           )
           : await readOrdinaryTextBounded(
             filePath,
