@@ -34,7 +34,6 @@ export function AgentContextPicker({context,disabled,importDisabled,onImport}:{c
  const actions=useProjectFileActions({api:context.api,available:!disabled&&context.references.length<16,node:selected,referenceTarget:target,scope:context.scope,revision:scopeKey,referenceAllowed:allowed});
  return <TaskSourcePopover triggerLabel={t("agent.action.addContext")} label={t("agent.files.picker")} icon={<Paperclip aria-hidden="true" size={16}/>} disabled={disabled}>
   <button className="secondary-button" type="button" disabled={disabled||importDisabled} onClick={onImport}>{t("agent.files.importExternal")}</button>
-  <p className="quiet-text">{t("agent.files.workspaceOnly")}</p>
   <ProjectFileTree api={context.api} scope={context.scope} selectedNodeId={selected?.node_id} onSelect={setSelected} onSelectRoot={()=>setSelected(workspaceRootFileSelection(t(context.scope.kind==="project"?"workspace.files.projectRoot":"workspace.files.globalRoot")))} onInvalidate={()=>setSelected(undefined)}/>
   <button className="secondary-button" type="button" disabled={!actions.canReference||actions.referenceBusy} onClick={actions.reference}>{t("workspace.files.referenceTask")}</button>
   {actions.referenceFailed?<p className="inline-error" role="alert">{t("workspace.files.referenceFailed")}</p>:null}
