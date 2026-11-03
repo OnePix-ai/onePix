@@ -1199,3 +1199,11 @@ describe("direct media result materialization", () => {
     }
   });
 });
+
+it.each(["image","audio"] as const)("accepts an exact owned %s artifact reference without discarding its kind",async kind=>{
+ const bytes=Uint8Array.of(1,2,3),ref=resource(bytes,{id:"art_01j00000000000000000000000",kind});
+ const value=resolution(bytes,{reference:ref,displayName:kind==="image"?"frame.png":"line.mp3",mediaType:kind==="image"?"image/png":"audio/mpeg"});
+ const {resolver}=resolverFor(async()=>value);
+ const result=await resolver.resolve({task_id:taskId,resource:ref,expected_kind:kind},new AbortController().signal);
+ expect(result.size).toBe(bytes.length);expect(result.content_type).toBe(value.mediaType);
+});
