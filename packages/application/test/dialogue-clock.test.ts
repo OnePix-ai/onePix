@@ -40,7 +40,7 @@ it("retains sample-contiguous multilingual dialogue across fractional frame boun
  const input=clockInput();input.output.fps={numerator:30000,denominator:1001};
  input.dialogue=[binding("A",48001),binding("B",48001)];
  input.shots=[{shot_id:"S1",duration_frames:61,duration_policy:"explicit",utterance_ids:[]},{shot_id:"S2",duration_policy:"auto",utterance_ids:["line_A","line_B"]}];
- const clock=deriveDialogueClock(input),[a,b]=clock.placements;
+ const clock=deriveDialogueClock(input),a=clock.placements[0]!,b=clock.placements[1]!;
  expect(a.start_sample).toBe(Math.ceil(70*48000*1001/30000));
  expect(b.start_sample).toBe(a.start_sample+48001);
  expect(b.offset_samples).toBe(a.offset_samples+48001);
