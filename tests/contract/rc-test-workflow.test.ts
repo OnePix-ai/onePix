@@ -23,7 +23,7 @@ describe("unsigned RC native security regression gate", () => {
     expect(tests?.env?.RC_RUST_TARGET).toBe("${{ matrix.rust_target }}");
     expect(tests?.run?.trim()).toBe([
       'cargo +1.85.1 test --locked --manifest-path native/onepix-fs-guard/Cargo.toml --target "$RC_RUST_TARGET" --lib windows_executable_acl_tests',
-      'cargo +1.85.1 test --locked --manifest-path native/onepix-fs-guard/Cargo.toml --target "$RC_RUST_TARGET" --lib windows_same_object_reopen_tests',
+      'cargo +1.85.1 test --locked --manifest-path native/onepix-fs-guard/Cargo.toml --target "$RC_RUST_TARGET" --lib windows_same_object_reopen_tests -- --nocapture',
       'cargo +1.85.1 test --locked --manifest-path native/onepix-fs-guard/Cargo.toml --target "$RC_RUST_TARGET" --test windows_native -- --test-threads=1 --nocapture',
     ].join("\n"));
     const index = (name: string) => {

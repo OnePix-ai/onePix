@@ -225,3 +225,33 @@ test("native API diagnostics retain strict whole-stderr matching and caps for pu
   const silent = formatNativeFsGuardProcessDiagnostic({ code: 1, signal: null, stdout: "", stderr: "" });
   assert.match(silent, /native_api=\[\]$/u);
 });
+
+test("native rename diagnostics parse only fixed NT status and replacement fields", () => {
+  const stderr = "onepix-native-api NtSetInformationFileRename ntstatus=0xc000000d replace=0\n" +
+    "onepix-native-api NtSetInformationFileRename ntstatus=0xffffffff replace=1\n";
+  const summary = formatNativeFsGuardProcessDiagnostic({ code: 1, signal: null, stdout: "", stderr });
+  assert.ok(summary.includes(`native_api=${JSON.stringify([
+    { api: "NtSetInformationFileRename", ntstatus: 0xc000000d, replace: 0 },
+    { api: "NtSetInformationFileRename", ntstatus: 0xffff_ffff, replace: 1 },
+  ])}`));
+  assert.doesNotMatch(summary, /ntstatus=0x/u);
+});
+
+test("native rename diagnostics keep strict numeric schemas and whole-stderr caps", () => {
+  const line = "onepix-native-api NtSetInformationFileRename ntstatus=0xc000000d replace=0\n";
+  const validEight = formatNativeFsGuardProcessDiagnostic({ code: 1, signal: null, stdout: "", stderr: line.repeat(8) });
+  assert.equal(validEight.match(/"api":/gu)?.length, 8);
+  for (const stderr of [
+    line.replace("0xc000000d", "0x1c000000d"),
+    line.replace("0xc000000d", "-1"),
+    line.replace("replace=0", "replace=2"),
+    line.replace("replace=0", "replace=0 must-not-leak"),
+    `${line}must-not-leak\n`,
+    line.repeat(9),
+    line.trimEnd(),
+  ]) {
+    const summary = formatNativeFsGuardProcessDiagnostic({ code: 1, signal: null, stdout: "", stderr });
+    assert.match(summary, /native_api=unavailable/u);
+    assert.doesNotMatch(summary, /"api":|must-not-leak/u);
+  }
+});

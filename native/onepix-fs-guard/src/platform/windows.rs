@@ -1,4 +1,4 @@
-use super::{windows_executable_allow_mask_is_dangerous, windows_open_status_error, FileIdentity, NativeError};
+use super::{windows_executable_allow_mask_is_dangerous, windows_open_status_error, windows_rename_buffer_len, FileIdentity, NativeError};
 use std::collections::BTreeSet;
 use std::ffi::CStr;
 use std::fs::File;
@@ -6,7 +6,7 @@ use std::mem::{size_of, zeroed};
 use std::os::windows::io::{AsRawHandle, FromRawHandle};
 use std::path::{Component, Path, Prefix};
 use windows_sys::Win32::Foundation::{
-    CloseHandle, LocalFree, ERROR_ALREADY_EXISTS, ERROR_FILE_EXISTS, ERROR_SUCCESS, HANDLE,
+    CloseHandle, LocalFree, ERROR_SUCCESS, HANDLE,
     INVALID_HANDLE_VALUE,
 };
 use windows_sys::Win32::Security::Authorization::{GetSecurityInfo, SE_FILE_OBJECT};
@@ -17,7 +17,7 @@ use windows_sys::Win32::Security::{
 };
 use windows_sys::Win32::Storage::FileSystem::{
     CreateFileW, FileAttributeTagInfo, FileIdBothDirectoryInfo, FileIdBothDirectoryRestartInfo,
-    FileIdInfo, FileRenameInfo, FileStandardInfo, GetFileInformationByHandleEx, GetFileType,
+    FileIdInfo, FileStandardInfo, GetFileInformationByHandleEx, GetFileType,
     SetFileInformationByHandle, GetVolumeInformationByHandleW, GetDriveTypeW, FILE_ATTRIBUTE_REPARSE_POINT, FILE_ATTRIBUTE_TAG_INFO,
     FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT,
     FILE_ID_BOTH_DIR_INFO, FILE_ID_INFO, FILE_RENAME_INFO, FILE_SHARE_DELETE,
@@ -236,6 +236,13 @@ struct IoStatusBlock {
 
 #[link(name = "ntdll")]
 extern "system" {
+    fn NtSetInformationFile(
+        handle: HANDLE,
+        status: *mut IoStatusBlock,
+        information: *mut std::ffi::c_void,
+        length: u32,
+        information_class: u32,
+    ) -> i32;
     fn NtFlushBuffersFile(handle: HANDLE, status: *mut IoStatusBlock) -> i32;
     fn NtCreateFile(
         file_handle: *mut HANDLE,
@@ -572,210 +579,73 @@ fn enumerate_names(directory: &File, limit: usize) -> Result<Vec<String>, Native
     Ok(names)
 }
 
-fn rename_last_error(replace: bool, unexpected: NativeError) -> NativeError {
-    let code = std::io::Error::last_os_error().raw_os_error().unwrap_or(0) as u32;
-    if code == ERROR_ALREADY_EXISTS || code == ERROR_FILE_EXISTS {
-        return NativeError::Exists;
+fn rename_information(target: &File, name: &CStr, replace: bool) -> Result<(Vec<usize>, usize), NativeError> {
+    let name = name.to_str().map_err(|_| NativeError::InvalidEntry)?;
+    validate_component(name)?;
+    let wide = name.encode_utf16().collect::<Vec<_>>();
+    // FILE_RENAME_INFO and native FILE_RENAME_INFORMATION have the same SDK
+    // layout. Native class 10 uses only the BOOLEAN ReplaceIfExists member.
+    let header = std::mem::offset_of!(FILE_RENAME_INFO, FileName);
+    let bytes = windows_rename_buffer_len(header, size_of::<FILE_RENAME_INFO>(), wide.len());
+    let mut storage = vec![0_usize; bytes.div_ceil(size_of::<usize>())];
+    let info = storage.as_mut_ptr().cast::<FILE_RENAME_INFO>();
+    unsafe {
+        (*info).Anonymous.ReplaceIfExists = replace;
+        (*info).RootDirectory = target.as_raw_handle() as HANDLE;
+        (*info).FileNameLength = (wide.len() * size_of::<u16>()) as u32;
+        std::ptr::copy_nonoverlapping(wide.as_ptr(), (info as *mut u8).add(header).cast::<u16>(), wide.len());
     }
-    eprintln!(
-        "onepix-native-api SetFileInformationByHandleRename win32=0x{:08x} replace={}",
-        code, u8::from(replace),
-    );
-    unexpected
+    Ok((storage, bytes))
 }
 
-pub fn rename_no_replace(
-    staging: &File,
-    slot_name: &CStr,
-    output: &File,
-    task_name: &CStr,
-) -> Result<(), NativeError> {
-    let (slot, _) = nt_open(
-        staging,
-        slot_name,
-        FILE_OPEN,
-        FILE_DIRECTORY_FILE,
-        false,
-        true,
-    )?;
-    let name = task_name
-        .to_str()
-        .map_err(|_| NativeError::InvalidEntry)?
-        .encode_utf16()
-        .collect::<Vec<_>>();
-    let header = std::mem::offset_of!(FILE_RENAME_INFO, FileName);
-    let byte_len = header + name.len() * size_of::<u16>();
-    // Use machine-word storage so the typed FILE_RENAME_INFO access is aligned.
-    let mut storage = vec![0_usize; byte_len.div_ceil(size_of::<usize>())];
-    let info = storage.as_mut_ptr() as *mut FILE_RENAME_INFO;
-    unsafe {
-        (*info).Anonymous.ReplaceIfExists = false;
-        (*info).RootDirectory = output.as_raw_handle() as HANDLE;
-        (*info).FileNameLength = (name.len() * size_of::<u16>()) as u32;
-        std::ptr::copy_nonoverlapping(
-            name.as_ptr(),
-            (info as *mut u8).add(header).cast::<u16>(),
-            name.len(),
-        );
+fn rename_admitted(source: &File, target: &File, name: &CStr, replace: bool, unexpected: NativeError) -> Result<(), NativeError> {
+    let (mut storage, bytes) = rename_information(target, name, replace)?;
+    verify_not_reparse(source)?;
+    verify_directory(target)?;
+    let source_identity = identity(source)?;
+    let target_identity = identity(target)?;
+    if source_identity.volume != target_identity.volume || source_identity.mount != target_identity.mount {
+        return Err(NativeError::Unsupported);
     }
-    let ok = unsafe {
-        SetFileInformationByHandle(
-            slot.as_raw_handle() as HANDLE,
-            FileRenameInfo,
-            storage.as_ptr() as *const _,
-            byte_len as u32,
-        )
+    let directory = source.metadata().map_err(|_| NativeError::Io)?.is_dir();
+    let mut status = IoStatusBlock { status: 0, information: 0 };
+    // All source handles are synchronous NtCreateFile handles. Native class 10
+    // accepts this admitted target handle and a simple relative component;
+    // neither a DOS path conversion nor a pathname reopen is involved.
+    // https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/ntifs/ns-ntifs-_file_rename_information
+    let result = unsafe {
+        NtSetInformationFile(source.as_raw_handle() as HANDLE, &mut status, storage.as_mut_ptr().cast(), bytes as u32, 10)
     };
-    if ok != 0 {
-        Ok(())
-    } else {
-        Err(rename_last_error(false, NativeError::Unsupported))
+    if result != STATUS_SUCCESS || status.status != 0 {
+        let failure = if result != STATUS_SUCCESS { result as u32 } else { status.status as u32 };
+        if failure == 0xc000_0035 { return Err(NativeError::Exists); }
+        eprintln!("onepix-native-api NtSetInformationFileRename ntstatus=0x{:08x} replace={}", failure, u8::from(replace));
+        return Err(unexpected);
     }
+    if identity(source)? != source_identity || identity(target)? != target_identity {
+        return Err(NativeError::IdentityChanged);
+    }
+    revalidate_at(target, name, source_identity, directory)
 }
 
-pub fn rename_record(
-    staging: &File,
-    slot_name: &CStr,
-    task_name: &CStr,
-) -> Result<(), NativeError> {
-    let (slot, _) = nt_open(
-        staging,
-        slot_name,
-        FILE_OPEN,
-        FILE_NON_DIRECTORY_FILE,
-        false,
-        true,
-    )?;
-    let name = task_name
-        .to_str()
-        .map_err(|_| NativeError::InvalidEntry)?
-        .encode_utf16()
-        .collect::<Vec<_>>();
-    let header = std::mem::offset_of!(FILE_RENAME_INFO, FileName);
-    let byte_len = header + name.len() * size_of::<u16>();
-    // Use machine-word storage so the typed FILE_RENAME_INFO access is aligned.
-    let mut storage = vec![0_usize; byte_len.div_ceil(size_of::<usize>())];
-    let info = storage.as_mut_ptr() as *mut FILE_RENAME_INFO;
-    unsafe {
-        (*info).Anonymous.ReplaceIfExists = true;
-        (*info).RootDirectory = staging.as_raw_handle() as HANDLE;
-        (*info).FileNameLength = (name.len() * size_of::<u16>()) as u32;
-        std::ptr::copy_nonoverlapping(
-            name.as_ptr(),
-            (info as *mut u8).add(header).cast::<u16>(),
-            name.len(),
-        );
-    }
-    let ok = unsafe {
-        SetFileInformationByHandle(
-            slot.as_raw_handle() as HANDLE,
-            FileRenameInfo,
-            storage.as_ptr() as *const _,
-            byte_len as u32,
-        )
-    };
-    if ok != 0 {
-        Ok(())
-    } else {
-        Err(rename_last_error(true, NativeError::Unsupported))
-    }
+pub fn rename_no_replace(staging: &File, slot_name: &CStr, output: &File, task_name: &CStr) -> Result<(), NativeError> {
+    let (slot, _) = nt_open(staging, slot_name, FILE_OPEN, FILE_DIRECTORY_FILE, false, true)?;
+    rename_admitted(&slot, output, task_name, false, NativeError::Unsupported)
 }
 
-pub fn rename_record_no_replace(
-    staging: &File,
-    slot_name: &CStr,
-    task_name: &CStr,
-) -> Result<(), NativeError> {
-    let (slot, _) = nt_open(
-        staging,
-        slot_name,
-        FILE_OPEN,
-        0,
-        false,
-        true,
-    )?;
-    let name = task_name
-        .to_str()
-        .map_err(|_| NativeError::InvalidEntry)?
-        .encode_utf16()
-        .collect::<Vec<_>>();
-    let header = std::mem::offset_of!(FILE_RENAME_INFO, FileName);
-    let byte_len = header + name.len() * size_of::<u16>();
-    // Use machine-word storage so the typed FILE_RENAME_INFO access is aligned.
-    let mut storage = vec![0_usize; byte_len.div_ceil(size_of::<usize>())];
-    let info = storage.as_mut_ptr() as *mut FILE_RENAME_INFO;
-    unsafe {
-        (*info).Anonymous.ReplaceIfExists = false;
-        (*info).RootDirectory = staging.as_raw_handle() as HANDLE;
-        (*info).FileNameLength = (name.len() * size_of::<u16>()) as u32;
-        std::ptr::copy_nonoverlapping(
-            name.as_ptr(),
-            (info as *mut u8).add(header).cast::<u16>(),
-            name.len(),
-        );
-    }
-    let ok = unsafe {
-        SetFileInformationByHandle(
-            slot.as_raw_handle() as HANDLE,
-            FileRenameInfo,
-            storage.as_ptr() as *const _,
-            byte_len as u32,
-        )
-    };
-    if ok != 0 {
-        Ok(())
-    } else {
-        Err(rename_last_error(false, NativeError::Unsupported))
-    }
+pub fn rename_record(staging: &File, slot_name: &CStr, task_name: &CStr) -> Result<(), NativeError> {
+    let (slot, _) = nt_open(staging, slot_name, FILE_OPEN, FILE_NON_DIRECTORY_FILE, false, true)?;
+    rename_admitted(&slot, staging, task_name, true, NativeError::Unsupported)
 }
 
-pub fn move_record_no_replace(
-    staging: &File,
-    slot_name: &CStr,
-    output: &File,
-    task_name: &CStr,
-) -> Result<(), NativeError> {
-    let (slot, _) = nt_open(
-        staging,
-        slot_name,
-        FILE_OPEN,
-        FILE_NON_DIRECTORY_FILE,
-        false,
-        true,
-    )?;
-    let name = task_name
-        .to_str()
-        .map_err(|_| NativeError::InvalidEntry)?
-        .encode_utf16()
-        .collect::<Vec<_>>();
-    let header = std::mem::offset_of!(FILE_RENAME_INFO, FileName);
-    let byte_len = header + name.len() * size_of::<u16>();
-    // Use machine-word storage so the typed FILE_RENAME_INFO access is aligned.
-    let mut storage = vec![0_usize; byte_len.div_ceil(size_of::<usize>())];
-    let info = storage.as_mut_ptr() as *mut FILE_RENAME_INFO;
-    unsafe {
-        (*info).Anonymous.ReplaceIfExists = false;
-        (*info).RootDirectory = output.as_raw_handle() as HANDLE;
-        (*info).FileNameLength = (name.len() * size_of::<u16>()) as u32;
-        std::ptr::copy_nonoverlapping(
-            name.as_ptr(),
-            (info as *mut u8).add(header).cast::<u16>(),
-            name.len(),
-        );
-    }
-    let ok = unsafe {
-        SetFileInformationByHandle(
-            slot.as_raw_handle() as HANDLE,
-            FileRenameInfo,
-            storage.as_ptr() as *const _,
-            byte_len as u32,
-        )
-    };
-    if ok != 0 {
-        Ok(())
-    } else {
-        Err(rename_last_error(false, NativeError::Unsupported))
-    }
+pub fn rename_record_no_replace(staging: &File, slot_name: &CStr, task_name: &CStr) -> Result<(), NativeError> {
+    let (slot, _) = nt_open(staging, slot_name, FILE_OPEN, 0, false, true)?;
+    rename_admitted(&slot, staging, task_name, false, NativeError::Unsupported)
+}
+
+pub fn move_record_no_replace(staging: &File, slot_name: &CStr, output: &File, task_name: &CStr) -> Result<(), NativeError> {
+    let (slot, _) = nt_open(staging, slot_name, FILE_OPEN, FILE_NON_DIRECTORY_FILE, false, true)?;
+    rename_admitted(&slot, output, task_name, false, NativeError::Unsupported)
 }
 
 pub fn unlink_record(parent: &File, name: &CStr) -> Result<(), NativeError> {
@@ -1146,20 +1016,66 @@ mod windows_same_object_reopen_tests {
     fn handle_relative_publication_length_names_keep_identity_and_refuse_collision() {
         assert_handle_relative_renames("原文-media-original.bin", "task-original");
     }
+
+    #[test]
+    fn padded_win32_and_native_rename_comparison_is_observation_only() {
+        const CHILD: &str = "ONEPIX_TEST_PADDED_RENAME_CHILD";
+        if std::env::var_os(CHILD).as_deref() != Some(std::ffi::OsStr::new("1")) {
+            // Win32 may interpret a relative name through DOS pathname rules.
+            // Isolate its current directory in a disposable fixture so even
+            // an unexpected interpretation cannot rename into the checkout.
+            let fixture = Fixture::new();
+            let output = std::process::Command::new(std::env::current_exe().unwrap())
+                .current_dir(&fixture.original_path)
+                .env(CHILD, "1")
+                .args(["--exact", "platform::windows::windows_same_object_reopen_tests::padded_win32_and_native_rename_comparison_is_observation_only", "--nocapture"])
+                .output().unwrap();
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            eprint!("{stderr}");
+            assert!(output.status.success(), "isolated rename comparison failed: {}", String::from_utf8_lossy(&output.stdout));
+            assert_eq!(stderr.matches("onepix-native-test PaddedWin32Rename ").count(), 2);
+            return;
+        }
+        for name in ["文", "task-original"] {
+            let fixture = Fixture::new();
+            std::fs::write(fixture.original_path.join("original.txt"), b"original").unwrap();
+            std::fs::create_dir(fixture.original_path.join("target")).unwrap();
+            let parent = admit_directory(&fixture.original_path);
+            let target = open_dir_at(&parent, &std::ffi::CString::new("target").unwrap()).unwrap();
+            let original_name = std::ffi::CString::new("original.txt").unwrap();
+            let target_name = std::ffi::CString::new(name).unwrap();
+            let source = open_mutation_at(&parent, &original_name, false).unwrap();
+            let expected = identity(&source).unwrap();
+            let (storage, bytes) = rename_information(&target, &target_name, false).unwrap();
+            let ok = unsafe {
+                SetFileInformationByHandle(source.as_raw_handle() as HANDLE,
+                    windows_sys::Win32::Storage::FileSystem::FileRenameInfo,
+                    storage.as_ptr().cast(), bytes as u32)
+            };
+            let code = if ok != 0 { 0 } else { std::io::Error::last_os_error().raw_os_error().unwrap_or(0) as u32 };
+            eprintln!("onepix-native-test PaddedWin32Rename win32=0x{:08x} utf16_units=0x{:08x}", code, name.encode_utf16().count());
+            if revalidate_at(&parent, &original_name, expected, false).is_err() {
+                // Restore the retained object regardless of how Win32
+                // interpreted its relative destination. Its result is only
+                // an observation, never an acceptance condition.
+                rename_admitted(&source, &parent, &original_name, false, NativeError::Io).unwrap();
+            }
+            // The acceptance condition is the documented native operation,
+            // independently of whether the padded Win32 comparison succeeded.
+            rename_open_no_replace(&source, &parent, &original_name, &target, &target_name).unwrap();
+            revalidate_at(&target, &target_name, expected, false).unwrap();
+            assert_eq!(std::fs::read(fixture.original_path.join("target").join(name)).unwrap(), b"original");
+        }
+    }
 }
 
 pub fn open_mutation_at(parent:&File,name:&CStr,directory:bool)->Result<File,NativeError>{
     let (held,_)=nt_open_shared(parent,name,FILE_OPEN,if directory{FILE_DIRECTORY_FILE}else{FILE_NON_DIRECTORY_FILE},!directory,true,if directory{FILE_SHARE_READ|FILE_SHARE_WRITE}else{FILE_SHARE_READ})?;
     if directory{verify_directory(&held)?}else{verify_regular(&held)?}Ok(held)
 }
-pub fn rename_open_no_replace(source:&File,parent:&File,name:&CStr,target:&File,target_name:&CStr)->Result<(),NativeError>{
-    revalidate_at(parent,name,identity(source)?,source.metadata().map_err(|_|NativeError::Io)?.is_dir())?;
-    validate_component(target_name.to_str().map_err(|_|NativeError::InvalidEntry)?)?;
-    let name=target_name.to_str().map_err(|_|NativeError::InvalidEntry)?.encode_utf16().collect::<Vec<_>>();
-    let header=std::mem::offset_of!(FILE_RENAME_INFO,FileName);let bytes=header+name.len()*2;
-    let mut storage=vec![0_usize;bytes.div_ceil(size_of::<usize>())];let info=storage.as_mut_ptr().cast::<FILE_RENAME_INFO>();
-    unsafe{(*info).Anonymous.ReplaceIfExists=false;(*info).RootDirectory=target.as_raw_handle() as HANDLE;(*info).FileNameLength=(name.len()*2) as u32;std::ptr::copy_nonoverlapping(name.as_ptr(),(info as *mut u8).add(header).cast::<u16>(),name.len());}
-    if unsafe{SetFileInformationByHandle(source.as_raw_handle() as HANDLE,FileRenameInfo,storage.as_ptr().cast(),bytes as u32)}!=0{Ok(())}else{Err(rename_last_error(false,NativeError::Io))}
+pub fn rename_open_no_replace(source: &File, parent: &File, name: &CStr, target: &File, target_name: &CStr) -> Result<(), NativeError> {
+    revalidate_at(parent, name, identity(source)?, source.metadata().map_err(|_| NativeError::Io)?.is_dir())?;
+    rename_admitted(source, target, target_name, false, NativeError::Io)
 }
 pub fn workspace_entries(directory:&File,limit:usize)->Result<Vec<String>,NativeError>{enumerate_names(directory,limit)}
 pub fn entry_absent(parent:&File,name:&CStr)->Result<(),NativeError>{if record_entry_exists(parent,name)?{Err(NativeError::Exists)}else{Ok(())}}
@@ -1174,43 +1090,10 @@ fn require_ntfs(file:&File)->Result<(),NativeError>{
     if String::from_utf16_lossy(&name[..name.iter().position(|v|*v==0).unwrap_or(name.len())])!="NTFS"{return Err(NativeError::Unsupported)}Ok(())
 }
 
-pub fn rename_open_replace(slot:&File,staging:&File,slot_name:&CStr,task_name:&CStr)->Result<(),NativeError>{
-    revalidate_at(staging,slot_name,identity(slot)?,false)?;
-    let name = task_name
-        .to_str()
-        .map_err(|_| NativeError::InvalidEntry)?
-        .encode_utf16()
-        .collect::<Vec<_>>();
-    let header = std::mem::offset_of!(FILE_RENAME_INFO, FileName);
-    let byte_len = header + name.len() * size_of::<u16>();
-    // Use machine-word storage so the typed FILE_RENAME_INFO access is aligned.
-    let mut storage = vec![0_usize; byte_len.div_ceil(size_of::<usize>())];
-    let info = storage.as_mut_ptr() as *mut FILE_RENAME_INFO;
-    unsafe {
-        (*info).Anonymous.ReplaceIfExists = true;
-        (*info).RootDirectory = staging.as_raw_handle() as HANDLE;
-        (*info).FileNameLength = (name.len() * size_of::<u16>()) as u32;
-        std::ptr::copy_nonoverlapping(
-            name.as_ptr(),
-            (info as *mut u8).add(header).cast::<u16>(),
-            name.len(),
-        );
-    }
-    let ok = unsafe {
-        SetFileInformationByHandle(
-            slot.as_raw_handle() as HANDLE,
-            FileRenameInfo,
-            storage.as_ptr() as *const _,
-            byte_len as u32,
-        )
-    };
-    if ok != 0 {
-        Ok(())
-    } else {
-        Err(rename_last_error(true, NativeError::Unsupported))
-    }
+pub fn rename_open_replace(slot: &File, staging: &File, slot_name: &CStr, task_name: &CStr) -> Result<(), NativeError> {
+    revalidate_at(staging, slot_name, identity(slot)?, false)?;
+    rename_admitted(slot, staging, task_name, true, NativeError::Unsupported)
 }
-
 
 pub fn sync_file(file:&File)->Result<(),NativeError>{
  if file.sync_all().is_ok(){return Ok(())}

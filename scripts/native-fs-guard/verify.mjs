@@ -329,6 +329,13 @@ function nativeApiDiagnostic(stderr) {
       });
       continue;
     }
+    const nativeRename = /^onepix-native-api NtSetInformationFileRename ntstatus=0x([0-9a-f]{8}) replace=([01])\r?$/u.exec(line);
+    if (nativeRename !== null) {
+      reports.push({
+        api: "NtSetInformationFileRename", ntstatus: Number.parseInt(nativeRename[1], 16), replace: Number(nativeRename[2]),
+      });
+      continue;
+    }
     const rename = /^onepix-native-api SetFileInformationByHandleRename win32=0x([0-9a-f]{8}) replace=([01])\r?$/u.exec(line);
     if (rename === null) return "unavailable";
     reports.push({

@@ -163,6 +163,28 @@ fn windows_open_status_error(status: i32, create: bool) -> NativeError {
     }
 }
 
+#[cfg(any(windows, test))]
+fn windows_rename_buffer_len(header: usize, structure_size: usize, utf16_units: usize) -> usize {
+    structure_size.max(header + utf16_units * std::mem::size_of::<u16>())
+}
+
+#[cfg(test)]
+mod windows_rename_buffer_tests {
+    use super::windows_rename_buffer_len;
+
+    #[test]
+    fn a_short_name_still_has_a_complete_native_header_structure() {
+        assert_eq!(windows_rename_buffer_len(20, 24, 1), 24);
+    }
+
+    #[test]
+    fn publication_names_include_every_utf16_code_unit() {
+        assert_eq!(windows_rename_buffer_len(20, 24, 13), 46);
+        let name = "原文-🎞-media-original.bin";
+        assert_eq!(windows_rename_buffer_len(20, 24, name.encode_utf16().count()), 68);
+    }
+}
+
 #[cfg(test)]
 mod windows_open_status_tests {
     use super::{windows_open_status_error, NativeError};
