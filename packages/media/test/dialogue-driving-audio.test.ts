@@ -34,3 +34,22 @@ it("rejects non-audio containers before decoding provider or adopted bytes",asyn
  const bytes=new TextEncoder().encode("#EXTM3U\nhttps://example.invalid/audio.mp3"),processor=new DialogueDrivingAudioProcessor({resolveRuntime:async()=>{throw Error("must not acquire runtime");},utilityRoot:root});
  await expect(processor.canonicalize({task_id:taskId,bytes,source_digest:sha(bytes),correlation_id},signal)).rejects.toThrow("dialogue_audio_format_unavailable");
 });
+
+it("builds one role's full performance with exact A/B/A silence and no sample changes",async()=>{
+ const processor=new DialogueDrivingAudioProcessor({resolveRuntime:async()=>runtime,utilityRoot:root});
+ const cues=[{id:"A1",offset:1601,value:900},{id:"A2",offset:6403,value:1200}].map(row=>{
+  const bytes=encodeDialogueWav(new Int16Array(1601).fill(row.value),48000),audio=binding(row.id,1601);audio.canonical_audio.digest=sha(bytes);
+  return{binding:audio,bytes,offset_samples:row.offset};
+ });
+ const result=await processor.preparePerformance({schema_version:2,shot_id:"S2",role_id:"A",duration_frames:10,start_frame:61,fps:{numerator:30000,denominator:1001},cues,correlation_id},signal);
+ const decoded=inspectDialogueWav(result.bytes);
+ expect(decoded.samples).toBe(Math.ceil(71*48000*1001/30000)-Math.ceil(61*48000*1001/30000));
+ expect(decoded.pcm.slice(1601,3202).every(v=>v===900)).toBe(true);expect(decoded.pcm.slice(6403,8004).every(v=>v===1200)).toBe(true);
+ expect(decoded.pcm.slice(3202,6403).every(v=>v===0)).toBe(true);
+ expect(result.receipt.cues.map(cue=>cue.offset_samples)).toEqual([1601,6403]);
+});
+it("refuses overlapping performance cues, duplicate speech and samples outside the shot",async()=>{
+ const processor=new DialogueDrivingAudioProcessor({resolveRuntime:async()=>runtime,utilityRoot:root}),bytes=encodeDialogueWav(new Int16Array(1601),48000),audio=binding("A",1601);audio.canonical_audio.digest=sha(bytes);
+ const cue={binding:audio,bytes,offset_samples:0},request={schema_version:2,shot_id:"S2",role_id:"A",duration_frames:3,start_frame:0,fps,cues:[cue],correlation_id};
+ for(const cues of [[cue,{...cue,offset_samples:2000}],[cue,{...cue,binding:{...audio,utterance_id:"line_B"},offset_samples:1}],[{...cue,offset_samples:4800}]])await expect(processor.preparePerformance({...request,cues},signal)).rejects.toThrow();
+});

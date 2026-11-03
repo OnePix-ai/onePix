@@ -26,3 +26,26 @@ it("aligns local driving offsets to the final global sample boundary at fraction
  const input=clockInput();input.output.fps={numerator:30000,denominator:1001};input.shots[0]!.duration_frames=61;const clock=deriveDialogueClock(input);
  expect(clock.shots[1]!.leading_samples).toBe(Math.ceil(70*48000*1001/30000)-Math.ceil(61*48000*1001/30000));expect(clock.shots[1]!.leading_samples).toBe(14414);
 });
+
+it("compiles A/B/A on one continuous sample clock without rounding each utterance to frames",()=>{
+ const input=clockInput();input.dialogue=[binding("A1",1601),binding("B",1601),binding("A2",1601)];
+ input.shots=[{shot_id:"S1",duration_policy:"auto",utterance_ids:["line_A1","line_B","line_A2"]}];
+ const clock=deriveDialogueClock(input);
+ expect(clock.shots[0]!.duration_frames).toBe(22);
+ expect(clock.placements.map(line=>line.start_sample)).toEqual([14400,16001,17602]);
+ expect(clock.placements.map(line=>line.duration_samples)).toEqual([1601,1601,1601]);
+ expect(clock.placements.map(line=>line.offset_samples)).toEqual([14400,16001,17602]);
+});
+it("retains sample-contiguous multilingual dialogue across fractional frame boundaries",()=>{
+ const input=clockInput();input.output.fps={numerator:30000,denominator:1001};
+ input.dialogue=[binding("A",48001),binding("B",48001)];
+ input.shots=[{shot_id:"S1",duration_frames:61,duration_policy:"explicit",utterance_ids:[]},{shot_id:"S2",duration_policy:"auto",utterance_ids:["line_A","line_B"]}];
+ const clock=deriveDialogueClock(input),[a,b]=clock.placements;
+ expect(a.start_sample).toBe(Math.ceil(70*48000*1001/30000));
+ expect(b.start_sample).toBe(a.start_sample+48001);
+ expect(b.offset_samples).toBe(a.offset_samples+48001);
+});
+it("rejects noncanonical audio instead of silently rescaling its authoritative samples",()=>{
+ const input=clockInput();input.dialogue[0]!.measurement.sample_rate=24000;
+ expect(()=>deriveDialogueClock(input)).toThrow("dialogue_clock_canonical_audio_required");
+});

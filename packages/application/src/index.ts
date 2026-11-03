@@ -371,7 +371,7 @@ export {AssetSelectionService,assetSelectionCommandSchema,type AssetSelectionPor
 
 export {compileAssetPackagePublication,hydrateAdoptedAssetPackage,type AssetPackagePublicationPorts,type AssetPackageHydrationPorts,type AssetPackagePayloadV1} from "./creation/asset-package-transport.js";
 
-export {deriveDialogueClock,dialogueClockInputSchema,dialogueClockSchema,type DialogueClockInputV1,type DialogueClockV1} from "./creation/dialogue-clock.js";
+export {deriveDialogueClock,dialogueClockInputSchema,dialogueClockSchema,type DialogueClockInputV1,type DialogueClockV2} from "./creation/dialogue-clock.js";
 export {DialogueProductionService,assertDistinctProductionVoices,dialogueProductionInputSchema,type DialogueProductionPort,type DialogueProductionPorts,type DialogueProductionInputV1} from "./creation/dialogue-production.js";
 
 export {dialogueDrivingAudioInputSchema,dialogueDrivingAudioReceiptSchema,type DialogueDrivingAudioInputV1,type DialogueDrivingAudioReceiptV1,type DialogueDrivingAudioPort} from "./creation/dialogue-driving-contracts.js";
@@ -428,3 +428,5 @@ export { creationShotVisualIntent, inheritPipelineVisualIntent } from "./creatio
 
 export {ProductionProjectionViolation,type ProductionProjectionViolationReason} from "./creation/production-projection-violation.js";
 export { creationContinuityReadiness, assertCreationContinuityReady, assertContinuityAuthoring, assertContinuityNativeProduction, creationContinuityInvariantGuidance, type CreationContinuityIssue } from "./creation/continuity-readiness.js";
+
+export {performanceDrivingAudioInputSchema,performanceDrivingAudioReceiptSchema,type PerformanceDrivingAudioInputV2,type PerformanceDrivingAudioReceiptV2,type PerformanceDrivingAudioPort} from "./creation/dialogue-driving-contracts.js";

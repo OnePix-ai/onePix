@@ -82,6 +82,11 @@ export function planComposition(raw: unknown, options?:{readonly historicalTitle
   const audio = document.audio_tracks.flatMap(track => track.clips.map(clip => {
     const source = resolve(clip.artifact, clip.id);
     const evidence = source.evidence.kind === "image" ? undefined : source.evidence.audio;
+    if(clip.sample_timing){
+      const timing=clip.sample_timing;
+      if(!evidence||source.evidence.kind!=="audio"||timing.source_in_sample+timing.duration_samples!==evidence.samples)fail("SOURCE_RANGE",[clip.id],"Exact canonical dialogue must consume its original measured source once");
+      return {id:clip.id,track_id:track.id,source_id:key(clip.artifact),start_sample:timing.start_sample,duration_samples:timing.duration_samples,source_start_sample:timing.source_in_sample,source_samples:timing.duration_samples,terminal_adjustment_samples:0};
+    }
     const source_start_sample = compositionSampleBoundary(clip.source_in_frame, fps);
     const sourceEnd = compositionSampleBoundary(clip.source_in_frame + clip.duration_frames, fps);
     const start_sample = compositionSampleBoundary(clip.start_frame, fps);
