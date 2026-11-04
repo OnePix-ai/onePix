@@ -1,4 +1,6 @@
 import { agentPlanVideoParameterValidator } from "../src/ark-agent-plan/video-contracts.js";
+import { createHash } from "node:crypto";
+import { canonicalProviderJson } from "@onepix/provider-adapters";
 import { describe, expect, it, vi } from "vitest";
 
 import {
@@ -254,7 +256,7 @@ describe("Agent Plan video", () => {
     expect(http.requests.at(-1)).toMatchObject({method:"DELETE",path:"/api/plan/v3/contents/generations/tasks/cgt-1"});
   });
   it("cancels recovery locally without deleting or detaching the original task", async () => {
-    const recovery = createDirectMediaTaskRecovery({credential_ref:CREDENTIAL_REF,external_task_ref:"cgt-1",model:MODEL,profile:PROFILE,protocol:binding().protocol,snapshot:snapshot(),task_id:TASK_ID});
+    const recovery = createDirectMediaTaskRecovery({request_digest:createHash("sha256").update(canonicalProviderJson(request())).digest("hex"),credential_ref:CREDENTIAL_REF,external_task_ref:"cgt-1",model:MODEL,profile:PROFILE,protocol:binding().protocol,snapshot:snapshot(),task_id:TASK_ID});
     const store = new Store(recovery);
     const controller = new AbortController();
     const http = new Http([async()=>{controller.abort();return state("queued");},response({})]);
@@ -270,7 +272,7 @@ describe("Agent Plan video", () => {
     expect(http.requests).toHaveLength(0);
   });
   it("recovers only the original protocol and task identity", async () => {
-    const recovery = createDirectMediaTaskRecovery({credential_ref:CREDENTIAL_REF,external_task_ref:"cgt-1",model:MODEL,profile:PROFILE,protocol:binding().protocol,snapshot:snapshot(),task_id:TASK_ID});
+    const recovery = createDirectMediaTaskRecovery({request_digest:createHash("sha256").update(canonicalProviderJson(request())).digest("hex"),credential_ref:CREDENTIAL_REF,external_task_ref:"cgt-1",model:MODEL,profile:PROFILE,protocol:binding().protocol,snapshot:snapshot(),task_id:TASK_ID});
     const http = new Http([succeeded()]);
     await adapterFor(http,{recovery}).adapter.generate(request(),new AbortController().signal);
     expect(http.requests.map((r)=>r.method)).toEqual(["GET"]);

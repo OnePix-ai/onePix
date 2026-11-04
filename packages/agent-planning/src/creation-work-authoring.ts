@@ -1,5 +1,5 @@
 import { productionRevisionRefSchema, outputSpecSchema, creationVisualRequirementSchema, type CreationDocumentV2 } from "@onepix/domain";
-import {assertCreationNativeContinuityFacts,creationNativeContinuityFacts,creationNativeContinuityFactsSchema,canonicalCreationValue,creationShotVisualIntent,inheritPipelineVisualIntent,type PipelineAuthoring,type ShortDramaPipelineInputV1} from "@onepix/application";
+import {assertCreationNativeContinuityFactsForPlanning,creationNativeContinuityFacts,creationNativeContinuityFactsSchema,canonicalCreationValue,creationShotVisualIntent,inheritPipelineVisualIntent,type PipelineAuthoring,type ShortDramaPipelineInputV2} from "@onepix/application";
 import {sha256Utf8} from "@onepix/retrieval";
 import { z } from "zod";
 
@@ -36,8 +36,8 @@ export async function creationPlanningWorkSnapshot(document: CreationDocumentV2,
   return required_pipeline?{...sealed,required_pipeline}:sealed;
 }
 
-type NativeWorkClock = Pick<ShortDramaPipelineInputV1,"output"|"work"> & {
-  readonly shots: readonly Pick<ShortDramaPipelineInputV1["shots"][number],"shot_id"|"duration_policy"|"duration_frames">[];
+type NativeWorkClock = Pick<ShortDramaPipelineInputV2,"output"|"work"> & {
+  readonly shots: readonly Pick<ShortDramaPipelineInputV2["shots"][number],"shot_id"|"duration_policy"|"duration_frames">[];
 };
 
 export function assertCreationPlanningWorkPipeline(raw:unknown,pipelineId:string,native?:NativeWorkClock,nativeWork?:{readonly id:string;readonly revision:number;readonly digest:string}):void{
@@ -58,20 +58,20 @@ export function assertCreationPlanningWorkPipeline(raw:unknown,pipelineId:string
   }
 }
 
-function nativeWorkReference(work:z.infer<typeof creationWorkSchema>,candidate:ShortDramaPipelineInputV1["work"]){
+function nativeWorkReference(work:z.infer<typeof creationWorkSchema>,candidate:ShortDramaPipelineInputV2["work"]){
   if(!work.digest)throw Error("Planning native work requires an authenticated original work digest");
   if(candidate.id!==work.id||candidate.revision!==work.revision)throw Error("Planning must preserve the original work identity in the native recipe");
   return{id:work.id,revision:work.revision,digest:work.digest};
 }
 
-export function normalizeCreationPlanningWorkNativeReference(raw:unknown,input:ShortDramaPipelineInputV1):ShortDramaPipelineInputV1{
+export function normalizeCreationPlanningWorkNativeReference(raw:unknown,input:ShortDramaPipelineInputV2):ShortDramaPipelineInputV2{
   return{...input,work:nativeWorkReference(creationWorkSchema.parse(raw),input.work)};
 }
 
-export function assertCreationPlanningWorkNativeContinuity(raw:unknown,input:ShortDramaPipelineInputV1):void{
+export function assertCreationPlanningWorkNativeContinuity(raw:unknown,input:ShortDramaPipelineInputV2):void{
   const work=creationWorkSchema.parse(raw);
   if(work.required_pipeline&&!work.native_continuity)throw Error("Planning native work requires authenticated continuity facts");
-  if(work.native_continuity)assertCreationNativeContinuityFacts(work.native_continuity,input);
+  if(work.native_continuity)assertCreationNativeContinuityFactsForPlanning(work.native_continuity,input);
 }
 
 export function assertCreationPlanningWorkAuthoring(raw: unknown, authoring: PipelineAuthoring | undefined): void {

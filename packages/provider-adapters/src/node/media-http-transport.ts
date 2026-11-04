@@ -7,8 +7,13 @@ import {
   type SafeProviderProxy,
   type StrictJsonRecord,
   type StrictJsonValue,
+  safeProviderProfileV4Schema,
+  type SafeProviderProfileV4,
+  type ProviderConfigSnapshot,
 } from "@onepix/model-ports";
 
+import { parseWaveSpeedUploadTicket, type WaveSpeedUploadTicket } from "../wavespeed/upload-submission.js";
+import { verifyProviderConfigSnapshot } from "../core/snapshot.js";
 import { canonicalProviderJson } from "../core/canonical-json.js";
 import type { ProviderOperationSemantics } from "../core/operation.js";
 import type {
@@ -42,12 +47,14 @@ import {
 } from "./untrusted-snapshot.js";
 
 const directMediaUploadGrantBrand = Symbol("directMediaUploadGrant");
+const waveSpeedUploadAuthorityBrand = Symbol("waveSpeedUploadAuthority");
 const NativeWeakMap = WeakMap;
 const NativeWeakSet = WeakSet;
 const reflectApply = Reflect.apply;
 const uint8ArrayFill = Uint8Array.prototype.fill;
 const weakMapGet = WeakMap.prototype.get;
 const weakMapSet = WeakMap.prototype.set;
+const weakMapDelete = WeakMap.prototype.delete;
 const weakSetAdd = WeakSet.prototype.add;
 const weakSetHas = WeakSet.prototype.has;
 const isProxy = nodeIsProxy;
@@ -106,12 +113,27 @@ export interface ProviderMediaHttpMultipart {
   readonly files: readonly ProviderMediaHttpMultipartFile[];
 }
 
+export interface WaveSpeedUploadAuthority { readonly [waveSpeedUploadAuthorityBrand]: true; }
+interface WaveSpeedUploadAuthorityState {
+  readonly profile_id: string;
+  readonly credential_ref: string;
+  readonly origin: string;
+  readonly proxy: SafeProviderProxy | null;
+  readonly snapshot_id: string;
+  readonly profile_json: string;
+  readonly snapshot_json: string;
+}
 export interface ProviderMediaHttpRequest {
   readonly credential?: CredentialRequest;
   readonly deadline_at_ms: number;
   readonly headers: Readonly<Record<string, string>>;
   readonly json?: StrictJsonRecord;
   readonly klingMediaSubmission?: object;
+  /** Authentic source carried only on the authenticated upload-ticket request. */
+  readonly waveSpeedUploadSource?: DirectMediaUploadGrant;
+  readonly waveSpeedUploadAuthority?: WaveSpeedUploadAuthority;
+  /** Consumes the same transport's authenticated receipt exactly once. */
+  readonly waveSpeedUpload?: { readonly ticket: ProviderHttpResponse; readonly grant: DirectMediaUploadGrant; readonly profile_id: string };
   readonly limits: ProviderHttpLimits;
   readonly method: "DELETE" | "GET" | "POST";
   readonly multipart?: ProviderMediaHttpMultipart;
@@ -134,6 +156,7 @@ export interface ProviderMediaHttpTransport {
 
 export interface ProviderMediaHttpBoundary {
   readonly grantIssuer: DirectMediaUploadGrantIssuer;
+  issueWaveSpeedUploadAuthority(profile: SafeProviderProfileV4, snapshot: ProviderConfigSnapshot): WaveSpeedUploadAuthority;
   createTransport(options: ProviderMediaHttpTransportOptions): ProviderMediaHttpTransport;
 }
 
@@ -225,11 +248,15 @@ class ProviderMediaHttpTransportImpl implements ProviderMediaHttpTransport {
   readonly #limits: MediaLimits;
   readonly #runtime: ProviderHttpTransportRuntime;
   readonly #bodyObserver: ((body: Uint8Array) => void) | undefined;
+  readonly #waveSpeedTickets = new NativeWeakMap<object, { readonly source: DirectMediaUploadGrant; readonly origin: string; readonly profile_id: string; readonly proxy: SafeProviderProxy | null; readonly ticket: WaveSpeedUploadTicket }>();
+  readonly #waveSpeedAuthorities: WeakMap<object, WaveSpeedUploadAuthorityState>;
 
   constructor(
     options: ProviderMediaHttpTransportOptions,
     grants: WeakMap<object, DirectMediaUploadGrantState>,
+    authorities: WeakMap<object, WaveSpeedUploadAuthorityState>,
   ) {
+    this.#waveSpeedAuthorities = authorities;
     this.#clock = options.clock ?? { now: Date.now };
     this.#grants = grants;
     this.#limits = mediaLimitsFor(options);
@@ -246,32 +273,84 @@ class ProviderMediaHttpTransportImpl implements ProviderMediaHttpTransport {
   ): Promise<ProviderHttpResponse> {
     let snapshot: SnapshotMediaRequest | undefined;
     try {
+      const candidate = snapshotExactOwnDataRecord(input,
+        ["deadline_at_ms", "headers", "limits", "method", "operation", "origin", "path", "proxy"],
+        ["credential", "json", "klingMediaSubmission", "multipart", "query", "redirectPolicy", "waveSpeedUpload", "waveSpeedUploadSource", "waveSpeedUploadAuthority"]);
+      if (candidate.waveSpeedUpload !== undefined) return await this.#uploadWaveSpeed({ ...candidate } as unknown as ProviderMediaHttpRequest, signal);
       snapshot = snapshotMediaRequest(
-        input,
+        { ...candidate } as unknown as ProviderMediaHttpRequest,
         this.#clock,
         this.#limits,
         this.#grants,
         this.#bodyObserver,
       );
-      return await this.#runtime.request(
+      const source = candidate.waveSpeedUploadSource as DirectMediaUploadGrant | undefined;
+      if (source === undefined && (snapshot.request.path === "/api/v3/media/uploads" || candidate.waveSpeedUploadAuthority !== undefined)) throw configInvalid();
+      const declaration = source === undefined ? undefined : this.#waveSpeedDeclaration(snapshot.request, source, candidate.waveSpeedUploadAuthority);
+      const response = await this.#runtime.request(
         snapshot.request,
         signal,
         (_secret, scopeSignal) => snapshot!.body(scopeSignal),
       );
+      if (source !== undefined && declaration !== undefined && response.status >= 200 && response.status < 300) {
+        const ticket = parseWaveSpeedUploadTicket(response.body, declaration, this.#clock.now());
+        reflectApply(weakMapSet, this.#waveSpeedTickets, [response, Object.freeze({ source, origin: snapshot.request.origin, profile_id: snapshot.request.credential!.purpose.profile_id, proxy: snapshot.request.proxy, ticket })]);
+      }
+      return response;
+    } catch (error) {
+      if (error instanceof ProviderOperationError) throw error;
+      throw configInvalid();
     } finally {
       await snapshot?.cleanup();
     }
+  }
+
+  #waveSpeedDeclaration(input: ProviderHttpRequest, source: DirectMediaUploadGrant, authorityValue: unknown) {
+    if (authorityValue === null || typeof authorityValue !== "object" || isProxy(authorityValue)) throw configInvalid();
+    const authority = reflectApply(weakMapGet, this.#waveSpeedAuthorities, [authorityValue]) as WaveSpeedUploadAuthorityState | undefined;
+    if (authority === undefined || input.origin !== authority.origin || input.credential?.credential_ref !== authority.credential_ref || input.credential.purpose.profile_id !== authority.profile_id || canonicalProviderJson(input.proxy) !== canonicalProviderJson(authority.proxy)) throw configInvalid();
+    const state = reflectApply(weakMapGet, this.#grants, [source]) as DirectMediaUploadGrantState | undefined;
+    if (state === undefined || input.method !== "POST" || input.path !== "/api/v3/media/uploads" || input.operation !== "non-idempotent-submit" || input.credential?.purpose.provider_id !== "wavespeed" || input.credential.placements.length !== 1 || input.credential.placements[0]?.kind !== "bearer" || input.multipart !== undefined || input.query !== undefined) throw configInvalid();
+    assertPerKindLimit(state);
+    const json = snapshotExactOwnDataRecord(input.json, ["filename", "size", "content_type"]);
+    if (json.filename !== state.filename || json.size !== state.byteLength || json.content_type !== state.contentType || state.byteLength > 209_715_200) throw configInvalid();
+    return Object.freeze({ size: state.byteLength, content_type: state.contentType, kind: state.kind });
+  }
+
+  async #uploadWaveSpeed(input: ProviderMediaHttpRequest, signal: AbortSignal): Promise<ProviderHttpResponse> {
+    const candidate = snapshotExactOwnDataRecord(input, ["deadline_at_ms", "headers", "limits", "method", "operation", "origin", "path", "proxy", "waveSpeedUpload"], ["redirectPolicy", "credential", "json"]);
+    const upload = snapshotExactOwnDataRecord(candidate.waveSpeedUpload, ["ticket", "grant", "profile_id"]);
+    if (upload.ticket === null || typeof upload.ticket !== "object" || upload.grant === null || typeof upload.grant !== "object") throw configInvalid();
+    const receipt = reflectApply(weakMapGet, this.#waveSpeedTickets, [upload.ticket]) as { readonly source: DirectMediaUploadGrant; readonly origin: string; readonly profile_id: string; readonly proxy: SafeProviderProxy | null; readonly ticket: WaveSpeedUploadTicket } | undefined;
+    const state = reflectApply(weakMapGet, this.#grants, [upload.grant]) as DirectMediaUploadGrantState | undefined;
+    if (receipt === undefined || state === undefined || receipt.source !== upload.grant || receipt.profile_id !== upload.profile_id || receipt.origin !== candidate.origin || canonicalProviderJson(snapshotMediaProxy(candidate.proxy)) !== canonicalProviderJson(receipt.proxy) || candidate.path !== "/api/v3/media/uploads" || candidate.method !== "POST" || candidate.operation !== "idempotent-submit" || candidate.credential !== undefined || candidate.json !== undefined || Object.keys(snapshotStringRecord(candidate.headers)).length !== 0 || receipt.ticket.expires_at_ms <= this.#clock.now()) throw configInvalid();
+    // Consumed even when storage fails. A fresh authenticated ticket is required.
+    reflectApply(weakMapDelete, this.#waveSpeedTickets, [upload.ticket]);
+    const request = snapshotMediaRequest({ deadline_at_ms: candidate.deadline_at_ms as number, headers: {}, limits: candidate.limits as ProviderHttpLimits, method: "GET", operation: "read", origin: receipt.origin, path: "/", proxy: candidate.proxy as SafeProviderProxy | null, redirectPolicy: "reject" }, this.#clock, this.#limits, this.#grants, undefined).request;
+    const target = new URL(receipt.ticket.url);
+    const delegated: ProviderHttpRequest = Object.freeze({ ...request, headers: receipt.ticket.headers, method: "PUT", operation: "idempotent-submit", origin: target.origin, path: target.pathname + target.search, redirectPolicy: "reject" });
+    return await this.#runtime.request(delegated, signal, (_secret, scopeSignal) => ({ body: streamGrant(state, scopeSignal), headers: { "content-length": String(state.byteLength) } }));
   }
 }
 
 export function createProviderMediaHttpBoundary(): ProviderMediaHttpBoundary {
   const grants = new NativeWeakMap<object, DirectMediaUploadGrantState>();
+  const authorities = new NativeWeakMap<object, WaveSpeedUploadAuthorityState>();
   const grantIssuer = Object.freeze(new DirectMediaUploadGrantIssuerImpl(grants));
   reflectApply(weakSetAdd, authenticGrantIssuers, [grantIssuer]);
   return Object.freeze({
     grantIssuer,
+    issueWaveSpeedUploadAuthority(profileValue: SafeProviderProfileV4, snapshotValue: ProviderConfigSnapshot): WaveSpeedUploadAuthority {
+      const profile = safeProviderProfileV4Schema.parse(profileValue) as SafeProviderProfileV4;
+      const snapshot = verifyProviderConfigSnapshot(snapshotValue);
+      const profileJson = canonicalProviderJson(profile);
+      if (!profile.enabled || profile.provider_id !== "wavespeed" || profile.adapter.id !== "wavespeed-avatar" || profile.adapter.version !== "1.0.0" || profile.endpoint.kind !== "https" || profile.credential_kind !== "bearer" || !profile.credential_ref || snapshot.profiles.filter(entry => canonicalProviderJson(entry) === profileJson).length !== 1) throw configInvalid();
+      const authority = Object.freeze({ [waveSpeedUploadAuthorityBrand]: true as const });
+      reflectApply(weakMapSet, authorities, [authority, Object.freeze({ profile_id: profile.profile_id, credential_ref: profile.credential_ref, origin: profile.endpoint.origin, proxy: profile.endpoint.proxy, snapshot_id: snapshot.snapshot_id, profile_json: profileJson, snapshot_json: canonicalProviderJson(snapshot) })]);
+      return authority;
+    },
     createTransport(options: ProviderMediaHttpTransportOptions): ProviderMediaHttpTransport {
-      return new ProviderMediaHttpTransportImpl(options, grants);
+      return new ProviderMediaHttpTransportImpl(options, grants, authorities);
     },
   });
 }
@@ -318,7 +397,7 @@ function snapshotMediaRequest(
     const candidate = snapshotExactOwnDataRecord(
       input,
       ["deadline_at_ms", "headers", "limits", "method", "operation", "origin", "path", "proxy"],
-      ["credential", "json", "klingMediaSubmission", "multipart", "query", "redirectPolicy"],
+      ["credential", "json", "klingMediaSubmission", "multipart", "query", "redirectPolicy", "waveSpeedUploadSource", "waveSpeedUploadAuthority"],
     );
     if (
       (candidate.method !== "DELETE" && candidate.method !== "GET" && candidate.method !== "POST") ||

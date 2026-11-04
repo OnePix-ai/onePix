@@ -11,7 +11,7 @@ export const agentPlanningGuardSchema = z.enum([
   "required_continuity_pipeline_mismatch", "native_continuity_shot_identity_mismatch",
   "native_work_output_mismatch", "native_work_identity_mismatch",
   "native_continuity_recipe_invalid", "native_continuity_subject_missing", "native_continuity_invariants_missing",
-  "native_continuity_subject_scope_mismatch", "native_continuity_reference_missing", "native_continuity_reference_role_unsupported", "native_continuity_voice_mismatch",
+  "native_continuity_subject_scope_mismatch", "native_continuity_reference_missing", "native_continuity_reference_role_unsupported", "native_continuity_voice_mismatch", "native_continuity_voice_pin_ambiguous",
   "locked_continuity_shot_identity_mismatch", "continuity_generation_required",
   "tool_not_registered", "tool_not_allowed_by_skill", "tool_not_allowed_in_stage",
   "tool_approval_missing", "execution_model_unavailable", "model_output_schema_mismatch",

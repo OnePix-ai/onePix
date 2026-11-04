@@ -289,6 +289,7 @@ export class DashScopeImageAdapter implements ImageGenerationPort {
     const materialized = await executeAsyncDirectMedia<DashScopeImageProviderResult>({
       execution: recovery === undefined ? {
         bind_input: (accepted) => ({
+          request_digest: createHash("sha256").update(canonicalProviderJson(request)).digest("hex"),
           credential_ref: this.#profile.credential_ref!,
           external_task_ref: accepted.external_task_ref,
           model: this.#model,
@@ -297,6 +298,15 @@ export class DashScopeImageAdapter implements ImageGenerationPort {
           snapshot: this.#snapshot,
           task_id: request.task_id,
         }),
+        reservation_input: {
+          request_digest: createHash("sha256").update(canonicalProviderJson(request)).digest("hex"),
+          credential_ref: this.#profile.credential_ref!,
+          model: this.#model,
+          profile: this.#profile,
+          protocol: this.#binding.protocol,
+          snapshot: this.#snapshot,
+          task_id: request.task_id,
+        },
         kind: "new",
       } : {
         kind: "recovery",
@@ -810,7 +820,7 @@ export class DashScopeImageAdapter implements ImageGenerationPort {
   }
 
   #recoveryMatches(recovery: DirectMediaTaskRecovery, request: ImageGenerationRequest): boolean {
-    return recovery.identity.task_id === request.task_id &&
+    return recovery.request_digest === createHash("sha256").update(canonicalProviderJson(request)).digest("hex") && recovery.identity.task_id === request.task_id &&
       recovery.identity.model_id === this.#model.model_id &&
       recovery.identity.model_version === this.#model.version &&
       recovery.identity.profile_id === this.#profile.profile_id &&

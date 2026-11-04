@@ -280,6 +280,7 @@ describe("OpenAiAgentsPlanningAdapter", () => {
     expect(instructions).toContain("never derive workflow_id from model_id");
     expect(instructions).toContain("capability_catalog.production_capabilities");
     expect(instructions).toContain("video.dialogue_route=voiceover");
+    expect(instructions).toContain("dialogue_cues");expect(instructions).toContain("speaker_targets");expect(instructions).toContain("driving_audio_left");expect(instructions).toContain("UNKNOWN");expect(instructions).not.toContain("one utterance per shot");expect(instructions).not.toContain("Split alternating dialogue");
     expect(instructions).toContain("never silently downgrade");
     expect(instructions).toContain("input.shots[i].views");
     expect(instructions).toContain("copy the exact object");
@@ -563,6 +564,24 @@ describe("OpenAiAgentsPlanningAdapter", () => {
     })).resolves.toMatchObject({ status: "candidate" });
     expect(validate).toHaveBeenCalledTimes(1);
     expect(sdk.runCalls[1]?.input).toContain('"code":"invalid_value","path":["execution_request","kind"]');
+  });
+
+  test("keeps ambiguous shot voice-pin correction within original role intent and recovery authority", async () => {
+    const { adapter, reviewed } = await fixture();
+    sdk.finalOutput = reviewed.candidate;
+    await expect(adapter.plan(reviewed.request, reviewed.context, {
+      signal: new AbortController().signal,
+      validation_retry: "model_output_schema_mismatch",
+      planning_feedback: { schema_version: 1, boundary: "validation", kind: "guard", guard: "native_continuity_voice_pin_ambiguous" },
+    })).resolves.toMatchObject({ status: "candidate" });
+    const input = sdk.runCalls[0]?.input;
+    expect(input).toContain('"guard":"native_continuity_voice_pin_ambiguous"');
+    expect(input).toContain("matching voice settings across roles do not resolve the ambiguity");
+    expect(input).toContain("Preserve the original continuous shot, voice pin, canonical cues, each role's voice and budget");
+    expect(input).toContain("Do not choose the first speaker, share the pinned voice across roles, drop the pin or split an explicitly continuous shot");
+    expect(input).toContain("existing creator recovery to ask for clarification");
+    expect(input).toContain("no additional tools, spending or planning attempts");
+    expect(sdk.runCalls).toHaveLength(1);
   });
 
   test("gives a deterministic-validation retry explicit corrective guidance", async () => {

@@ -1,4 +1,6 @@
 import { describe, expect, it } from "vitest";
+import {createHash} from "node:crypto";
+import {canonicalProviderJson} from "@onepix/provider-adapters";
 
 import type {
   ModelDescriptor,
@@ -13,6 +15,8 @@ import {
   createDirectMediaProtocolBinding,
   createDirectMediaTaskRecovery,
   createProviderConfigSnapshot,
+  DefaultDirectMediaTaskBindingStore,
+  FairProviderSemaphore,
   directMediaMaterializedResultSchema,
   directMediaTaskIdentityKey,
   executeAsyncDirectMedia,
@@ -122,6 +126,7 @@ function bindInput(
     protocol: asyncProtocolBinding(selectedModel),
     snapshot: snapshot(selectedProfile),
     task_id: TASK_ID,
+    request_digest: "c".repeat(64),
     ...overrides,
   };
 }
@@ -179,6 +184,16 @@ function materialized(): DirectMediaMaterializedResult {
     task_id: TASK_ID,
     width: 3,
   });
+}
+
+function ownedStore(...args:ConstructorParameters<typeof DefaultDirectMediaTaskBindingStore>) {
+  const store=new DefaultDirectMediaTaskBindingStore(...args);
+  const withOwner=<T>(input:Omit<DirectMediaTaskBindInput,"external_task_ref">,run:()=>Promise<T>)=>store.withOutputHandoff({task_id:input.task_id,call_id:`provider_${"a".repeat(48)}`,request_digest:input.request_digest!,provider_snapshot_digest:createHash("sha256").update(canonicalProviderJson(input.snapshot)).digest("hex")},run);
+  const bind=store.bind.bind(store),reserve=store.reserveSubmission.bind(store),accept=store.acceptSubmission.bind(store);
+  store.bind=input=>withOwner(input,()=>bind(input));
+  store.reserveSubmission=input=>withOwner(input,()=>reserve(input));
+  store.acceptSubmission=(reservation,input)=>withOwner(input,()=>accept(reservation,input));
+  return store;
 }
 
 class MemoryStore implements DirectMediaTaskBindingStore {
@@ -249,8 +264,10 @@ function retry() {
 }
 
 function newExecution(store: DirectMediaTaskBindingStore) {
+  const {external_task_ref:_external,...reservation_input}=bindInput();
   return {
     execution: {
+      reservation_input,
       bind_input: (accepted: { readonly external_task_ref: string }) => bindInput({
         external_task_ref: accepted.external_task_ref,
       }),
@@ -299,6 +316,180 @@ function protocol(
 }
 
 describe("async direct media runtime", () => {
+  it("preserves a newly accepted job under explicit local-only cancellation when no remote cancellation exists", async () => {
+    const store = new MemoryStore(), controller = new AbortController();
+    const binding = bindInput({ protocol: asyncProtocolBinding(model(), false) });
+    const { external_task_ref: _external, ...reservation_input } = binding;
+    let submits = 0;
+    await expect(executeAsyncDirectMedia({
+      ...newExecution(store), local_cancel_only: true,
+      execution: {
+        kind: "new", reservation_input,
+        bind_input: accepted => ({ ...binding, external_task_ref: accepted.external_task_ref }),
+      },
+      protocol: protocol({
+        submit: async () => { submits++; return { external_task_ref: binding.external_task_ref }; },
+        poll: async () => { controller.abort(); return { kind: "pending", status: "running" }; },
+      }),
+    }, controller.signal)).rejects.toMatchObject({ failure: { code: "CANCELLED" } });
+    expect(submits).toBe(1);
+    expect(store.current?.state).toBe("polling");
+    expect(store.events).not.toContain("state:detached");
+    const retained = store.current!;
+    const result = await executeAsyncDirectMedia({
+      ...recoveryExecution(store, retained), local_cancel_only: true,
+      protocol: protocol({ submit: async () => { throw Error("must_not_resubmit"); } }),
+    }, new AbortController().signal);
+    expect(result).toEqual(materialized());
+  });
+
+  it("rejects a contradictory new local-only cancellation policy before submitting", async () => {
+    for (const explicitCancel of [false, true]) {
+      let submits = 0;
+      const store = new MemoryStore();
+      const binding = bindInput({ protocol: asyncProtocolBinding(model(), !explicitCancel) });
+      const { external_task_ref: _external, ...reservation_input } = binding;
+      await expect(executeAsyncDirectMedia({
+        ...newExecution(store), local_cancel_only: true,
+        execution: {
+          kind: "new", reservation_input,
+          bind_input: accepted => ({ ...binding, external_task_ref: accepted.external_task_ref }),
+        },
+        protocol: protocol({
+          submit: async () => { submits++; return { external_task_ref: "dashscope/task-0001" }; },
+          ...(explicitCancel ? { cancel: async () => "cancelled" as const } : {}),
+        }),
+      }, new AbortController().signal)).rejects.toMatchObject({ failure: { code: "CONFIG_INVALID" } });
+      expect(submits).toBe(0);
+      expect(store.current).toBeUndefined();
+    }
+  });
+
+  it.each(["cancel","deadline"]as const)("persists an actually observed accepted job when %s arrives as submit returns",async stop=>{
+    let document:unknown,now=0,submits=0,reconciles=0;
+    const controller=new AbortController();
+    const store=ownedStore({load:async()=>document,update:async transform=>{document=structuredClone(transform(document));}},{isDurable:async()=>true});
+    await expect(executeAsyncDirectMedia({...newExecution(store),retry:{...retry(),clock:{now:()=>now}},protocol:protocol({submit:async()=>{submits++;if(stop==="cancel")controller.abort();else now=10000;return {external_task_ref:"observed-real-job"};},reconcile:async()=>{reconciles++;return "unknown";}})},controller.signal)).rejects.toMatchObject({failure:{code:stop==="cancel"?"CANCELLED":"TIMEOUT"}});
+    expect(submits).toBe(1);expect(reconciles).toBe(0);expect(document).toMatchObject({bindings:[{identity:{external_task_ref:"observed-real-job"},state:stop==="cancel"?"detached":"polling"}]});
+  });
+
+  it.each([[false,true],[true,false],[true,true]])("keeps enqueue-time original owners through a real semaphore queue (A=%s B=%s)",async(aOwned,bOwned)=>{
+    let document:unknown;const store=new DefaultDirectMediaTaskBindingStore({load:async()=>document,update:async transform=>{document=structuredClone(transform(document));}},{isDurable:async()=>true});
+    const semaphore=new FairProviderSemaphore(1,{now:()=>0,setTimeout:()=>1,clearTimeout(){}});
+    let release!:()=>void;const gate=new Promise<void>(resolve=>{release=resolve;});
+    const run=(suffix:"a"|"b",owned:boolean)=>{
+      const input=bindInput({task_id:`task_queue_${suffix}`,request_digest:suffix.repeat(64)}),{external_task_ref:_ref,...reservation_input}=input;
+      const invoke=()=>semaphore.run({deadline_at_ms:10000,signal:new AbortController().signal},async()=>{
+        if(suffix==="a")await gate;
+        return executeAsyncDirectMedia({...newExecution(store),execution:{kind:"new",reservation_input,bind_input:accepted=>({...input,external_task_ref:accepted.external_task_ref})},materialize:async()=>({...materialized(),task_id:input.task_id,artifact:{...materialized().artifact,task_id:input.task_id}}),protocol:protocol({submit:async()=>({external_task_ref:`job-${suffix}`})})},new AbortController().signal);
+      });
+      return owned?store.withOutputHandoff({task_id:input.task_id,call_id:`provider_${suffix.repeat(48)}`,request_digest:input.request_digest!,provider_snapshot_digest:createHash("sha256").update(canonicalProviderJson(input.snapshot)).digest("hex")},invoke):invoke();
+    };
+    const a=run("a",aOwned),b=run("b",bOwned);expect(semaphore.queued).toBe(1);release();await Promise.all([a,b]);
+    for(const [suffix,owned]of [["a",aOwned],["b",bOwned]]as const){const records=await store.findRecoverableByTaskSnapshot({snapshot:snapshot(),task_id:`task_queue_${suffix}`});expect(records).toHaveLength(owned?1:0);if(owned){expect(records[0]!.output_owner?.call_id).toBe(`provider_${suffix.repeat(48)}`);await store.acknowledge({identity:records[0]!.identity,request_digest:suffix.repeat(64),output:records[0]!.output!});}}
+  });
+
+  it.each(["cancel","deadline"] as const)("releases a provably unsent reservation when %s arrives during persistence",async stop=>{
+    let document:unknown,now=0,submits=0,reconciles=0;
+    const controller=new AbortController();
+    const store=new DefaultDirectMediaTaskBindingStore({load:async()=>document,update:async transform=>{document=structuredClone(transform(document));if((document as {reservations?:unknown[]}).reservations?.length){if(stop==="cancel")controller.abort();else now=10000;}}},{isDurable:async()=>true});
+    await expect(executeAsyncDirectMedia({...newExecution(store),retry:{...retry(),clock:{now:()=>now}},protocol:protocol({submit:async()=>{submits++;return {external_task_ref:"no-job"};},reconcile:async()=>{reconciles++;return "unknown";}})},controller.signal)).rejects.toMatchObject({failure:{code:stop==="cancel"?"CANCELLED":"TIMEOUT"}});
+    expect(submits).toBe(0);expect(reconciles).toBe(0);expect(document).toEqual({schema_version:2,bindings:[]});
+  });
+
+  it("retains a local reservation after an ambiguous submit and never resubmits the original request",async()=>{
+    let document:unknown,submits=0;
+    const persistence={load:async()=>document,update:async(transform:(current:unknown)=>unknown)=>{document=structuredClone(transform(document));}};
+    const invoke=()=>executeAsyncDirectMedia({...newExecution(ownedStore(persistence,{isDurable:async()=>true})),protocol:protocol({submit:async()=>{submits++;throw Error("Transmitted response lost");}})},new AbortController().signal);
+    await expect(invoke()).rejects.toMatchObject({failure:{code:"SUBMISSION_UNKNOWN"}});
+    expect(document).toMatchObject({bindings:[],reservations:[{task_id:TASK_ID,request_digest:"c".repeat(64)}]});
+    expect(JSON.stringify(document)).not.toContain("external_task_ref");
+    await expect(invoke()).rejects.toMatchObject({failure:{code:"CONFIG_INVALID"}});expect(submits).toBe(1);
+  });
+
+  it("releases only a definite pre-acceptance refusal reservation",async()=>{
+    let document:unknown;
+    const store=ownedStore({load:async()=>document,update:async transform=>{document=structuredClone(transform(document));}},{isDurable:async()=>true});
+    await expect(executeAsyncDirectMedia({...newExecution(store),protocol:protocol({submit:async()=>{throw providerError("PERMISSION_DENIED",false,"submit");}})},new AbortController().signal)).rejects.toMatchObject({failure:{code:"PERMISSION_DENIED"}});
+    expect(document).toEqual({schema_version:2,bindings:[]});
+  });
+
+  it("does not retain a creation handoff for an unowned standalone operation",async()=>{
+    let document:unknown;
+    const store=new DefaultDirectMediaTaskBindingStore({load:async()=>document,update:async transform=>{document=structuredClone(transform(document));}},{isDurable:async()=>true});
+    await executeAsyncDirectMedia({...newExecution(store),protocol:protocol()},new AbortController().signal);
+    expect(await store.findRecoverableByTaskSnapshot({snapshot:snapshot(),task_id:TASK_ID})).toEqual([]);
+  });
+  it("rejects a newly bound result substituted from a different original request", async () => {
+    const store = new SubstitutingBindStore(recovery({request_digest:"d".repeat(64)}));
+    let polls = 0;
+    await expect(executeAsyncDirectMedia({...newExecution(store),protocol:protocol({poll:async()=>{polls++;return {kind:"succeeded",result:"result"};}})},new AbortController().signal)).rejects.toMatchObject({failure:{code:"SUBMISSION_UNKNOWN"}});
+    expect(polls).toBe(0);
+  });
+
+  it("retains the last accepted identity if the completed handoff cannot be written", async () => {
+    let document: unknown;
+    const store = ownedStore({
+      load: async () => document,
+      update: async transform => {
+        const next = transform(document);
+        if (JSON.stringify(next).includes('"completed"')) throw Error("Disk write failed");
+        document = structuredClone(next);
+      },
+    }, { isDurable: async () => true });
+    await expect(executeAsyncDirectMedia({ ...newExecution(store), protocol: protocol() }, new AbortController().signal)).rejects.toBeDefined();
+    expect(await store.findRecoverableByTaskSnapshot({snapshot:snapshot(),task_id:TASK_ID})).toMatchObject([{state:"polling",identity:{external_task_ref:"dashscope/task-0001"}}]);
+  });
+
+  it("refuses completed output with missing media without polling or resubmitting", async () => {
+    let document: unknown, durable = true;
+    const store = ownedStore({load:async()=>document,update:async transform=>{document=structuredClone(transform(document));}}, {isDurable:async()=>durable});
+    await executeAsyncDirectMedia({...newExecution(store),protocol:protocol()},new AbortController().signal);
+    const original=(await store.findRecoverableByTaskSnapshot({snapshot:snapshot(),task_id:TASK_ID}))[0]!;
+    durable=false;
+    await expect(executeAsyncDirectMedia({...recoveryExecution(store,original),protocol:protocol({submit:async()=>{throw Error("No submit");},poll:async()=>{throw Error("No poll");}})},new AbortController().signal)).rejects.toBeDefined();
+    expect(await store.findRecoverableByTaskSnapshot({snapshot:snapshot(),task_id:TASK_ID})).toMatchObject([{state:"completed"}]);
+  });
+
+  it("persists materialized output when cancellation arrives after durable materialization", async () => {
+    let document: unknown;
+    const controller=new AbortController();
+    const store=ownedStore({load:async()=>document,update:async transform=>{document=structuredClone(transform(document));}},{isDurable:async()=>true});
+    await expect(executeAsyncDirectMedia({...newExecution(store),materialize:async()=>{controller.abort();return materialized();},protocol:protocol()},controller.signal)).resolves.toEqual(materialized());
+    expect(await store.findRecoverableByTaskSnapshot({snapshot:snapshot(),task_id:TASK_ID})).toMatchObject([{state:"completed"}]);
+  });
+
+  it("does not submit when the binding store refuses admission", async () => {
+    const store=new MemoryStore();let submissions=0;
+    const guarded={...store,bind:store.bind.bind(store),require:store.require.bind(store),transition:store.transition.bind(store),complete:store.complete.bind(store),assertCanBind:async()=>{throw providerError("CONFIG_INVALID",false);}};
+    await expect(executeAsyncDirectMedia({...newExecution(guarded),protocol:protocol({submit:async()=>{submissions++;return {external_task_ref:"paid"};}})},new AbortController().signal)).rejects.toBeDefined();
+    expect(submissions).toBe(0);
+  });
+
+  it("recovers durable completed output after the original caller crashes before accounting", async () => {
+    let document: unknown;
+    const persistence = {
+      load: async () => structuredClone(document),
+      update: async (transform: (current: unknown) => unknown) => {
+        document = structuredClone(transform(document));
+      },
+    };
+    const store = ownedStore(persistence, { isDurable: async () => true });
+    await executeAsyncDirectMedia({ ...newExecution(store), protocol: protocol() }, new AbortController().signal);
+    // A fresh process has no in-memory return value and only the original task JSON.
+    const restarted = ownedStore(persistence, { isDurable: async () => true });
+    const candidates = await restarted.findRecoverableByTaskSnapshot({ snapshot: snapshot(), task_id: TASK_ID });
+    expect(candidates).toHaveLength(1);
+    expect(candidates[0]).toMatchObject({ state: "completed", output: materialized() });
+    await expect(executeAsyncDirectMedia({
+      ...recoveryExecution(restarted, candidates[0]!),
+      materialize: async () => { throw Error("Completed output cannot be downloaded again"); },
+      protocol: protocol({
+        submit: async () => { throw Error("No second paid request"); },
+        poll: async () => { throw Error("Completed output cannot poll again"); },
+      }),
+    }, new AbortController().signal)).resolves.toEqual(materialized());
+  });
   it("submits once, persists the accepted task, then materializes a terminal result", async () => {
     const store = new MemoryStore();
     let submissions = 0;
@@ -913,4 +1104,20 @@ describe("async direct media runtime", () => {
       expect(store.events).toEqual([]);
     },
   );
+  it("retains accepted polling identity on opted-in actionable observation failure", async () => {
+    const persisted = recovery(), store = new MemoryStore(persisted);
+    await expect(executeAsyncDirectMedia({ ...recoveryExecution(store, persisted), preserve_accepted_observation_failures: true, protocol: protocol({ poll: async () => { throw providerError("AUTHENTICATION_FAILED", false); } }) }, new AbortController().signal)).rejects.toMatchObject({ failure: { code: "AUTHENTICATION_FAILED", retryable: false } });
+    expect(store.current?.state).toBe("polling");expect(store.completions).toHaveLength(0);
+  });
+  it("retains accepted identity on opted-in local download cancellation", async () => {
+    const persisted = recovery(), store = new MemoryStore(persisted), controller = new AbortController();
+    await expect(executeAsyncDirectMedia({ ...recoveryExecution(store, persisted), local_cancel_only: true, preserve_accepted_observation_failures: true, materialize: async () => { controller.abort();throw providerError("CANCELLED", false, "download"); }, protocol: protocol({ poll: async () => ({ kind: "succeeded", result: "result" }) }) }, controller.signal)).rejects.toMatchObject({ failure: { code: "CANCELLED", retryable: false } });
+    expect(store.current?.state).toBe("polling");expect(store.completions).toHaveLength(0);
+  });
+  it("still terminalizes matching remote failure with observation retention enabled", async () => {
+    const persisted = recovery(), store = new MemoryStore(persisted);
+    await expect(executeAsyncDirectMedia({ ...recoveryExecution(store, persisted), preserve_accepted_observation_failures: true, protocol: protocol({ poll: async () => ({ kind: "failed", failure: providerError("UPSTREAM_REJECTED", false).failure }) }) }, new AbortController().signal)).rejects.toMatchObject({ failure: { code: "UPSTREAM_REJECTED" } });
+    expect(store.completions).toHaveLength(1);expect(store.current).toBeUndefined();
+  });
+
 });

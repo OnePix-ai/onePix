@@ -1,4 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
+import { createHash } from "node:crypto";
+import { canonicalProviderJson } from "@onepix/provider-adapters";
 
 import {
   ProviderOperationError,
@@ -1388,6 +1390,7 @@ describe("DashScope Video adapter", () => {
     const selectedProfile = profile(selectedModel);
     const selectedBinding = binding(selectedModel);
     const persisted = createDirectMediaTaskRecovery({
+      request_digest: createHash("sha256").update(canonicalProviderJson(request(selectedModel, {inputs:[input("first_frame", "i")]}))).digest("hex"),
       credential_ref: CREDENTIAL_REF,
       external_task_ref: "task-video-1",
       model: selectedModel,

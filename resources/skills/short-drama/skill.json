@@ -23,7 +23,7 @@
     ],
     "skills": []
   },
-  "description": "Produce one bounded short-drama episode through original assets, measured dialogue, storyboards and verified composition.",
+  "description": "Use when creating or revising a bounded short-drama episode with shared assets, role-bound dialogue and native video composition.",
   "execution": {
     "completion_artifact_kinds": [
       "pipeline-task"
@@ -55,7 +55,7 @@
       ],
       "type": "object"
     },
-    "input_schema_id": "onepix.execution.short-drama.v1",
+    "input_schema_id": "onepix.execution.short-drama.v2",
     "output_schema": {
       "additionalProperties": false,
       "properties": {
@@ -83,5 +83,5 @@
     ]
   },
   "schema_version": 2,
-  "version": "1.0.0"
+  "version": "2.0.0"
 }

@@ -9,10 +9,12 @@ import {
   assertProfileMatchesTemplate,
   createProfileFromTemplate,
   createProviderConfigSnapshot,
+  listProviderTemplates,
   providerTemplateById,
 } from "@onepix/provider-adapters";
 
 import { createAtomicFileAdapter } from "../src/main/atomic-file-adapter.js";
+import { projectRendererCapabilityCatalog } from "../src/main/provider-capability-catalog.js";
 import {
   PersistentProviderSettingsService,
   reconstructEditableProfile,
@@ -41,6 +43,54 @@ describe("saved built-in provider editability", () => {
       nextProfileId: () => PROFILE_ID,
       templateById: providerTemplateById,
     });
+
+  it("saves WaveSpeed without a Key and preserves both fixed models through settings edits", async () => {
+    const template = listProviderTemplates().find(row => row.provider_id === "wavespeed");
+    expect(template).toBeDefined();
+    const service = await open();
+    const created = await service.prepareCreate({ template_id: template!.template_id });
+    await service.commitPrepared(created.prepared_settings_id);
+    const retained = service.current();
+    expect(retained.profiles[0]).toMatchObject({
+      enabled: false,
+      credential_kind: "bearer",
+      endpoint: { kind: "https", origin: "https://api.wavespeed.ai", proxy: null },
+    });
+    expect(retained.profiles[0]).not.toHaveProperty("credential_ref");
+    expect(retained.profiles[0]?.models.map(row => row.model_id)).toEqual([
+      "wavespeed-ai/longcat-avatar-1.5/multi",
+      "wavespeed-ai/infinitetalk/multi",
+    ]);
+    const update = await service.prepareUpdate({
+      alias: "WaveSpeed pending",
+      endpoint: { origin: "https://configured-api.example.test" },
+      limits: { concurrency: 4, total_timeout_ms: 300_000 },
+      profile_id: PROFILE_ID,
+    });
+    await service.commitPrepared(update.prepared_settings_id);
+    const reopened = (await open()).current();
+    expect(reopened.profiles[0]).toMatchObject({
+      alias: "WaveSpeed pending",
+      enabled: false,
+      endpoint: { origin: "https://configured-api.example.test" },
+      limits: { concurrency: 4, total_timeout_ms: 300_000 },
+    });
+    expect(reopened.profiles[0]?.models).toEqual(retained.profiles[0]?.models);
+    expect(reopened.profiles[0]?.result_origins).toEqual(["https://static.wavespeed.ai"]);
+    const catalog = projectRendererCapabilityCatalog(reopened, []);
+    expect(catalog.entries.map(row => row.model_id).sort()).toEqual([
+      "wavespeed-ai/infinitetalk/multi",
+      "wavespeed-ai/longcat-avatar-1.5/multi",
+    ]);
+    expect(catalog.entries.every(row => row.capability === "video" && !row.enabled)).toBe(true);
+    await expect(service.prepareUpdate({
+      profile_id: PROFILE_ID,
+      model_ids: ["wavespeed-ai/infinitetalk/multi", "wavespeed-ai/longcat-avatar-1.5/multi"],
+    })).rejects.toMatchObject({ code: "PROVIDER_PROFILE_UPDATE_INVALID" });
+    await expect(service.prepareModelRefresh(PROFILE_ID, retained.profiles[0]!.models))
+      .rejects.toMatchObject({ code: "PROVIDER_MODEL_REFRESH_INVALID" });
+    expect(retained.profiles[0]?.endpoint.origin).toBe("https://api.wavespeed.ai");
+  });
 
   it.each(["openai", "openai-compatible", "comfyui-local", "edge-speech"])(
     "roundtrips saved %s limits without changing a retained snapshot",

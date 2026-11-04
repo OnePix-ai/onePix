@@ -38,6 +38,7 @@ function reviewedExecution(allowedCommands, completionArtifactKinds, workerRole)
 
 const reviewedSkills = Object.freeze({
   ...Object.fromEntries(["asset-preparation", "short-drama", "series-production"].map(id=>[id,Object.freeze({execution:reviewedExecution(mediaExecutionCommands,["pipeline-task"],`${id}-worker`),executionKind:id,file:`${id}/skill.json`,pipeline:id,tools:Object.freeze([]),policyAware:true})])),
+  "short-drama":Object.freeze({execution:reviewedExecution(mediaExecutionCommands,["pipeline-task"],"short-drama-worker"),executionKind:"short-drama",file:"short-drama/skill.json",pipeline:"short-drama",tools:Object.freeze([]),policyAware:true,version:"2.0.0",inputSchemaId:"onepix.execution.short-drama.v2"}),
   "action-transfer": Object.freeze({
     execution: reviewedExecution(mediaExecutionCommands, ["pipeline-task"], "action-transfer-worker"),
     executionKind: "action-transfer",
@@ -363,7 +364,7 @@ function validateReviewedManifest(fileName, manifest) {
     reviewed === undefined ||
     reviewed.file !== fileName ||
     manifest.schema_version !== 1 ||
-    manifest.version !== "1.0.0" ||
+    manifest.version !== (reviewed.version ?? "1.0.0") ||
     manifest.approval_policy !== (reviewed.policyAware ? undefined : "explicit-before-start") ||
     !pipelineMatches ||
     !executionMatches ||

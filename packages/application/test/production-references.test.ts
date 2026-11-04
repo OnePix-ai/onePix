@@ -44,3 +44,12 @@ it("references identical layout/start/end states once while preserving every ori
  expect(projection.prompt.split("\n").filter(line=>line===`Preserve locked other: ${value}`)).toHaveLength(1);expect(projection.style_consumed.locks).toEqual(style.locked_invariants.concat(input.packages.flatMap(row=>row.definition.invariants)));
  expect(projection.prompt).toContain(input.performance!.action);expect(projection.bindings).toHaveLength(3);
 });
+
+it("binds composition intent to exact visible instance slots without certifying visual evidence",async()=>{
+ const f=productionFixture(),input=f.referenceInput();input.performance!.speaker_targets=[{slot:"left",instance_id:"person_B"},{slot:"right",instance_id:"person_A"}];const projection=await compileProductionReferences(input);
+ expect(projection.prompt).toContain('Speaker composition intent: [{"instance_id":"person_B","slot":"left"},{"instance_id":"person_A","slot":"right"}]');expect(projection.prompt).toContain("not verified visual localization");expect(projection.visual_assessment).toBe("not-assessed");expect(projection.compiler_version).toBe("production-references-4");
+});
+
+it("keeps original compiler-3 projections readable only through the explicit archive decoder",async()=>{
+ const {productionReferenceProjectionSchema,productionReferenceProjectionV3ArchiveSchema}=await import("../../domain/src/production-references.js"),f=productionFixture(),current=await compileProductionReferences(f.referenceInput()),archive={...current,compiler_version:"production-references-3"};expect(productionReferenceProjectionV3ArchiveSchema.parse(archive)).toEqual(archive);expect(()=>productionReferenceProjectionSchema.parse(archive)).toThrow();expect(()=>productionReferenceProjectionV3ArchiveSchema.parse(current)).toThrow();
+});

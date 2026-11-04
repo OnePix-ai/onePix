@@ -1,3 +1,4 @@
+import type { WaveSpeedUploadAuthority } from "@onepix/provider-adapters/node/utility-media-http-boundary";
 import type {
   ProviderConfigSnapshot,
   SafeProviderProfileV4,
@@ -18,6 +19,8 @@ import {
   createTokenPlanVisionBindings,
   createVolcengineArkBindings,
   createVolcengineArkRegistration,
+  createWaveSpeedBindings,
+  createWaveSpeedRegistration,
   verifyDirectMediaTaskRecovery,
   verifyProviderConfigSnapshot,
   type AsyncDirectMediaFailureObservation,
@@ -57,6 +60,7 @@ export interface UtilityDirectMediaCompositionDependencies {
     policyId: DirectMediaOutputPolicyId,
   ) => DirectMediaResultMaterializer;
   readonly media: ProviderMediaHttpTransport;
+  readonly issueWaveSpeedUploadAuthority?: (profile: SafeProviderProfileV4, snapshot: ProviderConfigSnapshot) => WaveSpeedUploadAuthority;
   readonly observations: {
     observeFailure(
       input: AsyncDirectMediaFailureObservationInput,
@@ -80,10 +84,25 @@ export function createUtilityDirectMediaComposition(
     createRegistration(input: UtilityDirectMediaRegistrationInput) {
       return createRegistration(input, dependencies);
     },
-    recover(taskId: string, snapshot: ProviderConfigSnapshot) {
+    recover(taskId: string, snapshot: ProviderConfigSnapshot, requestDigest?:string) {
       return dependencies.recovery.discoverForTaskSnapshot({
         snapshot,
         task_id: taskId,
+        ...(requestDigest===undefined?{}:{request_digest:requestDigest}),
+      });
+    },
+    async acknowledge(input: Parameters<NonNullable<UtilityDirectMediaHostDependencies["acknowledge"]>>[0]) {
+      const { bindings } = dependencies;
+      if (!bindings.acknowledge || !bindings.findRecoverableByTaskSnapshot) throw invalidComposition();
+      const matches = (await bindings.findRecoverableByTaskSnapshot({
+        snapshot: input.snapshot, task_id: input.output.task_id,
+      })).map(verifyDirectMediaTaskRecovery).filter(
+        (candidate) => candidate.request_digest === input.request_digest,
+      );
+      if (matches.length === 0) return;
+      if (matches.length !== 1) throw invalidComposition();
+      await bindings.acknowledge({
+        identity: matches[0]!.identity, request_digest: input.request_digest, output: input.output,
       });
     },
     validate(profile: SafeProviderProfileV4, snapshot: ProviderConfigSnapshot) {
@@ -299,6 +318,17 @@ function createRegistration(
         media: dependencies.media,
         resources: dependencies.resources,
       });
+    case "wavespeed@1.0.0":
+      if (materializer === undefined || recovery === undefined && dependencies.issueWaveSpeedUploadAuthority === undefined) throw invalidComposition();
+      return createWaveSpeedRegistration(profile, bindings, {
+        ...asyncDependencies,
+        clock: dependencies.clock,
+        materializer,
+        media: waveSpeedRecoveryMedia(profile, recovery, dependencies.media),
+        ...(recovery === undefined ? { upload_authority: dependencies.issueWaveSpeedUploadAuthority!(profile, snapshot) } : {}),
+        poll_interval_ms: Math.max(2_000, dependencies.poll_interval_ms),
+        resources: dependencies.resources,
+      });
     default:
       throw invalidComposition();
   }
@@ -373,6 +403,8 @@ function bindingsFor(
       return createArkAgentPlanBindings(profile);
     case "kling@1.0.0":
       return createKlingBindings(profile);
+    case "wavespeed@1.0.0":
+      return createWaveSpeedBindings(profile);
     case "aliyun-token-plan@1.0.0":
       return [
         ...createTokenPlanVisionBindings(profile),
@@ -382,6 +414,25 @@ function bindingsFor(
     default:
       throw invalidComposition();
   }
+}
+
+function waveSpeedRecoveryMedia(
+  profile: SafeProviderProfileV4,
+  recovery: DirectMediaTaskRecovery | undefined,
+  media: ProviderMediaHttpTransport,
+): ProviderMediaHttpTransport {
+  if (recovery === undefined) return media;
+  const path = `/api/v3/predictions/${encodeURIComponent(recovery.identity.external_task_ref)}/result`;
+  return Object.freeze<ProviderMediaHttpTransport>({
+    request(input: Parameters<ProviderMediaHttpTransport["request"]>[0], signal: AbortSignal) {
+      if (
+        input.method !== "GET" || input.origin !== profile.endpoint.origin || input.path !== path ||
+        input.query !== undefined || input.json !== undefined || input.multipart !== undefined ||
+        input.klingMediaSubmission !== undefined || input.waveSpeedUploadSource !== undefined || input.waveSpeedUpload !== undefined || input.waveSpeedUploadAuthority !== undefined
+      ) throw invalidComposition();
+      return media.request(input, signal);
+    },
+  });
 }
 
 function providerIdentity(profile: SafeProviderProfileV4): string {

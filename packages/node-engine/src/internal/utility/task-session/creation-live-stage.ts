@@ -9,7 +9,7 @@ import {prepareCreationExecutionRequest} from "./creation-execution-policy.js";
 import {assertCreationContinuityCapabilities} from "./creation-continuity-capabilities.js";
 import { requireVideoCreationDocument } from "@onepix/domain";
 import {resolveCreationDocumentSource} from "./creation-document-source.js";
-import {assertContinuityNativeProduction,assertContinuityAuthoring,assertCreationContinuityReady,creationAssetAnalysisCommandSchema,creationAssetAnalysisInputSchema,creationAssetAnalysisOutputSchema} from "@onepix/application";
+import {assertContinuityNativeProductionForPlanning,assertContinuityAuthoring,assertCreationContinuityReady,creationAssetAnalysisCommandSchema,creationAssetAnalysisInputSchema,creationAssetAnalysisOutputSchema} from "@onepix/application";
 import {providerConfigSnapshotSchema} from "@onepix/model-ports";
 import { resolveCreationWorkspaceArtifact } from "./creation-source-adoption.js";
 import { resolveCreationResearchArtifact } from "./creation-research-artifacts.js";
@@ -238,7 +238,7 @@ export class DesktopCreationLiveStage {
   }
   if(!local&&!analysis&&state.document.work_kind==="video"){
    assertCreationContinuityReady(state.document);
-   if(typed.kind==="short-drama")assertContinuityNativeProduction(state.document,typed.input);
+   if(typed.kind==="short-drama")assertContinuityNativeProductionForPlanning(state.document,typed.input);
    if(typed.kind==="standard"||typed.kind==="asset-based")assertContinuityAuthoring(state.document,typed.input.authoring);
    if(typed.kind==="standard"&&state.document.continuity?.visual_pins.some(pin=>pin.locked&&state.document.work_kind==="video"&&state.document.shots.some(shot=>shot.continuity?.visuals.some(input=>input.pin_id===pin.id))))assertCreationContinuityCapabilities(state.document,typed,await this.requireExecutionInputs());
   }

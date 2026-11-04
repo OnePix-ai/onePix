@@ -24,6 +24,17 @@ export interface UtilityDirectMediaRecoveryDependencies {
 export interface UtilityDirectMediaRecoveryDiscovery {
   readonly snapshot: ProviderConfigSnapshot;
   readonly task_id: GenerationTaskId;
+  readonly request_digest?: string;
+}
+
+/** The snapshot cleanup predicate wired by native assembly. Existence grants no lease. */
+export function createUtilityDirectMediaSnapshotRetention(bindings:UtilityDirectMediaRecoveryDependencies["bindings"]){
+  return async(taskId:GenerationTaskId,snapshot:ProviderConfigSnapshot):Promise<boolean>=>{
+    if(!bindings.findRecoverableByTaskSnapshot)throw new UtilityDirectMediaRecoveryError();
+    // Retention asks whether evidence exists, including accounting-owned or
+    // ambiguous jobs. It cannot elect a lease or grant an execution authority.
+    return (await bindings.findRecoverableByTaskSnapshot({task_id:taskId,snapshot})).length>0;
+  };
 }
 
 export class UtilityDirectMediaRecoveryError extends Error {
@@ -58,7 +69,8 @@ export class UtilityDirectMediaRecoveryService {
       const candidates = ownRecoveryValues(await discover.call(this.#bindings, {
         snapshot,
         task_id: taskId,
-      }));
+        ...(input.request_digest===undefined?{}:{request_digest:input.request_digest}),
+      })).map(verifyDirectMediaTaskRecovery).filter(candidate=>input.request_digest===undefined?candidate.output_owner===undefined&&candidate.state!=="completed":candidate.request_digest===input.request_digest);
       if (candidates.length === 0) return undefined;
       if (candidates.length !== 1) {
         throw new TypeError("Direct media recovery is ambiguous");

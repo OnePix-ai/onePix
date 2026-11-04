@@ -61,3 +61,25 @@ it("binds every performance cue to the same authenticated character and task",as
  const result=await processor.preparePerformance(request,signal);expect(result.receipt).toMatchObject({role_id:"A",instance_id:"person_A",character_binding_digest:audio.character_binding_digest,task_id:taskId});
  for(const bad of [{...audio,character_binding_digest:"f".repeat(64)},{...audio,voice:{...audio.voice,voice_id:"B"}},{...audio,generation_receipt:{...audio.generation_receipt,task_id:`task_${"b".repeat(26)}`}}])await expect(processor.preparePerformance({...request,cues:[{binding:bad,bytes,offset_samples:0}]},signal)).rejects.toThrow();
 });
+
+it("creates a real bound listener's fractional-clock whole-shot silence without voice or TTS",async()=>{
+ const actor=character("B");delete actor.voice;
+ const processor=new DialogueDrivingAudioProcessor({resolveRuntime:async()=>{throw Error("silence must not acquire TTS or FFmpeg");},utilityRoot:root});
+ const result=await processor.prepareSilentPerformance({schema_version:1,task_id:taskId,character:actor,shot_id:"S2",duration_frames:10,start_frame:61,fps:{numerator:30000,denominator:1001},correlation_id},signal);
+ const decoded=inspectDialogueWav(result.bytes);expect(decoded.samples).toBe(Math.ceil(71*48000*1001/30000)-Math.ceil(61*48000*1001/30000));expect(decoded.pcm.every(sample=>sample===0)).toBe(true);
+ expect(result.receipt).toMatchObject({schema_version:1,algorithm:"dialogue-silent-performance-1",task_id:taskId,role_id:"B",instance_id:"person_B",cues:[],output_digest:sha(result.bytes),output_samples:decoded.samples});
+ await expect(processor.preparePerformance({schema_version:2,character:actor,shot_id:"S2",duration_frames:10,start_frame:61,fps,cues:[],correlation_id},signal)).rejects.toThrow();
+});
+
+it("builds equal A/B/A whole-shot tracks and a listener without mixing another role",async()=>{
+ const {productionValueDigest}=await import("@onepix/application"),processor=new DialogueDrivingAudioProcessor({resolveRuntime:async()=>{throw Error("PCM assembly needs no provider");},utilityRoot:root}),actors=[character("A"),character("B")];
+ const entries=await Promise.all([{id:"A1",role:0,offset:1601,value:800},{id:"B",role:1,offset:4805,value:1800},{id:"A2",role:0,offset:8009,value:2800}].map(async cue=>{
+  const actor=actors[cue.role]!,bytes=encodeDialogueWav(new Int16Array(1601).fill(cue.value),48000),audio=binding(cue.id,1601);audio.canonical_audio.digest=sha(bytes);audio.character_binding_digest=await productionValueDigest(actor);audio.voice=actor.voice!;
+  return{role:cue.role,binding:audio,bytes,offset_samples:cue.offset};
+ }));
+ const common={schema_version:2 as const,shot_id:"S2",start_frame:61,duration_frames:10,fps:{numerator:30000,denominator:1001},correlation_id};
+ const [left,right]=await Promise.all(actors.map((actor,index)=>processor.preparePerformance({...common,character:actor,cues:entries.filter(row=>row.role===index).map(({role:_role,...row})=>row)},signal)));
+ const a=inspectDialogueWav(left!.bytes),b=inspectDialogueWav(right!.bytes);expect(a.samples).toBe(b.samples);
+ const expectedA=new Int16Array(a.samples),expectedB=new Int16Array(b.samples);expectedA.fill(800,1601,3202);expectedB.fill(1800,4805,6406);expectedA.fill(2800,8009,9610);expect(a.pcm).toEqual(expectedA);expect(b.pcm).toEqual(expectedB);
+ const listener=await processor.prepareSilentPerformance({schema_version:1,task_id:taskId,character:actors[1]!,shot_id:"S2",start_frame:61,duration_frames:10,fps:common.fps,correlation_id},signal);expect(inspectDialogueWav(listener.bytes).samples).toBe(a.samples);expect(inspectDialogueWav(listener.bytes).pcm.every(value=>value===0)).toBe(true);
+});

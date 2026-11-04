@@ -64,14 +64,14 @@ it.each(["authority-refused", "owner-refused", "workspace-refused", "cancelled"]
   }
 });
 
-it.each([{ styled: false, lostResponse: false, reusedSpeech: false }, { styled: true, lostResponse: false, reusedSpeech: false }, { styled: false, lostResponse: true, reusedSpeech: false }, { styled: false, lostResponse: false, reusedSpeech: true }])("composes exact same-task sources with styled=$styled reusedSpeech=$reusedSpeech under its running standalone owner and reads terminal evidence after checkpoint cleanup", async ({ styled, lostResponse, reusedSpeech }) => {
+it.each([{ styled: false, lostResponse: false, reusedSpeech: false, dialogue:false }, { styled: true, lostResponse: false, reusedSpeech: false, dialogue:false }, { styled:true,lostResponse:false,reusedSpeech:false,dialogue:true }, { styled: false, lostResponse: true, reusedSpeech: false,dialogue:false }, { styled: false, lostResponse: false, reusedSpeech: true,dialogue:false }])("composes exact same-task sources with styled=$styled reusedSpeech=$reusedSpeech dialogue=$dialogue under its running standalone owner and reads terminal evidence after checkpoint cleanup", async ({ styled, lostResponse, reusedSpeech, dialogue }) => {
   expect(host).toHaveProperty("DesktopPipelineRunCompositionPort");
   const h = await harness();
   try {
     const clock = { now: () => new Date("2026-09-12T00:00:00Z") }, tasksRoot = join(h.root, "tasks"), root = join(h.root, "owners");
     const artifacts = new FsArtifactStore(tasksRoot, clock), tasks = new FsTaskStore(tasksRoot), workspaces = new FsTaskWorkspaceStore(tasksRoot), checkpoints = new FsCheckpointStore(tasksRoot), resources = new TaskResourceStore(tasksRoot);
     await workspaces.create({ schema_version: 1, task_id: taskId, display_title: "真实单任务", output_policy: "global", created_at: clock.now().toISOString(), updated_at: clock.now().toISOString() });
-    const run = { schema_version: 1 as const, task_id: taskId, pipeline_id: "standard", pipeline_version: "1.0.0", origin: { kind: "standalone" as const }, provider_invocation_scope: "direct" as const, status: "running" as const, created_at: clock.now().toISOString(), updated_at: clock.now().toISOString() };
+    const run = { schema_version: 1 as const, task_id: taskId, pipeline_id: "standard", pipeline_version: "1.0.0", origin: dialogue?{kind:"creation" as const,operation_id:"original_creation",task_session_id:`task_session_${"c".repeat(26)}`}:{ kind: "standalone" as const }, provider_invocation_scope: "direct" as const, status: "running" as const, created_at: clock.now().toISOString(), updated_at: clock.now().toISOString() };
     await tasks.saveRun(run); await tasks.saveMetadata(taskId, { task_id: taskId, status: "running", created_at: run.created_at, input: { text: "original" } });
     const bytes = imageBytes([80, 120, 30]), plan = imagePlan([bytes]); plan.document.resource_bindings = [];
     const styles = new FileResourceOwnerRepository({ root, kind: "style", body: styleProfileBodySchema, isSystemId: () => false });
@@ -110,9 +110,15 @@ it.each([{ styled: false, lostResponse: false, reusedSpeech: false }, { styled: 
       const resolved_style_plan=buildResolvedStylePlan({task_id:taskId,request_digest:compositionDigest({schema_version:1,pipeline_id:"standard",pipeline_version:"1.0.0",input:context.input}),scope:{kind:"global"},root:source.metadata.ref,selection:{schema_version:1,preset:{...source.metadata.ref,kind:"style"}},neutral:source.metadata.ref,sources:[source],shots:plan.document.shots.map(shot=>({id:shot.id,kind:"image",existing:true,locked:false}))},compositionDigest);
       plan.document=applyResolvedStylePlan(plan.document,resolved_style_plan);Object.assign(context,{resolved_style_plan});
     }
+    if(dialogue){
+      const {shotPerformanceSchema}=await import("@onepix/domain"),shot=plan.document.shots[0]!;shot.performance=shotPerformanceSchema.parse({schema_version:2,shot_id:shot.id,layout:{id:"room",revision:0,digest:"a".repeat(64)},visible_instance_ids:[],dialogue_cues:["A1","B2","A3"].map(utterance_id=>({utterance_id,delivery:"off_screen"})),speaker_targets:[],views:[],start_states:[],end_states:[],action:"",gaze:"",axis_id:"axis"});
+      const caption=shot.caption!;delete shot.caption;shot.dialogue_captions={schema_version:1,cues:["A1","B2","A3"].map((utterance_id,i)=>({utterance_id,text:caption,start_frame:i*10,duration_frames:10,text_source:"screenplay",timing_source:"clock"}))};
+    }
     await checkpoints.save({ schema_version: 1, task_id: taskId, pipeline_id: "standard", pipeline_version: "1.0.0", request_sha256: compositionDigest({ schema_version: 1, pipeline_id: "standard", pipeline_version: "1.0.0", input: context.input }), completed_stage: "produce_assets", next_stage: "post_production", context, updated_at: clock.now().toISOString(), external_task_refs: {} });
     let writes = 0, sourceReads = 0, firstProbeSourceReads: number | undefined;
-    const options = { styleScenes, root, tasksRoot, utilityRoot: h.root, tasks, workspaces, checkpoints, resources, runtime: h.runtime, artifacts: {
+    const originalRequest={schema_version:1,pipeline_id:"standard",pipeline_version:"1.0.0",input:context.input};
+    const creationAuthority={resolveProducerOwner:async()=>({parent:{operation_id:"original_creation",task_session_id:`task_session_${"c".repeat(26)}`,identity_digest:"a".repeat(64),input_digest:compositionDigest(originalRequest),source:{kind:"direct"},request:originalRequest,resources:[]}} as never)};
+    const options = { ...(dialogue?{creationAuthority}:{}),styleScenes, root, tasksRoot, utilityRoot: h.root, tasks, workspaces, checkpoints, resources, runtime: h.runtime, artifacts: {
       get: async (...args: Parameters<typeof artifacts.get>) => { if (args[1] === record.path) sourceReads++; return artifacts.get(...args); },
       getVerified: async (expected: Parameters<typeof artifacts.getVerified>[0]) => { if (expected.path === record.path) sourceReads++; return artifacts.getVerified(expected); },
       list: artifacts.list.bind(artifacts), put: async (request: Parameters<typeof artifacts.put>[0]) => { writes++; const value = await artifacts.put(request); if (lostResponse && writes === 1) throw Error("original_publication_response_lost"); return value; },
@@ -160,7 +166,7 @@ it.each([{ styled: false, lostResponse: false, reusedSpeech: false }, { styled: 
     expect(ready.artifact.task_id).toBe(taskId); expect(ready.probe.streams).toEqual([expect.objectContaining({ codec_type: "video", width: styled ? 1080 : 160, height: styled ? 1920 : 90 })]); expect(writes).toBe(2);
     const owner = await new FilePipelineRunCompositionStore(root).get(ready.owner_id);
     expect(owner?.snapshots.models.map(model => model.model_id)).toEqual(["text", "analysis", "animation", "shot"]);
-    expect(owner?.run.origin).toEqual({ kind: "standalone" }); expect(owner?.sources[0]?.artifact).toEqual(plan.sources[0]!.artifact); expect(owner?.document).toEqual(plan.document);
+    expect(owner?.run.origin).toEqual(run.origin); expect(owner?.sources[0]?.artifact).toEqual(plan.sources[0]!.artifact); expect(owner?.document).toEqual(plan.document);
     if (styled && owner) {
       let permitted = true;
       const verify = async (active: AbortSignal) => {
@@ -235,6 +241,23 @@ it.each([{ styled: false, lostResponse: false, reusedSpeech: false }, { styled: 
     await checkpoints.remove(taskId); await tasks.saveRun({ ...run, status: "completed" });
     expect(await new host.DesktopPipelineRunCompositionPort(options).compose(request, new AbortController().signal)).toEqual(ready); expect(writes).toBe(2);
     expect(await artifacts.get(taskId, record.path)).toEqual(bytes);
+    if(dialogue&&owner){
+      const signal=new AbortController().signal,denied=async()=>{throw Error("Cold quality must not render or write");};
+      const reopened=()=>new host.DesktopPipelineRunCompositionPort({...options,resources:{resolve:resources.resolve.bind(resources),putJson:denied},styleScenes:new PipelineRunStyleScenes({...styleScenes.options,resources:{resolve:resources.resolve.bind(resources),putJson:denied},artifacts:{...options.artifacts,put:denied},render:{execute:denied} as never})});
+      const original=await reopened().readQualityPublication(owner.id,signal);expect(original.owner).toEqual(owner);
+      const manifest=JSON.parse(new TextDecoder().decode((await resources.resolve(original.publication.binding.scene_receipts[0]!)).bytes));
+      const rasters=compositionSceneSchema.parse(original.publication.binding.scenes[0]).layers.filter(layer=>layer.kind==="raster");
+      const quality=assessCompositionQuality({document:owner.document,artifact:original.publication.video.artifact,evidence:original.publication.video.evidence,scenes:original.publication.binding.scenes.map(scene=>compositionSceneSchema.parse(scene))});expect(quality.filter(row=>row.category==="text-bounds").map(row=>[row.targets[0]?.id,row.status])).toEqual([["dialogue:A1","pass"],["dialogue:B2","pass"],["dialogue:A3","pass"]]);
+      for(const ref of [rasters[1]!.text!.measurement_ref,manifest.planes[2].host_receipt_ref,manifest.planes[1].request_ref]){
+        const path=join(tasksRoot,taskId,"resources",`j${ref.digest.slice(0,58)}.json`),originalBytes=await readFile(path);await rm(path);
+        try{await expect(reopened().readQualityPublication(owner.id,signal)).rejects.toThrow();}finally{await writeFile(path,originalBytes);}
+      }
+      const {recordFileName}=await import("../../../../packages/persistence/src/agent-record-file.js"),journalPath=join(root,"style-render-attempts-v1",recordFileName(manifest.budget_id)),journalBytes=await readFile(journalPath);await rm(journalPath);
+      try{await expect(reopened().readQualityPublication(owner.id,signal)).rejects.toThrow();}finally{await writeFile(journalPath,journalBytes);}
+      for(const plane of manifest.planes)await rm(join(tasksRoot,taskId,plane.record.path));
+      await rm(join(tasksRoot,taskId,record.path));
+      expect((await reopened().readQualityPublication(owner.id,signal)).publication.video.artifact).toEqual(ready.artifact);
+    }
     const changed = structuredClone(request); changed.document.brief.objective = "different";
     await expect(port.compose(changed, new AbortController().signal)).rejects.toThrow(); expect(writes).toBe(2);
   } finally { await rm(h.root, { recursive: true, force: true }); }
@@ -250,7 +273,7 @@ import { styleProfileBodySchema } from "@onepix/domain";
 import type { ResourceOwnerCommit } from "@onepix/application";
 import { source as styleSource } from "../../../../packages/resources/test/style-profile-fixture.js";
 import { StyleFontLoader, StylePlanePublisher, ImmutableTemplateBundleLoader } from "@onepix/resources/node";
-import { renderTextMeasurementsSchema } from "@onepix/media";
+import { assessCompositionQuality,compositionSceneSchema,renderTextMeasurementsSchema } from "@onepix/media";
 import { PipelineRunStyleScenes } from "../../src/utility/composition/pipeline-run-style-owner.js";
 import { TemplateRenderService } from "../../src/utility/media/template-render-service.js";
 
@@ -301,4 +324,28 @@ it("uses a fresh guarded exact-record read for composition and checks cancellati
     await writeFile(join(h.root, "tasks", taskId, record.path), imageBytes([10, 20, 30]));
     await expect(verifiedCompositionBytes(artifacts, artifact, record, new AbortController().signal)).rejects.toThrow();
   } finally { await rm(h.root, { recursive: true, force: true }); }
+});
+
+it.each([{shots:33,audio:0,late:false},{shots:27,audio:10,late:false},{shots:2,audio:0,late:true}])('resolves every caption and logo layout before aggregate overflow effects: $shots shots, $audio audio sources',async({shots,audio,late})=>{
+ const h=await harness();try{
+  const {defaultStyleBrand,defaultStyleLayout,shotPerformanceSchema}=await import('@onepix/domain'),{resourceContentDigest}=await import('@onepix/persistence'),clock={now:()=>new Date('2026-09-12T00:00:00Z')},tasksRoot=join(h.root,'tasks'),artifacts=new FsArtifactStore(tasksRoot,clock),resources=new TaskResourceStore(tasksRoot),bytes=imageBytes([10,20,30]),plan=imagePlan([bytes]);
+  const file={schema_version:1 as const,owner:{id:'brand_logo',kind:'style' as const,scope:{kind:'global' as const}},id:`resource_file_${'a'.repeat(64)}`,manifest_digest:'a'.repeat(64),digest:compositionDigest('unused'),byte_length:bytes.length,media_type:'image/png' as const};
+  file.digest=(await import('node:crypto')).createHash('sha256').update(bytes).digest('hex');
+  const body={schema_version:2 as const,style_type:'brand' as const,description:'Logo aggregate preflight',spec:{...defaultStyleBrand,logo:file}},metadata={...styleSource().metadata,ref:{...styleSource().metadata.ref,id:file.owner.id}},brand={metadata:{...metadata,ref:{...metadata.ref,digest:resourceContentDigest({metadata,body})}},body};
+  let profile:import('@onepix/domain').StyleSourceRevision=brand;const profiles:import('@onepix/domain').StyleSourceRevision[]=[brand];
+  if(late){
+   const layoutBody={schema_version:2 as const,style_type:'layout' as const,description:'Late static layer overflow',spec:{...defaultStyleLayout,decorations:Array.from({length:8},(_,i)=>({kind:'rect' as const,id:`shape-${i}`,region:{x:0,y:0,width:0.1,height:0.1},color:'accent' as const,opacity:1,border_color:'ink' as const,border_width_px:0,corner_radius_px:0,placement:'above-media' as const}))}},layoutMetadata={...metadata,ref:{...metadata.ref,id:'layout'}},layout={metadata:{...layoutMetadata,ref:{...layoutMetadata.ref,digest:resourceContentDigest({metadata:layoutMetadata,body:layoutBody})}},body:layoutBody};
+   const presetBody={schema_version:2 as const,style_type:'preset' as const,description:'Late layers',spec:{schema_version:1 as const,layout:{...layout.metadata.ref,kind:'style' as const},brand:{...brand.metadata.ref,kind:'style' as const},art:null,camera:null}},presetMetadata={...metadata,ref:{...metadata.ref,id:'preset'}};profile={metadata:{...presetMetadata,ref:{...presetMetadata.ref,digest:resourceContentDigest({metadata:presetMetadata,body:presetBody})}},body:presetBody};profiles.push(layout,profile);
+  }
+  plan.document.shots=Array.from({length:shots},(_,i)=>({...structuredClone(plan.document.shots[0]!),id:`shot_${i}`,caption:'caption'}));plan.document.timeline.clips=plan.document.shots.map((shot,i)=>({...structuredClone(plan.document.timeline.clips[0]!),id:`clip_${i}`,shot_id:shot.id,start_frame:i*30}));plan.document.brief.output.duration_frames=shots*30;plan.document.resource_bindings=[{ref:profile.metadata.ref}];
+  if(late){const shot=plan.document.shots.at(-1)!,ids=Array.from({length:8},(_,i)=>`u_${i}`);delete shot.caption;shot.performance=shotPerformanceSchema.parse({schema_version:2,shot_id:shot.id,layout:{id:'room',revision:0,digest:'a'.repeat(64)},visible_instance_ids:[],dialogue_cues:ids.map(utterance_id=>({utterance_id,delivery:'off_screen'})),speaker_targets:[],views:[],start_states:[],end_states:[],action:'',gaze:'',axis_id:'axis'});shot.dialogue_captions={schema_version:1,cues:ids.map((utterance_id,i)=>({utterance_id,text:'caption',start_frame:i*3,duration_frames:3,text_source:'screenplay',timing_source:'clock'}))};}
+  plan.document.audio_tracks=[{id:'audio',role:'source',locked:false,clips:Array.from({length:audio},(_,i)=>({id:`a_${i}`,artifact:{id:`audio_${i}`,revision:0},start_frame:0,duration_frames:1,source_in_frame:0,gain:1}))}];
+  const audioSources:unknown[]=[];
+  if(audio){const wav=await h.run(['-f','lavfi','-i','anullsrc=r=48000:cl=stereo','-t','0.1','-c:a','pcm_s16le'],'wav'),audioRecord=await artifacts.put({task_id:taskId,kind:'audio',path:'audio.wav',bytes:wav.bytes}),audioArtifact=(await import("@onepix/domain")).artifactRefSchema.parse({schema_version:1,id:`art_${audioRecord.sha256.slice(0,26)}`,task_id:taskId,kind:"audio",digest:audioRecord.sha256});for(let i=0;i<audio;i++){const original={id:`audio_${i}`,revision:0,digest:audioRecord.sha256};plan.document.artifacts.push({...original,kind:'audio',content:audioArtifact,dependencies:[]});audioSources.push({original,artifact:audioArtifact,record:audioRecord,evidence:{kind:'audio',audio:{samples:4800,sample_rate:48000,channels:2}}});}}
+  const record=await artifacts.put({task_id:taskId,kind:'image',path:'source.png',bytes}),managedPath=join(h.root,'managed');await mkdir(managedPath);const managed=await realpath(managedPath);const dispatch=vi.fn(async()=>{throw Error('Unexpected renderer effect');}),put=vi.spyOn(artifacts,'put'),putJson=vi.spyOn(resources,'putJson');
+  const owner={schema_version:1,id:'original_owner',run:{task_id:taskId,created_at:clock.now().toISOString()},scope:{kind:'global'},document:plan.document,document_digest:compositionDigest(plan.document),sources:[{...plan.sources[0]!,record},...audioSources],request:{input:{}}};
+  const scenes=new PipelineRunStyleScenes({styles:{readRevision:async(_context:unknown,ref:{id:string})=>({status:'ok',value:profiles.find(value=>value.metadata.ref.id===ref.id)})} as never,artifacts,resources,images:{load:async()=>({bytes})} as never,attempts:new FileStyleRenderAttemptStore(h.root),publisher:new StylePlanePublisher(managed),fonts:new StyleFontLoader({packagedRoot:new URL('../../../../resources',import.meta.url).pathname,files:new FileResourceAttachmentStore({root:h.root,isSystemId:()=>false})}),render:{execute:dispatch} as never});
+  let failure:unknown;try{await scenes.prepare(owner as never,async()=>{},new AbortController().signal);}catch(error){failure=error;}
+  expect(put).not.toHaveBeenCalled();expect(putJson).not.toHaveBeenCalled();expect(dispatch).not.toHaveBeenCalled();expect(String(failure)).toMatch(/capacity/);
+ }finally{vi.restoreAllMocks();await rm(h.root,{recursive:true,force:true});}
 });

@@ -1,8 +1,8 @@
-import { assertCreationContinuityReady, type CreationDocumentV2 } from "@onepix/domain";
+import { assertCreationContinuityReady, type CreationDocumentV2, type ScreenplayV1 } from "@onepix/domain";
 import type { PipelineAuthoring } from "./pipeline-authoring.js";
 import { canonicalCreationValue } from "./canonical-value.js";
-import type { ShortDramaPipelineInputV1 } from "./production-input.js";
-import { assertCreationNativeContinuityFacts, creationNativeContinuityFacts } from "./native-continuity-facts.js";
+import type { ShortDramaPipelineInputV2 } from "./production-input.js";
+import { assertCreationNativeContinuityFacts, assertCreationNativeContinuityFactsForPlanning, creationNativeContinuityFacts } from "./native-continuity-facts.js";
 export { creationContinuityReadiness, assertCreationContinuityReady, creationContinuityInvariantGuidance, type CreationContinuityIssue } from "@onepix/domain";
 
 /** Checks all creation workflows against the same original work; this grants no source or spending authority. */
@@ -28,8 +28,15 @@ export function assertContinuityAuthoring(document: CreationDocumentV2, authorin
 }
 
 /** Pending fictional subjects must be realized by the declared native asset/instance/layout graph. */
-export function assertContinuityNativeProduction(document: CreationDocumentV2, raw: ShortDramaPipelineInputV1): void {
+export function assertContinuityNativeProduction(document: CreationDocumentV2, raw: ShortDramaPipelineInputV2, canonicalScreenplay?: ScreenplayV1): void {
   if(document.work_kind!=="video")return;
   assertCreationContinuityReady(document);
-  assertCreationNativeContinuityFacts(creationNativeContinuityFacts(document)!, raw);
+  assertCreationNativeContinuityFacts(creationNativeContinuityFacts(document)!, raw, canonicalScreenplay);
+}
+
+/** Pre-admission checks structure; authenticated native preflight resolves retained voice roles. */
+export function assertContinuityNativeProductionForPlanning(document: CreationDocumentV2, raw: ShortDramaPipelineInputV2): void {
+  if (document.work_kind !== "video") return;
+  assertCreationContinuityReady(document);
+  assertCreationNativeContinuityFactsForPlanning(creationNativeContinuityFacts(document), raw);
 }

@@ -1,5 +1,5 @@
 import {z} from "zod";
-import {artifactRefSchema,resourceRefSchema,type ProductionReferenceProjectionV1,type ShotPerformanceV1,type CharacterBindingV1,type VideoCreationDocumentV2} from "@onepix/domain";
+import {artifactRefSchema,resourceRefSchema,type ProductionReferenceProjectionV1,type ShotPerformanceV2,type ScreenplayV1,type CharacterBindingV1,type VideoCreationDocumentV2} from "@onepix/domain";
 import {creationWorkSourceSelectorSchema,type CreationWorkSourceSelector} from "./creation-artifact-source.js";
 import {canonicalCreationValue} from "./contracts.js";
 export const continuityGenerationSourceSchema=z.object({selection:creationWorkSourceSelectorSchema.refine(value=>value.target.role==="continuity"),artifact:artifactRefSchema,resource:resourceRefSchema,source_receipt:resourceRefSchema}).strict();
@@ -34,12 +34,17 @@ export const continuityGenerationOutcomeSchema=z.discriminatedUnion("status",[
 export type ContinuityGenerationOutcome=z.infer<typeof continuityGenerationOutcomeSchema>;
 
 /** Existing pins may be shown as a projection; they cannot contradict canonical production inputs. */
-export function validateProductionContinuityProjection(document:VideoCreationDocumentV2,references:readonly ProductionReferenceProjectionV1[],performances:readonly ShotPerformanceV1[],characters:readonly CharacterBindingV1[]){
+export function validateProductionContinuityProjection(document:VideoCreationDocumentV2,references:readonly ProductionReferenceProjectionV1[],performances:readonly ShotPerformanceV2[],characters:readonly CharacterBindingV1[],screenplay:ScreenplayV1){
  if(!document.continuity)return;const same=(a:unknown,b:unknown)=>canonicalCreationValue(a)===canonicalCreationValue(b);
  for(const shot of document.shots){const projection=references.find(row=>row.shot_id===shot.id),performance=performances.find(row=>row.shot_id===shot.id),associations=shot.continuity?.visuals??[];
   const media=associations.map(association=>{const pin=document.continuity!.visual_pins.find(row=>row.id===association.pin_id),artifact=pin&&document.artifacts.find(row=>row.id===pin.artifact.id&&row.revision===pin.artifact.revision);if(!artifact||artifact.kind!=="image"||association.role!=="reference_image")throw Error("production_continuity_projection_mismatch");return artifact.content;});
   if(associations.length&&(!projection||!same(media,projection.inputs.map(row=>row.artifact))))throw Error("production_continuity_projection_mismatch");
-  const expected=characters.find(row=>row.role_id===performance?.speaking_role_id)?.voice,pin=document.continuity.voice_pins.find(row=>row.id===shot.continuity?.voice_pin_id);
-  if(shot.continuity?.voice_pin_id&&(!pin||!expected))throw Error("production_continuity_projection_mismatch");if(expected&&pin){const audio=pin.reference_audio&&document.artifacts.find(row=>row.id===pin.reference_audio!.id&&row.revision===pin.reference_audio!.revision);if(!same(pin.selection,expected.selection)||pin.voice_id!==expected.voice_id||pin.speed!==expected.speed||!same(audio?.content,expected.reference_audio))throw Error("production_continuity_projection_mismatch");}
+  const pin=document.continuity.voice_pins.find(row=>row.id===shot.continuity?.voice_pin_id);
+  if(shot.continuity?.voice_pin_id){
+   const ids=new Set(performance?.dialogue_cues.map(cue=>cue.utterance_id)??[]),roles=new Set(screenplay.scenes.flatMap(scene=>scene.utterances).filter(line=>ids.has(line.utterance_id)).map(line=>line.role_id));
+   if(roles.size>1)throw Error("production_continuity_voice_pin_ambiguous");
+   const expected=characters.find(row=>roles.has(row.role_id))?.voice;
+   if(!pin||!expected)throw Error("production_continuity_projection_mismatch");const audio=pin.reference_audio&&document.artifacts.find(row=>row.id===pin.reference_audio!.id&&row.revision===pin.reference_audio!.revision);if(!same(pin.selection,expected.selection)||pin.voice_id!==expected.voice_id||pin.speed!==expected.speed||!same(audio?.content,expected.reference_audio))throw Error("production_continuity_projection_mismatch");
+  }
  }
 }

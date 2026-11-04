@@ -1,6 +1,6 @@
 import { expect, it } from "vitest";
 import { assetSourceBindingSchema, creationContinuityReadiness, resourceRefSchema, videoCreationDocumentSchema } from "@onepix/domain";
-import { assertContinuityAuthoring, assertContinuityNativeProduction, shortDramaPipelineInputSchema } from "../src/index.js";
+import { assertContinuityAuthoring, assertContinuityNativeProduction, assertContinuityNativeProductionForPlanning, assertCreationNativeContinuityFacts, creationNativeContinuityFacts, shortDramaPipelineInputSchema } from "../src/index.js";
 import { productionAuthoringFixture } from "./production-authoring-fixture.js";
 import { productionFixture, digest } from "./production-snapshot-fixture.js";
 import { assertCreationProposal } from "../src/creation/session-service.js";
@@ -60,7 +60,6 @@ it("maps character role IDs through their actual asset instance instead of assum
   if (input.screenplay.kind !== "inline") throw Error("inline fixture required");
   input.screenplay.value.roles[0]!.role_id = "lead_role";
   input.screenplay.value.scenes[0]!.utterances[0]!.role_id = "lead_role";
-  input.shots.filter(shot => shot.speaking_role_id === "A").forEach(shot => { shot.speaking_role_id = "lead_role"; });
   document.continuity!.requirements![0]!.preparation!.subject_ids = ["lead_role"];
   expect(shortDramaPipelineInputSchema.safeParse(input).success).toBe(true);
   expect(() => assertContinuityNativeProduction(document, input)).not.toThrow();
@@ -135,4 +134,63 @@ it.each(["scope", "subject"] as const)("preserves native %s bindings after their
   if(mutation==="scope")after.continuity!.requirements![0]!.shot_ids=["S1"];
   else after.continuity!.requirements![0]!.preparation!.subject_ids=["B"];
   expect(()=>assertCreationProposal(before,after)).toThrow();
+});
+
+function pinnedVoiceFixture() {
+  const f = fixture(), voice = f.input.characters[0]!.voice!;
+  f.document.continuity!.voice_pins.push({ id: "original_speaker", selection: { ...voice.selection }, voice_id: voice.voice_id, speed: voice.speed, locked: true });
+  f.document.shots.find(row => row.id === "S2")!.continuity = { visuals: [], voice_pin_id: "original_speaker" };
+  return f;
+}
+
+it("retains a pinned voice across every cue for the same canonical speaker without rewriting dialogue", () => {
+  const { document, input } = pinnedVoiceFixture();
+  if (input.screenplay.kind !== "inline") throw Error("inline fixture required");
+  const lines = input.screenplay.value.scenes[0]!.utterances;
+  lines.splice(1, 0, { ...lines[0]!, utterance_id: "line_A_second", text: "Keep this second canonical line exactly." });
+  input.shots[1]!.dialogue_cues.push({ utterance_id: "line_A_second", delivery: "on_screen" });
+  expect(shortDramaPipelineInputSchema.safeParse(input).success).toBe(true);
+  const before = structuredClone(input.screenplay);
+  expect(() => assertCreationNativeContinuityFacts(creationNativeContinuityFacts(document), input)).not.toThrow();
+  expect(input.screenplay).toEqual(before);
+  input.characters[0]!.voice!.voice_id = "replacement";
+  expect(() => assertCreationNativeContinuityFacts(creationNativeContinuityFacts(document), input)).toThrow("creation_continuity_native:voice_mismatch");
+});
+
+it("refuses to assign one shot voice pin to multiple canonical speakers even when their voices match", () => {
+  const { document, input } = pinnedVoiceFixture();
+  document.shots[1]!.continuity = { visuals: [] };
+  document.shots[0]!.continuity = { visuals: [], voice_pin_id: "original_speaker" };
+  input.characters[1]!.voice = structuredClone(input.characters[0]!.voice!);
+  input.shots[0]!.dialogue_cues = [
+    { utterance_id: "line_A", delivery: "on_screen" },
+    { utterance_id: "line_B", delivery: "on_screen" },
+  ];
+  input.shots[0]!.speaker_targets = [{ slot: "left", instance_id: "person_A" }, { slot: "right", instance_id: "person_B" }];
+  for (const shot of input.shots.slice(1)) { shot.dialogue_cues = []; shot.speaker_targets = []; }
+  expect(shortDramaPipelineInputSchema.safeParse(input).success).toBe(true);
+  expect(() => assertCreationNativeContinuityFacts(creationNativeContinuityFacts(document), input)).toThrow("creation_continuity_native:voice_pin_ambiguous");
+});
+
+it("checks a retained screenplay voice pin against the supplied original canonical screenplay", () => {
+  const { document, input } = pinnedVoiceFixture();
+  if (input.screenplay.kind !== "inline") throw Error("inline fixture required");
+  const canonicalScreenplay = structuredClone(input.screenplay.value);
+  input.screenplay = { kind: "retained", reference: resourceRefSchema.parse({ schema_version: 1, id: `res_${"a".repeat(26)}`, task_id: "task_fixture", digest: "a".repeat(64) }) };
+  expect(() => assertContinuityNativeProductionForPlanning(document, input)).not.toThrow();
+  expect(() => assertCreationNativeContinuityFacts(creationNativeContinuityFacts(document), input, canonicalScreenplay)).not.toThrow();
+  expect(() => assertCreationNativeContinuityFacts(creationNativeContinuityFacts(document), input)).toThrow("creation_continuity_native:screenplay_required");
+  input.characters[0]!.voice!.voice_id = "replacement";
+  expect(() => assertCreationNativeContinuityFacts(creationNativeContinuityFacts(document), input, canonicalScreenplay)).toThrow("creation_continuity_native:voice_mismatch");
+});
+
+it("retained voice planning cannot defer exact original visual source conditioning", () => {
+  const { document, input } = originalReferenceFixture(), voice = input.characters[0]!.voice!;
+  document.continuity!.voice_pins.push({ id: "speaker", selection: { ...voice.selection }, voice_id: voice.voice_id, speed: voice.speed, locked: true });
+  document.shots[1]!.continuity!.voice_pin_id = "speaker";
+  input.screenplay = { kind: "retained", reference: resourceRefSchema.parse({ schema_version: 1, id: `res_${"a".repeat(26)}`, task_id: "task_fixture", digest: "a".repeat(64) }) };
+  expect(() => assertContinuityNativeProductionForPlanning(document, input)).not.toThrow();
+  const source = input.asset_preparation.plan.assets[0]!.sources[0]!;
+  source.source = { ...source.source, digest: "d".repeat(64) };
+  expect(() => assertContinuityNativeProductionForPlanning(document, input)).toThrow("creation_continuity_native:reference_missing");
 });

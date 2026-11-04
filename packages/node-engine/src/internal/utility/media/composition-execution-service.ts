@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import {historicalCompositionTitlePolicy,type HistoricalCompositionParent} from "../composition/historical-scene-policy.js";
+import {originalPipelineStyleBudget,historicalCompositionTitlePolicy,type HistoricalCompositionParent} from "../composition/historical-scene-policy.js";
 import { z } from "zod";
 import { canonicalCreationValue, compositionExecutionBindingSchema, compositionExecutionIntentSchema, compositionExecutionJournalSchema, snapshotResourceOwnerInput, type CompositionExecutionAttempt, type CompositionExecutionStage } from "@onepix/application";
 import { artifactRecordSchema, artifactRefSchema, findStyleComponent, resourceRefSchema, sha256Schema, styleAssetDependencies, styleSourceRevisionSchema, type ArtifactRecord, type StyleSourceRevision } from "@onepix/domain";
@@ -9,9 +9,10 @@ import type { ArtifactStore, CompositionExecutionBinding, CompositionExecutionBu
 import type { ArtifactRef, VideoCreationDocumentV2, ResourceRef, ResourceRevisionRef, ResourceScope, TaskId } from "@onepix/domain";
 import type { CompositionScene, CompositionSourceBinding, IntendedArtifact } from "@onepix/media";
 import type { VerifiedFfmpegRuntime } from "@onepix/media/node";
-import type { TaskResourceStore } from "@onepix/persistence";
+import type { FileStyleRenderAttemptStore, TaskResourceStore } from "@onepix/persistence";
 import {stylePreviewTaskAdmissionSchema,type StylePreviewTaskAdmission} from "@onepix/library-management";
 import {stylePreviewSourcePolicy} from "./style-representative-owner.js";
+import {verifyOriginalStyleSceneEvidence} from "./style-scene-render-service.js";
 /** Supplied only by the original host owner. This is not a model or IPC request. */
 export interface AuthorizedCompositionExecution {
  readonly owner:{readonly kind:"creation"|"representative"|"pipeline-run";readonly id:string;readonly digest:string};
@@ -43,6 +44,7 @@ export interface CompositionExecutionAuthority {
  verifyDerivative?(binding:CompositionExecutionBinding,signal:AbortSignal):Promise<void>;
 }
 export interface CompositionExecutionServiceOptions {
+ readonly styleRenderAttempts?:Pick<FileStyleRenderAttemptStore,"lookup">;
  readonly authority:CompositionExecutionAuthority;
  readonly store:CompositionExecutionStore;
  readonly resources:Pick<TaskResourceStore,"putJson"|"resolve">;
@@ -164,6 +166,11 @@ export class CompositionExecutionService{
   const sceneReceipts=[];
   for(const receipt of binding.scene_receipts)sceneReceipts.push(await this.#json(receipt,signal));
   const producing=originalPolicy&&"representative_admission"in originalPolicy?representativeCompositionPresentation({owner:{kind:binding.intent.owner.kind,id:binding.intent.owner.admission_id,digest:binding.owner_digest},task_id:binding.task_id,scope:binding.scope,document:binding.document,document_digest:binding.document_digest,variant:binding.variant,budget:binding.budget,...(originalPolicy.representative_style?{representative_style:originalPolicy.representative_style}:{})},originalPolicy.representative_admission):historicalCompositionTitlePolicy(binding,sceneReceipts,originalPolicy);
+  const styleBinding=originalPolicy&&"record"in originalPolicy?originalPolicy.binding:binding;
+  if(styleBinding.intent.owner.kind==="pipeline-run")for(const receipt of sceneReceipts){
+   if(typeof receipt!=="object"||receipt===null||!("budget_id" in receipt))continue;
+   await verifyOriginalStyleSceneEvidence(receipt,originalPipelineStyleBudget(styleBinding,String(receipt.budget_id)),{resources:this.#options.resources,...(this.#options.styleRenderAttempts?{attempts:this.#options.styleRenderAttempts}:{})},signal);
+  }
   const job=planComposition({document:binding.document,sources:binding.sources,scenes:binding.scenes,output:binding.output},producing);
   if(binding.document_digest!==digest(job.document)||!same(await this.#json(binding.work_ref,signal),job.document))throw Error("Composition immutable work differs");
   if(binding.job_digest!==digest(job)||!same(await this.#json(binding.job_ref,signal),job))throw Error("Composition numeric job differs");

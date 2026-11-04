@@ -27,11 +27,11 @@ it("preserves production continuity repair paths without exposing state values",
  expect(error.validation.issues.map(issue=>issue.path)).toEqual([["input","shots",2,"start_states",0,"held_instance_ids"],["input","shots",1,"views",0,"angle"],["input","layouts",1,"axis"]]);
 });
 it("preserves finite voiceover contract paths while stripping rejected dialogue and arbitrary keys",()=>{
- const schema=z.object({video:shortDramaPipelineInputSchema.shape.video,shots:z.array(z.object({speaking_role_id:shortDramaPipelineInputSchema.shape.shots.element.shape.speaking_role_id})),utterances:z.array(dialogueUtteranceSchema),template_params:z.record(z.string(),z.number())});
- const parsed=schema.safeParse({video:{selection:{provider_id:"fixture",profile_id:"provider_profile_01j00000000000000000000000",model_id:"fixture"},route_id:12,dialogue_route:"private rejected dialogue",postprocess:{selection:{provider_id:"fixture",profile_id:"provider_profile_01j00000000000000000000000",model_id:"fixture"},route_id:12}},shots:[{speaking_role_id:123}],utterances:[{utterance_id:"line-1",role_id:123,text:"Original dialogue",emotion:"",locked:false}],template_params:{"private-provider-key":"private rejected value"}});
+ const schema=z.object({video:shortDramaPipelineInputSchema.shape.video,shots:z.array(z.object({dialogue_cues:shortDramaPipelineInputSchema.shape.shots.element.shape.dialogue_cues})),utterances:z.array(dialogueUtteranceSchema),template_params:z.record(z.string(),z.number())});
+ const parsed=schema.safeParse({video:{selection:{provider_id:"fixture",profile_id:"provider_profile_01j00000000000000000000000",model_id:"fixture"},route_id:12,dialogue_route:"private rejected dialogue",postprocess:{selection:{provider_id:"fixture",profile_id:"provider_profile_01j00000000000000000000000",model_id:"fixture"},route_id:12}},shots:[{dialogue_cues:[{utterance_id:"line-1",delivery:123}]}],utterances:[{utterance_id:"line-1",role_id:123,text:"Original dialogue",emotion:"",locked:false}],template_params:{"private-provider-key":"private rejected value"}});
  if(parsed.success)throw Error("invalid fixture");
  const validation=CreationExecutionInputFailure.fromZod(parsed.error,["input"]).validation;
- expect(validation.issues.map(issue=>issue.path)).toEqual([["input","video","route_id"],["input","video","dialogue_route"],["input","video","postprocess","route_id"],["input","shots",0,"speaking_role_id"],["input","utterances",0,"role_id"],["input","template_params","field"]]);
+ expect(validation.issues.map(issue=>issue.path)).toEqual([["input","video","route_id"],["input","video","dialogue_route"],["input","video","postprocess","route_id"],["input","shots",0,"dialogue_cues",0,"delivery"],["input","utterances",0,"role_id"],["input","template_params","field"]]);
  expect(JSON.stringify(validation)).not.toMatch(/private rejected|private-provider|Original dialogue/);
  expect(validation.issues.length).toBeLessThanOrEqual(8);
 });

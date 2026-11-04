@@ -1,7 +1,8 @@
 import { z } from "zod";
-import { artifactRefSchema, creationContinuityRequirementSchema, creationContinuitySchema, type CreationDocumentV2, type VideoCreationDocumentV2, type ArtifactRef } from "@onepix/domain";
+import { artifactRefSchema, creationContinuityRequirementSchema, creationContinuitySchema, type CreationDocumentV2, type VideoCreationDocumentV2, type ArtifactRef, type ScreenplayV1 } from "@onepix/domain";
 import { canonicalCreationValue } from "./canonical-value.js";
-import { shortDramaPipelineInputSchema, type ShortDramaPipelineInputV1 } from "./production-input.js";
+import { shortDramaPipelineInputSchema, validateShortDramaScreenplay, type ShortDramaPipelineInputV2 } from "./production-input.js";
+import { resolveShotDialogue } from "./shot-dialogue.js";
 import { mergeProductionInvariants } from "./production-style.js";
 
 const id = z.string().min(1).max(128);
@@ -38,7 +39,7 @@ export function creationNativeContinuityFacts(document: CreationDocumentV2): Fac
   return creationNativeContinuityFactsSchema.parse({ schema_version: 1, work: { id: document.id, revision: document.revision }, shot_ids: document.shots.map(shot => shot.id), requirements: document.continuity?.requirements ?? [], visuals, voices });
 }
 
-type Asset = ShortDramaPipelineInputV1["asset_preparation"]["plan"]["assets"][number];
+type Asset = ShortDramaPipelineInputV2["asset_preparation"]["plan"]["assets"][number];
 const same = (left: unknown, right: unknown) => canonicalCreationValue(left) === canonicalCreationValue(right);
 function usesReference(asset: Asset, angle: string, reference: ArtifactRef): boolean {
   const seen = new Set<string>();
@@ -61,8 +62,8 @@ function usesReference(asset: Asset, angle: string, reference: ArtifactRef): boo
   return node ? visit(node) : matches(selectedSource(undefined, angle));
 }
 
-/** The planner and original native admission use the same source and invariant checks. */
-export function assertCreationNativeContinuityFacts(rawFacts: Facts, raw: ShortDramaPipelineInputV1): void {
+/** Shared structural checks never need to read an opaque retained screenplay reference. */
+function checkedNativeContinuityStructure(rawFacts: Facts, raw: ShortDramaPipelineInputV2): { facts: Facts; input: ShortDramaPipelineInputV2 } | undefined {
   const facts = creationNativeContinuityFactsSchema.parse(rawFacts);
   if (!facts.requirements.length && !facts.visuals.length && !facts.voices.length) return;
   const parsed = shortDramaPipelineInputSchema.safeParse(raw);
@@ -109,8 +110,33 @@ export function assertCreationNativeContinuityFacts(rawFacts: Facts, raw: ShortD
       if (!consumed.some(asset => retains(asset, requirement.invariants))) throw Error("creation_continuity_native:invariants_missing");
     }
   }
-  for (const original of facts.voices) {
-    const shot = input.shots.find(row => row.shot_id === original.shot_id), planned = input.characters.find(row => row.role_id === shot?.speaking_role_id)?.voice;
-    if (!planned || !same(original.selection, planned.selection) || original.voice_id !== planned.voice_id || original.speed !== planned.speed || !same(original.reference_audio, planned.reference_audio)) throw Error("creation_continuity_native:voice_mismatch");
+  return { facts, input };
+}
+
+/** Strict native dispatch requires the authenticated canonical screenplay for retained voice pins. */
+export function assertCreationNativeContinuityFacts(rawFacts: Facts, raw: ShortDramaPipelineInputV2, canonicalScreenplay?: ScreenplayV1): void {
+  const checked = checkedNativeContinuityStructure(rawFacts, raw);
+  if (checked) assertNativeContinuityVoices(checked.facts, checked.input, canonicalScreenplay);
+}
+
+/** Planning/pre-admission may defer only the retained voice-to-role join to strict native dispatch. */
+export function assertCreationNativeContinuityFactsForPlanning(rawFacts: Facts, raw: ShortDramaPipelineInputV2): void {
+  const checked = checkedNativeContinuityStructure(rawFacts, raw);
+  if (checked && checked.input.screenplay.kind === "inline") assertNativeContinuityVoices(checked.facts, checked.input);
+}
+
+function assertNativeContinuityVoices(facts: Facts, input: ShortDramaPipelineInputV2, canonicalScreenplay?: ScreenplayV1): void {
+  if (facts.voices.length) {
+    const screenplay = input.screenplay.kind === "inline" ? input.screenplay.value : canonicalScreenplay;
+    if (!screenplay) throw Error("creation_continuity_native:screenplay_required");
+    validateShortDramaScreenplay(input, screenplay);
+    for (const original of facts.voices) {
+      const shot = input.shots.find(row => row.shot_id === original.shot_id);
+      const roles = new Set(shot ? resolveShotDialogue(shot, screenplay, input.characters, input.video.dialogue_route).map(row => row.utterance.role_id) : []);
+      // A shot-level pin has no role selector. Never silently apply it only to the first cue.
+      if (roles.size > 1) throw Error("creation_continuity_native:voice_pin_ambiguous");
+      const planned = input.characters.find(row => roles.has(row.role_id))?.voice;
+      if (!planned || !same(original.selection, planned.selection) || original.voice_id !== planned.voice_id || original.speed !== planned.speed || !same(original.reference_audio, planned.reference_audio)) throw Error("creation_continuity_native:voice_mismatch");
+    }
   }
 }

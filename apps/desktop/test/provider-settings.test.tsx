@@ -1844,6 +1844,34 @@ describe("ProviderSettings aliased profiles", () => {
     expect(screen.getByLabelText("Timeout (ms)")).toHaveProperty("value", "90000");
   });
 
+  it("shows both WaveSpeed models and allows settings saves before a Key is configured", async () => {
+    const template = providerTemplateById("wavespeed") as RendererProviderTemplate;
+    const saved = profile({
+      ...rendererTemplateDefaults(template), display_name: "WaveSpeed", profile_id: PROFILE_ID,
+      provider_id: "wavespeed", template_id: "wavespeed",
+    });
+    const fixture = harness([saved], [template]);
+    render(<ProviderSettings api={fixture.api} onWorkflowCatalogChanged={vi.fn()} />);
+    await userEvent.click(await screen.findByRole("button", { name: "WaveSpeed" }));
+    const models = screen.getByText("Models").closest(".provider-models")!;
+    expect(within(models as HTMLElement).getAllByRole("listitem").map(row => row.textContent)).toEqual([
+      "wavespeed-ai/longcat-avatar-1.5/multi", "wavespeed-ai/infinitetalk/multi",
+    ]);
+    expect(screen.queryByRole("button", { name: "Refresh models" })).toBeNull();
+    expect(screen.getByRole("button", { name: "Enable WaveSpeed" })).toHaveProperty("disabled", true);
+    expect(screen.getByRole("button", { name: "Save Provider" })).toHaveProperty("disabled", false);
+    expect(screen.getByLabelText("Base URL")).toHaveProperty("readOnly", false);
+    await userEvent.clear(screen.getByLabelText("Concurrency"));
+    await userEvent.type(screen.getByLabelText("Concurrency"), "4");
+    await userEvent.click(screen.getByRole("button", { name: "Save Provider" }));
+    await screen.findByText("Provider saved");
+    expect(fixture.update).toHaveBeenCalledWith(expect.objectContaining({
+      profile_id: PROFILE_ID, limits: { concurrency: 4, total_timeout_ms: 600_000 },
+    }));
+    expect(fixture.update.mock.calls[0]![0]).not.toHaveProperty("model_ids");
+    expect(fixture.setCredential).not.toHaveBeenCalled();
+  });
+
   it("saves unrelated fields while the refreshable built-in model placeholder is hidden", async () => {
     const template = providerTemplateById("openai") as RendererProviderTemplate;
     const saved = profile({

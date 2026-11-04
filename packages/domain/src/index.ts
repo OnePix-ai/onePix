@@ -292,7 +292,7 @@ export {creationAnalysisScopeSchema,type CreationAnalysisScopeV1} from "./creati
 export {assetAnalysisPipelineStages} from "./pipeline.js";
 export {creationQualityReportSchema,creationQualityFindingSchema,creationQualityCoverageSchema,creationQualityIntervalSchema,creationQualityTargetSchema,creationQualityRemedySchema,type CreationQualityReportV2,type CreationQualityFindingV2,type CreationQualityTargetV2,type CreationQualityRemedyV2} from "./creation-quality.js";
 
-export {creationShotNarrationSchema,lockedNarrationShotIds,creationVisibleTitle} from "./creation.js";
+export {creationShotNarrationSchema,dialogueCaptionsSchema,type DialogueCaptionsV1,lockedNarrationShotIds,creationVisibleTitle} from "./creation.js";
 
 export {NativeRootAcquisitionUnavailable} from "./native-file-identity.js";
 
@@ -325,9 +325,9 @@ export {productionIdSchema,productionRevisionRefSchema,assetDefinitionRefSchema,
 
 export {screenplaySchema,dialogueUtteranceSchema,type ScreenplayV1,type DialogueUtteranceV1} from "./screenplay.js";
 
-export {dialogueAudioBindingSchema,shotPerformanceSchema,productionSnapshotSchema,episodeProductionSchema,type DialogueAudioBindingV1,type ShotPerformanceV1,type ProductionSnapshotV1,type EpisodeProductionV1} from "./episode-production.js";
+export {dialogueAudioBindingSchema,shotPerformanceSchema,shotPerformanceV1ArchiveSchema,shotDialogueCueSchema,shotSpeakerTargetSchema,productionSnapshotSchema,productionSnapshotV1ArchiveSchema,episodeProductionSchema,type DialogueAudioBindingV1,type ShotPerformanceV1,type ShotPerformanceV2,type ShotDialogueCueV1,type ShotSpeakerTargetV1,type ProductionSnapshotV1,type ProductionSnapshotV2,type EpisodeProductionV1} from "./episode-production.js";
 
-export {readHistoricalCreation,type HistoricalCreationProjectionV1} from "./creation-history.js";
+export {readHistoricalCreation,historicalCreationDocumentV2ArchiveSchema,type HistoricalCreationProjectionV1} from "./creation-history.js";
 
 export {requireVideoCreationDocument} from "./creation.js";
 export {assetCustomAngleSchema,assetImageTransformEvidenceSchema,type AssetImageTransformEvidenceV1} from "./production-assets.js";
@@ -339,13 +339,14 @@ export {samplesToFramesCeil,framesToSamplesCeil} from "./measured-speech-clock.j
 export {capabilitySelectionSchema,exactCapabilitySelectionSchema,adapterIdentitySchema,type CapabilitySelection,type ExactCapabilitySelection,type AdapterIdentity} from "./capability.js";
 export {productionCapabilitySchema,type ProductionCapabilityV1} from "./production-capability.js";
 
-export {productionReferenceProjectionSchema,type ProductionReferenceProjectionV1} from "./production-references.js";
+export {productionReferenceProjectionSchema,productionReferenceProjectionV3ArchiveSchema,type ProductionReferenceProjectionV1,type ProductionReferenceProjectionV3Archive} from "./production-references.js";
 
 export {productionDependencySchema,type ProductionDependencyV1} from "./episode-production.js";
 
 export {creationQualityReportCommonSchema,videoCreationQualityReportSchema,assetCreationQualityReportSchema,requireVideoCreationQualityReport,type VideoCreationQualityReportV2,type AssetCreationQualityReportV2} from "./creation-quality.js";
 
 export {productionAssessmentSchema,productionAssessmentSubjectSchema,productionHumanRecordLocatorSchema,type ProductionAssessmentV1,type ProductionAssessmentSubjectV1} from "./production-assessment.js";
+export {dialogueOutputObservationSchema,dialogueOutputObservationEvidenceSchema,type DialogueOutputObservationV1} from "./production-assessment.js";
 
 export {shortDramaPipelineStages} from "./pipeline.js";
 export {seriesManifestSchema,seriesBibleSchema,episodeOutlineSchema,storyValueSchema,storyTimeSchema,storyEvidenceSchema,storyStateContentSchema,storyStateSnapshotSchema,storyRequirementSchema,storyChangeSchema,storyStateCommitSchema,type SeriesManifestV1,type SeriesBibleV1,type EpisodeOutlineV1,type StoryStateSnapshotV1,type StoryStateCommitV1} from "./series.js";
@@ -364,3 +365,4 @@ export { resourceActivitySchema, resourceActivityPayloadSchema, type ResourceAct
 export {creationProcessSummarySchema,type CreationProcessSummary} from "./creation-process-summary.js";
 
 export { creationManagementDirectText, hasCreationManagementIntent, isCreationResourceMaintenance, resourceManagementKindPatterns, resourceManagementActionPatterns } from "./resource-management-language.js";
+export {authoredSceneText,type AuthoredSceneText} from './creation-scene-text.js';

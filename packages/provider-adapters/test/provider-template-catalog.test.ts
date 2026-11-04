@@ -75,6 +75,7 @@ describe("provider template catalog", () => {
       "volcengine-agent-plan",
       "volcengine-ark",
       "volcengine-ark-media",
+      "wavespeed",
       "xai",
       "xiaomi-mimo",
       "xiaomi-mimo-tts",
@@ -242,7 +243,8 @@ describe("provider template catalog", () => {
         profile_id: PROFILE_A,
         template_id: template.template_id,
       }, template);
-      for (const [concurrency, totalTimeout] of [[1, 30_000], [64, 600_000]] as const) {
+      const maximumTimeout = template.template_id === "wavespeed" ? 3_600_000 : 600_000;
+      for (const [concurrency, totalTimeout] of [[1, 30_000], [64, maximumTimeout]] as const) {
         const candidate = {
           ...base,
           limits: { ...base.limits, concurrency, total_timeout_ms: totalTimeout },
@@ -255,7 +257,7 @@ describe("provider template catalog", () => {
         { ...base.limits, concurrency: 65 },
         { ...base.limits, concurrency: 1.5 },
         { ...base.limits, total_timeout_ms: 29_999 },
-        { ...base.limits, total_timeout_ms: 600_001 },
+        { ...base.limits, total_timeout_ms: maximumTimeout + 1 },
         { ...base.limits, total_timeout_ms: 30_000.5 },
         { ...base.limits, connect_timeout_ms: 10_000 },
       ]) {
@@ -264,7 +266,9 @@ describe("provider template catalog", () => {
       }
       expect(base.limits.concurrency, template.template_id).toBeGreaterThanOrEqual(1);
       expect(base.limits.concurrency, template.template_id).toBeLessThanOrEqual(64);
-      expect(base.limits.total_timeout_ms, template.template_id).toBe(template.template_id === "volcengine-agent-plan" ? 600_000 : 60_000);
+      expect(base.limits.total_timeout_ms, template.template_id).toBe(
+        ["volcengine-agent-plan", "wavespeed"].includes(template.template_id) ? 600_000 : 60_000,
+      );
     }
   });
 

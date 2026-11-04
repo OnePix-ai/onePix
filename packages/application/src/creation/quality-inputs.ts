@@ -31,14 +31,18 @@ export function qualityRepairInput(document:CreationDocumentV2,category:Creation
   return {category,target,track,sources:track.clips.map(clip=>source(clip.artifact)),fps:document.brief.output.fps};
  }
  const clip=target.kind==="clip"?document.timeline.clips.find(clip=>clip.id===target.id):undefined;
- const shotId=target.kind==="cue"?target.id.replace(/^(?:caption|title):/u,""):clip?.shot_id??target.id;
+ const dialogueId=target.kind==="cue"&&target.id.startsWith("dialogue:")?target.id.slice(9):undefined;
+ const dialogueShots=dialogueId===undefined?[]:document.shots.filter(shot=>shot.dialogue_captions?.cues.some(cue=>cue.utterance_id===dialogueId));
+ if(dialogueId!==undefined&&dialogueShots.length!==1)throw Error("quality_target_missing");
+ const shotId=dialogueShots[0]?.id??(target.kind==="cue"?target.id.replace(/^(?:caption|title):/u,""):clip?.shot_id??target.id);
  const shot=document.shots.find(shot=>shot.id===shotId);if(!shot)throw Error("quality_target_missing");
  const styles=document.resource_bindings.filter(binding=>!binding.target_shot_id||binding.target_shot_id===shot.id);
- const text=target.id.startsWith("title:")?(creationVisibleTitle(shot)??""):shot.caption??"";
+ const dialogueCue=dialogueId===undefined?undefined:shot.dialogue_captions!.cues.find(cue=>cue.utterance_id===dialogueId);
+ const text=dialogueCue?dialogueCue.text:target.id.startsWith("title:")?(creationVisibleTitle(shot)??""):shot.caption??"";
  // Authored-copy rules inspect this cue's text only; the reservation also pins the original repair policy.
  // Layout, other cue content and locks still affect current authority, not this text-only failure identity.
  if(category==="placeholder-copy")return {category,target,text};
- if(target.kind==="cue"||category==="text-bounds")return {category,target,text,timing:shot.caption_timing??null,duration:shot.duration_frames,locked:shot.locked.caption,recipe:shot.recipe??null,styles,output:document.brief.output};
+ if(target.kind==="cue"||category==="text-bounds")return {category,target,text,timing:dialogueCue?{start_frame:dialogueCue.start_frame,duration_frames:dialogueCue.duration_frames}:shot.caption_timing??null,duration:shot.duration_frames,locked:shot.locked.caption,recipe:shot.recipe??null,styles,output:document.brief.output};
  return {category,target,shot,clips:document.timeline.clips.filter(value=>value.shot_id===shot.id),sources:shot.candidates.map(source),styles,output:document.brief.output};
 }
 

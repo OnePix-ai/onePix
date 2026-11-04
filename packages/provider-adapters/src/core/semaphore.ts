@@ -1,4 +1,5 @@
 import { ProviderOperationError, type ProviderProfileId, type ProviderSnapshotId } from "@onepix/model-ports";
+import { AsyncResource } from "node:async_hooks";
 
 import { createProviderFailure } from "./failure.js";
 
@@ -66,7 +67,9 @@ export class FairProviderSemaphore {
 
     return new Promise<T>((resolve, reject) => {
       const waiter: Waiter = {
-        operation: operation as () => Promise<unknown>,
+        // Draining happens in the preceding caller's continuation. Preserve the
+        // enqueuing caller's trusted request context across that boundary.
+        operation: AsyncResource.bind(operation) as () => Promise<unknown>,
         reject,
         request,
         resolve: (value) => { resolve(value as T); },

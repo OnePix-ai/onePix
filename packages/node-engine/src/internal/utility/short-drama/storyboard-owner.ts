@@ -1,4 +1,4 @@
-import {productionSnapshotSchema,resourceRefSchema,type ArtifactRef,type ResourceRef,type ProductionSnapshotV1} from "@onepix/domain";
+import {productionSnapshotSchema,resourceRefSchema,type ArtifactRef,type ResourceRef,type ProductionSnapshotV2} from "@onepix/domain";
 import {productionSnapshotInputSchema,sealProductionSnapshot,productionValueDigest,type ProductionSnapshotInputV1} from "@onepix/application";
 import type {CreationAdmissionV2} from "@onepix/agent-contracts";
 export interface DramaStoryboardBarrierPorts {
@@ -8,7 +8,7 @@ export interface DramaStoryboardBarrierPorts {
  verifyMedia(admission:CreationAdmissionV2,artifact:ArtifactRef,signal:AbortSignal):Promise<void>;
  verifyBindings(admission:CreationAdmissionV2,input:ProductionSnapshotInputV1,signal:AbortSignal):Promise<void>;
  verifyResource(admission:CreationAdmissionV2,reference:ResourceRef,signal:AbortSignal):Promise<void>;
- putJson(value:ProductionSnapshotV1,admission:CreationAdmissionV2,signal:AbortSignal):Promise<ResourceRef>;
+ putJson(value:ProductionSnapshotV2,admission:CreationAdmissionV2,signal:AbortSignal):Promise<ResourceRef>;
 }
 /** Inputs come from the original retained checkpoint, never a caller-provided replacement snapshot. */
 export class DramaStoryboardBarrierOwner {

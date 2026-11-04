@@ -2,6 +2,7 @@ import { requireVideoCreationDocument } from "@onepix/domain";
 import { describe, expect, it } from "vitest";
 import {
   videoCreationDocumentSchema,
+  resourceRefSchema,
   type CreationAudioTrack,
   type VideoCreationDocumentV2,
   type ExecutionPolicyV1,
@@ -51,6 +52,24 @@ class MemoryStore implements CreationSessionStore {
     return true;
   }
 }
+it.each(["automatic-text","custom-text","timing","provenance"] as const)("canonical wording commits admit only authenticated automatic cue text: %s",async change=>{
+ const store=new MemoryStore(),service=new CreationSessionService({store,clock}),document=creationFixture();
+ const ref=resourceRefSchema.parse({schema_version:1,task_id:"task_canonical",id:`res_${"a".repeat(26)}`,digest:"a".repeat(64)});
+ document.production={schema_version:1,recipe:{id:"short-drama",version:"1.0.0"},screenplay:ref,snapshot:ref};
+ const shot=document.shots[0]!;
+ shot.performance={schema_version:2,shot_id:shot.id,layout:{id:"room",revision:0,digest:"a".repeat(64)},visible_instance_ids:[],dialogue_cues:[{utterance_id:"line_a",delivery:"narration"},{utterance_id:"line_b",delivery:"narration"}],speaker_targets:[],views:[],start_states:[],end_states:[],action:"",gaze:"",axis_id:"axis"};
+ shot.dialogue_captions={schema_version:1,cues:[{utterance_id:"line_a",text:"canonical",start_frame:1,duration_frames:20,text_source:"screenplay",timing_source:"clock"},{utterance_id:"line_b",text:"custom",start_frame:30,duration_frames:20,text_source:"custom",timing_source:"clock"}]};
+ await service.create({...createInput(),document});
+ const before=(await service.get(id))!,after=structuredClone(document);after.revision++;
+ after.production!.screenplay=resourceRefSchema.parse({...ref,digest:"b".repeat(64)});after.production!.screenplay_revision=resourceRefSchema.parse({...ref,digest:"c".repeat(64)});
+ if(change==="custom-text")after.shots[0]!.dialogue_captions!.cues[1]!.text="unauthorized";
+ else if(change==="timing")after.shots[0]!.dialogue_captions!.cues[0]!.start_frame=2;
+ else if(change==="provenance")after.shots[0]!.dialogue_captions!.cues[1]!.text_source="screenplay";
+ else after.shots[0]!.dialogue_captions!.cues[0]!.text="revised canonical";
+ let verified=0;const result=service.reviseCanonicalScreenplay({task_session_id:id,operation_id:"canonical_wording",expected_revision:before.revision,source_snapshot:ref,document:after},async()=>{verified++;});
+ if(change==="automatic-text"){await result;expect(verified).toBeGreaterThan(0);expect((await service.get(id))!.document).toEqual(after);}
+ else{await expect(result).rejects.toThrow();expect((await service.get(id))!.document).toEqual(before.document);}
+});
 const command = (revision: number, operation_id: string) => ({
   task_session_id: id,
   expected_revision: revision,

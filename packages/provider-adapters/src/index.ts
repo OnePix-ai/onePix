@@ -20,3 +20,19 @@ export * from "./capabilities/index.js";
 export { resolveTextReasoning, type ResolvedTextReasoning } from "./capabilities/reasoning.js";
 
 export { modelPlanningConfigurations } from "./capabilities/evidence.js";
+export {
+  waveSpeedModels,
+  waveSpeedProductionCapability,
+  waveSpeedTemplate,
+  waveSpeedParameterValidator,
+  waveSpeedAcceptedResponseSchema,
+  waveSpeedPollResponseSchema,
+  waveSpeedBalanceResponseSchema,
+  createWaveSpeedBindings,
+  createWaveSpeedRegistration,
+  WaveSpeedAvatarAdapter,
+  readWaveSpeedVideoSubmitRejection,
+  type WaveSpeedVideoSubmitRejection,
+  type WaveSpeedRegistrationDependencies,
+  type WaveSpeedAvatarAdapterDependencies,
+} from "./wavespeed/index.js";

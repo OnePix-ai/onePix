@@ -44,6 +44,7 @@ export const providerNameCatalog: Readonly<Record<string, ProviderNameDefinition
   "volcengine-agent-plan": { en: "Volcengine Ark Agent Plan", zh: "火山方舟 Agent Plan", canonical: "火山方舟 Agent Plan" },
   "volcengine-ark": { en: "Volcengine Ark Text", zh: "火山方舟文本" },
   "volcengine-ark-media": { en: "Volcengine Ark", zh: "火山方舟多媒体", provider_id: "volcengine-ark" },
+  wavespeed: { en: "WaveSpeed" },
   xai: { en: "xAI" },
   "xiaomi-mimo": { en: "Xiaomi MiMo", zh: "小米 MiMo" },
   "xiaomi-mimo-tts": { en: "Xiaomi MiMo TTS", zh: "小米 MiMo 语音" },

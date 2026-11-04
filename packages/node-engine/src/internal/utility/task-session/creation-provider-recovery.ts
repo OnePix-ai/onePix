@@ -14,6 +14,7 @@ const fail = (): never => { throw Error("creation_accepted_video_recovery_denied
 export interface AcceptedVideoCallInput { snapshot: ProviderConfigSnapshot; request: unknown; task_session_id: string; operation_id: string; }
 export interface DramaAcceptedVideoRequestOwner {request(admission:CreationAdmissionV2,state:CreationStateV2,mode:"live"|"recovery",active:VideoGenerationRequest|undefined,signal:AbortSignal):Promise<VideoGenerationRequest>;}
 export interface CreationProviderRecovery {
+  acknowledgeResult?(input: { snapshot: ProviderConfigSnapshot; request: unknown; output: unknown }): Promise<void>;
   prepareCall(input: AcceptedVideoCallInput, signal: AbortSignal): Promise<AcceptedVideoRecovery>;
   resumeOwner(admission: CreationAdmissionV2, signal: AbortSignal): Promise<void>;
 }
@@ -33,7 +34,7 @@ export function reconstructAcceptedStandardVideoRequest(state: CreationStateV2, 
 }
 
 /** No new generation, budget grant, or binding mutation is available through this owner. */
-export function createCreationProviderRecovery(options: { entry: () => DesktopCreationEntry; providers: Pick<UtilityProviderHost, "prepareAcceptedVideoRecovery">;drama?:DramaAcceptedVideoRequestOwner;series?:Pick<import("./creation-series-proof.js").NativeSeriesChildAuthority,"resolve"> }): CreationProviderRecovery {
+export function createCreationProviderRecovery(options: { entry: () => DesktopCreationEntry; providers: Pick<UtilityProviderHost, "prepareAcceptedVideoRecovery"> & Partial<Pick<UtilityProviderHost,"acknowledgeDirectMediaResult">>;drama?:DramaAcceptedVideoRequestOwner;series?:Pick<import("./creation-series-proof.js").NativeSeriesChildAuthority,"resolve"> }): CreationProviderRecovery {
   const native = async (signal: AbortSignal) => { signal.throwIfAborted(); await checkCreationCommitAdmission(options.entry().recoveryAdmission()); signal.throwIfAborted(); };
   const read = async (taskId: string, expectedSession: string, expectedOperation: string, signal: AbortSignal, activeRequest?: VideoGenerationRequest) => {
     await native(signal);
@@ -78,11 +79,11 @@ export function createCreationProviderRecovery(options: { entry: () => DesktopCr
     if(!billingState||!billingOperation?.dispatched_at||billingOperation.cancel_requested_at||parent&&!["running","dispatched"].includes(billingOperation.status)||!same(billingOperation.authorization,creationAdmissionAuthorization(billingOwner))||billingState.session.phase!=="working"||billingState.session.pending_review||!billingRun||parent&&billingRun.status!=="running"||billingRun.origin?.kind!=="creation"||billingRun.origin.operation_id!==billingOwner.operation_id||billingRun.origin.task_session_id!==billingOwner.task_session_id||billingState.document.id!==billingOwner.document.id||parent&&billingState.parent_allowance?.owner_id!==creationAdmissionAuthorization(billingOwner).parent_allowance.owner_id)return fail();
     if(parent){await assertCreationAdmissionNotCancelled(parent,entry.journal);const initialRoot=await entry.sessions.store.getDocument(parent.task_session_id,parent.document.revision);if(!same(initialRoot,parent.document)||!same(billingState.document,parent.document)||billingRun.pipeline_id!=="series-production")return fail();}
     const calls = billingState.operations.flatMap(value => value.provider_calls ?? []).filter(call => call.provider_task_id === taskId && call.capability === "video");
-    const pending=isDrama?calls.filter(call=>call.status!=="succeeded"):calls;
+    const pending=isDrama?calls.filter(call=>call.status!=="succeeded"&&call.status!=="failed"):calls;
     const call = pending[0], callId = `provider_${hash({ task_id: taskId, capability: "video", correlation_id: request.correlation_id }).slice(0, 48)}`;
     if (pending.length !== 1 || !call || !billingOperation.provider_calls?.some(value => same(value, call)) || call.id !== callId || call.status !== "unknown" ||
       call.request_digest !== hash(request) || call.provider_snapshot_digest !== hash(snapshot) ||
-      billingState.operations.flatMap(value => value.provider_calls ?? []).some(value => value.provider_task_id === taskId && value.id !== callId && value.status !== "succeeded")) return fail();
+      billingState.operations.flatMap(value => value.provider_calls ?? []).some(value => value.provider_task_id === taskId && value.id !== callId && value.status !== "succeeded" && (!isDrama || value.status !== "failed"))) return fail();
     await native(signal);
     return { entry, admission, run, state, operation, snapshot, request, call, plan, mode, head, metadata, workspace,billingOwner,billingState,billingOperation,billingRun };
   };
@@ -100,7 +101,7 @@ export function createCreationProviderRecovery(options: { entry: () => DesktopCr
       return prepared;
     } catch (error) { prepared.close(); throw error; }
   };
-  return { prepareCall, async resumeOwner(admission, signal) {
+  return { prepareCall, acknowledgeResult: input => options.providers.acknowledgeDirectMediaResult?.(input) ?? Promise.resolve(), async resumeOwner(admission, signal) {
     for (let attempt = 0; attempt < 8; attempt++) {
       const owner = await read(admission.task_id, admission.task_session_id, admission.operation_id, signal);
       if (!same(owner.admission, admission) || owner.mode !== "recovery") return fail();

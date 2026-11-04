@@ -125,7 +125,7 @@ export function creationVisualLockConflicts(before: VideoCreationDocumentV2, aft
   for (const shot of before.shots) {
     const next = after.shots.find(value => value.id === shot.id);
     if (shot.locked.visual && canonical(visual(before, shot.id)) !== canonical(visual(after, shot.id))) conflicts.push(shot.id);
-    if (shot.locked.caption && canonical(shot.caption_timing) !== canonical(next?.caption_timing)) conflicts.push(`caption:${shot.id}`);
+    if (shot.locked.caption && canonical({caption:shot.caption,timing:shot.caption_timing,dialogue:shot.dialogue_captions}) !== canonical({caption:next?.caption,timing:next?.caption_timing,dialogue:next?.dialogue_captions})) conflicts.push(`caption:${shot.id}`);
   }
   return conflicts;
 }

@@ -20,5 +20,5 @@ it("sources need explicit subject semantics and views use named subject-relative
 });
 
 it("a scene-only silent shot does not require a fabricated foreground instance",()=>{
- expect(shotPerformanceSchema.safeParse({schema_version:1,shot_id:"empty_room",layout:{id:"room",revision:1,digest},visible_instance_ids:[],utterance_ids:[],views:[],start_states:[],end_states:[],action:"光线扫过空桌面",gaze:"",axis_id:"window_axis"}).success).toBe(true);
+ expect(shotPerformanceSchema.safeParse({schema_version:2,shot_id:"empty_room",layout:{id:"room",revision:1,digest},visible_instance_ids:[],dialogue_cues:[],speaker_targets:[],views:[],start_states:[],end_states:[],action:"光线扫过空桌面",gaze:"",axis_id:"window_axis"}).success).toBe(true);
 });

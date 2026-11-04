@@ -5,6 +5,7 @@ import {
   agentGoalRequestSchema,
   agentPlanBundleSchema,
   agentPlanCandidateV2Schema,
+  agentPlanRequestV2Schema,
   agentSessionSchema,
   type AgentContextV2,
   type AgentPlanCandidateV2,
@@ -431,6 +432,50 @@ describe("AgentPlanningCoordinator", () => {
     expect(session.bundle?.execution_request).not.toEqual(
       candidate.execution_request,
     );
+  });
+
+  test.each(["distinct", "identical"] as const)("bounds real planner feedback for an ambiguous continuous-shot voice pin with %s role voices", async voices => {
+    const { productionFixture, digest } = await import("../../application/test/production-snapshot-fixture.js");
+    const { productionAuthoringFixture } = await import("../../application/test/production-authoring-fixture.js");
+    const { shortDramaPipelineInputSchema } = await import("@onepix/application");
+    const { creationPlanningWorkSnapshot, PlanValidator } = await import("@onepix/agent-planning");
+    const { createAgentCreationReviewedDataset } = await import("./fixtures/agent-creation-cases.js");
+    const reviewed = (await createAgentCreationReviewedDataset()).valid_cases[0]!;
+    const document = productionFixture().document, input = shortDramaPipelineInputSchema.parse(productionAuthoringFixture());
+    if (input.screenplay.kind !== "inline") throw Error("Inline canonical fixture required");
+    const voice = input.characters[0]!.voice!, invariant = input.asset_preparation.plan.assets[0]!.definition.invariants[0]!.value;
+    if (voices === "identical") input.characters[1]!.voice = structuredClone(voice);
+    input.screenplay.value.scenes[0]!.utterances.push({ ...input.screenplay.value.scenes[0]!.utterances[0]!, utterance_id: "line_A_return", text: "第三句仍属于原角色。" });
+    input.shots[0]!.dialogue_cues = ["line_A", "line_B", "line_A_return"].map(utterance_id => ({ utterance_id, delivery: "on_screen" as const }));
+    input.shots[0]!.speaker_targets = [{ slot: "left", instance_id: "person_A" }, { slot: "right", instance_id: "person_B" }];
+    for (const shot of input.shots.slice(1)) { shot.dialogue_cues = []; shot.speaker_targets = []; }
+    document.continuity = { schema_version: 1, visual_pins: [], voice_pins: [{ id: "original_speaker", selection: { ...voice.selection }, voice_id: voice.voice_id, speed: voice.speed, locked: true }], requirements: [
+      { id: "lead", kind: "character", shot_ids: ["S1"], invariants: invariant, visual_inputs: [], preparation: { pipeline: "short-drama", subject_ids: ["A"] } },
+    ] };
+    document.shots[0]!.continuity = { visuals: [], voice_pin_id: "original_speaker" };
+    input.work = { id: document.id, revision: document.revision, digest: digest(document) };
+    const snapshot = await creationPlanningWorkSnapshot(document), original = structuredClone({ document, input });
+    const pipeline = { id: "short-drama", version: "1.0.0" as const };
+    const request = agentPlanRequestV2Schema.parse({ ...reviewed.request, agent_session_id: sessionId, pipeline, constraints: { creation_work: snapshot! } });
+    const context = { ...reviewed.context, agent_session_id: sessionId, available_pipelines: [pipeline] };
+    context.registry_digest = await canonicalSha256({ capability_catalog: context.capability_catalog, pipelines: context.available_pipelines, skills: context.available_skills, tools: context.available_tools });
+    const { context_digest: _oldDigest, ...contextBody } = context;
+    context.context_digest = await canonicalSha256(contextBody);
+    const nativeCandidate = agentPlanCandidateV2Schema.parse({ ...reviewed.candidate, execution_request: { kind: "short-drama", input }, plan: { ...reviewed.candidate.plan, pipeline, constraints: request.constraints } });
+    const actualValidation = { context, request, expected_model_digest: nativeCandidate.model_digest };
+    const runOptions: AgentRunOptionsV2[] = [], observations: unknown[] = [];
+    const runtime: AgentRuntimePortV2 = { plan: async (_request, _context, options) => { runOptions.push(options); return { candidate: nativeCandidate, status: "candidate" }; } };
+    const fixture = coordinatorFixture(runtime, undefined, undefined, { context, request, expected_model_digest: nativeCandidate.model_digest, validation: actualValidation }, undefined, undefined, event => observations.push(event));
+    fixture.validator.validate = value => new PlanValidator().validate(value, actualValidation);
+    const result = await fixture.coordinator.plan(goal);
+    const feedback = { schema_version: 1, boundary: "validation", kind: "guard", guard: "native_continuity_voice_pin_ambiguous" };
+    expect(result).toMatchObject({ status: "failed", error: { code: "invalid_model_output", diagnostic: { reason: "model_output_schema_mismatch", planning_feedback: feedback } } });
+    expect(runOptions).toHaveLength(2);
+    expect(runOptions[1]).toMatchObject({ validation_retry: "model_output_schema_mismatch", planning_feedback: feedback });
+    expect(observations).toEqual([1, 2].map(attempt => ({ ...feedback, agent_session_id: sessionId, attempt })));
+    expect(result.goal_request.budget).toEqual(goal.budget);
+    expect(fixture.starts).toEqual([]);
+    expect({ document, input }).toEqual(original);
   });
 
   test("retries a schema-valid model candidate after deterministic validation rejects it", async () => {

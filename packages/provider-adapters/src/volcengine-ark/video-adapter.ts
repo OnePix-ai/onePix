@@ -1,4 +1,5 @@
 import { prepareDirectMediaDataUrls, DirectMediaDataUrlStopError } from "../direct-media/data-url.js";
+import { createHash } from "node:crypto";
 import { agentPlanVideoModelDefinition, agentPlanVideoParameterValidator, agentPlanVideoPollResponseSchema } from "../ark-agent-plan/video-contracts.js";
 import {
   modelDescriptorSchema,
@@ -172,6 +173,7 @@ export class SeedanceVideoAdapter implements VideoGenerationPort {
     const materialized = await executeAsyncDirectMedia<SeedanceVideoProviderResult>({
       execution: recovery === undefined ? {
         bind_input: (accepted) => ({
+          request_digest: createHash("sha256").update(canonicalProviderJson(request)).digest("hex"),
           credential_ref: this.#profile.credential_ref!,
           external_task_ref: accepted.external_task_ref,
           model: this.#model,
@@ -180,6 +182,15 @@ export class SeedanceVideoAdapter implements VideoGenerationPort {
           snapshot: this.#snapshot,
           task_id: request.task_id,
         }),
+        reservation_input: {
+          request_digest: createHash("sha256").update(canonicalProviderJson(request)).digest("hex"),
+          credential_ref: this.#profile.credential_ref!,
+          model: this.#model,
+          profile: this.#profile,
+          protocol: this.#binding.protocol,
+          snapshot: this.#snapshot,
+          task_id: request.task_id,
+        },
         kind: "new",
       } : {
         kind: "recovery",
@@ -616,7 +627,7 @@ export class SeedanceVideoAdapter implements VideoGenerationPort {
   }
 
   #recoveryMatches(recovery: DirectMediaTaskRecovery, request: VideoGenerationRequest): boolean {
-    return recovery.identity.task_id === request.task_id &&
+    return recovery.request_digest === createHash("sha256").update(canonicalProviderJson(request)).digest("hex") && recovery.identity.task_id === request.task_id &&
       recovery.identity.model_id === this.#model.model_id &&
       recovery.identity.model_version === this.#model.version &&
       recovery.identity.profile_id === this.#profile.profile_id &&

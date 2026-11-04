@@ -225,7 +225,17 @@ export class DashScopeVideoAdapter implements VideoGenerationPort {
           protocol: this.#binding.protocol,
           snapshot: this.#snapshot,
           task_id: request.task_id,
+          request_digest: createHash("sha256").update(canonicalProviderJson(request)).digest("hex"),
         }),
+        reservation_input: {
+          credential_ref: this.#profile.credential_ref!,
+          model: this.#model,
+          profile: this.#profile,
+          protocol: this.#binding.protocol,
+          snapshot: this.#snapshot,
+          task_id: request.task_id,
+          request_digest: createHash("sha256").update(canonicalProviderJson(request)).digest("hex"),
+        },
         kind: "new",
       } : {
         kind: "recovery",
@@ -630,7 +640,7 @@ export class DashScopeVideoAdapter implements VideoGenerationPort {
   }
 
   #recoveryMatches(recovery: DirectMediaTaskRecovery, request: VideoGenerationRequest): boolean {
-    return recovery.identity.task_id === request.task_id &&
+    return recovery.request_digest === createHash("sha256").update(canonicalProviderJson(request)).digest("hex") && recovery.identity.task_id === request.task_id &&
       recovery.identity.model_id === this.#model.model_id &&
       recovery.identity.model_version === this.#model.version &&
       recovery.identity.profile_id === this.#profile.profile_id &&

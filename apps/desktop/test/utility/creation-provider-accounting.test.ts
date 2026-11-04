@@ -1,4 +1,4 @@
-import { videoCreationDocumentSchema } from "@onepix/domain";
+import { artifactRefSchema, videoCreationDocumentSchema, type ArtifactRecord } from "@onepix/domain";
 import {z} from "zod";
 import {templateBundleRefSchema,pipelineRequestSchema} from "@onepix/domain";
 import {createHash} from "node:crypto";
@@ -8,6 +8,7 @@ import {join,resolve} from "node:path";
 import {expect,it} from "vitest";
 import {FsTaskStore,FsTaskWorkspaceStore,FileTaskSessionStore,FileTaskMetadataInitializer,TaskResourceStore,FsTaskResourceUsageStore} from "@onepix/persistence";
 import {createProviderConfigSnapshot} from "@onepix/provider-adapters/snapshot";
+import {createDirectMediaProtocolBinding,DefaultDirectMediaTaskBindingStore,executeAsyncDirectMedia,type DirectMediaTaskRecovery} from "@onepix/provider-adapters";
 import type {ProviderRegistryLease} from "@onepix/model-ports";
 import {DesktopCreationEntry} from "../../src/utility/task-session/creation-entry.js";
 import {createCreationProviderAccounting} from "../../src/utility/task-session/creation-provider-accounting.js";
@@ -21,7 +22,7 @@ it.each(["text","speech","video","image","workflow"])("blocks %s accounting befo
  const accounting=createCreationProviderAccounting({entry:()=>{entered=true;return forbidden();},resources:{} as TaskResourceStore,localProductionFence:{assertProviderAllowed:()=>{throw Error("local_production_provider_forbidden");}}});
  await expect(accounting.run({capability,snapshot:{} as never,request:{task_id:"task_local_only",correlation_id:"local-only",selection:{profile_id:"original",provider_id:"original",model_id:"original"}}},new AbortController().signal,async()=>forbidden())).rejects.toThrow("local_production_provider_forbidden");expect(entered).toBe(false);
 });
-it("settles an accepted original video on stage retry without another dispatch or reservation",async()=>{
+it.each(["poll-timeout","after-media-before-accounting","handoff-write-fails-identical-bytes"] as const)("settles an accepted original video after %s without another dispatch or reservation",async crash=>{
  const evidence=await installCleanupNativeEvidence("accepted-video-accounting");
  await runCleanupOwnerOperation(evidence,async signal=>{
   const root=evidence.path,tasksRoot=join(root,"tasks"),tasks=new FsTaskStore(tasksRoot),workspaces=new FsTaskWorkspaceStore(tasksRoot),metadata=new FileTaskSessionStore(root),resources=new TaskResourceStore(tasksRoot);
@@ -31,15 +32,39 @@ it("settles an accepted original video on stage retry without another dispatch o
   await workspaces.create({schema_version:1,task_id:taskId,display_title:"Accepted video",output_policy:"global",created_at:at,updated_at:at});
   const entry=new DesktopCreationEntry({root,clock,tasks,workspaces,metadata,artifacts:{list:async()=>[],get:async()=>undefined},snapshots:{retainForTasks:async()=>({snapshot,activate:async()=>{},release:async()=>{}})},kernel:{cancel:async()=>{},startWithAcceptance:(task_id,request,options)=>{const accepted=(async()=>{const run={schema_version:1 as const,task_id,pipeline_id:request.pipeline_id,pipeline_version:request.pipeline_version,status:"running" as const,origin:options?.origin,provider_invocation_scope:"direct" as const,created_at:at,updated_at:at};await tasks.saveRun(run);await new FileTaskMetadataInitializer(tasksRoot).initialize({run,request,scope:{kind:"global"}});})();return {accepted,completion:accepted};}}});
   await entry.start(taskId,pipelineRequestSchema.parse({schema_version:1,pipeline_id:"standard",pipeline_version:"1.0.0",input:{selection}}));
-  let dispatches=0,recoveries=0;
-  const output={observed:"original accepted job"},accounting=createCreationProviderAccounting({entry:()=>entry,resources,recovery:{prepareCall:async()=>({binding_digest:"e".repeat(64),execute:async()=>{recoveries++;return output as never;},close(){}})}});
+  let dispatches=0,recoveries=0,acknowledgements=0,document:unknown;
+  let failHandoff=crash==="handoff-write-fails-identical-bytes";
+  const bindings=new DefaultDirectMediaTaskBindingStore({load:async()=>document,update:async transform=>{const next=transform(document);if(failHandoff&&JSON.stringify(next).includes('"completed"')){failHandoff=false;throw Error("Completed handoff write failed");}document=structuredClone(next);}},{isDurable:async()=>true});
+  const bytes=new Uint8Array([1,2,3]),digest=createHash("sha256").update(bytes).digest("hex");
+  let materialized={artifact:artifactRefSchema.parse({schema_version:1 as const,id:`art_${"a".repeat(26)}`,digest,kind:"video" as const,task_id:taskId}),task_id:taskId,kind:"video" as const,width:1280,height:720,duration_seconds:5,mime_type:"video/mp4" as const};
+  const records:ArtifactRecord[]=[],restored:object[]=[];
   const input={capability:"video",snapshot,request:{task_id:taskId,correlation_id:`correlation_${"0".repeat(24)}vi`,selection}};
-  await expect(accounting.run(input,signal,async()=>{dispatches++;throw Error("Original poll deadline");})).rejects.toThrow("Original poll deadline");
+  const profile=snapshot.profiles[0]!,model=profile.models[0]!,requestDigest=createHash("sha256").update(canonicalCreationValue(input.request)).digest("hex");
+  let output={adapter:profile.adapter,diagnostics:[],artifact:materialized.artifact,task_id:taskId,width:1280,height:720,duration_seconds:5,mime_type:"video/mp4" as const};
+  const recordFor=(id:string):ArtifactRecord=>({schema_version:1,task_id:taskId,path:`media/${id}.mp4`,sha256:digest,size:bytes.byteLength,kind:"video",created_at:at});
+  if(crash==="poll-timeout")records.push(recordFor(materialized.artifact.id));
+  const reservationInput={snapshot,profile,model,credential_ref:profile.credential_ref!,request_digest:requestDigest,task_id:taskId,protocol:createDirectMediaProtocolBinding({adapter:model.adapter,capability:"video",input_roles:[],model_id:model.model_id,model_version:model.version,operation:"dashscope-video",output_policy:"dashscope-managed",protocol:"accounting-test",provider_id:model.provider_id,submission:"async-task",supports_cancel:false,version:"1.0.0"})};
+  const execute=(recovery?:DirectMediaTaskRecovery)=>executeAsyncDirectMedia({execution:recovery?{kind:"recovery",recovery}:{kind:"new",reservation_input:reservationInput,bind_input:accepted=>({snapshot,profile,model,credential_ref:profile.credential_ref!,request_digest:requestDigest,external_task_ref:accepted.external_task_ref,task_id:taskId,protocol:createDirectMediaProtocolBinding({adapter:model.adapter,capability:"video",input_roles:[],model_id:model.model_id,model_version:model.version,operation:"dashscope-video",output_policy:"dashscope-managed",protocol:"accounting-test",provider_id:model.provider_id,submission:"async-task",supports_cancel:false,version:"1.0.0"})})},failure_context:{adapter:model.adapter,provider_id:model.provider_id,model_id:model.model_id,correlation_id:input.request.correlation_id},materialize:async()=>{const id=`art_${(records.length?"b":"a").repeat(26)}`;materialized={...materialized,artifact:artifactRefSchema.parse({...materialized.artifact,id})};records.push(recordFor(id));output={...output,artifact:materialized.artifact};return materialized;},observe_failure:forbidden,poll_interval_ms:1,protocol:{submit:async()=>({external_task_ref:"original-paid-job"}),poll:async()=>({kind:"succeeded",result:true})},retry:{clock:{now:()=>0},policy:{deadline_at_ms:1000,initial_delay_ms:1,max_attempts:1,max_delay_ms:2},sleeper:{sleep:async()=>{}}},store:bindings},signal).then(()=>output);
+  let loseResult=crash==="after-media-before-accounting";
+  const put=resources.putJson.bind(resources);resources.putJson=async(...args)=>{if(loseResult){loseResult=false;throw Error("Original result persistence lost");}return put(...args);};
+  const accounting=createCreationProviderAccounting({entry:()=>entry,resources,originalArtifacts:{store:{list:async()=>records,get:async()=>bytes},manifest:{restoreProviderResult:value=>{restored.push(value);},transferRestoredProviderResult(){}}},outputHandoff:{run:(owner,dispatch)=>bindings.withOutputHandoff(owner,dispatch)},recovery:{prepareCall:async()=>({binding_digest:"e".repeat(64),execute:async()=>{recoveries++;return (crash!=="poll-timeout"?await execute((await bindings.findRecoverableByTaskSnapshot({snapshot,task_id:taskId}))[0]!):output) as never;},close(){}}),acknowledgeResult:async()=>{
+   acknowledgements++;const admission=(await entry.originalAdmission(taskId))!,state=(await entry.sessions.get(admission.task_session_id))!;
+   expect(state.operations[0]!.provider_calls![0]!.status).toBe("succeeded");
+   if(crash==="after-media-before-accounting"&&acknowledgements===1)throw Error("Acknowledgement write failed");
+   const receipt=(await bindings.findRecoverableByTaskSnapshot({snapshot,task_id:taskId}))[0];if(receipt)await bindings.acknowledge({identity:receipt.identity,request_digest:requestDigest,output:materialized});
+  }}});
+  await expect(accounting.run(input,signal,async()=>{dispatches++;if(crash!=="poll-timeout")return execute();throw Error("Original poll deadline");})).rejects.toThrow(crash==="after-media-before-accounting"?"Original result persistence lost":crash==="handoff-write-fails-identical-bytes"?"Completed handoff write failed":"Original poll deadline");
+  if(crash==="after-media-before-accounting")expect(await bindings.findRecoverableByTaskSnapshot({snapshot,task_id:taskId})).toMatchObject([{state:"completed"}]);
   const admission=(await entry.originalAdmission(taskId))!,before=(await entry.sessions.get(admission.task_session_id))!,call=before.operations[0]!.provider_calls![0]!;
   expect(await accounting.run(input,signal,async()=>{dispatches++;throw Error("Duplicate submit");})).toEqual(output);
   const after=(await entry.sessions.get(admission.task_session_id))!;
   expect(dispatches).toBe(1);expect(recoveries).toBe(1);expect(after.operations[0]!.provider_calls).toHaveLength(1);
   expect(after.operations[0]!.provider_calls![0]).toMatchObject({id:call.id,request_digest:call.request_digest,status:"succeeded"});expect(after.parent_allowance).toEqual(before.parent_allowance);
+  if(crash==="after-media-before-accounting"){
+   expect(await bindings.findRecoverableByTaskSnapshot({snapshot,task_id:taskId})).toMatchObject([{state:"completed"}]);
+   expect(await accounting.run(input,signal,async()=>forbidden())).toEqual(output);
+  }
+  expect(acknowledgements).toBe(crash==="after-media-before-accounting"?2:1);expect(await bindings.findRecoverableByTaskSnapshot({snapshot,task_id:taskId})).toEqual([]);
  },{deadline_ms:90000});
 },110000);
 it.each([false,true])("charges actual wrapped calls to the original one-click owner with project membership %s",async project=>{

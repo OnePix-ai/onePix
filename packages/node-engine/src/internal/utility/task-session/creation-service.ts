@@ -1448,7 +1448,8 @@ export class CreationTaskSessionService {
     const state = historical ? undefined : await this.dependencies.entry.sessions.get(metadata.task_session_id);
     // Project ownership is independent from the destination chosen for output.
     const scope = taskOwnershipScope(metadata).kind;
-    if (state && (state.session.task_session_id !== metadata.task_session_id || state.session.scope !== scope || state.session.project_id !== metadata.project_id)) throw Error("task_session_original_scope_mismatch");
+    const owner=state?.session??historical?.session;
+    if (owner && (owner.task_session_id !== metadata.task_session_id || owner.scope !== scope || owner.project_id !== metadata.project_id)) throw Error("task_session_original_scope_mismatch");
     return { historical, state };
   }
   private async readRunSummary(metadata: TaskSessionV1, index: number): Promise<ipc.TaskSessionRunSummaryV1> {

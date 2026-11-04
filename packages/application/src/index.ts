@@ -380,13 +380,14 @@ export {compileProductionReferences,productionAssetViewNodeId,productionReferenc
 export {sealProductionSnapshot,productionSnapshotInputSchema,type ProductionSnapshotInputV1} from "./creation/production-snapshot.js";
 export {diffProductionDependencies,type ProductionImpactV1} from "./creation/production-dependencies.js";
 
-export {DramaVideoService,dramaVideoInputSchema,dramaVideoReceiptSchema,dramaVideoBundleSchema,dramaVideoPreparedInputsSchema,type DramaVideoPort,type DramaVideoPorts,type DramaVideoInputV1,type DramaVideoReceiptV1,type DramaVideoBundleV1,type DramaVideoPreparedInputsV1,type DramaVideoRequestV1} from "./creation/drama-video.js";
+export {DramaVideoService,dramaVideoInputSchema,dramaVideoReceiptSchema,dramaVideoBundleSchema,dramaVideoPreparedInputsSchema,dialogueInputTargetSchema,preparedDrivingSchema,type DialogueInputTargetV1,type PreparedDrivingV2,type DramaVideoPort,type DramaVideoPorts,type DramaVideoInputV2,type DramaVideoReceiptV2,type DramaVideoBundleV2,type DramaVideoPreparedInputsV2,type DramaVideoRequestV1} from "./creation/drama-video.js";
 
 export {createProductionAssessment,recordHumanProductionAssessment,assessProductionCurrentness,compilePortableProductionAssessmentClaim,humanProductionAssessmentInputSchema,type HumanProductionAssessmentInputV1,type HumanProductionAssessmentPorts} from "./creation/production-assessment.js";
+export {sealDialogueOutputObservation,type DialogueOutputObservationPorts} from "./creation/production-assessment.js";
 
 export {creationGeneratedAnalysisSourceSchema,creationAdoptedAssetAnalysisSourceSchema,creationProductionAnalysisSourceSchema,creationMaterializationBaseProofSchema,type CreationProductionAnalysisSource} from "./creation/asset-analysis.js";
 
-export {productionRouteSelectionSchema,productionAuthoringLayoutSchema,assetPreparationPipelineInputSchema,shortDramaPipelineInputSchema,validateShortDramaScreenplay,type AssetPreparationPipelineInputV1,type ShortDramaPipelineInputV1} from "./creation/production-input.js";
+export {productionRouteSelectionSchema,productionAuthoringLayoutSchema,assetPreparationPipelineInputSchema,shortDramaPipelineInputSchema,validateShortDramaScreenplay,type AssetPreparationPipelineInputV1,type ShortDramaPipelineInputV2,type ProductionRouteSelection} from "./creation/production-input.js";
 
 export {resolveProductionAuthoringBindings,productionPackageRecordSchema,type ProductionPackageRecordV1} from "./creation/production-authoring.js";
 
@@ -427,7 +428,16 @@ export {synchronizeWordingCaptions,screenplayWordingChangesSchema,reviseScreenpl
 export { creationShotVisualIntent, inheritPipelineVisualIntent } from "./creation/visual-intent.js";
 
 export {ProductionProjectionViolation,type ProductionProjectionViolationReason} from "./creation/production-projection-violation.js";
-export { creationContinuityReadiness, assertCreationContinuityReady, assertContinuityAuthoring, assertContinuityNativeProduction, creationContinuityInvariantGuidance, type CreationContinuityIssue } from "./creation/continuity-readiness.js";
-export { creationNativeContinuityFactsSchema, creationNativeContinuityFacts, assertCreationNativeContinuityFacts } from "./creation/native-continuity-facts.js";
+export { creationContinuityReadiness, assertCreationContinuityReady, assertContinuityAuthoring, assertContinuityNativeProduction, assertContinuityNativeProductionForPlanning, creationContinuityInvariantGuidance, type CreationContinuityIssue } from "./creation/continuity-readiness.js";
+export { creationNativeContinuityFactsSchema, creationNativeContinuityFacts, assertCreationNativeContinuityFacts, assertCreationNativeContinuityFactsForPlanning } from "./creation/native-continuity-facts.js";
 
 export {performanceDrivingAudioInputSchema,performanceDrivingAudioReceiptSchema,type PerformanceDrivingAudioInputV2,type PerformanceDrivingAudioReceiptV2,type PerformanceDrivingAudioPort} from "./creation/dialogue-driving-contracts.js";
+export {silentPerformanceDrivingInputSchema,silentPerformanceDrivingReceiptSchema,type SilentPerformanceDrivingInputV1,type SilentPerformanceDrivingReceiptV1} from "./creation/dialogue-driving-contracts.js";
+
+export {resolveShotDialogue,resolveMeasuredShotDialogue,type ResolvedShotDialogue,type MeasuredShotDialogue} from "./creation/shot-dialogue.js";
+export {captionFramesForShot,restoreAutomaticDialogueCaption,dialogueCaptionRestoreSchema,type DialogueCaptionRestoreIntent,type DialogueCaptionAuthority} from './creation/dialogue-caption.js';
+
+export {selectDramaVideoCandidate,assertDramaVideoCandidatePair,dramaVideoFallbackDecisionSchema,type DramaVideoPrimaryOutcome,type DramaVideoFallbackDecision} from "./creation/drama-video-candidate.js";
+export {dramaVideoDirectRequest} from "./creation/drama-video.js";
+
+export {dramaVideoNodeId,type DramaVideoNodeRole} from "./creation/drama-video-node.js";

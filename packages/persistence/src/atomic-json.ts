@@ -66,6 +66,13 @@ export async function readAtomicJsonWithDigest<T>(directory:string,fileName:stri
  return value===undefined||sha256===undefined?undefined:{value,sha256};
 }
 
+/** Pure bounded read of original bytes; never repairs links or quarantines a record. */
+export async function readOnlyAtomicJsonBytes<T>(directory:string,fileName:string,parse:(value:unknown)=>T,expected:DirectoryIdentityToken):Promise<{value:T;bytes:Uint8Array}|undefined>{
+ let bytes:Uint8Array|undefined;
+ const value=await readAtomicJsonFile(directory,fileName,parse,expected,false,false,MAX_JSON_BYTES,state=>{bytes=new Uint8Array(state.bytes);});
+ return value===undefined||bytes===undefined?undefined:{value,bytes};
+}
+
 /** Recheck the bounded original at the existing atomic writer's commit admission. */
 export async function replaceObservedAtomicJson(observation: OriginalJsonObservation, value: unknown, admit: () => Promise<void>, assertActive: () => void): Promise<void> {
   const original = originalJsonStates.get(observation);

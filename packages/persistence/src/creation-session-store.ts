@@ -1,4 +1,4 @@
-import {FileHistoricalCreationStore} from "./creation-history-store.js";
+import {FileHistoricalCreationStore,readRetiredCreationSessionIdentity} from "./creation-history-store.js";
 import { readdir } from "node:fs/promises";
 import { creationDocumentSchema, taskSessionIdSchema, type TaskSessionId } from "@onepix/domain";
 import {
@@ -53,8 +53,16 @@ export class FileCreationSessionStore implements CreationSessionStore {
     if ((await readdir(directory.path)).some(name => name.startsWith(prefix) && name.endsWith(".bad"))) {
       throw new AgentStoreError("record_quarantined");
     }
-    const current=await readAgentRecord(this.root, sessions, id, value => creationStateSchema.parse(value), state => state.session.task_session_id, directory.identity);
-    if(!current&&await this.getHistorical(id))throw new AgentStoreError("historical_creation_read_only");return current;
+    // Classify the same authenticated record that the active reader sees. Only
+    // unrecognized invalid state may enter its existing corruption quarantine.
+    const current=await readAgentRecord(this.root,sessions,id,value=>{
+      const active=creationStateSchema.safeParse(value);
+      if(active.success)return{kind:"active" as const,task_session_id:active.data.session.task_session_id,state:active.data};
+      const retired=readRetiredCreationSessionIdentity(value);
+      if(retired)return{kind:"historical" as const,task_session_id:retired.task_session_id};
+      throw active.error;
+    },record=>record.task_session_id,directory.identity);
+    if(current?.kind==="historical"||!current&&await this.getHistorical(id))throw new AgentStoreError("historical_creation_read_only");return current?.state;
   }
   async getDocument(raw: TaskSessionId, revision: number) {
     const id = taskSessionIdSchema.parse(raw);

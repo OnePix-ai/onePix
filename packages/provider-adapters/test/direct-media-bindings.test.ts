@@ -31,6 +31,27 @@ function protocol(overrides: Partial<Parameters<typeof createDirectMediaProtocol
 }
 
 describe("direct media protocol bindings", () => {
+  it("binds the characterized WaveSpeed dual-audio protocol with its exact slash model identity", () => {
+    const binding = protocol({
+      adapter: { id: "wavespeed-avatar", version: "1.0.0" },
+      capability: "video",
+      input_roles: ["first_frame", "driving_audio_left", "driving_audio_right"],
+      model_id: "wavespeed-ai/longcat-avatar-1.5/multi",
+      model_version: "2026-11-05",
+      operation: "wavespeed-avatar",
+      output_policy: "wavespeed-managed",
+      protocol: "wavespeed-avatar-v3-async",
+      provider_id: "wavespeed",
+      submission: "async-task",
+    });
+    expect(verifyDirectMediaProtocolBinding(structuredClone(binding))).toEqual(binding);
+    const { digest: _bindingDigest, ...body } = binding;
+    expect(() => createDirectMediaProtocolBinding({ ...body, capability: "image" })).toThrow();
+    for (const model_id of ["../multi", "wavespeed-ai/../multi", "wavespeed-ai//multi", "wavespeed-ai/multi?key=x"]) {
+      expect(() => createDirectMediaProtocolBinding({ ...body, model_id })).toThrow();
+    }
+  });
+
   it("computes and verifies one canonical digest while deeply freezing the result", () => {
     const binding = protocol();
     const verified = verifyDirectMediaProtocolBinding(structuredClone(binding));

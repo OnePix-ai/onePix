@@ -1,15 +1,15 @@
 import {resolveCreationFileArtifact} from "../task-session/creation-file-references.js";
 import {resolveCreationAdoptedImage} from "../assets/adopted-image-sources.js";
 import {shortDramaSourceInventoryItemSchema} from "@onepix/pipelines/composition-sources";
-import { requireVideoCreationDocument } from "@onepix/domain";
+import { authoredSceneText, requireVideoCreationDocument, type AuthoredSceneText } from "@onepix/domain";
 import { resolveCreationWorkspaceArtifact } from "../task-session/creation-source-adoption.js";
 import { historicalScenePolicy } from "./historical-scene-policy.js";
 import { createHash } from "node:crypto";
 import { z } from "zod";
 import { canonicalCreationValue, compositionAdmissionSchema, compositionOriginSchema, compositionPreparedScenesSchema, compositionRequestSchema, type CreationCompositionAdmission, type CompositionExecutionBinding } from "@onepix/application";
 import { creationAdmissionSchema, type CreationAdmissionV2 } from "@onepix/agent-contracts";
-import { artifactRecordSchema, artifactRefSchema, resourceRefSchema, resourceRevisionRefSchema,resourceAttachmentRefSchema, sha256Schema, templateBundleRefSchema, type ResourceRef } from "@onepix/domain";
-import { compositionSceneSchema, compositionSourceEvidenceSchema, compositionTextMeasurementSchema, renderRequestSchema, renderTextMeasurementsSchema } from "@onepix/media";
+import { artifactRefSchema, resourceRefSchema, sha256Schema, templateBundleRefSchema, type ResourceRef } from "@onepix/domain";
+import { compositionSceneSchema, compositionSourceEvidenceSchema, compositionTextEvidenceSchema, renderRequestSchema, renderTextMeasurementsSchema } from "@onepix/media";
 import { FsArtifactStore, FileCreationSessionStore, FileCreationResearchStore, FileCompositionExecutionStore, FileCompositionPreparationStore, FileCreationCompositionStore, FileStyleRenderAttemptStore, FsTaskStore, type TaskResourceStore } from "@onepix/persistence";
 import { creationCompositionInputSchema, creationCompositionOutputSchema } from "@onepix/pipelines/creation-composition";
 import { standardArtifactInventoryItemSchema, assetBasedArtifactInventoryItemSchema } from "@onepix/pipelines/composition-sources";
@@ -21,10 +21,7 @@ import { DesktopCompositionPreparation } from "./preparation.js";
 const same = (a: unknown, b: unknown) => canonicalCreationValue(a) === canonicalCreationValue(b);
 const requireSame = (a: unknown, b: unknown, name: string) => { if (!same(a, b)) throw Error(`Completed composition ${name} differs`); };
 const hashBytes = (bytes: Uint8Array) => createHash("sha256").update(bytes).digest("hex");
-const workSchema = z.object({ id: z.string(), revision: z.number().int().nonnegative(), digest: sha256Schema }).strict();
-const manifestSchema = z.object({ schema_version: z.literal(1),companion_policy:z.literal("brand-layout-companion-1").optional(), budget_id: z.string(), work: workSchema, style: resourceRevisionRefSchema, media_source: artifactRefSchema, output: z.object({ width: z.number(), height: z.number() }).strict(), scene: compositionSceneSchema,
-  images:z.array(z.object({file:resourceAttachmentRefSchema,record:artifactRecordSchema}).strict()).max(1).optional(),
-  planes: z.array(z.object({ id: z.string(), record: artifactRecordSchema, host_receipt_ref: resourceRefSchema, request_ref: resourceRefSchema }).strict()).max(2) }).strict();
+import {verifyOriginalStyleSceneEvidence,styleSceneEvidenceManifestSchema as manifestSchema} from "../media/style-scene-render-service.js";
 const captureSchema = z.object({ schema_version: z.literal(1), binding_digest: sha256Schema, request_ref: resourceRefSchema,
   host: z.object({ request_id: z.string(), correlation_id: z.string(), task_id: z.string(), bundle: templateBundleRefSchema, png_sha256: sha256Schema, renderer_id: z.literal("onepix.render-window"), renderer_version: z.literal("1") }).strict(),
   raster: artifactRefSchema, path: z.string(), width: z.number(), height: z.number(), has_alpha: z.boolean(), text_measurements: renderTextMeasurementsSchema }).strict();
@@ -186,6 +183,7 @@ export class DesktopCompletedCompositionPublication {
       }
       const index = historicalManifests.find(value => value.shot_id === shot.id); if (!index) throw Error("Completed composition scene manifest missing"); used++;
       requireSame(index.ref, receipt, "scene manifest reference"); const manifest = index.value;
+      await verifyOriginalStyleSceneEvidence(manifest,budget,{resources:this.#options.resources,attempts:this.#renders},signal);
       const clip = [...child.document.timeline.clips].filter(clip => clip.shot_id === shot.id).sort((a, b) => a.start_frame - b.start_frame)[0];
       const source = clip && child.sources.find(source => same(clip.artifact, { id: source.original.id, revision: source.original.revision }));
       if (!source) throw Error("Completed composition scene source missing");
@@ -199,16 +197,20 @@ export class DesktopCompletedCompositionPublication {
         await verifiedCompositionBytes(new FsArtifactStore(this.#options.tasksRoot,{now:()=>new Date()}),image.artifact,proof.record,signal);
       }
       const rasters = scene.layers.filter(layer => layer.kind === "raster");
-      const roles = text.roles;
-      if (manifest.planes.length !== rasters.length || rasters.length !== roles.length || !same(rasters.map(plane => plane.text?.measurement.role ?? "").sort(), [...roles].sort())) throw Error("Completed composition original text planes differ");
+      const authored:AuthoredSceneText[] = producing.authored ? authoredSceneText(shot) : text.roles.map(role=>({role,content:text[role]!,start_frame:role==="caption"?shot.caption_timing?.start_frame??0:0,duration_frames:role==="caption"?shot.caption_timing?.duration_frames??shot.duration_frames:shot.duration_frames}));
+      const identity=(value:{role:string;utterance_id?:string|undefined})=>canonicalCreationValue({role:value.role,utterance_id:value.utterance_id??null});
+      const seen=new Set<string>();
+      if (manifest.planes.length !== rasters.length || rasters.length !== authored.length) throw Error("Completed composition original text planes differ");
       for (const plane of rasters) {
-        if (!plane.text || !roles.includes(plane.text.measurement.role)) throw Error("Completed composition text proof missing");
-        const measured = compositionTextMeasurementSchema.parse(await this.#json(plane.text.measurement_ref, child.task_id, signal));
+        if (!plane.text) throw Error("Completed composition text proof missing");
+        const measured = compositionTextEvidenceSchema.parse(await this.#json(plane.text.measurement_ref, child.task_id, signal));
         requireSame(measured, plane.text.measurement, "original measurement");
-        const role = measured.role, content = text[role];
+        const key=identity(measured),cue=authored.find(cue=>identity(cue)===key);
+        if(!cue || seen.has(key) || shot.performance && (measured.schema_version!==2||manifest.schema_version!==2))throw Error("Completed composition original text identity differs");
+        seen.add(key);
+        const role = measured.role, content = cue.content;
         requireSame([measured.work, measured.shot_id, measured.style, measured.content, measured.width, measured.height, measured.raster_digest], [{ id: child.document.id, revision: child.document.revision }, shot.id, pin.ref, content, child.output.width, child.output.height, plane.artifact.digest], "text work/style/content");
-        const timing = role === "caption" ? shot.caption_timing ?? { start_frame: 0, duration_frames: shot.duration_frames } : { start_frame: 0, duration_frames: shot.duration_frames };
-        requireSame([plane.start_frame, plane.duration_frames], [timing.start_frame, timing.duration_frames], "text timing");
+        requireSame([plane.start_frame, plane.duration_frames], [cue.start_frame, cue.duration_frames], "text timing");
         const record = manifest.planes.find(value => value.id === plane.id); if (!record) throw Error("Completed composition original render record missing");
         const capture = captureSchema.parse(await this.#json(record.host_receipt_ref, child.task_id, signal)), request = renderRequestSchema.parse(await this.#json(record.request_ref, child.task_id, signal));
         requireSame([measured.id, measured.revision, measured.renderer_id, measured.renderer_version], [`style_measurement_${capture.binding_digest}`, 0, capture.host.renderer_id, capture.host.renderer_version], "original measurement host identity");

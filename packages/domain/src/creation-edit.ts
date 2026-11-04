@@ -23,6 +23,7 @@ const expected_revision = z.number().int().min(0).max(Number.MAX_SAFE_INTEGER);
 const target = { expected_revision, shot_id: z.string().min(1) };
 
 export const creationEditSchema = z.discriminatedUnion("type", [
+  z.object({type:z.literal("set_dialogue_caption"),...target,utterance_id:z.string().min(1).max(128),text:z.string().max(20000).optional(),timing:creationCaptionTimingSchema.optional()}).strict().refine(edit=>edit.text!==undefined||edit.timing!==undefined,{message:"Dialogue caption edit requires text or timing"}),
   z.object({ type: z.literal("set_visual_treatment"), ...target, visual_requirement: creationVisualRequirementSchema.nullable(), visual_motion: creationVisualMotionSchema.nullable() }).strict(),
   z.object({ type: z.literal("set_caption_timing"), ...target, timing: creationCaptionTimingSchema.nullable() }).strict(),
   z.object({ type: z.literal("upsert_transition"), expected_revision, transition: creationTransitionSchema }).strict(),
@@ -148,10 +149,12 @@ function assertDependencies(before: VideoCreationDocumentV2, after: VideoCreatio
   for (const shot of after.shots) {
     if (shot.caption_timing && shot.caption_timing.start_frame + shot.caption_timing.duration_frames > shot.duration_frames) affected.push(`caption:${shot.id}`);
   }
+  for(const shot of after.shots)for(const cue of shot.dialogue_captions?.cues??[])if(cue.start_frame+cue.duration_frames>shot.duration_frames)affected.push(`dialogue:${cue.utterance_id}`);
   if (affected.length) throw new CreationEditError("DEPENDENCY_CONFLICT", `Explicit dependent edits required: ${affected.join(", ")}`, affected);
 }
 function setTiming(shot: VideoCreationDocumentV2["shots"][number], timing: z.infer<typeof creationCaptionTimingSchema> | null | undefined): void {
   if (timing === undefined) return;
+  if(shot.performance)throw new CreationEditError("INVALID_EDIT","V2 dialogue captions require a cue edit");
   if (shot.locked.caption && JSON.stringify(shot.caption_timing) !== JSON.stringify(timing ?? undefined)) throw new CreationEditError("LOCKED", "Shot caption is locked");
   if (timing === null) delete shot.caption_timing;
   else shot.caption_timing = timing;
@@ -253,7 +256,13 @@ export function applyCreationEdit(
       if (shot.locked[field]) {
         throw new CreationEditError("LOCKED", `Shot ${field} is locked`);
       }
-      if (edit.type === "set_visual_treatment") {
+      if(edit.type==="set_dialogue_caption"){
+        if(!shot.performance||!shot.dialogue_captions)throw new CreationEditError("INVALID_EDIT","Dialogue caption edit requires V2 performance");
+        const cue=shot.dialogue_captions.cues.find(row=>row.utterance_id===edit.utterance_id);
+        if(!cue)throw new CreationEditError("INVALID_REFERENCE","Dialogue caption cue does not exist",[edit.utterance_id]);
+        if(edit.text!==undefined){cue.text=edit.text;cue.text_source="custom";}
+        if(edit.timing){cue.start_frame=edit.timing.start_frame;cue.duration_frames=edit.timing.duration_frames;cue.timing_source="custom";}
+      } else if (edit.type === "set_visual_treatment") {
         if (edit.visual_requirement === null) delete shot.visual_requirement;
         else shot.visual_requirement = edit.visual_requirement;
         if (edit.visual_motion === null) delete shot.visual_motion;
@@ -282,6 +291,7 @@ export function applyCreationEdit(
           }
         }
       } else if (edit.type === "set_caption") {
+        if(shot.performance)throw new CreationEditError("INVALID_EDIT","V2 dialogue captions require a cue edit");
         shot.caption = edit.caption;
       } else if (edit.type === "set_duration") {
         setTiming(shot, edit.caption_timing);

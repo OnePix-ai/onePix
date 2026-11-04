@@ -39,6 +39,7 @@ const guards = {
   "creation_continuity_native:reference_missing": "native_continuity_reference_missing",
   "creation_continuity_native:reference_role_unsupported": "native_continuity_reference_role_unsupported",
   "creation_continuity_native:voice_mismatch": "native_continuity_voice_mismatch",
+  "creation_continuity_native:voice_pin_ambiguous": "native_continuity_voice_pin_ambiguous",
   "Planning must preserve original locked continuity shot identities": "locked_continuity_shot_identity_mismatch",
   "Planning must preserve conditioned generation for required continuity inputs": "continuity_generation_required",
 } as const;

@@ -94,6 +94,8 @@ function qualityTargetLabel(doc: CreationDocument, target: CreationQualityTarget
   }
   if (target.kind === "cue") {
     for (const [index, shot] of doc.shots.entries()) {
+      const cueIndex=shot.dialogue_captions?.cues.findIndex(cue=>target.id===`dialogue:${cue.utterance_id}`)??-1;
+      if(cueIndex>=0)return `${t("creation.work.shotCaption",{index:index+1})} · ${cueIndex+1}`;
       if (target.id === `caption:${shot.id}`) return t("creation.work.shotCaption",{index:index+1});
       if (target.id === `title:${shot.id}`) return t("creation.work.shotTitle",{index:index+1});
     }
@@ -269,14 +271,16 @@ export function CreationWork({
             });
           }}>{t("creation.work.down")}</button></div>
  {shot.narration?<section aria-label={t("creation.work.shotNarration",{index:index+1})}><h4>{t("creation.work.audio.narration")}</h4>{shot.narration.parts.map((part,partIndex)=><p key={partIndex}>{part}</p>)}</section>:null}
- <label>{t("creation.work.caption")}<textarea aria-label={t("creation.work.shotCaption",{index:index+1})} defaultValue={shot.caption ?? ""} disabled={busy || shot.locked.caption} onBlur={event => {
+ {shot.dialogue_captions?shot.dialogue_captions.cues.map((cue,cueIndex)=><label key={cue.utterance_id}>{t("creation.work.caption")} · {cueIndex+1}<textarea aria-label={`${t("creation.work.shotCaption",{index:index+1})} · ${cueIndex+1}`} defaultValue={cue.text} disabled={busy||shot.locked.caption} onBlur={event=>{
+   if(event.target.value!==cue.text)edit({type:"set_dialogue_caption",expected_revision:doc.revision,shot_id:shot.id,utterance_id:cue.utterance_id,text:event.target.value});
+ }}/></label>):<label>{t("creation.work.caption")}<textarea aria-label={t("creation.work.shotCaption",{index:index+1})} defaultValue={shot.caption ?? ""} disabled={busy || shot.locked.caption} onBlur={event => {
             if (event.target.value !== (shot.caption ?? "")) edit({
               type: "set_caption",
               expected_revision: doc.revision,
               shot_id: shot.id,
               caption: event.target.value
             });
-          }} /></label>
+          }} /></label>}
  <label>{t("creation.work.duration")}<input type="number" min={1} defaultValue={shot.duration_frames} disabled={busy || shot.locked.duration} onBlur={event => {
             const value = Number(event.target.value);
             if (Number.isSafeInteger(value) && value > 0 && value !== shot.duration_frames) edit({

@@ -1,4 +1,7 @@
+import { createProviderMediaHttpBoundary } from "@onepix/provider-adapters/node/utility-media-http-boundary";
 import { mkdir, mkdtemp, rm } from "node:fs/promises";
+import { createHash } from "node:crypto";
+import {artifactRefSchema} from "@onepix/domain";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -9,6 +12,9 @@ import type {
 } from "@onepix/model-ports";
 import {
   assertProfileMatchesTemplate,
+  canonicalProviderJson,
+  createDashScopeBindings,
+  DefaultDirectMediaTaskBindingStore,
   createProfileFromTemplate,
   createProviderConfigSnapshot,
   dashScopeImageParameterValidator,
@@ -32,6 +38,7 @@ import { FsArtifactStore } from "@onepix/persistence";
 import { describe, expect, it, vi } from "vitest";
 
 import { createUtilityDirectMediaComposition } from "../src/utility/provider/direct-media-composition.js";
+import {UtilityProviderHost} from "../src/utility/provider/host.js";
 import {
   createUtilityDirectMediaResultMaterializer,
 } from "../src/utility/provider/direct-media-resources.js";
@@ -53,6 +60,90 @@ const LIMITS = {
 } as const;
 
 describe("Utility direct-media composition", () => {
+  it("activates a disabled WaveSpeed profile without a Key or media construction", async () => {
+    const profile = createProfileFromTemplate({
+      alias: "WaveSpeed pending", profile_id: PROFILE_ID, template_id: "wavespeed",
+    });
+    const snapshot = providerSnapshot(profile, 91);
+    const unexpected = async (): Promise<never> => { throw new Error("WaveSpeed disabled I/O"); };
+    const composition = createUtilityDirectMediaComposition({
+      bindings: noWriteBindingStore(), clock: providerClock(),
+      createMaterializer() { throw new Error("WaveSpeed disabled materializer"); },
+      issueWaveSpeedUploadAuthority() { throw new Error("Disabled profiles cannot issue upload authority"); },
+      media: { request: unexpected }, observations: { observeFailure: unexpected },
+      poll_interval_ms: 1, recovery: { discoverForTaskSnapshot: unexpected },
+      resources: { resolve: unexpected }, sleeper: { sleep: unexpected },
+    });
+    const host = new UtilityProviderHost({
+      clock: providerClock(), credentialResolver: { resolve: unexpected }, directMedia: composition,
+      ids: { preparedProviderRegistryId: () => `provider_prepared_${"b".repeat(26)}` },
+    });
+    try {
+      await expect(host.applyStartupSnapshot(snapshot)).resolves.toEqual({ snapshot_id: snapshot.snapshot_id });
+      const lease = host.retainCurrent();
+      try {
+        expect(lease.snapshot.profiles[0]?.models.map(row => row.model_id)).toEqual([
+          "wavespeed-ai/longcat-avatar-1.5/multi", "wavespeed-ai/infinitetalk/multi",
+        ]);
+        expect(() => lease.resolveVideo({
+          profile_id: PROFILE_ID, provider_id: "wavespeed", model_id: "wavespeed-ai/longcat-avatar-1.5/multi",
+        })).toThrow();
+      } finally { lease.release(); }
+    } finally { host.dispose(); }
+  });
+
+  it("routes both enabled WaveSpeed models through the native media policy without submitting", async () => {
+    const base = createProfileFromTemplate({ alias: "WaveSpeed", profile_id: PROFILE_ID, template_id: "wavespeed" });
+    const snapshot = providerSnapshot({ ...base, enabled: true, credential_ref: CREDENTIAL_REF }, 92);
+    const policies: string[] = [];
+    const boundary = createProviderMediaHttpBoundary();
+    const unexpected = async (): Promise<never> => { throw new Error("WaveSpeed construction I/O"); };
+    const composition = createUtilityDirectMediaComposition({
+      bindings: noWriteBindingStore(), clock: providerClock(),
+      issueWaveSpeedUploadAuthority: (profile, saved) => boundary.issueWaveSpeedUploadAuthority(profile, saved),
+      createMaterializer(profile, policyId) {
+        expect(profile).toEqual(snapshot.profiles[0]);
+        policies.push(policyId);
+        return materializer();
+      },
+      media: { request: unexpected }, observations: { observeFailure: unexpected },
+      poll_interval_ms: 1, recovery: { discoverForTaskSnapshot: unexpected },
+      resources: { resolve: unexpected }, sleeper: { sleep: unexpected },
+    });
+    const host = new UtilityProviderHost({
+      clock: providerClock(), credentialResolver: { resolve: unexpected }, directMedia: composition,
+      ids: { preparedProviderRegistryId: () => `provider_prepared_${"c".repeat(26)}` },
+    });
+    try {
+      await host.applyStartupSnapshot(snapshot);
+      const lease = host.retainCurrent();
+      try {
+        for (const model_id of ["wavespeed-ai/longcat-avatar-1.5/multi", "wavespeed-ai/infinitetalk/multi"]) {
+          expect(lease.resolveVideo({ profile_id: PROFILE_ID, provider_id: "wavespeed", model_id })).toBeDefined();
+          const descriptor=lease.productionCapabilities?.({profile_id:PROFILE_ID,provider_id:"wavespeed",model_id},"video");
+          expect(descriptor?.model_id).toBe(model_id);
+          expect(descriptor?.routes[0]?.inputs.map(row=>row.role)).toEqual(["first_frame","driving_audio_left","driving_audio_right"]);
+        }
+      } finally { lease.release(); }
+      expect(policies).toEqual(["wavespeed-managed"]);
+    } finally { host.dispose(); }
+  });
+
+  it("acknowledges a normal completed image through the native host without provider I/O",async()=>{
+    const base=dashScopeProfile(),profile={...base,models:base.models.map(value=>value.capabilities.includes("image")?{...value,model_id:"wan2.7-image-pro",parameter_schema:dashScopeImageParameterValidator("wan2.7-image-pro")!.parameter_schema}:value)},snapshot=providerSnapshot(profile,90);
+    const binding=createDashScopeBindings(profile).find(value=>value.protocol.submission==="async-task"&&value.protocol.capability==="image")!;
+    const selectedModel=profile.models.find(value=>value.model_id===binding.protocol.model_id)!;
+    const request={task_id:"task_image_ack",correlation_id:`correlation_${"a".repeat(26)}`,selection:{profile_id:profile.profile_id,provider_id:profile.provider_id,model_id:selectedModel.model_id},prompt:"Original image",width:1280,height:1280,inputs:[],parameters:{}};
+    let document:unknown;
+    const bindings=new DefaultDirectMediaTaskBindingStore({load:async()=>document,update:async transform=>{document=structuredClone(transform(document));}},{isDurable:async()=>true});
+    const requestDigest=createHash("sha256").update(canonicalProviderJson(request)).digest("hex");
+    const bound=await bindings.withOutputHandoff({task_id:request.task_id,call_id:`provider_${"a".repeat(48)}`,request_digest:requestDigest,provider_snapshot_digest:createHash("sha256").update(canonicalProviderJson(snapshot)).digest("hex")},()=>bindings.bind({task_id:request.task_id,external_task_ref:"original-image-job",snapshot,profile,model:selectedModel,protocol:binding.protocol,credential_ref:profile.credential_ref!,request_digest:requestDigest}));
+    const output={kind:"image" as const,task_id:request.task_id,width:1280,height:1280,mime_type:"image/png",artifact:artifactRefSchema.parse({schema_version:1,id:`art_${"a".repeat(26)}`,digest:"b".repeat(64),kind:"image",task_id:request.task_id})};
+    await bindings.complete({identity:bound.identity,expected_state:"submitted",observation:{kind:"output",artifact:output.artifact},output});
+    const composition=createUtilityDirectMediaComposition({bindings,clock:providerClock(),createMaterializer:()=>materializer(),media:{request:async()=>{throw Error("No provider I/O");}},observations:{observeFailure:async()=>{throw Error("No failure");}},poll_interval_ms:1,recovery:{discoverForTaskSnapshot:async()=>{throw Error("Do not guess task-only identity");}},resources:{resolve:async()=>{throw Error("No resource read");}},sleeper:{sleep:async()=>{}}});
+    const host=new UtilityProviderHost({clock:providerClock(),credentialResolver:{resolve:async()=>{throw Error("No credential read");}},directMedia:composition,ids:{preparedProviderRegistryId:()=>`provider_prepared_${"a".repeat(26)}`}});
+    try{await host.acknowledgeDirectMediaResult({snapshot,request,output});expect(await bindings.findRecoverableByTaskSnapshot({snapshot,task_id:request.task_id})).toEqual([]);}finally{host.dispose();}
+  });
   it("exposes only reviewed retained Token Plan image and silent Wan3 production routes without I/O",()=>{
     const profile=tokenPlanProfile(),snapshot=providerSnapshot(profile,88),request=vi.fn(),registration=compositionFixture().createRegistration({profile:snapshot.profiles[0]!,snapshot,concurrency:new ProviderConcurrencyRegistry(providerClock()),http:{request} as unknown as ProviderHttpTransport});
     const capabilities=registration.production_capabilities??{};
@@ -360,6 +451,13 @@ function providerClock(): ProviderSemaphoreClock {
     now: () => 0,
     setTimeout: () => 1,
   };
+}
+
+function noWriteBindingStore(): DirectMediaTaskBindingStore {
+  return new DefaultDirectMediaTaskBindingStore({
+    load: async () => undefined,
+    update: async () => { throw new Error("unexpected binding write"); },
+  }, { isDurable: async () => false });
 }
 
 function bindingStore(): DirectMediaTaskBindingStore {

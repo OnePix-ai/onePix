@@ -104,3 +104,29 @@ test.each(['short-drama','asset-preparation','series-production'])('binds %s pla
  expect(()=>assertCreationPlanningWorkReference(reference,kind,reference)).not.toThrow();
  expect(()=>assertCreationPlanningWorkReference(reference,kind,{...reference,digest:'a'.repeat(64)})).toThrow('original work reference');
 });
+
+test("plans retained voice continuity with structural proof while keeping inline voice checks strict", async () => {
+  const { productionFixture, digest } = await import("../../application/test/production-snapshot-fixture.js");
+  const { productionAuthoringFixture } = await import("../../application/test/production-authoring-fixture.js");
+  const { shortDramaPipelineInputSchema } = await import("@onepix/application");
+  const { assertCreationPlanningWorkNativeContinuity } = await import("../src/creation-work-authoring.js");
+  const document = productionFixture().document, input = shortDramaPipelineInputSchema.parse(productionAuthoringFixture());
+  const voice = input.characters[0]!.voice!, invariant = input.asset_preparation.plan.assets[0]!.definition.invariants[0]!.value;
+  document.continuity = { schema_version: 1, visual_pins: [], voice_pins: [{ id: "speaker", selection: { ...voice.selection }, voice_id: voice.voice_id, speed: voice.speed, locked: true }], requirements: [
+    { id: "lead", kind: "character", shot_ids: ["S2"], invariants: invariant, visual_inputs: [], preparation: { pipeline: "short-drama", subject_ids: ["A"] } },
+  ] };
+  document.shots[1]!.continuity = { visuals: [], voice_pin_id: "speaker" };
+  input.work = { id: document.id, revision: document.revision, digest: digest(document) };
+  const snapshot = (await creationPlanningWorkSnapshot(document))!, inline = structuredClone(input.screenplay);
+  input.screenplay = { kind: "retained", reference: (await import("@onepix/domain")).resourceRefSchema.parse({ schema_version: 1, task_id: "task_script", id: `res_${"a".repeat(26)}`, digest: "a".repeat(64) }) };
+  expect(() => assertCreationPlanningWorkNativeContinuity(snapshot, input)).not.toThrow();
+  input.work.id = "different_work";
+  expect(() => assertCreationPlanningWorkNativeContinuity(snapshot, input)).toThrow("creation_continuity_native:work_mismatch");
+  input.work.id = document.id;
+  input.asset_preparation.plan.assets[0]!.definition.invariants = [];
+  expect(() => assertCreationPlanningWorkNativeContinuity(snapshot, input)).toThrow("creation_continuity_native:invariants_missing");
+  input.asset_preparation.plan.assets[0]!.definition.invariants = [{ id: "identity", kind: "identity", value: invariant, locked: true }];
+  input.screenplay = inline;
+  input.characters[0]!.voice!.voice_id = "replacement";
+  expect(() => assertCreationPlanningWorkNativeContinuity(snapshot, input)).toThrow("creation_continuity_native:voice_mismatch");
+});

@@ -37,8 +37,14 @@ export function validateProductionProjection(raw:z.infer<typeof projectionInputS
  const authoredInput=canonical.context.input,authoring=typeof authoredInput==="object"&&authoredInput!==null&&!Array.isArray(authoredInput)?pipelineAuthoringSchema.safeParse(authoredInput.authoring):undefined;
  const shots:ProductionPhaseDraft["shots"]=current.shots.map((shot,index)=>{
   const before=prepared.shots[index]!,original=canonical.shots[index]!,clip=current.timeline.clips[index]!,oldClip=prepared.timeline.clips[index]!;
-  if(shot.intent!==before.intent||shot.caption!==before.caption||!same(shot.narration,before.narration)){if(!remedies.has("text"))throw new ProductionProjectionViolation("production_plan_text_not_admitted");}
-  if(shot.duration_frames!==before.duration_frames||!same(shot.caption_timing,before.caption_timing)||clip.start_frame!==oldClip.start_frame){if(!remedies.has("timing"))throw new ProductionProjectionViolation("production_plan_timing_not_admitted");}
+  const cues=shot.dialogue_captions?.cues,oldCues=before.dialogue_captions?.cues;
+  if(!same(cues?.map(cue=>cue.utterance_id),oldCues?.map(cue=>cue.utterance_id))||!same(shot.performance?.dialogue_cues,before.performance?.dialogue_cues))throw new ProductionProjectionViolation("production_plan_target_expansion_denied","production_plan_dialogue_coverage_changed");
+  const cueTextChanged=cues?.some((cue,i)=>cue.text!==oldCues![i]!.text||cue.text_source!==oldCues![i]!.text_source);
+  const cueTimingChanged=cues?.some((cue,i)=>cue.start_frame!==oldCues![i]!.start_frame||cue.duration_frames!==oldCues![i]!.duration_frames||cue.timing_source!==oldCues![i]!.timing_source);
+  if(shot.intent!==before.intent||shot.caption!==before.caption||!same(shot.narration,before.narration)||cueTextChanged){if(!remedies.has("text"))throw new ProductionProjectionViolation("production_plan_text_not_admitted");}
+  if(shot.duration_frames!==before.duration_frames||!same(shot.caption_timing,before.caption_timing)||clip.start_frame!==oldClip.start_frame||cueTimingChanged){if(!remedies.has("timing"))throw new ProductionProjectionViolation("production_plan_timing_not_admitted");}
+  if(cues?.some((cue,i)=>cue.text_source==="screenplay"&&(cue.text!==oldCues![i]!.text||cue.text_source!==oldCues![i]!.text_source)))throw new ProductionProjectionViolation("production_plan_text_not_admitted","production_plan_dialogue_text_provenance_changed");
+  if(cues?.some((cue,i)=>cue.timing_source==="clock"&&(cue.start_frame!==oldCues![i]!.start_frame||cue.duration_frames!==oldCues![i]!.duration_frames||cue.timing_source!==oldCues![i]!.timing_source)))throw new ProductionProjectionViolation("production_plan_timing_not_admitted","production_plan_dialogue_timing_provenance_changed");
   if(clip.source_in_frame!==oldClip.source_in_frame&&!remedies.has("trim"))throw new ProductionProjectionViolation("production_plan_trim_not_admitted");
   if(!same(shot.selected_visual,before.selected_visual)){
    if(!remedies.has("source-selection")||!shot.selected_visual||!before.candidates.some(ref=>same(ref,shot.selected_visual)))throw new ProductionProjectionViolation("production_plan_source_not_admitted");

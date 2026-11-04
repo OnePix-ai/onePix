@@ -22,6 +22,7 @@ export {
   MAX_PROVIDER_MEDIA_JSON_BODY_BYTES,
   MAX_PROVIDER_MEDIA_TOTAL_BYTES,
   MAX_PROVIDER_MEDIA_VIDEO_BYTES,
+  type WaveSpeedUploadAuthority,
   type DirectMediaUploadGrant,
   type ProviderMediaHttpMultipart,
   type ProviderMediaHttpMultipartFile,

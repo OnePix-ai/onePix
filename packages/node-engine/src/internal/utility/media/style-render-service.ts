@@ -25,6 +25,7 @@ const captureSchema = z.object({
   text_measurements: renderTextMeasurementsSchema,
 }).strict();
 
+export {captureSchema as stylePlaneCaptureSchema};
 export type StylePlaneIntent = z.infer<typeof intentSchema>;
 /** Resolved by the actual representative or creation admission owner, never supplied through IPC. */
 export interface AuthorizedStylePlane {
@@ -34,6 +35,7 @@ export interface AuthorizedStylePlane {
   readonly scene: StyleSceneInput;
   readonly work: z.infer<typeof workSchema>;
   readonly role: "title" | "caption";
+  readonly utterance_id?: string;
   readonly timing: z.infer<typeof timingSchema>;
 }
 export interface StylePlaneRenderServiceOptions {
@@ -122,14 +124,15 @@ export class StylePlaneRenderService {
     const authority: AuthorizedStylePlane = {
       budget: snapshotResourceOwnerInput(resolved.budget, styleRenderBudgetSchema), context: snapshotResourceAccessContext(resolved.context),
       profile: snapshotResourceOwnerInput(resolved.profile, profileSchema), scene: snapshotResourceOwnerInput(resolved.scene, styleSceneInputSchema),
+      ...(resolved.utterance_id === undefined ? {} : {utterance_id: z.string().min(1).max(128).parse(resolved.utterance_id)}),
       work: snapshotResourceOwnerInput(resolved.work, workSchema), role: z.enum(["title", "caption"]).parse(resolved.role), timing: snapshotResourceOwnerInput(resolved.timing, timingSchema),
     };
     requireOwnerScope(authority.context, authority.budget.scope);
     if (authority.budget.id !== intent.budget_id || authority.scene.task_id !== authority.budget.task_id) throw new Error("Style renderer authority belongs to another task or budget");
     const scene = await prepareStyleScene(authority.context, authority.profile, authority.scene, this.#options.fonts, signal);
-    const plane = scene.text_planes.find(value => value.role === authority.role);
+    const plane = scene.text_planes.filter(value => value.role === authority.role).at(0);
     if (!plane) throw new Error("The authorized scene does not contain the requested text plane");
-    const binding = hash(JSON.stringify({ schema_version: 1, intent, budget: authority.budget, work: authority.work, profile: scene.profile, scene: scene.input, role: plane.role, timing: authority.timing, bundle: { id: plane.manifest.id, version: plane.manifest.version, digest: plane.manifest.digest } }));
+    const binding = hash(JSON.stringify({ schema_version: 1, intent, budget: authority.budget, work: authority.work, profile: scene.profile, scene: scene.input, role: plane.role, ...(authority.utterance_id === undefined ? {} : {utterance_id: authority.utterance_id}), timing: authority.timing, bundle: { id: plane.manifest.id, version: plane.manifest.version, digest: plane.manifest.digest } }));
     signal.throwIfAborted();
     return { intent, authority, plane, binding };
   }
@@ -172,9 +175,9 @@ export class StylePlaneRenderService {
     const measured = capture.text_measurements.find(value => value.field === prepared.plane.role);
     const layout = validateStyleTextMeasurement(prepared.plane, measured);
     const measurement = compositionTextMeasurementSchema.parse({
-      schema_version: 1, id: `style_measurement_${prepared.binding}`, revision: 0, renderer_id: capture.host.renderer_id, renderer_version: capture.host.renderer_version,
+      schema_version: 2, id: `style_measurement_${prepared.binding}`, revision: 0, renderer_id: capture.host.renderer_id, renderer_version: capture.host.renderer_version,
       work: { id: prepared.authority.work.id, revision: prepared.authority.work.revision }, shot_id: prepared.authority.scene.shot_id,
-      role: prepared.plane.role, content: prepared.plane.content, style: prepared.authority.profile.metadata.ref, font_digests: prepared.plane.font_digests,
+      ...(prepared.authority.utterance_id === undefined ? {} : {utterance_id: prepared.authority.utterance_id}), role: prepared.plane.role, content: prepared.plane.content, style: prepared.authority.profile.metadata.ref, font_digests: prepared.plane.font_digests,
       width: capture.width, height: capture.height, bounds: layout.bounds, safe_area: prepared.plane.safe_area, raster_digest: capture.raster.digest,
     });
     let measurementRef: ResourceRef;

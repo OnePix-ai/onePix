@@ -17,6 +17,7 @@ import type {
   DirectMediaTaskBindingStore,
   DirectMediaTaskRecovery,
   DirectMediaTaskTerminalObservation,
+  DirectMediaTaskSubmissionInput,
 } from "./task-bindings.js";
 
 export interface AsyncDirectMediaAcceptedTask {
@@ -54,6 +55,7 @@ export type AsyncDirectMediaExecution =
   | {
       /** Called only after the provider has accepted and returned an external task reference. */
       readonly bind_input: (accepted: AsyncDirectMediaAcceptedTask) => DirectMediaTaskBindInput;
+      readonly reservation_input?: DirectMediaTaskSubmissionInput;
       readonly kind: "new";
     }
   | {
@@ -88,6 +90,8 @@ export type AsyncDirectMediaFailureObservation = Extract<
 export interface AsyncDirectMediaRequest<Result> {
   /** Observation of an accepted job never remotely cancels or detaches its receipt. */
   readonly local_cancel_only?: true;
+  /** Keep accepted identity on failed observation/download; explicit remote terminal results still settle. */
+  readonly preserve_accepted_observation_failures?: true;
   readonly execution: AsyncDirectMediaExecution;
   readonly failure_context: AsyncDirectMediaFailureContext;
   readonly materialize: (
@@ -114,6 +118,8 @@ export const directMediaInputRoleSchema = z.enum([
   "reference_video",
   "reference_audio",
   "driving_audio",
+  "driving_audio_left",
+  "driving_audio_right",
 ]);
 export type DirectMediaInputRole = z.infer<typeof directMediaInputRoleSchema>;
 
@@ -129,6 +135,7 @@ export const directMediaOperationSchema = z.enum([
   "ark-video",
   "kling-text-video",
   "kling-image-video",
+  "wavespeed-avatar",
 ]);
 export type DirectMediaOperation = z.infer<typeof directMediaOperationSchema>;
 
@@ -139,6 +146,7 @@ export const directMediaOutputPolicyIdSchema = z.enum([
   "dashscope-managed",
   "ark-managed",
   "kling-managed",
+  "wavespeed-managed",
 ]);
 export type DirectMediaOutputPolicyId = z.infer<typeof directMediaOutputPolicyIdSchema>;
 
@@ -173,6 +181,9 @@ export interface DirectMediaProtocolBinding extends DirectMediaProtocolBindingBo
 
 const identifierSchema = z.string().min(1).max(128)
   .regex(/^[A-Za-z0-9][A-Za-z0-9._-]*$/u);
+// Hosted model IDs may have explicit namespace segments; no URL/query or traversal.
+const modelIdentifierSchema = z.string().min(1).max(128)
+  .regex(/^[A-Za-z0-9][A-Za-z0-9._-]*(?:\/[A-Za-z0-9][A-Za-z0-9._-]*)*$/u);
 const providerIdSchema = z.string().regex(/^[a-z][a-z0-9.-]{0,63}$/u);
 const modelVersionSchema = z.string().min(1).max(128);
 
@@ -180,7 +191,7 @@ export const directMediaProtocolBindingBodySchema = z.object({
   adapter: adapterIdentitySchema,
   capability: directMediaCapabilitySchema,
   input_roles: z.array(directMediaInputRoleSchema).max(16),
-  model_id: identifierSchema,
+  model_id: modelIdentifierSchema,
   model_version: modelVersionSchema,
   operation: directMediaOperationSchema,
   output_policy: directMediaOutputPolicyIdSchema,
@@ -218,7 +229,7 @@ const rawDirectMediaProtocolBindingSchema = z.object({
   capability: directMediaCapabilitySchema,
   digest: z.string().regex(/^[a-f0-9]{64}$/u),
   input_roles: z.array(directMediaInputRoleSchema).max(16),
-  model_id: identifierSchema,
+  model_id: modelIdentifierSchema,
   model_version: modelVersionSchema,
   operation: directMediaOperationSchema,
   output_policy: directMediaOutputPolicyIdSchema,
@@ -294,6 +305,7 @@ function operationSupportsCapability(
     case "ark-video":
     case "kling-text-video":
     case "kling-image-video":
+    case "wavespeed-avatar":
       return capability === "video";
   }
 }

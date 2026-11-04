@@ -170,6 +170,11 @@ export class ProviderHttpTransportRuntime {
     bodyFactory: ProviderHttpRequestBodyFactory,
   ): Promise<ProviderHttpResponse> {
     const scope = createRequestScope(signal, input.limits.total_timeout_ms);
+    let completeSubmitResponse: ProviderHttpResponse | undefined;
+    const observeCompleteResponse = (response: ProviderHttpResponse) => {
+      // An already-read submit receipt is evidence even when cleanup observes a stop.
+      if (input.operation === "non-idempotent-submit") completeSubmitResponse = response;
+    };
 
     try {
       const issuedAtSeconds = hasKlingPlacement(input.credential)
@@ -191,6 +196,9 @@ export class ProviderHttpTransportRuntime {
                 encoded.body,
                 encoded.headers,
                 authorization,
+                undefined,
+                undefined,
+                observeCompleteResponse,
               ),
             );
           }
@@ -204,6 +212,7 @@ export class ProviderHttpTransportRuntime {
             injection.authorization,
             injection.headers,
             injection.query,
+            observeCompleteResponse,
           );
         } finally {
           await encoded.cleanup?.();
@@ -221,9 +230,10 @@ export class ProviderHttpTransportRuntime {
         if (scope.signal.aborted) throw new RequestAbortedError();
         result = await lease.use(send);
       }
-      throwIfStopped(scope);
+      if (completeSubmitResponse === undefined) throwIfStopped(scope);
       return result;
     } catch (value) {
+      if (completeSubmitResponse !== undefined) return completeSubmitResponse;
       throw mapTransportError(value, scope);
     } finally {
       scope.close();
@@ -307,6 +317,7 @@ export class ProviderHttpTransportRuntime {
     authorization?: string,
     credentialHeaders: Readonly<Record<string, string>> = {},
     credentialQuery?: Readonly<Record<string, string>>,
+    observeCompleteResponse?: (response: ProviderHttpResponse) => void,
   ): Promise<ProviderHttpResponse> {
     let redirectCount = 0;
     let route = initialRoute;
@@ -375,11 +386,13 @@ export class ProviderHttpTransportRuntime {
           redirected = true;
         } else {
           const body = await consumeBounded(response.body, this.#maxResponseBodyBytes);
-          return Object.freeze({
+          const completed = Object.freeze({
             body,
             headers: freezeResponseHeaders(response.headers),
             status: response.statusCode,
           });
+          observeCompleteResponse?.(completed);
+          return completed;
         }
       } finally {
         if (dispatchedBody instanceof Readable && !dispatchedBody.destroyed) {

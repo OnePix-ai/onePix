@@ -63,7 +63,7 @@ const standardCapabilitySelectionSchema = capabilitySelectionSchema.extend({
 const standardDirectCapabilityDescriptorSchema = z.object({
   image_configuration:imageGenerationConstraintsSchema.optional(),
   speech_configuration:speechConfigurationSchema.optional(),
-  input_roles:z.array(z.enum(["reference_image","first_frame","last_frame","reference_audio","first_clip","reference_video","driving_audio"])).max(16).optional(),
+  input_roles:z.array(z.enum(["reference_image","first_frame","last_frame","reference_audio","first_clip","reference_video","driving_audio","driving_audio_left","driving_audio_right"])).max(16).optional(),
   adapter: adapterIdentitySchema,
   execution: z.literal("direct"),
   media_kind: z.enum(["audio", "image", "video"]),
@@ -75,7 +75,7 @@ const standardDirectCapabilityDescriptorSchema = z.object({
 
 const standardWorkflowCapabilityDescriptorSchema = z.object({
   speech_configuration:speechConfigurationSchema.optional(),
-  input_roles:z.array(z.enum(["reference_image","first_frame","last_frame","reference_audio","first_clip","reference_video","driving_audio"])).max(16).optional(),
+  input_roles:z.array(z.enum(["reference_image","first_frame","last_frame","reference_audio","first_clip","reference_video","driving_audio","driving_audio_left","driving_audio_right"])).max(16).optional(),
   adapter: adapterIdentitySchema,
   reference_inputs:workflowReferenceInputsSchema.optional(),
   execution: z.literal("workflow"),

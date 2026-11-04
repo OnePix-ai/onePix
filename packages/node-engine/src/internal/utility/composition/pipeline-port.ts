@@ -55,7 +55,7 @@ export class DesktopCreationCompositionPipelinePort implements CreationCompositi
   async #execution(request: Request, signal: AbortSignal, render: boolean) {
     const bound = await this.#bind(request, signal, true), options = this.#options, { admission, preparation } = bound;
     if (render) await options.composition.materialize(admission.id, signal);
-    const prepared = await options.owner.ensure(admission.id, signal);
+    const prepared = await options.owner.resolve(admission.id, signal);
     if (!same(prepared.admission, admission)) throw Error("composition_scene_owner_mismatch");
     const styled = admission.document.shots.filter(shot => admission.styles.some(pin => pin.target_shot_id === undefined || pin.target_shot_id === shot.id));
     const scene = styled.length ? options.scene?.(admission.id) : undefined;
@@ -63,6 +63,8 @@ export class DesktopCreationCompositionPipelinePort implements CreationCompositi
     let saved = await options.preparation.store.getScenes(admission.id);
     if (!saved) {
       if (!render) throw Error("composition_original_scene_index_missing");
+      await scene?.preflight(styled.map(shot=>({budget_id:prepared.budget.id,shot_id:shot.id})),admission.document,signal);
+      await options.owner.ensure(admission.id,signal);
       const manifests = [];
       for (const shot of styled) {
         const result = await scene!.reconcile({ budget_id: prepared.budget.id, shot_id: shot.id }, signal);

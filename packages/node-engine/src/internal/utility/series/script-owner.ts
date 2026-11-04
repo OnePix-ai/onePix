@@ -1,9 +1,18 @@
 import {z} from "zod";
 import {seriesScriptModelResultSchema,type SeriesScriptModelInputV1} from "@onepix/agent-contracts";
 import {screenplaySchema,resourceRefSchema} from "@onepix/domain";
-import {compileEpisodeContext,verifyEpisodeContext,applyStoryState,productionValueDigest,canonicalCreationValue,type EpisodeContextInputV1} from "@onepix/application";
+import {compileEpisodeContext,verifyEpisodeContext,applyStoryState,productionValueDigest,canonicalCreationValue,type EpisodeContextInputV1,type SeriesProductionInputV1} from "@onepix/application";
 import {seriesScriptInputSchema as inputSchema,seriesPreparedScriptsSchema as preparedSchema,type SeriesScriptInputV1,type SeriesPreparedScriptsV1,type SeriesScriptPort} from "@onepix/application";
 export type {SeriesScriptInputV1,SeriesPreparedScriptsV1,SeriesScriptPort} from "@onepix/application";
+/** Shared pure request identity for preparation and wording cold reads. Slots are authoring constraints, never canonical dialogue. */
+export function buildSeriesScriptRequest(input:SeriesProductionInputV1,providerSnapshotDigest:string):SeriesScriptInputV1{
+ return inputSchema.parse({schema_version:1,series_id:input.series_id,provider_snapshot_digest:providerSnapshotDigest,episodes:input.scripts.map(row=>{
+  const episode=input.episodes.find(value=>value.episode_id===row.context.outline.episode_id);if(!episode)return row;
+  const role_ids=episode.recipe.characters.map(value=>value.role_id),ids=episode.recipe.shots.flatMap(shot=>shot.dialogue_cues.map(cue=>cue.utterance_id)),slots=row.context.script_slots;
+  if(new Set(ids).size!==ids.length||slots&&(slots.role_ids.length!==role_ids.length||slots.role_ids.some(role=>!role_ids.includes(role))||slots.utterances.length!==ids.length||slots.utterances.some((slot,index)=>slot.utterance_id!==ids[index]||slot.role_id!==undefined&&!role_ids.includes(slot.role_id))))throw Error("series_script_slots_mismatch");
+  return{...row,context:{...row.context,script_slots:slots??{role_ids,utterances:ids.map(utterance_id=>({utterance_id}))}}};
+ })});
+}
 const modelResultSchema=seriesScriptModelResultSchema;
 interface Options {
  authorize(input:SeriesScriptInputV1,signal:AbortSignal):Promise<void>;
@@ -27,7 +36,7 @@ export class NativeSeriesScriptOwner implements SeriesScriptPort {
    else if(row.retained_screenplay){if(!this.options.scripts)throw Error("series_script_original_reader_required");const original=await this.options.scripts.read(row.retained_screenplay,signal);result={screenplay:screenplaySchema.parse(original),requires:row.requires,changes:row.changes};}
    else result=modelResultSchema.parse(await this.options.model.prepare({schema_version:1,max_input_bytes:pack.max_input_bytes,series_id:input.series_id,episode_id:pack.episode_id,body:pack.body,body_digest:pack.body_digest,provider_snapshot_digest:input.provider_snapshot_digest,input_digest},signal));
    if(cached&&row.retained_screenplay){if(!this.options.scripts)throw Error("series_script_original_reader_required");const original=screenplaySchema.parse(await this.options.scripts.read(row.retained_screenplay,signal));if(!same(original,result.screenplay)||!same(row.requires,result.requires)||!same(row.changes,result.changes))throw Error("series_script_retained_changed");}
-   if(context.script_slots){const slots=context.script_slots,roles=result.screenplay.roles.map(row=>row.role_id),lines=result.screenplay.scenes.flatMap(scene=>scene.utterances);if(roles.length!==slots.role_ids.length||roles.some(role=>!slots.role_ids.includes(role))||lines.length!==slots.utterances.length||lines.some(line=>!slots.utterances.some(slot=>slot.utterance_id===line.utterance_id&&slot.role_id===line.role_id)))throw Error("series_script_slots_mismatch");}
+   if(context.script_slots){const slots=context.script_slots,roles=result.screenplay.roles.map(row=>row.role_id),lines=result.screenplay.scenes.flatMap(scene=>scene.utterances);if(roles.length!==slots.role_ids.length||roles.some(role=>!slots.role_ids.includes(role))||lines.length!==slots.utterances.length||lines.some((line,index)=>{const slot=slots.utterances[index];return!slot||slot.utterance_id!==line.utterance_id||slot.role_id!==undefined&&slot.role_id!==line.role_id;}))throw Error("series_script_slots_mismatch");}
    if(!row.retained_screenplay&&result.screenplay.source_map)throw Error("series_script_source_map_requires_owned_seal");
    if(result.changes.some(change=>change.kind==="audience"&&change.after&&context.outline.forbidden_reveals.includes(change.fact_id))||result.requires.some(requirement=>requirement.kind==="knowledge"&&context.outline.forbidden_reveals.includes(requirement.fact_id)&&requirement.value.status==="known"))throw Error("series_script_forbidden_reveal");
    const commit=await applyStoryState({schema_version:1,episode_id:pack.episode_id,input_state:context.input_state,screenplay:result.screenplay,changes:result.changes,requires:result.requires});for(const target of context.outline.expected_changes??[]){const content=commit.output_state.content,actual=target.kind==="fact"?content.facts.find(row=>row.fact_id===target.fact_id)?.value:target.kind==="knowledge"?content.knowledge.find(row=>row.entity_id===target.entity_id&&row.fact_id===target.fact_id)?.value??{status:"unknown"}:content.audience.find(row=>row.fact_id===target.fact_id)?.revealed??false;if(!same(actual,target.kind==="audience"?target.revealed:target.value))throw Error("series_script_expected_state");}const entry={episode_id:pack.episode_id,context:pack,screenplay:result.screenplay,commit};if(cached&&!same(entry,cached.episodes[index]))throw Error("series_script_retained_changed");episodes.push(entry);

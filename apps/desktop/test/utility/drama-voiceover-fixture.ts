@@ -14,7 +14,7 @@ export function configureVoiceoverFixture(admission:CreationAdmissionV2,options:
  if(options.threeLines){
   if(input.screenplay.kind!=="inline")throw Error("Inline fixture screenplay required");
   const scene=input.screenplay.value.scenes[0]!,first=scene.utterances[0]!,second=scene.utterances[1]!,last={...structuredClone(first),utterance_id:`${first.utterance_id}_reply`,text:"好的，一起出发。"};scene.utterances=[first,second,last];
-  input.shots.forEach((shot,index)=>{const line=scene.utterances[index]!;shot.speaking_role_id=line.role_id;shot.utterance_ids=[line.utterance_id];shot.duration_policy="auto";delete shot.duration_frames;});
+  input.shots.forEach((shot,index)=>{const line=scene.utterances[index]!;shot.dialogue_cues=[{utterance_id:line.utterance_id,delivery:"on_screen"}];shot.speaker_targets=[];shot.duration_policy="auto";delete shot.duration_frames;});
  }
  for(const requirement of admission.document.continuity?.requirements??[])requirement.shot_ids=input.shots.map(shot=>shot.shot_id);
  if(options.requiredMotion){admission.document.timeline.clips=[];admission.document.shots=input.shots.map(shot=>({id:shot.shot_id,intent:shot.action,duration_frames:90,candidates:[],locked:{visual:false,duration:false,caption:false},visual_requirement:{motion:"required",description:`Retain actual motion for ${shot.shot_id}`}}));}

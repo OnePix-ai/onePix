@@ -13,8 +13,14 @@ export type CreationRepairChange=z.infer<typeof creationRepairChangeSchema>;
 /** Narrow transform only; the existing report/phase/action authority must admit it before mutation. */
 export function deriveCreationRepairDocument(raw:VideoCreationDocumentV2,rawTarget:unknown,rawChange:unknown):VideoCreationDocumentV2{
  const document=videoCreationDocumentSchema.parse(raw),target=creationQualityTargetSchema.parse(rawTarget),change=creationRepairChangeSchema.parse(rawChange),expected_revision=document.revision;
+ const dialogueId=target.kind==="cue"&&target.id.startsWith("dialogue:")?target.id.slice(9):undefined;
+ const dialogueShots=dialogueId===undefined?[]:document.shots.filter(shot=>shot.dialogue_captions?.cues.some(cue=>cue.utterance_id===dialogueId));
+ if(dialogueId!==undefined&&dialogueShots.length!==1)throw Error("repair_target_missing");
+ const dialogueShot=dialogueShots[0];
  let next:VideoCreationDocumentV2;
- if(change.kind==="text"){
+ if(dialogueShot&&(change.kind==="text"||change.kind==="timing")){
+  next=applyCreationEdit(document,{type:"set_dialogue_caption",shot_id:dialogueShot.id,utterance_id:dialogueId!,expected_revision,...(change.kind==="text"?{text:change.text}:{timing:{start_frame:change.start_frame,duration_frames:change.duration_frames}})});
+ }else if(change.kind==="text"){
   if(target.kind!=="cue")throw Error("repair_text_target_mismatch");
   const match=/^(title|caption):(.+)$/u.exec(target.id),shot=match&&document.shots.find(row=>row.id===match[2]);if(!shot||!match)throw Error("repair_target_missing");
   if(shot.locked.caption)throw Error("repair_target_locked");

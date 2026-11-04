@@ -1,4 +1,5 @@
 import { storageContractCommitPort } from "./fixtures/binding-commit-port.js";
+import {createHash} from "node:crypto";
 import {
   mkdtemp,
   readFile,
@@ -18,8 +19,13 @@ import type {
 } from "@onepix/model-ports";
 import {
   createDirectMediaParameterValidator,
+  canonicalProviderJson,
   createDirectMediaProtocolBinding,
   createProviderConfigSnapshot,
+  createDirectMediaTaskRecovery,
+  createDirectMediaTaskBindingDocument,
+  directMediaMaterializedResultSchema,
+  executeAsyncDirectMedia,
   DefaultDirectMediaTaskBindingStore,
   type DirectMediaTaskBindInput,
 } from "@onepix/provider-adapters";
@@ -135,6 +141,40 @@ describe("FsDirectMediaTaskBindingPersistence", () => {
   afterEach(async () => {
     await rm(tasksRoot, { force: true, recursive: true });
   });
+
+  it("reserves the final persistable UTF8 handoff capacity atomically before concurrent paid submissions",async()=>{
+    const makeInput=(index:number)=>{
+      const base=bindInput(index),selectedProfile={...base.profile,config:{capacity_hint:"兔".repeat(2000)}};
+      return {...base,profile:selectedProfile,snapshot:snapshot(selectedProfile),request_digest:createHash("sha256").update(`request-${index}`).digest("hex")};
+    };
+    const persistence=new FsDirectMediaTaskBindingPersistence(tasksRoot,storageContractCommitPort());
+    const createStore=()=>new DefaultDirectMediaTaskBindingStore(new FsDirectMediaTaskBindingPersistence(tasksRoot,storageContractCommitPort()),{isDurable:async()=>true});
+    const sampleInput=makeInput(999),{external_task_ref:_external,...sampleSubmission}=sampleInput;
+    const reservation=await createStore().reserveSubmission(sampleSubmission);
+    await createStore().releaseSubmission(reservation);
+    const records=[];
+    const encoded=(value:unknown)=>Buffer.byteLength(`${JSON.stringify(value,undefined,2)}\n`,"utf8");
+    while(encoded({schema_version:2,bindings:records,reservations:[reservation,{...reservation,token:"a".repeat(64)}]})<=1_048_576){
+      records.push(createDirectMediaTaskRecovery(makeInput(records.length)));
+    }
+    const seed=createDirectMediaTaskBindingDocument(records);
+    expect(encoded({...seed,reservations:[reservation]})).toBeLessThanOrEqual(1_048_576);
+    const path=join(tasksRoot,BINDINGS_FILE);await writeFile(path,`${JSON.stringify(seed,undefined,2)}\n`);
+    let paid=0;let release!:()=>void;const acceptedGate=new Promise<void>(resolve=>{release=resolve;});
+    const run=(index:number)=>{
+      const input=makeInput(index),{external_task_ref:_ref,...reservation_input}=input;
+      const store=createStore();
+      return store.withOutputHandoff({task_id:input.task_id,call_id:`provider_${"a".repeat(48)}`,request_digest:input.request_digest,provider_snapshot_digest:createHash("sha256").update(canonicalProviderJson(input.snapshot)).digest("hex")},()=>executeAsyncDirectMedia({execution:{kind:"new",reservation_input,bind_input:accepted=>({...input,external_task_ref:accepted.external_task_ref})},failure_context:{adapter:ADAPTER,correlation_id:`correlation_${"a".repeat(26)}`,provider_id:"dashscope",model_id:input.model.model_id},store,protocol:{submit:async()=>{paid++;await acceptedGate;return {external_task_ref:"x".repeat(256)};},poll:async()=>({kind:"succeeded",result:true})},materialize:async()=>directMediaMaterializedResultSchema.parse({kind:"image",mime_type:`image/${"x".repeat(122)}`,width:16384,height:16384,task_id:input.task_id,artifact:{schema_version:1,id:`art_${"a".repeat(26)}`,digest:"b".repeat(64),kind:"image",task_id:input.task_id}}),observe_failure:async()=>{throw Error("No safe failure");},poll_interval_ms:1,retry:{clock:{now:()=>0},policy:{deadline_at_ms:10000,initial_delay_ms:1,max_attempts:1,max_delay_ms:2},sleeper:{sleep:async()=>{}}}},new AbortController().signal));
+    };
+    const first=run(1000),second=run(1001);
+    const rejected=await Promise.race([first.then(()=>{throw Error("Awaiting gate");},error=>error),second.then(()=>{throw Error("Awaiting gate");},error=>error)]);
+    expect(rejected).toMatchObject({failure:{code:"CONFIG_INVALID"}});expect(paid).toBe(1);
+    release();const outcomes=await Promise.allSettled([first,second]);
+    expect(outcomes.filter(value=>value.status==="fulfilled")).toHaveLength(1);
+    const final=await persistence.load() as {bindings:unknown[];reservations?:unknown[]};
+    expect(final.bindings).toHaveLength(records.length+1);expect(final.reservations??[]).toEqual([]);
+    expect(Buffer.byteLength(await readFile(path,"utf8"),"utf8")).toBeLessThanOrEqual(1_048_576);
+  },30000);
 
   it("refuses binding document writes without the installed commit lease port", async () => {
     const original = '{"bindings":[],"schema_version":2}\n';

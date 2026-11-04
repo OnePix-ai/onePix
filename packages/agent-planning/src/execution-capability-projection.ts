@@ -66,7 +66,7 @@ export function projectAgentExecutionCapabilities(
       const input=execution.input;return Object.freeze([
         ...(input.script_model&&input.scripts.some(row=>!row.retained_screenplay)?[projection("text",["text"],input.script_model)]:[]),
         ...(input.shared_assets.image&&input.shared_assets.plan.assets.some(asset=>asset.nodes.some(node=>node.kind==="generate"))?[projection("visual",["image"],input.shared_assets.image.selection)]:[]),
-        ...input.episodes.flatMap(row=>[projection("visual",["image"],row.recipe.storyboard.selection),projection("video",["video"],row.recipe.video.selection),...(row.recipe.video.postprocess?[projection("video",["video"],row.recipe.video.postprocess.selection)]:[]),...row.recipe.characters.flatMap(character=>character.voice?[projection("speech",["speech"],character.voice.selection)]:[])]),
+        ...input.episodes.flatMap(row=>[projection("visual",["image"],row.recipe.storyboard.selection),projection("video",["video"],row.recipe.video.selection),...[row.recipe.video.postprocess,row.recipe.video.silent,row.recipe.video.fallback].flatMap(route=>route?[projection("video",["video"],route.selection)]:[]),...row.recipe.characters.flatMap(character=>character.voice?[projection("speech",["speech"],character.voice.selection)]:[])]),
       ]);
     }
     case "asset-preparation":return Object.freeze(execution.input.image&&execution.input.plan.assets.some(asset=>asset.nodes.some(node=>node.kind==="generate"))?[projection("visual",["image"],execution.input.image.selection)]:[]);
@@ -75,7 +75,7 @@ export function projectAgentExecutionCapabilities(
       return Object.freeze([
         ...(input.asset_preparation.image&&input.asset_preparation.plan.assets.some(asset=>asset.nodes.some(node=>node.kind==="generate"))?[projection("visual",["image"],input.asset_preparation.image.selection)]:[]),
         projection("visual",["image"],input.storyboard.selection),projection("video",["video"],input.video.selection),
-        ...(input.video.postprocess?[projection("video",["video"],input.video.postprocess.selection)]:[]),
+        ...[input.video.postprocess,input.video.silent,input.video.fallback].flatMap(route=>route?[projection("video",["video"],route.selection)]:[]),
         ...input.characters.flatMap(character=>character.voice?[projection("speech",["speech"],character.voice.selection)]:[]),
       ]);
     }

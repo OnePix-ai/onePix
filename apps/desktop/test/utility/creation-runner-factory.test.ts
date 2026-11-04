@@ -2052,6 +2052,16 @@ it.each(["creation.production.samples","creation.series.impact"])("reaches the a
  f.state.decide=async turn=>turn.observations.length?reply():command(tool,tool==="creation.series.impact"?{changes:[{kind:"title",episode_id:"E2",title:"New title"}]}:{});const outcome=await f.run();if(outcome.status!=="yielded")console.info("native-read-entry-diagnostic",JSON.stringify({outcome,reads,turns:f.turns.map(turn=>({tools:turn.tools.map(row=>row.tool.id),observations:turn.observations}))}));expect(outcome.status).toBe("yielded");expect(reads).toBe(1);expect(f.turns.at(-1)!.observations[0]!.status).toBe("succeeded");expect((await f.entry.sessions.get(f.id))!.operations).toEqual([]);
  }finally{await f.close();}
 });
+it("admits the authenticated caption restore local write through the original creator binding",async()=>{
+ const f=await localFixture({policy:defaultCreationLocalToolPolicy});try{
+  const {createCreatorProductionCommands}=await import("../../../../packages/node-engine/src/internal/utility/short-drama/production-commands.js");let writes=0;
+  const intent={expected_revision:0,shot_id:"S2",utterance_id:"line_B",fields:["text"]};
+  const binding:factory.CreationResourceExecutionBinding={resolve:(context,phase)=>f.state.binding!.resolve(context,phase),validateInput:(...args)=>f.state.binding!.validateInput(...args),skillGrants:original=>f.state.binding!.skillGrants(original)};
+  f.state.commands=[...createCreatorProductionCommands({binding,assessments:{discover:async()=>({schema_version:1,items:[]})},captionRestore:{restore:async(owned,input)=>{await owned.revalidate();expect(owned.task_session_id).toBe(f.id);expect(input).toEqual(intent);writes++;return{schema_version:1,shot_id:input.shot_id,utterance_id:input.utterance_id,fields:input.fields,work_revision:1};},lookup:async()=>undefined}})];
+  f.state.decide=async turn=>turn.observations.length?reply():command("creation.caption.restore",intent);
+  expect((await f.run()).status).toBe("yielded");expect(writes).toBe(1);expect(f.turns.at(-1)!.observations[0]!.status).toBe("succeeded");expect((await f.entry.sessions.get(f.id))!.operations).toEqual([]);
+ }finally{await f.close();}
+});
 it("builtin autonomy: empty catalog delta exposes directory and real read bind reuse after restart",async()=>{
  const f=await localFixture();try{
  const {createDesktopCreationResourceAccess}=await import("../../src/utility/resources/creation-access.js");
