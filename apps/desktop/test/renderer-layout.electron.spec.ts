@@ -2164,6 +2164,19 @@ describe("onePix renderer Electron layout fixture", () => {
       console.log("conversation geometry",width,height,compact);
       expect(compact.bottomGap).toBe(12);expect(compact.mainGap).toBe(12);expect(compact.inputHeight).toBe(64);expect(compact.composerHeight).toBeLessThan(320);expect(compact.timelineHeight).toBeGreaterThanOrEqual(120);expect(compact.timelineScrolls).toBe(true);expect(compact.mainScrolls).toBe(false);expect(compact.overflow).toBe(false);expect(compact.inputFont).toBe("13px");expect(compact.bodyFont).toBe("13px");expect(compact.titleFont).toBe("15px");
       expect(await page.locator(".task-settings-disclosure").count()).toBe(0);
+      const messageLayout=await page.locator(".task-session-turn").last().evaluate(turn=>{
+        const assistant=turn.querySelector<HTMLElement>(".agent-message--assistant")!;
+        const bubble=assistant.querySelector<HTMLElement>(".agent-message-bubble")!;
+        const user=turn.querySelector<HTMLElement>(".agent-message--user")!;
+        const sent=user.querySelector("time")!,userBubble=user.querySelector(".agent-message-bubble")!;
+        return {avatarCount:turn.querySelectorAll(".agent-message-avatar").length,
+          replyUsesFullRow:Math.abs(assistant.getBoundingClientRect().width-turn.getBoundingClientRect().width)<1,
+          replyHasNoGutter:Math.abs(bubble.getBoundingClientRect().left-assistant.getBoundingClientRect().left)<1,
+          timeAboveMessage:sent.getBoundingClientRect().bottom<=userBubble.getBoundingClientRect().top,
+          timerCount:assistant.querySelectorAll("[role=timer]").length};
+      });
+      expect(messageLayout).toEqual({avatarCount:0,replyUsesFullRow:true,replyHasNoGutter:true,timeAboveMessage:true,timerCount:1});
+      await page.locator("main").screenshot({path:join(tmpdir(),`onepix-conversation-meta-${width}x${height}.png`)});
       const footer=page.locator(".agent-planning-actions");
       expect(await footer.getByRole("combobox",{name:"Creation mode"}).isVisible()).toBe(true);
       expect(await footer.getByRole("checkbox",{name:"Explore"}).isVisible()).toBe(true);

@@ -26,6 +26,7 @@ export interface TaskConversationReply extends Omit<ReplyPayload, "type"> {}
 
 export interface TaskConversationUser extends Omit<UserPayload, "type"> {
   readonly sequence: number;
+  readonly timestamp?: string;
 }
 
 export interface TaskConversationTurn {
@@ -70,7 +71,7 @@ export function projectTaskConversation(
         key: event.event_id,
         notices: [],
         planLinks: [],
-        user: { message: payload.message, sequence: event.sequence },
+        user: { message: payload.message, sequence: event.sequence, timestamp: event.timestamp },
       };
       turns.push(current);
       continue;

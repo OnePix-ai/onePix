@@ -1011,7 +1011,8 @@ button:disabled {
 .task-session-assistant-bubble {
   display: grid;
   gap: 12px;
-  min-width: min(720px, calc(100% - 48px));
+  min-width: 0;
+  width: 100%;
 }
 
 .task-session-assistant-reply,
@@ -2487,24 +2488,45 @@ h4 {
 }
 
 .agent-message--user {
+  display: grid;
+  gap: 6px;
   justify-self: end;
+}
+
+.agent-message--assistant {
+  max-width: 100%;
+  width: 100%;
+}
+
+.agent-message--assistant > .agent-message-bubble {
+  background: transparent;
+  border: 0;
+  border-radius: 0;
+  padding: 0;
+  width: 100%;
+}
+
+.conversation-sent-time,
+.conversation-elapsed {
+  color: var(--color-text-muted);
+  font-size: 0.8125rem;
+  font-weight: 400;
+  line-height: 1.5;
+}
+
+.conversation-sent-time {
+  justify-self: center;
+}
+
+.conversation-elapsed {
+  border-bottom: 1px solid var(--color-border);
+  font-variant-numeric: tabular-nums;
+  padding-bottom: 6px;
 }
 
 .agent-message--activity {
   max-width: min(100%, 920px);
   width: 100%;
-}
-
-.agent-message-avatar {
-  align-items: center;
-  background: var(--color-text);
-  border-radius: 8px;
-  color: var(--color-surface);
-  display: inline-flex;
-  flex: 0 0 auto;
-  height: 34px;
-  justify-content: center;
-  width: 34px;
 }
 
 .agent-message-bubble {

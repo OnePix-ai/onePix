@@ -8,12 +8,13 @@ import {creationBudgetExpansion} from "./creation-budget.js";
 import { CreationWork, CreationPreview } from "./CreationWork.js";
 import { CreationIntentSettings, creationIntentAuthorization, useCreationIntentOptions, validCreationIntentOptions } from "./CreationIntentSettings.js";
 import { ConversationDetails } from "./ConversationDetails.js";
+import { ConversationSentTime, ConversationElapsed, useConversationClock } from "./ConversationMessageMeta.js";
+import { taskConversationTiming } from "./task-conversation-timing.js";
 import { requiresConversationDefaults } from "./creation-defaults.js";
 import type { AgentModelOverrides } from "@onepix/agent-contracts";
 import type { AgentPlanSummaryV1, TaskSessionDetailViewV1 } from "@onepix/contracts";
 import {currentTaskComposition, isCreationResourceMaintenance, type ManagedReference, type ResourceActivity, type TaskAgentCompositionV1 } from "@onepix/domain";
 import {
-  Bot,
   LoaderCircle,
   Play,
   Square,
@@ -41,6 +42,7 @@ import {
   projectTaskConversation,
   type TaskConversationActivity,
   type TaskConversationFailure,
+  type TaskConversationTurn,
 } from "./task-conversation-turns.js";
 
 interface ConversationAction {
@@ -369,12 +371,13 @@ export function AgentTaskConversation({
           return (
             <div className="task-session-turn" key={turn.key}>
               {turn.continued?null:<article className="agent-message agent-message--user">
+                <ConversationSentTime timestamp={turn.user.timestamp}/>
                 <div className="agent-message-bubble"><p>{turn.user.message}</p></div>
               </article>}
               {!showAssistant ? null : (
                 <article className="agent-message agent-message--assistant">
-                  <span aria-hidden="true" className="agent-message-avatar"><Bot size={18} /></span>
                   <div className="agent-message-bubble task-session-assistant-bubble">
+                    <TurnElapsed turn={turn} active={latest&&active} complete={detail.conversation_next_cursor===undefined}/>
                     {turn.items.some(item=>item.creation)?null:<TurnProcessDisclosure activities={turn.activities} live={latest && active} />}
                     {turn.items.map(item=>{
                       const payload=item.payload;
@@ -424,7 +427,7 @@ export function AgentTaskConversation({
           );
         })}
         {planningRecovery?<button className="secondary-button" disabled={operation!==undefined} onClick={()=>{void applyAction({operation:"generating",invoke:()=>api.taskSession.generate(planningRecovery)});}} type="button">{t("taskSession.action.recoverPlanning")}</button>:null}
-        {planningFailure?<article className="agent-message agent-message--assistant"><span aria-hidden="true" className="agent-message-avatar"><Bot size={18}/></span><div className="agent-message-bubble task-session-assistant-bubble"><p role="status">{t("taskSession.planningRecovery.conversation",{reason:formatTaskConversationFailure({code:"WORKFLOW_FAILED",stage:"planning",reason:planningFailure.error.diagnostic?.reason,retryable:planningFailure.error.retryable},t).reason})}</p></div></article>:null}
+        {planningFailure?<article className="agent-message agent-message--assistant"><div className="agent-message-bubble task-session-assistant-bubble"><p role="status">{t("taskSession.planningRecovery.conversation",{reason:formatTaskConversationFailure({code:"WORKFLOW_FAILED",stage:"planning",reason:planningFailure.error.diagnostic?.reason,retryable:planningFailure.error.retryable},t).reason})}</p></div></article>:null}
         {retryAction?<button className="secondary-button" disabled={settingsBusy} onClick={()=>{void applyAction(retryAction);}} type="button">重试原操作</button>:null}
         {detail.creation_readiness?.status==="resource_preparation_pending"?<p role="status">{t("taskSession.resourcePreparationPending")}</p>:null}
         {canResumeConfirmed ? <p role="status">{t("taskSession.confirmedResume")}</p> : null}
@@ -498,6 +501,13 @@ export function AgentTaskConversation({
       </div>
     </section>
   );
+}
+
+function TurnElapsed({turn,active,complete}:{readonly turn:TaskConversationTurn;readonly active:boolean;readonly complete:boolean}):React.JSX.Element {
+  const live=complete&&taskConversationTiming(turn,{active,now:Date.now()}).live;
+  const now=useConversationClock(live);
+  const timing=taskConversationTiming(turn,{active,now});
+  return <ConversationElapsed durationMs={complete?timing.elapsedMs:undefined} live={timing.live}/>;
 }
 
 function TurnProcessDisclosure({

@@ -1,4 +1,8 @@
 export const enUS = Object.freeze({
+  "taskSession.timing.today": "Today",
+  "taskSession.timing.yesterday": "Yesterday",
+  "taskSession.timing.running": "Working {duration}",
+  "taskSession.timing.elapsed": "Worked for {duration}",
   "creation.process.summary": "Operation summary",
   "creation.process.editDocument": "Update creation document",
   "creation.process.items": "Returned {value} items",
@@ -1755,6 +1759,10 @@ export const enUS = Object.freeze({
 export type MessageKey = keyof typeof enUS;
 
 export const zhCN = Object.freeze({
+  "taskSession.timing.today": "今天",
+  "taskSession.timing.yesterday": "昨天",
+  "taskSession.timing.running": "处理中 {duration}",
+  "taskSession.timing.elapsed": "用时 {duration}",
   "creation.process.summary": "操作摘要",
   "creation.process.editDocument": "修改创作文档",
   "creation.process.items": "返回 {value} 项",

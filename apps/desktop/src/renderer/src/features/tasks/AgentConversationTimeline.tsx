@@ -5,7 +5,7 @@ import type {
 import type {
   AgentPublicErrorV1,
 } from "@onepix/agent-contracts";
-import { Bot, LoaderCircle } from "lucide-react";
+import { LoaderCircle } from "lucide-react";
 import { useCallback, useLayoutEffect, useRef, useState } from "react";
 
 import type { AgentOperation } from "../../hooks/useAgentSession.js";
@@ -14,7 +14,8 @@ import type { Translate } from "../../localization/core.js";
 import { AgentPlanReview } from "./AgentPlanReview.js";
 import { AgentProcessDisclosure } from "./AgentProcessDisclosure.js";
 import { agentDiagnosticFailureLabel } from "./agent-failure-format.js";
-import type { AgentConversationTurn } from "./agent-conversation.js";
+import { agentTurnTiming, type AgentConversationTurn } from "./agent-conversation.js";
+import { ConversationElapsed, ConversationSentTime, useConversationClock } from "./ConversationMessageMeta.js";
 
 interface AgentConversationTimelineProps {
   readonly busy: boolean;
@@ -100,6 +101,7 @@ export function AgentConversationTimeline({
               aria-label={t("agent.message.you")}
               className="agent-message agent-message--user"
             >
+              <ConversationSentTime timestamp={turn.sentAt} />
               <div className="agent-message-bubble"><p>{turn.goal}</p></div>
             </article>
             {session?.plan !== undefined && session.status !== "failed" ? (
@@ -107,8 +109,8 @@ export function AgentConversationTimeline({
                 aria-label={t("agent.message.agent")}
                 className="agent-message agent-message--assistant"
               >
-                <AgentAvatar />
                 <div className="agent-message-bubble agent-message-bubble--plan">
+                  <AgentTurnElapsed turn={turn} />
                   {turn.activity === undefined
                     ? null
                     : <AgentProcessDisclosure
@@ -136,8 +138,8 @@ export function AgentConversationTimeline({
                 aria-label={t("agent.message.agent")}
                 className="agent-message agent-message--assistant"
               >
-                <AgentAvatar />
                 <div className="agent-message-bubble">
+                  <AgentTurnElapsed turn={turn} />
                   {turn.activity === undefined
                     ? null
                     : <AgentProcessDisclosure
@@ -163,8 +165,8 @@ export function AgentConversationTimeline({
           aria-label={t("agent.message.agent")}
           className="agent-message agent-message--assistant"
         >
-          <AgentAvatar />
           <div className="agent-message-bubble agent-message-bubble--plan">
+            <AgentTurnElapsed turn={{ goal: currentSession.goal ?? "", key: currentSession.agent_session_id, session: currentSession }} />
             <AgentPlanReview
               busy={busy}
               capabilityCatalog={capabilityCatalog}
@@ -184,8 +186,8 @@ export function AgentConversationTimeline({
           aria-label={t("agent.message.agent")}
           className="agent-message agent-message--assistant"
         >
-          <AgentAvatar />
           <div className="agent-message-bubble">
+            <AgentTurnElapsed turn={{ goal: orphanedSession.goal ?? "", key: orphanedSession.agent_session_id, session: orphanedSession }} />
             <p role="alert">
               {agentStatusLabel(orphanedSession, undefined, t) ?? t("agent.status.failed")}
             </p>
@@ -197,7 +199,6 @@ export function AgentConversationTimeline({
           aria-label={t("agent.message.agent")}
           className="agent-message agent-message--assistant agent-message--activity"
         >
-          <AgentAvatar />
           <div className="agent-message-bubble agent-message-bubble--activity">
             {workActivity}
           </div>
@@ -207,12 +208,10 @@ export function AgentConversationTimeline({
   );
 }
 
-function AgentAvatar(): React.JSX.Element {
-  return (
-    <span aria-hidden="true" className="agent-message-avatar">
-      <Bot size={18} />
-    </span>
-  );
+function AgentTurnElapsed({ turn }: { readonly turn: AgentConversationTurn }): React.JSX.Element {
+  const live = agentTurnTiming(turn, Date.now()).live;
+  const now = useConversationClock(live);
+  return <ConversationElapsed {...agentTurnTiming(turn, now)} />;
 }
 
 function conversationTurnStatus(
