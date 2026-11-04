@@ -1,4 +1,7 @@
-import {taskOwnershipScope} from "@onepix/domain";
+import {NativeProductionStageStore} from "../short-drama/records.js";
+import {assertDramaDeliveryPublication,dramaFinalRecordSchema} from "../short-drama/delivery.js";
+import {shortDramaContextSchema} from "@onepix/pipelines";
+import {canAdvanceCreationStage,pipelineCheckpointSchema,type PipelineCheckpointV1,taskOwnershipScope} from "@onepix/domain";
 import {creationVisibleTitle} from "@onepix/domain";
 import {shortDramaPipelineInputSchema} from "@onepix/application";
 import type {HistoricalCompositionParent} from "./historical-scene-policy.js";
@@ -321,11 +324,14 @@ export class DesktopPipelineRunCompositionPort implements FullPipelineCompositio
     await this.#owners.admit(owner);
     return { owner, run };
   }
-  async #originalJson(ref: ResourceRef, value: unknown, taskId: string, signal: AbortSignal): Promise<ResourceRef> {
+  async #readOriginalJson(ref: ResourceRef, taskId: string, signal: AbortSignal, maxBytes=Infinity): Promise<unknown> {
     if (ref.task_id !== taskId) throw Error("pipeline_composition_original_json_task_mismatch");
     const resolved = await this.options.resources.resolve(ref, signal); signal.throwIfAborted();
-    if (!same(resolved.reference, ref) || resolved.mediaType !== "application/json" || resolved.size !== resolved.bytes.length || createHash("sha256").update(resolved.bytes).digest("hex") !== ref.digest ||
-        !same(JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(resolved.bytes)), value)) throw Error("pipeline_composition_original_json_mismatch");
+    if (!same(resolved.reference, ref) || resolved.mediaType !== "application/json" || resolved.size !== resolved.bytes.length || resolved.size > maxBytes || createHash("sha256").update(resolved.bytes).digest("hex") !== ref.digest) throw Error("pipeline_composition_original_json_mismatch");
+    return JSON.parse(new TextDecoder("utf-8", {fatal:true}).decode(resolved.bytes));
+  }
+  async #originalJson(ref: ResourceRef, value: unknown, taskId: string, signal: AbortSignal): Promise<ResourceRef> {
+    if (!same(await this.#readOriginalJson(ref,taskId,signal),value)) throw Error("pipeline_composition_original_json_mismatch");
     return ref;
   }
   async #authorized(request: FullPipelineCompositionRequest, signal: AbortSignal, original?: import("@onepix/application").CompositionExecutionBinding,allowStopped=false): Promise<AuthorizedCompositionExecution> {
@@ -496,10 +502,71 @@ export class DesktopPipelineRunCompositionPort implements FullPipelineCompositio
     if(!owner||!terminal||owner.run.origin.kind!=="creation")throw Error("quality_original_publication_missing");
     const original=await this.#original({...(owner.phase.kind==="storyboard"?{phase:"storyboard" as const,...(owner.phase.feedback_derivation?{feedback_derivation:owner.phase.feedback_derivation}:{})}:{}),task_id:owner.run.task_id,pipeline_id:owner.run.pipeline_id,context:owner.checkpoint.context,document:owner.document},signal,true,true);
     if(!same(original.owner,owner)||(owner.phase.kind==="storyboard"?!["running","awaiting_review","completed"].includes(original.run.status):original.run.status!=="completed"))throw Error("quality_original_publication_unavailable");
+    return this.#readVerifiedPublication(owner,terminal,signal);
+  }
+  async #readVerifiedPublication(owner:PipelineRunCompositionRecord,terminal:PipelineRunCompositionPublication,signal:AbortSignal){
     const execution=await this.#publicationExecution(owner,terminal,signal);
     if(!execution||terminal.owner_digest!==compositionDigest(owner)||!same(execution.binding.document,owner.document)||execution.binding.document_digest!==compositionDigest(owner.document))throw Error("quality_original_binding_mismatch");
     const common=new CompositionExecutionService({...this.options,styleRenderAttempts:new FileStyleRenderAttemptStore(this.options.root),store:this.#executions,authority:{resolve:async()=>{throw Error("quality_publication_is_readonly");}}});
     return {owner,publication:await common.verifyPublished(execution.binding,terminal.receipt_ref,signal,execution.originalPolicy)};
+  }
+  /** Read a published movie for the current interactive checkpoint, including confirmation before kernel resume. */
+  async verifyDramaCompositionReview(raw:PipelineCheckpointV1,signal:AbortSignal):Promise<ArtifactRef>{
+    const checkpoint=pipelineCheckpointSchema.parse(raw),taskId=checkpoint.task_id;
+    const stage=checkpoint.completed_stage==="post_production"&&checkpoint.next_stage==="finalize"?"rough_cut":
+      checkpoint.completed_stage==="finalize"&&checkpoint.next_stage===null?"final":undefined;
+    if(!stage||checkpoint.pipeline_id!=="short-drama"||!same(await this.options.checkpoints.load(taskId),checkpoint))throw Error("drama_review_original_checkpoint");
+    const context=shortDramaContextSchema.parse(checkpoint.context),run=await this.options.tasks.loadRun(taskId);
+    if(!run||run.origin?.kind!=="creation"||!["running","awaiting_review"].includes(run.status))throw Error("drama_review_original_run");
+    const {operation_id,task_session_id}=run.origin,authority=this.options.creationAuthority;
+    if(!authority||!this.options.sessions)throw Error("drama_review_original_authority");
+    const resolve=()=>authority.resolveProducerOwner(operation_id,signal);
+    const {parent,run:originalRun}=await resolve(),state=await this.options.sessions.get(task_session_id);
+    const operation=state?.operations.find(row=>row.id===operation_id),plan=context.production_plan;
+    if(!same(originalRun,run)||!state||state.session.task_session_id!==task_session_id||!operation?.dispatched_at||operation.cancel_requested_at||
+        !["running","dispatched"].includes(operation.status)||state.session.execution_policy.mode!=="interactive"||
+        canAdvanceCreationStage(state.session.execution_policy,stage,state.document.revision)||!plan||!same(plan.document,state.document)||
+        parent.task_id!==taskId||parent.task_session_id!==task_session_id||parent.operation_id!==operation_id||parent.document.id!==state.document.id||
+        "kind" in parent.request||parent.request.pipeline_id!=="short-drama"||!same(checkpoint.original_request,parent.request)||
+        checkpoint.request_sha256!==parent.input_digest||!same(context.input,parent.request.input))throw Error("drama_review_original_work");
+    const phaseId=`producer_${compositionDigest([parent.identity_digest,checkpoint,stage]).slice(0,48)}`;
+    if(state.session.pending_review&&state.session.pending_review.id!==phaseId)throw Error("drama_review_original_work");
+    const stages=new NativeProductionStageStore({artifacts:this.options.artifacts,admission:parent,originalAdmission:async()=> (await resolve()).parent});
+    if(!context.production_work||!context.composition||!same(await stages.read("composition",signal),context.composition))throw Error("drama_review_original_composition");
+    const publication=z.object({owner_id:z.string()}).passthrough().parse(await this.#readOriginalJson(context.composition,taskId,signal,1_000_000));
+    const owner=await this.#owners.get(publication.owner_id),terminal=owner&&await this.#owners.getPublication(owner.id);
+    if(!owner||!terminal||owner.phase.kind!=="final"||!same(owner.run.origin,run.origin)||owner.checkpoint.completed_stage!=="produce_assets"||
+        owner.checkpoint.next_stage!=="post_production")throw Error("drama_review_original_composition");
+    const request={task_id:taskId,pipeline_id:"short-drama" as const,context:owner.checkpoint.context,document:owner.document};
+    const original=await this.#original(request,signal,true);
+    if(!same(original.owner,owner)||!same(original.run,run))throw Error("drama_review_original_run");
+    await this.#originalJson(context.production_work,owner.document,taskId,signal);
+    // The runner adds the composition reference after post-production, then the native output and
+    // inventory after finalize. Every other field must still match the original producing checkpoint.
+    const expectedContext={...owner.checkpoint.context,composition:context.composition};
+    if(stage==="final"){
+      const final=dramaFinalRecordSchema.parse(await stages.read("final",signal)),output=final.output;
+      if(!same(final.composition,context.composition)||!same(output,context.output)||!same(output.snapshot,context.snapshot))throw Error("drama_review_original_final");
+      Object.assign(expectedContext,{output,inventory:output.inventory,verified:true});
+      await this.#readOriginalJson(output.assessment,taskId,signal,1_000_000);
+    }
+    if(!same(checkpoint,{...owner.checkpoint,completed_stage:checkpoint.completed_stage,next_stage:checkpoint.next_stage,
+        updated_at:checkpoint.updated_at,context:expectedContext}))throw Error("drama_review_original_checkpoint");
+    const {publication:native}=await this.#readVerifiedPublication(owner,terminal,signal);
+    if(!same(await this.#publication(owner,native,signal),publication))throw Error("drama_review_original_publication");
+    if(context.output)assertDramaDeliveryPublication(context.output,native);
+    if(run.status==="awaiting_review"){
+      const proof=state.pipeline_stage_review,work={id:state.document.id,revision:state.document.revision};
+      const review={schema_version:1,phase_id:phaseId,stage,work,request_digest:parent.input_digest,
+        checkpoint_digest:compositionDigest(checkpoint),artifacts:[native.video.artifact]};
+      if(!same(run.review,review)||!proof||proof.phase_id!==phaseId||proof.stage!==stage||proof.pipeline_id!==checkpoint.pipeline_id||
+          proof.task_id!==taskId||proof.operation_id!==operation_id||proof.request_digest!==review.request_digest||
+          proof.checkpoint_digest!==review.checkpoint_digest||!same(proof.artifacts,review.artifacts)||
+          !same(proof.work,{...work,digest:compositionDigest(state.document)}))throw Error("drama_review_original_confirmation");
+    }
+    const fresh=await this.#original(request,signal,true);
+    if(!same(fresh,original)||!same(await this.options.sessions.get(task_session_id),state)||!same(await this.options.checkpoints.load(taskId),checkpoint))throw Error("drama_review_original_changed");
+    signal.throwIfAborted();return native.video.artifact;
   }
   async verifyPublication(request: Omit<FullPipelineCompositionRequest, "context"> & { readonly publication: FullPipelineCompositionPublication }, signal: AbortSignal): Promise<void> {
     signal.throwIfAborted();

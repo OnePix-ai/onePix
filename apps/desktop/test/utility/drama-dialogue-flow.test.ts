@@ -26,6 +26,19 @@ it.skipIf(unavailable).each(scenarios)("composes continuous A/B/A and two reacti
   const runner=new PipelineRunner({terminalCapture:new DesktopPipelineTerminalOwner({root:f.root,tasksRoot:f.tasksRoot,tasks:f.tasks,workspaces:f.workspaces,checkpoints:f.checkpoints,artifacts:f.artifacts,creationAuthority:f.authority}),clock:f.clock,checkpointStore:f.checkpoints,requestHasher:{hash:async value=>productionDigest(value)},pipelineEventSink:{emit:async event=>{f.events.push({kind:"pipeline",event});}},traceSink:{emit:async()=>{}},sleeper:{sleep:async()=>{throw Error("No hidden retry");}}});
   const params={taskId:f.admission.task_id,definition:f.created.definition,services:f.created.services,signal},reviews:string[]=[];
   let result=await runner.run({...params,input:f.admission.request.input});
+  const resumed:(typeof result)[]=[],resumeObservations:{stage:string;kind:"producer"|"phase";run_status:string}[]=[],kernelStatuses:string[]=[];
+  const producerResume=f.entry.dependencies.producerStageResume,phaseResume=f.entry.dependencies.phaseResume;
+  if(!producerResume||!phaseResume)throw Error("Original native resume authorities required");
+  const observeResume=async(stage:string|undefined,kind:"producer"|"phase")=>{if(!stage)throw Error("Original review stage required");const waiting=await f.tasks.loadRun(f.admission.task_id);expect(waiting?.status).toBe("awaiting_review");resumeObservations.push({stage,kind,run_status:waiting!.status});};
+  f.entry.dependencies.producerStageResume=async(id,state,active)=>{await observeResume(state.pipeline_stage_review?.stage,"producer");await producerResume(id,state,active);expect((await f.tasks.loadRun(f.admission.task_id))?.status).toBe("awaiting_review");};
+  f.entry.dependencies.phaseResume=async(id,state,active)=>{await observeResume(state.production_phase?.review.stage,"phase");await phaseResume(id,state,active);expect((await f.tasks.loadRun(f.admission.task_id))?.status).toBe("awaiting_review");};
+  f.setResume(async taskId=>{
+   expect(taskId).toBe(f.admission.task_id);const waiting=await f.tasks.loadRun(taskId);expect(waiting?.status).toBe("awaiting_review");kernelStatuses.push(waiting!.status);
+   // The public entry has now authenticated the confirmed original review. The owned kernel may resume it.
+   await f.tasks.saveRun({...f.run,status:"running"});const next=await runner.resume(params);
+   if(next.status!=="completed"&&next.status!=="awaiting_review")throw Error(`Original interactive resume failed: ${JSON.stringify(next)}`);
+   await f.tasks.saveRun({...f.run,status:next.status==="completed"?"completed":"awaiting_review",...(next.status==="awaiting_review"?{review:next.review}:{})});resumed.push(next);
+  });
   while(result.status==="awaiting_review"){
    expect(policy.mode).toBe("interactive");expect(reviews.length).toBeLessThan(8);reviews.push(result.review.stage);
    await f.tasks.saveRun({...f.run,status:"awaiting_review",review:result.review});
@@ -33,10 +46,12 @@ it.skipIf(unavailable).each(scenarios)("composes continuous A/B/A and two reacti
    expect(state.session.pending_review?.stage).toBe(result.review.stage);
    if(result.review.stage==="brief"||result.review.stage==="script")expect([f.calls.image.length,f.calls.speech.length,f.calls.video.length]).toEqual([0,0,0]);
    await f.entry.sessions.confirmReview({task_session_id:f.admission.task_session_id,expected_revision:state.revision,operation_id:`controlled_dialogue_confirm_${reviews.length}`,stage:result.review.stage,document_revision:state.document.revision});
-   await f.tasks.saveRun({...f.run,status:"running"});result=await runner.resume(params);
+   await f.entry.resume(f.admission.task_id,f.admission.task_session_id);const next=resumed.pop();if(!next)throw Error("Original kernel resume result missing");result=next;
   }
   expect(result.status,JSON.stringify(result)).toBe("completed");if(result.status!=="completed")throw Error("Controlled dialogue did not complete");
-  if(policy.mode==="interactive")expect(reviews).toEqual(["brief","script","storyboard","assets","rough_cut","final"]);else expect(reviews).toEqual([]);
+  if(policy.mode==="interactive"){
+   expect(reviews).toEqual(["brief","script","storyboard","assets","rough_cut","final"]);expect(resumeObservations.map(row=>row.stage)).toEqual(reviews);expect(resumeObservations.map(row=>row.kind)).toEqual(["producer","producer","phase","producer","producer","producer"]);expect(resumeObservations.map(row=>row.run_status)).toEqual(reviews.map(()=>"awaiting_review"));expect(kernelStatuses).toEqual(reviews.map(()=>"awaiting_review"));console.info("Native review resume boundaries",JSON.stringify(resumeObservations));
+  }else{expect(reviews).toEqual([]);expect(resumeObservations).toEqual([]);expect(kernelStatuses).toEqual([]);}
   await f.tasks.saveRun({...f.run,status:"completed"});
   await f.entry.controller.recover(f.admission.task_session_id,f.admission.operation_id);
   expect((await f.entry.sessions.get(f.admission.task_session_id))!.operations.find(row=>row.id===f.admission.operation_id)!.status).toBe("succeeded");
@@ -71,7 +86,7 @@ it.each(contractMatrix)("retains original policy, all cues and zero paid effects
  const f=await dramaCreationFlowFixture(policy,{dialogue}),signal=new AbortController().signal;
  try{
   if("kind"in f.admission.request)throw Error("Original short-drama required");
-  expect(f.entry.dependencies.productionPhase?.verify).toBeTypeOf("function");expect(f.entry.dependencies.completedWork).toBeTypeOf("function");
+  expect(f.entry.dependencies.productionPhase?.verify).toBeTypeOf("function");expect(f.entry.dependencies.completedWork).toBeTypeOf("function");expect(f.entry.dependencies.producerStageResume).toBeTypeOf("function");expect(f.entry.dependencies.phaseResume).toBeTypeOf("function");
   const context=await f.created.definition.createContext(f.admission.request.input as never,{taskId:f.admission.task_id} as never);
   const {pipelineCheckpointSchema}=await import("@onepix/domain");await f.checkpoints.save(pipelineCheckpointSchema.parse({schema_version:1,task_id:f.admission.task_id,pipeline_id:"short-drama",pipeline_version:"1.0.0",completed_stage:null,next_stage:"setup_environment",request_sha256:f.admission.input_digest,original_request:f.admission.request,context,external_task_refs:{},updated_at:f.clock.now().toISOString()}));
   await f.created.services.drama.preflight(context,signal,{} as never);
