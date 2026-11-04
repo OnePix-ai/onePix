@@ -54,7 +54,7 @@ import { createDesktopCompositionHost, type DesktopCompositionHostOptions } from
 import { DesktopCreationTaskInitializer } from "../../src/utility/task-session/creation-task-initializer.js";
 import { FfmpegRuntimeResolver } from "@onepix/media/node";
 
-async function integrationFixture(approved = false, styled = false, unstyledRecipe = false, reusedVisual = false) {
+async function integrationFixture(approved = false, styled = false, unstyledRecipe = false, reusedVisual = false, dialogue = false) {
   const f = await preparationFixture(), tasksRoot = join(f.root, "tasks"), tasks = new FsTaskStore(tasksRoot), workspaces = new FsTaskWorkspaceStore(tasksRoot), artifacts = new FsArtifactStore(tasksRoot, clock), checkpoints = new FsCheckpointStore(tasksRoot);
   const sessions = new FileCreationSessionStore(f.root), admissions = new FileCreationAdmissionStore(f.root), resources = new TaskResourceStore(tasksRoot);
   const bytes = imageBytes([80, 20, 130], 192, 96, true), media = imagePlan([bytes]); media.document.resource_bindings = [];
@@ -126,6 +126,12 @@ async function integrationFixture(approved = false, styled = false, unstyledReci
     } }, signal());
     f.request.document.shots[0]!.recipe = preparedRecipe!.recipe;
     expect(f.request.document.brief.title).toBe("");
+  }
+  if(dialogue){
+    const {shotPerformanceSchema}=await import("@onepix/domain"),shot=f.request.document.shots[0]!;
+    shot.performance=shotPerformanceSchema.parse({schema_version:2,shot_id:shot.id,layout:{id:"room",revision:0,digest:"a".repeat(64)},visible_instance_ids:[],dialogue_cues:["A1","B2","A3"].map(utterance_id=>({utterance_id,delivery:"off_screen"})),speaker_targets:[],views:[],start_states:[],end_states:[],action:"",gaze:"",axis_id:"axis"});
+    const caption=shot.caption!;delete shot.caption;
+    shot.dialogue_captions={schema_version:1,cues:["A1","B2","A3"].map((utterance_id,index)=>({utterance_id,text:caption,start_frame:index*10,duration_frames:10,text_source:"screenplay",timing_source:"clock"}))};
   }
   const prepared = await host().preparation.prepare(f.request), request = { schema_version: 1 as const, pipeline_id: "creation.compose", pipeline_version: "1.0.0", input: prepared.input };
   const admitParent = () => owner(f.request.task_id, f.request.task_session_id, f.request.document, request, approved);
@@ -470,3 +476,24 @@ it("rejects an unstyled recipe title before media encoding", async () => {
   expect(f.observations.videos).toBe(0);
   expect(f.observations.thumbnails).toBe(0);
 });
+
+
+it("cold reads all original dialogue captures and rejects wrong second, missing third or missing host receipts without rendering",async()=>{
+ const f=await integrationFixture(false,true,false,false,true),parent=await f.admitParent();await f.initializer().prepare({run:(await f.tasks.loadRun(f.request.task_id))!});
+ const r=await renderer(f,false),request={task_id:f.request.task_id,input:f.prepared.input};await f.build(r.options).admit(request,signal());
+ const ready=await f.build(r.options).reconcile(request,signal());if(ready.status!=="ready")throw Error("Expected original dialogue publication");
+ const output=await f.build(r.options).finalize({...request,receipt_ref:ready.receipt_ref},signal());await f.tasks.saveRun({... (await f.tasks.loadRun(f.request.task_id))!,status:"completed"});
+ const forbidden=async()=>{throw Error("Cold read must not publish or render");};
+ const completed=()=>f.host({resources:{resolve:f.resources.resolve.bind(f.resources),putJson:forbidden},artifacts:{get:f.artifacts.get.bind(f.artifacts),list:f.artifacts.list.bind(f.artifacts),put:forbidden},bridge:{render:forbidden},runtimeResolver:forbidden,styles:{get:forbidden,readRevision:forbidden}}).completed;
+ expect(r.renders()).toBe(3);expect(await completed().verify(parent.admission,output,signal())).toEqual(output);
+ const binding=(await new FileCompositionExecutionStore(f.root).lookup(request.input.intent))!.binding;
+ const scene=binding.scenes[0] as import("@onepix/media").CompositionScene,planes=scene.layers.filter(layer=>layer.kind==="raster");expect(planes.map(plane=>plane.text?.measurement.schema_version===2?plane.text.measurement.utterance_id:undefined)).toEqual(["A1","B2","A3"]);
+ const manifestRef=binding.scene_receipts[0]!,manifestResource=await f.resources.resolve(manifestRef),manifest=JSON.parse(new TextDecoder().decode(manifestResource.bytes));
+ const pathFor=(ref:import("@onepix/domain").ResourceRef)=>join(f.tasksRoot,f.request.task_id,"resources",`j${ref.digest.slice(0,58)}.json`);
+ for(const ref of [planes[1]!.text!.measurement_ref,manifest.planes[2].host_receipt_ref]){
+  const path=pathFor(ref),bytes=await readFile(path);await rm(path);await expect(completed().verify(parent.admission,output,signal())).rejects.toThrow();await writeFile(path,bytes);
+ }
+ const path=pathFor(planes[1]!.text!.measurement_ref),bytes=await readFile(path),wrong=JSON.parse(bytes.toString());wrong.utterance_id="A1";await writeFile(path,JSON.stringify(wrong));await expect(completed().verify(parent.admission,output,signal())).rejects.toThrow();await writeFile(path,bytes);
+ const manifestPath=pathFor(manifestRef),manifestBytes=await readFile(manifestPath);manifest.planes.pop();await writeFile(manifestPath,JSON.stringify(manifest));await expect(completed().verify(parent.admission,output,signal())).rejects.toThrow();await writeFile(manifestPath,manifestBytes);
+ expect(await completed().verify(parent.admission,output,signal())).toEqual(output);expect(r.renders()).toBe(3);
+},60000);

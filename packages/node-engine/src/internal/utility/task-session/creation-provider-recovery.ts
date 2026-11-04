@@ -79,11 +79,11 @@ export function createCreationProviderRecovery(options: { entry: () => DesktopCr
     if(!billingState||!billingOperation?.dispatched_at||billingOperation.cancel_requested_at||parent&&!["running","dispatched"].includes(billingOperation.status)||!same(billingOperation.authorization,creationAdmissionAuthorization(billingOwner))||billingState.session.phase!=="working"||billingState.session.pending_review||!billingRun||parent&&billingRun.status!=="running"||billingRun.origin?.kind!=="creation"||billingRun.origin.operation_id!==billingOwner.operation_id||billingRun.origin.task_session_id!==billingOwner.task_session_id||billingState.document.id!==billingOwner.document.id||parent&&billingState.parent_allowance?.owner_id!==creationAdmissionAuthorization(billingOwner).parent_allowance.owner_id)return fail();
     if(parent){await assertCreationAdmissionNotCancelled(parent,entry.journal);const initialRoot=await entry.sessions.store.getDocument(parent.task_session_id,parent.document.revision);if(!same(initialRoot,parent.document)||!same(billingState.document,parent.document)||billingRun.pipeline_id!=="series-production")return fail();}
     const calls = billingState.operations.flatMap(value => value.provider_calls ?? []).filter(call => call.provider_task_id === taskId && call.capability === "video");
-    const pending=isDrama?calls.filter(call=>call.status!=="succeeded"):calls;
+    const pending=isDrama?calls.filter(call=>call.status!=="succeeded"&&call.status!=="failed"):calls;
     const call = pending[0], callId = `provider_${hash({ task_id: taskId, capability: "video", correlation_id: request.correlation_id }).slice(0, 48)}`;
     if (pending.length !== 1 || !call || !billingOperation.provider_calls?.some(value => same(value, call)) || call.id !== callId || call.status !== "unknown" ||
       call.request_digest !== hash(request) || call.provider_snapshot_digest !== hash(snapshot) ||
-      billingState.operations.flatMap(value => value.provider_calls ?? []).some(value => value.provider_task_id === taskId && value.id !== callId && value.status !== "succeeded")) return fail();
+      billingState.operations.flatMap(value => value.provider_calls ?? []).some(value => value.provider_task_id === taskId && value.id !== callId && value.status !== "succeeded" && (!isDrama || value.status !== "failed"))) return fail();
     await native(signal);
     return { entry, admission, run, state, operation, snapshot, request, call, plan, mode, head, metadata, workspace,billingOwner,billingState,billingOperation,billingRun };
   };

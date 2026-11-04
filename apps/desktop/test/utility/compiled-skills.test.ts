@@ -18,6 +18,14 @@ afterEach(async context => {
 });
 
 describe("compiled built-in Agent Skills", () => {
+  it("loads the current short-drama cue contract and recovery rules from its actual packaged main guidance",async()=>{
+    const loaded=await loadCompiledAgentSkills(join(process.cwd(),"resources")),bundle=loaded.bundles.find(row=>row.manifest.id==="short-drama")!;
+    expect(bundle.manifest).toMatchObject({version:"2.0.0",planning:{input_schema_id:"onepix.execution.short-drama.v2"}});
+    const main=bundle.files.find(file=>file.path==="SKILL.md")!;expect(main.encoding).toBe("utf8");
+    for(const rule of ["dialogue_cues","speaker_targets","driving_audio_left","driving_audio_right","video.silent","video.fallback","UNKNOWN","A/B/A","not-assessed"])expect(main.content).toContain(rule);
+    expect(main.content).not.toContain("keep a single visible speaking mouth");
+    expect(bundle.manifest.permissions).toMatchObject({browser:false,credential_slots:[],network_hosts:[],scripts:false});
+  });
   it("covers every shipped skill with its exact packaged example", async () => {
     const { loadPackagedResourceExamples } = await import("@onepix/resources/node");
     const root = join(process.cwd(), "resources"), loaded = await loadCompiledAgentSkills(root), examples = await loadPackagedResourceExamples(root);

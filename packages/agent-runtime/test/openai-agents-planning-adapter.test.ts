@@ -274,6 +274,7 @@ describe("OpenAiAgentsPlanningAdapter", () => {
     expect(instructions).toContain("never derive workflow_id from model_id");
     expect(instructions).toContain("capability_catalog.production_capabilities");
     expect(instructions).toContain("video.dialogue_route=voiceover");
+    expect(instructions).toContain("dialogue_cues");expect(instructions).toContain("speaker_targets");expect(instructions).toContain("driving_audio_left");expect(instructions).toContain("UNKNOWN");expect(instructions).not.toContain("one utterance per shot");expect(instructions).not.toContain("Split alternating dialogue");
     expect(instructions).toContain("never silently downgrade");
     expect(instructions).toContain("input.shots[i].views");
     expect(instructions).toContain("copy the exact object");

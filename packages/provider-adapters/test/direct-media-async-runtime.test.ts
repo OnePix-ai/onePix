@@ -316,6 +316,55 @@ function protocol(
 }
 
 describe("async direct media runtime", () => {
+  it("preserves a newly accepted job under explicit local-only cancellation when no remote cancellation exists", async () => {
+    const store = new MemoryStore(), controller = new AbortController();
+    const binding = bindInput({ protocol: asyncProtocolBinding(model(), false) });
+    const { external_task_ref: _external, ...reservation_input } = binding;
+    let submits = 0;
+    await expect(executeAsyncDirectMedia({
+      ...newExecution(store), local_cancel_only: true,
+      execution: {
+        kind: "new", reservation_input,
+        bind_input: accepted => ({ ...binding, external_task_ref: accepted.external_task_ref }),
+      },
+      protocol: protocol({
+        submit: async () => { submits++; return { external_task_ref: binding.external_task_ref }; },
+        poll: async () => { controller.abort(); return { kind: "pending", status: "running" }; },
+      }),
+    }, controller.signal)).rejects.toMatchObject({ failure: { code: "CANCELLED" } });
+    expect(submits).toBe(1);
+    expect(store.current?.state).toBe("polling");
+    expect(store.events).not.toContain("state:detached");
+    const retained = store.current!;
+    const result = await executeAsyncDirectMedia({
+      ...recoveryExecution(store, retained), local_cancel_only: true,
+      protocol: protocol({ submit: async () => { throw Error("must_not_resubmit"); } }),
+    }, new AbortController().signal);
+    expect(result).toEqual(materialized());
+  });
+
+  it("rejects a contradictory new local-only cancellation policy before submitting", async () => {
+    for (const explicitCancel of [false, true]) {
+      let submits = 0;
+      const store = new MemoryStore();
+      const binding = bindInput({ protocol: asyncProtocolBinding(model(), !explicitCancel) });
+      const { external_task_ref: _external, ...reservation_input } = binding;
+      await expect(executeAsyncDirectMedia({
+        ...newExecution(store), local_cancel_only: true,
+        execution: {
+          kind: "new", reservation_input,
+          bind_input: accepted => ({ ...binding, external_task_ref: accepted.external_task_ref }),
+        },
+        protocol: protocol({
+          submit: async () => { submits++; return { external_task_ref: "dashscope/task-0001" }; },
+          ...(explicitCancel ? { cancel: async () => "cancelled" as const } : {}),
+        }),
+      }, new AbortController().signal)).rejects.toMatchObject({ failure: { code: "CONFIG_INVALID" } });
+      expect(submits).toBe(0);
+      expect(store.current).toBeUndefined();
+    }
+  });
+
   it.each(["cancel","deadline"]as const)("persists an actually observed accepted job when %s arrives as submit returns",async stop=>{
     let document:unknown,now=0,submits=0,reconciles=0;
     const controller=new AbortController();
@@ -1055,4 +1104,20 @@ describe("async direct media runtime", () => {
       expect(store.events).toEqual([]);
     },
   );
+  it("retains accepted polling identity on opted-in actionable observation failure", async () => {
+    const persisted = recovery(), store = new MemoryStore(persisted);
+    await expect(executeAsyncDirectMedia({ ...recoveryExecution(store, persisted), preserve_accepted_observation_failures: true, protocol: protocol({ poll: async () => { throw providerError("AUTHENTICATION_FAILED", false); } }) }, new AbortController().signal)).rejects.toMatchObject({ failure: { code: "AUTHENTICATION_FAILED", retryable: false } });
+    expect(store.current?.state).toBe("polling");expect(store.completions).toHaveLength(0);
+  });
+  it("retains accepted identity on opted-in local download cancellation", async () => {
+    const persisted = recovery(), store = new MemoryStore(persisted), controller = new AbortController();
+    await expect(executeAsyncDirectMedia({ ...recoveryExecution(store, persisted), local_cancel_only: true, preserve_accepted_observation_failures: true, materialize: async () => { controller.abort();throw providerError("CANCELLED", false, "download"); }, protocol: protocol({ poll: async () => ({ kind: "succeeded", result: "result" }) }) }, controller.signal)).rejects.toMatchObject({ failure: { code: "CANCELLED", retryable: false } });
+    expect(store.current?.state).toBe("polling");expect(store.completions).toHaveLength(0);
+  });
+  it("still terminalizes matching remote failure with observation retention enabled", async () => {
+    const persisted = recovery(), store = new MemoryStore(persisted);
+    await expect(executeAsyncDirectMedia({ ...recoveryExecution(store, persisted), preserve_accepted_observation_failures: true, protocol: protocol({ poll: async () => ({ kind: "failed", failure: providerError("UPSTREAM_REJECTED", false).failure }) }) }, new AbortController().signal)).rejects.toMatchObject({ failure: { code: "UPSTREAM_REJECTED" } });
+    expect(store.completions).toHaveLength(1);expect(store.current).toBeUndefined();
+  });
+
 });

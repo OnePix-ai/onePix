@@ -59,7 +59,6 @@ it("maps character role IDs through their actual asset instance instead of assum
   if (input.screenplay.kind !== "inline") throw Error("inline fixture required");
   input.screenplay.value.roles[0]!.role_id = "lead_role";
   input.screenplay.value.scenes[0]!.utterances[0]!.role_id = "lead_role";
-  input.shots.filter(shot => shot.speaking_role_id === "A").forEach(shot => { shot.speaking_role_id = "lead_role"; });
   document.continuity!.requirements![0]!.preparation!.subject_ids = ["lead_role"];
   expect(shortDramaPipelineInputSchema.safeParse(input).success).toBe(true);
   expect(() => assertContinuityNativeProduction(document, input)).not.toThrow();

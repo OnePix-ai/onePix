@@ -97,8 +97,13 @@ export const creationShotRecipeSchema = z.object({
   title: z.string().max(20000).optional(), caption: z.string().max(20000).optional(),
 }).strict();
 export const creationShotNarrationSchema=z.object({schema_version:z.literal(1),parts:z.array(z.string().min(1).max(20000)).max(5)}).strict();
+export const dialogueCaptionsSchema=z.object({schema_version:z.literal(1),cues:z.array(z.object({utterance_id:productionIdSchema,text:z.string().max(20000),start_frame:safeFrame,duration_frames:positiveFrame,text_source:z.enum(["screenplay","custom"]),timing_source:z.enum(["clock","custom"])}).strict()).max(64)}).strict().superRefine((value,ctx)=>{
+ if(new Set(value.cues.map(cue=>cue.utterance_id)).size!==value.cues.length||value.cues.some((cue,index)=>!Number.isSafeInteger(cue.start_frame+cue.duration_frames)||index>0&&value.cues[index-1]!.start_frame+value.cues[index-1]!.duration_frames>cue.start_frame))ctx.addIssue({code:"custom",message:"dialogue_caption_identity_or_timing_conflict"});
+});
+export type DialogueCaptionsV1=z.infer<typeof dialogueCaptionsSchema>;
 const shotSchema = z.object({
   performance:shotPerformanceSchema.optional(),
+  dialogue_captions:dialogueCaptionsSchema.optional(),
   narration: creationShotNarrationSchema.optional(),
   continuity: creationShotContinuitySchema.optional(),
   recipe: creationShotRecipeSchema.optional(),
@@ -152,7 +157,7 @@ export const creationDocumentConstraintSchema = z.enum([
   "audio_envelope_range_or_order_invalid", "audio_clip_order_invalid", "ducking_source_duplicate", "ducking_source_invalid",
   "ducking_range_invalid", "ducking_dependency_cycle", "resource_binding_target_unresolved", "nonvideo_resource_binding_target_forbidden",
   "output_fps_out_of_range", "output_frame_limit_unsafe", "image_crop_out_of_bounds",
-  "document_changes_required",
+  "document_changes_required", "dialogue_caption_authority_conflict", "dialogue_caption_identity_or_timing_conflict",
 ]);
 
 export const videoCreationDocumentSchema = documentShape.superRefine((doc, ctx) => {
@@ -240,6 +245,10 @@ export const videoCreationDocumentSchema = documentShape.superRefine((doc, ctx) 
         shot.caption_timing.start_frame + shot.caption_timing.duration_frames > shot.duration_frames)) {
       issue(`Caption timing outside shot or without caption: ${shot.id}`, ["shots", shotIndex, "caption_timing"], "caption_timing_requires_caption_within_shot");
     }
+    if(shot.performance){
+      if(!shot.dialogue_captions||shot.caption!==undefined||shot.caption_timing!==undefined||shot.recipe?.caption!==undefined)issue("V2 performance requires exclusive dialogue captions",["shots",shotIndex,"dialogue_captions"],"dialogue_caption_authority_conflict");
+      if(shot.performance.shot_id!==shot.id||shot.dialogue_captions&&(shot.dialogue_captions.cues.length!==shot.performance.dialogue_cues.length||shot.dialogue_captions.cues.some((cue,index)=>cue.utterance_id!==shot.performance!.dialogue_cues[index]?.utterance_id||cue.start_frame+cue.duration_frames>shot.duration_frames)))issue("Dialogue captions must match ordered cues within the shot",["shots",shotIndex,"dialogue_captions"],"dialogue_caption_identity_or_timing_conflict");
+    }else if(shot.dialogue_captions)issue("Dialogue captions require V2 performance",["shots",shotIndex,"dialogue_captions"],"dialogue_caption_authority_conflict");
     const motion = shot.visual_motion;
     const kind = shot.selected_visual && artifacts.get(refKey(shot.selected_visual))?.kind;
     if (motion && ((motion.kind === "native_video" && kind !== "video") ||

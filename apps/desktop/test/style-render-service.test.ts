@@ -49,7 +49,7 @@ async function setup() {
       dispatches++;
       if (failBridge) throw new Error("renderer connection lost");
       // Replayed actual development capture tests host receipt plumbing, not a fresh renderer attestation.
-      return { schema_version: 1, correlation_id: payload.request.correlation_id, task_id: payload.request.task_id, width: 640, height: 360, has_alpha: true, png: png.slice().buffer, png_sha256: digest(png), diagnostics: [], render_duration_ms: 50, text_measurements: [measured] };
+      return { schema_version: 1, correlation_id: payload.request.correlation_id, task_id: payload.request.task_id, width: 640, height: 360, has_alpha: true, png: png.slice().buffer, png_sha256: digest(png), diagnostics: [], render_duration_ms: 50, text_measurements: [payload.request.parameters.caption ? JSON.parse(fixture.renders.find((value: { file: string }) => value.file === "caption-640x360.png").observed_measurement_bytes) : measured] };
     } },
   });
   const artifacts = new FsArtifactStore(tasksRoot, { now: () => new Date(context.timestamp) });
@@ -235,4 +235,46 @@ it("publishes and verifies an ordered scene manifest from original host receipts
   const forged = await test.resources.putJson(test.value.budget.task_id, { ...JSON.parse(new TextDecoder().decode(exact.bytes)), scene: { ...result.scene, background: "#123456" } });
   await expect(new StyleSceneRenderService(options).verify(intent, forged, signal())).rejects.toThrow(/manifest/);
   expect(test.count()).toBe(1);
+});
+
+
+it("keeps three identical dialogue captions as distinct timed host captures and rejects cold manifest substitutions", async () => {
+  const test = await setup();
+  const caption = fixture.renders.find((value: { file: string }) => value.file === "caption-640x360.png").resolved_scene.input.caption;
+  test.value.scene.caption = caption;
+  test.value.budget.max_attempts = 4; test.value.budget.max_bytes *= 2; test.value.budget.max_duration_ms *= 2;
+  const text = [{role:"title" as const, content:test.value.scene.title!,start_frame:0,duration_frames:30},
+    ...["A1","B2","A3"].map((utterance_id,index)=>({role:"caption" as const,utterance_id,content:caption,start_frame:index*10,duration_frames:10}))];
+  const authority = {resolve:async()=>{const value=await test.options.authority.resolve();return {...value,text,timings:{title:value.timing,caption:value.timing}};}};
+  const options={...test.options,authority}, intent={budget_id:test.value.budget.id,shot_id:test.value.scene.shot_id};
+  const ready=await new StyleSceneRenderService(options).reconcile(intent,signal());
+  if(ready.status!=="ready")throw Error("Expected exact dialogue scene");
+  const planes=ready.scene.layers.filter(layer=>layer.kind==="raster");
+  expect(planes).toHaveLength(4);
+  expect(planes.map(plane=>[plane.text?.measurement.schema_version===2?plane.text.measurement.utterance_id:undefined,plane.start_frame,plane.duration_frames])).toEqual([[undefined,0,30],["A1",0,10],["B2",10,10],["A3",20,10]]);
+  expect(new Set(planes.map(plane=>plane.id)).size).toBe(4);
+  expect(planes.every(plane=>plane.id.length<=128&&plane.text?.measurement.schema_version===2)).toBe(true);
+  expect(test.count()).toBe(4);
+  const exact=await test.resources.resolve(ready.manifest_ref),manifest=JSON.parse(new TextDecoder().decode(exact.bytes));
+  expect(manifest.schema_version).toBe(2);
+  expect(await new StyleSceneRenderService(options).verify(intent,ready.manifest_ref,signal())).toEqual(ready);
+  for(const change of ["omit-third","swap","extra","wrong-second"]){
+    const forged=structuredClone(manifest);
+    if(change==="omit-third"){forged.planes.pop();forged.scene.layers.pop();}
+    if(change==="swap")[forged.scene.layers[2],forged.scene.layers[3]]=[forged.scene.layers[3],forged.scene.layers[2]];
+    if(change==="extra")forged.planes.push(forged.planes[1]);
+    if(change==="wrong-second")forged.scene.layers[3].text.measurement.utterance_id="A1";
+    const ref=await test.resources.putJson(test.value.budget.task_id,forged);
+    await expect(new StyleSceneRenderService(options).verify(intent,ref,signal())).rejects.toThrow();
+  }
+  expect(test.count()).toBe(4);
+});
+
+it("rejects real scene layer overflow before dispatching any caption request",async()=>{
+ const test=await setup(),caption=fixture.renders.find((value:{file:string})=>value.file==='caption-640x360.png').resolved_scene.input.caption;
+ test.value.scene.title=null;test.value.scene.caption=caption;test.value.budget.max_attempts=16;test.value.budget.max_bytes=16*24*1024*1024;test.value.budget.max_duration_ms=16*30000;
+ const text=Array.from({length:16},(_,i)=>({role:'caption' as const,utterance_id:`u_${i}`,content:caption,start_frame:i,duration_frames:1}));
+ const authority={resolve:async()=>({...await test.options.authority.resolve(),text})};
+ await expect(new StyleSceneRenderService({...test.options,authority}).reconcile({budget_id:test.value.budget.id,shot_id:test.value.scene.shot_id},signal())).rejects.toThrow(/capacity/);
+ expect(test.count()).toBe(0);
 });

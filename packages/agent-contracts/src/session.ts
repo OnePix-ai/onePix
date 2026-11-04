@@ -194,7 +194,7 @@ const agentCapabilityCatalogEntryParsedSchema: z.ZodType<AgentCapabilityCatalogE
   reasoning_capability: modelReasoningCapabilityV1Schema.optional(),
   image_configuration:imageGenerationConstraintsSchema.optional(),
   speech_configuration:speechConfigurationSchema.optional(),
-  video_input_roles:z.array(z.enum(["first_frame","last_frame","first_clip","reference_image","reference_video","reference_audio","driving_audio"])).max(7).refine(roles=>new Set(roles).size===roles.length,"Video input roles must be unique").optional(),
+  video_input_roles:z.array(z.enum(["first_frame","last_frame","first_clip","reference_image","reference_video","reference_audio","driving_audio","driving_audio_left","driving_audio_right"])).max(9).refine(roles=>new Set(roles).size===roles.length,"Video input roles must be unique").optional(),
   supports_structured_json: z.boolean().optional(),
   planning_capability: z.enum(["unknown", "supported", "unsupported"]).optional(),
   planning_verification_key: z.string().regex(/^[a-f0-9]{64}$/u).optional(),

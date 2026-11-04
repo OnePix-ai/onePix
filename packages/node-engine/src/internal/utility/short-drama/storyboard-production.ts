@@ -1,5 +1,5 @@
 import {z} from "zod";
-import {artifactRefSchema,resourceRefSchema,productionSnapshotSchema} from "@onepix/domain";
+import {artifactRefSchema,resourceRefSchema,productionSnapshotSchema,type ScreenplayV1} from "@onepix/domain";
 import {shortDramaPipelineInputSchema,resolveProductionAuthoringBindings,compileProductionReferences,compileProductionStyle,canonicalCreationValue,productionPackageInputSchema,type ProductionPackageRecordV1} from "@onepix/application";
 import {imageGenerationRequestSchema,selectImageGenerationSize,type ProviderRegistryLease} from "@onepix/model-ports";
 import {inspectPng,type ProductionCanvasNormalizer} from "@onepix/media/node";
@@ -24,9 +24,9 @@ const same=(a:unknown,b:unknown)=>canonicalCreationValue(a)===canonicalCreationV
 export class NativeDramaStoryboardOwner {
  private readonly options:NativeDramaStoryboardOptions;
  constructor(options:NativeDramaStoryboardOptions){this.options=options;}
- async preflight(admission:CreationAdmissionV2,signal:AbortSignal){
+ async preflight(admission:CreationAdmissionV2,screenplay:ScreenplayV1,signal:AbortSignal){
   const options=this.options;if("kind"in admission.request||admission.request.pipeline_id!=="short-drama")throw Error("drama_storyboard_original_owner");
-  const input=shortDramaPipelineInputSchema.parse(admission.request.input),plan=resolveNativeDramaCapabilities(input,options.lease);signal.throwIfAborted();
+  const input=shortDramaPipelineInputSchema.parse(admission.request.input),plan=resolveNativeDramaCapabilities(input,options.lease,screenplay);signal.throwIfAborted();
   selectImageGenerationSize({width:input.output.width,height:input.output.height},options.lease.imageConfiguration?.(input.storyboard.selection));
   if(!options.styles&&admission.document.resource_bindings.some(row=>row.ref.kind==="style"))throw Error("production_style_owner_unavailable");
   for(const shot of input.shots)for(const purpose of ["storyboard","shot-video","composition"] as const){
@@ -39,10 +39,10 @@ export class NativeDramaStoryboardOwner {
  }
  async produce(admission:CreationAdmissionV2,signal:AbortSignal){
   const options=this.options;if("kind"in admission.request||admission.request.pipeline_id!=="short-drama")throw Error("drama_storyboard_original_owner");
-  const input=shortDramaPipelineInputSchema.parse(admission.request.input),capabilityPlan=await this.preflight(admission,signal);
+  const input=shortDramaPipelineInputSchema.parse(admission.request.input),screenplay=await new NativeDramaScreenplayOwner(options).resolve(admission,signal),capabilityPlan=await this.preflight(admission,screenplay.value,signal);
   const current=async(active:AbortSignal)=>{active.throwIfAborted();const owner=await options.authority.resolveProducerOwner(admission.operation_id,active);if(!same(owner.parent,admission)||options.lease.snapshot.snapshot_id!==admission.provider_snapshot?.id)throw Error("drama_storyboard_original_owner");};
   await current(signal);
-  const files=new NativeProductionFiles({...options,task_id:admission.task_id,admit:async()=>{if(!same(await options.originalAdmission(admission.task_id),admission))throw Error("drama_storyboard_original_owner");}}),stages=new NativeProductionStageStore({...options,admission}),screenplay=await new NativeDramaScreenplayOwner(options).resolve(admission,signal),prepared=await options.preparedAssets.prepare(admission,signal),dialogue=await options.dialogue.produce(admission,signal),bindings=await resolveProductionAuthoringBindings(input,prepared.packages,screenplay.value);
+  const files=new NativeProductionFiles({...options,task_id:admission.task_id,admit:async()=>{if(!same(await options.originalAdmission(admission.task_id),admission))throw Error("drama_storyboard_original_owner");}}),stages=new NativeProductionStageStore({...options,admission}),prepared=await options.preparedAssets.prepare(admission,signal),dialogue=await options.dialogue.produce(admission,signal),bindings=await resolveProductionAuthoringBindings(input,prepared.packages,screenplay.value);
   const packages=[];for(const row of prepared.packages)packages.push(await this.hydrate(row,files,signal));
   const projections=[];
   // Compile every shot before the first storyboard call, including actual aggregate input-byte constraints.

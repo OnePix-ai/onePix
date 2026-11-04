@@ -10,7 +10,7 @@ it("restores exact original motion intent only after selecting receipt-bound nat
  const result=await buildDramaFinalDocument({...input,intent} as never);expect(result.shots.map(shot=>shot.visual_requirement)).toEqual(original.shots.map(shot=>shot.visual_requirement));expect(result.shots.every(shot=>shot.visual_motion?.kind==="native_video")).toBe(true);
  await expect(buildDramaFinalDocument({...input,intent:{...intent,work:{...intent.work,digest:"f".repeat(64)}}} as never)).rejects.toThrow("drama_final_original_intent");
 });
-async function fixture(voiceover=false){const f=await dramaVideoFixture(false,{voiceover}),bundle=dramaVideoBundleSchema.parse(await f.ports.load()),prepared=await snapshotFixture(),receipts=[];for(const shot of ["S1","S2","S3"])receipts.push(await new DramaVideoService(f.ports as never).produce(f.input(shot),signal));return{task_id:f.input().task_id,intent:{document:prepared.document,work:{id:prepared.document.id,revision:prepared.document.revision,digest:digest(prepared.document)}},prepared:prepared.document,snapshot:{reference:f.input().snapshot,value:bundle.snapshot},receipts};}
+async function fixture(voiceover=false){const f=await dramaVideoFixture(false,{voiceover}),bundle=dramaVideoBundleSchema.parse(await f.ports.load()),prepared=await snapshotFixture(),receipts=[];for(const shot of ["S1","S2","S3"])receipts.push(await new DramaVideoService(f.ports as never).produce(f.input(shot),signal));return{task_id:f.input().task_id,intent:{document:prepared.document,work:{id:prepared.document.id,revision:prepared.document.revision,digest:digest(prepared.document)}},prepared:prepared.document,screenplay:bundle.screenplay,snapshot:{reference:f.input().snapshot,value:bundle.snapshot},receipts};}
 it("selects actual measured video ranges while preserving canonical dialogue once and discarding implicit provider audio",async()=>{
  const input=await fixture(),result=await buildDramaFinalDocument(input);expect(result.id).toBe(input.prepared.id);expect(result.revision).toBe(input.prepared.revision+1);expect(result.brief.output.duration_frames).toBe(276);expect(result.timeline.clips.map(row=>row.duration_frames)).toEqual([60,90,126]);expect(result.shots.every(shot=>shot.visual_motion?.kind==="native_video"&&result.artifacts.find(row=>row.id===shot.selected_visual?.id)?.kind==="video")).toBe(true);expect(result.audio_tracks).toEqual(input.prepared.audio_tracks);expect(result.audio_tracks.flatMap(row=>row.clips)).toHaveLength(2);expect(result.audio_tracks.some(row=>row.role==="source")).toBe(false);expect(result.production?.snapshot).toEqual(input.snapshot.reference);for(const artifact of input.prepared.artifacts)expect(result.artifacts).toContainEqual(artifact);
 });
@@ -22,4 +22,12 @@ it("keeps co-visible voiceover speech exactly once and rejects a receipt from th
  const input=await fixture(true),result=await buildDramaFinalDocument(input);expect(result.audio_tracks).toEqual(input.prepared.audio_tracks);expect(result.audio_tracks.some(row=>row.role==="source")).toBe(false);
  const changed=structuredClone(input);changed.receipts[1]!.route="native";await expect(buildDramaFinalDocument(changed)).rejects.toThrow("drama_final_clip_mismatch");
  const precise=await fixture();precise.receipts[1]!.route="voiceover";await expect(buildDramaFinalDocument(precise)).rejects.toThrow("drama_final_clip_mismatch");
+});
+
+it.each(["role","voice"])("authenticates canonical screenplay %s on final audio clips",async defect=>{
+ const {json}=await import("./production-snapshot-fixture.js"),input=await fixture();
+ if(defect==="role")input.prepared.audio_tracks[0]!.clips[0]!.dialogue_binding!.role_id="B";
+ else input.snapshot.value.dialogue[1]!.voice.voice_id="forged_voice";
+ input.intent.work.digest=digest(input.intent.document);input.snapshot.value.work.digest=digest(input.prepared);input.snapshot.reference=json(input.snapshot.value);for(const receipt of input.receipts)receipt.snapshot=input.snapshot.reference;
+ await expect(buildDramaFinalDocument(input)).rejects.toThrow("drama_final_canonical_dialogue_changed");
 });

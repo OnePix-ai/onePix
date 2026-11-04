@@ -9,21 +9,26 @@ const id = z.string().min(1).max(160);
 const rational = z.object({ numerator: positive, denominator: positive }).strict();
 export const compositionRectSchema = z.object({ x: integer, y: integer, width: positive, height: positive }).strict();
 const measuredRect = z.object({ x: z.number().finite(), y: z.number().finite(), width: z.number().finite().nonnegative(), height: z.number().finite().nonnegative() }).strict();
-export const compositionTextMeasurementSchema = z.object({
-  schema_version: z.literal(1), id, revision: integer, renderer_id: id, renderer_version: id,
+const compositionTextMeasurementFields = {
+  id, revision: integer, renderer_id: id, renderer_version: id,
   work: z.object({ id, revision: integer }).strict(), shot_id: id,
   role: z.enum(["title", "caption"]), content: z.string().min(1).max(20_000),
   style: resourceRevisionRefSchema.refine(ref => ref.kind === "style"),
   font_digests: z.array(sha256Schema).min(1).max(4),
   width: positive, height: positive, bounds: z.array(measuredRect).min(1).max(256),
   safe_area: compositionRectSchema, raster_digest: sha256Schema,
-}).strict().refine(value => value.bounds.some(bound => bound.width > 0 && bound.height > 0), "Measured text requires at least one nonempty layout fragment");
+};
+const nonemptyTextBounds = (value: {bounds: {width: number; height: number}[]}) => value.bounds.some(bound => bound.width > 0 && bound.height > 0);
+/** Immutable archived evidence only; new host captures use V2. */
+export const historicalCompositionTextMeasurementV1Schema = z.object({schema_version: z.literal(1), ...compositionTextMeasurementFields}).strict().refine(nonemptyTextBounds, "Measured text requires at least one nonempty layout fragment");
+export const compositionTextMeasurementSchema = z.object({schema_version: z.literal(2), ...compositionTextMeasurementFields, utterance_id: z.string().min(1).max(128).optional()}).strict().refine(value => value.utterance_id === undefined || value.role === "caption", "Only captions carry utterance identity").refine(nonemptyTextBounds, "Measured text requires at least one nonempty layout fragment");
+export const compositionTextEvidenceSchema = z.union([compositionTextMeasurementSchema, historicalCompositionTextMeasurementV1Schema]);
 export type CompositionTextMeasurement = z.infer<typeof compositionTextMeasurementSchema>;
 export const compositionRasterPlaneSchema = z.object({
   kind: z.literal("raster"), id,
   artifact: artifactRefSchema.refine(ref => ref.kind === "image"), revision: integer,
   start_frame: integer, duration_frames: positive, coordinate_space: z.enum(["scene", "output"]),
-  text: z.object({ measurement_ref: resourceRefSchema, measurement: compositionTextMeasurementSchema }).strict().optional(),
+  text: z.object({ measurement_ref: resourceRefSchema, measurement: compositionTextEvidenceSchema }).strict().optional(),
 }).strict();
 export type CompositionRasterPlane = z.infer<typeof compositionRasterPlaneSchema>;
 export const compositionShapePlaneSchema = z.object({

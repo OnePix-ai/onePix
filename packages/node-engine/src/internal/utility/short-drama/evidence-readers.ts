@@ -4,7 +4,7 @@ import {dramaFinalRecordSchema} from "./delivery.js";
 import {productionDigest} from "./files.js";
 import type {PipelineCheckpointV1,VideoCreationDocumentV2} from "@onepix/domain";
 import type {NativeShortDramaOptions} from "./services.js";
-import type {NativeDramaScreenplayOptions} from "./screenplay-owner.js";
+import {NativeDramaScreenplayOwner,type NativeDramaScreenplayOptions} from "./screenplay-owner.js";
 import type {NativeDramaStoryboardOptions} from "./storyboard-production.js";
 import {NativeDramaSnapshotOwner} from "./snapshot-production.js";
 import {NativeDramaPhaseSources} from "./phase-sources.js";
@@ -25,8 +25,10 @@ export class NativeDramaEvidenceReaders {
  }
  private async forTask(taskId:string,signal:AbortSignal){
   const options=this.options,admission=await options.entry().originalAdmission(taskId);if(!admission||admission.task_id!==taskId||"kind"in admission.request||admission.request.pipeline_id!=="short-drama")throw Error("drama_evidence_original_owner");
-  const composition=options.composition(),base:NativeDramaScreenplayOptions={...(options.retained?{retained:options.retained}:{}),artifacts:options.artifacts,resources:options.resources,manifest:options.manifest,originalAdmission:task=>options.entry().originalAdmission(task),authority:{resolveProducerOwner:(operation,active)=>composition.sourceAuthority.resolveProducerOwner(operation,active,true)}},lease=await readDramaEnvironment(base,admission,signal),native=composition.fullPipeline.options,plans={read:async(original:typeof admission,active:AbortSignal)=>(await readSealedProductionPlan(native,original.task_id,active)).plan},deny=async():Promise<never>=>{throw Error("drama_evidence_readonly");};
-  const storyboard:NativeDramaStoryboardOptions={...base,lease,requests:options.requests,images:{generateImage:deny},preparedAssets:{prepare:deny},dialogue:{produce:deny},canvas:{normalize:deny}},snapshots=new NativeDramaSnapshotOwner({...storyboard,storyboards:{produce:deny},plans}),videos=new NativeDramaVideoHost({...base,lease,requests:options.requests,snapshots,plans,audio:options.audio,standardTaskServices:{create:()=>{throw Error("drama_evidence_readonly");}},runtime:native.runtime,utilityRoot:native.utilityRoot,materializeVideo:deny});
+  const composition=options.composition(),base:NativeDramaScreenplayOptions={...(options.retained?{retained:options.retained}:{}),artifacts:options.artifacts,resources:options.resources,manifest:options.manifest,originalAdmission:task=>options.entry().originalAdmission(task),authority:{resolveProducerOwner:(operation,active)=>composition.sourceAuthority.resolveProducerOwner(operation,active,true)}};
+  if(await new NativeProductionStageStore({...base,admission}).read("screenplay",signal)===undefined)throw Error("drama_evidence_screenplay_missing");
+  const screenplay=await new NativeDramaScreenplayOwner(base).resolve(admission,signal),lease=await readDramaEnvironment(base,admission,screenplay.value,signal),native=composition.fullPipeline.options,plans={read:async(original:typeof admission,active:AbortSignal)=>(await readSealedProductionPlan(native,original.task_id,active)).plan},deny=async():Promise<never>=>{throw Error("drama_evidence_readonly");};
+  const storyboard:NativeDramaStoryboardOptions={...base,lease,requests:options.requests,images:{generateImage:deny},preparedAssets:{prepare:deny},dialogue:{produce:deny},canvas:{normalize:deny}},snapshots=new NativeDramaSnapshotOwner({...storyboard,storyboards:{produce:deny},plans}),videos=new NativeDramaVideoHost({...base,authenticateGeneration:options.authenticateGeneration,...(options.readPrimaryOutcome?{readPrimaryOutcome:options.readPrimaryOutcome}:{}),...(options.workflowCollections?{workflowCollections:options.workflowCollections}:{}),lease,requests:options.requests,snapshots,plans,audio:options.audio,standardTaskServices:{create:()=>{throw Error("drama_evidence_readonly");}},runtime:native.runtime,utilityRoot:native.utilityRoot,materializeVideo:deny});
   return{snapshots,videos,phase:new NativeDramaPhaseSources({...storyboard,snapshots,runtime:native.runtime,utilityRoot:native.utilityRoot}),final:new NativeDramaFinalSources({...base,snapshots,videos,plans})};
  }
 }

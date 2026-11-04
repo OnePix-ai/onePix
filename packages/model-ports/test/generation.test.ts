@@ -104,6 +104,42 @@ describe("bounded multimodal video references", () => {
   });
 });
 
+describe("explicit two-speaker driving inputs", () => {
+  const audio = (kind: string, digit: string, owner = taskId) => ({
+    kind,
+    resource: { ...resource(owner), id: `res_${digit.repeat(26)}` },
+  });
+
+  it("retains left/right identity independently of array order", () => {
+    const inputs = [audio("driving_audio_right", "2"), audio("driving_audio_left", "1")];
+    expect(videoGenerationRequestSchema.parse({ ...validVideoRequest, inputs }).inputs).toEqual(inputs);
+  });
+
+  it.each(["driving_audio_left", "driving_audio_right"])("rejects two distinct resources in singular %s", kind => {
+    expect(videoGenerationRequestSchema.safeParse({
+      ...validVideoRequest, inputs: [audio(kind, "1"), audio(kind, "2")],
+    }).success).toBe(false);
+  });
+
+  it("rejects single-track authority mixed with explicit speaker tracks", () => {
+    for (const kind of ["driving_audio_left", "driving_audio_right"]) {
+      expect(videoGenerationRequestSchema.safeParse({
+        ...validVideoRequest, inputs: [audio("driving_audio", "1"), audio(kind, "2")],
+      }).success).toBe(false);
+    }
+    expect(videoGenerationRequestSchema.safeParse({
+      ...validVideoRequest, inputs: [audio("driving_audio", "1")],
+    }).success).toBe(true);
+  });
+
+  it("keeps both named tracks inside the generation task", () => {
+    expect(videoGenerationRequestSchema.safeParse({
+      ...validVideoRequest,
+      inputs: [audio("driving_audio_left", "1"), audio("driving_audio_right", "2", otherTaskId)],
+    }).success).toBe(false);
+  });
+});
+
 const validImageResult = {
   adapter: { id: "runninghub", version: "1.0.0" },
   artifact: artifact("image"),

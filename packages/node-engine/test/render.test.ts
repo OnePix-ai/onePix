@@ -4,6 +4,19 @@ import {tmpdir} from "node:os";
 import {join} from "node:path";
 import {createStandaloneFileRenderHost} from "../src/internal/main/render-window/standalone-host-assets.js";
 
+it("builds a standalone shell accepted by the actual isolated file host",async()=>{
+ const {execFile}=await import("node:child_process"),{promisify}=await import("node:util");
+ await promisify(execFile)(process.execPath,[new URL("../../../scripts/build-node-render-host.mjs",import.meta.url).pathname]);
+ const root=new URL("../dist/render-host/",import.meta.url).pathname.replace(/\/$/u,"");
+ const original=await readFile(join(root,"index.html"));
+ const rendered=await createStandaloneFileRenderHost(root).read("index.html");
+ expect(new TextDecoder().decode(rendered.bytes)).toContain("script-src https://onepix-render.invalid/host.js;");
+ expect(new TextDecoder().decode(rendered.bytes)).toContain('src="./host.js"');
+ expect((await createStandaloneFileRenderHost(root).read("host.js")).bytes.byteLength).toBeGreaterThan(0);
+ expect((await createStandaloneFileRenderHost(root).read("host.css")).bytes.byteLength).toBeGreaterThan(0);
+ expect(await readFile(join(root,"index.html"))).toEqual(original);
+});
+
 it("adapts only the trusted shell's exact script CSP and base to the isolated HTTPS gateway",async()=>{
  const root=await mkdtemp(join(tmpdir(),"onepix-standalone-shell-"));
  try{

@@ -49,4 +49,12 @@ export const DIRECT_MEDIA_PROVIDERS_PROVIDER_SOURCE_PATHS = Object.freeze([
   "packages/provider-adapters/src/volcengine-ark/registration.ts",
   "packages/provider-adapters/src/volcengine-ark/schemas.ts",
   "packages/provider-adapters/src/volcengine-ark/video-adapter.ts",
+  "packages/provider-adapters/src/wavespeed/adapter.ts",
+  "packages/provider-adapters/src/wavespeed/catalog.ts",
+  "packages/provider-adapters/src/wavespeed/index.ts",
+  "packages/provider-adapters/src/wavespeed/input-preparation.ts",
+  "packages/provider-adapters/src/wavespeed/production-capability.ts",
+  "packages/provider-adapters/src/wavespeed/registration.ts",
+  "packages/provider-adapters/src/wavespeed/schemas.ts",
+  "packages/provider-adapters/src/wavespeed/upload-submission.ts",
 ]);

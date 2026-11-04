@@ -37,6 +37,8 @@ export const videoGenerationInputSchema = z.discriminatedUnion("kind", [
   videoResourceInput("reference_video"),
   videoResourceInput("reference_audio"),
   videoResourceInput("driving_audio"),
+  videoResourceInput("driving_audio_left"),
+  videoResourceInput("driving_audio_right"),
 ]);
 export type VideoGenerationInput = z.infer<typeof videoGenerationInputSchema>;
 
@@ -45,6 +47,8 @@ const singularInputKinds = new Set([
   "last_frame",
   "first_clip",
   "driving_audio",
+  "driving_audio_left",
+  "driving_audio_right",
 ]);
 
 export const videoGenerationRequestSchema = z.object({
@@ -57,6 +61,14 @@ export const videoGenerationRequestSchema = z.object({
   task_id: generationTaskIdSchema,
   width: dimensionSchema,
 }).strict().superRefine((request, context) => {
+  if (request.inputs.some(input => input.kind === "driving_audio") &&
+      request.inputs.some(input => input.kind === "driving_audio_left" || input.kind === "driving_audio_right")) {
+    context.addIssue({
+      code: z.ZodIssueCode.custom,
+      message: "Single-speaker and named two-speaker driving inputs cannot be mixed",
+      path: ["inputs"],
+    });
+  }
   const resourceIds = new Set<string>();
   const singularKinds = new Set<string>();
   for (const [index, input] of request.inputs.entries()) {

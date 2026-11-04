@@ -1,7 +1,8 @@
+import {dramaVideoReceiptSchema} from "./drama-video.js";
 import {z} from "zod";
-import {productionAssessmentSchema,productionAssessmentSubjectSchema,productionHumanRecordLocatorSchema,creationQualityReportSchema,productionRevisionRefSchema,productionIdSchema,taskSessionIdSchema,sha256Schema,type ProductionAssessmentV1,type ProductionAssessmentSubjectV1} from "@onepix/domain";
+import {dialogueOutputObservationSchema,dialogueOutputObservationEvidenceSchema,productionSnapshotSchema,screenplaySchema,type DialogueOutputObservationV1,type ResourceRef,type ArtifactRef,productionAssessmentSchema,productionAssessmentSubjectSchema,productionHumanRecordLocatorSchema,creationQualityReportSchema,productionRevisionRefSchema,productionIdSchema,taskSessionIdSchema,sha256Schema,type ProductionAssessmentV1,type ProductionAssessmentSubjectV1} from "@onepix/domain";
 import {canonicalCreationValue} from "./canonical-value.js";
-import {productionValueDigest} from "./production-references.js";
+import {productionValueDigest,productionByteDigest} from "./production-references.js";
 const same=(a:unknown,b:unknown)=>canonicalCreationValue(a)===canonicalCreationValue(b);
 const inputSchema=z.object({schema_version:z.literal(1),id:productionIdSchema,task_session_id:taskSessionIdSchema,work:productionRevisionRefSchema,subject:productionAssessmentSubjectSchema,quality:creationQualityReportSchema,perceptual_unavailable_reason:z.string().min(1).max(2048).optional(),created_at:z.iso.datetime()}).strict();
 /** Model observations and native facts remain separate; this function cannot manufacture a human verdict. */
@@ -24,3 +25,28 @@ export async function recordHumanProductionAssessment(raw:HumanProductionAssessm
 export function assessProductionCurrentness(raw:ProductionAssessmentV1,currentRaw:ProductionAssessmentSubjectV1){const assessment=productionAssessmentSchema.parse(raw),subject=productionAssessmentSubjectSchema.parse(currentRaw),current=same(assessment.subject,subject);return{assessment,current,human:{...assessment.human,current:current&&assessment.human.status!=="not-assessed"}};}
 /** A portable claim is not a grant or local human evidence in another task. */
 export async function compilePortableProductionAssessmentClaim(raw:ProductionAssessmentV1){const value=productionAssessmentSchema.parse(raw);return{schema_version:1,kind:"production-assessment-claim",trust:"imported-claim",original_assessment_digest:await productionValueDigest(value),subject:{kind:value.subject.kind,input_digest:value.subject.kind==="video"?value.subject.render_input_digest:value.subject.asset_input_digest,media_digests:value.subject.kind==="video"?[value.subject.output.digest]:value.subject.views.map(ref=>ref.digest)},deterministic:{status:value.deterministic.status,claims:value.quality.findings.filter(row=>row.source==="hard-check").map(row=>({category:row.category,status:row.status,explanation:row.explanation}))},perceptual:value.perceptual,human:{status:"imported-claim",claimed_verdict:value.human.status,...(value.human.status!=="not-assessed"?{original_record_digest:value.human.record.digest}:{})}};}
+
+const originalDialogueOutputSchema=z.object({task_session_id:taskSessionIdSchema,snapshot:productionSnapshotSchema,screenplay:screenplaySchema,receipt:dramaVideoReceiptSchema}).strict();
+export interface DialogueOutputObservationPorts {
+ /** Original native authority authenticates the frozen snapshot, screenplay and exact successful video receipt; this read cannot generate. */
+ readOriginalVideo(output:ArtifactRef,signal:AbortSignal):Promise<unknown>;
+ readOutput(output:ArtifactRef,signal:AbortSignal):Promise<Uint8Array>;
+ /** Requires an original native observer record. Arbitrary caller JSON and storyboard input records are not admitted evidence. */
+ readOriginalEvidence(reference:ResourceRef,signal:AbortSignal):Promise<{bytes:Uint8Array;mediaType:string}|undefined>;
+}
+/** Seal only a narrow observation. The assessment owner retains all authority over coverage and verdicts. */
+export async function sealDialogueOutputObservation(raw:unknown,ports:DialogueOutputObservationPorts,signal:AbortSignal):Promise<{observation:DialogueOutputObservationV1;digest:string}>{
+ const observation=dialogueOutputObservationSchema.parse(raw);signal.throwIfAborted();
+ const original=originalDialogueOutputSchema.parse(await ports.readOriginalVideo(observation.output,signal)),{snapshot,screenplay,receipt}=original,task=receipt.task_id,performance=snapshot.performances.find(row=>row.shot_id===observation.shot_id),line=screenplay.scenes.flatMap(scene=>scene.utterances).find(row=>row.utterance_id===observation.utterance_id);
+ if(original.task_session_id!==observation.task_session_id||!same(receipt.output,observation.output)||receipt.shot_id!==observation.shot_id||!same(receipt.requests.at(-1)?.receipt,observation.video_receipt)||observation.output.task_id!==task||observation.video_receipt.task_id!==task||observation.evidence_resource.task_id!==task||receipt.snapshot.task_id!==task||snapshot.screenplay.task_id!==task||receipt.snapshot.digest!==await productionValueDigest(snapshot,true)||snapshot.screenplay.digest!==await productionValueDigest(screenplay,true))throw Error("dialogue_observation_original_output");
+ if(!performance||!snapshot.instances.some(row=>row.instance_id===observation.instance_id)||!performance.visible_instance_ids.includes(observation.instance_id)||observation.utterance_id&&(!line||!performance.dialogue_cues.some(cue=>cue.utterance_id===line.utterance_id)||!receipt.canonical_dialogue.some(row=>row.utterance_id===line.utterance_id)))throw Error("dialogue_observation_original_subject");
+ const timing=receipt.timing,interval=observation.interval;
+ if(!timing.time_base||timing.start_ticks===undefined||timing.duration_ticks===undefined||!same(timing.time_base,interval.time_base))throw Error("dialogue_observation_output_timebase");
+ const start=BigInt(interval.start_pts),end=BigInt(interval.end_pts),origin=BigInt(timing.start_ticks),range=receipt.range;
+ if(start<origin||end>origin+BigInt(timing.duration_ticks)||(end-origin)*BigInt(timing.time_base.numerator)*BigInt(range.fps.numerator)>BigInt(range.duration_frames)*BigInt(range.fps.denominator)*BigInt(timing.time_base.denominator))throw Error("dialogue_observation_output_range");
+ const output=await ports.readOutput(observation.output,signal);if(await productionByteDigest(output)!==observation.output.digest)throw Error("dialogue_observation_output_bytes");
+ const retained=await ports.readOriginalEvidence(observation.evidence_resource,signal);if(!retained)throw Error("dialogue_observation_evidence_required");
+ if(retained.mediaType!=="application/json"||retained.bytes.length>1_000_000||await productionByteDigest(retained.bytes)!==observation.evidence_resource.digest)throw Error("dialogue_observation_evidence_bytes");
+ const evidence=dialogueOutputObservationEvidenceSchema.parse(JSON.parse(new TextDecoder("utf-8",{fatal:true}).decode(retained.bytes))),{evidence_resource:_ref,...body}=observation;
+ if(!same(evidence.observation,body))throw Error("dialogue_observation_evidence_mismatch");signal.throwIfAborted();return{observation,digest:await productionValueDigest(observation)};
+}

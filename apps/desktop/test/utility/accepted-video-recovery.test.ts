@@ -9,31 +9,44 @@ import { UtilityProviderHost } from "../../src/utility/provider/host.js";
 import { createUtilityDirectMediaComposition } from "../../src/utility/provider/direct-media-composition.js";
 import { UtilityDirectMediaRecoveryService,createUtilityDirectMediaSnapshotRetention } from "../../src/utility/provider/direct-media-recovery.js";
 
-async function fixture(plan = false) {
-  const created = createProfileFromTemplate({ template_id: plan ? "volcengine-agent-plan" : "aliyun-token-plan-personal", profile_id: `provider_profile_${"a".repeat(26)}`, alias: "Recovery" });
+async function fixture(provider: boolean | "wavespeed" = false) {
+  const waveSpeed = provider === "wavespeed", plan = provider === true;
+  const created = createProfileFromTemplate({ template_id: waveSpeed ? "wavespeed" : plan ? "volcengine-agent-plan" : "aliyun-token-plan-personal", profile_id: `provider_profile_${"a".repeat(26)}`, alias: "Recovery" });
   const profile = { ...created,
     enabled: true, credential_ref: `credential_${"a".repeat(26)}`,
-    models: plan ? created.models : listTokenPlanReviewedModelDescriptors().filter(model => model.model_id === "happyhorse-1.1-t2v") };
-  const model = profile.models.find(model => model.model_id === (plan ? "doubao-seedance-2.5" : "happyhorse-1.1-t2v"))!;
-  const protocol = (plan ? createArkAgentPlanBindings(profile).find(b => b.protocol.model_id === model.model_id)! : createTokenPlanVideoBindings(profile)[0]!).protocol;
+    models: waveSpeed || plan ? created.models : listTokenPlanReviewedModelDescriptors().filter(model => model.model_id === "happyhorse-1.1-t2v") };
+  const model = profile.models.find(model => model.model_id === (waveSpeed ? "wavespeed-ai/longcat-avatar-1.5/multi" : plan ? "doubao-seedance-2.5" : "happyhorse-1.1-t2v"))!;
+  const protocol = waveSpeed ? createDirectMediaProtocolBinding({
+    adapter: profile.adapter, capability: "video", input_roles: ["first_frame", "driving_audio_left", "driving_audio_right"],
+    model_id: model.model_id, model_version: "2026-11-05", operation: "wavespeed-avatar", output_policy: "wavespeed-managed",
+    protocol: "wavespeed-avatar-v3-async", provider_id: "wavespeed", submission: "async-task", supports_cancel: false, version: "1.0.0",
+  }) : (plan ? createArkAgentPlanBindings(profile).find(b => b.protocol.model_id === model.model_id)! : createTokenPlanVideoBindings(profile)[0]!).protocol;
   const selection = { provider_id: profile.provider_id, profile_id: profile.profile_id, model_id: model.model_id };
   const snapshot = createProviderConfigSnapshot({ schema_version: 6, revision: 1, agent_defaults: {}, defaults: {}, profiles: [profile] });
   let stored: unknown;
   const bindings = new DefaultDirectMediaTaskBindingStore({ load: async () => stored, update: async transform => { stored = transform(stored); } }, { isDurable: async () => true });
   const request: VideoGenerationRequest = { task_id: "task_original_video", correlation_id: `correlation_${"a".repeat(26)}`, selection,
-    prompt: "Original rabbit", width: 1280, height: 720, inputs: [], parameters: {} };
+    prompt: "Original rabbit", width: 1280, height: 720,
+    inputs: waveSpeed ? (["first_frame", "driving_audio_left", "driving_audio_right"] as const).map((kind, index) => ({
+      kind, resource: artifactRefSchema.parse({ schema_version: 1, id: `art_${String.fromCharCode(97 + index).repeat(26)}`,
+        digest: String(index + 1).repeat(64), kind: index === 0 ? "image" : "audio", task_id: "task_original_video" }),
+    })) : [], parameters: waveSpeed ? { duration_seconds: 5, resolution: "720p" } : {} };
   const ownerFor=(request:VideoGenerationRequest)=>({task_id:request.task_id,call_id:`provider_${createHash("sha256").update(canonicalProviderJson({task_id:request.task_id,capability:"video",correlation_id:request.correlation_id})).digest("hex").slice(0,48)}`,request_digest:createHash("sha256").update(canonicalProviderJson(request)).digest("hex"),provider_snapshot_digest:createHash("sha256").update(canonicalProviderJson(snapshot)).digest("hex")});
   const binding = await bindings.withOutputHandoff(ownerFor(request),()=>bindings.bind({ snapshot, profile, model, credential_ref: profile.credential_ref,
     task_id: "task_original_video", external_task_ref: "original-job", protocol,
     request_digest: createHash("sha256").update(canonicalProviderJson(request)).digest("hex") }));
   const methods: string[] = [];
+  const paths: string[] = [];
   let pending = false;
   let onSleep = () => {};
   let onMaterialize = () => {};
-  const http = { async request(input: {method:string}) {
+  const http = { async request(input: {method:string;path?:string}) {
     methods.push(input.method);
+    if (input.path !== undefined) paths.push(input.path);
     if (input.method !== "GET") throw Error("Unexpected paid or cancellation POST");
-    return { status: 200, headers: {}, body: new TextEncoder().encode(JSON.stringify(plan
+    return { status: 200, headers: {}, body: new TextEncoder().encode(JSON.stringify(waveSpeed
+      ? { code: 200, message: "success", data: { id: "original-job", model: model.model_id, status: pending ? "processing" : "completed", ...(pending ? {} : { outputs: ["https://static.wavespeed.ai/original.mp4"] }) } }
+      : plan
       ? { id: "original-job", model: model.model_id, status: pending ? "queued" : "succeeded", ...(pending ? {} : { content: { video_url: "https://result-01.tos-cn-beijing.volces.com/original.mp4" } }) }
       : { output: { task_id: "original-job", task_status: pending ? "PENDING" : "SUCCEEDED", ...(pending ? {} : { video_url: "https://dashscope-a717.oss-accelerate.aliyuncs.com/original.mp4" }) } })) };
   } };
@@ -46,13 +59,52 @@ async function fixture(plan = false) {
       width: 1280, height: 720, duration_seconds: 5, mime_type: "video/mp4" });} }) });
   const host = new UtilityProviderHost({ clock, credentialResolver: { resolve: async () => { throw Error("No network credential"); } }, directMedia,
     createHttpTransport: () => http as unknown as ProviderHttpTransport, ids: { preparedProviderRegistryId: () => `provider_prepared_${"a".repeat(26)}` } });
-  return { host, profile, snapshot, request, binding, methods, bindings,
+  return { host, profile, snapshot, request, binding, methods, paths, bindings,
     ambiguous: (other=request) => bindings.withOutputHandoff(ownerFor(other),()=>bindings.bind({ snapshot, profile, model, credential_ref: profile.credential_ref,
       task_id: other.task_id, external_task_ref: "another-job", protocol,request_digest:ownerFor(other).request_digest })),
     pending: (callback: () => void) => { pending = true; onSleep = callback; },
     duringMaterialize: (callback: () => void) => {onMaterialize=callback;},
     clear: () => { stored = { schema_version: 2, bindings: [] } satisfies DirectMediaTaskBindingDocument; } };
 }
+
+it("recovers an accounting-owned WaveSpeed job using only its original result GET", async () => {
+  const f = await fixture("wavespeed");
+  try {
+    const original = await f.host.prepareAcceptedVideoRecovery({ snapshot: f.snapshot, request: f.request, scope: "agent-interactive" }, new AbortController().signal);
+    const output = await original.execute(new AbortController().signal);
+    expect(output).toMatchObject({ task_id: "task_original_video", width: 1280, height: 720 });
+    expect(f.methods).toEqual(["GET"]);
+    expect(f.paths).toEqual(["/api/v3/predictions/original-job/result"]);
+    f.duringMaterialize(() => { throw Error("WaveSpeed original output already retained"); });
+    const replay = await f.host.prepareAcceptedVideoRecovery({ snapshot: f.snapshot, request: f.request, scope: "agent-interactive" }, new AbortController().signal);
+    expect(await replay.execute(new AbortController().signal)).toEqual(output);
+    expect(f.methods).toEqual(["GET"]);
+    await f.host.acknowledgeDirectMediaResult({ snapshot: f.snapshot, request: f.request, output });
+    expect(await f.bindings.findRecoverableByTaskSnapshot({ snapshot: f.snapshot, task_id: f.request.task_id })).toEqual([]);
+  } finally { f.host.dispose(); }
+});
+
+it.each(["foreign-request", "foreign-protocol", "detached"] as const)("rejects %s WaveSpeed recovery without creating another job", async mode => {
+  const f = await fixture("wavespeed");
+  let request = f.request;
+  if (mode === "foreign-request") request = { ...request, prompt: "Unapproved replacement" };
+  if (mode === "foreign-protocol") {
+    f.clear();
+    const { digest: _digest, ...protocol } = f.binding.protocol;
+    await f.bindings.bind({
+      snapshot: f.snapshot, profile: f.profile, model: f.profile.models[0]!, credential_ref: f.profile.credential_ref,
+      task_id: request.task_id, external_task_ref: "original-job",
+      request_digest: createHash("sha256").update(canonicalProviderJson(request)).digest("hex"),
+      protocol: createDirectMediaProtocolBinding({ ...protocol, protocol: "unreviewed-wavespeed-v3" }),
+    });
+  }
+  if (mode === "detached") await f.bindings.transition({ identity: f.binding.identity, expected_state: "submitted", next_state: "detached" });
+  try {
+    await expect(f.host.prepareAcceptedVideoRecovery({ snapshot: f.snapshot, request, scope: "direct" }, new AbortController().signal))
+      .rejects.toMatchObject({ code: "CONFIG_INVALID" });
+    expect(f.methods).toEqual([]);
+  } finally { f.host.dispose(); }
+});
 
 it.each([false, true])("recovers one accepted video through its original binding with GET only (Plan=%s)", async plan => {
   const f = await fixture(plan);
@@ -168,7 +220,7 @@ it.each(["foreign-protocol", "operation-mismatch"] as const)("rejects a verified
  }finally{f.host.dispose();}
 });
 
-it.each([false, true])("stops local recovery cancellation without issuing a remote cancellation request (Plan=%s)", async plan => {
+it.each([false, true, "wavespeed"] as const)("stops local recovery cancellation without issuing a remote cancellation request (provider=%s)", async plan => {
   const f = await fixture(plan), controller = new AbortController();
   f.pending(() => controller.abort());
   try {

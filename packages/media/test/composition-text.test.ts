@@ -3,8 +3,8 @@ import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { PNG } from "pngjs";
 import { afterEach, expect, it } from "vitest";
-import { artifactRefSchema, resourceRefSchema, templateBundleRefSchema, type ResourceRevisionRef } from "@onepix/domain";
-import { compositionSceneSchema, compositionTextMeasurementSchema, planComposition, renderTextMeasurementSchema, type CompositionScene } from "../src/index.js";
+import { artifactRefSchema, resourceRefSchema, templateBundleRefSchema, shotPerformanceSchema, type ResourceRevisionRef } from "@onepix/domain";
+import { compositionSceneSchema, compositionTextMeasurementSchema, historicalCompositionTextMeasurementV1Schema, planComposition, renderTextMeasurementSchema, type CompositionScene } from "../src/index.js";
 import { context, digest, harness, imageBytes, imagePlan } from "./composition-fixture.js";
 
 interface Capture {
@@ -44,7 +44,7 @@ async function actualTextInput(capture: Capture) {
   h.values.set(raster.digest, png);
   const prepared = (capture.resolved_scene.text_planes?.[0] ?? capture.resolved_scene.plane)!;
   // A test projection of actual host observations. This is not a production host attestation.
-  const measured = compositionTextMeasurementSchema.parse({ schema_version: 1, id: capture.request_id, revision: 0,
+  const measured = historicalCompositionTextMeasurementV1Schema.parse({ schema_version: 1, id: capture.request_id, revision: 0,
     renderer_id: "onepix.actual-electron-development-capture", renderer_version: capture.renderer.electron,
     work: { id: raw.document.id, revision: raw.document.revision }, shot_id: capture.shot_id, role: observed.field,
     content: observed.content, style: capture.style, font_digests: prepared.font_digests,
@@ -149,3 +149,24 @@ it("binds a shot recipe title without rewriting the work title", async () => {
   input.document.shots[0]!.recipe!.title = "替换标题";
   expect(() => planComposition(input)).toThrow(expect.objectContaining({ code: "TEXT_EVIDENCE" }));
 });
+
+
+it("composes each original dialogue raster only in its own visibility interval with no persistent caption plate",async()=>{
+ const capture=captures.find(capture=>capture.file.startsWith("caption"))!,{h,png,measured,input,execution}=await actualTextInput(capture),shot=input.document.shots[0]!;
+ shot.id=shot.id.replaceAll(".","_");input.document.timeline.clips[0]!.shot_id=shot.id;input.document.resource_bindings[0]!.target_shot_id=shot.id;input.scenes[0]!.shot_id=shot.id;
+ delete shot.caption;delete shot.caption_timing;
+ shot.performance=shotPerformanceSchema.parse({schema_version:2,shot_id:shot.id,layout:{id:"room",revision:0,digest:"a".repeat(64)},visible_instance_ids:[],dialogue_cues:["A1","B2","A3"].map(utterance_id=>({utterance_id,delivery:"off_screen"})),speaker_targets:[],views:[],start_states:[],end_states:[],action:"",gaze:"",axis_id:"axis"});
+ shot.dialogue_captions={schema_version:1,cues:["A1","B2","A3"].map((utterance_id,i)=>({utterance_id,text:measured.content,start_frame:i*10,duration_frames:5,text_source:"screenplay",timing_source:"clock"}))};
+ const original=input.scenes[0]!.layers.find(layer=>layer.kind==="raster");if(original?.kind!=="raster")throw Error("Expected actual caption PNG");
+ input.scenes[0]!.layers=[{kind:"media"},...shot.dialogue_captions.cues.map((cue,i)=>{
+  const measurement=compositionTextMeasurementSchema.parse({...measured,schema_version:2,shot_id:shot.id,id:`measured_${i}`,utterance_id:cue.utterance_id}),bytes=new TextEncoder().encode(JSON.stringify(measurement)),measurement_ref=resourceRefSchema.parse({...original.text!.measurement_ref,id:`res_${String(i).padStart(26,"0")}`,digest:digest(bytes)});h.values.set(measurement_ref.digest,bytes);
+  return {...structuredClone(original),id:`dialogue_${i}`,start_frame:cue.start_frame,duration_frames:cue.duration_frames,text:{measurement_ref,measurement}};
+ })];
+ const result=await h.executor.execute(planComposition(input),execution);if(result.kind!=="composition-artifact")throw Error("Expected exact dialogue composition");expect(result.evidence.rasters).toHaveLength(3);
+ const path=join(h.workspace.inputs,"dialogue.mp4");await writeFile(path,h.published.get(result.artifact.digest)!);
+ const samples=await h.run(["-i",path,"-an","-vf","select='eq(n,0)+eq(n,5)+eq(n,10)+eq(n,15)+eq(n,20)+eq(n,25)'","-fps_mode","passthrough","-c:v","rawvideo","-pix_fmt","rgb24","-f","rawvideo"],"rgb");
+ const plane=PNG.sync.read(png),count=plane.width*plane.height,differences=[0,0,0,0,0,0];let opaque=0;
+ expect(samples.bytes.length).toBe(count*3*6);
+ for(let pixel=0;pixel<count;pixel++){if(plane.data[pixel*4+3]!==255)continue;opaque++;for(let frame=0;frame<6;frame++)for(let channel=0;channel<3;channel++)differences[frame]!+=Math.abs(samples.bytes[frame*count*3+pixel*3+channel]!-plane.data[pixel*4+channel]!)/3;}
+ const means=differences.map(value=>value/opaque);expect(opaque).toBeGreaterThan(1000);for(const i of [0,2,4])expect(means[i]).toBeLessThan(4);for(const i of [1,3,5])expect(means[i]).toBeGreaterThan(20);
+},60000);

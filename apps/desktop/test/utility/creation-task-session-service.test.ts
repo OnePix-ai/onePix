@@ -15,6 +15,7 @@ import { mkdir, mkdtemp, readFile, realpath, writeFile } from "node:fs/promises"
 import { join, resolve } from "node:path";
 import { afterEach, expect, it as originalIt, vi } from "vitest";
 import { deleteAgentRecord, recordFileName } from "../../../../packages/persistence/src/agent-record-file.js";
+import {creationArchivedPhaseFixture} from "../../../../packages/persistence/test/creation-archived-phase-fixture.js";
 import { FileTaskSessionStore, FileCreationIntentStore, FsHistoryDeletion, FsTaskStore } from "@onepix/persistence";
 import { DesktopCreationEntry } from "../../src/utility/task-session/creation-entry.js";
 import * as adapter from "../../src/utility/task-session/creation-service.js";
@@ -2891,6 +2892,27 @@ it("shows authenticated V1 history read-only without resuming or rewriting its o
  expect(fullDetail).not.toHaveBeenCalled();
  expect(await readAgentRecord(f.root,"creation-sessions-v1",id,v=>v,()=>id)).toEqual(historical);
  await expect(service.dependencies.entry.sessions.get(id)).rejects.toThrow("historical_creation_read_only");
+});
+it.each([false,true])("opens retired V2 drama through original run history and enforces its original scope (foreign=%s)",async foreign=>{
+ const f=await desktopFixture(),service=f.service(),id=`task_session_${"h".repeat(26)}`,task=`task_${"v".repeat(26)}`;
+ await service.createAgent({schema_version:1,task_session_id:id,idempotency_key:`task_session_operation_${"h".repeat(26)}`,display_title:"Archived drama",output_policy:"global",agent_composition:{schema_version:3,source_selections:{knowledge:[],skills:[]}},creation_authorization:{schema_version:1,execution_policy:{mode:"interactive"},capabilities:["short-drama"],budget:{max_calls:10,cost_policy:{kind:"unknown_allowed"}}}});
+ const sealed=await creationArchivedPhaseFixture(service.dependencies.entry.sessions.store,service.dependencies.entry.sessions,id,"2026-11-05T00:00:00.000Z"),current=sealed.active,historical={...sealed.archived,session:{...sealed.archived.session,...(foreign?{scope:"project",project_id:`project_${"p".repeat(26)}`}:{})}};
+ const {writeAgentRecord}=await import("../../../../packages/persistence/src/agent-record-file.js");
+ await writeAgentRecord(f.root,"creation-sessions-v2",id,historical);
+ const path=join(f.root,"creation-sessions-v2",recordFileName(id)),bytes=await readFile(path),media=Buffer.from("original generated drama media"),mediaPath=join(f.root,"original-drama.mp4");await writeFile(mediaPath,media);
+ const metadata=(await f.metadata.get(id))!;await f.metadata.save({...metadata,revision:metadata.revision+1,run_task_ids:[task]},metadata.revision);
+ f.runs.set(task,{schema_version:1,task_id:task,pipeline_id:"short-drama",pipeline_version:"1.0.0",provider_invocation_scope:"direct",status:"completed",created_at:f.now,updated_at:f.now});
+ if(foreign)await expect(service.get({schema_version:1,task_session_id:id})).rejects.toThrow("task_session_original_scope_mismatch");
+ else{
+  const detail=await service.get({schema_version:1,task_session_id:id});
+  expect(detail.creation_history).toMatchObject({status:"read-only",resume_allowed:false,title:"Silent film"});
+  expect(detail.creation_document).toBeUndefined();expect(detail.creation).toBeUndefined();expect(detail.creation_resume_available).toBeUndefined();
+  expect(detail.runs).toEqual([{task_id:task,ordinal:1,selected:true,status:"completed",artifact_available:true,updated_at:metadata.updated_at}]);
+  expect((await service.list({schema_version:1})).items.map(row=>row.task_session_id)).toContain(id);
+  await expect(service.dependencies.entry.sessions.get(id)).rejects.toThrow("historical_creation_read_only");
+  await expect(service.creationContinue({schema_version:1,task_session_id:id,operation_id:`task_session_operation_${"j".repeat(26)}`,expected_revision:current.revision,document_revision:current.document.revision})).rejects.toThrow("historical_creation_read_only");
+ }
+ expect(await readFile(path)).toEqual(bytes);expect(await readFile(mediaPath)).toEqual(media);expect(f.starts).toEqual([]);
 });
 it.each([false,true])("binds global asset publication to the original explicit user choice (%s)",async publish_global=>{
  const f=await desktopFixture(),id=`task_session_${"z".repeat(26)}`;await f.service().createAgent({schema_version:1,task_session_id:id,idempotency_key:`task_session_operation_${"z".repeat(26)}`,display_title:"Asset authorization",output_policy:"global",creation_authorization:{schema_version:1,execution_policy:{mode:"direct"},capabilities:["asset-preparation"],assets:{publish_global},budget:{max_calls:3,cost_policy:{kind:"unknown_allowed"}}}});

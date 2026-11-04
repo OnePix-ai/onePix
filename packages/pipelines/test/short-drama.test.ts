@@ -10,7 +10,7 @@ it("rejects ambiguous speakers, missing asset instances, repeated utterances and
  const input=productionAuthoringFixture();expect(shortDramaPipelineInputSchema.safeParse(input).success).toBe(true);
  expect(shortDramaPipelineInputSchema.safeParse({...input,characters:[]}).success).toBe(false);
  expect(shortDramaPipelineInputSchema.safeParse({...input,instances:input.instances.slice(0,1)}).success).toBe(false);
- const repeated=structuredClone(input);repeated.shots[2]!.utterance_ids=["line_A"];expect(shortDramaPipelineInputSchema.safeParse(repeated).success).toBe(false);
+ const repeated=structuredClone(input);repeated.shots[2]!.dialogue_cues=[{utterance_id:"line_A",delivery:"on_screen"}];expect(shortDramaPipelineInputSchema.safeParse(repeated).success).toBe(false);
  const hidden=structuredClone(input);hidden.shots[1]!.visible_instance_ids=["person_B"];expect(shortDramaPipelineInputSchema.safeParse(hidden).success).toBe(false);
 });
 

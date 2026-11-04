@@ -241,7 +241,8 @@ export type DirectMediaOutputPolicyId =
   | "same-origin"
   | "dashscope-managed"
   | "ark-managed"
-  | "kling-managed";
+  | "kling-managed"
+  | "wavespeed-managed";
 
 export interface DirectMediaOutputPolicyInput {
   readonly endpoint_origin: string;
@@ -329,6 +330,17 @@ const directMediaOutputPolicyRuleManifestValue: DirectMediaOutputPolicyRuleManif
     ],
     version: 1,
   },
+  "wavespeed-managed": {
+    allow_configured_origins: true,
+    allow_endpoint_origin: false,
+    host_rules: [
+      {
+        host_pattern: "^static\\.wavespeed\\.ai$",
+        port: 443,
+      },
+    ],
+    version: 1,
+  },
 };
 
 export const directMediaOutputPolicyRuleManifest = deepFreeze(
@@ -359,9 +371,10 @@ export class DirectMediaOutputDownloadPolicy {
       throw directMediaPolicyInvalid();
     }
 
-    const allowedOrigins = rule.allow_endpoint_origin
-      ? [...new Set([snapshot.endpoint_origin, ...snapshot.result_origins])]
-      : [];
+    const allowedOrigins = [...new Set([
+      ...(rule.allow_endpoint_origin ? [snapshot.endpoint_origin] : []),
+      ...snapshot.result_origins,
+    ])];
     const state: DirectMediaOutputPolicyState = Object.freeze({
       allowed_origins: Object.freeze(allowedOrigins),
       endpoint_origin: snapshot.endpoint_origin,

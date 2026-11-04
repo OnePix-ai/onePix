@@ -5,7 +5,7 @@ import { writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { artifactRefSchema, relativeArtifactPathSchema } from "@onepix/domain";
 import type { ArtifactStore } from "@onepix/application";
-import { CompositionError, compositionEvidenceSchema, compositionLimits, compositionSampleBoundary, compositionTextMeasurementSchema, type CompositionEvidence } from "../contracts/composition.js";
+import { CompositionError, compositionEvidenceSchema, compositionLimits, compositionSampleBoundary, compositionTextEvidenceSchema, type CompositionEvidence } from "../contracts/composition.js";
 import { planComposition, type CompositionJob } from "../planning/composition.js";
 import { compositionGraph, mediaFilter, fitFilter, type CompositionInput } from "./composition-graph.js";
 import { boundedCompositionBytes, compositionProcess, inspectCompositionMedia, inspectFrameClock, type CompositionIO } from "./composition-inspection.js";
@@ -67,7 +67,7 @@ export async function executeComposition(job: CompositionJob, io: CompositionIO,
       if (sourceBytes > compositionLimits.maxAggregateInputBytes) throw new CompositionError("LIMIT", [plane.id], "Aggregate input bytes exceed 256 MiB");
       if (measured.bytes.byteLength > 262144) throw new CompositionError("TEXT_EVIDENCE", [plane.id], "Text measurement exceeds byte capacity");
       let parsed;
-      try { parsed = compositionTextMeasurementSchema.parse(JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(measured.bytes))); }
+      try { parsed = compositionTextEvidenceSchema.parse(JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(measured.bytes))); }
       catch { throw new CompositionError("TEXT_EVIDENCE", [plane.id], "Measured text receipt bytes are invalid"); }
       if (canonical(parsed) !== canonical(plane.text.measurement)) throw new CompositionError("TEXT_EVIDENCE", [plane.id], "Inline text evidence differs from its immutable byte receipt");
     }

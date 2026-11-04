@@ -1,7 +1,7 @@
 import { assertCreationContinuityReady, type CreationDocumentV2 } from "@onepix/domain";
 import type { PipelineAuthoring } from "./pipeline-authoring.js";
 import { canonicalCreationValue } from "./canonical-value.js";
-import { shortDramaPipelineInputSchema, type ShortDramaPipelineInputV1 } from "./production-input.js";
+import { shortDramaPipelineInputSchema, type ShortDramaPipelineInputV2 } from "./production-input.js";
 import {mergeProductionInvariants} from "./production-style.js";
 export { creationContinuityReadiness, assertCreationContinuityReady, creationContinuityInvariantGuidance, type CreationContinuityIssue } from "@onepix/domain";
 
@@ -28,7 +28,7 @@ export function assertContinuityAuthoring(document: CreationDocumentV2, authorin
 }
 
 /** Pending fictional subjects must be realized by the declared native asset/instance/layout graph. */
-export function assertContinuityNativeProduction(document: CreationDocumentV2, raw: ShortDramaPipelineInputV1): void {
+export function assertContinuityNativeProduction(document: CreationDocumentV2, raw: ShortDramaPipelineInputV2): void {
   if(document.work_kind!=="video")return;
   assertCreationContinuityReady(document);
   const requirements=(document.continuity?.requirements??[]).filter(value=>value.preparation);

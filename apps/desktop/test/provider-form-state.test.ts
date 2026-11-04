@@ -10,6 +10,29 @@ import {
 } from "../src/renderer/src/features/settings/provider-form-state.js";
 
 describe("provider form endpoint policies", () => {
+  it("submits WaveSpeed endpoint and limits while keeping its two model identities fixed", () => {
+    const template = providerTemplateById("wavespeed");
+    const values = {
+      ...initialProviderFieldValues(template),
+      origin: "https://configured-api.example.test",
+      concurrency: "4",
+      total_timeout_ms: "300000",
+    };
+    expect(providerFieldsValid(template, values)).toBe(true);
+    const editable = {
+      alias: "WaveSpeed pending",
+      endpoint: { origin: "https://configured-api.example.test" },
+      limits: { concurrency: 4, total_timeout_ms: 300_000 },
+    };
+    expect(providerCreateCommand(template, "WaveSpeed pending", values)).toEqual({
+      ...editable, template_id: "wavespeed",
+    });
+    expect(providerUpdateCommand(template, "WaveSpeed pending", values, "provider_profile_01j00000000000000000000000"))
+      .toEqual({ ...editable, profile_id: "provider_profile_01j00000000000000000000000" });
+    expect(providerFieldsValid(template, { ...values, origin: "http://configured-api.example.test" })).toBe(false);
+    expect(providerFieldsValid(template, { ...values, concurrency: "65" })).toBe(false);
+  });
+
   it("submits the initial model on create but omits remote catalog models on update", () => {
     const template = providerTemplateById("openai");
     const values = {

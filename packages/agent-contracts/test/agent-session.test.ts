@@ -270,6 +270,18 @@ function withGetter(key: string): Record<string, unknown> {
 }
 
 describe("Agent session-oriented V2 contracts", () => {
+  test("exposes exact WaveSpeed named driving roles to planning without a workflow identity", () => {
+    const entry = {
+      ...capabilityCatalog[0], capabilities: ["video"], provider_id: "wavespeed",
+      model_id: "wavespeed-ai/longcat-avatar-1.5/multi",
+      video_input_roles: ["first_frame", "driving_audio_left", "driving_audio_right"],
+    };
+    expect(agentCapabilityCatalogEntrySchema.parse(entry)).toEqual(entry);
+    expect(agentCapabilityCatalogEntrySchema.safeParse({
+      ...entry, video_input_roles: [...entry.video_input_roles, "driving_audio_left"],
+    }).success).toBe(false);
+  });
+
   test("accepts only a bounded deep-safe exact capability catalog", () => {
     expect(agentCapabilityCatalogSchema.parse(capabilityCatalog)).toEqual(capabilityCatalog);
     expect(agentCapabilityCatalogEntrySchema.parse(capabilityCatalog[0]))

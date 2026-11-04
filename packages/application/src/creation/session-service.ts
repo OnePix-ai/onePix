@@ -330,7 +330,15 @@ export class CreationSessionService {
     const input=parse(reviseCreationDocumentInputSchema.extend({source_snapshot:resourceRefSchema}).strict(),raw);
     return this.mutate("revise_screenplay",input,async state=>{const before=state.document,after=input.document;if(before.work_kind!=="video"||after.work_kind!=="video"||!before.production?.screenplay||!before.production.snapshot||!after.production?.screenplay_revision||canonicalCreationValue(before.production.snapshot)!==canonicalCreationValue(input.source_snapshot))throw new CreationSessionError("INVALID_STATE");
       const masked={...after,production:{...after.production,screenplay:before.production.screenplay,...(before.production.screenplay_revision?{screenplay_revision:before.production.screenplay_revision}:{})}};if(!before.production.screenplay_revision)delete masked.production.screenplay_revision;
-      assertCreationProposal(before,masked);const comparison={...masked,shots:masked.shots.map(shot=>{const previous=before.shots.find(row=>row.id===shot.id),{caption:_caption,...body}=shot;return previous?.caption===undefined?body:{...body,caption:previous.caption};})};if(canonicalCreationValue({...comparison,revision:before.revision})!==canonicalCreationValue(before))throw new CreationSessionError("INVALID_STATE");await verify(state);replaceDocument(state,after);
+      assertCreationProposal(before,masked);const comparison={...masked,shots:masked.shots.map(shot=>{
+        const previous=before.shots.find(row=>row.id===shot.id),{caption:_caption,...body}=shot;
+        const ordinary=previous?.caption===undefined?body:{...body,caption:previous.caption};
+        if(!shot.dialogue_captions||!previous?.dialogue_captions)return ordinary;
+        return {...ordinary,dialogue_captions:{...shot.dialogue_captions,cues:shot.dialogue_captions.cues.map(cue=>{
+          const original=previous.dialogue_captions!.cues.find(row=>row.utterance_id===cue.utterance_id);
+          return original?.text_source==="screenplay"&&cue.text_source==="screenplay"?{...cue,text:original.text}:cue;
+        })}};
+      })};if(canonicalCreationValue({...comparison,revision:before.revision})!==canonicalCreationValue(before))throw new CreationSessionError("INVALID_STATE");await verify(state);replaceDocument(state,after);
     },async()=>{const current=await this.get(input.task_session_id);if(!current)throw new CreationSessionError("NOT_FOUND");await verify(current);});
   }
   /** A trusted manual submission starts a new version; Agent revisions still enforce every existing lock. */

@@ -328,7 +328,7 @@ describe("local service capability", () => {
 const publicAddressV6 = "2606:2800:220:1:248:1893:25c8:1946";
 
 function directMediaPolicy(
-  policy_id: "none" | "base64-only" | "same-origin" | "dashscope-managed" | "ark-managed" | "kling-managed",
+  policy_id: "none" | "base64-only" | "same-origin" | "dashscope-managed" | "ark-managed" | "kling-managed" | "wavespeed-managed",
   result_origins: readonly string[] = [],
 ): DirectMediaOutputDownloadPolicy {
   return new DirectMediaOutputDownloadPolicy({
@@ -339,6 +339,32 @@ function directMediaPolicy(
 }
 
 describe("direct media output origin policies", () => {
+  it("admits only reviewed or explicitly configured WaveSpeed result origins", () => {
+    const policy = directMediaPolicy("wavespeed-managed");
+    const source = "https://static.wavespeed.ai/outputs/avatar.mp4?signature=retained";
+    expect(policy.review(source, ["8.8.8.8"]).normalizedUrl).toBe(source);
+    for (const rejected of [
+      "https://api.example.test/avatar.mp4",
+      "https://api.wavespeed.ai/avatar.mp4",
+      "https://static.wavespeed.ai.evil.test/avatar.mp4",
+      "https://cdn.static.wavespeed.ai/avatar.mp4",
+      "https://unknown.cloudfront.net/avatar.mp4",
+      "https://bucket.s3.amazonaws.com/avatar.mp4",
+      "https://static.wavespeed.ai:8443/avatar.mp4",
+      "http://static.wavespeed.ai/avatar.mp4",
+    ]) expect(() => policy.canonicalize(rejected)).toThrow();
+    expect(() => policy.review(source, ["10.0.0.1"])).toThrow();
+
+    const initial = policy.review(source, ["8.8.8.8"]);
+    expect(() => policy.canonicalizeRedirect(initial, initial, "https://unknown.cloudfront.net/avatar.mp4")).toThrow();
+    expect(() => policy.reviewRedirect(initial, source, ["127.0.0.1"])).toThrow();
+
+    const configured = directMediaPolicy("wavespeed-managed", ["https://reviewed-results.example.test"]);
+    expect(configured.canonicalize("https://reviewed-results.example.test/avatar.mp4").origin)
+      .toBe("https://reviewed-results.example.test");
+    expect(() => configured.review("https://reviewed-results.example.test/avatar.mp4", ["192.168.1.1"]))
+      .toThrow();
+  });
   it.each([
     ["none", "https://api.example.test/result.png", false],
     ["base64-only", "https://api.example.test/result.png", false],

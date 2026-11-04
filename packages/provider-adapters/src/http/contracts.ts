@@ -13,7 +13,7 @@ interface ProviderHttpRequestCommon {
   readonly headers: Readonly<Record<string, string>>;
   readonly json?: StrictJsonRecord;
   readonly limits: ProviderHttpLimits;
-  readonly method: "DELETE" | "GET" | "POST";
+  readonly method: "DELETE" | "GET" | "POST" | "PUT";
   readonly multipart?: ProviderHttpMultipart;
   readonly operation: ProviderOperationSemantics;
   readonly proxy: SafeProviderProxy | null;

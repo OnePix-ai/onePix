@@ -11,7 +11,7 @@ it.each(["other-shot","wrong-kind","changed-duration"])("rejects a cached clip w
 });
 it.each([false,true])("uses_frozen_native_or_postprocess_route_without_duplicate_voice (postprocess=%s)",async postprocess=>{
  const f=await dramaVideoFixture(postprocess),service=new DramaVideoService(f.ports as never),receipts=await Promise.all(["S1","S2","S3"].map(shot=>service.produce(f.input(shot),signal)));
- expect(receipts.map(row=>row.requested_native_duration_seconds)).toEqual([2,3,5]);expect(receipts.map(row=>row.range.duration_frames)).toEqual([60,90,126]);expect(receipts.every(row=>row.provider_audio==="discard")).toBe(true);expect(receipts.map(row=>row.canonical_dialogue.length)).toEqual([0,1,1]);expect(receipts[1]!.speaker_role_id).toBe("A");expect(receipts[2]!.speaker_role_id).toBe("B");
+ expect(receipts.map(row=>row.requested_native_duration_seconds)).toEqual([2,3,5]);expect(receipts.map(row=>row.range.duration_frames)).toEqual([60,90,126]);expect(receipts.every(row=>row.provider_audio==="discard")).toBe(true);expect(receipts.map(row=>row.canonical_dialogue.length)).toEqual([0,1,1]);expect(receipts[1]!.driving.kind).toBe("single");expect(receipts[2]!.driving.kind).toBe("single");
  expect(f.requests).toHaveLength(postprocess?5:3);const first=f.requests.find(row=>row.key===receipts[0]!.requests[0]!.key)!;expect(first.request.inputs).toHaveLength(1);
  if(postprocess){const lip=f.requests.filter(row=>row.kind==="workflow");expect(lip).toHaveLength(2);expect(lip[0]!.request.resources).toHaveLength(2);expect(lip[0]!.request.artifacts).toEqual([]);}else expect((f.requests[1]!.request.inputs as {kind:string}[]).map(item=>item.kind)).toEqual(["first_frame","driving_audio"]);
 });
@@ -34,19 +34,19 @@ it("uses the shared talking-video call with the original workflow ID and no repe
 });
 it("refuses a driving receipt whose speech offset differs from the final canonical clock",async()=>{
  const {dramaVideoPreparedInputsSchema}=await import("@onepix/application"),{json}=await import("../../../../packages/application/test/production-snapshot-fixture.js"),f=await dramaVideoFixture(),prepare=f.ports.prepareInputs;
- f.ports.prepareInputs=async(...args)=>{const value=dramaVideoPreparedInputsSchema.parse(await prepare(...args));value.driving!.value.offset_frames=0;value.driving!.receipt=json(value.driving!.value);return value;};
+ f.ports.prepareInputs=async(...args)=>{const value=dramaVideoPreparedInputsSchema.parse(await prepare(...args));if(value.driving.kind!=="single")throw Error("expected single");value.driving.track.value.cues[0]!.offset_samples=0;value.driving.track.receipt=json(value.driving.track.value);return value;};
  await expect(new DramaVideoService(f.ports as never).produce(f.input(),signal)).rejects.toThrow("drama_video_driving_clock_mismatch");expect(f.requests).toHaveLength(0);
 });
 
 it("rejects a cached clip whose driving receipt moves canonical dialogue away from the frozen offset",async()=>{
- const {json}=await import("../../../../packages/application/test/production-snapshot-fixture.js"),f=await dramaVideoFixture(),service=new DramaVideoService(f.ports as never),first=await service.produce(f.input("S2"),signal),changed=structuredClone(first);changed.driving!.value.offset_frames=0;changed.driving!.receipt=json(changed.driving!.value);f.retained.set(first.id,changed);await expect(service.produce(f.input("S2"),signal)).rejects.toThrow("drama_video_cached_receipt_mismatch");expect(f.requests).toHaveLength(1);
+ const {json}=await import("../../../../packages/application/test/production-snapshot-fixture.js"),f=await dramaVideoFixture(),service=new DramaVideoService(f.ports as never),first=await service.produce(f.input("S2"),signal),changed=structuredClone(first);if(changed.driving.kind!=="single")throw Error("expected single");changed.driving.track.value.cues[0]!.offset_samples=0;changed.driving.track.receipt=json(changed.driving.track.value);f.retained.set(first.id,changed);await expect(service.produce(f.input("S2"),signal)).rejects.toThrow("drama_video_cached_receipt_mismatch");expect(f.requests).toHaveLength(1);
 });
 
 it("produces and cold-reuses co-visible voiceover with canonical speech but no driving input",async()=>{
  const f=await dramaVideoFixture(false,{voiceover:true}),service=new DramaVideoService(f.ports as never),receipts=[];
  for(const shot of ["S1","S2","S3"])receipts.push(await service.produce(f.input(shot),signal));
- expect(receipts.map(row=>row.route)).toEqual(["silent","voiceover","voiceover"]);expect(receipts.map(row=>row.speaker_role_id)).toEqual([undefined,"A","B"]);
- expect(receipts.map(row=>row.canonical_dialogue.length)).toEqual([0,1,1]);expect(receipts.every(row=>row.driving===undefined&&row.provider_audio==="discard")).toBe(true);
+ expect(receipts.map(row=>row.route)).toEqual(["silent","voiceover","voiceover"]);expect(receipts.map(row=>row.canonical_dialogue.map(cue=>cue.utterance_id))).toEqual([[],["line_A"],["line_B"]]);
+ expect(receipts.map(row=>row.canonical_dialogue.length)).toEqual([0,1,1]);expect(receipts.every(row=>row.driving.kind==="none"&&row.provider_audio==="discard")).toBe(true);
  expect(f.requests.map(row=>(row.request.inputs as {kind:string}[]).map(input=>input.kind))).toEqual([["first_frame"],["first_frame"],["first_frame"]]);
  expect(await new DramaVideoService(f.ports as never).produce(f.input(),signal)).toEqual(receipts[1]);expect(f.requests).toHaveLength(3);
  await expect(service.produce({...f.input(),route:"native"},signal)).rejects.toThrow("drama_video_route_changed");

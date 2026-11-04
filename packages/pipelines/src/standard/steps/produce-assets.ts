@@ -218,7 +218,12 @@ async function resolveCapabilities(context: StandardInitializedContext, services
   for (const shot of plan.shots) {
     if (shot.source || shot.source_artifact || shot.source_work || shot.visual_kind === "graphic") { visuals.push(undefined); continue; }
     const selection = shot.selection ?? visualSelection(context);
-    visuals.push(await resolveCapability({ media_kind: shot.visual_kind, registry_identity: selection?.workflow_id ?? null, selection }, services, signal));
+    const descriptor = await resolveCapability({ media_kind: shot.visual_kind, registry_identity: selection?.workflow_id ?? null, selection }, services, signal);
+    if (descriptor.execution === "direct" && descriptor.media_kind === "video" &&
+        descriptor.input_roles?.some(role => role === "driving_audio_left" || role === "driving_audio_right")) {
+      throw new TypeError("standard_dual_driving_requires_short_drama");
+    }
+    visuals.push(descriptor);
   }
   return { speech, speeches, voiceOutcomes, visuals };
 }

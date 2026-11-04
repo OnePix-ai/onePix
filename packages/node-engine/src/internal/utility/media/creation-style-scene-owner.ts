@@ -1,3 +1,4 @@
+import {createHash} from "node:crypto";
 import {creationVisibleTitle} from "@onepix/domain";
 import {resolveCaptionRecipeOverrides} from "@onepix/application";
 import { creationSceneBudget, creationSceneText } from "./creation-scene-policy.js";
@@ -30,7 +31,8 @@ export class CreationStyleSceneOwner {
   readonly #options: CreationStyleSceneOwnerOptions;
   constructor(options: CreationStyleSceneOwnerOptions) { this.#options = { ...options }; }
 
-  async ensure(rawId: string, signal: AbortSignal) {
+  /** Resolves only original JSON authority; layout preflight must not publish or restore media. */
+  async resolve(rawId: string, signal: AbortSignal) {
     signal.throwIfAborted();
     const id = idSchema.parse(rawId), options = this.#options;
     const stored = await options.store.get(id);
@@ -51,7 +53,6 @@ export class CreationStyleSceneOwner {
         throw new Error("Creation scene source publication differs from original admission");
       }
       const evidence = compositionSourceEvidenceSchema.parse(probe.evidence);
-      await options.sources.restore(admission, publication, signal);
       sources.push({ original: pin.original, artifact: publication.artifact, evidence, publication, receipt: probe });
     }
     const titleShot = admission.document.shots.find(shot=>creationVisibleTitle(shot))?.id;
@@ -61,16 +62,21 @@ export class CreationStyleSceneOwner {
       await options.recipes.verify(shot.recipe, signal);
     }
     const budget = creationSceneBudget(admission);
-    // Immutable JSON is a derived work reference; the original session remains the work owner.
-    const documentRef = await options.resources.putJson(admission.task_id, admission.document, signal);
     signal.throwIfAborted();
-    return { admission, sources, document_ref: documentRef, budget, title_shot_id: titleShot };
+    return { admission, sources, budget, title_shot_id: titleShot };
+  }
+  async ensure(rawId:string,signal:AbortSignal){
+    const prepared=await this.resolve(rawId,signal);
+    for(const source of prepared.sources)await this.#options.sources.restore(prepared.admission,source.publication,signal);
+    // Only execution preparation publishes the work JSON; scene authority remains read-only.
+    const document_ref=await this.#options.resources.putJson(prepared.admission.task_id,prepared.admission.document,signal);
+    return {...prepared,document_ref};
   }
 
   sceneAuthority(rawId: string): StyleSceneRenderServiceOptions["authority"] {
     const id = idSchema.parse(rawId);
     return { resolve: async (intent, signal) => {
-      const prepared = await this.ensure(id, signal), { admission } = prepared;
+      const prepared = await this.resolve(id, signal), { admission } = prepared;
       if (intent.budget_id !== prepared.budget.id) throw new Error("Creation scene budget belongs to another original operation");
       const shot = admission.document.shots.find(shot => shot.id === intent.shot_id);
       if (!shot) throw new Error("Creation scene shot is not part of the admitted work");
@@ -84,7 +90,7 @@ export class CreationStyleSceneOwner {
       const clip = [...admission.document.timeline.clips].filter(clip => clip.shot_id === shot.id).sort((a, b) => a.start_frame - b.start_frame)[0];
       const publication = clip && prepared.sources.find(source => same(source.publication.source, clip.artifact))?.publication;
       if (!publication || !["image", "video"].includes(publication.artifact.kind)) throw new Error("Creation scene has no original selected visual publication");
-      const { title, caption } = creationSceneText(admission.document, shot);
+      const { title, caption, text } = creationSceneText(admission.document, shot);
       const slots = profile.body.schema_version === 2 ? admission.document.style_selection?.shots?.find(value => value.shot_id === shot.id)?.components ?? admission.document.style_selection?.components : undefined;
       const components = await readStyleSceneSources(context, profile, slots, this.#options.styles);
       const scene = styleSceneInputSchema.parse({
@@ -100,7 +106,7 @@ export class CreationStyleSceneOwner {
         ...(caption ? { caption: shot.caption_timing ?? { start_frame: 0, duration_frames: shot.duration_frames } } : {}),
       };
       signal.throwIfAborted();
-      return { budget: prepared.budget, context, profile, scene, work: { id: admission.document.id, revision: admission.document.revision, digest: prepared.document_ref.digest }, timings };
+      return { budget: prepared.budget, context, profile, scene, work: { id: admission.document.id, revision: admission.document.revision, digest: createHash("sha256").update(`${canonicalCreationValue(admission.document)}\n`).digest("hex") }, text, timings };
     } };
   }
 }

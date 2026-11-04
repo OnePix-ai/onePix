@@ -23,7 +23,10 @@ export async function executeAsyncDirectMedia<Result>(
   request: AsyncDirectMediaRequest<Result>,
   signal: AbortSignal,
 ): Promise<DirectMediaMaterializedResult> {
-  if (request.local_cancel_only && request.execution.kind !== "recovery") throw failure(request, "CONFIG_INVALID", "configure", false);
+  if (request.local_cancel_only && request.execution.kind === "new" && (
+    request.execution.reservation_input?.protocol.supports_cancel !== false ||
+    request.protocol.cancel !== undefined
+  )) throw failure(request, "CONFIG_INVALID", "configure", false);
   if (signal.aborted) throw failure(request, "CANCELLED", "cancel", false);
   const recovery = await resolveRecovery(request, signal);
 
@@ -50,6 +53,7 @@ export async function executeAsyncDirectMedia<Result>(
       status = await poll(request, polling, signal);
     } catch (value) {
       if (signal.aborted) return detachAndThrowCancelled(request, polling);
+      if (request.preserve_accepted_observation_failures) throw new ProviderOperationError(asFailure(request, value, "poll"));
       return throwOrCompleteFailure(request, polling, asFailure(request, value, "poll"));
     }
 
@@ -216,6 +220,10 @@ async function completeOutput<Result>(
     materialized = await request.materialize(result, recovery, signal);
   } catch (value) {
     const materializationFailure = asFailure(request, value, "download");
+    if (request.preserve_accepted_observation_failures) {
+      if (signal.aborted) throw failure(request, "CANCELLED", "cancel", false);
+      throw new ProviderOperationError(materializationFailure);
+    }
     if (materializationFailure.retryable) throw new ProviderOperationError(materializationFailure);
     return completeFailureAndThrow(request, recovery, materializationFailure);
   }

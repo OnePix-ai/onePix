@@ -12,7 +12,7 @@ const entry = (provider_id: string, provider_display_name: string, alias = provi
 describe("provider display names", () => {
   it("covers every shipped template, with a readable name in both locales", () => {
     const templates = listProviderTemplates();
-    expect(templates).toHaveLength(37);
+    expect(templates).toHaveLength(38);
     expect(Object.keys(providerNameCatalog).sort()).toEqual(templates.map(t => t.template_id).sort());
     for (const template of templates) {
       expect(localizedProviderName(template, "en-US").trim()).not.toBe("");

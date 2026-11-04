@@ -7,6 +7,15 @@ const key=(ref:CreationArtifactRevisionRef)=>`${ref.id}:${ref.revision}`;
 /** Keep one work identity and immutable alternatives across actual kernel phases. */
 export function deriveProductionDocument(before:VideoCreationDocumentV2,raw:VideoCreationDocumentV2,namespace:string,copies:readonly {generated:CreationArtifactRevisionRef;original:CreationArtifactRevisionRef}[]=[],finalNarration?:FinalNarrationJoin,stylePlan?:ResolvedStylePlanV1,automaticCaptionTiming:readonly string[]=[]):VideoCreationDocumentV2{
  const generated=videoCreationDocumentSchema.parse(raw),refs=new Map<string,CreationArtifactRevisionRef>();
+ // Shot IDs are authored ownership boundaries. Media copy mappings authorize
+ // media aliases only; they never authorize relocating or discarding custom copy.
+ for(const previous of before.shots){
+  if(generated.shots.some(shot=>shot.id===previous.id))continue;
+  const customDialogue=previous.dialogue_captions?.cues.some(cue=>cue.text_source==="custom"||cue.timing_source==="custom");
+  const authoredOrdinary=!previous.performance&&(previous.caption!==undefined||previous.caption_timing!==undefined||previous.recipe?.caption!==undefined);
+  if(customDialogue||authoredOrdinary)throw Error("production_document_caption_rescope_conflict");
+ }
+
  if(new Set(copies.map(value=>key(value.generated))).size!==copies.length)throw Error("production_document_copy_mapping_conflict");
  const semantics=({id:_id,revision:_revision,...value}:VideoCreationDocumentV2["artifacts"][number])=>canonicalCreationValue(value);
  for(const artifact of generated.artifacts){
@@ -39,7 +48,17 @@ export function deriveProductionDocument(before:VideoCreationDocumentV2,raw:Vide
    const previous=before.shots.find(value=>value.id===shot.id),candidates=[...(previous?.candidates??[]),...shot.candidates.map(map)];
    const selected=generated.artifacts.find(artifact=>shot.selected_visual&&key(artifact)===key(shot.selected_visual));
    const placeholder=selected&&"placeholder" in selected&&selected.placeholder?.kind==="storyboard";
-   const derived={...shot,...(!placeholder&&previous?.visual_requirement?{visual_requirement:previous.visual_requirement}:{}),...(previous?.continuity?{continuity:previous.continuity}:{}),...(previous&&(previous.locked.caption||previous.caption!==undefined)?{caption:previous.caption}:{}),...(previous&&(previous.locked.caption||previous.caption_timing&&!automaticCaptionTiming.includes(shot.id))?{caption_timing:previous.caption_timing}:{}),...(previous?.recipe?{recipe:previous.recipe}:{}),locked:previous?.locked??shot.locked,candidates:candidates.filter((ref,index)=>candidates.findIndex(value=>key(value)===key(ref))===index),selected_visual:shot.selected_visual?map(shot.selected_visual):null};
+   let dialogueCaptions=shot.dialogue_captions;
+   if(shot.performance){
+    if(previous&&!previous.performance&&(previous.caption!==undefined||previous.caption_timing!==undefined||previous.recipe?.caption!==undefined||previous.locked.caption))throw Error("production_document_dialogue_caption_migration_conflict");
+    if(previous?.dialogue_captions){
+     const old=previous.dialogue_captions.cues;
+     if(old.some(cue=>(cue.text_source==="custom"||cue.timing_source==="custom")&&!dialogueCaptions!.cues.some(next=>next.utterance_id===cue.utterance_id)))throw Error("production_document_dialogue_caption_removed_custom");
+     dialogueCaptions={schema_version:1,cues:dialogueCaptions!.cues.map(cue=>{const retained=old.find(value=>value.utterance_id===cue.utterance_id);return retained?{...cue,...(retained.text_source==="custom"?{text:retained.text,text_source:retained.text_source}:{}),...(retained.timing_source==="custom"?{start_frame:retained.start_frame,duration_frames:retained.duration_frames,timing_source:retained.timing_source}:{})}:cue;})};
+     if(previous.locked.caption&&canonicalCreationValue(previous.dialogue_captions)!==canonicalCreationValue(dialogueCaptions))throw Error("production_document_dialogue_caption_locked");
+    }
+   }else if(previous?.dialogue_captions)throw Error("production_document_dialogue_caption_authority_conflict");
+   const derived={...shot,...(dialogueCaptions?{dialogue_captions:dialogueCaptions}:{}),...(!placeholder&&previous?.visual_requirement?{visual_requirement:previous.visual_requirement}:{}),...(previous?.continuity?{continuity:previous.continuity}:{}),...(previous&&(previous.locked.caption||previous.caption!==undefined)?{caption:previous.caption}:{}),...(previous&&(previous.locked.caption||previous.caption_timing&&!automaticCaptionTiming.includes(shot.id))?{caption_timing:previous.caption_timing}:{}),...(previous?.recipe?{recipe:previous.recipe}:{}),locked:previous?.locked??shot.locked,candidates:candidates.filter((ref,index)=>candidates.findIndex(value=>key(value)===key(ref))===index),selected_visual:shot.selected_visual?map(shot.selected_visual):null};
    // A locked absence must remove the generated field, not retain undefined in
    // the JSON document that will be sealed by the production owner store.
    if(derived.caption===undefined)delete derived.caption;

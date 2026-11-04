@@ -120,6 +120,23 @@ it("routes candidate, subtitle/duration locks and protected narration controls t
   expect(edits.map(edit=>edit.type)).toEqual(["select_visual","set_lock","set_lock","set_lock","set_lock","set_duration","set_lock","set_lock","set_duration","set_audio_lock","set_audio_lock"]);
 });
 
+it("edits one dialogue caption in place using its utterance identity and the existing lock",async()=>{
+ let document=creationFixture();const shot=document.shots[0]!;
+ shot.performance={schema_version:2,shot_id:shot.id,layout:{id:"room",revision:0,digest:"a".repeat(64)},visible_instance_ids:[],dialogue_cues:["line_a","line_b","line_c"].map(utterance_id=>({utterance_id,delivery:"narration"})),speaker_targets:[],views:[],start_states:[],end_states:[],action:"",gaze:"",axis_id:"axis"};
+ shot.dialogue_captions={schema_version:1,cues:["line_a","line_b","line_c"].map((utterance_id,i)=>({utterance_id,text:`line ${i+1}`,start_frame:i*40,duration_frames:30,text_source:"screenplay",timing_source:"clock"}))};
+ const edits:CreationEdit[]=[],detail=()=>({task_session_id:`task_session_${"a".repeat(26)}`,creation:{aggregate_revision:document.revision,current_stage:"script",current_mode:"interactive"},creation_document:document}) as unknown as TaskSessionDetailViewV1;
+ const api={creationEdit:async(request:Parameters<TaskSessionApi["creationEdit"]>[0])=>{edits.push(request.edit);document=applyCreationEdit(document,request.edit);return detail();}} as TaskSessionApi;
+ const props={api,busy:false,onFeedback:vi.fn(),apply:async(action:()=>Promise<TaskSessionDetailViewV1>)=>{view.rerender(<ChineseWork {...props} detail={await action()}/>);}};
+ const view=render(<ChineseWork {...props} detail={detail()}/>);openCreationDetails();
+ const second=screen.getByLabelText("镜头 1 字幕 · 2");fireEvent.blur(second,{target:{value:"only middle changed"}});
+ await waitFor(()=>expect(document.shots[0]!.dialogue_captions!.cues[1]!.text).toBe("only middle changed"));
+ expect(edits[0]).toEqual({type:"set_dialogue_caption",expected_revision:0,shot_id:shot.id,utterance_id:"line_b",text:"only middle changed"});
+ expect(document.shots[0]!.dialogue_captions!.cues.map(cue=>cue.text)).toEqual(["line 1","only middle changed","line 3"]);
+ fireEvent.click(within(globalThis.document.querySelector(".creation-shots > li")! as HTMLElement).getByLabelText("锁定字幕"));
+ await waitFor(()=>expect((screen.getByLabelText("镜头 1 字幕 · 2") as HTMLTextAreaElement).disabled).toBe(true));
+ expect((screen.getByLabelText("镜头 1 字幕 · 1") as HTMLTextAreaElement).disabled).toBe(true);
+});
+
 it("shows admitted neutral fallback and suppression separately from explicitly selected neutral",()=>{
  const document=creationFixture(),ref={id:"onepix-neutral",kind:"style" as const,scope:{kind:"global" as const},revision:1,digest:"a".repeat(64)};
  const detail={task_session_id:`task_session_${"f".repeat(26)}`,creation:{aggregate_revision:0,current_stage:"script",current_mode:"interactive"},creation_document:document,creation_style_provenance:{ref,source:"product_fallback",automatic_context_suppressed:true}} as TaskSessionDetailViewV1;
@@ -192,6 +209,17 @@ it("keeps manual review and exact bounded repair requests beside the correspondi
  view.rerender(<ChineseWork {...props} detail={{...detail,creation:{...detail.creation!,quality_report:{status:"current",report:unknown} as never}}}/>);
  openCreationDetails(); fireEvent.click(screen.getByRole("button",{name:"请求局部修复"}));
  const draft=onFeedback.mock.calls.at(-1)![0];expect(draft).toContain("需确认位置");expect(draft).toContain("目标或问题无法唯一对应时先澄清");expect(draft).not.toContain("镜头 1");
+});
+
+it("names the exact dialogue caption in quality feedback without exposing internal cue identifiers",()=>{
+ const document=creationFixture(),shot=document.shots[0]!,onFeedback=vi.fn();
+ shot.dialogue_captions={schema_version:1,cues:["line_a","line_b"].map((utterance_id,i)=>({utterance_id,text:`Line ${i+1}`,start_frame:i*30,duration_frames:30,text_source:"screenplay",timing_source:"clock"}))};
+ const report={id:"quality_original",work:{revision:0},artifacts:[],findings:[{id:"caption_issue",category:"text-bounds",source:"hard-check",status:"concern",targets:[{kind:"cue",id:"dialogue:line_b"}],explanation:"Caption overflows",coverage:{kind:"authored-text",examined_ids:["dialogue:line_b"],expected_ids:["dialogue:line_b"]},remedies:[{kind:"text",target:{kind:"cue",id:"dialogue:line_b"},explanation:"Adjust caption",estimated_cost:{kind:"local"}}]}]};
+ const detail={task_session_id:`task_session_${"a".repeat(26)}`,creation:{aggregate_revision:0,current_stage:"final",current_mode:"interactive",quality_report:{status:"current",report}},creation_document:document} as unknown as TaskSessionDetailViewV1;
+ render(<ChineseWork api={{} as TaskSessionApi} detail={detail} busy={false} apply={vi.fn()} onFeedback={onFeedback}/>);openCreationDetails();
+ fireEvent.click(screen.getByRole("button",{name:"请求局部修复"}));
+ expect(onFeedback).toHaveBeenCalledWith(expect.stringContaining("镜头 1 字幕 · 2"));
+ expect(onFeedback.mock.calls.at(-1)![0]).not.toContain("dialogue:line_b");
 });
 
 function ChineseWork(props:Parameters<typeof CreationWork>[0]){return <LocaleProvider settings={{get:async()=>({ui_language:"zh-CN"}),update:async next=>next}} systemLanguages={["zh-CN"]}><CreationWork {...props}/></LocaleProvider>;}

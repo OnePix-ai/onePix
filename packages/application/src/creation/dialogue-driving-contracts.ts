@@ -23,4 +23,20 @@ export const performanceDrivingAudioReceiptSchema=z.object({
 }).strict();
 export type PerformanceDrivingAudioInputV2=z.input<typeof performanceDrivingAudioInputSchema>;
 export type PerformanceDrivingAudioReceiptV2=z.infer<typeof performanceDrivingAudioReceiptSchema>;
-export interface PerformanceDrivingAudioPort{preparePerformance(input:PerformanceDrivingAudioInputV2,signal:AbortSignal):Promise<{bytes:Uint8Array;receipt:PerformanceDrivingAudioReceiptV2}>;}
+export interface PerformanceDrivingAudioPort{prepareSilentPerformance(input:SilentPerformanceDrivingInputV1,signal:AbortSignal):Promise<{bytes:Uint8Array;receipt:SilentPerformanceDrivingReceiptV1}>;preparePerformance(input:PerformanceDrivingAudioInputV2,signal:AbortSignal):Promise<{bytes:Uint8Array;receipt:PerformanceDrivingAudioReceiptV2}>;}
+
+/** Explicit silence for an authenticated visible listener. It never weakens the voiced cue contract. */
+export const silentPerformanceDrivingInputSchema=z.object({
+ schema_version:z.literal(1),task_id:taskIdSchema,character:characterBindingSchema,shot_id:productionIdSchema,
+ start_frame:performanceDrivingAudioInputSchema.shape.start_frame,duration_frames:performanceDrivingAudioInputSchema.shape.duration_frames,fps:outputSpecSchema.shape.fps,
+ correlation_id:performanceDrivingAudioInputSchema.shape.correlation_id,
+}).strict();
+export const silentPerformanceDrivingReceiptSchema=z.object({
+ schema_version:z.literal(1),algorithm:z.literal("dialogue-silent-performance-1"),task_id:taskIdSchema,shot_id:productionIdSchema,
+ role_id:productionIdSchema,instance_id:productionIdSchema,character_binding_digest:sha256Schema,output_digest:sha256Schema,
+ sample_rate:z.literal(48000),channels:z.literal(1),output_samples:sampleCount.min(1),
+ start_frame:performanceDrivingAudioInputSchema.shape.start_frame,duration_frames:performanceDrivingAudioInputSchema.shape.duration_frames,fps:outputSpecSchema.shape.fps,
+ cues:z.tuple([]),rounding:z.literal("global-rational-frame-boundary"),
+}).strict();
+export type SilentPerformanceDrivingInputV1=z.input<typeof silentPerformanceDrivingInputSchema>;
+export type SilentPerformanceDrivingReceiptV1=z.infer<typeof silentPerformanceDrivingReceiptSchema>;

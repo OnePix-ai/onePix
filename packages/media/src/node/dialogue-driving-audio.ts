@@ -1,7 +1,7 @@
 import {createHash} from "node:crypto";
 import {z} from "zod";
 import {taskIdSchema,sha256Schema,framesToSamplesCeil} from "@onepix/domain";
-import {canonicalCreationValue,productionValueDigest,performanceDrivingAudioInputSchema,performanceDrivingAudioReceiptSchema,dialogueDrivingAudioInputSchema,dialogueDrivingAudioReceiptSchema,type DialogueDrivingAudioPort} from "@onepix/application";
+import {canonicalCreationValue,productionValueDigest,performanceDrivingAudioInputSchema,performanceDrivingAudioReceiptSchema,dialogueDrivingAudioInputSchema,dialogueDrivingAudioReceiptSchema,silentPerformanceDrivingInputSchema,silentPerformanceDrivingReceiptSchema,type DialogueDrivingAudioPort} from "@onepix/application";
 import {TaskMediaWorkspace} from "./workspace.js";
 import {MediaProcessSupervisor} from "./process-supervisor.js";
 import {boundedCompositionBytes} from "./composition-inspection.js";
@@ -29,6 +29,13 @@ export class DialogueDrivingAudioProcessor implements DialogueDrivingAudioPort {
  async canonicalize(raw:unknown,signal:AbortSignal){
   const input=canonicalInput.parse(raw),bytes=own(input.bytes);signal.throwIfAborted();if(sha(bytes)!==input.source_digest)throw Error("dialogue_audio_digest");const tag=new TextDecoder("ascii").decode(bytes.subarray(0,12)),format=tag.startsWith("RIFF")&&tag.slice(8,12)==="WAVE"?"wav":tag.startsWith("ID3")||bytes[0]===255&&((bytes[1]??0)&224)===224?"mp3":undefined;if(!format)throw Error("dialogue_audio_format_unavailable");const runtime=await this.options.resolveRuntime();signal.throwIfAborted();const workspace=await TaskMediaWorkspace.create(this.options.utilityRoot,input.task_id);
   try{const candidate=await workspace.createCandidate("wav"),runner=new MediaProcessSupervisor({runtime,workspaceRoot:workspace.root}),result=await runner.run({executable:"ffmpeg",argv:["-nostdin","-hide_banner","-loglevel","error","-y","-protocol_whitelist","pipe","-f",format,"-i","pipe:0","-map","0:a:0","-vn","-sn","-dn","-t","121","-map_metadata","-1","-ac","1","-ar","48000","-c:a","pcm_s16le",candidate.path],binaryInput:{bytes,maxBytes},candidatePaths:[candidate.path],candidateRoot:candidate.root,cwd:workspace.work,correlationId:input.correlation_id,signal,timeoutMs:30000,logBudgetBytes:16384});if(!result.ok)throw Error("dialogue_audio_decode_failed");signal.throwIfAborted();const output=new Uint8Array(await boundedCompositionBytes(candidate.path,maxBytes)),measured=inspectDialogueWav(output);if(measured.sample_rate!==48000||measured.samples>maxSamples)throw Error("dialogue_audio_canonical_invalid");return{bytes:output,measurement:{sample_rate:48000 as const,samples:measured.samples,channels:1 as const},receipt:{schema_version:1 as const,algorithm:"dialogue-canonical-audio-1" as const,source_digest:input.source_digest,output_digest:sha(output),sample_rate:48000 as const,samples:measured.samples,channels:1 as const,runtime:{ffmpeg_version:runtime.metadata.ffmpegVersion}}};}finally{await workspace.cleanup();}
+ }
+ async prepareSilentPerformance(raw:unknown,signal:AbortSignal){
+  const input=silentPerformanceDrivingInputSchema.parse(raw);signal.throwIfAborted();
+  const total=framesToSamplesCeil(input.start_frame+input.duration_frames,48000,input.fps)-framesToSamplesCeil(input.start_frame,48000,input.fps);
+  if(total<1||total>maxSamples)throw Error("dialogue_audio_duration");
+  const bytes=encodeDialogueWav(new Int16Array(total),48000),receipt=silentPerformanceDrivingReceiptSchema.parse({schema_version:1,algorithm:"dialogue-silent-performance-1",task_id:input.task_id,shot_id:input.shot_id,role_id:input.character.role_id,instance_id:input.character.instance_id,character_binding_digest:await productionValueDigest(input.character),output_digest:sha(bytes),sample_rate:48000,channels:1,output_samples:total,start_frame:input.start_frame,duration_frames:input.duration_frames,fps:input.fps,cues:[],rounding:"global-rational-frame-boundary"});
+  signal.throwIfAborted();return{bytes,receipt};
  }
  async preparePerformance(raw:unknown,signal:AbortSignal){
   const input=performanceDrivingAudioInputSchema.parse(raw);signal.throwIfAborted();

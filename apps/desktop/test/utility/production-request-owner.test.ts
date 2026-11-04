@@ -39,3 +39,5 @@ it("recovers only the one original pending native video request and rejects acti
  await expect(f.owner.request(f.f.admission,f.f.state,"live",{...f.f.request,prompt:"caller replacement"},signal)).rejects.toThrow("production_recovery_original_request");
  const operation=f.f.state.operations[0]!;operation.provider_calls!.push({...operation.provider_calls![0]!,id:"provider_second",request_digest:"f".repeat(64)});await expect(f.owner.request(f.f.admission,f.f.state,"recovery",undefined,signal)).rejects.toThrow("production_recovery_original_request");
 });
+
+it("recovers original unknown backup while preserving the settled failed primary",async()=>{const f=setup();await f.owner.retain(f.f.admission,{kind:"shot-video",node_id:"vf_S2",input_digest:digest(f.f.admission.document)},f.call,signal);const calls=f.f.state.operations[0]!.provider_calls!;calls.push({...calls[0]!,id:"provider_failed_primary",status:"failed",request_digest:"e".repeat(64)});expect(await f.owner.request(f.f.admission,f.f.state,"recovery",undefined,signal)).toEqual(f.f.request);expect(calls).toHaveLength(2);expect(calls[1]!.status).toBe("failed");});

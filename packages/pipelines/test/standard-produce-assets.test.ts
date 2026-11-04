@@ -30,6 +30,28 @@ import { buildResolvedStylePlan } from "@onepix/application";
 import { stylePlanInputFixture, stylePlanDigest } from "../../application/test/style-plan-fixture.js";
 const taskId = "task_standard";
 
+it("rejects dual-speaker-only video routes before ordinary Standard media generation", async () => {
+  const h = createHarness();
+  const generateVideo = vi.fn(h.services.assets.generateVideo);
+  const synthesizeSpeech = vi.fn(h.services.assets.synthesizeSpeech);
+  const context = await initializeStoryboard(contextFixture({ frameCount: 1, category: "video" }), {
+    clock: h.services.clock, taskId,
+  });
+  const services = {
+    ...h.services,
+    capabilities: {
+      resolve: async (request: StandardCapabilityResolveRequest) => request.media_kind === "audio"
+        ? directSpeechDescriptor
+        : { ...directVisualDescriptor("video"), input_roles: ["first_frame", "driving_audio_left", "driving_audio_right"] },
+    },
+    assets: { ...h.services.assets, generateVideo, synthesizeSpeech },
+  } as StandardServices;
+  await expect(produceAssets(context, services, new AbortController().signal, h.runtime))
+    .rejects.toThrow("standard_dual_driving_requires_short_drama");
+  expect(generateVideo).not.toHaveBeenCalled();
+  expect(synthesizeSpeech).not.toHaveBeenCalled();
+});
+
 it("submits resolved art guidance in actual image requests and keeps local references intact",async()=>{
  const h=createHarness(),input=stylePlanInputFixture();input.task_id=taskId;input.shots[0]!.id="shot_0";
  const plan=buildResolvedStylePlan(input,stylePlanDigest),requests:Parameters<StandardServices["assets"]["generateImage"]>[0][]=[];

@@ -3,7 +3,7 @@ import {continuityGenerationSourceSchema,validateContinuityPreparation} from "./
 import type {ProductionPlan} from "./production-plan.js";
 import {creationWorkSourceSelectorSchema} from "./creation-artifact-source.js";
 import { z } from "zod";
-import { productionSnapshotSchema,type ProductionSnapshotV1,type ResourceRef,creationShotNarrationSchema,artifactRefSchema, creationVisualMotionSchema, creationVisualRequirementSchema, videoCreationDocumentSchema, outputSpecSchema, resourceRefSchema, sha256Schema, taskIdSchema, type VideoCreationDocumentV2, type PipelineCheckpointV1, type PipelineReviewV1 } from "@onepix/domain";
+import { productionSnapshotSchema,type ProductionSnapshotV2,type ResourceRef,creationShotNarrationSchema,artifactRefSchema, creationVisualMotionSchema, creationVisualRequirementSchema, videoCreationDocumentSchema, outputSpecSchema, resourceRefSchema, sha256Schema, taskIdSchema, type VideoCreationDocumentV2, type PipelineCheckpointV1, type PipelineReviewV1 } from "@onepix/domain";
 import { canonicalCreationValue } from "./contracts.js";
 import { exactMediaTimingSchema, exactSourceRangeFits } from "@onepix/domain";
 import { assetBasedInputSchema } from "../asset-based/contracts.js";
@@ -62,7 +62,7 @@ export const productionPhaseResultSchema=z.discriminatedUnion("status",[
 export type ProductionPhaseDraft=z.infer<typeof productionPhaseDraftSchema>;
 export type ProductionPhaseResult=z.infer<typeof productionPhaseResultSchema>;
 export interface ProductionPhasePort {
- prepareDrama?(operationId:string,signal:AbortSignal):Promise<{snapshot:ProductionSnapshotV1;reference:ResourceRef}>;
+ prepareDrama?(operationId:string,signal:AbortSignal):Promise<{snapshot:ProductionSnapshotV2;reference:ResourceRef}>;
  resolveProduction?(input:{task_id:string;pipeline_id:"standard"|"asset-based"|"short-drama";context:ProductionPhaseDraft["context"]},signal:AbortSignal):Promise<ProductionPlan>;
  prepare(input:ProductionPhaseDraft,signal:AbortSignal):Promise<ProductionPhaseResult>;
  reconcile(checkpoint:PipelineCheckpointV1,signal:AbortSignal):Promise<PipelineReviewV1|undefined>;
@@ -96,10 +96,11 @@ export class DefaultProductionPhaseService implements ProductionPhasePort {
  reconcile(checkpoint:PipelineCheckpointV1,signal:AbortSignal){signal.throwIfAborted();return this.host.reconcile(checkpoint,signal);}
 }
 
-/** Resolve only cues the shared style renderer will actually author. */
+/** Seal the original authored cue identities, including empty dialogue cues. */
 export function productionPhaseTargets(document:VideoCreationDocumentV2){
  return [{kind:"work" as const,id:document.id},...document.shots.map(shot=>({kind:"shot" as const,id:shot.id})),...document.timeline.clips.map(clip=>({kind:"clip" as const,id:clip.id})),...document.shots.flatMap(shot=>[
  ...(creationVisibleTitle(shot)?[{kind:"cue" as const,id:`title:${shot.id}`}]:[]),
  ...(shot.caption?[{kind:"cue" as const,id:`caption:${shot.id}`}]:[]),
+ ...(shot.dialogue_captions?.cues.map(cue=>({kind:"cue" as const,id:`dialogue:${cue.utterance_id}`}))??[]),
  ]),...document.audio_tracks.map(track=>({kind:"track" as const,id:track.id}))];
 }

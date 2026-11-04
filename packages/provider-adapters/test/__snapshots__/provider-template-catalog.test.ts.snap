@@ -1628,6 +1628,57 @@ exports[`provider template catalog > pins the shipped adapter, provider, endpoin
   },
   {
     "adapter": {
+      "id": "wavespeed-avatar",
+      "version": "1.0.0",
+    },
+    "credential_kind": "bearer",
+    "endpoint": {
+      "kind": "https",
+      "origin": "https://api.wavespeed.ai",
+      "proxy": null,
+    },
+    "invocation_scopes": [
+      "agent-interactive",
+      "direct",
+    ],
+    "limits": {
+      "concurrency": 2,
+      "connect_timeout_ms": 5000,
+      "first_byte_timeout_ms": 120000,
+      "idle_timeout_ms": 120000,
+      "max_attempts": 3,
+      "retry_base_delay_ms": 2000,
+      "retry_max_delay_ms": 10000,
+      "total_timeout_ms": 600000,
+    },
+    "models": [
+      {
+        "capabilities": [
+          "video",
+        ],
+        "model_id": "wavespeed-ai/longcat-avatar-1.5/multi",
+        "provider_id": "wavespeed",
+        "verified": true,
+        "version": "2026-11-05",
+      },
+      {
+        "capabilities": [
+          "video",
+        ],
+        "model_id": "wavespeed-ai/infinitetalk/multi",
+        "provider_id": "wavespeed",
+        "verified": true,
+        "version": "2026-11-05",
+      },
+    ],
+    "provider_id": "wavespeed",
+    "result_origins": [
+      "https://static.wavespeed.ai",
+    ],
+    "template_id": "wavespeed",
+  },
+  {
+    "adapter": {
       "id": "llm-text",
       "version": "1.0.0",
     },

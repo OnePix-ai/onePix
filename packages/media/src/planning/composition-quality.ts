@@ -1,4 +1,4 @@
-import {creationVisibleTitle,creationQualityFindingSchema,type ArtifactRef,type VideoCreationDocumentV2,type CreationQualityFindingV2,type CreationQualityTargetV2} from "@onepix/domain";
+import {authoredSceneText,sameResourceRevision,creationQualityFindingSchema,type ArtifactRef,type VideoCreationDocumentV2,type CreationQualityFindingV2,type CreationQualityTargetV2} from "@onepix/domain";
 import {compositionEvidenceSchema,compositionSceneSchema,type CompositionEvidence,type CompositionScene} from "../contracts/composition.js";
 
 /** Facts from an authenticated composition publication. The host-only historical
@@ -28,24 +28,32 @@ export function assessCompositionQuality(input:{document:VideoCreationDocumentV2
   }
  }
  const first=options?.historicalTitleFallback?document.timeline.clips[0]?.shot_id:undefined;
- for(const shot of document.shots){
+ for(const [shotIndex,shot] of document.shots.entries()){
   const clip=document.timeline.clips.find(value=>value.shot_id===shot.id),scene=scenes.find(value=>value.shot_id===shot.id);
-  for(const role of ["title","caption"] as const){
-   const content=role==="title"?(options?.historicalTitleFallback?(shot.recipe?.title??(first===shot.id?document.brief.title:"")):creationVisibleTitle(shot)):(shot.caption??"");if(!content)continue;
-   const cue=`${role}:${shot.id}`,target={kind:"cue" as const,id:cue},timing=role==="caption"?(shot.caption_timing??{start_frame:0,duration_frames:shot.duration_frames}):{start_frame:0,duration_frames:shot.duration_frames};
-   const planes=scene?.layers.filter(layer=>layer.kind==="raster"&&layer.text?.measurement.role===role)??[];
+  const authored=authoredSceneText(shot);
+  if(options?.historicalTitleFallback && !authored.some(cue=>cue.role==="title")){
+   const title=shot.recipe?.title??(first===shot.id?document.brief.title:"");if(title)authored.unshift({role:"title",content:title,start_frame:0,duration_frames:shot.duration_frames});
+  }
+  const identity=(role:string,utterance_id:string|undefined)=>JSON.stringify([role,utterance_id??null]);
+  const measuredPlanes=scene?.layers.filter(layer=>layer.kind==="raster"&&layer.text)??[];
+  if(shot.performance && measuredPlanes.some(plane=>plane.kind==="raster"&&plane.text&&(plane.text.measurement.schema_version!==2||!authored.some(cue=>identity(cue.role,cue.utterance_id)===identity(plane.text!.measurement.role,plane.text!.measurement.schema_version===2?plane.text!.measurement.utterance_id:undefined)))))throw Error("quality_text_correspondence_mismatch");
+  for(const [cueIndex,authoredCue] of authored.entries()){
+   const {role,content,utterance_id,...timing}=authoredCue;
+   const cue=utterance_id===undefined?`${role}:${shot.id}`:`dialogue:${utterance_id}`,target={kind:"cue" as const,id:cue};
+   const findingSuffix=utterance_id===undefined?`${role}_${shot.id}`:`dialogue_${shotIndex}_${cueIndex}`;
+   const planes=measuredPlanes.filter(layer=>layer.kind==="raster"&&layer.text&&identity(layer.text.measurement.role,layer.text.measurement.schema_version===2?layer.text.measurement.utterance_id:undefined)===identity(role,utterance_id));
    const plane=planes[0],text=plane?.kind==="raster"?plane.text:undefined;
-   const base={...fact(`text_${role}_${shot.id}`,"text-bounds","not-covered","This authored cue has no complete retained measured raster proof.",[target]),coverage:{kind:"authored-text" as const,expected_ids:[cue],examined_ids:[] as string[]},...(clip?{interval:{time_base:clock,start_pts:String(clip.start_frame+timing.start_frame),end_pts:String(clip.start_frame+timing.start_frame+timing.duration_frames)}}:{})};
+   const base={...fact(`text_${findingSuffix}`,"text-bounds","not-covered","This authored cue has no complete retained measured raster proof.",[target]),coverage:{kind:"authored-text" as const,expected_ids:[cue],examined_ids:[] as string[]},...(clip?{interval:{time_base:clock,start_pts:String(clip.start_frame+timing.start_frame),end_pts:String(clip.start_frame+timing.start_frame+timing.duration_frames)}}:{})};
    if(planes.length>1)throw Error("quality_text_correspondence_mismatch");
    if(text&&plane?.kind==="raster"){
     const m=text.measurement,raster=evidence.rasters.find(value=>value.id===plane.id&&value.revision===plane.revision&&value.artifact.digest===plane.artifact.digest&&value.artifact.id===plane.artifact.id&&value.artifact.task_id===plane.artifact.task_id&&value.measurement_ref?.digest===text.measurement_ref.digest&&value.measurement_ref.id===text.measurement_ref.id&&value.measurement_ref.task_id===text.measurement_ref.task_id);
-    if(m.work.id!==document.id||m.work.revision!==document.revision||m.shot_id!==shot.id||m.content!==content||m.width!==spec.width||m.height!==spec.height||m.raster_digest!==plane.artifact.digest||plane.start_frame!==timing.start_frame||plane.duration_frames!==timing.duration_frames)throw Error("quality_text_correspondence_mismatch");
+    if(m.work.id!==document.id||m.work.revision!==document.revision||m.shot_id!==shot.id||m.content!==content||m.width!==spec.width||m.height!==spec.height||m.raster_digest!==plane.artifact.digest||m.style.kind!=="style"||!document.resource_bindings.some(binding=>sameResourceRevision(binding.ref,m.style)&&(binding.target_shot_id===undefined||binding.target_shot_id===shot.id))||text.measurement_ref.task_id!==artifact.task_id||plane.artifact.task_id!==artifact.task_id||plane.start_frame!==timing.start_frame||plane.duration_frames!==timing.duration_frames)throw Error("quality_text_correspondence_mismatch");
     if(raster){const s=m.safe_area,valid=m.bounds.every(b=>b.x>=s.x&&b.y>=s.y&&b.x+b.width<=s.x+s.width&&b.y+b.height<=s.y+s.height&&b.x>=0&&b.y>=0&&b.x+b.width<=m.width&&b.y+b.height<=m.height);add({...base,status:valid?"pass":"fail",evidence:[text.measurement_ref],coverage:{...base.coverage,examined_ids:[cue]},explanation:valid?"All measured fragments of this exact rendered cue fit the output and safe area.":"A measured fragment of this exact rendered cue exceeds the output or safe area."});}
     else add(base);
    }else add(base);
    // Small explicit rule set. Genuine quotations remain contextual concerns, never publication failures.
    const tokens=content.match(/\blorem ipsum\b|\bplaceholder\b|\bexample (?:title|caption|text)\b|示例(?:标题|字幕|文案)|占位(?:文字|文本|标题|字幕)/giu);
-   if(tokens)add({...fact(`copy_${role}_${shot.id}`,"placeholder-copy","concern",`authored-copy-v1 matched ${JSON.stringify(tokens)}. Verify whether this is intended quotation or unfinished copy.`,[target]),coverage:{kind:"authored-text",expected_ids:[cue],examined_ids:[cue]},uncertainty:"limited",remedies:shot.locked.caption?[]:[{kind:"text",target,explanation:"Review and replace only unintended example copy in this cue.",estimated_cost:{kind:"local"}}]});
+   if(tokens)add({...fact(`copy_${findingSuffix}`,"placeholder-copy","concern",`authored-copy-v1 matched ${JSON.stringify(tokens)}. Verify whether this is intended quotation or unfinished copy.`,[target]),coverage:{kind:"authored-text",expected_ids:[cue],examined_ids:[cue]},uncertainty:"limited",remedies:shot.locked.caption?[]:[{kind:"text",target,explanation:"Review and replace only unintended example copy in this cue.",estimated_cost:{kind:"local"}}]});
   }
  }
  add({...fact("audio_content_unavailable","audio-content","not-covered",evidence.audio?"Audio extent was verified by composition; spoken meaning and perceptual voice similarity were not assessed.":"The composition has no audio track. Optional narration and intentional silence are not failures."),coverage:{kind:"unavailable",reason:"No admitted transcription or perceptual audio assessment"},uncertainty:"unknown"});

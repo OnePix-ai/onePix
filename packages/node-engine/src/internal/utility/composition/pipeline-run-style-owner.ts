@@ -1,12 +1,13 @@
 import {resolveCaptionRecipeOverrides} from "@onepix/application";
 import { shortDramaPipelineInputSchema,canonicalCreationValue, standardInputSchema, assetBasedInputSchema, readStyleSceneSources, snapshotResourceOwnerInput, unwrapResource, type PipelineRunCompositionRecord, type ResourceOwnerRepository } from "@onepix/application";
-import { creationVisibleTitle, resourceRefSchema, resourceRevisionMetadataSchema, sameResourceRevision, styleSourceBodySchema, type ArtifactRef, type ResourceRef, type StyleSourceBody } from "@onepix/domain";
+import { authoredSceneText, resourceRefSchema, resourceRevisionMetadataSchema, sameResourceRevision, styleSourceBodySchema, type ArtifactRef, type ResourceRef, type StyleSourceBody } from "@onepix/domain";
 import { styleRenderBudgetSchema } from "@onepix/library-management";
 import { compositionSceneSchema, mediaLimits, type CompositionScene } from "@onepix/media";
 import { styleSceneInputSchema } from "@onepix/resources/node";
 import { z } from "zod";
 import { compositionDigest, verifiedCompositionBytes } from "../media/creation-composition-authority.js";
 import { StyleSceneRenderService, type StyleSceneRenderServiceOptions } from "../media/style-scene-render-service.js";
+import {assertCreationSceneCapacity} from "../media/creation-scene-policy.js";
 const same = (a: unknown, b: unknown) => canonicalCreationValue(a) === canonicalCreationValue(b);
 export interface PipelineRunStyleScenesOptions extends Omit<StyleSceneRenderServiceOptions, "authority"> {
   readonly recipes?: import("./pipeline-recipe-owner.js").PipelineRecipeOwner;
@@ -19,8 +20,9 @@ export class PipelineRunStyleScenes {
     signal.throwIfAborted();
     const claimed = original === undefined ? undefined : snapshotResourceOwnerInput(original, z.object({ scenes: z.array(compositionSceneSchema), receipts: z.array(resourceRefSchema) }).strict());
     if (claimed && (claimed.scenes.length !== owner.document.shots.length || claimed.receipts.length !== owner.document.shots.length)) throw Error("pipeline_original_scene_count_mismatch");
-    const count = owner.document.shots.reduce((count, shot) => count + Number(Boolean(creationVisibleTitle(shot))) + Number(Boolean(shot.caption)), 0);
-    const budget = styleRenderBudgetSchema.parse({ schema_version: 1, id: `pipeline_style_v2_${compositionDigest(owner)}`, task_id: owner.run.task_id, scope: owner.scope,
+    assertCreationSceneCapacity(owner.document);
+    const count = owner.document.shots.reduce((count, shot) => count + authoredSceneText(shot).length, 0);
+    const budget = styleRenderBudgetSchema.parse({ schema_version: 1, id: `pipeline_style_v3_${compositionDigest(owner)}`, task_id: owner.run.task_id, scope: owner.scope,
       parent: { kind: "pipeline-run", id: owner.id, digest: compositionDigest(owner) }, policy_version: 1, created_at: owner.run.created_at,
       max_attempts: Math.max(1, count), max_bytes: Math.max(1, count) * mediaLimits.maxPngBytes, max_duration_ms: Math.max(1, count) * mediaLimits.renderTimeoutMs });
     const scene = new StyleSceneRenderService({ ...this.options, authority: { resolve: async (intent, active) => {
@@ -47,19 +49,22 @@ export class PipelineRunStyleScenes {
       }
       const slots = profile.body.schema_version === 2 ? owner.document.style_selection?.shots?.find(value => value.shot_id === shot.id)?.components ?? owner.document.style_selection?.components : undefined;
       const components = await readStyleSceneSources(context, profile, slots, this.options.styles);
-      const title = creationVisibleTitle(shot), caption = shot.caption || null;
+      const text=authoredSceneText(shot), title=text.find(cue=>cue.role==="title")?.content??null,caption=text.find(cue=>cue.role==="caption")?.content??null;
       return { budget, context, profile,
         scene: styleSceneInputSchema.parse({ schema_version: 1, task_id: owner.run.task_id, shot_id: shot.id, output: { width: owner.document.brief.output.width, height: owner.document.brief.output.height }, media: selected.artifact, title, caption, ...(slots ? { components: slots } : {}), ...(components.length ? { style_sources: components } : {}), layout: shot.recipe ? { kind: "regions", recipe: shot.recipe.layout } : { kind: "automatic" }, ...(shot.recipe ? { overrides: resolveCaptionRecipeOverrides(shot.recipe,profile.body,components.map(source=>({ref:source.metadata.ref,body:source.body}))) } : {}) }),
         work: { id: owner.document.id, revision: owner.document.revision, digest: owner.document_digest },
-        timings: { ...(title ? { title: { start_frame: 0, duration_frames: shot.duration_frames } } : {}), ...(caption ? { caption: shot.caption_timing ?? { start_frame: 0, duration_frames: shot.duration_frames } } : {}) },
+        text, timings: { ...(title ? { title: { start_frame: 0, duration_frames: shot.duration_frames } } : {}), ...(caption ? { caption: shot.caption_timing ?? { start_frame: 0, duration_frames: shot.duration_frames } } : {}) },
       };
     } } });
+    const styled=owner.document.shots.filter(shot=>owner.document.resource_bindings.some(pin=>pin.ref.kind==="style"&&(pin.target_shot_id===undefined||pin.target_shot_id===shot.id)));
+    for(const shot of owner.document.shots)if(!styled.includes(shot)&&authoredSceneText(shot).length)throw Error("pipeline_style_required");
+    if(!claimed)await scene.preflight(styled.map(shot=>({budget_id:budget.id,shot_id:shot.id})),owner.document,signal);
     const scenes: CompositionScene[] = [], receipts: ResourceRef[] = [];
     const rendered: Awaited<ReturnType<typeof scene.verify>>[] = [];
     for (const [index, shot] of owner.document.shots.entries()) {
       const pin = owner.document.resource_bindings.find(binding => binding.ref.kind === "style" && (binding.target_shot_id === undefined || binding.target_shot_id === shot.id));
       if (!pin) {
-        if (shot.caption || creationVisibleTitle(shot)) throw Error("pipeline_style_required");
+        if (authoredSceneText(shot).length) throw Error("pipeline_style_required");
         const unstyled: CompositionScene = { shot_id: shot.id, background: "#000000", media: { rect: { x: 0, y: 0, width: owner.document.brief.output.width, height: owner.document.brief.output.height }, fit: "contain", position: "center", corner_radius_px: 0 }, layers: [{ kind: "media" }] };
         const body = { schema_version: 1, owner_id: owner.id, scene: unstyled };
         let receipt: ResourceRef;

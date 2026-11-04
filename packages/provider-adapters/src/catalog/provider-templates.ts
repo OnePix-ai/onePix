@@ -25,6 +25,7 @@ import type { DirectTtsProtocolBinding } from "../tts/binding.js";
 import { listTtsProviderBindings } from "../tts/catalog.js";
 import { tokenPlanPersonalTemplate } from "../token-plan/catalog.js";
 import { arkAgentPlanTemplate } from "../ark-agent-plan/catalog.js";
+import { waveSpeedTemplate } from "../wavespeed/catalog.js";
 
 const BUILT_IN_VERSION = "1.0.0";
 const TEMPLATE_VERSION = 1;
@@ -802,6 +803,7 @@ const providerTemplates = Object.freeze([
   tokenPlanPersonalTemplate(),
   arkAgentPlanTemplate(),
   volcengineArkTemplate(),
+  waveSpeedTemplate(),
   ...listLlmProtocolBindings().map(namedLlmTemplate),
   ...listTtsProviderBindings()
     .filter((binding): binding is DirectTtsProtocolBinding =>

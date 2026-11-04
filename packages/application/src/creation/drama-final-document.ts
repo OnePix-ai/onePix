@@ -1,10 +1,11 @@
 import {z} from "zod";
-import {videoCreationDocumentSchema,productionSnapshotSchema,productionRevisionRefSchema,resourceRefSchema,taskIdSchema,exactSourceRangeFits} from "@onepix/domain";
+import {videoCreationDocumentSchema,productionSnapshotSchema,productionRevisionRefSchema,resourceRefSchema,taskIdSchema,exactSourceRangeFits,screenplaySchema} from "@onepix/domain";
 import {dramaVideoReceiptSchema} from "./drama-video.js";
 import {productionValueDigest} from "./production-references.js";
 import {deriveProductionDocument} from "./production-document.js";
+import {resolveShotDialogue} from "./shot-dialogue.js";
 import {canonicalCreationValue} from "./canonical-value.js";
-const schema=z.object({task_id:taskIdSchema,intent:z.object({document:videoCreationDocumentSchema,work:productionRevisionRefSchema}).strict(),prepared:videoCreationDocumentSchema,snapshot:z.object({reference:resourceRefSchema,value:productionSnapshotSchema}).strict(),receipts:z.array(dramaVideoReceiptSchema).min(1).max(128)}).strict();
+const schema=z.object({task_id:taskIdSchema,intent:z.object({document:videoCreationDocumentSchema,work:productionRevisionRefSchema}).strict(),prepared:videoCreationDocumentSchema,screenplay:screenplaySchema,snapshot:z.object({reference:resourceRefSchema,value:productionSnapshotSchema}).strict(),receipts:z.array(dramaVideoReceiptSchema).min(1).max(128)}).strict();
 const same=(a:unknown,b:unknown)=>canonicalCreationValue(a)===canonicalCreationValue(b);
 /** The shared kernel receives native videos and canonical dialogue tracks. Provider audio is never added as an implicit source track. */
 export async function buildDramaFinalDocument(raw:z.input<typeof schema>){
@@ -12,12 +13,22 @@ export async function buildDramaFinalDocument(raw:z.input<typeof schema>){
  if(input.intent.document.id!==prepared.id||!same(input.intent.work,{id:input.intent.document.id,revision:input.intent.document.revision,digest:await productionValueDigest(input.intent.document)}))throw Error("drama_final_original_intent");
  if(snapshot.reference.task_id!==input.task_id||snapshot.reference.digest!==await productionValueDigest(snapshot.value,true)||!same(snapshot.value.work,{id:prepared.id,revision:prepared.revision,digest:await productionValueDigest(prepared)}))throw Error("drama_final_original_work");
  if(receipts.length!==prepared.shots.length||new Set(receipts.map(row=>row.shot_id)).size!==receipts.length||snapshot.value.performances.length!==prepared.shots.length)throw Error("drama_final_clip_mismatch");
+ if(snapshot.value.screenplay.digest!==await productionValueDigest(input.screenplay,true)||snapshot.value.screenplay.task_id!==input.task_id)throw Error("drama_final_original_screenplay");
+ const resolved=snapshot.value.performances.flatMap(performance=>resolveShotDialogue(performance,input.screenplay,snapshot.value.characters,snapshot.value.dialogue_mode==="voiceover"?"voiceover":"native").map(row=>({...row,shot_id:performance.shot_id})));
+ for(const track of prepared.audio_tracks)for(const clip of track.clips){
+  if(track.role!=="dialogue"||!clip.dialogue_binding)throw Error("drama_final_canonical_dialogue_changed");
+  const row=resolved.find(row=>row.cue.utterance_id===clip.dialogue_binding?.utterance_id),binding=snapshot.value.dialogue.find(binding=>binding.utterance_id===row?.cue.utterance_id),artifact=prepared.artifacts.find(artifact=>artifact.id===clip.artifact.id&&artifact.revision===clip.artifact.revision);
+  if(!row||!binding||clip.dialogue_binding.role_id!==row.utterance.role_id||clip.dialogue_binding.binding_digest!==await productionValueDigest(binding)||binding.utterance_digest!==await productionValueDigest(row.utterance)||binding.character_binding_digest!==await productionValueDigest(row.character)||!same(binding.voice,row.character.voice)||!same(artifact?.content,binding.canonical_audio))throw Error("drama_final_canonical_dialogue_changed");
+ }
+ const logical=prepared.audio_tracks.flatMap(track=>track.clips.map(clip=>clip.dialogue_binding?.utterance_id));
+ if(!same(logical.slice().sort(),resolved.map(row=>row.cue.utterance_id).sort()))throw Error("drama_final_canonical_dialogue_changed");
  const generated=structuredClone(prepared);
  for(const [index,shot]of generated.shots.entries()){
   const receipt=receipts.find(row=>row.shot_id===shot.id),performance=snapshot.value.performances[index],board=snapshot.value.storyboards.find(row=>row.shot_id===shot.id),clip=generated.timeline.clips[index];
-  const speaking=Boolean(performance?.utterance_ids.length),voiceover=snapshot.value.dialogue_mode==="voiceover",routeMatches=!speaking?receipt?.route==="silent"&&!receipt.driving:voiceover?receipt?.route==="voiceover"&&!receipt.driving:(receipt?.route==="native"||receipt?.route==="postprocess")&&Boolean(receipt.driving);
-  if(!routeMatches||!receipt||!performance||performance.shot_id!==shot.id||!clip||clip.shot_id!==shot.id||receipt.task_id!==input.task_id||receipt.output.task_id!==input.task_id||!same(receipt.snapshot,snapshot.reference)||!same(receipt.storyboard,board?.media)||receipt.speaker_role_id!==performance.speaking_role_id||!same(receipt.canonical_dialogue,snapshot.value.dialogue.filter(row=>performance.utterance_ids.includes(row.utterance_id)).map(row=>row.canonical_audio))||receipt.range.duration_frames!==shot.duration_frames||!same(receipt.range.fps,prepared.brief.output.fps)||!exactSourceRangeFits(receipt.timing,receipt.range)||!shot.selected_visual)throw Error("drama_final_clip_mismatch");
-  const ref={id:`clip_video_${(await productionValueDigest([receipt.id,receipt.output])).slice(0,40)}`,revision:0},dependencies=[shot.selected_visual,...generated.audio_tracks.flatMap(track=>track.clips.filter(audio=>audio.dialogue_binding&&performance.utterance_ids.includes(audio.dialogue_binding.utterance_id)).map(audio=>audio.artifact))];
+  const rows=resolved.filter(row=>row.shot_id===shot.id),hasDriving=receipt?.driving.kind!=="none",voiceover=snapshot.value.dialogue_mode==="voiceover"||!rows.some(row=>row.cue.delivery==="on_screen"),routeMatches=!rows.length?receipt?.route==="silent"&&!hasDriving:voiceover?receipt?.route==="voiceover"&&!hasDriving:(receipt?.route==="native"||receipt?.route==="postprocess")&&hasDriving;
+  const canonical=rows.map(row=>({utterance_id:row.cue.utterance_id,canonical_audio:snapshot.value.dialogue.find(binding=>binding.utterance_id===row.cue.utterance_id)?.canonical_audio}));
+  if(!routeMatches||!receipt||!performance||performance.shot_id!==shot.id||!clip||clip.shot_id!==shot.id||receipt.task_id!==input.task_id||receipt.output.task_id!==input.task_id||!same(receipt.snapshot,snapshot.reference)||!same(receipt.storyboard,board?.media)||!same(receipt.canonical_dialogue,canonical)||receipt.range.duration_frames!==shot.duration_frames||!same(receipt.range.fps,prepared.brief.output.fps)||!exactSourceRangeFits(receipt.timing,receipt.range)||!shot.selected_visual)throw Error("drama_final_clip_mismatch");
+  const ref={id:`clip_video_${(await productionValueDigest([receipt.id,receipt.output])).slice(0,40)}`,revision:0},dependencies=[shot.selected_visual,...generated.audio_tracks.flatMap(track=>track.clips.filter(audio=>audio.dialogue_binding&&performance.dialogue_cues.some(cue=>cue.utterance_id===audio.dialogue_binding?.utterance_id)).map(audio=>audio.artifact))];
   generated.artifacts.push({...ref,kind:"video",content:receipt.output,digest:receipt.output.digest,dependencies});shot.candidates=[...shot.candidates,ref];shot.selected_visual=ref;shot.visual_motion={kind:"native_video"};clip.artifact=ref;clip.source_in_frame=0;
  }
  generated.production={...(prepared.production??{schema_version:1,recipe:{id:"short-drama",version:"1.0.0"}}),snapshot:snapshot.reference};
