@@ -10,11 +10,12 @@ const pipeline={id:'pipeline.execute',version:'1.0.0'};
 function fixture(payload: unknown = {type:'user.message',text:'保留蓝色外套。'.repeat(20)}){
  let registry:AgentCommandRegistry;
  const event=creationJournalEventSchema.parse({schema_version:2,task_session_id:`task_session_${'a'.repeat(26)}`,event_id:'original_user',sequence:0,timestamp:'2026-10-24T00:00:00Z',document_revision:0,stage:'brief',payload});
- const journal={readHead:async()=>undefined,append:async()=>{throw Error('Read only');},page:async()=>({items:[event]}),visit:async(_id:string,visit:(e:typeof event)=>void)=>{visit(event);}};
+ const events=[event];
+ const journal={readHead:async()=>undefined,append:async()=>{throw Error('Read only');},page:async()=>({items:events}),visit:async(_id:string,visit:(e:typeof event)=>void)=>{events.forEach(visit);}};
  const commands=createCreationContextCommandDefinitions({task_session_id:event.task_session_id,journal,registry:()=>registry,verify:async()=>{}});
  registry=new AgentCommandRegistry([createPipelineCommandDefinition({start:async()=>{throw Error('Do not execute');}}),...commands]);
  const context={signal:new AbortController().signal,task:{allowed_commands:[pipeline,...commands.map(({id,version})=>({id,version}))]}} as AgentCommandExecutionContext;
- return {registry,commands,context,event};
+ return {registry,commands,context,event,events};
 }
 it('publishes metadata first and retrieves only a requested pipeline schema without weakening dispatch validation',async()=>{
  const {registry,commands,context}=fixture();
@@ -72,4 +73,23 @@ it('recovers original stage feedback replies by exact sequence and sequential hi
   const result=await read.execute(input,context) as {event:{event_id:string;sequence:number;type:string;text:string;offset:number;total_bytes:number}};
   expect(result.event).toMatchObject({event_id:event.event_id,sequence:0,type:'phase.feedback.response',text:'Updated the blue-coat shot.',offset:0,total_bytes:27});
  }
+});
+
+it.each(['failed','unknown','running','succeeded'] as const)('pages only a known failed original pipeline proposal, outcome=%s',async status=>{
+ const {commands,context,event,events}=fixture(),original={kind:'short-drama',input:{invariants:'保留完整原文。'.repeat(1000)}},run={continuation_id:'original-run'};
+ const add=(sequence:number,payload:unknown)=>events.push(creationJournalEventSchema.parse({...event,event_id:`event:${sequence}`,sequence,payload}));
+ add(1,{type:'model.decision',...run,request_event_id:'request-original',decision:{schema_version:2,type:'command',assistant_message:'Prepare original assets',tool:pipeline,input:original}});
+ add(2,{type:'action.intent',...run,decision_event_id:'event:1',operation_id:'original-operation'});
+ const read=commands.find(command=>command.id==='creation.history.read')!;
+ expect(await read.execute({event_sequence:1},context)).toEqual({event:null});
+ add(3,{type:'action.observation',...run,action_event_id:'event:2',operation_id:'original-operation',status,output:{reason:'creation_continuity_native:invariants_missing'}});
+ const first=await read.execute({event_sequence:1,limit_bytes:64},context) as {event:null|{text:string;offset:number;next_offset?:number;total_bytes:number;page_digest:string};next_cursor?:number};
+ if(status!=='failed'){expect(first).toEqual({event:null});return;}
+ expect(first.event).not.toBeNull();let text='',page=first.event!;
+ for(;;){text+=page.text;expect(page.page_digest).toMatch(/^[a-f0-9]{64}$/u);if(page.next_offset===undefined)break;page=(await read.execute({event_sequence:1,offset:page.next_offset,limit_bytes:32768},context) as typeof first).event!;}
+ expect(JSON.parse(text)).toEqual({kind:'failed_pipeline_proposal',status:'failed',execution_authority:'none',decision_event_id:'event:1',action_event_id:'event:2',tool:pipeline,input:original});
+ expect(first.next_cursor).toBe(1);expect(events).toHaveLength(4);
+ // A different action's failure cannot authenticate this proposal.
+ events[3]=creationJournalEventSchema.parse({...events[3],payload:{...events[3]!.payload,action_event_id:'another-action'}});
+ expect(await read.execute({event_sequence:1},context)).toEqual({event:null});
 });

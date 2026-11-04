@@ -16,7 +16,7 @@ export function deriveProductionDocument(before:VideoCreationDocumentV2,raw:Vide
    if(!original||original.kind==="text"||artifact.kind!==original.kind||artifact.digest!==original.digest||"placeholder" in original&&original.placeholder||"placeholder" in artifact&&artifact.placeholder)throw Error("production_document_copy_mapping_mismatch");
    refs.set(key(artifact),copied.original);continue;
   }
-  const existing=before.artifacts.find(value=>semantics(value)===semantics(artifact));
+  const existing=before.artifacts.find(value=>key(value)===key(artifact)&&semantics(value)===semantics(artifact))??before.artifacts.find(value=>semantics(value)===semantics(artifact));
   const ref=existing?{id:existing.id,revision:existing.revision}:{id:`${namespace}_${artifact.id}`,revision:0};
   if(before.artifacts.some(value=>key(value)===key(ref)&&semantics(value)!==semantics(artifact)))throw Error("production_document_artifact_identity_conflict");
   refs.set(key(artifact),ref);

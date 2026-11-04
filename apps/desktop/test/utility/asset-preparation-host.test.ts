@@ -1,6 +1,18 @@
 import {expect,it} from "vitest";
 import {assetHostFixture as setup} from "./asset-preparation-host-fixture.js";
 const signal=new AbortController().signal;
+it("preflights and prepares separate assets with the same local view node name",async()=>{
+ const {creationAdmissionIdentity}=await import("@onepix/agent-contracts"),{productionDigest}=await import("../../../../packages/node-engine/src/internal/utility/short-drama/files.js"),f=await setup(),first=f.input.plan.assets[0]!;
+ first.recipe.required_views=["front"];first.nodes=[{id:"front_view",angle:"front",kind:"generate",depends_on:[]}];const second=structuredClone(first);second.definition.asset_id="second_cup";second.definition.name="Second cup";f.input.plan.assets.push(second);
+ if(f.f.admission.document.work_kind!=="asset_preparation"||"kind"in f.f.admission.request)throw Error("asset pipeline");f.f.admission.document.preparation=f.input.plan;f.input.work.digest=productionDigest(f.f.admission.document);f.f.admission.request.input=JSON.parse(JSON.stringify(f.input));f.f.admission.input_digest=productionDigest(f.f.admission.request);f.f.admission.identity_digest=productionDigest(creationAdmissionIdentity(f.f.admission));
+ const host=f.context.services.assets;await host.preflight(f.f.admission.task_id,f.input,signal);expect(f.submits()).toBe(0);const sources=await host.normalize(f.f.admission.task_id,f.input,signal),packages=await host.prepare(f.f.admission.task_id,f.input,sources,signal);
+ expect(packages.map(pkg=>pkg.asset_id)).toEqual([first.definition.asset_id,second.definition.asset_id]);expect(new Set(packages.map(pkg=>pkg.view_set.main_view_id)).size).toBe(2);expect(f.submits()).toBe(2);expect(await host.prepare(f.f.admission.task_id,f.input,sources,signal)).toEqual(packages);expect(f.submits()).toBe(2);
+});
+it("forwards original global style locks and local identity locks to actual native image requests",async()=>{
+ const {creationAdmissionIdentity}=await import("@onepix/agent-contracts"),{productionDigest}=await import("../../../../packages/node-engine/src/internal/utility/short-drama/files.js"),f=await setup();
+ f.input.style={schema_version:1,locked_invariants:[{id:"global_cartoon",kind:"other",value:"All subjects and environments use one flat 2D cartoon style",locked:true}]};if("kind"in f.f.admission.request)throw Error("asset pipeline");f.f.admission.request.input=JSON.parse(JSON.stringify(f.input));f.f.admission.input_digest=productionDigest(f.f.admission.request);f.f.admission.identity_digest=productionDigest(creationAdmissionIdentity(f.f.admission));
+ const host=f.context.services.assets,sources=await host.normalize(f.f.admission.task_id,f.input,signal);await host.prepare(f.f.admission.task_id,f.input,sources,signal);expect(f.requests).toHaveLength(3);for(const request of f.requests)expect((request as {prompt:string}).prompt).toContain(f.input.style.locked_invariants[0]!.value);
+});
 
 it("runs the native cup recipe through original accounted image services and delivers JSON plus three named views",async()=>{
  const f=await setup(),host=f.context.services.assets,task=f.f.admission.task_id;await host.preflight(task,f.input,signal);const sources=await host.normalize(task,f.input,signal),packages=await host.prepare(task,f.input,sources,signal),output=await host.deliver(task,f.input,packages,signal);await host.verify(task,f.input,packages,output,signal);

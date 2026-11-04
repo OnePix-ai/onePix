@@ -215,7 +215,8 @@ export function reduceCreationJournal(previous: CreationJournalHeadV2 | undefine
       case "conversation.finish": {
         const superseded=p.reason==="context_changed"&&p.superseded_by!==undefined&&c.conversation&&p.superseded_by.sequence>c.conversation.binding.message_sequence&&p.superseded_by.sequence<event.sequence&&!p.resume_work;
         const cancelled=p.reason==="cancelled"&&!p.superseded_by&&!p.resume_work&&settledCancelledCreationConversation(c);
-        requireTransition(idle && c.conversation && (cancelled || superseded || c.conversation.response && (["reply","revise_document"].includes(c.conversation.response.type)||["recovery_exhausted","recovery_not_allowed"].includes(p.reason))));
+        requireTransition(idle && c.conversation && (cancelled || superseded || c.conversation.response && (["reply","revise_document"].includes(c.conversation.response.type)||["recovery_exhausted","recovery_not_allowed"].includes(p.reason)||c.conversation.response.type==="command"&&p.reason==="repeated_success_no_progress")));
+        if(p.reason==="repeated_success_no_progress")requireTransition(!p.resume_work);
         if(p.superseded_by)requireTransition(superseded);
         if(p.resume_work){requireTransition(c.conversation.binding.phase==="awaiting_review"&&c.conversation.revision_receipt!==undefined&&!c.active_action&&!c.active_decision&&!c.active_request);c.status="active";}
         c.consumed_conversations.push(c.conversation.binding.message_event_id);delete c.conversation;break;

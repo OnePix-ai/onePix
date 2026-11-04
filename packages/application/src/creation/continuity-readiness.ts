@@ -2,6 +2,7 @@ import { assertCreationContinuityReady, type CreationDocumentV2 } from "@onepix/
 import type { PipelineAuthoring } from "./pipeline-authoring.js";
 import { canonicalCreationValue } from "./canonical-value.js";
 import { shortDramaPipelineInputSchema, type ShortDramaPipelineInputV1 } from "./production-input.js";
+import {mergeProductionInvariants} from "./production-style.js";
 export { creationContinuityReadiness, assertCreationContinuityReady, creationContinuityInvariantGuidance, type CreationContinuityIssue } from "@onepix/domain";
 
 /** Checks all creation workflows against the same original work; this grants no source or spending authority. */
@@ -45,7 +46,14 @@ export function assertContinuityNativeProduction(document: CreationDocumentV2, r
     const asset=instance?input.asset_preparation.plan.assets.find(row=>row.definition.asset_id===instance.asset_id):scene;
     const locked=asset?.definition.invariants.filter(value=>value.locked)??[];
     const retained=locked.length?locked.some(value=>value.value.includes(requirement.invariants)):asset&&[asset.definition.description,asset.definition.name].some(value=>value.trim().length>0&&value===requirement.invariants);
-    if(!retained)throw Error("creation_continuity_native:invariants_missing");
+    // Global preparation style is consumed only by generated views. It cannot
+    // prove a new appearance for adopted pixels or broadcast a subject identity.
+    const globalStyle=!retained&&requirement.kind==="style"&&asset&&mergeProductionInvariants(input.asset_preparation.style?.locked_invariants??[],asset.definition.invariants).some(value=>value.locked&&value.value.includes(requirement.invariants))&&requirement.shot_ids.every(shotId=>{
+      const shot=input.shots.find(row=>row.shot_id===shotId)!,layout=input.layouts.find(row=>row.id===shot.layout_id);
+      const views=instance?shot.views.filter(view=>view.instance_id===instance.instance_id):layout?[layout.scene]:[];
+      return views.length>0&&views.every(view=>{const nodes=asset.nodes.filter(node=>node.angle===view.angle&&canonicalCreationValue(node.custom_angle??null)===canonicalCreationValue(view.custom_angle??null));return !view.view_id&&nodes.length>0&&nodes.every(node=>node.kind==="generate");});
+    });
+    if(!retained&&!globalStyle)throw Error("creation_continuity_native:invariants_missing");
     for(const shotId of requirement.shot_ids){
       const shot=input.shots.find(row=>row.shot_id===shotId)!,layout=input.layouts.find(row=>row.id===shot.layout_id);
       const visible=instance&&shot.visible_instance_ids.includes(instance.instance_id)&&shot.views.some(view=>view.instance_id===instance.instance_id);

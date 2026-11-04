@@ -86,3 +86,16 @@ test("routes new shared subject preparation only through native short-drama with
   expect(() => assertCreationPlanningWorkPipeline(snapshot, "short-drama", document.shots.map(shot => ({ shot_id: shot.id })))).not.toThrow();
   expect(() => assertCreationPlanningWorkPipeline(snapshot, "short-drama", [{ shot_id: "replacement" }])).toThrow("original continuity shot identities");
 });
+
+test('retains a host-computed work digest and rejects native recipes using another reference',()=>{
+ const document=creationFixture(),digest='b'.repeat(64),snapshot=creationPlanningWorkSnapshot(document,digest)!,reference={id:document.id,revision:document.revision,digest};
+ expect(snapshot).toHaveProperty('digest',digest);
+ expect(()=>assertCreationPlanningWorkPipeline(snapshot,'short-drama',document.shots.map(shot=>({shot_id:shot.id})),reference)).not.toThrow();
+ for(const changed of [{...reference,digest:'a'.repeat(64)},{...reference,revision:reference.revision+1},{...reference,id:'other-work'}])expect(()=>assertCreationPlanningWorkPipeline(snapshot,'short-drama',document.shots.map(shot=>({shot_id:shot.id})),changed)).toThrow('original work reference');
+});
+
+test.each(['short-drama','asset-preparation','series-production'])('binds %s planning to a work reference without requiring a video shot snapshot',async kind=>{
+ const {assertCreationPlanningWorkReference}=await import('../src/creation-work-authoring.js'),reference={id:'work_original',revision:2,digest:'b'.repeat(64)};
+ expect(()=>assertCreationPlanningWorkReference(reference,kind,reference)).not.toThrow();
+ expect(()=>assertCreationPlanningWorkReference(reference,kind,{...reference,digest:'a'.repeat(64)})).toThrow('original work reference');
+});

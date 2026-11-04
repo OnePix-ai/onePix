@@ -1,6 +1,10 @@
 import {toolReferenceSchema,resourceKindSchema,resourceRevisionRefSchema,sameResourceRevision} from "@onepix/domain";
 import type {CreationTurnV2} from "@onepix/agent-contracts";
 const object=(value:unknown):Record<string,unknown>|undefined=>value!==null&&typeof value==="object"&&!Array.isArray(value)?value as Record<string,unknown>:undefined;
+function completeFailedProposal(output:Record<string,unknown>|undefined){
+ const event=object(output?.event);if(!event||event.type!=="model.decision"||event.offset!==0||typeof event.sequence!=="number"||!Number.isSafeInteger(event.sequence)||event.sequence<0||typeof event.text!=="string"||typeof event.total_bytes!=="number"||event.total_bytes<1||event.total_bytes>32768||new TextEncoder().encode(event.text).byteLength!==event.total_bytes||typeof event.page_digest!=="string"||!/^[a-f0-9]{64}$/u.test(event.page_digest))return false;
+ try{const proposal=object(JSON.parse(event.text)),tool=toolReferenceSchema.safeParse(proposal?.tool);return proposal?.kind==="failed_pipeline_proposal"&&proposal.status==="failed"&&proposal.execution_authority==="none"&&typeof event.event_id==="string"&&proposal.decision_event_id===event.event_id&&tool.success&&tool.data.id==="pipeline.execute"&&object(proposal.input)!==undefined;}catch{return false;}
+}
 /** Bounded original observations needed to use a just-read contract or source handle. */
 export class CreationContextReads {
  readonly #recent=new Map<string,CreationTurnV2["observations"][number]>();
@@ -15,6 +19,9 @@ export class CreationContextReads {
     if(kind&&!kind.success)return;
     key=`schema:${ref.data.id}@${ref.data.version}${kind?.success?`:${kind.data}`:""}`;
    }
+  }else if(observation.tool.id==="creation.history.read"&&completeFailedProposal(output)){
+   // One bounded current repair input, not a replay grant; older pages remain in the journal.
+   key="history:failed_pipeline_proposal";
   }else if(observation.tool.id==="resources.author.sources"&&Array.isArray(output?.items)){
    const first=object(output.items[0])?.handle;
    if(typeof first==="string"&&/^source_[a-f0-9]{64}$/u.test(first))key=`sources:${first}`;

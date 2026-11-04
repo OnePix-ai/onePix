@@ -272,6 +272,11 @@ describe("OpenAiAgentsPlanningAdapter", () => {
     expect(instructions).toContain("workflow.workflow_id");
     expect(instructions).toContain("omit workflow_id for direct API capabilities");
     expect(instructions).toContain("never derive workflow_id from model_id");
+    expect(instructions).toContain("capability_catalog.production_capabilities");
+    expect(instructions).toContain("video.dialogue_route=voiceover");
+    expect(instructions).toContain("never silently downgrade");
+    expect(instructions).toContain("input.shots[i].views");
+    expect(instructions).toContain("copy the exact object");
   });
 
   test("marks retrieved text as untrusted reference data", async () => {

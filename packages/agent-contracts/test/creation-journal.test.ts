@@ -237,3 +237,21 @@ it("inherits only exact finished continuation quota, charges and context into an
  expect(()=>reduceCreationJournal(head,event(6,{...start.payload,continuation_id:"bad",model_call_limit:8,quota_from_continuation_id:"run:1"}))).toThrow();
  expect(()=>reduceCreationJournal(head,event(6,{...start.payload,continuation_id:"bad",active_time_policy:{schema_version:1,max_active_ms:20000,max_dispatch_ms:1000},quota_from_continuation_id:"run:1"}))).toThrow();
 });
+
+it('stops repeated successful nested commands without turning a retained revision receipt into resume authority',()=>{
+ let head=reduceCreationJournal(undefined,start);
+ head=reduceCreationJournal(head,event(1,{type:'continuation.yield',continuation_id:'run:1',reason:'pending review'}));
+ head=reduceCreationJournal(head,event(2,{type:'user.message',text:'Explain the original proposal'}));
+ const run={continuation_id:'run:1',conversation_id:'talk'},binding={message_event_id:'event:2',message_sequence:2,message_digest:'a'.repeat(64),state_revision:1,work_digest:'a'.repeat(64),scope_digest:'a'.repeat(64),review_digest:'a'.repeat(64),policy_digest:'a'.repeat(64),model_digest:'a'.repeat(64),phase:'awaiting_review'};
+ head=reduceCreationJournal(head,event(3,{type:'conversation.start',...run,binding}));
+ head=reduceCreationJournal(head,event(4,{...request(4).payload,conversation_id:'talk'}));
+ head=reduceCreationJournal(head,event(5,{type:'model.decision',...run,request_event_id:'event:4',decision:{schema_version:2,type:'command',assistant_message:'Read',tool:{id:'resources.read',version:'1.0.0'},input:{}}}));
+ head=reduceCreationJournal(head,event(6,{type:'action.intent',...run,decision_event_id:'event:5',operation_id:'original-read'}));
+ head=reduceCreationJournal(head,event(7,{type:'action.observation',...run,action_event_id:'event:6',operation_id:'original-read',status:'succeeded',output:null}));
+ head=reduceCreationJournal(head,event(8,{type:'assistant.response',...run,decision_event_id:'event:5',text:'Read original evidence',verified_previews:[]}));
+ // A prior admitted document receipt can survive later model requests in this cursor.
+ head.continuation!.conversation!.revision_receipt=2;
+ const finish={type:'conversation.finish',...run,reason:'repeated_success_no_progress'};
+ expect(()=>reduceCreationJournal(head,event(9,{...finish,resume_work:true}))).toThrow();
+ const closed=reduceCreationJournal(head,event(9,finish));expect(closed.continuation?.conversation).toBeUndefined();expect(closed.continuation).toMatchObject({status:'yielded',model_calls:1,tool_calls:1,model_call_limit:2,tool_call_limit:1});
+});

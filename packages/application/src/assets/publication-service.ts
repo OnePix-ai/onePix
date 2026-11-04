@@ -31,7 +31,7 @@ export interface AssetPublicationDependencies {
   revalidate(intent: AssetPublicationIntentV1, signal: AbortSignal): Promise<void>;
  };
  readonly payload: { prepare(intent: AssetPublicationIntentV1, signal: AbortSignal): Promise<{ digest: string; entries: readonly AssetEntryObservationV1[] }> };
- readonly output: { publish(intent: AssetPublicationIntentV1, signal: AbortSignal): Promise<AssetPublicationV1["receipt"]> };
+ readonly output: { publish(intent: AssetPublicationIntentV1, signal: AbortSignal, revalidate: () => Promise<void>): Promise<AssetPublicationV1["receipt"]> };
  readonly catalog: { select(publication: AssetPublicationV1, expectedRevision: number, signal: AbortSignal): Promise<void> };
 }
 async function digest(value: unknown): Promise<string> { return Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(canonicalCreationValue(value))))).map(byte => byte.toString(16).padStart(2, "0")).join(""); }
@@ -63,8 +63,13 @@ export class AssetPublicationService implements AssetPublicationPort {
   if (!state) throw Error("asset_publication_intent_missing");
   let publication = state.receipt;
   if (!publication) {
-   await this.ports.authority.revalidate(intent, signal); signal.throwIfAborted();
-   const receipt = await this.ports.output.publish(intent, signal);
+   const revalidate = async () => {
+    signal.throwIfAborted();
+    await this.ports.authority.revalidate(intent, signal);
+    signal.throwIfAborted();
+   };
+   await revalidate();
+   const receipt = await this.ports.output.publish(intent, signal, revalidate);
    publication = await this.ports.store.commitReceipt(intent.operation_id, assetPublicationSchema.parse({ schema_version: 1, version: intent.version, operation_id: intent.operation_id, publication_task_id: intent.publication_task_id, source_task_id: intent.source_task_id, source_work: intent.source_work, root_binding: intent.root_binding, payload_digest: intent.payload_digest, receipt }));
   }
   await this.ports.authority.revalidate(intent, signal); signal.throwIfAborted();

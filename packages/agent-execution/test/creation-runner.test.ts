@@ -43,7 +43,7 @@ it("anchors only the durable user message when a later host control notice is pr
  const s=await setup([reply()]);await s.runner.message({task_session_id:id,event_id:"original-user",text:"Save this workflow as a skill"});
  const head=await s.journal.readHead(id),state=(await s.sessions.get(id))!;
  await s.journal.append(creationJournalEventSchema.parse({schema_version:2,task_session_id:id,event_id:"host-notice",sequence:head!.event_count,timestamp:clock.now().toISOString(),stage:state.session.current_stage,document_revision:state.document.revision,payload:{type:"control.notice",text:"Creation capability unavailable: creator_unavailable"}}),head!.revision);
- await s.run();expect(s.turns[0]!.current_user_request).toEqual({event_id:"original-user",sequence:1,text:"Save this workflow as a skill"});
+ await s.run();expect(s.turns[0]!.current_user_request).toEqual({event_id:"original-user",sequence:1,text:"Save this workflow as a skill"});expect(s.turns[0]!.current_work_ref).toEqual({id:s.turns[0]!.document.id,revision:s.turns[0]!.document.revision,digest:createHash("sha256").update(canonicalCreationValue(s.turns[0]!.document)).digest("hex")});
  expect(s.turns[0]!.messages.at(-1)?.text).toBe("Creation capability unavailable: creator_unavailable");
 });
 const review = (revision = 0): CreationDecisionV2 => ({ schema_version: 2, type: "submit_review", assistant_message: "Review this version", stage: "brief", document_revision: revision, artifacts: [{ id: "image_a", revision: 0 }], summary: "Ready" });
@@ -1505,7 +1505,8 @@ it.each([
  s.dependencies.generation.prepare=async()=>{throw Error("must reject before generation admission");};
  expect(await s.run()).toMatchObject({status:"yielded",reason:"reply"});
  const validation={schema_version:1,issues:[{code:"custom",path}]};
- expect(s.turns.at(-1)!.observations).toContainEqual(expect.objectContaining({status:"failed",output:{reason:"creation_execution_input_invalid",validation}}));
+ const proposal=(await s.dependencies.journal.page(id,{limit:100})).items.find(event=>event.payload.type==="model.decision"&&event.payload.decision.type==="command")!;
+ expect(s.turns.at(-1)!.observations).toContainEqual(expect.objectContaining({status:"failed",output:{reason:"creation_execution_input_invalid",validation,failed_command_proposal:{history_tool:"creation.history.read",event_sequence:proposal.sequence,decision_event_id:proposal.event_id}}}));
  const output=s.turns.at(-1)!.observations[0]!.output;
  expect(JSON.stringify(output)).not.toMatch(/private rejected prompt|private dictionary|Invalid input|ZodError/);
  expect(s.counts().submits).toBe(0);expect((await s.sessions.get(id))!.operations).toEqual([]);expect(s.turns).toHaveLength(2);
@@ -1661,4 +1662,32 @@ it.each(["caller","dispatch_timer","adapter_or_internal"] as const)("observes %s
  expect(journal.head!.continuation).toMatchObject({status:"active",model_calls:1,active_request:{status:"unknown"},execution_time:{charged_ms:source==="dispatch_timer"?1:300000}});
  expect(journal.events.some(event=>["model.retry","model.failure","execution.time.settle","continuation.finish"].includes(event.payload.type))).toBe(false);
  expect(JSON.stringify(journal.events)).not.toContain("private model abort reason");
+});
+
+it('closes repeated successful reads in a nested conversation without changing the yielded outer allowance',async()=>{
+ const command={schema_version:2 as const,type:'command' as const,assistant_message:'Read the same historical page',tool,input:{query:'unchanged reference'}};
+ const s=await setup([review(),command,command,command,reply()]);await s.run();
+ const before=(await s.journal.readHead(id))!.continuation!,runner=new runnerModule.CreationRunner({...s.dependencies,maxNoProgressRetries:1});
+ await runner.message({task_session_id:id,event_id:'read-original-proposal',text:'Read the original rejected proposal before explaining it'});
+ await expect(runner.run({task_session_id:id,continuation_id:'run_1',model_call_limit:10,tool_call_limit:10,signal:new AbortController().signal})).resolves.toMatchObject({status:'blocked',reason:'repeated_success_no_progress'});
+ const after=(await s.journal.readHead(id))!.continuation!;
+ expect(after.conversation).toBeUndefined();expect(after.status).toBe('yielded');expect(after.model_call_limit).toBe(before.model_call_limit);expect(after.tool_call_limit).toBe(before.tool_call_limit);expect(s.counts().submits).toBe(0);
+ expect((await s.sessions.get(id))!.session.phase).toBe('awaiting_review');
+});
+
+it('locates a rejected pipeline proposal without copying its full input into the failure observation',async()=>{
+ const pipelineTool={id:'pipeline.execute',version:'1.0.0',approval:'never',idempotency:'safe',sideEffect:'local-read',description:'Validate native proposal',inputSchema:z.object({original:z.string()}),outputSchema:z.object({}),execute:async()=>{throw Error('creation_continuity_native:invariants_missing');}} satisfies AgentCommandDefinition<unknown,unknown>;
+ const command={schema_version:2 as const,type:'command' as const,assistant_message:'Prepare',tool:{id:pipelineTool.id,version:pipelineTool.version},input:{original:'保留原文'.repeat(4000)}};
+ const s=await setup([command,reply()],undefined,undefined,[pipelineTool]);expect(await s.run()).toMatchObject({reason:'reply'});
+ const events:CreationJournalEventV2[]=[];await s.journal.visit(id,event=>{events.push(event);});
+ const proposal=events.find(event=>event.payload.type==='model.decision'&&event.payload.decision.type==='command')!,failure=events.find(event=>event.payload.type==='action.observation'&&event.payload.status==='failed')!;
+ expect(failure.payload).toMatchObject({output:{reason:'creation_continuity_native:invariants_missing',failed_command_proposal:{history_tool:'creation.history.read',event_sequence:proposal.sequence,decision_event_id:proposal.event_id}}});
+ expect(JSON.stringify(failure).length).toBeLessThan(2000);expect(s.counts().submits).toBe(0);
+});
+
+it('hashes the current work reference with the same JSON semantics as the native initializer',async()=>{
+ const s=await setup([reply()]),read=s.dependencies.sessions.get.bind(s.dependencies.sessions);
+ vi.spyOn(s.dependencies.sessions,'get').mockImplementation(async task=>{const state=await read(task);if(state?.document.work_kind==='video')state.document.shots[0]!.caption_timing=undefined;return state;});
+ expect(await s.run()).toMatchObject({reason:'reply'});const turn=s.turns[0]!;
+ expect(turn.current_work_ref?.digest).toBe(createHash('sha256').update(canonicalCreationValue(turn.document)).digest('hex'));
 });

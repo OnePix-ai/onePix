@@ -1,3 +1,4 @@
+import {tokenPlanProductionModel} from "./production-capability.js";
 import {retainedSpeechConfiguration} from "../tts/speech-configuration.js";
 import {
   providerSnapshotIdSchema,
@@ -289,7 +290,10 @@ export function createTokenPlanRegistration(
       ({ capabilities }) => capabilities,
     ));
     const speech_configurations=Object.fromEntries(profile.models.filter(model=>input.speech!==undefined&&model.verified&&model.capabilities.includes("speech")).map(model=>[model.model_id,retainedSpeechConfiguration(profile,model,directTtsProtocolBindingForProfile(profile))]));
+    const production=profile.models.flatMap(model=>{const value=tokenPlanProductionModel(model);return value&&(value.capability.capability==="image"?input.image!==undefined:input.video!==undefined)?[value]:[];});
     const registration = {
+      production_capabilities:Object.fromEntries(production.map(value=>[value.capability.model_id,value.capability])),
+      image_configurations:Object.fromEntries(production.flatMap(value=>value.image_configuration?[[value.capability.model_id,value.image_configuration]]:[])),
       speech_configurations,
       connection,
       createText(modelValue: ModelDescriptor, context: ProviderAdapterContext) {

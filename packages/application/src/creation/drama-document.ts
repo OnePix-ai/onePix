@@ -28,5 +28,8 @@ export async function buildDramaStoryboardDocument(raw:Input):Promise<VideoCreat
  }
  const generated=videoCreationDocumentSchema.parse({...original,revision:0,artifacts,shots,timeline:{clips},audio_tracks:audio,brief:{...original.brief,output:clock.output}});
  const automaticCaptionTiming=performances.filter(performance=>{const line=lines.find(row=>row.utterance_id===performance.utterance_ids[0]),shot=original.shots.find(row=>row.id===performance.shot_id),clip=line&&original.audio_tracks.flatMap(track=>track.clips).find(row=>row.dialogue_binding?.utterance_id===line.utterance_id),visual=original.timeline.clips.find(row=>row.shot_id===performance.shot_id);return line&&shot&&!shot.locked.caption&&shot.caption===line.text&&clip&&visual&&shot.caption_timing?.start_frame===clip.start_frame-visual.start_frame&&shot.caption_timing.duration_frames===clip.duration_frames;}).map(row=>row.shot_id);
- return deriveProductionDocument(original,generated,`drama_${(await productionValueDigest([input.work,storyboards,dialogue])).slice(0,24)}`,[],undefined,undefined,automaticCaptionTiming);
+ // This owner-authenticated projection shows real first-frame images, before
+ // native motion exists. Final delivery restores intent from the original work.
+ const storyboardIntent=videoCreationDocumentSchema.parse({...original,shots:original.shots.map(shot=>{if(shot.visual_requirement?.motion!=="required")return shot;const {visual_requirement:_finalRequirement,...draft}=shot;return draft;})});
+ return deriveProductionDocument(storyboardIntent,generated,`drama_${(await productionValueDigest([input.work,storyboards,dialogue])).slice(0,24)}`,[],undefined,undefined,automaticCaptionTiming);
 }

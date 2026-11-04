@@ -20,7 +20,7 @@ import { FileProducerCheckpointStore } from "@onepix/persistence";
 import type { AgentCommandDefinition } from "@onepix/agent-execution";
 import { createHash } from "node:crypto";
 import { canonicalCreationValue, inheritPipelineVisualIntent, CreationOperationService, type CreationStateV2, type PrepareCreationOperationInput, type CreationOperationLookup } from "@onepix/application";
-import { agentExecutionRequestSchema } from "@onepix/agent-planning";
+import { CreationExecutionInputFailure,agentExecutionRequestSchema } from "@onepix/agent-planning";
 import { creationAdmissionSchema, creationAdmissionIdentity, creationAdmissionAuthorization, creationAppliedResourceProof, type CreationAdmissionV2, type CreationJournalEventV2 } from "@onepix/agent-contracts";
 import { pipelineRequestSchema } from "@onepix/domain";
 import { FileWorkspaceOwnerStore } from "@onepix/persistence";
@@ -212,6 +212,27 @@ export class DesktopCreationLiveStage {
     const continued=await failedContinueExecutionRoot(this.entry,state.session.task_session_id,binding.continuation_id,previousId);
     if(continued&&typed.kind!=="asset.analysis"&&typed.kind!=="creation.compose"){
      typed=inheritFailedContinueMotion(typed,{document:requireVideoCreationDocument(continued.original.document),request:pipelineRequestSchema.parse(continued.original.request),production:continued.production},state.document);
+    }
+   }
+  }
+  if(typed.kind==="short-drama"||typed.kind==="asset-preparation"||typed.kind==="series-production"){
+   const reference={id:state.document.id,revision:state.document.revision,digest:digest(state.document)};
+   if(!same(typed.input.work,reference))throw new CreationExecutionInputFailure({schema_version:1,issues:[{code:"custom",path:["input","work"]}]});
+   const fail=(path:(string|number)[])=>{throw new CreationExecutionInputFailure({schema_version:1,issues:[{code:"custom",path}]});};
+   const checkStyle=(value:import("@onepix/application").AssetPreparationPipelineInputV1["style"],path:(string|number)[],shotId?:string)=>{
+    const bindings=state.document.resource_bindings.filter(row=>row.ref.kind==="style");
+    if(!(shotId&&bindings.some(row=>row.target_shot_id===shotId))&&!bindings.some(row=>row.target_shot_id===undefined))return;
+    const selection=state.document.style_selection,override=shotId?selection?.shots?.find(row=>row.shot_id===shotId):undefined;
+    for(const slot of ["art","brand","camera"] as const){const selected=override?.components[slot]!==undefined?override.components[slot]:selection?.components?.[slot];if(selected===null&&value?.[slot]!==undefined)fail([...path,"style",slot]);}
+   };
+   if(typed.kind==="asset-preparation")checkStyle(typed.input.style,["input"]);
+   else{
+    const recipes=(await this.requireExecutionInputs()).authoring_recipes??[],episodes=typed.kind==="short-drama"?[{recipe:typed.input,path:["input"] as (string|number)[]}]:typed.input.episodes.map((episode,index)=>({recipe:episode.recipe,path:["input","episodes",index,"recipe"] as (string|number)[]}));
+    if(typed.kind==="short-drama")checkStyle(typed.input.asset_preparation.style,["input","asset_preparation"]);
+    for(const {recipe,path} of episodes){
+     if(!recipes.some(row=>same(row.bundle,recipe.template)))fail([...path,"template"]);
+     // Series children project their own styles; their owner checks those projections.
+     if(typed.kind==="short-drama")for(const shot of recipe.shots)checkStyle(recipe.style,path,shot.shot_id);
     }
    }
   }

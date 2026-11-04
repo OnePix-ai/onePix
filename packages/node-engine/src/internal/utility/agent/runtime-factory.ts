@@ -1008,6 +1008,14 @@ function exactCatalogSelection(
   });
 }
 
+function productionCatalogEvidence(lease:ProviderRegistryLease,selection:import("@onepix/domain").CapabilitySelection,capabilities:readonly AgentCapability[]){
+  const result:import("@onepix/domain").ProductionCapabilityV1[]=[];
+  for(const capability of ["image","video","speech"] as const)if(capabilities.includes(capability)){
+    try{const descriptor=lease.productionCapabilities?.(selection,capability);if(descriptor)result.push(descriptor);}catch{ /* Unknown retained production semantics remain unavailable, never guessed. */ }
+  }
+  return result.length?{production_capabilities:result}:{};
+}
+
 function capabilityCatalogFromLease(
   lease: ProviderRegistryLease,
 ): AgentCapabilityCatalogV1 {
@@ -1048,6 +1056,7 @@ function capabilityCatalogFromLease(
       catch{ /* Missing retained protocol evidence stays unknown; never infer roles from a model name. */ }
     }
     entries.push({
+      ...productionCatalogEvidence(lease,{profile_id:profileId,provider_id:model.provider_id,model_id:model.model_id},capabilities),
       alias: profile.alias,
       ...(capabilities.includes("text") ? {
         planning_capability: planningCapability,
@@ -1081,6 +1090,7 @@ function capabilityCatalogFromLease(
     );
     if (profile === undefined || !profile.enabled || model === undefined) continue;
     entries.push({
+      ...productionCatalogEvidence(lease,{profile_id:profileId,provider_id:model.provider_id,model_id:model.model_id,workflow_id:workflow.workflow_id},workflow.capabilities),
       alias: profile.alias,
       capabilities: [...workflow.capabilities].sort(compareText),
       model_display_name: model.model_id,

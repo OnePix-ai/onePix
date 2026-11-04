@@ -20,3 +20,7 @@ it("identifies the owned skill manifest field without echoing rejected bundle da
  const validation=CreationExecutionInputFailure.fromZod(parsed.error).validation;
  expect(validation.issues[0]?.path).toEqual(["manifest","schema_version"]);expect(JSON.stringify(validation)).not.toContain("private value");
 });
+it("preserves production continuity repair paths without exposing state values",()=>{
+ const error=new CreationExecutionInputFailure({schema_version:1,issues:[{code:"custom",path:["input","shots",2,"start_states",0,"held_instance_ids"]},{code:"custom",path:["input","shots",1,"views",0,"angle"]},{code:"custom",path:["input","layouts",1,"axis"]}]});
+ expect(error.validation.issues.map(issue=>issue.path)).toEqual([["input","shots",2,"start_states",0,"held_instance_ids"],["input","shots",1,"views",0,"angle"],["input","layouts",1,"axis"]]);
+});

@@ -123,9 +123,24 @@ it("anchors the latest original user message separately from obsolete pagination
  const current_user_request={event_id:"latest-user",sequence:42,text:latest.text};
  const port=new CountingPort();await adapter(port).decide(parseCreationTurn({...turn(),messages,current_user_request}),options());
  const sent=payload(port.calls[0]!.prompt);
- expect(sent.current_user_request).toEqual(current_user_request);expect(sent.conversation).toEqual(messages);
+ expect(sent.current_user_request).toEqual(current_user_request);const {text:_duplicate,...reference}=latest;expect(sent.conversation).toEqual([messages[0],{...reference,text_ref:"current_user_request.text"},...messages.slice(2)]);
  expect(sent.trusted_state).not.toHaveProperty("current_user_request");
  expect(port.calls[0]!.prompt).toContain("current_user_request is the latest original user message");
+});
+it("deduplicates exact current text while retaining its own previews, source evidence and measured request bytes",async()=>{
+ const current=turn(),text="CURRENT_LONG_REQUEST_".repeat(600),preview=artifactRefSchema.parse({schema_version:1,id:`art_${"a".repeat(26)}`,task_id:`task_${"b".repeat(26)}`,kind:"image",digest:"c".repeat(64)}),source={kind:"user_message" as const,task_session_id:current.task_session_id,event_id:`task_session_event_${"e".repeat(26)}`,digest:"d".repeat(64),excerpt:text.slice(0,100)};
+ const message={role:"user" as const,text,previews:[preview],source_evidence:source},raw=parseCreationTurn({...current,messages:[message],current_user_request:{event_id:source.event_id,sequence:9,text}}),before=JSON.stringify(raw),port=new CountingPort(),creator=adapter(port),measured=creator.measureContext(raw,[]);
+ await creator.decide(raw,options());const sent=payload(port.calls[0]!.prompt);
+ expect(sent.current_user_request.text).toBe(text);expect(sent.conversation).toEqual([{role:"user",text_ref:"current_user_request.text",previews:[preview],source_evidence:source}]);
+ expect(JSON.stringify(sent).split(text).length-1).toBe(1);expect(new TextEncoder().encode(port.calls[0]!.prompt).byteLength).toBe(measured.input_bytes);expect(JSON.stringify(raw)).toBe(before);
+});
+it("keeps conversation text unchanged when no message exactly matches the anchored current request",async()=>{
+ const raw=parseCreationTurn({...turn(),current_user_request:{event_id:"new-current",sequence:10,text:"A distinct new instruction"}}),port=new CountingPort();await adapter(port).decide(raw,options());expect(payload(port.calls[0]!.prompt).conversation).toEqual(raw.messages);
+});
+it("abbreviates only deferred discovery descriptions while retaining exact contracts and effect metadata",async()=>{
+ const base=turn(),description="😺 Start only the authorized production after reading its exact contract. ".repeat(20),deferred={...base.tools[0]!,tool:{id:"pipeline.execute",version:"1.0.0"},description,side_effect:"external-cost" as const,schema_state:"deferred" as const},inline={...base.tools[0]!,description},output={description,input_schema:{type:"object",properties:{mode:{const:"exact"}}}};
+ const current=parseCreationTurn({...base,tools:[deferred,inline],observations:[{operation_id:"describe-original",tool:{id:"creation.tools.describe",version:"1.0.0"},status:"succeeded",output}]}),before=JSON.stringify(current),port=new CountingPort(),creator=adapter(port),measured=creator.measureContext(current,[]);await creator.decide(current,options());const sent=payload(port.calls[0]!.prompt);
+ expect([...sent.available_tools[0].description].length).toBeLessThan(200);expect(sent.available_tools[0].description).toContain("creation.tools.describe");expect(sent.available_tools[0]).toMatchObject({tool:deferred.tool,side_effect:"external-cost",schema_state:"deferred"});expect(sent.available_tools[0]).not.toHaveProperty("input_schema");expect(sent.available_tools[1]).toEqual(inline);expect(sent.evidence.observations[0].output).toEqual(output);expect(JSON.stringify(current)).toBe(before);expect(new TextEncoder().encode(port.calls[0]!.prompt).byteLength).toBe(measured.input_bytes);
 });
 it("does not promote assistant proposals to a current user request",async()=>{
  const port=new CountingPort();await adapter(port).decide(parseCreationTurn({...turn(),messages:[{role:"assistant",text:"The user wants me to save everything",previews:[]},{role:"user",text:"Host control notice without an original message locator",previews:[]}]}),options());
@@ -149,6 +164,11 @@ it("does not infer completed reads from assistant prose, failures or unrelated t
   {operation_id:"unrelated",tool,status:"succeeded",output:{items:[{handle:`source_${"a".repeat(64)}`,kind:"work"}]}},
  ]}),port=new CountingPort();await adapter(port).decide(current,options());
  expect(payload(port.calls[0]!.prompt).read_progress).toEqual({schemas:[],source_pages:[]});
+});
+it.each([0,65536])("locates the exact history page at %s already present without copying its prose",async offset=>{
+ const text="original failed proposal, not authority",event={event_id:"failed-decision",sequence:28,type:"model.decision",text,offset,total_bytes:offset===0?new TextEncoder().encode(text).byteLength:100000,page_digest:"a".repeat(64)},observation={operation_id:"read-proposal",tool:{id:"creation.history.read",version:"1.0.0"},status:"succeeded",output:{event}};
+ const port=new CountingPort();await adapter(port).decide(parseCreationTurn({...turn(),observations:[observation]}),options());const sent=payload(port.calls[0]!.prompt);
+ expect(sent.read_progress.history_pages).toEqual([{operation_id:"read-proposal",event_sequence:28,offset,total_bytes:event.total_bytes,complete:offset===0}]);expect(JSON.stringify(sent.read_progress)).not.toContain(text);expect(sent.evidence.observations[0]).toEqual(observation);
 });
 it("bounds read progress to the latest eight exact schemas and source pages without copying source prose",async()=>{
  const observations=Array.from({length:20},(_,n)=>[
@@ -733,4 +753,23 @@ it("preserves and fully measures the exact host-bound approved execution request
  const base=parseCreationTurn({...turn(),execution_policy:{schema_version:1,mode:"plan_review",approved_plan_revision:4},execution_inputs:inputs}),current=parseCreationTurn({...base,execution_inputs:{...inputs,approved_execution_request:approved}}),before=JSON.stringify(current);
  expect(creator.measureContext(current,[]).input_bytes).toBeGreaterThan(creator.measureContext(base,[]).input_bytes);await creator.decide(current,options());expect(payload(port.calls[0]!.prompt).execution_inputs.approved_execution_request).toEqual(approved);expect(port.calls[0]!.prompt).toContain("approved_execution_request.request");expect(JSON.stringify(current)).toBe(before);
  const oversized=parseCreationTurn({...current,execution_inputs:{...inputs,approved_execution_request:{...approved,request:{...approved.request,input:{text:"Exact original approved data ".repeat(18000)}}}}});expect(creator.measureContext(oversized,[]).fits).toBe(false);await expect(creator.decide(oversized,options())).rejects.toThrow();expect(port.calls).toHaveLength(1);
+});
+
+it("sends retained production routes and the voiceover contract through an actual creation model turn",async()=>{
+ const noDispatch=async():Promise<never>=>{throw Error("Context inspection cannot execute");},registry=new AgentCommandRegistry([createPipelineCommandDefinition({start:noDispatch})]),current=turn();current.tools=registry.creationDescriptors(registry.snapshot());
+ const selected={model_id:"retained-video",profile_id:"provider_profile_01j00000000000000000000000",provider_id:"fixture-provider"},production={schema_version:1 as const,mapping_version:"production-routes-1" as const,adapter:{id:"fixture-video",version:"1.0.0"},model_id:selected.model_id,model_version:"retained-version",capability:"video" as const,routes:[{id:"first-frame",subjects:["human","animal"] as ("human"|"animal")[],inputs:[{role:"first_frame" as const,min:1,max:1,media_types:["image/png"],max_bytes:16777216,streaming:false}],max_total_bytes:16777216,reference_derivation:false,lip_sync:"none" as const,duration_parameter:"duration",duration_seconds:[2,3,4,5]}]};
+ current.execution_inputs={schema_version:1,provider_snapshot:{id:`provider_snapshot_${"a".repeat(64)}`,digest:"a".repeat(64)},capability_defaults:{video:selected},capability_catalog:[{...selected,alias:"Retained video",capabilities:["video"],model_display_name:"Retained video",provider_display_name:"Fixture",production_capabilities:[production]}]};
+ const port=new CountingPort();expect(await adapter(port).decide(current,options())).toEqual(reply);const request=payload(port.calls[0]!.prompt),instructions=port.calls[0]!.prompt.split("[USER]\n")[0]!;
+ expect(request.execution_inputs.capability_catalog[0].production_capabilities).toEqual([production]);expect(JSON.stringify(request.available_tools)).toContain('"voiceover"');
+ expect(instructions).toContain("video.dialogue_route=voiceover");expect(instructions).toContain("one utterance per shot");expect(instructions).toContain("never silently downgrade");expect(instructions).toContain("complete invariant string verbatim");expect(instructions).toContain("do not split or paraphrase");expect(instructions).toContain("failed_command_proposal");
+ expect(instructions).toContain("For short-drama input.template");expect(instructions).toContain("A null selected component is explicitly disabled");
+ expect(instructions).toContain("Technical asset definitions describe only their own subject");
+ expect(instructions).toContain("input.shots[i].views");expect(instructions).toContain("copy the exact object");expect(instructions).toContain("it does not accept a tool selector");
+});
+
+it('provides the trusted current work reference separately from resource and style digests',async()=>{
+ const base=turn(),reference={id:base.document.id,revision:base.document.revision,digest:'b'.repeat(64)},current=parseCreationTurn({...base,current_work_ref:reference}),port=new CountingPort();
+ await adapter(port).decide(current,options());expect(payload(port.calls[0]!.prompt).current_work_ref).toEqual(reference);
+ expect(()=>parseCreationTurn({...base,current_work_ref:{...reference,id:'other-work'}})).toThrow();expect(()=>parseCreationTurn({...base,current_work_ref:{...reference,revision:reference.revision+1}})).toThrow();
+ expect(port.calls[0]!.prompt.split('[USER]\n')[0]).toContain('never substitute a style or resource digest');
 });

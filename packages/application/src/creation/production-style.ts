@@ -1,14 +1,21 @@
 import {z} from "zod";
 import {styleArtSpecSchema,styleBrandSpecSchema,styleCameraSpecSchema,styleLayoutSpecSchema,assetDefinitionSchema,assetViewSchema} from "@onepix/domain";
+import {canonicalCreationValue} from "./canonical-value.js";
 export const productionStyleInputSchema=z.object({schema_version:z.literal(1),purpose:z.enum(["asset-view","storyboard","shot-video","composition"]),generation_requested:z.boolean().default(true),art:styleArtSpecSchema.optional(),brand:styleBrandSpecSchema.optional(),camera:styleCameraSpecSchema.optional(),layout:styleLayoutSpecSchema.optional(),locked_invariants:assetDefinitionSchema.shape.invariants,technical_view:z.object({projection:assetViewSchema.shape.projection,framing:assetViewSchema.shape.framing,angle:assetViewSchema.shape.angle,custom_angle:assetViewSchema.shape.custom_angle}).strict().refine(view=>(view.angle==="custom")===Boolean(view.custom_angle),"production_custom_angle_missing").optional()}).strict();
 export type ProductionStyleInputV1=z.input<typeof productionStyleInputSchema>;
 export const productionStyleProjectionSchema=z.object({schema_version:z.literal(1),compiler_version:z.literal("production-style-1"),purpose:productionStyleInputSchema.shape.purpose,prompt:z.string().max(20000),consumed_projection:z.record(z.string(),z.json()),effects:z.array(z.object({path:z.string(),mechanism:z.enum(["metadata","prompt-guidance","conditional-input","native-parameter","not-applicable"]),reason:z.string().min(1),visual_assessment:z.literal("not-assessed")}).strict()).max(128)}).strict();
 export type ProductionStyleProjectionV1=z.infer<typeof productionStyleProjectionSchema>;
+/** Both scopes apply; an identical ID cannot silently replace a different lock. */
+export function mergeProductionInvariants(...groups:readonly (readonly z.infer<typeof assetDefinitionSchema>["invariants"][number][])[]){
+ const merged=new Map<string,z.infer<typeof assetDefinitionSchema>["invariants"][number]>();
+ for(const group of groups)for(const lock of group){const previous=merged.get(lock.id);if(previous&&canonicalCreationValue(previous)!==canonicalCreationValue(lock))throw Error("production_locked_invariant_conflict");if(!previous)merged.set(lock.id,lock);}
+ return assetDefinitionSchema.shape.invariants.parse([...merged.values()]);
+}
 /** The projection contains exactly the style fields this node consumes. Locks outrank aesthetic preferences. */
 export function compileProductionStyle(raw:unknown):ProductionStyleProjectionV1 {
  const input=productionStyleInputSchema.parse(raw),technical=input.purpose==="asset-view",composition=input.purpose==="composition",projection:Record<string,z.infer<ReturnType<typeof z.json>>>={},effects:ProductionStyleProjectionV1["effects"]=[],prompt:string[]=[];
  const effect=(path:string,mechanism:ProductionStyleProjectionV1["effects"][number]["mechanism"],reason:string)=>effects.push({path,mechanism,reason,visual_assessment:"not-assessed"});
- const locks=input.locked_invariants.filter(item=>item.locked);if(locks.length){projection.locks=locks;for(const lock of locks)prompt.push(`Preserve locked ${lock.kind}: ${lock.value}`);}
+ const locks=input.locked_invariants.filter(item=>item.locked);if(locks.length){projection.locks=locks;const spoken=new Set<string>();for(const lock of locks){const key=canonicalCreationValue([lock.kind,lock.value]);if(!spoken.has(key)){spoken.add(key);prompt.push(`Preserve locked ${lock.kind}: ${lock.value}`);}}}
  if(technical){if(!input.technical_view)throw Error("production_technical_view_required");projection.technical_view=z.json().parse(JSON.parse(JSON.stringify(input.technical_view)) as unknown);prompt.push(`Technical asset view: ${input.technical_view.angle}; ${input.technical_view.projection}; ${input.technical_view.framing}. ${input.technical_view.framing==="scene-wide"?"Preserve the complete environment, architecture, furniture and spatial relationships; readable neutral lighting.":"Plain background, full subject, readable neutral lighting."}${input.technical_view.custom_angle?` yaw ${input.technical_view.custom_angle.yaw_degrees} degrees; pitch ${input.technical_view.custom_angle.pitch_degrees} degrees.`:""}`);}
  const appearanceLocked=locks.some(lock=>["material","color","costume","marking"].includes(lock.kind));
  if(input.art)for(const [field,value]of Object.entries(input.art)){

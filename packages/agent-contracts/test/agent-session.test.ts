@@ -768,3 +768,11 @@ describe("Agent session-oriented V2 contracts", () => {
     )).resolves.toEqual({ reason: "agent_disabled", status: "disabled" });
   });
 });
+
+test("retains bounded production route evidence only for the exact catalog model",()=>{
+ const entry=capabilityCatalog[0]!,descriptor={schema_version:1,mapping_version:"production-routes-1",adapter:{id:"characterized-video",version:"1.0.0"},model_id:entry.model_id,model_version:"reviewed",capability:"video",routes:[{id:"first-frame",subjects:["human","animal"],inputs:[{role:"first_frame",min:1,max:1,media_types:["image/png"],max_bytes:16777216,streaming:false}],max_total_bytes:16777216,reference_derivation:false,lip_sync:"none",duration_parameter:"duration",duration_seconds:[2,3,4,5]}]};
+ const input={...entry,production_capabilities:[descriptor]};expect(agentCapabilityCatalogEntrySchema.parse(input)).toEqual(input);
+ expect(()=>agentCapabilityCatalogEntrySchema.parse({...input,production_capabilities:[{...descriptor,model_id:"another-model"}]})).toThrow();
+ expect(()=>agentCapabilityCatalogEntrySchema.parse({...input,production_capabilities:[descriptor,descriptor]})).toThrow();
+ expect(()=>agentCapabilityCatalogEntrySchema.parse({...input,production_capabilities:[{...descriptor,workflow_binding:{workflow_id:"unrelated",workflow_digest:"a".repeat(64),inputs:[{role:"source_video",parameter:"video",source:"resource"},{role:"driving_audio",parameter:"audio",source:"resource"}]}}]})).toThrow();
+});

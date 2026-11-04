@@ -1,7 +1,11 @@
+import { createHash } from "node:crypto";
+import * as adapters from "../src/index.js";
+import { canonicalProviderJson } from "../src/core/canonical-json.js";
 import { describe, expect, it, vi } from "vitest";
 
 import {
   imageGenerationRequestSchema,
+  ProviderOperationError,
   type ModelDescriptor,
   type ProviderConfigSnapshot,
   type SafeProviderProfileV4,
@@ -336,5 +340,75 @@ describe("Token Plan Image adapter", () => {
       "data:image/png;base64,cmVmZXJlbmNl",
     );
     expect(JSON.stringify(http.requests[0]?.json)).not.toContain("res_01ji");
+  });
+});
+
+describe("local image request refusals", () => {
+  function readProof(error: unknown, request: unknown): unknown {
+    const read = Reflect.get(adapters, "readDashScopeImageLocalRejection");
+    expect(read).toBeTypeOf("function");
+    return read(error, request);
+  }
+
+  function requestFor(selected: ModelDescriptor) {
+    return imageGenerationRequestSchema.parse({
+      task_id: TASK_ID,
+      correlation_id: "correlation_01ji0000000000000000000000",
+      selection: { profile_id: PROFILE_ID, provider_id: selected.provider_id, model_id: selected.model_id },
+      width: 1024, height: 1024, parameters: {}, inputs: [], prompt: "x".repeat(5001),
+    });
+  }
+
+  it("authenticates a retained request rejected by the adapter before transport", async () => {
+    const selected = model("wan2.7-image");
+    const { adapter, http } = adapterFor(selected);
+    const request = requestFor(selected);
+    const error = await adapter.generate(request, new AbortController().signal).catch((reason: unknown) => reason);
+    expect(http.requests).toHaveLength(0);
+    expect(error).toBeInstanceOf(ProviderOperationError);
+    if (!(error instanceof ProviderOperationError)) throw Error("Expected the original provider error");
+    expect(readProof(error, structuredClone(request))).toEqual({
+      schema_version: 1, kind: "dashscope-image-local-rejection",
+      request_digest: createHash("sha256").update(canonicalProviderJson(request)).digest("hex"),
+      task_id: request.task_id, profile_id: PROFILE_ID, provider_id: selected.provider_id,
+      model_id: selected.model_id, correlation_id: request.correlation_id, adapter: ADAPTER,
+      code: "CONFIG_INVALID", phase: "configure", retryable: false,
+    });
+    expect(readProof(new ProviderOperationError(error.failure), request)).toBeUndefined();
+    for (const changed of [
+      { ...request, prompt: request.prompt + "x" },
+      { ...request, task_id: "task_" + "a".repeat(26) },
+      { ...request, correlation_id: "correlation_" + "b".repeat(26) },
+      { ...request, selection: { ...request.selection, profile_id: "provider_profile_" + "c".repeat(26) } },
+      { ...request, selection: { ...request.selection, model_id: "qwen-image-3.0-pro" } },
+    ]) expect(readProof(error, changed)).toBeUndefined();
+    Object.assign(error, { failure: { ...error.failure, phase: "submit" } });
+    expect(readProof(error, request)).toBeUndefined();
+  });
+
+  it("does not turn a transport error with the same public code and phase into a local refusal", async () => {
+    const selected = model("wan2.7-image");
+    const { adapter, http } = adapterFor(selected);
+    const request = { ...requestFor(selected), prompt: "A valid image request." };
+    const failure = new ProviderOperationError({
+      adapter: ADAPTER, provider_id: selected.provider_id, model_id: selected.model_id,
+      correlation_id: request.correlation_id, code: "CONFIG_INVALID", phase: "configure",
+      retryable: false, detail: "Image operation failed",
+    });
+    const transport = vi.spyOn(http, "request").mockRejectedValueOnce(failure);
+    const error = await adapter.generate(request, new AbortController().signal).catch((reason: unknown) => reason);
+    expect(transport).toHaveBeenCalledTimes(1);
+    expect(error).toBeInstanceOf(ProviderOperationError);
+    expect(readProof(error, request)).toBeUndefined();
+  });
+
+  it("does not certify request-parameter errors before exact request validation", async () => {
+    const selected = model("wan2.7-image");
+    const { adapter, http } = adapterFor(selected);
+    const request = { ...requestFor(selected), prompt: "A valid image request.", parameters: { unknown: true } };
+    const error = await adapter.generate(request, new AbortController().signal).catch((reason: unknown) => reason);
+    expect(error).toBeInstanceOf(ProviderOperationError);
+    expect(readProof(error, request)).toBeUndefined();
+    expect(http.requests).toHaveLength(0);
   });
 });

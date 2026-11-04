@@ -199,7 +199,8 @@ export class DesktopCreationRunnerFactory {
         await verifyOwner((await entry.sessions.get(id))!);
         const inputs=lease!.executionInputs(originalComposition?.model_overrides);
         const template=await this.dependencies.standardTemplate?.();
-        return creationExecutionInputsSchema.parse({...inputs,...(template?{standard_template:template}:{})});
+        const authoring_recipes=await this.dependencies.authoringRecipes?.(signal);
+        return creationExecutionInputsSchema.parse({...inputs,...(authoring_recipes?{authoring_recipes}:{}),...(template?{standard_template:template}:{})});
       });
       const approved = available.filter(command => command.side_effect === "local-write" && command.approval === "conditional" && command.idempotency === "keyed" &&
         [...(policy?.resource_mutations ?? []), ...(policy?.workspace_mutations ?? []), ...(policy?.source_mutations ?? []), ...(policy?.quality_mutations ?? []),...(policy?.asset_mutations ?? [])].some(ref => ref.id === command.id && ref.version === command.version)).map(({ id, version }) => ({ id, version }));

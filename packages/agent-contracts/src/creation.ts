@@ -10,7 +10,7 @@ import {
   resourceChangesPageSchema, resourceCatalogPageSchema, resourceCatalogCursorSchema, resourceScopeSchema, managedReferenceSchema,
   artifactRefSchema,
   creationArtifactRevisionRefSchema,
-  creationSourceLinkViewSchema, creationDocumentSchema,
+  creationSourceLinkViewSchema, creationDocumentSchema, productionRevisionRefSchema,
   creationStageSchema,
   executionPolicySchema,
   projectIdSchema,
@@ -141,6 +141,7 @@ export const creationTurnSchema = z.object({
   phase: z.enum(["working", "awaiting_review", "completed"]),
   execution_policy: executionPolicySchema,
   document: creationDocumentSchema,
+  current_work_ref: productionRevisionRefSchema.extend({id:creationDocumentSchema.options[0].shape.id}).optional(),
   initial_work_kinds:z.array(z.enum(["video","asset_preparation","series"])).min(1).max(3).optional(),
   source_links:z.object({items:z.array(creationSourceLinkViewSchema).max(128),truncated:z.boolean()}).strict().optional(),
   file_references:creationFileContextsSchema.refine(values=>values.every(value=>(value.text?.content_bytes??0)<=32768),"Conversation file excerpt exceeds 32 KiB").optional(),
@@ -172,6 +173,7 @@ export const creationTurnSchema = z.object({
   if (turn.phase === "completed" && turn.current_stage !== "final") {
     context.addIssue({ code: "custom", path: ["phase"], message: "Only final work can be completed" });
   }
+  if(turn.current_work_ref&&(turn.current_work_ref.id!==turn.document.id||turn.current_work_ref.revision!==turn.document.revision))context.addIssue({code:"custom",path:["current_work_ref"],message:"Work reference must identify the current document"});
   const evidence=turn.messages.filter(message=>message.source_evidence);
   if(evidence.length>8)context.addIssue({code:"custom",path:["messages"],message:"At most eight original user evidence locators"});
   for(const message of evidence)if(message.role!=="user"||message.source_evidence!.task_session_id!==turn.task_session_id||!message.text.includes(message.source_evidence!.excerpt))context.addIssue({code:"custom",path:["messages"],message:"Evidence must name this original user message"});

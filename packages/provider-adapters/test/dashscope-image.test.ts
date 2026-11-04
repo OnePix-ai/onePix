@@ -1,3 +1,4 @@
+import * as adapters from "../src/index.js";
 import { describe, expect, it, vi } from "vitest";
 
 import {
@@ -770,6 +771,14 @@ describe("DashScope Image adapter", () => {
       selectedBinding,
       store,
     });
+
+    const invalid = { ...request(selectedModel), prompt: "x".repeat(5001) };
+    const error = await adapter.generate(invalid, new AbortController().signal).catch((reason: unknown) => reason);
+    const read = Reflect.get(adapters, "readDashScopeImageLocalRejection");
+    expect(read).toBeTypeOf("function");
+    expect(error).toBeInstanceOf(ProviderOperationError);
+    expect(read(error, invalid)).toBeUndefined();
+    expect(http.requests).toHaveLength(0);
 
     await adapter.generate(request(selectedModel), new AbortController().signal);
 

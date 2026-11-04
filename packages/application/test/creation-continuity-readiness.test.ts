@@ -133,3 +133,14 @@ it("keeps single-shot creation available without a cross-shot declaration", () =
   const document = creationFixture(); document.shots = document.shots.slice(0, 1);
   expect(creationContinuityReadiness(document)).toEqual([]);
 });
+it("recognizes global preparation style consumed by generated subject views without broadcasting identity",async()=>{
+ const {productionAuthoringFixture}=await import("./production-authoring-fixture.js"),{shortDramaPipelineInputSchema,assertContinuityNativeProduction}=await import("../src/index.js"),input=shortDramaPipelineInputSchema.parse(productionAuthoringFixture()),document=creationFixture(),style="The same flat 2D cartoon treatment for all generated subjects.";
+ document.shots.forEach((shot,i)=>{shot.id=input.shots[i]!.shot_id;});input.work.id=document.id;input.work.revision=document.revision;
+ const scene=input.asset_preparation.plan.assets.find(row=>row.definition.category==="scene")!;
+ document.continuity={schema_version:1,requirements:[{id:"global-look",kind:"style",shot_ids:input.shots.map(shot=>shot.shot_id),invariants:style,visual_inputs:[],preparation:{pipeline:"short-drama",subject_ids:[scene.definition.asset_id]}}],visual_pins:[],voice_pins:[]};
+ input.asset_preparation.style={schema_version:1,locked_invariants:[{id:"shared-look",kind:"other",value:style,locked:true}]};
+ expect(()=>assertContinuityNativeProduction(document,input)).not.toThrow();
+ const usedNode=scene.nodes.find(node=>node.angle===input.layouts[0]!.scene.angle)!;usedNode.kind="adopt";expect(()=>assertContinuityNativeProduction(document,input)).toThrow("creation_continuity_native:invariants_missing");usedNode.kind="generate";
+ document.continuity.requirements![0]!.kind="character";document.continuity.requirements![0]!.preparation!.subject_ids=[input.characters[0]!.role_id];expect(()=>assertContinuityNativeProduction(document,input)).toThrow("creation_continuity_native:invariants_missing");
+ document.continuity.requirements![0]!.kind="style";document.continuity.requirements![0]!.preparation!.subject_ids=[scene.definition.asset_id];input.style=input.asset_preparation.style;delete input.asset_preparation.style;expect(()=>assertContinuityNativeProduction(document,input)).toThrow("creation_continuity_native:invariants_missing");
+});

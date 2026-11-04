@@ -3,7 +3,7 @@ import { speechConfigurationSchema, type SpeechConfiguration } from "@onepix/mod
 import { modelContextWindowTokensSchema, modelReasoningCapabilityV1Schema, type ModelReasoningCapabilityV1, textReasoningModeSchema, planningVerificationConfigurationsSchema, type PlanningVerificationConfigurations } from "@onepix/model-ports/text-reasoning";
 import {portableJsonSchemaFromZod} from "./portable-json-schema.js";
 import {imageGenerationConstraintsSchema,type ImageGenerationConstraints} from "@onepix/model-ports/image-configuration";
-import {creationAnalysisScopeSchema} from "@onepix/domain";
+import {creationAnalysisScopeSchema,productionCapabilitySchema,type ProductionCapabilityV1} from "@onepix/domain";
 import {taskAgentFileReferenceSchema} from "@onepix/domain";
 import {creationFileContextsSchema} from "./creation-file-context.js";
 import { planningSkillSelectionSchema } from "./creation-resource-selection.js";
@@ -149,6 +149,7 @@ export type AgentManagedToolName = z.infer<typeof agentManagedToolNameSchema>;
 export type AgentManagedToolsV1 = z.infer<typeof agentManagedToolsSchema>;
 export type AgentCapability = z.infer<typeof agentCapabilitySchema>;
 export interface AgentCapabilityCatalogEntryV1 {
+  readonly production_capabilities?:readonly ProductionCapabilityV1[]|undefined;
   readonly context_window_tokens?: number | undefined;
   readonly reasoning_capability?: ModelReasoningCapabilityV1 | undefined;
   readonly image_configuration?:ImageGenerationConstraints|undefined;
@@ -188,6 +189,7 @@ const agentCapabilityWorkflowSchema = z.object({
   workflow_id: capabilityCatalogWorkflowIdSchema,
 }).strict();
 const agentCapabilityCatalogEntryParsedSchema: z.ZodType<AgentCapabilityCatalogEntryV1> = z.object({
+  production_capabilities:z.array(productionCapabilitySchema).min(1).max(3).optional(),
   context_window_tokens: modelContextWindowTokensSchema.optional(),
   reasoning_capability: modelReasoningCapabilityV1Schema.optional(),
   image_configuration:imageGenerationConstraintsSchema.optional(),
@@ -207,6 +209,12 @@ const agentCapabilityCatalogEntryParsedSchema: z.ZodType<AgentCapabilityCatalogE
   provider_id: capabilityCatalogProviderIdSchema,
   workflow: agentCapabilityWorkflowSchema.optional(),
 }).strict().superRefine((entry, context) => {
+  if(entry.production_capabilities){
+    const seen=new Set<string>();for(const descriptor of entry.production_capabilities){
+      if(descriptor.model_id!==entry.model_id||!entry.capabilities.includes(descriptor.capability)||seen.has(descriptor.capability)||Boolean(descriptor.workflow_binding)!==Boolean(entry.workflow)||descriptor.workflow_binding?.workflow_id!==entry.workflow?.workflow_id)context.addIssue({code:"custom",path:["production_capabilities"],message:"Production routes must match the exact catalog model, capability and workflow"});
+      seen.add(descriptor.capability);
+    }
+  }
   if(entry.video_input_roles!==undefined&&(!entry.capabilities.includes("video")||entry.workflow!==undefined))context.addIssue({code:"custom",path:["video_input_roles"],message:"Direct video input roles require a direct video catalog entry"});
   if (
     entry.managed_tools !== undefined &&

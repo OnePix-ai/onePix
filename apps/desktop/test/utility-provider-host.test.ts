@@ -1020,6 +1020,7 @@ describe("UtilityProviderHost", () => {
     const creator=(await factory.beginCreation(overrides))!;expect(creator).toBeDefined();
     const inputs=creator.executionInputs(overrides),identity=creator.identity;
     expect(inputs.capability_catalog.find(row=>row.model_id===speech.model_id)?.speech_configuration).toMatchObject({voice_ids:catalogue.catalog!.voices.map(row=>row.voice_id),custom_voice_id_allowed:false});
+    expect(inputs.capability_catalog.find(row=>row.model_id===speech.model_id)?.production_capabilities).toMatchObject([{model_id:speech.model_id,model_version:speech.version,capability:"speech",routes:[{id:"speech",subjects:["human","animal","object","scene","other"],lip_sync:"none"}]}]);
     expect(inputs.capability_defaults.speech).toEqual(select(speech));expect(inputs.provider_snapshot.id).toBe(configured.snapshot_id);
     creator.release();const restored=await factory.restoreCreation(identity);
     expect(restored.executionInputs(overrides)).toEqual(inputs);restored.release();expect(http.requests).toEqual([]);
