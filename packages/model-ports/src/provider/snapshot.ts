@@ -29,7 +29,7 @@ import {
   type ProviderEndpoint,
   type ProviderExecutionLimits,
 } from "./endpoint.js";
-import { isModelCapabilityCandidate, modelDescriptorSchema, type ModelDescriptor } from "./descriptor.js";
+import { isModelCapabilityCandidate, isRetiredArkEmbeddingDescriptor, modelDescriptorSchema, type ModelDescriptor } from "./descriptor.js";
 import {
   managedToolNameSchema,
   type ManagedToolName,
@@ -289,6 +289,7 @@ function refineSafeProviderProfile(
     readonly adapter: AdapterIdentity;
     readonly credential_kind: ProviderCredentialKind;
     readonly credential_ref?: CredentialRef | undefined;
+    readonly model_catalog_credential_ref?: CredentialRef | undefined;
     readonly credential_required?: false | undefined;
     readonly enabled: boolean;
     readonly endpoint: ProviderEndpoint;
@@ -298,6 +299,9 @@ function refineSafeProviderProfile(
   },
   context: z.RefinementCtx,
 ): void {
+  if (profile.model_catalog_credential_ref !== undefined && profile.provider_id !== "volcengine-agent-plan") {
+    context.addIssue({ code: "custom", path: ["model_catalog_credential_ref"], message: "Catalog credentials require the dedicated Agent Plan provider" });
+  }
   if (profile.credential_required === false && profile.credential_kind !== "bearer") {
     context.addIssue({
       code: z.ZodIssueCode.custom,
@@ -426,6 +430,7 @@ export interface SafeProviderProfileV4 extends Omit<
   readonly credential_kind: ProviderCredentialKind;
   readonly credential_ref?: CredentialRef | undefined;
   readonly credential_required?: false | undefined;
+  readonly model_catalog_credential_ref?: CredentialRef | undefined;
   readonly endpoint: ProviderEndpoint;
   readonly template_id: ProviderTemplateId;
   readonly template_version: number;
@@ -439,6 +444,7 @@ const safeProviderProfileV4ObjectSchema = safeProviderProfileObjectSchema.omit({
   config: providerProfileConfigSchema,
   credential_kind: providerCredentialKindSchema,
   credential_required: z.literal(false).optional(),
+  model_catalog_credential_ref: credentialRefSchema.optional(),
   endpoint: providerEndpointSchema,
   template_id: providerTemplateIdSchema,
   template_version: z.number().int().safe().positive(),
@@ -665,19 +671,38 @@ function refineProviderSnapshot(
 }
 
 
-export const providerConfigSnapshotBodySchema = z.object({
+const providerConfigSnapshotBodyObjectSchema = z.object({
   agent_defaults: providerAgentDefaultsSchema,
   defaults: exactProviderCapabilityDefaultsSchema,
   profiles: z.array(safeProviderProfileV5Schema),
   revision: z.number().int().safe().nonnegative(),
   schema_version: z.literal(6),
-}).strict().superRefine(refineProviderSnapshot);
+}).strict();
+
+export const providerConfigSnapshotBodySchema = providerConfigSnapshotBodyObjectSchema
+  .superRefine(refineProviderSnapshot)
+  .superRefine((body, context) => {
+    if (body.profiles.some(profile => profile.models.some(isRetiredArkEmbeddingDescriptor))) {
+      context.addIssue({ code: "custom", path: ["profiles"], message: "Retired descriptors are readable only in frozen provider snapshots" });
+    }
+  });
 
 
 export interface ProviderConfigSnapshot extends ProviderConfigSnapshotBody {
   readonly snapshot_id: ProviderSnapshotId;
 }
 
-export const providerConfigSnapshotSchema = providerConfigSnapshotBodySchema.extend({
+export const providerConfigSnapshotSchema = providerConfigSnapshotBodyObjectSchema.extend({
+  // Frozen snapshots retain their original hash and authorization identity; current settings do not expose this default.
+  defaults: exactProviderCapabilityDefaultsSchema.extend({ embedding: capabilitySelectionSchema.optional() }),
   snapshot_id: providerSnapshotIdSchema,
+}).superRefine(refineProviderSnapshot).superRefine((snapshot, context) => {
+  const selected = snapshot.defaults.embedding;
+  if (selected === undefined) return;
+  const matches = snapshot.profiles.flatMap(profile => profile.enabled &&
+    profile.provider_id === selected.provider_id && profile.profile_id === selected.profile_id
+    ? profile.models.filter(model => model.model_id === selected.model_id && isRetiredArkEmbeddingDescriptor(model)) : []);
+  if (selected.workflow_id !== undefined || matches.length !== 1) {
+    context.addIssue({ code: "custom", path: ["defaults", "embedding"], message: "Frozen embedding defaults must target the exact retired descriptor" });
+  }
 });

@@ -27,7 +27,7 @@ function fixture(extra:Partial<TaskSessionDetailViewV1>={}) {
   return current;
 }
 function mount(detail=fixture(),configuration:import("@onepix/contracts").TaskConfigurationV2=DEFAULT_TASK_CONFIGURATION) {
- const creationNewIntent=vi.fn(async(_request:unknown)=>detail),creationBudgetExpand=vi.fn(async(_request:unknown)=>detail),send=vi.fn(async()=>detail),creationContinue=vi.fn(async(_request:unknown)=>detail),generate=vi.fn(async(_request:unknown)=>detail),approve=vi.fn(async()=>detail),reject=vi.fn(async()=>detail);
+ const creationNewIntent=vi.fn(async(_request:unknown)=>detail),creationBudgetExpand=vi.fn(async(_request:unknown)=>detail),send=vi.fn<OnePixApi["taskSession"]["send"]>(async()=>detail),creationContinue=vi.fn(async(_request:unknown)=>detail),generate=vi.fn(async(_request:unknown)=>detail),approve=vi.fn(async()=>detail),reject=vi.fn(async()=>detail);
  const api={agent:{},project:{list:async()=>[]},taskSession:{creationNewIntent,creationBudgetExpand,send,creationContinue,generate,approve,reject}} as unknown as OnePixApi;
  const settings={get:async()=>({task_configuration:configuration}),update:async (value:Readonly<Record<string,unknown>>)=>({...value})};
  const view=(current:TaskSessionDetailViewV1,operation?:TaskSessionOperation)=><SettingsProvider settings={settings}><AgentTaskConversation api={api} detail={current} {...(operation===undefined?{}:{operation})} utilityReady run={async(_op,action)=>{try{return await action(current);}catch{return undefined;}}}/></SettingsProvider>;
@@ -300,11 +300,11 @@ it.each(["direct","interactive"] as const)("keeps automatic plan generation outs
  h.send.mockResolvedValueOnce(completedPlanningReply(current));await start("继续");
  expect(screen.queryByRole("button",{name:"生成方案"})).toBeNull();expect(h.generate).not.toHaveBeenCalled();
 });
-it("reuses the original automatic planning request through the existing retry surface after an uncertain response",async()=>{
+it("reuses the original automatic planning request through conversation after an uncertain response",async()=>{
  const current=unplannedReviewFixture(),h=mount(current);h.send.mockResolvedValueOnce(completedPlanningReply(current));h.generate.mockRejectedValueOnce(Error("response lost"));
  await start("继续");await waitFor(()=>expect(h.generate).toHaveBeenCalledOnce());
- fireEvent.click(await screen.findByRole("button",{name:"重试原操作"}));await waitFor(()=>expect(h.generate).toHaveBeenCalledTimes(2));
- expect(h.generate.mock.calls[1]![0]).toEqual(h.generate.mock.calls[0]![0]);expect(h.send).toHaveBeenCalledOnce();expect(h.approve).not.toHaveBeenCalled();
+ expect(screen.queryByRole("button",{name:"重试原操作"})).toBeNull();await start("重试");await waitFor(()=>expect(h.generate).toHaveBeenCalledTimes(2));
+ expect(h.generate.mock.calls[1]![0]).toEqual(h.generate.mock.calls[0]![0]);expect(h.send.mock.calls.filter(([request])=>!request.recovery_control)).toHaveLength(1);expect(h.send.mock.calls.at(-1)![0]).toMatchObject({message:"重试",recovery_control:{original_operation_id:(h.generate.mock.calls[0]![0] as {idempotency_key:string}).idempotency_key}});expect(h.approve).not.toHaveBeenCalled();
 });
 it("starts a fresh planning request after a newly accepted ready turn",async()=>{
  const current=unplannedReviewFixture(),h=mount(current);h.send.mockResolvedValueOnce(completedPlanningReply(current));h.generate.mockRejectedValueOnce(Error("response lost"));
@@ -319,7 +319,7 @@ it("preserves the original planning retry when a follow-up message was not accep
  await start("继续");await waitFor(()=>expect(h.generate).toHaveBeenCalledOnce());
  h.send.mockRejectedValueOnce(Error("message rejected"));await start("尚未提交的新要求");
  await waitFor(()=>expect((screen.getByLabelText("对话消息") as HTMLTextAreaElement).value).toBe("尚未提交的新要求"));
- fireEvent.click(await screen.findByRole("button",{name:"重试原操作"}));await waitFor(()=>expect(h.generate).toHaveBeenCalledTimes(2));
+ expect(screen.queryByRole("button",{name:"重试原操作"})).toBeNull();await start("重试");await waitFor(()=>expect(h.generate).toHaveBeenCalledTimes(2));
  expect(h.generate.mock.calls[1]![0]).toEqual(h.generate.mock.calls[0]![0]);
 });
 it("hands the existing Continue creation control to planning after its ready response",async()=>{
@@ -348,7 +348,7 @@ it("preserves the original Continue creation request and its planning handoff af
  const h=mount(current);h.creationContinue.mockRejectedValueOnce(Error("response lost"));h.creationContinue.mockResolvedValueOnce(completedPlanningReply(current));
  const button=await creationControl("继续制作");await waitFor(()=>expect((button as HTMLButtonElement).disabled).toBe(false));
  fireEvent.click(button);await waitFor(()=>expect(h.creationContinue).toHaveBeenCalledOnce());
- fireEvent.click(await screen.findByRole("button",{name:"重试原操作"}));await waitFor(()=>expect(h.generate).toHaveBeenCalledOnce());
+ expect(screen.queryByRole("button",{name:"重试原操作"})).toBeNull();await start("重试");await waitFor(()=>expect(h.generate).toHaveBeenCalledOnce());
  expect(h.creationContinue.mock.calls[1]![0]).toEqual(h.creationContinue.mock.calls[0]![0]);expect(h.approve).not.toHaveBeenCalled();
 });
 it("plans after Continue creation recovers a failure from an earlier continuation in the same turn",async()=>{
@@ -410,22 +410,21 @@ it("keeps changed context behind new-intent authorization when the global Agent 
 });
 function reviewedPlan(){return agentPlanSummarySchema.parse({approval_points:[],budget:{max_approval_points:3,max_cost_microunits:5000000,max_time_ms:300000,max_tool_calls:3},bundle_digest:"a".repeat(64),context_digest:"b".repeat(64),plan_id:`pln_${"a".repeat(32)}`,capability_selections:[],capability_requirements:[],citations:[],estimates:{approval_points:0,cost_microunits:0,time_ms:1,tool_calls:1},output_kinds:["video"],pipeline:{id:"standard",version:"1.0.0"},skill:{id:"script-to-video",version:"1.0.0"},steps:[{description:"Original visible plan",id:"render",stage:"finalize",tools:[{id:"media.render",version:"1.0.0"}]}],warnings:[]});}
 
-it("shows a task-bound planning failure and starts only an explicit fresh planning attempt",async()=>{
+it("keeps an old planning failure conversational and resumes through the ordinary message path",async()=>{
  const current=planningFailureDetail(),h=mount(current);
- expect((await screen.findByRole("alert")).textContent).toContain("上下文整理");expect(screen.getByRole("alert").textContent).toContain("unexpected_internal_failure");
+ await screen.findByText(/上次规划未完成/);
+ expect(screen.queryByRole("button",{name:"重新规划"})).toBeNull();
+ expect(screen.queryByText(/unexpected_internal_failure/)).toBeNull();
  expect(h.generate).not.toHaveBeenCalled();
- const button=screen.getByRole("button",{name:"重新规划"});await waitFor(()=>expect((button as HTMLButtonElement).disabled).toBe(false));fireEvent.click(button);await waitFor(()=>expect(h.generate).toHaveBeenCalledOnce());
- await waitFor(()=>expect(screen.queryByRole("button",{name:"重试原操作"})).toBeNull());
- expect(screen.getByRole("button",{name:"重新规划"})).toBeTruthy();
- expect(h.generate.mock.calls[0]![0]).toMatchObject({task_session_id:current.task_session_id,expected_revision:current.revision});
- expect((h.generate.mock.calls[0]![0] as {idempotency_key:string}).idempotency_key).not.toBe(current.planning_failure!.original_request.idempotency_key);
- expect(h.send).not.toHaveBeenCalled();expect(h.creationNewIntent).not.toHaveBeenCalled();expect(h.approve).not.toHaveBeenCalled();
+ await start("继续，保持两个镜头的冬装一致");await waitFor(()=>expect(h.send).toHaveBeenCalledOnce());
+ expect(h.send).toHaveBeenCalledWith(expect.objectContaining({task_session_id:current.task_session_id,message:"继续，保持两个镜头的冬装一致"}));
+ expect(h.generate).not.toHaveBeenCalled();expect(h.creationNewIntent).not.toHaveBeenCalled();expect(h.approve).not.toHaveBeenCalled();
 });
-it("retains the exact new planning request after its transport result is uncertain",async()=>{
- const h=mount(planningFailureDetail());h.generate.mockRejectedValueOnce(Error("response lost"));
- const button=await screen.findByRole("button",{name:"重新规划"});await waitFor(()=>expect((button as HTMLButtonElement).disabled).toBe(false));fireEvent.click(button);await waitFor(()=>expect(h.generate).toHaveBeenCalledOnce());
- expect(screen.queryByRole("button",{name:"重新规划"})).toBeNull();fireEvent.click(await screen.findByRole("button",{name:"重试原操作"}));await waitFor(()=>expect(h.generate).toHaveBeenCalledTimes(2));
- expect(h.generate.mock.calls[1]![0]).toEqual(h.generate.mock.calls[0]![0]);expect(h.send).not.toHaveBeenCalled();
+it("restores the conversational recovery message when its ordinary send fails",async()=>{
+ const h=mount(planningFailureDetail());h.send.mockRejectedValueOnce(Error("response lost"));
+ await start("继续");await waitFor(()=>expect(h.send).toHaveBeenCalledOnce());
+ await waitFor(()=>expect(screen.getByLabelText("对话消息")).toHaveProperty("value","继续"));
+ expect(screen.queryByRole("button",{name:"重新规划"})).toBeNull();expect(h.generate).not.toHaveBeenCalled();expect(h.creationNewIntent).not.toHaveBeenCalled();
 });
 function planningFailureDetail():TaskSessionDetailViewV1{
  const current=unplannedReviewFixture();current.revision=7;current.agent_attempt_ids=[`agt_${"c".repeat(32)}`];
@@ -520,4 +519,13 @@ it("starts a fresh grant for a failed video continuation that forbids saving the
  await start(message);await waitFor(()=>expect(h.creationNewIntent).toHaveBeenCalledOnce());
  expect(h.creationNewIntent.mock.calls[0]![0]).toMatchObject({message,creation_authorization:{execution_policy:{mode:"plan_review"}}});
  expect(h.send).not.toHaveBeenCalled();expect(h.approve).not.toHaveBeenCalled();
+});
+
+
+it("retains the exact nested planning recovery when recording a recovered Continue message succeeds",async()=>{
+ const current=unplannedReviewFixture();current.creation_document={...creationFixture(),revision:2};const h=mount(current);
+ h.creationContinue.mockRejectedValueOnce(Error("continue reply lost"));h.creationContinue.mockResolvedValueOnce(completedPlanningReply(current));h.generate.mockRejectedValueOnce(Error("planning reply lost"));
+ const button=await creationControl("继续制作");await waitFor(()=>expect(button).toHaveProperty("disabled",false));fireEvent.click(button);await waitFor(()=>expect(h.creationContinue).toHaveBeenCalledOnce());
+ await start("重试");await waitFor(()=>expect(h.generate).toHaveBeenCalledOnce());await waitFor(()=>expect(h.send).toHaveBeenCalledOnce());
+ const original=h.generate.mock.calls[0]![0];await start("重试");await waitFor(()=>expect(h.generate).toHaveBeenCalledTimes(2));expect(h.generate.mock.calls[1]![0]).toEqual(original);expect(h.creationContinue).toHaveBeenCalledTimes(2);expect(h.approve).not.toHaveBeenCalled();
 });

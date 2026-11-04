@@ -1,6 +1,7 @@
 import { creationContextCheckpointSchema } from "./creation-context.js";
 import {creationFileContextsSchema} from "./creation-file-context.js";
 import { creationOutputFeedbackSchema } from "./creation-output-feedback.js";
+import { agentPublicDiagnosticV1Schema, agentPublicErrorCodeSchema } from "./planning-failure.js";
 import { providerSnapshotIdSchema } from "@onepix/model-ports/provider-snapshot-id";
 import { agentCapabilityCatalogSchema, agentResolvedModelPolicySchema, agentExecutionModelSelectionsSchema } from "./session.js";
 import { creationResourceContextIssuesSchema } from "./creation-port.js";
@@ -67,6 +68,17 @@ const observationSchema = z.object({
   tool: toolReferenceSchema,
   status: z.enum(["succeeded", "failed", "running", "unknown"]),
   output: toolJson,
+}).strict();
+
+/** Host-observed planning failure only; it neither changes user intent nor grants another attempt. */
+export const creationPlanningObservationSchema = z.object({
+  type: z.literal("planning.observation"),
+  operation_id: identifier,
+  agent_session_id: z.string().regex(/^agt_[a-f0-9]{32}$/u),
+  user_message_event_id: identifier,
+  diagnostic: agentPublicDiagnosticV1Schema,
+  code: agentPublicErrorCodeSchema,
+  retryable: z.boolean(),
 }).strict();
 
 
@@ -137,6 +149,7 @@ export const creationTurnSchema = z.object({
   scope: z.enum(["global", "project"]),
   project_id: projectIdSchema.optional(),
   output_feedback: creationOutputFeedbackSchema.optional(),
+  planning_feedback: creationPlanningObservationSchema.extend({ document_revision: revision, stage: creationStageSchema }).strict().optional(),
   current_stage: creationStageSchema,
   phase: z.enum(["working", "awaiting_review", "completed"]),
   execution_policy: executionPolicySchema,
@@ -172,6 +185,9 @@ export const creationTurnSchema = z.object({
   }
   if (turn.phase === "completed" && turn.current_stage !== "final") {
     context.addIssue({ code: "custom", path: ["phase"], message: "Only final work can be completed" });
+  }
+  if (turn.planning_feedback && (turn.planning_feedback.user_message_event_id !== turn.current_user_request?.event_id || turn.planning_feedback.document_revision > turn.document.revision || turn.execution_policy.mode !== "plan_review" || turn.execution_policy.approved_plan_revision !== null)) {
+    context.addIssue({ code: "custom", path: ["planning_feedback"], message: "Planning feedback must belong to the current original user request and existing unapproved planning work" });
   }
   if(turn.current_work_ref&&(turn.current_work_ref.id!==turn.document.id||turn.current_work_ref.revision!==turn.document.revision))context.addIssue({code:"custom",path:["current_work_ref"],message:"Work reference must identify the current document"});
   const evidence=turn.messages.filter(message=>message.source_evidence);

@@ -6,7 +6,7 @@ import {parse as parseWithoutDuplicateKeys} from "json-dup-key-validator";
 import {credentialPurposeSchema,credentialRefSchema,type CredentialPurpose,type CredentialRef,type CredentialResolverPort,type ProviderConfigSnapshot,type ProviderRegistryLease} from "@onepix/model-ports";
 import {PersistentProviderCredentialService} from "./internal/main/provider-credential-service.js";
 const MAX_BYTES=1024*1024;
-const record=z.object({credential_ref:credentialRefSchema,purpose:credentialPurposeSchema,credential_kind:z.enum(["api-key","kling-access-secret"]).optional(),secret:z.string().min(1).refine(value=>Buffer.byteLength(value)<=65536)}).strict();
+const record=z.object({credential_ref:credentialRefSchema,purpose:credentialPurposeSchema,credential_kind:z.enum(["api-key","kling-access-secret","volcengine-access-secret"]).optional(),secret:z.string().min(1).refine(value=>Buffer.byteLength(value)<=65536)}).strict();
 const envelope=z.object({schema_version:z.literal(1),records:z.array(record).max(128)}).strict();
 const fail=(code:string)=>Object.assign(Error(code),{code});
 /** Explicit ephemeral credential bindings. Never opens or rewrites Electron ciphertext. */
@@ -24,7 +24,7 @@ export class EphemeralCredentials implements CredentialResolverPort {
       for(const item of input.records){
         if(owner.#purposes.has(item.credential_ref))throw fail("CREDENTIAL_INVALID");
         owner.#purposes.set(item.credential_ref,item.purpose);
-        const kind=item.credential_kind??(item.purpose.authorization==="api-key"?"api-key":undefined);
+        const kind=item.credential_kind??(item.purpose.authorization==="api-key"?"api-key":item.purpose.authorization==="volcengine-access-secret"?"volcengine-access-secret":undefined);
         records[item.credential_ref]={profile_id:item.purpose.profile_id,provider_id:item.purpose.provider_id,secret:item.secret,...(kind?{credential_kind:kind}:{})};
       }
       owner.#serialized=JSON.stringify({schema_version:1,records});
@@ -39,7 +39,7 @@ export class EphemeralCredentials implements CredentialResolverPort {
   assertSnapshot(snapshot:ProviderConfigSnapshot):void{
     for(const [reference,purpose] of this.#purposes){
       const profile=snapshot.profiles.find(value=>value.profile_id===purpose.profile_id);
-      if(!profile||profile.provider_id!==purpose.provider_id||profile.credential_ref!==reference)throw fail("CREDENTIAL_INVALID");
+      if(!profile||profile.provider_id!==purpose.provider_id||(purpose.kind==="provider-model-catalog"?profile.model_catalog_credential_ref:profile.credential_ref)!==reference)throw fail("CREDENTIAL_INVALID");
     }
   }
   async resolve(reference:CredentialRef,purpose:CredentialPurpose,signal:AbortSignal){
@@ -47,7 +47,8 @@ export class EphemeralCredentials implements CredentialResolverPort {
     const expected=this.#purposes.get(credentialRefSchema.parse(reference));
     if(!expected)throw fail("CREDENTIAL_NOT_FOUND");
     const parsed=credentialPurposeSchema.parse(purpose);
-    if(expected.profile_id!==parsed.profile_id||expected.provider_id!==parsed.provider_id||expected.authorization!==parsed.authorization||expected.kind!==parsed.kind)throw fail("CREDENTIAL_INVALID");
+    const speechReuse=expected.kind==="provider-http"&&expected.authorization==="bearer"&&expected.provider_id==="volcengine-agent-plan"&&parsed.kind==="provider-http"&&parsed.authorization==="api-key";
+    if(expected.profile_id!==parsed.profile_id||expected.provider_id!==parsed.provider_id||expected.kind!==parsed.kind||expected.authorization!==parsed.authorization&&!speechReuse)throw fail("CREDENTIAL_INVALID");
     // Validate before returning the lease; acquire a fresh bounded buffer only during use.
     const probe=await service.resolve(reference,parsed);probe.fill(0);
     return {use:async<T>(consumer:(secret:Uint8Array)=>Promise<T>)=>{

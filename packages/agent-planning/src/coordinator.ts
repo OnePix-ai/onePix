@@ -1,4 +1,4 @@
-import { planningValidationFailureDiagnostic, type PlanningValidationFailureDiagnostic } from "./planning-validation-diagnostic.js";
+import { planningValidationFeedback, planningValidationFailureDiagnostic, type PlanningValidationFailureDiagnostic } from "./planning-validation-diagnostic.js";
 import {
   agentApprovalDecisionV1Schema,
   agentGoalRequestSchema,
@@ -14,6 +14,7 @@ import {
   type AgentPlanBundleV1,
   type AgentPublicErrorV1,
   type AgentSessionV1,
+  type AgentPlanningFeedbackV1,
 } from "@onepix/agent-contracts";
 
 import { canonicalJson, canonicalSha256 } from "./canonical.js";
@@ -236,6 +237,7 @@ export class AgentPlanningCoordinator {
         if (controller.signal.aborted) return this.#current(agentSessionId);
       }
 
+      let planningFeedback: AgentPlanningFeedbackV1 | undefined;
       for (
         let validationAttempt = 1;
         validationAttempt <= MAX_DETERMINISTIC_VALIDATION_ATTEMPTS;
@@ -261,7 +263,7 @@ export class AgentPlanningCoordinator {
               signal: controller.signal,
               ...(validationAttempt === 1
                 ? {}
-                : { validation_retry: "model_output_schema_mismatch" as const }),
+                : { validation_retry: "model_output_schema_mismatch" as const, planning_feedback: planningFeedback }),
             },
           );
         } catch (error) {
@@ -354,13 +356,14 @@ export class AgentPlanningCoordinator {
             prepared.validation,
           );
         } catch (error) {
+          planningFeedback = planningValidationFeedback(error, validationBoundary);
           try {
             if (this.#dependencies.recordValidationFailure) {
               const diagnostic = planningValidationFailureDiagnostic(error, agentSessionId, validationAttempt, validationBoundary);
               if (diagnostic) this.#dependencies.recordValidationFailure(diagnostic);
             }
           } catch { /* Diagnostic observation cannot change validation, retries or admission. */ }
-          const failure: AgentPublicErrorV1 = error instanceof AgentExecutionModelUnavailableError
+          const projected: AgentPublicErrorV1 = error instanceof AgentExecutionModelUnavailableError
             ? {
                 capability: error.capability,
                 code: "execution_model_unavailable",
@@ -372,14 +375,17 @@ export class AgentPlanningCoordinator {
                 retryable: false,
               }
             : publicPlanningFailure(error, {
-                code: "invalid_model_output",
+                code: planningFeedback.kind === "unexpected" ? "internal_error" : "invalid_model_output",
                 diagnostic: {
-                  reason: "model_output_schema_mismatch",
+                  reason: planningFeedback.kind === "unexpected" ? "unexpected_internal_failure" : "model_output_schema_mismatch",
                   schema_version: 1,
                   stage: "plan_validation",
                 },
                 retryable: true,
               });
+          const failure: AgentPublicErrorV1 = { ...projected, diagnostic: {
+            ...projected.diagnostic!, planning_feedback: planningFeedback,
+          } };
           await this.#record({
             activity_id: validationActivityId,
             agent_session_id: agentSessionId,

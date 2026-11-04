@@ -117,6 +117,13 @@ it("carries host execution input identities separately from authority and conver
 function payload(prompt: string) {
   return JSON.parse(prompt.split("[USER]\n")[1]!.split("\n\n[OUTPUT_JSON_SCHEMA]")[0]!);
 }
+it("passes finite planning feedback separately from conversation and execution authority without renewing planning readiness",async()=>{
+ const current_user_request={event_id:"original-user",sequence:1,text:"Create a film"};
+ const planning_feedback={type:"planning.observation",operation_id:"failed-plan",agent_session_id:`agt_${"a".repeat(32)}`,user_message_event_id:"original-user",code:"invalid_model_output",retryable:true,diagnostic:{schema_version:1,stage:"plan_validation",reason:"model_output_schema_mismatch"},document_revision:0,stage:"research"};
+ const current=parseCreationTurn({...turn(),current_user_request,planning_feedback,execution_policy:{schema_version:1,mode:"plan_review",approved_plan_revision:null}}),port=new CountingPort([{...reply,planning_intent:"ready"}]);
+ await expect(adapter(port).decide(current,options())).resolves.toEqual({...reply,planning_intent:"none"});const envelope=payload(port.calls[0]!.prompt);
+ expect(envelope.planning_feedback).toEqual(planning_feedback);expect(envelope.trusted_state).not.toHaveProperty("planning_feedback");expect(envelope.conversation).toEqual(current.messages);
+});
 it("anchors the latest original user message separately from obsolete pagination requests and assistant proposals",async()=>{
  const latest={role:"user" as const,text:"Save the skill and knowledge in this project. Keep the existing work unchanged.",previews:[]};
  const messages=[{role:"user" as const,text:"Read offset 40 and do not read the first page again",previews:[]},latest,{role:"assistant" as const,text:"Continue reading offset 40 as requested",previews:[]},{role:"user" as const,text:"Creation capability unavailable: creator_unavailable",previews:[]}];

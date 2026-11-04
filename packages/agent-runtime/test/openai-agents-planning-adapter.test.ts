@@ -4,6 +4,8 @@ import { beforeEach, describe, expect, test, vi } from "vitest";
 const sdk = vi.hoisted(() => ({
   agentConfigs: [] as unknown[],
   error: undefined as unknown,
+  errors: [] as unknown[],
+  onRun: undefined as (() => void) | undefined,
   finalOutput: undefined as unknown,
   finalOutputs: [] as unknown[],
   runCalls: [] as { agent: unknown; input: unknown; options: unknown }[],
@@ -31,7 +33,9 @@ vi.mock("@openai/agents", async (importOriginal) => {
 
     async run(agent: unknown, input: unknown, options: unknown) {
       sdk.runCalls.push({ agent, input, options });
-      if (sdk.error !== undefined) throw sdk.error;
+      sdk.onRun?.();
+      const error = sdk.errors.length > 0 ? sdk.errors.shift() : sdk.error;
+      if (error !== undefined) throw error;
       return {
         finalOutput: sdk.finalOutputs.length > 0
           ? sdk.finalOutputs.shift()
@@ -121,6 +125,8 @@ beforeEach(() => {
   sdk.runCalls.length = 0;
   sdk.runnerConfigs.length = 0;
   sdk.error = undefined;
+  sdk.errors.length = 0;
+  sdk.onRun = undefined;
   sdk.finalOutput = undefined;
   sdk.finalOutputs.length = 0;
 });
@@ -454,6 +460,7 @@ describe("OpenAiAgentsPlanningAdapter", () => {
         reason: "model_output_schema_mismatch",
         schema_version: 1,
         stage: "plan_validation",
+        planning_feedback: { schema_version: 1, boundary: "candidate_schema", kind: "validation", issues: expect.arrayContaining([{ code: "custom", path: ["model_digest"] }]) },
       },
       retryable: true,
     });
@@ -559,6 +566,24 @@ describe("OpenAiAgentsPlanningAdapter", () => {
     expect(sdk.runCalls[1]?.input).toContain('"code":"invalid_value","path":["execution_request","kind"]');
   });
 
+  test("keeps ambiguous shot voice-pin correction within original role intent and recovery authority", async () => {
+    const { adapter, reviewed } = await fixture();
+    sdk.finalOutput = reviewed.candidate;
+    await expect(adapter.plan(reviewed.request, reviewed.context, {
+      signal: new AbortController().signal,
+      validation_retry: "model_output_schema_mismatch",
+      planning_feedback: { schema_version: 1, boundary: "validation", kind: "guard", guard: "native_continuity_voice_pin_ambiguous" },
+    })).resolves.toMatchObject({ status: "candidate" });
+    const input = sdk.runCalls[0]?.input;
+    expect(input).toContain('"guard":"native_continuity_voice_pin_ambiguous"');
+    expect(input).toContain("matching voice settings across roles do not resolve the ambiguity");
+    expect(input).toContain("Preserve the original continuous shot, voice pin, canonical cues, each role's voice and budget");
+    expect(input).toContain("Do not choose the first speaker, share the pinned voice across roles, drop the pin or split an explicitly continuous shot");
+    expect(input).toContain("existing creator recovery to ask for clarification");
+    expect(input).toContain("no additional tools, spending or planning attempts");
+    expect(sdk.runCalls).toHaveLength(1);
+  });
+
   test("gives a deterministic-validation retry explicit corrective guidance", async () => {
     const { adapter, reviewed } = await fixture();
     sdk.finalOutput = reviewed.candidate;
@@ -566,12 +591,16 @@ describe("OpenAiAgentsPlanningAdapter", () => {
     await expect(adapter.plan(reviewed.request, reviewed.context, {
       signal: new AbortController().signal,
       validation_retry: "model_output_schema_mismatch",
+      planning_feedback: { schema_version: 1, boundary: "validation", kind: "guard", guard: "native_continuity_shot_identity_mismatch" },
     })).resolves.toEqual({ candidate: reviewed.candidate, status: "candidate" });
 
     expect(sdk.runCalls[0]?.input).toContain(
       "The previous candidate passed the JSON schema but failed deterministic validation",
     );
     expect(sdk.runCalls[0]?.input).toContain("omit optional voice IDs");
+    expect(sdk.runCalls[0]?.input).toContain('[PLANNING_OBSERVATION]');
+    expect(sdk.runCalls[0]?.input).toContain('"guard":"native_continuity_shot_identity_mismatch"');
+    expect(sdk.runCalls[0]?.input).toContain("exact original shot IDs");
   });
 
   test("retries when the injected application execution draft validator rejects", async () => {
@@ -601,6 +630,39 @@ describe("OpenAiAgentsPlanningAdapter", () => {
       signal: new AbortController().signal,
     })).resolves.toEqual({ candidate: reviewed.candidate, status: "candidate" });
     expect(sdk.runCalls).toHaveLength(2);
+  });
+
+  test("repairs native work identity from the exact current work reference without a video snapshot", async () => {
+    const { adapter, reviewed } = await fixture();
+    sdk.finalOutput = reviewed.candidate;
+    await expect(adapter.plan({ ...reviewed.request, constraints: { current_work_ref: { id: "work_native", revision: 3, digest: "a".repeat(64) } } }, reviewed.context, {
+      signal: new AbortController().signal,
+      validation_retry: "model_output_schema_mismatch",
+      planning_feedback: { schema_version: 1, boundary: "validation", kind: "guard", guard: "native_work_identity_mismatch" },
+    })).resolves.toMatchObject({ status: "candidate" });
+    expect(sdk.runCalls[0]?.input).toContain("constraints.current_work_ref");
+    expect(sdk.runCalls[0]?.input).toContain("Never invent or ask the user to calculate host proof fields");
+  });
+
+  test("persists safe managed validation feedback without replaying provider-managed tools", async () => {
+    const { adapter, modelProvider, reviewed } = await fixture();
+    sdk.finalOutput = { schema_version: 2, private_field: "sk-private-rejected-output" };
+    vi.spyOn(modelProvider, "getManagedModel").mockImplementation(() => modelProvider.getModel());
+    const failure = await adapter.plan({ ...reviewed.request, managed_tools: { max_calls: 1, tools: ["web_search"] } }, reviewed.context, { signal: new AbortController().signal }).catch(error => error);
+    expect(failure).toMatchObject({
+      diagnostic: { planning_feedback: { schema_version: 1, boundary: "candidate_schema", kind: "validation" } },
+    });
+    expect(sdk.runCalls).toHaveLength(1);
+    expect(JSON.stringify(failure)).not.toMatch(/private_field|sk-private/);
+  });
+
+  test("does not start a schema repair after cancellation during deterministic input validation", async () => {
+    const { executionSchemas, modelProvider, reviewed } = await fixture();
+    sdk.finalOutput = reviewed.candidate;
+    const controller = new AbortController();
+    const adapter = new OpenAiAgentsPlanningAdapter({ execution_request_schemas: executionSchemas, model_id: "fixture-model", model_provider: modelProvider, prompt_version: "1.0.0", validate_execution_request() { controller.abort(); return false; } });
+    await expect(adapter.plan(reviewed.request, reviewed.context, { signal: controller.signal })).rejects.toMatchObject({ name: "AbortError" });
+    expect(sdk.runCalls).toHaveLength(1);
   });
 
   test("canonicalizes only redundant duplicate Tool steps before final validation", async () => {
@@ -789,8 +851,20 @@ describe("OpenAiAgentsPlanningAdapter", () => {
     expect(networkProbe.calls).toBe(0);
   });
 
-  test("maps only closed invalid Provider output without retaining its detail", async () => {
-    const { adapter, reviewed } = await fixture();
+  test("repairs a received malformed JSON response within the existing attempt ceiling", async () => {
+    const { adapter, reviewed, traces } = await fixture();
+    sdk.errors.push(new ProviderOperationError({ adapter: { id: "fixture", version: "1.0.0" }, code: "OUTPUT_INVALID", correlation_id: `correlation_${"a".repeat(26)}`, detail: "private malformed sk-secret-value", phase: "decode", provider_id: "fixture-provider", retryable: false }));
+    sdk.finalOutput = reviewed.candidate;
+    await expect(adapter.plan(reviewed.request, reviewed.context, { signal: new AbortController().signal })).resolves.toMatchObject({ status: "candidate" });
+    expect(sdk.runCalls).toHaveLength(2);
+    expect(sdk.runCalls[1]?.input).toContain("received response failed JSON decoding");
+    expect(sdk.runCalls[1]?.input).toContain('"code":"custom","path":[]');
+    expect(JSON.stringify(sdk.runCalls[1]?.input)).not.toContain("sk-secret-value");
+    expect(traces.at(-1)).toMatchObject({ requests: 2, status: "success" });
+  });
+
+  test("exhausts received malformed JSON repair without retaining provider detail", async () => {
+    const { adapter, reviewed, traces } = await fixture();
     sdk.error = new ProviderOperationError({
       adapter: { id: "fixture", version: "1.0.0" },
       code: "OUTPUT_INVALID",
@@ -809,9 +883,40 @@ describe("OpenAiAgentsPlanningAdapter", () => {
         reason: "model_output_invalid_json",
         schema_version: 1,
         stage: "model_planning",
+        planning_feedback: { schema_version: 1, boundary: "candidate_schema", kind: "validation", issues: [{ code: "custom", path: [] }] },
       },
       retryable: false,
     });
+    expect(sdk.runCalls).toHaveLength(3);
+    expect(JSON.stringify(traces)).not.toContain("sk-secret-value");
+    expect(traces.at(-1)).toMatchObject({ requests: 3, status: "invalid_model_output" });
+  });
+
+  test("never replays managed tools to repair received malformed JSON", async () => {
+    const { adapter, modelProvider, reviewed } = await fixture();
+    vi.spyOn(modelProvider, "getManagedModel").mockImplementation(() => modelProvider.getModel());
+    sdk.error = new ProviderOperationError({ adapter: { id: "fixture", version: "1.0.0" }, code: "OUTPUT_INVALID", correlation_id: `correlation_${"a".repeat(26)}`, detail: "Malformed JSON", phase: "decode", provider_id: "fixture-provider", retryable: false });
+    await expect(adapter.plan({ ...reviewed.request, managed_tools: { max_calls: 1, tools: ["web_search"] } }, reviewed.context, { signal: new AbortController().signal })).rejects.toMatchObject({ diagnostic: { reason: "model_output_invalid_json" } });
+    expect(sdk.runCalls).toHaveLength(1);
+  });
+
+  test("honours cancellation before repairing a received malformed JSON response", async () => {
+    const { adapter, reviewed, traces } = await fixture();
+    const controller = new AbortController();
+    sdk.onRun = () => controller.abort();
+    sdk.error = new ProviderOperationError({ adapter: { id: "fixture", version: "1.0.0" }, code: "OUTPUT_INVALID", correlation_id: `correlation_${"a".repeat(26)}`, detail: "Malformed JSON", phase: "decode", provider_id: "fixture-provider", retryable: false });
+    await expect(adapter.plan(reviewed.request, reviewed.context, { signal: controller.signal })).rejects.toMatchObject({ name: "AbortError" });
+    expect(sdk.runCalls).toHaveLength(1);
+    expect(traces.at(-1)).toMatchObject({ status: "cancelled" });
+  });
+
+  test.each(["submit", "poll"] as const)("keeps invalid-output failure at %s outside received-output recovery", async phase => {
+    const { adapter, reviewed } = await fixture();
+    sdk.error = new ProviderOperationError({ adapter: { id: "fixture", version: "1.0.0" }, code: "OUTPUT_INVALID", correlation_id: `correlation_${"a".repeat(26)}`, detail: "Unknown submit result", phase, provider_id: "fixture-provider", retryable: true });
+    const failure = await adapter.plan(reviewed.request, reviewed.context, { signal: new AbortController().signal }).catch(error => error);
+    expect(failure).toMatchObject({ code: "provider_error", diagnostic: { schema_version: 1, stage: "model_planning", reason: "provider_request_failed" }, retryable: true });
+    expect(failure.diagnostic.planning_feedback).toBeUndefined();
+    expect(sdk.runCalls).toHaveLength(1);
   });
 
   test.each([
@@ -823,6 +928,7 @@ describe("OpenAiAgentsPlanningAdapter", () => {
     ["NETWORK_UNAVAILABLE", "provider_network_unavailable", true],
     ["TIMEOUT", "provider_timeout", true],
     ["UPSTREAM_UNAVAILABLE", "provider_unavailable", true],
+    ["SUBMISSION_UNKNOWN", "provider_unavailable", false],
     ["UPSTREAM_REJECTED", "provider_request_rejected", false],
   ] as const)(
     "maps Provider %s to bounded Agent reason %s",
@@ -850,6 +956,7 @@ describe("OpenAiAgentsPlanningAdapter", () => {
         },
         retryable,
       });
+      expect(sdk.runCalls).toHaveLength(1);
     },
   );
 

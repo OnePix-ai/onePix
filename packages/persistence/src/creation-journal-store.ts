@@ -43,6 +43,12 @@ function validateConversationSupersession(event:CreationJournalEventV2,trusted:R
   const grant=trusted.get(p.superseded_by.event_id);
   if(!grant||grant.sequence!==p.superseded_by.sequence||grant.sequence>=event.sequence||grant.document_revision!==event.document_revision||grant.stage!==event.stage)throw new CreationJournalError("journal_transition_invalid");
 }
+function validatePlanningObservation(event:CreationJournalEventV2,latestUser:CreationJournalEventV2|undefined){
+  const p=event.payload;if(p.type!=="planning.observation")return;
+  // The service proves the immutable attempt and current work. The journal also
+  // authenticates its original user locator on every append and guarded replay.
+  if(!latestUser||latestUser.payload.type!=="user.message"||latestUser.event_id!==p.user_message_event_id||latestUser.sequence>=event.sequence||latestUser.document_revision>event.document_revision)throw new CreationJournalError("journal_transition_invalid");
+}
 function validateActionReconciliation(event:CreationJournalEventV2,actions:ReadonlyMap<string,ActionBinding>,terminal:ReadonlySet<string>) {
   const payload=event.payload;if(payload.type!=="action.reconciliation")return;
   const action=actions.get(payload.action_event_id),original=action?.payload;
@@ -58,6 +64,7 @@ async function inspectHistory(root: string, task: string, head: CreationJournalH
   const operations = new Set<string>();
   const actions = new Map<string,ActionBinding>(), terminalActions = new Set<string>();
   const trusted = new Map<string,CreationJournalEventV2>();
+  let latestUser:CreationJournalEventV2|undefined;
   for (let first = 0; first < head.event_count; first += 8) {
     // Never cache historical validation or leave reads running after rejection.
     // Each read retains its existing envelope, identity and quarantine checks.
@@ -68,6 +75,8 @@ async function inspectHistory(root: string, task: string, head: CreationJournalH
     if (ids.has(event.event_id)) throw new CreationJournalError("journal_committed_history_invalid");
     ids.add(event.event_id);
     if(event.payload.type==="user.message"||event.payload.type==="control.notice")trusted.set(event.event_id,event);
+    if(event.payload.type==="user.message")latestUser=event;
+    validatePlanningObservation(event,latestUser);
     validateConversationSupersession(event,trusted);
     if (event.payload.type === "continuation.start") {
       if (runs.has(event.payload.continuation_id)) throw new CreationJournalError("journal_committed_history_invalid");
@@ -85,7 +94,7 @@ async function inspectHistory(root: string, task: string, head: CreationJournalH
     }
   }
   if (canonicalAgentJson(reconstructed) !== canonicalAgentJson(head)) throw new CreationJournalError("journal_committed_history_invalid");
-  return { runs, operations, actions, terminalActions, trusted };
+  return { runs, operations, actions, terminalActions, trusted, latestUser };
 }
 export class FileCreationJournalStore implements CreationJournalStore {
   readonly root: string;
@@ -119,6 +128,7 @@ export class FileCreationJournalStore implements CreationJournalStore {
       if (event.payload.type === "action.intent" && history?.operations.has(event.payload.operation_id)) throw new CreationJournalError("journal_id_conflict");
       validateActionReconciliation(event,history?.actions??new Map(),history?.terminalActions??new Set());
       validateConversationSupersession(event,history?.trusted??new Map());
+      validatePlanningObservation(event,history?.latestUser);
       const next = reduceCreationJournal(head, event);
       assertRecordFits(next);
       // Only the uncommitted slot can be replaced. A crash here leaves invisible recoverable intent.

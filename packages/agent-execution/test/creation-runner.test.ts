@@ -38,7 +38,7 @@ it("settles a host-proven unsent model request without poisoning it as an unknow
   expect(events.find(event => event.payload.type === "execution.time.settle")?.payload).toMatchObject({elapsed_ms:0});
 });
 afterEach(async () => { await Promise.all(roots.splice(0).map(root => rm(root, { recursive: true, force: true }))); });
-const reply = (): CreationDecisionV2 => ({ schema_version: 2, type: "reply", assistant_message: "Need your feedback", rolling_summary: "" });
+const reply = (): Extract<CreationDecisionV2, { type: "reply" }> => ({ schema_version: 2, type: "reply", assistant_message: "Need your feedback", rolling_summary: "" });
 it("anchors only the durable user message when a later host control notice is projected as user context",async()=>{
  const s=await setup([reply()]);await s.runner.message({task_session_id:id,event_id:"original-user",text:"Save this workflow as a skill"});
  const head=await s.journal.readHead(id),state=(await s.sessions.get(id))!;
@@ -1244,6 +1244,47 @@ class ContextTestJournal implements CreationJournalStore {
   async append(raw:CreationJournalEventV2,expected:number|null){const event=creationJournalEventSchema.parse(raw);if((this.head?.revision??null)!==expected)throw Error('CAS_conflict');this.head=reduceCreationJournal(this.head,event);this.events.push(event);return {appended:true,event:structuredClone(event),head:structuredClone(this.head)};}
 }
 async function contextTestJournal(s:Awaited<ReturnType<typeof setup>>){const events:CreationJournalEventV2[]=[];await s.journal.visit(id,event=>{events.push(event);});const journal=new ContextTestJournal(events);Object.assign(s.dependencies,{journal});return journal;}
+
+it("retains planning feedback across work repair and restart without granting a fresh planning request",async()=>{
+ const ready={...reply(),planning_intent:"ready" as const,assistant_message:"The draft is repaired",rolling_summary:"Keep the original request"};
+ const s=await setup([ready,{schema_version:2,type:"command",assistant_message:"Inspect exact contract",tool,input:{query:"film"}},async turn=>({schema_version:2,type:"revise_document",assistant_message:"Repair the draft",document:{...turn.document,revision:turn.document.revision+1}}),ready,ready],{schema_version:1,mode:"plan_review",approved_plan_revision:null});
+ expect(await s.run()).toMatchObject({reason:"reply"});
+ const journal=await contextTestJournal(s),state=(await s.sessions.get(id))!;
+ const feedback={type:"planning.observation" as const,operation_id:"failed-plan",agent_session_id:`agt_${"a".repeat(32)}`,user_message_event_id:"user_1",code:"invalid_model_output" as const,retryable:true,diagnostic:{schema_version:1 as const,stage:"plan_validation" as const,reason:"model_output_schema_mismatch" as const}};
+ await journal.append(creationJournalEventSchema.parse({schema_version:2,task_session_id:id,event_id:"planning-failure",sequence:journal.head!.event_count,timestamp:clock.now().toISOString(),document_revision:state.document.revision,stage:state.session.current_stage,payload:feedback}),journal.head!.revision);
+ const restarted=new runnerModule.CreationRunner(s.dependencies);
+ const run=()=>restarted.run({task_session_id:id,continuation_id:"run_1",model_call_limit:10,tool_call_limit:10,signal:new AbortController().signal});
+ expect(await run()).toMatchObject({status:"yielded",reason:"reply"});
+ expect(s.turns).toHaveLength(4);expect(s.turns.slice(1).every(turn=>turn.planning_feedback?.operation_id==="failed-plan")).toBe(true);
+ expect(s.turns[3]!.document.revision).toBe(1);expect(s.turns[3]!.planning_feedback).toEqual({...feedback,document_revision:0,stage:"brief"});
+ expect(s.turns.every(turn=>turn.messages.every(message=>!message.text.includes("model_output_schema_mismatch")))).toBe(true);
+ expect(journal.events.findLast(event=>event.payload.type==="model.decision")?.payload).toMatchObject({decision:{...ready,planning_intent:"none"}});
+ expect(s.counts()).toEqual({reads:1,submits:0});
+ expect(journal.head!.continuation).toMatchObject({model_calls:4,model_call_limit:10,tool_calls:2});
+ expect(await run()).toMatchObject({reason:"continuation_finished"});expect(s.turns).toHaveLength(4);
+ await restarted.message({task_session_id:id,event_id:"new-user",text:"The repaired draft is sufficient; continue"});
+ expect(await run()).toMatchObject({reason:"reply"});
+ expect(s.turns[4]!.planning_feedback).toBeUndefined();expect(journal.events.findLast(event=>event.payload.type==="model.decision")?.payload).toMatchObject({decision:ready});
+});
+
+it("keeps the current planning observation outside lossy conversation compaction",async()=>{
+ const s=await setup([{...reply(),planning_intent:"ready"}],{schema_version:1,mode:"plan_review",approved_plan_revision:null}),journal=await contextTestJournal(s);
+ for(let index=0;index<60;index++)await s.runner.message({task_session_id:id,event_id:`planning-user-${index}`,text:`Preserve the film and requirement ${index}`});
+ const state=(await s.sessions.get(id))!,feedback={type:"planning.observation",operation_id:"compacted-plan",agent_session_id:`agt_${"a".repeat(32)}`,user_message_event_id:"planning-user-59",code:"invalid_model_output",retryable:true,diagnostic:{schema_version:1,stage:"plan_validation",reason:"model_output_schema_mismatch"}};
+ await journal.append(creationJournalEventSchema.parse({schema_version:2,task_session_id:id,event_id:"planning-failure",sequence:journal.head!.event_count,timestamp:clock.now().toISOString(),document_revision:state.document.revision,stage:state.session.current_stage,payload:feedback}),journal.head!.revision);
+ Object.assign(s.dependencies.decisions,{summarizeContext:async()=>({schema_version:1,goal:"Preserve original work",requirements:[],decisions:[],open_items:[],next_steps:[]})});
+ expect(await s.run()).toMatchObject({reason:"reply"});
+ expect(s.turns).toHaveLength(1);expect(s.turns[0]!.context_checkpoint).toBeDefined();expect(s.turns[0]!.planning_feedback).toEqual({...feedback,document_revision:0,stage:"brief"});
+ expect(s.turns[0]!.current_user_request?.event_id).toBe("planning-user-59");expect(s.turns[0]!.messages).toHaveLength(8);
+ expect(journal.events.findLast(event=>event.payload.type==="model.decision")?.payload).toMatchObject({decision:{planning_intent:"none"}});expect(s.counts().submits).toBe(0);
+});
+
+it.each([{schema_version:1,mode:"direct",submitted_input_revision:0},{schema_version:1,mode:"plan_review",approved_plan_revision:0}] as const)("excludes exhausted planning feedback after switching to execution policy %j",async execution_policy=>{
+ const ready={...reply(),planning_intent:"ready" as const},s=await setup([ready],{schema_version:1,mode:"plan_review",approved_plan_revision:null}),journal=await contextTestJournal(s),state=(await s.sessions.get(id))!;
+ await journal.append(creationJournalEventSchema.parse({schema_version:2,task_session_id:id,event_id:"planning-failure",sequence:journal.head!.event_count,timestamp:clock.now().toISOString(),document_revision:state.document.revision,stage:state.session.current_stage,payload:{type:"planning.observation",operation_id:"failed-plan",agent_session_id:`agt_${"a".repeat(32)}`,user_message_event_id:"user_1",code:"invalid_model_output",retryable:true,diagnostic:{schema_version:1,stage:"plan_validation",reason:"model_output_schema_mismatch"}}}),journal.head!.revision);
+ await s.sessions.setPolicy({task_session_id:id,operation_id:"change-workflow",expected_revision:state.revision,execution_policy});
+ expect(await s.run()).toMatchObject({reason:"reply"});expect(s.turns[0]!.planning_feedback).toBeUndefined();expect(journal.events.findLast(event=>event.payload.type==="model.decision")?.payload).toMatchObject({decision:ready});
+});
 
 it("keeps bounded imported and published facts essential at high utilization across unrelated commands, compaction and restart",async()=>{
  const browserTool={id:"browser.read",version:"1.0.0"};

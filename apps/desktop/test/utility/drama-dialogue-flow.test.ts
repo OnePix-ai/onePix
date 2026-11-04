@@ -44,9 +44,11 @@ it.skipIf(unavailable).each(scenarios)("composes continuous A/B/A and two reacti
   expect(f.calls.video.map(row=>row.inputs.map((input:{kind:string})=>input.kind))).toEqual([["first_frame"],["first_frame","driving_audio_left","driving_audio_right"],["first_frame"]]);
   const json=async(ref:Parameters<typeof f.resources.resolve>[0])=>JSON.parse(new TextDecoder().decode((await f.resources.resolve(ref,signal)).bytes));
   const snapshot=productionSnapshotSchema.parse(await json(result.output.snapshot)),clock=dialogueClockSchema.parse(await json(snapshot.clock));
+  expect(clock.output).toMatchObject({width:1080,height:1920,fps:{numerator:30,denominator:1},duration_frames:390});expect(result.output.media_summary.streams.find(stream=>stream.codec_type==="video")).toMatchObject({width:1080,height:1920,r_frame_rate:"30/1"});
   expect(snapshot.performances.map(row=>row.dialogue_cues.map(cue=>cue.utterance_id))).toEqual([[],["line_A","line_B","line_A_reply"],[]]);
   const bundle=await new NativeDramaEvidenceReaders(f.options).readProduction(f.admission.task_id,signal),driving=bundle.receipts[1]!.driving;
   expect(driving.kind).toBe("dual");if(driving.kind!=="dual")throw Error("Dual track required");
+  expect(driving.left.target).toMatchObject({width:1080,height:1920});expect(driving.right.target).toMatchObject({width:1080,height:1920});
   for(const track of [driving.left,driving.right]){
    const decoded=inspectDialogueWav((await f.resources.resolve(track.resource,signal)).bytes),expected=new Int16Array(decoded.samples);
    for(const cue of track.value.cues){const binding=bundle.inputs.dialogue.find(row=>row.utterance_id===cue.utterance_id)!,record=f.options.manifest.resolve(binding.canonical_audio)!;expected.set(inspectDialogueWav((await f.artifacts.getVerified(record))!).pcm,cue.offset_samples);}

@@ -139,7 +139,7 @@ export function CreationWork({
   detail: TaskSessionDetailViewV1;
   busy: boolean;
   reviewBusy?: boolean;
-  apply: (action: () => Promise<TaskSessionDetailViewV1>) => void;
+  apply: (action: () => Promise<TaskSessionDetailViewV1>, originalOperationId?: string) => void;
   onFeedback: (text: string) => void;
   onContinue?: (() => void) | undefined;
   continueDisabled?: boolean | undefined;
@@ -182,12 +182,12 @@ export function CreationWork({
       ...base(),
       edit: value
     };
-    apply(() => api.creationEdit(request));
+    apply(() => api.creationEdit(request), request.operation_id);
   };
   const history = (kind: "creationUndo" | "creationRedo" | "creationContinue") => {
     if(kind==="creationContinue"&&onContinue){onContinue();return;}
     const request = base();
-    apply(() => api[kind](request));
+    apply(() => api[kind](request), request.operation_id);
   };
   const confirm = () => {
     if (!work.pending_review) return;
@@ -196,7 +196,7 @@ export function CreationWork({
       review_id: work.pending_review.id,
       stage: work.pending_review.stage
     };
-    apply(() => api.creationConfirmReview(request));
+    apply(() => api.creationConfirmReview(request), request.operation_id);
   };
   const move = (id: string, target: string) => {
     const order = doc.shots.map(s => s.id);
@@ -244,7 +244,7 @@ export function CreationWork({
               JSON.stringify(latest.runs) !== JSON.stringify(detail.runs)) throw error;
             return api.creationPolicy({ ...request, expected_revision: current.aggregate_revision });
           }
-        });
+        }, request.operation_id);
       }}><option value="direct">{t("creation.work.direct")}</option><option value="plan_review">{t("creation.work.plan")}</option><option value="interactive">{t("creation.work.interactive")}</option></select></label>
  <div className="creation-actions">{historyActions}</div>
  {work.pending_review ? <section aria-label={t("creation.work.stageReview")}><p>{t("creation.work.reviewNotice",{stage:work.pending_review.stage,revision:work.pending_review.document_revision})}</p>{reviewAction}</section> : null}
@@ -318,11 +318,13 @@ export function CreationWork({
  </section>}</ConversationDetails>;
 }
 
-function ProductionWorkSummary({api,detail,document,busy,apply,onOpenTaskSession,onContinue,continueDisabled}:{onContinue?: (()=>void)|undefined;continueDisabled?:boolean|undefined;api:TaskSessionApi;detail:TaskSessionDetailViewV1;onOpenTaskSession?:((id:string)=>void)|undefined;document:Exclude<NonNullable<TaskSessionDetailViewV1["creation_document"]>,{work_kind:"video"}>;busy:boolean;apply:(action:()=>Promise<TaskSessionDetailViewV1>)=>void}){
+function ProductionWorkSummary({api,detail,document,busy,apply,onOpenTaskSession,onContinue,continueDisabled}:{onContinue?: (()=>void)|undefined;continueDisabled?:boolean|undefined;api:TaskSessionApi;detail:TaskSessionDetailViewV1;onOpenTaskSession?:((id:string)=>void)|undefined;document:Exclude<NonNullable<TaskSessionDetailViewV1["creation_document"]>,{work_kind:"video"}>;busy:boolean;apply:(action:()=>Promise<TaskSessionDetailViewV1>,originalOperationId?:string)=>void}){
  const {t}=useI18n(),work=detail.creation;if(!work)return null;
  const base=()=>({schema_version:1 as const,task_session_id:detail.task_session_id,expected_revision:work.aggregate_revision,document_revision:document.revision,operation_id:newTaskSessionOperationId()});
- const actions=<><button className="secondary-button" disabled={busy} onClick={()=>apply(()=>api.creationUndo(base()))}>{t("creation.work.undo")}</button><button className="secondary-button" disabled={busy} onClick={()=>apply(()=>api.creationRedo(base()))}>{t("creation.work.redo")}</button><button className="secondary-button" disabled={busy||continueDisabled||work.phase==="awaiting_review"} onClick={()=>onContinue?onContinue():apply(()=>api.creationContinue(base()))}>{t("creation.work.continue")}</button>
-   {work.pending_review?<button className="secondary-button" disabled={busy} onClick={()=>apply(()=>api.creationConfirmReview({...base(),review_id:work.pending_review!.id,stage:work.pending_review!.stage}))}>{t("creation.work.confirm")}</button>:null}</>;
+ const history=(kind:"creationUndo"|"creationRedo"|"creationContinue")=>{if(kind==="creationContinue"&&onContinue){onContinue();return;}const request=base();apply(()=>api[kind](request),request.operation_id);};
+ const confirm=()=>{if(!work.pending_review)return;const request={...base(),review_id:work.pending_review.id,stage:work.pending_review.stage};apply(()=>api.creationConfirmReview(request),request.operation_id);};
+ const actions=<><button className="secondary-button" disabled={busy} onClick={()=>history("creationUndo")}>{t("creation.work.undo")}</button><button className="secondary-button" disabled={busy} onClick={()=>history("creationRedo")}>{t("creation.work.redo")}</button><button className="secondary-button" disabled={busy||continueDisabled||work.phase==="awaiting_review"} onClick={()=>history("creationContinue")}>{t("creation.work.continue")}</button>
+   {work.pending_review?<button className="secondary-button" disabled={busy} onClick={confirm}>{t("creation.work.confirm")}</button>:null}</>;
  return <ConversationDetails actions={actions} ownerKey={detail.task_session_id} title={t("creation.work.summary",{revision:document.revision,stage:work.current_stage})} summary={work.pending_review ? t("creation.work.stageReview") : undefined}><section className="creation-work">
   <p>{t(document.work_kind==="asset_preparation"?"creation.work.kind.asset":"creation.work.kind.series")}</p>
   <div className="creation-work-actions">{actions}</div>

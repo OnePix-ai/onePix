@@ -25,9 +25,11 @@ export type CredentialPlacement =
         | "api-key"
         | "ocp-apim-subscription-key"
         | "x-goog-api-key"
-        | "xi-api-key";
+        | "xi-api-key"
+        | "x-api-key";
     }
   | { readonly kind: "kling-jwt-hs256" }
+  | { readonly kind: "volcengine-v4-hmac-sha256" }
   | { readonly kind: "query-api-key"; readonly name: "key" }
   | { readonly field: "apiKey"; readonly kind: "json-string" }
   | { readonly field: "apiKey"; readonly kind: "multipart-string" };
@@ -37,6 +39,7 @@ const fixedApiKeyHeaderNameSchema = z.enum([
   "ocp-apim-subscription-key",
   "x-goog-api-key",
   "xi-api-key",
+  "x-api-key",
 ]);
 
 export const credentialPlacementSchema: z.ZodType<CredentialPlacement> =
@@ -47,6 +50,7 @@ export const credentialPlacementSchema: z.ZodType<CredentialPlacement> =
       name: fixedApiKeyHeaderNameSchema,
     }).strict(),
     z.object({ kind: z.literal("kling-jwt-hs256") }).strict(),
+    z.object({ kind: z.literal("volcengine-v4-hmac-sha256") }).strict(),
     z.object({
       kind: z.literal("query-api-key"),
       name: z.literal("key"),
@@ -67,19 +71,27 @@ export interface CredentialRequest {
   readonly purpose: CredentialPurpose;
 }
 
-export interface CredentialPurpose {
+export type CredentialPurpose = {
   readonly authorization: "api-key" | "bearer";
   readonly kind: "provider-http";
   readonly profile_id: ProviderProfileId;
   readonly provider_id: string;
-}
+} | {
+  readonly authorization: "volcengine-access-secret";
+  readonly kind: "provider-model-catalog";
+  readonly profile_id: ProviderProfileId;
+  readonly provider_id: "volcengine-agent-plan";
+};
 
-export const credentialPurposeSchema: z.ZodType<CredentialPurpose> = z.object({
+export const credentialPurposeSchema: z.ZodType<CredentialPurpose> = z.discriminatedUnion("kind", [z.object({
   authorization: z.enum(["bearer", "api-key"]),
   kind: z.literal("provider-http"),
   profile_id: providerProfileIdSchema,
   provider_id: z.string().regex(/^[a-z][a-z0-9.-]{0,63}$/u),
-}).strict();
+}).strict(), z.object({
+  authorization: z.literal("volcengine-access-secret"), kind: z.literal("provider-model-catalog"),
+  profile_id: providerProfileIdSchema, provider_id: z.literal("volcengine-agent-plan"),
+}).strict()]);
 
 export interface CredentialResolverPort {
   resolve(

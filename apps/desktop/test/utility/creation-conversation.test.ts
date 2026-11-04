@@ -14,6 +14,10 @@ const task = `task_session_${"a".repeat(26)}`;
 const timestamp = "2026-09-09T00:00:00Z";
 const access = { actor: "agent" as const, task_scope: { kind: "global" as const }, allow_global: true };
 const event = (sequence: number, payload: unknown) => creationJournalEventSchema.parse({ schema_version: 2, task_session_id: task, event_id: `original:${sequence}`, sequence, timestamp, document_revision: 1, stage: "brief", payload });
+it("projects a planning observation as a compact notice that blocks stale readiness without inventing an assistant failure",()=>{
+ const row=projectCreationConversationEvent(event(2,{type:"planning.observation",operation_id:"plan:1",agent_session_id:`agt_${"a".repeat(32)}`,user_message_event_id:"original:0",code:"invalid_model_output",retryable:true,diagnostic:{schema_version:1,stage:"plan_validation",reason:"model_output_schema_mismatch",planning_feedback:{schema_version:1,boundary:"validation",kind:"guard",guard:"candidate_pipeline_mismatch"}}}));
+ expect(row?.payload).toEqual({type:"system.notice",notice:"planning_failed"});
+});
 it("reports a successful-operation loop as a paused task rather than a context or model failure",()=>{
  const row=projectCreationConversationEvent(event(0,{type:"control.notice",text:"Creation capability unavailable: repeated_success_no_progress"}));
  expect(row?.payload).toEqual({type:"system.notice",notice:"creation_no_progress",code:"repeated_success_no_progress"});

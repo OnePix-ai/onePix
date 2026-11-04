@@ -154,6 +154,7 @@ export {
   taskSessionOutcomeSchema,
   taskSessionPhaseSchema,
   taskSessionSchema,
+  taskSessionRecoveryMessageSchema,
   type TaskConversationEventV1,
   type TaskAgentCompositionV1,
   type CurrentTaskAgentComposition,

@@ -1677,6 +1677,37 @@ describe("onePix renderer Electron layout fixture", () => {
     }
   }, 20_000);
 
+  it("splits knowledge collections and documents while stacking them in a narrow workspace", async () => {
+    let runtime: LayoutRuntime | undefined;
+    try {
+      runtime = await launchRuntime(1440, 900);
+      const { page } = runtime;
+      await page.getByTestId("configuration-nav").getByRole("button", { exact: true, name: "Knowledge" }).click();
+      await page.getByRole("region", { exact: true, name: "Knowledge collections" }).waitFor();
+      const geometry = () => page.locator(".knowledge-master-detail").evaluate((layout) => {
+        const collections = layout.querySelector<HTMLElement>(".knowledge-collections-pane")!;
+        const documents = layout.querySelector<HTMLElement>(".knowledge-documents-pane")!;
+        const left = collections.getBoundingClientRect(), right = documents.getBoundingClientRect();
+        const owner = layout.getBoundingClientRect();
+        return {
+          sideBySide: left.right <= right.left + 1 && Math.abs(left.top - right.top) <= 1,
+          stacked: left.bottom <= right.top + 1 && Math.abs(left.left - right.left) <= 1,
+          contained: [left, right].every(box => box.left >= owner.left - 1 && box.right <= owner.right + 1),
+          documentOverflow: document.documentElement.scrollWidth > document.documentElement.clientWidth,
+        };
+      });
+      expect(await geometry()).toMatchObject({ sideBySide: true, contained: true, documentOverflow: false });
+      await page.evaluate(() => document.documentElement.style.setProperty("--font-size-ui", "18px"));
+      expect(await page.locator(".knowledge-all-documents").evaluate(element => getComputedStyle(element).fontSize)).toBe("18px");
+      await page.setViewportSize({ height: 844, width: 390 });
+      await page.evaluate(() => window.dispatchEvent(new Event("resize")));
+      await expect.poll(async () => (await geometry()).stacked).toBe(true);
+      expect(await geometry()).toMatchObject({ stacked: true, contained: true, documentOverflow: false });
+    } finally {
+      await closeRuntime(runtime);
+    }
+  }, 20_000);
+
   it("bounds library controls at 390px", async () => {
     let runtime: LayoutRuntime | undefined;
     try {
@@ -2164,6 +2195,19 @@ describe("onePix renderer Electron layout fixture", () => {
       console.log("conversation geometry",width,height,compact);
       expect(compact.bottomGap).toBe(12);expect(compact.mainGap).toBe(12);expect(compact.inputHeight).toBe(64);expect(compact.composerHeight).toBeLessThan(320);expect(compact.timelineHeight).toBeGreaterThanOrEqual(120);expect(compact.timelineScrolls).toBe(true);expect(compact.mainScrolls).toBe(false);expect(compact.overflow).toBe(false);expect(compact.inputFont).toBe("13px");expect(compact.bodyFont).toBe("13px");expect(compact.titleFont).toBe("15px");
       expect(await page.locator(".task-settings-disclosure").count()).toBe(0);
+      const messageLayout=await page.locator(".task-session-turn").last().evaluate(turn=>{
+        const assistant=turn.querySelector<HTMLElement>(".agent-message--assistant")!;
+        const bubble=assistant.querySelector<HTMLElement>(".agent-message-bubble")!;
+        const user=turn.querySelector<HTMLElement>(".agent-message--user")!;
+        const sent=user.querySelector("time")!,userBubble=user.querySelector(".agent-message-bubble")!;
+        return {avatarCount:turn.querySelectorAll(".agent-message-avatar").length,
+          replyUsesFullRow:Math.abs(assistant.getBoundingClientRect().width-turn.getBoundingClientRect().width)<1,
+          replyHasNoGutter:Math.abs(bubble.getBoundingClientRect().left-assistant.getBoundingClientRect().left)<1,
+          timeAboveMessage:sent.getBoundingClientRect().bottom<=userBubble.getBoundingClientRect().top,
+          timerCount:assistant.querySelectorAll("[role=timer]").length};
+      });
+      expect(messageLayout).toEqual({avatarCount:0,replyUsesFullRow:true,replyHasNoGutter:true,timeAboveMessage:true,timerCount:1});
+      await page.locator("main").screenshot({path:join(tmpdir(),`onepix-conversation-meta-${width}x${height}.png`)});
       const footer=page.locator(".agent-planning-actions");
       expect(await footer.getByRole("combobox",{name:"Creation mode"}).isVisible()).toBe(true);
       expect(await footer.getByRole("checkbox",{name:"Explore"}).isVisible()).toBe(true);

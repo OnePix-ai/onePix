@@ -39,7 +39,7 @@ interface ProviderCredentialRetainedReferences {
 }
 
 interface ProviderCredentialRecordV1 {
-  readonly credential_kind?: "api-key" | "kling-access-secret";
+  readonly credential_kind?: "api-key" | "kling-access-secret" | "volcengine-access-secret";
   readonly profile_id: ProviderProfileId;
   readonly provider_id: string;
   readonly secret: string;
@@ -53,7 +53,7 @@ export type ProviderCredentialInput =
     }
   | {
       readonly access_key: string;
-      readonly kind: "kling-access-secret";
+      readonly kind: "kling-access-secret" | "volcengine-access-secret";
       readonly secret_key: string;
     };
 
@@ -159,7 +159,7 @@ export class PersistentProviderCredentialService {
     if (
       record.profile_id !== parsedPurpose.profile_id ||
       record.provider_id !== parsedPurpose.provider_id ||
-      parsedPurpose.authorization !== authorizationForRecord(record)
+      parsedPurpose.authorization !== authorizationForRecord(record) && !(record.credential_kind === undefined && record.provider_id === "volcengine-agent-plan" && parsedPurpose.kind === "provider-http" && parsedPurpose.authorization === "api-key")
     ) {
       throw failure("CREDENTIAL_INVALID");
     }
@@ -198,6 +198,7 @@ export class PersistentProviderCredentialService {
     const parsedProfileId = parseProfileId(profileId);
     const parsedProviderId = parseProviderId(providerId);
     const parsedCredential = parseCredentialInput(credential);
+    if (parsedCredential.kind === "volcengine-access-secret" && parsedProviderId !== "volcengine-agent-plan") throw failure("CREDENTIAL_INVALID");
 
     const bundle = await this.#loadBundle();
     const reference = parseCredentialRef(this.#nextCredentialRef());
@@ -392,14 +393,14 @@ function parseBundle(value: unknown): ProviderCredentialBundleV1 {
     if (tagged) {
       if (
         credentialKind !== "api-key" &&
-        credentialKind !== "kling-access-secret"
+        credentialKind !== "kling-access-secret" && credentialKind !== "volcengine-access-secret"
       ) {
         throw new TypeError("Invalid bundle");
       }
-      if (credentialKind === "kling-access-secret") parseKlingEnvelope(secret);
+      if (credentialKind === "kling-access-secret" || credentialKind === "volcengine-access-secret") parseKlingEnvelope(secret, credentialKind);
     }
     records[reference] = {
-      ...(credentialKind === "api-key" || credentialKind === "kling-access-secret"
+      ...(credentialKind === "api-key" || credentialKind === "kling-access-secret" || credentialKind === "volcengine-access-secret"
         ? { credential_kind: credentialKind }
         : {}),
       profile_id: parseProfileId(candidateRecord.profile_id),
@@ -411,7 +412,7 @@ function parseBundle(value: unknown): ProviderCredentialBundleV1 {
 }
 
 function parseCredentialInput(input: unknown): {
-  readonly kind?: "api-key" | "kling-access-secret";
+  readonly kind?: "api-key" | "kling-access-secret" | "volcengine-access-secret";
   readonly secret: string;
 } {
   if (typeof input === "string") {
@@ -437,7 +438,7 @@ function parseCredentialInput(input: unknown): {
   const accessKey = input.access_key;
   const secretKey = input.secret_key;
   if (
-    input.kind !== "kling-access-secret" ||
+    (input.kind !== "kling-access-secret" && input.kind !== "volcengine-access-secret") ||
     typeof accessKey !== "string" ||
     typeof secretKey !== "string" ||
     accessKey.length < 1 ||
@@ -451,7 +452,7 @@ function parseCredentialInput(input: unknown): {
   }
   const serialized = JSON.stringify({
     access_key: accessKey,
-    kind: "kling-access-secret",
+    kind: input.kind,
     schema_version: 1,
     secret_key: secretKey,
   });
@@ -461,10 +462,10 @@ function parseCredentialInput(input: unknown): {
   } finally {
     temporary.fill(0);
   }
-  return { kind: "kling-access-secret", secret: serialized };
+  return { kind: input.kind, secret: serialized };
 }
 
-function parseKlingEnvelope(serialized: string): void {
+function parseKlingEnvelope(serialized: string, kind: "kling-access-secret" | "volcengine-access-secret" = "kling-access-secret"): void {
   let parsed: unknown;
   try {
     parsed = parseWithoutDuplicateKeys(serialized, false);
@@ -480,7 +481,7 @@ function parseKlingEnvelope(serialized: string): void {
     throw new TypeError("Invalid bundle");
   }
   if (
-    parsed.kind !== "kling-access-secret" ||
+    parsed.kind !== kind ||
     parsed.schema_version !== 1 ||
     typeof parsed.access_key !== "string" ||
     typeof parsed.secret_key !== "string" ||
@@ -500,18 +501,13 @@ function parsePurpose(value: unknown): CredentialPurpose {
   if (!parsed.success) {
     throw failure("CREDENTIAL_INVALID");
   }
-  return {
-    authorization: parsed.data.authorization,
-    kind: "provider-http",
-    profile_id: parseProfileId(parsed.data.profile_id),
-    provider_id: parseProviderId(parsed.data.provider_id),
-  };
+  return parsed.data;
 }
 
 function authorizationForRecord(
   record: ProviderCredentialRecordV1,
 ): CredentialPurpose["authorization"] {
-  return record.credential_kind === "api-key" ? "api-key" : "bearer";
+  return record.credential_kind === "volcengine-access-secret" ? "volcengine-access-secret" : record.credential_kind === "api-key" ? "api-key" : "bearer";
 }
 
 function parseCredentialRef(value: unknown): CredentialRef {

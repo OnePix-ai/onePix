@@ -6,7 +6,7 @@ import {
   type AgentActivityStatusEventV1,
   type AgentSessionViewV1,
 } from "@onepix/contracts";
-import { describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import {
   appendAgentTurn,
@@ -15,10 +15,13 @@ import {
   failLatestPendingAgentTurn,
   mergeAgentActivitySnapshot,
   restoreAgentSessionTurn,
+  agentTurnTiming,
 } from "../../src/renderer/src/features/tasks/agent-conversation.js";
 
 const NOW = "2026-08-27T09:00:00.000Z";
 const OWNER_TOKEN = `agt_owner_${"b".repeat(64)}`;
+beforeEach(() => { vi.useFakeTimers({ toFake: ["Date"] }); vi.setSystemTime(NOW); });
+afterEach(() => { vi.useRealTimers(); });
 
 function planningSession(
   suffix: string,
@@ -73,15 +76,55 @@ function availableActivity(
 }
 
 describe("Agent conversation turns", () => {
+  it("records the actual local send time and preserves it when session and activity arrive", () => {
+    const pending = appendAgentTurn([], "local", "Create a film");
+    expect(pending[0]?.sentAt).toBe(NOW);
+    const session = planningSession("a", "Create a film");
+    const attached = attachAgentActivity(attachAgentSession(pending, session), availableActivity(session.agent_session_id, activityEvent(session.agent_session_id, 1)));
+    expect(attached[0]?.sentAt).toBe(NOW);
+    expect(restoreAgentSessionTurn([], session)[0]?.sentAt).toBeUndefined();
+  });
+
+  it("freezes a local failure duration while retaining its original sent time", () => {
+    const pending = appendAgentTurn([], "local", "Create a film");
+    vi.setSystemTime("2026-08-27T09:00:04.000Z");
+    const failed = failLatestPendingAgentTurn(pending, "provider_error");
+    expect(failed[0]?.sentAt).toBe(NOW);
+    expect(agentTurnTiming(failed[0]!, Date.parse("2026-08-27T09:10:00.000Z"))).toEqual({ durationMs: 4000, live: false });
+  });
+
+  it("freezes planning time before approval waiting and uses each revised goal's real send time", () => {
+    const session = planningSession("a", "First");
+    const ready = { ...session, status: "awaiting_approval" as const, revision: 2, updated_at: "2026-08-27T09:00:05.000Z" };
+    const awaiting = attachAgentSession(appendAgentTurn([], "first", "First"), ready);
+    const started = attachAgentSession(awaiting, { ...ready, status: "started", revision: 3, updated_at: "2026-08-27T09:10:00.000Z" });
+    expect(agentTurnTiming(started[0]!, Date.parse("2026-08-27T10:00:00.000Z"))).toEqual({ durationMs: 5000, live: false });
+    const pending = appendAgentTurn(started, "revision", "Revised", "2026-08-27T09:15:00.000Z");
+    const revised = attachAgentSession(pending, { ...session, goal: "Revised", revision: 4 });
+    expect(agentTurnTiming(revised[1]!, Date.parse("2026-08-27T09:15:03.000Z"))).toEqual({ durationMs: 3000, live: true });
+    expect(agentTurnTiming(revised[0]!, Date.parse("2026-08-27T09:15:03.000Z"))).toEqual({ durationMs: 5000, live: false });
+  });
+
+  it("does not infer historical user send time or count approval waiting as reply duration", () => {
+    const recovered = restoreAgentSessionTurn([], { ...planningSession("a", "Recovered"), status: "started", updated_at: "2026-08-27T10:00:00.000Z" });
+    expect(recovered[0]?.sentAt).toBeUndefined();
+    expect(agentTurnTiming(recovered[0]!, Date.parse("2026-08-27T10:00:00.000Z"))).toEqual({ live: false });
+  });
+
+  it("does not time a recovered active revised goal from the old session creation clock", () => {
+    const recovered = restoreAgentSessionTurn([], { ...planningSession("a", "Revised goal", 5), updated_at: "2026-08-27T10:00:00.000Z" });
+    expect(recovered[0]?.sentAt).toBeUndefined();
+    expect(agentTurnTiming(recovered[0]!, Date.parse("2026-08-27T10:00:00.000Z"))).toEqual({ live: false });
+  });
   it("appends the exact goal and attaches the first session to the newest pending turn", () => {
     const first = appendAgentTurn([], "turn-1", "  First goal  ");
     const pending = appendAgentTurn(first, "turn-2", "Second goal");
     const session = planningSession("c", "Second goal");
 
-    expect(first).toEqual([{ goal: "  First goal  ", key: "turn-1" }]);
+    expect(first).toEqual([{ goal: "  First goal  ", key: "turn-1", sentAt: NOW }]);
     expect(attachAgentSession(pending, session)).toEqual([
-      { goal: "  First goal  ", key: "turn-1" },
-      { goal: "Second goal", key: "turn-2", session },
+      { goal: "  First goal  ", key: "turn-1", sentAt: NOW },
+      { goal: "Second goal", key: "turn-2", session, sentAt: NOW },
     ]);
   });
 
@@ -110,8 +153,8 @@ describe("Agent conversation turns", () => {
     const withRevision = appendAgentTurn(firstTurn, "turn-2", "Revised goal");
 
     expect(attachAgentSession(withRevision, revisedSession)).toEqual([
-      { goal: "First goal", key: "turn-1", session: firstSession },
-      { goal: "Revised goal", key: "turn-2", session: revisedSession },
+      { goal: "First goal", key: "turn-1", session: firstSession, sentAt: NOW },
+      { goal: "Revised goal", key: "turn-2", session: revisedSession, sentAt: NOW },
     ]);
   });
 
@@ -136,6 +179,7 @@ describe("Agent conversation turns", () => {
       goal: "Create a launch video.",
       key: "turn-1",
       session,
+      sentAt: NOW,
     }]);
   });
 
@@ -149,8 +193,8 @@ describe("Agent conversation turns", () => {
     const pending = appendAgentTurn(completed, "turn-2", previous.goal!);
 
     expect(restoreAgentSessionTurn(pending, previousUpdate)).toEqual([
-      { goal: previous.goal, key: "turn-1", session: previousUpdate },
-      { goal: previous.goal, key: "turn-2" },
+      { goal: previous.goal, key: "turn-1", session: previousUpdate, sentAt: NOW },
+      { goal: previous.goal, key: "turn-2", sentAt: NOW },
     ]);
   });
 
@@ -163,7 +207,7 @@ describe("Agent conversation turns", () => {
 
     expect(failLatestPendingAgentTurn(pending, "invalid_request")).toEqual([
       completed[0],
-      { errorCode: "invalid_request", goal: "Second", key: "turn-2" },
+      { errorCode: "invalid_request", goal: "Second", key: "turn-2", sentAt: NOW, replyFinishedAt: NOW },
     ]);
     expect(failLatestPendingAgentTurn(pending, "x".repeat(65))[1]?.errorCode)
       .toBe("unavailable");
@@ -285,8 +329,8 @@ describe("Agent conversation turns", () => {
     );
 
     expect(attachAgentActivity(turns, snapshot)).toEqual([
-      { activity: snapshot, goal: "First", key: "turn-1", session: first },
-      { goal: "Second", key: "turn-2", session: second },
+      { activity: snapshot, goal: "First", key: "turn-1", session: first, sentAt: NOW },
+      { goal: "Second", key: "turn-2", session: second, sentAt: NOW },
     ]);
     expect(appendAgentTurn(turns, "turn-3", "Third").at(-1)?.activity).toBeUndefined();
   });

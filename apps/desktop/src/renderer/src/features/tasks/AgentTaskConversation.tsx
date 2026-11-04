@@ -8,12 +8,14 @@ import {creationBudgetExpansion} from "./creation-budget.js";
 import { CreationWork, CreationPreview } from "./CreationWork.js";
 import { CreationIntentSettings, creationIntentAuthorization, useCreationIntentOptions, validCreationIntentOptions } from "./CreationIntentSettings.js";
 import { ConversationDetails } from "./ConversationDetails.js";
+import { ConversationSentTime, ConversationElapsed, useConversationClock } from "./ConversationMessageMeta.js";
+import { taskConversationTiming } from "./task-conversation-timing.js";
+import { isConversationRecoveryRequest } from "./conversation-recovery-request.js";
 import { requiresConversationDefaults } from "./creation-defaults.js";
 import type { AgentModelOverrides } from "@onepix/agent-contracts";
 import type { AgentPlanSummaryV1, TaskSessionDetailViewV1 } from "@onepix/contracts";
 import {currentTaskComposition, isCreationResourceMaintenance, type ManagedReference, type ResourceActivity, type TaskAgentCompositionV1 } from "@onepix/domain";
 import {
-  Bot,
   LoaderCircle,
   Play,
   Square,
@@ -36,20 +38,22 @@ import {appendAgentFileReference} from "./AgentFileReferences.js";
 import type {TaskFileReferenceTarget} from "./task-file-reference.js";
 import { newTaskSessionOperationId } from "./task-session-identities.js";
 import { formatTaskConversationFailure } from "./task-failure-format.js";
-import {agentDiagnosticFailureLabel} from "./agent-failure-format.js";
 import { TaskSettingsStatus } from "./TaskSettingsStatus.js";
 import {
   projectTaskConversation,
   type TaskConversationActivity,
   type TaskConversationFailure,
+  type TaskConversationTurn,
 } from "./task-conversation-turns.js";
 
 interface ConversationAction {
   readonly operation: Exclude<TaskSessionOperation, "loading">;
-  readonly invoke: () => Promise<TaskSessionDetailViewV1>;
+  readonly invoke: (current: TaskSessionDetailViewV1) => Promise<TaskSessionDetailViewV1>;
+  readonly originalOperationId?: string;
   readonly retryInvoke?: () => Promise<TaskSessionDetailViewV1>;
   readonly onSuccess?: (detail: TaskSessionDetailViewV1) => Promise<void>;
 }
+type RecoveryMessage = Omit<Parameters<OnePixApi["taskSession"]["send"]>[0], "expected_revision">;
 
 const emptyComposition: TaskAgentCompositionV1 = {
   context_documents: [],
@@ -82,16 +86,19 @@ export function AgentTaskConversation({
   const [message, setMessage] = useState("");
   const [revisePlanAfterMessage, setRevisePlanAfterMessage] = useState(false);
   const [retryAction, setRetryAction] = useState<ConversationAction>();
-  const applyAction = async (action: ConversationAction): Promise<void> => {
+  const [pendingRecoveryMessage, setPendingRecoveryMessage] = useState<RecoveryMessage>();
+  const applyAction = async (action: ConversationAction): Promise<boolean> => {
     setRetryAction(action.retryInvoke ? { ...action, invoke: action.retryInvoke } : action);
     const result = await run(action.operation, action.invoke);
     if (result !== undefined) {
       setRetryAction(undefined);
       await action.onSuccess?.(result);
+      return true;
     }
+    return false;
   };
-  const creationApply = (action: () => Promise<TaskSessionDetailViewV1>): void => {
-    void applyAction({operation: "updating", invoke: action});
+  const creationApply = (action: () => Promise<TaskSessionDetailViewV1>, originalOperationId?: string): void => {
+    void applyAction({operation: "updating", invoke: action, ...(originalOperationId ? {originalOperationId} : {})});
   };
 
   const [composition, setComposition] = useState<TaskAgentCompositionV1>(
@@ -109,7 +116,7 @@ export function AgentTaskConversation({
   const followLatest = useRef(true);
   const timelineTaskSessionId = useRef(detail.task_session_id);
   const agent = useAgentSession(api.agent, utilityReady, { recoverExistingSession: false });
-  const turns = useMemo(() => projectTaskConversation(detail.conversation), [detail.conversation]);
+  const turns = useMemo(() => projectTaskConversation(detail.conversation, detail.recovery_messages), [detail.conversation, detail.recovery_messages]);
   const latestCreationStage = detail.conversation.findLast(event => event.payload.type === "creation.stage")?.payload;
   const cancelledCreation = latestCreationStage?.type === "creation.stage" && latestCreationStage.status === "cancelled" ||
     detail.last_outcome === "cancelled" || ["cancelled"].includes(detail.creation?.recoverable_status.code ?? "");
@@ -138,7 +145,13 @@ export function AgentTaskConversation({
   const settingsBusy = composerBusy || detail.phase === "running";
   const canSubmit = detail.creation_intent_blocked === undefined && (pendingIntent.current!==undefined || taskConfiguration.ready) && resolvedComposition !== undefined && (!detail.creation || validCreationIntentOptions(intent.value)) && !composerBusy && selectedSkillsValid &&
     availability !== undefined && areAgentModelSelectionsValid(availability, modelOverrides);
-  const canStart = canSubmit && message.trim().length > 0;
+  const conversationRecovery = retryAction ?? (planningRecovery ? {
+    operation: "generating" as const,
+    invoke: () => api.taskSession.generate(planningRecovery),
+    originalOperationId: planningRecovery.idempotency_key,
+  } : undefined);
+  const canRecover = (conversationRecovery !== undefined || pendingRecoveryMessage !== undefined) && utilityReady && !savingComposition && operation === undefined && !active;
+  const canStart = message.trim().length > 0 && (canSubmit || canRecover && isConversationRecoveryRequest(message));
   const planningFailure=retryAction?.operation==="generating"||operation==="generating"||detail.phase==="planning"?undefined:detail.planning_failure;
   const continueNeedsIntent = detail.creation_intent_required || pendingIntent.current !== undefined || intent.changed || cancelledCreation || requiresConversationDefaults(detail) && !canResumeConfirmed || stoppedUnknownModel && !canRetryUnknownModel;
   const invoke = (
@@ -149,7 +162,7 @@ export function AgentTaskConversation({
   useEffect(() => {
     setComposition(detail.agent_composition ?? emptyComposition);
   }, [detail.agent_composition, detail.task_session_id]);
-  useEffect(() => { setRevisePlanAfterMessage(false); automaticClaim.current = undefined; pendingIntent.current = undefined; pendingBudget.current=undefined; setRetryAction(undefined); }, [detail.task_session_id]);
+  useEffect(() => { setRevisePlanAfterMessage(false); automaticClaim.current = undefined; pendingIntent.current = undefined; pendingBudget.current=undefined; setRetryAction(undefined); setPendingRecoveryMessage(undefined); }, [detail.task_session_id]);
 
   useLayoutEffect(() => {
     const timeline = timelineRef.current;
@@ -195,7 +208,34 @@ export function AgentTaskConversation({
     return ()=>{active=false;onFileReferenceTargetChange(undefined);};
   },[api.project,composerBusy,detail.project_id,detail.task_session_id,onFileReferenceTargetChange,utilityReady,resolvedComposition!==undefined]);
 
+  const persistRecoveryMessage = async (request: RecoveryMessage): Promise<boolean> => {
+    // Recording is independent of a follow-up business recovery installed by
+    // onSuccess. Only CAS revision rebases; the message identity stays exact.
+    setPendingRecoveryMessage(request);
+    const saved = await run("sending", current => api.taskSession.send({...request, expected_revision:current.revision}));
+    if (saved !== undefined) setPendingRecoveryMessage(undefined);
+    return saved !== undefined;
+  };
   const send = async (text = message.trim(), fromComposer = true): Promise<void> => {
+    if (canRecover && isConversationRecoveryRequest(text)) {
+      if (fromComposer) setMessage("");
+      if (pendingRecoveryMessage) {
+        if (!await persistRecoveryMessage(pendingRecoveryMessage) && fromComposer) setMessage(pendingRecoveryMessage.message);
+        return;
+      }
+      if (!conversationRecovery) return;
+      const originalOperationId = conversationRecovery.originalOperationId;
+      const afterSequence = detail.conversation.reduce((sequence, event) => Math.max(sequence, event.sequence), -1);
+      const sentAt = new Date().toISOString();
+      const recovered = await applyAction(conversationRecovery);
+      if (!recovered && fromComposer) setMessage(text);
+      if (recovered && originalOperationId) {
+        const saved = await persistRecoveryMessage({schema_version:1,task_session_id:detail.task_session_id,
+          idempotency_key:newTaskSessionOperationId(),message:text,recovery_control:{original_operation_id:originalOperationId,after_sequence:afterSequence,sent_at:sentAt}});
+        if (!saved && fromComposer) setMessage(text);
+      }
+      return;
+    }
     if (!canSubmit || text.length === 0) return;
     if (fromComposer) setMessage("");
     const management = isCreationResourceMaintenance(text);
@@ -253,7 +293,7 @@ export function AgentTaskConversation({
       if (!claim) return;
       automaticClaim.current = claim;
       setRevisePlanAfterMessage(false);
-      await applyAction({ operation: "generating", invoke: () => claim.start(), retryInvoke: () => claim.retry() });
+      await applyAction({ operation: "generating", originalOperationId: claim.request.idempotency_key, invoke: () => claim.start(), retryInvoke: () => claim.retry() });
       return;
     }
     const turn = projectTaskConversation(result.conversation).at(-1);
@@ -273,7 +313,7 @@ export function AgentTaskConversation({
     setRevisePlanAfterMessage(false);
     const request = {schema_version: 1 as const, task_session_id: result.task_session_id,
       expected_revision: result.revision, idempotency_key: newTaskSessionOperationId()};
-    await applyAction({operation: "generating", invoke: () => api.taskSession.generate(request)});
+    await applyAction({operation: "generating", originalOperationId: request.idempotency_key, invoke: () => api.taskSession.generate(request)});
   };
 
   useEffect(() => {
@@ -282,22 +322,24 @@ export function AgentTaskConversation({
     if (!claim || automaticClaim.current === claim || claim.status === "succeeded") return;
     automaticClaim.current = claim;
     if (claim.status === "uncertain") {
-      setRetryAction({ operation: "generating", invoke: () => claim.retry() });
+      setRetryAction({ operation: "generating", originalOperationId: claim.request.idempotency_key, invoke: () => claim.retry() });
       return;
     }
-    void applyAction({ operation: "generating", invoke: () => claim.start(), retryInvoke: () => claim.retry() }).finally(() => {
+    void applyAction({ operation: "generating", originalOperationId: claim.request.idempotency_key, invoke: () => claim.start(), retryInvoke: () => claim.retry() }).finally(() => {
       if (claim.status === "idle" && automaticClaim.current === claim) automaticClaim.current = undefined;
     });
   }, [api.taskSession, detail, operation, savingComposition, intent.changed, utilityReady]);
 
-  const retryPlanning = async (): Promise<void> => {
-    if(!planningFailure||!canSubmit||intent.changed||detail.creation_intent_required||detail.creation?.pending_review||detail.creation_readiness?.status==="resource_preparation_pending")return;
-    const request={schema_version:1 as const,task_session_id:detail.task_session_id,expected_revision:detail.revision,idempotency_key:newTaskSessionOperationId()};
-    await applyAction({operation:"generating",invoke:()=>api.taskSession.generate(request)});
-  };
-
   const continueCreation = async (): Promise<void> => {
     if ((settingsBusy && !canResumeConfirmed) || !utilityReady || !detail.creation || !detail.creation_document || detail.creation_history) return;
+    if (pendingRecoveryMessage) {
+      await persistRecoveryMessage(pendingRecoveryMessage);
+      return;
+    }
+    if (conversationRecovery) {
+      await applyAction(conversationRecovery);
+      return;
+    }
     if (continueNeedsIntent) {
       if (!canSubmit) return;
       await send(t("creation.work.continue"), false);
@@ -307,7 +349,7 @@ export function AgentTaskConversation({
     const request = {schema_version: 1 as const, task_session_id: detail.task_session_id,
       expected_revision: detail.creation.aggregate_revision, document_revision: detail.creation_document.revision,
       operation_id: newTaskSessionOperationId()};
-    await applyAction({operation: "updating", invoke: () => api.taskSession.creationContinue(request),
+    await applyAction({operation: "updating", originalOperationId: request.operation_id, invoke: () => api.taskSession.creationContinue(request),
       onSuccess: result => handoffPlan(result, {afterSequence})});
   };
 
@@ -366,7 +408,8 @@ export function AgentTaskConversation({
       >
         {turns.map((turn, index) => {
           const latest = index === turns.length - 1;
-          const transientReply = streamingReply?.turnSequence === turn.user.sequence
+          const planningNoticeAnswered=(turn.items.findLast(item=>item.payload.type==="assistant.reply")?.sequence??-1)>(turn.items.findLast(item=>item.payload.type==="system.notice"&&item.payload.notice==="planning_failed")?.sequence??-1);
+          const transientReply = !turn.user.recoveryControl && streamingReply?.turnSequence === turn.user.sequence
             ? streamingReply
             : undefined;
           const showAssistant = turn.items.some(item=>item.payload.type==="creation.stage" || item.payload.type==="resource.activity") || turn.activities.length > 0 || turn.reply !== undefined ||
@@ -375,12 +418,13 @@ export function AgentTaskConversation({
           return (
             <div className="task-session-turn" key={turn.key}>
               {turn.continued?null:<article className="agent-message agent-message--user">
+                <ConversationSentTime timestamp={turn.user.timestamp}/>
                 <div className="agent-message-bubble"><p>{turn.user.message}</p></div>
               </article>}
               {!showAssistant ? null : (
                 <article className="agent-message agent-message--assistant">
-                  <span aria-hidden="true" className="agent-message-avatar"><Bot size={18} /></span>
                   <div className="agent-message-bubble task-session-assistant-bubble">
+                    <TurnElapsed turn={turn} active={latest&&active} complete={detail.conversation_next_cursor===undefined}/>
                     {turn.items.some(item=>item.creation)?null:<TurnProcessDisclosure activities={turn.activities} live={latest && active} />}
                     {turn.items.map(item=>{
                       const payload=item.payload;
@@ -401,7 +445,7 @@ export function AgentTaskConversation({
                       </div>
                     )}
                     {turn.failure === undefined ? null : <TurnFailure failure={turn.failure} />}
-                    {turn.notices.map((notice, noticeIndex) => (
+                    {turn.notices.filter(notice=>notice.notice!=="planning_failed"||!planningNoticeAnswered).map((notice, noticeIndex) => (
                       <p key={`${notice.notice}:${String(noticeIndex)}`} role="alert">
                         {t(`taskSession.notice.${notice.notice}`)}
                         {notice.code === undefined ? null : <> (<code>{notice.code}</code>)</>}
@@ -429,9 +473,8 @@ export function AgentTaskConversation({
             </div>
           );
         })}
-        {planningRecovery?<button className="secondary-button" disabled={operation!==undefined} onClick={()=>{void applyAction({operation:"generating",invoke:()=>api.taskSession.generate(planningRecovery)});}} type="button">{t("taskSession.action.recoverPlanning")}</button>:null}
-        {planningFailure?<div className="task-session-turn-failure" role="alert"><strong>{t("agent.status.failed")}</strong><p>{agentDiagnosticFailureLabel(planningFailure.error,t)??planningFailure.error.code}</p><button className="secondary-button" disabled={!canSubmit||intent.changed||detail.creation_intent_required||detail.creation?.pending_review!==undefined||detail.creation_readiness?.status==="resource_preparation_pending"} onClick={()=>{void retryPlanning();}} type="button">{t("taskSession.action.retryPlanning")}</button></div>:null}
-        {retryAction?<button className="secondary-button" disabled={settingsBusy} onClick={()=>{void applyAction(retryAction);}} type="button">重试原操作</button>:null}
+        {planningFailure?<article className="agent-message agent-message--assistant"><div className="agent-message-bubble task-session-assistant-bubble"><p role="status">{t("taskSession.planningRecovery.conversation",{reason:formatTaskConversationFailure({code:"WORKFLOW_FAILED",stage:"planning",reason:planningFailure.error.diagnostic?.reason,retryable:planningFailure.error.retryable},t).reason})}</p></div></article>:null}
+        {(conversationRecovery||pendingRecoveryMessage)&&(!composerBusy||canRecover)?<article className="agent-message agent-message--assistant"><div className="agent-message-bubble task-session-assistant-bubble"><p role="status">{t("taskSession.operationRecovery.conversation")}</p></div></article>:null}
         {detail.creation_readiness?.status==="resource_preparation_pending"?<p role="status">{t("taskSession.resourcePreparationPending")}</p>:null}
         {canResumeConfirmed ? <p role="status">{t("taskSession.confirmedResume")}</p> : null}
         <CreationWork continueBusy={canResumeConfirmed ? savingComposition || operation !== undefined : settingsBusy} onContinue={()=>{void continueCreation();}} continueDisabled={continueNeedsIntent && !canSubmit} onOpenTaskSession={onOpenTaskSession} workspace={api.project} api={api.taskSession} detail={detail} busy={settingsBusy} reviewBusy={composerBusy || (review !== undefined && !matchingReview)} apply={creationApply} onFeedback={text => {pendingIntent.current = undefined; setMessage(text);}}/>
@@ -456,7 +499,7 @@ export function AgentTaskConversation({
             <span>{t("taskSession.message.label")}</span>
             <textarea
               aria-label={t("taskSession.message.label")}
-              disabled={composerBusy}
+              disabled={composerBusy && !canRecover}
               id="task-session-message"
               onChange={(event) => {pendingIntent.current = undefined; pendingBudget.current=undefined; setMessage(event.currentTarget.value);}}
               {...sendShortcut.inputProps}
@@ -504,6 +547,13 @@ export function AgentTaskConversation({
       </div>
     </section>
   );
+}
+
+function TurnElapsed({turn,active,complete}:{readonly turn:TaskConversationTurn;readonly active:boolean;readonly complete:boolean}):React.JSX.Element {
+  const live=complete&&taskConversationTiming(turn,{active,now:Date.now()}).live;
+  const now=useConversationClock(live);
+  const timing=taskConversationTiming(turn,{active,now});
+  return <ConversationElapsed durationMs={complete?timing.elapsedMs:undefined} live={timing.live}/>;
 }
 
 function TurnProcessDisclosure({

@@ -9,6 +9,7 @@ import type {
   CredentialRef,
   ProviderProfileId,
 } from "@onepix/model-ports";
+import { credentialPurposeSchema } from "@onepix/model-ports";
 
 import { createAtomicFileAdapter } from "../src/main/atomic-file-adapter.js";
 import {
@@ -296,6 +297,32 @@ describe("PersistentProviderCredentialService", () => {
     );
     resolved.fill(0);
     reconstructedBytes.fill(0);
+  });
+
+  it("encrypts separate Ark catalog keys and resolves them only for the exact catalog purpose", async () => {
+    const storage = new FakeSafeStorage(), service = createService(storage);
+    const purpose = { kind: "provider-model-catalog", authorization: "volcengine-access-secret", provider_id: "volcengine-agent-plan", profile_id: PROFILE_ID } satisfies CredentialPurpose;
+    const reference = await service.set(PROFILE_ID, "volcengine-agent-plan", { kind: "volcengine-access-secret", access_key: "fixture-access", secret_key: "fixture-secret" });
+    const bytes = await service.resolve(reference, purpose);
+    expect(JSON.parse(new TextDecoder().decode(bytes))).toEqual({ schema_version: 1, kind: "volcengine-access-secret", access_key: "fixture-access", secret_key: "fixture-secret" });
+    for (const invalid of [{ ...purpose, profile_id: "provider_profile_01j00000000000000000000999" }, { ...PURPOSE, provider_id: "volcengine-agent-plan" }]) {
+      await expect(service.resolve(reference, invalid)).rejects.toMatchObject({ code: "CREDENTIAL_INVALID" });
+    }
+    expect(() => credentialPurposeSchema.parse({ ...purpose, provider_id: "other" })).toThrow();
+    expect(new TextDecoder().decode(await createService(storage).resolve(reference, purpose))).toBe(new TextDecoder().decode(bytes));
+    expect(JSON.stringify(await service.summary())).not.toMatch(/fixture-access|fixture-secret|volcengine-access-secret/);
+    expect(await readFile(join(root, "provider-credentials.bin"), "utf8")).not.toMatch(/fixture-access|fixture-secret|volcengine-access-secret/);
+    bytes.fill(0);
+  });
+
+  it("permits only Ark's exact retained bearer record to supply its official speech API-key purpose", async () => {
+    const service = createService(new FakeSafeStorage());
+    const reference = await service.set(PROFILE_ID, "volcengine-agent-plan", "fixture-plan-key");
+    const purpose = { ...API_KEY_PURPOSE, provider_id: "volcengine-agent-plan" };
+    expect(new TextDecoder().decode(await service.resolve(reference, purpose))).toBe("fixture-plan-key");
+    await expect(service.resolve(reference, { ...purpose, profile_id: "provider_profile_01j00000000000000000000999" })).rejects.toMatchObject({ code: "CREDENTIAL_INVALID" });
+    const unrelated = await service.set(PROFILE_ID, PROVIDER_ID, "unrelated-bearer");
+    await expect(service.resolve(unrelated, API_KEY_PURPOSE)).rejects.toMatchObject({ code: "CREDENTIAL_INVALID" });
   });
 
   it("rejects malformed Kling envelopes, unknown fields, wrong kinds, and exact key bounds", async () => {

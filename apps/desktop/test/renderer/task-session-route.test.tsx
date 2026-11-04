@@ -124,10 +124,59 @@ function renderRoute(
 
 afterEach(() => {
   cleanup();
+  vi.useRealTimers();
   vi.restoreAllMocks();
 });
 
 describe("TaskSessionRoute", () => {
+  it("shows persisted user send times above messages and a frozen reply duration without avatar space", async () => {
+    vi.useFakeTimers({toFake:["Date","setInterval","clearInterval"]});
+    vi.setSystemTime(new Date("2026-09-02T00:01:00.000Z"));
+    renderRoute();
+    const reply=await screen.findByText("你希望画风偏卡通还是写实？");
+    const log=screen.getByRole("log"),user=within(log).getByText("做一条兔子视频").closest("article")!;
+    const sentAt=user.querySelector("time");
+    expect(sentAt?.dateTime).toBe("2026-09-02T00:00:00.000Z");
+    expect(sentAt?.textContent).toContain("今天");
+    expect(user.querySelector(".agent-message-bubble")?.previousElementSibling).toBe(sentAt);
+    expect(reply.closest("article")?.textContent).toContain("用时 2s");
+    expect(log.querySelector(".agent-message-avatar")).toBeNull();
+    act(()=>vi.advanceTimersByTime(60_000));
+    expect(reply.closest("article")?.textContent).toContain("用时 2s");
+  });
+
+  it("updates the latest processing duration while keeping historical replies frozen", async () => {
+    vi.useFakeTimers({toFake:["Date","setInterval","clearInterval"]});
+    vi.setSystemTime(new Date("2026-09-02T00:01:10.000Z"));
+    const current=detail();
+    current.phase="running";
+    current.conversation.push({...current.conversation[0]!,event_id:`task_session_event_${"e".repeat(26)}`,sequence:3,timestamp:"2026-09-02T00:01:00.000Z",payload:{type:"user.message",message:"继续制作"}},
+      {...current.conversation[1]!,event_id:`task_session_event_${"f".repeat(26)}`,sequence:4,timestamp:"2026-09-02T00:01:01.000Z",payload:{type:"process.activity",kind:"decision",status:"running",item_count:0}});
+    renderRoute(undefined,current);
+    await screen.findByText("继续制作");
+    expect(screen.getByText("处理中 10s")).toBeDefined();
+    expect(screen.getByText("用时 2s")).toBeDefined();
+    act(()=>vi.advanceTimersByTime(1000));
+    expect(screen.getByText("处理中 11s")).toBeDefined();
+    expect(screen.getByText("用时 2s")).toBeDefined();
+    expect(screen.getByRole("log").querySelectorAll("time")).toHaveLength(2);
+  });
+
+  it("waits for the complete conversation before presenting a total reply duration", async () => {
+    const initial=detail(),tail=Promise.withResolvers<TaskSessionDetailViewV1>();
+    const get=vi.fn<OnePixApi["taskSession"]["get"]>().mockResolvedValueOnce({...initial,conversation:initial.conversation.slice(0,2),conversation_next_cursor:1}).mockImplementationOnce(()=>tail.promise);
+    const api={agent:availableAgentApi(),taskResources:taskResourceApi(),taskSession:{get,subscribe:()=>()=>undefined}} as unknown as OnePixApi;
+    render(<LocaleProvider settings={{get:async()=>({ui_language:"zh-CN"}),update:async value=>value}} systemLanguages={["zh-CN"]}><TaskSessionRoute api={api} taskSessionId={ID} utilityReady/></LocaleProvider>);
+    try {
+      await screen.findByText("做一条兔子视频");
+      expect(screen.getByRole("log").querySelector("time")?.dateTime).toBe(initial.conversation[0]!.timestamp);
+      expect(screen.queryByRole("timer")).toBeNull();
+    } finally {
+      await act(async()=>tail.resolve({...initial,conversation:initial.conversation.slice(2)}));
+    }
+    expect(await screen.findByText("用时 2s")).toBeDefined();
+  });
+
   it.each(["conversing","running"] as const)("opens the first task page while blocking %s actions and external authority until remaining history loads", async phase => {
     let resolve!: (value: TaskSessionDetailViewV1) => void;
     const tail = new Promise<TaskSessionDetailViewV1>(done => { resolve = done; });
@@ -888,7 +937,7 @@ describe("TaskSessionRoute", () => {
     const table = within(bubble).getByRole("table");
     expect(codeBlock).not.toBeNull();
     expect(table.textContent).toContain("待查看");
-    expect(document.querySelector(".agent-message--user")?.textContent).toBe("做一条兔子视频");
+    expect(document.querySelector(".agent-message--user .agent-message-bubble")?.textContent).toBe("做一条兔子视频");
 
     const { readFile } = await import("node:fs/promises");
     const style = document.createElement("style");
@@ -1450,16 +1499,17 @@ it.each(["ready","failed","unknown"] as const)("uses the completed saved convers
  expect(h.send).toHaveBeenCalledOnce();
 });
 
-it("keeps a planning retry error visible beside historical conversation failures and retries its exact request",async()=>{
+it("keeps a saved planning failure in the conversation and accepts ordinary clarification beside historical failures",async()=>{
  const current=detail();current.agent_composition={schema_version:3,source_selections:{knowledge:[],skills:[]}};current.agent_attempt_ids=[`agt_${"c".repeat(32)}`];
  current.planning_failure={schema_version:1,agent_session_id:current.agent_attempt_ids[0]!,original_request:{schema_version:1,task_session_id:ID,expected_revision:0,idempotency_key:`task_session_operation_${"d".repeat(26)}`},error:{code:"internal_error",retryable:true,diagnostic:{schema_version:1,stage:"context_assembly",reason:"unexpected_internal_failure"}}};
  current.conversation.push({...current.conversation[0]!,event_id:`task_session_event_${"f".repeat(26)}`,sequence:3,payload:{type:"assistant.failure",code:"WORKFLOW_FAILED",stage:"conversation",retryable:true}});
- const h=renderRoute(vi.fn(),current);h.generate.mockRejectedValueOnce({code:"internal_error",retryable:true});
- const retry=await screen.findByRole("button",{name:"重新规划"});await waitFor(()=>expect((retry as HTMLButtonElement).disabled).toBe(false));await userEvent.click(retry);
- await waitFor(()=>expect(h.generate).toHaveBeenCalledOnce());await waitFor(()=>expect(screen.getAllByRole("alert").some(alert=>alert.textContent?.includes("internal_error"))).toBe(true));
- await userEvent.click(await screen.findByRole("button",{name:"重试原操作"}));await waitFor(()=>expect(h.generate).toHaveBeenCalledTimes(2));
- expect(h.generate.mock.calls[1]![0]).toEqual(h.generate.mock.calls[0]![0]);expect((h.generate.mock.calls[0]![0] as {idempotency_key:string}).idempotency_key).not.toBe(current.planning_failure.original_request.idempotency_key);
- expect(h.send).not.toHaveBeenCalled();expect(h.creationNewIntent).not.toHaveBeenCalled();
+ const h=renderRoute(vi.fn(),current);await screen.findByText(/上次规划未完成/);
+ expect(screen.queryByRole("button",{name:"重新规划"})).toBeNull();expect(h.generate).not.toHaveBeenCalled();
+ const input=screen.getByRole("textbox",{name:"对话消息"});await waitFor(()=>expect(input.hasAttribute("disabled")).toBe(false));
+ await userEvent.type(input,"继续，保持原来的角色和镜头");await userEvent.click(screen.getByRole("button",{name:"开始"}));
+ await waitFor(()=>expect(h.send).toHaveBeenCalledOnce());
+ expect(h.send).toHaveBeenCalledWith(expect.objectContaining({task_session_id:ID,message:"继续，保持原来的角色和镜头"}));
+ expect(h.generate).not.toHaveBeenCalled();expect(h.creationNewIntent).not.toHaveBeenCalled();
 });
 
 
@@ -1467,10 +1517,11 @@ it("recovers an orphaned original planning operation with its saved request inst
  const current=detail(4);current.phase="planning";current.planning_status="recovery_required";
  current.planning_request={schema_version:1,task_session_id:ID,expected_revision:2,idempotency_key:`task_session_operation_${"p".repeat(26)}`};
  const h=renderRoute(vi.fn(),current);h.generate.mockRejectedValueOnce({code:"internal_error",retryable:true});
- const recover=await screen.findByRole("button",{name:"恢复原规划"});expect((recover as HTMLButtonElement).disabled).toBe(false);expect(screen.queryByRole("button",{name:"取消任务"})).toBeNull();
- await userEvent.click(recover);await waitFor(()=>expect(h.generate).toHaveBeenCalledOnce());expect(h.generate).toHaveBeenLastCalledWith(current.planning_request);
- await userEvent.click(await screen.findByRole("button",{name:"重试原操作"}));await waitFor(()=>expect(h.generate).toHaveBeenCalledTimes(2));expect(h.generate.mock.calls[1]![0]).toEqual(current.planning_request);
- expect(h.send).not.toHaveBeenCalled();expect(h.creationNewIntent).not.toHaveBeenCalled();
+ const input=await screen.findByRole("textbox",{name:"对话消息"});expect(input.hasAttribute("disabled")).toBe(false);expect(screen.queryByRole("button",{name:"取消任务"})).toBeNull();
+ expect(screen.queryByRole("button",{name:"恢复原规划"})).toBeNull();expect(screen.queryByRole("button",{name:"重试原操作"})).toBeNull();
+ await userEvent.type(input,"继续");await userEvent.click(screen.getByRole("button",{name:"开始"}));await waitFor(()=>expect(h.generate).toHaveBeenCalledOnce());expect(h.generate).toHaveBeenLastCalledWith(current.planning_request);
+ await waitFor(()=>expect(input).toHaveProperty("value","继续"));await userEvent.click(screen.getByRole("button",{name:"开始"}));await waitFor(()=>expect(h.generate).toHaveBeenCalledTimes(2));expect(h.generate.mock.calls[1]![0]).toEqual(current.planning_request);
+ await waitFor(()=>expect(h.send).toHaveBeenCalledOnce());expect(h.send).toHaveBeenCalledWith(expect.objectContaining({message:"继续",recovery_control:{original_operation_id:current.planning_request.idempotency_key,after_sequence:current.conversation.at(-1)!.sequence,sent_at:expect.any(String)}}));expect(h.creationNewIntent).not.toHaveBeenCalled();
 });
 
 it("keeps a genuinely owned planning operation cancellable without offering recovery",async()=>{

@@ -1,4 +1,5 @@
 import {taskOwnershipScope} from "@onepix/domain";
+import {retainedPlanningFeedback,assertOriginalPlanningFeedback,retainPlanningFeedback} from "./creation-planning-feedback.js";
 import {cancelledAdmittedPipeline,cancelledUnadmittedAssetAdoption,cancelledUnadmittedPipeline} from "./cancelled-pipeline-recovery.js";
 import {failedCreationContinue} from "./creation-failed-continue.js";
 import {confirmedCreationResume} from "./creation-confirmed-resume.js";
@@ -10,7 +11,7 @@ import { CreationModelNotDispatchedError, checkCreationCommitAdmission } from "@
 import type {NativeExecutionOwnership} from "../../../execution-ownership.js";
 import {authenticateCreationPreparationOwner} from "../resources/creation-preparation-owner.js";
 import {CreationResourcePreparationUnavailable} from "../resources/preparation-unavailable.js";
-import {MAX_TOOL_CALLS} from "@onepix/agent-contracts";
+import {MAX_TOOL_CALLS,constraintsSchema} from "@onepix/agent-contracts";
 import {creationSourceViews} from "./creation-source-views.js";
 import {resolveCreationWorkspaceArtifact} from "./creation-source-adoption.js";
 import {captureCreationAnalysisScope} from "./creation-analysis-authority.js";
@@ -613,6 +614,7 @@ export class CreationTaskSessionService {
   private async sendOwned(raw: ipc.TaskSessionSendRequestV1, signal?:AbortSignal, accept?: (detail: ipc.TaskSessionDetailViewV1) => void) {
     const request = ipc.taskSessionSendRequestSchema.parse(raw);
     const metadata = await this.required(request.task_session_id);
+    if (request.recovery_control) return this.recordRecoveryControl(request, metadata, signal);
     requireResolvedCreationSelections(metadata);
     const events = await this.events(request.task_session_id);
     if (metadata.revision !== request.expected_revision && !events.some(event => event.event_id === request.idempotency_key)) throw conflict();
@@ -632,6 +634,47 @@ export class CreationTaskSessionService {
     const result=await this.runExplicitModelRecovery(request.task_session_id,request.idempotency_key,{event_id:request.idempotency_key,type:"user.message",text:request.message},signal);
     if(result?.cause instanceof CreationModelNotDispatchedError)throw result.cause;
     return this.publish(request.task_session_id);
+  }
+  private async recordRecoveryControl(request: ipc.TaskSessionSendRequestV1, metadata: TaskSessionV1, signal?: AbortSignal) {
+    const recovery = request.recovery_control!;
+    signal?.throwIfAborted();
+    if (metadata.kind !== "agent" || new TextEncoder().encode(request.message).byteLength > 512 || request.idempotency_key === recovery.original_operation_id) throw Error("task_recovery_control_invalid");
+    const previous = metadata.recovery_messages?.find(message => message.idempotency_key === request.idempotency_key);
+    if (previous) {
+      if (previous.original_operation_id !== recovery.original_operation_id || previous.message !== request.message || previous.after_sequence !== recovery.after_sequence || previous.timestamp !== (recovery.sent_at ?? previous.recorded_at)) throw Error("task_recovery_control_conflict");
+      return this.publish(metadata.task_session_id, undefined, {reconcile: false});
+    }
+    if (metadata.revision !== request.expected_revision) throw conflict();
+    const state = await this.dependencies.entry.sessions.get(metadata.task_session_id);
+    const planning = await this.dependencies.entry.planning.getAttempt(recovery.original_operation_id);
+    const events = await this.events(metadata.task_session_id);
+    const known = planning?.task_session_id === metadata.task_session_id ||
+      state?.receipts.some(receipt => receipt.operation_id === recovery.original_operation_id) ||
+      state?.operations.some(operation => operation.id === recovery.original_operation_id) ||
+      events.some(event => (event.payload.type === "user.production_assessment" || event.payload.type === "user.series_assessment") && event.payload.request.operation_id === recovery.original_operation_id) ||
+      events.some(event => {
+        if (event.task_session_id !== metadata.task_session_id || event.event_id !== `control_${hash(recovery.original_operation_id)}` || event.payload.type !== "control.notice" || event.payload.restart_recovery !== true || !event.payload.text.startsWith("Continue creation: ")) return false;
+        try {
+          const original = ipc.taskSessionCreationContinueRequestSchema.parse(JSON.parse(event.payload.text.slice("Continue creation: ".length)));
+          return original.task_session_id === metadata.task_session_id && original.operation_id === recovery.original_operation_id && event.payload.text === `Continue creation: ${canonicalJson(original)}`;
+        } catch { return false; }
+      });
+    if (!known) throw Error("task_recovery_original_operation_missing");
+    if (recovery.after_sequence !== -1 && !events.some(event => event.sequence === recovery.after_sequence)) throw Error("task_recovery_anchor_invalid");
+    if ((metadata.recovery_messages?.length ?? 0) >= 128) throw Error("task_recovery_history_full");
+    signal?.throwIfAborted();
+    const recordedAt = this.dependencies.clock.now().toISOString();
+    // sent_at is display-only client time. Audit uses host time; neither field
+    // is appended to the creator journal or used for execution accounting.
+    await this.save(metadata, {recovery_messages: [...(metadata.recovery_messages ?? []), {
+      idempotency_key: request.idempotency_key,
+      original_operation_id: recovery.original_operation_id,
+      message: request.message,
+      timestamp: recovery.sent_at ?? recordedAt,
+      recorded_at: recordedAt,
+      after_sequence: recovery.after_sequence,
+    }]});
+    return this.publish(metadata.task_session_id, undefined, {reconcile: false});
   }
   /** Only a fresh explicit message retries its original readiness; reads and startup never prepare. */
   private async retryPendingResources(id:TaskSessionId,signal?:AbortSignal){
@@ -686,6 +729,13 @@ export class CreationTaskSessionService {
     const previous = await this.dependencies.entry.planning.getAttempt(request.idempotency_key);
     if (previous) {
       if (previous.task_session_id !== request.task_session_id) throw Error("creation_plan_identity_conflict");
+      const observed=await retainedPlanningFeedback(this.dependencies.entry,request.task_session_id,request.idempotency_key);
+      if(observed){
+        const failed=await this.dependencies.planner.get(observed.payload.agent_session_id,signal);
+        if(!failed||!current.agent_session_ids.includes(failed.agent_session_id)||previous.scope!==taskOwnershipScope(current).kind||previous.project_id!==current.project_id)throw Error("creation_plan_feedback_identity_conflict");
+        assertOriginalPlanningFeedback(observed,previous,request,failed);
+        return this.publish(request.task_session_id);
+      }
       const origin = this.planningGenerateOrigin(previous, hostRequest);
       const planned = await this.dependencies.planner.recoverGenerate(hostRequest, signal, origin);
       let result = await this.dependencies.entry.planning.getResult(request.idempotency_key);
@@ -713,6 +763,8 @@ export class CreationTaskSessionService {
             agent_session_ids: [...new Set([...latest.agent_session_ids, planned.agent_session_id])],
           });
         }
+        const feedback=await retainPlanningFeedback({entry:this.dependencies.entry,attempt:previous,request,result:planned,check:origin.check,signal:signal??new AbortController().signal,now:()=>this.dependencies.clock.now()});
+        if(feedback?.respond)await this.continueCurrent(request.task_session_id,feedback.event.event_id,signal);
         return this.publish(request.task_session_id);
       }
       await this.dependencies.entry.planning.saveBinding(result);
@@ -750,7 +802,8 @@ export class CreationTaskSessionService {
     if(state.parent_allowance&&state.parent_allowance.owner_id!==parentOwner)throw Error("creation_plan_parent_budget_owner_changed");
     const planCalls=Math.min(MAX_TOOL_CALLS,original.budget.max_calls??MAX_TOOL_CALLS,state.parent_allowance?.max_calls??MAX_TOOL_CALLS);
     await owner.check();
-    const planningWork = creationPlanningWorkSnapshot(state.document,createHash("sha256").update(canonicalCreationValue(state.document)).digest("hex"));
+    const planningWork = await creationPlanningWorkSnapshot(state.document);
+    const planningPipeline = planningWork?.required_pipeline ?? "standard";
     const submittedRequest: ipc.AgentPlanningSubmittedRequestV1 = {
       task_session_id: current.task_session_id,
       request: {
@@ -762,12 +815,12 @@ export class CreationTaskSessionService {
           max_time_ms: 300_000,
           max_tool_calls: planCalls
         },
-        capability_requirements: ["video-generation"],
-        constraints: {
+        capability_requirements: [planningPipeline === "short-drama" ? "short-drama" : "video-generation"],
+        constraints: constraintsSchema.parse({
           language: "zh-CN",
           current_work_ref:{id:state.document.id,revision:state.document.revision,digest:createHash("sha256").update(canonicalCreationValue(state.document)).digest("hex")},
           ...(planningWork ? { creation_work: planningWork } : {}),
-        },
+        }),
         context_scopes: current.project_id ? [{
           id: current.project_id,
           kind: "project"
@@ -777,7 +830,7 @@ export class CreationTaskSessionService {
         }],
         desired_artifact_kinds: ["video"],
         preferred_pipeline: {
-          id: "standard",
+          id: planningPipeline,
           version: "1.0.0"
         },
         prompt_version: "1.0.0",
@@ -842,6 +895,9 @@ export class CreationTaskSessionService {
           phase: "conversing"
         } : {})
       });
+      const activeSignal=signal?AbortSignal.any([signal,active.controller.signal]):active.controller.signal;
+      const feedback=await retainPlanningFeedback({entry:this.dependencies.entry,attempt,request,result:planned,check:origin.check,signal:activeSignal,now:()=>this.dependencies.clock.now()});
+      if(feedback?.respond)await this.continueCurrent(current.task_session_id,feedback.event.event_id,activeSignal);
       return await this.publish(current.task_session_id);
     }
     const binding = await this.dependencies.entry.planning.saveBinding({

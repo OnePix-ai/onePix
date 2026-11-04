@@ -20,6 +20,7 @@ import {
   createProviderConfigSnapshot,
   listTokenPlanReviewedModelDescriptors,
   parseTokenPlanOpenAiModelCatalog,
+  parseArkAgentPlanModelCatalog,
   providerTemplateById,
 } from "@onepix/provider-adapters";
 
@@ -209,6 +210,45 @@ describe("PersistentProviderSettingsService", () => {
     });
     expect(reopened.current()).toEqual(service.current());
     expect(await readFile(join(root, "providers.json"))).toEqual(persistedBytes);
+  });
+
+  it("saves the Ark catalog credential separately and retains both slots through edits and reopen", async () => {
+    const credentials = new CredentialIndex();credentials.configuredRefs.add(SECOND_CREDENTIAL_REF);
+    const file = new GateFile(), service = await createService(credentials, file);
+    const created = await service.prepareCreate({ alias: "Plan", template_id: "volcengine-agent-plan" });
+    await service.commitPrepared(created.prepared_settings_id);
+    const invocation = await service.prepareAttachCredential(PROFILE_ID, CREDENTIAL_REF);
+    await service.commitPrepared(invocation.prepared_settings_id);
+    const catalog = await service.prepareAttachCredential(PROFILE_ID, SECOND_CREDENTIAL_REF, "model-catalog");
+    expect(catalog.profile).toMatchObject({ credential_ref: CREDENTIAL_REF, model_catalog_credential_ref: SECOND_CREDENTIAL_REF });
+    await service.commitPrepared(catalog.prepared_settings_id);
+    const edited = await service.prepareUpdate({ profile_id: PROFILE_ID, alias: "Updated Plan" });
+    expect(edited.profile).toMatchObject({ credential_ref: CREDENTIAL_REF, model_catalog_credential_ref: SECOND_CREDENTIAL_REF });
+    const projected = sanitizeProviderProfileForRenderer(edited.profile, providerTemplateById("volcengine-agent-plan"));
+    expect(projected).toMatchObject({ credential_configured: true, model_catalog_credential_configured: true });
+    expect(projected).not.toHaveProperty("credential_ref");expect(projected).not.toHaveProperty("model_catalog_credential_ref");
+    await service.commitPrepared(edited.prepared_settings_id);
+    const reopened = await createService(credentials, file, createProviderConfigSnapshot, 1);
+    expect(reopened.current().profiles[0]).toMatchObject({ credential_ref: CREDENTIAL_REF, model_catalog_credential_ref: SECOND_CREDENTIAL_REF });
+    const other = await reopened.prepareCreate({ alias: "Other", template_id: "openai", model_ids: ["gpt-4.1"] });
+    await reopened.commitPrepared(other.prepared_settings_id);
+    await expect(reopened.prepareAttachCredential(other.profile.profile_id, SECOND_CREDENTIAL_REF, "model-catalog")).rejects.toMatchObject({ code: "PROVIDER_CREDENTIAL_INVALID" });
+  });
+
+  it("loads retained Ark v1 defaults and model settings then unions catalog additions without deleting selections", async () => {
+    const current = createProfileFromTemplate({ alias: "Retained Plan", profile_id: PROFILE_ID, template_id: "volcengine-agent-plan" });
+    const { model_catalog_edition: _edition, ...config } = current.config;
+    const models = current.models.filter(model => model.version === "2026-10-27").map((model, index) => index ? model : { ...model, context_window_tokens: 128000, reasoning_capability: { schema_version: 1 as const, dialect: "reasoning-effort" as const, efforts: ["low", "high"] as const, json_mode: "supported" as const } });
+    const selection = { profile_id: PROFILE_ID, provider_id: current.provider_id, model_id: models[0]!.model_id };
+    const file = new GateFile();file.value = new TextEncoder().encode(JSON.stringify({ schema_version: 6, revision: 8, profiles: [{ ...current, models, config, enabled: true, credential_ref: CREDENTIAL_REF }], defaults: { text: selection }, agent_defaults: { planning: selection } }));
+    const original = new Uint8Array(file.value), service = await createService(new CredentialIndex(), file);
+    expect(service.current()).toMatchObject({ revision: 8, defaults: { text: selection }, agent_defaults: { planning: selection }, profiles: [{ config: { ...config, model_catalog_edition: "personal" }, models }] });
+    expect(file.value).toEqual(original);
+    const additions = parseArkAgentPlanModelCatalog(new TextEncoder().encode(JSON.stringify({ Datas: [{ ModelID: "doubao-seed-tts-2.0" }, { ModelID: "future-unknown" }] })), service.current().profiles[0]!);
+    const refreshed = await service.prepareModelRefresh(PROFILE_ID, additions);
+    expect(refreshed.snapshot).toMatchObject({ defaults: { text: selection }, agent_defaults: { planning: selection } });
+    expect(refreshed.profile.models.find(model => model.model_id === selection.model_id)).toMatchObject(models[0]!);
+    expect(refreshed.profile.models.find(model => model.model_id === "future-unknown")).toMatchObject({ capabilities: [], catalog_status: "pending", verified: false });
   });
 
   it("rejects obsolete version-4 bytes without rewriting them", async () => {

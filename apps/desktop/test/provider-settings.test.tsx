@@ -616,6 +616,12 @@ function harness(
 afterEach(cleanup);
 
 describe("ProviderSettings Ark Agent Plan", () => {
+  function planFixture(overrides: Partial<RendererProviderProfile> = {}) {
+    const template = providerTemplateById("volcengine-agent-plan") as RendererProviderTemplate;
+    const selected = profile({ ...rendererTemplateDefaults(template), connection_mode: "remote-safe", display_name: template.display_name, profile_id: PROFILE_ID, provider_id: template.provider_id, template_id: template.template_id, template_version: template.template_version, model_catalog_credential_configured: false, ...overrides });
+    return { ...harness([selected], [template]), selected };
+  }
+
   it("shows the complete dedicated base URL and plan credential guidance", async () => {
     const template = providerTemplateById("volcengine-agent-plan") as RendererProviderTemplate;
     const selected = profile({ ...rendererTemplateDefaults(template), display_name: template.display_name, profile_id: PROFILE_ID, provider_id: template.provider_id, template_id: template.template_id, template_version: template.template_version });
@@ -627,6 +633,118 @@ describe("ProviderSettings Ark Agent Plan", () => {
     expect(screen.getByText(/Local reference videos are not supported/)).toBeDefined();
     expect(screen.getByText("doubao-seedance-2.5")).toBeDefined();
     expect(screen.getByText("doubao-seedream-5.0-flash")).toBeDefined();
+  });
+
+  it("saves catalog AK/SK to the separate slot and allows refresh without invocation credentials or enablement", async () => {
+    const fixture = planFixture();
+    fixture.update.mockResolvedValueOnce({ ...fixture.selected, model_catalog_credential_configured: true });
+    render(<ProviderSettings api={fixture.api} onWorkflowCatalogChanged={vi.fn()} />);
+    await userEvent.click(await screen.findByRole("button", { name: "Volcengine Ark Agent Plan" }));
+    expect(screen.getByRole("button", { name: "Refresh models" })).toHaveProperty("disabled", true);
+    expect(screen.getByText("Save catalog Access Key and Secret Key to refresh models.")).toBeDefined();
+    fireEvent.change(screen.getByLabelText("Model catalog Access Key"), { target: { value: "catalog-ak-private" } });
+    fireEvent.change(screen.getByLabelText("Model catalog Secret Key"), { target: { value: "catalog-sk-private" } });
+    await userEvent.click(screen.getByRole("button", { name: "Save Provider" }));
+    await screen.findByText("Provider saved");
+    expect(fixture.setCredential).toHaveBeenCalledExactlyOnceWith(PROFILE_ID, { kind: "volcengine-access-secret", access_key: "catalog-ak-private", secret_key: "catalog-sk-private" }, "model-catalog");
+    expect(screen.getByLabelText("API key")).toHaveProperty("placeholder", "");
+    expect(screen.getByLabelText("Model catalog Access Key")).toHaveProperty("value", "");
+    expect(screen.getByLabelText("Model catalog Secret Key")).toHaveProperty("placeholder", CREDENTIAL_MASK);
+    expect(screen.getByRole("button", { name: "Test Volcengine Ark Agent Plan" })).toHaveProperty("disabled", true);
+    expect(screen.getByRole("button", { name: "Refresh models" })).toHaveProperty("disabled", false);
+    await userEvent.click(screen.getByRole("button", { name: "Refresh models" }));
+    await screen.findByText("Models refreshed");
+    expect(fixture.refreshModels).toHaveBeenCalledExactlyOnceWith(PROFILE_ID);
+    expect(fixture.test).not.toHaveBeenCalled();
+    expect(document.body.textContent).not.toMatch(/catalog-ak-private|catalog-sk-private/);
+  });
+
+  it("keeps the invocation API key independent and rejects partial catalog credentials", async () => {
+    const fixture = planFixture({ credential_configured: true, enabled: true });
+    render(<ProviderSettings api={fixture.api} onWorkflowCatalogChanged={vi.fn()} />);
+    await userEvent.click(await screen.findByRole("button", { name: "Volcengine Ark Agent Plan" }));
+    expect(screen.getByRole("button", { name: "Refresh models" })).toHaveProperty("disabled", true);
+    fireEvent.change(screen.getByLabelText("Model catalog Access Key"), { target: { value: "catalog-ak-private" } });
+    await userEvent.click(screen.getByRole("button", { name: "Save Provider" }));
+    expect(await screen.findByRole("alert")).toHaveProperty("textContent", "Enter both model catalog access and secret keys.");
+    expect(fixture.setCredential).not.toHaveBeenCalled(); expect(fixture.update).not.toHaveBeenCalled();
+    fireEvent.change(screen.getByLabelText("Model catalog Access Key"), { target: { value: "" } });
+    fireEvent.change(screen.getByLabelText("API key"), { target: { value: "plan-api-private" } });
+    await userEvent.click(screen.getByRole("button", { name: "Save Provider" }));
+    await screen.findByText("Provider saved");
+    expect(fixture.setCredential).toHaveBeenCalledExactlyOnceWith(PROFILE_ID, { kind: "bearer", secret: "plan-api-private" });
+    expect(screen.getByRole("button", { name: "Refresh models" })).toHaveProperty("disabled", true);
+  });
+
+  it("keeps catalog refresh busy and renders a safe failure without changing invocation credentials", async () => {
+    const fixture = planFixture({ model_catalog_credential_configured: true });
+    const pending = deferred<Awaited<ReturnType<OnePixApi["providers"]["refreshModels"]>>>();
+    fixture.refreshModels.mockImplementationOnce(() => pending.promise);
+    render(<ProviderSettings api={fixture.api} onWorkflowCatalogChanged={vi.fn()} />);
+    await userEvent.click(await screen.findByRole("button", { name: "Volcengine Ark Agent Plan" }));
+    const refresh = screen.getByRole("button", { name: "Refresh models" });
+    expect(refresh.closest("[data-provider-actions]")).not.toBeNull();
+    await userEvent.click(refresh);
+    expect(refresh).toHaveProperty("disabled", true);
+    expect(screen.getByText("Refreshing models")).toBeDefined();
+    pending.resolve({ profile_id: PROFILE_ID, models: fixture.selected.models, stale: false });
+    await screen.findByText("Models refreshed");
+    fixture.refreshModels.mockRejectedValueOnce(new Error("private provider credential detail"));
+    await userEvent.click(refresh);
+    expect(await screen.findByRole("alert")).toHaveProperty("textContent", "Model refresh failed.");
+    expect(refresh).toHaveProperty("disabled", false);
+    expect(fixture.setCredential).not.toHaveBeenCalled();
+    expect(document.body.textContent).not.toContain("private provider credential detail");
+  });
+
+  it.each(["stale", "other-profile"] as const)("reports a rejected %s catalog response without remaining pending", async kind => {
+    const fixture = planFixture({ model_catalog_credential_configured: true });
+    // Deliberately malformed external response: the real API only returns stale=false.
+    fixture.refreshModels.mockResolvedValueOnce({ profile_id: kind === "other-profile" ? `${PROFILE_ID.slice(0, -1)}1` : PROFILE_ID, models: fixture.selected.models, stale: kind === "stale" } as unknown as Awaited<ReturnType<typeof fixture.refreshModels>>);
+    render(<ProviderSettings api={fixture.api} onWorkflowCatalogChanged={vi.fn()} />);
+    await userEvent.click(await screen.findByRole("button", { name: "Volcengine Ark Agent Plan" }));
+    await userEvent.click(screen.getByRole("button", { name: "Refresh models" }));
+    expect(await screen.findByRole("alert")).toHaveProperty("textContent", "Model refresh failed.");
+    expect(screen.queryByText("Refreshing models")).toBeNull();
+    expect(screen.getByRole("button", { name: "Refresh models" })).toHaveProperty("disabled", false);
+  });
+
+  it("retains catalog fields edited while their captured keys are saving", async () => {
+    const fixture = planFixture(), pending = deferred<{ credential_configured: true }>();
+    fixture.setCredential.mockImplementationOnce(() => pending.promise);
+    fixture.update.mockResolvedValueOnce({ ...fixture.selected, model_catalog_credential_configured: true });
+    render(<ProviderSettings api={fixture.api} onWorkflowCatalogChanged={vi.fn()} />);
+    await userEvent.click(await screen.findByRole("button", { name: "Volcengine Ark Agent Plan" }));
+    fireEvent.change(screen.getByLabelText("Model catalog Access Key"), { target: { value: "captured-ak" } });
+    fireEvent.change(screen.getByLabelText("Model catalog Secret Key"), { target: { value: "captured-sk" } });
+    await userEvent.click(screen.getByRole("button", { name: "Save Provider" }));
+    fireEvent.change(screen.getByLabelText("Model catalog Secret Key"), { target: { value: "new-sk" } });
+    pending.resolve({ credential_configured: true });
+    await screen.findByText("Provider saved");
+    expect(screen.getByLabelText("Model catalog Access Key")).toHaveProperty("value", "");
+    expect(screen.getByLabelText("Model catalog Secret Key")).toHaveProperty("value", "new-sk");
+  });
+
+  it("labels unknown refreshed models pending adaptation and keeps them out of capability choices", async () => {
+    const fixture = planFixture({ credential_configured: true, enabled: true });
+    fixture.selected.models.push({ ...fixture.selected.models[0]!, model_id: "future-model", catalog_status: "pending", verified: false, capabilities: [], input_modalities: [], output_modalities: [] });
+    render(<ProviderSettings api={fixture.api} onWorkflowCatalogChanged={vi.fn()} />);
+    await userEvent.click(await screen.findByRole("button", { name: "Volcengine Ark Agent Plan" }));
+    const pending = screen.getByText("future-model").closest("li")!;
+    expect(within(pending).getByText("Pending adapter support")).toBeDefined();
+    expect(screen.queryByRole("option", { name: /future-model/ })).toBeNull();
+    expect(screen.queryByRole("group", { name: "future-model" })).toBeNull();
+    expect(document.querySelector(".provider-row__summary")?.textContent).not.toContain("Embedding");
+  });
+
+  it("localizes catalog credential fields without unused vector settings", async () => {
+    const fixture = planFixture();
+    render(<LocaleProvider settings={{ get: async () => ({ ui_language: "zh-CN" }), update: async settings => settings }}><ProviderSettings api={fixture.api} onWorkflowCatalogChanged={vi.fn()} /></LocaleProvider>);
+    await userEvent.click(await screen.findByRole("button", { name: "火山方舟 Agent Plan" }));
+    expect(screen.getByLabelText("模型目录 Access Key")).toHaveProperty("type", "password");
+    expect(screen.getByLabelText("模型目录 Secret Key")).toHaveProperty("type", "password");
+    expect(screen.getByText("保存模型目录的 Access Key 和 Secret Key 后可刷新模型。")).toBeDefined();
+    expect(document.querySelector(".provider-row__summary")?.textContent).not.toContain("向量化");
   });
 });
 

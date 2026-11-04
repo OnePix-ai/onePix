@@ -1,4 +1,5 @@
 import { z } from "zod";
+import type { AgentPlanningFeedbackV1 } from "./planning-feedback.js";
 
 import {
   agentPlanCandidateV2Schema,
@@ -25,6 +26,7 @@ export const agentPlanCandidateV2ResultSchema = z.discriminatedUnion("status", [
 export interface AgentRunOptionsV2 {
   readonly signal: AbortSignal;
   readonly validation_retry?: "model_output_schema_mismatch" | undefined;
+  readonly planning_feedback?: AgentPlanningFeedbackV1 | undefined;
 }
 
 export interface AgentRuntimePortV2 {

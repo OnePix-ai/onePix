@@ -507,7 +507,7 @@ function deepFreeze<Value>(value: Value): Value {
 }
 
 const providerModelCatalogSchema = z.object({
-  descriptor_source: z.literal("provider").optional(),
+  descriptor_source: z.enum(["provider", "pinned"]).optional(),
   max_models: z.literal(10_000),
   mode: z.literal("refreshable"),
 }).strict();
@@ -516,7 +516,7 @@ export { providerInvocationScopeSchema };
 export type { ProviderInvocationScope };
 
 const providerTemplateObjectSchema = z.object({
-  capabilities: z.array(providerCapabilitySchema).min(1),
+  capabilities: z.array(providerCapabilitySchema.exclude(["embedding"])).min(1),
   display_name: z.string().min(1).max(128),
   editable_fields: z.array(providerEditableFieldSchema),
   invocation_scopes: z.array(providerInvocationScopeSchema).min(1),
@@ -647,7 +647,7 @@ const providerTemplateObjectSchema = z.object({
         path: ["profile_defaults", "models", index, "adapter"],
       });
     }
-    if (!model.capabilities.every((capability) => value.capabilities.includes(capability))) {
+    if (!model.capabilities.every(capability => capability !== "embedding" && value.capabilities.includes(capability))) {
       context.addIssue({
         code: z.ZodIssueCode.custom,
         message: "Template model capabilities must be declared by its template",
@@ -657,6 +657,7 @@ const providerTemplateObjectSchema = z.object({
   }
   if (
     value.model_catalog !== undefined &&
+    value.model_catalog.descriptor_source !== "pinned" &&
     (value.profile_defaults.models.length !== 1 ||
       !value.editable_fields.some((field) =>
         field.kind === "model-id" && field.name === "model_id"
@@ -676,7 +677,7 @@ export interface ProviderTemplate {
   readonly editable_fields: readonly ProviderEditableField[];
   readonly invocation_scopes: readonly ProviderInvocationScope[];
   readonly model_catalog?: Readonly<{
-    readonly descriptor_source?: "provider";
+    readonly descriptor_source?: "provider" | "pinned";
     readonly max_models: 10_000;
     readonly mode: "refreshable";
   }>;

@@ -1,0 +1,33 @@
+import { expect, it } from "vitest";
+import { createProfileFromTemplate, ProviderConcurrencyRegistry } from "../src/index.js";
+import { ArkAgentPlanModelCatalogClient, parseArkAgentPlanModelCatalog } from "../src/ark-agent-plan/model-catalog.js";
+import type { ProviderHttpRequestInput } from "../src/http/contracts.js";
+
+const profile = () => ({ ...createProfileFromTemplate({ alias: "Plan", profile_id: "provider_profile_01j00000000000000000000000", template_id: "volcengine-agent-plan" }), model_catalog_credential_ref: "credential_01j00000000000000000000001" });
+const bytes = (value: unknown) => new TextEncoder().encode(JSON.stringify(value));
+it("reads the complete official Edition catalog with its separate signing credential without a chat request", async () => {
+  const requests: ProviderHttpRequestInput[] = [], current = profile(), clock = { now: () => 1000, setTimeout: () => 1, clearTimeout() {} };
+  const client = new ArkAgentPlanModelCatalogClient(current, { clock, concurrency: new ProviderConcurrencyRegistry(clock), snapshot_id: `provider_snapshot_${"a".repeat(64)}`, http: { request: async request => { requests.push(request); return { status: 200, headers: {}, body: bytes({ Result: { Datas: [{ ModelID: "future-unknown" }, { ModelID: current.models[0]!.model_id }] } }) }; } } });
+  const result = await client.refreshModels(new AbortController().signal);
+  expect(requests).toHaveLength(1);expect(requests[0]).toMatchObject({ origin: "https://ark.cn-beijing.volcengineapi.com", path: "/", method: "POST", operation: "read", query: { Action: "ListArkAgentPlanModel", Version: "2024-01-01" }, json: { Edition: "personal" }, redirectPolicy: "reject", credential: { credential_ref: current.model_catalog_credential_ref, placements: [{ kind: "volcengine-v4-hmac-sha256" }], purpose: { authorization: "volcengine-access-secret", kind: "provider-model-catalog", profile_id: current.profile_id, provider_id: "volcengine-agent-plan" } } });
+  expect(result.find(model => model.model_id === "future-unknown")).toMatchObject({ capabilities: [], input_modalities: [], output_modalities: [], catalog_status: "pending", verified: false });
+  expect(result.map(model => model.model_id)).toEqual([...new Set([...current.models.map(model => model.model_id), "future-unknown"])].sort());
+});
+it("preserves configured models and parses the direct official response without inventing capabilities", () => {
+  const current = profile(), result = parseArkAgentPlanModelCatalog(bytes({ Datas: [{ ModelID: "new-model" }, { ModelID: "new-model" }] }), current);
+  expect(result.filter(model => model.model_id === "new-model")).toHaveLength(1);
+  for (const configured of current.models) expect(result).toContainEqual(configured);
+});
+it("does not reintroduce retired vector models when the remote Plan list still includes them", () => {
+  const current = profile();
+  const result = parseArkAgentPlanModelCatalog(bytes({ Datas: [
+    { ModelID: "doubao-embedding-vision" },
+    { ModelID: "doubao-embedding-vision-251215" },
+    { ModelID: current.models[0]!.model_id },
+  ] }), current);
+  expect(result.some(model => model.model_id.startsWith("doubao-embedding-vision"))).toBe(false);
+  expect(result).toContainEqual(current.models[0]);
+});
+it.each([{ ResponseMetadata: { Error: { Code: "AccessDenied", Message: "private response" } }, Datas: [{ ModelID: "x" }] }, {}, { Datas: [] }, { Datas: [{ ModelID: "" }] }, { Datas: [{ ModelID: "ok" }], Result: { Datas: [{ ModelID: "different" }] } }])("rejects incomplete or error catalog responses without clearing models: %j", response => {
+  expect(() => parseArkAgentPlanModelCatalog(bytes(response), profile())).toThrow();
+});

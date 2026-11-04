@@ -224,6 +224,7 @@ export interface OnePixApi {
       credential: IpcRequest<
         typeof ipcChannels.providerCredentialSet
       >["credential"],
+      purpose?: "model-catalog",
     ): Promise<IpcSuccessValue<typeof ipcChannels.providerCredentialSet>>;
     setDefault(
       command: IpcRequest<typeof ipcChannels.providerSetDefault>,
@@ -908,9 +909,11 @@ export function createOnePixApi(port: IpcRendererPort): OnePixApi {
         credential: IpcRequest<
           typeof ipcChannels.providerCredentialSet
         >["credential"],
+        purpose?: "model-catalog",
       ) => invoke(ipcChannels.providerCredentialSet, {
         credential,
         profile_id: profileId,
+        ...(purpose === undefined ? {} : { purpose }),
       }),
       setDefault: (
         command: IpcRequest<typeof ipcChannels.providerSetDefault>,

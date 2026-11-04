@@ -101,6 +101,7 @@ export {
   type AgentPublicDiagnosticV1,
   type AgentPublicErrorCode,
 } from "./planning-failure.js";
+export { agentPlanningFeedbackV1Schema, type AgentPlanningFeedbackV1 } from "./planning-feedback.js";
 export {
   agentContextSchema,
   agentPlanRequestSchema,
@@ -339,7 +340,7 @@ export { creationOutputDecisionTypeSchema, creationOutputDiagnosticSchema, creat
 export {assetWorkspaceCommandSchema,assetWorkspaceAdmissionSchema,type AssetWorkspaceCommandV1,type AssetWorkspaceAdmissionV1} from "./workspace.js";
 export {seriesScriptModelInputSchema,seriesScriptModelResultSchema,type SeriesScriptModelInputV1,type SeriesScriptModelResultV1} from "./series-script.js";
 
-export { creationManagedResourceDirectorySchema, type CreationManagedResourceDirectory } from "./creation.js";
+export { creationManagedResourceDirectorySchema, creationPlanningObservationSchema, type CreationManagedResourceDirectory } from "./creation.js";
 
 export { contextBudgetSchema, contextMeasurementSchema, estimateTextTokens, measurePromptContext, type ContextBudgetV1, type ContextMeasurementV1 } from "./context-budget.js";
 

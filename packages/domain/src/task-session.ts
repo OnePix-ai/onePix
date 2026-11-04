@@ -201,6 +201,16 @@ const conversationTextSchema = z.string().min(1).max(MAX_CONVERSATION_TEXT_BYTES
     }
   });
 
+/** Display-only recovery requests do not mutate the creator journal or its authority. */
+export const taskSessionRecoveryMessageSchema = z.object({
+  idempotency_key: z.string().regex(/^task_session_operation_[a-z0-9]{26}$/u),
+  original_operation_id: z.string().regex(/^task_session_operation_[a-z0-9]{26}$/u),
+  message: conversationTextSchema.refine(value => textEncoder.encode(value).byteLength <= 512),
+  timestamp: isoDateTimeSchema,
+  recorded_at: isoDateTimeSchema,
+  after_sequence: z.number().int().safe().min(-1),
+}).strict();
+
 const taskSessionBaseSchema = z.object({
   agent_composition: taskAgentCompositionSchema.optional(),
   // Internal evidence committed atomically with the metadata CAS, never request input.
@@ -221,6 +231,9 @@ const taskSessionBaseSchema = z.object({
   phase: taskSessionPhaseSchema,
   project_id: projectIdSchema.optional(),
   revision: z.number().int().safe().nonnegative(),
+  recovery_messages: z.array(taskSessionRecoveryMessageSchema).max(128)
+    .refine(messages => new Set(messages.map(message => message.idempotency_key)).size === messages.length)
+    .optional(),
   run_task_ids: z.array(taskIdSchema).max(MAX_RUNS),
   schema_version: z.literal(1),
   task_session_id: taskSessionIdSchema,

@@ -266,7 +266,7 @@ export class ProviderRemovalReservationBarrier {
   #activeSnapshotReferencesCredential(reference: CredentialRef): boolean {
     return [...this.#activeSnapshots].some((snapshot) =>
       snapshot.profiles.some(
-        ({ credential_ref }) => credential_ref === reference,
+        ({ credential_ref, model_catalog_credential_ref }) => credential_ref === reference || model_catalog_credential_ref === reference,
       )
     );
   }
@@ -342,7 +342,7 @@ implements ProviderRetainedReferenceQueries {
     if (!parsed.success) return true;
     return this.#hasReferences(activeTaskIds, (snapshot) =>
       snapshot.profiles.some(
-        ({ credential_ref }) => credential_ref === parsed.data,
+        ({ credential_ref, model_catalog_credential_ref }) => credential_ref === parsed.data || model_catalog_credential_ref === parsed.data,
       )
     );
   }

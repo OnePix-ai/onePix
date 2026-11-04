@@ -26,6 +26,7 @@ import {
   taskSessionIdSchema,
   taskSessionOutcomeSchema,
   taskSessionPhaseSchema,
+  taskSessionRecoveryMessageSchema,
 } from "@onepix/domain";
 import { z } from "zod";
 
@@ -166,6 +167,11 @@ export const taskSessionSendRequestSchema = z.object({
   message: boundedMessageSchema,
   schema_version: z.literal(1),
   task_session_id: taskSessionIdSchema,
+  recovery_control: z.object({
+    original_operation_id: taskSessionOperationIdSchema,
+    after_sequence: z.number().int().safe().min(-1),
+    sent_at: isoDateTimeSchema.optional(),
+  }).strict().optional(),
 }).strict();
 
 const taskSessionRevisionRequestFields = {
@@ -320,6 +326,7 @@ export const taskSessionDetailViewSchema = z.object({
   agent_attempt_ids: z.array(taskSessionAgentAttemptIdSchema).max(128),
   agent_composition: taskAgentCompositionSchema.optional(),
   conversation: z.array(taskConversationEventSchema).max(500),
+  recovery_messages: z.array(taskSessionRecoveryMessageSchema).max(128).optional(),
   conversation_next_cursor: z.number().int().safe().nonnegative().optional(),
   created_at: isoDateTimeSchema,
   creation: creationCurrentWorkViewSchema.optional(),

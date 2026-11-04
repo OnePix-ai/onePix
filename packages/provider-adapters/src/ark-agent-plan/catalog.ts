@@ -4,11 +4,11 @@ import { agentPlanVideoParameterValidator } from "./video-contracts.js";
 
 export const ARK_AGENT_PLAN_ID = "volcengine-agent-plan";
 export const ARK_AGENT_PLAN_ADAPTER = Object.freeze({ id: ARK_AGENT_PLAN_ID, version: "1.0.0" } as const);
-export const ARK_AGENT_PLAN_CATALOG_VERSION = "2026-10-27";
+export const ARK_AGENT_PLAN_CATALOG_VERSION = "2026-11-05";
 export const ARK_AGENT_PLAN_ORIGIN = "https://ark.cn-beijing.volces.com";
 export const ARK_AGENT_PLAN_BASE_PATH = "/api/plan/v3";
 
-// Official Agent Plan supported models, checked 2026-10-27:
+// Official Agent Plan supported models, checked 2026-11-05:
 // https://ark.volcengine.com/region:cn-beijing/docs/agent-plan-personal-plan-overview
 const textModels = [
   ["doubao-seed-2.1-pro", 1_048_576], ["doubao-seed-2.0-mini", 262_144],
@@ -23,7 +23,9 @@ const imageModels = ["doubao-seedream-5-0-pro", "doubao-seedream-5.0-flash"] as 
 const videoModels = ["doubao-seedance-2.5", "doubao-seedance-2.0", "doubao-seedance-2.0-fast", "doubao-seedance-2.0-mini"] as const;
 
 export function arkAgentPlanModels(): readonly ModelDescriptor[] {
-  const common = { adapter: ARK_AGENT_PLAN_ADAPTER, provider_id: ARK_AGENT_PLAN_ID, version: ARK_AGENT_PLAN_CATALOG_VERSION, verified: true };
+  // Existing text/image/video contract identities stay stable; these protocols
+  // have not changed when adding independently versioned speech models.
+  const common = { adapter: ARK_AGENT_PLAN_ADAPTER, provider_id: ARK_AGENT_PLAN_ID, version: "2026-10-27", verified: true };
   return [
     ...textModels.map(([model_id, context_window_tokens]) => modelDescriptorSchema.parse({
       ...common, model_id, context_window_tokens, capabilities: ["text"], input_modalities: ["text"], output_modalities: ["text", "json"],
@@ -35,15 +37,26 @@ export function arkAgentPlanModels(): readonly ModelDescriptor[] {
     ...videoModels.map(model_id => modelDescriptorSchema.parse({
       ...common, model_id, capabilities: ["video"], input_modalities: ["text", "image", "audio"], output_modalities: ["video"], parameter_schema: agentPlanVideoParameterValidator(model_id).parameter_schema,
     })),
+    ...([
+      { model_id: "doubao-seed-tts-2.0", capabilities: ["speech"], input_modalities: ["text"], output_modalities: ["audio"] },
+      { model_id: "doubao-seed-asr-2.0", capabilities: ["transcription"], input_modalities: ["audio"], output_modalities: ["text"] },
+    ] as const).map(model => modelDescriptorSchema.parse({
+      ...common,
+      ...model,
+      version: ARK_AGENT_PLAN_CATALOG_VERSION,
+      parameter_schema: { type: "object", properties: {}, additionalProperties: false },
+    })),
   ];
 }
 
 export function arkAgentPlanTemplate(): ProviderTemplate {
   return providerTemplateSchema.parse({
     template_id: ARK_AGENT_PLAN_ID, template_version: 1, provider_id: ARK_AGENT_PLAN_ID,
-    display_name: "火山方舟 Agent Plan", capabilities: ["text", "image", "video"], invocation_scopes: ["agent-interactive", "direct"],
+    display_name: "火山方舟 Agent Plan", capabilities: ["text", "image", "video", "speech", "transcription"], invocation_scopes: ["agent-interactive", "direct"],
+    model_catalog: { mode: "refreshable", max_models: 10000, descriptor_source: "pinned" },
     editable_fields: [
       { kind: "enum", name: "base_path", default: ARK_AGENT_PLAN_BASE_PATH, options: [ARK_AGENT_PLAN_BASE_PATH] },
+      { kind: "enum", name: "model_catalog_edition", default: "personal", options: ["personal", "enterprise"] },
       { kind: "integer", name: "concurrency", minimum: 1, maximum: 64 },
       { kind: "integer", name: "total_timeout_ms", minimum: 30_000, maximum: 600_000 },
     ],

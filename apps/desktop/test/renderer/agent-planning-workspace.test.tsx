@@ -24,6 +24,7 @@ import type { BatchEvent, OnePixApi } from "../../src/preload/api.js";
 import { scopedOnePixApi } from "../../src/renderer/src/features/tasks/NewTaskWorkspace.js";
 import { AgentConversationTimeline } from
   "../../src/renderer/src/features/tasks/AgentConversationTimeline.js";
+import { appendAgentTurn, attachAgentSession, failLatestPendingAgentTurn, restoreAgentSessionTurn } from "../../src/renderer/src/features/tasks/agent-conversation.js";
 import { AgentPlanningWorkspace } from
   "../../src/renderer/src/features/tasks/AgentPlanningWorkspace.js";
 import { AgentProcessDisclosure } from
@@ -583,7 +584,7 @@ function createWorkspaceApi(
   };
 }
 
-afterEach(() => cleanup());
+afterEach(() => { cleanup(); vi.useRealTimers(); });
 
 describe("renderer failure containment", () => {
   it("replaces a root render failure with a recoverable screen", async () => {
@@ -858,6 +859,53 @@ describe("Agent process disclosure", () => {
 });
 
 describe("inline Agent planning workspace", () => {
+  it("shows the real user send time and live planning duration without an assistant avatar, freezing before approval waits", () => {
+    vi.useFakeTimers();
+    vi.setSystemTime("2026-08-05T09:00:05.000Z");
+    const goal = "Create a launch video.";
+    let turns = attachAgentSession(appendAgentTurn([], "timed-turn", goal, NOW), { ...PLANNING, goal });
+    const common = { busy: false, capabilityCatalog: CAPABILITY_CATALOG, onApprove: vi.fn(), onReject: vi.fn(), onRevise: vi.fn() };
+    const { container, rerender } = render(<AgentConversationTimeline {...common} turns={turns} />);
+    const userMessage = screen.getByRole("article", { name: "You" });
+    const sentTime = userMessage.querySelector("time");
+    expect(sentTime?.dateTime).toBe(NOW);
+    expect(userMessage.firstElementChild).toBe(sentTime);
+    expect(sentTime?.nextElementSibling?.classList.contains("agent-message-bubble")).toBe(true);
+    expect(screen.getByRole("timer").textContent).toBe("Working 5s");
+    expect(screen.getByRole("timer").parentElement?.firstElementChild).toBe(screen.getByRole("timer"));
+    expect(container.querySelector(".agent-message-avatar")).toBeNull();
+    act(() => { vi.advanceTimersByTime(2000); });
+    expect(screen.getByRole("timer").textContent).toBe("Working 7s");
+    turns = attachAgentSession(turns, { ...AWAITING, goal, updated_at: "2026-08-05T09:00:06.000Z" });
+    rerender(<AgentConversationTimeline {...common} turns={turns} />);
+    expect(screen.getByRole("timer").textContent).toBe("Worked for 6s");
+    act(() => { vi.advanceTimersByTime(60000); });
+    turns = attachAgentSession(turns, { ...STARTED, goal, updated_at: "2026-08-05T09:01:07.000Z" });
+    rerender(<AgentConversationTimeline {...common} turns={turns} />);
+    expect(screen.getByRole("timer").textContent).toBe("Worked for 6s");
+    expect(userMessage.querySelector("time")?.dateTime).toBe(NOW);
+  });
+
+  it("does not fabricate historical user send time or include an unknown approval wait in response timing", () => {
+    const turns = restoreAgentSessionTurn([], { ...STARTED, goal: "Recovered goal", updated_at: "2026-08-05T10:00:00.000Z" });
+    const { container } = render(<AgentConversationTimeline busy={false} capabilityCatalog={CAPABILITY_CATALOG} onApprove={vi.fn()} onReject={vi.fn()} onRevise={vi.fn()} turns={turns} />);
+    expect(screen.getByRole("article", { name: "You" }).querySelector("time")).toBeNull();
+    expect(screen.queryByRole("timer")).toBeNull();
+    expect(container.querySelector(".agent-message-avatar")).toBeNull();
+  });
+
+  it("keeps a failed reply's send time and elapsed duration frozen", () => {
+    vi.useFakeTimers();
+    vi.setSystemTime("2026-08-05T09:00:04.000Z");
+    const turns = failLatestPendingAgentTurn(appendAgentTurn([], "failed-turn", "Create a film", NOW), "invalid_model_output");
+    render(<AgentConversationTimeline busy={false} capabilityCatalog={CAPABILITY_CATALOG} onApprove={vi.fn()} onReject={vi.fn()} onRevise={vi.fn()} turns={turns} />);
+    expect(screen.getByRole("alert")).toBeDefined();
+    expect(screen.getByRole("article", { name: "You" }).querySelector("time")?.dateTime).toBe(NOW);
+    expect(screen.getByRole("timer").textContent).toBe("Worked for 4s");
+    act(() => { vi.advanceTimersByTime(60000); });
+    expect(screen.getByRole("timer").textContent).toBe("Worked for 4s");
+  });
+
   it("plans through the same send shortcut control as task conversations", async () => {
     const harness = createWorkspaceApi();
     render(<AgentPlanningWorkspace api={harness.api.agent} resourceApi={harness.api.taskResources} onExecutionStarted={() => undefined} utilityReady workspace={{ display_title: "New task", output_policy: "global" }} />);

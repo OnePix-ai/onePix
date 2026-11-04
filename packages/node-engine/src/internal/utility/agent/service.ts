@@ -1500,6 +1500,7 @@ function skillsForGoal(goal: InternalAgentGoalRequestV1, pipelineId: string): re
   }
   switch (pipelineId) {
     case "standard": return ["script-to-video", "batch"];
+    case "short-drama": return ["short-drama"];
     case "asset-based": return ["asset-based"];
     case "digital-human": return ["digital-human"];
     case "image-to-video": return ["image-to-video"];

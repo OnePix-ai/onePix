@@ -20,6 +20,8 @@ export const modelIdSchema = z.string().min(1).max(128);
 export const versionSchema = z.string().min(1).max(128);
 
 export const providerCapabilitySchema = z.enum([
+  // Read-only annotation for an exact frozen descriptor; no provider may advertise this capability.
+  "embedding",
   "text",
   "vision",
   "image",
@@ -63,7 +65,9 @@ export const providerDescriptorSchema = z.object({
   display_name: displayNameSchema,
   provider_id: providerIdSchema,
   transport_kinds: z.array(providerTransportKindSchema).min(1),
-}).strict();
+}).strict().refine(provider => !provider.capabilities.includes("embedding"), {
+  message: "Retired embedding annotations are not executable provider capabilities",
+});
 
 export interface ModelDescriptor {
   readonly context_window_tokens?: number | undefined;
@@ -87,9 +91,24 @@ export function isModelCapabilityCandidate(
   model: Pick<ModelDescriptor, "capabilities" | "catalog_status" | "verified">,
   capability: ProviderCapability,
 ): boolean {
-  return model.catalog_status !== "pending" &&
+  return capability !== "embedding" && model.catalog_status !== "pending" &&
     model.capabilities.includes(capability) &&
     (model.verified || capability === "text");
+}
+
+/** Preserve the identity of frozen snapshots without registering or executing the retired integration. */
+export function isRetiredArkEmbeddingDescriptor(model: ModelDescriptor): boolean {
+  const parameters = model.parameter_schema, properties = parameters.properties;
+  return model.provider_id === "volcengine-agent-plan" &&
+    model.adapter.id === "volcengine-agent-plan" && model.adapter.version === "1.0.0" &&
+    model.model_id === "doubao-embedding-vision" && model.version === "2026-11-05" &&
+    model.verified && model.catalog_status === undefined &&
+    model.capabilities.length === 1 && model.capabilities[0] === "embedding" &&
+    model.input_modalities.length === 1 && model.input_modalities[0] === "text" &&
+    model.output_modalities.length === 1 && model.output_modalities[0] === "json" &&
+    Object.keys(parameters).length === 3 && parameters.type === "object" &&
+    parameters.additionalProperties === false && properties !== null &&
+    typeof properties === "object" && !Array.isArray(properties) && Object.keys(properties).length === 0;
 }
 
 export const modelDescriptorSchema = z.object({
@@ -98,16 +117,21 @@ export const modelDescriptorSchema = z.object({
   catalog_status: z.enum(["pending", "available"]).optional(),
   capability_observations: z.array(modelCapabilityObservationV1Schema).max(32).readonly().optional(),
   adapter: adapterIdentitySchema,
-  capabilities: z.array(providerCapabilitySchema).min(1),
-  input_modalities: z.array(modelModalitySchema).min(1),
+  capabilities: z.array(providerCapabilitySchema),
+  input_modalities: z.array(modelModalitySchema),
   managed_tools: z.array(managedToolNameSchema).max(5).optional(),
   model_id: modelIdSchema,
-  output_modalities: z.array(modelModalitySchema).min(1),
+  output_modalities: z.array(modelModalitySchema),
   parameter_schema: strictJsonRecordSchema,
   provider_id: providerIdSchema,
   verified: z.boolean(),
   version: versionSchema,
 }).strict().superRefine((model, context) => {
+  if (model.capabilities.includes("embedding") && !isRetiredArkEmbeddingDescriptor(model)) {
+    context.addIssue({ code: "custom", message: "Only the exact retired Ark embedding descriptor is readable" });
+  }
+  const unclassified = model.provider_id === "volcengine-agent-plan" && model.adapter.id === "volcengine-agent-plan" && model.catalog_status === "pending" && !model.verified && model.capabilities.length === 0 && model.input_modalities.length === 0 && model.output_modalities.length === 0;
+  if (!unclassified && (!model.capabilities.length || !model.input_modalities.length || !model.output_modalities.length)) context.addIssue({ code: "custom", message: "Only an unclassified Agent Plan catalog entry may omit capabilities and modalities" });
   if (model.capability_observations !== undefined && new Set(model.capability_observations.map(({ feature, execution_fingerprint }) => `${feature}:${execution_fingerprint}`)).size !== model.capability_observations.length) {
     context.addIssue({ code: z.ZodIssueCode.custom, message: "Capability observations require unique execution combinations", path: ["capability_observations"] });
   }

@@ -36,6 +36,7 @@ import {
   type DirectMediaTaskRecovery,
   type ProviderAdapterRegistration,
   type ProviderSemaphoreClock,
+  type ArkAgentPlanAsrAdapterDependencies,
 } from "@onepix/provider-adapters";
 import type {
   ProviderMediaHttpTransport,
@@ -51,6 +52,7 @@ import type {
 } from "./direct-media-recovery.js";
 
 export interface UtilityDirectMediaCompositionDependencies {
+  readonly transcription?: Pick<ArkAgentPlanAsrAdapterDependencies,"audio_source"|"transport">;
   readonly bindings: DirectMediaTaskBindingStore;
   readonly clock: ProviderSemaphoreClock;
   readonly createMaterializer: (
@@ -143,6 +145,8 @@ function createRegistration(
     const recovery = recoveryFor(input.recovery, profile, snapshot, bindings);
     return createArkAgentPlanRegistration(profile, bindings, {
       ...common,
+      ...(input.speech===undefined?{}:{speech:input.speech}),
+      ...(dependencies.transcription===undefined?{}:{transcription:dependencies.transcription}),
       image: { materializer, media: dependencies.media, resources: dependencies.resources },
       video: {
         materializer, media: dependencies.media, resources: dependencies.resources,

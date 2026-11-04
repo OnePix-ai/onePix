@@ -200,6 +200,8 @@ import {
   createLocalServiceCapability,
 } from "@onepix/resources/node";
 import { DeterministicTokenRetriever } from "@onepix/retrieval";
+import {createUtilityArkAgentPlanAsrTransport} from "./provider/ark-agent-plan-asr.js";
+import {createUtilityArkAgentPlanAsrAudioSource} from "./provider/ark-agent-plan-asr-audio.js";
 import {
   DynamicSkillCatalog,
   SkillRegistry,
@@ -632,6 +634,10 @@ const directMediaRecovery = new UtilityDirectMediaRecoveryService({
   bindings: directMediaBindings,
 });
 const directMedia = createUtilityDirectMediaComposition({
+  transcription:{
+    transport:createUtilityArkAgentPlanAsrTransport({credentialResolver:credentialBridge}),
+    audio_source:createUtilityArkAgentPlanAsrAudioSource({resources:directMediaResources,clock:providerClock,resolveRuntime:resolveFfmpegRuntime,utilityRoot:mediaRoot}),
+  },
   bindings: directMediaBindings,
   clock: providerClock,
   createMaterializer(profile, policyId) {

@@ -18,6 +18,19 @@ const event = (sequence: number, payload: unknown, id = `event:${sequence}`) => 
 const message = (sequence: number, text = "hello", id?: string) => event(sequence, { type: "user.message", text }, id);
 const path = (root: string, sequence: number) => join(root, ns, recordFileName(`${task}:event:${sequence}`));
 const headPath = (root: string) => join(root, ns, recordFileName(`${task}:head`));
+it("requires the latest original user before admitting a planning observation and retains its binding on replay",async()=>{
+ const {root,store}=await setup();
+ const payload={type:"planning.observation",operation_id:"failed-plan",agent_session_id:`agt_${"a".repeat(32)}`,user_message_event_id:"event:0",code:"invalid_model_output",retryable:true,diagnostic:{schema_version:1,stage:"plan_validation",reason:"model_output_schema_mismatch"}};
+ await expect(store.append(event(0,payload),null)).rejects.toMatchObject({code:"journal_transition_invalid"});
+ await store.append(message(0,"Original creation"),null);await store.append(event(1,{type:"control.notice",text:"Host status"}),1);
+ await expect(store.append(event(2,{...payload,user_message_event_id:"event:1"}),2)).rejects.toMatchObject({code:"journal_transition_invalid"});
+ await expect(store.append({...event(2,payload),document_revision:0},2)).rejects.toMatchObject({code:"journal_transition_invalid"});
+ const saved=await store.append(event(2,payload),2);expect(saved.appended).toBe(true);
+ await store.append(message(3,"A newer user decision"),3);
+ await expect(store.append(event(4,payload),4)).rejects.toMatchObject({code:"journal_transition_invalid"});
+ expect((await new FileCreationJournalStore(root).page(task)).items[2]?.payload).toEqual(payload);
+ expect((await new FileCreationJournalStore(root).append(event(2,payload),2)).appended).toBe(false);
+});
 it("requires an actual same-snapshot user grant to supersede a maintenance conversation",async()=>{
  const {store}=await setup();
  await store.append(event(0,{type:"continuation.start",continuation_id:"run:1",model_call_limit:4,tool_call_limit:4}),null);

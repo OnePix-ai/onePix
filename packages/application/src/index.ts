@@ -428,7 +428,8 @@ export {synchronizeWordingCaptions,screenplayWordingChangesSchema,reviseScreenpl
 export { creationShotVisualIntent, inheritPipelineVisualIntent } from "./creation/visual-intent.js";
 
 export {ProductionProjectionViolation,type ProductionProjectionViolationReason} from "./creation/production-projection-violation.js";
-export { creationContinuityReadiness, assertCreationContinuityReady, assertContinuityAuthoring, assertContinuityNativeProduction, creationContinuityInvariantGuidance, type CreationContinuityIssue } from "./creation/continuity-readiness.js";
+export { creationContinuityReadiness, assertCreationContinuityReady, assertContinuityAuthoring, assertContinuityNativeProduction, assertContinuityNativeProductionForPlanning, creationContinuityInvariantGuidance, type CreationContinuityIssue } from "./creation/continuity-readiness.js";
+export { creationNativeContinuityFactsSchema, creationNativeContinuityFacts, assertCreationNativeContinuityFacts, assertCreationNativeContinuityFactsForPlanning } from "./creation/native-continuity-facts.js";
 
 export {performanceDrivingAudioInputSchema,performanceDrivingAudioReceiptSchema,type PerformanceDrivingAudioInputV2,type PerformanceDrivingAudioReceiptV2,type PerformanceDrivingAudioPort} from "./creation/dialogue-driving-contracts.js";
 export {silentPerformanceDrivingInputSchema,silentPerformanceDrivingReceiptSchema,type SilentPerformanceDrivingInputV1,type SilentPerformanceDrivingReceiptV1} from "./creation/dialogue-driving-contracts.js";

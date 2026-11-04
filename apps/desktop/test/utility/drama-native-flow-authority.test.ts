@@ -1,4 +1,6 @@
 import {expect,it} from "vitest";
+import {FfmpegMediaExecutor} from "@onepix/media/node";
+import {shortDramaPipelineInputSchema} from "@onepix/application";
 import {productionDigest} from "../../../../packages/node-engine/src/internal/utility/short-drama/files.js";
 import {dramaCreationFlowFixture} from "./drama-creation-flow-fixture.js";
 
@@ -27,5 +29,23 @@ it("scopes retained original terminal events separately from caption and voice c
   expect(await f.entry.dependencies.events!.read(f.admission.task_id)).toEqual([original]);
   expect(await f.entry.dependencies.events!.read(child.task_id)).toEqual([child]);
   expect(await f.entry.dependencies.events!.read(`task_${"v".repeat(26)}`)).toEqual([]);
+ }finally{await f.close();}
+},60_000);
+
+
+it.each([{dialogue:true,width:480,height:854},{dialogue:false,width:1080,height:1920}])("publishes factual native pixels independently of the HD final canvas (dialogue=$dialogue)",async scenario=>{
+ const f=await dramaCreationFlowFixture(undefined,scenario.dialogue?{dialogue:{category:"human"}}:{}),signal=new AbortController().signal;
+ try{
+  if("kind"in f.admission.request)throw Error("Original pipeline required");
+  const input=shortDramaPipelineInputSchema.parse(f.admission.request.input);expect(input.output).toMatchObject({width:1080,height:1920,fps:{numerator:30,denominator:1}});
+  const request={schema_version:1,task_id:f.admission.task_id,correlation_id:`correlation_${"g".repeat(26)}`,selection:input.video.selection,width:1080,height:1920,parameters:{duration:1},inputs:[]},output=await f.options.standardTaskServices.create(f.lease).services.assets.generateVideo(request as never,signal),record=f.options.manifest.resolve(output.artifact);
+  if(!record)throw Error("Independent published clip record missing");
+  const inspected=await new FfmpegMediaExecutor({artifactStore:f.artifacts,runtime:f.h.runtime,utilityRoot:f.h.root,inputBytes:{resolve:async ref=>ref.digest===output.artifact.digest?f.artifacts.getVerified(record):undefined}}).execute({kind:"probe",operation:"collect_stable_probe",inspection:"composition",media:output.artifact},{taskId:f.admission.task_id,correlationId:`correlation_${"q".repeat(26)}`,signal});
+  expect(inspected.kind).toBe("composition-source");if(inspected.kind!=="composition-source"||inspected.evidence.kind!=="video")throw Error("Actual decoded video evidence required");
+  expect(inspected.evidence).toMatchObject({kind:"video",width:scenario.width,height:scenario.height});expect(inspected.evidence.frames).toHaveLength(30);
+  const first=inspected.evidence.frames[0]!,next=inspected.evidence.frames[1]!,tb=inspected.evidence.time_base;expect(Number(BigInt(next.pts)-BigInt(first.pts))*tb.numerator/tb.denominator).toBeCloseTo(1/30,12);
+  expect(output.probe.streams.find(stream=>stream.codec_type==="video")).toMatchObject({width:scenario.width,height:scenario.height});
+  const proof=await f.options.authenticateGeneration({admission:f.admission,request,artifact:output.artifact,call_id:`drama_${productionDigest(request).slice(0,48)}`,execution:{kind:"generated"}},signal);expect(proof.kind).toBe("provider-result");
+  if(proof.kind!=="provider-result")throw Error("Original independent publication required");const captured=JSON.parse(new TextDecoder().decode((await f.resources.resolve(proof.result_ref,signal)).bytes));expect(captured.artifact).toEqual(output.artifact);expect(captured.request).toEqual(request);
  }finally{await f.close();}
 },60_000);

@@ -1,6 +1,7 @@
-import {normalizeCreationPlanningWorkAuthoring} from "./creation-work-authoring.js";
+import {normalizeCreationPlanningWorkAuthoring,normalizeCreationPlanningWorkNativeReference} from "./creation-work-authoring.js";
 import {z} from "zod";
 import {executionInputValidationFailure} from "./execution-input-validation.js";
+import { planningValidationFeedback } from "./planning-validation-diagnostic.js";
 import {
   AgentPlanningFailure,
   agentPlanCandidateV2Schema,
@@ -72,6 +73,20 @@ function unexpectedInternalFailure(): AgentPlanningFailure {
       reason: "unexpected_internal_failure",
       schema_version: 1,
       stage: "plan_validation",
+    },
+    retryable: true,
+  });
+}
+
+function normalizationFailure(error: unknown): AgentPlanningFailure {
+  const feedback = planningValidationFeedback(error, "normalization");
+  return new AgentPlanningFailure({
+    code: feedback.kind === "unexpected" ? "internal_error" : "invalid_model_output",
+    diagnostic: {
+      reason: feedback.kind === "unexpected" ? "unexpected_internal_failure" : "model_output_schema_mismatch",
+      schema_version: 1,
+      stage: "plan_validation",
+      planning_feedback: feedback,
     },
     retryable: true,
   });
@@ -163,6 +178,9 @@ export class DeterministicAgentExecutionRequestNormalizer
       const candidate=agentPlanCandidateV2Schema.parse(rawCandidate);
       if(candidateExecutionRequest(candidate.execution_request).kind!==expectedExecutionKind(validation))throw schemaMismatch();
       let execution=await this.normalizeExecutionRequest(candidate.execution_request);
+      if(validation.request.constraints.creation_work!==undefined&&execution.kind==="short-drama"){
+       execution={kind:"short-drama",input:normalizeCreationPlanningWorkNativeReference(validation.request.constraints.creation_work,execution.input)};
+      }
       if(validation.request.constraints.creation_work!==undefined&&(execution.kind==="standard"||execution.kind==="asset-based")){
        const authoring=normalizeCreationPlanningWorkAuthoring(validation.request.constraints.creation_work,execution.input.authoring);
        if(authoring)execution=execution.kind==="standard"?{kind:"standard",input:{...execution.input,authoring}}:{kind:"asset-based",input:{...execution.input,authoring}};
@@ -170,7 +188,7 @@ export class DeterministicAgentExecutionRequestNormalizer
       return agentPlanCandidateV2Schema.parse({...candidate,execution_request:execution});
     } catch(error) {
       if(error instanceof AgentPlanningFailure)throw error;
-      throw schemaMismatch();
+      throw normalizationFailure(error);
     }
   }
 
@@ -243,7 +261,7 @@ export class DeterministicAgentExecutionRequestNormalizer
     } catch (error) {
       if (error instanceof AgentPlanningFailure) throw error;
       if(error instanceof z.ZodError)throw executionInputValidationFailure(error,inputOnly?["input"]:[]);
-      throw schemaMismatch();
+      throw normalizationFailure(error);
     }
   }
 }

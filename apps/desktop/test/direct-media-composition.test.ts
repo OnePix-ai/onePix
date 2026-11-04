@@ -17,6 +17,7 @@ import {
   DefaultDirectMediaTaskBindingStore,
   createProfileFromTemplate,
   createProviderConfigSnapshot,
+  verifyProviderConfigSnapshot,
   dashScopeImageParameterValidator,
   dashScopeVideoParameterValidator,
   dashScopeVisionParameterValidator,
@@ -158,7 +159,7 @@ describe("Utility direct-media composition", () => {
     if(mode==="text-only")expect(create().production_capabilities?.[stale.model_id]).toBeUndefined();else expect(create).toThrow("Token Plan registration is invalid");expect(request).not.toHaveBeenCalled();
   });
 
-  it.each([false, true])("composes Agent Plan text/image/video without submitting media (enabled=%s)", enabled => {
+  it.each([false, true])("composes documented Agent Plan model capabilities without submitting media (enabled=%s)", enabled => {
     const created = createProfileFromTemplate({ alias: "Agent Plan", profile_id: PROFILE_ID, template_id: "volcengine-agent-plan" });
     const p = { ...created, enabled, ...(enabled ? { credential_ref: CREDENTIAL_REF } : {}) };
     const snapshot = providerSnapshot(p, 30);
@@ -166,7 +167,7 @@ describe("Utility direct-media composition", () => {
     const concurrency = new ProviderConcurrencyRegistry(clock);
     const http = { request: vi.fn() } as unknown as ProviderHttpTransport;
     const registration = compositionFixture().createRegistration({ profile: snapshot.profiles[0]!, snapshot, concurrency, http });
-    expect(registration.descriptor.capabilities).toEqual(["text", "image", "video"]);
+    expect(registration.descriptor.capabilities).toEqual(["text", "image", "video", "speech", "transcription"]);
     expect(registration.directMediaBindings).toHaveLength(6);
     expect(registration.connection.mode).toBe(enabled ? "remote-safe" : "local-validation");
     if (enabled) {
@@ -176,6 +177,25 @@ describe("Utility direct-media composition", () => {
       expect(registration.createVideo!(p.models.find(m => m.capabilities.includes("video"))!, context)).toBeDefined();
       expect(() => registration.createText!(p.models.find(m => m.capabilities.includes("image"))!, context)).toThrow();
     }
+    expect(http.request).not.toHaveBeenCalled();
+  });
+
+  it("retains video production bindings from a frozen Plan snapshot containing the unused vector descriptor", () => {
+    const base = createProfileFromTemplate({ alias: "Existing Plan", profile_id: PROFILE_ID, template_id: "volcengine-agent-plan" });
+    const profile = { ...base, enabled: true, credential_ref: CREDENTIAL_REF, models: [...base.models, {
+      adapter: base.adapter, provider_id: base.provider_id, model_id: "doubao-embedding-vision", version: "2026-11-05",
+      verified: true, capabilities: ["embedding"], input_modalities: ["text"], output_modalities: ["json"],
+      parameter_schema: { type: "object", properties: {}, additionalProperties: false },
+    }] };
+    const body = { schema_version: 6, revision: 30, profiles: [profile], defaults: {}, agent_defaults: {} };
+    const snapshot = verifyProviderConfigSnapshot({ ...body, snapshot_id: `provider_snapshot_${createHash("sha256").update(canonicalProviderJson(body)).digest("hex")}` });
+    const clock = providerClock(), concurrency = new ProviderConcurrencyRegistry(clock), http = { request: vi.fn() } as unknown as ProviderHttpTransport;
+    const registration = compositionFixture().createRegistration({ profile: snapshot.profiles[0]!, snapshot, concurrency, http });
+    const selected = snapshot.profiles[0]!.models.find(model => model.capabilities.includes("video"))!;
+    expect(registration.createVideo!(selected, { profile: snapshot.profiles[0]!, snapshot_id: snapshot.snapshot_id, concurrency, http })).toBeDefined();
+    expect(registration.descriptor.capabilities).not.toContain("embedding");
+    expect("createEmbedding" in registration).toBe(false);
+    expect(registration.directMediaBindings).toHaveLength(6);
     expect(http.request).not.toHaveBeenCalled();
   });
 

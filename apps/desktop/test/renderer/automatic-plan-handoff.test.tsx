@@ -79,12 +79,13 @@ it("plans an unconsumed ready reply after opening a saved task without resending
   expect(h.send).not.toHaveBeenCalled(); expect(h.approve).not.toHaveBeenCalled();
 });
 
-it.each(["maintenance", "newer-user", "unknown", "cancelled", "later-failure", "no-progress", "rejected-plan", "planning-failure", "direct", "review"])("does not auto-plan a saved %s boundary", async kind => {
+it.each(["maintenance", "newer-user", "unknown", "cancelled", "later-failure", "no-progress", "rejected-plan", "planning-failure", "planning-observation", "direct", "review"])("does not auto-plan a saved %s boundary", async kind => {
   let current = ready(initial());
   if (kind === "maintenance") current.conversation[0] = { ...current.conversation[0]!, payload: { type: "user.message", message: "Save this as a global asset" } };
   if (kind === "newer-user") current.conversation.push({ ...current.conversation[0]!, sequence: 2, event_id: `task_session_event_${"c".repeat(26)}`, payload: { type: "user.message", message: "Which formats are available?" } });
   if (kind === "unknown") current.creation!.recoverable_status = { code: "model_result_unknown", label: "Model result unknown" };
   if(kind==="no-progress")current.conversation.push({...current.conversation[0]!,event_id:`task_session_event_${"j".repeat(26)}`,sequence:10,payload:{type:"system.notice",notice:"creation_no_progress",code:"repeated_success_no_progress"}});
+  if(kind==="planning-observation")current.conversation.push({...current.conversation[0]!,event_id:`task_session_event_${"j".repeat(26)}`,sequence:10,payload:{type:"system.notice",notice:"planning_failed"}});
   if (kind === "cancelled") current.conversation.push({ ...current.conversation[0]!, sequence: 2, event_id: `task_session_event_${"c".repeat(26)}`, payload: { type: "creation.stage", status: "cancelled", label: "Creation cancelled", review: false } });
   if (kind === "later-failure") current.conversation.push({ ...current.conversation[0]!, sequence: 2, event_id: `task_session_event_${"c".repeat(26)}`, payload: { type: "assistant.failure", stage: "conversation", code: "WORKFLOW_FAILED", retryable: true } });
   if (kind === "rejected-plan") current.conversation.push({ ...current.conversation[0]!, sequence: 2, event_id: `task_session_event_${"c".repeat(26)}`, payload: { type: "plan.linked", agent_session_id: `agt_${"c".repeat(32)}`, request_sequence: 1 } });
@@ -117,20 +118,26 @@ it("retains deliverable generation status for an actual selected running pipelin
   expect(screen.queryByText("Agent is working")).toBeNull();
 });
 
-it("keeps an uncertain automatic claim available only through explicit retry of its exact original request after reopen", async () => {
+it("recovers an uncertain automatic claim through conversation with its exact original request after reopen", async () => {
   const h = fixture(ready(initial()));
   h.generate.mockRejectedValueOnce(Error("response lost"));
   const first = render(shell(<TaskSessionRoute api={h.api} taskSessionId={ID} utilityReady />));
-  await screen.findByRole("button", { name: "重试原操作" });
+  await waitFor(() => expect(h.generate).toHaveBeenCalledOnce());
+  expect(screen.queryByRole("button", { name: "重试原操作" })).toBeNull();
   const original = h.generate.mock.calls[0]![0];
   first.unmount();
   render(shell(<TaskSessionRoute api={h.api} taskSessionId={ID} utilityReady />));
-  const retry = await screen.findByRole("button", { name: "重试原操作" });
+  const input = await screen.findByRole("textbox", { name: "Message" });
+  expect(screen.queryByRole("button", { name: "重试原操作" })).toBeNull();
   expect(h.generate).toHaveBeenCalledOnce();
-  fireEvent.click(retry);
+  fireEvent.change(input, { target: { value: "Retry the original operation" } });
+  await waitFor(() => expect(screen.getByRole("button", { name: "Start" })).toHaveProperty("disabled", false));
+  fireEvent.click(screen.getByRole("button", { name: "Start" }));
   await waitFor(() => expect(h.generate).toHaveBeenCalledTimes(2));
   expect(h.generate.mock.calls[1]![0]).toEqual(original);
-  expect(h.send).not.toHaveBeenCalled(); expect(h.approve).not.toHaveBeenCalled();
+  await waitFor(() => expect(h.send).toHaveBeenCalledOnce());
+  expect(h.send.mock.calls[0]![0]).toMatchObject({message:"Retry the original operation",recovery_control:{original_operation_id:original.idempotency_key}});
+  expect(h.approve).not.toHaveBeenCalled();
 });
 
 it("bounds settled readiness claims while keeping consumed host proofs and uncertain original identities authoritative", async () => {
@@ -199,4 +206,49 @@ it.each(["unchanged", "edited document", "changed stage", "inconsistent loaded d
   if (kind === "unchanged") await waitFor(() => expect(h.generate).toHaveBeenCalledOnce());
   else expect(h.generate).not.toHaveBeenCalled();
   expect(h.approve).not.toHaveBeenCalled();
+});
+
+
+it("persists a recovery instruction once and retries only its record after the original action succeeds",async()=>{
+ const h=fixture(ready(initial()));
+ h.generate.mockRejectedValueOnce(Error("original response lost"));
+ h.generate.mockImplementationOnce(async()=>{const next={...h.current(),phase:"awaiting_approval" as const};h.set(next);return next;});
+ let loseRecord=true;
+ h.send.mockImplementation(async request=>{
+   if(!request.recovery_control)throw Error("Unexpected ordinary send");
+   const current=h.current();
+   const record={idempotency_key:request.idempotency_key,original_operation_id:request.recovery_control.original_operation_id,message:request.message,timestamp:request.recovery_control.sent_at??"2026-10-26T00:00:02.000Z",recorded_at:"2026-10-26T00:00:02.000Z",after_sequence:request.recovery_control.after_sequence};
+   const next={...current,revision:current.revision+1,recovery_messages:current.recovery_messages??[record]};h.set(next);
+   if(loseRecord){loseRecord=false;throw Error("record reply lost");}
+   return next;
+ });
+ const rendered=render(shell(<TaskSessionRoute api={h.api} taskSessionId={ID} utilityReady/>));
+ await waitFor(()=>expect(h.generate).toHaveBeenCalledOnce());
+ const input=screen.getByRole("textbox",{name:"Message"});fireEvent.change(input,{target:{value:"Retry the original operation"}});
+ await waitFor(()=>expect(screen.getByRole("button",{name:"Start"})).toHaveProperty("disabled",false));fireEvent.click(screen.getByRole("button",{name:"Start"}));
+ await waitFor(()=>expect(h.send).toHaveBeenCalledOnce());await waitFor(()=>expect(input).toHaveProperty("value","Retry the original operation"));
+ expect(input).toHaveProperty("disabled",false);expect(h.generate).toHaveBeenCalledTimes(2);
+ await waitFor(()=>expect(screen.getByRole("button",{name:"Start"})).toHaveProperty("disabled",false));fireEvent.click(screen.getByRole("button",{name:"Start"}));
+ await waitFor(()=>expect(h.send).toHaveBeenCalledTimes(2));expect(h.send.mock.calls[1]![0]).toEqual(h.send.mock.calls[0]![0]);expect(h.generate).toHaveBeenCalledTimes(2);
+ await waitFor(()=>expect(screen.getAllByText("Retry the original operation")).toHaveLength(1));
+ expect(document.querySelector(`.agent-message--user time[datetime="${h.send.mock.calls[0]![0].recovery_control!.sent_at}"]`)).not.toBeNull();
+ rendered.unmount();render(shell(<TaskSessionRoute api={h.api} taskSessionId={ID} utilityReady/>));
+ await screen.findByText("Retry the original operation");expect(h.generate).toHaveBeenCalledTimes(2);expect(h.approve).not.toHaveBeenCalled();
+});
+
+
+it("rebases only recovery-message CAS after an uncommitted conflict without replaying the recovered action",async()=>{
+ const h=fixture(ready(initial()));h.generate.mockRejectedValueOnce(Error("original response lost"));
+ h.generate.mockImplementationOnce(async()=>{const next={...h.current(),phase:"awaiting_approval" as const};h.set(next);return next;});
+ let conflict=true;
+ h.send.mockImplementation(async request=>{
+   if(!request.recovery_control)throw Error("No ordinary request");
+   if(conflict){conflict=false;await h.publish({...h.current(),revision:h.current().revision+1});throw Object.assign(Error("metadata advanced"),{code:"conflict",retryable:true});}
+   const next={...h.current(),revision:h.current().revision+1,recovery_messages:[{idempotency_key:request.idempotency_key,original_operation_id:request.recovery_control.original_operation_id,message:request.message,timestamp:request.recovery_control.sent_at!,recorded_at:"2026-10-26T00:00:11.000Z",after_sequence:request.recovery_control.after_sequence}]};h.set(next);return next;
+ });
+ render(shell(<TaskSessionRoute api={h.api} taskSessionId={ID} utilityReady/>));await waitFor(()=>expect(h.generate).toHaveBeenCalledOnce());
+ const input=screen.getByRole("textbox",{name:"Message"});fireEvent.change(input,{target:{value:"Retry"}});await waitFor(()=>expect(screen.getByRole("button",{name:"Start"})).toHaveProperty("disabled",false));fireEvent.click(screen.getByRole("button",{name:"Start"}));
+ await waitFor(()=>expect(h.send).toHaveBeenCalledOnce());await waitFor(()=>expect(input).toHaveProperty("value","Retry"));await waitFor(()=>expect(screen.getByRole("button",{name:"Start"})).toHaveProperty("disabled",false));fireEvent.click(screen.getByRole("button",{name:"Start"}));
+ await waitFor(()=>expect(h.send).toHaveBeenCalledTimes(2));expect(h.generate).toHaveBeenCalledTimes(2);
+ const {expected_revision:firstRevision,...first}=h.send.mock.calls[0]![0],{expected_revision:secondRevision,...second}=h.send.mock.calls[1]![0];expect(secondRevision).toBeGreaterThan(firstRevision);expect(second).toEqual(first);expect(h.approve).not.toHaveBeenCalled();
 });

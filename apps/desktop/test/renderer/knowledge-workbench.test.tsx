@@ -1,16 +1,82 @@
 // @vitest-environment happy-dom
-import { cleanup, screen, waitFor } from "@testing-library/react";
+import { cleanup, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, expect, it } from "vitest";
 import { KnowledgeWorkbench } from "../../src/renderer/src/features/libraries/KnowledgeWorkbench.js";
 import { renderSettings, settingsFixture } from "./settings-resource-fixture.js";
+import { resourceDescriptor } from "../task-resource-fixtures.js";
 afterEach(cleanup);
+it("separates collection navigation from documents and retains the selected collection while reading a document", async () => {
+ const f = settingsFixture("knowledge"), original = f.settings.getMockImplementation()!;
+ const second = resourceDescriptor("knowledge.second", "knowledge", "角色资料", 0);
+ const firstDocument = resourceDescriptor("knowledge.first-document", "knowledge", "拍摄规范", 0);
+ const secondDocument = resourceDescriptor("knowledge.second-document", "knowledge", "人物设定", 0);
+ f.records.push(second, firstDocument, secondDocument);
+ const documents = new Map([[firstDocument.ref.id, f.descriptor.ref], [secondDocument.ref.id, second.ref]]);
+ f.settings.mockImplementation(async request => {
+  const action = request.action;
+  if (action.kind === "get" && documents.has(action.identity.id)) return { kind: "settings", value: { kind: "get", descriptor: f.records.find(item => item.ref.id === action.identity.id)!, body_summary: { subtype: "document", collection: documents.get(action.identity.id)! } } };
+  if (action.kind === "read" && documents.has(action.page.ref.id)) {
+   const descriptor = f.records.find(item => item.ref.id === action.page.ref.id)!;
+   const file = { schema_version: 1, id: `resource_file_${"a".repeat(64)}`, owner: { kind: "knowledge", scope: descriptor.ref.scope, id: descriptor.ref.id }, digest: "a".repeat(64), manifest_digest: "a".repeat(64), media_type: "text/plain", byte_length: 4 };
+   const body = { schema_version: 1, subtype: "document", collection: documents.get(descriptor.ref.id), source: { origin: { kind: "url", url: "https://example.org/research" }, snapshot: file, captured_at: descriptor.updated_at, attribution: "", usage: { state: "unknown" } }, interpretation: "source_material", evidence: { authority: { level: "unassessed", rationale: "" }, inference: null, assessments: [], human_reviews: [] }, sections: [{ id: "text", title: "正文", format: "text", content: file }] };
+   return { kind: "settings", value: { kind: "read", page: { format: "json", ref: descriptor.ref, metadata: descriptor, recorded_state: { ref: descriptor.ref, state_revision: descriptor.state_revision, status: descriptor.status }, current_state: { ref: descriptor.ref, state_revision: descriptor.state_revision, status: descriptor.status }, text: JSON.stringify(body), offset: 0, total_bytes: new TextEncoder().encode(JSON.stringify(body)).length } } };
+  }
+  if (action.kind === "read_section") return { kind: "settings", value: { kind: "read_section", page: { text: "正文", offset: 0, total_bytes: 6 } } };
+  return original(request);
+ });
+ renderSettings(KnowledgeWorkbench, f.api);
+ const user = userEvent.setup();
+ await screen.findByRole("region", { name: "知识集合" });
+ const collections = () => screen.getByRole("region", { name: "知识集合" });
+ const documentsPane = () => screen.getByRole("region", { name: "集合文档" });
+ const all = within(collections()).getByRole("button", { name: "本页全部文档" });
+ expect(all.getAttribute("aria-current")).toBe("true");
+ expect(within(documentsPane()).getByRole("button", { name: "选择拍摄规范" })).toBeTruthy();
+ expect(within(documentsPane()).getByRole("button", { name: "选择人物设定" })).toBeTruthy();
+ const collection = within(collections()).getByRole("button", { name: "选择角色资料" });
+ await user.click(collection);
+ await screen.findByDisplayValue("角色资料");
+ await waitFor(() => expect(within(documentsPane()).queryByRole("button", { name: "选择拍摄规范" })).toBeNull());
+ await user.click(within(documentsPane()).getByRole("button", { name: "选择人物设定" }));
+ expect(within(collections()).getByRole("button", { name: "选择角色资料" }).getAttribute("aria-current")).toBe("true");
+ expect(await screen.findByDisplayValue("正文")).toBeTruthy();
+ await user.click(within(collections()).getByRole("button", { name: "本页全部文档" }));
+ expect(await screen.findByRole("button", { name: "选择拍摄规范" })).toBeTruthy();
+ expect(within(collections()).queryByRole("button", { name: "选择拍摄规范" })).toBeNull();
+});
 it("keeps collection and document controls and edits real collection metadata", async () => {
  const f=settingsFixture("knowledge");renderSettings(KnowledgeWorkbench,f.api);const user=userEvent.setup();
  expect(await screen.findByRole("button",{name:"选择资料集合"})).toBeTruthy();
  expect(screen.getByRole("button",{name:"新建文档"})).toBeTruthy();
  const description=await screen.findByLabelText("说明");await user.clear(description);await user.type(description,"修订后的集合说明");await user.click(screen.getByRole("button",{name:"保存"}));
  await waitFor(()=>expect(f.settings).toHaveBeenCalledWith(expect.objectContaining({action:expect.objectContaining({kind:"save_collection",description:"修订后的集合说明",expected_revision:0})})));
+});
+it("refreshes the collection heading after renaming without replacing the selected import reference", async () => {
+ const f = settingsFixture("knowledge"), original = f.settings.getMockImplementation()!;
+ f.settings.mockImplementation(async request => {
+  const result = await original(request);
+  if (request.action.kind !== "save_collection") return result;
+  const renamed = resourceDescriptor(f.descriptor.ref.id, "knowledge", request.action.fields.name, 1);
+  renamed.state_revision = 3;
+  f.records[0] = renamed;
+  if (result.kind !== "settings" || result.value.kind !== "mutation") throw Error("Expected mutation fixture");
+  return { ...result, value: { ...result.value, outcome: { ...result.value.outcome, receipt: { ...result.value.outcome.receipt, resource_ref: renamed.ref, state_revision: renamed.state_revision } } } };
+ });
+ const imports: unknown[] = [];
+ f.api.importKnowledge = async request => { imports.push(request); return { kind: "import", descriptor: null }; };
+ renderSettings(KnowledgeWorkbench, f.api);
+ const user = userEvent.setup();
+ await user.click(await screen.findByRole("button", { name: "选择资料集合" }));
+ const name = await screen.findByLabelText("名称");
+ await user.clear(name);
+ await user.type(name, "改名后的资料集合");
+ await user.click(screen.getByRole("button", { name: "保存" }));
+ await screen.findByRole("button", { name: "选择改名后的资料集合" });
+ expect(within(screen.getByRole("region", { name: "集合文档" })).getByRole("heading", { name: "改名后的资料集合" })).toBeTruthy();
+ await user.click(screen.getByRole("button", { name: "导入源文件" }));
+ await waitFor(() => expect(imports).toHaveLength(1));
+ expect(imports[0]).toMatchObject({ collection_ref: f.descriptor.ref });
 });
 it("offers clone instead of editing protected resources and reads history without mutation", async () => {
  const f=settingsFixture("knowledge");f.descriptor.system_protected=true;f.descriptor.allowed_operations=["read","history","clone"];renderSettings(KnowledgeWorkbench,f.api);const user=userEvent.setup();

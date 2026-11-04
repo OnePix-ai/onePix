@@ -5,9 +5,13 @@ import { assertProfileMatchesTemplate, buildLlmChatRequest, createProfileFromTem
 const profile = () => createProfileFromTemplate({ alias: "Agent Plan", profile_id: "provider_profile_01j00000000000000000000000", template_id: "volcengine-agent-plan" });
 
 describe("Ark Agent Plan catalog authority", () => {
-  it("offers text, image and video in one independent fixed-endpoint profile", () => {
+  it("offers production Plan capabilities without an unused embedding integration", () => {
     const template = providerTemplateById("volcengine-agent-plan");
-    expect(template.capabilities).toEqual(["text", "image", "video"]);
+    expect(template.capabilities).toEqual(["text", "image", "video", "speech", "transcription"]);
+    expect(template.profile_defaults.models.find(model=>model.model_id==="doubao-seed-tts-2.0")).toMatchObject({capabilities:["speech"],input_modalities:["text"],output_modalities:["audio"]});
+    expect(template.profile_defaults.models.find(model=>model.model_id==="doubao-seed-asr-2.0")).toMatchObject({capabilities:["transcription"],input_modalities:["audio"],output_modalities:["text"]});
+    expect(template.profile_defaults.models.some(model => model.model_id === "doubao-embedding-vision")).toBe(false);
+    expect(template.model_catalog).toMatchObject({mode:"refreshable"});
     expect(template.profile_defaults.adapter).toEqual({ id: "volcengine-agent-plan", version: "1.0.0" });
     expect(template.profile_defaults.endpoint.origin).toBe("https://ark.cn-beijing.volces.com");
     expect(template.editable_fields.some(f => f.kind === "origin")).toBe(false);

@@ -33,7 +33,7 @@ function modelFailure(message: string): ConversationFailure {
 
 export function isCreationConversationEvent(event: CreationJournalEventV2): boolean {
   const p=event.payload;
-  return p.type === "user.message" || p.type === "assistant.response" || p.type === "phase.feedback.response" ||
+  return p.type === "user.message" || p.type === "assistant.response" || p.type === "phase.feedback.response" || p.type === "planning.observation" ||
     p.type === "control.notice" && /^Creation capability unavailable: [a-z0-9_]{1,64}$/u.test(p.text) ||
     ["phase.feedback.request","phase.feedback.failure","phase.feedback.unknown","continuation.start","continuation.yield","continuation.finish","continuation.cancel","model.request","model.failure","model.unknown","model.retry","action.intent","action.observation","application.receipt"].includes(p.type) ||
     p.type === "model.decision" && p.decision.type === "submit_review";
@@ -55,6 +55,7 @@ export function projectCreationConversationEvent(raw: CreationJournalEventV2, re
   // Internal control text contains authority data and is deliberately not displayed.
   const card = projectCreationJournalPage(event.task_session_id,{items:[event]}, {display_text:text=>text,related_events:relatedEvents}).items[0];
   const visible = resourceActivity ?? (payload.type === "user.message" ? { type: "user.message", message: payload.text }
+    : payload.type === "planning.observation" ? {type:"system.notice",notice:"planning_failed"}
     : payload.type === "assistant.response" || payload.type === "phase.feedback.response" ? { type: "assistant.reply", decision: originalPlanningReadiness(event, originalDecision) ? "plan" : "continue", message: payload.text, rolling_summary: payload.text, rolling_summary_revision: event.sequence + 1, previews:payload.verified_previews }
     : payload.type === "control.notice" && /^Creation capability unavailable: [a-z0-9_]{1,64}$/u.test(payload.text) ? { type: "system.notice", notice: payload.text==="Creation capability unavailable: repeated_success_no_progress"?"creation_no_progress":"process_unavailable", code: payload.text.slice("Creation capability unavailable: ".length) }
     : payload.type === "model.failure" && modelFailurePattern.test(payload.message) ? modelFailure(payload.message)
