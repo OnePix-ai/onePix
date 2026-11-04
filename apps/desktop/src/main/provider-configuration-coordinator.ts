@@ -152,12 +152,14 @@ export class ProviderConfigurationCoordinator {
   attachCredential(
     profileId: ProviderProfileId,
     credentialRef: CredentialRef,
+    purpose?: "model-catalog",
   ): Promise<void> {
     return this.#enqueue(async () => {
       await this.#performMutation(
         () => this.#settings.prepareAttachCredential?.(
           profileId,
           credentialRef,
+          purpose,
         ) ?? Promise.reject(new ProviderProfileMutationError(
           "PROVIDER_CONFIGURATION_FAILED",
         )),
@@ -373,16 +375,13 @@ export class ProviderConfigurationCoordinator {
       } catch {
         throw new ProviderProfileMutationError("PROVIDER_CONFIGURATION_FAILED");
       }
-      if (profile.credential_ref !== undefined && this.#credentials !== undefined) {
+      if (this.#credentials !== undefined) {
         const liveReferences = this.#settings.current().profiles.flatMap(
-          ({ credential_ref }) => credential_ref === undefined
-            ? []
-            : [credential_ref],
+          ({ credential_ref, model_catalog_credential_ref }) => [credential_ref, model_catalog_credential_ref].filter((ref): ref is CredentialRef => ref !== undefined),
         );
-        await this.#credentials.removeUnreferenced(
-          profile.credential_ref,
-          liveReferences,
-        ).catch(() => false);
+        for (const reference of [profile.credential_ref, profile.model_catalog_credential_ref]) {
+          if (reference !== undefined) await this.#credentials.removeUnreferenced(reference, liveReferences).catch(() => false);
+        }
       }
       return Object.freeze({ profile_id: profile.profile_id });
     });

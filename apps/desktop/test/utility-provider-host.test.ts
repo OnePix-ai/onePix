@@ -506,7 +506,7 @@ function directHostHarness() {
 }
 
 describe("UtilityProviderHost", () => {
-  it("resolves Agent Plan text in direct and Agent leases through combined supplier composition", async () => {
+  it("resolves Agent Plan text, speech, ASR and embeddings through combined supplier composition", async () => {
     const created = createProfileFromTemplate({ alias: "Plan", profile_id: PROFILE_ID, template_id: "volcengine-agent-plan" });
     const profile = { ...created, enabled: true, credential_ref: "credential_01j00000000000000000000000" };
     const model = profile.models[0]!;
@@ -515,14 +515,25 @@ describe("UtilityProviderHost", () => {
     const clock = new ManualClock();
     const http = new ScriptedHttp();
     http.operation = async () => ({ status: 200, headers: {}, body: new TextEncoder().encode(JSON.stringify({ model: model.model_id, choices: [{ index: 0, finish_reason: "stop", message: { role: "assistant", content: "Plan ready" } }] })) });
-    const { host } = hostHarness({ clock, http, directMedia: {
-      createRegistration(input) { return createArkAgentPlanRegistration(input.profile, createArkAgentPlanBindings(input.profile), { clock, concurrency: input.concurrency, http: input.http, snapshot_id: input.snapshot.snapshot_id }); },
+    const { host } = hostHarness({ clock, http,
+      directSpeech:{finalizer:{async finalize(){throw Error("unexpected finalization");}},http:{async request(){throw Error("unexpected speech HTTP");}}},
+      directMedia: {
+      createRegistration(input) { return createArkAgentPlanRegistration(input.profile, createArkAgentPlanBindings(input.profile), {
+        clock, concurrency: input.concurrency, http: input.http, snapshot_id: input.snapshot.snapshot_id,
+        ...(input.speech?{speech:input.speech}:{}),
+        transcription:{audio_source:{async prepare(){return new Uint8Array([1,2,3,4]);}},transport:{async recognize(){return{result:{text:"recognized",utterances:[]}};}}},
+      }); },
       async recover() { return undefined; }, validate() {},
     } });
     await host.applyStartupSnapshot(snapshot);
     expect(http.requests).toHaveLength(0);
     const direct = host.retainCurrent();
     expect(direct.resolveText(selection)).toBeDefined();
+    expect(direct.resolveSpeech({...selection,model_id:"doubao-seed-tts-2.0"})).toBeDefined();
+    expect(direct.resolveTranscription({...selection,model_id:"doubao-seed-asr-2.0"})).toBeDefined();
+    expect(direct.resolveEmbedding!({...selection,model_id:"doubao-embedding-vision"})).toBeDefined();
+    expect(direct.speechConfiguration!({...selection,model_id:"doubao-seed-tts-2.0"})).toMatchObject({speed:{min:0.5,max:2},reference_audio:false});
+    expect((await host.listVoices(PROFILE_ID,"doubao-seed-tts-2.0")).catalog?.voices.map(voice=>voice.voice_id).sort()).toEqual(["zh_female_gaolengyujie_uranus_bigtts","zh_female_vv_uranus_bigtts"]);
     direct.release();
     const agent = host.retainAgentCurrent();
     try {
@@ -530,6 +541,24 @@ describe("UtilityProviderHost", () => {
       expect(http.requests).toHaveLength(1);
       expect("target" in http.requests[0]! && String(http.requests[0].target)).toBe("https://ark.cn-beijing.volces.com/api/plan/v3/chat/completions");
     } finally { agent.release(); host.dispose(); }
+  });
+
+  it("refreshes the Agent Plan control-plane catalog independently of an invocation key or enabled state",async()=>{
+    const created=createProfileFromTemplate({alias:"Plan catalog",profile_id:PROFILE_ID,template_id:"volcengine-agent-plan"});
+    const profile={...created,model_catalog_credential_ref:"credential_01j00000000000000000000009"};
+    const snapshot=createProviderConfigSnapshot({schema_version:6,revision:89,profiles:[profile],defaults:{},agent_defaults:{}});
+    const clock=new ManualClock(),http=new ScriptedHttp();
+    http.operation=async()=>({status:200,headers:{},body:new TextEncoder().encode(JSON.stringify({Result:{Datas:[{ModelID:"doubao-seed-tts-2.0"},{ModelID:"future-plan-model"}]}}))});
+    const {host}=hostHarness({clock,http,directMedia:{createRegistration(input){return createArkAgentPlanRegistration(input.profile,createArkAgentPlanBindings(input.profile),{clock,concurrency:input.concurrency,http:input.http,snapshot_id:input.snapshot.snapshot_id});},async recover(){return undefined;},validate(){}}});
+    try{
+      await host.applyStartupSnapshot(snapshot);
+      expect(http.requests).toHaveLength(0);
+      const result=await host.refreshModels(PROFILE_ID,new AbortController().signal);
+      expect(result.models.find(model=>model.model_id==="doubao-seed-tts-2.0")?.capabilities).toEqual(["speech"]);
+      expect(result.models.find(model=>model.model_id==="future-plan-model")).toMatchObject({catalog_status:"pending",verified:false,capabilities:[]});
+      expect(http.requests).toHaveLength(1);
+      expect(http.requests[0]).toMatchObject({origin:"https://ark.cn-beijing.volcengineapi.com",path:"/",query:{Action:"ListArkAgentPlanModel",Version:"2024-01-01"},method:"POST",json:{Edition:"personal"},credential:{credential_ref:profile.model_catalog_credential_ref,purpose:{kind:"provider-model-catalog",authorization:"volcengine-access-secret"}}});
+    }finally{host.dispose();}
   });
 
   it("exposes only the reviewed validation factory beside the strict LLM registration factory", () => {

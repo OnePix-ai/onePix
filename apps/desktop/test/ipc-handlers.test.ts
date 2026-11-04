@@ -46,6 +46,7 @@ import type {
   WorkflowDescriptor,
 } from "@onepix/model-ports";
 import {
+  createProfileFromTemplate,
   createProviderConfigSnapshot,
   providerTemplateById,
   WorkflowTaskBindingStore,
@@ -3271,6 +3272,21 @@ describe("registerIpcHandlers", () => {
     expect(JSON.stringify(response)).not.toMatch(
       /provider-secret|credential_[a-z0-9]{26}/,
     );
+  });
+
+  it("saves Ark signing keys only to the model catalog slot and never echoes either key", async () => {
+    const profile = createProfileFromTemplate({ alias: "Plan", profile_id: PROVIDER_PROFILE_ID, template_id: "volcengine-agent-plan" });
+    const harness = createHarness({ profile });registerIpcHandlers(harness.dependencies);
+    const credential = { kind: "volcengine-access-secret", access_key: "catalog-ak", secret_key: "catalog-sk" };
+    const response = await handlerFor(harness, ipcChannels.providerCredentialSet)(harness.event, { profile_id: PROVIDER_PROFILE_ID, purpose: "model-catalog", credential });
+    expect(response).toEqual({ ok: true, value: { credential_configured: true } });
+    expect(harness.effects.providerCredentialSet).toEqual([[PROVIDER_PROFILE_ID, "volcengine-agent-plan", credential]]);
+    expect(harness.effects.providerAttachCredential).toEqual([[PROVIDER_PROFILE_ID, "credential_01j00000000000000000000001", "model-catalog"]]);
+    expect(JSON.stringify(response)).not.toMatch(/catalog-ak|catalog-sk|credential_01/u);
+    for (const request of [{ profile_id: PROVIDER_PROFILE_ID, credential }, { profile_id: PROVIDER_PROFILE_ID, purpose: "model-catalog", credential: { kind: "bearer", secret: "invocation" } }]) expect(ipcContract[ipcChannels.providerCredentialSet].request.safeParse(request).success).toBe(false);
+    const other = createHarness();registerIpcHandlers(other.dependencies);
+    const invalid = ipcContract[ipcChannels.providerCredentialSet].response.parse(await handlerFor(other, ipcChannels.providerCredentialSet)(other.event, { profile_id: PROVIDER_PROFILE_ID, purpose: "model-catalog", credential }));
+    expect(invalid.ok).toBe(false);expect(other.effects.providerCredentialSet).toEqual([]);
   });
 
   it("accepts an API-key credential only for an exact API-key profile", async () => {

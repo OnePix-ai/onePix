@@ -483,6 +483,7 @@ export const rendererProviderProfileSchema = z.object({
   }).strict().optional(),
   connection_mode: z.enum(["local-validation", "remote-safe"]).optional(),
   credential_configured: z.boolean(),
+  model_catalog_credential_configured: z.boolean().optional(),
   editable_config: rendererEditableConfigSchema,
   editable_limits: rendererEditableLimitsSchema,
   profile_id: providerProfileIdSchema,
@@ -613,6 +614,7 @@ const providerGlobalModelSettingsSchema = z.object({
     }
   }),
   defaults: z.object({
+    embedding: capabilitySelectionSchema.optional(),
     image: capabilitySelectionSchema.optional(),
     "realtime-speech": capabilitySelectionSchema.optional(),
     speech: capabilitySelectionSchema.optional(),
@@ -637,10 +639,18 @@ const providerCredentialInputSchema = z.discriminatedUnion("kind", [
     kind: z.literal("kling-access-secret"),
     secret_key: z.string().min(1).max(512).regex(/^[A-Za-z0-9._~+/=-]+$/u),
   }).strict(),
+  z.object({
+    access_key: z.string().min(1).max(256).regex(/^[A-Za-z0-9._~+/=-]+$/u),
+    kind: z.literal("volcengine-access-secret"),
+    secret_key: z.string().min(1).max(512).regex(/^[A-Za-z0-9._~+/=-]+$/u),
+  }).strict(),
 ]);
 const providerCredentialSetRequestSchema = providerProfileIdRequestSchema.extend({
   credential: providerCredentialInputSchema,
-}).strict();
+  purpose: z.literal("model-catalog").optional(),
+}).strict().superRefine((value, context) => {
+  if ((value.purpose === "model-catalog") !== (value.credential.kind === "volcengine-access-secret")) context.addIssue({ code: "custom", path: ["credential"], message: "Catalog signing credentials require the catalog purpose" });
+});
 const providerConnectionTestValueSchema = z.object({
   mode: z.enum(["local-validation", "remote-safe"]),
   model_id: z.string().min(1).max(128),
@@ -702,6 +712,7 @@ export const rendererCapabilityCatalogEntrySchema = z.object({
 });
 export const rendererCapabilityCatalogValueSchema = z.object({
   defaults: z.object({
+    embedding: rendererCapabilitySelectionSchema.optional(),
     image: rendererCapabilitySelectionSchema.optional(),
     "realtime-speech": rendererCapabilitySelectionSchema.optional(),
     speech: rendererCapabilitySelectionSchema.optional(),

@@ -16,6 +16,7 @@ import {
 
   providerTemplateById,
 } from "./provider-templates.js";
+import { ARK_AGENT_PLAN_CATALOG_VERSION } from "../ark-agent-plan/catalog.js";
 
 export interface CreateProfileFromTemplateInput {
   readonly alias: string;
@@ -215,8 +216,7 @@ function materializeMissingTemplateConfigDefaults(
 ): SafeProviderProfileV4 {
   const defaults = templateConfigDefaults(template);
   const missing = Object.entries(defaults).filter(([name]) =>
-    template.template_id === "openai-compatible" &&
-    name === "base_path" &&
+    (template.template_id === "openai-compatible" && name === "base_path" || template.template_id === "volcengine-agent-plan" && name === "model_catalog_edition") &&
     !Object.hasOwn(profile.config, name)
   );
   if (missing.length === 0) return profile;
@@ -330,6 +330,14 @@ function matchesTemplateModels(
 ): boolean {
   const canonical = template.profile_defaults.models;
   if (template.model_catalog?.mode === "refreshable") {
+    if (template.model_catalog.descriptor_source === "pinned") {
+      const known = new Map(canonical.map(model => [model.model_id, model]));
+      return models.length >= 1 && models.length <= template.model_catalog.max_models && new Set(models.map(model => model.model_id)).size === models.length && models.every(model => {
+        const expected = known.get(model.model_id);
+        if (expected) return sameJson(withoutModelEvidence(model), withoutModelEvidence(expected));
+        return template.provider_id === "volcengine-agent-plan" && model.provider_id === template.provider_id && model.adapter.id === template.profile_defaults.adapter.id && model.adapter.version === template.profile_defaults.adapter.version && model.version === ARK_AGENT_PLAN_CATALOG_VERSION && model.catalog_status === "pending" && !model.verified && !model.capabilities.length && !model.input_modalities.length && !model.output_modalities.length;
+      });
+    }
     const expected = canonical[0];
     if (
       expected === undefined ||

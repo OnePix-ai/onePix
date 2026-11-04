@@ -12,10 +12,16 @@ import { SeedanceVideoAdapter, type SeedanceVideoAdapterDependencies } from "../
 import { ARK_AGENT_PLAN_ID } from "./catalog.js";
 import { agentPlanImageParameterValidator } from "./image-contracts.js";
 import { agentPlanVideoParameterValidator } from "./video-contracts.js";
+import { ArkAgentPlanSpeechAdapter, type ArkAgentPlanSpeechAdapterDependencies } from "./speech-adapter.js";
+import { arkAgentPlanSpeechConfiguration } from "./speech-contracts.js";
+import { ArkAgentPlanAsrAdapter, type ArkAgentPlanAsrAdapterDependencies } from "./asr-adapter.js";
+import { ArkAgentPlanEmbeddingAdapter } from "./embedding-adapter.js";
 
 export interface ArkAgentPlanRegistrationDependencies extends LlmAdapterDependencies {
   readonly image?: Omit<SeedreamImageAdapterDependencies, "clock" | "concurrency" | "snapshot_id">;
   readonly video?: Omit<SeedanceVideoAdapterDependencies, "clock" | "concurrency">;
+  readonly speech?: Pick<ArkAgentPlanSpeechAdapterDependencies, "http" | "finalizer">;
+  readonly transcription?: Pick<ArkAgentPlanAsrAdapterDependencies, "audio_source" | "transport">;
 }
 
 function assertPlanProfile(profile: SafeProviderProfileV4): SafeProviderProfileV4 {
@@ -52,6 +58,8 @@ export function createArkAgentPlanRegistration(
   const dependencies = Object.freeze({ ...dependencyValues,
     ...(dependencyValues.image === undefined ? {} : { image: Object.freeze({ ...dependencyValues.image }) }),
     ...(dependencyValues.video === undefined ? {} : { video: Object.freeze({ ...dependencyValues.video }) }),
+    ...(dependencyValues.speech === undefined ? {} : { speech: Object.freeze({ ...dependencyValues.speech }) }),
+    ...(dependencyValues.transcription === undefined ? {} : { transcription: Object.freeze({ ...dependencyValues.transcription }) }),
   });
   const profile = assertPlanProfile(value);
   const bindings = createArkAgentPlanBindings(profile);
@@ -62,6 +70,8 @@ export function createArkAgentPlanRegistration(
   })) throw invalidRegistration();
   const binding = llmProtocolBindingForProfile(profile);
   const textModel = profile.models.find(model => model.capabilities.includes("text"))!;
+  const capabilities = (["text", "image", "video", "speech", "transcription", "embedding"] as const)
+    .filter(capability => profile.models.some(model => model.capabilities.includes(capability)));
   const textDependencies = snapshotLlmAdapterDependencies({ clock: dependencies.clock, concurrency: dependencies.concurrency, http: dependencies.http, snapshot_id: dependencies.snapshot_id });
   const probe = async (signal: AbortSignal): Promise<void> => {
     const correlation_id = "correlation_00000000000000000000000000";
@@ -81,7 +91,7 @@ export function createArkAgentPlanRegistration(
       detail: "Agent Plan connection test failed", phase: "submit", retryable: false,
     }));
   };
-  const operational = (model: ModelDescriptor, context: ProviderAdapterContext, capability: "text" | "image" | "video") => {
+  const operational = (model: ModelDescriptor, context: ProviderAdapterContext, capability: typeof capabilities[number]) => {
     if (!profile.enabled || canonicalProviderJson(context.profile) !== canonicalProviderJson(profile) || context.snapshot_id !== dependencies.snapshot_id ||
       !model.capabilities.includes(capability) || !profile.models.some(entry => canonicalProviderJson(entry) === canonicalProviderJson(model))) throw invalidRegistration();
     return { clock: dependencies.clock, concurrency: context.concurrency, snapshot_id: context.snapshot_id };
@@ -92,23 +102,52 @@ export function createArkAgentPlanRegistration(
     return selected;
   };
   return Object.freeze({
-    connection: profile.enabled ? Object.freeze({ mode: "remote-safe" as const, probe }) : Object.freeze({ mode: "local-validation" as const }),
-    descriptor: Object.freeze({ adapter: profile.adapter, capabilities: Object.freeze(["text", "image", "video"] as const), config_schema_version: 1 as const, display_name: profile.display_name, provider_id: profile.provider_id, transport_kinds: Object.freeze(["https"] as const) }),
+    connection: profile.enabled && textModel ? Object.freeze({ mode: "remote-safe" as const, probe }) : Object.freeze({ mode: "local-validation" as const }),
+    descriptor: Object.freeze({ adapter: profile.adapter, capabilities: Object.freeze(capabilities), config_schema_version: 1 as const, display_name: profile.display_name, provider_id: profile.provider_id, transport_kinds: Object.freeze(["https", "websocket"] as const) }),
     directMediaBindings: bindings, models: profile.models, profile_id: profile.profile_id,
-    createText(model: ModelDescriptor, context: ProviderAdapterContext) {
-      const deps = operational(model, context, "text");
-      return new LlmTextAdapter(profile, model, binding, { ...deps, http: context.http });
-    },
-    createImage(model: ModelDescriptor, context: ProviderAdapterContext) {
-      const deps = operational(model, context, "image");
-      if (dependencies.image === undefined) throw invalidRegistration();
-      return new SeedreamImageAdapter(profile, model, mediaBinding(model), { ...dependencies.image, ...deps });
-    },
-    createVideo(model: ModelDescriptor, context: ProviderAdapterContext) {
-      const deps = operational(model, context, "video");
-      if (dependencies.video === undefined || dependencies.video.snapshot.snapshot_id !== deps.snapshot_id) throw invalidRegistration();
-      return new SeedanceVideoAdapter(profile, model, mediaBinding(model), { ...dependencies.video, clock: deps.clock, concurrency: deps.concurrency });
-    },
+    speech_configurations: Object.freeze(Object.fromEntries(profile.models
+      .filter(model => model.capabilities.includes("speech"))
+      .map(model => [model.model_id, arkAgentPlanSpeechConfiguration()]))),
+    ...(capabilities.includes("text") ? {
+      createText(model: ModelDescriptor, context: ProviderAdapterContext) {
+        const deps = operational(model, context, "text");
+        return new LlmTextAdapter(profile, model, binding, { ...deps, http: context.http });
+      },
+    } : {}),
+    ...(capabilities.includes("image") ? {
+      createImage(model: ModelDescriptor, context: ProviderAdapterContext) {
+        const deps = operational(model, context, "image");
+        if (dependencies.image === undefined) throw invalidRegistration();
+        return new SeedreamImageAdapter(profile, model, mediaBinding(model), { ...dependencies.image, ...deps });
+      },
+    } : {}),
+    ...(capabilities.includes("video") ? {
+      createVideo(model: ModelDescriptor, context: ProviderAdapterContext) {
+        const deps = operational(model, context, "video");
+        if (dependencies.video === undefined || dependencies.video.snapshot.snapshot_id !== deps.snapshot_id) throw invalidRegistration();
+        return new SeedanceVideoAdapter(profile, model, mediaBinding(model), { ...dependencies.video, clock: deps.clock, concurrency: deps.concurrency });
+      },
+    } : {}),
+    ...(capabilities.includes("speech") ? {
+      createSpeech(model: ModelDescriptor, context: ProviderAdapterContext) {
+        const deps = operational(model, context, "speech");
+        if (!dependencies.speech) throw invalidRegistration();
+        return new ArkAgentPlanSpeechAdapter(profile, model, { ...dependencies.speech, ...deps });
+      },
+    } : {}),
+    ...(capabilities.includes("transcription") ? {
+      createTranscription(model: ModelDescriptor, context: ProviderAdapterContext) {
+        const deps = operational(model, context, "transcription");
+        if (!dependencies.transcription) throw invalidRegistration();
+        return new ArkAgentPlanAsrAdapter(profile, model, { ...dependencies.transcription, ...deps });
+      },
+    } : {}),
+    ...(capabilities.includes("embedding") ? {
+      createEmbedding(model: ModelDescriptor, context: ProviderAdapterContext) {
+        const deps = operational(model, context, "embedding");
+        return new ArkAgentPlanEmbeddingAdapter(profile, model, { ...deps, http: context.http });
+      },
+    } : {}),
     dispose() {},
   });
 }

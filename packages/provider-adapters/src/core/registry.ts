@@ -31,6 +31,7 @@ import {
   type SafeProviderProfileV4,
   type SpeechSynthesisPort,
   type TextGenerationPort,
+  type TextEmbeddingPort,
   type VideoGenerationInput,
   type VideoGenerationPort,
   type VisionAnalysisPort,
@@ -70,6 +71,10 @@ export interface ProviderAdapterRegistration {
   readonly models: readonly ModelDescriptor[];
   readonly profile_id: ProviderProfileId;
   readonly workflows?: readonly WorkflowDescriptor[];
+  createEmbedding?(
+    model: ModelDescriptor,
+    context: ProviderAdapterContext,
+  ): TextEmbeddingPort;
   createImage?(
     model: ModelDescriptor,
     context: ProviderAdapterContext,
@@ -134,6 +139,7 @@ interface FrozenRegistration {
   readonly image_configurations:Readonly<Record<string,ImageGenerationConstraints>>;
   readonly speech_configurations:Readonly<Record<string,SpeechConfiguration>>;
   readonly connection: ProviderConnectionCapability;
+  readonly createEmbedding: ProviderAdapterRegistration["createEmbedding"];
   readonly createImage: ProviderAdapterRegistration["createImage"];
   readonly createManagedText: ProviderAdapterRegistration["createManagedText"];
   readonly createRealtimeSpeech: ProviderAdapterRegistration["createRealtimeSpeech"];
@@ -172,6 +178,7 @@ interface ResolvedWorkflow extends ResolvedModel {
 const CORE_ADAPTER = { id: "provider-core", version: "1.0.0" } as const;
 const CORE_CORRELATION_ID = "correlation_00000000000000000000000000";
 const CAPABILITIES: readonly (keyof ExactProviderCapabilityDefaults)[] = [
+  "embedding",
   "text",
   "vision",
   "image",
@@ -266,6 +273,18 @@ export class ImmutableProviderRegistrySnapshot implements ProviderRegistrySnapsh
     this.catalog = this.#catalogs.direct;
     this.defaults = this.#defaultsByScope.direct;
     this.workflow_catalog = this.#workflowCatalogs.direct;
+  }
+
+  resolveEmbedding(selection: CapabilitySelection): TextEmbeddingPort {
+    return this.#resolveEmbedding("direct", selection);
+  }
+
+  #resolveEmbedding(scope: ProviderInvocationScope, selection: CapabilitySelection): TextEmbeddingPort {
+    this.#assertUsable();
+    const resolved = this.#resolve(scope, selection);
+    const factory = resolved?.registration.createEmbedding;
+    if (selection.workflow_id !== undefined || !canResolveCapability(resolved, "embedding", factory)) throw unavailable(selection, resolved);
+    return factory!(resolved.model, Object.freeze({ ...this.#context, profile: resolved.profile }));
   }
 
   resolveText(selection: CapabilitySelection): TextGenerationPort {
@@ -526,6 +545,10 @@ export class ImmutableProviderRegistrySnapshot implements ProviderRegistrySnapsh
       snapshot: this.snapshot,
       snapshot_id: this.snapshot_id,
       workflow_catalog: this.#workflowCatalogs[scope],
+      resolveEmbedding: (selection: CapabilitySelection) => {
+        assertLeaseUsable();
+        return this.#resolveEmbedding(scope, selection);
+      },
       resolveText: (selection: CapabilitySelection) => {
         assertLeaseUsable();
         return this.#resolveText(scope, selection);
@@ -785,6 +808,7 @@ function createRegistrations(
   for (const registration of input) {
     if (
       typeof registration.dispose !== "function" ||
+      (registration.createEmbedding !== undefined && typeof registration.createEmbedding !== "function") ||
       (registration.createImage !== undefined && typeof registration.createImage !== "function") ||
       (registration.createRealtimeSpeech !== undefined &&
         typeof registration.createRealtimeSpeech !== "function") ||
@@ -902,6 +926,7 @@ function createRegistrations(
       image_configurations,
       speech_configurations,
       connection,
+      createEmbedding: registration.createEmbedding,
       createImage: registration.createImage,
       createManagedText: registration.createManagedText,
       createRealtimeSpeech: registration.createRealtimeSpeech,
@@ -1044,6 +1069,7 @@ function canResolveWorkflow(workflow: ResolvedWorkflow | undefined): workflow is
 }
 
 type CapabilityFactory =
+  | ProviderAdapterRegistration["createEmbedding"]
   | ProviderAdapterRegistration["createImage"]
   | ProviderAdapterRegistration["createRealtimeSpeech"]
   | ProviderAdapterRegistration["createSpeech"]
@@ -1075,6 +1101,7 @@ function capabilityFactory(
 ): CapabilityFactory {
   if (registration === undefined) return undefined;
   switch (capability) {
+    case "embedding": return registration.createEmbedding;
     case "image": return registration.createImage;
     case "realtime-speech": return registration.createRealtimeSpeech;
     case "speech": return registration.createSpeech;
@@ -1143,6 +1170,7 @@ function validateDirectMediaReadiness(
     }
   }
   for (const capability of [
+    "embedding",
     "text",
     "speech",
     "transcription",
@@ -1152,7 +1180,9 @@ function validateDirectMediaReadiness(
     const capableModels = Object.values(models).some((model) =>
       model.capabilities.includes(capability)
     );
-    const factory = capability === "text"
+    const factory = capability === "embedding"
+      ? registration.createEmbedding
+      : capability === "text"
       ? registration.createText
       : capability === "speech"
         ? registration.createSpeech

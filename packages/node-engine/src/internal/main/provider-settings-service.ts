@@ -86,6 +86,7 @@ export interface PersistentProviderSettingsServiceContract {
   prepareAttachCredential?(
     profileId: ProviderProfileId,
     credentialRef: CredentialRef,
+    purpose?: "model-catalog",
   ): Promise<PreparedProviderSettingsUpdate>;
   prepareRemove?(
     command: ProviderProfileRemoveCommand,
@@ -250,9 +251,10 @@ implements PersistentProviderSettingsServiceContract {
   prepareAttachCredential(
     profileId: ProviderProfileId,
     credentialRef: CredentialRef,
+    purpose?: "model-catalog",
   ): Promise<PreparedProviderSettingsUpdate> {
     return this.#enqueue(() =>
-      this.#performPrepareAttachCredential(profileId, credentialRef)
+      this.#performPrepareAttachCredential(profileId, credentialRef, purpose)
     );
   }
 
@@ -378,8 +380,8 @@ implements PersistentProviderSettingsServiceContract {
         parsedDraft.profile_id ?? this.#nextProfileId(),
       );
       if (
-        parsedDraft.credential_ref !== undefined &&
-        !(await this.#credentials.configured(parsedDraft.credential_ref))
+        parsedDraft.credential_ref !== undefined && !(await this.#credentials.configured(parsedDraft.credential_ref)) ||
+        parsedDraft.model_catalog_credential_ref !== undefined && !(await this.#credentials.configured(parsedDraft.model_catalog_credential_ref))
       ) {
         throw invalidSettings();
       }
@@ -477,6 +479,7 @@ implements PersistentProviderSettingsServiceContract {
   async #performPrepareAttachCredential(
     profileIdValue: ProviderProfileId,
     credentialRefValue: CredentialRef,
+    purpose?: "model-catalog",
   ): Promise<PreparedProviderSettingsUpdate> {
     try {
       const profileId = providerProfileIdSchema.parse(profileIdValue);
@@ -487,7 +490,7 @@ implements PersistentProviderSettingsServiceContract {
       const current = this.#current.profiles[existingIndex];
       if (current === undefined) throw profileNotFound();
       if (
-        current.credential_kind === "none" ||
+        (purpose === "model-catalog" ? current.provider_id !== "volcengine-agent-plan" || current.template_id !== "volcengine-agent-plan" : current.credential_kind === "none") ||
         !(await this.#credentials.configured(credentialRef))
       ) {
         throw new ProviderSettingsServiceError(
@@ -497,7 +500,7 @@ implements PersistentProviderSettingsServiceContract {
       }
       const profile = this.#assertProfile({
         ...current,
-        credential_ref: credentialRef,
+        ...(purpose === "model-catalog" ? { model_catalog_credential_ref: credentialRef } : { credential_ref: credentialRef }),
       });
       const profiles = [...this.#current.profiles];
       profiles[existingIndex] = profile;
@@ -536,8 +539,8 @@ implements PersistentProviderSettingsServiceContract {
         profile.profile_id,
       );
       if (
-        profile.credential_ref !== undefined &&
-        !(await this.#credentials.configured(profile.credential_ref))
+        profile.credential_ref !== undefined && !(await this.#credentials.configured(profile.credential_ref)) ||
+        profile.model_catalog_credential_ref !== undefined && !(await this.#credentials.configured(profile.model_catalog_credential_ref))
       ) {
         throw new ProviderSettingsServiceError(
           "PROVIDER_CREDENTIAL_INVALID",
@@ -1010,6 +1013,7 @@ export function reconstructEditableProfile(
     ...(current.credential_ref === undefined
       ? {}
       : { credential_ref: current.credential_ref }),
+    ...(current.model_catalog_credential_ref === undefined ? {} : { model_catalog_credential_ref: current.model_catalog_credential_ref }),
     alias,
     config,
     enabled: command.enabled ?? current.enabled,

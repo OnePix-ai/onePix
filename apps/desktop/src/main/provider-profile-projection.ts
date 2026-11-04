@@ -17,6 +17,7 @@ export function sanitizeProviderProfileForRenderer(
   const {
     config: _config,
     credential_ref: credentialRef,
+    model_catalog_credential_ref: catalogCredentialRef,
     ...safeFields
   } = profile;
   const editableConfig = Object.fromEntries(template.editable_fields.flatMap((field) =>
@@ -44,6 +45,7 @@ export function sanitizeProviderProfileForRenderer(
     })),
     ...(connectionMode === undefined ? {} : { connection_mode: connectionMode }),
     credential_configured: credentialRef !== undefined,
+    ...(profile.provider_id === "volcengine-agent-plan" ? { model_catalog_credential_configured: catalogCredentialRef !== undefined } : {}),
     editable_config: editableConfig,
     editable_limits: editableLimits,
   });

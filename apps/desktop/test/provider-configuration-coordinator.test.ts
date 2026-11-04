@@ -828,6 +828,25 @@ describe("ProviderConfigurationCoordinator", () => {
     expect(removedCredentials).toEqual([]);
   });
 
+  it("collects both Ark credential slots after profile removal while preserving all live slot references", async () => {
+    let sequence = 0, prepared = 0;
+    const settings = await PersistentProviderSettingsService.create({ createSnapshot: createProviderConfigSnapshot, credentials: { configured: async () => true }, file: new MemoryFile(), nextPreparedSettingsId: () => `prepared_catalog_${++prepared}`, nextProfileId: () => `provider_profile_01j0000000000000000000000${sequence++}` });
+    const refs = [0, 1, 2, 3].map(value => `credential_01j0000000000000000000000${value}` as CredentialRef);
+    const profiles: ProviderProfileId[] = [];
+    for (const alias of ["Removed", "Retained"]) {
+      const created = await settings.prepareCreate({ alias, template_id: "volcengine-agent-plan" });await settings.commitPrepared(created.prepared_settings_id);
+      const index = profiles.length;profiles.push(created.profile.profile_id);
+      const invocation = await settings.prepareAttachCredential(created.profile.profile_id, refs[index * 2]!);await settings.commitPrepared(invocation.prepared_settings_id);
+      const catalog = await settings.prepareAttachCredential(created.profile.profile_id, refs[index * 2 + 1]!, "model-catalog");await settings.commitPrepared(catalog.prepared_settings_id);
+    }
+    const harness = createHarness(), old = settings.current();harness.utility.setActiveSnapshotId(old.snapshot_id);
+    const removed: Array<{ ref: CredentialRef; live: readonly CredentialRef[] }> = [];
+    const coordinator = new ProviderConfigurationCoordinator({ initialSnapshotId: old.snapshot_id, settings, utility: harness.utility, credentials: { removeUnreferenced: async (ref, live) => { removed.push({ ref, live });return true; } } });
+    await coordinator.remove({ profile_id: profiles[0]! });
+    expect(removed).toEqual([{ ref: refs[0], live: [refs[2], refs[3]] }, { ref: refs[1], live: [refs[2], refs[3]] }]);
+    expect(settings.current().profiles.map(profile => profile.profile_id)).toEqual([profiles[1]]);
+  });
+
   it("preserves exact prior readiness when generic prepareRemove rejects before a candidate exists", async () => {
     const harness = createHarness();
     harness.settings.prepareRemoveFailure = new Error(

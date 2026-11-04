@@ -10,6 +10,24 @@ import { sanitizeProviderProfileForRenderer } from "../../src/main/provider-prof
 
 afterEach(cleanup);
 
+it("configures and clears an explicit embedding default without invoking or probing a model",async()=>{
+  const template=providerTemplateById("volcengine-agent-plan");
+  const base=createProfileFromTemplate({alias:"Plan",profile_id:`provider_profile_${"a".repeat(26)}`,template_id:template.template_id});
+  const renderer=sanitizeProviderProfileForRenderer({...base,enabled:true,credential_ref:`credential_${"b".repeat(26)}`},template);
+  const saved=vi.fn(async value=>value),probe=vi.fn();
+  const api={providers:{setGlobalModelSettings:saved,probeModelCapabilities:probe}} as unknown as Window["onePix"];
+  render(<GlobalModelSettings api={api} onSaved={vi.fn()} profiles={[renderer]} templates={[template]} settings={{defaults:{},agent_defaults:{}}}/>);
+  const select=screen.getByRole("combobox",{name:"Embedding"});
+  const selection={profile_id:base.profile_id,provider_id:base.provider_id,model_id:"doubao-embedding-vision"};
+  await userEvent.selectOptions(select,globalModelSelectionKey(selection));
+  await userEvent.click(screen.getByRole("button",{name:"Save global settings"}));
+  expect(saved).toHaveBeenLastCalledWith({defaults:{embedding:selection},agent_defaults:{}});
+  expect(probe).not.toHaveBeenCalled();
+  await userEvent.selectOptions(select,"");
+  await userEvent.click(screen.getByRole("button",{name:"Save global settings"}));
+  expect(saved).toHaveBeenLastCalledWith({defaults:{},agent_defaults:{}});
+});
+
 it("keeps a pending configured planning default selected and saves it without replacing it", async () => {
   const template = providerTemplateById("aliyun-token-plan-personal");
   const profile = createProfileFromTemplate({ alias: "Studio", profile_id: `provider_profile_${"a".repeat(26)}`, template_id: template.template_id });

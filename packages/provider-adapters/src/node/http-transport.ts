@@ -22,6 +22,7 @@ import {
 
 import { createProviderFailure } from "../core/failure.js";
 import { canonicalProviderJson } from "../core/canonical-json.js";
+import { signVolcengineRequest } from "./volcengine-signature.js";
 import type {
   AuthorizedOrigin,
   ProviderHttpMultipart,
@@ -193,7 +194,7 @@ export class ProviderHttpTransportRuntime {
               ),
             );
           }
-          const injection = credentialInjection(input, secret);
+          const injection = credentialInjection(input, secret, encoded.body, input.credential?.placements.some(placement => placement.kind === "volcengine-v4-hmac-sha256") ? this.#clock.now() : 0);
           return await this.#send(
             input,
             route,
@@ -260,7 +261,7 @@ export class ProviderHttpTransportRuntime {
               ),
             );
           }
-          const injection = credentialInjection(input, secret);
+          const injection = credentialInjection(input, secret, encoded.body, input.credential?.placements.some(placement => placement.kind === "volcengine-v4-hmac-sha256") ? this.#clock.now() : 0);
           return await this.#sendStream(
             input,
             route,
@@ -590,6 +591,12 @@ function snapshotLegacyProviderHttpRequest(
     multipart,
     query,
   );
+  if (credential?.placements.some(placement => placement.kind === "volcengine-v4-hmac-sha256")) {
+    if (input.origin !== "https://ark.cn-beijing.volcengineapi.com" || input.path !== "/" || input.method !== "POST" || input.operation !== "read" || input.redirectPolicy !== "reject" || input.body !== undefined || multipart !== undefined || jsonSnapshot === undefined || Object.keys(jsonSnapshot).length !== 1 || (jsonSnapshot.Edition !== "personal" && jsonSnapshot.Edition !== "enterprise") || Object.keys(query ?? {}).length !== 2 || query?.Action !== "ListArkAgentPlanModel" || query.Version !== "2024-01-01" || Object.keys(headers).some(name => ["x-date", "x-content-sha256"].includes(name.toLowerCase()))) throw configInvalid();
+  }
+  if (credential?.placements.some(placement => placement.kind === "header-api-key" && placement.name === "x-api-key")) {
+    if (input.origin !== "https://openspeech.bytedance.com" || input.path !== "/api/v3/plan/tts/unidirectional" || input.method !== "POST" || input.redirectPolicy !== "reject" || credential.purpose.kind !== "provider-http" || credential.purpose.provider_id !== "volcengine-agent-plan") throw configInvalid();
+  }
 
   return Object.freeze({
     ...(credential === undefined ? {} : { credential }),
@@ -749,6 +756,7 @@ function snapshotCredential(
   if (!parsedReference.success || !parsedPurpose.success) throw configInvalid();
   let hasBearer = false;
   let hasKling = false;
+  let hasVolcengine = false;
   let hasApiKey = false;
   let hasFixedApiKey = false;
   const placements = [];
@@ -765,6 +773,11 @@ function snapshotCredential(
     if (placement.kind === "kling-jwt-hs256") {
       if (hasKling) throw configInvalid();
       hasKling = true;
+      continue;
+    }
+    if (placement.kind === "volcengine-v4-hmac-sha256") {
+      if (hasVolcengine) throw configInvalid();
+      hasVolcengine = true;
       continue;
     }
     if (placement.kind === "header-api-key") {
@@ -799,10 +812,12 @@ function snapshotCredential(
     hasApiKey = true;
   }
   if (hasKling && credential.placements.length !== 1) throw configInvalid();
+  if (hasVolcengine && (credential.placements.length !== 1 || parsedPurpose.data.kind !== "provider-model-catalog")) throw configInvalid();
+  if (!hasVolcengine && parsedPurpose.data.kind !== "provider-http") throw configInvalid();
   if (hasFixedApiKey && credential.placements.length !== 1) throw configInvalid();
   if (
     parsedPurpose.data.authorization !==
-      (hasFixedApiKey ? "api-key" : "bearer")
+      (hasVolcengine ? "volcengine-access-secret" : hasFixedApiKey ? "api-key" : "bearer")
   ) {
     throw configInvalid();
   }
@@ -1016,10 +1031,16 @@ interface ProviderCredentialInjection {
 function credentialInjection(
   input: ProviderHttpRequest,
   secret: Uint8Array | undefined,
+  body: ProviderHttpRequestBody | undefined,
+  now: number,
 ): ProviderCredentialInjection {
   const credential = input.credential;
   if (credential === undefined) return {};
   if (secret === undefined) throw configInvalid();
+  if (credential.placements.some(placement => placement.kind === "volcengine-v4-hmac-sha256")) {
+    if (!(body instanceof Uint8Array)) throw configInvalid();
+    try { return signVolcengineRequest(secret, { now, host: "ark.cn-beijing.volcengineapi.com", method: input.method, path: input.path, query: input.query ?? {}, body, region: "cn-beijing", service: "ark" }); } catch { throw configInvalid(); }
+  }
   if (hasBearerPlacement(credential)) {
     return { authorization: bearerAuthorization(secret) };
   }

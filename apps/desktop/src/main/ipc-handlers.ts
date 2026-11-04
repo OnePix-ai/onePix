@@ -299,6 +299,7 @@ export interface IpcHandlerDependencies {
     attachCredential(
       profileId: ProviderProfileId,
       credentialRef: CredentialRef,
+      purpose?: "model-catalog",
     ): Promise<void>;
     create(command: ProviderProfileCreateCommand): Promise<ProviderProfileMutationResult>;
     refreshWorkflows(
@@ -1413,6 +1414,7 @@ class HandlerRegistration implements Registration {
           const credential = credentialForProfile(
             current,
             providerRequest.credential,
+            providerRequest.purpose,
           );
           const credentialRef = await this.#dependencies.providerCredentials.set(
             current.profile_id,
@@ -1423,6 +1425,7 @@ class HandlerRegistration implements Registration {
           await this.#dependencies.providerConfiguration.attachCredential(
             current.profile_id,
             credentialRef,
+            ...(providerRequest.purpose === undefined ? [] : [providerRequest.purpose]),
           );
           this.#requireLiveEntry(entry);
           return { credential_configured: true };
@@ -3596,7 +3599,12 @@ function credentialForProfile(
   credential: IpcRequest<
     typeof ipcChannels.providerCredentialSet
   >["credential"],
+  purpose?: "model-catalog",
 ): ProviderCredentialInput {
+  if (purpose === "model-catalog") {
+    if (profile.provider_id === "volcengine-agent-plan" && profile.template_id === "volcengine-agent-plan" && credential.kind === "volcengine-access-secret") return credential;
+    throw new IpcFailure("DESKTOP_FOUNDATION_IPC_INVALID_REQUEST", "Invalid request");
+  }
   if (
     profile.credential_kind === "bearer" && credential.kind === "bearer"
   ) {

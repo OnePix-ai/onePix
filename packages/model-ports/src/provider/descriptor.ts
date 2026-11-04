@@ -20,6 +20,7 @@ export const modelIdSchema = z.string().min(1).max(128);
 export const versionSchema = z.string().min(1).max(128);
 
 export const providerCapabilitySchema = z.enum([
+  "embedding",
   "text",
   "vision",
   "image",
@@ -98,16 +99,18 @@ export const modelDescriptorSchema = z.object({
   catalog_status: z.enum(["pending", "available"]).optional(),
   capability_observations: z.array(modelCapabilityObservationV1Schema).max(32).readonly().optional(),
   adapter: adapterIdentitySchema,
-  capabilities: z.array(providerCapabilitySchema).min(1),
-  input_modalities: z.array(modelModalitySchema).min(1),
+  capabilities: z.array(providerCapabilitySchema),
+  input_modalities: z.array(modelModalitySchema),
   managed_tools: z.array(managedToolNameSchema).max(5).optional(),
   model_id: modelIdSchema,
-  output_modalities: z.array(modelModalitySchema).min(1),
+  output_modalities: z.array(modelModalitySchema),
   parameter_schema: strictJsonRecordSchema,
   provider_id: providerIdSchema,
   verified: z.boolean(),
   version: versionSchema,
 }).strict().superRefine((model, context) => {
+  const unclassified = model.provider_id === "volcengine-agent-plan" && model.adapter.id === "volcengine-agent-plan" && model.catalog_status === "pending" && !model.verified && model.capabilities.length === 0 && model.input_modalities.length === 0 && model.output_modalities.length === 0;
+  if (!unclassified && (!model.capabilities.length || !model.input_modalities.length || !model.output_modalities.length)) context.addIssue({ code: "custom", message: "Only an unclassified Agent Plan catalog entry may omit capabilities and modalities" });
   if (model.capability_observations !== undefined && new Set(model.capability_observations.map(({ feature, execution_fingerprint }) => `${feature}:${execution_fingerprint}`)).size !== model.capability_observations.length) {
     context.addIssue({ code: z.ZodIssueCode.custom, message: "Capability observations require unique execution combinations", path: ["capability_observations"] });
   }

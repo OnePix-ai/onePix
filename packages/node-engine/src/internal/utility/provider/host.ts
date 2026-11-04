@@ -43,6 +43,8 @@ import {
   ProviderConcurrencyRegistry,
   ProviderRegistryManager,
   TokenPlanModelCatalogClient,
+  ArkAgentPlanModelCatalogClient,
+  createArkAgentPlanSpeechVoiceCatalogSource,
   providerTemplateById,
   runningHubProviderDigest,
   runningHubSourceWorkflowDigest,
@@ -963,7 +965,8 @@ function buildRegistry(
         throw new TypeError("Direct media provider composition is unavailable");
       }
       const tokenPlan = identity === "aliyun-token-plan@1.0.0";
-      const speechEnabled = tokenPlan && profile.enabled && profile.models.some(
+      const arkPlan = identity === "volcengine-agent-plan@1.0.0";
+      const speechEnabled = (tokenPlan || arkPlan) && profile.enabled && profile.models.some(
         ({ capabilities }) => capabilities.includes("speech"),
       );
       const realtimeEnabled = tokenPlan && profile.enabled && profile.models.some(
@@ -977,7 +980,7 @@ function buildRegistry(
         : {
             finalizer: directSpeechDependencies.finalizer,
             http: directSpeechDependencies.http,
-            ...(directSpeechDependencies.createRetriever === undefined
+            ...(!tokenPlan || directSpeechDependencies.createRetriever === undefined
               ? {}
               : {
                   retriever: directSpeechDependencies.createRetriever(profile),
@@ -1014,12 +1017,21 @@ function buildRegistry(
           (signal) => catalog.refreshModels(signal),
         );
       }
-      if (tokenPlan && directSpeech !== undefined) {
+      if (arkPlan) {
+        const catalog = new ArkAgentPlanModelCatalogClient(profile, {
+          clock: dependencies.clock,
+          concurrency,
+          http,
+          snapshot_id: snapshot.snapshot_id,
+        });
+        modelRefreshers.set(profile.profile_id, signal => catalog.refreshModels(signal));
+      }
+      if ((tokenPlan || arkPlan) && directSpeech !== undefined) {
         const speechModels = profile.models.filter(({ capabilities, verified }) =>
           verified && capabilities.includes("speech")
         );
         for (const speechModel of speechModels) {
-          const voiceCatalog = createUtilityTtsVoiceCatalogSource({
+          const voiceCatalog = arkPlan ? createArkAgentPlanSpeechVoiceCatalogSource(profile, speechModel) : createUtilityTtsVoiceCatalogSource({
             clock: dependencies.clock,
             concurrency,
             http: directSpeech.http,

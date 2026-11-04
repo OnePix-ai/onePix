@@ -289,6 +289,7 @@ function refineSafeProviderProfile(
     readonly adapter: AdapterIdentity;
     readonly credential_kind: ProviderCredentialKind;
     readonly credential_ref?: CredentialRef | undefined;
+    readonly model_catalog_credential_ref?: CredentialRef | undefined;
     readonly credential_required?: false | undefined;
     readonly enabled: boolean;
     readonly endpoint: ProviderEndpoint;
@@ -298,6 +299,9 @@ function refineSafeProviderProfile(
   },
   context: z.RefinementCtx,
 ): void {
+  if (profile.model_catalog_credential_ref !== undefined && profile.provider_id !== "volcengine-agent-plan") {
+    context.addIssue({ code: "custom", path: ["model_catalog_credential_ref"], message: "Catalog credentials require the dedicated Agent Plan provider" });
+  }
   if (profile.credential_required === false && profile.credential_kind !== "bearer") {
     context.addIssue({
       code: z.ZodIssueCode.custom,
@@ -426,6 +430,7 @@ export interface SafeProviderProfileV4 extends Omit<
   readonly credential_kind: ProviderCredentialKind;
   readonly credential_ref?: CredentialRef | undefined;
   readonly credential_required?: false | undefined;
+  readonly model_catalog_credential_ref?: CredentialRef | undefined;
   readonly endpoint: ProviderEndpoint;
   readonly template_id: ProviderTemplateId;
   readonly template_version: number;
@@ -439,6 +444,7 @@ const safeProviderProfileV4ObjectSchema = safeProviderProfileObjectSchema.omit({
   config: providerProfileConfigSchema,
   credential_kind: providerCredentialKindSchema,
   credential_required: z.literal(false).optional(),
+  model_catalog_credential_ref: credentialRefSchema.optional(),
   endpoint: providerEndpointSchema,
   template_id: providerTemplateIdSchema,
   template_version: z.number().int().safe().positive(),
@@ -459,6 +465,7 @@ export interface ProviderProfileDraft extends Omit<SafeProviderProfileV4, "profi
 
 
 export interface ExactProviderCapabilityDefaults {
+  readonly embedding?: CapabilitySelection | undefined;
   readonly image?: CapabilitySelection | undefined;
   readonly "realtime-speech"?: CapabilitySelection | undefined;
   readonly speech?: CapabilitySelection | undefined;
@@ -514,6 +521,7 @@ const providerAgentDefaultsSchema = z.object({
 
 
 const exactProviderCapabilityDefaultsSchema = z.object({
+  embedding: capabilitySelectionSchema.optional(),
   image: capabilitySelectionSchema.optional(),
   "realtime-speech": capabilitySelectionSchema.optional(),
   speech: capabilitySelectionSchema.optional(),
@@ -604,6 +612,7 @@ function refineProviderSnapshot(
     aliases.add(normalizedAlias);
     aliasesByProvider.set(profile.provider_id, aliases);
   }
+  validateDefault("embedding", snapshot.defaults.embedding, snapshot.profiles, context);
   validateDefault("image", snapshot.defaults.image, snapshot.profiles, context);
   validateDefault(
     "realtime-speech",

@@ -5,6 +5,7 @@ import type {
   AudioTranscriptionPort,
   ManagedTextGenerationPort,
   TextGenerationPort,
+  TextEmbeddingPort,
   VideoGenerationInput,
   VideoGenerationPort,
   VisionAnalysisPort,
@@ -31,6 +32,7 @@ export interface ProviderRegistrySnapshot {
   readonly snapshot_id: ProviderSnapshotId;
   readonly workflow_catalog: readonly ConfiguredWorkflowCatalogEntry[];
   resolveText(selection: CapabilitySelection): TextGenerationPort;
+  resolveEmbedding?(selection: CapabilitySelection): TextEmbeddingPort;
   resolveManagedText?(
     selection: CapabilitySelection,
   ): ManagedTextGenerationPort;

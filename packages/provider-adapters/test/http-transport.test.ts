@@ -58,6 +58,44 @@ afterEach(async () => {
 });
 
 describe("provider HTTP transport", () => {
+  it.each(["personal", "enterprise"])("rejects array Edition [%s] before resolving the Ark signing credential", async edition => {
+    const resolve = vi.fn(), execute = vi.fn();
+    const transport = new ProviderHttpTransport(withProviderHttpTransportRequestExecutor({
+      credentialResolver: { resolve },
+      endpointPolicy: new ProviderEndpointPolicy({ lookup: async () => [{ address: "93.184.216.34", family: 4 }] }),
+    }, execute));
+    await expect(transport.request({
+      ...requestFor("https://ark.cn-beijing.volcengineapi.com"),
+      path: "/", method: "POST", operation: "read", redirectPolicy: "reject",
+      query: { Action: "ListArkAgentPlanModel", Version: "2024-01-01" },
+      json: { Edition: [edition] },
+      credential: { credential_ref: credentialRef, placements: [{ kind: "volcengine-v4-hmac-sha256" }], purpose: { kind: "provider-model-catalog", authorization: "volcengine-access-secret", provider_id: "volcengine-agent-plan", profile_id: credentialPurpose.profile_id } },
+    }, new AbortController().signal)).rejects.toMatchObject({ failure: { code: "CONFIG_INVALID" } });
+    expect(resolve).not.toHaveBeenCalled();expect(execute).not.toHaveBeenCalled();
+  });
+
+  it("pins Ark signing and speech API-key placements before resolving a secret", async () => {
+    const catalog: ProviderHttpRequest = { ...requestFor("https://ark.cn-beijing.volcengineapi.com"), path: "/", method: "POST", redirectPolicy: "reject", query: { Action: "ListArkAgentPlanModel", Version: "2024-01-01" }, json: { Edition: "personal" }, credential: { credential_ref: credentialRef, placements: [{ kind: "volcengine-v4-hmac-sha256" }], purpose: { kind: "provider-model-catalog", authorization: "volcengine-access-secret", provider_id: "volcengine-agent-plan", profile_id: credentialPurpose.profile_id } } };
+    expect(snapshotProviderHttpRequest(catalog)).toMatchObject({ origin: catalog.origin });
+    for (const changed of [{ origin: "https://evil.example" }, { path: "/other" }, { query: { Action: "DeleteModel", Version: "2024-01-01" } }, { redirectPolicy: "follow" }, { json: { Edition: "personal", extra: "x" } }, { headers: { "x-date": "caller" } }]) expect(() => snapshotProviderHttpRequest({ ...catalog, ...changed } as never)).toThrow();
+    const speech = { ...requestFor("https://openspeech.bytedance.com"), path: "/api/v3/plan/tts/unidirectional", method: "POST" as const, redirectPolicy: "reject" as const, credential: { credential_ref: credentialRef, placements: [{ kind: "header-api-key" as const, name: "x-api-key" as const }], purpose: { ...apiKeyCredentialPurpose, provider_id: "volcengine-agent-plan" } } };
+    expect(snapshotProviderHttpRequest(speech)).toMatchObject({ path: speech.path });
+    for (const changed of [{ origin: "https://evil.example" }, { path: "/other" }, { redirectPolicy: "follow" }]) expect(() => snapshotProviderHttpRequest({ ...speech, ...changed } as never)).toThrow();
+  });
+
+  it("signs only the transmitted Ark catalog body in the controlled Node transport", async () => {
+    let headers: Record<string, string> | undefined, body: Uint8Array | undefined;
+    const secret = JSON.stringify({ schema_version: 1, kind: "volcengine-access-secret", access_key: "public-ak", secret_key: "private-sk" });
+    const transport = new ProviderHttpTransport(withProviderHttpTransportRequestExecutor({ clock: { now: () => Date.parse("2025-03-29T18:09:37Z") }, credentialResolver: { resolve: async () => observingLease(secret) }, endpointPolicy: new ProviderEndpointPolicy({ lookup: async () => [{ address: "93.184.216.34", family: 4 }] }) }, async (_url, options) => {
+      headers = options?.headers as Record<string, string>;body = options?.body as Uint8Array;
+      return { body: (async function* () {})(), headers: {}, statusCode: 204 } as any;
+    }));
+    await transport.request({ ...requestFor("https://ark.cn-beijing.volcengineapi.com"), path: "/", query: { Action: "ListArkAgentPlanModel", Version: "2024-01-01" }, method: "POST", redirectPolicy: "reject", json: { Edition: "personal" }, credential: { credential_ref: credentialRef, placements: [{ kind: "volcengine-v4-hmac-sha256" }], purpose: { kind: "provider-model-catalog", authorization: "volcengine-access-secret", provider_id: "volcengine-agent-plan", profile_id: credentialPurpose.profile_id } } }, new AbortController().signal);
+    expect(headers?.authorization).toMatch(/^HMAC-SHA256 Credential=public-ak\/20250329\/cn-beijing\/ark\/request,/u);
+    expect(headers?.["x-date"]).toBe("20250329T180937Z");
+    expect(new TextDecoder().decode(body)).toBe('{"Edition":"personal"}');
+    expect(JSON.stringify(headers)).not.toContain("private-sk");
+  });
   it("sends the exact method and path and returns bounded response bytes and headers", async () => {
     const observed: {
       body?: Uint8Array;

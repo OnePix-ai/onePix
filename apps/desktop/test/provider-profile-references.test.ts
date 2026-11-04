@@ -135,6 +135,16 @@ function indexHarness(options: {
 }
 
 describe("ProviderRetainedReferenceIndex", () => {
+  it("protects the separate catalog credential in both active and retained snapshots", async () => {
+    const catalogRef = "credential_01j00000000000000000000009" as CredentialRef;
+    const snapshot = createProviderConfigSnapshot({ schema_version: 6, revision: 1, defaults: {}, agent_defaults: {}, profiles: [{ ...createProfileFromTemplate({ alias: "Plan", profile_id: PROFILE_ID, template_id: "volcengine-agent-plan" }), model_catalog_credential_ref: catalogRef }] });
+    const harness = indexHarness({ load: async () => snapshot, runs: [run(TASK_ID, "interrupted")] });
+    await expect(harness.references.hasCredentialReferences(catalogRef, [])).resolves.toBe(true);
+    const barrier = new ProviderRemovalReservationBarrier({ nextReservationId: () => "provider_removal_01j00000000000000000000000", reservationTimeoutMs: 1000, timer: new ManualTimer(), references: { hasCredentialReferences: async () => false, hasProfileReferences: async () => false } });
+    const release = barrier.trackSnapshot(snapshot);
+    await expect(barrier.reserveCredential(catalogRef, [])).resolves.toMatchObject({ referenced: true });
+    release();
+  });
   it("renews only the matching live lease and ignores a queued stale expiry", async () => {
     const timer = new ManualTimer();
     const reservationIds = [

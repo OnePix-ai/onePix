@@ -1009,6 +1009,13 @@ describe("createOnePixApi", () => {
     expect(Object.isFrozen(api.providers)).toBe(true);
   });
 
+  it("sends separate catalog signing keys through the existing fixed credential channel", async () => {
+    const port = new FakeIpcRendererPort(), api = createOnePixApi(port);
+    const credential = { kind: "volcengine-access-secret" as const, access_key: "catalog-ak", secret_key: "catalog-sk" };
+    await expect(api.providers.setCredential(PROVIDER_PROFILE_ID, credential, "model-catalog")).resolves.toEqual({ credential_configured: true });
+    expect(port.invocations.at(-1)).toEqual({ channel: ipcChannels.providerCredentialSet, request: { credential, profile_id: PROVIDER_PROFILE_ID, purpose: "model-catalog" } });
+  });
+
   it("exposes strict narrow provider mutation methods without legacy upsert", async () => {
     const port = new FakeIpcRendererPort();
     const api = createOnePixApi(port);

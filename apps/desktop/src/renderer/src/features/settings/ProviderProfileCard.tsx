@@ -75,6 +75,10 @@ function isKling(profile: RendererProviderProfile): boolean {
   return profile.credential_kind === "kling-access-secret";
 }
 
+function hasModelCatalogCredential(profile: RendererProviderProfile): boolean {
+  return profile.template_id === "volcengine-agent-plan";
+}
+
 function isRemoteSafe(profile: RendererProviderProfile): boolean {
   return profile.connection_mode === "remote-safe";
 }
@@ -145,7 +149,7 @@ export function ProviderProfileCard({
 }: ProviderProfileCardProps): React.JSX.Element {
   const { t, locale } = useI18n();
   const [alias, setAlias] = useState(profile.alias);
-  const [modelSettings, setModelSettings] = useState<readonly ModelTextSettings[]>(() => profile.models.filter(model => model.capabilities.includes("text")).map(model => ({ model_id: model.model_id, context_window_tokens: model.context_window_tokens ?? null, reasoning_capability: model.reasoning_capability ?? null })));
+  const [modelSettings, setModelSettings] = useState<readonly ModelTextSettings[]>(() => profile.models.filter(model => model.catalog_status !== "pending" && model.capabilities.includes("text")).map(model => ({ model_id: model.model_id, context_window_tokens: model.context_window_tokens ?? null, reasoning_capability: model.reasoning_capability ?? null })));
   const [modelSettingsDirty, setModelSettingsDirty] = useState(false);
   const modelSettingsRevisions = useRef(new Map<string, number>());
   const [values, setValues] = useState<ProviderFieldValues>(() =>
@@ -156,6 +160,9 @@ export function ProviderProfileCard({
   );
   const [accessKey, setAccessKey] = useState("");
   const [secret, setSecret] = useState("");
+  const [catalogCredentialConfigured, setCatalogCredentialConfigured] = useState(profile.model_catalog_credential_configured === true);
+  const [catalogAccessKey, setCatalogAccessKey] = useState("");
+  const [catalogSecret, setCatalogSecret] = useState("");
   const [status, setStatus] = useState<Status | undefined>();
   const [availability, setAvailability] = useState<WorkflowAvailability | undefined>();
   const [voiceCatalog, setVoiceCatalog] = useState<VoiceCatalogResult>();
@@ -165,6 +172,8 @@ export function ProviderProfileCard({
   const mounted = useRef(true);
   const accessKeyRevision = useRef(0);
   const secretRevision = useRef(0);
+  const catalogAccessKeyRevision = useRef(0);
+  const catalogSecretRevision = useRef(0);
   const aliasRevision = useRef(0);
   const aliasDirty = useRef(false);
   const fieldRevisions = useRef(new Map<string, number>());
@@ -193,7 +202,8 @@ export function ProviderProfileCard({
       ]),
     ));
     setCredentialConfigured(profile.credential_configured);
-    const incomingModels = profile.models.filter(model => model.capabilities.includes("text")).map(model => ({ model_id: model.model_id, context_window_tokens: model.context_window_tokens ?? null, reasoning_capability: model.reasoning_capability ?? null }));
+    setCatalogCredentialConfigured(profile.model_catalog_credential_configured === true);
+    const incomingModels = profile.models.filter(model => model.catalog_status !== "pending" && model.capabilities.includes("text")).map(model => ({ model_id: model.model_id, context_window_tokens: model.context_window_tokens ?? null, reasoning_capability: model.reasoning_capability ?? null }));
     const incomingIds = new Set(incomingModels.map(model => model.model_id));
     // A refreshed identity is a different model. Retain drafts only for exact
     // surviving IDs, and expose newly discovered models with their own defaults.
@@ -215,13 +225,17 @@ export function ProviderProfileCard({
     profile.models[0]?.model_id === template.profile_defaults.models[0]?.model_id &&
     profile.models[0]?.verified === false;
   const availableModels = catalogPending ? [] : profile.models;
+  const eligibleModels = availableModels.filter(model => model.catalog_status !== "pending");
   const voiceModel = profile.adapter.id === "direct-tts"
-    ? availableModels.find((model) =>
+    ? eligibleModels.find((model) =>
         model.verified && model.capabilities.includes("speech")
       )
     : undefined;
   const voiceCatalogSupported = voiceModel !== undefined;
   const modelRefreshSupported = template?.model_catalog?.mode === "refreshable";
+  const modelRefreshUnavailable = hasModelCatalogCredential(profile)
+    ? !catalogCredentialConfigured
+    : !profile.enabled && !providerDiscoveredCatalog || lacksRequiredCredential(profile, credentialConfigured);
   const profileEditorTemplate = modelRefreshSupported && template !== undefined
     ? {
         ...template,
@@ -245,6 +259,8 @@ export function ProviderProfileCard({
   const klingCredentialError = status?.kind === "error" &&
     status.message === "providers.error.klingKeys";
   const klingCredentialErrorId = `${profile.profile_id}-kling-credential-error`;
+  const catalogCredentialError = status?.kind === "error" && status.message === "providers.error.catalogKeys";
+  const catalogCredentialErrorId = `${profile.profile_id}-catalog-credential-error`;
   const updateValue = (name: string, value: ProviderFieldValue): void => {
     fieldRevisions.current.set(name, (fieldRevisions.current.get(name) ?? 0) + 1);
     dirtyFields.current.add(name);
@@ -303,10 +319,18 @@ export function ProviderProfileCard({
       setStatus({ kind: "error", message: "providers.error.klingKeys" });
       return;
     }
+    if (hasModelCatalogCredential(profile) && ((catalogAccessKey.length > 0) !== (catalogSecret.length > 0))) {
+      setStatus({ kind: "error", message: "providers.error.catalogKeys" });
+      return;
+    }
     const capturedAccessKey = accessKey;
     const capturedSecret = secret;
     const capturedAccessKeyRevision = accessKeyRevision.current;
     const capturedSecretRevision = secretRevision.current;
+    const capturedCatalogAccessKey = catalogAccessKey;
+    const capturedCatalogSecret = catalogSecret;
+    const capturedCatalogAccessKeyRevision = catalogAccessKeyRevision.current;
+    const capturedCatalogSecretRevision = catalogSecretRevision.current;
     const capturedAliasRevision = aliasRevision.current;
     const capturedDirtyFields = new Set(dirtyFields.current);
     const capturedFieldRevisions = new Map(fieldRevisions.current);
@@ -324,6 +348,14 @@ export function ProviderProfileCard({
             if (secretRevision.current === capturedSecretRevision) {
               setSecret("");
             }
+          }
+        }
+        if (hasModelCatalogCredential(profile) && capturedCatalogAccessKey.length > 0 && capturedCatalogSecret.length > 0) {
+          await api.providers.setCredential(profile.profile_id, { kind: "volcengine-access-secret", access_key: capturedCatalogAccessKey, secret_key: capturedCatalogSecret }, "model-catalog");
+          if (mounted.current && isOperationCurrent(token)) {
+            setCatalogCredentialConfigured(true);
+            if (catalogAccessKeyRevision.current === capturedCatalogAccessKeyRevision) setCatalogAccessKey("");
+            if (catalogSecretRevision.current === capturedCatalogSecretRevision) setCatalogSecret("");
           }
         }
         const updateCommand = template === undefined
@@ -372,6 +404,7 @@ export function ProviderProfileCard({
           setModelSettingsDirty(modelSettingsRevisions.current.size > 0);
           onChanged(committed, token);
           setCredentialConfigured(committed.credential_configured);
+          setCatalogCredentialConfigured(committed.model_catalog_credential_configured === true);
           setStatus({ kind: "success", message: "providers.saved" });
         }
       } catch (error) {
@@ -476,18 +509,14 @@ export function ProviderProfileCard({
   };
 
   const refreshModels = async (): Promise<void> => {
-    if (busy || !modelRefreshSupported || !profile.enabled && !providerDiscoveredCatalog || lacksRequiredCredential(
-      profile,
-      credentialConfigured,
-    )) return;
+    if (busy || !modelRefreshSupported || modelRefreshUnavailable) return;
     await run("refresh", "providers.refreshingModels", async (token) => {
       try {
         const result: ModelCatalogRefresh = await api.providers.refreshModels(
           profile.profile_id,
         );
+        if (result.profile_id !== profile.profile_id || result.stale !== false) throw new Error("Model catalog response is unavailable");
         if (
-          result.profile_id === profile.profile_id &&
-          result.stale === false &&
           mounted.current &&
           isOperationCurrent(token)
         ) {
@@ -598,9 +627,10 @@ export function ProviderProfileCard({
     "speech",
     "transcription",
     "realtime-speech",
+    "embedding",
     "workflow",
   ];
-  const capabilities = [...new Set(availableModels.flatMap(
+  const capabilities = [...new Set(eligibleModels.flatMap(
     ({ capabilities: value }) => value,
   ))].sort((left, right) =>
     capabilityOrder.indexOf(left) - capabilityOrder.indexOf(right)
@@ -624,7 +654,7 @@ export function ProviderProfileCard({
         </span>
         <span className="provider-row__summary" aria-hidden="true">
           {profile.enabled ? t("providers.enabledStatus") : t("providers.disabledStatus")}
-          {" · "}{capabilities.join(", ")}
+          {" · "}{capabilities.map(capability => capability === "embedding" ? t("providers.globalModels.embedding") : capability).join(", ")}
         </span>
         <ChevronDown aria-hidden="true" size={18} />
       </button>
@@ -705,6 +735,7 @@ export function ProviderProfileCard({
                 ) : <ul>{availableModels.map((model) => (
                   <li key={model.model_id}>
                     <span>{model.model_id}</span>
+                    {model.catalog_status === "pending" ? <small>{t("providers.modelsPendingAdaptation")}</small> : null}
                   </li>
                 ))}</ul>}
               </div>
@@ -815,6 +846,39 @@ export function ProviderProfileCard({
                 </span>
               </label>
             )}
+            {hasModelCatalogCredential(profile) ? (
+              <>
+                <label className="field-label provider-secret-label">
+                  <span>{t("providers.catalogAccessKey")}</span>
+                  <span className="secret-field"><KeyRound aria-hidden="true" size={16} />
+                    <input
+                      aria-describedby={catalogCredentialError ? catalogCredentialErrorId : undefined}
+                      aria-invalid={catalogCredentialError || undefined}
+                      autoComplete="new-password"
+                      onChange={event => { catalogAccessKeyRevision.current += 1; setCatalogAccessKey(event.currentTarget.value); if (catalogCredentialError) setStatus(undefined); }}
+                      placeholder={catalogCredentialConfigured ? CREDENTIAL_MASK : undefined}
+                      type="password"
+                      value={catalogAccessKey}
+                    />
+                  </span>
+                </label>
+                <label className="field-label provider-secret-label">
+                  <span>{t("providers.catalogSecretKey")}</span>
+                  <span className="secret-field"><KeyRound aria-hidden="true" size={16} />
+                    <input
+                      aria-describedby={catalogCredentialError ? catalogCredentialErrorId : undefined}
+                      aria-invalid={catalogCredentialError || undefined}
+                      autoComplete="new-password"
+                      onChange={event => { catalogSecretRevision.current += 1; setCatalogSecret(event.currentTarget.value); if (catalogCredentialError) setStatus(undefined); }}
+                      placeholder={catalogCredentialConfigured ? CREDENTIAL_MASK : undefined}
+                      type="password"
+                      value={catalogSecret}
+                    />
+                  </span>
+                </label>
+                <p className="quiet-text provider-status">{t(catalogCredentialConfigured ? "providers.catalogCredentialConfigured" : "providers.catalogCredentialMissing")}</p>
+              </>
+            ) : null}
           </div>
           {isLocalEndpoint(profile) ? (
             <p className="provider-availability provider-availability--ready">
@@ -849,8 +913,7 @@ export function ProviderProfileCard({
                 className="secondary-button provider-refresh-button"
                 disabled={
                   busy ||
-                  !profile.enabled && !providerDiscoveredCatalog ||
-                  lacksRequiredCredential(profile, credentialConfigured)
+                  modelRefreshUnavailable
                 }
                 onClick={() => void refreshModels()}
                 type="button"
@@ -920,7 +983,7 @@ export function ProviderProfileCard({
                   ? "success-text provider-status"
                   : "quiet-text provider-status"}
                 data-provider-status
-                id={klingCredentialError ? klingCredentialErrorId : undefined}
+                id={klingCredentialError ? klingCredentialErrorId : catalogCredentialError ? catalogCredentialErrorId : undefined}
                 role={status.kind === "error" ? "alert" : "status"}
               >
                 {t(status.message)}

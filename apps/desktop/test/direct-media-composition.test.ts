@@ -67,7 +67,7 @@ describe("Utility direct-media composition", () => {
     if(mode==="text-only")expect(create().production_capabilities?.[stale.model_id]).toBeUndefined();else expect(create).toThrow("Token Plan registration is invalid");expect(request).not.toHaveBeenCalled();
   });
 
-  it.each([false, true])("composes Agent Plan text/image/video without submitting media (enabled=%s)", enabled => {
+  it.each([false, true])("composes documented Agent Plan model capabilities without submitting media (enabled=%s)", enabled => {
     const created = createProfileFromTemplate({ alias: "Agent Plan", profile_id: PROFILE_ID, template_id: "volcengine-agent-plan" });
     const p = { ...created, enabled, ...(enabled ? { credential_ref: CREDENTIAL_REF } : {}) };
     const snapshot = providerSnapshot(p, 30);
@@ -75,7 +75,7 @@ describe("Utility direct-media composition", () => {
     const concurrency = new ProviderConcurrencyRegistry(clock);
     const http = { request: vi.fn() } as unknown as ProviderHttpTransport;
     const registration = compositionFixture().createRegistration({ profile: snapshot.profiles[0]!, snapshot, concurrency, http });
-    expect(registration.descriptor.capabilities).toEqual(["text", "image", "video"]);
+    expect(registration.descriptor.capabilities).toEqual(["text", "image", "video", "speech", "transcription", "embedding"]);
     expect(registration.directMediaBindings).toHaveLength(6);
     expect(registration.connection.mode).toBe(enabled ? "remote-safe" : "local-validation");
     if (enabled) {
@@ -83,6 +83,7 @@ describe("Utility direct-media composition", () => {
       expect(registration.createText!(p.models.find(m => m.capabilities.includes("text"))!, context)).toBeDefined();
       expect(registration.createImage!(p.models.find(m => m.capabilities.includes("image"))!, context)).toBeDefined();
       expect(registration.createVideo!(p.models.find(m => m.capabilities.includes("video"))!, context)).toBeDefined();
+      expect(registration.createEmbedding!(p.models.find(m=>m.capabilities.includes("embedding"))!,context)).toBeDefined();
       expect(() => registration.createText!(p.models.find(m => m.capabilities.includes("image"))!, context)).toThrow();
     }
     expect(http.request).not.toHaveBeenCalled();

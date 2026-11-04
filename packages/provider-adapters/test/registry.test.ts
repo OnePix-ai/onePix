@@ -1492,3 +1492,48 @@ it("characterizes lip-sync workflow production only under its exact compiled med
  const registry=create(),lease=registry.retain(),chosen=selection(configured,ready.workflow_id);expect(lease.productionCapabilities!(chosen,"video")).toEqual(characterized);expect(()=>create({...characterized,workflow_binding:{...characterized.workflow_binding!,workflow_digest:"b".repeat(64)}})).toThrow();
  const reversed=structuredClone(characterized);reversed.workflow_binding!.inputs.reverse();expect(()=>create(reversed)).toThrow();expectCapabilityUnavailable(()=>lease.productionCapabilities!({...chosen,workflow_id:"foreign"},"video"));lease.release();expect(()=>lease.productionCapabilities!(chosen,"video")).toThrow();
 });
+
+describe("embedding registry capability", () => {
+  const embedded: import("@onepix/model-ports").TextEmbeddingPort = { embed: async texts => texts.map(() => [1, 0]) };
+  function readyEmbedding(entry = model({ capabilities: ["embedding"], model_id: "embedding-model" })) {
+    return { entry, registered: { ...registration(entry), createEmbedding: () => embedded } };
+  }
+  it("resolves explicit embedding defaults through direct and agent leases", async () => {
+    const { entry, registered } = readyEmbedding();
+    const registry = build(snapshot([entry], { embedding: { model_id: entry.model_id, provider_id: entry.provider_id } }), [registered]);
+    expect(registry.defaults.embedding).toEqual(selection(entry));
+    expect(await registry.resolveEmbedding!(selection(entry)).embed(["test"])).toEqual([[1, 0]]);
+    const lease = registry.retainForScope("agent-interactive");
+    expect(lease.defaults.embedding).toEqual(selection(entry));
+    expect(lease.resolveEmbedding!(selection(entry))).toBe(embedded);
+    lease.release();
+    expectUnavailableState(() => lease.resolveEmbedding!(selection(entry)));
+  });
+  it("requires embedding factory readiness and never resolves unverified or disabled models", () => {
+    const { entry, registered } = readyEmbedding();
+    expect(() => build(snapshot([entry]), [registration(entry)])).toThrow();
+    expect(() => build(snapshot([entry]), [{ ...registered, createEmbedding: 1 as never }])).toThrow();
+    const configured = snapshot([entry]);
+    const disabled = { ...configured, profiles: configured.profiles.map(profile => ({ ...profile, enabled: false })) };
+    expectCapabilityUnavailable(() => build(disabled, [registered]).resolveEmbedding!(selection(entry)));
+    const unverified = { ...entry, verified: false };
+    expectCapabilityUnavailable(() => build(snapshot([unverified]), [readyEmbedding(unverified).registered]).resolveEmbedding!(selection(unverified)));
+  });
+  it("preserves embedding lease ownership across reloads and denies excluded scope", () => {
+    const { entry, registered } = readyEmbedding();
+    let disposed = 0;
+    const registry = build(snapshot([entry]), [{ ...registered, dispose: () => { disposed++; } }]);
+    const lease = registry.retainForScope("agent-interactive");
+    const manager = new ProviderRegistryManager(registry);
+    manager.activate(build(snapshot([model({ model_id: "next" })], {}, 2)));
+    expect(lease.resolveEmbedding!(selection(entry))).toBe(embedded);
+    expect(disposed).toBe(0);
+    lease.release();
+    expect(disposed).toBe(1);
+    expectUnavailableState(() => registry.resolveEmbedding!(selection(entry)));
+    const directOnly = build(snapshot([entry]), [registered], { [profileId(entry)]: ["direct"] });
+    const agent = directOnly.retainForScope("agent-interactive");
+    expectCapabilityUnavailable(() => agent.resolveEmbedding!(selection(entry)));
+    agent.release();
+  });
+});

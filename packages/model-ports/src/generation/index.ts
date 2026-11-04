@@ -104,3 +104,4 @@ export {styleExecutionCapabilitiesSchema,type StyleExecutionCapabilitiesV1} from
 export {productionCapabilitySchema,type ProductionCapabilityV1} from "./production-capability.js";
 
 export * from "./reasoning.js";
+export {textEmbeddingBatchV1Schema,type TextEmbeddingPort} from "./embedding.js";

@@ -23,9 +23,26 @@ it("binds dispatch to a restored original snapshot even after live profiles are 
  const {EphemeralCredentials,bindCredentialSnapshot}=await import("../src/credentials.js");
  const credentials=await EphemeralCredentials.parse(source());
  const original={profiles:[{profile_id:profile,provider_id:"openai",credential_ref:ref}]} as never;
- let calls=0;const lease={snapshot:original,resolveText(){calls++;return{};},imageConfiguration(){return undefined;}};
+ let calls=0;const lease={snapshot:original,resolveText(){calls++;return{};},resolveEmbedding(){calls++;return{};},imageConfiguration(){return undefined;}};
  const restored=bindCredentialSnapshot(lease as never,snapshot=>credentials.assertSnapshot(snapshot));
  expect(()=>restored.resolveText({} as never)).not.toThrow();expect(calls).toBe(1);
+ expect(()=>restored.resolveEmbedding!({} as never)).not.toThrow();expect(calls).toBe(2);
  const current=bindCredentialSnapshot({...lease,snapshot:{profiles:[]}} as never,snapshot=>credentials.assertSnapshot(snapshot));
- expect(()=>current.resolveText({} as never)).toThrow();expect(calls).toBe(1);expect(()=>current.imageConfiguration!({profile_id:profile,provider_id:"openai",model_id:"original"})).toThrow();credentials.dispose();
+ expect(()=>current.resolveText({} as never)).toThrow();expect(()=>current.resolveEmbedding!({} as never)).toThrow();expect(calls).toBe(2);expect(()=>current.imageConfiguration!({profile_id:profile,provider_id:"openai",model_id:"original"})).toThrow();credentials.dispose();
+});
+it("binds separate Ark catalog signing keys to their catalog slot and narrows the speech reuse exception",async()=>{
+ const {EphemeralCredentials}=await import("../src/credentials.js");
+ const invocationPurpose={...purpose,provider_id:"volcengine-agent-plan",authorization:"bearer" as const};
+ const catalogPurpose={kind:"provider-model-catalog" as const,authorization:"volcengine-access-secret" as const,provider_id:"volcengine-agent-plan" as const,profile_id:profile};
+ const catalogRef=`credential_${"c".repeat(26)}`,secret=JSON.stringify({schema_version:1,kind:"volcengine-access-secret",access_key:"catalog-ak",secret_key:"catalog-sk"});
+ const credentials=await EphemeralCredentials.parse(new TextEncoder().encode(JSON.stringify({schema_version:1,records:[{credential_ref:ref,purpose:invocationPurpose,secret:"invocation"},{credential_ref:catalogRef,purpose:catalogPurpose,credential_kind:"volcengine-access-secret",secret}]})));
+ const snapshot={profiles:[{profile_id:profile,provider_id:"volcengine-agent-plan",credential_ref:ref,model_catalog_credential_ref:catalogRef}]} as never;
+ expect(()=>credentials.assertSnapshot(snapshot)).not.toThrow();
+ expect(()=>credentials.assertSnapshot({profiles:[{profile_id:profile,provider_id:"volcengine-agent-plan",credential_ref:catalogRef,model_catalog_credential_ref:ref}]} as never)).toThrow();
+ const catalog=await credentials.resolve(catalogRef,catalogPurpose,new AbortController().signal);
+ expect(await catalog.use(async bytes=>new TextDecoder().decode(bytes))).toContain('"access_key":"catalog-ak"');
+ const speech=await credentials.resolve(ref,{...invocationPurpose,authorization:"api-key"},new AbortController().signal);
+ expect(await speech.use(async bytes=>new TextDecoder().decode(bytes))).toBe("invocation");
+ await expect(credentials.resolve(catalogRef,{...invocationPurpose,authorization:"api-key"},new AbortController().signal)).rejects.toMatchObject({code:"CREDENTIAL_INVALID"});
+ credentials.dispose();
 });
