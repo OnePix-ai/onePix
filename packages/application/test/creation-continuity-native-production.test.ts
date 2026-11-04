@@ -1,9 +1,10 @@
 import { expect, it } from "vitest";
-import { creationContinuityReadiness, resourceRefSchema, videoCreationDocumentSchema } from "@onepix/domain";
+import { assetSourceBindingSchema, creationContinuityReadiness, resourceRefSchema, videoCreationDocumentSchema } from "@onepix/domain";
 import { assertContinuityAuthoring, assertContinuityNativeProduction, shortDramaPipelineInputSchema } from "../src/index.js";
 import { productionAuthoringFixture } from "./production-authoring-fixture.js";
 import { productionFixture, digest } from "./production-snapshot-fixture.js";
 import { assertCreationProposal } from "../src/creation/session-service.js";
+import { assetFixture } from "./asset-preparation-fixture.js";
 
 function fixture() {
   const document = productionFixture().document, input = shortDramaPipelineInputSchema.parse(productionAuthoringFixture());
@@ -69,6 +70,62 @@ it("does not let planned native preparation erase an already intended real refer
   const { document } = fixture(), requirement = document.continuity!.requirements![0]!;
   requirement.visual_inputs = [{ pin_id: "unrealized_original", role: "reference_image" }];
   expect(creationContinuityReadiness(document)).toContainEqual(expect.objectContaining({ code: "visual_pin_missing", pin_id: "unrealized_original" }));
+});
+
+function originalReferenceFixture() {
+  const f = fixture(), asset = f.input.asset_preparation.plan.assets[0]!;
+  const source = assetSourceBindingSchema.parse({ ...assetFixture("human", ["front"], ["front"]).asset.sources[0]!, asset_id: asset.definition.asset_id });
+  asset.sources = [source]; asset.definition.source_binding_ids = [source.id];
+  asset.nodes[0]!.source_binding_id = source.id;
+  const invariant = "Preserve the exact official face and winter coat";
+  asset.definition.invariants.push({ id: "official_identity", kind: "identity", value: invariant, locked: true });
+  f.document.artifacts.push({ id: "official_image", revision: 1, kind: "image", digest: source.source.digest, content: source.source, dependencies: [] });
+  f.document.continuity!.visual_pins.push({ id: "official_character", kind: "character", artifact: { id: "official_image", revision: 1 }, locked: true });
+  f.document.continuity!.requirements!.push({ id: "original_reference", kind: "character", shot_ids: ["S1", "S2"], invariants: invariant, visual_inputs: [{ pin_id: "official_character", role: "reference_image" }] });
+  for (const shot of f.document.shots.filter(row => row.id === "S1" || row.id === "S2")) shot.continuity = { visuals: [{ pin_id: "official_character", role: "reference_image" }] };
+  f.input.work.digest = digest(f.document);
+  return f;
+}
+
+it("keeps exact original reference associations when native preparation also introduces a scene", () => {
+  const { document, input } = originalReferenceFixture();
+  expect(() => assertContinuityNativeProduction(document, input)).not.toThrow();
+});
+
+it.each(["missing", "foreign", "unused", "invariants"] as const)("refuses native preparation that drops original reference %s conditioning", drift => {
+  const { document, input } = originalReferenceFixture(), asset = input.asset_preparation.plan.assets[0]!;
+  if (drift === "missing") asset.sources = [];
+  if (drift === "foreign") asset.sources[0]!.source = { ...asset.sources[0]!.source, digest: "d".repeat(64) };
+  if (drift === "unused") { delete asset.nodes[0]!.source_binding_id; asset.sources[0]!.known_view = "back"; }
+  if (drift === "invariants") asset.definition.invariants = asset.definition.invariants.filter(row => row.id !== "official_identity");
+  expect(() => assertContinuityNativeProduction(document, input)).toThrow(drift === "invariants" ? "creation_continuity_native:invariants_missing" : "creation_continuity_native:reference_missing");
+});
+
+it.each(["adopt", "transform"] as const)("does not treat an unrelated dependency as original reference conditioning for %s", kind => {
+  const { document, input } = originalReferenceFixture(), asset = input.asset_preparation.plan.assets[0]!, original = asset.sources[0]!;
+  const foreign = assetSourceBindingSchema.parse({ ...original, id: "foreign_source", source: { ...original.source, id: `art_${"f".repeat(26)}`, digest: "f".repeat(64) } });
+  asset.sources.push(foreign); asset.definition.source_binding_ids.push(foreign.id);
+  const selected = asset.nodes[0]!, parent = asset.nodes[1]!;
+  parent.kind = "generate"; parent.source_binding_id = original.id; parent.depends_on = [];
+  selected.kind = kind; selected.source_binding_id = foreign.id; selected.depends_on = [parent.id];
+  expect(() => assertContinuityNativeProduction(document, input)).toThrow("creation_continuity_native:reference_missing");
+});
+
+it("retains an original known view adopted implicitly without an explicit preparation node", () => {
+  const { document, input } = originalReferenceFixture(), asset = input.asset_preparation.plan.assets[0]!;
+  asset.nodes = asset.nodes.filter(node => node.angle !== "front");
+  expect(() => assertContinuityNativeProduction(document, input)).not.toThrow();
+});
+
+it.each(["voice", "model", "speed"] as const)("retains the original %s of a pinned native speaker", drift => {
+  const { document, input } = fixture(), voice = input.characters[0]!.voice!;
+  document.continuity!.voice_pins.push({ id: "original_speaker", selection: { ...voice.selection }, voice_id: voice.voice_id, speed: voice.speed, locked: true });
+  document.shots.find(row => row.id === "S2")!.continuity = { visuals: [], voice_pin_id: "original_speaker" };
+  expect(() => assertContinuityNativeProduction(document, input)).not.toThrow();
+  if (drift === "voice") voice.voice_id = "replacement";
+  if (drift === "model") voice.selection.model_id = "replacement";
+  if (drift === "speed") voice.speed = 1.1;
+  expect(() => assertContinuityNativeProduction(document, input)).toThrow("creation_continuity_native:voice_mismatch");
 });
 
 it.each(["scope", "subject"] as const)("preserves native %s bindings after their production snapshot is realized", mutation => {

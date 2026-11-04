@@ -261,6 +261,21 @@ describe("Agent-ready planning contracts", () => {
     expect(creativePlanSchema.parse(validPlan)).toEqual(validPlan);
   });
 
+  test.each(["short-drama", "asset-preparation", "series-production"])("accepts native %s stages without inventing Tool references", id => {
+    const plan = { ...validPlan, pipeline: { id, version: "1.0.0" }, approval_points: [],
+      budget: { ...validPlan.budget, max_tool_calls: 0, max_approval_points: 0 },
+      estimates: { ...validPlan.estimates, tool_calls: 0, approval_points: 0 },
+      steps: [{ ...validPlan.steps[0], stage: "setup_environment", tools: [] }] };
+    expect(creativePlanSchema.parse(plan)).toEqual(plan);
+  });
+
+  test.each(["standard", "asset-based", "digital-human", "image-to-video", "action-transfer", "audio-transcription"])("still requires registered Tool references for %s plan stages", id => {
+    const plan = { ...validPlan, pipeline: { id, version: "1.0.0" }, approval_points: [],
+      estimates: { ...validPlan.estimates, tool_calls: 0, approval_points: 0 },
+      steps: [{ ...validPlan.steps[0], stage: "setup_environment", tools: [] }] };
+    expect(creativePlanSchema.safeParse(plan).success).toBe(false);
+  });
+
   test("uses the Digital Human lifecycle when planning that pipeline", () => {
     const digitalPlan = {
       ...validPlan,

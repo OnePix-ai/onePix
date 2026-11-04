@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { agentPlanningFeedbackV1Schema,type AgentPlanningFeedbackV1 } from "./planning-feedback.js";
 
 export const agentPlanningFailureStageSchema = z.enum([
   "context_assembly",
@@ -36,7 +37,15 @@ export const agentPublicErrorCodeSchema = z.enum([
   "over_budget", "provider_error", "stale_context", "unavailable",
 ]);
 
-export const agentPublicDiagnosticV1Schema = z.object({
+export interface AgentPublicDiagnosticV1 {
+  readonly planning_feedback?: AgentPlanningFeedbackV1 | undefined;
+  readonly reason: AgentPlanningFailureReason;
+  readonly schema_version: 1;
+  readonly stage: AgentPlanningFailureStage;
+}
+
+export const agentPublicDiagnosticV1Schema: z.ZodType<AgentPublicDiagnosticV1,AgentPublicDiagnosticV1> = z.object({
+  planning_feedback: agentPlanningFeedbackV1Schema.optional(),
   reason: agentPlanningFailureReasonSchema,
   schema_version: z.literal(1),
   stage: agentPlanningFailureStageSchema,
@@ -69,7 +78,5 @@ export type AgentPlanningFailureStage =
   z.infer<typeof agentPlanningFailureStageSchema>;
 export type AgentPlanningFailureReason =
   z.infer<typeof agentPlanningFailureReasonSchema>;
-export type AgentPublicDiagnosticV1 =
-  z.infer<typeof agentPublicDiagnosticV1Schema>;
 export type AgentPublicErrorCode =
   z.infer<typeof agentPublicErrorCodeSchema>;

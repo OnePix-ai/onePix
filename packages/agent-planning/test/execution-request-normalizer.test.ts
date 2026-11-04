@@ -643,6 +643,25 @@ test("pins the exact batch default template into the approved normalized input",
  expect(result.execution_request).toMatchObject({kind:"batch",input:{configuration:{template:defaultTemplate}}});
 });
 
+test.each([
+  ["Planning must use short-drama to realize required continuity preparation", "required_continuity_pipeline_mismatch"],
+  ["Planning must preserve original continuity shot identities in the native recipe", "native_continuity_shot_identity_mismatch"],
+  ["Planning must preserve original locked continuity shot identities", "locked_continuity_shot_identity_mismatch"],
+])("preserves finite normalization guard feedback for %s", async (message, guard) => {
+  const owner = normalizer();
+  owner.normalizeExecutionRequest = async () => { throw Error(message); };
+  const failure = await captureFailure(owner.normalize(candidateWith({ kind: "standard", input: {} }), validationFor("standard")));
+  expect(failure).toMatchObject({ code: "invalid_model_output", diagnostic: { planning_feedback: { schema_version: 1, boundary: "normalization", kind: "guard", guard } } });
+});
+
+test("keeps unexpected native normalization failures internal instead of claiming invalid model fields", async () => {
+  const owner = normalizer();
+  owner.normalizeExecutionRequest = async () => { throw Error("native storage failure sk-private-value"); };
+  const failure = await captureFailure(owner.normalize(candidateWith({ kind: "standard", input: {} }), validationFor("standard")));
+  expect(failure).toMatchObject({ code: "internal_error", diagnostic: { reason: "unexpected_internal_failure", planning_feedback: { schema_version: 1, boundary: "normalization", kind: "unexpected" } } });
+  expect(JSON.stringify(failure)).not.toContain("sk-private");
+});
+
  test("inherits authenticated stable-shot visual conditions before a formal bundle can be sealed without changing fixed narration",async()=>{
   const visual="蓝色小风车立于春日草地，定格卡通质感，叶片缓转，镜头推进。",validation=validationFor("standard");
   validation.request.constraints.creation_work={schema_version:1,id:"work_visual",revision:2,output:{schema_version:1,width:720,height:1280,fps:{numerator:30,denominator:1},duration_frames:150,duration_tolerance_frames:0},shots:[{id:"windmill",duration_frames:150,locked:{visual:false,duration:true,caption:true},continuity_locked:false,visual_intent:visual,visual_requirement:{motion:"required",description:visual}}]};

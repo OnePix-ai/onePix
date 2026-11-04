@@ -103,6 +103,16 @@ describe("creation decision contract", () => {
 });
 
 describe("creation turn context", () => {
+  it("binds finite planning feedback to the original current user and an existing work revision",()=>{
+    const current_user_request={event_id:"original-user",sequence:1,text:"Create a film"};
+    const planning_feedback={type:"planning.observation",operation_id:"plan:1",agent_session_id:`agt_${"a".repeat(32)}`,user_message_event_id:"original-user",code:"invalid_model_output",retryable:true,diagnostic:{schema_version:1,stage:"plan_validation",reason:"model_output_schema_mismatch"},document_revision:0,stage:"research"};
+    const current={...turn(),execution_policy:{schema_version:1,mode:"plan_review",approved_plan_revision:null},current_user_request};
+    expect(parseCreationTurn({...current,planning_feedback})).toHaveProperty("planning_feedback",planning_feedback);
+    expect(()=>parseCreationTurn({...current,planning_feedback:{...planning_feedback,user_message_event_id:"old-user"}})).toThrow();
+    expect(()=>parseCreationTurn({...current,planning_feedback:{...planning_feedback,document_revision:1}})).toThrow();
+    expect(()=>parseCreationTurn({...turn(),planning_feedback})).toThrow();
+    for(const execution_policy of [{schema_version:1,mode:"interactive"},{schema_version:1,mode:"direct",submitted_input_revision:0},{schema_version:1,mode:"plan_review",approved_plan_revision:0}])expect(()=>parseCreationTurn({...current,execution_policy,planning_feedback})).toThrow();
+  });
   it("preserves source URLs, file references, resource changes and tool schemas as detached data", () => {
     const raw = turn();
     const parsed = parseCreationTurn(raw);

@@ -428,5 +428,6 @@ export { creationShotVisualIntent, inheritPipelineVisualIntent } from "./creatio
 
 export {ProductionProjectionViolation,type ProductionProjectionViolationReason} from "./creation/production-projection-violation.js";
 export { creationContinuityReadiness, assertCreationContinuityReady, assertContinuityAuthoring, assertContinuityNativeProduction, creationContinuityInvariantGuidance, type CreationContinuityIssue } from "./creation/continuity-readiness.js";
+export { creationNativeContinuityFactsSchema, creationNativeContinuityFacts, assertCreationNativeContinuityFacts } from "./creation/native-continuity-facts.js";
 
 export {performanceDrivingAudioInputSchema,performanceDrivingAudioReceiptSchema,type PerformanceDrivingAudioInputV2,type PerformanceDrivingAudioReceiptV2,type PerformanceDrivingAudioPort} from "./creation/dialogue-driving-contracts.js";

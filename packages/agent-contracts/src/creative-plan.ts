@@ -55,6 +55,10 @@ export const creativePlanStepSchema = z
   })
   .strict();
 
+const pipelinePlanStepSchema = creativePlanStepSchema.extend({
+  tools: z.array(agentToolReferenceSchema).max(MAX_TOOLS_PER_STEP),
+});
+
 export const approvalPointSchema = z
   .object({
     checkpoint_id: agentDottedIdentifierSchema,
@@ -116,7 +120,7 @@ export const creativePlanSchema = z
     max_steps: z.number().int().min(1).max(MAX_PLAN_STEPS),
     pipeline: agentPipelineReferenceSchema,
     schema_version: z.literal(1),
-    steps: z.array(creativePlanStepSchema).min(1).max(MAX_PLAN_STEPS),
+    steps: z.array(pipelinePlanStepSchema).min(1).max(MAX_PLAN_STEPS),
     target_artifacts: z.array(targetArtifactSchema).min(1).max(MAX_TARGET_ARTIFACTS),
   })
   .strict()
@@ -155,6 +159,9 @@ export const creativePlanSchema = z
       ? imageToVideoPipelineStages
       : pipelineStages;
     for (const [stepIndex, step] of plan.steps.entries()) {
+      if (!step.tools.length && !["short-drama", "asset-preparation", "series-production"].includes(plan.pipeline.id)) {
+        context.addIssue({ code: "custom", message: "Tool-driven plan stages require a Tool reference", path: ["steps", stepIndex, "tools"] });
+      }
       if (stepIds.has(step.id)) {
         context.addIssue({ code: "custom", message: "Duplicate plan step ID", path: ["steps", stepIndex, "id"] });
       }

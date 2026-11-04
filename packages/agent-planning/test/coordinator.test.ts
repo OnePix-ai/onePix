@@ -30,6 +30,7 @@ import {
 } from "@onepix/agent-planning";
 import { describe, expect, test } from "vitest";
 import { z } from "zod";
+import { executionInputValidationFailure } from "../src/execution-input-validation.js";
 
 const now = "2026-08-05T09:00:00.000Z";
 const sessionId = `agt_${"6".repeat(32)}`;
@@ -435,7 +436,7 @@ describe("AgentPlanningCoordinator", () => {
   test("retries a schema-valid model candidate after deterministic validation rejects it", async () => {
     const runtime = new FixtureRuntime();
     const fixture = coordinatorFixture(runtime);
-    fixture.validator.failures.push(new Error("candidate failed deterministic validation"));
+    fixture.validator.failures.push(new Error("Candidate constraints do not match the planning request"));
 
     await expect(fixture.coordinator.plan(goal)).resolves.toMatchObject({
       bundle,
@@ -447,6 +448,7 @@ describe("AgentPlanningCoordinator", () => {
     expect(fixture.validator.validateCalls).toBe(2);
     expect(runtime.options[1]).toMatchObject({
       validation_retry: "model_output_schema_mismatch",
+      planning_feedback: { schema_version: 1, boundary: "validation", kind: "guard", guard: "candidate_constraints_mismatch" },
     });
   });
 
@@ -455,6 +457,10 @@ describe("AgentPlanningCoordinator", () => {
     ["Planning must preserve the original locked shot frame clock", "locked_shot_clock_mismatch"],
     ["Candidate constraints do not match the planning request", "candidate_constraints_mismatch"],
     ["Candidate Tool is not registered: private-secret-tool@secret", "tool_not_registered"],
+    ["Planning must use short-drama to realize required continuity preparation", "required_continuity_pipeline_mismatch"],
+    ["Planning must preserve original continuity shot identities in the native recipe", "native_continuity_shot_identity_mismatch"],
+    ["Planning must preserve original locked continuity shot identities", "locked_continuity_shot_identity_mismatch"],
+    ["Planning must preserve conditioned generation for required continuity inputs", "continuity_generation_required"],
   ])("records only a finite validation guard for %s", async (message, guard) => {
     const records: unknown[] = [];
     const fixture = coordinatorFixture(undefined, undefined, undefined, prepared, undefined, undefined, event => records.push(event));
@@ -474,14 +480,29 @@ describe("AgentPlanningCoordinator", () => {
     expect(JSON.stringify(records)).not.toContain(secret);
   });
 
-  test("records unknown normalizer errors without their secret message and preserves bounded retry", async () => {
+  test("classifies unknown normalizer errors as internal without repeating model generation", async () => {
     const records: unknown[] = [];
     const fixture = coordinatorFixture(undefined, undefined, undefined, prepared, undefined, undefined, event => records.push(event));
     fixture.normalizer.failure = Error("sk-secret-unknown https://secret.example/token");
-    await expect(fixture.coordinator.plan(goal)).resolves.toMatchObject({ status: "failed", error: { diagnostic: { reason: "model_output_schema_mismatch" } } });
-    expect(records).toEqual([1, 2].map(attempt => ({ schema_version: 1, agent_session_id: sessionId, attempt, boundary: "normalization", kind: "unexpected" })));
-    expect((fixture.runtime as FixtureRuntime).calls).toBe(2);
+    const session = await fixture.coordinator.plan(goal);
+    expect(session).toMatchObject({ status: "failed", error: { code: "internal_error", diagnostic: { reason: "unexpected_internal_failure", planning_feedback: { schema_version: 1, boundary: "normalization", kind: "unexpected" } } } });
+    expect(records).toEqual([{ schema_version: 1, agent_session_id: sessionId, attempt: 1, boundary: "normalization", kind: "unexpected" }]);
+    expect((fixture.runtime as FixtureRuntime).calls).toBe(1);
     expect(JSON.stringify(records)).not.toContain("secret");
+    expect(JSON.stringify(session)).not.toContain("secret");
+  });
+
+  test("feeds preserved execution input issues into the existing retry and persists them on exhaustion", async () => {
+    const runtime = new FixtureRuntime();
+    const fixture = coordinatorFixture(runtime);
+    const error = new z.ZodError([{ code: "invalid_type", expected: "array", path: ["authoring", "shots"], message: "private rejected value" }]);
+    fixture.normalizer.failure = executionInputValidationFailure(error, ["input"]);
+    const session = await fixture.coordinator.plan(goal);
+    const feedback = { schema_version: 1, boundary: "normalization", kind: "validation", issues: [{ code: "invalid_type", path: ["execution_request", "input", "authoring", "shots"] }] };
+    expect(runtime.options[1]).toMatchObject({ planning_feedback: feedback });
+    expect(session).toMatchObject({ status: "failed", error: { diagnostic: { planning_feedback: feedback } } });
+    expect(runtime.calls).toBe(2);
+    expect(JSON.stringify(session)).not.toContain("private rejected");
   });
 
   test("a failing diagnostic sink cannot change the successful existing validation retry", async () => {
@@ -501,7 +522,7 @@ describe("AgentPlanningCoordinator", () => {
         managed_tools: { max_calls: 1, tools: ["web_search"] },
       },
     });
-    fixture.validator.failures.push(new Error("candidate failed deterministic validation"));
+    fixture.validator.failures.push(new Error("Candidate constraints do not match the planning request"));
 
     await expect(fixture.coordinator.plan(goal)).resolves.toMatchObject({
       error: {
@@ -610,16 +631,17 @@ describe("AgentPlanningCoordinator", () => {
     });
   });
 
-  test("uses the closed validation fallback for an invalid candidate", async () => {
+  test("uses the closed internal fallback for an unknown validator failure", async () => {
     const fixture = coordinatorFixture();
     fixture.validator.failure = new Error("candidate leaked sk-secret-value");
 
     expect((await fixture.coordinator.plan(goal)).error).toEqual({
-      code: "invalid_model_output",
+      code: "internal_error",
       diagnostic: {
-        reason: "model_output_schema_mismatch",
+        reason: "unexpected_internal_failure",
         schema_version: 1,
         stage: "plan_validation",
+        planning_feedback: { schema_version: 1, boundary: "validation", kind: "unexpected" },
       },
       retryable: true,
     });

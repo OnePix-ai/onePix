@@ -127,5 +127,6 @@ export { creationShotVisualIntent, inheritPipelineVisualIntent } from "./visual-
 
 export {ProductionProjectionViolation,type ProductionProjectionViolationReason} from "./production-projection-violation.js";
 export { creationContinuityReadiness, assertCreationContinuityReady, assertContinuityAuthoring, assertContinuityNativeProduction, creationContinuityInvariantGuidance, type CreationContinuityIssue } from "./continuity-readiness.js";
+export { creationNativeContinuityFactsSchema, creationNativeContinuityFacts, assertCreationNativeContinuityFacts } from "./native-continuity-facts.js";
 
 export {performanceDrivingAudioInputSchema,performanceDrivingAudioReceiptSchema,type PerformanceDrivingAudioInputV2,type PerformanceDrivingAudioReceiptV2,type PerformanceDrivingAudioPort} from "./dialogue-driving-contracts.js";

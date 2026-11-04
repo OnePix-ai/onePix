@@ -1450,16 +1450,17 @@ it.each(["ready","failed","unknown"] as const)("uses the completed saved convers
  expect(h.send).toHaveBeenCalledOnce();
 });
 
-it("keeps a planning retry error visible beside historical conversation failures and retries its exact request",async()=>{
+it("keeps a saved planning failure in the conversation and accepts ordinary clarification beside historical failures",async()=>{
  const current=detail();current.agent_composition={schema_version:3,source_selections:{knowledge:[],skills:[]}};current.agent_attempt_ids=[`agt_${"c".repeat(32)}`];
  current.planning_failure={schema_version:1,agent_session_id:current.agent_attempt_ids[0]!,original_request:{schema_version:1,task_session_id:ID,expected_revision:0,idempotency_key:`task_session_operation_${"d".repeat(26)}`},error:{code:"internal_error",retryable:true,diagnostic:{schema_version:1,stage:"context_assembly",reason:"unexpected_internal_failure"}}};
  current.conversation.push({...current.conversation[0]!,event_id:`task_session_event_${"f".repeat(26)}`,sequence:3,payload:{type:"assistant.failure",code:"WORKFLOW_FAILED",stage:"conversation",retryable:true}});
- const h=renderRoute(vi.fn(),current);h.generate.mockRejectedValueOnce({code:"internal_error",retryable:true});
- const retry=await screen.findByRole("button",{name:"重新规划"});await waitFor(()=>expect((retry as HTMLButtonElement).disabled).toBe(false));await userEvent.click(retry);
- await waitFor(()=>expect(h.generate).toHaveBeenCalledOnce());await waitFor(()=>expect(screen.getAllByRole("alert").some(alert=>alert.textContent?.includes("internal_error"))).toBe(true));
- await userEvent.click(await screen.findByRole("button",{name:"重试原操作"}));await waitFor(()=>expect(h.generate).toHaveBeenCalledTimes(2));
- expect(h.generate.mock.calls[1]![0]).toEqual(h.generate.mock.calls[0]![0]);expect((h.generate.mock.calls[0]![0] as {idempotency_key:string}).idempotency_key).not.toBe(current.planning_failure.original_request.idempotency_key);
- expect(h.send).not.toHaveBeenCalled();expect(h.creationNewIntent).not.toHaveBeenCalled();
+ const h=renderRoute(vi.fn(),current);await screen.findByText(/上次规划未完成/);
+ expect(screen.queryByRole("button",{name:"重新规划"})).toBeNull();expect(h.generate).not.toHaveBeenCalled();
+ const input=screen.getByRole("textbox",{name:"对话消息"});await waitFor(()=>expect(input.hasAttribute("disabled")).toBe(false));
+ await userEvent.type(input,"继续，保持原来的角色和镜头");await userEvent.click(screen.getByRole("button",{name:"开始"}));
+ await waitFor(()=>expect(h.send).toHaveBeenCalledOnce());
+ expect(h.send).toHaveBeenCalledWith(expect.objectContaining({task_session_id:ID,message:"继续，保持原来的角色和镜头"}));
+ expect(h.generate).not.toHaveBeenCalled();expect(h.creationNewIntent).not.toHaveBeenCalled();
 });
 
 

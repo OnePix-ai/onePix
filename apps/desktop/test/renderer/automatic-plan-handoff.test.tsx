@@ -79,12 +79,13 @@ it("plans an unconsumed ready reply after opening a saved task without resending
   expect(h.send).not.toHaveBeenCalled(); expect(h.approve).not.toHaveBeenCalled();
 });
 
-it.each(["maintenance", "newer-user", "unknown", "cancelled", "later-failure", "no-progress", "rejected-plan", "planning-failure", "direct", "review"])("does not auto-plan a saved %s boundary", async kind => {
+it.each(["maintenance", "newer-user", "unknown", "cancelled", "later-failure", "no-progress", "rejected-plan", "planning-failure", "planning-observation", "direct", "review"])("does not auto-plan a saved %s boundary", async kind => {
   let current = ready(initial());
   if (kind === "maintenance") current.conversation[0] = { ...current.conversation[0]!, payload: { type: "user.message", message: "Save this as a global asset" } };
   if (kind === "newer-user") current.conversation.push({ ...current.conversation[0]!, sequence: 2, event_id: `task_session_event_${"c".repeat(26)}`, payload: { type: "user.message", message: "Which formats are available?" } });
   if (kind === "unknown") current.creation!.recoverable_status = { code: "model_result_unknown", label: "Model result unknown" };
   if(kind==="no-progress")current.conversation.push({...current.conversation[0]!,event_id:`task_session_event_${"j".repeat(26)}`,sequence:10,payload:{type:"system.notice",notice:"creation_no_progress",code:"repeated_success_no_progress"}});
+  if(kind==="planning-observation")current.conversation.push({...current.conversation[0]!,event_id:`task_session_event_${"j".repeat(26)}`,sequence:10,payload:{type:"system.notice",notice:"planning_failed"}});
   if (kind === "cancelled") current.conversation.push({ ...current.conversation[0]!, sequence: 2, event_id: `task_session_event_${"c".repeat(26)}`, payload: { type: "creation.stage", status: "cancelled", label: "Creation cancelled", review: false } });
   if (kind === "later-failure") current.conversation.push({ ...current.conversation[0]!, sequence: 2, event_id: `task_session_event_${"c".repeat(26)}`, payload: { type: "assistant.failure", stage: "conversation", code: "WORKFLOW_FAILED", retryable: true } });
   if (kind === "rejected-plan") current.conversation.push({ ...current.conversation[0]!, sequence: 2, event_id: `task_session_event_${"c".repeat(26)}`, payload: { type: "plan.linked", agent_session_id: `agt_${"c".repeat(32)}`, request_sequence: 1 } });

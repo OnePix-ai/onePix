@@ -36,7 +36,6 @@ import {appendAgentFileReference} from "./AgentFileReferences.js";
 import type {TaskFileReferenceTarget} from "./task-file-reference.js";
 import { newTaskSessionOperationId } from "./task-session-identities.js";
 import { formatTaskConversationFailure } from "./task-failure-format.js";
-import {agentDiagnosticFailureLabel} from "./agent-failure-format.js";
 import { TaskSettingsStatus } from "./TaskSettingsStatus.js";
 import {
   projectTaskConversation,
@@ -290,12 +289,6 @@ export function AgentTaskConversation({
     });
   }, [api.taskSession, detail, operation, savingComposition, intent.changed, utilityReady]);
 
-  const retryPlanning = async (): Promise<void> => {
-    if(!planningFailure||!canSubmit||intent.changed||detail.creation_intent_required||detail.creation?.pending_review||detail.creation_readiness?.status==="resource_preparation_pending")return;
-    const request={schema_version:1 as const,task_session_id:detail.task_session_id,expected_revision:detail.revision,idempotency_key:newTaskSessionOperationId()};
-    await applyAction({operation:"generating",invoke:()=>api.taskSession.generate(request)});
-  };
-
   const continueCreation = async (): Promise<void> => {
     if ((settingsBusy && !canResumeConfirmed) || !utilityReady || !detail.creation || !detail.creation_document || detail.creation_history) return;
     if (continueNeedsIntent) {
@@ -366,6 +359,7 @@ export function AgentTaskConversation({
       >
         {turns.map((turn, index) => {
           const latest = index === turns.length - 1;
+          const planningNoticeAnswered=(turn.items.findLast(item=>item.payload.type==="assistant.reply")?.sequence??-1)>(turn.items.findLast(item=>item.payload.type==="system.notice"&&item.payload.notice==="planning_failed")?.sequence??-1);
           const transientReply = streamingReply?.turnSequence === turn.user.sequence
             ? streamingReply
             : undefined;
@@ -401,7 +395,7 @@ export function AgentTaskConversation({
                       </div>
                     )}
                     {turn.failure === undefined ? null : <TurnFailure failure={turn.failure} />}
-                    {turn.notices.map((notice, noticeIndex) => (
+                    {turn.notices.filter(notice=>notice.notice!=="planning_failed"||!planningNoticeAnswered).map((notice, noticeIndex) => (
                       <p key={`${notice.notice}:${String(noticeIndex)}`} role="alert">
                         {t(`taskSession.notice.${notice.notice}`)}
                         {notice.code === undefined ? null : <> (<code>{notice.code}</code>)</>}
@@ -430,7 +424,7 @@ export function AgentTaskConversation({
           );
         })}
         {planningRecovery?<button className="secondary-button" disabled={operation!==undefined} onClick={()=>{void applyAction({operation:"generating",invoke:()=>api.taskSession.generate(planningRecovery)});}} type="button">{t("taskSession.action.recoverPlanning")}</button>:null}
-        {planningFailure?<div className="task-session-turn-failure" role="alert"><strong>{t("agent.status.failed")}</strong><p>{agentDiagnosticFailureLabel(planningFailure.error,t)??planningFailure.error.code}</p><button className="secondary-button" disabled={!canSubmit||intent.changed||detail.creation_intent_required||detail.creation?.pending_review!==undefined||detail.creation_readiness?.status==="resource_preparation_pending"} onClick={()=>{void retryPlanning();}} type="button">{t("taskSession.action.retryPlanning")}</button></div>:null}
+        {planningFailure?<article className="agent-message agent-message--assistant"><span aria-hidden="true" className="agent-message-avatar"><Bot size={18}/></span><div className="agent-message-bubble task-session-assistant-bubble"><p role="status">{t("taskSession.planningRecovery.conversation",{reason:formatTaskConversationFailure({code:"WORKFLOW_FAILED",stage:"planning",reason:planningFailure.error.diagnostic?.reason,retryable:planningFailure.error.retryable},t).reason})}</p></div></article>:null}
         {retryAction?<button className="secondary-button" disabled={settingsBusy} onClick={()=>{void applyAction(retryAction);}} type="button">重试原操作</button>:null}
         {detail.creation_readiness?.status==="resource_preparation_pending"?<p role="status">{t("taskSession.resourcePreparationPending")}</p>:null}
         {canResumeConfirmed ? <p role="status">{t("taskSession.confirmedResume")}</p> : null}

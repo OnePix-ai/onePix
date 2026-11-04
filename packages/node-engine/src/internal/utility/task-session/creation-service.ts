@@ -1,4 +1,5 @@
 import {taskOwnershipScope} from "@onepix/domain";
+import {retainedPlanningFeedback,assertOriginalPlanningFeedback,retainPlanningFeedback} from "./creation-planning-feedback.js";
 import {cancelledUnadmittedAssetAdoption,cancelledUnadmittedPipeline} from "./cancelled-pipeline-recovery.js";
 import {failedCreationContinue} from "./creation-failed-continue.js";
 import {confirmedCreationResume} from "./creation-confirmed-resume.js";
@@ -10,7 +11,7 @@ import { CreationModelNotDispatchedError, checkCreationCommitAdmission } from "@
 import type {NativeExecutionOwnership} from "../../../execution-ownership.js";
 import {authenticateCreationPreparationOwner} from "../resources/creation-preparation-owner.js";
 import {CreationResourcePreparationUnavailable} from "../resources/preparation-unavailable.js";
-import {MAX_TOOL_CALLS} from "@onepix/agent-contracts";
+import {MAX_TOOL_CALLS,constraintsSchema} from "@onepix/agent-contracts";
 import {creationSourceViews} from "./creation-source-views.js";
 import {resolveCreationWorkspaceArtifact} from "./creation-source-adoption.js";
 import {captureCreationAnalysisScope} from "./creation-analysis-authority.js";
@@ -685,6 +686,13 @@ export class CreationTaskSessionService {
     const previous = await this.dependencies.entry.planning.getAttempt(request.idempotency_key);
     if (previous) {
       if (previous.task_session_id !== request.task_session_id) throw Error("creation_plan_identity_conflict");
+      const observed=await retainedPlanningFeedback(this.dependencies.entry,request.task_session_id,request.idempotency_key);
+      if(observed){
+        const failed=await this.dependencies.planner.get(observed.payload.agent_session_id,signal);
+        if(!failed||!current.agent_session_ids.includes(failed.agent_session_id)||previous.scope!==taskOwnershipScope(current).kind||previous.project_id!==current.project_id)throw Error("creation_plan_feedback_identity_conflict");
+        assertOriginalPlanningFeedback(observed,previous,request,failed);
+        return this.publish(request.task_session_id);
+      }
       const origin = this.planningGenerateOrigin(previous, hostRequest);
       const planned = await this.dependencies.planner.recoverGenerate(hostRequest, signal, origin);
       let result = await this.dependencies.entry.planning.getResult(request.idempotency_key);
@@ -712,6 +720,8 @@ export class CreationTaskSessionService {
             agent_session_ids: [...new Set([...latest.agent_session_ids, planned.agent_session_id])],
           });
         }
+        const feedback=await retainPlanningFeedback({entry:this.dependencies.entry,attempt:previous,request,result:planned,check:origin.check,signal:signal??new AbortController().signal,now:()=>this.dependencies.clock.now()});
+        if(feedback?.respond)await this.continueCurrent(request.task_session_id,feedback.event.event_id,signal);
         return this.publish(request.task_session_id);
       }
       await this.dependencies.entry.planning.saveBinding(result);
@@ -749,7 +759,8 @@ export class CreationTaskSessionService {
     if(state.parent_allowance&&state.parent_allowance.owner_id!==parentOwner)throw Error("creation_plan_parent_budget_owner_changed");
     const planCalls=Math.min(MAX_TOOL_CALLS,original.budget.max_calls??MAX_TOOL_CALLS,state.parent_allowance?.max_calls??MAX_TOOL_CALLS);
     await owner.check();
-    const planningWork = creationPlanningWorkSnapshot(state.document);
+    const planningWork = await creationPlanningWorkSnapshot(state.document);
+    const planningPipeline = planningWork?.required_pipeline ?? "standard";
     const submittedRequest: ipc.AgentPlanningSubmittedRequestV1 = {
       task_session_id: current.task_session_id,
       request: {
@@ -761,11 +772,11 @@ export class CreationTaskSessionService {
           max_time_ms: 300_000,
           max_tool_calls: planCalls
         },
-        capability_requirements: ["video-generation"],
-        constraints: {
+        capability_requirements: [planningPipeline === "short-drama" ? "short-drama" : "video-generation"],
+        constraints: constraintsSchema.parse({
           language: "zh-CN",
           ...(planningWork ? { creation_work: planningWork } : {}),
-        },
+        }),
         context_scopes: current.project_id ? [{
           id: current.project_id,
           kind: "project"
@@ -775,7 +786,7 @@ export class CreationTaskSessionService {
         }],
         desired_artifact_kinds: ["video"],
         preferred_pipeline: {
-          id: "standard",
+          id: planningPipeline,
           version: "1.0.0"
         },
         prompt_version: "1.0.0",
@@ -840,6 +851,9 @@ export class CreationTaskSessionService {
           phase: "conversing"
         } : {})
       });
+      const activeSignal=signal?AbortSignal.any([signal,active.controller.signal]):active.controller.signal;
+      const feedback=await retainPlanningFeedback({entry:this.dependencies.entry,attempt,request,result:planned,check:origin.check,signal:activeSignal,now:()=>this.dependencies.clock.now()});
+      if(feedback?.respond)await this.continueCurrent(current.task_session_id,feedback.event.event_id,activeSignal);
       return await this.publish(current.task_session_id);
     }
     const binding = await this.dependencies.entry.planning.saveBinding({

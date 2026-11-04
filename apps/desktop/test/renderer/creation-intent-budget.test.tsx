@@ -410,22 +410,21 @@ it("keeps changed context behind new-intent authorization when the global Agent 
 });
 function reviewedPlan(){return agentPlanSummarySchema.parse({approval_points:[],budget:{max_approval_points:3,max_cost_microunits:5000000,max_time_ms:300000,max_tool_calls:3},bundle_digest:"a".repeat(64),context_digest:"b".repeat(64),plan_id:`pln_${"a".repeat(32)}`,capability_selections:[],capability_requirements:[],citations:[],estimates:{approval_points:0,cost_microunits:0,time_ms:1,tool_calls:1},output_kinds:["video"],pipeline:{id:"standard",version:"1.0.0"},skill:{id:"script-to-video",version:"1.0.0"},steps:[{description:"Original visible plan",id:"render",stage:"finalize",tools:[{id:"media.render",version:"1.0.0"}]}],warnings:[]});}
 
-it("shows a task-bound planning failure and starts only an explicit fresh planning attempt",async()=>{
+it("keeps an old planning failure conversational and resumes through the ordinary message path",async()=>{
  const current=planningFailureDetail(),h=mount(current);
- expect((await screen.findByRole("alert")).textContent).toContain("上下文整理");expect(screen.getByRole("alert").textContent).toContain("unexpected_internal_failure");
+ await screen.findByText(/上次规划未完成/);
+ expect(screen.queryByRole("button",{name:"重新规划"})).toBeNull();
+ expect(screen.queryByText(/unexpected_internal_failure/)).toBeNull();
  expect(h.generate).not.toHaveBeenCalled();
- const button=screen.getByRole("button",{name:"重新规划"});await waitFor(()=>expect((button as HTMLButtonElement).disabled).toBe(false));fireEvent.click(button);await waitFor(()=>expect(h.generate).toHaveBeenCalledOnce());
- await waitFor(()=>expect(screen.queryByRole("button",{name:"重试原操作"})).toBeNull());
- expect(screen.getByRole("button",{name:"重新规划"})).toBeTruthy();
- expect(h.generate.mock.calls[0]![0]).toMatchObject({task_session_id:current.task_session_id,expected_revision:current.revision});
- expect((h.generate.mock.calls[0]![0] as {idempotency_key:string}).idempotency_key).not.toBe(current.planning_failure!.original_request.idempotency_key);
- expect(h.send).not.toHaveBeenCalled();expect(h.creationNewIntent).not.toHaveBeenCalled();expect(h.approve).not.toHaveBeenCalled();
+ await start("继续，保持两个镜头的冬装一致");await waitFor(()=>expect(h.send).toHaveBeenCalledOnce());
+ expect(h.send).toHaveBeenCalledWith(expect.objectContaining({task_session_id:current.task_session_id,message:"继续，保持两个镜头的冬装一致"}));
+ expect(h.generate).not.toHaveBeenCalled();expect(h.creationNewIntent).not.toHaveBeenCalled();expect(h.approve).not.toHaveBeenCalled();
 });
-it("retains the exact new planning request after its transport result is uncertain",async()=>{
- const h=mount(planningFailureDetail());h.generate.mockRejectedValueOnce(Error("response lost"));
- const button=await screen.findByRole("button",{name:"重新规划"});await waitFor(()=>expect((button as HTMLButtonElement).disabled).toBe(false));fireEvent.click(button);await waitFor(()=>expect(h.generate).toHaveBeenCalledOnce());
- expect(screen.queryByRole("button",{name:"重新规划"})).toBeNull();fireEvent.click(await screen.findByRole("button",{name:"重试原操作"}));await waitFor(()=>expect(h.generate).toHaveBeenCalledTimes(2));
- expect(h.generate.mock.calls[1]![0]).toEqual(h.generate.mock.calls[0]![0]);expect(h.send).not.toHaveBeenCalled();
+it("restores the conversational recovery message when its ordinary send fails",async()=>{
+ const h=mount(planningFailureDetail());h.send.mockRejectedValueOnce(Error("response lost"));
+ await start("继续");await waitFor(()=>expect(h.send).toHaveBeenCalledOnce());
+ await waitFor(()=>expect(screen.getByLabelText("对话消息")).toHaveProperty("value","继续"));
+ expect(screen.queryByRole("button",{name:"重新规划"})).toBeNull();expect(h.generate).not.toHaveBeenCalled();expect(h.creationNewIntent).not.toHaveBeenCalled();
 });
 function planningFailureDetail():TaskSessionDetailViewV1{
  const current=unplannedReviewFixture();current.revision=7;current.agent_attempt_ids=[`agt_${"c".repeat(32)}`];

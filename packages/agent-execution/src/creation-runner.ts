@@ -140,6 +140,7 @@ async function history(journal: CreationJournalStore, id: TaskSessionId, convers
   const compactionRequests = new Map<string,string>(); const failedCompactions = new Map<string,{unknown:boolean;sequence:number}>();
   let providerContextRetries=0,contextRetryPending=false;
   let latestUser: Event | undefined; let trustedSequence = -1;
+  let planningObservation: Event | undefined;
   let outputRepair: CreationOutputRepair | undefined; let repairRequest: string | undefined; let feedbackPending = false;
   const size = (e: Event) => new TextEncoder().encode(JSON.stringify(e)).byteLength;
   await scan(journal, id, event => {
@@ -159,9 +160,10 @@ async function history(journal: CreationJournalStore, id: TaskSessionId, convers
     if(p.type==="model.retry"&&p.reason==="Compact after explicit provider context-window rejection"){providerContextRetries++;contextRetryPending=true;}
     if (p.type === "user.message" || p.type === "control.notice" && p.restart_recovery === true) {
       contextReads.clear();providerContextRetries=0;contextRetryPending=false;
-      if(p.type === "user.message")latestUser = event;
+      if(p.type === "user.message"){latestUser = event;planningObservation = undefined;}
       outputRepair = undefined; repairRequest = undefined; feedbackPending = false;
     }
+    if(p.type === "planning.observation" && p.user_message_event_id === latestUser?.event_id) planningObservation = event;
     if (p.type === "model.retry" && p.output_repair && p.output_repair.message_event_id === latestUser?.event_id) { outputRepair = p.output_repair; feedbackPending = true; repairRequest = undefined; }
     if (p.type === "model.request" && feedbackPending) repairRequest = event.event_id;
     if ((p.type === "model.decision" || p.type === "model.failure") && p.request_event_id === repairRequest) feedbackPending = false;
@@ -200,7 +202,7 @@ async function history(journal: CreationJournalStore, id: TaskSessionId, convers
       recentBytes -= size(oldest.shift()!);
     }
   });
-  return { events: [...essential.values(), ...[...recent.values()].flat()].sort((a,b) => a.sequence - b.sequence), operationTools, acknowledgedCatalogRevision, latestUser, trustedSequence, outputRepair, feedbackPending, checkpoint, failedCompactions, providerContextRetries, contextRetryPending,recovery,contextReadObservations:contextReads.observations() };
+  return { events: [...essential.values(), ...[...recent.values()].flat()].sort((a,b) => a.sequence - b.sequence), operationTools, acknowledgedCatalogRevision, latestUser, planningObservation, trustedSequence, outputRepair, feedbackPending, checkpoint, failedCompactions, providerContextRetries, contextRetryPending,recovery,contextReadObservations:contextReads.observations() };
 }
 /** Used inside the trusted deterministic-media adapter, never accepts a replacement model payload. */
 export async function resolveCreationOperationPayload(journal: CreationJournalStore, sessions: CreationSessionService, taskSessionId: TaskSessionId, operationId: string) {
@@ -561,10 +563,11 @@ export class CreationRunner {
         if (state.session.phase !== "working") return { status: state.session.phase, reason: state.session.phase };
         if(head?.continuation?.continuation_id===input.continuation_id) {
           if(head.continuation.status!=="yielded")return {status:"yielded",reason:"continuation_finished"};
-          let yielded:Event|undefined,latestIntent=-1;
-          await scan(this.#d.journal,id,event=>{const p=event.payload;if(p.type==="continuation.yield"&&p.continuation_id===input.continuation_id)yielded=event;if(p.type==="user.message"||p.type==="control.notice")latestIntent=event.sequence;});
+          let yielded:Event|undefined,latestIntent=-1,latestUserId:string|undefined,planningObservation:Event|undefined;
+          await scan(this.#d.journal,id,event=>{const p=event.payload;if(p.type==="continuation.yield"&&p.continuation_id===input.continuation_id)yielded=event;if(p.type==="user.message"||p.type==="control.notice")latestIntent=event.sequence;if(p.type==="user.message"){latestUserId=event.event_id;planningObservation=undefined;}if(p.type==="planning.observation"&&p.user_message_event_id===latestUserId)planningObservation=event;});
           const confirmed=yielded&&state.session.current_stage!==yielded.stage&&state.session.confirmations.some(item=>item.stage===yielded!.stage&&item.document_revision===yielded!.document_revision);
-          if(!yielded||latestIntent<=yielded.sequence&&!confirmed){
+          const planningRecovery=yielded&&planningObservation&&planningObservation.sequence>yielded.sequence&&planningObservation.document_revision===state.document.revision&&planningObservation.stage===state.session.current_stage&&state.session.execution_policy.mode==="plan_review"&&state.session.execution_policy.approved_plan_revision===null;
+          if(!yielded||latestIntent<=yielded.sequence&&!confirmed&&!planningRecovery){
             if(yielded?.payload.type==="continuation.yield"&&["context_compaction_unknown","context_compaction_failed","provider_context_limit","context_limit"].includes(yielded.payload.reason))return {status:"blocked",reason:yielded.payload.reason};
             return {status:"yielded",reason:"continuation_finished"};
           }
@@ -747,7 +750,9 @@ export class CreationRunner {
           const selectedObservations=new Set(orderedObservations.filter(row=>row.status!=="succeeded"||essentialFull.has(row.operation_id)||durableIds.has(row.operation_id)));
           const successes=orderedObservations.filter(row=>row.status==="succeeded"&&!selectedObservations.has(row)).slice(-15);
           const { scope, project_id, current_stage, phase, execution_policy } = state.session;
+          const planningObservation=retainedHistory.planningObservation;
           turn = parseCreationTurn({ schema_version: 2, task_session_id: id, ...(feedbackPending && outputRepair && outputRepair.trusted_sequence === trustedSequence && outputRepair.context_digest === await digest(outputContext(state)) ? { output_feedback: outputRepair.feedback } : {}), scope, ...(project_id ? { project_id } : {}), current_stage, phase, execution_policy, document: state.document, ...(state.initial_work_kinds?{initial_work_kinds:state.initial_work_kinds}:{}),
+            ...(execution_policy.mode==="plan_review"&&execution_policy.approved_plan_revision===null&&planningObservation?.payload.type==="planning.observation"&&planningObservation.document_revision<=state.document.revision?{planning_feedback:{...planningObservation.payload,document_revision:planningObservation.document_revision,stage:planningObservation.stage}}:{}),
             messages, ...(retainedHistory.latestUser?.payload.type==="user.message"?{current_user_request:{event_id:retainedHistory.latestUser.event_id,sequence:retainedHistory.latestUser.sequence,text:retainedHistory.latestUser.payload.text}}:{}), ...(checkpoint?{context_checkpoint:checkpoint}:{}), review_state: {
               ...(state.session.pending_review ? { pending_review: (({ summary: _summary, ...ref }) => ref)(state.session.pending_review) } : {}),
               confirmations: state.session.confirmations.map(({ summary: _summary, ...ref }) => ref),
@@ -815,7 +820,12 @@ export class CreationRunner {
         }
         const timing=await this.reserveTime(execution,request.event,"model");
         let decision: CreationDecisionV2;
-        try { decision = parseCreationDecision(await this.#d.decisions.decide(turn, { signal: timing?.signal??input.signal, applied_resources: applied })); }
+        try {
+          decision = parseCreationDecision(await this.#d.decisions.decide(turn, { signal: timing?.signal??input.signal, applied_resources: applied }));
+          // Feedback repairs the accepted work; only a new original user message
+          // can authorize a fresh planning episode after its attempts exhausted.
+          if(turn.planning_feedback&&decision.type==="reply"&&decision.planning_intent==="ready")decision={...decision,planning_intent:"none"};
+        }
         catch (error) {
           if(error instanceof CreationModelNotDispatchedError){
             try{this.#d.recordFailure?.(error,"model",{caller_aborted:input.signal.aborted,dispatch_aborted:timing?.signal.aborted??false});}catch{/* Observation only. */}
