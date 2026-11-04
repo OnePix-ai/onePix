@@ -216,6 +216,7 @@ export class UtilityTaskSessionService {
     signal?: AbortSignal,
   ): Promise<TaskSessionDetailViewV1> {
     const request = taskSessionSendRequestSchema.parse(rawRequest);
+    if (request.recovery_control) throw new Error("task_recovery_original_operation_missing");
     const session = await this.#required(request.task_session_id);
     if (session.kind !== "agent") throw new Error("task_session_kind_invalid");
     return this.#runConversation(session, request, "auto", signal);

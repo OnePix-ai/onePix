@@ -6,6 +6,7 @@ import type { CapabilitySelection } from "@onepix/application";
 import {
   modelDescriptorSchema,
   isModelCapabilityCandidate,
+  isRetiredArkEmbeddingDescriptor,
   providerConfigSnapshotSchema,
   providerDescriptorSchema,
   providerInvocationScopeSchema,
@@ -31,7 +32,6 @@ import {
   type SafeProviderProfileV4,
   type SpeechSynthesisPort,
   type TextGenerationPort,
-  type TextEmbeddingPort,
   type VideoGenerationInput,
   type VideoGenerationPort,
   type VisionAnalysisPort,
@@ -71,10 +71,6 @@ export interface ProviderAdapterRegistration {
   readonly models: readonly ModelDescriptor[];
   readonly profile_id: ProviderProfileId;
   readonly workflows?: readonly WorkflowDescriptor[];
-  createEmbedding?(
-    model: ModelDescriptor,
-    context: ProviderAdapterContext,
-  ): TextEmbeddingPort;
   createImage?(
     model: ModelDescriptor,
     context: ProviderAdapterContext,
@@ -139,7 +135,6 @@ interface FrozenRegistration {
   readonly image_configurations:Readonly<Record<string,ImageGenerationConstraints>>;
   readonly speech_configurations:Readonly<Record<string,SpeechConfiguration>>;
   readonly connection: ProviderConnectionCapability;
-  readonly createEmbedding: ProviderAdapterRegistration["createEmbedding"];
   readonly createImage: ProviderAdapterRegistration["createImage"];
   readonly createManagedText: ProviderAdapterRegistration["createManagedText"];
   readonly createRealtimeSpeech: ProviderAdapterRegistration["createRealtimeSpeech"];
@@ -178,7 +173,6 @@ interface ResolvedWorkflow extends ResolvedModel {
 const CORE_ADAPTER = { id: "provider-core", version: "1.0.0" } as const;
 const CORE_CORRELATION_ID = "correlation_00000000000000000000000000";
 const CAPABILITIES: readonly (keyof ExactProviderCapabilityDefaults)[] = [
-  "embedding",
   "text",
   "vision",
   "image",
@@ -273,18 +267,6 @@ export class ImmutableProviderRegistrySnapshot implements ProviderRegistrySnapsh
     this.catalog = this.#catalogs.direct;
     this.defaults = this.#defaultsByScope.direct;
     this.workflow_catalog = this.#workflowCatalogs.direct;
-  }
-
-  resolveEmbedding(selection: CapabilitySelection): TextEmbeddingPort {
-    return this.#resolveEmbedding("direct", selection);
-  }
-
-  #resolveEmbedding(scope: ProviderInvocationScope, selection: CapabilitySelection): TextEmbeddingPort {
-    this.#assertUsable();
-    const resolved = this.#resolve(scope, selection);
-    const factory = resolved?.registration.createEmbedding;
-    if (selection.workflow_id !== undefined || !canResolveCapability(resolved, "embedding", factory)) throw unavailable(selection, resolved);
-    return factory!(resolved.model, Object.freeze({ ...this.#context, profile: resolved.profile }));
   }
 
   resolveText(selection: CapabilitySelection): TextGenerationPort {
@@ -545,10 +527,6 @@ export class ImmutableProviderRegistrySnapshot implements ProviderRegistrySnapsh
       snapshot: this.snapshot,
       snapshot_id: this.snapshot_id,
       workflow_catalog: this.#workflowCatalogs[scope],
-      resolveEmbedding: (selection: CapabilitySelection) => {
-        assertLeaseUsable();
-        return this.#resolveEmbedding(scope, selection);
-      },
       resolveText: (selection: CapabilitySelection) => {
         assertLeaseUsable();
         return this.#resolveText(scope, selection);
@@ -808,7 +786,6 @@ function createRegistrations(
   for (const registration of input) {
     if (
       typeof registration.dispose !== "function" ||
-      (registration.createEmbedding !== undefined && typeof registration.createEmbedding !== "function") ||
       (registration.createImage !== undefined && typeof registration.createImage !== "function") ||
       (registration.createRealtimeSpeech !== undefined &&
         typeof registration.createRealtimeSpeech !== "function") ||
@@ -836,11 +813,12 @@ function createRegistrations(
       if (
         model.provider_id !== descriptor.provider_id ||
         !sameAdapter(model.adapter, descriptor.adapter) ||
-        models[model.model_id] !== undefined ||
-        !model.capabilities.every((capability) => descriptor.capabilities.includes(capability))
+        models[model.model_id] !== undefined
       ) {
         throw invalidConfiguration();
       }
+      if (isRetiredArkEmbeddingDescriptor(model)) continue;
+      if (!model.capabilities.every(capability => descriptor.capabilities.includes(capability))) throw invalidConfiguration();
       models[model.model_id] = model;
     }
 
@@ -926,7 +904,6 @@ function createRegistrations(
       image_configurations,
       speech_configurations,
       connection,
-      createEmbedding: registration.createEmbedding,
       createImage: registration.createImage,
       createManagedText: registration.createManagedText,
       createRealtimeSpeech: registration.createRealtimeSpeech,
@@ -962,6 +939,7 @@ function createModels(
       throw invalidConfiguration();
     }
     for (const model of profile.models) {
+      if (isRetiredArkEmbeddingDescriptor(model)) continue;
       const registeredModel = registration.models[model.model_id];
       const key = selectionKey(profile.profile_id, model.model_id);
       if (
@@ -1069,7 +1047,6 @@ function canResolveWorkflow(workflow: ResolvedWorkflow | undefined): workflow is
 }
 
 type CapabilityFactory =
-  | ProviderAdapterRegistration["createEmbedding"]
   | ProviderAdapterRegistration["createImage"]
   | ProviderAdapterRegistration["createRealtimeSpeech"]
   | ProviderAdapterRegistration["createSpeech"]
@@ -1101,7 +1078,7 @@ function capabilityFactory(
 ): CapabilityFactory {
   if (registration === undefined) return undefined;
   switch (capability) {
-    case "embedding": return registration.createEmbedding;
+    case "embedding": return undefined;
     case "image": return registration.createImage;
     case "realtime-speech": return registration.createRealtimeSpeech;
     case "speech": return registration.createSpeech;
@@ -1170,7 +1147,6 @@ function validateDirectMediaReadiness(
     }
   }
   for (const capability of [
-    "embedding",
     "text",
     "speech",
     "transcription",
@@ -1180,9 +1156,7 @@ function validateDirectMediaReadiness(
     const capableModels = Object.values(models).some((model) =>
       model.capabilities.includes(capability)
     );
-    const factory = capability === "embedding"
-      ? registration.createEmbedding
-      : capability === "text"
+    const factory = capability === "text"
       ? registration.createText
       : capability === "speech"
         ? registration.createSpeech
@@ -1340,14 +1314,14 @@ function registrationMatchesProfile(
   profile: SafeProviderProfileV4,
 ): boolean {
   const capabilities = [...new Set(profile.models.flatMap(({ capabilities: values }) => values))]
-    .sort();
+    .filter(capability => capability !== "embedding").sort();
   return registration.profile_id === profile.profile_id &&
     registration.descriptor.provider_id === profile.provider_id &&
     registration.descriptor.display_name === profile.display_name &&
     sameAdapter(registration.descriptor.adapter, profile.adapter) &&
     canonicalProviderJson([...registration.descriptor.capabilities].sort()) ===
       canonicalProviderJson(capabilities) &&
-    Object.keys(registration.models).length === profile.models.length;
+    Object.keys(registration.models).length === profile.models.filter(model => !isRetiredArkEmbeddingDescriptor(model)).length;
 }
 
 function freezeValue(value: unknown): unknown {

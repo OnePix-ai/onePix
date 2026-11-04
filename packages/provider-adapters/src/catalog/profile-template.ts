@@ -1,5 +1,6 @@
 import {
   isExactSingleLabelHttpsOrigin,
+  isRetiredArkEmbeddingDescriptor,
   providerAliasSchema,
   providerProfileIdSchema,
   providerTemplateSchema,
@@ -333,6 +334,7 @@ function matchesTemplateModels(
     if (template.model_catalog.descriptor_source === "pinned") {
       const known = new Map(canonical.map(model => [model.model_id, model]));
       return models.length >= 1 && models.length <= template.model_catalog.max_models && new Set(models.map(model => model.model_id)).size === models.length && models.every(model => {
+        if (template.provider_id === "volcengine-agent-plan" && isRetiredArkEmbeddingDescriptor(model)) return true;
         const expected = known.get(model.model_id);
         if (expected) return sameJson(withoutModelEvidence(model), withoutModelEvidence(expected));
         return template.provider_id === "volcengine-agent-plan" && model.provider_id === template.provider_id && model.adapter.id === template.profile_defaults.adapter.id && model.adapter.version === template.profile_defaults.adapter.version && model.version === ARK_AGENT_PLAN_CATALOG_VERSION && model.catalog_status === "pending" && !model.verified && !model.capabilities.length && !model.input_modalities.length && !model.output_modalities.length;

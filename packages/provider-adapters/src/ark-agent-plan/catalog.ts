@@ -24,7 +24,7 @@ const videoModels = ["doubao-seedance-2.5", "doubao-seedance-2.0", "doubao-seeda
 
 export function arkAgentPlanModels(): readonly ModelDescriptor[] {
   // Existing text/image/video contract identities stay stable; these protocols
-  // have not changed when adding independently versioned speech/embedding models.
+  // have not changed when adding independently versioned speech models.
   const common = { adapter: ARK_AGENT_PLAN_ADAPTER, provider_id: ARK_AGENT_PLAN_ID, version: "2026-10-27", verified: true };
   return [
     ...textModels.map(([model_id, context_window_tokens]) => modelDescriptorSchema.parse({
@@ -40,7 +40,6 @@ export function arkAgentPlanModels(): readonly ModelDescriptor[] {
     ...([
       { model_id: "doubao-seed-tts-2.0", capabilities: ["speech"], input_modalities: ["text"], output_modalities: ["audio"] },
       { model_id: "doubao-seed-asr-2.0", capabilities: ["transcription"], input_modalities: ["audio"], output_modalities: ["text"] },
-      { model_id: "doubao-embedding-vision", capabilities: ["embedding"], input_modalities: ["text"], output_modalities: ["json"] },
     ] as const).map(model => modelDescriptorSchema.parse({
       ...common,
       ...model,
@@ -53,7 +52,7 @@ export function arkAgentPlanModels(): readonly ModelDescriptor[] {
 export function arkAgentPlanTemplate(): ProviderTemplate {
   return providerTemplateSchema.parse({
     template_id: ARK_AGENT_PLAN_ID, template_version: 1, provider_id: ARK_AGENT_PLAN_ID,
-    display_name: "火山方舟 Agent Plan", capabilities: ["text", "image", "video", "speech", "transcription", "embedding"], invocation_scopes: ["agent-interactive", "direct"],
+    display_name: "火山方舟 Agent Plan", capabilities: ["text", "image", "video", "speech", "transcription"], invocation_scopes: ["agent-interactive", "direct"],
     model_catalog: { mode: "refreshable", max_models: 10000, descriptor_source: "pinned" },
     editable_fields: [
       { kind: "enum", name: "base_path", default: ARK_AGENT_PLAN_BASE_PATH, options: [ARK_AGENT_PLAN_BASE_PATH] },

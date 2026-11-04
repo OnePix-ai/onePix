@@ -18,6 +18,16 @@ it("preserves configured models and parses the direct official response without 
   expect(result.filter(model => model.model_id === "new-model")).toHaveLength(1);
   for (const configured of current.models) expect(result).toContainEqual(configured);
 });
+it("does not reintroduce retired vector models when the remote Plan list still includes them", () => {
+  const current = profile();
+  const result = parseArkAgentPlanModelCatalog(bytes({ Datas: [
+    { ModelID: "doubao-embedding-vision" },
+    { ModelID: "doubao-embedding-vision-251215" },
+    { ModelID: current.models[0]!.model_id },
+  ] }), current);
+  expect(result.some(model => model.model_id.startsWith("doubao-embedding-vision"))).toBe(false);
+  expect(result).toContainEqual(current.models[0]);
+});
 it.each([{ ResponseMetadata: { Error: { Code: "AccessDenied", Message: "private response" } }, Datas: [{ ModelID: "x" }] }, {}, { Datas: [] }, { Datas: [{ ModelID: "" }] }, { Datas: [{ ModelID: "ok" }], Result: { Datas: [{ ModelID: "different" }] } }])("rejects incomplete or error catalog responses without clearing models: %j", response => {
   expect(() => parseArkAgentPlanModelCatalog(bytes(response), profile())).toThrow();
 });

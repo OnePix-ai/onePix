@@ -516,7 +516,7 @@ export { providerInvocationScopeSchema };
 export type { ProviderInvocationScope };
 
 const providerTemplateObjectSchema = z.object({
-  capabilities: z.array(providerCapabilitySchema).min(1),
+  capabilities: z.array(providerCapabilitySchema.exclude(["embedding"])).min(1),
   display_name: z.string().min(1).max(128),
   editable_fields: z.array(providerEditableFieldSchema),
   invocation_scopes: z.array(providerInvocationScopeSchema).min(1),
@@ -647,7 +647,7 @@ const providerTemplateObjectSchema = z.object({
         path: ["profile_defaults", "models", index, "adapter"],
       });
     }
-    if (!model.capabilities.every((capability) => value.capabilities.includes(capability))) {
+    if (!model.capabilities.every(capability => capability !== "embedding" && value.capabilities.includes(capability))) {
       context.addIssue({
         code: z.ZodIssueCode.custom,
         message: "Template model capabilities must be declared by its template",

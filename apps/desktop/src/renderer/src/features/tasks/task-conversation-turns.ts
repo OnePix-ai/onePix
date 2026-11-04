@@ -1,4 +1,5 @@
 import type { TaskConversationEventV1 } from "@onepix/domain";
+import type { TaskSessionDetailViewV1 } from "@onepix/contracts";
 
 type Payload = TaskConversationEventV1["payload"];
 type ActivityPayload = Extract<Payload, { readonly type: "process.activity" }>;
@@ -27,6 +28,7 @@ export interface TaskConversationReply extends Omit<ReplyPayload, "type"> {}
 export interface TaskConversationUser extends Omit<UserPayload, "type"> {
   readonly sequence: number;
   readonly timestamp?: string;
+  readonly recoveryControl?: true;
 }
 
 export interface TaskConversationTurn {
@@ -55,11 +57,41 @@ interface MutableTurn {
 
 export function projectTaskConversation(
   source: readonly TaskConversationEventV1[],
+  recoveryMessages: NonNullable<TaskSessionDetailViewV1["recovery_messages"]> = [],
 ): readonly TaskConversationTurn[] {
   const turns: MutableTurn[] = [];
   let current: MutableTurn | undefined;
   const seen = new Set<string>();
-  for (const event of [...source].sort((left, right) => left.sequence - right.sequence)) {
+  const lastSequence = source.reduce((last, event) => Math.max(last, event.sequence), -1);
+  const firstEvent = [...source].sort((left, right) => left.sequence - right.sequence)[0];
+  const firstSequence = firstEvent?.sequence ?? -1;
+  const recoveryOrder = (left: typeof recoveryMessages[number], right: typeof recoveryMessages[number]) =>
+    left.after_sequence - right.after_sequence || left.timestamp.localeCompare(right.timestamp) || left.idempotency_key.localeCompare(right.idempotency_key);
+  // A later page may continue one prior control turn; older controls are not
+  // empty user bubbles on every page, and future-page controls stay hidden.
+  const preceding = firstEvent && firstEvent.payload.type !== "user.message"
+    ? recoveryMessages.filter(message => message.after_sequence < firstSequence).sort(recoveryOrder).at(-1)
+    : undefined;
+  const visibleRecovery = recoveryMessages.filter(message => message.after_sequence >= (firstSequence === 0 ? -1 : firstSequence) && message.after_sequence <= lastSequence);
+  if (preceding) visibleRecovery.unshift(preceding);
+  const timeline = [
+    ...source.map(event => ({kind: "native" as const, sequence: event.sequence, event})),
+    ...visibleRecovery
+      .map(message => ({kind: "recovery" as const, sequence: message.after_sequence, message, continued: message === preceding})),
+  ].sort((left, right) => left.sequence - right.sequence ||
+    (left.kind === "native" ? -1 : right.kind === "native" ? 1 :
+      left.message.timestamp.localeCompare(right.message.timestamp) || left.message.idempotency_key.localeCompare(right.message.idempotency_key)));
+  for (const item of timeline) {
+    if (item.kind === "recovery") {
+      const key = `recovery:${item.message.idempotency_key}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      current = {continued:item.continued,items:[],activities:[],notices:[],planLinks:[],key,
+        user:{message:item.message.message,sequence:item.message.after_sequence,timestamp:item.message.timestamp,recoveryControl:true}};
+      turns.push(current);
+      continue;
+    }
+    const event = item.event;
     if (seen.has(event.event_id)) continue;
     seen.add(event.event_id);
     const { payload } = event;

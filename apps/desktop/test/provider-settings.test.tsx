@@ -734,17 +734,17 @@ describe("ProviderSettings Ark Agent Plan", () => {
     expect(within(pending).getByText("Pending adapter support")).toBeDefined();
     expect(screen.queryByRole("option", { name: /future-model/ })).toBeNull();
     expect(screen.queryByRole("group", { name: "future-model" })).toBeNull();
-    expect(document.querySelector(".provider-row__summary")?.textContent).toContain("Embedding");
+    expect(document.querySelector(".provider-row__summary")?.textContent).not.toContain("Embedding");
   });
 
-  it("localizes catalog credential fields and embedding in Simplified Chinese", async () => {
+  it("localizes catalog credential fields without unused vector settings", async () => {
     const fixture = planFixture();
     render(<LocaleProvider settings={{ get: async () => ({ ui_language: "zh-CN" }), update: async settings => settings }}><ProviderSettings api={fixture.api} onWorkflowCatalogChanged={vi.fn()} /></LocaleProvider>);
     await userEvent.click(await screen.findByRole("button", { name: "火山方舟 Agent Plan" }));
     expect(screen.getByLabelText("模型目录 Access Key")).toHaveProperty("type", "password");
     expect(screen.getByLabelText("模型目录 Secret Key")).toHaveProperty("type", "password");
     expect(screen.getByText("保存模型目录的 Access Key 和 Secret Key 后可刷新模型。")).toBeDefined();
-    expect(document.querySelector(".provider-row__summary")?.textContent).toContain("向量化");
+    expect(document.querySelector(".provider-row__summary")?.textContent).not.toContain("向量化");
   });
 });
 
@@ -924,7 +924,6 @@ describe("ProviderSettings Token Plan Personal", () => {
       "Speech model",
       "Transcription model",
       "Realtime speech model",
-      "Embedding",
     ]) {
       expect(within(screen.getByLabelText(label)).getByRole("option", {
         name: "Automatic",
@@ -1042,7 +1041,6 @@ describe("ProviderSettings Token Plan Personal", () => {
       "Speech model",
       "Transcription model",
       "Realtime speech model",
-      "Embedding",
     ]) {
       const select = within(grid).getByRole("combobox", { name: label });
       const expectedValue = label === "Agent planning model"
@@ -1053,7 +1051,7 @@ describe("ProviderSettings Token Plan Personal", () => {
       expect(description.contains(select)).toBe(false);
     }
     const controls = within(grid).getAllByRole("combobox");
-    expect(controls).toHaveLength(10);
+    expect(controls).toHaveLength(9);
     expect(controls.at(-1)).toBe(within(grid).getByRole("combobox", { name: "Thinking" }));
 
     await userEvent.click(retry);

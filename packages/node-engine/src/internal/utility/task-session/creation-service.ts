@@ -614,6 +614,7 @@ export class CreationTaskSessionService {
   private async sendOwned(raw: ipc.TaskSessionSendRequestV1, signal?:AbortSignal, accept?: (detail: ipc.TaskSessionDetailViewV1) => void) {
     const request = ipc.taskSessionSendRequestSchema.parse(raw);
     const metadata = await this.required(request.task_session_id);
+    if (request.recovery_control) return this.recordRecoveryControl(request, metadata, signal);
     requireResolvedCreationSelections(metadata);
     const events = await this.events(request.task_session_id);
     if (metadata.revision !== request.expected_revision && !events.some(event => event.event_id === request.idempotency_key)) throw conflict();
@@ -633,6 +634,47 @@ export class CreationTaskSessionService {
     const result=await this.runExplicitModelRecovery(request.task_session_id,request.idempotency_key,{event_id:request.idempotency_key,type:"user.message",text:request.message},signal);
     if(result?.cause instanceof CreationModelNotDispatchedError)throw result.cause;
     return this.publish(request.task_session_id);
+  }
+  private async recordRecoveryControl(request: ipc.TaskSessionSendRequestV1, metadata: TaskSessionV1, signal?: AbortSignal) {
+    const recovery = request.recovery_control!;
+    signal?.throwIfAborted();
+    if (metadata.kind !== "agent" || new TextEncoder().encode(request.message).byteLength > 512 || request.idempotency_key === recovery.original_operation_id) throw Error("task_recovery_control_invalid");
+    const previous = metadata.recovery_messages?.find(message => message.idempotency_key === request.idempotency_key);
+    if (previous) {
+      if (previous.original_operation_id !== recovery.original_operation_id || previous.message !== request.message || previous.after_sequence !== recovery.after_sequence || previous.timestamp !== (recovery.sent_at ?? previous.recorded_at)) throw Error("task_recovery_control_conflict");
+      return this.publish(metadata.task_session_id, undefined, {reconcile: false});
+    }
+    if (metadata.revision !== request.expected_revision) throw conflict();
+    const state = await this.dependencies.entry.sessions.get(metadata.task_session_id);
+    const planning = await this.dependencies.entry.planning.getAttempt(recovery.original_operation_id);
+    const events = await this.events(metadata.task_session_id);
+    const known = planning?.task_session_id === metadata.task_session_id ||
+      state?.receipts.some(receipt => receipt.operation_id === recovery.original_operation_id) ||
+      state?.operations.some(operation => operation.id === recovery.original_operation_id) ||
+      events.some(event => (event.payload.type === "user.production_assessment" || event.payload.type === "user.series_assessment") && event.payload.request.operation_id === recovery.original_operation_id) ||
+      events.some(event => {
+        if (event.task_session_id !== metadata.task_session_id || event.event_id !== `control_${hash(recovery.original_operation_id)}` || event.payload.type !== "control.notice" || event.payload.restart_recovery !== true || !event.payload.text.startsWith("Continue creation: ")) return false;
+        try {
+          const original = ipc.taskSessionCreationContinueRequestSchema.parse(JSON.parse(event.payload.text.slice("Continue creation: ".length)));
+          return original.task_session_id === metadata.task_session_id && original.operation_id === recovery.original_operation_id && event.payload.text === `Continue creation: ${canonicalJson(original)}`;
+        } catch { return false; }
+      });
+    if (!known) throw Error("task_recovery_original_operation_missing");
+    if (recovery.after_sequence !== -1 && !events.some(event => event.sequence === recovery.after_sequence)) throw Error("task_recovery_anchor_invalid");
+    if ((metadata.recovery_messages?.length ?? 0) >= 128) throw Error("task_recovery_history_full");
+    signal?.throwIfAborted();
+    const recordedAt = this.dependencies.clock.now().toISOString();
+    // sent_at is display-only client time. Audit uses host time; neither field
+    // is appended to the creator journal or used for execution accounting.
+    await this.save(metadata, {recovery_messages: [...(metadata.recovery_messages ?? []), {
+      idempotency_key: request.idempotency_key,
+      original_operation_id: recovery.original_operation_id,
+      message: request.message,
+      timestamp: recovery.sent_at ?? recordedAt,
+      recorded_at: recordedAt,
+      after_sequence: recovery.after_sequence,
+    }]});
+    return this.publish(metadata.task_session_id, undefined, {reconcile: false});
   }
   /** Only a fresh explicit message retries its original readiness; reads and startup never prepare. */
   private async retryPendingResources(id:TaskSessionId,signal?:AbortSignal){

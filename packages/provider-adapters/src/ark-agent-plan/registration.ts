@@ -15,7 +15,6 @@ import { agentPlanVideoParameterValidator } from "./video-contracts.js";
 import { ArkAgentPlanSpeechAdapter, type ArkAgentPlanSpeechAdapterDependencies } from "./speech-adapter.js";
 import { arkAgentPlanSpeechConfiguration } from "./speech-contracts.js";
 import { ArkAgentPlanAsrAdapter, type ArkAgentPlanAsrAdapterDependencies } from "./asr-adapter.js";
-import { ArkAgentPlanEmbeddingAdapter } from "./embedding-adapter.js";
 
 export interface ArkAgentPlanRegistrationDependencies extends LlmAdapterDependencies {
   readonly image?: Omit<SeedreamImageAdapterDependencies, "clock" | "concurrency" | "snapshot_id">;
@@ -70,7 +69,7 @@ export function createArkAgentPlanRegistration(
   })) throw invalidRegistration();
   const binding = llmProtocolBindingForProfile(profile);
   const textModel = profile.models.find(model => model.capabilities.includes("text"))!;
-  const capabilities = (["text", "image", "video", "speech", "transcription", "embedding"] as const)
+  const capabilities = (["text", "image", "video", "speech", "transcription"] as const)
     .filter(capability => profile.models.some(model => model.capabilities.includes(capability)));
   const textDependencies = snapshotLlmAdapterDependencies({ clock: dependencies.clock, concurrency: dependencies.concurrency, http: dependencies.http, snapshot_id: dependencies.snapshot_id });
   const probe = async (signal: AbortSignal): Promise<void> => {
@@ -140,12 +139,6 @@ export function createArkAgentPlanRegistration(
         const deps = operational(model, context, "transcription");
         if (!dependencies.transcription) throw invalidRegistration();
         return new ArkAgentPlanAsrAdapter(profile, model, { ...dependencies.transcription, ...deps });
-      },
-    } : {}),
-    ...(capabilities.includes("embedding") ? {
-      createEmbedding(model: ModelDescriptor, context: ProviderAdapterContext) {
-        const deps = operational(model, context, "embedding");
-        return new ArkAgentPlanEmbeddingAdapter(profile, model, { ...deps, http: context.http });
       },
     } : {}),
     dispose() {},

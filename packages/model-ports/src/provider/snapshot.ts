@@ -29,7 +29,7 @@ import {
   type ProviderEndpoint,
   type ProviderExecutionLimits,
 } from "./endpoint.js";
-import { isModelCapabilityCandidate, modelDescriptorSchema, type ModelDescriptor } from "./descriptor.js";
+import { isModelCapabilityCandidate, isRetiredArkEmbeddingDescriptor, modelDescriptorSchema, type ModelDescriptor } from "./descriptor.js";
 import {
   managedToolNameSchema,
   type ManagedToolName,
@@ -465,7 +465,6 @@ export interface ProviderProfileDraft extends Omit<SafeProviderProfileV4, "profi
 
 
 export interface ExactProviderCapabilityDefaults {
-  readonly embedding?: CapabilitySelection | undefined;
   readonly image?: CapabilitySelection | undefined;
   readonly "realtime-speech"?: CapabilitySelection | undefined;
   readonly speech?: CapabilitySelection | undefined;
@@ -521,7 +520,6 @@ const providerAgentDefaultsSchema = z.object({
 
 
 const exactProviderCapabilityDefaultsSchema = z.object({
-  embedding: capabilitySelectionSchema.optional(),
   image: capabilitySelectionSchema.optional(),
   "realtime-speech": capabilitySelectionSchema.optional(),
   speech: capabilitySelectionSchema.optional(),
@@ -612,7 +610,6 @@ function refineProviderSnapshot(
     aliases.add(normalizedAlias);
     aliasesByProvider.set(profile.provider_id, aliases);
   }
-  validateDefault("embedding", snapshot.defaults.embedding, snapshot.profiles, context);
   validateDefault("image", snapshot.defaults.image, snapshot.profiles, context);
   validateDefault(
     "realtime-speech",
@@ -674,19 +671,38 @@ function refineProviderSnapshot(
 }
 
 
-export const providerConfigSnapshotBodySchema = z.object({
+const providerConfigSnapshotBodyObjectSchema = z.object({
   agent_defaults: providerAgentDefaultsSchema,
   defaults: exactProviderCapabilityDefaultsSchema,
   profiles: z.array(safeProviderProfileV5Schema),
   revision: z.number().int().safe().nonnegative(),
   schema_version: z.literal(6),
-}).strict().superRefine(refineProviderSnapshot);
+}).strict();
+
+export const providerConfigSnapshotBodySchema = providerConfigSnapshotBodyObjectSchema
+  .superRefine(refineProviderSnapshot)
+  .superRefine((body, context) => {
+    if (body.profiles.some(profile => profile.models.some(isRetiredArkEmbeddingDescriptor))) {
+      context.addIssue({ code: "custom", path: ["profiles"], message: "Retired descriptors are readable only in frozen provider snapshots" });
+    }
+  });
 
 
 export interface ProviderConfigSnapshot extends ProviderConfigSnapshotBody {
   readonly snapshot_id: ProviderSnapshotId;
 }
 
-export const providerConfigSnapshotSchema = providerConfigSnapshotBodySchema.extend({
+export const providerConfigSnapshotSchema = providerConfigSnapshotBodyObjectSchema.extend({
+  // Frozen snapshots retain their original hash and authorization identity; current settings do not expose this default.
+  defaults: exactProviderCapabilityDefaultsSchema.extend({ embedding: capabilitySelectionSchema.optional() }),
   snapshot_id: providerSnapshotIdSchema,
+}).superRefine(refineProviderSnapshot).superRefine((snapshot, context) => {
+  const selected = snapshot.defaults.embedding;
+  if (selected === undefined) return;
+  const matches = snapshot.profiles.flatMap(profile => profile.enabled &&
+    profile.provider_id === selected.provider_id && profile.profile_id === selected.profile_id
+    ? profile.models.filter(model => model.model_id === selected.model_id && isRetiredArkEmbeddingDescriptor(model)) : []);
+  if (selected.workflow_id !== undefined || matches.length !== 1) {
+    context.addIssue({ code: "custom", path: ["defaults", "embedding"], message: "Frozen embedding defaults must target the exact retired descriptor" });
+  }
 });

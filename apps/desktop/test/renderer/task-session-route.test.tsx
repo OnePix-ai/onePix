@@ -1517,10 +1517,11 @@ it("recovers an orphaned original planning operation with its saved request inst
  const current=detail(4);current.phase="planning";current.planning_status="recovery_required";
  current.planning_request={schema_version:1,task_session_id:ID,expected_revision:2,idempotency_key:`task_session_operation_${"p".repeat(26)}`};
  const h=renderRoute(vi.fn(),current);h.generate.mockRejectedValueOnce({code:"internal_error",retryable:true});
- const recover=await screen.findByRole("button",{name:"恢复原规划"});expect((recover as HTMLButtonElement).disabled).toBe(false);expect(screen.queryByRole("button",{name:"取消任务"})).toBeNull();
- await userEvent.click(recover);await waitFor(()=>expect(h.generate).toHaveBeenCalledOnce());expect(h.generate).toHaveBeenLastCalledWith(current.planning_request);
- await userEvent.click(await screen.findByRole("button",{name:"重试原操作"}));await waitFor(()=>expect(h.generate).toHaveBeenCalledTimes(2));expect(h.generate.mock.calls[1]![0]).toEqual(current.planning_request);
- expect(h.send).not.toHaveBeenCalled();expect(h.creationNewIntent).not.toHaveBeenCalled();
+ const input=await screen.findByRole("textbox",{name:"对话消息"});expect(input.hasAttribute("disabled")).toBe(false);expect(screen.queryByRole("button",{name:"取消任务"})).toBeNull();
+ expect(screen.queryByRole("button",{name:"恢复原规划"})).toBeNull();expect(screen.queryByRole("button",{name:"重试原操作"})).toBeNull();
+ await userEvent.type(input,"继续");await userEvent.click(screen.getByRole("button",{name:"开始"}));await waitFor(()=>expect(h.generate).toHaveBeenCalledOnce());expect(h.generate).toHaveBeenLastCalledWith(current.planning_request);
+ await waitFor(()=>expect(input).toHaveProperty("value","继续"));await userEvent.click(screen.getByRole("button",{name:"开始"}));await waitFor(()=>expect(h.generate).toHaveBeenCalledTimes(2));expect(h.generate.mock.calls[1]![0]).toEqual(current.planning_request);
+ await waitFor(()=>expect(h.send).toHaveBeenCalledOnce());expect(h.send).toHaveBeenCalledWith(expect.objectContaining({message:"继续",recovery_control:{original_operation_id:current.planning_request.idempotency_key,after_sequence:current.conversation.at(-1)!.sequence,sent_at:expect.any(String)}}));expect(h.creationNewIntent).not.toHaveBeenCalled();
 });
 
 it("keeps a genuinely owned planning operation cancellable without offering recovery",async()=>{

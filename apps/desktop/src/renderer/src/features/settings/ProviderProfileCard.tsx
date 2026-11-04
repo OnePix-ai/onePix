@@ -627,7 +627,6 @@ export function ProviderProfileCard({
     "speech",
     "transcription",
     "realtime-speech",
-    "embedding",
     "workflow",
   ];
   const capabilities = [...new Set(eligibleModels.flatMap(
@@ -654,7 +653,7 @@ export function ProviderProfileCard({
         </span>
         <span className="provider-row__summary" aria-hidden="true">
           {profile.enabled ? t("providers.enabledStatus") : t("providers.disabledStatus")}
-          {" · "}{capabilities.map(capability => capability === "embedding" ? t("providers.globalModels.embedding") : capability).join(", ")}
+          {" · "}{capabilities.join(", ")}
         </span>
         <ChevronDown aria-hidden="true" size={18} />
       </button>

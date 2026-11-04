@@ -5197,6 +5197,108 @@ h4 {
   font-size: var(--font-size-ui);
 }
 
+.knowledge-layout-region {
+  container: knowledge / inline-size;
+  min-width: 0;
+}
+
+.knowledge-master-detail {
+  align-items: start;
+  display: grid;
+  gap: 20px;
+  grid-template-columns: minmax(160px, 0.28fr) minmax(0, 1fr);
+  min-width: 0;
+}
+
+.knowledge-collections-pane,
+.knowledge-documents-pane {
+  display: grid;
+  gap: 8px;
+  min-width: 0;
+}
+
+.knowledge-master-detail h3 {
+  font-size: var(--font-size-ui);
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+.knowledge-collections-pane {
+  border-right: 1px solid var(--color-border);
+  padding-right: 16px;
+}
+
+.knowledge-collection-select {
+  background: transparent;
+  border: 0;
+  border-radius: 5px;
+  color: inherit;
+  display: grid;
+  gap: 4px;
+  min-height: 36px;
+  min-width: 0;
+  padding: 8px;
+  text-align: left;
+  width: 100%;
+}
+
+.knowledge-collection-select:hover,
+.knowledge-collection-select[aria-current="true"] {
+  background: color-mix(in srgb, var(--color-surface) 86%, var(--color-accent) 14%);
+}
+
+.knowledge-collection-name,
+.knowledge-all-documents {
+  font-size: var(--font-size-ui);
+  font-weight: 700;
+  overflow-wrap: anywhere;
+}
+
+.knowledge-collection-meta {
+  color: var(--color-text-muted);
+  font-size: var(--font-size-label);
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+
+.knowledge-documents-pane .library-record-row {
+  grid-template-columns: minmax(0, 1fr);
+}
+
+.knowledge-documents-pane .library-row-select {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 14px;
+}
+
+.knowledge-documents-pane .library-row-title {
+  flex-basis: 100%;
+  overflow-wrap: anywhere;
+  white-space: normal;
+}
+
+.knowledge-documents-pane .library-row-select time {
+  color: var(--color-text-muted);
+}
+
+@container knowledge (max-width: 580px) {
+  .knowledge-master-detail {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .knowledge-collections-pane {
+    border-bottom: 1px solid var(--color-border);
+    border-right: 0;
+    padding-bottom: 12px;
+    padding-right: 0;
+  }
+
+  .knowledge-collection-list {
+    max-height: 220px;
+    overflow: auto;
+  }
+}
+
 .library-document-row {
   grid-template-columns: minmax(0, 1fr) auto;
   width: 100%;

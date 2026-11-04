@@ -3403,3 +3403,104 @@ it.each(["unsent","persistent_loss","unknown","caller_cancelled","shutdown","shu
   expect(events.some(event=>event.payload.type==="assistant.response"&&event.payload.text==="Resource maintenance can continue")).toBe(mode==="unsent");
  }finally{acquire.mockRestore();}
 });
+
+async function recoveryControlFixture() {
+  const f = await desktopFixture(), service = f.service();
+  const id = `task_session_${"q".repeat(26)}`;
+  await service.createAgent({schema_version:1,task_session_id:id,idempotency_key:`task_session_operation_${"r".repeat(26)}`,display_title:"Recovery conversation",output_policy:"global"});
+  await service.dependencies.entry.controller.send({task_session_id:id,event_id:`task_session_operation_${"r".repeat(26)}`,text:"Create the original work"});
+  const state = (await f.entry.sessions.get(id))!;
+  const original = `task_session_operation_${"s".repeat(26)}`;
+  await service.creationPolicy({schema_version:1,task_session_id:id,operation_id:original,expected_revision:state.revision,requested_policy:{mode:"interactive"}});
+  const before = await service.get({schema_version:1,task_session_id:id});
+  const request = {schema_version:1 as const,task_session_id:id,expected_revision:before.revision,idempotency_key:`task_session_operation_${"t".repeat(26)}`,message:"重试原操作",recovery_control:{original_operation_id:original,after_sequence:before.conversation.at(-1)?.sequence??-1}};
+  return {f,service,id,original,before,request};
+}
+
+it("records a recovery control once without changing creator journal, work or planning authority", async () => {
+  const {f,service,id,original,before,request}=await recoveryControlFixture();
+  const state=await f.entry.sessions.get(id),journal=await f.entry.journal.readHead(id);
+  const send=vi.spyOn(service.dependencies.entry.controller,"send"),advance=vi.spyOn(service.dependencies.entry.controller,"continue"),planning=vi.spyOn(f.planner,"plan");
+  const saved=await service.send(request);
+  expect(saved.recovery_messages).toEqual([{idempotency_key:request.idempotency_key,original_operation_id:original,message:request.message,timestamp:new Date(f.now).toISOString(),recorded_at:new Date(f.now).toISOString(),after_sequence:request.recovery_control.after_sequence}]);
+  expect(saved.revision).toBe(before.revision+1);
+  const reopened=await f.service().get({schema_version:1,task_session_id:id});
+  expect(reopened.recovery_messages).toEqual(saved.recovery_messages);
+  const repeated=await f.service().send(request);
+  expect(repeated.recovery_messages).toEqual(saved.recovery_messages);expect(repeated.revision).toBe(saved.revision);
+  expect(await f.entry.sessions.get(id)).toEqual(state);expect(await f.entry.journal.readHead(id)).toEqual(journal);
+  expect(send).not.toHaveBeenCalled();expect(advance).not.toHaveBeenCalled();expect(planning).not.toHaveBeenCalled();expect(f.starts).toEqual([]);
+});
+
+it.each(["unknown","foreign-task","future-anchor","changed-replay"] as const)("rejects an invalid %s recovery control without writing metadata or journal",async kind=>{
+  const {f,service,id,request}=await recoveryControlFixture();
+  if(kind==="changed-replay")await service.send(request);
+  const metadata=await f.metadata.get(id),journal=await f.entry.journal.readHead(id);
+  let invalid={...request,recovery_control:{...request.recovery_control}};
+  if(kind==="unknown")invalid.recovery_control.original_operation_id=`task_session_operation_${"u".repeat(26)}`;
+  if(kind==="foreign-task"){
+    const other=`task_session_${"v".repeat(26)}`;
+    await service.createAgent({schema_version:1,task_session_id:other,idempotency_key:`task_session_operation_${"w".repeat(26)}`,display_title:"Other task",output_policy:"global"});
+    const state=(await f.entry.sessions.get(other))!;const target=`task_session_operation_${"x".repeat(26)}`;
+    await service.creationPolicy({schema_version:1,task_session_id:other,operation_id:target,expected_revision:state.revision,requested_policy:{mode:"interactive"}});
+    invalid.recovery_control.original_operation_id=target;
+  }
+  if(kind==="future-anchor")invalid.recovery_control.after_sequence=999999;
+  if(kind==="changed-replay")invalid.message="继续";
+  await expect(service.send(invalid)).rejects.toThrow();
+  expect(await f.metadata.get(id)).toEqual(metadata);expect(await f.entry.journal.readHead(id)).toEqual(journal);
+});
+
+it("refuses a full recovery control history without silently discarding earlier messages",async()=>{
+  const {f,service,id,request}=await recoveryControlFixture();const current=(await f.metadata.get(id))!;
+  const recovery_messages=Array.from({length:128},(_,index)=>({idempotency_key:`task_session_operation_${index.toString(36).padStart(26,"0")}`,original_operation_id:request.recovery_control.original_operation_id,message:"重试",timestamp:new Date(f.now).toISOString(),recorded_at:new Date(f.now).toISOString(),after_sequence:request.recovery_control.after_sequence}));
+  expect(await f.metadata.save({...current,recovery_messages,revision:current.revision+1},current.revision)).toBe(true);
+  const original=await f.metadata.get(id);
+  await expect(service.send({...request,expected_revision:original!.revision})).rejects.toThrow("task_recovery_history_full");
+  expect(await f.metadata.get(id)).toEqual(original);
+});
+
+it("continues to send ordinary clarification to the Agent beside recovery control history",async()=>{
+ const {f,service,id,request}=await recoveryControlFixture();
+ await service.send(request);
+ const send=vi.spyOn(service.dependencies.entry.controller,"send");
+ const advance=vi.spyOn(service.dependencies.entry.controller,"continue").mockResolvedValue({status:"yielded",reason:"reply"});
+ const current=(await f.metadata.get(id))!;
+ await service.send({schema_version:1,task_session_id:id,expected_revision:current.revision,idempotency_key:`task_session_operation_${"z".repeat(26)}`,message:"Keep the winter clothes and change the snowball to red"});
+ expect(send).toHaveBeenCalledOnce();expect(send).toHaveBeenCalledWith(expect.objectContaining({task_session_id:id,text:"Keep the winter clothes and change the snowball to red"}));
+ expect(advance).toHaveBeenCalledOnce();expect((await f.metadata.get(id))?.recovery_messages).toHaveLength(1);
+});
+
+
+it("retains recovery control send time separately from the later host record time across replay",async()=>{
+ const {f,service,id,request}=await recoveryControlFixture();
+ const receivedAt="2026-09-07T00:00:11.000Z",sentAt="2026-09-07T00:00:01.000Z";
+ vi.spyOn(f.clock,"now").mockReturnValue(new Date(receivedAt));
+ const precise={...request,recovery_control:{...request.recovery_control,sent_at:sentAt}};
+ const saved=await service.send(precise);
+ expect(saved.recovery_messages?.[0]).toMatchObject({timestamp:sentAt,recorded_at:receivedAt});
+ expect((await f.service().send(precise)).recovery_messages).toEqual(saved.recovery_messages);
+ await expect(service.send({...precise,recovery_control:{...precise.recovery_control,sent_at:"2026-09-07T00:00:02.000Z"}})).rejects.toThrow("task_recovery_control_conflict");
+ expect((await f.metadata.get(id))?.recovery_messages).toEqual(saved.recovery_messages);
+});
+
+it("records a recovery control for an exact native Continue request without replaying progression",async()=>{
+ const {f,service,id,request}=await recoveryControlFixture();
+ const state=(await f.entry.sessions.get(id))!,operation_id=`task_session_operation_${"u".repeat(26)}`;
+ const advance=vi.spyOn(service.dependencies.entry.controller,"continue").mockResolvedValue({status:"yielded",reason:"reply"});
+ await service.creationContinue({schema_version:1,task_session_id:id,operation_id,expected_revision:state.revision,document_revision:state.document.revision});
+ expect((await f.entry.sessions.get(id))?.receipts.some(receipt=>receipt.operation_id===operation_id)).toBe(false);
+ const current=(await f.metadata.get(id))!,head=await f.entry.journal.readHead(id),calls=advance.mock.calls.length;
+ const result=await service.send({...request,expected_revision:current.revision,recovery_control:{...request.recovery_control,original_operation_id:operation_id}});
+ expect(result.recovery_messages?.[0]?.original_operation_id).toBe(operation_id);expect(advance).toHaveBeenCalledTimes(calls);expect(await f.entry.journal.readHead(id)).toEqual(head);
+});
+
+it("rejects a recovery control for a Continue-shaped notice whose original request belongs to another task",async()=>{
+ const {f,service,id,request}=await recoveryControlFixture(),target=`task_session_operation_${"u".repeat(26)}`;
+ const state=(await f.entry.sessions.get(id))!;
+ const foreign={schema_version:1 as const,task_session_id:`task_session_${"v".repeat(26)}`,operation_id:target,expected_revision:state.revision,document_revision:state.document.revision};
+ await service.dependencies.entry.controller.recordIntent({task_session_id:id,operation_id:target,text:`Continue creation: ${canonicalCreationValue(foreign)}`,restart_recovery:true});
+ const metadata=await f.metadata.get(id),journal=await f.entry.journal.readHead(id);
+ await expect(service.send({...request,recovery_control:{...request.recovery_control,original_operation_id:target}})).rejects.toThrow("task_recovery_original_operation_missing");
+ expect(await f.metadata.get(id)).toEqual(metadata);expect(await f.entry.journal.readHead(id)).toEqual(journal);
+});

@@ -7,6 +7,9 @@ import { parseBoundedProviderJson } from "../llm/response.js";
 import { arkAgentPlanModels, ARK_AGENT_PLAN_CATALOG_VERSION } from "./catalog.js";
 
 const entries = z.array(z.object({ ModelID: modelIdSchema.refine(value => value.trim() === value && !/[\p{Cc}\p{Cf}]/u.test(value)) }).passthrough()).min(1).max(10000);
+// These models have no production consumer in onePix. Refresh must not revive
+// their retired integration as either an executable or pending catalog entry.
+const retiredVectorModels = new Set(["doubao-embedding-vision", "doubao-embedding-vision-251215"]);
 
 /** Listing proves membership only. Unknown model IDs never inherit executable capabilities. */
 export function parseArkAgentPlanModelCatalog(body: Uint8Array, profile: SafeProviderProfileV4): readonly ModelDescriptor[] {
@@ -15,8 +18,11 @@ export function parseArkAgentPlanModelCatalog(body: Uint8Array, profile: SafePro
     if (parsed.Error !== undefined || parsed.ResponseMetadata?.Error !== undefined || parsed.Result?.Error !== undefined || parsed.Datas !== undefined && parsed.Result?.Datas !== undefined) throw new TypeError();
     const listed = entries.parse(parsed.Datas ?? parsed.Result?.Datas);
     const manifest = arkAgentPlanModels(), known = new Map(manifest.map(model => [model.model_id, model]));
-    const models = new Map(profile.models.map(model => [model.model_id, model]));
+    const models = new Map(profile.models
+      .filter(model => !retiredVectorModels.has(model.model_id))
+      .map(model => [model.model_id, model]));
     for (const { ModelID } of listed) {
+      if (retiredVectorModels.has(ModelID)) continue;
       const model = known.get(ModelID);
       if (model) models.set(ModelID, models.get(ModelID) ?? model);
       else if (!models.has(ModelID)) models.set(ModelID, modelDescriptorSchema.parse({ adapter: profile.adapter, provider_id: profile.provider_id, version: ARK_AGENT_PLAN_CATALOG_VERSION, model_id: ModelID, catalog_status: "pending", capabilities: [], input_modalities: [], output_modalities: [], parameter_schema: { type: "object", properties: {}, additionalProperties: false }, verified: false }));

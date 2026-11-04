@@ -1,5 +1,7 @@
 # Ark Agent Plan model completion implementation plan
 
+The later [usability follow-up](2026-11-05-agent-plan-usability-followup.md) removes the unused embedding integration and its settings controls. The implementation and verification below record the earlier change; speech, transcription and dedicated model-list refresh remain current.
+
 **Goal:** Add functional Plan TTS, file ASR, opt-in text embeddings and authenticated model-list refresh through the existing provider settings and execution boundaries.
 
 **Architecture:** Keep the `volcengine-agent-plan` identity, fixed `/api/plan/v3` data endpoint and dedicated API Key. Speech uses the separately documented `openspeech.bytedance.com/api/v3/plan` endpoints. Control-plane discovery uses its own encrypted AK/SK reference and fixed `ListArkAgentPlanModel` V4 signed operation, never the inference API Key. Renderer receives no credential bytes or references.

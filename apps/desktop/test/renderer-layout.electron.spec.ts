@@ -1677,6 +1677,37 @@ describe("onePix renderer Electron layout fixture", () => {
     }
   }, 20_000);
 
+  it("splits knowledge collections and documents while stacking them in a narrow workspace", async () => {
+    let runtime: LayoutRuntime | undefined;
+    try {
+      runtime = await launchRuntime(1440, 900);
+      const { page } = runtime;
+      await page.getByTestId("configuration-nav").getByRole("button", { exact: true, name: "Knowledge" }).click();
+      await page.getByRole("region", { exact: true, name: "Knowledge collections" }).waitFor();
+      const geometry = () => page.locator(".knowledge-master-detail").evaluate((layout) => {
+        const collections = layout.querySelector<HTMLElement>(".knowledge-collections-pane")!;
+        const documents = layout.querySelector<HTMLElement>(".knowledge-documents-pane")!;
+        const left = collections.getBoundingClientRect(), right = documents.getBoundingClientRect();
+        const owner = layout.getBoundingClientRect();
+        return {
+          sideBySide: left.right <= right.left + 1 && Math.abs(left.top - right.top) <= 1,
+          stacked: left.bottom <= right.top + 1 && Math.abs(left.left - right.left) <= 1,
+          contained: [left, right].every(box => box.left >= owner.left - 1 && box.right <= owner.right + 1),
+          documentOverflow: document.documentElement.scrollWidth > document.documentElement.clientWidth,
+        };
+      });
+      expect(await geometry()).toMatchObject({ sideBySide: true, contained: true, documentOverflow: false });
+      await page.evaluate(() => document.documentElement.style.setProperty("--font-size-ui", "18px"));
+      expect(await page.locator(".knowledge-all-documents").evaluate(element => getComputedStyle(element).fontSize)).toBe("18px");
+      await page.setViewportSize({ height: 844, width: 390 });
+      await page.evaluate(() => window.dispatchEvent(new Event("resize")));
+      await expect.poll(async () => (await geometry()).stacked).toBe(true);
+      expect(await geometry()).toMatchObject({ stacked: true, contained: true, documentOverflow: false });
+    } finally {
+      await closeRuntime(runtime);
+    }
+  }, 20_000);
+
   it("bounds library controls at 390px", async () => {
     let runtime: LayoutRuntime | undefined;
     try {

@@ -575,7 +575,7 @@ const providerUpdateRequestSchema = z.object({
   profile_id: providerProfileIdSchema,
 }).strict();
 const providerSetDefaultRequestSchema = z.object({
-  capability: providerCapabilitySchema,
+  capability: providerCapabilitySchema.exclude(["embedding"]),
   model_id: z.string().min(1).max(128),
   profile_id: providerProfileIdSchema,
   workflow_id: workflowIdSchema.optional(),
@@ -614,7 +614,6 @@ const providerGlobalModelSettingsSchema = z.object({
     }
   }),
   defaults: z.object({
-    embedding: capabilitySelectionSchema.optional(),
     image: capabilitySelectionSchema.optional(),
     "realtime-speech": capabilitySelectionSchema.optional(),
     speech: capabilitySelectionSchema.optional(),
@@ -679,7 +678,7 @@ export const rendererCapabilityCatalogEntrySchema = z.object({
   planning_capability: modelCapabilityStateSchema.optional(),
   supports_structured_json: z.boolean().optional(),
   alias: providerAliasSchema,
-  capability: providerCapabilitySchema,
+  capability: providerCapabilitySchema.refine(capability => capability !== "embedding", "Retired annotations are not renderer capabilities"),
   enabled: z.boolean(),
   model_display_name: z.string().min(1).max(256),
   model_id: modelIdSchema,
@@ -712,7 +711,6 @@ export const rendererCapabilityCatalogEntrySchema = z.object({
 });
 export const rendererCapabilityCatalogValueSchema = z.object({
   defaults: z.object({
-    embedding: rendererCapabilitySelectionSchema.optional(),
     image: rendererCapabilitySelectionSchema.optional(),
     "realtime-speech": rendererCapabilitySelectionSchema.optional(),
     speech: rendererCapabilitySelectionSchema.optional(),

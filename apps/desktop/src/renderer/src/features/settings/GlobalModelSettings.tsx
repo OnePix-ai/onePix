@@ -40,7 +40,6 @@ const CAPABILITIES: readonly GlobalModelCapability[] = [
   "speech",
   "transcription",
   "realtime-speech",
-  "embedding",
 ];
 
 function choicesByAlias(

@@ -24,17 +24,18 @@ export function createProviderConfigSnapshot(
 
 export function verifyProviderConfigSnapshot(value: unknown): ProviderConfigSnapshot {
   const snapshot = providerConfigSnapshotSchema.parse(value) as ProviderConfigSnapshot;
-  const canonical = createProviderConfigSnapshot({
+  const body = {
     agent_defaults: snapshot.agent_defaults,
     defaults: snapshot.defaults,
     profiles: snapshot.profiles,
     revision: snapshot.revision,
     schema_version: snapshot.schema_version,
-  });
-  if (canonical.snapshot_id !== snapshot.snapshot_id) {
+  };
+  const digest = createHash("sha256").update(canonicalProviderJson(body), "utf8").digest("hex");
+  if (`provider_snapshot_${digest}` !== snapshot.snapshot_id) {
     throw new Error("Provider snapshot digest mismatch");
   }
-  return canonical;
+  return cloneAndFreezeValue(snapshot);
 }
 
 function cloneAndFreezeValue<Value>(value: Value): Value {

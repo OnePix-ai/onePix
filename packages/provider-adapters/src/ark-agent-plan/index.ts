@@ -6,4 +6,3 @@ export {arkAgentPlanSpeechConfiguration,createArkAgentPlanSpeechVoiceCatalogSour
 export {ArkAgentPlanAsrAdapter,type ArkAgentPlanAsrAdapterDependencies} from "./asr-adapter.js";
 export * from "./asr-contracts.js";
 export {parseArkAgentPlanAsrResult} from "./asr-codec.js";
-export {ArkAgentPlanEmbeddingAdapter,type ArkAgentPlanEmbeddingDependencies} from "./embedding-adapter.js";

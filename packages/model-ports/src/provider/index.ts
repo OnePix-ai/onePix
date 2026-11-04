@@ -26,6 +26,7 @@ export {
 export {
   displayNameSchema,
   isModelCapabilityCandidate,
+  isRetiredArkEmbeddingDescriptor,
   modelIdSchema,
   modelDescriptorSchema,
   modelModalitySchema,
