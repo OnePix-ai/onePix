@@ -103,7 +103,9 @@ export function tokenPlanVideoParameterValidator(
 ): TokenPlanVideoParameterAuthority {
   const modelId = modelIdFor(modelValue, "video");
   const modalities = typeof modelValue === "string"
-    ? modelId.includes("-r2v")
+    ? modelId === "wan3.0-video"
+      ? ["image", "audio"]
+      : modelId.includes("-r2v")
       ? ["image", "video"]
       : modelId.includes("-i2v")
       ? ["image"]
@@ -151,6 +153,7 @@ function modelIdFor(
       !value.startsWith("qwen-image") &&
       !value.startsWith("wan") ||
       capability === "video" &&
+      value !== "wan3.0-video" &&
       !value.includes("t2v") &&
       !value.includes("i2v") &&
       !value.includes("r2v") ||

@@ -1143,8 +1143,16 @@ export class CreationTaskSessionService {
     return state;
   }
   async creationPolicy(raw: ipc.TaskSessionCreationPolicyRequestV1, signal?:AbortSignal) {
-    const ownership=this.dependencies.ownership;
-    return ownership?ownership.withSession(raw.task_session_id,new AbortController().signal,ownerSignal=>this.creationPolicyOwned(raw,signal?AbortSignal.any([signal,ownerSignal]):ownerSignal)):this.creationPolicyOwned(raw,signal);
+    const request=ipc.taskSessionCreationPolicyRequestSchema.parse(raw),ownership=this.dependencies.ownership;
+    if(ownership&&!ownership.currentSignal()){
+      const state=await this.dependencies.entry.sessions.get(request.task_session_id);
+      // Match terminal task-setting edits: join cleanup outside a control child,
+      // then acquire an exclusive owner and retain the original policy CAS.
+      if(state?.operations.length&&!state.operations.some(operation=>["prepared","dispatched","running","unknown"].includes(operation.status))){
+        await ownership.joinSession(request.task_session_id,signal??new AbortController().signal);
+      }
+    }
+    return ownership?ownership.withSession(request.task_session_id,new AbortController().signal,ownerSignal=>this.creationPolicyOwned(request,signal?AbortSignal.any([signal,ownerSignal]):ownerSignal)):this.creationPolicyOwned(request,signal);
   }
   private async creationPolicyOwned(raw: ipc.TaskSessionCreationPolicyRequestV1, signal?:AbortSignal) {
     const {schema_version: _schema, requested_policy, ...command} = ipc.taskSessionCreationPolicyRequestSchema.parse(raw);

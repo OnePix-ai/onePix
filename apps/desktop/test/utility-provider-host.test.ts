@@ -964,7 +964,7 @@ describe("UtilityProviderHost", () => {
     });
     expect(http.requests).toEqual([]);
     const direct = host.retainCurrent();
-    expect(direct.catalog).toHaveLength(17);
+    expect(direct.catalog).toHaveLength(18);
     expect(direct.resolveText(selection).generate).toBeTypeOf("function");
     expect(direct.resolveSpeech(speechSelection).synthesize).toBeTypeOf("function");
     expect(direct.resolveTranscription(transcriptionSelection).transcribe)
@@ -1060,7 +1060,9 @@ describe("UtilityProviderHost", () => {
         .resolves.toMatchObject({
           catalog: {
             model_id: speechModel.model_id,
-            voices: [{ voice_id: "longanhuan_v3.6" }],
+            voices: speechModel.model_id === "qwen-audio-3.0-tts-plus"
+              ? [{ voice_id: "longanhuan_v3.6" }, { voice_id: "longanlingxin" }, { voice_id: "longanlufeng" }]
+              : [{ voice_id: "longanhuan_v3.6" }],
           },
           custom_voice_id_allowed: false,
         });

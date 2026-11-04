@@ -9,6 +9,62 @@ import type { TaskSessionApi } from "../../src/preload/task-session-api.js";
 import { CreationWork } from "../../src/renderer/src/features/tasks/CreationWork.js";
 import { creationFixture } from "../../../../packages/domain/test/creation-fixture.js";
 afterEach(cleanup);
+function completedPolicyDetail(): TaskSessionDetailViewV1 {
+  return {
+    task_session_id: `task_session_${"p".repeat(26)}`, revision: 1, phase: "idle", output_policy: "global",
+    creation: { aggregate_revision: 17, phase: "completed", current_stage: "final", current_mode: "direct" },
+    creation_document: creationFixture(),
+    runs: [{ task_id: `task_${"p".repeat(26)}`, ordinal: 1, selected: true, status: "completed", artifact_available: true, updated_at: "2026-11-04T00:00:00Z" }],
+  } as unknown as TaskSessionDetailViewV1;
+}
+
+it("changes a completed work policy when only final execution bookkeeping advanced its version", async () => {
+  const displayed = completedPolicyDetail(), latest = structuredClone(displayed);
+  latest.creation!.aggregate_revision = 18;
+  const original = structuredClone(displayed), failures: unknown[] = [];
+  const get = vi.fn(async () => latest);
+  const creationPolicy = vi.fn(async (request: Parameters<TaskSessionApi["creationPolicy"]>[0]) => {
+    if (request.expected_revision !== 18) throw { code: "conflict", retryable: true };
+    return { ...latest, creation: { ...latest.creation!, current_mode: request.requested_policy.mode } };
+  });
+  const props = { api: { get, creationPolicy } as unknown as TaskSessionApi, busy: false, onFeedback: vi.fn(),
+    apply: async (action: () => Promise<TaskSessionDetailViewV1>) => {
+      try { view.rerender(<ChineseWork {...props} detail={await action()} />); } catch (error) { failures.push(error); }
+    } };
+  const view = render(<ChineseWork {...props} detail={displayed} />); openCreationDetails();
+  fireEvent.change(screen.getByLabelText("推进方式"), { target: { value: "interactive" } });
+  await waitFor(() => expect((screen.getByLabelText("推进方式") as HTMLSelectElement).value).toBe("interactive"));
+  expect(failures).toEqual([]);
+  expect(creationPolicy.mock.calls.map(([request]) => request.expected_revision)).toEqual([17, 18]);
+  expect(creationPolicy.mock.calls[1]![0]).toEqual({ ...creationPolicy.mock.calls[0]![0], expected_revision: 18 });
+  expect(displayed).toEqual(original);
+});
+
+it.each(["document", "mode", "interval", "requested-mode", "creation-phase", "project", "output", "metadata", "run", "review", "non-conflict", "second-conflict"])("preserves a policy conflict for %s instead of overwriting concurrent work", async change => {
+  const displayed = completedPolicyDetail(), latest = structuredClone(displayed), failure = { code: change === "non-conflict" ? "unavailable" : "conflict", retryable: true };
+  latest.creation!.aggregate_revision = 18;
+  if (change === "document") latest.creation_document!.revision++;
+  if (change === "mode") latest.creation!.current_mode = "plan_review";
+  if (change === "interval") {
+    displayed.creation!.current_mode = latest.creation!.current_mode = "interactive";
+    latest.creation!.automatic_interval = "script";
+  }
+  if (change === "requested-mode") latest.creation!.requested_mode = "plan_review";
+  if (change === "creation-phase") latest.creation!.phase = "working";
+  if (change === "project") latest.project_id = `project_${"p".repeat(26)}`;
+  if (change === "output") latest.output_policy = "project";
+  if (change === "metadata") latest.revision++;
+  if (change === "run") latest.runs[0]!.status = "running";
+  if (change === "review") latest.creation!.pending_review = { id: "new-review" } as never;
+  const failures: unknown[] = [], get = vi.fn(async () => latest), creationPolicy = vi.fn(async () => { throw failure; });
+  render(<ChineseWork api={{ get, creationPolicy } as unknown as TaskSessionApi} detail={displayed} busy={false} onFeedback={vi.fn()} apply={async action => { try { await action(); } catch (error) { failures.push(error); } }} />); openCreationDetails();
+  fireEvent.change(screen.getByLabelText("推进方式"), { target: { value: displayed.creation!.current_mode === "interactive" ? "plan_review" : "interactive" } });
+  await waitFor(() => expect(failures).toEqual([failure]));
+  expect(creationPolicy).toHaveBeenCalledTimes(change === "second-conflict" ? 2 : 1);
+  expect(get).toHaveBeenCalledTimes(change === "non-conflict" ? 0 : 1);
+  expect((screen.getByLabelText("推进方式") as HTMLSelectElement).value).toBe(displayed.creation!.current_mode);
+});
+
 it("routes candidate, subtitle/duration locks and protected narration controls through real document edits", async () => {
   let document = creationFixture();
   document.audio_tracks = [{id:"voice",role:"narration",locked:true,clips:[{

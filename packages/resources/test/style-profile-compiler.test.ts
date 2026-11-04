@@ -21,6 +21,17 @@ async function fonts() {
   return new StyleFontLoader({ packagedRoot: resolve("resources"), files: new FileResourceAttachmentStore({ root, isSystemId: () => false }) });
 }
 
+it("keeps an explicitly authored recipe title when the automatic layout hides titles",async()=>{
+ const original=source(),body:StyleSourceBody={schema_version:2,style_type:"layout",description:"Automatic drama layout without a heading",spec:{...defaultStyleLayout,title_visible:false}};
+ const profile={metadata:{...original.metadata,ref:{...original.metadata.ref,digest:resourceContentDigest({metadata:original.metadata,body})}},body};
+ const input={...scene(),title:"Original source",caption:"Verify the original source date.",layout:{kind:"regions" as const,recipe:{id:"video-caption",description:"Explicit title and caption",regions:{media:{x:0,y:0,width:1,height:1},title:{x:0.07,y:0.67,width:0.86,height:0.11},caption:{x:0.07,y:0.78,width:0.86,height:0.13}},layers:["media","title","caption"] as ("media"|"title"|"caption")[]}}};
+ const loader=await fonts(),prepared=await prepareStyleScene(context,profile,input,loader);
+ expect(prepared.text_planes.map(plane=>({role:plane.role,content:plane.content}))).toEqual([{role:"title",content:"Original source"},{role:"caption",content:"Verify the original source date."}]);
+ const automatic=await prepareStyleScene(context,profile,{...input,layout:{kind:"automatic"}},loader);
+ expect(automatic.text_planes.map(plane=>plane.role)).toEqual(["caption"]);
+ expect(profile.body).toEqual(body);
+});
+
 it("compiles V2 brand roles into visible decorations and scales typography from 1080", async () => {
   const original = source();
   const body: StyleSourceBody = { schema_version: 2, style_type: "layout", description: "Accent rule", spec: { ...defaultStyleLayout, decorations: [{ id: "accent-rule", kind: "line", region: { x: 0.1, y: 0.1, width: 0.3, height: 0.01 }, color: "accent", opacity: 0.8, border_color: "ink", border_width_px: 2, corner_radius_px: 0, placement: "above-media" }] } };

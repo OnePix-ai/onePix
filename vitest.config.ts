@@ -51,7 +51,8 @@ export function createModuleLoadFailureReporter(port: ModuleLoadDiagnosticPort =
       let paths: string[] = [];
       let dependencies: readonly unknown[];
       try {
-        const zodRoot = port.zodRoot ?? dirname(createRequire(import.meta.url).resolve("zod/package.json"));
+        // Zod belongs to the domain workspace; the repository root does not depend on it.
+        const zodRoot = port.zodRoot ?? dirname(createRequire(new URL("./packages/domain/package.json", import.meta.url)).resolve("zod/package.json"));
         paths = ["v4/core/api.js", "v4/core/schemas.js", "v4/classic/schemas.js"].map(path => join(zodRoot, path));
         dependencies = paths.map(path => {
           try {

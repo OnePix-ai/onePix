@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
 import { NativeExecutionOwnership } from "../../../packages/node-engine/src/execution-ownership.js";
-import { NativeFsGuardClient, type ProjectMutationLease } from "../../../packages/node-engine/src/internal/native-fs-guard/client.js";
+import { NativeFsGuardClient, NativeFsGuardClientError, type ProjectMutationLease } from "../../../packages/node-engine/src/internal/native-fs-guard/client.js";
 
 const roots: string[] = [];
 afterEach(async () => { vi.restoreAllMocks(); await Promise.all(roots.splice(0).map(root => rm(root, { recursive: true, force: true }))); });
@@ -18,6 +18,26 @@ async function owner() {
   return new NativeExecutionOwnership({ onePixRoot, nativeFsGuardResourcesRoot: root, executionMode: "development" });
 }
 const id = `task_session_${"r".repeat(26)}`;
+
+it("preserves native execution loss when disposed lease cleanup rejects its spent authority", async () => {
+  const original = lease(), ownership = await owner();
+  const loss = new NativeFsGuardClientError("NATIVE_FS_GUARD_EXECUTION_LOST");
+  vi.spyOn(NativeFsGuardClient.prototype, "acquireExecutionLease").mockResolvedValue(original.value);
+  vi.mocked(original.value.release).mockRejectedValue(new NativeFsGuardClientError("NATIVE_FS_GUARD_AUTHORITY_INVALID"));
+  await expect(ownership.withSession(id, new AbortController().signal, async signal => {
+    original.controller.abort(loss);
+    signal.throwIfAborted();
+  })).rejects.toBe(loss);
+  expect(original.value.release).toHaveBeenCalledOnce();
+});
+
+it("retains a cleanup failure when the native lease has not been lost", async () => {
+  const original = lease(), ownership = await owner();
+  const failure = new NativeFsGuardClientError("NATIVE_FS_GUARD_AUTHORITY_INVALID");
+  vi.spyOn(NativeFsGuardClient.prototype, "acquireExecutionLease").mockResolvedValue(original.value);
+  vi.mocked(original.value.release).mockRejectedValue(failure);
+  await expect(ownership.withSession(id, new AbortController().signal, async () => "done")).rejects.toBe(failure);
+});
 
 it("takes a fresh control lease only after the lost original native process is joined", async () => {
   const first = lease(), second = lease(), nativeClosed = Promise.withResolvers<void>();

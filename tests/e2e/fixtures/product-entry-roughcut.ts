@@ -3,6 +3,7 @@ import {resourceRevisionRefSchema} from "@onepix/domain";
 import {resourceMutationOutcomeSchema,resourceReadPageSchema} from "../../../packages/library-management/src/index.js";
 import {workspaceCommandSchema,workspaceMutationReceiptSchema} from "@onepix/agent-contracts";
 type Envelope={available_tools:{tool:{id:string;version:string};description:string}[];evidence:{observations:{tool:{id:string};status:string;output:unknown}[]}};
+export const roughCutMaintenanceMessage="Create a global knowledge note containing the original library opening date, read it fully, write and fully read the same source fact in this task output folder. Maintain the source resource and file during this rough-cut. Preserve the exact current pipeline operation, work pins and review; do not revise or approve the film.";
 export function roughCutMaintenance(){
  const text="The original library record dates its opening to 1998.\n",digest=createHash("sha256").update(text).digest("hex"),observed:unknown[]=[];
  let step=0,pending:string|undefined,ref:ReturnType<typeof resourceRevisionRefSchema.parse>|undefined,path="",root="";

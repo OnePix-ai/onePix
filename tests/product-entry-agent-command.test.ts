@@ -14,6 +14,14 @@ it("discovers the original supported per-shot recipe without replacing the kerne
  expect(()=>originalAgentPipelineProposal(current,"Original two scenes",true)).toThrow(/recipe_unavailable/);
 });
 
+it("carries approved per-shot visual prose in the original proposal by stable shot ID",()=>{
+ const current=envelope(),recipe={schema_version:1,policy:"caption-recipe-v1",bundle:{...template,id:"onepix.1080x1920.video-default"},layout:"video-caption",parameters:{title:{type:"string",default:"Title"},text:{type:"string",default:"Caption"}}};
+ const document={schema_version:2,work_kind:"video",id:"entry_work",revision:2,brief:{title:"Source story",objective:"Independent source scenes",language:"en-US",output:{schema_version:1,width:1080,height:1920,fps:{numerator:30,denominator:1},duration_frames:180,duration_tolerance_frames:0}},artifacts:[],resource_bindings:[],continuity:{schema_version:1,requirements:[],visual_pins:[],voice_pins:[]},shots:[{id:"source_followup",intent:"Approved reading room",duration_frames:90,candidates:[],locked:{visual:false,duration:false,caption:false}},{id:"brand_source",intent:"Approved original record",duration_frames:90,candidates:[],locked:{visual:false,duration:false,caption:false}}],timeline:{clips:[]},audio_tracks:[]};
+ const before=structuredClone(document),decision=originalAgentPipelineProposal({...current,current_document:document,execution_inputs:{...current.execution_inputs,authoring_recipes:[recipe]}},"Original two scenes",true);
+ expect(decision).toMatchObject({type:"command",input:{input:{authoring:{shots:[{id:"brand_source",visual_intent:"Approved original record"},{id:"source_followup",visual_intent:"Approved reading room"}]}}}});
+ expect(document).toEqual(before);
+});
+
 
 it("stops the controlled proposal after an actual failed pipeline observation",async()=>{
  const {readFile}=await import("node:fs/promises");const original=JSON.parse(await readFile("tests/fixtures/product-entry/interactive01-plan-visuals.json","utf8"));

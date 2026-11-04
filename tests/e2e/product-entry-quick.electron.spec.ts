@@ -2,6 +2,7 @@ import {PNG} from "pngjs";
 import {pipelineRunCompositionRecordSchema,pipelineRunCompositionPublicationSchema,standardInputSchema} from "@onepix/application";
 import type {TaskSessionDetailViewV1} from "@onepix/contracts";
 import {exerciseOriginalDigitalHuman} from "./fixtures/product-entry-digital-human.js";
+import {roughCutMaintenanceMessage} from "./fixtures/product-entry-roughcut.js";
 import {readJsonl} from "./fixtures/product-entry-jsonl.cjs";
 import {randomUUID,createHash} from "node:crypto";
 import {mkdir,readFile,writeFile,appendFile,readdir} from "node:fs/promises";
@@ -53,7 +54,7 @@ test(scenario==="dh-script"?"original digital-human Product form binds SCRIPT to
   else if(scenario==="interactive"){
    await page.getByRole("button",{name:"Start",exact:true}).click();await expect(page.locator(".task-session-route")).toBeVisible({timeout:90000});
    const entries=readJsonl(ipc).trim().split("\n").map(line=>JSON.parse(line)),id=taskSessionIdSchema.parse(entries.find(row=>row.event==="request"&&row.channel==="task-session:create-agent")?.request.task_session_id);
-   for(const stage of ["brief","research","script"]){await expect.poll(async()=>(await page.evaluate(id=>window.onePix.taskSession.get({schema_version:1,task_session_id:id}),id)).creation?.pending_review?.stage,{timeout:90000,intervals:[2000,5000]}).toBe(stage);if(stage==="script"){expect(model.calls.filter(row=>row.operation.startsWith("STANDARD_")||row.operation==="OPENAI_IMAGE_GENERATE")).toHaveLength(0);await save("exact-script-before-media",await page.evaluate(id=>window.onePix.taskSession.get({schema_version:1,task_session_id:id}),id));}if(!await page.getByRole("dialog").count())await page.getByRole("button",{name:/^(?:View Current work|查看当前作品)/}).click();await page.getByRole("button",{name:"Confirm this version and continue",exact:true}).click();if(await page.getByRole("dialog").count())await page.getByRole("dialog").getByRole("button",{name:/^(?:Close|关闭)$/u}).click();}
+   for(const stage of ["brief","research","script"]){await expect.poll(async()=>(await page.evaluate(id=>window.onePix.taskSession.get({schema_version:1,task_session_id:id}),id)).creation?.pending_review?.stage,{timeout:90000,intervals:[2000,5000]}).toBe(stage);if(stage==="script"){expect(model.calls.filter(row=>row.operation.startsWith("STANDARD_")||row.operation==="OPENAI_IMAGE_GENERATE")).toHaveLength(0);await save("exact-script-before-media",await page.evaluate(id=>window.onePix.taskSession.get({schema_version:1,task_session_id:id}),id));}if(!await page.getByRole("dialog").count())await page.getByRole("button",{name:/^(?:View Current work|查看当前作品)/}).click();await page.getByRole("dialog").getByRole("button",{name:"Confirm this version and continue",exact:true}).click();if(await page.getByRole("dialog").count())await page.getByRole("dialog").getByRole("button",{name:/^(?:Close|关闭)$/u}).click();}
   }
   else if(scenario==="direct"){await page.getByRole("button",{name:"Start",exact:true}).click();await expect(page.locator(".task-session-route")).toBeVisible({timeout:90000});}
   else{
@@ -62,18 +63,18 @@ test(scenario==="dh-script"?"original digital-human Product form binds SCRIPT to
    const requests=readJsonl(ipc).trim().split("\n").map(line=>JSON.parse(line));
    const id=taskSessionIdSchema.parse(requests.find(row=>row.event==="request"&&row.channel==="task-session:create-agent")?.request.task_session_id);
    const detail=()=>page.evaluate(id=>window.onePix.taskSession.get({schema_version:1,task_session_id:id}),id);
-   await page.getByRole("button",{name:"View Plan review",exact:true}).click({timeout:90000});await expect(page.getByRole("button",{name:"Approve generation",exact:true})).toBeVisible({timeout:90000});
+   await page.getByRole("button",{name:"View Plan review",exact:true}).click({timeout:90000});await expect(page.getByRole("dialog").getByRole("button",{name:"Approve generation",exact:true})).toBeVisible({timeout:90000});
    const first=await detail();await save("plan-original",first);expect(first.plan).toBeDefined();expect(first.runs).toHaveLength(0);expect(model.calls.filter(call=>call.operation.startsWith("STANDARD_"))).toHaveLength(0);
    await page.screenshot({path:join(owned,"plan-original.png"),fullPage:true});
-   await page.getByRole("button",{name:"Revise",exact:true}).click();await expect(page.getByText("Describe what to change, then start to generate a revised plan.",{exact:true})).toBeVisible({timeout:30000});
+   await page.getByRole("dialog").getByRole("button",{name:"Revise",exact:true}).click();await expect(page.getByText("Describe what to change, then start to generate a revised plan.",{exact:true})).toBeVisible({timeout:30000});
    await page.locator("#task-session-message").fill("Change the ending to a concrete source-checking step and use a documentary tone.");await page.getByRole("button",{name:"Start",exact:true}).click();
    await expect.poll(async()=>(await detail()).plan?.bundle_digest,{timeout:90000,intervals:[2000,5000]}).not.toBe(first.plan!.bundle_digest);
-   await page.getByRole("button",{name:"View Plan review",exact:true}).click({timeout:90000});await expect(page.getByRole("button",{name:"Approve generation",exact:true})).toBeVisible({timeout:90000});
+   await page.getByRole("button",{name:"View Plan review",exact:true}).click({timeout:90000});await expect(page.getByRole("dialog").getByRole("button",{name:"Approve generation",exact:true})).toBeVisible({timeout:90000});
    const revised=await detail();expect(revised.plan).toBeDefined();expect(revised.plan!.bundle_digest).not.toBe(first.plan!.bundle_digest);expect(revised.plan!.context_digest).not.toBe(first.plan!.context_digest);expect(revised.revision).toBeGreaterThan(first.revision);expect(revised.plan!.steps[0]!.description).toContain("documentary tone");expect(revised.runs).toHaveLength(0);
    const plans=model.calls.filter(call=>call.operation==="EXACT_PLAN");expect(plans).toHaveLength(2);expect(JSON.parse(plans[1]!.content).execution_request.input.text).toContain("documentary tone");expect(model.calls.filter(call=>call.operation.startsWith("STANDARD_"))).toHaveLength(0);await save("plan-revised",revised);
    for(const width of [1280,860])await snapshot("plan-revised",width);
    await page.setViewportSize({width:1280,height:800});
-   await page.setViewportSize({width:1280,height:800});await page.getByRole("button",{name:"Approve generation",exact:true}).click();
+   await page.setViewportSize({width:1280,height:800});await page.getByRole("dialog").getByRole("button",{name:"Approve generation",exact:true}).click();
   }
   await expect(page.locator(".task-run-panel")).toBeVisible({timeout:90000});
   if(scenario==="interactive"){
@@ -84,7 +85,7 @@ test(scenario==="dh-script"?"original digital-human Product form binds SCRIPT to
    if(!await page.getByRole("dialog").count())await page.getByRole("button",{name:/^(?:View Current work|查看当前作品)/}).click();const section=page.getByRole("region",{name:"Stage rough-cut preview"});await section.locator("summary").click();const preview=section.locator("video");await expect(preview).toBeVisible();const playback=await preview.evaluate(async element=>{const v=element as HTMLVideoElement;v.muted=true;await v.play();const before=v.currentTime;await new Promise(resolve=>setTimeout(resolve,500));v.pause();return {before,after:v.currentTime,duration:v.duration,error:v.error?.code??null,src:v.currentSrc};});expect(playback.error).toBeNull();expect(playback.after).toBeGreaterThan(playback.before);await save("rough-cut-preview-playback",playback);
    if(await page.getByRole("dialog").count())await page.getByRole("dialog").getByRole("button",{name:/^(?:Close|关闭)$/u}).click();
    if(interactiveMaintenance==="resource-files"){
-   await page.locator("#task-session-message").fill("Maintain the source resource and file during this rough-cut: create a knowledge note containing the original library opening date, read it fully, write and fully read the same source fact in this task output folder. Preserve the exact current pipeline operation, work pins and review; do not revise or approve the film.");await page.getByRole("button",{name:"Start",exact:true}).click();await expect(page.getByText(`Rough-cut maintenance complete. I read the resource and file: ${model.roughcut.text.trim()} The original pipeline command, work and pending review remain unchanged.`,{exact:true})).toBeVisible({timeout:300000});
+   await page.locator("#task-session-message").fill(roughCutMaintenanceMessage);await page.getByRole("button",{name:"Start",exact:true}).click();await expect(page.getByText(`Rough-cut maintenance complete. I read the resource and file: ${model.roughcut.text.trim()} The original pipeline command, work and pending review remain unchanged.`,{exact:true})).toBeVisible({timeout:300000});
    const after=await detail();expect(after.creation_document).toEqual(before.creation_document);expect(after.creation?.pending_review).toEqual(before.creation?.pending_review);expect(after.runs).toEqual(before.runs);expect(await readFile(join(profile,"home/.onepix/data/workspace",model.roughcut.path),"utf8")).toBe(model.roughcut.text);await save("rough-cut-maintenance",{detail:after,observed:model.roughcut.observed});
    }else{
    if(!model.research)throw Error("Actual research fixture unavailable");await page.locator("#task-session-message").fill("Research the original dynamic library source during this rough-cut: search its record, open the returned page, expand the actual DOM record, capture it and download its source image. Preserve the current pipeline operation, work and review.");await page.getByRole("button",{name:"Start",exact:true}).click();await expect(page.getByText(`Research complete. I observed the expanded original page: ${model.research.fact} I retained the actual screenshot and downloaded source bytes. Source rights remain unknown. The current work and review are unchanged. Sources: https://entry-source.onepix.test/entry ; https://entry-source.onepix.test/brand.png.`,{exact:true})).toBeVisible({timeout:300000});
@@ -92,7 +93,7 @@ test(scenario==="dh-script"?"original digital-human Product form binds SCRIPT to
    }
    for(const width of [1280,860])await snapshot("rough-cut-maintenance",width);
    await page.setViewportSize({width:1280,height:800});
-   if(!await page.getByRole("dialog").count())await page.getByRole("button",{name:/^(?:View Current work|查看当前作品)/}).click();await page.getByRole("button",{name:"Confirm this version and continue",exact:true}).click();if(await page.getByRole("dialog").count())await page.getByRole("dialog").getByRole("button",{name:/^(?:Close|关闭)$/u}).click();
+   if(!await page.getByRole("dialog").count())await page.getByRole("button",{name:/^(?:View Current work|查看当前作品)/}).click();await page.getByRole("dialog").getByRole("button",{name:"Confirm this version and continue",exact:true}).click();if(await page.getByRole("dialog").count())await page.getByRole("dialog").getByRole("button",{name:/^(?:Close|关闭)$/u}).click();
   }
   let recoveryEvidence:Awaited<ReturnType<typeof originalMediaCheckpoint>>;
   if(recovery){
@@ -129,7 +130,9 @@ test(scenario==="dh-script"?"original digital-human Product form binds SCRIPT to
   if(scenario==="direct"){
    const sessionId=taskSessionIdSchema.parse(rows.find(row=>row.event==="request"&&row.channel==="task-session:create-agent")?.request.task_session_id);
    const detail=()=>page.evaluate(id=>window.onePix.taskSession.get({schema_version:1,task_session_id:id}),sessionId);
-   const beforePolicy=await detail(),effects=model.calls.filter(call=>call.operation.startsWith("STANDARD_")||call.operation==="OPENAI_IMAGE_GENERATE");
+   let beforePolicy=await detail();
+   await expect.poll(async()=>{beforePolicy=await detail();return {phase:beforePolicy.creation?.phase,stage:beforePolicy.creation?.current_stage};},{timeout:90000,intervals:[250,1000]}).toEqual({phase:"completed",stage:"final"});
+   const effects=model.calls.filter(call=>call.operation.startsWith("STANDARD_")||call.operation==="OPENAI_IMAGE_GENERATE");
    const taskId=taskIdSchema.parse(beforePolicy.runs.at(-1)?.task_id),taskRoot=join(profile,"home/.onepix/data/tasks",taskId),compositionRoot=join(profile,"home/.onepix/data/agent/pipeline-run-compositions-v1");
    const originalMedia=async()=>{
     const records=await Promise.all((await readdir(compositionRoot)).filter(name=>name.endsWith(".json")).map(async name=>{const bytes=await readFile(join(compositionRoot,name));return {name,sha256:createHash("sha256").update(bytes).digest("hex"),value:JSON.parse(bytes.toString()).record};}));
@@ -145,7 +148,9 @@ test(scenario==="dh-script"?"original digital-human Product form binds SCRIPT to
    const before=await detail();expect(before.creation_document).toEqual(beforePolicy.creation_document);expect(before.runs).toEqual(beforePolicy.runs);expect(before.creation?.pending_review).toEqual(beforePolicy.creation?.pending_review);expect(await originalMedia()).toEqual(mediaBefore);expect(model.calls).toEqual(callsBeforePolicy);expect(readJsonl(ipc).trim().split("\n").map(line=>JSON.parse(line)).filter(row=>row.event==="request"&&/confirm|generate|approve/.test(row.channel))).toEqual(requestsBeforePolicy);
    await save("completed-policy-transition",{before:beforePolicy,after:before,mediaBefore,mediaAfter:await originalMedia(),scope:"Completed direct to interactive policy preservation and subsequent ordinary maintenance only; no claim for new video progression under the new policy"});await save("completed-before-maintenance",before);
    await page.getByRole("dialog").getByRole("button",{name:/^(Close|关闭)$/u}).click();await page.locator("#task-session-message").fill("Exercise the original file lifecycle in this completed task output directory: write the original source fact, patch without changing the date, full read, copy, move, trash, restore and full read the restored file. Keep this completed video and work unchanged; do not generate another video.");await page.getByRole("button",{name:"Start",exact:true}).click();
-   await expect(page.getByText(`Task file lifecycle complete. I read the restored original bytes: ${model.files.updated.trim()} The current work and review are unchanged.`,{exact:true})).toBeVisible({timeout:300000});
+   // Nine model turns share the existing whole-test deadline; do not end the
+   // observation on a second, shorter deadline before the final reply arrives.
+   await expect(page.getByText(`Task file lifecycle complete. I read the restored original bytes: ${model.files.updated.trim()} The current work and review are unchanged.`,{exact:true})).toBeVisible({timeout:info.timeout});
    const after=await detail();expect(after.creation_document).toEqual(before.creation_document);expect(after.creation?.pending_review).toEqual(before.creation?.pending_review);expect(after.runs).toEqual(before.runs);expect(model.calls.filter(call=>call.operation.startsWith("STANDARD_")||call.operation==="OPENAI_IMAGE_GENERATE")).toEqual(effects);
    for(const name of ["entry-source.txt","entry-restored.txt"]){const bytes=await readFile(join(profile,"home/.onepix/data/workspace",model.files.prefix,name));expect(bytes.toString()).toBe(model.files.updated);await save(`completed-${name}-bytes`,{bytes:bytes.length,sha256:createHash("sha256").update(bytes).digest("hex"),text:bytes.toString()});}
    expect(await originalMedia()).toEqual(mediaBefore);await save("completed-file-maintenance",{detail:after,observed:model.files.observed,prefix:model.files.prefix,original_media:mediaBefore});

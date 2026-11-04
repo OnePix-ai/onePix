@@ -803,6 +803,40 @@ it.each(["next-draft","revision-conflict","request-cancelled"] as const)("waits 
  expect(f.starts).toEqual([taskId]);
 });
 
+it.each(["policy","revision-conflict","request-cancelled"] as const)("waits for terminal execution cleanup before changing continuation policy (%s)", async mode => {
+ const {f,id,request}=await priorGenerationFixture();
+ const {NativeExecutionOwnership}=await import("../../../../packages/node-engine/src/execution-ownership.js");
+ await mkdir(createOnePixUserDataLayoutFromRoot(join(f.root,".onepix"),onePixPathFlavorForPlatform(process.platform)).dataRoot,{recursive:true});
+ const owner=new NativeExecutionOwnership({onePixRoot:join(f.root,".onepix"),executionMode:"development",nativeFsGuardResourcesRoot:resolve(".cache/native-fs-guard",`${process.platform}-${process.arch}`)});
+ f.dependencies.ownership=owner;
+ const completion=Promise.withResolvers<void>(),started=Promise.withResolvers<void>(),cleaning=Promise.withResolvers<void>(),finish=Promise.withResolvers<void>();
+ const taskId=`task_${"n".repeat(26)}`,retain=f.dependencies.snapshots.retainForTasks;
+ f.dependencies.snapshots.retainForTasks=async(...args)=>{const pin=await retain(...args);return {...pin,release:async(options?:{preserveSnapshots?:boolean})=>{cleaning.resolve();await finish.promise;await pin.release(options);}};};
+ f.dependencies.kernel.startWithAcceptance=(task,input,options)=>{f.starts.push(task);f.runs.set(task,{schema_version:1,task_id:task,pipeline_id:input.pipeline_id,pipeline_version:input.pipeline_version,status:"running",created_at:f.now,updated_at:f.now,provider_invocation_scope:"direct",origin:options!.origin!});started.resolve();return {accepted:Promise.resolve(),completion:completion.promise};};
+ f.dependencies.kernel.cancel=async task=>{f.runs.set(task,{...f.runs.get(task)!,status:"cancelled"});completion.resolve();};
+ const entry=new DesktopCreationEntry(f.dependencies),service=new adapter.CreationTaskSessionService({entry,metadata:f.metadata,clock:f.clock,planner:f.planner,ownership:owner});
+ await owner.untilAccepted<void>(async accept=>{const running=entry.start(taskId,request,id);void running.catch(started.reject);await started.promise;accept();await running;});
+ await entry.cancel(taskId);await cleaning.promise;
+ const before=(await entry.sessions.get(id))!,journal=await entry.journal.page(id),caller=new AbortController();
+ const command={schema_version:1 as const,task_session_id:id,operation_id:`task_session_operation_${"p".repeat(26)}`,expected_revision:before.revision,requested_policy:{mode:"interactive" as const}};
+ let result:Awaited<ReturnType<typeof service.creationPolicy>>|undefined,failure:unknown,settled=false;
+ const changing=service.creationPolicy(command,caller.signal).then(value=>{result=value;settled=true;},error=>{failure=error;settled=true;});
+ try{
+  await new Promise(resolve=>setTimeout(resolve,1000));
+  expect({settled,failure}).toEqual({settled:false,failure:undefined});
+  expect(await entry.sessions.get(id)).toEqual(before);expect(await entry.journal.page(id)).toEqual(journal);
+  if(mode==="revision-conflict")await owner.withSessionControl(id,new AbortController().signal,active=>service.creationPolicy({...command,operation_id:`task_session_operation_${"q".repeat(26)}`,requested_policy:{mode:"interactive",auto_advance_through:"script"}},active));
+  if(mode==="request-cancelled"){caller.abort(Error("policy request cancelled"));await owner.withSessionControl(id,new AbortController().signal,async active=>active.throwIfAborted());}
+ }finally{finish.resolve();await owner.settle();await changing;}
+ const after=(await entry.sessions.get(id))!;
+ expect(after.document).toEqual(before.document);expect(after.session.pending_review).toEqual(before.session.pending_review);
+ expect(after.receipts.filter(receipt=>receipt.operation_id===command.operation_id)).toHaveLength(mode==="policy"?1:0);
+ if(mode==="policy"){expect(failure).toBeUndefined();expect(result?.creation?.current_mode).toBe("interactive");await service.creationPolicy(command);}
+ else if(mode==="revision-conflict"){expect(failure).toMatchObject({code:"REVISION_CONFLICT"});expect(after.session.execution_policy).toMatchObject({mode:"interactive",auto_advance_through:"script"});}
+ else{expect(failure).toMatchObject({message:"policy request cancelled"});expect(after.session.execution_policy).toEqual(before.session.execution_policy);}
+ expect(f.starts).toEqual([taskId]);
+});
+
 it("projects the original live Batch activity into a cancellable session and reads its terminal JSON after restart", async () => {
  const f=await desktopFixture(),id=`task_session_${"z".repeat(26)}` as const,batch="task_original_batch";
  await f.metadata.save({schema_version:1,task_session_id:id,kind:"manual",phase:"draft",revision:0,created_at:f.now,updated_at:f.now,display_title:"Batch",output_policy:"global",agent_session_ids:[],run_task_ids:[batch],manual_draft:defaultTaskCreationDraft("batch")},null);

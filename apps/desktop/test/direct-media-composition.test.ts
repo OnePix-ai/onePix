@@ -150,7 +150,7 @@ describe("Utility direct-media composition", () => {
       [
         "vision", "vision", "vision",
         "image", "image", "image",
-        "video", "video", "video",
+        "video", "video", "video", "video",
       ],
     ]);
     expect(registrations.at(-1)?.createTranscription).toBeTypeOf("function");
@@ -259,7 +259,10 @@ describe("Utility direct-media composition", () => {
       snapshot: selectedSnapshot,
     });
 
-    expect(registration.directMediaBindings).toHaveLength(9);
+    expect(registration.directMediaBindings).toHaveLength(10);
+    expect(registration.directMediaBindings?.filter(({ protocol }) =>
+      protocol.model_id === "wan3.0-video"
+    )).toHaveLength(1);
     expect(createMaterializer).not.toHaveBeenCalled();
   });
 

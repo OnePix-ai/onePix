@@ -96,7 +96,14 @@ export class NativeExecutionOwnership {
   try{await current.lease.verifyActive();this.#assertScopes(held);const active=AbortSignal.any([signal,current.lease.signal]);active.throwIfAborted();return await this.#context.run([{record:current,signal:active}],()=>operation(active));}
   finally{current.children.delete(settled.promise);settled.resolve();}
  }
- #close(record:Held):Promise<void>{return record.closing??=record.lease.release();}
+ #close(record:Held):Promise<void>{return record.closing??=(async()=>{
+  try{await record.lease.release();}
+  catch(error){
+   // Loss cleanup can already have disposed the opaque lease. Keep the original
+   // native loss evidence instead of replacing it with spent-authority failure.
+   record.lease.signal.throwIfAborted();throw error;
+  }
+ })();}
  async #run<T>(key:string,signal:AbortSignal,operation:(signal:AbortSignal)=>Promise<T>):Promise<T>{
   signal.throwIfAborted();const held=this.#context.getStore()??[];
   this.#assertScopes(held);
