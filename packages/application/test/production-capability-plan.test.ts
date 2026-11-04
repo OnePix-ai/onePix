@@ -3,6 +3,12 @@ import {compileProductionCapabilityPlan} from "../src/creation/production-capabi
 const selection={provider_id:"image",profile_id:`provider_profile_${"a".repeat(26)}`,model_id:"image"};
 export const imageRoute={schema_version:1,mapping_version:"production-routes-1",adapter:{id:"fixture",version:"1.0.0"},model_id:"image",model_version:"1",capability:"image",routes:[{id:"reference-image",subjects:["human","animal","object","scene","other"],inputs:[{role:"reference_image",min:0,max:16,media_types:["image/png","image/jpeg","image/webp"],max_bytes:16777216,streaming:false}],max_total_bytes:67108864,reference_derivation:true,lip_sync:"none",duration_seconds:[]}]};
 const req=(id="views")=>({id,purpose:"asset-view",selection,route_id:"reference-image",subjects:["object"],reference_count:1,requires_reference_derivation:true,lip_sync:false,media:[]});
+it("requires the characterized output canvas before a production video can be dispatched",()=>{
+ const descriptor={...imageRoute,capability:"video",routes:[{...imageRoute.routes[0]!,id:"first-frame",inputs:[{role:"first_frame",min:1,max:1,media_types:["image/png"],max_bytes:16777216,streaming:false}],duration_parameter:"duration",duration_seconds:[3,5],output_sizes:[{width:1080,height:1920}]}]},node={...req(),purpose:"shot-video",route_id:"first-frame",requires_reference_derivation:false,output_size:{width:1080,height:1920}},input={schema_version:1,work_kind:"short_drama",provider_snapshot_digest:"a".repeat(64),planning_cost_microunits:0,capabilities:[{selection,descriptor}],requirements:[node]};
+ expect(compileProductionCapabilityPlan(input).nodes[0]!.requirement).toMatchObject({output_size:node.output_size});
+ expect(()=>compileProductionCapabilityPlan({...input,requirements:[{...node,output_size:{width:1024,height:1024}}]})).toThrow("production_output_size_unavailable");
+ const {output_size:_size,...missing}=node;expect(()=>compileProductionCapabilityPlan({...input,requirements:[missing]})).toThrow("production_output_size_unavailable");
+});
 it("rejects an incomplete recipe before any paid node and preserves planning costs",()=>{
  const input={schema_version:1,work_kind:"short_drama",provider_snapshot_digest:"a".repeat(64),planning_cost_microunits:42,capabilities:[{selection,descriptor:imageRoute}],requirements:[{...req("establish"),purpose:"storyboard",subjects:["human","scene"],reference_count:3}]};
  expect(compileProductionCapabilityPlan(input).planning_cost_microunits).toBe(42);

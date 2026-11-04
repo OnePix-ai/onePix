@@ -24,7 +24,7 @@ export async function exerciseOriginalDigitalHuman(input:{page:Page;app:Electron
  for(const [label,selection] of [
   ["Narration provider",[textProfile,"ollama","entry-model",null]],
   ["Character provider",[profiles.media,"dashscope","wan2.7-image",null]],
-  ["Create video provider",[profiles.media,"dashscope","wan2.7-r2v-2026-06-12",null]],
+  ["Create video provider",[profiles.media,"dashscope","wan2.7-i2v-2026-04-25",null]],
   ["Speech",[profiles.speech,"chatterbox-local","chatterbox",null]],
  ] as const)await page.getByRole("combobox",{name:label,exact:true}).selectOption(JSON.stringify(selection));
  const voice=page.getByRole("combobox",{name:"Voice",exact:true});await expect(voice).toHaveJSProperty("tagName","INPUT");await expect(voice).toBeEditable();await voice.fill("original-local-voice");

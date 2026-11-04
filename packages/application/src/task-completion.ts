@@ -1,5 +1,5 @@
 import type { TaskId } from "@onepix/domain";
 
 export interface TaskCompletionPort {
-  complete(taskId: TaskId): Promise<void>;
+  complete(taskId: TaskId, revalidate: () => Promise<void>): Promise<void>;
 }

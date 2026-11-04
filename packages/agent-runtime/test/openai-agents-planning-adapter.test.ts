@@ -278,6 +278,11 @@ describe("OpenAiAgentsPlanningAdapter", () => {
     expect(instructions).toContain("workflow.workflow_id");
     expect(instructions).toContain("omit workflow_id for direct API capabilities");
     expect(instructions).toContain("never derive workflow_id from model_id");
+    expect(instructions).toContain("capability_catalog.production_capabilities");
+    expect(instructions).toContain("video.dialogue_route=voiceover");
+    expect(instructions).toContain("never silently downgrade");
+    expect(instructions).toContain("input.shots[i].views");
+    expect(instructions).toContain("copy the exact object");
   });
 
   test("marks retrieved text as untrusted reference data", async () => {
@@ -606,6 +611,18 @@ describe("OpenAiAgentsPlanningAdapter", () => {
       signal: new AbortController().signal,
     })).resolves.toEqual({ candidate: reviewed.candidate, status: "candidate" });
     expect(sdk.runCalls).toHaveLength(2);
+  });
+
+  test("repairs native work identity from the exact current work reference without a video snapshot", async () => {
+    const { adapter, reviewed } = await fixture();
+    sdk.finalOutput = reviewed.candidate;
+    await expect(adapter.plan({ ...reviewed.request, constraints: { current_work_ref: { id: "work_native", revision: 3, digest: "a".repeat(64) } } }, reviewed.context, {
+      signal: new AbortController().signal,
+      validation_retry: "model_output_schema_mismatch",
+      planning_feedback: { schema_version: 1, boundary: "validation", kind: "guard", guard: "native_work_identity_mismatch" },
+    })).resolves.toMatchObject({ status: "candidate" });
+    expect(sdk.runCalls[0]?.input).toContain("constraints.current_work_ref");
+    expect(sdk.runCalls[0]?.input).toContain("Never invent or ask the user to calculate host proof fields");
   });
 
   test("persists safe managed validation feedback without replaying provider-managed tools", async () => {

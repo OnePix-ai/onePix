@@ -302,6 +302,100 @@ describe("ProjectOutputPublisher", () => {
     // Preserve original scoped fixtures for this unit.
   });
 
+  it.each([false, true])("queues publications before native dispatch and releases the lane after failure=%s", async (failFirst) => {
+    const firstEntered = Promise.withResolvers<void>(), releaseFirst = Promise.withResolvers<void>();
+    const entries = [artifact("media/final.mp4", "original movie")];
+    const secondTask = `task_${"c".repeat(26)}` as TaskId;
+    const calls: TaskId[] = [];
+    const records = new Map<string, MemoryIntentStore>();
+    const forTask = (id: string) => { let store = records.get(id); if (!store) { store = new MemoryIntentStore(); records.set(id, store); } return store; };
+    const intents: ProjectOutputIntentStore = {
+      load: (id) => forTask(id).load(), prepare: (input) => forTask(input.task_id).prepare(input),
+      beginObservation: (input) => forTask(input.task_id).beginObservation(input),
+      markCommitted: (input) => forTask(input.task_id).markCommitted(input),
+      markReconciled: (input) => forTask(input.task_id).markReconciled(input),
+      markRetained: (input) => forTask(input.task_id).markRetained(input),
+    };
+    const target = new ProjectOutputPublisher({
+      artifacts: { ...artifactStore(entries), list: async (id) => entries.map(({ record }) => ({ ...record, task_id: id })) },
+      intents, globalWorkspaceRoot: PROJECT_ROOT, globalRootIdentity: async () => ROOT_IDENTITY,
+      projects: repository(async () => project()),
+      workspaces: { load: async (id) => ({ ...workspace("global"), task_id: id }) },
+      outputOwner: { resolve: async (id) => ({ output_owner_task_id: id, workspace: { ...workspace("global"), task_id: id } }) },
+      nativeClient: nativeClient(async (request, _artifacts, acknowledge) => {
+        calls.push(request.taskId);
+        if (calls.length === 1) { firstEntered.resolve(); await releaseFirst.promise; if (failFirst) throw new NativeFsGuardClientError("NATIVE_FS_GUARD_RETAINED"); }
+        return committed(request, acknowledge);
+      }),
+    });
+    const first = target.complete(TASK_ID).then(() => "completed", () => "failed");
+    await firstEntered.promise;
+    const second = target.complete(secondTask);
+    // The second caller must wait before preparing or dispatching against the shared native root.
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    const beforeRelease = [...calls];
+    releaseFirst.resolve();
+    await expect(first).resolves.toBe(failFirst ? "failed" : "completed");
+    await expect(second).resolves.toBeUndefined();
+    expect(beforeRelease).toEqual([TASK_ID]);
+    expect(calls).toEqual([TASK_ID, secondTask]);
+    expect((await intents.load(secondTask))?.state).toBe("committed");
+    expect((await intents.load(TASK_ID))?.state).toBe(failFirst ? "retained" : "committed");
+  });
+
+  it("rejects an authority revoked while queued before another native dispatch", async () => {
+    const entered = Promise.withResolvers<void>(), release = Promise.withResolvers<void>();
+    let allowed = true, calls = 0, checks = 0;
+    const target = createPublisher({ artifacts: artifactStore([artifact("manifest.json", "original")]),
+      nativeClient: nativeClient(async (request, _artifacts, acknowledge) => {
+        if (++calls === 1) { entered.resolve(); await release.promise; }
+        return committed(request, acknowledge);
+      }) });
+    const first = target.complete(TASK_ID);
+    await entered.promise;
+    const queued = target.complete(TASK_ID, async () => { checks++; if (!allowed) throw Error("original_export_revoked"); }).then(() => "completed", () => "rejected");
+    allowed = false;
+    release.resolve();
+    await first;
+    await expect(queued).resolves.toBe("rejected");
+    expect(calls).toBe(1);
+    expect(checks).toBe(1);
+  });
+
+  it("revalidates the same caller authority again after acquiring the native lease", async () => {
+    let allowed = true, checks = 0, reads = 0;
+    const intents = new MemoryIntentStore();
+    const target = createPublisher({ artifacts: artifactStore([artifact("manifest.json", "original")]), intents,
+      nativeClient: nativeClient(async (request, artifacts, acknowledge) => {
+        allowed = false;
+        await request.afterLeaseAcquired?.();
+        for (const artifact of artifacts) { await artifact.read(); reads++; }
+        return committed(request, acknowledge);
+      }) });
+    await expect(target.complete(TASK_ID, async () => { checks++; if (!allowed) throw Error("original_export_revoked"); })).rejects.toMatchObject({ code: "PROJECT_OUTPUT_FAILED" });
+    expect(checks).toBe(2);
+    expect(reads).toBe(0);
+    expect(intents.record?.state).toBe("retained");
+  });
+
+  it("rejects cancellation during leased root checks before sending a manifest", async () => {
+    const entered = Promise.withResolvers<void>(), release = Promise.withResolvers<void>();
+    let allowed = true, projectReads = 0, artifactReads = 0;
+    const target = createPublisher({ artifacts: artifactStore([artifact("manifest.json", "original")]),
+      projects: repository(async () => { if (++projectReads === 2) { entered.resolve(); await release.promise; } return project(); }),
+      nativeClient: nativeClient(async (request, artifacts, acknowledge) => {
+        await request.afterLeaseAcquired?.();
+        for (const artifact of artifacts) { await artifact.read(); artifactReads++; }
+        return committed(request, acknowledge);
+      }) });
+    const result = target.complete(TASK_ID, async () => { if (!allowed) throw Error("original_export_cancelled"); }).then(() => "completed", () => "rejected");
+    await entered.promise;
+    allowed = false;
+    release.resolve();
+    await expect(result).resolves.toBe("rejected");
+    expect(artifactReads).toBe(0);
+  });
+
   it("publishes configured global workspace instead of skipping kernel output", async () => {
     let observed: NativeFsGuardPublishRequest | undefined;
     const target = createPublisher({

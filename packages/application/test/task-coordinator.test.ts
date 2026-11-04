@@ -967,11 +967,14 @@ describe("DefaultTaskCoordinator", () => {
   test("keeps cancellation terminal when native completion is already in progress", async () => {
     const completionStarted = deferred<void>();
     const releaseCompletion = deferred<void>();
+    let nativeDispatches = 0;
     const harness = createHarness({
       completion: {
-        async complete() {
+        async complete(_taskId, revalidate) {
           completionStarted.resolve(undefined);
           await releaseCompletion.promise;
+          await revalidate?.();
+          nativeDispatches++;
         },
       },
     });
@@ -992,6 +995,7 @@ describe("DefaultTaskCoordinator", () => {
     releaseCompletion.resolve(undefined);
 
     await expect(operation.completion).resolves.toBeUndefined();
+    expect(nativeDispatches).toBe(0);
     expect(harness.taskStore.saved.map(({ status }) => status)).toEqual([
       "running",
       "cancelled",

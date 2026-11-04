@@ -96,3 +96,13 @@ describe("Token Plan media parameter authority", () => {
       .toMatchObject({ format: "mp3", sample_rate: 24_000 });
   });
 });
+
+it("aligns the current Wan3 string authority without expanding historical descriptors",()=>{
+ const current=tokenPlanVideoParameterValidator("wan3.0-video");
+ expect(current.protocol).toBe("token-plan-video-wan3");
+ expect(current.input_roles).toEqual(["first_frame","last_frame","reference_image","reference_audio"]);
+ expect(current.parameters.parse({duration:30,audio:true})).toMatchObject({duration:30,audio:true});
+ const retained=tokenPlanVideoParameterValidator({capabilities:["video"],input_modalities:["text"],model_id:"wan3.0-video"});
+ expect(retained.protocol).toBe("token-plan-video-text");expect(retained.input_roles).toEqual([]);
+ expect(()=>retained.parameters.parse({duration:30,audio:true})).toThrow();
+});

@@ -1,4 +1,37 @@
 import {expect,it} from "vitest";
+import {mkdtemp,readFile,rm,writeFile} from "node:fs/promises";
+import {tmpdir} from "node:os";
+import {join} from "node:path";
+import {createStandaloneFileRenderHost} from "../src/internal/main/render-window/standalone-host-assets.js";
+
+it("adapts only the trusted shell's exact script CSP and base to the isolated HTTPS gateway",async()=>{
+ const root=await mkdtemp(join(tmpdir(),"onepix-standalone-shell-"));
+ try{
+  const original=await readFile(new URL("../../../apps/desktop/src/render-window/index.html",import.meta.url));
+  await writeFile(join(root,"index.html"),original);await writeFile(join(root,"host.js"),"trusted host script");
+  const host=createStandaloneFileRenderHost(root),rendered=await host.read("index.html"),text=new TextDecoder().decode(rendered.bytes);
+  expect(text).toContain("script-src https://onepix-render.invalid/host.js;");
+  expect(text).toContain('<base href="https://onepix-render.invalid/" />');
+  expect(text).toContain("default-src 'none'");expect(text).toContain("base-uri 'self'");
+  expect(text).not.toContain("onepix-render://");expect(text).not.toContain("script-src 'self'");
+  expect(new TextDecoder().decode((await host.read("host.js")).bytes)).toBe("trusted host script");
+  expect(await readFile(join(root,"index.html"))).toEqual(original);
+ }finally{await rm(root,{recursive:true,force:true});}
+});
+it.each(["missing-csp","duplicate-csp","missing-base","duplicate-base","additional-protocol-url"])("refuses unexpected standalone shell structure: %s",async kind=>{
+ const root=await mkdtemp(join(tmpdir(),"onepix-standalone-shell-"));
+ try{
+  let html=await readFile(new URL("../../../apps/desktop/src/render-window/index.html",import.meta.url),"utf8");
+  const csp="script-src onepix-render://host/host.js;",base='<base href="onepix-render://host/"';
+  if(kind==="missing-csp")html=html.replace(csp,"script-src 'self';");
+  if(kind==="duplicate-csp")html+=csp;
+  if(kind==="missing-base")html=html.replace(base,'<base href="https://other.invalid/"');
+  if(kind==="duplicate-base")html+=base+" />";
+  if(kind==="additional-protocol-url")html+="<!-- onepix-render://host/extra -->";
+  await writeFile(join(root,"index.html"),html);
+  await expect(createStandaloneFileRenderHost(root).read("index.html")).rejects.toThrow("render_standalone_shell_mismatch");
+ }finally{await rm(root,{recursive:true,force:true});}
+});
 it("refuses unrelated network origins and ambiguous gateway URLs before routing content",async()=>{
  const {logicalRenderUrl}=await import("../src/render.js");
  expect(logicalRenderUrl("https://onepix-render.invalid/render/manifest.json")).toBe("onepix-render://host/render/manifest.json");

@@ -4,7 +4,7 @@ import { StandaloneRenderHost } from "../../../../packages/node-engine/src/rende
 import { createRenderContentReader, type RenderContentReaderDependencies } from "../../../../packages/node-engine/src/internal/main/render-content-reader.js";
 
 /** Fresh production captures for tests that change the selected source layout. */
-export async function nativeStyleRenderBridge(options: RenderContentReaderDependencies & { readonly managedPlaneRoot: string }) {
+export async function nativeStyleRenderBridge(options: RenderContentReaderDependencies & { readonly managedPlaneRoot: string; readonly lifecycle?: (event:{kind:string;request_id?:string})=>void }) {
   const executablePath = process.env.ONEPIX_STANDARD_CHROMIUM_EXECUTABLE;
   const assetsRoot = process.env.ONEPIX_STANDARD_RENDER_ASSETS_ROOT;
   if (!executablePath || !assetsRoot || !isAbsolute(executablePath) || !isAbsolute(assetsRoot)) {
@@ -14,6 +14,7 @@ export async function nativeStyleRenderBridge(options: RenderContentReaderDepend
     executablePath, assetsRoot,
     templateLoader: new CompositeTemplateBundleLoader(resolve("resources"), options.managedPlaneRoot),
     content: createRenderContentReader(options),
+    ...(options.lifecycle?{lifecycle:options.lifecycle}:{}),
   });
   if (!await host.available()) {
     await host.close();

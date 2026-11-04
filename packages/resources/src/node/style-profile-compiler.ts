@@ -115,7 +115,9 @@ export async function prepareStyleScene(
   const rules: StyleRules = v2 ? { ...designRules, typography: { ...designRules.typography, title_size_px: px(designRules.typography.title_size_px), body_size_px: px(designRules.typography.body_size_px) }, media: { ...designRules.media, corner_radius_px: Math.round(designRules.media.corner_radius_px * scale) } } : designRules;
   const brand=effectiveBody.schema_version===2?(effectiveBody.style_type==="brand"?effectiveBody.spec:effectiveBody.style_type==="preset"&&effectiveBody.spec.brand?findStyleComponent(effectiveBody.spec.brand,"brand",snapshots).spec:undefined):undefined;
   const color=(role:NonNullable<typeof layout>["title_color"])=>styleBrandColor({...brand??defaultStyleBrand,colors:rules.colors},role);
-  const renderScene = layout?.title_visible === false ? { ...scene, title: null } : scene;
+  // Visibility is an automatic layout default. An explicit recipe's visible
+  // copy must produce the measured plane required by the composition kernel.
+  const renderScene = scene.layout.kind === "automatic" && layout?.title_visible === false ? { ...scene, title: null } : scene;
   const regions = layoutRegions(profile.body, renderScene, rules, layout?.mode === "fixed");
   const safeArea = captionSafeArea(scene, rules);
   if (scene.caption !== null && !contains(safeArea, regions.regions.caption!)) {

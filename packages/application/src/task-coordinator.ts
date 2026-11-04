@@ -420,9 +420,20 @@ export class DefaultTaskCoordinator implements TaskCoordinator {
 
       if (outcome.status === "completed") {
         try {
-          await this.#completion?.complete(running.task_id);
+          await this.#completion?.complete(running.task_id, async () => {
+            const current = await this.#taskStore.loadRun(running.task_id);
+            const stopped = this.#halted.get(running.task_id);
+            if (stopped) throw stopped;
+            if (this.#activeExecutions.get(running.task_id) !== activeExecution ||
+                state.claimedTerminal || state.durableTerminal || state.persistedTerminal ||
+                !current || canonicalCreationValue(current) !== canonicalCreationValue(running)) {
+              throw executionError;
+            }
+          });
         } catch {
-          outcome = { error: executionError, status: "failed" };
+          const stopped = this.#halted.get(running.task_id);
+          if (stopped?.code === "TASK_INTERRUPTED") throw interruptionError;
+          outcome = stopped ? { error: stopped, status: "cancelled" } : { error: executionError, status: "failed" };
           state.pendingCompleted = undefined;
         }
         if (await this.#settleClaimedTerminal(running, state)) return;

@@ -53,6 +53,20 @@ const LIMITS = {
 } as const;
 
 describe("Utility direct-media composition", () => {
+  it("exposes only reviewed retained Token Plan image and silent Wan3 production routes without I/O",()=>{
+    const profile=tokenPlanProfile(),snapshot=providerSnapshot(profile,88),request=vi.fn(),registration=compositionFixture().createRegistration({profile:snapshot.profiles[0]!,snapshot,concurrency:new ProviderConcurrencyRegistry(providerClock()),http:{request} as unknown as ProviderHttpTransport});
+    const capabilities=registration.production_capabilities??{};
+    expect(capabilities["wan3.0-video"]).toMatchObject({adapter:profile.adapter,model_id:"wan3.0-video",model_version:profile.models.find(row=>row.model_id==="wan3.0-video")!.version,capability:"video",routes:[{id:"first-frame",output_sizes:[{width:1920,height:1080},{width:1080,height:1920},{width:1280,height:720},{width:720,height:1280}],lip_sync:"none",inputs:[{role:"first_frame",min:1,max:1}],duration_parameter:"duration",duration_seconds:Array.from({length:29},(_,index)=>index+2)}]});
+    for(const [id,count]of [["qwen-image-3.0-pro",3],["wan2.7-image",9],["wan2.7-image-pro",9]] as const){expect(capabilities[id]).toMatchObject({adapter:profile.adapter,model_id:id,capability:"image",routes:[{id:"reference-image",reference_derivation:true,lip_sync:"none",inputs:[{role:"reference_image",min:0,max:count}]}]});expect(registration.image_configurations?.[id]?.dimensions).toMatchObject({kind:"range",min_pixels:768*768,max_pixels:2048*2048,max_aspect_ratio:8});}
+    expect(request).not.toHaveBeenCalled();
+  });
+  it.each(["text-only","unknown-version","unverified"])("does not upgrade a retained %s Wan3 descriptor into a production route",mode=>{
+    const profile=tokenPlanProfile(),original=profile.models.find(row=>row.model_id==="wan3.0-video")!;
+    const stale={...original,...(mode==="text-only"?{input_modalities:["text" as const],parameter_schema:listTokenPlanReviewedModelDescriptors().find(row=>row.model_id==="happyhorse-1.1-t2v")!.parameter_schema}:mode==="unknown-version"?{version:"unreviewed"}:{verified:false})};
+    const snapshot=providerSnapshot({...profile,models:profile.models.map(row=>row.model_id===stale.model_id?stale:row)},89),request=vi.fn(),create=()=>compositionFixture().createRegistration({profile:snapshot.profiles[0]!,snapshot,concurrency:new ProviderConcurrencyRegistry(providerClock()),http:{request} as unknown as ProviderHttpTransport});
+    if(mode==="text-only")expect(create().production_capabilities?.[stale.model_id]).toBeUndefined();else expect(create).toThrow("Token Plan registration is invalid");expect(request).not.toHaveBeenCalled();
+  });
+
   it.each([false, true])("composes Agent Plan text/image/video without submitting media (enabled=%s)", enabled => {
     const created = createProfileFromTemplate({ alias: "Agent Plan", profile_id: PROFILE_ID, template_id: "volcengine-agent-plan" });
     const p = { ...created, enabled, ...(enabled ? { credential_ref: CREDENTIAL_REF } : {}) };
@@ -150,7 +164,7 @@ describe("Utility direct-media composition", () => {
       [
         "vision", "vision", "vision",
         "image", "image", "image",
-        "video", "video", "video",
+        "video", "video", "video", "video",
       ],
     ]);
     expect(registrations.at(-1)?.createTranscription).toBeTypeOf("function");
@@ -259,7 +273,10 @@ describe("Utility direct-media composition", () => {
       snapshot: selectedSnapshot,
     });
 
-    expect(registration.directMediaBindings).toHaveLength(9);
+    expect(registration.directMediaBindings).toHaveLength(10);
+    expect(registration.directMediaBindings?.filter(({ protocol }) =>
+      protocol.model_id === "wan3.0-video"
+    )).toHaveLength(1);
     expect(createMaterializer).not.toHaveBeenCalled();
   });
 

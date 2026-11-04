@@ -545,6 +545,9 @@ function wrapLease(
     snapshot: lease.snapshot,
     snapshot_id: lease.snapshot_id,
     videoInputRoles: (selection) => lease.videoInputRoles(selection),
+    ...(lease.productionCapabilities === undefined ? {} : {
+      productionCapabilities: (selection, capability) => lease.productionCapabilities!(selection, capability),
+    }),
     ...(lease.imageConfiguration === undefined ? {} : {
       imageConfiguration: (selection: CapabilitySelection) => lease.imageConfiguration!(selection),
     }),

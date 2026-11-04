@@ -38,6 +38,7 @@ export const DIRECT_MEDIA_PROVIDERS_PROVIDER_SOURCE_PATHS = Object.freeze([
   "packages/provider-adapters/src/token-plan/index.ts",
   "packages/provider-adapters/src/token-plan/managed-text-adapter.ts",
   "packages/provider-adapters/src/token-plan/media-parameters.ts",
+  "packages/provider-adapters/src/token-plan/production-capability.ts",
   "packages/provider-adapters/src/token-plan/registration.ts",
   "packages/provider-adapters/src/token-plan/responses-codec.ts",
   "packages/provider-adapters/src/token-plan/text-adapter.ts",

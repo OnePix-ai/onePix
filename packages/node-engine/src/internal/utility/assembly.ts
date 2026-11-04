@@ -532,6 +532,17 @@ const executionOwnership = new NativeExecutionOwnership({ ...options.installatio
   onActivity: active => utilityPort.postMessage({ schema_version: 1, request_id: "execution_activity",
     timestamp: new Date().toISOString(), type: "execution.activity", active }),
 });
+const publishOwnedOutput = (taskId: import("@onepix/domain").TaskId, signal: AbortSignal, verify: () => Promise<void>) =>
+  executionOwnership.withTask(taskId, signal, async active => {
+    const revalidate = async () => {
+      active.throwIfAborted();
+      await verify();
+      await executionOwnership.verifyTask(taskId);
+      active.throwIfAborted();
+    };
+    await revalidate();
+    await projectOutputPublisher.complete(taskId, revalidate);
+  });
 const bindingCommitLease = new NativeProviderBindingCommitLease({
   tasksRoot,
   ownership: executionOwnership,
@@ -912,7 +923,7 @@ const manualMaterialLifecycle=new NativeMaterialLifecycle({root:agentRoot,store:
 const productionCanvas=new ProductionCanvasNormalizer({resolveRuntime:resolveFfmpegRuntime,utilityRoot:mediaRoot});
 const preparedAssetPublications:NativePreparedAssetPublication=new NativePreparedAssetPublication({entry:()=>creationEntry,artifacts:artifactStore,resources:taskResourceStore,manifest:artifactManifest,publications:assetPublications,catalog:new FileAssetCatalogStore(agentRoot),workspaces:taskWorkspaceStore,clock,publisher:projectOutputPublisher,intents:projectOutputIntentStore,packages:assetPackages,binding:async(admission,signal)=>{signal.throwIfAborted();if(admission.scope==="project"){const project=await projectRepository.get(admission.project_id!);if(!project?.root_identity)throw Error("asset_root_unbound");return{scope:{kind:"project",project_id:admission.project_id!},root_id:`root_${admission.project_id}`,identity:project.root_identity,revision:project.revision};}const registration=await readNativeWorkspaceRegistration(agentRoot);if(!registration||registration.root_path!==layout.workspaceRoot)throw Error("asset_root_unbound");return{scope:{kind:"global"},root_id:"root_global",identity:registration.root_identity,revision:0};}});
 const productionAssessments=new NativeProductionAssessments({entry:()=>creationEntry});
-const seriesHost=new NativeSeriesHost({afterCheckpoint:(checkpoint,signal)=>seriesStageReviews.reconcile(checkpoint,signal),root:agentRoot,entry:()=>creationEntry,artifacts:artifactStore,resources:taskResourceStore,manifest:artifactManifest,projects:projectRepository,packages:assetPackages,intents:projectOutputIntentStore,publisher:projectOutputPublisher,inspectImage:inspectAssetImage,retained:{adopt:(...args)=>retainedScreenplays.adopt(...args)},publish:(task,signal,verify)=>executionOwnership.withTask(task,signal,async()=>{await verify();await executionOwnership.verifyTask(task);await projectOutputPublisher.complete(task);}),acceptance:{assertCurrent:async(root,signal)=>{if(!creationEntry.dependencies.production?.singleAcceptance)throw Error("series_single_episode_acceptance_required");await creationEntry.dependencies.production.singleAcceptance(root,signal);}}});
+const seriesHost=new NativeSeriesHost({afterCheckpoint:(checkpoint,signal)=>seriesStageReviews.reconcile(checkpoint,signal),root:agentRoot,entry:()=>creationEntry,artifacts:artifactStore,resources:taskResourceStore,manifest:artifactManifest,projects:projectRepository,packages:assetPackages,intents:projectOutputIntentStore,publisher:projectOutputPublisher,inspectImage:inspectAssetImage,retained:{adopt:(...args)=>retainedScreenplays.adopt(...args)},publish:publishOwnedOutput,acceptance:{assertCurrent:async(root,signal)=>{if(!creationEntry.dependencies.production?.singleAcceptance)throw Error("series_single_episode_acceptance_required");await creationEntry.dependencies.production.singleAcceptance(root,signal);}}});
 const workspaceAssetSources=createNativeWorkspaceAssetSources({root:agentRoot,entry:()=>creationEntry,resources:taskResourceStore,artifacts:artifactStore,inspectImage:inspectAssetImage,series:seriesHost.authority});
 const adoptedAssetSources=new NativeAdoptedAssetSources({reuse:{authorizeTask:(...args)=>voiceRevisions.authorizeTask(...args),authorizeReceipt:(...args)=>voiceRevisions.authorizeReceipt(...args)},workspace:workspaceAssetSources,series:seriesHost.sources,root:agentRoot,entry:()=>creationEntry,resources:taskResourceStore,artifacts:artifactStore,inspectImage:inspectAssetImage,manifest:async(version,signal)=>{signal.throwIfAborted();const publication=await assetPublications.findPublication(version),state=await assetPublications.load(publication.operation_id);if(!state?.receipt)throw Error("asset_source_publication_missing");return state.intent.manifest;}});
 const assetPreparationTaskServices=createUtilityAssetPreparationTaskServiceFactory({sources:adoptedAssetSources,publication:preparedAssetPublications,afterCheckpoint:(checkpoint,signal)=>producerStageReviews.reconcile(checkpoint,signal),styles:{resolve:(admission,style,signal,shot,purpose)=>productionStyles.resolve(admission,style,signal,shot,purpose)},entry:()=>creationEntry,artifacts:artifactStore,resources:taskResourceStore,manifest:artifactManifest,requests:productionRequests,standardTaskServices:standard.taskServices,canvas:productionCanvas,transformer:new AssetImageTransformer({resolveRuntime:resolveFfmpegRuntime,utilityRoot:mediaRoot})});
@@ -1113,7 +1124,17 @@ const taskEventPublisher = createUtilityTaskEventPublisher(utilityPort, clock);
 const coreCoordinator = new DefaultTaskCoordinator({
   initialization: creationTaskInitializer,
   clock,
-  completion: {async complete(taskId){await executionOwnership.verifyTask(taskId);await projectOutputPublisher.complete(taskId);}},
+  completion: {async complete(taskId, verifyRun){
+    const originalSignal = executionOwnership.currentSignal();
+    const revalidate = async () => {
+      originalSignal?.throwIfAborted();
+      await verifyRun();
+      await executionOwnership.verifyTask(taskId);
+      originalSignal?.throwIfAborted();
+    };
+    await revalidate();
+    await projectOutputPublisher.complete(taskId, revalidate);
+  }},
   eventJournal:{read:id=>eventJournal.read(id),async append(id,payload){await executionOwnership.verifyTask(id);return eventJournal.append(id,payload);}},
   execution,
   publisher: {
@@ -1596,7 +1617,7 @@ const taskResources = new DesktopTaskResourceService({materials:manualMaterials.
 return {
   layout, clock, taskStore, artifactStore, taskWorkspaceStore, projectRepository, taskResourceStore,projectOutputIntentStore,
   settleOwnedWork:async()=>{await executionOwnership.settle();await coordinator.settle();},
-  publishOutput:async(taskId:import("@onepix/domain").TaskId,signal:AbortSignal,verify:()=>Promise<void>)=>executionOwnership.withTask(taskId,signal,async()=>{await verify();await executionOwnership.verifyTask(taskId);await projectOutputPublisher.complete(taskId);}),
+  publishOutput:publishOwnedOutput,
   taskSessions, creationEntry, taskSessionService, taskResources, creationCompositionHost, creationResourceAccess,
   agentRuntime, agentSkills, registeredExecutionCommands, providerHost, providerSnapshotStore,
   runtimeOptions:{beginShutdown:()=>taskSessionService.stopAutomaticRecovery(),settleOwnedWork:async()=>{await executionOwnership.settle();await coordinator.settle();},creation:creationEntry,agentBatches:agentBatchExecution,agentService,batchService,coordinator,

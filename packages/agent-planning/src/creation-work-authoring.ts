@@ -1,11 +1,11 @@
-import { outputSpecSchema, creationVisualRequirementSchema, type CreationDocumentV2 } from "@onepix/domain";
+import { productionRevisionRefSchema, outputSpecSchema, creationVisualRequirementSchema, type CreationDocumentV2 } from "@onepix/domain";
 import {assertCreationNativeContinuityFacts,creationNativeContinuityFacts,creationNativeContinuityFactsSchema,canonicalCreationValue,creationShotVisualIntent,inheritPipelineVisualIntent,type PipelineAuthoring,type ShortDramaPipelineInputV1} from "@onepix/application";
 import {sha256Utf8} from "@onepix/retrieval";
 import { z } from "zod";
 
 const creationWorkSchema = z.object({
   schema_version: z.literal(1), id: z.string().min(1).max(128), revision: z.number().int().safe().nonnegative(),
-  digest: z.string().regex(/^[a-f0-9]{64}$/u).optional(),
+  digest: productionRevisionRefSchema.shape.digest.optional(),
   output: outputSpecSchema,
   required_pipeline:z.literal("short-drama").optional(),
   native_continuity:creationNativeContinuityFactsSchema.optional(),
@@ -20,7 +20,7 @@ const creationWorkSchema = z.object({
 type CreationPlanningWorkSnapshot = z.output<typeof creationWorkSchema> & { readonly digest: string };
 
 /** Exact work clocks, native requirements and source references from the authenticated current work. */
-export async function creationPlanningWorkSnapshot(document: CreationDocumentV2):Promise<CreationPlanningWorkSnapshot|undefined> {
+export async function creationPlanningWorkSnapshot(document: CreationDocumentV2, workDigest?:string):Promise<CreationPlanningWorkSnapshot|undefined> {
   if (document.work_kind !== "video") return undefined;
   const parsed=creationWorkSchema.parse({ schema_version: 1, id: document.id, revision: document.revision,
     ...(document.continuity?.requirements?.some(value=>value.preparation)?{required_pipeline:"short-drama"}:{}),
@@ -30,7 +30,9 @@ export async function creationPlanningWorkSnapshot(document: CreationDocumentV2)
     };}),
   });
   const {required_pipeline,...work}=parsed,snapshot={...work,shots:parsed.shots.map(({visual_intent,visual_requirement,...shot})=>({...shot,...(visual_intent?{visual_intent}:{}),...(visual_requirement?{visual_requirement}:{})}))};
-  const sealed={...snapshot,digest:await sha256Utf8(canonicalCreationValue(document)),...(required_pipeline?{native_continuity:creationNativeContinuityFacts(document)}:{})};
+  const digest=await sha256Utf8(canonicalCreationValue(document));
+  if(workDigest!==undefined&&productionRevisionRefSchema.shape.digest.parse(workDigest)!==digest)throw Error("Planning must preserve the original work reference");
+  const sealed={...snapshot,digest,...(required_pipeline?{native_continuity:creationNativeContinuityFacts(document)}:{})};
   return required_pipeline?{...sealed,required_pipeline}:sealed;
 }
 
@@ -38,8 +40,9 @@ type NativeWorkClock = Pick<ShortDramaPipelineInputV1,"output"|"work"> & {
   readonly shots: readonly Pick<ShortDramaPipelineInputV1["shots"][number],"shot_id"|"duration_policy"|"duration_frames">[];
 };
 
-export function assertCreationPlanningWorkPipeline(raw:unknown,pipelineId:string,native?:NativeWorkClock):void{
+export function assertCreationPlanningWorkPipeline(raw:unknown,pipelineId:string,native?:NativeWorkClock,nativeWork?:{readonly id:string;readonly revision:number;readonly digest:string}):void{
   const work=creationWorkSchema.parse(raw);
+  if(work.digest&&(pipelineId==="asset-preparation"||pipelineId==="series-production"))assertCreationPlanningWorkReference({id:work.id,revision:work.revision,digest:work.digest},pipelineId,nativeWork);
   if(work.required_pipeline&&pipelineId!==work.required_pipeline)throw Error("Planning must use short-drama to realize required continuity preparation");
   if(pipelineId!=="short-drama")return;
   if(!native||native.shots.length!==work.shots.length||work.shots.some((shot,index)=>native.shots[index]?.shot_id!==shot.id))throw Error("Planning must preserve original continuity shot identities in the native recipe");
@@ -88,3 +91,9 @@ export function assertCreationPlanningWorkAuthoring(raw: unknown, authoring: Pip
 }
 
 export function normalizeCreationPlanningWorkAuthoring(raw:unknown,authoring:PipelineAuthoring|undefined){return inheritPipelineVisualIntent(authoring,creationWorkSchema.parse(raw).shots);}
+
+/** Work identity is independent of the optional video-only shot projection. */
+export function assertCreationPlanningWorkReference(raw:unknown,pipelineId:string,work?:{readonly id:string;readonly revision:number;readonly digest:string}){
+ if(!["short-drama","asset-preparation","series-production"].includes(pipelineId))return;
+ const reference=productionRevisionRefSchema.parse(raw);if(!work||reference.id!==work.id||reference.revision!==work.revision||reference.digest!==work.digest)throw Error("Planning must preserve the original work reference");
+}

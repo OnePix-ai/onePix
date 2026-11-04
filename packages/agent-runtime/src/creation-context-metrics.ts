@@ -1,3 +1,4 @@
+import {projectCreationTool} from "./creation-tool-projection.js";
 import type {ContextBudgetV1,ContextMeasurementV1,CreationTurnV2} from "@onepix/agent-contracts";
 const envelopeFields=["capabilities","trusted_state","current_user_request","conversation","read_progress","available_tools","current_document","historical_context","applied_resources","resource_notices","resource_context_issues","execution_inputs","evidence","output_feedback"] as const;
 const executionFields=["provider_snapshot","capability_catalog","capability_defaults","resolved_model_policy","approved_execution_request","authoring_recipes","managed_resource_directory","resource_directory","standard_template","standard_template_issue"] as const;
@@ -23,6 +24,7 @@ export interface CreationContextMetrics {
 /** Only fixed field names, finite classifications and byte/count facts escape. */
 export function creationContextMetrics(turn:CreationTurnV2,input:string,outputType:unknown,instructions:string,measured:ContextMeasurementV1,budget:Readonly<ContextBudgetV1>,counterfactual:ContextMeasurementV1):CreationContextMetrics {
  const envelope=JSON.parse(input) as Record<string,unknown>;
+ const advertised=envelope.available_tools as CreationTurnV2["tools"];
  const inline=turn.tools.filter(tool=>tool.schema_state!=="deferred").map(tool=>size(tool.input_schema));
  const deferred=turn.tools.filter(tool=>tool.schema_state==="deferred");
  const evidence=envelope.evidence as {observations:CreationTurnV2["observations"]};
@@ -30,7 +32,7 @@ export function creationContextMetrics(turn:CreationTurnV2,input:string,outputTy
  return {schema_version:1,task_session_id:turn.task_session_id,prompt_bytes:measured.input_bytes,input_tokens_estimate:measured.input_tokens_estimate,input_budget_tokens:measured.input_budget_tokens,
   budget,system_bytes:new TextEncoder().encode(instructions).byteLength,output_type_bytes:size(outputType),envelope_bytes:new TextEncoder().encode(input).byteLength,
   fields:fields(envelope,envelopeFields),execution_input_fields:fields((envelope.execution_inputs??{}) as Record<string,unknown>,executionFields),applied_resource_fields:fields((envelope.applied_resources??{}) as Record<string,unknown>,resourceFields),
-  tools:{count:turn.tools.length,deferred_count:deferred.length,inline_schema_bytes:inline.reduce((sum,value)=>sum+value,0),deferred_schema_bytes:deferred.reduce((sum,tool)=>sum+size(tool.input_schema),0),metadata_only_bytes:size(turn.tools.map(({input_schema:_schema,...metadata})=>metadata)),largest_inline_schema_bytes:inline.sort((a,b)=>b-a).slice(0,8)},
+  tools:{count:turn.tools.length,deferred_count:deferred.length,inline_schema_bytes:inline.reduce((sum,value)=>sum+value,0),deferred_schema_bytes:advertised.filter(tool=>tool.schema_state==="deferred"&&Object.hasOwn(tool,"input_schema")).reduce((sum,tool)=>sum+size(tool.input_schema),0),metadata_only_bytes:size(advertised.map(({input_schema:_schema,...metadata})=>metadata)),largest_inline_schema_bytes:inline.sort((a,b)=>b-a).slice(0,8)},
   counterfactual_deferred_tools:{prompt_bytes:counterfactual.input_bytes,input_tokens_estimate:counterfactual.input_tokens_estimate,input_budget_tokens:counterfactual.input_budget_tokens,fits:counterfactual.fits},
   observations:{count:observations.length,output_bytes:observations.reduce((sum,row)=>sum+row.output_bytes,0),largest:observations.sort((a,b)=>b.output_bytes-a.output_bytes).slice(0,8)},
  };
@@ -38,7 +40,7 @@ export function creationContextMetrics(turn:CreationTurnV2,input:string,outputTy
 
 /** Pure diagnostic copy; the actual model request never receives these stubs. */
 export function deferredToolDiagnosticInput(input:string):string {
- const envelope=JSON.parse(input) as {available_tools:{tool:{id:string};schema_state?:string;input_schema:unknown}[]};
- envelope.available_tools=envelope.available_tools.map(tool=>tool.tool.id==="creation.tools.describe"||tool.schema_state==="deferred"?tool:{...tool,schema_state:"deferred",input_schema:{type:"object",description:"Input schema deferred. Request creation.tools.describe for this exact tool before forming inputs. For pipeline.execute select one pipeline_kind; for resources.author select one resource_kind."}});
+ const envelope=JSON.parse(input) as {available_tools:{tool:{id:string};schema_state?:string;description:string;input_schema?:unknown}[]};
+ envelope.available_tools=envelope.available_tools.map(tool=>tool.tool.id==="creation.tools.describe"?tool:projectCreationTool({...tool,schema_state:"deferred"}));
  return JSON.stringify(envelope);
 }

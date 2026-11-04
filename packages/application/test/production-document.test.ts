@@ -4,6 +4,11 @@ import * as app from "../src/creation/index.js";
 import { creationFixture } from "./creation-fixture.js";
 import { applyResolvedStylePlan, buildResolvedStylePlan } from "../src/creation/resolved-style-plan.js";
 import { stylePlanInputFixture, stylePlanDigest } from "./style-plan-fixture.js";
+it("preserves each original logical alias of identical media on locked sound tracks",()=>{
+ const before=creationFixture(),first=before.artifacts.find(row=>row.kind==="video")!,alias={...structuredClone(first),id:"original_media_alias"};before.artifacts.push(alias);
+ before.audio_tracks=[{id:"locked_repeated_sound",role:"source",locked:true,clips:[{id:"first_sound",artifact:{id:first.id,revision:first.revision},start_frame:0,duration_frames:30,source_in_frame:0,gain:1},{id:"repeated_sound",artifact:{id:alias.id,revision:alias.revision},start_frame:30,duration_frames:30,source_in_frame:0,gain:1}]}];
+ const result=app.deriveProductionDocument(before,structuredClone(before),"preserve_original");expect(result.audio_tracks).toEqual(before.audio_tracks);expect(result.artifacts).toEqual(before.artifacts);
+});
 it("adds only the pinned plan's exact component closure under an unchanged style root",()=>{
  const before=creationFixture(),input=stylePlanInputFixture();input.shots=before.shots.map(shot=>({id:shot.id,kind:"image",existing:false,locked:false}));
  const plan=buildResolvedStylePlan(input,stylePlanDigest);before.resource_bindings=[{ref:plan.root}];

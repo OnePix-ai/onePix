@@ -3,7 +3,8 @@ const fs=require('node:fs'),path=require('node:path'),cp=require('node:child_pro
 const {createHash}=require('node:crypto'),{syncBuiltinESMExports}=require('node:module'),{promisify}=require('node:util'),{pathToFileURL}=require('node:url');
 const {gzipSync,gunzipSync}=require('node:zlib');
 const {createOriginalJournal}=require('./observer-jsonl.cjs');
-function createOriginalStdioCapture(root,id,stream,record){
+const {isOriginalProductEntryOutput}=require('./product-entry-observer-scope.cjs');
+function createOriginalStdioCapture(root,id,stream,record,sharedEmpty){
  const file=path.join(root,`${id}-${stream}.bin.gz`),rawHash=createHash('sha256');let rawBytes=0,storedBytes=0,chunks=0,finished=false,failed;
  const write=chunk=>{
   if(failed)throw failed;if(finished)throw Error('original_stdio_after_finish');
@@ -13,7 +14,18 @@ function createOriginalStdioCapture(root,id,stream,record){
  };
  return {write,finish(){
   if(failed)throw failed;if(finished)return;
-  try{if(!chunks)write(Buffer.alloc(0));const stored=fs.readFileSync(file),raw=gunzipSync(stored),digest=rawHash.digest('hex');
+  try{
+   // Deduplicate only streams with no data events; retain every child/pipe record.
+   if(!chunks&&sharedEmpty){
+    const stat=fs.lstatSync(sharedEmpty.file);
+    if(!stat.isFile()||stat.isSymbolicLink()||fs.realpathSync(sharedEmpty.file)!==sharedEmpty.file)throw Error('original_stdio_empty_changed');
+    const stored=fs.readFileSync(sharedEmpty.file),storedDigest=createHash('sha256').update(stored).digest('hex');
+    if(stored.length!==sharedEmpty.stored_bytes||storedDigest!==sharedEmpty.stored_sha256||gunzipSync(stored).length!==0)throw Error('original_stdio_empty_changed');
+    const digest=rawHash.digest('hex');
+    record({event:'stdio',id,stream,bytes:0,file:sharedEmpty.file,encoding:'gzip-members',stored_bytes:stored.length,raw_sha256:digest,stored_sha256:storedDigest});
+    record({event:'stdio-finished',id,stream,file:sharedEmpty.file,encoding:'gzip-members',chunks:1,raw_bytes:0,stored_bytes:stored.length,raw_sha256:digest,stored_sha256:storedDigest});finished=true;return;
+   }
+   if(!chunks)write(Buffer.alloc(0));const stored=fs.readFileSync(file),raw=gunzipSync(stored),digest=rawHash.digest('hex');
    if(stored.length!==storedBytes||raw.length!==rawBytes||createHash('sha256').update(raw).digest('hex')!==digest)throw Error('original_stdio_roundtrip_mismatch');
    record({event:'stdio-finished',id,stream,file,encoding:'gzip-members',chunks,raw_bytes:rawBytes,stored_bytes:storedBytes,raw_sha256:digest,stored_sha256:createHash('sha256').update(stored).digest('hex')});finished=true;
   }catch(error){failed=error;throw error;}
@@ -35,8 +47,10 @@ function install(configPath=process.env.ONEPIX_QUALITY_OBSERVER_CONFIG){
  if(config.install_executable_snapshot!==undefined){
   const option=config.install_executable_snapshot,repo=fs.realpathSync(process.cwd());
   const scoped=path.join(repo,'.superpowers/sdd/2026-09-07-creation-resource-integration/whole-upgrade-review-fix1/executions/fresh-mixed-one-minute-08'),ui=path.join(repo,'test-results/playwright/whole-upgrade-fresh-mixed-08');
-  const expected=['ffmpeg','ffprobe'].map(name=>path.join(repo,'.cache/ffmpeg',`${process.platform}-${process.arch}`,name));
-  if(!option||Object.keys(option).sort().join(',')!=='paths,scope'||option.scope!=='fresh-mixed-one-minute-08'||(root!==scoped&&!root.startsWith(ui+path.sep))||!Array.isArray(option.paths)||option.paths.length!==2||option.paths.some((file,index)=>file!==expected[index]))throw Error('quality_executable_snapshot_scope');
+  const originalEntry=option?.scope==='original-product-entry'&&isOriginalProductEntryOutput(path.dirname(root),repo)&&/^process-observation-[A-Za-z0-9]{6}$/u.test(path.basename(root));
+  const originalMixed=option?.scope==='fresh-mixed-one-minute-08'&&(root===scoped||root.startsWith(ui+path.sep));
+  const expected=['ffmpeg','ffprobe'].map(name=>path.join(repo,'.cache/ffmpeg',`${process.platform}-${process.arch}`,name+(originalEntry&&process.platform==='win32'?'.exe':'')));
+  if(!option||Object.keys(option).sort().join(',')!=='paths,scope'||(!originalEntry&&!originalMixed)||!Array.isArray(option.paths)||option.paths.length!==2||option.paths.some((file,index)=>file!==expected[index]))throw Error('quality_executable_snapshot_scope');
   let parent=root;while(!fs.existsSync(parent))parent=path.dirname(parent);
   if(fs.realpathSync(parent)!==parent)throw Error('quality_executable_snapshot_alias');
   for(const file of expected){
@@ -48,6 +62,13 @@ function install(configPath=process.env.ONEPIX_QUALITY_OBSERVER_CONFIG){
  }
  fs.mkdirSync(root,{recursive:true});const owner=`${process.pid}-${threads.threadId}`,journal=path.join(root,`originals-${owner}.jsonl`),pending=new Set(),live=new Map(),abortController=new AbortController();let sequence=0,finished=false,disposed=false;const listenerCleanups=new Set(),utilityPatches=new Map();
  const journalWriter=createOriginalJournal(journal,{owner_pid:process.pid,thread_id:threads.threadId});
+ // One immutable empty blob per actor, only inside the fresh original entry scope.
+ let sharedEmpty;
+ if(config.install_executable_snapshot?.scope==='original-product-entry'){
+  const file=path.join(root,`stdio-empty-${owner}.bin.gz`),stored=gzipSync(Buffer.alloc(0));
+  fs.writeFileSync(file,stored,{flag:'wx'});
+  sharedEmpty=Object.freeze({file,stored_bytes:stored.length,stored_sha256:createHash('sha256').update(stored).digest('hex')});
+ }
  const record=value=>journalWriter.append({owner_pid:process.pid,thread_id:threads.threadId,sequence:sequence++,at:new Date().toISOString(),...value});
  const abortPath=path.join(root,'abort.json');
  const abort=reason=>{try{fs.writeFileSync(abortPath,JSON.stringify({reason,owner,at:new Date().toISOString()}),{flag:'wx'});}catch(error){if(error.code!=='EEXIST')throw error;}if(!abortController.signal.aborted){record({event:'abort',reason});abortController.abort(Error(reason));for(const [id,entry] of live)record({event:'owner-abort-signaled',id,kind:entry.kind});}};
@@ -64,7 +85,11 @@ function install(configPath=process.env.ONEPIX_QUALITY_OBSERVER_CONFIG){
  }
  function executable(file,env=process.env){
   let resolved=file;if(!path.isAbsolute(file)){if(file.includes(path.sep))resolved=path.resolve(file);else resolved=(env.PATH??'').split(path.delimiter).map(dir=>path.join(dir,file)).find(p=>{try{fs.accessSync(p,fs.constants.X_OK);return true;}catch{return false;}});}
-  if(!resolved)throw Error(`quality_executable_unresolved:${file}`);const physical=fs.realpathSync(resolved),snapshot=executableSnapshots.get(physical);
+  if(!resolved)throw Error(`quality_executable_unresolved:${file}`);
+  // Identify a pinned requested name before aliases can change its realpath.
+  const requestedSnapshot=executableSnapshots.get(path.resolve(resolved));let physical;
+  try{physical=fs.realpathSync(resolved);}catch(error){if(requestedSnapshot)throw Error('quality_executable_snapshot_changed');throw error;}
+  const snapshot=requestedSnapshot??executableSnapshots.get(physical);
   if(snapshot){
    let current;try{if(resolved!==physical)throw Error('alias');current=executableVersion(physical);}catch{throw Error('quality_executable_snapshot_changed');}
    if(JSON.stringify(current)!==JSON.stringify(snapshot.stat_version))throw Error('quality_executable_snapshot_changed');
@@ -82,7 +107,7 @@ function install(configPath=process.env.ONEPIX_QUALITY_OBSERVER_CONFIG){
   if(terminalEvent==='close')listen(child,'close',(code,signal)=>record({event:'close',id,kind,code,signal:signal??null}),true);
   listen(child,terminalEvent,()=>{live.delete(id);pending.delete(done);settle();},true);
   for(const name of ['stdout','stderr'])if(child[name]){
-   const capture=createOriginalStdioCapture(root,id,name,record);let settlePipe;const pipeDone=new Promise(resolve=>{settlePipe=resolve;});pending.add(pipeDone);
+   const capture=createOriginalStdioCapture(root,id,name,record,sharedEmpty);let settlePipe;const pipeDone=new Promise(resolve=>{settlePipe=resolve;});pending.add(pipeDone);
    const failed=error=>{record({event:'stdio-capture-failed',id,stream:name,message:String(error)});abort('original_stdio_capture_failed');};
    listen(child[name],'data',chunk=>{try{capture.write(chunk);}catch(error){failed(error);}});
    for(const event of ['end','close','error'])listen(child[name],event,error=>{if(event!=='error')try{capture.finish();}catch(failure){failed(failure);}record({event:'pipe-'+event,id,stream:name,message:error?.message});if(event!=='error'){pending.delete(pipeDone);settlePipe();}},true);

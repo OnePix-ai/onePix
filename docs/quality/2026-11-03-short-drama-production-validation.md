@@ -55,7 +55,7 @@
 
 逐角色 DSP 现要求确切 character binding，核对每句的角色摘要、声音及任务来源，回执同时记录角色、实例和原始任务。声音目录和实际 wire codec 都与 retained voice enum 求交；新的音色不反向扩大历史快照授权。
 
-一项 Minor 暂留：旧的字符串形式 `tokenPlanVideoParameterValidator("wan3.0-video")` 尚未扩展。当前生产路径传入完整模型描述符，不受此旧便捷入口影响。后续扩展该入口时须保持历史描述符的协议边界。
+当时暂留的一项 Minor——字符串形式 `tokenPlanVideoParameterValidator("wan3.0-video")` 尚未扩展——已在 [11 月 4 日补查](2026-11-04-short-drama-upgrade-audit.md) 中以失败回归复现并修复；完整历史描述符的协议边界继续保留。
 
 reviewer 未评判的多人目标跟踪、重路由/支出核算、情绪/多语言效果/长片、商业质量及三模式成片，均与用户缩小后的交付范围一致，维持未验收；不会因为基础检查通过而提升为完成。
 

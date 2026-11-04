@@ -7,6 +7,19 @@ import {snapshotFixture,refreshProductionReferences,json,digest} from "./product
 it("freezes_three_real_storyboards_and_exact_consumed_refs",async()=>{
  const input=await snapshotFixture(),snapshot=await sealProductionSnapshot(input);expect(snapshot.storyboards.map(row=>row.shot_id)).toEqual(["S1","S2","S3"]);expect(snapshot.references).toHaveLength(3);expect(snapshot.clock).toEqual(input.clock.reference);expect(snapshot.dialogue.map(row=>row.voice.voice_id)).toEqual(["A","B"]);expect(snapshot.dependencies.some(row=>row.consumer==="storyboard_S1"&&row.source_kind==="view")).toBe(true);
 });
+
+it("freezes explicit co-visible voiceover while preserving dialogue identity and exact modes",async()=>{
+ const input=await snapshotFixture(),both=input.performances[0]!;
+ for(const row of input.performances.slice(1)){row.visible_instance_ids=structuredClone(both.visible_instance_ids);row.views=structuredClone(both.views);row.start_states=structuredClone(both.start_states);row.end_states=structuredClone(both.end_states);}
+ for(const node of input.capability_plan.value.nodes)node.requirement.reference_count=3;
+ input.capability_plan.reference=json(input.capability_plan.value);await refreshProductionReferences(input);
+ await expect(sealProductionSnapshot(input)).rejects.toThrow("production_snapshot_visible_speaker_mismatch");
+ const snapshot=await sealProductionSnapshot({...input,dialogue_mode:"voiceover"});
+ expect(snapshot).toMatchObject({dialogue_mode:"voiceover",dialogue:input.dialogue});
+ expect(snapshot.performances.every(row=>row.visible_instance_ids.length===2)).toBe(true);
+ const wrong=structuredClone(input);wrong.dialogue[0]!.character_binding_digest="f".repeat(64);
+ await expect(sealProductionSnapshot({...wrong,dialogue_mode:"voiceover"})).rejects.toThrow("production_snapshot_dialogue_placement");
+});
 it.each(["placeholder","speaker","position","axis","held-item","clock","source-digest"])("blocks %s contradictions before any video dispatch",async mode=>{
  const input=await snapshotFixture();if(mode==="placeholder")Object.assign(input.document.artifacts[0]!,{placeholder:{schema_version:1,kind:"storyboard",phase_id:"ordinary_preview"}});
  if(mode==="speaker")input.performances[1]!.speaking_role_id="B";

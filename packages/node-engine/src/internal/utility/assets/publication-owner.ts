@@ -8,10 +8,24 @@ import type { ProjectOutputPublisher } from "../project-output-publisher.js";
 
 /** The native publication owner remains the sole filesystem publisher. */
 export class NativeAssetPublicationOutput {
- constructor(private readonly options: { store: FileAssetPublicationStore; publisher: Pick<ProjectOutputPublisher, "complete">; intents: Pick<ProjectOutputIntentStore, "load"> }) {}
- async publish(intent: AssetPublicationIntentV1, signal: AbortSignal): Promise<AssetPublicationV1["receipt"]> {
+ constructor(private readonly options: {
+  store: FileAssetPublicationStore;
+  publisher: Pick<ProjectOutputPublisher, "complete">;
+  intents: Pick<ProjectOutputIntentStore, "load">;
+  /** The command workspace owner verifies the full stored intent on both native owner lookups. */
+  revalidateCommandCaller?: () => Promise<void>;
+ }) {}
+ async publish(intent: AssetPublicationIntentV1, signal: AbortSignal, revalidate: () => Promise<void>): Promise<AssetPublicationV1["receipt"]> {
   signal.throwIfAborted();
-  await this.options.publisher.complete(intent.publication_task_id);
+  const checkCaller = this.options.revalidateCommandCaller;
+  const check = checkCaller ? async () => {
+   signal.throwIfAborted();
+   const indexed = await this.options.store.loadByTask(intent.publication_task_id);
+   if (!intent.operation_id.startsWith("asset_command_") || !indexed || canonicalCreationValue(indexed.intent) !== canonicalCreationValue(intent)) throw Error("asset_publication_original_intent");
+   await checkCaller();
+   signal.throwIfAborted();
+  } : revalidate;
+  await this.options.publisher.complete(intent.publication_task_id, check);
   const proof = await this.options.intents.load(intent.publication_task_id);
   if (!proof || proof.state !== "committed") throw Error("asset_publication_native_receipt_missing");
   // Preserve a genuine committed outcome even if cancellation arrives after the native effect.

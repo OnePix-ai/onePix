@@ -1,5 +1,6 @@
 /* Portable fixture default. Explicit original observation scopes remain authoritative. */
 const fs=require('node:fs'),path=require('node:path'),crypto=require('node:crypto');
+const {isOriginalProductEntryOutput}=require('./product-entry-observer-scope.cjs');
 let defaultScope;
 const sameEnvironment=scope=>process.env.ONEPIX_PRODUCT_ENTRY_OBSERVER===scope.module&&process.env.ONEPIX_QUALITY_OBSERVER_CONFIG===scope.config;
 function observerConfigFor(log,originalObservation){
@@ -23,7 +24,8 @@ function observerConfigFor(log,originalObservation){
  fs.mkdirSync(parent,{recursive:true});
  if(fs.realpathSync(parent)!==parent)throw Error('product_entry_default_symlink_refused');
  const root=fs.mkdtempSync(path.join(parent,'process-observation-')),config=path.join(root,'config.json'),module=path.join(__dirname,'product-entry-process-observer.cjs');
- const snapshot=originalObservation!==undefined&&path.relative(owned,parent).split(path.sep)[0]==='whole-upgrade-fresh-mixed-08'?{install_executable_snapshot:{scope:'fresh-mixed-one-minute-08',paths:['ffmpeg','ffprobe'].map(file=>path.join(process.cwd(),'.cache/ffmpeg',`${process.platform}-${process.arch}`,file))}}:{};
+ const originalEntry=originalObservation===undefined&&isOriginalProductEntryOutput(parent,process.cwd());
+ const snapshot=originalObservation!==undefined&&path.relative(owned,parent).split(path.sep)[0]==='whole-upgrade-fresh-mixed-08'?{install_executable_snapshot:{scope:'fresh-mixed-one-minute-08',paths:['ffmpeg','ffprobe'].map(file=>path.join(process.cwd(),'.cache/ffmpeg',`${process.platform}-${process.arch}`,file))}}:originalEntry?{install_executable_snapshot:{scope:'original-product-entry',paths:['ffmpeg','ffprobe'].map(file=>path.join(process.cwd(),'.cache/ffmpeg',`${process.platform}-${process.arch}`,file+(process.platform==='win32'?'.exe':'')))}}:{};
  fs.writeFileSync(config,JSON.stringify({root,deadline_at:deadline,...snapshot,...(originalObservation===undefined?{}:{original_scenario_clock:originalObservation}),limits:{native:10000,render:128,controlled:256,bytes:128*1024*1024}}),{flag:'wx'});
  defaultScope={module,config,parent,references:0};
  process.env.ONEPIX_PRODUCT_ENTRY_OBSERVER=module;process.env.ONEPIX_QUALITY_OBSERVER_CONFIG=config;

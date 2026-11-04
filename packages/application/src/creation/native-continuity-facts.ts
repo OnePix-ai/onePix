@@ -2,6 +2,7 @@ import { z } from "zod";
 import { artifactRefSchema, creationContinuityRequirementSchema, creationContinuitySchema, type CreationDocumentV2, type VideoCreationDocumentV2, type ArtifactRef } from "@onepix/domain";
 import { canonicalCreationValue } from "./canonical-value.js";
 import { shortDramaPipelineInputSchema, type ShortDramaPipelineInputV1 } from "./production-input.js";
+import { mergeProductionInvariants } from "./production-style.js";
 
 const id = z.string().min(1).max(128);
 const visual = z.object({ shot_id: id, pin_id: id, role: z.enum(["reference_image", "first_frame", "last_frame"]), artifact: artifactRefSchema.refine(value => value.kind === "image") }).strict();
@@ -79,7 +80,17 @@ export function assertCreationNativeContinuityFacts(rawFacts: Facts, raw: ShortD
     const scene = requirement.kind === "scene" || requirement.kind === "style" ? assets.find(row => row.definition.category === "scene" && row.definition.asset_id === subjectId) : undefined;
     if (!instance && !scene) throw Error("creation_continuity_native:subject_missing");
     const asset = instance ? assets.find(row => row.definition.asset_id === instance.asset_id) : scene;
-    if (!retains(asset, requirement.invariants)) throw Error("creation_continuity_native:invariants_missing");
+    const retained = retains(asset, requirement.invariants);
+    // Preparation style reaches generated views only; adopted pixels and subject identity retain their own proof.
+    const globalStyle = !retained && requirement.kind === "style" && asset && mergeProductionInvariants(input.asset_preparation.style?.locked_invariants ?? [], asset.definition.invariants).some(value => value.locked && value.value.includes(requirement.invariants)) && requirement.shot_ids.every(shotId => {
+      const shot = input.shots.find(row => row.shot_id === shotId), layout = input.layouts.find(row => row.id === shot?.layout_id);
+      const views = instance ? shot?.views.filter(view => view.instance_id === instance.instance_id) ?? [] : layout ? [layout.scene] : [];
+      return views.length > 0 && views.every(view => {
+        const nodes = asset.nodes.filter(node => node.angle === view.angle && same(node.custom_angle ?? null, view.custom_angle ?? null));
+        return !view.view_id && nodes.length > 0 && nodes.every(node => node.kind === "generate");
+      });
+    });
+    if (!retained && !globalStyle) throw Error("creation_continuity_native:invariants_missing");
     for (const shotId of requirement.shot_ids) {
       const shot = input.shots.find(row => row.shot_id === shotId), layout = input.layouts.find(row => row.id === shot?.layout_id);
       const visible = instance && shot?.visible_instance_ids.includes(instance.instance_id) && shot.views.some(view => view.instance_id === instance.instance_id);

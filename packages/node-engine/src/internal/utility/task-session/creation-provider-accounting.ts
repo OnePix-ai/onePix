@@ -1,6 +1,6 @@
 import {taskOwnershipScope} from "@onepix/domain";
 import {workflowSubmitRequestSchema,workflowSubmissionSchema,providerFailureSchema,providerProfileIdSchema} from "@onepix/model-ports";
-import {readDashScopeVideoSubmitRejection} from "@onepix/provider-adapters";
+import {readDashScopeImageLocalRejection,readDashScopeVideoSubmitRejection} from "@onepix/provider-adapters";
 import {speechSynthesisResultSchema,videoGenerationResultSchema,imageGenerationResultSchema} from "@onepix/model-ports";
 import {artifactRecordSchema,artifactRefSchema,historyJsonValueSchema} from "@onepix/domain";
 import {assertCreationBatchChildRequest} from "./creation-batch-proof.js";
@@ -32,6 +32,12 @@ const submitRejectionSchema=providerFailureSchema.omit({detail:true,retry_after_
  request_digest:z.string().regex(/^[a-f0-9]{64}$/u),task_id:taskIdSchema,profile_id:providerProfileIdSchema,model_id:z.string().min(1).max(128),phase:z.literal("submit"),
 }).strict();
 const submitFailureReceiptSchema=resultSchema.omit({output:true,kind:true}).extend({kind:z.literal("creation-provider-submit-failure"),rejection:submitRejectionSchema}).strict();
+const localImageRejectionSchema=providerFailureSchema.omit({detail:true,retry_after_ms:true}).extend({
+ schema_version:z.literal(1),kind:z.literal("dashscope-image-local-rejection"),
+ code:z.literal("CONFIG_INVALID"),phase:z.literal("configure"),retryable:z.literal(false),
+ request_digest:z.string().regex(/^[a-f0-9]{64}$/u),task_id:taskIdSchema,profile_id:providerProfileIdSchema,model_id:z.string().min(1).max(128),
+}).strict();
+const localFailureReceiptSchema=resultSchema.omit({output:true,kind:true}).extend({kind:z.literal("creation-provider-local-failure"),rejection:localImageRejectionSchema}).strict();
 async function verifiedOriginalArtifact(store:NonNullable<CreationProviderAccountingOptions["originalArtifacts"]>["store"],capability:string,raw:unknown,taskId:string,before?:readonly import("@onepix/domain").ArtifactRecord[]){
  const speech=capability==="speech"?speechSynthesisResultSchema.parse(raw):undefined;
  const output=speech??(capability==="image"?imageGenerationResultSchema.parse(raw):videoGenerationResultSchema.parse(raw)),artifact=artifactRefSchema.parse(output.artifact);
@@ -191,6 +197,14 @@ export function createCreationProviderAccounting(options:CreationProviderAccount
    await service.settleProviderCall({...settlement,status:"succeeded",result_ref});return output;
   }catch(error){
    let failed=false;
+   if(input.capability==="image")try{
+    const rejection=hash(input.request)===identity.request_digest?readDashScopeImageLocalRejection(error,input.request):undefined;
+    if(rejection){
+     const receipt=localFailureReceiptSchema.parse({schema_version:1,kind:"creation-provider-local-failure",call_id:callId,request_digest:identity.request_digest,provider_task_id:run.task_id,provider_snapshot_digest:snapshotDigest,rejection});
+     const result_ref=await options.resources.putJson(run.task_id,receipt);
+     await service.settleProviderCall({...settlement,status:"failed",result_ref});failed=true;
+    }
+   }catch{/* A missing original unsent receipt must retain uncertainty. */}
    if(input.capability==="video"&&!recovered)try{
     const rejection=hash(input.request)===identity.request_digest?readDashScopeVideoSubmitRejection(error,input.request):undefined;
     if(rejection){

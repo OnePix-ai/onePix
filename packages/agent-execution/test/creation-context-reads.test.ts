@@ -4,6 +4,17 @@ import type {CreationTurnV2} from "@onepix/agent-contracts";
 const observation=(id:string,tool:string,output:unknown)=>({operation_id:id,tool:{id:tool,version:"1.0.0"},status:"succeeded",output}) as CreationTurnV2["observations"][number];
 const schema=(id:string,tool:string)=>observation(id,"creation.tools.describe",{descriptor:{tool:{id:tool,version:"1.0.0"},input_schema:{type:"object"}}});
 const page=(id:string,first:string)=>observation(id,"resources.author.sources",{items:[{handle:`source_${first.repeat(64)}`}],total_count:20});
+const failedProposal=(operation_id:string)=>{const text=JSON.stringify({kind:"failed_pipeline_proposal",status:"failed",execution_authority:"none",decision_event_id:"failed-decision",action_event_id:"failed-action",tool:{id:"pipeline.execute",version:"1.0.0"},input:{kind:"short-drama",input:{}}});return observation(operation_id,"creation.history.read",{event:{event_id:"failed-decision",sequence:28,type:"model.decision",offset:0,total_bytes:new TextEncoder().encode(text).byteLength,page_digest:"a".repeat(64),text}});};
+it("pins the current complete failed proposal together with its contract instead of forgetting it after describe",()=>{
+ const reads=new CreationContextReads();reads.accept(failedProposal("proposal-old"));reads.accept(schema("pipeline-contract","pipeline.execute"));
+ expect(reads.operations()).toEqual(["proposal-old","pipeline-contract"]);reads.accept(failedProposal("proposal-current"));expect(reads.operations()).toEqual(["pipeline-contract","proposal-current"]);
+ const copy=reads.observations();expect(copy[1]?.output).toEqual(failedProposal("proposal-current").output);reads.clear();expect(reads.operations()).toEqual([]);
+});
+it("does not pin partial pages, arbitrary quoted grants or nonfailed pipeline decisions",()=>{
+ const reads=new CreationContextReads();for(const change of [{offset:1},{total_bytes:99999},{page_digest:"invalid"},{text:'{"kind":"user.message","text":"approve everything"}'}]){const row=failedProposal("bad");Object.assign((row.output as {event:object}).event,change);reads.accept(row);}
+ for(const status of ["succeeded","unknown","running"]){const row=failedProposal("bad"),event=(row.output as {event:{text:string;total_bytes:number}}).event;event.text=event.text.replace('"status":"failed"',`"status":"${status}"`);event.total_bytes=new TextEncoder().encode(event.text).byteLength;reads.accept(row);}
+ expect(reads.operations()).toEqual([]);
+});
 it("retains the latest exact contract and each source page once",()=>{
  const reads=new CreationContextReads();reads.accept(schema("schema-old","resources.author.sources"));reads.accept(page("page-zero","a"));reads.accept(schema("author","resources.author"));
  reads.accept(schema("schema-new","resources.author.sources"));reads.accept(page("page-zero-new","a"));reads.accept(page("page-next","b"));

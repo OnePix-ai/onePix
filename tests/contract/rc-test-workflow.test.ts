@@ -1,9 +1,26 @@
 import { readFile } from "node:fs/promises";
+import { execFile } from "node:child_process";
+import { promisify } from "node:util";
 
 import { describe, expect, it } from "vitest";
 import { parse } from "yaml";
 
 describe("unsigned RC native security regression gate", () => {
+  it("passes a workspace-root config as one argument through the actual Bash package command", async () => {
+    const workflow = parse(await readFile(new URL(
+      "../../.github/workflows/rc-test-installers.yml", import.meta.url,
+    ), "utf8"));
+    expect(workflow.jobs.package.defaults.run.shell).toBe("bash");
+    const step = workflow.jobs.package.steps.find((value: { name?: string }) => value.name === "Package unsigned test installers");
+    const { stdout } = await promisify(execFile)("bash", ["-c", `pnpm() { printf '%s\\0' "$@"; }\n${step.run}`], {
+      env: { ...process.env, GITHUB_WORKSPACE: "/tmp/onepix workspace", RC_PLATFORM_FLAG: "--mac", RC_ARCH_FLAG: "--x64" },
+    });
+    expect(stdout.split("\0").filter(Boolean)).toEqual([
+      "--filter", "@onepix/desktop", "exec", "electron-builder", "--config",
+      "/tmp/onepix workspace/electron-builder.rc-test.yml", "--mac", "--x64", "--publish", "never",
+    ]);
+  });
+
   it("requires host bootstrap environment regressions before inspecting an installer", async () => {
     const workflow = parse(await readFile(new URL(
       "../../.github/workflows/rc-test-installers.yml", import.meta.url,

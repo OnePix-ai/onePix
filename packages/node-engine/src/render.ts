@@ -8,9 +8,9 @@ import {RenderWindowPool} from "./internal/main/render-window/pool.js";
 import {parseReadyPayload,renderHostReadyPrefix,renderHostErrorPrefix,type RenderCapture} from "./internal/main/render-window/create-render-window.js";
 import {createVerifiedRenderBootstrapFactory} from "./internal/main/render-window/bootstrap.js";
 import {assertRenderGrantMatchesRequest} from "./internal/main/render-window/bootstrap.js";
-import {createFileRenderHost} from "./internal/main/render-window/host-assets.js";
+import {createStandaloneFileRenderHost,standaloneRenderOrigin} from "./internal/main/render-window/standalone-host-assets.js";
 import {createScopedProtocolHandlers,RenderGrantRegistry,type ActiveRenderGrant,type VerifiedContentPort,type VerifiedTemplateBundleLoader} from "./internal/main/protocols/index.js";
-const origin="https://onepix-render.invalid";
+const origin=standaloneRenderOrigin;
 export function logicalRenderUrl(raw:string):string{
  const url=new URL(raw);
  if(url.origin!==origin||url.username||url.password||url.search||url.hash||!raw.startsWith(`${origin}/`)||raw.includes("\\"))throw Error("render_url_denied");
@@ -50,7 +50,7 @@ export class StandaloneRenderHost {
    context=await browser.newContext({viewport:request.expected_canvas,deviceScaleFactor:1,serviceWorkers:"block",acceptDownloads:false,permissions:[]});this.#contexts.add(context);
    signal.addEventListener("abort",abort,{once:true});if(signal.aborted)abort();
    const renderBootstrap=await createVerifiedRenderBootstrapFactory({loader:this.options.templateLoader,registry:this.#registry})(request,grant);
-   const handlers=createScopedProtocolHandlers({registry:this.#registry,grant,renderBootstrap,renderHost:createFileRenderHost(this.options.assetsRoot),templateLoader:this.options.templateLoader,content:this.options.content});
+   const handlers=createScopedProtocolHandlers({registry:this.#registry,grant,renderBootstrap,renderHost:createStandaloneFileRenderHost(this.options.assetsRoot),templateLoader:this.options.templateLoader,content:this.options.content});
    await context.routeWebSocket("**/*",socket=>socket.close());
    await context.route("**/*",async route=>{
     try{const url=logicalRenderUrl(route.request().url());const response=await handlers["onepix-render"]({url,method:route.request().method(),headers:new Headers(route.request().headers())});

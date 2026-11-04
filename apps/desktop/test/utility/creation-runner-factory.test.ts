@@ -28,13 +28,16 @@ import { AgentCommandRegistry, type AgentCommandRunContext, createPipelineComman
 import { mkdtemp, rm, readFile, readdir, unlink } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
-import { expect, it } from "vitest";
+import { expect, it, vi } from "vitest";
 import { FileTaskSessionStore } from "@onepix/persistence";
 import { videoCreationDocumentSchema, taskSessionSchema, templateBundleRefSchema } from "@onepix/domain";
 import { DesktopCreationEntry } from "../../src/utility/task-session/creation-entry.js";
 import * as factory from "../../src/utility/task-session/creation-runner-factory.js";
-it.each(["ready","missing","storage","digest","later_metadata"] as const)("opens the real creator runner with the actual leased decision port and releases once: %s", async availability => {
+import {DesktopCreationLiveStage} from "../../src/utility/task-session/creation-live-stage.js";
+it.each(["ready","missing","storage","digest","later_metadata","stage_recipes"] as const)("opens the real creator runner with the actual leased decision port and releases once: %s", async availability => {
   const root = await mkdtemp(join(tmpdir(), "desktop-creator-"));
+  const stageInputs:import("@onepix/agent-contracts").CreationExecutionInputsV1[]=[],original=DesktopCreationLiveStage.prototype.approvedExecutionRequest;
+  const inspect=availability==="stage_recipes"?vi.spyOn(DesktopCreationLiveStage.prototype,"approvedExecutionRequest").mockImplementation(async function(this:DesktopCreationLiveStage,state){stageInputs.push(await this.requireExecutionInputs());return original.call(this,state);}):undefined;
   try {
     const clock = {
       now: () => new Date("2026-09-07T00:00:00Z")
@@ -192,7 +195,8 @@ it.each(["ready","missing","storage","digest","later_metadata"] as const)("opens
     if(availability==="storage"||availability==="digest"){expect(result.status).toBe("blocked");expect(calls).toBe(0);return;}
     expect(result.status).toBe("yielded");
     expect(calls).toBe(1);
-    expect(executionTurns[0]?.execution_inputs).toMatchObject({schema_version:1,...(["ready","later_metadata"].includes(availability)?{standard_template:template}:{standard_template_issue:"kernel_template_unavailable"}),capability_defaults:{}});
+    expect(executionTurns[0]?.execution_inputs).toMatchObject({schema_version:1,...(["ready","later_metadata","stage_recipes"].includes(availability)?{standard_template:template}:{standard_template_issue:"kernel_template_unavailable"}),capability_defaults:{}});
+    if(availability==="stage_recipes")expect(stageInputs[0]?.authoring_recipes).toEqual(executionTurns[0]?.execution_inputs?.authoring_recipes);
     if(availability==="later_metadata"){
       expect(executionTurns[0]?.execution_inputs?.capability_defaults).toEqual({});
       expect(executionTurns[0]?.execution_inputs?.resolved_model_policy?.planning.model_id).toBe("model-b");
@@ -201,6 +205,7 @@ it.each(["ready","missing","storage","digest","later_metadata"] as const)("opens
     expect(executionTurns[0]?.execution_inputs?.capability_catalog.map(row=>row.model_id)).toEqual(["model-a","model-b"]);
     expect(releases).toBe(1);
   } finally {
+    inspect?.mockRestore();
     await rm(root, {
       recursive: true,
       force: true

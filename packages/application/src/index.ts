@@ -364,9 +364,9 @@ export {AssetCatalogService,assetCatalogQuerySchema,assetCatalogEntrySchema,asse
 export {mapScreenplaySources,screenplaySourceMapSchema,type ScreenplaySourceMapInputV1,type ScreenplaySourceMapV1} from "./creation/screenplay-source-map.js";
 
 export {compileProductionCapabilityPlan,productionCapabilityInputSchema,productionCapabilityPlanSchema,type ProductionCapabilityInputV1,type ProductionCapabilityPlanV1} from "./creation/production-capability-plan.js";
-export {compileProductionStyle,productionStyleInputSchema,productionStyleProjectionSchema,type ProductionStyleInputV1,type ProductionStyleProjectionV1} from "./creation/production-style.js";
+export {compileProductionStyle,mergeProductionInvariants,productionStyleInputSchema,productionStyleProjectionSchema,type ProductionStyleInputV1,type ProductionStyleProjectionV1} from "./creation/production-style.js";
 
-export {AssetPreparationService,assetPreparationReferenceCount,assertAssetPreparationRecipe,assetPreparationInputSchema,type AssetPreparationInputV1,type AssetPreparationPort,type AssetPreparationPorts,type AssetViewGenerationInputV1} from "./creation/asset-preparation.js";
+export {AssetPreparationService,assetPreparationCapabilityId,assetPreparationReferenceCount,assertAssetPreparationRecipe,assetPreparationInputSchema,type AssetPreparationInputV1,type AssetPreparationPort,type AssetPreparationPorts,type AssetViewGenerationInputV1} from "./creation/asset-preparation.js";
 export {AssetSelectionService,assetSelectionCommandSchema,type AssetSelectionPort,type AssetSelectionCommandV1,type AssetSelectionPorts} from "./creation/asset-selection.js";
 
 export {compileAssetPackagePublication,hydrateAdoptedAssetPackage,type AssetPackagePublicationPorts,type AssetPackageHydrationPorts,type AssetPackagePayloadV1} from "./creation/asset-package-transport.js";

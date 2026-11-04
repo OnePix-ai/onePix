@@ -5,17 +5,18 @@ import {join} from "node:path";
 import {FsArtifactStore} from "@onepix/persistence";
 import {NativeDramaVideoStore,DramaVideoOwner} from "../../../../packages/node-engine/src/internal/utility/short-drama/video-owner.js";
 import {dramaVideoFixture} from "../../../../packages/application/test/drama-video-fixture.js";
+import {productionAuthoringFixture} from "../../../../packages/application/test/production-authoring-fixture.js";
 import {digest} from "../../../../packages/application/test/production-snapshot-fixture.js";
 const signal=new AbortController().signal;
 it("retains original prepared inputs, requests and results across native artifact-store restart",async()=>{
  const f=await dramaVideoFixture(),root=await realpath(await mkdtemp(join(tmpdir(),"onepix-drama-video-"))),artifacts=new FsArtifactStore(root,{now:()=>new Date("2026-10-21T00:00:00Z")}),key=`drama_${digest(f.input())}`,options={task_id:f.input().task_id,artifacts,admitRetention:async()=>{}};
  try{const store=new NativeDramaVideoStore(options),value={schema_version:1,kind:"control-request",original_snapshot:f.reference};await store.retain(key,"request",value);expect(await new NativeDramaVideoStore(options).read(key,"request",signal)).toEqual(value);await writeFile(join(root,f.input().task_id,"production/drama-video",key,"request.json"),"{}");await expect(new NativeDramaVideoStore(options).read(key,"request",signal)).rejects.toThrow();}finally{await rm(root,{recursive:true,force:true});}
 });
-it("requires the original admitted drama operation and preserves the same frozen request through its original invocation port",async()=>{
- const f=await dramaVideoFixture(),admission={schema_version:2,operation_id:"original_op",task_id:f.input().task_id,document:{id:f.snapshot.work.id,work_kind:"video"},request:{pipeline_id:"short-drama"}},saved=new Map<string,unknown>();let original=true;
+it.each([false,true])("requires the original admitted drama mode and preserves its frozen request (voiceover=%s)",async voiceover=>{
+ const f=await dramaVideoFixture(false,{voiceover}),recipe=productionAuthoringFixture();if(voiceover){recipe.video.dialogue_route="voiceover";recipe.video.route_id="first-frame";}const admission={schema_version:2,operation_id:"original_op",task_id:f.input().task_id,document:{id:f.snapshot.work.id,work_kind:"video"},request:{pipeline_id:"short-drama",input:recipe}},saved=new Map<string,unknown>();let original=true;
  const owner=new DramaVideoOwner({readAdmission:async()=>original?admission as never:undefined,load:async()=>f.ports.load(),isCurrent:async()=>true,prepareInputs:f.ports.prepareInputs,store:{read:async(key:string,part:string)=>saved.get(`${key}:${part}`),retain:async(key:string,part:string,value:unknown)=>{saved.set(`${key}:${part}`,value);}},generate:f.ports.generate,materializeVideo:f.ports.materializeVideo,probe:f.ports.probe});
  const result=await owner.produce(f.input(),signal);expect(result.shot_id).toBe("S2");expect(f.requests).toHaveLength(1);expect([...saved.keys()].some(key=>key.endsWith(":request"))).toBe(true);
- expect(await owner.produce(f.input(),signal)).toEqual(result);expect(f.requests).toHaveLength(1);original=false;await expect(owner.produce(f.input(),signal)).rejects.toThrow("drama_video_original_owner");expect(f.requests).toHaveLength(1);
+ expect(await owner.produce(f.input(),signal)).toEqual(result);expect(f.requests).toHaveLength(1);recipe.video.dialogue_route=voiceover?"native":"voiceover";await expect(owner.produce(f.input(),signal)).rejects.toThrow("drama_video_original_owner");expect(f.requests).toHaveLength(1);original=false;await expect(owner.produce(f.input(),signal)).rejects.toThrow("drama_video_original_owner");expect(f.requests).toHaveLength(1);
 });
 it("prepares an unknown drama call only under the exact original frozen request, allowing earlier succeeded shots",async()=>{
  const {fixture}=await import("./creation-provider-recovery-fixture.js"),{createCreationProviderRecovery}=await import("../../../../packages/node-engine/src/internal/utility/task-session/creation-provider-recovery.js"),{creationAdmissionIdentity,creationAdmissionAuthorization}=await import("@onepix/agent-contracts");

@@ -73,12 +73,22 @@ interface PublicationManifest {
 
 export class ProjectOutputPublisher implements TaskCompletionPort {
   readonly #dependencies: ProjectOutputPublisherDependencies;
+  #publicationLane: Promise<void> = Promise.resolve();
 
   constructor(dependencies: ProjectOutputPublisherDependencies) {
     this.#dependencies = dependencies;
   }
 
-  async complete(rawTaskId: TaskId): Promise<void> {
+  complete(rawTaskId: TaskId, revalidate?: () => Promise<void>): Promise<void> {
+    // A single desktop publisher can target the same native root from several
+    // concurrent runs. Queue before preparing an intent or acquiring its lease;
+    // every queued publication still revalidates its original owner and bytes.
+    const publication = this.#publicationLane.then(() => this.#complete(rawTaskId, revalidate));
+    this.#publicationLane = publication.catch(() => undefined);
+    return publication;
+  }
+
+  async #complete(rawTaskId: TaskId, revalidate?: () => Promise<void>): Promise<void> {
     let taskId: TaskId | undefined;
     let prepared: ProjectOutputIntentPreparation | undefined;
     let observation:import("@onepix/persistence").OriginalPublicationObservation|undefined;
@@ -86,6 +96,7 @@ export class ProjectOutputPublisher implements TaskCompletionPort {
     let callbackCompleted = false;
     try {
       taskId = taskIdSchema.parse(rawTaskId);
+      await revalidate?.();
       const workspace = taskWorkspaceRecordSchema.parse(
         await this.#dependencies.workspaces.load(taskId),
       );
@@ -147,6 +158,7 @@ export class ProjectOutputPublisher implements TaskCompletionPort {
           const leasedRunWorkspace = taskWorkspaceRecordSchema.parse(await this.#dependencies.workspaces.load(taskId!));
           if (leasedRunWorkspace.task_id !== taskId || leasedRunWorkspace.output_policy !== workspace.output_policy ||
               leasedRunWorkspace.project_id !== workspace.project_id) throw failure();
+          await revalidate?.();
         },
         attemptId: prepared.attempt_id,
         expectedRevision: prepared.expected_project_revision,

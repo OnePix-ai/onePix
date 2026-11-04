@@ -224,7 +224,25 @@ export function CreationWork({
             mode
           }
         };
-        apply(() => api.creationPolicy(request));
+        apply(async () => {
+          try { return await api.creationPolicy(request); }
+          catch (error) {
+            // Completion may publish the final document just before its operation settles.
+            // Rebase this policy-only choice once, never a changed work or active review.
+            if (!error || typeof error !== "object" || !("code" in error) || error.code !== "conflict" ||
+              !("retryable" in error) || error.retryable !== true || work.phase !== "completed" || work.current_stage !== "final" || work.pending_review ||
+              !detail.runs.some(run => run.selected && run.status === "completed")) throw error;
+            const latest = await api.get({ schema_version: 1, task_session_id: detail.task_session_id });
+            const current = latest.creation;
+            if (!current || current.aggregate_revision <= request.expected_revision || current.phase !== "completed" ||
+              current.current_mode !== work.current_mode || current.automatic_interval !== work.automatic_interval || current.requested_mode !== work.requested_mode ||
+              current.current_stage !== work.current_stage || current.pending_review || latest.task_session_id !== detail.task_session_id ||
+              latest.revision !== detail.revision || latest.phase !== detail.phase || latest.project_id !== detail.project_id ||
+              latest.output_policy !== detail.output_policy || JSON.stringify(latest.creation_document) !== JSON.stringify(doc) ||
+              JSON.stringify(latest.runs) !== JSON.stringify(detail.runs)) throw error;
+            return api.creationPolicy({ ...request, expected_revision: current.aggregate_revision });
+          }
+        });
       }}><option value="direct">{t("creation.work.direct")}</option><option value="plan_review">{t("creation.work.plan")}</option><option value="interactive">{t("creation.work.interactive")}</option></select></label>
  <div className="creation-actions">{historyActions}</div>
  {work.pending_review ? <section aria-label={t("creation.work.stageReview")}><p>{t("creation.work.reviewNotice",{stage:work.pending_review.stage,revision:work.pending_review.document_revision})}</p>{reviewAction}</section> : null}

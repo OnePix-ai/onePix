@@ -6,6 +6,7 @@ use std::time::{Duration, Instant};
 
 pub const MAX_TOTAL_RUNTIME: Duration = Duration::from_secs(10 * 60);
 pub const MAX_IDLE_FRAME_INTERVAL: Duration = Duration::from_secs(2);
+const READ_BUFFER_BYTES: usize = 8 * 1024;
 
 /// Ownership has no operation payload: only a live, ordered owner may retain
 /// its original lock. Once its idle fence expires it can never be renewed.
@@ -85,6 +86,9 @@ pub struct DeadlineReader {
     window: DeadlineWindow,
     total_deadline: Option<TotalDeadline>,
     execution_deadline: Option<Arc<ExecutionLeaseDeadline>>,
+    input: [u8; READ_BUFFER_BYTES],
+    position: usize,
+    filled: usize,
 }
 
 impl DeadlineReader {
@@ -95,6 +99,9 @@ impl DeadlineReader {
             window: DeadlineWindow::new(MAX_TOTAL_RUNTIME, MAX_IDLE_FRAME_INTERVAL),
             total_deadline: Some(total_deadline),
             execution_deadline: None,
+            input: [0; READ_BUFFER_BYTES],
+            position: 0,
+            filled: 0,
         }
     }
 
@@ -105,26 +112,50 @@ impl DeadlineReader {
             window: DeadlineWindow::new(MAX_TOTAL_RUNTIME, MAX_IDLE_FRAME_INTERVAL),
             total_deadline: None,
             execution_deadline: Some(deadline),
+            input: [0; READ_BUFFER_BYTES],
+            position: 0,
+            filled: 0,
         }
     }
 
     pub fn mark_frame(&mut self) {
         self.window.mark_frame(self.started.elapsed());
     }
-}
 
-impl Read for DeadlineReader {
-    fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+    fn remaining(&self) -> io::Result<Duration> {
         if let Some(deadline) = &self.execution_deadline {
-            return read_with_deadline(self.input_handle, buffer, deadline.remaining().ok_or_else(timeout_error)?);
+            return deadline.remaining().ok_or_else(timeout_error);
         }
         let idle_remaining = self
             .window
             .remaining(self.started.elapsed())
             .ok_or_else(timeout_error)?;
-        let total_remaining = self.total_deadline.and_then(TotalDeadline::remaining).ok_or_else(timeout_error)?;
-        let remaining = idle_remaining.min(total_remaining);
-        read_with_deadline(self.input_handle, buffer, remaining)
+        let total_remaining = self.total_deadline
+            .and_then(TotalDeadline::remaining)
+            .filter(|remaining| !remaining.is_zero())
+            .ok_or_else(timeout_error)?;
+        Ok(idle_remaining.min(total_remaining))
+    }
+}
+
+impl Read for DeadlineReader {
+    fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+        if buffer.is_empty() {
+            return Ok(0);
+        }
+        let remaining = self.remaining()?;
+        if self.position == self.filled {
+            let count = read_with_deadline(self.input_handle, &mut self.input, remaining)?;
+            // Native waits may finish after their deadline. Admit no bytes
+            // (including a frame terminator) until the original clock is checked.
+            self.remaining()?;
+            self.position = 0;
+            self.filled = count;
+        }
+        let count = buffer.len().min(self.filled - self.position);
+        buffer[..count].copy_from_slice(&self.input[self.position..self.position + count]);
+        self.position += count;
+        Ok(count)
     }
 }
 
@@ -212,5 +243,130 @@ mod tests {
     #[test]
     fn native_eof_is_preserved() {
         assert_eq!(map_input_read(Ok(0)).unwrap(), 0);
+    }
+}
+
+#[cfg(all(test, unix))]
+mod buffered_input_tests {
+    use super::*;
+    use crate::protocol::{BoundedLineReader, GuardError};
+    use std::io::Write;
+    use std::net::Shutdown;
+    use std::os::fd::AsRawFd;
+    use std::os::unix::net::UnixStream;
+
+    fn input(bytes: &[u8]) -> (UnixStream, DeadlineReader) {
+        let (mut sender, receiver) = UnixStream::pair().unwrap();
+        sender.write_all(bytes).unwrap();
+        sender.shutdown(Shutdown::Write).unwrap();
+        let reader = DeadlineReader::new(receiver.as_raw_fd() as isize, TotalDeadline::after(MAX_TOTAL_RUNTIME));
+        (receiver, reader)
+    }
+
+    fn queued(receiver: &UnixStream) -> usize {
+        let mut count: libc::c_int = 0;
+        // The receiver owns a live stream fd and FIONREAD writes one int.
+        assert_eq!(unsafe { libc::ioctl(receiver.as_raw_fd(), libc::FIONREAD, &mut count) }, 0);
+        count as usize
+    }
+
+    #[test]
+    fn byte_reads_consume_native_input_in_batches_across_frames() {
+        let mut wire = b"a\n".to_vec();
+        let body: Vec<u8> = (0..1024).map(|i| b'A' + (i % 26) as u8).collect();
+        wire.extend_from_slice(&body);
+        wire.extend_from_slice(b"\nend");
+        let (socket, reader) = input(&wire);
+        let mut lines = BoundedLineReader::new(reader, body.len());
+        let first = lines.next_line().unwrap().unwrap();
+        assert_eq!((first.bytes.as_slice(), first.consumed), (&b"a"[..], 2));
+        assert_eq!(queued(&socket), 0, "one refill must serve byte-sized reads");
+        let second = lines.next_line().unwrap().unwrap();
+        assert_eq!((second.bytes, second.consumed), (body, 1025));
+        assert_eq!(queued(&socket), 0);
+        let last = lines.next_line().unwrap().unwrap();
+        assert_eq!((last.bytes.as_slice(), last.consumed), (&b"end"[..], 3));
+        assert_eq!(lines.next_line().unwrap(), None);
+    }
+
+    #[test]
+    fn lines_spanning_multiple_refills_preserve_every_byte() {
+        let (mut sender, socket) = UnixStream::pair().unwrap();
+        let body: Vec<u8> = (0..(8192 * 2 + 1)).map(|i| b'A' + (i % 26) as u8).collect();
+        let mut wire = body.clone();
+        wire.extend_from_slice(b"\n!");
+        let writer = std::thread::spawn(move || sender.write_all(&wire).unwrap());
+        let reader = DeadlineReader::new(socket.as_raw_fd() as isize, TotalDeadline::after(MAX_TOTAL_RUNTIME));
+        let mut lines = BoundedLineReader::new(reader, body.len());
+        let frame = lines.next_line().unwrap().unwrap();
+        assert_eq!(frame.consumed, body.len() + 1);
+        assert_eq!(frame.bytes, body);
+        assert_eq!(lines.next_line().unwrap().unwrap().bytes, b"!");
+        assert_eq!(lines.next_line().unwrap(), None);
+        writer.join().unwrap();
+    }
+
+    #[test]
+    fn expiry_during_a_wait_cannot_deliver_the_newline() {
+        let (mut sender, socket) = UnixStream::pair().unwrap();
+        let lease = Arc::new(ExecutionLeaseDeadline::new());
+        let mut reader = DeadlineReader::execution(socket.as_raw_fd() as isize, lease.clone());
+        let writer = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(40));
+            lease.state.lock().unwrap().last_frame = Instant::now() - MAX_IDLE_FRAME_INTERVAL;
+            sender.write_all(b"\n").unwrap();
+        });
+        let mut byte = [b'?'];
+        assert_eq!(reader.read(&mut byte).unwrap_err().kind(), io::ErrorKind::TimedOut);
+        assert_eq!(byte, [b'?']);
+        writer.join().unwrap();
+    }
+
+    #[test]
+    fn buffered_input_respects_original_line_limit() {
+        let (_socket, reader) = input(b"ok\ntoolong\n");
+        let mut lines = BoundedLineReader::new(reader, 2);
+        assert_eq!(lines.next_line().unwrap().unwrap().consumed, 3);
+        assert_eq!(lines.next_line(), Err(GuardError::InputBudgetExceeded));
+    }
+
+    #[test]
+    fn empty_read_never_waits_or_consumes_input() {
+        let (socket, mut reader) = input(b"x");
+        reader.total_deadline = Some(TotalDeadline::after(Duration::ZERO));
+        assert_eq!(reader.read(&mut []).unwrap(), 0);
+        assert_eq!(queued(&socket), 1);
+        assert_eq!(reader.read(&mut [0]).unwrap_err().kind(), io::ErrorKind::TimedOut);
+    }
+
+    #[test]
+    fn a_prefetched_second_frame_cannot_cross_the_idle_or_total_deadline() {
+        for expire_total in [false, true] {
+            let (socket, reader) = input(b"a\nb\n");
+            let mut lines = BoundedLineReader::new(reader, 1);
+            assert_eq!(lines.next_line().unwrap().unwrap().bytes, b"a");
+            assert_eq!(queued(&socket), 0);
+            let reader = lines.reader_mut();
+            if expire_total {
+                reader.total_deadline = Some(TotalDeadline::after(Duration::ZERO));
+            } else {
+                reader.started = Instant::now() - MAX_IDLE_FRAME_INTERVAL;
+            }
+            assert_eq!(lines.next_line(), Err(GuardError::Timeout));
+        }
+    }
+
+    #[test]
+    fn expired_execution_lease_rejects_prefetched_frames_without_renewal() {
+        let (socket, _) = input(b"a\nb\n");
+        let lease = Arc::new(ExecutionLeaseDeadline::new());
+        let reader = DeadlineReader::execution(socket.as_raw_fd() as isize, lease.clone());
+        let mut lines = BoundedLineReader::new(reader, 1);
+        assert_eq!(lines.next_line().unwrap().unwrap().bytes, b"a");
+        assert_eq!(queued(&socket), 0);
+        lease.state.lock().unwrap().last_frame = Instant::now() - MAX_IDLE_FRAME_INTERVAL;
+        assert_eq!(lines.next_line(), Err(GuardError::Timeout));
+        assert!(!lease.accepted_frame());
+        assert_eq!(lines.next_line(), Err(GuardError::Timeout));
     }
 }

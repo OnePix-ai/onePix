@@ -459,6 +459,7 @@ describe("AgentPlanningCoordinator", () => {
     ["Candidate Tool is not registered: private-secret-tool@secret", "tool_not_registered"],
     ["Planning must use short-drama to realize required continuity preparation", "required_continuity_pipeline_mismatch"],
     ["Planning must preserve original continuity shot identities in the native recipe", "native_continuity_shot_identity_mismatch"],
+    ["Planning must preserve the original work reference", "native_work_identity_mismatch"],
     ["Planning must preserve original locked continuity shot identities", "locked_continuity_shot_identity_mismatch"],
     ["Planning must preserve conditioned generation for required continuity inputs", "continuity_generation_required"],
   ])("records only a finite validation guard for %s", async (message, guard) => {
@@ -474,9 +475,9 @@ describe("AgentPlanningCoordinator", () => {
     const secret = "sk-private-secret-candidate";
     const records: unknown[] = [];
     const fixture = coordinatorFixture(undefined, undefined, undefined, prepared, undefined, undefined, event => records.push(event));
-    fixture.validator.failures.push(new z.ZodError([{ code: "custom", path: ["execution_request", "input", "authoring", "shots", 0, secret], message: secret, params: { value: secret } }]));
+    fixture.validator.failures.push(new z.ZodError([{ code: "custom", path: ["execution_request", "input", "authoring", "shots", 0, secret], message: secret, params: { value: secret } }, { code: "custom", path: ["execution_request", "input", "video", "dialogue_route"], message: secret }]));
     await fixture.coordinator.plan(goal);
-    expect(records).toEqual([{ schema_version: 1, agent_session_id: sessionId, attempt: 1, boundary: "validation", kind: "validation", issues: [{ code: "custom", path: ["execution_request", "input", "authoring", "shots", 0, "field"] }] }]);
+    expect(records).toEqual([{ schema_version: 1, agent_session_id: sessionId, attempt: 1, boundary: "validation", kind: "validation", issues: [{ code: "custom", path: ["execution_request", "input", "authoring", "shots", 0, "field"] }, { code: "custom", path: ["execution_request", "input", "video", "dialogue_route"] }] }]);
     expect(JSON.stringify(records)).not.toContain(secret);
   });
 

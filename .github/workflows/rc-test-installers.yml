@@ -120,7 +120,7 @@ jobs:
         env:
           RC_PLATFORM_FLAG: ${{ matrix.platform_flag }}
           RC_ARCH_FLAG: ${{ matrix.arch_flag }}
-        run: pnpm --filter @onepix/desktop exec electron-builder --config ../../electron-builder.rc-test.yml "$RC_PLATFORM_FLAG" "$RC_ARCH_FLAG" --publish never
+        run: pnpm --filter @onepix/desktop exec electron-builder --config "$GITHUB_WORKSPACE/electron-builder.rc-test.yml" "$RC_PLATFORM_FLAG" "$RC_ARCH_FLAG" --publish never
       - name: Verify actual unpacked application
         run: node scripts/verify-package.mjs "$RC_UNPACKED"
       - name: Native packaged application startup smoke

@@ -14,7 +14,7 @@ import {
   type CreationAppliedResourceV1,
 } from "@onepix/agent-contracts";
 import {
-  CreationSessionError,
+  canonicalCreationValue,CreationSessionError,
   CreationModelNotDispatchedError,
   type CreationSessionService, type CreationOperationService, type CreationStateV2,
   type PrepareCreationOperationInput,
@@ -103,8 +103,8 @@ function boundedOutput(value: unknown) {
   if (!result.ok) throw new Error("observation_limit");
   return result.value;
 }
-async function digest(value: unknown): Promise<string> {
-  return Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(canonical(value))))).map(b => b.toString(16).padStart(2, "0")).join("");
+async function digest(value: unknown,serialize:(value:unknown)=>string=canonical): Promise<string> {
+  return Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(serialize(value))))).map(b => b.toString(16).padStart(2, "0")).join("");
 }
 function outputContext(state: CreationStateV2) {
   return { document: state.document, scope: state.session.scope, project_id: state.session.project_id ?? null,
@@ -647,7 +647,7 @@ export class CreationRunner {
             const ledgerOperation = latest.operations.find(o => o.id === (action.payload.type === "action.intent" ? action.payload.operation_id : ""));
             const pendingOperation = ledgerOperation && ["prepared", "dispatched", "running", "unknown"].includes(ledgerOperation.status);
             const uncertain = pendingOperation || (!ledgerOperation && !!previous && !(error instanceof CreationActionAdmissionError));
-            outcome = { status: uncertain ? "unknown" : "failed", output: { reason: error instanceof Error ? error.message.slice(0, 4096) : "command_failed", ...(error instanceof CreationExecutionInputFailure?{validation:error.validation}:{}) } };
+            outcome = { status: uncertain ? "unknown" : "failed", output: { reason: error instanceof Error ? error.message.slice(0, 4096) : "command_failed", ...(error instanceof CreationExecutionInputFailure?{validation:error.validation}:{}),...(!uncertain&&event.payload.decision.type==="command"&&event.payload.decision.tool.id==="pipeline.execute"?{failed_command_proposal:{history_tool:"creation.history.read",event_sequence:event.sequence,decision_event_id:event.event_id}}:{}) } };
           }
           const cancelled=await this.cancelledActionOutcome(execution,event,action,outcome);
           if(cancelled)return cancelled;
@@ -751,7 +751,7 @@ export class CreationRunner {
           const successes=orderedObservations.filter(row=>row.status==="succeeded"&&!selectedObservations.has(row)).slice(-15);
           const { scope, project_id, current_stage, phase, execution_policy } = state.session;
           const planningObservation=retainedHistory.planningObservation;
-          turn = parseCreationTurn({ schema_version: 2, task_session_id: id, ...(feedbackPending && outputRepair && outputRepair.trusted_sequence === trustedSequence && outputRepair.context_digest === await digest(outputContext(state)) ? { output_feedback: outputRepair.feedback } : {}), scope, ...(project_id ? { project_id } : {}), current_stage, phase, execution_policy, document: state.document, ...(state.initial_work_kinds?{initial_work_kinds:state.initial_work_kinds}:{}),
+          turn = parseCreationTurn({ schema_version: 2, task_session_id: id, ...(feedbackPending && outputRepair && outputRepair.trusted_sequence === trustedSequence && outputRepair.context_digest === await digest(outputContext(state)) ? { output_feedback: outputRepair.feedback } : {}), scope, ...(project_id ? { project_id } : {}), current_stage, phase, execution_policy, document: JSON.parse(canonicalCreationValue(state.document)), current_work_ref:{id:state.document.id,revision:state.document.revision,digest:await digest(state.document,canonicalCreationValue)}, ...(state.initial_work_kinds?{initial_work_kinds:state.initial_work_kinds}:{}),
             ...(execution_policy.mode==="plan_review"&&execution_policy.approved_plan_revision===null&&planningObservation?.payload.type==="planning.observation"&&planningObservation.document_revision<=state.document.revision?{planning_feedback:{...planningObservation.payload,document_revision:planningObservation.document_revision,stage:planningObservation.stage}}:{}),
             messages, ...(retainedHistory.latestUser?.payload.type==="user.message"?{current_user_request:{event_id:retainedHistory.latestUser.event_id,sequence:retainedHistory.latestUser.sequence,text:retainedHistory.latestUser.payload.text}}:{}), ...(checkpoint?{context_checkpoint:checkpoint}:{}), review_state: {
               ...(state.session.pending_review ? { pending_review: (({ summary: _summary, ...ref }) => ref)(state.session.pending_review) } : {}),

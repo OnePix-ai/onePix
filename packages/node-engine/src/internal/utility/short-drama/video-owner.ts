@@ -1,6 +1,6 @@
 import {createHash} from "node:crypto";
 import {z} from "zod";
-import {DramaVideoService,dramaVideoInputSchema,canonicalCreationValue,type ArtifactStore,type DramaVideoPorts,type DramaVideoInputV1,type DramaVideoBundleV1,type DramaVideoRequestV1} from "@onepix/application";
+import {DramaVideoService,shortDramaPipelineInputSchema,dramaVideoInputSchema,canonicalCreationValue,type ArtifactStore,type DramaVideoPorts,type DramaVideoInputV1,type DramaVideoBundleV1,type DramaVideoRequestV1} from "@onepix/application";
 import type {CreationAdmissionV2} from "@onepix/agent-contracts";
 const envelope=z.object({schema_version:z.literal(1),kind:z.literal("drama-video-node"),key:z.string().regex(/^drama_[a-f0-9]{64}$/u),part:z.enum(["inputs","request","raw-result","result"]),payload:z.json()}).strict();
 type Part=z.infer<typeof envelope>["part"];
@@ -27,7 +27,8 @@ export class DramaVideoOwner {
  constructor(private readonly options:DramaVideoOwnerPorts){}
  async produce(raw:unknown,signal:AbortSignal){const input=dramaVideoInputSchema.parse(raw),admission=await this.options.readAdmission(input.operation_id);
   if(!admission||admission.schema_version!==2||admission.operation_id!==input.operation_id||admission.task_id!==input.task_id||"kind"in admission.request||admission.request.pipeline_id!=="short-drama"||admission.document.work_kind!=="video")throw Error("drama_video_original_owner");
-  const store=this.options.store,service=new DramaVideoService({load:(current,active)=>this.options.load(admission,current,active),assertCurrent:async(current,bundle,active)=>{const original=await this.options.readAdmission(current.operation_id);if(!original||canonicalCreationValue(original)!==canonicalCreationValue(admission)||bundle.snapshot.work.id!==admission.document.id||!await this.options.isCurrent(admission,bundle,current,active))throw Error("drama_video_original_owner");},
+  const dialogueMode=shortDramaPipelineInputSchema.parse(admission.request.input).video.dialogue_route==="voiceover"?"voiceover":undefined;
+  const store=this.options.store,service=new DramaVideoService({load:(current,active)=>this.options.load(admission,current,active),assertCurrent:async(current,bundle,active)=>{const original=await this.options.readAdmission(current.operation_id);if(!original||canonicalCreationValue(original)!==canonicalCreationValue(admission)||bundle.snapshot.work.id!==admission.document.id||bundle.snapshot.dialogue_mode!==dialogueMode||!await this.options.isCurrent(admission,bundle,current,active))throw Error("drama_video_original_owner");},
    read:(key,active)=>store.read(key,"result",active),retain:(key,receipt)=>store.retain(key,"result",receipt),
    prepareInputs:async(current,bundle,key,active)=>{const cached=await store.read(key,"inputs",active);if(cached)return cached;const value=await this.options.prepareInputs(current,bundle,key,active);await store.retain(key,"inputs",value);return value;},
    generate:async(request:DramaVideoRequestV1,active)=>{const cached=await store.read(request.key,"request",active);if(cached&&canonicalCreationValue(cached)!==canonicalCreationValue(request))throw Error("drama_video_original_request_changed");await store.retain(request.key,"request",request);const result=await this.options.generate(request,active);await store.retain(request.key,"raw-result",result);return result;},materializeVideo:(artifact,active)=>this.options.materializeVideo(artifact,active),probe:(artifact,active)=>this.options.probe(artifact,active)});return service.produce(input,signal);

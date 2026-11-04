@@ -13,24 +13,39 @@ import { NativeAssetPublicationOutput, NativeAssetPublicationPayload, nativeAsse
 const hash = (value: unknown) => createHash("sha256").update(canonicalCreationValue(value)).digest("hex");
 const rootIdentity = `nfi1:darwin:${"1".repeat(16)}:${"2".repeat(16)}:${"3".repeat(32)}`;
 
-it.each(["payload", "intent-index", "native", "receipt", "catalog"])("reconciles the original publication after a crash at %s", async crashPoint => {
+it.each(["payload", "intent-index", "queued-authority", "command-caller", "command-intent", "native", "receipt", "catalog"])("reconciles the original publication after a crash at %s", async crashPoint => {
   const root = await realpath(await mkdtemp(join(tmpdir(), "onepix-asset-owner-")));
   const store = new FileAssetPublicationStore(root);
   const manifest = assetVersionManifestSchema.parse({ schema_version: 1, asset: { scope: { kind: "global" }, asset_id: "cup", revision: 1 }, name: "Cup", content: { kind: "media", entry_id: "front" }, entries: [{ id: "front", path: "front.png", digest: "a".repeat(64), byte_count: 20, media_type: "image/png", role: "media", required: true, metadata: { kind: "image", width: 2, height: 2 } }], evidence: [] });
-  const request = { schema_version: 1 as const, operation_id: "publish_cup", source_task_id: `task_${"s".repeat(26)}`, source_work: { id: "work", revision: 0, digest: "b".repeat(64) }, manifest, target_scope: { kind: "global" as const }, expected_catalog_revision: 0 };
+  const command = crashPoint.startsWith("command-");
+  const request = { schema_version: 1 as const, operation_id: command ? "asset_command_cup" : "publish_cup", source_task_id: `task_${"s".repeat(26)}`, source_work: { id: "work", revision: 0, digest: "b".repeat(64) }, manifest, target_scope: { kind: "global" as const }, expected_catalog_revision: 0 };
   const intent = assetPublicationIntentSchema.parse({ schema_version: 1, operation_id: request.operation_id, publication_task_id: `task_${"p".repeat(26)}`, source_task_id: request.source_task_id, source_work: request.source_work, root_binding: { scope: request.target_scope, root_id: "root_global", identity: rootIdentity, revision: 0 }, version: { ...manifest.asset, digest: hash(manifest) }, manifest, payload_digest: "c".repeat(64), request_digest: hash(request), source_authorization_digest: "e".repeat(64), target_admission_digest: "f".repeat(64), expected_catalog_revision: 0 });
   let nativeRecord: import("@onepix/persistence").ProjectOutputIntentRecordV1 | undefined;
-  let actualPublications = 0, fail = true, catalogSelected = false;
+  let actualPublications = 0, fail = true, catalogSelected = false, checkingQueuedAuthority = false;
   const trip = (point: string) => { if (point === crashPoint && fail) { fail = false; throw Error("interrupted"); } };
   const output = new NativeAssetPublicationOutput({
     store,
-    publisher: { complete: async taskId => {
+    ...(command ? { revalidateCommandCaller: async () => trip("command-caller") } : {}),
+    publisher: { complete: async (taskId,revalidate) => {
       expect(taskId).toBe(intent.publication_task_id);
+      checkingQueuedAuthority = true;
+      try { await revalidate?.(); } finally { checkingQueuedAuthority = false; }
       if (!nativeRecord) { actualPublications++; nativeRecord = { schema_version: 1, state: "committed", task_id: taskId, output_owner_task_id: taskId, project_id: `project_${"0".repeat(26)}` as import("@onepix/domain").ProjectId, expected_project_revision: 0, expected_root_identity: rootIdentity, manifest_sha256: intent.payload_digest, artifact_count: 2, total_bytes: 100, attempt_id: "native-original", protocol_version: "2.0", slot: 1, prepared_at: "2026-10-20T00:00:00.000Z", updated_at: "2026-10-20T00:00:00.000Z" }; }
       trip("native");
     } },
     intents: { load: async () => nativeRecord },
   });
+  if (crashPoint === "command-intent") {
+    const loadByTask = store.loadByTask.bind(store);
+    store.loadByTask = async id => {
+      const state = await loadByTask(id);
+      if (checkingQueuedAuthority && fail && state) {
+        fail = false;
+        return { ...state, intent: { ...state.intent, source_authorization_digest: "0".repeat(64) } };
+      }
+      return state;
+    };
+  }
   const originalCreate = store.createIntent.bind(store);
   store.createIntent = async (...args) => {
     const result = await originalCreate(...args);
@@ -39,8 +54,9 @@ it.each(["payload", "intent-index", "native", "receipt", "catalog"])("reconciles
   };
   const originalCommit = store.commitReceipt.bind(store);
   store.commitReceipt = async (...args) => { const result = await originalCommit(...args); trip("receipt"); return result; };
-  const create = () => new AssetPublicationService({ store, authority: { admit: async () => intent, revalidate: async () => undefined }, payload: { prepare: async () => { trip("payload"); return { digest: intent.payload_digest, entries: manifest.entries.map(({ id, path, digest, byte_count, media_type }) => ({ id, path, digest, byte_count, media_type })) }; } }, output, catalog: { select: async publication => { expect((await store.load(intent.operation_id))?.receipt).toEqual(publication); trip("catalog"); catalogSelected = true; } } });
-  await expect(create().publish(request, new AbortController().signal)).rejects.toThrow("interrupted");
+  const create = () => new AssetPublicationService({ store, authority: { admit: async () => intent, revalidate: async original => { if (checkingQueuedAuthority) { expect(original).toEqual(intent); trip("queued-authority"); } } }, payload: { prepare: async () => { trip("payload"); return { digest: intent.payload_digest, entries: manifest.entries.map(({ id, path, digest, byte_count, media_type }) => ({ id, path, digest, byte_count, media_type })) }; } }, output, catalog: { select: async publication => { expect((await store.load(intent.operation_id))?.receipt).toEqual(publication); trip("catalog"); catalogSelected = true; } } });
+  await expect(create().publish(request, new AbortController().signal)).rejects.toThrow(crashPoint === "command-intent" ? "asset_publication_original_intent" : "interrupted");
+  if (crashPoint === "queued-authority" || command) expect(actualPublications).toBe(0);
   const result = await create().publish(request, new AbortController().signal);
   expect(result.publication_task_id).toBe(intent.publication_task_id);
   expect(actualPublications).toBe(1);

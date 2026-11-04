@@ -90,3 +90,9 @@ it.each(["不重复下载或保存资产", "不再下载或保存资产", "无�
 it.each(["继续保存当前视频资产", "Continue to edit video asset metadata", "保存知识，不要继续制作视频", "Save the assets; do not continue the video"])("preserves actual resource maintenance and negated production: %s",async text=>{
  const {isCreationResourceMaintenance}=await import("../src/resource-management-language.js");expect(isCreationResourceMaintenance(text)).toBe(true);
 });
+it.each(["保存角色资产，直接开始生成素材、配音、三段视频及最终MP4。","保留当前资产，创建素材、分镜和最终视频。","保存角色资产，生成素材、配音及最终MP4"])("routes enumerated media plus a final video to production: %s",async text=>{
+ const {isCreationResourceMaintenance}=await import("../src/resource-management-language.js");expect(isCreationResourceMaintenance(text)).toBe(false);
+});
+it.each(["创建素材、配音和视频制作知识","保存素材，不要生成素材、配音和最终视频","创建素材、视频文件夹","创建素材、视频目录 A"])("keeps library objects and negated media lists in maintenance: %s",async text=>{
+ const {isCreationResourceMaintenance}=await import("../src/resource-management-language.js");expect(isCreationResourceMaintenance(text)).toBe(true);
+});

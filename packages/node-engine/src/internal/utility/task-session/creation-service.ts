@@ -1,6 +1,6 @@
 import {taskOwnershipScope} from "@onepix/domain";
 import {retainedPlanningFeedback,assertOriginalPlanningFeedback,retainPlanningFeedback} from "./creation-planning-feedback.js";
-import {cancelledUnadmittedAssetAdoption,cancelledUnadmittedPipeline} from "./cancelled-pipeline-recovery.js";
+import {cancelledAdmittedPipeline,cancelledUnadmittedAssetAdoption,cancelledUnadmittedPipeline} from "./cancelled-pipeline-recovery.js";
 import {failedCreationContinue} from "./creation-failed-continue.js";
 import {confirmedCreationResume} from "./creation-confirmed-resume.js";
 import {finishNativeCreationCompletion} from "./creation-native-completion.js";
@@ -25,6 +25,7 @@ import {currentTaskComposition,isCreationResourceMaintenance} from "@onepix/doma
 import { creationStyleBindingsCoverIntent, creationStyleBindingsFromIntent, creationStyleBindings, rebindCreationStyles, retainedCreationStyleRoot, requireResolvedCreationSelections } from "./creation-resources.js";
 import { creationAppliedResourceProof } from "@onepix/agent-contracts";
 import { createHash } from "node:crypto";
+import { canonicalCreationValue } from "@onepix/application";
 import { canonicalJson, creationPlanningWorkSnapshot } from "@onepix/agent-planning";
 import * as ipc from "@onepix/contracts";
 import { artifactRefSchema, creationDocumentSchema, taskSessionSchema, type TaskId, type TaskSessionId, type TaskSessionV1 } from "@onepix/domain";
@@ -775,6 +776,7 @@ export class CreationTaskSessionService {
         capability_requirements: [planningPipeline === "short-drama" ? "short-drama" : "video-generation"],
         constraints: constraintsSchema.parse({
           language: "zh-CN",
+          current_work_ref:{id:state.document.id,revision:state.document.revision,digest:createHash("sha256").update(canonicalCreationValue(state.document)).digest("hex")},
           ...(planningWork ? { creation_work: planningWork } : {}),
         }),
         context_scopes: current.project_id ? [{
@@ -1157,8 +1159,16 @@ export class CreationTaskSessionService {
     return state;
   }
   async creationPolicy(raw: ipc.TaskSessionCreationPolicyRequestV1, signal?:AbortSignal) {
-    const ownership=this.dependencies.ownership;
-    return ownership?ownership.withSession(raw.task_session_id,new AbortController().signal,ownerSignal=>this.creationPolicyOwned(raw,signal?AbortSignal.any([signal,ownerSignal]):ownerSignal)):this.creationPolicyOwned(raw,signal);
+    const request=ipc.taskSessionCreationPolicyRequestSchema.parse(raw),ownership=this.dependencies.ownership;
+    if(ownership&&!ownership.currentSignal()){
+      const state=await this.dependencies.entry.sessions.get(request.task_session_id);
+      // Match terminal task-setting edits: join cleanup outside a control child,
+      // then acquire an exclusive owner and retain the original policy CAS.
+      if(state?.operations.length&&!state.operations.some(operation=>["prepared","dispatched","running","unknown"].includes(operation.status))){
+        await ownership.joinSession(request.task_session_id,signal??new AbortController().signal);
+      }
+    }
+    return ownership?ownership.withSession(request.task_session_id,new AbortController().signal,ownerSignal=>this.creationPolicyOwned(request,signal?AbortSignal.any([signal,ownerSignal]):ownerSignal)):this.creationPolicyOwned(request,signal);
   }
   private async creationPolicyOwned(raw: ipc.TaskSessionCreationPolicyRequestV1, signal?:AbortSignal) {
     const {schema_version: _schema, requested_policy, ...command} = ipc.taskSessionCreationPolicyRequestSchema.parse(raw);
@@ -1246,16 +1256,16 @@ export class CreationTaskSessionService {
     if(this.#activeContinuations.has(id)||this.#resuming.has(id)||this.#planningRuns.has(id))return false;
     return finishNativeCreationCompletion(this.dependencies.entry,id,()=>this.dependencies.clock.now().toISOString(),signal);
   }
-  /** A new intent may close an original action proven to have no target effects. */
+  /** A new intent may close an original action with absence or terminal owner proof. */
   private async reconcileCancelledUnadmittedAction(request:ipc.TaskSessionCreationNewIntentRequestV1,signal?:AbortSignal){
     const id=request.task_session_id;
     if(this.#activeContinuations.has(id)||this.#resuming.has(id)||this.#planningRuns.has(id))return;
     const state=await this.creationDocumentCommand(request),metadata=await this.required(id);
     if(metadata.revision!==request.expected_metadata_revision)throw conflict();
-    const candidate=await cancelledUnadmittedPipeline(this.dependencies.entry,id)??await cancelledUnadmittedAssetAdoption(this.dependencies.entry,id);if(!candidate)return;
+    const candidate=await cancelledUnadmittedPipeline(this.dependencies.entry,id)??await cancelledUnadmittedAssetAdoption(this.dependencies.entry,id)??await cancelledAdmittedPipeline(this.dependencies.entry,id);if(!candidate)return;
     if(candidate.state.revision!==state.revision)throw conflict();
     signal?.throwIfAborted();const owner=this.dependencies.entry.dependencies.ownership?.admission();await owner?.verify();
-    const final=await cancelledUnadmittedPipeline(this.dependencies.entry,id)??await cancelledUnadmittedAssetAdoption(this.dependencies.entry,id);
+    const final=await cancelledUnadmittedPipeline(this.dependencies.entry,id)??await cancelledUnadmittedAssetAdoption(this.dependencies.entry,id)??await cancelledAdmittedPipeline(this.dependencies.entry,id);
     if(!final||final.head.revision!==candidate.head.revision||final.state.revision!==candidate.state.revision)throw conflict();
     signal?.throwIfAborted();await owner?.verify();
     const action=final.action;if(action.payload.type!=="action.intent")throw conflict();
@@ -1555,7 +1565,7 @@ export class CreationTaskSessionService {
     const cancelledIntent=events.some(event=>event.payload.type==="control.notice"&&event.payload.text==="The user cancelled future progression."&&event.sequence>(activeIntent?.activation.sequence??-1));
     const creation_intent_required=Boolean(cancelledIntent||analysisAuthority&&intentDigest(metadata.agent_composition??null)!==intentDigest(analysisAuthority.agent_composition??null));
     const needsIntentReconciliation=creation_intent_required&&state&&(requiresOperationReconciliation(state)||requiresContinuationReconciliation(intentHead?.continuation,events));
-    const unadmittedAction=needsIntentReconciliation&&!historical&&!this.#activeContinuations.has(request.task_session_id)&&!this.#resuming.has(request.task_session_id)&&!this.#planningRuns.has(request.task_session_id)?await cancelledUnadmittedPipeline(this.dependencies.entry,request.task_session_id)??await cancelledUnadmittedAssetAdoption(this.dependencies.entry,request.task_session_id):undefined;
+    const unadmittedAction=needsIntentReconciliation&&!historical&&!this.#activeContinuations.has(request.task_session_id)&&!this.#resuming.has(request.task_session_id)&&!this.#planningRuns.has(request.task_session_id)?await cancelledUnadmittedPipeline(this.dependencies.entry,request.task_session_id)??await cancelledUnadmittedAssetAdoption(this.dependencies.entry,request.task_session_id)??await cancelledAdmittedPipeline(this.dependencies.entry,request.task_session_id):undefined;
     const creation_intent_blocked=needsIntentReconciliation&&!unadmittedAction?"reconciliation_required" as const:undefined;
     const originalSelection=analysisAuthority?.resource_selection_intent;
     const expectedStyleBindings=originalSelection?creationStyleBindingsFromIntent(originalSelection):[];

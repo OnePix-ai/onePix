@@ -49,7 +49,7 @@ button. Complete TypeScript, desktop build and independent review. Do not run
 full E2E, paid generation, packaging or release/performance gates: these are scoped
 development checks, not Candidate or trusted release evidence.
 
-## Completed verification
+## Repair-branch verification before main integration
 
 - Final contracts/runtime/coordinator/conversation integration: 8 files, 264
   tests passed. Final conversation UI/handoff tests: 3 files, 178 passed.
@@ -68,6 +68,27 @@ development checks, not Candidate or trusted release evidence.
   production-digest comparison: two original locked 75-frame shots, 150-frame
   1080x1920@30 output, five requirements, one preparation subject, and four visual
   associations preserved. Original record bytes were unchanged.
+
+## Verification after main integration
+
+Integrated main `ae743a38`, retaining its co-visible voiceover, canonical
+`current_work_ref`, source-reference and cancellation behavior. Conflict
+resolution keeps the new planning observations and detailed native continuity
+guards alongside those changes. The generated-only global style allowance is
+shared by planning and native admission; adopted/transformed source authority is
+not broadened.
+
+- Contracts/runtime/coordinator/conversation integration: 8 files, 274 passed.
+- Conversation UI and automatic planning handoff: 3 files, 178 passed.
+- Native work/route/clock/continuity/validation: 8 files, 181 passed.
+- Work-reference diagnostic, bounded voiceover paths, adapter/coordinator and
+  session/bridge controls: 116 passed. Creator feedback, compaction, mode and
+  upstream reference/voiceover controls: 22 selected tests passed.
+- Exact Generate failure/restart/provider refusal/native route/budget seams:
+  11 selected tests passed. These sets overlap; they are not a combined total.
+- Strict TypeScript and desktop build passed after the final implementation
+  changes. No full suite, paid generation, E2E, packaging or release gate was run;
+  the change was verified with affected development checks and direct regressions.
 
 ## Retained source-authority limitation
 

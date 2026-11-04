@@ -35,7 +35,7 @@ function requestsCreativeProduction(text:string):boolean {
  const clauses=text.split(/[，,。.!！;；\n]+|然后|并且|接着|\band\b|(?:并|再)(?=重新|生成|制作|创作|创建|新建|编辑|修改|更新)/iu);
  const library= /知识|技能|记忆|样式|素材|资产|\b(?:knowledge|skill|memory|style|asset|library)\b/iu;
  const creation= /创建|新建|新增|生成|制作|创作|\b(?:create|make|generate|produce)\b/iu;
- const production= /(?:生成|制作|创作|创建|新建|重做|重拍|重建|\b(?:render|compose|generate|make|create|recreate|produce)\b).{0,96}(?:视频|短剧|影片|成片|镜头|预览|\b(?:video|film|movie|episode|shot|preview)\b)/iu;
+ const production= /(?:生成|制作|创作|创建|新建|重做|重拍|重建|\b(?:render|compose|generate|make|create|recreate|produce)\b).{0,96}(?:视频|短剧|影片|成片|镜头|预览|\b(?:video|film|movie|episode|shot|preview|mp4)\b)/iu;
  const composeWork=/(?:^\s*(?:请)?|请|重新|继续|修改)合成(?:新的?|一个|当前|现有)?(?:视频|短剧|影片|成片|预览)/iu;
  const sourcePreview=/\buse\b.{0,32}\b(?:generated|selected|current|existing|original)\b.{0,32}\b(?:images?|frames?|sources?|video|audio)\b.{0,24}\b(?:in|into)\b.{0,48}\bpreview\b/iu;
  const videoEdit= /(?:把|将)?(?:视频|短剧|影片|成片).{0,48}(?:改为|改成|调整|修改)|\b(?:change|edit|update)\b.{0,24}\bvideo\b/iu;
@@ -54,9 +54,10 @@ function requestsCreativeProduction(text:string):boolean {
    const usedAsSource=/(?:使用|采用|引用|基于|根据|用|\b(?:using|with|from|based on)\b)\s*(?:the\s+)?$/iu.test(beforeTarget);
    const laterSave=/(?:保存|存为|整理为|\b(?:save|store)\b)/iu.test(beforeTarget);
    const videoAfter=/^(?:\s*[\w.-]+)?(?:\s*的\s*视频|\s+(?:demo|demonstration)\s+video)/iu.test(afterTarget);
-   const libraryObjectAtEnd=/(?:知识|技能|记忆|样式|素材|资产|\b(?:knowledge|skill|memory|style|asset|library)\b)(?:\s*[\w.-]+)?\s*$/iu.test(clause);
+   const libraryObjectAtEnd=/(?:知识库|素材库|视频库|文件夹|目录|知识|技能|记忆|样式|素材|资产|\b(?:knowledge|skill|memory|style|asset|library|folder|directory)\b)(?:\s*[\w.-]+)?\s*$/iu.test(clause);
    const videoBefore=/(?:视频|短剧|影片|成片|\b(?:video|film|movie|episode)\b)/iu.test(beforeTarget);
-   if(!usedAsSource&&!laterSave&&!videoAfter&&(!videoBefore||libraryObjectAtEnd))return false;
+   const productionList=/^\s*、/u.test(afterTarget)&&/(?:视频|短剧|影片|成片|\bmp4\b)/iu.test(afterTarget)&&!libraryObjectAtEnd;
+   if(!usedAsSource&&!laterSave&&!videoAfter&&!productionList&&(!videoBefore||libraryObjectAtEnd))return false;
   }
   return true;
  });

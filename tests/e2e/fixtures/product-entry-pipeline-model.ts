@@ -25,6 +25,18 @@ export function controlledImageSources(interactive: boolean): string[] {
  return ["resources/brand/onepix-icon-1024.png",...(interactive?["resources/brand/onepix-icon-large-1024.png"]:[])];
 }
 
+export function controlledInteractiveScriptRevision(raw: unknown) {
+ const document=videoCreationDocumentSchema.parse(raw),script="Keep the original source date and offer a concrete source-checking next step.";
+ if(document.shots.length||document.continuity)throw Error("controlled_interactive_script_requires_empty_draft");
+ // This fixed fixture depicts distinct archive scenes, with no shared subject.
+ // Declare that graph explicitly instead of bypassing production continuity admission.
+ document.brief.output.duration_frames=180;document.brief.output.duration_tolerance_frames=0;
+ document.shots=[{id:"brand_source",intent:"Original library source record",duration_frames:90,candidates:[],locked:{visual:false,duration:false,caption:false}},{id:"source_followup",intent:"Independent reading room source-checking next step",duration_frames:90,candidates:[],locked:{visual:false,duration:false,caption:false}}];
+ document.continuity={schema_version:1,requirements:[],visual_pins:[],voice_pins:[]};
+ document.revision++;document.artifacts.push({id:"entry_script",revision:0,kind:"text",content:script,digest:createHash("sha256").update(script).digest("hex"),dependencies:[]});
+ return {script,document:videoCreationDocumentSchema.parse(document)};
+}
+
 /** Controlled external responses; keep the same endpoint and actual request ledger across App restarts. */
 export async function listenProductEntryPipelineModel(log:string, options: {failCreation?: boolean} = {}){
  return withProductEntryObserver(log,undefined,async observer=>{
@@ -86,7 +98,7 @@ export async function listenProductEntryPipelineModel(log:string, options: {fail
     else if(envelope.trusted_state.execution_policy.mode==="interactive"){
      operation="INTERACTIVE_CONVERSATION";const document=videoCreationDocumentSchema.parse(envelope.current_document),stage=envelope.trusted_state.current_stage;
      if(stage==="script"&&!document.artifacts.some(row=>row.id==="entry_script")){
-      const script="Keep the original source date and offer a concrete source-checking next step.";document.revision++;document.artifacts.push({id:"entry_script",revision:0,kind:"text",content:script,digest:createHash("sha256").update(script).digest("hex"),dependencies:[]});content=JSON.stringify({schema_version:2,type:"revise_document",assistant_message:script,document});
+      const revision=controlledInteractiveScriptRevision(document);content=JSON.stringify({schema_version:2,type:"revise_document",assistant_message:revision.script,document:revision.document});
      }else if(["brief","research","script"].includes(stage))content=JSON.stringify({schema_version:2,type:"submit_review",assistant_message:`Review the original ${stage}`,stage,document_revision:document.revision,artifacts:document.artifacts.map(row=>({id:row.id,revision:row.revision})),summary:`Current ${stage} version`});
      else content=JSON.stringify(originalAgentPipelineProposal(envelope,"A silent portrait source-preserving video with two distinct scenes. Use the discovered caption recipe on the source scene and automatic Style layout for the next step.",true));
     }

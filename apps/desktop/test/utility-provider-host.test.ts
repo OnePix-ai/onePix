@@ -964,7 +964,7 @@ describe("UtilityProviderHost", () => {
     });
     expect(http.requests).toEqual([]);
     const direct = host.retainCurrent();
-    expect(direct.catalog).toHaveLength(17);
+    expect(direct.catalog).toHaveLength(18);
     expect(direct.resolveText(selection).generate).toBeTypeOf("function");
     expect(direct.resolveSpeech(speechSelection).synthesize).toBeTypeOf("function");
     expect(direct.resolveTranscription(transcriptionSelection).transcribe)
@@ -1020,6 +1020,7 @@ describe("UtilityProviderHost", () => {
     const creator=(await factory.beginCreation(overrides))!;expect(creator).toBeDefined();
     const inputs=creator.executionInputs(overrides),identity=creator.identity;
     expect(inputs.capability_catalog.find(row=>row.model_id===speech.model_id)?.speech_configuration).toMatchObject({voice_ids:catalogue.catalog!.voices.map(row=>row.voice_id),custom_voice_id_allowed:false});
+    expect(inputs.capability_catalog.find(row=>row.model_id===speech.model_id)?.production_capabilities).toMatchObject([{model_id:speech.model_id,model_version:speech.version,capability:"speech",routes:[{id:"speech",subjects:["human","animal","object","scene","other"],lip_sync:"none"}]}]);
     expect(inputs.capability_defaults.speech).toEqual(select(speech));expect(inputs.provider_snapshot.id).toBe(configured.snapshot_id);
     creator.release();const restored=await factory.restoreCreation(identity);
     expect(restored.executionInputs(overrides)).toEqual(inputs);restored.release();expect(http.requests).toEqual([]);
@@ -1060,7 +1061,9 @@ describe("UtilityProviderHost", () => {
         .resolves.toMatchObject({
           catalog: {
             model_id: speechModel.model_id,
-            voices: [{ voice_id: "longanhuan_v3.6" }],
+            voices: speechModel.model_id === "qwen-audio-3.0-tts-plus"
+              ? [{ voice_id: "longanhuan_v3.6" }, { voice_id: "longanlingxin" }, { voice_id: "longanlufeng" }]
+              : [{ voice_id: "longanhuan_v3.6" }],
           },
           custom_voice_id_allowed: false,
         });

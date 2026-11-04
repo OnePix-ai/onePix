@@ -2,20 +2,27 @@ import { PNG } from "pngjs";
 import { outputSpecSchema } from "@onepix/domain";
 /** Bounded transparent source for authored graphic shots; all text remains in shared scene planes. */
 export function createGraphicSource(width: number, height: number): Uint8Array {
+  const png = createCanvas(width, height); png.data.fill(0);
+  return new Uint8Array(PNG.sync.write(png));
+}
+
+function createCanvas(width: number, height: number): PNG {
   outputSpecSchema.parse({ schema_version: 1, width, height, fps: { numerator: 1, denominator: 1 }, duration_frames: 1, duration_tolerance_frames: 0 });
   if (width * height > 1920 * 1920) throw Error("Graphic canvas exceeds composition capacity");
-  const png = new PNG({ width, height }); png.data.fill(0);
-  return new Uint8Array(PNG.sync.write(png));
+  return new PNG({ width, height });
 }
 
 /** storyboard-pixels-v1: fixed preview marker, never authored subtitle text. */
 export function createStoryboardSource(width: number, height: number): Uint8Array {
   // Validate the same finite canvas before allocation.
-  const png = PNG.sync.read(Buffer.from(createGraphicSource(width, height)));
+  const png = createCanvas(width, height);
   const pixel = (x: number, y: number, color: readonly [number, number, number]) => {
     if (x < 0 || y < 0 || x >= width || y >= height) return;
     const offset = (y * width + x) * 4;
-    png.data.set([...color, 255], offset);
+    png.data[offset] = color[0];
+    png.data[offset + 1] = color[1];
+    png.data[offset + 2] = color[2];
+    png.data[offset + 3] = 255;
   };
   const background = [31, 41, 55] as const, grid = [71, 85, 105] as const, ink = [250, 204, 21] as const;
   const cell = Math.max(16, Math.floor(Math.min(width, height) / 8));

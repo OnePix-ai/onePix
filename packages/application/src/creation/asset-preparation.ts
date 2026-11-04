@@ -1,10 +1,12 @@
 import {z} from "zod";
 import {assetPreparationPlanSchema,assetSourceBindingSchema,assetPackageSchema,assetViewSchema,assetViewSetSchema,taskIdSchema,productionRevisionRefSchema,type AssetPackageV1,type AssetSourceBindingV1,type AssetViewV1,type ResourceRef,type ArtifactRef} from "@onepix/domain";
 import {productionCapabilityPlanSchema,compileProductionCapabilityPlan,type ProductionCapabilityPlanV1} from "./production-capability-plan.js";
-import {compileProductionStyle,productionStyleInputSchema,type ProductionStyleProjectionV1} from "./production-style.js";
+import {compileProductionStyle,mergeProductionInvariants,productionStyleInputSchema,type ProductionStyleProjectionV1} from "./production-style.js";
 import {canonicalCreationValue} from "./canonical-value.js";
 export const assetPreparationInputSchema=z.object({schema_version:z.literal(1),task_id:taskIdSchema,operation_id:z.string().regex(/^[a-zA-Z0-9][a-zA-Z0-9._:-]{0,127}$/u),work:productionRevisionRefSchema,asset:assetPreparationPlanSchema.shape.assets.element,capability_plan:productionCapabilityPlanSchema.optional(),view_set_revision:z.number().int().safe().nonnegative(),projection:assetViewSchema.shape.projection,framing:assetViewSchema.shape.framing,width:z.number().int().min(16).max(4096),height:z.number().int().min(16).max(4096),style:productionStyleInputSchema.omit({purpose:true,technical_view:true}).optional()}).strict();
 export type AssetPreparationInputV1=z.infer<typeof assetPreparationInputSchema>;
+/** Capability IDs are global; dependency node IDs remain local to their asset. */
+export function assetPreparationCapabilityId(definition:Pick<AssetPreparationInputV1["asset"]["definition"],"scope"|"asset_id">,node:{readonly angle:string;readonly custom_angle?:unknown},digest:(value:unknown)=>string){return `asset_${digest([definition.scope,definition.asset_id,node.angle,node.custom_angle??null]).slice(0,40)}`;}
 export interface AssetViewGenerationInputV1 {readonly key:string;readonly task_id:string;readonly operation_id:string;readonly angle:AssetViewV1["angle"];readonly definition:AssetViewV1["definition"];readonly projection:AssetViewV1["projection"];readonly framing:AssetViewV1["framing"];readonly custom_angle?:NonNullable<AssetViewV1["custom_angle"]>;readonly reference?:ArtifactRef;readonly references:readonly ArtifactRef[];readonly prompt:string;readonly width:number;readonly height:number;readonly style:ProductionStyleProjectionV1;readonly capability:ProductionCapabilityPlanV1["nodes"][number];}
 export interface AssetPreparationPorts {
  digest(value:unknown):string;
@@ -47,6 +49,7 @@ export class AssetPreparationService implements AssetPreparationPort {
  constructor(ports:AssetPreparationPorts){this.ports=ports;}
  async prepare(raw:unknown,signal:AbortSignal):Promise<AssetPackageV1>{
   const input=assetPreparationInputSchema.parse(raw),{asset}=input,ordered=order(input);signal.throwIfAborted();assertAssetPreparationRecipe(asset);
+  const invariants=mergeProductionInvariants(input.style?.locked_invariants??[],asset.definition.invariants);
   if(asset.sources.some(source=>source.asset_id!==asset.definition.asset_id||source.source.task_id!==input.task_id||source.subject.kind==="unresolved"||!source.known_view))throw Error("asset_source_subject_or_angle_unresolved");
   const required=asset.recipe.required_views;
   const sourceFor=(node:typeof asset.nodes[number])=>node.source_binding_id?asset.sources.find(source=>source.id===node.source_binding_id):asset.sources.find(source=>source.known_view===node.angle);
@@ -59,7 +62,7 @@ export class AssetPreparationService implements AssetPreparationPort {
    if(node?.source_binding_id&&!source||node?.kind!=="generate"&&source&&source.known_view!==angle)throw Error("asset_source_view_mismatch");
    if(node?.kind!=="generate"){if(!source)throw Error("asset_missing_view_not_authorized");continue;}
    if(source?.known_view===node.angle)redraws.push({source,node});
-   const capability=input.capability_plan?.nodes.find(item=>item.requirement.id===node.id&&item.requirement.purpose==="asset-view"&&item.requirement.subjects.includes(asset.definition.category));
+   const capabilityId=assetPreparationCapabilityId(asset.definition,node,this.ports.digest),capability=input.capability_plan?.nodes.find(item=>item.requirement.id===capabilityId&&item.requirement.purpose==="asset-view"&&item.requirement.subjects.includes(asset.definition.category));
    if(!capability)throw Error("asset_view_capability_missing");
    const count=assetPreparationReferenceCount(asset,node);
    actualRequirements.push({...capability.requirement,reference_count:count,requires_reference_derivation:count>0});
@@ -79,14 +82,14 @@ export class AssetPreparationService implements AssetPreparationPort {
    const source=("source_binding_id"in node&&node.source_binding_id?sources.find(source=>source.id===node.source_binding_id):sources.find(source=>source.known_view===node.angle));
    const custom_angle="custom_angle"in node?node.custom_angle:source?.known_custom_angle;
    if(source?.known_custom_angle&&!same(source.known_custom_angle,custom_angle))throw Error("asset_custom_source_angle_mismatch");
-   const style=compileProductionStyle({...input.style,schema_version:1,purpose:"asset-view",generation_requested:node.kind==="generate",locked_invariants:asset.definition.invariants,technical_view:{angle:node.angle,projection:input.projection,framing:input.framing,...(custom_angle?{custom_angle}:{})}});
+   const style=compileProductionStyle({...input.style,schema_version:1,purpose:"asset-view",generation_requested:node.kind==="generate",locked_invariants:invariants,technical_view:{angle:node.angle,projection:input.projection,framing:input.framing,...(custom_angle?{custom_angle}:{})}});
    const references=[...new Map([...(source?[source.normalized_source??source.source]:[]),...node.depends_on.map(id=>{const parent=byNode.get(id);if(!parent)throw Error("asset_view_dependency_missing");return parent.media;})].map(ref=>[canonicalCreationValue(ref),ref])).values()];
    const reference=references[0];
    const key=`view_${this.ports.digest({work:input.work,operation_id:input.operation_id,definition:definitionRef,node,source:source??null,references,style:style.consumed_projection,width:input.width,height:input.height})}`;
    let view=await this.ports.readNode(key,signal);
    if(!view){
     if(source&&node.kind!=="generate"){if(node.kind==="transform"&&!source.transformation_receipt)throw Error("asset_source_transform_missing");const evidence=source.transformation_receipt??(source.origin.kind==="asset-version"?source.origin.adoption:source.origin.evidence);view=assetViewSchema.parse({schema_version:1,id:key,revision:0,definition:definitionRef,angle:node.angle,projection:input.projection,framing:input.framing,...(custom_angle?{custom_angle}:{}),media:reference,origin:source.normalized_source?{kind:"transformation",source:source.source,evidence}:{kind:"source",binding_id:source.id,evidence}});}
-    else{const capability=input.capability_plan!.nodes.find(item=>item.requirement.id===node.id)!;view=assetViewSchema.parse(await this.ports.generate({key,task_id:input.task_id,operation_id:input.operation_id,angle:node.angle,definition:definitionRef,projection:input.projection,framing:input.framing,...(custom_angle?{custom_angle}:{}),...(reference?{reference}:{}),references,prompt:[asset.definition.description,style.prompt].filter(Boolean).join("\n"),width:input.width,height:input.height,style,capability},signal));}
+    else{const capabilityId=assetPreparationCapabilityId(asset.definition,node,this.ports.digest),capability=input.capability_plan!.nodes.find(item=>item.requirement.id===capabilityId)!;view=assetViewSchema.parse(await this.ports.generate({key,task_id:input.task_id,operation_id:input.operation_id,angle:node.angle,definition:definitionRef,projection:input.projection,framing:input.framing,...(custom_angle?{custom_angle}:{}),...(reference?{reference}:{}),references,prompt:[asset.definition.description,style.prompt].filter(Boolean).join("\n"),width:input.width,height:input.height,style,capability},signal));}
     await this.ports.retainNode(key,view);
    }
    signal.throwIfAborted();await this.ports.assertCurrent(input,signal);

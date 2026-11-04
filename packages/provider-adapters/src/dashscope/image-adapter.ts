@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import {
   imageGenerationRequestSchema,
   imageGenerationResultSchema,
@@ -61,6 +62,41 @@ const SYNC_PATH = "/api/v1/services/aigc/multimodal-generation/generation";
 const ASYNC_PATH = "/api/v1/services/aigc/image-generation/generation";
 const FALLBACK_CORRELATION_ID = "correlation_00000000000000000000000000";
 const MODEL_VERSION = "2026-01-01";
+
+export interface DashScopeImageLocalRejection {
+  readonly schema_version: 1;
+  readonly kind: "dashscope-image-local-rejection";
+  readonly request_digest: string;
+  readonly task_id: ImageGenerationRequest["task_id"];
+  readonly profile_id: string;
+  readonly provider_id: string;
+  readonly model_id: string;
+  readonly correlation_id: string;
+  readonly adapter: ProviderFailure["adapter"];
+  readonly code: "CONFIG_INVALID";
+  readonly phase: "configure";
+  readonly retryable: false;
+}
+const localRejections = new WeakMap<ProviderOperationError, {
+  readonly proof: Readonly<DashScopeImageLocalRejection>;
+  readonly failure: string;
+}>();
+/** Only this adapter's entry request-constraint check creates unsent evidence.
+ * Error text, reconstructed errors, recovery and another request cannot. */
+export function readDashScopeImageLocalRejection(error: unknown, request: unknown): Readonly<DashScopeImageLocalRejection> | undefined {
+  if (!(error instanceof ProviderOperationError)) return;
+  const original = localRejections.get(error);
+  if (!original) return;
+  try {
+    const parsed = imageGenerationRequestSchema.parse(request), proof = original.proof;
+    if (canonicalProviderJson(error.failure) === original.failure &&
+        parsed.task_id === proof.task_id && parsed.correlation_id === proof.correlation_id &&
+        parsed.selection.profile_id === proof.profile_id && parsed.selection.provider_id === proof.provider_id &&
+        parsed.selection.model_id === proof.model_id &&
+        createHash("sha256").update(canonicalProviderJson(parsed)).digest("hex") === proof.request_digest) return proof;
+  } catch { /* Missing original request identity retains uncertainty. */ }
+  return;
+}
 
 type DashScopeImageProtocol =
   | "dashscope-image-2.6-sync"
@@ -140,9 +176,27 @@ export class DashScopeImageAdapter implements ImageGenerationPort {
       request = imageGenerationRequestSchema.parse(untrusted);
       this.#assertSelection(request);
       parameters = this.#parameters(request);
-      this.#assertRequest(request);
     } catch {
       throw this.#failure("CONFIG_INVALID", correlationId, "configure", false);
+    }
+    try {
+      this.#assertRequest(request);
+    } catch {
+      const error = this.#failure("CONFIG_INVALID", request.correlation_id, "configure", false);
+      // This branch precedes concurrency, resource resolution and every transport.
+      // A retained recovery already owns an accepted job and cannot prove unsent.
+      if (this.#dependencies.recovery === undefined) {
+        const proof: Readonly<DashScopeImageLocalRejection> = Object.freeze({
+          schema_version: 1, kind: "dashscope-image-local-rejection",
+          request_digest: createHash("sha256").update(canonicalProviderJson(request)).digest("hex"),
+          task_id: request.task_id, profile_id: this.#profile.profile_id,
+          provider_id: this.#profile.provider_id, model_id: this.#model.model_id,
+          correlation_id: request.correlation_id, adapter: Object.freeze({ ...this.#profile.adapter }),
+          code: "CONFIG_INVALID", phase: "configure", retryable: false,
+        });
+        localRejections.set(error, { proof, failure: canonicalProviderJson(error.failure) });
+      }
+      throw error;
     }
     if (signal.aborted) throw this.#failure("CANCELLED", request.correlation_id, "cancel", false);
     const deadlineAtMs = this.#deadlineAtMs(request.correlation_id);

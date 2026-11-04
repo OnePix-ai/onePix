@@ -36,3 +36,11 @@ it("keeps scoped continuity style locks in storyboard and video prompts alongsid
  expect(storyboard.prompt).toContain("Never mirror asymmetric logo");expect(video.prompt).toContain("Never mirror asymmetric logo");
  expect(storyboard.inputs).toEqual(before.inputs);expect(storyboard.bindings).toEqual(before.bindings);expect(storyboard.style_consumed).not.toEqual(before.style_consumed);
 });
+it("references identical layout/start/end states once while preserving every original state and lock",async()=>{
+ const f=productionFixture(),input=f.referenceInput();input.performance!.start_states=structuredClone(input.layout!.initial_states);input.performance!.end_states=structuredClone(input.performance!.start_states);
+ const value="Keep the shared soft daylight without changing any subject identity.";const style={...input.style,locked_invariants:[{id:"look_one",kind:"other",value,locked:true},{id:"look_two",kind:"other",value,locked:true}]};
+ const projection=await compileProductionReferences({...input,style}),layout=JSON.parse(projection.prompt.split("\n").find(line=>line.startsWith("Scene layout: "))!.slice("Scene layout: ".length)),performance=JSON.parse(projection.prompt.split("\n").find(line=>line.startsWith("Performance: "))!.slice("Performance: ".length));
+ expect(layout.initial_states).toEqual(input.layout!.initial_states);expect(performance.start_states_ref).toBe("Scene layout.initial_states");expect(performance.end_states_ref).toBe("Scene layout.initial_states");expect(performance).not.toHaveProperty("start_states");expect(performance).not.toHaveProperty("end_states");
+ expect(projection.prompt.split("\n").filter(line=>line===`Preserve locked other: ${value}`)).toHaveLength(1);expect(projection.style_consumed.locks).toEqual(style.locked_invariants.concat(input.packages.flatMap(row=>row.definition.invariants)));
+ expect(projection.prompt).toContain(input.performance!.action);expect(projection.bindings).toHaveLength(3);
+});
