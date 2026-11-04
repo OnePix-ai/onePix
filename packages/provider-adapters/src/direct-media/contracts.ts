@@ -17,6 +17,7 @@ import type {
   DirectMediaTaskBindingStore,
   DirectMediaTaskRecovery,
   DirectMediaTaskTerminalObservation,
+  DirectMediaTaskSubmissionInput,
 } from "./task-bindings.js";
 
 export interface AsyncDirectMediaAcceptedTask {
@@ -54,6 +55,7 @@ export type AsyncDirectMediaExecution =
   | {
       /** Called only after the provider has accepted and returned an external task reference. */
       readonly bind_input: (accepted: AsyncDirectMediaAcceptedTask) => DirectMediaTaskBindInput;
+      readonly reservation_input?: DirectMediaTaskSubmissionInput;
       readonly kind: "new";
     }
   | {

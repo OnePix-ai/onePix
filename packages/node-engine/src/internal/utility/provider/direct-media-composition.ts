@@ -78,10 +78,25 @@ export function createUtilityDirectMediaComposition(
     createRegistration(input: UtilityDirectMediaRegistrationInput) {
       return createRegistration(input, dependencies);
     },
-    recover(taskId: string, snapshot: ProviderConfigSnapshot) {
+    recover(taskId: string, snapshot: ProviderConfigSnapshot, requestDigest?:string) {
       return dependencies.recovery.discoverForTaskSnapshot({
         snapshot,
         task_id: taskId,
+        ...(requestDigest===undefined?{}:{request_digest:requestDigest}),
+      });
+    },
+    async acknowledge(input: Parameters<NonNullable<UtilityDirectMediaHostDependencies["acknowledge"]>>[0]) {
+      const { bindings } = dependencies;
+      if (!bindings.acknowledge || !bindings.findRecoverableByTaskSnapshot) throw invalidComposition();
+      const matches = (await bindings.findRecoverableByTaskSnapshot({
+        snapshot: input.snapshot, task_id: input.output.task_id,
+      })).map(verifyDirectMediaTaskRecovery).filter(
+        (candidate) => candidate.request_digest === input.request_digest,
+      );
+      if (matches.length === 0) return;
+      if (matches.length !== 1) throw invalidComposition();
+      await bindings.acknowledge({
+        identity: matches[0]!.identity, request_digest: input.request_digest, output: input.output,
       });
     },
     validate(profile: SafeProviderProfileV4, snapshot: ProviderConfigSnapshot) {

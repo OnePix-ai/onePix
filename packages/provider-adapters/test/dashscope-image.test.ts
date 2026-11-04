@@ -1,4 +1,6 @@
 import * as adapters from "../src/index.js";
+import { createHash } from "node:crypto";
+import { canonicalProviderJson } from "@onepix/provider-adapters";
 import { describe, expect, it, vi } from "vitest";
 
 import {
@@ -754,6 +756,7 @@ describe("DashScope Image adapter", () => {
     const selectedProfile = profile([selectedModel]);
     const selectedBinding = binding(selectedModel);
     const persisted = createDirectMediaTaskRecovery({
+      request_digest: createHash("sha256").update(canonicalProviderJson(request(selectedModel))).digest("hex"),
       credential_ref: CREDENTIAL_REF,
       external_task_ref: "task-image-1",
       model: selectedModel,

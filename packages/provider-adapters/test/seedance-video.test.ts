@@ -1,4 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
+import { createHash } from "node:crypto";
+import { canonicalProviderJson } from "@onepix/provider-adapters";
 
 import {
   ProviderOperationError,
@@ -358,6 +360,7 @@ describe("Seedance Video", () => {
   it("recovers without resolving or submitting", async () => {
     const selectedBinding = binding();
     const recovery = createDirectMediaTaskRecovery({ credential_ref: CREDENTIAL_REF, external_task_ref: "cgt-1", model: MODEL,
+      request_digest:createHash("sha256").update(canonicalProviderJson(request({inputs:[firstFrame()]}))).digest("hex"),
       profile: PROFILE, protocol: selectedBinding.protocol, snapshot: snapshot(), task_id: TASK_ID });
     const resolver = { resolve: vi.fn(async () => { throw new Error("no resolve"); }) };
     const store = new Store(recovery); const http = new Http([succeeded()]);
@@ -421,6 +424,7 @@ describe("Seedance Video", () => {
   it("fails a recovered task on its first unknown state without submitting or polling again", async () => {
     const selectedBinding = binding();
     const recovery = createDirectMediaTaskRecovery({
+      request_digest:createHash("sha256").update(canonicalProviderJson(request())).digest("hex"),
       credential_ref: CREDENTIAL_REF,
       external_task_ref: "cgt-1",
       model: MODEL,

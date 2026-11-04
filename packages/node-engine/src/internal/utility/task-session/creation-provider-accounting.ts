@@ -20,7 +20,7 @@ import type {ArtifactStore} from "@onepix/application";
 import type {StandardArtifactManifestRegistry} from "../standard/media-service.js";
 import {speechArtifactRecordCandidates} from "../speech/artifact-record.js";
 export interface CreationProductionRequestAuthority {verifyRequest(admission:CreationAdmissionV2,state:import("@onepix/application").CreationStateV2,input:Parameters<TaskProviderAccounting["run"]>[0],signal:AbortSignal):Promise<void>;}
-export interface CreationProviderAccountingOptions {revisions?:{resolve:import("../short-drama/voice-revision.js").NativeVoiceRevisions["accounting"]};series?:Pick<import("./creation-series-proof.js").NativeSeriesChildAuthority,"resolve">;entry:()=>DesktopCreationEntry;resources:TaskResourceStore;production?:CreationProductionRequestAuthority;recovery?:Pick<CreationProviderRecovery,"prepareCall">;localProductionFence?:{assertProviderAllowed(taskId:string):void};originalArtifacts?:{store:Pick<ArtifactStore,"list"|"get"|"getVerified">;manifest:Pick<StandardArtifactManifestRegistry,"restoreProviderResult"|"transferRestoredProviderResult">};}
+export interface CreationProviderAccountingOptions {outputHandoff?:{run<T>(owner:import("@onepix/provider-adapters").DirectMediaTaskOutputOwner,dispatch:()=>Promise<T>):Promise<T>};revisions?:{resolve:import("../short-drama/voice-revision.js").NativeVoiceRevisions["accounting"]};series?:Pick<import("./creation-series-proof.js").NativeSeriesChildAuthority,"resolve">;entry:()=>DesktopCreationEntry;resources:TaskResourceStore;production?:CreationProductionRequestAuthority;recovery?:Pick<CreationProviderRecovery,"prepareCall"|"acknowledgeResult">;localProductionFence?:{assertProviderAllowed(taskId:string):void};originalArtifacts?:{store:Pick<ArtifactStore,"list"|"get"|"getVerified">;manifest:Pick<StandardArtifactManifestRegistry,"restoreProviderResult"|"transferRestoredProviderResult">};}
 const hash=(value:unknown)=>createHash("sha256").update(canonicalCreationValue(value)).digest("hex");
 const same=(a:unknown,b:unknown)=>canonicalCreationValue(a)===canonicalCreationValue(b);
 const requestOwner=z.object({task_id:taskIdSchema,correlation_id:z.string().min(1).max(256),selection:z.object({profile_id:z.string(),provider_id:z.string(),model_id:z.string(),workflow_id:z.string().optional()}).strict()});
@@ -42,7 +42,9 @@ async function verifiedOriginalArtifact(store:NonNullable<CreationProviderAccoun
  const speech=capability==="speech"?speechSynthesisResultSchema.parse(raw):undefined;
  const output=speech??(capability==="image"?imageGenerationResultSchema.parse(raw):videoGenerationResultSchema.parse(raw)),artifact=artifactRefSchema.parse(output.artifact);
  if(artifact.task_id!==taskId||artifact.kind!==(capability==="speech"?"audio":capability)||output.diagnostics.length)throw Error("creation_provider_artifact_mismatch");
- const records=(await store.list(artifact.task_id)).map(record=>artifactRecordSchema.parse(record)),matches=speech?speechArtifactRecordCandidates(records,artifact,speech.format):records.filter(record=>record.task_id===artifact.task_id&&record.kind===artifact.kind&&record.sha256===artifact.digest);
+ const extension=!speech&&"mime_type"in output?({"image/png":"png","image/jpeg":"jpg","image/webp":"webp","image/gif":"gif","video/mp4":"mp4","video/webm":"webm"} as Record<string,string>)[output.mime_type]:undefined;
+ if(!speech&&!extension)throw Error("creation_provider_artifact_mismatch");
+ const records=(await store.list(artifact.task_id)).map(record=>artifactRecordSchema.parse(record)),matches=speech?speechArtifactRecordCandidates(records,artifact,speech.format):records.filter(record=>record.path===`media/${artifact.id}.${extension}`&&record.task_id===artifact.task_id&&record.kind===artifact.kind&&record.sha256===artifact.digest);
  const candidates=before?matches.filter(record=>!before.some(previous=>previous.path===record.path||same(previous,record))):matches;
  if(candidates.length!==1)throw Error(before?"creation_provider_artifact_not_fresh":"creation_provider_artifact_ambiguous");
  const record=candidates[0]!;
@@ -182,6 +184,7 @@ export function createCreationProviderAccounting(options:CreationProviderAccount
     const {store,manifest}=options.originalArtifacts,{artifact,record}=await verifiedOriginalArtifact(store,input.capability,proof.output,run.task_id);
     await authority(false);signal.throwIfAborted();manifest.restoreProviderResult(proof.output as object,artifact,record);
    }
+   await options.recovery?.acknowledgeResult?.({snapshot:input.snapshot,request:input.request,output:proof.output}).catch(()=>undefined);
    return proof.output as T;
   }
   }
@@ -189,12 +192,18 @@ export function createCreationProviderAccounting(options:CreationProviderAccount
   try{
    await authority(true);signal.throwIfAborted();
    const before=!recovered&&options.originalArtifacts&&["speech","image","video"].includes(input.capability)?(await options.originalArtifacts.store.list(run.task_id)).map(record=>artifactRecordSchema.parse(record)):undefined;
-   const output=recovered?await recovered.execute(signal) as T:await dispatch();
-   if(options.originalArtifacts&&["speech","image","video"].includes(input.capability))await verifiedOriginalArtifact(options.originalArtifacts.store,input.capability,output,run.task_id,before);
+   const output=recovered?await recovered.execute(signal) as T:options.outputHandoff?await options.outputHandoff.run({task_id:run.task_id,call_id:callId,request_digest:identity.request_digest,provider_snapshot_digest:snapshotDigest},dispatch):await dispatch();
+   if(options.originalArtifacts&&["speech","image","video"].includes(input.capability)){
+    const {artifact,record}=await verifiedOriginalArtifact(options.originalArtifacts.store,input.capability,output,run.task_id,before);
+    if(recovered)options.originalArtifacts.manifest.restoreProviderResult(output as object,artifact,record);
+   }
    // Retain an observed original response even when the caller cancelled while it ran.
    const proof=resultSchema.parse({schema_version:1,kind:"creation-provider-result",call_id:callId,request_digest:identity.request_digest,provider_task_id:run.task_id,provider_snapshot_digest:snapshotDigest,output});
    const result_ref=await options.resources.putJson(run.task_id,proof);
-   await service.settleProviderCall({...settlement,status:"succeeded",result_ref});return output;
+   await service.settleProviderCall({...settlement,status:"succeeded",result_ref});
+   // Cleanup cannot downgrade the already durable original call outcome.
+   await options.recovery?.acknowledgeResult?.({snapshot:input.snapshot,request:input.request,output}).catch(()=>undefined);
+   return output;
   }catch(error){
    let failed=false;
    if(input.capability==="image")try{

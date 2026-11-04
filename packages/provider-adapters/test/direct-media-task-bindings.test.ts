@@ -1,4 +1,6 @@
 import { readFile } from "node:fs/promises";
+import {createHash} from "node:crypto";
+import {canonicalProviderJson} from "@onepix/provider-adapters";
 
 import { describe, expect, it } from "vitest";
 
@@ -359,6 +361,40 @@ describe("direct media task binding documents and ownership", () => {
 });
 
 describe("direct media task state and store port", () => {
+  it("acknowledges only the exact completed request, task, snapshot, external job, and output", async () => {
+    let document:unknown;
+    const store=new DefaultDirectMediaTaskBindingStore({load:async()=>document,update:async transform=>{document=structuredClone(transform(document));}},{isDurable:async()=>true});
+    const bound=await store.withOutputHandoff({task_id:TASK_ID,call_id:`provider_${"a".repeat(48)}`,request_digest:"c".repeat(64),provider_snapshot_digest:createHash("sha256").update(canonicalProviderJson(bindInput().snapshot)).digest("hex")},()=>store.bind({...bindInput(),request_digest:"c".repeat(64)}));
+    const polling=await store.transition({identity:bound.identity,expected_state:"submitted",next_state:"polling"});
+    const output={artifact:generationArtifactRefSchema.parse({schema_version:1,id:"art_01j00000000000000000000000",digest:"a".repeat(64),kind:"image",task_id:TASK_ID}),height:2,width:3,kind:"image" as const,mime_type:"image/png" as const,task_id:TASK_ID};
+    const completion={identity:polling.identity,expected_state:"polling" as const,output,observation:{kind:"output" as const,artifact:output.artifact}};
+    // An output with no local facts cannot erase the last accepted identity.
+    const {output:_output,...withoutOutput}=completion;
+    await expect(store.complete(withoutOutput)).rejects.toBeDefined();
+    await store.complete(completion);
+    const completed=await store.require(bound.identity);
+    for(const forged of [
+      {...clone(completed),output:{...output,width:99}},
+      {...clone(completed),request_digest:"e".repeat(64)},
+      {...clone(completed),output:{...output,url:"https://result.invalid/file?secret=signed"}},
+      {...clone(completed),state:"polling"},
+      {...clone(completed),output:undefined},
+    ])expect(()=>verifyDirectMediaTaskRecovery(forged)).toThrow();
+    expect(JSON.stringify(completed)).not.toContain("https://result.invalid");
+    const ack={identity:bound.identity,request_digest:"c".repeat(64),output};
+    const mismatches=[
+      {...ack,request_digest:"d".repeat(64)},
+      {...ack,identity:{...ack.identity,task_id:"task_foreign"}},
+      {...ack,identity:{...ack.identity,snapshot_id:`provider_snapshot_${"b".repeat(64)}`}},
+      {...ack,identity:{...ack.identity,external_task_ref:"other-paid-job"}},
+      {...ack,output:{...output,artifact:{...output.artifact,digest:"b".repeat(64)}}},
+      {...ack,output:{...output,width:99}},
+    ];
+    for(const candidate of mismatches){await expect(store.acknowledge(candidate)).rejects.toBeDefined();expect(await store.require(bound.identity)).toMatchObject({state:"completed",output});}
+    await store.acknowledge(ack);
+    await expect(store.require(bound.identity)).rejects.toBeDefined();
+  });
+
   it("reads empty current bindings for a modern optional-credential text profile without legacy projection or writes", async () => {
     const base = createProfileFromTemplate({
       alias: "Current onePix",

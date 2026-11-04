@@ -1,11 +1,13 @@
 import { expect, it } from "vitest";
+import { createHash } from "node:crypto";
+import { canonicalProviderJson } from "@onepix/provider-adapters";
 import { createDirectMediaProtocolBinding, createProfileFromTemplate, createProviderConfigSnapshot, createTokenPlanVideoBindings, createArkAgentPlanBindings, listTokenPlanReviewedModelDescriptors, DefaultDirectMediaTaskBindingStore, type DirectMediaTaskBindingDocument } from "@onepix/provider-adapters";
 import type { ProviderHttpTransport } from "@onepix/provider-adapters/node";
 import { artifactRefSchema } from "@onepix/domain";
 import type { VideoGenerationRequest } from "@onepix/model-ports";
 import { UtilityProviderHost } from "../../src/utility/provider/host.js";
 import { createUtilityDirectMediaComposition } from "../../src/utility/provider/direct-media-composition.js";
-import { UtilityDirectMediaRecoveryService } from "../../src/utility/provider/direct-media-recovery.js";
+import { UtilityDirectMediaRecoveryService,createUtilityDirectMediaSnapshotRetention } from "../../src/utility/provider/direct-media-recovery.js";
 
 async function fixture(plan = false) {
   const created = createProfileFromTemplate({ template_id: plan ? "volcengine-agent-plan" : "aliyun-token-plan-personal", profile_id: `provider_profile_${"a".repeat(26)}`, alias: "Recovery" });
@@ -18,10 +20,12 @@ async function fixture(plan = false) {
   const snapshot = createProviderConfigSnapshot({ schema_version: 6, revision: 1, agent_defaults: {}, defaults: {}, profiles: [profile] });
   let stored: unknown;
   const bindings = new DefaultDirectMediaTaskBindingStore({ load: async () => stored, update: async transform => { stored = transform(stored); } }, { isDurable: async () => true });
-  const binding = await bindings.bind({ snapshot, profile, model, credential_ref: profile.credential_ref,
-    task_id: "task_original_video", external_task_ref: "original-job", protocol });
   const request: VideoGenerationRequest = { task_id: "task_original_video", correlation_id: `correlation_${"a".repeat(26)}`, selection,
     prompt: "Original rabbit", width: 1280, height: 720, inputs: [], parameters: {} };
+  const ownerFor=(request:VideoGenerationRequest)=>({task_id:request.task_id,call_id:`provider_${createHash("sha256").update(canonicalProviderJson({task_id:request.task_id,capability:"video",correlation_id:request.correlation_id})).digest("hex").slice(0,48)}`,request_digest:createHash("sha256").update(canonicalProviderJson(request)).digest("hex"),provider_snapshot_digest:createHash("sha256").update(canonicalProviderJson(snapshot)).digest("hex")});
+  const binding = await bindings.withOutputHandoff(ownerFor(request),()=>bindings.bind({ snapshot, profile, model, credential_ref: profile.credential_ref,
+    task_id: "task_original_video", external_task_ref: "original-job", protocol,
+    request_digest: createHash("sha256").update(canonicalProviderJson(request)).digest("hex") }));
   const methods: string[] = [];
   let pending = false;
   let onSleep = () => {};
@@ -43,8 +47,8 @@ async function fixture(plan = false) {
   const host = new UtilityProviderHost({ clock, credentialResolver: { resolve: async () => { throw Error("No network credential"); } }, directMedia,
     createHttpTransport: () => http as unknown as ProviderHttpTransport, ids: { preparedProviderRegistryId: () => `provider_prepared_${"a".repeat(26)}` } });
   return { host, profile, snapshot, request, binding, methods, bindings,
-    ambiguous: () => bindings.bind({ snapshot, profile, model: profile.models[0]!, credential_ref: profile.credential_ref,
-      task_id: request.task_id, external_task_ref: "another-job", protocol: createTokenPlanVideoBindings(profile)[0]!.protocol }),
+    ambiguous: (other=request) => bindings.withOutputHandoff(ownerFor(other),()=>bindings.bind({ snapshot, profile, model, credential_ref: profile.credential_ref,
+      task_id: other.task_id, external_task_ref: "another-job", protocol,request_digest:ownerFor(other).request_digest })),
     pending: (callback: () => void) => { pending = true; onSleep = callback; },
     duringMaterialize: (callback: () => void) => {onMaterialize=callback;},
     clear: () => { stored = { schema_version: 2, bindings: [] } satisfies DirectMediaTaskBindingDocument; } };
@@ -57,8 +61,74 @@ it.each([false, true])("recovers one accepted video through its original binding
     const result = await recovery.execute(new AbortController().signal);
     expect(result).toMatchObject({ task_id: "task_original_video", width: 1280, height: 720 });
     expect(f.methods).toEqual(["GET"]);
-    expect(await f.bindings.findRecoverableByTaskSnapshot({ snapshot: f.snapshot, task_id: f.request.task_id })).toEqual([]);
+    expect(await f.bindings.findRecoverableByTaskSnapshot({ snapshot: f.snapshot, task_id: f.request.task_id })).toMatchObject([{state:"completed"}]);
+    // A restarted original caller uses the persisted output without GET or materialization.
+    f.duringMaterialize(()=>{throw Error("Duplicate materialization");});
+    const replay=await f.host.prepareAcceptedVideoRecovery({snapshot:f.snapshot,request:f.request,scope:"direct"},new AbortController().signal);
+    expect(await replay.execute(new AbortController().signal)).toEqual(result);
+    expect(f.methods).toEqual(["GET"]);
+    await f.host.acknowledgeDirectMediaResult({snapshot:f.snapshot,request:f.request,output:result});
+    expect(await f.bindings.findRecoverableByTaskSnapshot({snapshot:f.snapshot,task_id:f.request.task_id})).toEqual([]);
   } finally { f.host.dispose(); }
+});
+
+it.each(["submitted","polling","completed"]as const)("retains the original snapshot for an owned %s job without electing it into a generic lease",async state=>{
+ const f=await fixture();
+ try{
+  if(state==="polling")await f.bindings.transition({identity:f.binding.identity,expected_state:"submitted",next_state:"polling"});
+  if(state==="completed"){const original=await f.host.prepareAcceptedVideoRecovery({snapshot:f.snapshot,request:f.request,scope:"direct"},new AbortController().signal);await original.execute(new AbortController().signal);}
+  const service=new UtilityDirectMediaRecoveryService({bindings:f.bindings});
+  expect(await service.discoverForTaskSnapshot({snapshot:f.snapshot,task_id:f.request.task_id})).toBeUndefined();
+  const hasRecoverableTask=createUtilityDirectMediaSnapshotRetention(f.bindings);
+  expect(await hasRecoverableTask(f.request.task_id,f.snapshot)).toBe(true);
+  const outer=await f.host.restore(f.snapshot,f.request.task_id,"direct");outer.release();
+ }finally{f.host.dispose();}
+});
+
+it("acknowledges one exact completed request while another job exists for the same task",async()=>{
+ const f=await fixture();
+ try{
+  const prepared=await f.host.prepareAcceptedVideoRecovery({snapshot:f.snapshot,request:f.request,scope:"direct"},new AbortController().signal);
+  const output=await prepared.execute(new AbortController().signal);
+  await f.ambiguous({...f.request,correlation_id:`correlation_${"b".repeat(26)}`});
+  await f.host.acknowledgeDirectMediaResult({snapshot:f.snapshot,request:f.request,output});
+  expect(await f.bindings.findRecoverableByTaskSnapshot({snapshot:f.snapshot,task_id:f.request.task_id})).toMatchObject([{identity:{external_task_ref:"another-job"},state:"submitted"}]);
+ }finally{f.host.dispose();}
+});
+
+it("recovers the exact unknown request while an older succeeded request awaits cleanup",async()=>{
+ const f=await fixture();
+ try{
+  const original=await f.host.prepareAcceptedVideoRecovery({snapshot:f.snapshot,request:f.request,scope:"direct"},new AbortController().signal);
+  await original.execute(new AbortController().signal);
+  const request={...f.request,correlation_id:`correlation_${"b".repeat(26)}`,prompt:"Next original call"};
+  await f.ambiguous(request);
+  // The resumed kernel restores this outer task lease before accounting runs.
+  const outer=await f.host.restore(f.snapshot,f.request.task_id,"direct");outer.release();
+  const recovery=await f.host.prepareAcceptedVideoRecovery({snapshot:f.snapshot,request,scope:"direct"},new AbortController().signal);
+  recovery.close();expect(f.methods).toEqual(["GET"]);
+ }finally{f.host.dispose();}
+});
+
+it("keeps a stale accounting-owned completion out of a later generic task lease",async()=>{
+ const f=await fixture();
+ try{
+  const original=await f.host.prepareAcceptedVideoRecovery({snapshot:f.snapshot,request:f.request,scope:"direct"},new AbortController().signal);
+  await original.execute(new AbortController().signal);
+  const outer=await f.host.restore(f.snapshot,f.request.task_id,"direct");
+  try{await expect(outer.resolveVideo(f.request.selection).generate({...f.request,correlation_id:`correlation_${"b".repeat(26)}`,prompt:"Later authorized call"},new AbortController().signal)).rejects.toMatchObject({failure:{code:"SUBMISSION_UNKNOWN"}});}finally{outer.release();}
+  expect(f.methods).toEqual(["GET","POST"]);
+ }finally{f.host.dispose();}
+});
+
+it("preserves a historical binding without request identity and refuses to guess its correlation",async()=>{
+ const f=await fixture();f.clear();
+ await f.bindings.bind({snapshot:f.snapshot,profile:f.profile,model:f.profile.models[0]!,credential_ref:f.profile.credential_ref,task_id:f.request.task_id,external_task_ref:"original-job",protocol:f.binding.protocol});
+ try{
+  await expect(f.host.prepareAcceptedVideoRecovery({snapshot:f.snapshot,request:f.request,scope:"direct"},new AbortController().signal)).rejects.toBeDefined();
+  expect(f.methods).toEqual([]);
+  expect(await f.bindings.findRecoverableByTaskSnapshot({snapshot:f.snapshot,task_id:f.request.task_id})).toHaveLength(1);
+ }finally{f.host.dispose();}
 });
 
 it.each(["missing-after-prepare", "detached-after-prepare", "aborted-before-execute"] as const)("fails closed without submit when %s", async mode => {
@@ -91,6 +161,7 @@ it.each(["foreign-protocol", "operation-mismatch"] as const)("rejects a verified
  const f=await fixture();f.clear();
  const {digest:_digest,...protocol}=f.binding.protocol;
  await f.bindings.bind({snapshot:f.snapshot,profile:f.profile,model:f.profile.models[0]!,credential_ref:f.profile.credential_ref,task_id:f.request.task_id,external_task_ref:"original-job",
+  request_digest:createHash("sha256").update(canonicalProviderJson(f.request)).digest("hex"),
   protocol:mode==="foreign-protocol"?createDirectMediaProtocolBinding({...protocol,operation:"ark-video"}):f.binding.protocol,...(mode==="operation-mismatch"?{operation:"dashscope-video" as const}:{})});
  try{
   await expect(f.host.prepareAcceptedVideoRecovery({snapshot:f.snapshot,request:f.request,scope:"direct"},new AbortController().signal)).rejects.toBeDefined();expect(f.methods).toEqual([]);
@@ -118,10 +189,10 @@ it("retains the original recoverable binding when a local stop interrupts materi
  }finally{f.host.dispose();}
 });
 
-it.each(["missing", "foreign-task", "foreign-model"] as const)("never falls back to a new submission for %s binding", async mode => {
+it.each(["missing", "foreign-task", "foreign-model", "foreign-prompt", "foreign-correlation"] as const)("never falls back to a new submission for %s binding", async mode => {
   const f = await fixture();
   if (mode === "missing") f.clear();
-  const request = mode === "foreign-task" ? { ...f.request, task_id: "task_foreign" } : mode === "foreign-model" ? { ...f.request, selection: { ...f.request.selection, model_id: "foreign" } } : f.request;
+  const request = mode === "foreign-task" ? { ...f.request, task_id: "task_foreign" } : mode === "foreign-model" ? { ...f.request, selection: { ...f.request.selection, model_id: "foreign" } } : mode === "foreign-prompt" ? {...f.request,prompt:"Different paid request"} : mode === "foreign-correlation" ? {...f.request,correlation_id:`correlation_${"b".repeat(26)}`} : f.request;
   try {
     await expect(f.host.prepareAcceptedVideoRecovery({ snapshot: f.snapshot, request, scope: "direct" }, new AbortController().signal)).rejects.toBeDefined();
     expect(f.methods).toEqual([]);

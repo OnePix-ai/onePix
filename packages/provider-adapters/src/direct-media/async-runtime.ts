@@ -7,7 +7,7 @@ import {
 
 import { createProviderFailure } from "../core/failure.js";
 import { executeProviderOperation } from "../core/operation.js";
-import { directMediaTaskIdentityKey } from "./task-bindings.js";
+import { createDirectMediaTaskRecovery, directMediaTaskIdentityKey } from "./task-bindings.js";
 import type {
   AsyncDirectMediaAcceptedTask,
   AsyncDirectMediaPollResult,
@@ -26,6 +26,11 @@ export async function executeAsyncDirectMedia<Result>(
   if (request.local_cancel_only && request.execution.kind !== "recovery") throw failure(request, "CONFIG_INVALID", "configure", false);
   if (signal.aborted) throw failure(request, "CANCELLED", "cancel", false);
   const recovery = await resolveRecovery(request, signal);
+
+  if (recovery.state === "completed") {
+    if (!recovery.output) throw failure(request, "OUTPUT_INVALID", "download", false);
+    return recovery.output;
+  }
 
   if (recovery.state === "detached") throw failure(request, "CANCELLED", "cancel", false);
   const polling = recovery.state === "submitted"
@@ -73,6 +78,7 @@ async function resolveRecovery<Result>(
     const persisted = await request.store.require(request.execution.recovery.identity);
     if (
       !sameIdentity(persisted, request.execution.recovery) ||
+      persisted.request_digest !== request.execution.recovery.request_digest ||
       !matchesExpectedOperation(request.execution.recovery, persisted)
     ) {
       throw failure(request, "CANCEL_UNSAFE", "cancel", false);
@@ -80,14 +86,22 @@ async function resolveRecovery<Result>(
     return persisted;
   }
 
+  await request.store.assertCanBind?.();
+  const reservation = request.store.reserveSubmission ? await request.store.reserveSubmission(
+    request.execution.reservation_input ?? (() => { throw failure(request,"CONFIG_INVALID","configure",false); })(),
+  ) : undefined;
+  if (reservation && !request.store.acceptSubmission) throw failure(request,"CONFIG_INVALID","configure",false);
   let accepted: AsyncDirectMediaAcceptedTask;
+  let observedAcceptance: AsyncDirectMediaAcceptedTask | undefined;
   let submissionStarted = false;
   try {
     accepted = await executeProviderOperation({
       clock: request.retry.clock,
       operation: async () => {
         submissionStarted = true;
-        return request.protocol.submit(signal);
+        const observed = await request.protocol.submit(signal);
+        observedAcceptance = observed;
+        return observed;
       },
       policy: request.retry.policy,
       semantics: "non-idempotent-submit",
@@ -95,14 +109,24 @@ async function resolveRecovery<Result>(
       sleeper: request.retry.sleeper,
     });
   } catch (value) {
-    if (!submissionStarted && signal.aborted) {
-      throw failure(request, "CANCELLED", "cancel", false);
+    if (observedAcceptance !== undefined) {
+      // The real accepted identity was observed before the operation wrapper's
+      // post-callback stop check. Persist it before handling that stop.
+      accepted = observedAcceptance;
+    } else if (!submissionStarted) {
+      // The provider callback never ran: this is provably unsent, including a
+      // stop that arrived while the local capacity reservation was persisted.
+      if (reservation) await request.store.releaseSubmission?.(reservation);
+      if (signal.aborted) throw failure(request, "CANCELLED", "cancel", false);
+      throw new ProviderOperationError(asFailure(request,value,"submit"));
+    } else {
+      const submissionFailure = asFailure(request, value, "submit");
+      if (!signal.aborted && isDefinitePreAcceptanceFailure(submissionFailure)) {
+        if (reservation) await request.store.releaseSubmission?.(reservation);
+        throw new ProviderOperationError(submissionFailure);
+      }
+      accepted = await reconcileOrThrow(request, signal);
     }
-    const submissionFailure = asFailure(request, value, "submit");
-    if (!signal.aborted && isDefinitePreAcceptanceFailure(submissionFailure)) {
-      throw new ProviderOperationError(submissionFailure);
-    }
-    accepted = await reconcileOrThrow(request, signal);
   }
 
   let bindInput;
@@ -116,9 +140,14 @@ async function resolveRecovery<Result>(
   }
 
   try {
-    const recovery = await request.store.bind(bindInput);
+    const expected = createDirectMediaTaskRecovery(bindInput);
+    const recovery = reservation ? await request.store.acceptSubmission!(reservation,bindInput) : await request.store.bind(bindInput);
     if (
-      recovery.identity.external_task_ref !== accepted.external_task_ref ||
+      !sameIdentity(recovery, expected) ||
+      recovery.request_digest !== expected.request_digest ||
+      recovery.credential_ref !== expected.credential_ref ||
+      recovery.profile.digest !== expected.profile.digest ||
+      recovery.model.digest !== expected.model.digest ||
       !matchesExpectedOperation(bindInput, recovery)
     ) {
       throw new Error("Unexpected persisted task binding");
@@ -198,6 +227,7 @@ async function completeOutput<Result>(
     expected_state: "polling",
     identity: recovery.identity,
     observation: { artifact: materialized.artifact, kind: "output" },
+    output: materialized,
   });
   return materialized;
 }

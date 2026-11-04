@@ -14,6 +14,7 @@ const fail = (): never => { throw Error("creation_accepted_video_recovery_denied
 export interface AcceptedVideoCallInput { snapshot: ProviderConfigSnapshot; request: unknown; task_session_id: string; operation_id: string; }
 export interface DramaAcceptedVideoRequestOwner {request(admission:CreationAdmissionV2,state:CreationStateV2,mode:"live"|"recovery",active:VideoGenerationRequest|undefined,signal:AbortSignal):Promise<VideoGenerationRequest>;}
 export interface CreationProviderRecovery {
+  acknowledgeResult?(input: { snapshot: ProviderConfigSnapshot; request: unknown; output: unknown }): Promise<void>;
   prepareCall(input: AcceptedVideoCallInput, signal: AbortSignal): Promise<AcceptedVideoRecovery>;
   resumeOwner(admission: CreationAdmissionV2, signal: AbortSignal): Promise<void>;
 }
@@ -33,7 +34,7 @@ export function reconstructAcceptedStandardVideoRequest(state: CreationStateV2, 
 }
 
 /** No new generation, budget grant, or binding mutation is available through this owner. */
-export function createCreationProviderRecovery(options: { entry: () => DesktopCreationEntry; providers: Pick<UtilityProviderHost, "prepareAcceptedVideoRecovery">;drama?:DramaAcceptedVideoRequestOwner;series?:Pick<import("./creation-series-proof.js").NativeSeriesChildAuthority,"resolve"> }): CreationProviderRecovery {
+export function createCreationProviderRecovery(options: { entry: () => DesktopCreationEntry; providers: Pick<UtilityProviderHost, "prepareAcceptedVideoRecovery"> & Partial<Pick<UtilityProviderHost,"acknowledgeDirectMediaResult">>;drama?:DramaAcceptedVideoRequestOwner;series?:Pick<import("./creation-series-proof.js").NativeSeriesChildAuthority,"resolve"> }): CreationProviderRecovery {
   const native = async (signal: AbortSignal) => { signal.throwIfAborted(); await checkCreationCommitAdmission(options.entry().recoveryAdmission()); signal.throwIfAborted(); };
   const read = async (taskId: string, expectedSession: string, expectedOperation: string, signal: AbortSignal, activeRequest?: VideoGenerationRequest) => {
     await native(signal);
@@ -100,7 +101,7 @@ export function createCreationProviderRecovery(options: { entry: () => DesktopCr
       return prepared;
     } catch (error) { prepared.close(); throw error; }
   };
-  return { prepareCall, async resumeOwner(admission, signal) {
+  return { prepareCall, acknowledgeResult: input => options.providers.acknowledgeDirectMediaResult?.(input) ?? Promise.resolve(), async resumeOwner(admission, signal) {
     for (let attempt = 0; attempt < 8; attempt++) {
       const owner = await read(admission.task_id, admission.task_session_id, admission.operation_id, signal);
       if (!same(owner.admission, admission) || owner.mode !== "recovery") return fail();

@@ -1,4 +1,5 @@
 import {resolveCreationFileArtifact,createCreationFileReadCommand,resolveCreationPlanningFileContexts,verifyCreationFileSelection} from "./task-session/creation-file-references.js";
+import {createUtilityDirectMediaSnapshotRetention} from "./provider/direct-media-recovery.js";
 import {creationFileContextSchema} from "@onepix/agent-contracts";
 import {resolveCreationAdoptedImage} from "./assets/adopted-image-sources.js";
 import {NativeMaterialLifecycle} from "./assets/material-lifecycle.js";
@@ -743,7 +744,7 @@ const localProductionFence=createLocalProductionFence();
 const productionRequests=new NativeProductionRequestOwner({artifacts:artifactStore,originalAdmission:taskId=>creationEntry.originalAdmission(taskId)});
 const providerRecovery = createCreationProviderRecovery({entry:()=>creationEntry,providers:providerHost,drama:productionRequests,series:{resolve:(...args)=>seriesHost.authority.resolve(...args)}});
 const taskResourceUsageProviderHost = createTaskResourceUsageProviderHost({
-  accounting:createCreationProviderAccounting({revisions:{resolve:(...args)=>voiceRevisions.accounting(...args)},series:{resolve:(admission,signal)=>seriesHost.authority.resolve(admission,signal)},production:productionRequests,localProductionFence,entry:()=>creationEntry,resources:taskResourceStore,recovery:providerRecovery,originalArtifacts:{store:artifactStore,manifest:artifactManifest}}),
+  accounting:createCreationProviderAccounting({outputHandoff:{run:(owner,dispatch)=>directMediaBindings.withOutputHandoff(owner,dispatch)},revisions:{resolve:(...args)=>voiceRevisions.accounting(...args)},series:{resolve:(admission,signal)=>seriesHost.authority.resolve(admission,signal)},production:productionRequests,localProductionFence,entry:()=>creationEntry,resources:taskResourceStore,recovery:providerRecovery,originalArtifacts:{store:artifactStore,manifest:artifactManifest}}),
   host: providerHost,
   recorder: taskResourceUsageRecorder,
 });
@@ -1103,12 +1104,7 @@ const execution = new UtilityPipelineExecutionAdapter({
           : imageToVideoTaskServices,
         bindings: {
           completeTask: (taskId) => workflowBindings.completeTask(taskId),
-          async hasRecoverableTask(taskId, snapshot) {
-            return (await directMediaRecovery.discoverForTaskSnapshot({
-              snapshot,
-              task_id: taskId,
-            })) !== undefined;
-          },
+          hasRecoverableTask: createUtilityDirectMediaSnapshotRetention(directMediaBindings),
         },
         providers: taskResourceUsageProviderHost,
         snapshots: providerSnapshotStore,

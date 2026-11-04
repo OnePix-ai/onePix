@@ -1,4 +1,6 @@
 import { mkdir, mkdtemp, rm } from "node:fs/promises";
+import { createHash } from "node:crypto";
+import {artifactRefSchema} from "@onepix/domain";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -9,6 +11,9 @@ import type {
 } from "@onepix/model-ports";
 import {
   assertProfileMatchesTemplate,
+  canonicalProviderJson,
+  createDashScopeBindings,
+  DefaultDirectMediaTaskBindingStore,
   createProfileFromTemplate,
   createProviderConfigSnapshot,
   dashScopeImageParameterValidator,
@@ -32,6 +37,7 @@ import { FsArtifactStore } from "@onepix/persistence";
 import { describe, expect, it, vi } from "vitest";
 
 import { createUtilityDirectMediaComposition } from "../src/utility/provider/direct-media-composition.js";
+import {UtilityProviderHost} from "../src/utility/provider/host.js";
 import {
   createUtilityDirectMediaResultMaterializer,
 } from "../src/utility/provider/direct-media-resources.js";
@@ -53,6 +59,21 @@ const LIMITS = {
 } as const;
 
 describe("Utility direct-media composition", () => {
+  it("acknowledges a normal completed image through the native host without provider I/O",async()=>{
+    const base=dashScopeProfile(),profile={...base,models:base.models.map(value=>value.capabilities.includes("image")?{...value,model_id:"wan2.7-image-pro",parameter_schema:dashScopeImageParameterValidator("wan2.7-image-pro")!.parameter_schema}:value)},snapshot=providerSnapshot(profile,90);
+    const binding=createDashScopeBindings(profile).find(value=>value.protocol.submission==="async-task"&&value.protocol.capability==="image")!;
+    const selectedModel=profile.models.find(value=>value.model_id===binding.protocol.model_id)!;
+    const request={task_id:"task_image_ack",correlation_id:`correlation_${"a".repeat(26)}`,selection:{profile_id:profile.profile_id,provider_id:profile.provider_id,model_id:selectedModel.model_id},prompt:"Original image",width:1280,height:1280,inputs:[],parameters:{}};
+    let document:unknown;
+    const bindings=new DefaultDirectMediaTaskBindingStore({load:async()=>document,update:async transform=>{document=structuredClone(transform(document));}},{isDurable:async()=>true});
+    const requestDigest=createHash("sha256").update(canonicalProviderJson(request)).digest("hex");
+    const bound=await bindings.withOutputHandoff({task_id:request.task_id,call_id:`provider_${"a".repeat(48)}`,request_digest:requestDigest,provider_snapshot_digest:createHash("sha256").update(canonicalProviderJson(snapshot)).digest("hex")},()=>bindings.bind({task_id:request.task_id,external_task_ref:"original-image-job",snapshot,profile,model:selectedModel,protocol:binding.protocol,credential_ref:profile.credential_ref!,request_digest:requestDigest}));
+    const output={kind:"image" as const,task_id:request.task_id,width:1280,height:1280,mime_type:"image/png",artifact:artifactRefSchema.parse({schema_version:1,id:`art_${"a".repeat(26)}`,digest:"b".repeat(64),kind:"image",task_id:request.task_id})};
+    await bindings.complete({identity:bound.identity,expected_state:"submitted",observation:{kind:"output",artifact:output.artifact},output});
+    const composition=createUtilityDirectMediaComposition({bindings,clock:providerClock(),createMaterializer:()=>materializer(),media:{request:async()=>{throw Error("No provider I/O");}},observations:{observeFailure:async()=>{throw Error("No failure");}},poll_interval_ms:1,recovery:{discoverForTaskSnapshot:async()=>{throw Error("Do not guess task-only identity");}},resources:{resolve:async()=>{throw Error("No resource read");}},sleeper:{sleep:async()=>{}}});
+    const host=new UtilityProviderHost({clock:providerClock(),credentialResolver:{resolve:async()=>{throw Error("No credential read");}},directMedia:composition,ids:{preparedProviderRegistryId:()=>`provider_prepared_${"a".repeat(26)}`}});
+    try{await host.acknowledgeDirectMediaResult({snapshot,request,output});expect(await bindings.findRecoverableByTaskSnapshot({snapshot,task_id:request.task_id})).toEqual([]);}finally{host.dispose();}
+  });
   it("exposes only reviewed retained Token Plan image and silent Wan3 production routes without I/O",()=>{
     const profile=tokenPlanProfile(),snapshot=providerSnapshot(profile,88),request=vi.fn(),registration=compositionFixture().createRegistration({profile:snapshot.profiles[0]!,snapshot,concurrency:new ProviderConcurrencyRegistry(providerClock()),http:{request} as unknown as ProviderHttpTransport});
     const capabilities=registration.production_capabilities??{};

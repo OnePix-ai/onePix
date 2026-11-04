@@ -1,6 +1,8 @@
 import type { TextExecutionConfigV1 } from "@onepix/model-ports";
 import {bindCredentialSnapshot} from "../../../credentials.js";
 import { lookup as resolveHostname } from "node:dns/promises";
+import { createHash } from "node:crypto";
+import { directMediaMaterializedResultSchema, type DirectMediaMaterializedResult } from "@onepix/provider-adapters";
 
 import {
   preparedProviderRegistryIdSchema,
@@ -155,12 +157,14 @@ export interface AcceptedVideoRecovery {
 }
 
 export interface UtilityDirectMediaHostDependencies {
+  acknowledge?(input: { snapshot: ProviderConfigSnapshot; request_digest: string; output: DirectMediaMaterializedResult }): Promise<void>;
   createRegistration(
     input: UtilityDirectMediaRegistrationInput,
   ): ProviderAdapterRegistration;
   recover(
     taskId: string,
     snapshot: ProviderConfigSnapshot,
+    requestDigest?: string,
   ): Promise<DirectMediaTaskRecovery | undefined>;
   validate(
     profile: SafeProviderProfileV4,
@@ -630,14 +634,16 @@ export class UtilityProviderHost implements ProviderUtilityControl {
   async prepareAcceptedVideoRecovery(input: { snapshot: ProviderConfigSnapshot; request: VideoGenerationRequest; scope: ProviderInvocationScope }, signal: AbortSignal): Promise<AcceptedVideoRecovery> {
     this.#assertAvailable(); signal.throwIfAborted();
     const snapshot = verifyProviderConfigSnapshot(input.snapshot), request = videoGenerationRequestSchema.parse(input.request);
-    const raw = await this.#dependencies.directMedia?.recover(request.task_id, snapshot);
+    const raw = await this.#dependencies.directMedia?.recover(request.task_id, snapshot, createHash("sha256").update(canonicalProviderJson(request)).digest("hex"));
     if (!raw) throw new UtilityProviderHostError("CONFIG_INVALID");
     const recovery = verifyDirectMediaTaskRecovery(raw), identity = recovery.identity;
+    const expectedCallId=`provider_${createHash("sha256").update(canonicalProviderJson({task_id:request.task_id,capability:"video",correlation_id:request.correlation_id})).digest("hex").slice(0,48)}`;
+    if(recovery.output_owner&&(recovery.output_owner.call_id!==expectedCallId||recovery.output_owner.provider_snapshot_digest!==createHash("sha256").update(canonicalProviderJson(snapshot)).digest("hex")))throw new UtilityProviderHostError("CONFIG_INVALID");
     const profile = snapshot.profiles.find(value => value.profile_id === request.selection.profile_id);
     const model = profile?.models.find(value => value.model_id === request.selection.model_id);
     const planRecovery = profile?.provider_id === "volcengine-agent-plan" && profile.adapter.id === "volcengine-agent-plan" &&
       recovery.protocol.operation === "ark-video" && recovery.protocol.protocol === "ark-agent-plan-video-v3-async";
-    if (!profile || profile.endpoint.kind !== "https" || !model || request.selection.workflow_id || identity.task_id !== request.task_id || identity.snapshot_id !== snapshot.snapshot_id ||
+    if (!profile || profile.endpoint.kind !== "https" || !model || request.selection.workflow_id || recovery.request_digest !== createHash("sha256").update(canonicalProviderJson(request)).digest("hex") || identity.task_id !== request.task_id || identity.snapshot_id !== snapshot.snapshot_id ||
       identity.profile_id !== request.selection.profile_id || identity.provider_id !== request.selection.provider_id || identity.model_id !== request.selection.model_id ||
       identity.model_version !== model.version || recovery.registry_snapshot.snapshot_id !== snapshot.snapshot_id || recovery.state === "detached" ||
       recovery.protocol.capability !== "video" || recovery.protocol.submission !== "async-task" ||
@@ -669,6 +675,27 @@ export class UtilityProviderHost implements ProviderUtilityControl {
         finally { close(); }
       },
     });
+  }
+
+  /** Called only by the original accounting owner after durable result settlement. */
+  async acknowledgeDirectMediaResult(input: { snapshot: ProviderConfigSnapshot; request: unknown; output: unknown }): Promise<void> {
+    this.#assertAvailable();
+    const direct = this.#dependencies.directMedia;
+    if (!direct?.acknowledge) return;
+    const request = input.request as { task_id?: string };
+    if (typeof request?.task_id !== "string") throw new UtilityProviderHostError("CONFIG_INVALID");
+    const snapshot = verifyProviderConfigSnapshot(input.snapshot);
+    const output = input.output as Record<string, unknown>;
+    if (!output || typeof output !== "object" || !output.artifact || typeof output.artifact !== "object") return;
+    const kind = (output.artifact as {kind?:unknown}).kind;
+    if (kind !== "image" && kind !== "video") return;
+    const materialized = directMediaMaterializedResultSchema.parse({
+      artifact: output.artifact, task_id: output.task_id, width: output.width, height: output.height,
+      mime_type: output.mime_type, kind,
+      ...(kind === "video" ? { duration_seconds: output.duration_seconds } : {}),
+    });
+    if (request.task_id !== materialized.task_id) throw new UtilityProviderHostError("CONFIG_INVALID");
+    await direct.acknowledge({ snapshot, request_digest: createHash("sha256").update(canonicalProviderJson(input.request)).digest("hex"), output: materialized });
   }
 
   dispose(): void {

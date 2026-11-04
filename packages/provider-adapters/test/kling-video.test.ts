@@ -1,4 +1,5 @@
 import { createHash, createHmac } from "node:crypto";
+import { canonicalProviderJson } from "@onepix/provider-adapters";
 
 import {
   ProviderOperationError,
@@ -1013,6 +1014,7 @@ describe("Kling Video protocol", () => {
     const selectedBinding = binding(selectedModel);
     const selectedSnapshot = snapshot(selectedProfile);
     const recovery = createDirectMediaTaskRecovery({
+      request_digest: createHash("sha256").update(canonicalProviderJson(request(selectedModel, {inputs:[firstFrame()]}))).digest("hex"),
       credential_ref: CREDENTIAL_REF,
       external_task_ref: "kling-task-1",
       model: selectedModel,
