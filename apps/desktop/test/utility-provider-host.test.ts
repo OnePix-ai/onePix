@@ -1,10 +1,4 @@
 import {createAgentRuntimeFactory} from "../src/utility/agent/runtime-factory.js";
-import { createHash } from "node:crypto";
-import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
-import { taskIdSchema } from "@onepix/domain";
-import { FsProviderSnapshotStore } from "@onepix/persistence";
 import {provenEvaluationProfile} from "./utility/evaluation-model-capability-fixture.js";
 import {
   ProviderOperationError,
@@ -16,7 +10,6 @@ import {
 } from "@onepix/model-ports";
 import {
   assertProfileMatchesTemplate,
-  canonicalProviderJson,
   createProfileFromTemplate,
   createTokenPlanRegistration,
   createArkAgentPlanRegistration,
@@ -26,7 +19,6 @@ import {
   createDirectMediaProtocolBinding,
   createDormantLlmRegistration,
   createProviderConfigSnapshot,
-  verifyProviderConfigSnapshot,
   listTtsProviderBindings,
   listLlmProtocolBindings,
   listTokenPlanReviewedModelDescriptors,
@@ -566,54 +558,6 @@ describe("UtilityProviderHost", () => {
       expect(http.requests).toHaveLength(1);
       expect(http.requests[0]).toMatchObject({origin:"https://ark.cn-beijing.volcengineapi.com",path:"/",query:{Action:"ListArkAgentPlanModel",Version:"2024-01-01"},method:"POST",json:{Edition:"personal"},credential:{credential_ref:profile.model_catalog_credential_ref,purpose:{kind:"provider-model-catalog",authorization:"volcengine-access-secret"}}});
     }finally{host.dispose();}
-  });
-
-  it.each([false, true])("continues text production from a retained Plan snapshot without exposing its retired vector descriptor (vector default=%s)", async explicitVectorDefault => {
-    const created = createProfileFromTemplate({ alias: "Plan", profile_id: PROFILE_ID, template_id: "volcengine-agent-plan" });
-    const retired = {
-      adapter: created.adapter, provider_id: created.provider_id,
-      model_id: "doubao-embedding-vision", version: "2026-11-05", verified: true,
-      capabilities: ["embedding"], input_modalities: ["text"], output_modalities: ["json"],
-      parameter_schema: { type: "object", properties: {}, additionalProperties: false },
-    };
-    const profile = { ...created, models: [...created.models, retired], enabled: true, credential_ref: "credential_01j00000000000000000000000" };
-    const selection = { profile_id: PROFILE_ID, provider_id: profile.provider_id, model_id: created.models[0]!.model_id };
-    const body = { schema_version: 6, revision: 88, profiles: [profile], defaults: { text: selection, ...(explicitVectorDefault ? { embedding: { ...selection, model_id: retired.model_id } } : {}) }, agent_defaults: {} };
-    const snapshot = { ...body, snapshot_id: `provider_snapshot_${createHash("sha256").update(canonicalProviderJson(body)).digest("hex")}` } as unknown as ProviderConfigSnapshot;
-    const root = await mkdtemp(join(tmpdir(), "onepix-retained-plan-text-"));
-    const clock = new ManualClock(), http = new ScriptedHttp();
-    http.operation = async () => ({ status: 200, headers: {}, body: new TextEncoder().encode(JSON.stringify({ model: selection.model_id, choices: [{ index: 0, finish_reason: "stop", message: { role: "assistant", content: "Continued" } }] })) });
-    const { host } = hostHarness({ clock, http,
-      directSpeech: { finalizer: { async finalize() { throw Error("unexpected finalization"); } }, http: { async request() { throw Error("unexpected speech HTTP"); } } },
-      directMedia: {
-        createRegistration(input) { return createArkAgentPlanRegistration(input.profile, createArkAgentPlanBindings(input.profile), {
-          clock, concurrency: input.concurrency, http: input.http, snapshot_id: input.snapshot.snapshot_id,
-          ...(input.speech ? { speech: input.speech } : {}),
-          transcription: { audio_source: { async prepare() { throw Error("unexpected audio source"); } }, transport: { async recognize() { throw Error("unexpected ASR"); } } },
-        }); },
-        async recover() { return undefined; }, validate() {},
-      },
-    });
-    try {
-      const taskId = taskIdSchema.parse(`task_${"a".repeat(26)}`), directory = join(root, taskId);
-      await mkdir(directory, { recursive: true });
-      const path = join(directory, "provider-snapshot.json"), original = JSON.stringify(snapshot);
-      await writeFile(path, original);
-      const store = new FsProviderSnapshotStore(root, { verify: verifyProviderConfigSnapshot });
-      const loaded = await store.loadForTask(taskId);
-      if (!loaded) throw Error("Frozen snapshot missing");
-      await host.applyStartupSnapshot(createProviderConfigSnapshot({ schema_version: 6, revision: 89, profiles: [], defaults: {}, agent_defaults: {} }));
-      const lease = await host.restore(loaded, taskId, "agent-interactive");
-      try {
-        expect(lease.snapshot_id).toBe(snapshot.snapshot_id);
-        expect(lease.catalog.some(entry => entry.model.model_id === retired.model_id)).toBe(false);
-        expect(lease.defaults).toEqual({ text: selection });
-        expect("resolveEmbedding" in lease).toBe(false);
-        await expect(lease.resolveText(selection).generate({ correlation_id: "correlation_00000000000000000000000000", task_id: "task_00000000000000000000000000", selection, prompt: "Continue existing task", max_output_tokens: 128, temperature: 0, response_format: "text" }, new AbortController().signal)).resolves.toMatchObject({ response: "Continued" });
-        expect(http.requests).toHaveLength(1);
-      } finally { lease.release(); }
-      expect(await readFile(path, "utf8")).toBe(original);
-    } finally { host.dispose(); await rm(root, { recursive: true, force: true }); }
   });
 
   it("exposes only the reviewed validation factory beside the strict LLM registration factory", () => {

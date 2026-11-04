@@ -95,7 +95,7 @@ export const providerProfileUpdateCommandSchema: z.ZodType<
 }).strict();
 
 export interface ProviderDefaultSetCommand {
-  readonly capability: Exclude<ProviderCapability, "embedding">;
+  readonly capability: ProviderCapability;
   readonly model_id: string;
   readonly profile_id: ProviderProfileId;
   readonly workflow_id?: string | undefined;
@@ -104,7 +104,7 @@ export interface ProviderDefaultSetCommand {
 export const providerDefaultSetCommandSchema: z.ZodType<
   ProviderDefaultSetCommand
 > = z.object({
-  capability: providerCapabilitySchema.exclude(["embedding"]),
+  capability: providerCapabilitySchema,
   model_id: modelIdSchema,
   profile_id: providerProfileIdSchema,
   workflow_id: workflowIdSchema.optional(),

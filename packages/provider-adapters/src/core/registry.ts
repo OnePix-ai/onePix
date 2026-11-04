@@ -6,7 +6,6 @@ import type { CapabilitySelection } from "@onepix/application";
 import {
   modelDescriptorSchema,
   isModelCapabilityCandidate,
-  isRetiredArkEmbeddingDescriptor,
   providerConfigSnapshotSchema,
   providerDescriptorSchema,
   providerInvocationScopeSchema,
@@ -813,12 +812,11 @@ function createRegistrations(
       if (
         model.provider_id !== descriptor.provider_id ||
         !sameAdapter(model.adapter, descriptor.adapter) ||
-        models[model.model_id] !== undefined
+        models[model.model_id] !== undefined ||
+        !model.capabilities.every(capability => descriptor.capabilities.includes(capability))
       ) {
         throw invalidConfiguration();
       }
-      if (isRetiredArkEmbeddingDescriptor(model)) continue;
-      if (!model.capabilities.every(capability => descriptor.capabilities.includes(capability))) throw invalidConfiguration();
       models[model.model_id] = model;
     }
 
@@ -939,7 +937,6 @@ function createModels(
       throw invalidConfiguration();
     }
     for (const model of profile.models) {
-      if (isRetiredArkEmbeddingDescriptor(model)) continue;
       const registeredModel = registration.models[model.model_id];
       const key = selectionKey(profile.profile_id, model.model_id);
       if (
@@ -1078,7 +1075,6 @@ function capabilityFactory(
 ): CapabilityFactory {
   if (registration === undefined) return undefined;
   switch (capability) {
-    case "embedding": return undefined;
     case "image": return registration.createImage;
     case "realtime-speech": return registration.createRealtimeSpeech;
     case "speech": return registration.createSpeech;
@@ -1314,14 +1310,14 @@ function registrationMatchesProfile(
   profile: SafeProviderProfileV4,
 ): boolean {
   const capabilities = [...new Set(profile.models.flatMap(({ capabilities: values }) => values))]
-    .filter(capability => capability !== "embedding").sort();
+    .sort();
   return registration.profile_id === profile.profile_id &&
     registration.descriptor.provider_id === profile.provider_id &&
     registration.descriptor.display_name === profile.display_name &&
     sameAdapter(registration.descriptor.adapter, profile.adapter) &&
     canonicalProviderJson([...registration.descriptor.capabilities].sort()) ===
       canonicalProviderJson(capabilities) &&
-    Object.keys(registration.models).length === profile.models.filter(model => !isRetiredArkEmbeddingDescriptor(model)).length;
+    Object.keys(registration.models).length === profile.models.length;
 }
 
 function freezeValue(value: unknown): unknown {

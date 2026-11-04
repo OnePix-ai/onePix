@@ -134,6 +134,35 @@ function enabledTextProfile(): SafeProviderProfileV4 {
 }
 
 describe("provider contracts", () => {
+  const removedEmbeddingModel = {
+    adapter: { id: "volcengine-agent-plan", version: "1.0.0" },
+    provider_id: "volcengine-agent-plan",
+    model_id: "doubao-embedding-vision", version: "2026-11-05", verified: true,
+    capabilities: ["embedding"], input_modalities: ["text"], output_modalities: ["json"],
+    parameter_schema: { type: "object", properties: {}, additionalProperties: false },
+  };
+
+  it("rejects the removed embedding descriptor instead of preserving a frozen annotation", () => {
+    expect(modelDescriptorSchema.safeParse(removedEmbeddingModel).success).toBe(false);
+  });
+
+  it("uses the current contract for frozen provider snapshots without an embedding default exception", () => {
+    const profile = {
+      ...enabledTextProfile(),
+      adapter: removedEmbeddingModel.adapter,
+      provider_id: removedEmbeddingModel.provider_id,
+      template_id: "volcengine-agent-plan",
+      config: { base_path: "/api/plan/v3", model_catalog_edition: "personal" },
+      endpoint: { kind: "https", origin: "https://ark.cn-beijing.volces.com", proxy: null },
+      models: [removedEmbeddingModel],
+    };
+    const selection = { model_id: removedEmbeddingModel.model_id, profile_id: profile.profile_id, provider_id: profile.provider_id };
+    expect(providerConfigSnapshotSchema.safeParse({
+      agent_defaults: {}, defaults: { embedding: selection }, profiles: [profile], revision: 1, schema_version: 6,
+      snapshot_id: `provider_snapshot_${"a".repeat(64)}`,
+    }).success).toBe(false);
+  });
+
   it("preserves the narrow snapshot ID schema identity and exact ID grammar", async () => {
     const narrowSpecifier = "@onepix/model-ports/provider-snapshot-id";
     const narrow = await import(narrowSpecifier);

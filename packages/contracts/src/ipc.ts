@@ -575,7 +575,7 @@ const providerUpdateRequestSchema = z.object({
   profile_id: providerProfileIdSchema,
 }).strict();
 const providerSetDefaultRequestSchema = z.object({
-  capability: providerCapabilitySchema.exclude(["embedding"]),
+  capability: providerCapabilitySchema,
   model_id: z.string().min(1).max(128),
   profile_id: providerProfileIdSchema,
   workflow_id: workflowIdSchema.optional(),
@@ -678,7 +678,7 @@ export const rendererCapabilityCatalogEntrySchema = z.object({
   planning_capability: modelCapabilityStateSchema.optional(),
   supports_structured_json: z.boolean().optional(),
   alias: providerAliasSchema,
-  capability: providerCapabilitySchema.refine(capability => capability !== "embedding", "Retired annotations are not renderer capabilities"),
+  capability: providerCapabilitySchema,
   enabled: z.boolean(),
   model_display_name: z.string().min(1).max(256),
   model_id: modelIdSchema,

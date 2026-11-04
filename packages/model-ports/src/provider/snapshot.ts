@@ -29,7 +29,7 @@ import {
   type ProviderEndpoint,
   type ProviderExecutionLimits,
 } from "./endpoint.js";
-import { isModelCapabilityCandidate, isRetiredArkEmbeddingDescriptor, modelDescriptorSchema, type ModelDescriptor } from "./descriptor.js";
+import { isModelCapabilityCandidate, modelDescriptorSchema, type ModelDescriptor } from "./descriptor.js";
 import {
   managedToolNameSchema,
   type ManagedToolName,
@@ -671,38 +671,19 @@ function refineProviderSnapshot(
 }
 
 
-const providerConfigSnapshotBodyObjectSchema = z.object({
+export const providerConfigSnapshotBodySchema = z.object({
   agent_defaults: providerAgentDefaultsSchema,
   defaults: exactProviderCapabilityDefaultsSchema,
   profiles: z.array(safeProviderProfileV5Schema),
   revision: z.number().int().safe().nonnegative(),
   schema_version: z.literal(6),
-}).strict();
-
-export const providerConfigSnapshotBodySchema = providerConfigSnapshotBodyObjectSchema
-  .superRefine(refineProviderSnapshot)
-  .superRefine((body, context) => {
-    if (body.profiles.some(profile => profile.models.some(isRetiredArkEmbeddingDescriptor))) {
-      context.addIssue({ code: "custom", path: ["profiles"], message: "Retired descriptors are readable only in frozen provider snapshots" });
-    }
-  });
+}).strict().superRefine(refineProviderSnapshot);
 
 
 export interface ProviderConfigSnapshot extends ProviderConfigSnapshotBody {
   readonly snapshot_id: ProviderSnapshotId;
 }
 
-export const providerConfigSnapshotSchema = providerConfigSnapshotBodyObjectSchema.extend({
-  // Frozen snapshots retain their original hash and authorization identity; current settings do not expose this default.
-  defaults: exactProviderCapabilityDefaultsSchema.extend({ embedding: capabilitySelectionSchema.optional() }),
+export const providerConfigSnapshotSchema = providerConfigSnapshotBodySchema.safeExtend({
   snapshot_id: providerSnapshotIdSchema,
-}).superRefine(refineProviderSnapshot).superRefine((snapshot, context) => {
-  const selected = snapshot.defaults.embedding;
-  if (selected === undefined) return;
-  const matches = snapshot.profiles.flatMap(profile => profile.enabled &&
-    profile.provider_id === selected.provider_id && profile.profile_id === selected.profile_id
-    ? profile.models.filter(model => model.model_id === selected.model_id && isRetiredArkEmbeddingDescriptor(model)) : []);
-  if (selected.workflow_id !== undefined || matches.length !== 1) {
-    context.addIssue({ code: "custom", path: ["defaults", "embedding"], message: "Frozen embedding defaults must target the exact retired descriptor" });
-  }
 });

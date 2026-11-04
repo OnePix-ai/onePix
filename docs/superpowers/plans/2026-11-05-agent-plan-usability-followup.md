@@ -1,5 +1,7 @@
 # Agent Plan and resource usability follow-up
 
+The subsequent user instruction confirms that this unreleased product does not need compatibility with old vector settings or snapshots. The later [current-contract cleanup](2026-11-05-remove-vector-compatibility.md) removes the migration and frozen-reader exceptions described in this historical implementation record.
+
 **Goal:** Make recovery conversational, organize knowledge collections/documents within the existing page, and remove the unused vector integration without damaging saved settings or user files.
 
 **Architecture:** Preserve provider identity and deterministic execution, native idempotency and approvals. Retain the Plan-specific catalog API. Changes to the knowledge page stay inside its current workspace; no navigation relocation or new cloud dependency.

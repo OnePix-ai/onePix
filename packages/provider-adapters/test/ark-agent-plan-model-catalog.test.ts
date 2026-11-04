@@ -18,7 +18,7 @@ it("preserves configured models and parses the direct official response without 
   expect(result.filter(model => model.model_id === "new-model")).toHaveLength(1);
   for (const configured of current.models) expect(result).toContainEqual(configured);
 });
-it("does not reintroduce retired vector models when the remote Plan list still includes them", () => {
+it("omits unsupported vector models when the remote Plan list includes them", () => {
   const current = profile();
   const result = parseArkAgentPlanModelCatalog(bytes({ Datas: [
     { ModelID: "doubao-embedding-vision" },
