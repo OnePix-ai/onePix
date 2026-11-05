@@ -1,6 +1,6 @@
 import {join,resolve} from "node:path";
 import {expect,it} from "vitest";
-import {DEFAULT_CREATION_ANALYSIS_LIMITS} from "@onepix/domain";
+import {creationAnalysisScopeSchema,DEFAULT_CREATION_ANALYSIS_LIMITS} from "@onepix/domain";
 import {FileTaskSessionStore,FsTaskStore,FsTaskWorkspaceStore,FsArtifactStore} from "@onepix/persistence";
 import {createProviderConfigSnapshot} from "@onepix/provider-adapters/snapshot";
 import {DesktopCreationEntry} from "../../src/utility/task-session/creation-entry.js";
@@ -27,3 +27,46 @@ it("pins requested analysis to the original initialization snapshot without retr
   await service.createAgent(request);expect(snapshots).toBe(1);expect((await entry.initializations.get(request.task_session_id))!.analysis_scope).toEqual(initial.analysis_scope);
  },{deadline_ms:60000});
 },80000);
+
+it("pins the current analysis models for a new authorization when the previous catalog contains a retired model", async () => {
+  const { captureCreationAnalysisScope } = await import("../../../../packages/node-engine/src/internal/utility/task-session/creation-analysis-authority.js");
+  const { intentDigest } = await import("../../../../packages/node-engine/src/internal/utility/task-session/creation-intent.js");
+  const baseline = creationModelFixture({capabilities:{structured_json:true,native_tool_calls:false,vision:false},fitsContext:()=>true,decide:forbidden}).state.current;
+  const { snapshot_id: _id, ...body } = baseline;
+  const selection = baseline.agent_defaults.planning!;
+  const snapshot = createProviderConfigSnapshot({
+    ...body, defaults: { vision: selection }, profiles: body.profiles.map(profile => ({
+      ...profile, models: profile.models.map(model => ({
+        ...model, capabilities: ["text", "vision"], input_modalities: ["text", "image"],
+      })),
+    })),
+  });
+  const retired = {
+    ...snapshot, profiles: snapshot.profiles.map(profile => ({
+      ...profile, models: [...profile.models, {
+        ...profile.models[0]!, model_id: "retired-model", capabilities: ["realtime-speech"],
+      }],
+    })),
+  };
+  const scope = { kind: "global" as const };
+  const task_session_id = `task_session_${"b".repeat(26)}`;
+  const original = creationAnalysisScopeSchema.parse({
+    schema_version: 1 as const, task_session_id, work_id: "analysis-work", scope,
+    source_policy: "current-work-committed-snapshots" as const, modes: ["vision" as const],
+    limits: DEFAULT_CREATION_ANALYSIS_LIMITS, selections: {},
+    snapshot: { id: retired.snapshot_id, digest: intentDigest(retired), value: retired },
+  });
+  const authorization = {
+    schema_version: 1 as const, execution_policy: { mode: "plan_review" as const },
+    capabilities: ["asset.analysis" as const],
+    budget: { max_calls: 8, cost_policy: { kind: "unknown_allowed" as const } },
+    analysis: { schema_version: 1 as const, modes: ["vision" as const], limits: DEFAULT_CREATION_ANALYSIS_LIMITS },
+  };
+  const entry = { dependencies: { analysisSnapshot: async () => snapshot } } as DesktopCreationEntry;
+  const request = { task_session_id, work_id: original.work_id, scope, authorization, original };
+  await expect(captureCreationAnalysisScope(entry, request)).resolves.toMatchObject({
+    selections: { vision: selection }, snapshot: { id: snapshot.snapshot_id, value: snapshot },
+  });
+  expect(original.snapshot?.digest).toBe(intentDigest(original.snapshot?.value));
+  await expect(captureCreationAnalysisScope(entry, { ...request, work_id: "different-work" })).rejects.toThrow("creation_analysis_original_scope_changed");
+});

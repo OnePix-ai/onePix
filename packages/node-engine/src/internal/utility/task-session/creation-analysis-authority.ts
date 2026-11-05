@@ -8,13 +8,14 @@ export async function captureCreationAnalysisScope(entry:DesktopCreationEntry,in
  const requested=input.authorization?.analysis;if(!requested)return undefined;
  const prior=input.original;
  if(prior&&(prior.task_session_id!==input.task_session_id||prior.work_id!==input.work_id||intentDigest(prior.scope)!==intentDigest(input.scope)))throw Error("creation_analysis_original_scope_changed");
- const raw=prior?.snapshot?.value??(!prior?await entry.dependencies.analysisSnapshot?.():undefined);
+ // A new user grant pins today's available models. Exact replay still reads
+ // its saved scope, so historical analysis evidence never changes.
+ const raw=await entry.dependencies.analysisSnapshot?.();
  const snapshot=raw?providerConfigSnapshotSchema.parse(raw):undefined;
- if(prior?.snapshot&&(snapshot?.snapshot_id!==prior.snapshot.id||intentDigest(snapshot)!==prior.snapshot.digest))throw Error("creation_analysis_original_snapshot_changed");
  const selections:CreationAnalysisScopeV1["selections"]={};
  for(const capability of ["vision","transcription"] as const){
   if(capability==="vision"?!requested.modes.some(mode=>mode==="vision"||mode==="video"||mode==="document"):!requested.modes.includes("transcription"))continue;
-  const selection=prior?.selections[capability]??snapshot?.defaults[capability];
+  const selection=snapshot?.defaults[capability];
   if(selection&&snapshot?.profiles.some(profile=>profile.enabled&&profile.profile_id===selection.profile_id&&profile.provider_id===selection.provider_id&&profile.models.some(model=>model.model_id===selection.model_id&&model.verified&&model.capabilities.includes(capability))))selections[capability]=selection;
  }
  return creationAnalysisScopeSchema.parse({schema_version:1,task_session_id:input.task_session_id,work_id:input.work_id,scope:input.scope,source_policy:"current-work-committed-snapshots",modes:requested.modes,limits:requested.limits,selections,...(snapshot?{snapshot:{id:snapshot.snapshot_id,digest:intentDigest(snapshot),value:snapshot}}:{})});
