@@ -622,6 +622,40 @@ describe("ProviderSettings Ark Agent Plan", () => {
     return { ...harness([selected], [template]), selected };
   }
 
+  it("keeps Plan edition optional during provider creation", async () => {
+    const template = providerTemplateById("volcengine-agent-plan") as RendererProviderTemplate;
+    const fixture = harness([], [template]);
+    render(<ProviderSettings api={fixture.api} onWorkflowCatalogChanged={vi.fn()} />);
+    await userEvent.click(await screen.findByRole("button", { name: "Add provider" }));
+    const form = screen.getByRole("form", { name: "Add provider" });
+    const catalog = within(form).getByText("Model list refresh (optional)").closest("details")!;
+    expect(catalog).toHaveProperty("open", false);
+    expect(within(form).getByLabelText("Plan edition").closest("details")).toBe(catalog);
+    await userEvent.click(within(catalog).getByText("Model list refresh (optional)"));
+    await userEvent.selectOptions(within(catalog).getByRole("combobox", { name: "Plan edition" }), "enterprise");
+    await userEvent.click(within(form).getByRole("button", { name: "Create provider" }));
+    expect(fixture.create).toHaveBeenCalledWith(expect.objectContaining({ template_id: "volcengine-agent-plan", config: expect.objectContaining({ model_catalog_edition: "enterprise" }) }));
+  });
+
+  it("keeps Plan edition inside optional catalog settings and saves the selected edition", async () => {
+    const fixture = planFixture();
+    render(<ProviderSettings api={fixture.api} onWorkflowCatalogChanged={vi.fn()} />);
+    await userEvent.click(await screen.findByRole("button", { name: "Volcengine Ark Agent Plan" }));
+    const catalog = screen.getByText("Model list refresh (optional)").closest("details")!;
+    const edition = screen.getByLabelText("Plan edition");
+    expect(edition.closest("details")).toBe(catalog);
+    expect(edition).toHaveProperty("value", "personal");
+    expect(catalog).toHaveProperty("open", false);
+    await userEvent.click(within(catalog).getByText("Model list refresh (optional)"));
+    await userEvent.selectOptions(within(catalog).getByRole("combobox", { name: "Plan edition" }), "enterprise");
+    expect(within(edition).getByRole("option", { name: "Personal" })).toHaveProperty("value", "personal");
+    expect(within(edition).getByRole("option", { name: "Enterprise" })).toHaveProperty("value", "enterprise");
+    await userEvent.click(screen.getByRole("button", { name: "Save Provider" }));
+    await screen.findByText("Provider saved");
+    expect(fixture.update).toHaveBeenCalledWith(expect.objectContaining({ profile_id: PROFILE_ID, config: expect.objectContaining({ model_catalog_edition: "enterprise" }) }));
+    expect(fixture.setCredential).not.toHaveBeenCalled();
+  });
+
   it("keeps model-list credentials optional and separate from enabling Agent Plan", async () => {
     const fixture = planFixture();
     fixture.update.mockResolvedValueOnce({ ...fixture.selected, credential_configured: true });
@@ -767,6 +801,11 @@ describe("ProviderSettings Ark Agent Plan", () => {
     const fixture = planFixture();
     render(<LocaleProvider settings={{ get: async () => ({ ui_language: "zh-CN" }), update: async settings => settings }}><ProviderSettings api={fixture.api} onWorkflowCatalogChanged={vi.fn()} /></LocaleProvider>);
     await userEvent.click(await screen.findByRole("button", { name: "火山方舟 Agent Plan" }));
+    const catalog = screen.getByText("模型列表刷新（可选）").closest("details")!;
+    await userEvent.click(within(catalog).getByText("模型列表刷新（可选）"));
+    const edition = within(catalog).getByRole("combobox", { name: "套餐版本" });
+    expect(within(edition).getByRole("option", { name: "个人版" })).toHaveProperty("value", "personal");
+    expect(within(edition).getByRole("option", { name: "企业版" })).toHaveProperty("value", "enterprise");
     expect(screen.getByLabelText("模型目录 Access Key")).toHaveProperty("type", "password");
     expect(screen.getByLabelText("模型目录 Secret Key")).toHaveProperty("type", "password");
     expect(screen.getByText("保存模型目录的 Access Key 和 Secret Key 后可刷新模型。")).toBeDefined();

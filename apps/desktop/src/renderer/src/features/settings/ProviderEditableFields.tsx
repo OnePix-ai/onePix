@@ -35,10 +35,16 @@ export function ProviderEditableFields({
         return t("providers.concurrency");
       case "total_timeout_ms":
         return t("providers.timeout");
+      case "model_catalog_edition":
+        return t("providers.catalogEdition");
       default:
         return name.replaceAll("_", " ").replace(/^./u, (value) => value.toUpperCase());
     }
   };
+  const optionLabel = (name: string, value: string): string => name === "model_catalog_edition"
+    ? value === "personal" ? t("providers.catalogEdition.personal")
+      : value === "enterprise" ? t("providers.catalogEdition.enterprise") : value
+    : value;
 
   return (
     <>
@@ -68,7 +74,7 @@ export function ProviderEditableFields({
                 value={typeof value === "string" ? value : ""}
               >
                 {selectOptions.map((option) => (
-                  <option key={option} value={option}>{option}</option>
+                  <option key={option} value={option}>{optionLabel(field.name, option)}</option>
                 ))}
               </select>
             </label>

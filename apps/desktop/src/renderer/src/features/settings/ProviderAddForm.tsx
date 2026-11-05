@@ -145,11 +145,23 @@ export function ProviderAddForm({
         {editorTemplate === undefined ? null : (
           <ProviderEditableFields
             onChange={updateValue}
-            template={editorTemplate}
+            template={{ ...editorTemplate, editable_fields: editorTemplate.editable_fields.filter(field => selectedTemplate?.template_id !== "volcengine-agent-plan" || field.name !== "model_catalog_edition") }}
             values={values}
           />
         )}
       </div>
+      {selectedTemplate?.template_id === "volcengine-agent-plan" && editorTemplate !== undefined ? (
+        <details className="provider-catalog-configuration">
+          <summary>{t("providers.catalogRefreshOptional")}</summary>
+          <div className="provider-editor__fields">
+            <ProviderEditableFields
+              onChange={updateValue}
+              template={{ ...editorTemplate, editable_fields: editorTemplate.editable_fields.filter(field => field.name === "model_catalog_edition") }}
+              values={values}
+            />
+          </div>
+        </details>
+      ) : null}
       {selectedTemplate?.invocation_scopes.length === 1 &&
           selectedTemplate.invocation_scopes[0] === "agent-interactive" ? (
         <p className="quiet-text provider-status">

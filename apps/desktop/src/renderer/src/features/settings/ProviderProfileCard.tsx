@@ -712,7 +712,7 @@ export function ProviderProfileCard({
             {profileEditorTemplate === undefined ? null : (
               <><ProviderEditableFields
                 onChange={updateValue}
-                template={profileEditorTemplate}
+                template={{ ...profileEditorTemplate, editable_fields: profileEditorTemplate.editable_fields.filter(field => !hasModelCatalogCredential(profile) || field.name !== "model_catalog_edition") }}
                 values={values}
               />
               <ModelCapabilityFields values={modelSettings} disabled={busy} onChange={values => {
@@ -851,6 +851,11 @@ export function ProviderProfileCard({
               <summary>{t("providers.catalogRefreshOptional")}</summary>
               <p className="quiet-text">{t("providers.catalogRefreshAuthentication")}</p>
               <div className="provider-editor__fields">
+                {profileEditorTemplate === undefined ? null : <ProviderEditableFields
+                  onChange={updateValue}
+                  template={{ ...profileEditorTemplate, editable_fields: profileEditorTemplate.editable_fields.filter(field => field.name === "model_catalog_edition") }}
+                  values={values}
+                />}
                 <label className="field-label provider-secret-label">
                   <span>{t("providers.catalogAccessKey")}</span>
                   <span className="secret-field"><KeyRound aria-hidden="true" size={16} />
