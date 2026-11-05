@@ -134,7 +134,6 @@ export const providerAgentDefaultSetCommandSchema: z.ZodType<
 
 const providerGlobalDefaultsSchema: z.ZodType<ExactProviderCapabilityDefaults> = z.object({
   image: capabilitySelectionSchema.optional(),
-  "realtime-speech": capabilitySelectionSchema.optional(),
   speech: capabilitySelectionSchema.optional(),
   text: capabilitySelectionSchema.optional(),
   transcription: capabilitySelectionSchema.optional(),

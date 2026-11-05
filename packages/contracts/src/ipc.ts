@@ -615,7 +615,6 @@ const providerGlobalModelSettingsSchema = z.object({
   }),
   defaults: z.object({
     image: capabilitySelectionSchema.optional(),
-    "realtime-speech": capabilitySelectionSchema.optional(),
     speech: capabilitySelectionSchema.optional(),
     text: capabilitySelectionSchema.optional(),
     transcription: capabilitySelectionSchema.optional(),
@@ -712,7 +711,6 @@ export const rendererCapabilityCatalogEntrySchema = z.object({
 export const rendererCapabilityCatalogValueSchema = z.object({
   defaults: z.object({
     image: rendererCapabilitySelectionSchema.optional(),
-    "realtime-speech": rendererCapabilitySelectionSchema.optional(),
     speech: rendererCapabilitySelectionSchema.optional(),
     text: rendererCapabilitySelectionSchema.optional(),
     transcription: rendererCapabilitySelectionSchema.optional(),

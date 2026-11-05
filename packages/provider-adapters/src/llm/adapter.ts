@@ -1,4 +1,5 @@
 import { isContextWindowRejection } from "./context-window-rejection.js";
+import { isUnsupportedModelCatalogId } from "../catalog/unsupported-models.js";
 import { textJsonExecutionAllowed } from "../capabilities/evidence.js";
 import {
   modelIdSchema,
@@ -615,7 +616,7 @@ export class LlmTextAdapter implements TextGenerationPort {
     }
     const ids = [...new Set(parsed.data.flatMap(({ id }) => {
       const candidate = modelIdSchema.safeParse(id);
-      return candidate.success ? [candidate.data] : [];
+      return candidate.success && !isUnsupportedModelCatalogId(candidate.data) ? [candidate.data] : [];
     }))].sort();
     const canonical = this.#profile.models[0];
     if (canonical === undefined || ids.length === 0) {

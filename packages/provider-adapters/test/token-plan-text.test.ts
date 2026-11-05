@@ -212,7 +212,6 @@ describe("Token Plan Text adapter", () => {
         "video",
         "speech",
         "transcription",
-        "realtime-speech",
       ],
       provider_id: "aliyun-token-plan",
       transport_kinds: ["https"],

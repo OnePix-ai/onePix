@@ -1035,7 +1035,6 @@ describe("Agent runtime factory", () => {
             entry.model.capabilities = [
               "image",
               "speech",
-              "realtime-speech",
               "text",
               "transcription",
               "video",
@@ -1050,7 +1049,6 @@ describe("Agent runtime factory", () => {
               model.capabilities = [
                 "image",
                 "speech",
-                "realtime-speech",
                 "text",
                 "transcription",
                 "video",
@@ -1061,7 +1059,6 @@ describe("Agent runtime factory", () => {
           }
           mutable.defaults = {
             image: direct,
-            "realtime-speech": direct,
             speech: workflowSpeech,
             text: direct,
             transcription: direct,
@@ -1086,11 +1083,9 @@ describe("Agent runtime factory", () => {
         vision: direct,
       },
     });
-    expect(availability.available && availability.capability_defaults)
-      .not.toHaveProperty("realtime-speech");
     if (!availability.available) throw new Error("Agent unexpectedly unavailable");
-    expect(availability.capability_catalog.flatMap(({ capabilities }) => capabilities))
-      .not.toContain("realtime-speech");
+    expect([...new Set(availability.capability_catalog.flatMap(({ capabilities }) => capabilities))].sort())
+      .toEqual(["image", "speech", "text", "transcription", "video", "vision"]);
   });
 
   it("omits stale and out-of-scope execution defaults from availability", async () => {

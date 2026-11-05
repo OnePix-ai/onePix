@@ -977,6 +977,7 @@ describe("ProviderSettings Token Plan Personal", () => {
     render(<ProviderSettings api={fixture.api} onWorkflowCatalogChanged={vi.fn()} />);
 
     const heading = await screen.findByRole("heading", { name: "Global model settings" });
+    expect(screen.queryByLabelText("Realtime speech model")).toBeNull();
     const addProvider = screen.getByRole("button", { name: "Add provider" });
     expect(heading.compareDocumentPosition(addProvider) & Node.DOCUMENT_POSITION_FOLLOWING)
       .not.toBe(0);
@@ -988,7 +989,6 @@ describe("ProviderSettings Token Plan Personal", () => {
       "Video model",
       "Speech model",
       "Transcription model",
-      "Realtime speech model",
     ]) {
       expect(within(screen.getByLabelText(label)).getByRole("option", {
         name: "Automatic",
@@ -1105,7 +1105,6 @@ describe("ProviderSettings Token Plan Personal", () => {
       "Video model",
       "Speech model",
       "Transcription model",
-      "Realtime speech model",
     ]) {
       const select = within(grid).getByRole("combobox", { name: label });
       const expectedValue = label === "Agent planning model"
@@ -1116,7 +1115,7 @@ describe("ProviderSettings Token Plan Personal", () => {
       expect(description.contains(select)).toBe(false);
     }
     const controls = within(grid).getAllByRole("combobox");
-    expect(controls).toHaveLength(9);
+    expect(controls).toHaveLength(8);
     expect(controls.at(-1)).toBe(within(grid).getByRole("combobox", { name: "Thinking" }));
 
     await userEvent.click(retry);

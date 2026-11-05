@@ -466,7 +466,6 @@ export interface ProviderProfileDraft extends Omit<SafeProviderProfileV4, "profi
 
 export interface ExactProviderCapabilityDefaults {
   readonly image?: CapabilitySelection | undefined;
-  readonly "realtime-speech"?: CapabilitySelection | undefined;
   readonly speech?: CapabilitySelection | undefined;
   readonly text?: CapabilitySelection | undefined;
   readonly transcription?: CapabilitySelection | undefined;
@@ -521,7 +520,6 @@ const providerAgentDefaultsSchema = z.object({
 
 const exactProviderCapabilityDefaultsSchema = z.object({
   image: capabilitySelectionSchema.optional(),
-  "realtime-speech": capabilitySelectionSchema.optional(),
   speech: capabilitySelectionSchema.optional(),
   text: capabilitySelectionSchema.optional(),
   transcription: capabilitySelectionSchema.optional(),
@@ -611,12 +609,6 @@ function refineProviderSnapshot(
     aliasesByProvider.set(profile.provider_id, aliases);
   }
   validateDefault("image", snapshot.defaults.image, snapshot.profiles, context);
-  validateDefault(
-    "realtime-speech",
-    snapshot.defaults["realtime-speech"],
-    snapshot.profiles,
-    context,
-  );
   validateDefault("speech", snapshot.defaults.speech, snapshot.profiles, context);
   validateDefault("text", snapshot.defaults.text, snapshot.profiles, context);
   validateDefault(

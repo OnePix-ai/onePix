@@ -15,7 +15,6 @@ export const tokenPlanProtocolSchema = z.enum([
   "dashscope-multimodal-generation",
   "dashscope-video-generation",
   "dashscope-speech-synthesizer",
-  "dashscope-realtime",
 ]);
 export type TokenPlanProtocol = z.infer<typeof tokenPlanProtocolSchema>;
 

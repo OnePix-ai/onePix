@@ -16,7 +16,6 @@ import {
 
 const directCapabilities = new Set<ProviderCapability>([
   "image",
-  "realtime-speech",
   "speech",
   "text",
   "transcription",

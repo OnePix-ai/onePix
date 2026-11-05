@@ -7,10 +7,11 @@ import { createAtomicFileAdapter } from "../src/internal/main/atomic-file-adapte
 import { loadProviderSettingsCatalog } from "../src/internal/main/provider-settings-catalog.js";
 import { PersistentProviderSettingsService } from "../src/internal/main/provider-settings-service.js";
 
-function unsupportedSettings(withDefault: boolean) {
-  const profile = createProfileFromTemplate({ alias: "Plan", profile_id: `provider_profile_${"a".repeat(26)}`, template_id: "volcengine-agent-plan" });
-  const model = { adapter: profile.adapter, provider_id: profile.provider_id, model_id: "doubao-embedding-vision", version: "2026-11-05", verified: true, capabilities: ["embedding"], input_modalities: ["text"], output_modalities: ["json"], parameter_schema: { type: "object", properties: {}, additionalProperties: false } };
-  return { schema_version: 6, revision: 17, profiles: [{ ...profile, models: [...profile.models, model] }], defaults: withDefault ? { embedding: { provider_id: profile.provider_id, profile_id: profile.profile_id, model_id: model.model_id } } : {}, agent_defaults: {} };
+function unsupportedSettings(withDefault: boolean, capability: "embedding" | "realtime-speech" = "embedding") {
+  const profile = createProfileFromTemplate({ alias: "Plan", profile_id: `provider_profile_${"a".repeat(26)}`, template_id: capability === "embedding" ? "volcengine-agent-plan" : "aliyun-token-plan-personal" });
+  const realtime = capability === "realtime-speech";
+  const model = { adapter: profile.adapter, provider_id: profile.provider_id, model_id: realtime ? "qwen-audio-3.0-realtime-plus" : "doubao-embedding-vision", version: profile.models[0]!.version, verified: true, capabilities: [capability], input_modalities: realtime ? ["text", "audio"] : ["text"], output_modalities: realtime ? ["text", "audio"] : ["json"], parameter_schema: { type: "object", properties: {}, additionalProperties: false } };
+  return { schema_version: 6, revision: 17, profiles: [{ ...profile, models: [...profile.models, model] }], defaults: withDefault ? { [capability]: { provider_id: profile.provider_id, profile_id: profile.profile_id, model_id: model.model_id } } : {}, agent_defaults: {} };
 }
 
 it.each([false, true])("rejects unsupported vector settings without migrating the input (default=%s)", withDefault => {
@@ -19,11 +20,11 @@ it.each([false, true])("rejects unsupported vector settings without migrating th
   expect(input).toEqual(original);
 });
 
-it("does not rewrite or reset a saved file whose contract is unsupported", async () => {
+it.each(["embedding", "realtime-speech"] as const)("does not rewrite or reset a saved file whose %s contract is unsupported", async capability => {
   const root = await mkdtemp(join(tmpdir(), "onepix-current-provider-contract-"));
   try {
     const file = createAtomicFileAdapter(root, "providers.json");
-    const original = new TextEncoder().encode(JSON.stringify(unsupportedSettings(true)));
+    const original = new TextEncoder().encode(JSON.stringify(unsupportedSettings(true, capability)));
     await file.writeNewAtomic(original);
     await expect(PersistentProviderSettingsService.create({
       file, createSnapshot: createProviderConfigSnapshot, credentials: { configured: async () => true },
@@ -32,4 +33,10 @@ it("does not rewrite or reset a saved file whose contract is unsupported", async
     })).rejects.toThrow();
     expect(new Uint8Array(await readFile(join(root, "providers.json")))).toEqual(original);
   } finally { await rm(root, { recursive: true, force: true }); }
+});
+
+it.each([false, true])("rejects unsupported realtime settings without migrating the input (default=%s)", withDefault => {
+  const input = unsupportedSettings(withDefault, "realtime-speech"), original = structuredClone(input);
+  expect(() => loadProviderSettingsCatalog(input)).toThrow();
+  expect(input).toEqual(original);
 });

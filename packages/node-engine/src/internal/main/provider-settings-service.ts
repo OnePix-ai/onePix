@@ -1307,7 +1307,6 @@ function reconcileDefaults(
   } = { ...current };
   const capabilities = [
     "image",
-    "realtime-speech",
     "speech",
     "text",
     "transcription",

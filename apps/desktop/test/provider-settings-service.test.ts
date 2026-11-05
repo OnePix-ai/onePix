@@ -393,7 +393,7 @@ describe("PersistentProviderSettingsService", () => {
     expect(disabled.snapshot.defaults).toEqual({});
   });
 
-  it("keeps explicit transcription and realtime speech defaults only while valid", async () => {
+  it("keeps explicit transcription and speech defaults only while valid", async () => {
     const service = await createService();
     const created = await service.prepareCreate({
       alias: "Token Plan",
@@ -417,13 +417,13 @@ describe("PersistentProviderSettingsService", () => {
     await service.commitPrepared(enabled.prepared_settings_id);
 
     const selected = await service.prepareSetDefault({
-      capability: "realtime-speech",
-      model_id: "qwen-audio-3.0-realtime-plus",
+      capability: "speech",
+      model_id: "qwen-audio-3.0-tts-plus",
       profile_id: created.profile.profile_id,
     });
     expect(selected.snapshot.defaults).toMatchObject({
-      "realtime-speech": {
-        model_id: "qwen-audio-3.0-realtime-plus",
+      "speech": {
+        model_id: "qwen-audio-3.0-tts-plus",
         profile_id: created.profile.profile_id,
         provider_id: "aliyun-token-plan",
       },
@@ -442,8 +442,8 @@ describe("PersistentProviderSettingsService", () => {
       models,
     );
     expect(refreshedAgain.snapshot.defaults).toMatchObject({
-      "realtime-speech": {
-        model_id: "qwen-audio-3.0-realtime-plus",
+      "speech": {
+        model_id: "qwen-audio-3.0-tts-plus",
         profile_id: created.profile.profile_id,
         provider_id: "aliyun-token-plan",
       },
@@ -459,7 +459,7 @@ describe("PersistentProviderSettingsService", () => {
       enabled.profile,
       { enabled: false },
     ));
-    expect(disabled.snapshot.defaults).not.toHaveProperty("realtime-speech");
+    expect(disabled.snapshot.defaults).not.toHaveProperty("speech");
     expect(disabled.snapshot.defaults).not.toHaveProperty("transcription");
     await service.commitPrepared(disabled.prepared_settings_id);
 

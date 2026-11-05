@@ -2,10 +2,6 @@ import { readFile, stat } from "node:fs/promises";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
-import {
-  parseTokenPlanRealtimeProtocolEvidence,
-} from "./realtime-protocol-audit.mjs";
-
 export const TOKEN_PLAN_COMPLETION_REQUIRED_PATHS = Object.freeze([
   "apps/desktop/src/renderer/src/features/settings/ProviderAddForm.tsx",
   "apps/desktop/src/renderer/src/features/settings/ProviderProfileCard.tsx",
@@ -13,16 +9,13 @@ export const TOKEN_PLAN_COMPLETION_REQUIRED_PATHS = Object.freeze([
   "apps/desktop/test/e2e/aliyun-token-plan-provider.e2e.test.ts",
   "apps/desktop/test/provider-settings-service.test.ts",
   "apps/desktop/test/provider-settings.test.tsx",
-  "apps/desktop/test/token-plan-realtime-socket.test.ts",
   "docs/quality/aliyun-token-plan-completion.md",
-  "docs/quality/aliyun-token-plan-realtime-protocol.json",
   "packages/model-ports/test/provider-contracts.test.ts",
   "packages/pipelines/test/transcription-pipeline.test.ts",
   "packages/provider-adapters/src/token-plan/asr-adapter.ts",
   "packages/provider-adapters/src/token-plan/catalog.ts",
   "packages/provider-adapters/src/dashscope/image-adapter.ts",
   "packages/provider-adapters/src/token-plan/managed-text-adapter.ts",
-  "packages/provider-adapters/src/token-plan/realtime-adapter.ts",
   "packages/provider-adapters/src/token-plan/text-adapter.ts",
   "packages/provider-adapters/src/dashscope/video-adapter.ts",
   "packages/provider-adapters/src/tts/provider-codecs/dashscope-token-plan.ts",
@@ -31,15 +24,12 @@ export const TOKEN_PLAN_COMPLETION_REQUIRED_PATHS = Object.freeze([
   "packages/provider-adapters/test/token-plan-catalog.test.ts",
   "packages/provider-adapters/test/token-plan-image.test.ts",
   "packages/provider-adapters/test/token-plan-managed-text.test.ts",
-  "packages/provider-adapters/test/token-plan-realtime.test.ts",
   "packages/provider-adapters/test/token-plan-responses-codec.test.ts",
   "packages/provider-adapters/test/token-plan-text.test.ts",
   "packages/provider-adapters/test/token-plan-tts.test.ts",
   "packages/provider-adapters/test/token-plan-video.test.ts",
   "packages/provider-adapters/test/token-plan-vision.test.ts",
-  "apps/desktop/src/utility/provider/token-plan-realtime-socket.ts",
   "tests/e2e/token-plan-provider-create.electron.spec.ts",
-  "scripts/verify-aliyun-token-plan-realtime.mjs",
 ]);
 
 const EXPECTED_SCRIPTS = Object.freeze({
@@ -59,29 +49,13 @@ export function auditTokenPlanCompletion(options) {
   }
   if (Object.entries(EXPECTED_SCRIPTS).some(([name, command]) =>
     options?.scripts?.[name] !== command
-  ) ||
-    typeof options?.scripts?.["token-plan:realtime:protocol:audit"] !== "string" ||
-    typeof options?.scripts?.["token-plan:realtime:verify"] !== "string"
-  ) blockers.push("TOKEN_PLAN_COMPLETION_SCRIPT_INVALID");
+  )) blockers.push("TOKEN_PLAN_COMPLETION_SCRIPT_INVALID");
   if ((options?.sensitive_generated_paths?.length ?? 0) > 0) {
     blockers.push("TOKEN_PLAN_COMPLETION_GENERATED_SECRET");
   }
-  const realtimeReviewed = options?.protocol_result === "verified" &&
-    options?.realtime_model_verified === true &&
-    options?.realtime_runtime_available === true;
-  const realtimeEnabled = options?.protocol_result === "runtime-enabled" &&
-    options?.realtime_model_verified === true &&
-    options?.realtime_runtime_available === true;
-  if (!realtimeReviewed && !realtimeEnabled) {
-    blockers.push("TOKEN_PLAN_COMPLETION_REALTIME_MISMATCH");
-  }
   return Object.freeze({
     blockers: Object.freeze(blockers),
-    status: blockers.length > 0
-      ? "FAIL"
-      : realtimeReviewed
-        ? "PASS_VERIFIED_REALTIME"
-        : "PASS_RUNTIME_ENABLED_REALTIME",
+    status: blockers.length > 0 ? "FAIL" : "PASS",
   });
 }
 
@@ -96,13 +70,8 @@ async function runAudit() {
       // The pure audit reports the single closed missing-path blocker.
     }
   }
-  const evidence = parseTokenPlanRealtimeProtocolEvidence(JSON.parse(await readFile(
-    resolve(repositoryRoot, "docs/quality/aliyun-token-plan-realtime-protocol.json"),
-    "utf8",
-  )));
   const generatedPaths = [
     "docs/quality/aliyun-token-plan-completion.md",
-    "docs/quality/aliyun-token-plan-realtime-protocol.json",
   ];
   const sensitiveGeneratedPaths = [];
   for (const path of generatedPaths) {
@@ -124,14 +93,8 @@ async function runAudit() {
     template.model_catalog?.descriptor_source === "provider" &&
     template.model_catalog.mode === "refreshable";
   const result = auditTokenPlanCompletion({
-    catalog_route_valid: catalogRouteValid,
+    catalog_route_valid: catalogRouteValid && providerDiscoversModels,
     existing_paths: existingPaths,
-    protocol_result: evidence.result,
-    realtime_model_verified: providerDiscoversModels &&
-      template.capabilities.includes("realtime-speech"),
-    realtime_runtime_available: existingPaths.includes(
-      "apps/desktop/src/utility/provider/token-plan-realtime-socket.ts",
-    ),
     scripts: packageJson.scripts,
     sensitive_generated_paths: sensitiveGeneratedPaths,
   });

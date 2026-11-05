@@ -11,7 +11,6 @@ import {
   type ProviderConfigSnapshot,
   type ProviderDescriptor,
   type ProviderInvocationScope,
-  type RealtimeSpeechPort,
   type SpeechSynthesisPort,
   type StrictJsonRecord,
   type TextGenerationPort,
@@ -168,10 +167,6 @@ function registration(
       model: ModelDescriptor,
       context: ProviderAdapterContext,
     ) => ManagedTextGenerationPort;
-    readonly createRealtimeSpeech?: (
-      model: ModelDescriptor,
-      context: ProviderAdapterContext,
-    ) => RealtimeSpeechPort;
     readonly createSpeech?: (model: ModelDescriptor, context: ProviderAdapterContext) => SpeechSynthesisPort;
     readonly createText?: (model: ModelDescriptor, context: ProviderAdapterContext) => TextGenerationPort;
     readonly createTranscription?: (
@@ -211,9 +206,6 @@ function registration(
     ...(options.createManagedText === undefined
       ? {}
       : { createManagedText: options.createManagedText }),
-    ...(options.createRealtimeSpeech === undefined
-      ? {}
-      : { createRealtimeSpeech: options.createRealtimeSpeech }),
     ...(options.createSpeech === undefined ? {} : { createSpeech: options.createSpeech }),
     ...(options.createTranscription === undefined
       ? {}
@@ -286,6 +278,18 @@ function expectUnavailableState(action: () => unknown): void {
 }
 
 describe("ImmutableProviderRegistrySnapshot", () => {
+  it("does not expose removed realtime speech resolution on registries or retained scopes", () => {
+    const registry = build(snapshot([model()]));
+    const direct = registry.retainForScope("direct");
+    const agent = registry.retainForScope("agent-interactive");
+
+    expect("resolveRealtimeSpeech" in registry).toBe(false);
+    expect("resolveRealtimeSpeech" in direct).toBe(false);
+    expect("resolveRealtimeSpeech" in agent).toBe(false);
+    direct.release();
+    agent.release();
+  });
+
   it.each(["unknown", "supported"] as const)("resolves custom unverified Text with %s structured evidence without promoting identity", (state) => {
     const explicit = model({ verified: false, model_id: "manual-custom-model", provider_id: "openai-compatible" });
     const unselected = snapshot([explicit]);
@@ -337,78 +341,6 @@ describe("ImmutableProviderRegistrySnapshot", () => {
     expect(agent.resolveManagedText!(selection(configured))).toBe(managed);
     direct.release();
     agent.release();
-  });
-
-  it("resolves realtime speech from every declared invocation scope", () => {
-    const configured = {
-      ...model({
-        capabilities: ["realtime-speech"],
-        model_id: "realtime-model",
-        provider_id: "realtime-provider",
-      }),
-      input_modalities: ["audio", "text"] as const,
-      output_modalities: ["audio", "text"] as const,
-    };
-    const realtime = {} as RealtimeSpeechPort;
-    const registry = build(
-      snapshot([configured], {
-        "realtime-speech": {
-          model_id: configured.model_id,
-          provider_id: configured.provider_id,
-        },
-      }),
-      [registration(configured, {
-        createRealtimeSpeech: () => realtime,
-      })],
-      Object.freeze({
-        [profileId(configured)]: Object.freeze([
-          "agent-interactive",
-          "direct",
-        ] as const),
-      }),
-    );
-    const direct = registry.retainForScope("direct");
-    const agent = registry.retainForScope("agent-interactive");
-
-    expect(direct.defaults).toMatchObject({ "realtime-speech": selection(configured) });
-    expect(agent.defaults).toMatchObject({ "realtime-speech": selection(configured) });
-    expect(registry.resolveRealtimeSpeech(selection(configured))).toBe(realtime);
-    expect(direct.resolveRealtimeSpeech!(selection(configured))).toBe(realtime);
-    expect(agent.resolveRealtimeSpeech!(selection(configured))).toBe(realtime);
-    direct.release();
-    agent.release();
-
-    const unverified = { ...configured, verified: false };
-    const unverifiedRegistry = build(
-      snapshot([unverified]),
-      [registration(unverified, { createRealtimeSpeech: () => realtime })],
-      Object.freeze({
-        [profileId(unverified)]: Object.freeze([
-          "agent-interactive",
-          "direct",
-        ] as const),
-      }),
-    );
-    const unverifiedAgent = unverifiedRegistry.retainForScope("agent-interactive");
-    expectCapabilityUnavailable(() =>
-      unverifiedAgent.resolveRealtimeSpeech!(selection(unverified))
-    );
-    unverifiedAgent.release();
-  });
-
-  it("rejects a realtime speech default without its exact factory", () => {
-    const configured = model({
-      capabilities: ["realtime-speech"],
-      model_id: "realtime-model",
-      provider_id: "realtime-provider",
-    });
-
-    expect(() => build(snapshot([configured], {
-      "realtime-speech": {
-        model_id: configured.model_id,
-        provider_id: configured.provider_id,
-      },
-    }))).toThrow();
   });
 
   it("isolates Agent-only registrations in scope-bound retained leases", () => {

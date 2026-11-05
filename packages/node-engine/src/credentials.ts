@@ -95,7 +95,7 @@ export function bindCredentialSnapshot(lease:ProviderRegistryLease,verify:(snaps
  const checked=<A extends unknown[],R>(method:(...args:A)=>R)=>(...args:A):R=>{verify(lease.snapshot);return method.apply(lease,args);};
  return Object.freeze({...lease,
   resolveText:checked(lease.resolveText),resolveImage:checked(lease.resolveImage),resolveVideo:checked(lease.resolveVideo),resolveVision:checked(lease.resolveVision),resolveTranscription:checked(lease.resolveTranscription),resolveSpeech:checked(lease.resolveSpeech),resolveWorkflow:checked(lease.resolveWorkflow),
-  ...(lease.resolveManagedText?{resolveManagedText:checked(lease.resolveManagedText)}:{}),...(lease.resolveRealtimeSpeech?{resolveRealtimeSpeech:checked(lease.resolveRealtimeSpeech)}:{}),
+  ...(lease.resolveManagedText?{resolveManagedText:checked(lease.resolveManagedText)}:{}),
   ...(lease.imageConfiguration?{imageConfiguration:checked(lease.imageConfiguration)}:{}),
   retain:()=>bindCredentialSnapshot(lease.retain(),verify),
  });

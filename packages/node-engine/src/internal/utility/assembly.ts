@@ -261,7 +261,6 @@ import {
   selectUtilityDirectMediaResultMaterializerIds,
   createUtilityDirectSpeechAudioRetriever,
   createUtilityDirectMediaTaskResourceStoreAdapter,
-  createUtilityTokenPlanRealtimeSocketFactory,
   createUtilityWorkflowResourceResolver,
   createVerifiedDirectMediaOutputRetriever,
   createVerifiedProviderOutputDownloaderFactory,
@@ -671,16 +670,12 @@ const directMedia = createUtilityDirectMediaComposition({
     },
   },
 });
-const directRealtime = createUtilityTokenPlanRealtimeSocketFactory({
-  credentialResolver: credentialBridge,
-});
 const providerHost = new UtilityProviderHost({
   ...(credentialBridge.assertSnapshot?{verifyCredentialSnapshot:(snapshot:import("@onepix/model-ports").ProviderConfigSnapshot)=>credentialBridge.assertSnapshot!(snapshot)}:{}),
   clock: providerClock,
   createHttpTransport: createProviderHttpTransport,
   credentialResolver: credentialBridge,
   directMedia,
-  directRealtime: { socket_factory: directRealtime },
   directSpeech: {
     finalizer: directSpeechFinalizer,
     http: directSpeechHttp,

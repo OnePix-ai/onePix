@@ -59,7 +59,6 @@ import {
   type ProviderAdapterRegistration,
   type ProviderConnectionCapability,
   type ProviderSemaphoreClock,
-  type TokenPlanRealtimeAdapterDependencies,
   type RunningHubHttpTransportPort,
   type RunningHubWorkflowBundle,
   type DirectMediaTaskRecovery,
@@ -98,7 +97,6 @@ export interface UtilityProviderHostDependencies {
   readonly credentialResolver: CredentialResolverPort;
   readonly createHttpTransport?: () => ProviderHttpTransport;
   readonly directMedia?: UtilityDirectMediaHostDependencies;
-  readonly directRealtime?: TokenPlanRealtimeAdapterDependencies;
   readonly directSpeech?: {
     readonly createRetriever?: (
       profile: SafeProviderProfileV4,
@@ -143,7 +141,6 @@ export interface UtilityDirectMediaRegistrationInput {
   readonly profile: SafeProviderProfileV4;
   readonly recovery?: DirectMediaTaskRecovery;
   readonly recovery_cancel_mode?: "local-only";
-  readonly realtime?: TokenPlanRealtimeAdapterDependencies;
   readonly snapshot: ProviderConfigSnapshot;
   readonly speech?: {
     readonly finalizer: DirectSpeechAudioFinalizerPort;
@@ -1001,9 +998,6 @@ function buildRegistry(
       const speechEnabled = (tokenPlan || arkPlan) && profile.enabled && profile.models.some(
         ({ capabilities }) => capabilities.includes("speech"),
       );
-      const realtimeEnabled = tokenPlan && profile.enabled && profile.models.some(
-        ({ capabilities }) => capabilities.includes("realtime-speech"),
-      );
       const directSpeechDependencies = speechEnabled
         ? dependencies.directSpeech
         : undefined;
@@ -1018,14 +1012,8 @@ function buildRegistry(
                   retriever: directSpeechDependencies.createRetriever(profile),
                 }),
           };
-      const directRealtime = realtimeEnabled
-        ? dependencies.directRealtime
-        : undefined;
       if (speechEnabled && directSpeech === undefined) {
         throw new TypeError("Token Plan Speech dependencies are unavailable");
-      }
-      if (realtimeEnabled && directRealtime === undefined) {
-        throw new TypeError("Token Plan realtime dependencies are unavailable");
       }
       registration = directMedia.createRegistration({
         concurrency,
@@ -1033,7 +1021,6 @@ function buildRegistry(
         profile,
         ...(directRecovery === undefined ? {} : { recovery: directRecovery }),
         ...(recoveryLocalOnly ? { recovery_cancel_mode: "local-only" as const } : {}),
-        ...(directRealtime === undefined ? {} : { realtime: directRealtime }),
         snapshot,
         ...(directSpeech === undefined ? {} : { speech: directSpeech }),
       });

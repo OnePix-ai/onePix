@@ -741,6 +741,15 @@ describe("shared adapter lifecycle and registration", () => {
     expect(models[0]!.capability_observations).toBeUndefined();
   });
 
+  it("omits unsupported realtime and embedding model families from compatible catalogs", async () => {
+    const ids = ["gpt-realtime", "vendor/gpt-Realtime-preview", "text-embedding-3-small", "gpt-4.1-mini"];
+    const http = new ScriptedHttp(response({ object: "list", data: ids.map(id => ({ object: "model", id })) }));
+    const { adapter } = adapterFor(http);
+    const models = await adapter.refreshModels(new AbortController().signal);
+    expect(models.map(model => model.model_id)).toEqual(["gpt-4.1-mini"]);
+    expect(http.requests).toHaveLength(1);
+  });
+
   it("discovers the configured local catalog seed as a candidate without adding execution capability proof", async () => {
     const binding = bindingFor("ollama"), base = profileFor(binding);
     const seed: ModelDescriptor = { ...base.models[0]!, model_id: "entry-model" };

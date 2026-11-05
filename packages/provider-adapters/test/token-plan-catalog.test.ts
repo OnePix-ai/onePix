@@ -45,7 +45,6 @@ const MEDIA_MODEL_IDS = [
   "happyhorse-1.1-t2v",
   "qwen-audio-3.0-tts-plus",
   "qwen-audio-3.0-asr-flash",
-  "qwen-audio-3.0-realtime-plus",
   "qwen-image-3.0-pro",
   "wan2.7-image",
   "wan2.7-image-pro",
@@ -57,15 +56,14 @@ describe("Token Plan Personal catalog", () => {
     expect(template.profile_defaults.limits.concurrency).toBe(2);
   });
 
-  it("parses the complete dated official evidence catalog", () => {
+  it("parses the supported models from the dated official evidence catalog", () => {
     expect(evidence.catalog_date).toBe("2026-08-23");
     expect(evidence.origin).toBe(TOKEN_PLAN_ORIGIN);
-    expect(evidence.models).toHaveLength(17);
-    expect(new Set(evidence.models.map(({ model_id }) => model_id)).size).toBe(17);
+    expect(evidence.models).toHaveLength(16);
+    expect(new Set(evidence.models.map(({ model_id }) => model_id)).size).toBe(16);
     expect(new Set(evidence.models.flatMap(({ capabilities }) => capabilities)))
       .toEqual(new Set([
         "image",
-        "realtime-speech",
         "speech",
         "text",
         "transcription",
@@ -77,7 +75,7 @@ describe("Token Plan Personal catalog", () => {
     )).toBe(true);
   });
 
-  it("publishes the reviewed text, vision, image, video, TTS, ASR, and realtime bindings", () => {
+  it("publishes the reviewed text, vision, image, video, TTS, and ASR bindings", () => {
     const bindings = listTokenPlanModelBindings();
 
     expect(bindings.map(({ model_id }) => model_id)).toEqual(
@@ -122,7 +120,6 @@ describe("Token Plan Personal catalog", () => {
         "video",
         "speech",
         "transcription",
-        "realtime-speech",
       ],
       display_name: "Alibaba Cloud Model Studio Token Plan Personal",
       editable_fields: [
@@ -202,7 +199,7 @@ describe("Token Plan Personal catalog", () => {
     expect(models.map(({ model_id }) => model_id)).toEqual(
       [...TEXT_AND_VISION_MODEL_IDS, ...MEDIA_MODEL_IDS.filter(id=>id!=="wan3.0-video")].sort(),
     );
-    expect(models).toHaveLength(17);
+    expect(models).toHaveLength(16);
     const discoveredManaged = models.find(({ model_id }) =>
       model_id === "qwen3.8-max"
     );
@@ -238,6 +235,34 @@ describe("Token Plan Personal catalog", () => {
     }
   });
 
+  it("omits realtime and embedding families from refreshed selectable models", () => {
+    const unsupported = [
+      "qwen-audio-3.0-realtime-plus",
+      "future-realtime",
+      "realtime-future-audio",
+      "qwen.audio.4.0.realtime.preview",
+      "future_Realtime_audio",
+      "text-embedding-v4",
+      "future-embedding-vision",
+    ];
+    const models = parseTokenPlanOpenAiModelCatalog(openAiCatalogBytes([
+      ...unsupported,
+      "future-asr",
+      "future-tts",
+      "future-text",
+    ]));
+
+    expect(models.filter(({ model_id }) => unsupported.includes(model_id)))
+      .toEqual([]);
+    expect(models.filter(({ model_id }) => model_id.startsWith("future-"))
+      .map(({ capabilities, model_id }) => ({ capabilities, model_id })))
+      .toEqual([
+        { capabilities: ["transcription"], model_id: "future-asr" },
+        { capabilities: ["text"], model_id: "future-text" },
+        { capabilities: ["speech"], model_id: "future-tts" },
+      ]);
+  });
+
   it("infers callable categories for previously unseen model IDs", () => {
     const models = parseTokenPlanOpenAiModelCatalog(openAiCatalogBytes([
       "future-asr",
@@ -255,7 +280,6 @@ describe("Token Plan Personal catalog", () => {
       .toEqual({
         "future-asr": ["transcription"],
         "future-image": ["image"],
-        "future-realtime": ["realtime-speech"],
         "future-text": ["text"],
         "future-tts": ["speech"],
         "future-video": ["video"],

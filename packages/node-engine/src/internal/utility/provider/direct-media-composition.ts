@@ -186,7 +186,6 @@ function createRegistration(
       concurrency: input.concurrency,
       http: input.http,
       profile,
-      ...(input.realtime === undefined ? {} : { realtime: input.realtime }),
       ...(input.speech === undefined ? {} : { speech: input.speech }),
       snapshot_id: snapshot.snapshot_id,
       image: {

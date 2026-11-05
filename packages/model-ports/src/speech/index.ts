@@ -42,24 +42,6 @@ export {
   type VoiceDescriptor,
   type VoiceId,
 } from "./voice.js";
-export {
-  realtimeSpeechAudioChunkSchema,
-  realtimeSpeechAudioFormatSchema,
-  realtimeSpeechErrorCodeSchema,
-  realtimeSpeechEventSchema,
-  realtimeSpeechPersistedEventSchema,
-  realtimeSpeechSessionConfigSchema,
-  realtimeSpeechTurnDetectionSchema,
-  type RealtimeSpeechAudioChunk,
-  type RealtimeSpeechAudioFormat,
-  type RealtimeSpeechErrorCode,
-  type RealtimeSpeechEvent,
-  type RealtimeSpeechPersistedEvent,
-  type RealtimeSpeechPort,
-  type RealtimeSpeechSessionConfig,
-  type RealtimeSpeechSessionPort,
-  type RealtimeSpeechTurnDetection,
-} from "./realtime.js";
 import {
   speechDiagnostic,
   SpeechSynthesisError,

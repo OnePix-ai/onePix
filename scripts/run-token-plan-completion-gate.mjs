@@ -32,16 +32,13 @@ const mediaSpeechTests = [
 ];
 const completionTests = [
   "packages/provider-adapters/test/token-plan-managed-text.test.ts",
-  "packages/provider-adapters/test/token-plan-realtime.test.ts",
   "packages/provider-adapters/test/token-plan-responses-codec.test.ts",
   "apps/desktop/test/e2e/aliyun-token-plan-provider.e2e.test.ts",
   "apps/desktop/test/provider-settings.test.tsx",
-  "apps/desktop/test/token-plan-realtime-socket.test.ts",
   "apps/desktop/test/renderer/agent-planning-workspace.test.tsx",
   "apps/desktop/test/utility/agent-service.test.ts",
   "packages/contracts/test/agent.test.ts",
   "tests/contract/token-plan-completion-audit.test.ts",
-  "tests/contract/token-plan-realtime-protocol-audit.test.ts",
 ];
 const selectedTests = mode === "foundation"
   ? foundationTests
@@ -54,12 +51,6 @@ run("completion audit", process.execPath, [
   "--import",
   "./scripts/register-typescript-relative-loader.mjs",
   "scripts/quality/token-plan/completion-audit.mjs",
-]);
-run("realtime protocol audit", process.execPath, [
-  "--experimental-transform-types",
-  "--import",
-  "./scripts/register-typescript-relative-loader.mjs",
-  "scripts/quality/token-plan/realtime-protocol-audit.mjs",
 ]);
 run("focused tests", process.execPath, [
   resolve(repositoryRoot, "node_modules/vitest/vitest.mjs"),

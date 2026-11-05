@@ -1,6 +1,9 @@
+import { createHash } from "node:crypto";
+
 import { describe, expect, it, vi } from "vitest";
 import * as providerAdapters from "../src/index.js";
 import { ProviderOperationError } from "@onepix/model-ports";
+import { canonicalProviderJson } from "../src/core/canonical-json.js";
 
 import {
   videoGenerationRequestSchema,
@@ -809,12 +812,14 @@ describe("Token Plan Video adapter", () => {
     const selected = model("happyhorse-1.1-i2v");
     const selectedProfile = profile(selected);
     const selectedBinding = binding(selected);
+    const originalRequest = request(selected, { inputs: [resource("first_frame")] });
     const persisted = createDirectMediaTaskRecovery({
       credential_ref: CREDENTIAL_REF,
       external_task_ref: "provider-video-task",
       model: selected,
       profile: selectedProfile,
       protocol: selectedBinding.protocol,
+      request_digest: createHash("sha256").update(canonicalProviderJson(originalRequest)).digest("hex"),
       snapshot: snapshot(selectedProfile),
       task_id: TASK_ID,
     });
@@ -822,7 +827,7 @@ describe("Token Plan Video adapter", () => {
     const { adapter, store } = adapterFor(selected, http, persisted);
 
     await adapter.generate(
-      request(selected, { inputs: [resource("first_frame")] }),
+      originalRequest,
       new AbortController().signal,
     );
 
@@ -830,6 +835,30 @@ describe("Token Plan Video adapter", () => {
       "GET /api/v1/tasks/provider-video-task",
     ]);
     expect(store.events).toEqual(["require", "state:polling", "complete"]);
+  });
+
+  it("rejects a persisted provider task without its request digest before HTTP", async () => {
+    const selected = model("happyhorse-1.1-i2v");
+    const selectedProfile = profile(selected);
+    const persisted = createDirectMediaTaskRecovery({
+      credential_ref: CREDENTIAL_REF,
+      external_task_ref: "provider-video-task",
+      model: selected,
+      profile: selectedProfile,
+      protocol: binding(selected).protocol,
+      snapshot: snapshot(selectedProfile),
+      task_id: TASK_ID,
+    });
+    const http = new Http();
+    const { adapter, store } = adapterFor(selected, http, persisted);
+
+    await expect(adapter.generate(
+      request(selected, { inputs: [resource("first_frame")] }),
+      new AbortController().signal,
+    )).rejects.toMatchObject({ failure: { code: "CONFIG_INVALID" } });
+
+    expect(http.requests).toHaveLength(0);
+    expect(store.events).toEqual([]);
   });
 });
 

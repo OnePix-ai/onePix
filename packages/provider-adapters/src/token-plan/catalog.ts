@@ -22,6 +22,7 @@ import {
   tokenPlanVideoParameterValidator,
 } from "./media-parameters.js";
 import { parseBoundedProviderJson } from "../llm/response.js";
+import { isUnsupportedModelCatalogId } from "../catalog/unsupported-models.js";
 
 export const TOKEN_PLAN_ORIGIN =
   "https://token-plan.cn-beijing.maas.aliyuncs.com" as const;
@@ -127,14 +128,6 @@ const tokenPlanModelBindings = Object.freeze([
     ["dashscope-multimodal-generation"],
     [],
     ["text"],
-  ),
-  binding(
-    "qwen-audio-3.0-realtime-plus",
-    ["realtime-speech"],
-    ["text", "audio"],
-    ["dashscope-realtime"],
-    [],
-    ["text", "audio"],
   ),
   binding(
     "qwen-audio-3.0-tts-plus",
@@ -288,8 +281,6 @@ export function tokenPlanModelBindingForDescriptor(
     protocols.push("dashscope-video-generation");
   } else if (model.capabilities.includes("speech")) {
     protocols.push("dashscope-speech-synthesizer");
-  } else if (model.capabilities.includes("realtime-speech")) {
-    protocols.push("dashscope-realtime");
   }
   if (protocols.length === 0) throw new TypeError("Unknown Token Plan model");
   const harnessTools = (model.managed_tools ?? []).flatMap((tool) =>
@@ -316,7 +307,6 @@ export function tokenPlanPersonalTemplate(): ProviderTemplate {
       "video",
       "speech",
       "transcription",
-      "realtime-speech",
     ],
     display_name: "Alibaba Cloud Model Studio Token Plan Personal",
     editable_fields: [
@@ -414,8 +404,13 @@ export function parseTokenPlanOpenAiModelCatalog(
     parseBoundedProviderJson(body),
   );
   const byId = new Map<string, ModelDescriptor>();
+  const seenModelIds = new Set<string>();
   for (const source of parsed.data) {
-    if (byId.has(source.id)) throw new TypeError("Duplicate Token Plan model");
+    if (seenModelIds.has(source.id)) throw new TypeError("Duplicate Token Plan model");
+    seenModelIds.add(source.id);
+    // The provider may list model families that onePix does not integrate.
+    // Omit them before generic inference can make them selectable as text.
+    if (isUnsupportedModelCatalogId(source.id)) continue;
     byId.set(source.id, descriptorForDiscoveredModel(source.id));
   }
   for (const modelId of nativeOnlyReviewedModelIds) {
@@ -457,7 +452,6 @@ function inferCapabilitiesFromModelId(
 ): readonly ProviderCapability[] {
   const category = (value: string): boolean =>
     new RegExp(`(?:^|[-_.])${value}(?:$|[-_.])`, "u").test(modelId);
-  if (category("realtime")) return ["realtime-speech"];
   if (category("asr") || category("transcription")) return ["transcription"];
   if (category("tts") || category("speech")) return ["speech"];
   if (category("image")) return ["image"];
@@ -472,9 +466,6 @@ function defaultModalities(capabilities: readonly ProviderCapability[]): {
   readonly input: readonly ModelModality[];
   readonly output: readonly ModelModality[];
 } {
-  if (capabilities.includes("realtime-speech")) {
-    return { input: ["text", "audio"], output: ["text", "audio"] };
-  }
   if (capabilities.includes("speech")) return { input: ["text"], output: ["audio"] };
   if (capabilities.includes("transcription")) {
     return { input: ["audio"], output: ["text"] };

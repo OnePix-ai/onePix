@@ -30,7 +30,6 @@ import {
   type DirectTtsHttpTransport,
   type ProviderAdapterRegistration,
   type ProviderSemaphoreClock,
-  type TokenPlanRealtimeAdapterDependencies,
 } from "@onepix/provider-adapters";
 import * as publicProviderAdapters from "@onepix/provider-adapters";
 import type {
@@ -369,7 +368,6 @@ function hostHarness(options: {
     readonly finalizer: DirectSpeechAudioFinalizerPort;
     readonly http: DirectTtsHttpTransport;
   };
-  directRealtime?: TokenPlanRealtimeAdapterDependencies;
   http?: ScriptedHttp;
   removalReservations?: ProviderRemovalReservationBarrier;
   withTokenPlanDirectMedia?: boolean;
@@ -412,7 +410,6 @@ function hostHarness(options: {
                 concurrency: input.concurrency,
                 http: input.http,
                 profile: input.profile,
-                ...(input.realtime === undefined ? {} : { realtime: input.realtime }),
                 snapshot_id: input.snapshot.snapshot_id,
                 ...(input.speech === undefined ? {} : { speech: input.speech }),
                 vision: {
@@ -436,9 +433,6 @@ function hostHarness(options: {
       : {}),
     ...(options.directMedia === undefined ? {} : { directMedia: options.directMedia }),
     ...(directSpeech === undefined ? {} : { directSpeech }),
-    ...(options.directRealtime === undefined
-      ? {}
-      : { directRealtime: options.directRealtime }),
     ids: {
       preparedProviderRegistryId: () => PREPARED_IDS[idIndex++]!,
     },
@@ -940,14 +934,6 @@ describe("UtilityProviderHost", () => {
       profile_id: profile.profile_id,
       provider_id: profile.provider_id,
     };
-    const realtimeModel = profile.models.find(({ model_id }) =>
-      model_id === "qwen-audio-3.0-realtime-plus"
-    )!;
-    const realtimeSelection = {
-      model_id: realtimeModel.model_id,
-      profile_id: profile.profile_id,
-      provider_id: profile.provider_id,
-    };
     const candidate = createProviderConfigSnapshot({
       agent_defaults: { planning: selection },
       defaults: {},
@@ -976,13 +962,6 @@ describe("UtilityProviderHost", () => {
     });
     const speechRequests: ProviderHttpRequestInput[] = [];
     const { host } = hostHarness({
-      directRealtime: {
-        socket_factory: {
-          async open(): Promise<never> {
-            throw new Error("Realtime execution is outside this composition test");
-          },
-        },
-      },
       directSpeech: {
         finalizer: {
           async finalize(input) {
@@ -1021,12 +1000,11 @@ describe("UtilityProviderHost", () => {
     });
     expect(http.requests).toEqual([]);
     const direct = host.retainCurrent();
-    expect(direct.catalog).toHaveLength(18);
+    expect(direct.catalog.flatMap(({ model }) => model.capabilities))
+      .not.toContain("realtime-speech");
     expect(direct.resolveText(selection).generate).toBeTypeOf("function");
     expect(direct.resolveSpeech(speechSelection).synthesize).toBeTypeOf("function");
     expect(direct.resolveTranscription(transcriptionSelection).transcribe)
-      .toBeTypeOf("function");
-    expect(direct.resolveRealtimeSpeech!(realtimeSelection).openSession)
       .toBeTypeOf("function");
     direct.release();
 

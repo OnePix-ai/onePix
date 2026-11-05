@@ -23,8 +23,7 @@ const electronViteConfig = join(
 const expectedSpeechProviderSources = Object.freeze([
   "packages/provider-adapters/src/token-plan/asr-adapter.ts",
   "packages/provider-adapters/src/token-plan/asr-codec.ts",
-  "packages/provider-adapters/src/token-plan/realtime-adapter.ts",
-  "packages/provider-adapters/src/token-plan/realtime-codec.ts",
+  "packages/provider-adapters/src/token-plan/speech-voices.ts",
   "packages/provider-adapters/src/speech/contracts.ts",
   "packages/provider-adapters/src/speech/edge-registration.ts",
   "packages/provider-adapters/src/speech/index.ts",

@@ -60,15 +60,10 @@ import {
   TokenPlanAsrAdapter,
   type TokenPlanAsrAdapterDependencies,
 } from "./asr-adapter.js";
-import {
-  TokenPlanRealtimeAdapter,
-  type TokenPlanRealtimeAdapterDependencies,
-} from "./realtime-adapter.js";
 
 export interface CreateTokenPlanRegistrationInput
   extends TokenPlanTextAdapterDependencies {
   readonly profile: SafeProviderProfileV4;
-  readonly realtime?: TokenPlanRealtimeAdapterDependencies;
   readonly image?: Omit<
     DashScopeImageAdapterDependencies,
     "clock" | "concurrency" | "control" | "media"
@@ -239,7 +234,6 @@ export function createTokenPlanRegistration(
           capability === "image" ||
           capability === "speech" ||
           capability === "transcription" ||
-          capability === "realtime-speech" ||
           capability === "video"
         )
       )
@@ -321,24 +315,6 @@ export function createTokenPlanRegistration(
           throw invalidRegistration();
         }
         return new TokenPlanManagedTextAdapter(profile, model, dependencies);
-      },
-      createRealtimeSpeech(
-        modelValue: ModelDescriptor,
-        context: ProviderAdapterContext,
-      ) {
-        const model = assertOperationalContext(
-          context,
-          modelValue,
-          profile,
-          profileJson,
-          dependencies,
-        );
-        if (
-          input.realtime === undefined ||
-          !model.capabilities.includes("realtime-speech") ||
-          !model.verified
-        ) throw invalidRegistration();
-        return new TokenPlanRealtimeAdapter(profile, model, input.realtime);
       },
       createSpeech(
         modelValue: ModelDescriptor,
@@ -489,7 +465,6 @@ export function createTokenPlanRegistration(
           "video",
           "speech",
           "transcription",
-          "realtime-speech",
         ] as const).filter((capability) => profileCapabilities.has(capability))),
         config_schema_version: 1 as const,
         display_name: profile.display_name,
@@ -504,7 +479,6 @@ export function createTokenPlanRegistration(
     const {
       createImage,
       createManagedText,
-      createRealtimeSpeech,
       createSpeech,
       createText,
       createTranscription,
@@ -519,9 +493,6 @@ export function createTokenPlanRegistration(
           managed_tools !== undefined && managed_tools.length > 0
         )
         ? { createManagedText }
-        : {}),
-      ...(profileCapabilities.has("realtime-speech")
-        ? { createRealtimeSpeech }
         : {}),
       ...(profileCapabilities.has("speech") ? { createSpeech } : {}),
       ...(profileCapabilities.has("text") ? { createText } : {}),

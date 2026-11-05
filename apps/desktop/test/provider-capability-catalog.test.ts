@@ -148,7 +148,7 @@ describe("projectRendererCapabilityCatalog", () => {
     );
   });
 
-  it("projects direct transcription and realtime speech defaults with their exact entries", () => {
+  it("projects direct transcription and speech defaults with their exact entries", () => {
     const created = createProfileFromTemplate({
       alias: "Token Plan",
       profile_id: PROFILE_A,
@@ -156,7 +156,7 @@ describe("projectRendererCapabilityCatalog", () => {
     });
     const models = listTokenPlanReviewedModelDescriptors().filter((model) =>
       model.capabilities.includes("transcription") ||
-      model.capabilities.includes("realtime-speech")
+      model.capabilities.includes("speech")
     );
     const profile = {
       ...created,
@@ -167,8 +167,8 @@ describe("projectRendererCapabilityCatalog", () => {
     const snapshot = createProviderConfigSnapshot({
       agent_defaults: {},
       defaults: {
-        "realtime-speech": {
-          model_id: "qwen-audio-3.0-realtime-plus",
+        "speech": {
+          model_id: "qwen-audio-3.0-tts-plus",
           profile_id: profile.profile_id,
           provider_id: profile.provider_id,
         },
@@ -187,8 +187,8 @@ describe("projectRendererCapabilityCatalog", () => {
       defaults: snapshot.defaults,
       entries: expect.arrayContaining([
         expect.objectContaining({
-          capability: "realtime-speech",
-          model_id: "qwen-audio-3.0-realtime-plus",
+          capability: "speech",
+          model_id: "qwen-audio-3.0-tts-plus",
           profile_id: PROFILE_A,
         }),
         expect.objectContaining({

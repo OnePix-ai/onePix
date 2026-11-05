@@ -14,6 +14,7 @@ import {
 
   providerConfigSnapshotBodySchema,
   providerConfigSnapshotSchema,
+  providerCapabilitySchema,
   providerCredentialKindSchema,
   providerEndpointSchema,
   providerFailureSchema,
@@ -52,7 +53,7 @@ const localModel = {
   version: "1.0.0",
 };
 
-const realtimeModel = {
+const removedRealtimeModel = {
   adapter: { id: "token-plan-personal", version: "1.0.0" },
   capabilities: ["realtime-speech"],
   input_modalities: ["audio", "text"],
@@ -134,6 +135,41 @@ function enabledTextProfile(): SafeProviderProfileV4 {
 }
 
 describe("provider contracts", () => {
+  it("rejects the removed realtime speech capability and model descriptor", () => {
+    expect(providerCapabilitySchema.safeParse("realtime-speech").success).toBe(false);
+    expect(modelDescriptorSchema.safeParse(removedRealtimeModel).success).toBe(false);
+  });
+
+  it.each([providerConfigSnapshotBodySchema, providerConfigSnapshotSchema])(
+    "rejects realtime speech defaults as an unknown current snapshot field",
+    (schema) => {
+      const profile = enabledTextProfile();
+      const selection = {
+        model_id: textModel.model_id,
+        profile_id: profile.profile_id,
+        provider_id: profile.provider_id,
+      };
+      const result = schema.safeParse({
+        agent_defaults: {},
+        defaults: { "realtime-speech": selection },
+        profiles: [profile],
+        revision: 1,
+        schema_version: 6,
+        ...(schema === providerConfigSnapshotSchema
+          ? { snapshot_id: `provider_snapshot_${"a".repeat(64)}` }
+          : {}),
+      });
+
+      expect(result.success).toBe(false);
+      if (result.success) throw new Error("Expected realtime speech defaults to be rejected");
+      expect(result.error.issues).toContainEqual(expect.objectContaining({
+        code: "unrecognized_keys",
+        keys: ["realtime-speech"],
+        path: ["defaults"],
+      }));
+    },
+  );
+
   const removedEmbeddingModel = {
     adapter: { id: "volcengine-agent-plan", version: "1.0.0" },
     provider_id: "volcengine-agent-plan",
@@ -230,57 +266,6 @@ describe("provider contracts", () => {
     expect(providerConfigSnapshotBodySchema.safeParse({
       agent_defaults: {}, defaults: { [capability]: selection }, profiles: [profile], revision: 1, schema_version: 6,
     }).success).toBe(false);
-  });
-
-  it("validates realtime speech defaults against the exact realtime model identity", () => {
-    const realtimeProfile = safeProviderProfileV4Schema.parse({
-      ...v4ProfileIdentity("Realtime", "aliyun-token-plan-personal"),
-      adapter: realtimeModel.adapter,
-      credential_kind: "bearer",
-      credential_ref: "credential_01j00000000000000000000000",
-      display_name: "Realtime",
-      enabled: true,
-      endpoint: { kind: "https", origin: "https://token-plan.example", proxy: null },
-      limits,
-      models: [realtimeModel],
-      profile_id: "provider_profile_01j00000000000000000000000",
-      provider_id: realtimeModel.provider_id,
-      result_origins: ["https://token-plan.example"],
-    });
-    const selection = {
-      model_id: realtimeModel.model_id,
-      profile_id: realtimeProfile.profile_id,
-      provider_id: realtimeProfile.provider_id,
-    };
-    const body = {
-      agent_defaults: {},
-      defaults: { "realtime-speech": selection },
-      profiles: [realtimeProfile],
-      revision: 1,
-      schema_version: 6,
-    } as const;
-
-    expect(providerConfigSnapshotBodySchema.parse(body)).toMatchObject(body);
-
-    const speechOnlyProfile = {
-      ...realtimeProfile,
-      models: [{
-        ...realtimeModel,
-        capabilities: ["speech"],
-        input_modalities: ["text"],
-        output_modalities: ["audio"],
-      }],
-    };
-    expect(() => providerConfigSnapshotBodySchema.parse({
-      ...body,
-      profiles: [speechOnlyProfile],
-    })).toThrow();
-    expect(() => providerConfigSnapshotBodySchema.parse({
-      ...body,
-      defaults: {
-        "realtime-speech": { ...selection, provider_id: "different-provider" },
-      },
-    })).toThrow();
   });
 
   it("advances canonical snapshots to V6 with compatible Agent Harness defaults", () => {
@@ -433,14 +418,14 @@ describe("provider contracts", () => {
     }
   });
 
-  it("allows a verified realtime speech model in Agent and Direct invocation scopes", () => {
+  it("rejects removed realtime speech templates in every invocation scope", () => {
     const template = {
       capabilities: ["realtime-speech"],
       display_name: "Token Plan Personal",
       editable_fields: [],
       invocation_scopes: ["agent-interactive", "direct"],
       profile_defaults: {
-        adapter: realtimeModel.adapter,
+        adapter: removedRealtimeModel.adapter,
         credential_kind: "bearer",
         enabled: false,
         endpoint: {
@@ -449,7 +434,7 @@ describe("provider contracts", () => {
           proxy: null,
         },
         limits,
-        models: [realtimeModel],
+        models: [removedRealtimeModel],
         result_origins: [],
       },
       provider_id: "aliyun-token-plan",
@@ -457,22 +442,13 @@ describe("provider contracts", () => {
       template_version: 1,
     } as const;
 
-    expect(modelDescriptorSchema.parse(realtimeModel)).toEqual(realtimeModel);
-    expect(providerTemplateSchema.parse(template)).toMatchObject({
-      invocation_scopes: ["agent-interactive", "direct"],
-    });
-    expect(providerTemplateSchema.parse({
-      ...template,
-      invocation_scopes: ["direct"],
-    })).toMatchObject({ invocation_scopes: ["direct"] });
-    expect(modelDescriptorSchema.parse({
-      ...realtimeModel,
-      verified: false,
-    })).toMatchObject({ verified: false });
-    expect(() => modelDescriptorSchema.parse({
-      ...realtimeModel,
-      input_modalities: ["text"],
-    })).toThrow(/realtime|audio/i);
+    for (const invocation_scopes of [
+      ["agent-interactive", "direct"],
+      ["agent-interactive"],
+      ["direct"],
+    ]) {
+      expect(providerTemplateSchema.safeParse({ ...template, invocation_scopes }).success).toBe(false);
+    }
   });
 
   it("preserves the exact optional fields of legacy public provider types", () => {

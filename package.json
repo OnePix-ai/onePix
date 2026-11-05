@@ -31,8 +31,6 @@
     "token-plan:foundation:gate": "node scripts/run-token-plan-completion-gate.mjs foundation",
     "token-plan:media-speech:gate": "node scripts/run-token-plan-completion-gate.mjs media-speech",
     "token-plan:gate": "node scripts/run-token-plan-completion-gate.mjs all",
-    "token-plan:realtime:protocol:audit": "node --experimental-transform-types --import ./scripts/register-typescript-relative-loader.mjs scripts/quality/token-plan/realtime-protocol-audit.mjs",
-    "token-plan:realtime:verify": "node scripts/verify-aliyun-token-plan-realtime.mjs",
     "provider-verification:audit": "node scripts/quality/provider-verification/audit.mjs",
     "provider-verification:gate": "node scripts/run-provider-verification-gate.mjs",
     "asset-pipeline:characterize": "node scripts/run-asset-pipeline-characterization.mjs",

@@ -626,7 +626,6 @@ export function ProviderProfileCard({
     "video",
     "speech",
     "transcription",
-    "realtime-speech",
     "workflow",
   ];
   const capabilities = [...new Set(eligibleModels.flatMap(

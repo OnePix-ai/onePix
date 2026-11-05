@@ -5,11 +5,9 @@ import { createProviderFailure } from "../core/failure.js";
 import { snapshotLlmAdapterDependencies, type LlmAdapterDependencies } from "../llm/adapter.js";
 import { parseBoundedProviderJson } from "../llm/response.js";
 import { arkAgentPlanModels, ARK_AGENT_PLAN_CATALOG_VERSION } from "./catalog.js";
+import { isUnsupportedModelCatalogId } from "../catalog/unsupported-models.js";
 
 const entries = z.array(z.object({ ModelID: modelIdSchema.refine(value => value.trim() === value && !/[\p{Cc}\p{Cf}]/u.test(value)) }).passthrough()).min(1).max(10000);
-// These remote model types have no supported runtime in onePix and are omitted
-// from the current catalog, including its pending-adaptation entries.
-const unsupportedModels = new Set(["doubao-embedding-vision", "doubao-embedding-vision-251215"]);
 
 /** Listing proves membership only. Unknown model IDs never inherit executable capabilities. */
 export function parseArkAgentPlanModelCatalog(body: Uint8Array, profile: SafeProviderProfileV4): readonly ModelDescriptor[] {
@@ -19,10 +17,10 @@ export function parseArkAgentPlanModelCatalog(body: Uint8Array, profile: SafePro
     const listed = entries.parse(parsed.Datas ?? parsed.Result?.Datas);
     const manifest = arkAgentPlanModels(), known = new Map(manifest.map(model => [model.model_id, model]));
     const models = new Map(profile.models
-      .filter(model => !unsupportedModels.has(model.model_id))
+      .filter(model => !isUnsupportedModelCatalogId(model.model_id))
       .map(model => [model.model_id, model]));
     for (const { ModelID } of listed) {
-      if (unsupportedModels.has(ModelID)) continue;
+      if (isUnsupportedModelCatalogId(ModelID)) continue;
       const model = known.get(ModelID);
       if (model) models.set(ModelID, models.get(ModelID) ?? model);
       else if (!models.has(ModelID)) models.set(ModelID, modelDescriptorSchema.parse({ adapter: profile.adapter, provider_id: profile.provider_id, version: ARK_AGENT_PLAN_CATALOG_VERSION, model_id: ModelID, catalog_status: "pending", capabilities: [], input_modalities: [], output_modalities: [], parameter_schema: { type: "object", properties: {}, additionalProperties: false }, verified: false }));

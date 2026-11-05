@@ -523,12 +523,6 @@ function wrapLease(
           resolveManagedText: (selection) =>
             lease.resolveManagedText!(selection),
         }),
-    ...(lease.resolveRealtimeSpeech === undefined
-      ? {}
-      : {
-          resolveRealtimeSpeech: (selection) =>
-            lease.resolveRealtimeSpeech!(selection),
-        }),
     resolveImage: (selection) => wrapImage(lease.resolveImage(selection), recorder, account),
     resolveSpeech: (selection) => {
       const retainedSelection = Object.freeze(capabilitySelectionSchema.parse(selection));

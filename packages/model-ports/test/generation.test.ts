@@ -11,10 +11,6 @@ import {
   managedToolBudgetSchema,
   managedToolNameSchema,
   managedToolTraceEntrySchema,
-  realtimeSpeechAudioChunkSchema,
-  realtimeSpeechEventSchema,
-  realtimeSpeechPersistedEventSchema,
-  realtimeSpeechSessionConfigSchema,
   redactGenerationDetail,
   textGenerationRequestSchema,
   textGenerationResultSchema,
@@ -220,61 +216,6 @@ const validWorkflowSubmitRequest = {
 };
 
 describe("provider-neutral generation contracts", () => {
-  it("defines bounded host-only realtime speech sessions and safe persisted events", () => {
-    const config = realtimeSpeechSessionConfigSchema.parse({
-      correlation_id: correlationId,
-      input_audio_format: "pcm16",
-      input_sample_rate_hz: 16_000,
-      max_input_chunk_bytes: 3_200,
-      max_session_duration_ms: 300_000,
-      output_audio_format: "pcm16",
-      output_sample_rate_hz: 24_000,
-      selection,
-      task_id: taskId,
-      turn_detection: "push_to_talk",
-      voice: "Cherry",
-    });
-    expect(config.turn_detection).toBe("push_to_talk");
-    expect(realtimeSpeechAudioChunkSchema.parse({
-      bytes: new Uint8Array([0, 1, 2, 3]),
-      sequence: 0,
-    }).bytes).toBeInstanceOf(Uint8Array);
-    expect(realtimeSpeechEventSchema.parse({
-      bytes: new Uint8Array([0, 1]),
-      type: "audio.delta",
-    }).type).toBe("audio.delta");
-    expect(realtimeSpeechPersistedEventSchema.parse({
-      text: "完成",
-      type: "transcript.completed",
-    })).toEqual({ text: "完成", type: "transcript.completed" });
-
-    for (const rejected of [
-      { ...config, input_audio_format: "mp3" },
-      { ...config, input_sample_rate_hz: 44_100 },
-      { ...config, output_sample_rate_hz: 16_000 },
-      { ...config, max_session_duration_ms: 300_001 },
-      { ...config, max_input_chunk_bytes: 32_001 },
-      { ...config, turn_detection: "client_vad" },
-      { ...config, voice: "unsafe\nvoice" },
-    ]) expect(() => realtimeSpeechSessionConfigSchema.parse(rejected)).toThrow();
-    expect(() => realtimeSpeechAudioChunkSchema.parse({
-      bytes: new Uint8Array(32_002),
-      sequence: 0,
-    })).toThrow();
-    expect(() => realtimeSpeechAudioChunkSchema.parse({
-      bytes: new Uint8Array([0]),
-      sequence: 0,
-    })).toThrow();
-    expect(() => realtimeSpeechPersistedEventSchema.parse({
-      bytes: new Uint8Array([0, 1]),
-      type: "audio.delta",
-    })).toThrow();
-    expect(() => realtimeSpeechPersistedEventSchema.parse({
-      sequence: 0,
-      type: "input.accepted",
-    })).toThrow();
-  });
-
   it("bounds provider-managed text tools and persists only sanitized trace fields", () => {
     for (const name of [
       "web_search",

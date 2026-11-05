@@ -64,20 +64,6 @@ export {
   type AlibabaResponsesRequestBody,
 } from "./responses-codec.js";
 export {
-  decodeTokenPlanRealtimeHandshake,
-  decodeTokenPlanRealtimeServerEvent,
-  encodeTokenPlanRealtimeAudioAppend,
-  encodeTokenPlanRealtimeInputCommit,
-  encodeTokenPlanRealtimeSessionUpdate,
-} from "./realtime-codec.js";
-export {
-  TokenPlanRealtimeAdapter,
-  type TokenPlanRealtimeAdapterDependencies,
-  type TokenPlanRealtimeSocket,
-  type TokenPlanRealtimeSocketFactory,
-  type TokenPlanRealtimeSocketOpenInput,
-} from "./realtime-adapter.js";
-export {
   createTokenPlanRegistration,
   createTokenPlanImageBindings,
   createTokenPlanVideoBindings,

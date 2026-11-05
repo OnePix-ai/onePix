@@ -28,6 +28,15 @@ it("omits unsupported vector models when the remote Plan list includes them", ()
   expect(result.some(model => model.model_id.startsWith("doubao-embedding-vision"))).toBe(false);
   expect(result).toContainEqual(current.models[0]);
 });
+it("omits realtime model families from both discovered and previously configured catalog hints", () => {
+  const current = profile();
+  const unsupported = ["future-realtime-audio", "vendor/gpt-Realtime-preview", "new-embedding-model"];
+  const configured = { ...current, models: [...current.models, { ...current.models[0]!, model_id: unsupported[0]! }] };
+  const result = parseArkAgentPlanModelCatalog(bytes({ Datas: [...unsupported.map(ModelID => ({ ModelID })), { ModelID: current.models[0]!.model_id }] }), configured);
+  expect(result.map(model => model.model_id)).not.toEqual(expect.arrayContaining(unsupported));
+  for (const modelId of unsupported) expect(result.some(model => model.model_id === modelId)).toBe(false);
+  expect(result).toContainEqual(current.models[0]);
+});
 it.each([{ ResponseMetadata: { Error: { Code: "AccessDenied", Message: "private response" } }, Datas: [{ ModelID: "x" }] }, {}, { Datas: [] }, { Datas: [{ ModelID: "" }] }, { Datas: [{ ModelID: "ok" }], Result: { Datas: [{ ModelID: "different" }] } }])("rejects incomplete or error catalog responses without clearing models: %j", response => {
   expect(() => parseArkAgentPlanModelCatalog(bytes(response), profile())).toThrow();
 });
