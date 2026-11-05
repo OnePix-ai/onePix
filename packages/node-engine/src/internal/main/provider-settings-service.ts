@@ -178,12 +178,7 @@ implements PersistentProviderSettingsServiceContract {
           new TextDecoder("utf-8", { fatal: true }).decode(encoded),
         );
         const templateById = options.templateById ?? providerTemplateById;
-        const body = loadProviderSettingsCatalog(parsed, (profile) =>
-          assertProfileMatchesProviderTemplate(
-            profile,
-            templateById(profile.template_id),
-          )
-        );
+        const body = loadProviderSettingsCatalog(parsed, templateById);
         const snapshot = deepFreeze(options.createSnapshot(body));
         return new PersistentProviderSettingsService(options, snapshot);
       } catch (error) {
@@ -216,9 +211,7 @@ implements PersistentProviderSettingsServiceContract {
       );
 
       const templateById = options.templateById ?? providerTemplateById;
-      const body = loadProviderSettingsCatalog(parsed, (profile) =>
-        assertProfileMatchesProviderTemplate(profile, templateById(profile.template_id))
-      );
+      const body = loadProviderSettingsCatalog(parsed, templateById);
       const snapshot = deepFreeze(options.createSnapshot(body));
 
       return new PersistentProviderSettingsService(options, snapshot);

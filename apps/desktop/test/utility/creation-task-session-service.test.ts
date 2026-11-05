@@ -3526,3 +3526,40 @@ it("rejects a recovery control for a Continue-shaped notice whose original reque
  await expect(service.send({...request,recovery_control:{...request.recovery_control,original_operation_id:target}})).rejects.toThrow("task_recovery_original_operation_missing");
  expect(await f.metadata.get(id)).toEqual(metadata);expect(await f.entry.journal.readHead(id)).toEqual(journal);
 });
+
+it("reauthorizes a quarantined creation model pin without rewriting the existing work", async () => {
+  const { f, service, id, request, authored } = await workingIntentFixture(true);
+  const { creationJournalEventSchema } = await import("@onepix/agent-contracts");
+  const state = (await f.entry.sessions.get(id))!;
+  const continuation = "quarantined-planning-model";
+  const append = async (payload: unknown) => {
+    const head = await f.entry.journal.readHead(id);
+    const sequence = head?.event_count ?? 0;
+    await f.entry.journal.append(creationJournalEventSchema.parse({
+      schema_version: 2, task_session_id: id, event_id: `quarantined-model-${sequence}`,
+      sequence, timestamp: f.now, stage: state.session.current_stage,
+      document_revision: state.document.revision, payload,
+    }), head?.revision ?? null);
+  };
+  await append({ type: "continuation.start", continuation_id: continuation, model_call_limit: 8, tool_call_limit: 8 });
+  await append({ type: "continuation.yield", continuation_id: continuation, reason: "reply" });
+  await append({ type: "control.notice", text: "Creation capability unavailable: record_quarantined" });
+  const before = await service.get({ schema_version: 1, task_session_id: id });
+  expect(before.creation_intent_required).toBe(false);
+
+  const pinDir = join(f.root, "creation-model-pins-v1");
+  await mkdir(pinDir, { recursive: true, mode: 0o700 });
+  const quarantine = join(pinDir, `${recordFileName(JSON.stringify([id, continuation]))}.1.0.bad`);
+  await writeFile(quarantine, "retained original evidence", { mode: 0o600 });
+  const quarantined = await f.service().get({ schema_version: 1, task_session_id: id });
+  expect(quarantined.creation_intent_required).toBe(true);
+  expect(quarantined.creation_intent_blocked).toBeUndefined();
+  expect(quarantined.creation_document).toEqual(authored);
+
+  const next = await service.creationNewIntent({ ...request, expected_metadata_revision: quarantined.revision });
+  expect(next.creation_intent_required).toBe(false);
+  expect(next.creation_document).toEqual(authored);
+  expect((await f.entry.journal.readHead(id))?.continuation?.continuation_id).not.toBe(continuation);
+  expect(await readFile(quarantine, "utf8")).toBe("retained original evidence");
+  expect(f.starts).toEqual([]);
+});

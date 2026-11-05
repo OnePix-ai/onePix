@@ -137,16 +137,20 @@ const executionLimitNames = new Set([
   "total_timeout_ms",
 ]);
 
-function matchesTemplateConfig(
-  config: SafeProviderProfileV4["config"],
-  template: ProviderTemplate,
-): boolean {
-  const fields = new Map(template.editable_fields.filter((field) =>
+export function providerTemplateConfigFields(template: ProviderTemplate) {
+  return template.editable_fields.filter((field) =>
     field.kind !== "origin" &&
     field.kind !== "model-id" &&
     !(field.kind === "enum" && field.name === "progress") &&
     !(field.kind === "integer" && executionLimitNames.has(field.name))
-  ).map((field) => [field.name, field]));
+  );
+}
+
+function matchesTemplateConfig(
+  config: SafeProviderProfileV4["config"],
+  template: ProviderTemplate,
+): boolean {
+  const fields = new Map(providerTemplateConfigFields(template).map(field => [field.name, field]));
   return Object.keys(config).length === fields.size &&
     Object.entries(config).every(([name, value]) => {
     const field = fields.get(name);

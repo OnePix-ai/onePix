@@ -19,7 +19,7 @@ import { ONE_CLICK_PROVIDER_CALL_LIMIT } from "./creation-one-click-budget.js";
 import { currentCreationIntent, intentDigest, intentNotice } from "./creation-intent.js";
 import { resolveActivatedCreationIntent } from "../../creation-intent-authority.js";
 import {canRetireStandaloneApproval} from "./creation-standalone-approval.js";
-import { FileWorkspaceOwnerStore, FileCreationIntentStore } from "@onepix/persistence";
+import { FileWorkspaceOwnerStore, FileCreationIntentStore, FileCreationModelPinStore } from "@onepix/persistence";
 import { creationIntentGrantSchema } from "@onepix/agent-contracts";
 import {currentTaskComposition,isCreationResourceMaintenance} from "@onepix/domain";
 import { creationStyleBindingsCoverIntent, creationStyleBindingsFromIntent, creationStyleBindings, rebindCreationStyles, retainedCreationStyleRoot, requireResolvedCreationSelections } from "./creation-resources.js";
@@ -1606,7 +1606,13 @@ export class CreationTaskSessionService {
     }
     const analysisAuthority=activeIntent?.grant??initialization;
     const cancelledIntent=events.some(event=>event.payload.type==="control.notice"&&event.payload.text==="The user cancelled future progression."&&event.sequence>(activeIntent?.activation.sequence??-1));
-    const creation_intent_required=Boolean(cancelledIntent||analysisAuthority&&intentDigest(metadata.agent_composition??null)!==intentDigest(analysisAuthority.agent_composition??null));
+    const continuation=intentHead?.continuation;
+    // A successor grant may already be accepted while its continuation is being prepared.
+    // Only a quarantined pin belonging to the current grant requires another user intent.
+    const quarantinedModelPin=!historical&&state!==undefined&&continuation!==undefined&&
+      (!activeIntent||events.some(event=>event.sequence>activeIntent.activation.sequence&&event.payload.type==="continuation.start"&&event.payload.continuation_id===continuation.continuation_id))&&
+      await FileCreationModelPinStore.isQuarantined(this.dependencies.entry.dependencies.root,request.task_session_id,continuation.continuation_id);
+    const creation_intent_required=Boolean(cancelledIntent||quarantinedModelPin||analysisAuthority&&intentDigest(metadata.agent_composition??null)!==intentDigest(analysisAuthority.agent_composition??null));
     const needsIntentReconciliation=creation_intent_required&&state&&(requiresOperationReconciliation(state)||requiresContinuationReconciliation(intentHead?.continuation,events));
     const unadmittedAction=needsIntentReconciliation&&!historical&&!this.#activeContinuations.has(request.task_session_id)&&!this.#resuming.has(request.task_session_id)&&!this.#planningRuns.has(request.task_session_id)?await cancelledUnadmittedPipeline(this.dependencies.entry,request.task_session_id)??await cancelledUnadmittedAssetAdoption(this.dependencies.entry,request.task_session_id)??await cancelledAdmittedPipeline(this.dependencies.entry,request.task_session_id):undefined;
     const creation_intent_blocked=needsIntentReconciliation&&!unadmittedAction?"reconciliation_required" as const:undefined;
