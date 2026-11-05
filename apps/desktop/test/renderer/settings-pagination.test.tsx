@@ -31,6 +31,7 @@ function pagedSettingsFixture(kind: "memory" | "knowledge" = "memory") {
     if (request.action.kind !== "list") return original(request);
     const scope: ResourceScope = request.target.kind === "workspace" && request.target.project_id
       ? { kind: "project", project_id: request.target.project_id } : globalScope;
+    if (kind === "knowledge" && request.action.knowledge_subtype === "document") return { kind: "settings", value: { kind: "list", page: { schema_version: 1, scope, query_digest: "a".repeat(64), system_inventory_digest: "b".repeat(64), catalog_revision: 0, offset: 0, total_count: 0, items: [] } } };
     const offset = request.action.cursor?.offset ?? 0;
     return { kind: "settings", value: { kind: "list", page: {
       schema_version: 1, scope, query_digest: "a".repeat(64),
@@ -273,7 +274,7 @@ it.each(["memory", "knowledge"] as const)("restores the %s list after backward c
     return original(request);
   });
   renderSettings(kind === "memory" ? MemoryWorkbench : KnowledgeWorkbench, fixture.api, projects);
-  const pagination = await screen.findByRole("navigation", { name: "资源分页" });
+  const pagination = kind === "knowledge" ? within(await screen.findByRole("region", { name: "知识集合" })).getByRole("navigation", { name: "资源分页" }) : await screen.findByRole("navigation", { name: "资源分页" });
   const next = within(pagination).getByRole("button", { name: "下一页" }) as HTMLButtonElement;
   await waitFor(() => expect(next.disabled).toBe(false));
   fireEvent.click(next);
@@ -354,27 +355,88 @@ it("keeps pagination visible and disables both directions while the next page is
   expect(fixture.settings.mock.calls.filter(([request]) => request.action.kind === "list" && request.action.cursor)).toHaveLength(1);
 });
 
-it("resets Knowledge pagination when the selected collection filter is applied or cleared", async () => {
+it("keeps collection navigation and filters mounted while only the selected collection documents restart", async () => {
   const fixture = settingsFixture("knowledge"), original = fixture.settings.getMockImplementation()!;
   const second = resourceDescriptor("knowledge.second", "knowledge", "Second collection", 0);
-  fixture.records.push(second);
-  const cursor: ResourceCatalogCursor = { schema_version: 1, scope: globalScope, query_digest: "a".repeat(64), system_inventory_digest: "b".repeat(64), catalog_revision: 0, offset: 1 };
+  const documentA = resourceDescriptor("knowledge.document-a", "knowledge", "Document A", 0);
+  const documentB = resourceDescriptor("knowledge.document-b", "knowledge", "Document B", 0);
+  fixture.records.push(second, documentA, documentB);
+  let releaseDocuments: (() => void) | undefined;
+  let pauseDocuments = false;
   fixture.settings.mockImplementation(async request => {
-    if (request.action.kind !== "list") return original(request);
-    return { kind: "settings", value: { kind: "list", page: { schema_version: 1, scope: globalScope, query_digest: "a".repeat(64), system_inventory_digest: "b".repeat(64), catalog_revision: 0, offset: request.action.cursor ? 1 : 0, total_count: 2, items: [request.action.cursor ? second : fixture.descriptor], ...(request.action.cursor ? {} : { next_cursor: cursor }) } } };
+    const action = request.action;
+    if (action.kind !== "list") return original(request);
+    const isDocuments = action.knowledge_subtype === "document";
+    if (isDocuments && pauseDocuments) await new Promise<void>(resolve => { releaseDocuments = resolve; });
+    const offset = action.cursor?.offset ?? 0;
+    const items = isDocuments ? [documentA, documentB] : [fixture.descriptor, second];
+    return { kind: "settings", value: { kind: "list", page: { schema_version: 1, scope: globalScope, query_digest: "a".repeat(64), system_inventory_digest: "b".repeat(64), catalog_revision: 0, offset, total_count: 2, items: [items[offset]!], ...(offset ? {} : { next_cursor: { schema_version: 1, scope: globalScope, query_digest: "a".repeat(64), system_inventory_digest: "b".repeat(64), catalog_revision: 0, offset: 1 } }) } } };
   });
   renderSettings(KnowledgeWorkbench, fixture.api);
-  const pagination = await screen.findByRole("navigation", { name: "资源分页" });
-  const next = within(pagination).getByRole("button", { name: "下一页" }) as HTMLButtonElement;
-  await waitFor(() => expect(next.disabled).toBe(false));
-  fireEvent.click(next);
-  fireEvent.click(await screen.findByRole("button", { name: "选择Second collection" }));
-  await waitFor(() => expect(within(pagination).getByText("第 1 页")).toBeDefined());
-  expect(await screen.findByDisplayValue("Second collection")).toBeDefined();
-  await waitFor(() => expect(next.disabled).toBe(false));
-  fireEvent.click(next);
+  const collectionPane = await screen.findByRole("region", { name: "知识集合" });
+  const documentPane = screen.getByRole("region", { name: "集合文档" });
+  const collectionPagination = within(collectionPane).getByRole("navigation", { name: "资源分页" });
+  const documentPagination = within(documentPane).getByRole("navigation", { name: "资源分页" });
+  await waitFor(() => expect((within(collectionPagination).getByRole("button", { name: "下一页" }) as HTMLButtonElement).disabled).toBe(false));
+  fireEvent.click(within(collectionPagination).getByRole("button", { name: "下一页" }));
+  const collectionButton = await screen.findByRole("button", { name: "选择Second collection" });
+  await screen.findByRole("button", { name: "选择Document A" });
+  fireEvent.click(within(documentPagination).getByRole("button", { name: "下一页" }));
+  await screen.findByRole("button", { name: "选择Document B" });
+  collectionPane.scrollTop = 137;
+  const collectionCalls = fixture.settings.mock.calls.filter(([request]) => request.action.kind === "list" && request.action.knowledge_subtype === "collection").length;
+  pauseDocuments = true;
+  fireEvent.click(collectionButton);
+  await waitFor(() => expect(releaseDocuments).toBeDefined());
+  expect(screen.getByRole("region", { name: "知识集合" })).toBe(collectionPane);
+  expect(collectionPane.scrollTop).toBe(137);
+  expect(within(collectionPagination).getByText("第 2 页")).toBeDefined();
+  expect(within(documentPagination).getByText("第 1 页")).toBeDefined();
+  expect(within(documentPane).getByRole("status")).toBeDefined();
+  expect(screen.getByRole("combobox", { name: "范围" })).toHaveProperty("value", "all");
+  expect(fixture.settings.mock.calls.filter(([request]) => request.action.kind === "list" && request.action.knowledge_subtype === "collection")).toHaveLength(collectionCalls);
+  expect(fixture.settings.mock.calls.some(([request]) => request.action.kind === "list" && request.action.knowledge_collection?.id === "knowledge.second" && request.action.cursor === undefined)).toBe(true);
+  pauseDocuments = false;
+  await act(async () => releaseDocuments!());
+  await screen.findByRole("button", { name: "选择Document A" });
+  fireEvent.click(within(documentPagination).getByRole("button", { name: "下一页" }));
+  await screen.findByRole("button", { name: "选择Document B" });
+  fireEvent.click(collectionButton);
+  expect(within(documentPagination).getByText("第 2 页")).toBeDefined();
+  fireEvent.click(within(collectionPane).getByRole("button", { name: "全部文档" }));
+  await screen.findByRole("button", { name: "选择Document A" });
+  expect(within(documentPagination).getByText("第 1 页")).toBeDefined();
+  expect(within(collectionPagination).getByText("第 2 页")).toBeDefined();
+  expect(screen.getByRole("region", { name: "知识集合" })).toBe(collectionPane);
+  expect(collectionPane.scrollTop).toBe(137);
+  fixture.settings.mockClear();
+  fireEvent.click(screen.getByRole("button", { name: "刷新资源" }));
+  await waitFor(() => expect(fixture.settings.mock.calls.some(([request]) => request.action.kind === "list" && request.action.knowledge_subtype === "document")).toBe(true));
+  expect(fixture.settings.mock.calls.some(([request]) => request.action.kind === "list" && request.action.knowledge_subtype === "collection")).toBe(true);
   await screen.findByRole("button", { name: "选择Second collection" });
-  expect(within(pagination).getByText("第 2 页")).toBeDefined();
-  fireEvent.click(screen.getByRole("button", { name: "本页全部文档" }));
-  await waitFor(() => expect(within(pagination).getByText("第 1 页")).toBeDefined());
+  expect(within(collectionPagination).getByText("第 2 页")).toBeDefined();
+});
+
+it("rebases a knowledge collection cursor after catalog changes without discarding its current navigation page", async () => {
+  const fixture = pagedSettingsFixture("knowledge"), original = fixture.settings.getMockImplementation()!;
+  let revision = 0;
+  fixture.settings.mockImplementation(async request => {
+    if (request.action.kind === "list" && request.action.cursor && request.action.cursor.catalog_revision !== revision) return { kind: "error", code: "cursor_invalid" };
+    const response = await original(request);
+    if (response.kind !== "settings" || response.value.kind !== "list") return response;
+    return { ...response, value: { ...response.value, page: { ...response.value.page, catalog_revision: revision, ...(response.value.page.next_cursor ? { next_cursor: { ...response.value.page.next_cursor, catalog_revision: revision } } : {}) } } };
+  });
+  const { result } = renderHook(() => useSettingsResources({ api: fixture.api, projects: [], utilityReady: true, onDetailChange: () => {} }, "knowledge", "global", "", "live", { knowledge_subtype: "collection" }));
+  await waitFor(() => expect(result.current.next).toBeTypeOf("function"));
+  act(() => result.current.next!());
+  await waitFor(() => expect(result.current.records[0]?.descriptor.ref.id).toBe("knowledge.second"));
+  revision = 1;
+  act(() => result.current.refresh());
+  await waitFor(() => expect(result.current.loading).toBe(false));
+  expect(result.current.pageNumber).toBe(2);
+  expect(result.current.records[0]?.descriptor.ref.id).toBe("knowledge.second");
+  expect(result.current.error).toBeUndefined();
+  act(() => result.current.previous!());
+  await waitFor(() => expect(result.current.records[0]?.descriptor.ref.id).toBe("knowledge.first"));
+  expect(result.current.pageNumber).toBe(1);
 });

@@ -4,7 +4,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { ResourceMutationContext, ResourceResult } from "@onepix/application";
-import { FileResourceOwnerRepository } from "../../persistence/src/resource-owner-store.js";
+import { FileResourceCatalog, FileResourceOwnerRepository } from "../../persistence/src/resource-owner-store.js";
+import { describeResource } from "../src/resource-descriptor.js";
 import { FileResourceIntentAdmissionStore } from "../../persistence/src/resource-admission-store.js";
 import { FileResourceAttachmentStore } from "../../persistence/src/resource-attachment-store.js";
 import { FileKnowledgeProjectionStore } from "../../persistence/src/knowledge-projection-store.js";
@@ -159,6 +160,40 @@ async function setup(sourceText?: string) {
   };
 }
 describe("knowledge source ownership and real revision-keyed indexing", () => {
+  it("paginates knowledge collections and exact collection documents independently before applying cursors", async () => {
+    const fixture = await setup();
+    const owner = fixture.create();
+    value(await owner.mutate(context("document"), fixture.input));
+    const other = { ...collection, id: "knowledge.other" };
+    value(await owner.mutate(context("other"), { schema_version: 1, action: "create", identity: other, fields: { ...fields, name: "Other collection" }, body: { schema_version: 1, subtype: "collection", description: "Other" }, reason: "Organize other sources" }));
+    let reads = 0;
+    const catalog = new FileResourceCatalog({ root: fixture.root, describe: describeResource, readKnowledge: async (access, ref) => { reads++; return value(await owner.readRevision(access, ref))!.body; } });
+    const query = { scope, kinds: ["knowledge"] as const, query: "", lifecycle: "live" as const, defaults_only: false, limit: 1 };
+    const first = value(await catalog.list(context("list"), { ...query, kinds: [...query.kinds], knowledge_subtype: "collection" }));
+    expect(first.total_count).toBe(2);
+    expect(first.items.map(item => item.ref.id)).toEqual(["knowledge.cinema"]);
+    const second = value(await catalog.list(context("list"), { ...query, kinds: [...query.kinds], knowledge_subtype: "collection", cursor: first.next_cursor! }));
+    expect(second.items.map(item => item.ref.id)).toEqual(["knowledge.other"]);
+    const documents = value(await catalog.list(context("list"), { ...query, kinds: [...query.kinds], knowledge_subtype: "document", knowledge_collection: collection }));
+    expect(documents.total_count).toBe(1);
+    expect(documents.items.map(item => item.ref.id)).toEqual(["knowledge.camera"]);
+    expect(value(await catalog.list(context("list"), { ...query, kinds: [...query.kinds], knowledge_subtype: "document", knowledge_collection: other })).items).toEqual([]);
+    expect((await catalog.list(context("list"), { ...query, kinds: [...query.kinds], knowledge_subtype: "document", knowledge_collection: collection, cursor: first.next_cursor! })).status).toBe("error");
+    expect(reads).toBe(3);
+    const projectScope = { kind: "project" as const, project_id: `project_${"a".repeat(26)}` };
+    const projectAccess = { ...context("project-list"), task_scope: projectScope };
+    const projectCollection = { ...collection, scope: projectScope };
+    value(await owner.mutate({ ...projectAccess, operation_id: "resource_operation_project_collection" }, { schema_version: 1, action: "create", identity: projectCollection, fields, body: { schema_version: 1, subtype: "collection", description: "Private project research" }, reason: "Organize project sources" }));
+    const projectRef = value(await owner.get(projectAccess, projectCollection))!.content.metadata.ref;
+    const projectDocument = { ...document, scope: projectScope };
+    const projectFile = value(await fixture.files.put(projectAccess, projectDocument, { media_type: "text/plain", bytes: new TextEncoder().encode("Project research") }));
+    value(await owner.mutate({ ...projectAccess, operation_id: "resource_operation_project_document" }, { ...fixture.input, identity: projectDocument, body: { ...fixture.body, collection: projectRef, source: { ...fixture.body.source, snapshot: projectFile }, sections: fixture.body.sections.map(section => ({ ...section, content: projectFile })) } }));
+    const projectDocuments = value(await catalog.list(projectAccess, { ...query, kinds: [...query.kinds], scope: projectScope, knowledge_subtype: "document", knowledge_collection: projectCollection }));
+    expect(projectDocuments.items.map(item => item.ref.scope)).toEqual([projectScope]);
+    const globalDocuments = value(await catalog.list(projectAccess, { ...query, kinds: [...query.kinds], scope: projectScope, knowledge_subtype: "document", knowledge_collection: collection }));
+    expect(globalDocuments.items.map(item => item.ref.scope)).toEqual([scope]);
+    expect(await catalog.list(context("private-denied"), { ...query, kinds: [...query.kinds], knowledge_subtype: "document", knowledge_collection: projectCollection })).toMatchObject({ status: "error", error: { code: "scope_denied" } });
+  });
   it("keeps source readable after indexing failure and rebuilds without creating another content version", async () => {
     const fixture = await setup();
     value(await fixture.create().mutate(context("document"), fixture.input));

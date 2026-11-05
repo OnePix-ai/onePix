@@ -11,7 +11,7 @@ export function settingsFixture(kind: "memory" | "knowledge") {
  const state = { ref: descriptor.ref, state_revision: descriptor.state_revision, status: descriptor.status };
  const records = [descriptor]; let fail = false;
  const settings = vi.fn<OnePixApi["taskResources"]["settings"]>(async ({ action }) => {
-  if(action.kind === "list") return { kind:"settings",value:{kind:"list",page:{schema_version:1,scope:{kind:"global"},query_digest:"a".repeat(64),system_inventory_digest:"b".repeat(64),catalog_revision:0,offset:0,total_count:records.length,items:records}}};
+  if(action.kind === "list") { const items=kind==="knowledge"&&action.knowledge_subtype==="document"?[]:records; return { kind:"settings",value:{kind:"list",page:{schema_version:1,scope:{kind:"global"},query_digest:"a".repeat(64),system_inventory_digest:"b".repeat(64),catalog_revision:0,offset:0,total_count:items.length,items}}}; }
   if(action.kind === "pending") return {kind:"settings",value:{kind:"pending",action:null,running:false}};
   if(action.kind === "get") return {kind:"settings",value:{kind:"get",descriptor: records.find(item => item.ref.id === action.identity.id) ?? null, body_summary:{subtype:kind==="memory"?"memory":"collection"}}};
   if(action.kind === "read") return {kind:"settings",value:{kind:"read",page:{format:"json",ref:action.page.ref,metadata:descriptor,recorded_state:state,current_state:state,text:JSON.stringify(body),offset:0,total_bytes:new TextEncoder().encode(JSON.stringify(body)).length}}};

@@ -1,4 +1,5 @@
-import {createAgentRuntimeFactory} from "../src/utility/agent/runtime-factory.js";
+import {createAgentRuntimeFactory,creationModelIdentitySchema} from "../src/utility/agent/runtime-factory.js";
+import {createHash} from "node:crypto";
 import {provenEvaluationProfile} from "./utility/evaluation-model-capability-fixture.js";
 import {
   ProviderOperationError,
@@ -506,6 +507,34 @@ function directHostHarness() {
 }
 
 describe("UtilityProviderHost", () => {
+  it("restores an exact Creator snapshot without filling catalog defaults into its runtime identity", async () => {
+    const created = createProfileFromTemplate({ alias: "Captured Plan", profile_id: PROFILE_ID, template_id: "volcengine-agent-plan" });
+    const { model_catalog_edition: _edition, ...config } = created.config;
+    const profile = provenEvaluationProfile({ ...created, config, enabled: true, credential_ref: "credential_01j00000000000000000000000", models: created.models.filter(model => model.model_id === "deepseek-v4.1-flash") });
+    const original = createProviderConfigSnapshot({ schema_version: 6, revision: 119, profiles: [profile], defaults: {}, agent_defaults: {} });
+    const selection = { profile_id: PROFILE_ID, provider_id: "volcengine-agent-plan", model_id: "deepseek-v4.1-flash" };
+    const identity = creationModelIdentitySchema.parse({ schema_version: 1, reasoning_mode: "auto", selection, provider_snapshot: original, snapshot_id: original.snapshot_id,
+      model_digest: createHash("sha256").update(`${PROFILE_ID}\0volcengine-agent-plan\0deepseek-v4.1-flash\0${original.snapshot_id}`).digest("hex") });
+    const { host, http } = hostHarness({ directMedia: {
+      createRegistration(input) { return createArkAgentPlanRegistration(input.profile, createArkAgentPlanBindings(input.profile), {
+        clock: new ManualClock(), concurrency: input.concurrency, http: input.http, snapshot_id: input.snapshot.snapshot_id,
+      }); },
+      async recover() { return undefined; }, validate() {},
+    } });
+    try {
+      await host.applyStartupSnapshot(SNAPSHOT_A);
+      const factory = createAgentRuntimeFactory({ executionMode: "development", providerHost: host });
+      const restored = await factory.restoreCreation(identity);
+      try {
+        expect(restored.identity).toEqual(identity);
+        expect(restored.executionInputs().provider_snapshot.id).toBe(original.snapshot_id);
+        expect(host.currentSnapshotId()).toBe(SNAPSHOT_A.snapshot_id);
+        expect(restored.identity.provider_snapshot.profiles[0]!.config).toEqual({ base_path: "/api/plan/v3" });
+        expect(http.requests).toEqual([]);
+      } finally { restored.release(); }
+    } finally { host.dispose(); }
+  });
+
   it("resolves Agent Plan text, speech and ASR through combined supplier composition", async () => {
     const created = createProfileFromTemplate({ alias: "Plan", profile_id: PROFILE_ID, template_id: "volcengine-agent-plan" });
     const profile = { ...created, enabled: true, credential_ref: "credential_01j00000000000000000000000" };

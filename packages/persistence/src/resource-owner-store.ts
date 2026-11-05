@@ -375,14 +375,18 @@ export class FileResourceOwnerRepository<T> implements ResourceOwnerRepository<T
   }
 }
 
+type KnowledgeCatalogSummary = { readonly subtype: "collection" } | { readonly subtype: "document"; readonly collection: ResourceRevisionRef };
 export interface FileResourceCatalogOptions {
   readonly root: string;
   readonly system?: () => Promise<readonly ResourceHeader[]>;
+  /** Reads the exact immutable owner body; classification is applied before pagination. */
+  readonly readKnowledge?: (context: ResourceAccessContext, ref: ResourceRevisionRef) => Promise<KnowledgeCatalogSummary>;
   readonly describe: (value: ResourceHeader & { readonly defaults: readonly ResourceDefaultBinding[] }, context: ResourceAccessContext, protection: { readonly system_protected: boolean }) => ResourceDescriptor;
 }
 export class FileResourceCatalog implements ResourceCatalogPort {
   readonly #options: FileResourceCatalogOptions;
   readonly #commits: FileResourceCommitStore;
+  readonly #knowledge = new Map<string, Promise<KnowledgeCatalogSummary>>();
   constructor(options: FileResourceCatalogOptions) { this.#options = { ...options }; this.#commits = new FileResourceCommitStore(options.root); }
 
   /** Locate the original pending publication in the existing authoritative commit log. */
@@ -423,15 +427,27 @@ export class FileResourceCatalog implements ResourceCatalogPort {
     return resourceResult(async () => {
       const context = resourceAccess(rawContext); const query = resourceSnapshotInput(rawQuery, resourceCatalogQuerySchema);
       requireResourceScope(context, query.scope);
+      if (query.knowledge_collection) requireResourceScope(context, query.knowledge_collection.scope);
       const { cursor, ...filter } = query; const queryDigest = resourceHash(filter); const snapshot = await this.#commits.readSnapshot();
       const system = await this.#systemInventory(snapshot);
       if (cursor && (!sameResourceScope(cursor.scope, query.scope) || cursor.catalog_revision !== snapshot.revision || cursor.query_digest !== queryDigest || cursor.system_inventory_digest !== system.digest)) throw new ResourceStoreFailure("cursor_invalid", "Catalog snapshot or query changed; restart the query");
       const visible = (scope: ResourceScope) => (scope.kind === "global" || sameResourceScope(scope, query.scope)) && resourceScopeAllowed(context, scope);
       const queryText = query.query.normalize("NFKC").toLocaleLowerCase("und");
-      const values = [...snapshot.current.values(), ...system.headers].filter((value) => {
+      let values = [...snapshot.current.values(), ...system.headers].filter((value) => {
         const ref = value.metadata.ref;
         return (ref.scope.kind === "global" || sameResourceScope(ref.scope, query.scope)) && resourceScopeAllowed(context, ref.scope) && (query.kinds.length === 0 || query.kinds.includes(ref.kind)) && (!query.style_type || ref.kind === "style" && (value.metadata.style_type ?? "preset") === query.style_type) && (query.origin === undefined || value.metadata.origin === query.origin) && (query.updated_after === undefined || Date.parse(value.metadata.updated_at) >= Date.parse(query.updated_after)) && (query.lifecycle === "all" || value.state.status.lifecycle === query.lifecycle) && (query.enabled === undefined || query.enabled === Boolean(value.state.status.effective_ref)) && (queryText === "" || `${value.metadata.name}\n${value.metadata.summary}\n${value.metadata.applicability.tags.join(" ")}`.normalize("NFKC").toLocaleLowerCase("und").includes(queryText));
       }).filter((value) => !query.defaults_only || [...snapshot.defaults.values()].some((binding) => visible(binding.scope) && binding.target && sameResourceIdentity(binding.target, value.metadata.ref))).sort((a, b) => resourceIdentityKey(a.metadata.ref).localeCompare(resourceIdentityKey(b.metadata.ref), "en"));
+      if (query.knowledge_subtype || query.knowledge_collection) {
+        const matching: ResourceHeader[] = [];
+        for (const value of values) {
+          if (value.metadata.ref.kind !== "knowledge") continue;
+          const body = await this.#knowledgeSummary(context, value.metadata.ref);
+          if (query.knowledge_subtype && body.subtype !== query.knowledge_subtype) continue;
+          if (query.knowledge_collection && (body.subtype !== "document" || !sameResourceIdentity(body.collection, query.knowledge_collection))) continue;
+          matching.push(value);
+        }
+        values = matching;
+      }
       const offset = cursor?.offset ?? 0;
       if (cursor && offset >= values.length) throw new ResourceStoreFailure("cursor_invalid", "Catalog cursor is outside its snapshot");
       const items: ResourceDescriptor[] = [];
@@ -450,6 +466,25 @@ export class FileResourceCatalog implements ResourceCatalogPort {
       }
       return resourceCatalogPageSchema.parse(this.#catalogPage(query.scope, queryDigest, system.digest, snapshot.revision, offset, values.length, items));
     });
+  }
+  #knowledgeSummary(context: ResourceAccessContext, ref: ResourceRevisionRef): Promise<KnowledgeCatalogSummary> {
+    const key = contentKey(ref), cached = this.#knowledge.get(key);
+    if (cached) {
+      this.#knowledge.delete(key);
+      this.#knowledge.set(key, cached);
+      return cached;
+    }
+    const read = this.#options.readKnowledge;
+    if (!read) throw new ResourceStoreFailure("unsupported_capability", "Knowledge catalog queries require an exact owner reader");
+    // Keep only immutable classification, never source text or mutable availability.
+    // The bound also limits entries retained across historical source revisions.
+    const pending = read(structuredClone(context), structuredClone(ref)).then(body => body.subtype === "document" ? { subtype: "document" as const, collection: resourceRevisionRefSchema.parse(body.collection) } : { subtype: "collection" as const }).catch(failure => {
+      if (this.#knowledge.get(key) === pending) this.#knowledge.delete(key);
+      throw failure;
+    });
+    this.#knowledge.set(key, pending);
+    if (this.#knowledge.size > 512) this.#knowledge.delete(this.#knowledge.keys().next().value!);
+    return pending;
   }
   changes(rawContext: ResourceAccessContext, rawRequest: { readonly scope: ResourceScope; readonly after_revision: number; readonly limit: number; readonly cursor?: ResourceChangesCursor | undefined }) {
     return resourceResult(async () => {

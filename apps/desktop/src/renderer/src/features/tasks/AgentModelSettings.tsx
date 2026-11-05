@@ -61,21 +61,19 @@ export function isEffectivePlanningSelectionValid(
   const mode = modelOverrides?.reasoning_mode ?? availability.reasoning_default ?? "auto";
   availability = { ...availability, capability_catalog: availability.capability_catalog.map(entry => ({ ...entry, ...(entry.planning_configurations?.[mode] ? { planning_capability: entry.planning_configurations[mode].state } : {}) })) };
   const selection = effectivePlanningSelection(availability, modelOverrides);
+  // Unknown evidence permits a runtime attempt. Only a missing/ineligible
+  // selection or an observed incompatibility can reject the draft here.
+  const canAttemptPlanning = (candidate: AgentExactModelSelectionV1): boolean =>
+    isAgentModelSelectionCandidate(availability.capability_catalog, candidate, "text", true) &&
+    findAgentModelCatalogEntry(availability.capability_catalog, candidate)?.planning_capability !== "unsupported";
   if (selection === undefined) {
     return buildAgentModelOptionGroups(
       availability.capability_catalog,
       "text",
       true,
-    ).some(({ options }) => options.some(({ selection }) => isAgentModelSelectionAvailable(
-      availability.capability_catalog, selection, "text", true,
-    )));
+    ).some(({ options }) => options.some(({ selection }) => canAttemptPlanning(selection)));
   }
-  return isAgentModelSelectionAvailable(
-    availability.capability_catalog,
-    selection,
-    "text",
-    true,
-  );
+  return canAttemptPlanning(selection);
 }
 
 export function areAgentModelSelectionsValid(
@@ -128,7 +126,7 @@ export function AgentModelSettings({
   const verification = usePlanningModelVerification({
     api: providers, selection: entry?.workflow === undefined && entry?.capabilities.includes("text") ? entry : undefined,
     executionConfig: mode === "auto" && outputAllowance === 32768 ? undefined : { schema_version: 1, protocol: "chat-completions", response_format: "json", reasoning: { schema_version: 1, mode, effort: "high" }, max_output_tokens: outputAllowance },
-    capability: entry?.planning_capability, bindingKey: entry?.planning_verification_key, disabled, onVerified: onPlanningVerified,
+    capability: entry?.planning_capability, bindingKey: entry?.planning_verification_key, disabled: disabled || !open, onVerified: onPlanningVerified,
   });
 
   return (
@@ -154,21 +152,26 @@ export function AgentModelSettings({
           size={16}
         />
       </button>
-      <PlanningVerificationStatus status={verification.status} onRetry={providers ? verification.retry : undefined} disabled={disabled} />
       <div
         className="agent-model-settings__fields collapsible-settings__panel"
         hidden={!open}
         id={panelId}
       >
-        <AgentModelSelect
-          availability={availability}
-          capability="text"
-          disabled={disabled}
-          label={t("agent.modelSettings.planning")}
-          modelOverrides={modelOverrides}
-          onChange={onChange}
-          planning
-        />
+        <div className="field-label" role="group" aria-label={t("agent.modelSettings.planning")}>
+          <AgentModelSelect
+            availability={availability}
+            capability="text"
+            disabled={disabled}
+            label={t("agent.modelSettings.planning")}
+            modelOverrides={modelOverrides}
+            onChange={onChange}
+            planning
+          />
+          {verification.status ? <div>
+            {planningSelection === undefined && entry ? <><span className="quiet-text">{optionLabel(entry)}</span>{" · "}</> : null}
+            <PlanningVerificationStatus status={verification.status} onRetry={providers ? verification.retry : undefined} disabled={disabled} />
+          </div> : null}
+        </div>
         {executionCapabilities.map((capability) => (
           <AgentModelSelect
             availability={availability}

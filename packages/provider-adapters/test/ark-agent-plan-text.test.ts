@@ -6,8 +6,15 @@ import { createArkAgentPlanBindings, createArkAgentPlanRegistration, createProfi
 import { withJsonObjectEvidence } from "./fixtures/capability-evidence.js";
 
 describe("Agent Plan text through combined registration", () => {
-  it.each([false, true])("executes verified Agent JSON output on the dedicated route (stream=%s)", async stream => {
-    const profile = withJsonObjectEvidence({ ...createProfileFromTemplate({ alias: "Plan", profile_id: "provider_profile_01j00000000000000000000000", template_id: "volcengine-agent-plan" }), enabled: true, credential_ref: "credential_01j00000000000000000000000" });
+  it.each([
+    { stream: false, omitCatalogEdition: false },
+    { stream: true, omitCatalogEdition: false },
+    { stream: false, omitCatalogEdition: true },
+    { stream: true, omitCatalogEdition: true },
+  ])("executes verified Agent JSON output on the dedicated route (stream=$stream, omitCatalogEdition=$omitCatalogEdition)", async ({ stream, omitCatalogEdition }) => {
+    const created = createProfileFromTemplate({ alias: "Plan", profile_id: "provider_profile_01j00000000000000000000000", template_id: "volcengine-agent-plan" });
+    const { model_catalog_edition: _edition, ...config } = created.config;
+    const profile = withJsonObjectEvidence({ ...created, ...(omitCatalogEdition ? { config } : {}), enabled: true, credential_ref: "credential_01j00000000000000000000000" });
     const model = profile.models[0]!;
     const snapshot = createProviderConfigSnapshot({ schema_version: 6, profiles: [profile], defaults: {}, agent_defaults: {}, revision: 1 });
     const requests: ProviderHttpRequestInput[] = [];

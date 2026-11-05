@@ -1,5 +1,5 @@
 // @vitest-environment happy-dom
-import {cleanup,fireEvent,screen,waitFor} from "@testing-library/react";
+import {cleanup,fireEvent,screen,waitFor,within} from "@testing-library/react";
 import {afterEach,expect,it,vi} from "vitest";
 import type {ResourceDescriptor} from "@onepix/domain";
 import type {OnePixApi} from "../../src/preload/api.js";
@@ -22,7 +22,7 @@ function fixture(kind:Kind){
   const scope=target.project_id?{kind:"project" as const,project_id:target.project_id}:{kind:"global" as const};
   if(action.kind==="list"){
    const filter=action as typeof action&{origin?:string;updated_after?:string};
-   const values=records.filter(d=>(d.ref.scope.kind==="global"||d.ref.scope.kind==="project"&&d.ref.scope.project_id===target.project_id)&&(!filter.origin||d.origin===filter.origin)&&(!filter.updated_after||Date.parse(d.updated_at)>=Date.parse(filter.updated_after)));
+   const values=(kind==="knowledge"&&action.knowledge_subtype==="document"?[]:records).filter(d=>(d.ref.scope.kind==="global"||d.ref.scope.kind==="project"&&d.ref.scope.project_id===target.project_id)&&(!filter.origin||d.origin===filter.origin)&&(!filter.updated_after||Date.parse(d.updated_at)>=Date.parse(filter.updated_after)));
    const offset=action.cursor?.offset??0,page={schema_version:1 as const,scope,query_digest:"a".repeat(64),system_inventory_digest:"b".repeat(64),catalog_revision:0,offset,total_count:values.length,items:values.slice(offset,offset+1)};
    return{kind:"settings",value:{kind:"list",page:{...page,...(offset+1<values.length?{next_cursor:{schema_version:1,scope,query_digest:page.query_digest,system_inventory_digest:page.system_inventory_digest,catalog_revision:0,offset:offset+1}}:{})}}} as any;
   }
@@ -39,23 +39,25 @@ function fixture(kind:Kind){
 const pages={skill:SkillWorkbench,knowledge:KnowledgeWorkbench,memory:MemoryWorkbench,style:(props:any)=><RenderStyleWorkbench {...props} api={{taskResources:props.api} as OnePixApi} active={false} useDisabled={false} onUseStyle={()=>{}}/>};
 it.each(["skill","knowledge","memory","style"] as const)("filters %s origin before pagination and finds an Agent project resource beyond global pages",async kind=>{
  const f=fixture(kind);renderSettings(pages[kind],f.api,projects);
+ const page=kind==="knowledge"?within(await screen.findByRole("region",{name:"知识集合"})):screen;
  const source=screen.getByRole("combobox",{name:/来源/});
  fireEvent.change(source,{target:{value:"system"}});
  await waitFor(()=>expect(f.settings.mock.calls.some(([r])=>r.action.kind==="list"&&(r.action as any).origin==="system")).toBe(true));
- await screen.findByText(`内置 ${kind}`,{selector:kind==="style"?".render-style-name":".library-row-title"});
- await waitFor(()=>expect((screen.getByRole("button",{name:"下一页"}) as HTMLButtonElement).disabled).toBe(true));
+ await screen.findByText(`内置 ${kind}`,{selector:kind==="style"?".render-style-name":kind==="knowledge"?".knowledge-collection-name":".library-row-title"});
+ await waitFor(()=>expect((page.getByRole("button",{name:"下一页"}) as HTMLButtonElement).disabled).toBe(true));
  fireEvent.change(source,{target:{value:"agent"}});
- await screen.findByText("波西和皮普",{selector:kind==="style"?".render-style-name":".library-row-title"});
- expect(screen.queryByText(`内置 ${kind}`,{selector:kind==="style"?".render-style-name":".library-row-title"})).toBeNull();
- expect(screen.getByText("第 1 页")).toBeDefined();
- await waitFor(()=>expect((screen.getByRole("button",{name:"下一页"}) as HTMLButtonElement).disabled).toBe(true));
+ await screen.findByText("波西和皮普",{selector:kind==="style"?".render-style-name":kind==="knowledge"?".knowledge-collection-name":".library-row-title"});
+ expect(screen.queryByText(`内置 ${kind}`,{selector:kind==="style"?".render-style-name":kind==="knowledge"?".knowledge-collection-name":".library-row-title"})).toBeNull();
+ expect(page.getByText("第 1 页")).toBeDefined();
+ await waitFor(()=>expect((page.getByRole("button",{name:"下一页"}) as HTMLButtonElement).disabled).toBe(true));
 });
 it.each(["knowledge","memory"] as const)("passes a stable recent-date cutoff to the %s catalog",async kind=>{
  const f=fixture(kind);renderSettings(pages[kind],f.api,projects);
+ const page=kind==="knowledge"?within(await screen.findByRole("region",{name:"知识集合"})):screen;
  fireEvent.change(screen.getByRole("combobox",{name:/更新时间/}),{target:{value:"recent"}});
- await screen.findByText("波西和皮普",{selector:".library-row-title"});
+ await screen.findByText("波西和皮普",{selector:kind==="knowledge"?".knowledge-collection-name":".library-row-title"});
  const requests=f.settings.mock.calls.map(([r])=>r.action).filter((a):a is typeof a&{updated_after:string}=>a.kind==="list"&&typeof(a as any).updated_after==="string");
  expect(requests.length).toBeGreaterThan(0);expect(new Set(requests.map(a=>a.updated_after)).size).toBe(1);
  expect(Math.abs(Date.parse(requests[0]!.updated_after)-(Date.now()-7*86400000))).toBeLessThan(3000);
- await waitFor(()=>expect((screen.getByRole("button",{name:"下一页"}) as HTMLButtonElement).disabled).toBe(true));
+ await waitFor(()=>expect((page.getByRole("button",{name:"下一页"}) as HTMLButtonElement).disabled).toBe(true));
 });

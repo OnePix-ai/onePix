@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 
 import { useI18n } from "../../localization/LocaleProvider.js";
 import { localizedProviderName } from "../../localization/provider-names.js";
@@ -36,19 +36,10 @@ export function ProviderAddForm({
 }: ProviderAddFormProps): React.JSX.Element {
   const { t, locale } = useI18n();
   const aliasDirty = useRef(false);
-  const capabilities = useMemo(() => [...new Set(templates.flatMap(
-    ({ capabilities: value }) => value,
-  ))].sort(), [templates]);
-  const [capability, setCapability] = useState("");
-  const filteredTemplates = capability === ""
-    ? templates
-    : templates.filter(({ capabilities: value }) => value.includes(
-        capability as (typeof value)[number],
-      ));
   const [templateId, setTemplateId] = useState(templates[0]?.template_id ?? "");
-  const selectedTemplate = filteredTemplates.find(({ template_id }) =>
+  const selectedTemplate = templates.find(({ template_id }) =>
     template_id === templateId
-  ) ?? filteredTemplates[0];
+  ) ?? templates[0];
   const [alias, setAlias] = useState(() => selectedTemplate === undefined
     ? ""
     : suggestedProviderAlias(selectedTemplate, profiles, locale));
@@ -126,22 +117,12 @@ export function ProviderAddForm({
     >
       <div className="provider-editor__fields">
         <label className="field-label">
-          <span>{t("providers.capabilityFilter")}</span>
-          <select
-            onChange={(event) => setCapability(event.currentTarget.value)}
-            value={capability}
-          >
-            <option value="">{t("providers.allCapabilities")}</option>
-            {capabilities.map((value) => <option key={value} value={value}>{value}</option>)}
-          </select>
-        </label>
-        <label className="field-label">
           <span>{t("providers.providerType")}</span>
           <select
             onChange={(event) => setTemplateId(event.currentTarget.value)}
             value={selectedTemplate?.template_id ?? ""}
           >
-            {filteredTemplates.map((template) => (
+            {templates.map((template) => (
               <option key={template.template_id} value={template.template_id}>
                 {localizedProviderName(template, locale)}
               </option>

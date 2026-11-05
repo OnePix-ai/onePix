@@ -3,7 +3,7 @@ import { ReasoningModeSelect } from "../../src/renderer/src/features/settings/Re
 
 import { agentAvailabilitySchema } from "@onepix/contracts";
 import type { AgentCapabilityCatalogV1 } from "@onepix/agent-contracts";
-import { cleanup, render, screen, within } from "@testing-library/react";
+import { act, cleanup, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
@@ -119,7 +119,10 @@ describe("AgentModelSettings", () => {
   it("retains an unsupported planning default by name so Automatic can be explicitly selected",async()=>{
     const unsupported={...catalog[0]!,model_id:"auto",model_display_name:"auto",planning_capability:"unsupported",supports_structured_json:false};
     const changed=vi.fn();
-    render(<AgentModelSettings availability={agentAvailabilitySchema.parse({available:true,capability_catalog:[unsupported,...catalog],capability_defaults:{},planning_default:{model_id:"auto",profile_id:unsupported.profile_id,provider_id:unsupported.provider_id}}) as Extract<import("@onepix/contracts").AgentAvailabilityV1,{available:true}>} onChange={changed}/>);
+    const availability = agentAvailabilitySchema.parse({available:true,capability_catalog:[unsupported,...catalog],capability_defaults:{},planning_default:{model_id:"auto",profile_id:unsupported.profile_id,provider_id:unsupported.provider_id}}) as Extract<import("@onepix/contracts").AgentAvailabilityV1,{available:true}>;
+    expect(areAgentModelSelectionsValid(availability, undefined)).toBe(false);
+    expect(areAgentModelSelectionsValid(availability, { schema_version: 2, planning: null })).toBe(true);
+    render(<AgentModelSettings availability={availability} onChange={changed}/>);
     await userEvent.click(screen.getByRole("button",{name:"Model settings"}));
     const planning=screen.getByRole("combobox",{name:/^Planning/});
     expect(planning).toHaveProperty("value",encodeAgentModelSelection({model_id:"auto",profile_id:unsupported.profile_id,provider_id:unsupported.provider_id}));
@@ -128,12 +131,14 @@ describe("AgentModelSettings", () => {
     expect(changed).toHaveBeenLastCalledWith({schema_version:2,planning:null});
   });
 
-  it("retains the pending planning default by name in its summary and selectable option while blocking task start", async () => {
+  it("retains an unverified planning default by name without treating it as incompatible", async () => {
     const pending = { ...catalog[0]!, planning_capability: "unknown", supports_structured_json: false };
     const defaultSelection = { model_id: pending.model_id, profile_id: pending.profile_id, provider_id: pending.provider_id };
     const availability = agentAvailabilitySchema.parse({ available: true, capability_catalog: [pending], capability_defaults: {}, planning_default: defaultSelection });
     if (!availability.available) throw Error("Expected fixture availability");
-    expect(areAgentModelSelectionsValid(availability, undefined)).toBe(false);
+    expect(areAgentModelSelectionsValid(availability, undefined)).toBe(true);
+    expect(areAgentModelSelectionsValid(availability, { schema_version: 2, planning: null })).toBe(true);
+    expect(areAgentModelSelectionsValid(availability, { schema_version: 2, planning: defaultSelection })).toBe(true);
     const onChange = vi.fn();
     const view = render(<AgentModelSettings availability={availability} onChange={onChange} />);
     expect(view.container.querySelector(".agent-model-settings__chips")?.textContent).toContain("Planning · Planning model");
@@ -144,6 +149,46 @@ describe("AgentModelSettings", () => {
     expect(planning.getAttribute("aria-invalid")).toBeNull();
     expect(screen.getByText(/first planning selection is verified automatically/i)).toBeDefined();
     expect(onChange).not.toHaveBeenCalled();
+  });
+
+  it("keeps verification with the expanded Planning field and clears it when the selected model changes", async () => {
+    const entries = [{ ...catalog[0]!, planning_capability: "unknown" as const, supports_structured_json: false }, {
+      ...catalog[0]!, model_id: "proven-model", model_display_name: "Proven model",
+    }];
+    const availability = { available: true as const, capability_catalog: entries, capability_defaults: {} };
+    const probe = vi.fn(async () => { throw Error("connection lost"); });
+    const providers = { probeModelCapabilities: probe };
+    const view = render(<AgentModelSettings availability={availability} providers={providers} onChange={vi.fn()} />);
+    await act(async () => { await Promise.resolve(); });
+    expect(probe).not.toHaveBeenCalled();
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(screen.queryByRole("button", { name: "Retry verification" })).toBeNull();
+
+    // Select the unverified candidate explicitly so a proven Automatic candidate
+    // cannot hide a failure belonging to a different model.
+    const modelOverrides = { schema_version: 2 as const, planning: {
+      model_id: "planning-model", profile_id: PROFILE_ID, provider_id: "studio-provider",
+    } };
+    view.rerender(<AgentModelSettings availability={availability} providers={providers} modelOverrides={modelOverrides} onChange={vi.fn()} />);
+    await userEvent.click(screen.getByRole("button", { name: "Model settings" }));
+    const planningField = screen.getByRole("group", { name: "Planning" });
+    expect((await within(planningField).findByRole("alert")).textContent).toContain("inconclusive");
+    expect(within(planningField).getByRole("button", { name: "Retry verification" })).toBeDefined();
+    expect(probe).toHaveBeenCalledOnce();
+
+    await userEvent.click(screen.getByRole("button", { name: "Model settings" }));
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(screen.queryByRole("button", { name: "Retry verification" })).toBeNull();
+    await userEvent.click(screen.getByRole("button", { name: "Model settings" }));
+    expect(within(planningField).getByRole("alert")).toBeDefined();
+    expect(probe).toHaveBeenCalledOnce();
+
+    view.rerender(<AgentModelSettings availability={availability} providers={providers} modelOverrides={{ schema_version: 2, planning: {
+      model_id: "proven-model", profile_id: PROFILE_ID, provider_id: "studio-provider",
+    } }} onChange={vi.fn()} />);
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(screen.queryByRole("button", { name: "Retry verification" })).toBeNull();
+    expect(probe).toHaveBeenCalledOnce();
   });
 
   it("uses a task-style collapsed summary and selects defaults on real grouped options", async () => {
@@ -420,8 +465,10 @@ it("keeps the failed Automatic candidate visible without automatically probing e
  const proof={schema_version:1 as const,model_id:"first",profile_id:PROFILE_ID,snapshot_id:`provider_snapshot_${"a".repeat(64)}`,observation:{schema_version:1 as const,feature:"json_object" as const,source:"probe" as const,state:"unsupported" as const,reason:"unsupported-response-format" as const,execution_fingerprint:"a".repeat(64),observed_at:"2026-10-23T00:00:00.000Z"}};
  const probe=vi.fn(async()=>proof),providers={probeModelCapabilities:probe};
  const view=render(<AgentModelSettings availability={availability} providers={providers} onChange={vi.fn()}/>);
+ await userEvent.click(screen.getByRole("button",{name:"Model settings"}));
  await vi.waitFor(()=>expect(probe).toHaveBeenCalledOnce());
  await vi.waitFor(()=>expect(screen.getByRole("alert").textContent).toMatch(/JSON/));
+ expect(within(screen.getByRole("group",{name:"Planning"})).getByText("first",{selector:"span.quiet-text"})).toBeDefined();
  view.rerender(<AgentModelSettings availability={{...availability,capability_catalog:[{...entries[0]!,planning_capability:"unsupported"},entries[1]!]}} providers={providers} onChange={vi.fn()}/>);
  await new Promise(resolve=>setTimeout(resolve,30));
  expect(probe).toHaveBeenCalledOnce();

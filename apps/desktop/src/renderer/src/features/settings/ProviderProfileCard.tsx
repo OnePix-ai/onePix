@@ -845,8 +845,12 @@ export function ProviderProfileCard({
                 </span>
               </label>
             )}
-            {hasModelCatalogCredential(profile) ? (
-              <>
+          </div>
+          {hasModelCatalogCredential(profile) ? (
+            <details className="provider-catalog-configuration">
+              <summary>{t("providers.catalogRefreshOptional")}</summary>
+              <p className="quiet-text">{t("providers.catalogRefreshAuthentication")}</p>
+              <div className="provider-editor__fields">
                 <label className="field-label provider-secret-label">
                   <span>{t("providers.catalogAccessKey")}</span>
                   <span className="secret-field"><KeyRound aria-hidden="true" size={16} />
@@ -875,10 +879,10 @@ export function ProviderProfileCard({
                     />
                   </span>
                 </label>
-                <p className="quiet-text provider-status">{t(catalogCredentialConfigured ? "providers.catalogCredentialConfigured" : "providers.catalogCredentialMissing")}</p>
-              </>
-            ) : null}
-          </div>
+              </div>
+              <p className="quiet-text provider-status">{t(catalogCredentialConfigured ? "providers.catalogCredentialConfigured" : "providers.catalogCredentialMissing")}</p>
+            </details>
+          ) : null}
           {isLocalEndpoint(profile) ? (
             <p className="provider-availability provider-availability--ready">
               {t("providers.localReady")}

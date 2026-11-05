@@ -622,6 +622,32 @@ describe("ProviderSettings Ark Agent Plan", () => {
     return { ...harness([selected], [template]), selected };
   }
 
+  it("keeps model-list credentials optional and separate from enabling Agent Plan", async () => {
+    const fixture = planFixture();
+    fixture.update.mockResolvedValueOnce({ ...fixture.selected, credential_configured: true });
+    render(<ProviderSettings api={fixture.api} onWorkflowCatalogChanged={vi.fn()} />);
+    await userEvent.click(await screen.findByRole("button", { name: "Volcengine Ark Agent Plan" }));
+    const catalog = screen.getByText("Model list refresh (optional)").closest("details")!;
+    expect(catalog).toHaveProperty("open", false);
+    expect(screen.getByLabelText("API key").closest("details")).toBeNull();
+    fireEvent.change(screen.getByLabelText("API key"), { target: { value: "plan-api-private" } });
+    await userEvent.click(screen.getByRole("button", { name: "Save Provider" }));
+    await screen.findByText("Provider saved");
+    expect(fixture.setCredential).toHaveBeenCalledExactlyOnceWith(PROFILE_ID, { kind: "bearer", secret: "plan-api-private" });
+    expect(screen.getByRole("button", { name: "Enable Volcengine Ark Agent Plan" })).toHaveProperty("disabled", false);
+    expect(screen.getByRole("button", { name: "Refresh models" })).toHaveProperty("disabled", true);
+    fixture.update.mockResolvedValueOnce({ ...fixture.selected, credential_configured: true, enabled: true });
+    await userEvent.click(screen.getByRole("button", { name: "Enable Volcengine Ark Agent Plan" }));
+    await screen.findByRole("button", { name: "Disable Volcengine Ark Agent Plan" });
+    expect(fixture.update).toHaveBeenLastCalledWith({ profile_id: PROFILE_ID, enabled: true });
+    expect(fixture.setCredential).toHaveBeenCalledTimes(1);
+    expect(catalog).toHaveProperty("open", false);
+    await userEvent.click(within(catalog).getByText("Model list refresh (optional)"));
+    expect(catalog).toHaveProperty("open", true);
+    expect(within(catalog).getByLabelText("Model catalog Access Key")).toHaveProperty("type", "password");
+    expect(within(catalog).getByText(/Refreshing through ListArkAgentPlanModel requires separate Access Key authentication/)).toBeDefined();
+  });
+
   it("shows the complete dedicated base URL and plan credential guidance", async () => {
     const template = providerTemplateById("volcengine-agent-plan") as RendererProviderTemplate;
     const selected = profile({ ...rendererTemplateDefaults(template), display_name: template.display_name, profile_id: PROFILE_ID, provider_id: template.provider_id, template_id: template.template_id, template_version: template.template_version });
@@ -1746,6 +1772,31 @@ describe("ProviderSettings direct media profiles", () => {
 });
 
 describe("ProviderSettings aliased profiles", () => {
+  it("selects any provider template directly without a capability step", async () => {
+    const fixture = harness([], [
+      PROVIDER_TEMPLATES[0]!,
+      PROVIDER_TEMPLATES[3]!,
+      PROVIDER_TEMPLATES[7]!,
+    ]);
+    render(<ProviderSettings api={fixture.api} onWorkflowCatalogChanged={vi.fn()} />);
+
+    await userEvent.click(await screen.findByRole("button", { name: "Add provider" }));
+    const form = screen.getByRole("form", { name: "Add provider" });
+    const providerType = within(form).getByLabelText("Provider type");
+    expect(within(form).getAllByRole("combobox")).toEqual([providerType]);
+    expect(within(providerType).getAllByRole("option").map((option) =>
+      (option as HTMLOptionElement).value
+    )).toEqual(["openai-compatible", "dashscope", "edge-speech"]);
+
+    await userEvent.selectOptions(providerType, "dashscope");
+    await userEvent.click(within(form).getByRole("button", { name: "Create provider" }));
+
+    expect(fixture.create).toHaveBeenCalledWith({
+      alias: "DashScope Direct Media",
+      template_id: "dashscope",
+    });
+  });
+
   it("discloses an Agent-only template before provider creation", async () => {
     const agentOnlyTemplate: RendererProviderTemplate = {
       ...PROVIDER_TEMPLATES[0]!,

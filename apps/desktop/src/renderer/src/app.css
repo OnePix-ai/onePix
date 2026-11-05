@@ -4506,6 +4506,16 @@ h4 {
   min-width: 0;
 }
 
+.provider-catalog-configuration {
+  margin-top: 12px;
+  min-width: 0;
+}
+
+.provider-catalog-configuration > summary {
+  color: var(--color-text-muted);
+  cursor: pointer;
+}
+
 .provider-profile-facts {
   color: var(--color-text-muted);
   display: flex;

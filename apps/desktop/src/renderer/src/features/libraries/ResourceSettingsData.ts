@@ -22,7 +22,7 @@ export type SettingsRecord = {
   body: MemoryResourceBody | KnowledgeResourceBody | SkillResourceBody | StyleSourceBody;
 };
 type SettingsCatalogPage = { scopeIndex: number; cursor?: ResourceCatalogCursor };
-type SettingsCatalogFilters = Pick<Extract<SettingsResourceAction, {kind:"list"}>, "origin" | "updated_after">;
+type SettingsCatalogFilters = Pick<Extract<SettingsResourceAction, {kind:"list"}>, "origin" | "updated_after" | "knowledge_subtype" | "knowledge_collection">;
 type SettingsPagination = { api: OnePixApi["taskResources"]; identity: string; pages: SettingsCatalogPage[]; index: number };
 export const resourceIdentityKey = (ref: ResourceIdentity) => JSON.stringify([ref.kind, ref.scope, ref.id]);
 export const settingsTarget = (scope: ResourceScope): SettingsResourceRequest["target"] => scope.kind === "project" ? {
@@ -68,13 +68,14 @@ export async function readSettingsBody(api: OnePixApi["taskResources"], ref: Res
   }
   throw Error("recovery_required");
 }
-export function useSettingsResources(props: ResourceSettingsProps, kind: "knowledge" | "memory" | "skill" | "style", scopeFilter: SettingsScopeFilter, query: string, lifecycle: "live" | "trashed" | "all", filters: SettingsCatalogFilters = {}, styleType?: "layout" | "brand" | "art" | "camera" | "preset") {
+export function useSettingsResources(props: ResourceSettingsProps, kind: "knowledge" | "memory" | "skill" | "style", scopeFilter: SettingsScopeFilter, query: string, lifecycle: "live" | "trashed" | "all", filters: SettingsCatalogFilters = {}, styleType?: "layout" | "brand" | "art" | "camera" | "preset", catalogOnly = false) {
   const {
     api,
     utilityReady,
     projects
   } = props;
-  const scopesKey = JSON.stringify(scopeFilter === "all" ? [{
+  const collectionScope = filters.knowledge_collection?.scope;
+  const scopesKey = JSON.stringify(scopeFilter === "all" && collectionScope?.kind === "project" ? [collectionScope] : scopeFilter === "all" ? [{
     kind: "global"
   }, ...projects.map(project => ({
     kind: "project",
@@ -93,7 +94,7 @@ export function useSettingsResources(props: ResourceSettingsProps, kind: "knowle
   const [recoveredEffect, setRecoveredEffect] = useState<Extract<SettingsResourceValue, {kind:"effect_status"}>>();
   const [recoveryUnsafe, setRecoveryUnsafe] = useState<Record<string,string>>({});
   const recoveryUnsafeRef = useRef<Record<string,string>>({});
-  const [selected, setSelected] = useState<string | undefined>(() => props.initialReference?.kind === kind ? resourceIdentityKey(props.initialReference) : undefined);
+  const [selected, setSelected] = useState<string | undefined>(() => !catalogOnly && props.initialReference?.kind === kind ? resourceIdentityKey(props.initialReference) : undefined);
   const selectedRef=useRef(selected);selectedRef.current=selected;
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string>();
@@ -141,9 +142,9 @@ export function useSettingsResources(props: ResourceSettingsProps, kind: "knowle
     });
   }, [api, currentIdentity, firstPage]);
   const refresh = useCallback(() => {
-    resetScopePage();
+    if (filters.knowledge_subtype !== "collection") resetScopePage();
     setRefreshCount(value => value + 1);
-  }, [resetScopePage]);
+  }, [resetScopePage, filters.knowledge_subtype]);
   const initialMount = useRef(true);
   useEffect(() => {
     if (initialMount.current) {
@@ -192,17 +193,26 @@ export function useSettingsResources(props: ResourceSettingsProps, kind: "knowle
     const readPage = async (location: SettingsCatalogPage) => {
       readingPage = location;
       const requestedScope = scopes[location.scopeIndex]!;
-      const value = await settingsCall(api, requestedScope, {
+      const action = {
         kind: "list",
         resource_kind: kind,
         query,
         lifecycle,
         ...filters,
-        ...(styleType ? { style_type: styleType } : {}),
-        ...(location.cursor ? {
-          cursor: location.cursor
-        } : {})
-      });
+        ...(styleType ? { style_type: styleType } : {})
+      } as const;
+      let value: SettingsResourceValue;
+      try {
+        value = await settingsCall(api, requestedScope, { ...action, ...(location.cursor ? { cursor: location.cursor } : {}) });
+      } catch (failure) {
+        if (filters.knowledge_subtype !== "collection" || !location.cursor || !/cursor_invalid/u.test(String(failure))) throw failure;
+        // A document mutation also advances the shared catalog revision. Rebase the
+        // collection offset onto the new snapshot instead of discarding navigation.
+        const first = await settingsCall(api, requestedScope, action);
+        check();
+        if (first.kind !== "list" || location.cursor.offset >= first.page.total_count) throw failure;
+        value = await settingsCall(api, requestedScope, { ...action, cursor: { ...location.cursor, query_digest: first.page.query_digest, system_inventory_digest: first.page.system_inventory_digest, catalog_revision: first.page.catalog_revision } });
+      }
       check();
       if (value.kind !== "list") throw Error("recovery_required");
       const continuation = value.page.next_cursor;
@@ -251,10 +261,10 @@ export function useSettingsResources(props: ResourceSettingsProps, kind: "knowle
       const visible = resolved?.visible ?? [];
       const rows: SettingsRow[] = [];
       for (const descriptor of visible) {
-        if (kind !== "knowledge") {
+        if (kind !== "knowledge" || filters.knowledge_subtype) {
           rows.push({
             descriptor,
-            subtype: kind
+            subtype: kind === "knowledge" ? filters.knowledge_subtype! : kind
           });
           continue;
         }
@@ -292,7 +302,7 @@ export function useSettingsResources(props: ResourceSettingsProps, kind: "knowle
       setCatalogError(undefined);
       setRecords(rows);
       setNextPage(followingPage ? { api, identity: currentIdentity, from: page, page: followingPage } : undefined);
-      setSelected(previous => previous ?? (rows[0] ? resourceIdentityKey(rows[0].descriptor.ref) : undefined));
+      if (!catalogOnly) setSelected(previous => previous ?? (rows[0] ? resourceIdentityKey(rows[0].descriptor.ref) : undefined));
     };
     void load().catch(failure => {
       if (!stopped && generation === readGeneration.current && epoch === contextEpoch.current) {

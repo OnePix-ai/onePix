@@ -168,6 +168,8 @@ export const resourceCatalogQuerySchema = z.object({
   query: z.string().max(2_048), lifecycle: z.enum(["live", "trashed", "all"]),
   enabled: z.boolean().optional(), defaults_only: z.boolean(), limit: z.number().int().min(1).max(64),
   style_type: z.enum(["layout", "brand", "art", "camera", "preset"]).optional(),
+  knowledge_subtype: z.enum(["collection", "document"]).optional(),
+  knowledge_collection: resourceIdentitySchema.extend({ kind: z.literal("knowledge") }).strict().optional(),
   origin: resourceRevisionMetadataSchema.shape.origin.optional(),
   updated_after: resourceRevisionMetadataSchema.shape.updated_at.optional(),
   cursor: resourceCatalogCursorSchema.optional(),

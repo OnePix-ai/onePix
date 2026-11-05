@@ -1,6 +1,6 @@
 import { readSkillTrialStatus, unavailableSkillTrialProofIssue } from "./skill-trial-status.js";
 import type { SkillTrialStatus } from "@onepix/contracts";
-import type { ResourceAccessContext } from "@onepix/application";
+import { unwrapResource, type ResourceAccessContext } from "@onepix/application";
 import { createHash } from "node:crypto";
 import { join } from "node:path";
 import { z } from "zod";
@@ -49,7 +49,11 @@ export async function createDesktopCreationResourceSources(options: DesktopCreat
   await readiness.initialize({ ...options, inventory, knowledge, index, styles:ownerDependencies.style.repository, files:inventory.files });
   initialized = true;
   await refreshBuiltinStyleDefaults({ root: options.root, headers: await inventory.headers(), dependencies: ownerDependencies.style, now: options.now });
-  const catalog = new FileResourceCatalog({ root: options.root, system: () => inventory.headers(), describe: describeResource });
+  const catalog = new FileResourceCatalog({ root: options.root, system: () => inventory.headers(), describe: describeResource, readKnowledge: async (context, ref) => {
+    const content = unwrapResource(await ownerDependencies.knowledge.repository.readRevision(context, ref));
+    if (!content) throw Error("recovery_required");
+    return content.body;
+  } });
   const repositories = Object.freeze({ knowledge: ownerDependencies.knowledge.repository, memory: ownerDependencies.memory.repository, skill: ownerDependencies.skill.repository, style: ownerDependencies.style.repository });
   const toolkit = createResourceToolkit({ mode: "read", owners: { knowledge, memory: repositories.memory, skill: repositories.skill, style: repositories.style }, catalog, files: inventory.files });
   const skillTrials=Object.freeze({read:async(access:ResourceAccessContext,ref:ResourceRevisionRef,now:()=>Date):Promise<{trials:SkillTrialStatus[];issues:string[]}>=>{

@@ -110,15 +110,49 @@ describe("NewAgentTaskComposer", () => {
     await waitFor(()=>expect((screen.getByRole("button",{name:"Start"}) as HTMLButtonElement).disabled).toBe(false));
     expect(onCreated).toHaveBeenCalledOnce();expect(generate).not.toHaveBeenCalled();
   });
-  it("keeps pending planning configuration visible and disables Start without provider calls", async () => {
+  it("keeps an unverified planning configuration selectable and permits a runtime attempt", async () => {
     const createAgent = vi.fn();
     renderComposer(composerApi({ createAgent }, true, "unknown"), vi.fn());
     await userEvent.type(await screen.findByRole("textbox", { name: "Describe what you want to create" }), "Create a video");
-    expect(screen.getByRole("button", { name: "Start" })).toHaveProperty("disabled", true);
+    expect(screen.getByRole("button", { name: "Start" })).toHaveProperty("disabled", false);
     expect(screen.getByRole("button", { name: "Model settings" }).textContent).toContain("Planning · Planning model");
     expect(createAgent).not.toHaveBeenCalled();
   });
-  it("automatically checks an inherited planning model and enables Start after native proof is refreshed",async()=>{
+  it("creates an Automatic task after inconclusive verification without exposing a collapsed error or retry", async () => {
+    const createAgent = vi.fn(async request => createdDetail(request.task_session_id));
+    const send = vi.fn(async request => createdDetail(request.task_session_id, 1));
+    const api = composerApi({ createAgent, send }, true, "unknown");
+    const initial = await api.agent.current();
+    if (!initial.availability.available) throw Error("Expected available fixture");
+    const { planning_default: _default, ...availability } = initial.availability;
+    api.agent.current = vi.fn(async () => ({ ...initial, availability }));
+    const probe = vi.fn(async () => ({
+      schema_version: 1 as const, model_id: "planning-model", profile_id: profileId,
+      snapshot_id: `provider_snapshot_${"a".repeat(64)}`,
+      observation: {
+        schema_version: 1 as const, feature: "json_object" as const, state: "unknown" as const,
+        source: "probe" as const, execution_fingerprint: "a".repeat(64),
+        observed_at: "2026-10-23T00:00:00.000Z", reason: "request-failed" as const,
+      },
+    }));
+    renderComposer({ ...api, providers: { probeModelCapabilities: probe } as unknown as OnePixApi["providers"] }, vi.fn());
+    await userEvent.type(await screen.findByRole("textbox", { name: "Describe what you want to create" }), "Create a video");
+    expect(screen.getByRole("button", { name: "Model settings" }).textContent).toContain("Planning · Automatic");
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(screen.queryByRole("button", { name: "Retry verification" })).toBeNull();
+    expect(probe).not.toHaveBeenCalled();
+
+    await userEvent.click(screen.getByRole("button", { name: "Model settings" }));
+    expect((await screen.findByRole("alert")).textContent).toContain("inconclusive");
+    expect(screen.getByRole("button", { name: "Start" })).toHaveProperty("disabled", false);
+    await userEvent.click(screen.getByRole("button", { name: "Model settings" }));
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(screen.queryByRole("button", { name: "Retry verification" })).toBeNull();
+    await userEvent.click(screen.getByRole("button", { name: "Start" }));
+    await waitFor(() => expect(send).toHaveBeenCalledOnce());
+    expect(createAgent.mock.calls[0]![0].agent_composition).not.toHaveProperty("model_overrides");
+  });
+  it("checks an inherited planning model when its settings are expanded and refreshes native proof",async()=>{
     const api=composerApi({},true,"unknown"),initial=await api.agent.current();
     if(!initial.availability.available)throw Error("Expected available fixture");
     let verified=false;
@@ -126,9 +160,11 @@ describe("NewAgentTaskComposer", () => {
     api.agent.current=vi.fn(async()=>verified?ready:initial);
     const probe=vi.fn(async()=>{verified=true;return {schema_version:1,model_id:"planning-model",profile_id:profileId,snapshot_id:`provider_snapshot_${"a".repeat(64)}`,observation:{schema_version:1,feature:"json_object",state:"supported",source:"probe",execution_fingerprint:"a".repeat(64),observed_at:"2026-10-23T00:00:00.000Z",reason:"verified-json-object"}};});
     renderComposer({...api,providers:{probeModelCapabilities:probe} as unknown as OnePixApi["providers"]},vi.fn());
+    await userEvent.click(await screen.findByRole("button",{name:"Model settings"}));
     await userEvent.type(await screen.findByRole("textbox",{name:"Describe what you want to create"}),"Create a video");
+    await waitFor(()=>expect(probe).toHaveBeenCalledOnce());
     await waitFor(()=>expect(screen.getByRole("button",{name:"Start"})).toHaveProperty("disabled",false));
-    expect(probe).toHaveBeenCalledOnce();
+    expect(api.agent.current).toHaveBeenCalledTimes(2);
   });
   it("opens the original incomplete initialization without treating get as permission to send or generate",async()=>{
     const createAgent=vi.fn(async()=>{throw {code:"internal_error"};});

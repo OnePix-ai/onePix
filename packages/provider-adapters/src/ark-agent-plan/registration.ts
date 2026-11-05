@@ -7,6 +7,7 @@ import { createDirectMediaModelBinding, createDirectMediaProtocolBinding, direct
 import { LlmTextAdapter, snapshotLlmAdapterDependencies, type LlmAdapterDependencies } from "../llm/adapter.js";
 import { llmProtocolBindingForProfile } from "../llm/catalog.js";
 import { buildLlmChatRequest } from "../llm/request.js";
+import { pinLlmProfile } from "../llm/runtime-snapshot.js";
 import { SeedreamImageAdapter, type SeedreamImageAdapterDependencies } from "../volcengine-ark/image-adapter.js";
 import { SeedanceVideoAdapter, type SeedanceVideoAdapterDependencies } from "../volcengine-ark/video-adapter.js";
 import { ARK_AGENT_PLAN_ID } from "./catalog.js";
@@ -24,7 +25,9 @@ export interface ArkAgentPlanRegistrationDependencies extends LlmAdapterDependen
 }
 
 function assertPlanProfile(profile: SafeProviderProfileV4): SafeProviderProfileV4 {
-  const pinned = assertProfileMatchesTemplate(profile);
+  const pinned = pinLlmProfile(profile);
+  // Template validation may fill catalog defaults; the runtime retains the exact snapshot identity.
+  assertProfileMatchesTemplate(pinned);
   if (pinned.provider_id !== ARK_AGENT_PLAN_ID || pinned.adapter.id !== ARK_AGENT_PLAN_ID) throw invalidRegistration();
   return pinned;
 }

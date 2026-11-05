@@ -48,6 +48,7 @@ import type { AgentPlanningResearchDecisionPort } from "@onepix/agent-planning";
 import type {
   ManagedTextGenerationPort,
   ProviderRegistryLease,
+  TextExecutionConfigV1,
   TextGenerationPort,
 } from "@onepix/model-ports";
 import { taskIdSchema, type TaskId } from "@onepix/domain";
@@ -773,7 +774,7 @@ function resolvePlanningSelectionFromLease(
     candidate.profile_id === selected.profile_id &&
     candidate.provider_id === selected.provider_id &&
     candidate.model_id === selected.model_id &&
-    supportsStructuredPlanning(lease, candidate, reasoningMode)
+    planningCandidateCapability(lease, candidate, reasoningMode) !== undefined
   );
   if (model === undefined) return undefined;
   const descriptor = lease.snapshot.profiles.find(profile => profile.profile_id === selected.profile_id)?.models.find(model => model.model_id === selected.model_id);
@@ -918,7 +919,8 @@ function firstAutomaticPlanningSelection(
   capabilityCatalog: AgentCapabilityCatalogV1,
   mode: TextReasoningMode = "auto",
 ): AgentExactModelSelectionV1 | undefined {
-  const entry = capabilityCatalog.find(candidate => supportsStructuredPlanning(lease, candidate, mode));
+  const entry = capabilityCatalog.find(candidate => planningCandidateCapability(lease, candidate, mode) === "supported") ??
+    capabilityCatalog.find(candidate => planningCandidateCapability(lease, candidate, mode) === "unknown");
   return entry === undefined
     ? undefined
     : Object.freeze({
@@ -928,20 +930,28 @@ function firstAutomaticPlanningSelection(
       });
 }
 
-function supportsStructuredPlanning(lease: ProviderRegistryLease, entry: AgentCapabilityCatalogV1[number], mode: TextReasoningMode = "auto"): boolean {
-  if (entry.workflow !== undefined || !entry.capabilities.includes("text")) return false;
-  return lease.snapshot.profiles.some(profile => profile.enabled && profile.profile_id === entry.profile_id &&
-    profile.provider_id === entry.provider_id && profile.models.some(model => {
-      if (model.model_id !== entry.model_id || model.provider_id !== entry.provider_id || !isModelCapabilityCandidate(model, "text")) return false;
-      const state = resolveModelCapability(profile, model, "json_object", {
+function planningCandidateCapability(lease: ProviderRegistryLease, entry: AgentCapabilityCatalogV1[number], mode: TextReasoningMode = "auto"): "supported" | "unknown" | undefined {
+  if (entry.workflow !== undefined || !entry.capabilities.includes("text")) return undefined;
+  for (const profile of lease.snapshot.profiles) {
+    if (!profile.enabled || profile.profile_id !== entry.profile_id || profile.provider_id !== entry.provider_id) continue;
+    for (const model of profile.models) {
+      if (model.model_id !== entry.model_id || model.provider_id !== entry.provider_id || !isModelCapabilityCandidate(model, "text")) continue;
+      const leasedModel = lease.catalog.find(candidate => candidate.profile_id === profile.profile_id && candidate.model.provider_id === model.provider_id && candidate.model.model_id === model.model_id)?.model;
+      if (!leasedModel || !isModelCapabilityCandidate(leasedModel, "text")) return undefined;
+      const executionConfig: TextExecutionConfigV1 = {
         schema_version: 1, protocol: "chat-completions", response_format: "json", reasoning: { schema_version: 1, mode, effort: "high" }, max_output_tokens: textOutputTokenAllowance(32768, model.context_window_tokens),
-      });
-      const leasedState = entry.planning_configurations?.[mode].state ?? entry.planning_capability ?? "unknown";
-      if (state === "supported") return leasedState === "supported";
-      // A previously verified JSON model remains a candidate for another declared
-      // thinking combination; its budgeted actual request validates that combination.
-      return state === "unknown" && entry.planning_capability === "supported" && resolveModelCapability(profile, model, "json_object") === "supported";
-    }));
+      };
+      if (modelCapabilityFingerprint(profile, model, executionConfig) !== modelCapabilityFingerprint(profile, leasedModel, executionConfig)) return undefined;
+      const state = resolveModelCapability(profile, model, "json_object", executionConfig);
+      const leasedState = resolveModelCapability(profile, leasedModel, "json_object", executionConfig);
+      // Both pinned sources must agree. Unknown permits the original budgeted
+      // JSON request; it never becomes proof, and either unsupported observation
+      // still rejects the selection before dispatch.
+      if (state === leasedState && state !== "unsupported") return state;
+      return undefined;
+    }
+  }
+  return undefined;
 }
 
 function samePlanningSelection(
