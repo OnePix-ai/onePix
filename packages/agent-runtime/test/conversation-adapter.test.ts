@@ -116,7 +116,11 @@ describe("OpenAiAgentsConversationAdapter", () => {
         toolChoice: "none",
       },
       outputType: expect.objectContaining({ type: "json_schema" }),
+      instructions: expect.stringContaining("one concrete next action"),
       tools: [],
+    });
+    expect(sdk.agentConfigs[0]).toMatchObject({
+      instructions: expect.stringContaining("only when the user has a meaningful choice"),
     });
     expect(sdk.runnerConfigs[0]).toMatchObject({
       traceIncludeSensitiveData: false,

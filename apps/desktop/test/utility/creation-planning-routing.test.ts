@@ -64,6 +64,7 @@ async function nativePlanningFixture(withOriginalReference = false) {
     prompt_version: "1.0.0", skill_set_version: "1.0.0",
   });
   const preparer = new DesktopAgentPlanningPreparer({
+    builtinSkills: inventory.manifests,
     context: new ContextAssembler({ documents, retriever: new DeterministicTokenRetriever(documents), memory: new InMemoryMemoryStore(), skills, tools }),
     pipelines: [{ id: "standard", version: "1.0.0" }, { id: "short-drama", version: "1.0.0" }],
     promptDigest: "c".repeat(64), toolMetadata: [],
@@ -77,7 +78,7 @@ async function nativePlanningFixture(withOriginalReference = false) {
   const prepared = await preparer.prepare(goal, `agt_${"a".repeat(32)}`);
   const candidate = agentPlanCandidateV2Schema.parse({
     schema_version: 2, citations: [], execution_request: { kind: "short-drama", input: { ...input, work: { ...input.work, digest: "0".repeat(64) } } },
-    model_digest: prepared.expected_model_digest, skill: { id: "short-drama", version: "1.0.0" },
+    model_digest: prepared.expected_model_digest, skill: { id: manifest.id, version: manifest.version },
     plan: {
       schema_version: 1, pipeline: { id: "short-drama", version: "1.0.0" }, budget: goal.budget,
       capability_requirements: ["short-drama"], constraints: goal.constraints, target_artifacts: prepared.request.target_artifacts,
@@ -94,14 +95,15 @@ async function nativePlanningFixture(withOriginalReference = false) {
 it("prepares required short-drama work with its registered native skill and admits the typed candidate", async () => {
   const { prepared, manifest, bundle, goal, input, source, normalized } = await nativePlanningFixture();
   expect(prepared.request).toMatchObject({ pipeline: { id: "short-drama", version: "1.0.0" }, capability_requirements: ["short-drama"], budget: goal.budget, constraints: goal.constraints });
-  expect(prepared.context.available_skills).toEqual([{ id: "short-drama", version: "1.0.0" }]);
-  expect(prepared.context.skill_manifests).toMatchObject([{ id: "short-drama", version: "1.0.0", allowed_tools: [] }]);
+  expect(manifest.version).not.toBe(goal.skill_set_version);
+  expect(prepared.context.available_skills).toEqual([{ id: "short-drama", version: manifest.version }]);
+  expect(prepared.context.skill_manifests).toMatchObject([{ id: "short-drama", version: manifest.version, allowed_tools: [] }]);
   expect(manifest.pipeline).toEqual({ id: "short-drama", version: "1.0.0" });
   expect(bundle.manifest.capabilities).toEqual(["short-drama"]);
   expect(validateDesktopAgentPlanningExecutionRequest("short-drama", input)).toBe(true);
   const admitted = await new PlanValidator().validate(normalized, prepared.validation);
   expect(admitted.execution_request).toEqual({ kind: "short-drama", input });
-  expect(admitted.skill).toEqual({ id: "short-drama", version: "1.0.0" });
+  expect(admitted.skill).toEqual({ id: "short-drama", version: manifest.version });
   expect(admitted.plan.constraints).toEqual(goal.constraints);
   expect(prepared.request.constraints.creation_work).toMatchObject({ native_continuity: { requirements: source.continuity?.requirements } });
   expect(() => assertContinuityNativeProduction(source, input)).not.toThrow();
@@ -176,7 +178,11 @@ it.each(["output-size", "output-height", "output-fps", "output-duration", "outpu
     case "locked-duration": changed.shots[0]!.duration_frames! -= 1; break;
     case "unlocked-policy": changed.shots[0]!.duration_policy = "explicit"; break;
     case "auto-policy": changed.shots[0]!.duration_policy = "auto"; break;
-    case "shot-order": changed.shots.reverse(); break;
+    case "shot-order": {
+      // The first shot is silent, so this isolates shot order from dialogue order.
+      [changed.shots[0], changed.shots[1]] = [changed.shots[1]!, changed.shots[0]!];
+      break;
+    }
     case "work-id": changed.work.id = "foreign_work"; break;
     case "work-revision": changed.work.revision += 1; break;
     case "work-digest": changed.work.digest = "e".repeat(64); break;

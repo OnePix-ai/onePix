@@ -228,6 +228,7 @@ test.each(["text", "public-research", "source-change", "core-research"] as const
       return { schema_version: 1 as const, type: "complete" as const, artifact_ids: ["research.main"], summary: "Controlled public research complete" };
     } });
     const preparer = new DesktopAgentPlanningPreparer({
+      builtinSkills: skills.list(),
       sourceGuidance: guidance, research, searchConnectors: { available: async () => publicResearch ? ["exa"] : [] },
       context: new ContextAssembler({ documents, retriever: new DeterministicTokenRetriever(documents), memory: oldMemory, skills, tools }),
       pipelines: [{ id: "standard", version: "1.0.0" }], promptDigest: base.context.prompt_digest,

@@ -123,6 +123,11 @@ it("passes finite planning feedback separately from conversation and execution a
  const current=parseCreationTurn({...turn(),current_user_request,planning_feedback,execution_policy:{schema_version:1,mode:"plan_review",approved_plan_revision:null}}),port=new CountingPort([{...reply,planning_intent:"ready"}]);
  await expect(adapter(port).decide(current,options())).resolves.toEqual({...reply,planning_intent:"none"});const envelope=payload(port.calls[0]!.prompt);
  expect(envelope.planning_feedback).toEqual(planning_feedback);expect(envelope.trusted_state).not.toHaveProperty("planning_feedback");expect(envelope.conversation).toEqual(current.messages);
+ const prompt=port.calls[0]!.prompt;
+ expect(prompt).toContain("one concrete next action");
+ expect(prompt).toContain("only when the user has a meaningful choice");
+ expect(prompt).toContain("only if the host shows a plan awaiting approval");
+ expect(prompt).toContain("do not ask for new inputs to work around an internal failure");
 });
 it("anchors the latest original user message separately from obsolete pagination requests and assistant proposals",async()=>{
  const latest={role:"user" as const,text:"Save the skill and knowledge in this project. Keep the existing work unchanged.",previews:[]};

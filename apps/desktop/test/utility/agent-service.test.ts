@@ -3063,9 +3063,16 @@ describe("AgentUtilityService", () => {
 });
 
 describe("DesktopAgentPlanningPreparer", () => {
+  const builtinSkills = [
+    "script-to-video", "batch", "image-to-video", "workspace-authoring",
+    "web-research", "tavily-search-connector", "browser-research", "research-synthesis",
+    "screenplay-writing", "video-production-planning",
+  ].map(id => ({ id, version: "1.0.0" as const }));
+
   it("rejects batch with a nonstandard original pipeline before model selection", async () => {
     let selections = 0;
     const preparer = new DesktopAgentPlanningPreparer({
+      builtinSkills,
       context: { async assemble() { throw Error("No assembly for invalid batch"); } },
       pipelines: [{ id: "asset-based", version: "1.0.0" }],
       promptDigest: "c".repeat(64),
@@ -3082,6 +3089,7 @@ describe("DesktopAgentPlanningPreparer", () => {
   it("records resolved request and reviewed planning model milestones", async () => {
     const activities: unknown[] = [];
     const preparer = new DesktopAgentPlanningPreparer({
+      builtinSkills,
       activities: {
         async record(activity) { activities.push(activity); },
       },
@@ -3165,6 +3173,7 @@ describe("DesktopAgentPlanningPreparer", () => {
       snapshot_id: "provider_snapshot_fixture",
     };
     const preparer = new DesktopAgentPlanningPreparer({
+      builtinSkills,
       activities: {
         async record(activity) { activities.push(activity); },
       },
@@ -3263,6 +3272,7 @@ describe("DesktopAgentPlanningPreparer", () => {
   it("selects an enabled external-search Skill without relying on model-managed tools", async () => {
     let resolvedSkills: unknown;
     const preparer = new DesktopAgentPlanningPreparer({
+      builtinSkills,
       context: {
         async assemble(input) {
           resolvedSkills = input.selected_skills;
@@ -3321,6 +3331,7 @@ describe("DesktopAgentPlanningPreparer", () => {
 
   it("rejects an explicitly selected connector Skill when that connector is unavailable", async () => {
     const preparer = new DesktopAgentPlanningPreparer({
+      builtinSkills,
       context: {
         async assemble() {
           throw new Error("context assembly must not run for an unavailable connector");
@@ -3351,6 +3362,7 @@ describe("DesktopAgentPlanningPreparer", () => {
     const planningUsage: string[] = [];
     const selectionOverrides: unknown[] = [];
     const preparer = new DesktopAgentPlanningPreparer({
+      builtinSkills,
       context: {
         async assemble(input) {
           assemblyRequests.push(input.request);
@@ -3423,6 +3435,7 @@ describe("DesktopAgentPlanningPreparer", () => {
     const legacySession = reviewedSession("fixture");
     sessions.set(SESSION_ID, legacySession);
     const preparer = new DesktopAgentPlanningPreparer({
+      builtinSkills,
       context: {
         async assemble(input) {
           return {
@@ -3504,6 +3517,7 @@ describe("DesktopAgentPlanningPreparer", () => {
       },
     });
     const preparer = new DesktopAgentPlanningPreparer({
+      builtinSkills,
       context: {
         async assemble(input) {
           assemblyInputs.push(input);
@@ -3575,6 +3589,7 @@ describe("DesktopAgentPlanningPreparer", () => {
       },
     });
     const preparer = new DesktopAgentPlanningPreparer({
+      builtinSkills,
       context: {
         async assemble(input) {
           return {
@@ -3655,6 +3670,7 @@ describe("DesktopAgentPlanningPreparer", () => {
       },
     });
     const preparer = new DesktopAgentPlanningPreparer({
+      builtinSkills,
       context: {
         async assemble() {
           assemblyCalls += 1;
@@ -3728,6 +3744,7 @@ describe("DesktopAgentPlanningPreparer", () => {
       },
     });
     const preparer = new DesktopAgentPlanningPreparer({
+      builtinSkills,
       context: {
         async assemble(input) {
           return {
@@ -3834,6 +3851,7 @@ describe("DesktopAgentPlanningPreparer", () => {
       },
     });
     const preparer = new DesktopAgentPlanningPreparer({
+      builtinSkills,
       context: {
         async assemble() {
           assemblyCalls += 1;
@@ -3879,6 +3897,7 @@ describe("DesktopAgentPlanningPreparer", () => {
       provider_id: "openai-compatible",
     } as const;
     const preparer = new DesktopAgentPlanningPreparer({
+      builtinSkills,
       context: {
         async assemble(input) {
           assemblyInputs.push(input);
@@ -3958,6 +3977,7 @@ describe("DesktopAgentPlanningPreparer", () => {
   it("offers both single-video and Batch Skills to a standard Agent request", async () => {
     const selectedSkills: unknown[] = [];
     const preparer = new DesktopAgentPlanningPreparer({
+      builtinSkills,
       context: {
         async assemble(input) {
           selectedSkills.push(input.selected_skills);
@@ -4006,6 +4026,7 @@ describe("DesktopAgentPlanningPreparer", () => {
   it("appends additional exact Skills in stable order without duplicating required Skills", async () => {
     const selectedSkills: unknown[] = [];
     const preparer = new DesktopAgentPlanningPreparer({
+      builtinSkills,
       context: {
         async assemble(input) {
           selectedSkills.push(input.selected_skills);
@@ -4063,6 +4084,7 @@ describe("DesktopAgentPlanningPreparer", () => {
   it("rejects a required plus additional Skill union above the context limit", async () => {
     let assemblyCalls = 0;
     const preparer = new DesktopAgentPlanningPreparer({
+      builtinSkills,
       context: {
         async assemble() {
           assemblyCalls += 1;
@@ -4138,6 +4160,7 @@ describe("DesktopAgentPlanningPreparer", () => {
     let assemblyCalls = 0;
     let selectionCalls = 0;
     const preparer = new DesktopAgentPlanningPreparer({
+      builtinSkills,
       context: {
         async assemble() {
           assemblyCalls += 1;

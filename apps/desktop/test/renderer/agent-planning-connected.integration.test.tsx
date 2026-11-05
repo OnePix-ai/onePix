@@ -473,6 +473,7 @@ async function createConnectedAgentHarness(): Promise<ConnectedAgentHarness> {
     }
   };
   const preparer = new DesktopAgentPlanningPreparer({
+    builtinSkills: skills.list(),
     sourceGuidance: owner.guidance,
     context,
     pipelines: [PIPELINE],

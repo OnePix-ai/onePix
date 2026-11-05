@@ -511,6 +511,7 @@ export interface DesktopAgentPlanningPreparerDependencies {
   readonly sourceGuidance?:Pick<DesktopPlanningGuidance,"load" | "verifyOriginal">;
   readonly research?: Pick<DesktopPlanningResearchPort, "capture" | "currentPolicy">;
   readonly activities?: AgentActivitySink | undefined;
+  readonly builtinSkills: readonly AgentSkillReferenceV1[];
   readonly context: Pick<ContextAssembler, "assemble">;
   readonly pipelines: readonly {
     readonly id: string;
@@ -578,6 +579,7 @@ export class DesktopAgentPlanningPreparer implements AgentPlanningPreparerPort, 
     });
     let pipelines;
     let pipeline;
+    let primarySkills: AgentSkillReferenceV1[];
     let selectedSkills;
     let admittedSearchConnectors: readonly SearchConnectorId[] = [];
     let unresolvedRequest;
@@ -599,9 +601,15 @@ export class DesktopAgentPlanningPreparer implements AgentPlanningPreparerPort, 
       } catch {
         admittedSearchConnectors = [];
       }
+      const builtinSkill = (id: string): AgentSkillReferenceV1 => {
+        const skill = this.#dependencies.builtinSkills.find(entry => entry.id === id);
+        if (!skill) throw invalidPlanningInputFailure();
+        return { id: skill.id, version: skill.version };
+      };
+      primarySkills = skillsForGoal(goal, pipeline.id).map(builtinSkill);
       selectedSkills = goal.source_guidance_context
-        ? skillsForGoal(goal, pipeline.id).map(id => ({ id, version: goal.skill_set_version }))
-        : selectedSkillsForGoal(goal, pipeline.id, admittedSearchConnectors);
+        ? primarySkills
+        : selectedSkillsForGoal(goal, primarySkills, builtinSkill, admittedSearchConnectors);
       unresolvedRequest = agentPlanRequestV2Schema.parse({
         agent_session_id: agentSessionId,
         budget: goal.budget,
@@ -834,7 +842,7 @@ export class DesktopAgentPlanningPreparer implements AgentPlanningPreparerPort, 
       } : undefined;
       const guidance=await this.#dependencies.sourceGuidance?.load(goal,signal,agentSessionId, {
         selected: selectedSkills,
-        primary: skillsForGoal(goal, pipeline.id).map(id => ({ id, version: goal.skill_set_version })),
+        primary: primarySkills,
         pipeline,
         registered_tools: this.#dependencies.toolMetadata,
         prepared_request: request,
@@ -1512,13 +1520,11 @@ function skillsForGoal(goal: InternalAgentGoalRequestV1, pipelineId: string): re
 
 function selectedSkillsForGoal(
   goal: InternalAgentGoalRequestV1,
-  pipelineId: string,
+  primary: readonly AgentSkillReferenceV1[],
+  builtinSkill: (id: string) => AgentSkillReferenceV1,
   searchConnectors: readonly SearchConnectorId[] = [],
 ): AgentSkillReferenceV1[] {
-  const selected: AgentSkillReferenceV1[] = skillsForGoal(goal, pipelineId).map((id) => ({
-    id,
-    version: goal.skill_set_version,
-  }));
+  const selected = [...primary];
   const identities = new Set(selected.map(({ id, version }) => `${id}@${version}`));
   const researchRequested = goal.managed_tools?.tools.includes("web_search") === true ||
     shouldUseExternalResearch(goal, searchConnectors);
@@ -1534,7 +1540,7 @@ function selectedSkillsForGoal(
       ]
     : [];
   for (const id of automatic) {
-    const skill = { id, version: goal.skill_set_version };
+    const skill = builtinSkill(id);
     const identity = `${skill.id}@${skill.version}`;
     if (identities.has(identity)) continue;
     identities.add(identity);

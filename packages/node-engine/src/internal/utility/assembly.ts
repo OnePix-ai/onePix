@@ -1398,6 +1398,7 @@ const agentPlanningResearch = new DesktopPlanningResearchPort({
   search: externalSearch,
 });
 const agentPreparer = new DesktopAgentPlanningPreparer({
+  builtinSkills: builtinAgentSkills,
   sourceGuidance:planningGuidance,
   research: agentPlanningResearch,
   activities: agentActivityJournal,
