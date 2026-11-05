@@ -1,5 +1,5 @@
 // @vitest-environment happy-dom
-import {cleanup,fireEvent,screen,waitFor,within} from "@testing-library/react";
+import {act,cleanup,fireEvent,screen,waitFor} from "@testing-library/react";
 import {afterEach,expect,it,vi} from "vitest";
 import type {ResourceDescriptor} from "@onepix/domain";
 import type {OnePixApi} from "../../src/preload/api.js";
@@ -9,7 +9,8 @@ import {MemoryWorkbench} from "../../src/renderer/src/features/libraries/MemoryW
 import {RenderStyleWorkbench} from "../../src/renderer/src/features/render-styles/RenderStyleWorkbench.js";
 import {resourceDescriptor,taskResourceApi} from "../task-resource-fixtures.js";
 import {renderSettings} from "./settings-resource-fixture.js";
-afterEach(cleanup);
+import { mockSettingsScroll } from "./settings-scroll-fixture.js";
+afterEach(() => { cleanup(); vi.unstubAllGlobals(); });
 const project_id=`project_${"a".repeat(26)}`,projects=[{schema_version:1,project_id,display_name:"test1",availability:"available",revision:0}];
 type Kind="skill"|"knowledge"|"memory"|"style";
 function fixture(kind:Kind){
@@ -38,26 +39,23 @@ function fixture(kind:Kind){
 }
 const pages={skill:SkillWorkbench,knowledge:KnowledgeWorkbench,memory:MemoryWorkbench,style:(props:any)=><RenderStyleWorkbench {...props} api={{taskResources:props.api} as OnePixApi} active={false} useDisabled={false} onUseStyle={()=>{}}/>};
 it.each(["skill","knowledge","memory","style"] as const)("filters %s origin before pagination and finds an Agent project resource beyond global pages",async kind=>{
- const f=fixture(kind);renderSettings(pages[kind],f.api,projects);
- const page=kind==="knowledge"?within(await screen.findByRole("region",{name:"知识集合"})):screen;
+ const f=fixture(kind),scroll=mockSettingsScroll();renderSettings(pages[kind],f.api,projects);
  const source=screen.getByRole("combobox",{name:/来源/});
  fireEvent.change(source,{target:{value:"system"}});
  await waitFor(()=>expect(f.settings.mock.calls.some(([r])=>r.action.kind==="list"&&(r.action as any).origin==="system")).toBe(true));
  await screen.findByText(`内置 ${kind}`,{selector:kind==="style"?".render-style-name":kind==="knowledge"?".knowledge-collection-name":".library-row-title"});
- await waitFor(()=>expect((page.getByRole("button",{name:"下一页"}) as HTMLButtonElement).disabled).toBe(true));
+ act(()=>scroll.reveal());
  fireEvent.change(source,{target:{value:"agent"}});
  await screen.findByText("波西和皮普",{selector:kind==="style"?".render-style-name":kind==="knowledge"?".knowledge-collection-name":".library-row-title"});
  expect(screen.queryByText(`内置 ${kind}`,{selector:kind==="style"?".render-style-name":kind==="knowledge"?".knowledge-collection-name":".library-row-title"})).toBeNull();
- expect(page.getByText("第 1 页")).toBeDefined();
- await waitFor(()=>expect((page.getByRole("button",{name:"下一页"}) as HTMLButtonElement).disabled).toBe(true));
+ expect(screen.queryByRole("button",{name:"下一页"})).toBeNull();
 });
 it.each(["knowledge","memory"] as const)("passes a stable recent-date cutoff to the %s catalog",async kind=>{
  const f=fixture(kind);renderSettings(pages[kind],f.api,projects);
- const page=kind==="knowledge"?within(await screen.findByRole("region",{name:"知识集合"})):screen;
  fireEvent.change(screen.getByRole("combobox",{name:/更新时间/}),{target:{value:"recent"}});
  await screen.findByText("波西和皮普",{selector:kind==="knowledge"?".knowledge-collection-name":".library-row-title"});
  const requests=f.settings.mock.calls.map(([r])=>r.action).filter((a):a is typeof a&{updated_after:string}=>a.kind==="list"&&typeof(a as any).updated_after==="string");
  expect(requests.length).toBeGreaterThan(0);expect(new Set(requests.map(a=>a.updated_after)).size).toBe(1);
  expect(Math.abs(Date.parse(requests[0]!.updated_after)-(Date.now()-7*86400000))).toBeLessThan(3000);
- await waitFor(()=>expect((page.getByRole("button",{name:"下一页"}) as HTMLButtonElement).disabled).toBe(true));
+
 });

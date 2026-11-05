@@ -1,6 +1,6 @@
 // @vitest-environment happy-dom
 import { act, cleanup, renderHook, waitFor } from "@testing-library/react";
-import { afterEach, expect, it } from "vitest";
+import { afterEach, expect, it, vi } from "vitest";
 import { useSettingsResources } from "../../src/renderer/src/features/libraries/ResourceSettingsData.js";
 import { settingsFixture } from "./settings-resource-fixture.js";
 import { resourceDescriptor } from "../task-resource-fixtures.js";
@@ -43,24 +43,115 @@ it("ignores old API save completion while allowing the replacement API to submit
  await act(async()=>{finish!(await original({target:{kind:"workspace"},action}));expect(await operation).toBe(false);});
  expect(replacement.settings.mock.calls.some(([request])=>request.action.kind==="save_memory")).toBe(false);
 });
-it("keeps the selected second-page identity and refreshes its head when a cursor expires",async()=>{
- const f=settingsFixture("memory"),original=f.settings.getMockImplementation()!,second=resourceDescriptor("memory.second","memory","Second page",0);f.records.push(second);
- const cursor={schema_version:1 as const,scope:{kind:"global" as const},query_digest:"a".repeat(64),system_inventory_digest:"b".repeat(64),catalog_revision:0,offset:1};let expired=false;
- f.settings.mockImplementation(async request=>{
-  if(request.action.kind==="list"){
-   if(request.action.cursor&&expired)return {kind:"error",code:"cursor_expired"};
-   return {kind:"settings",value:{kind:"list",page:{schema_version:1,scope:{kind:"global"},query_digest:"a".repeat(64),system_inventory_digest:"b".repeat(64),catalog_revision:0,offset:request.action.cursor?1:0,total_count:2,items:[request.action.cursor?second:f.descriptor],...(request.action.cursor?{}:{next_cursor:cursor})}}};
+function pagedMemoryFixture() {
+ const fixture = settingsFixture("memory");
+ const original = fixture.settings.getMockImplementation()!;
+ const second = resourceDescriptor("memory.second", "memory", "Second page", 0);
+ const third = resourceDescriptor("memory.third", "memory", "Third page", 0);
+ fixture.records.push(second, third);
+ let revision = 0;
+ const pending = { wait: undefined as Promise<void> | undefined, error: false };
+ fixture.settings.mockImplementation(async request => {
+  if (request.action.kind !== "list") return original(request);
+  const cursor = request.action.cursor;
+  if (cursor) {
+   await pending.wait;
+   if (cursor.catalog_revision !== revision) return { kind: "error", code: "cursor_expired" };
+   if (pending.error) return { kind: "error", code: "recovery_required" };
   }
-  return original(request);
+  const records = request.action.query ? [third] : fixture.records;
+  const offset = cursor?.offset ?? 0;
+  const token = { schema_version: 1 as const, scope: { kind: "global" as const }, query_digest: "a".repeat(64), system_inventory_digest: "b".repeat(64), catalog_revision: revision };
+  return { kind: "settings", value: { kind: "list", page: { ...token, offset, total_count: records.length, items: records.slice(offset, offset + 1), ...(offset + 1 < records.length ? { next_cursor: { ...token, offset: offset + 1 } } : {}) } } };
  });
- const {result}=renderHook(()=>useSettingsResources({api:f.api,projects:[],onDetailChange:()=>{},utilityReady:true},"memory","global","","all"));
- await waitFor(()=>expect(result.current.next).toBeTypeOf("function"));act(()=>result.current.next!());await waitFor(()=>expect(result.current.records[0]?.descriptor.ref.id).toBe(second.ref.id));
- const key=JSON.stringify([second.ref.kind,second.ref.scope,second.ref.id]);act(()=>result.current.select(key));await waitFor(()=>expect(result.current.detail?.descriptor.ref.id).toBe(second.ref.id));
- expired=true;act(()=>result.current.refresh());await waitFor(()=>expect(result.current.records[0]?.descriptor.ref.id).toBe(f.descriptor.ref.id));
- expect(result.current.selected).toBe(key);await waitFor(()=>expect(result.current.detail?.descriptor.ref.id).toBe(second.ref.id));
- // Selecting the stale next cursor must explicitly recover its page, retaining the same detail.
- act(()=>result.current.next!());await waitFor(()=>expect(f.settings.mock.calls.some(([request])=>request.action.kind==="list"&&!!request.action.cursor)).toBe(true));
- await waitFor(()=>expect(result.current.loading).toBe(false));expect(result.current.selected).toBe(key);
+ return { ...fixture, second, third, pending, expire: () => { revision++; } };
+}
+it("appends one page per request and keeps loaded rows while waiting", async () => {
+ const f = pagedMemoryFixture();
+ const { result } = renderHook(() => useSettingsResources({ api: f.api, projects: [], onDetailChange: () => {}, utilityReady: true }, "memory", "global", "", "all"));
+ await waitFor(() => expect(result.current.loadMore).toBeTypeOf("function"));
+ let release!: () => void;
+ f.pending.wait = new Promise<void>(resolve => { release = resolve; });
+ const loadMore = result.current.loadMore!;
+ act(() => { loadMore(); loadMore(); });
+ expect(result.current.loadingMore).toBe(true);
+ expect(result.current.loading).toBe(false);
+ expect(result.current.records.map(row => row.descriptor.ref.id)).toEqual([f.descriptor.ref.id]);
+ expect(f.settings.mock.calls.filter(([request]) => request.action.kind === "list")).toHaveLength(2);
+ await act(async () => release());
+ expect(result.current.records.map(row => row.descriptor.ref.id)).toEqual([f.descriptor.ref.id, f.second.ref.id]);
+ expect(result.current.loadingMore).toBe(false);
+ expect(result.current.selected).toContain(f.descriptor.ref.id);
+ expect(result.current.loadMore).not.toBe(loadMore);
+ act(() => loadMore());
+ expect(f.settings.mock.calls.filter(([request]) => request.action.kind === "list")).toHaveLength(2);
+});
+it("discards an in-flight append after changing the query", async () => {
+ const f = pagedMemoryFixture();
+ const { result, rerender } = renderHook(({ query }) => useSettingsResources({ api: f.api, projects: [], onDetailChange: () => {}, utilityReady: true }, "memory", "global", query, "all"), { initialProps: { query: "" } });
+ await waitFor(() => expect(result.current.loadMore).toBeTypeOf("function"));
+ let release!: () => void;
+ f.pending.wait = new Promise<void>(resolve => { release = resolve; });
+ act(() => result.current.loadMore!());
+ rerender({ query: "Third page" });
+ await waitFor(() => expect(result.current.records.map(row => row.descriptor.ref.id)).toEqual([f.third.ref.id]));
+ await act(async () => release());
+ expect(result.current.records.map(row => row.descriptor.ref.id)).toEqual([f.third.ref.id]);
+ expect(result.current.loadMore).toBeUndefined();
+ expect(result.current.loadingMore).toBe(false);
+});
+it("recovers an expired append cursor from a fresh snapshot and keeps the selection", async () => {
+ const f = pagedMemoryFixture();
+ const { result } = renderHook(() => useSettingsResources({ api: f.api, projects: [], onDetailChange: () => {}, utilityReady: true }, "memory", "global", "", "all"));
+ await waitFor(() => expect(result.current.loadMore).toBeTypeOf("function"));
+ act(() => result.current.loadMore!());
+ await waitFor(() => expect(result.current.records).toHaveLength(2));
+ const key = JSON.stringify([f.second.ref.kind, f.second.ref.scope, f.second.ref.id]);
+ act(() => result.current.select(key));
+ await waitFor(() => expect(result.current.detail?.descriptor.ref.id).toBe(f.second.ref.id));
+ f.expire();
+ act(() => result.current.loadMore!());
+ await waitFor(() => expect(result.current.records.map(row => row.descriptor.ref.id)).toEqual([f.descriptor.ref.id, f.second.ref.id, f.third.ref.id]));
+ expect(result.current.selected).toBe(key);
+ expect(result.current.detail?.descriptor.ref.id).toBe(f.second.ref.id);
+ expect(result.current.loadMoreError).toBeUndefined();
+ expect(result.current.loadMore).toBeUndefined();
+});
+it("retains the current list and allows retry after a failed append", async () => {
+ const f = pagedMemoryFixture();
+ const { result } = renderHook(() => useSettingsResources({ api: f.api, projects: [], onDetailChange: () => {}, utilityReady: true }, "memory", "global", "", "all"));
+ await waitFor(() => expect(result.current.loadMore).toBeTypeOf("function"));
+ f.pending.error = true;
+ act(() => result.current.loadMore!());
+ await waitFor(() => expect(result.current.loadMoreError).toContain("recovery_required"));
+ expect(result.current.records.map(row => row.descriptor.ref.id)).toEqual([f.descriptor.ref.id]);
+ expect(result.current.error).toBeUndefined();
+ f.pending.error = false;
+ act(() => result.current.loadMore!());
+ await waitFor(() => expect(result.current.records).toHaveLength(2));
+ expect(result.current.loadMoreError).toBeUndefined();
+});
+it("unblocks continuation after a transient catalog polling failure clears", async () => {
+ const f = pagedMemoryFixture();
+ const original = f.settings.getMockImplementation()!;
+ let failPoll = true;
+ f.settings.mockImplementation(async request => request.action.kind === "changes" && failPoll ? { kind: "error", code: "recovery_required" } : original(request));
+ vi.useFakeTimers();
+ try {
+  const { result, unmount } = renderHook(() => useSettingsResources({ api: f.api, projects: [], onDetailChange: () => {}, utilityReady: true }, "memory", "global", "", "all"));
+  await act(async () => {});
+  await act(async () => vi.advanceTimersByTimeAsync(2000));
+  expect(result.current.loadMoreError).toContain("recovery_required");
+  failPoll = false;
+  await act(async () => vi.advanceTimersByTimeAsync(2000));
+  expect(result.current.loadMoreError).toBeUndefined();
+  act(() => result.current.loadMore!());
+  await act(async () => {});
+  expect(result.current.records).toHaveLength(2);
+  unmount();
+ } finally {
+  vi.useRealTimers();
+ }
 });
 it("opens a receipt reference independently of the first catalog page",async()=>{
  const f=settingsFixture("memory"),original=f.settings.getMockImplementation()!,selected=resourceDescriptor("memory.receipt","memory","Receipt memory",3);f.records.push(selected);

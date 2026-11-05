@@ -1,6 +1,6 @@
 import { knowledgeResourceBodySchema, memoryResourceBodySchema, skillResourceBodySchema, type KnowledgeResourceBody, type MemoryResourceBody, type SkillResourceBody } from "@onepix/library-management";
 import { styleSourceBodySchema, type StyleSourceBody } from "@onepix/domain";
-import type { ResourceCatalogCursor, ResourceDescriptor, ResourceIdentity, ResourceRevisionRef, ResourceScope } from "@onepix/domain";
+import { sameResourceScope, type ResourceCatalogCursor, type ResourceCatalogPage, type ResourceDescriptor, type ResourceIdentity, type ResourceRevisionRef, type ResourceScope } from "@onepix/domain";
 import type { SettingsResourceAction, SettingsResourceRequest, SettingsResourceValue } from "@onepix/contracts";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { OnePixApi } from "../../../../preload/api.js";
@@ -23,7 +23,13 @@ export type SettingsRecord = {
 };
 type SettingsCatalogPage = { scopeIndex: number; cursor?: ResourceCatalogCursor };
 type SettingsCatalogFilters = Pick<Extract<SettingsResourceAction, {kind:"list"}>, "origin" | "updated_after" | "knowledge_subtype" | "knowledge_collection">;
-type SettingsPagination = { api: OnePixApi["taskResources"]; identity: string; pages: SettingsCatalogPage[]; index: number };
+type SettingsCatalogView = {
+  api: OnePixApi["taskResources"];
+  identity: string;
+  records: SettingsRow[];
+  next: SettingsCatalogPage | undefined;
+  scopeIndex: number;
+};
 export const resourceIdentityKey = (ref: ResourceIdentity) => JSON.stringify([ref.kind, ref.scope, ref.id]);
 export const settingsTarget = (scope: ResourceScope): SettingsResourceRequest["target"] => scope.kind === "project" ? {
   kind: "workspace",
@@ -88,8 +94,13 @@ export function useSettingsResources(props: ResourceSettingsProps, kind: "knowle
   }]);
   const scopes = useMemo<ResourceScope[]>(() => JSON.parse(scopesKey), [scopesKey]);
   const currentIdentity = `${scopesKey}:${kind}:${query}:${lifecycle}:${JSON.stringify(filters)}:${styleType ?? "all"}`;
-  const firstPage = useMemo<SettingsCatalogPage>(() => ({ scopeIndex: 0 }), [currentIdentity]);
-  const [records, setRecords] = useState<SettingsRow[]>([]);
+  const [catalog, setCatalog] = useState<SettingsCatalogView>();
+  const catalogRef = useRef(catalog);
+  const currentCatalog = catalog?.api === api && catalog.identity === currentIdentity ? catalog : undefined;
+  const records = currentCatalog?.records ?? [];
+  const [loadingMore, setLoadingMore] = useState(false);
+  const [continuationError, setContinuationError] = useState<{ message: string; source: "append" | "refresh" | "poll" }>();
+  const appendRef = useRef<((next: SettingsCatalogPage) => void) | undefined>(undefined);
   const [detail, setDetail] = useState<SettingsRecord>();
   const [recoveredEffect, setRecoveredEffect] = useState<Extract<SettingsResourceValue, {kind:"effect_status"}>>();
   const [recoveryUnsafe, setRecoveryUnsafe] = useState<Record<string,string>>({});
@@ -100,12 +111,6 @@ export function useSettingsResources(props: ResourceSettingsProps, kind: "knowle
   const [error, setError] = useState<string>();
   const [catalogError, setCatalogError] = useState<string>();
   const [refreshCount, setRefreshCount] = useState(0);
-  const [pagination, setPagination] = useState<SettingsPagination>(() => ({ api, identity: currentIdentity, pages: [firstPage], index: 0 }));
-  // Resolve changed filters to page one during render, before any request can reuse an old cursor.
-  const currentPagination = pagination.api === api && pagination.identity === currentIdentity ? pagination : { api, identity: currentIdentity, pages: [firstPage], index: 0 };
-  const page = currentPagination.pages[currentPagination.index]!;
-  const [nextPage, setNextPage] = useState<{ api: OnePixApi["taskResources"]; identity: string; from: SettingsCatalogPage; page: SettingsCatalogPage }>();
-  const catalogBusy = useRef(false);
   const [pending, setPending] = useState<{
     scope: ResourceScope;
     action: SettingsResourceAction;
@@ -117,6 +122,7 @@ export function useSettingsResources(props: ResourceSettingsProps, kind: "knowle
     stateRevision: number;
   }>();
   const [imports, setImports] = useState<ResourceScope[]>([]);
+  const pendingScopes = useRef(new Map<string, ResourceScope>());
   const [submitting, setSubmitting] = useState(false);
   const readGeneration = useRef(0),
     contextEpoch = useRef(0),
@@ -132,232 +138,246 @@ export function useSettingsResources(props: ResourceSettingsProps, kind: "knowle
       currentIdentity
     };
   }
-  const resetScopePage = useCallback(() => {
-    setNextPage(undefined);
-    setPagination(current => {
-      if (current.api !== api || current.identity !== currentIdentity) return { api, identity: currentIdentity, pages: [firstPage], index: 0 };
-      const scopeIndex = current.pages[current.index]!.scopeIndex;
-      const earlierScopes = current.pages.slice(0, current.index + 1).filter(location => location.scopeIndex < scopeIndex);
-      return { api, identity: currentIdentity, pages: [...earlierScopes, { scopeIndex }], index: earlierScopes.length };
-    });
-  }, [api, currentIdentity, firstPage]);
   const refresh = useCallback(() => {
-    if (filters.knowledge_subtype !== "collection") resetScopePage();
+    readGeneration.current++;
     setRefreshCount(value => value + 1);
-  }, [resetScopePage, filters.knowledge_subtype]);
-  const initialMount = useRef(true);
+  }, []);
+  const updatePending = useCallback((scope: ResourceScope, operation: Extract<SettingsResourceValue, { kind: "pending" }>) => {
+    const scopeKey = JSON.stringify(scope);
+    if (operation.action || operation.import_pending) pendingScopes.current.set(scopeKey, scope);
+    else pendingScopes.current.delete(scopeKey);
+    setImports(previous => [...previous.filter(item => !sameResourceScope(item, scope)), ...(operation.import_pending ? [scope] : [])]);
+    setPending(previous => [
+      ...previous.filter(item => !sameResourceScope(item.scope, scope)),
+      ...(operation.action ? [{
+        scope,
+        action: operation.action,
+        running: operation.running,
+        ...(operation.effect_operation_id ? { effectOperationId: operation.effect_operation_id } : {})
+      }] : [])
+    ]);
+  }, []);
+  const editorIdentity = useRef(identityRef.current);
   useEffect(() => {
-    if (initialMount.current) {
-      initialMount.current = false;
-      return;
-    }
-    setRecords([]);
+    if (editorIdentity.current === identityRef.current) return;
+    editorIdentity.current = identityRef.current;
+    catalogRef.current = undefined;
+    setCatalog(undefined);
     setDetail(undefined);
     setRecoveredEffect(undefined);
     setSelected(undefined);
-    setPagination({ api, identity: currentIdentity, pages: [firstPage], index: 0 });
-    setNextPage(undefined);
     setPending([]);
     setImports([]);
+    pendingScopes.current.clear();
     setAwaitingReceipt(undefined);
     setError(undefined);
     setCatalogError(undefined);
     activeRequest.current = undefined;
     setSubmitting(false);
-  }, [api, currentIdentity, firstPage]);
+  }, [api, currentIdentity]);
   useEffect(() => {
-    const generation = ++readGeneration.current,
-      epoch = contextEpoch.current;
-    let stopped = false,
-      polling = false;
+    const generation = ++readGeneration.current;
+    const epoch = contextEpoch.current;
+    let stopped = false;
+    let polling = false;
+    let busy = false;
+    const current = () => !stopped && generation === readGeneration.current && epoch === contextEpoch.current;
     const check = () => {
-      if (stopped || generation !== readGeneration.current || epoch !== contextEpoch.current) throw Error("stale_settings_request");
+      if (!current()) throw Error("stale_settings_request");
     };
+    setContinuationError(undefined);
+    setLoadingMore(false);
     if (!utilityReady) {
-      catalogBusy.current = false;
       setLoading(false);
       return;
     }
-    catalogBusy.current = true;
-    setNextPage(undefined);
-    setLoading(true);
-    const scope = scopes[page.scopeIndex];
-    if (!scope) {
-      catalogBusy.current = false;
-      setLoading(false);
-      return;
-    }
+    const firstPage: SettingsCatalogPage = { scopeIndex: 0 };
+    const existing = catalogRef.current?.api === api && catalogRef.current.identity === currentIdentity ? catalogRef.current : undefined;
+    let view = existing;
     let revision: number | undefined;
     let systemDigest: string | undefined;
-    let readingPage = page;
-    const readPage = async (location: SettingsCatalogPage) => {
-      readingPage = location;
-      const requestedScope = scopes[location.scopeIndex]!;
-      const action = {
-        kind: "list",
-        resource_kind: kind,
-        query,
-        lifecycle,
-        ...filters,
-        ...(styleType ? { style_type: styleType } : {})
-      } as const;
-      let value: SettingsResourceValue;
-      try {
-        value = await settingsCall(api, requestedScope, { ...action, ...(location.cursor ? { cursor: location.cursor } : {}) });
-      } catch (failure) {
-        if (filters.knowledge_subtype !== "collection" || !location.cursor || !/cursor_invalid/u.test(String(failure))) throw failure;
-        // A document mutation also advances the shared catalog revision. Rebase the
-        // collection offset onto the new snapshot instead of discarding navigation.
-        const first = await settingsCall(api, requestedScope, action);
-        check();
-        if (first.kind !== "list" || location.cursor.offset >= first.page.total_count) throw failure;
-        value = await settingsCall(api, requestedScope, { ...action, cursor: { ...location.cursor, query_digest: first.page.query_digest, system_inventory_digest: first.page.system_inventory_digest, catalog_revision: first.page.catalog_revision } });
-      }
-      check();
-      if (value.kind !== "list") throw Error("recovery_required");
-      const continuation = value.page.next_cursor;
-      if (continuation && (
-        JSON.stringify(continuation.scope) !== JSON.stringify(requestedScope) ||
-        continuation.offset <= value.page.offset ||
-        continuation.query_digest !== value.page.query_digest ||
-        continuation.system_inventory_digest !== value.page.system_inventory_digest ||
-        continuation.catalog_revision !== value.page.catalog_revision
-      )) throw Error("cursor_invalid");
-      if (value.page.items.length > 32) throw Error("recovery_required");
-      if (location === page) {
-        revision = value.page.catalog_revision;
-        systemDigest = value.page.system_inventory_digest;
-      }
-      return { location, catalog: value.page, visible: value.page.items.filter(item => JSON.stringify(item.ref.scope) === JSON.stringify(requestedScope)) };
-    };
-    const findVisiblePage = async (start: SettingsCatalogPage): Promise<Awaited<ReturnType<typeof readPage>> | undefined> => {
+    let scopeIndex = existing?.scopeIndex ?? 0;
+    let cursorRejected = false;
+    const action = {
+      kind: "list",
+      resource_kind: kind,
+      query,
+      lifecycle,
+      ...filters,
+      ...(styleType ? { style_type: styleType } : {})
+    } as const;
+
+    const readBatch = async (start: SettingsCatalogPage) => {
       let location: SettingsCatalogPage | undefined = start;
-      while (location && location.scopeIndex < scopes.length) {
-        const result = await readPage(location);
-        if (result.visible.length) return result;
-        location = result.catalog.next_cursor ? { scopeIndex: location.scopeIndex, cursor: result.catalog.next_cursor } : { scopeIndex: location.scopeIndex + 1 };
-      }
-      return undefined;
-    };
-    const load = async () => {
-      const resolved = await findVisiblePage(page);
-      if (!resolved && currentPagination.index > 0) {
-        // A scope found by the previous probe may have been emptied before navigation.
-        setCatalogError(undefined);
-        setPagination(current => current.api === api && current.identity === currentIdentity && current.pages[current.index] === page ? {
-          ...current, pages: current.pages.slice(0, current.index), index: current.index - 1
-        } : current);
-        return;
-      }
-      if (resolved && resolved.location !== page) {
-        setPagination(current => {
-          if (current.api !== api || current.identity !== currentIdentity) return { api, identity: currentIdentity, pages: [resolved.location], index: 0 };
-          if (current.pages[current.index] !== page) return current;
-          return { ...current, pages: [...current.pages.slice(0, current.index), resolved.location], index: current.index };
-        });
-        return;
-      }
-      const continuation = resolved?.catalog.next_cursor;
-      const visible = resolved?.visible ?? [];
-      const rows: SettingsRow[] = [];
-      for (const descriptor of visible) {
-        if (kind !== "knowledge" || filters.knowledge_subtype) {
-          rows.push({
-            descriptor,
-            subtype: kind === "knowledge" ? filters.knowledge_subtype! : kind
-          });
-          continue;
-        }
-        const header = await settingsCall(api, scope, {
-          kind: "get",
-          identity: {
-            kind: "knowledge",
-            id: descriptor.ref.id,
-            scope: descriptor.ref.scope
-          }
+      while (location) {
+        const requestedScope: ResourceScope = scopes[location.scopeIndex]!;
+        const cursor: ResourceCatalogCursor | undefined = location.cursor;
+        const value: SettingsResourceValue = await settingsCall(api, requestedScope, { ...action, ...(cursor ? { cursor } : {}) }).catch(failure => {
+          cursorRejected = Boolean(cursor) && /cursor_(invalid|expired)/u.test(String(failure));
+          throw failure;
         });
         check();
-        if (header.kind !== "get" || !header.body_summary || !header.descriptor) throw Error("recovery_required");
-        if (header.descriptor.ref.digest !== descriptor.ref.digest) throw Error("revision_conflict");
-        rows.push({
-          descriptor,
-          ...header.body_summary
-        });
+        if (value.kind !== "list" || value.page.items.length > 32) throw Error("recovery_required");
+        const page: ResourceCatalogPage = value.page;
+        const continuation: ResourceCatalogCursor | undefined = page.next_cursor;
+        if (!sameResourceScope(page.scope, requestedScope) || page.offset !== (cursor?.offset ?? 0)) throw Error("cursor_invalid");
+        if (continuation && (
+          !sameResourceScope(continuation.scope, requestedScope) ||
+          continuation.offset !== page.offset + page.items.length ||
+          page.items.length === 0 ||
+          continuation.query_digest !== page.query_digest ||
+          continuation.system_inventory_digest !== page.system_inventory_digest ||
+          continuation.catalog_revision !== page.catalog_revision
+        )) throw Error("cursor_invalid");
+        revision ??= page.catalog_revision;
+        systemDigest ??= page.system_inventory_digest;
+        const next: SettingsCatalogPage | undefined = continuation ? { scopeIndex: location.scopeIndex, cursor: continuation } :
+          location.scopeIndex + 1 < scopes.length ? { scopeIndex: location.scopeIndex + 1 } : undefined;
+        const visible = page.items.filter(item => sameResourceScope(item.ref.scope, requestedScope));
+        if (kind === "style") {
+          visible.sort((a, b) => Number(b.applicability.tags.includes("recommended")) - Number(a.applicability.tags.includes("recommended")));
+        }
+        if (visible.length) {
+          const rows: SettingsRow[] = [];
+          for (const descriptor of visible) {
+            if (kind !== "knowledge" || filters.knowledge_subtype) {
+              rows.push({ descriptor, subtype: kind === "knowledge" ? filters.knowledge_subtype! : kind });
+              continue;
+            }
+            const header = await settingsCall(api, requestedScope, {
+              kind: "get",
+              identity: { kind: "knowledge", id: descriptor.ref.id, scope: descriptor.ref.scope }
+            });
+            check();
+            if (header.kind !== "get" || !header.body_summary || !header.descriptor) throw Error("recovery_required");
+            if (header.descriptor.ref.digest !== descriptor.ref.digest) throw Error("revision_conflict");
+            rows.push({ descriptor, ...header.body_summary });
+          }
+          return { rows, next, scopeIndex: location.scopeIndex };
+        }
+        location = next;
       }
-      // Global pages contain only their own resources, so their continuation stays lazy.
-      // Project catalogs may contain inherited globals; probe those pages before offering Next.
-      const candidate = continuation ? { scopeIndex: page.scopeIndex, cursor: continuation } : { scopeIndex: page.scopeIndex + 1 };
-      const followingPage = resolved ? continuation && scope.kind === "global" ? candidate : (await findVisiblePage(candidate))?.location : undefined;
-      const operation = await settingsCall(api, scope, {
-        kind: "pending"
-      });
-      check();
-      setImports(operation.kind === "pending" && operation.import_pending ? [scope] : []);
-      setPending(operation.kind === "pending" && operation.action ? [{
-        scope,
-        action: operation.action,
-        running: operation.running,
-        ...(operation.effect_operation_id ? { effectOperationId: operation.effect_operation_id } : {})
-      }] : []);
-      setCatalogError(undefined);
-      setRecords(rows);
-      setNextPage(followingPage ? { api, identity: currentIdentity, from: page, page: followingPage } : undefined);
-      if (!catalogOnly) setSelected(previous => previous ?? (rows[0] ? resourceIdentityKey(rows[0].descriptor.ref) : undefined));
+      return { rows: [], next: undefined, scopeIndex: undefined };
     };
-    void load().catch(failure => {
-      if (!stopped && generation === readGeneration.current && epoch === contextEpoch.current) {
-        setCatalogError(String(failure));
-        if (page.cursor && readingPage === page && /cursor_(invalid|expired)/u.test(String(failure))) resetScopePage();
+    const readSnapshot = async (minimum: number) => {
+      const rows = new Map<string, SettingsRow>();
+      let next: SettingsCatalogPage | undefined = firstPage;
+      let lastScopeIndex = 0;
+      revision = undefined;
+      systemDigest = undefined;
+      do {
+        const batch = await readBatch(next);
+        for (const row of batch.rows) rows.set(resourceIdentityKey(row.descriptor.ref), row);
+        lastScopeIndex = batch.scopeIndex ?? lastScopeIndex;
+        next = batch.next;
+      } while (next && rows.size < minimum);
+      return { api, identity: currentIdentity, records: [...rows.values()], next, scopeIndex: lastScopeIndex };
+    };
+    const readPending = async (scope: ResourceScope) => {
+      if (catalogOnly) return;
+      const operation = await settingsCall(api, scope, { kind: "pending" });
+      check();
+      if (operation.kind !== "pending") throw Error("recovery_required");
+      updatePending(scope, operation);
+    };
+    const publish = (nextView: SettingsCatalogView) => {
+      check();
+      view = nextView;
+      scopeIndex = nextView.scopeIndex;
+      catalogRef.current = nextView;
+      setCatalog(nextView);
+      setCatalogError(undefined);
+      setContinuationError(undefined);
+      const first = nextView.records[0];
+      if (!catalogOnly && first) setSelected(previous => previous ?? resourceIdentityKey(first.descriptor.ref));
+    };
+    const load = async (append: boolean) => {
+      if (busy || !current()) return;
+      busy = true;
+      const retained = view?.records.length ?? 0;
+      const initial = !append && retained === 0;
+      setLoading(initial);
+      setLoadingMore(!initial);
+      setContinuationError(undefined);
+      try {
+        let nextView: SettingsCatalogView;
+        if (append && view?.next) {
+          cursorRejected = false;
+          try {
+            const batch = await readBatch(view.next);
+            const records = new Map(view.records.map(row => [resourceIdentityKey(row.descriptor.ref), row]));
+            for (const row of batch.rows) {
+              const id = resourceIdentityKey(row.descriptor.ref);
+              if (!records.has(id)) records.set(id, row);
+            }
+            nextView = {
+              ...view,
+              records: [...records.values()],
+              next: batch.next,
+              scopeIndex: batch.scopeIndex ?? view.scopeIndex
+            };
+          } catch (failure) {
+            check();
+            if (!cursorRejected) throw failure;
+            // A cursor binds to the whole catalog snapshot. Replay from the start to
+            // keep the visible extent without skipping shifted or newly inserted rows.
+            nextView = await readSnapshot(retained + 1);
+          }
+        } else {
+          nextView = await readSnapshot(retained);
+        }
+        if (!append || nextView.scopeIndex !== scopeIndex) await readPending(scopes[nextView.scopeIndex]!);
+        publish(nextView);
+      } catch (failure) {
+        if (!current()) return;
+        if (initial) setCatalogError(String(failure));
+        else setContinuationError({ message: String(failure), source: append ? "append" : "refresh" });
+      } finally {
+        if (current()) {
+          busy = false;
+          setLoading(false);
+          setLoadingMore(false);
+        }
       }
-    }).finally(() => {
-      if (!stopped && generation === readGeneration.current && epoch === contextEpoch.current) {
-        catalogBusy.current = false;
-        setLoading(false);
-      }
-    });
+    };
+    appendRef.current = next => {
+      if (view?.next === next && !activeRequest.current) void load(true);
+    };
+    void load(false);
     const timer = setInterval(() => {
-      if (polling || revision === undefined || stopped) return;
+      if (polling || busy || revision === undefined || !current()) return;
       polling = true;
-      void settingsCall(api, scope, {
-        kind: "changes",
-        after_revision: revision
-      }).then(value => {
+      const scope = scopes[scopeIndex]!;
+      void settingsCall(api, scope, { kind: "changes", after_revision: revision }).then(async value => {
         check();
         if (value.kind !== "changes") throw Error("recovery_required");
         if (value.page.catalog_revision > revision! || value.page.system_inventory_digest !== systemDigest) {
           refresh();
+          return;
         }
-      }).then(async () => {
-        const value = await settingsCall(api, scope, {
-          kind: "pending"
-        });
-        check();
-        setImports(value.kind === "pending" && value.import_pending ? [scope] : []);
-        setPending(value.kind === "pending" && value.action ? [{
-          scope,
-          action: value.action,
-          running: value.running,
-          ...(value.effect_operation_id ? { effectOperationId: value.effect_operation_id } : {})
-        }] : []);
+        const pending = new Map(pendingScopes.current);
+        pending.set(JSON.stringify(scope), scope);
+        await Promise.all([...pending.values()].map(readPending));
+        if (current()) setContinuationError(previous => previous?.source === "poll" ? undefined : previous);
       }).catch(failure => {
-        if (!stopped && epoch === contextEpoch.current) {
-          setCatalogError(String(failure));
-          if (/cursor_(invalid|expired)/u.test(String(failure))) resetScopePage();
-        }
+        if (!current()) return;
+        setContinuationError(previous => previous ?? { message: String(failure), source: "poll" });
       }).finally(() => {
         polling = false;
       });
     }, 2000);
     return () => {
       stopped = true;
+      appendRef.current = undefined;
       clearInterval(timer);
     };
-  }, [api, currentIdentity, utilityReady, refreshCount, scopes, kind, query, lifecycle, page, refresh, resetScopePage]);
+  }, [api, currentIdentity, utilityReady, refreshCount, scopes, kind, query, lifecycle, catalogOnly, refresh, updatePending]);
   const [detailRefresh, setDetailRefresh] = useState(0);
+  const catalogScope = scopes[currentCatalog?.scopeIndex ?? 0];
   useEffect(() => {
     if (!selected || !utilityReady) return;
     const [, selectedScope] = JSON.parse(selected) as [string, ResourceScope];
-    if (JSON.stringify(selectedScope) === JSON.stringify(scopes[page.scopeIndex])) return;
+    if (catalogScope && sameResourceScope(selectedScope, catalogScope)) return;
     let stopped = false,
       busy = false,
       after = 0,
@@ -406,7 +426,7 @@ export function useSettingsResources(props: ResourceSettingsProps, kind: "knowle
       stopped = true;
       clearInterval(timer);
     };
-  }, [api, selected, utilityReady, scopes, page.scopeIndex]);
+  }, [api, selected, utilityReady, catalogScope]);
   const chosen = records.find(row => resourceIdentityKey(row.descriptor.ref) === selected);
   const updateRecoveryUnsafe=(identity:string,reason?:string)=>{
     const next={...recoveryUnsafeRef.current};
@@ -504,12 +524,7 @@ export function useSettingsResources(props: ResourceSettingsProps, kind: "knowle
         const value = await settingsCall(api, scope, {
           kind: "pending"
         });
-        if (epoch === contextEpoch.current && value.kind === "pending" && value.action) setPending([{
-          scope,
-          action: value.action,
-          running: value.running,
-          ...(value.effect_operation_id ? { effectOperationId: value.effect_operation_id } : {})
-        }]);
+        if (epoch === contextEpoch.current && value.kind === "pending") updatePending(scope, value);
       } catch {/* Draft and original failure remain visible. */}
       return false;
     } finally {
@@ -519,6 +534,11 @@ export function useSettingsResources(props: ResourceSettingsProps, kind: "knowle
       }
     }
   };
+  const next = currentCatalog?.next;
+  const append = useCallback(() => {
+    if (next) appendRef.current?.(next);
+  }, [next]);
+  const retryRefresh = continuationError !== undefined && continuationError.source !== "append";
   return {
     records,
     detail,
@@ -536,25 +556,9 @@ export function useSettingsResources(props: ResourceSettingsProps, kind: "knowle
     settling: awaitingReceipt !== undefined,
     mutate,
     identity: currentIdentity,
-    pageNumber: currentPagination.index + 1,
-    previous: currentPagination.index > 0 ? () => {
-      if (catalogBusy.current || submitting || awaitingReceipt) return;
-      catalogBusy.current = true;
-      setLoading(true);
-      setNextPage(undefined);
-      setPagination(current => ({ ...current, index: current.index - 1 }));
-    } : undefined,
-    next: nextPage?.api === api && nextPage.identity === currentIdentity && nextPage.from === page ? () => {
-      if (catalogBusy.current || submitting || awaitingReceipt) return;
-      catalogBusy.current = true;
-      setLoading(true);
-      setNextPage(undefined);
-      setPagination({ api, identity: currentIdentity, pages: [...currentPagination.pages.slice(0, currentPagination.index + 1), nextPage.page], index: currentPagination.index + 1 });
-    } : undefined,
-    restart: () => {
-      setPagination({ api, identity: currentIdentity, pages: [firstPage], index: 0 });
-      setNextPage(undefined);
-      setRefreshCount(value => value + 1);
-    }
+    loadMore: utilityReady ? retryRefresh ? refresh : next ? append : undefined : undefined,
+    loadingMore,
+    loadMoreError: continuationError?.message,
+    restart: refresh
   };
 }

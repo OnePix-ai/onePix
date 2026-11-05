@@ -1,6 +1,6 @@
 .material-library,.material-detail { display:grid; gap:12px; min-width:0; font-size:var(--font-size-ui,13px); }
-.material-library-toolbar,.material-detail-actions,.material-pagination,.material-detail-version { display:flex; align-items:center; flex-wrap:wrap; gap:8px; }
-.material-library-toolbar button,.material-detail-actions button,.material-pagination button { min-height:34px; padding:5px 11px; font-size:inherit; }
+.material-library-toolbar,.material-detail-actions,.material-detail-version { display:flex; align-items:center; flex-wrap:wrap; gap:8px; }
+.material-library-toolbar button,.material-detail-actions button { min-height:34px; padding:5px 11px; font-size:inherit; }
 .material-library-filters { display:grid; grid-template-columns:minmax(160px,1fr) minmax(100px,150px) minmax(110px,150px); gap:10px; }
 .material-library-filters label,.material-detail label { display:grid; gap:5px; color:var(--color-text-muted); font-size:var(--font-size-label,12px); min-width:0; }
 .material-library-filters input,.material-library-filters select,.material-detail input,.material-detail select,.material-detail textarea { box-sizing:border-box; width:100%; min-width:0; border:1px solid var(--color-border); border-radius:7px; background:var(--color-surface); color:var(--color-text); padding:7px 9px; font:inherit; font-size:var(--font-size-ui,13px); }
@@ -15,7 +15,7 @@
 .material-table td small { color:var(--color-text-muted); display:block; overflow:hidden; text-overflow:ellipsis; margin-top:3px; }
 .material-name { display:block; color:var(--color-text); background:none; border:0; padding:0; max-width:100%; font:inherit; font-weight:600; overflow:hidden; text-overflow:ellipsis; text-align:left; white-space:nowrap; cursor:pointer; }
 .material-name:focus-visible { outline:2px solid var(--color-accent); outline-offset:2px; }
-.material-pagination { justify-content:flex-end; }.material-pagination small,.material-empty { color:var(--color-text-muted); }
+.material-empty { color:var(--color-text-muted); }
 .material-detail { padding:16px; align-content:start; }
 .material-detail header { border-bottom:1px solid var(--color-border); padding-bottom:10px; }.material-detail header strong { font-size:var(--font-size-ui,13px); }
 .material-detail-version { justify-content:space-between; }.material-detail-version label { min-width:100px; }.material-detail-version small { color:var(--color-text-muted); }

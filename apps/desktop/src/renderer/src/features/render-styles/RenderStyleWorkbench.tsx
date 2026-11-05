@@ -9,7 +9,7 @@ import { scopeLabel } from "../libraries/LibraryWorkbench.js";
 import { resourceIdentityKey, useSettingsResources, type SettingsScopeFilter } from "../libraries/ResourceSettingsData.js";
 import { TypedResourceEditor } from "../libraries/TypedResourceEditor.js";
 import { PendingSettingsEffect } from "../libraries/PendingSettingsEffect.js";
-import { ResourcePagination } from "../libraries/ResourcePagination.js";
+import { ResourceLoadMore } from "../libraries/ResourceLoadMore.js";
 import { emptyStyleAsset } from "./StyleAssetFields.js";
 import type { StyleComponentType } from "@onepix/domain";
 
@@ -51,7 +51,7 @@ export function RenderStyleWorkbench({ initialReference,embedded=false,scopeFilt
   const [assetType,setAssetType]=useState<"all"|"preset"|StyleComponentType>(initialReference?"all":"preset");
   const [creating, setCreating] = useState(false);
   const data = useSettingsResources({ initialReference, api: api.taskResources, projects, onDetailChange, utilityReady }, "style", scope, search, lifecycle, origin === "all" ? {} : { origin }, assetType==="all"?undefined:assetType);
-  const rows = [...data.records].sort((a,b)=>Number(b.descriptor.applicability.tags.includes("recommended"))-Number(a.descriptor.applicability.tags.includes("recommended")));
+  const rows = data.records;
   const selected = data.detail?.descriptor.ref.kind === "style" ? data.detail : undefined;
   const detail = creating ? <CreateStyleForm {...selected?{selected:selected.descriptor}:{}} busy={data.submitting || Boolean(data.recoveryUnsafe)} mutate={data.mutate} onDone={()=>setCreating(false)} onCancel={()=>setCreating(false)}/> : selected ? <TypedResourceEditor key={`${data.identity}:${resourceIdentityKey(selected.descriptor.ref)}`} api={api.taskResources} projects={projects} kind="style" record={selected} scope={selected.descriptor.ref.scope} busy={data.submitting || data.settling || data.pending.length > 0 || Boolean(data.recoveryUnsafe) || Boolean(data.recoveredEffect && !data.recoveredEffect.cancelled && data.recoveredEffect.phase!=="completed")} mutate={data.mutate} onSaved={() => {}} {...active || useDisabled ? {} : { onUseStyle }} /> : <p className="library-detail-state">{t("library.detail.empty")}</p>;
   const publishedDetail = useRef<React.ReactNode>(detail); publishedDetail.current = <><PinnedResourcePreview api={api.taskResources} reference={initialReference} current={selected?.descriptor.ref}/>{detail}</>;
@@ -83,6 +83,6 @@ export function RenderStyleWorkbench({ initialReference,embedded=false,scopeFilt
     </table></div>}
     {data.pending.map(item => <PendingSettingsEffect key={JSON.stringify(item.scope)} api={api.taskResources} scope={item.scope} action={item.action} running={data.submitting||item.running} {...(item.effectOperationId?{effectOperationId:item.effectOperationId}:{})} onRetry={()=>void data.mutate(item.scope,{kind:"retry"})} onChanged={data.restart}/>)}
     {selected && data.recoveredEffect && !data.pending.some(item=>item.effectOperationId===data.recoveredEffect?.effect_operation_id)?<PendingSettingsEffect key={data.recoveredEffect.effect_operation_id} api={api.taskResources} scope={selected.descriptor.ref.scope} action={{kind:"lifecycle",resource_kind:"style",action:"rebuild_projection",id:selected.descriptor.ref.id,expected_revision:selected.descriptor.ref.revision,expected_state_revision:selected.descriptor.state_revision}} running={data.submitting} effectOperationId={data.recoveredEffect.effect_operation_id} initialStatus={data.recoveredEffect} recovered onRetry={()=>void data.mutate(selected.descriptor.ref.scope,{kind:"lifecycle",resource_kind:"style",action:"rebuild_projection",id:selected.descriptor.ref.id,expected_revision:selected.descriptor.ref.revision,expected_state_revision:selected.descriptor.state_revision})} onChanged={data.restart}/>:null}
-    <ResourcePagination pageNumber={data.pageNumber} busy={data.loading || !utilityReady || data.submitting || data.settling} previous={data.previous} next={data.next} />
+    <ResourceLoadMore loadMore={data.loadMore} loading={data.loadingMore} error={data.loadMoreError} disabled={data.loading || !utilityReady || data.submitting || data.settling} />
   </div></section>;
 }

@@ -2,7 +2,7 @@ import type {
   RendererProjectSummaryV1,
 } from "@onepix/contracts";
 import { Search } from "lucide-react";
-import { useEffect, useRef } from "react";
+import { useEffect, useLayoutEffect, useRef } from "react";
 
 import { useI18n } from "../../localization/LocaleProvider.js";
 import { ResourceDiagnostics } from "./ResourceDetailStatus.js";
@@ -16,7 +16,8 @@ export interface LibraryWorkbenchProps {
   readonly filters: React.ReactNode;
   readonly heading: string;
   readonly list: React.ReactNode;
-  readonly pagination?: React.ReactNode;
+  readonly listFooter?: React.ReactNode;
+  readonly listIdentity?: string;
   readonly loading: boolean;
   readonly onDetailChange?: (detail: React.ReactNode | undefined) => void;
   readonly onSearchChange: (value: string) => void;
@@ -42,12 +43,18 @@ export function LibraryWorkbench({
   loading,
   onDetailChange,
   onSearchChange,
-  pagination,
+  listFooter,
+  listIdentity,
   search,
   usageLabel,
 }: LibraryWorkbenchProps): React.JSX.Element {
   const { locale, t } = useI18n();
   const hasHeadingDetails = description !== undefined || usageLabel !== undefined;
+  const listRegion = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => {
+    if (listRegion.current) listRegion.current.scrollTop = 0;
+  }, [listIdentity]);
+
   const publishedDetail = useRef(detail);
   publishedDetail.current = detail;
 
@@ -93,7 +100,7 @@ export function LibraryWorkbench({
         </label>
         <div className="library-filters">{filters}</div>
       </div>
-      <div className="library-list-region">
+      <div className="library-list-region" ref={listRegion}>
         {error !== undefined
           ? <div className="library-error" role="alert"><ResourceDiagnostics issues={[error]} /></div>
           : loading
@@ -101,7 +108,7 @@ export function LibraryWorkbench({
           : list === null
           ? <p className="library-state">{t("library.empty")}</p>
           : list}
-        {pagination}
+        {listFooter}
       </div>
     </section>
   );

@@ -3,6 +3,7 @@ import {assetEntrySchema,assetVersionManifestSchema,resourceScopeSchema,sameReso
 import {canonicalCreationValue} from "../creation/canonical-value.js";
 import {compileMediaAssetManifest} from "./transfer-service.js";
 import {compileAssetScopeTransform} from "./scope-transform.js";
+import {ResourceOwnerError} from "../resources/owner-service.js";
 import {materialNameSchema,materialDescriptionSchema,materialTextSchema,materialQuerySchema,materialRowSchema,materialPageSchema,type MaterialQueryV1,type MaterialRowV1} from "./material-contracts.js";
 export {materialActionSchema,type MaterialRowV1} from "./material-contracts.js";
 async function hash(bytes:Uint8Array):Promise<string>{return Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256",new Uint8Array(bytes)))).map(byte=>byte.toString(16).padStart(2,"0")).join("");}
@@ -26,7 +27,7 @@ export async function selectMaterialPage(scope:ResourceScope,catalogRevision:num
  const query=input.query.normalize("NFKC").trim().toLowerCase();
  const selected=parsed.filter(row=>(input.kind==="all"||row.kind===input.kind)&&(input.source==="all"||row.source===input.source)&&`${row.name}\n${row.description}`.normalize("NFKC").toLowerCase().includes(query)).sort((a,b)=>(b.updated_at?Date.parse(b.updated_at):0)-(a.updated_at?Date.parse(a.updated_at):0)||(a.version.asset_id<b.version.asset_id?-1:a.version.asset_id>b.version.asset_id?1:0));
  const query_digest=await hash(new TextEncoder().encode(canonicalCreationValue({scope,query:input.query,kind:input.kind,source:input.source,page_size:input.page_size,versions:selected.map(row=>row.version)}))),offset=input.cursor?.offset??0;
- if(input.cursor&&(input.cursor.catalog_revision!==catalogRevision||input.cursor.query_digest!==query_digest||offset>=selected.length))throw Error("material_cursor_stale");
+ if(input.cursor&&(input.cursor.catalog_revision!==catalogRevision||input.cursor.query_digest!==query_digest||offset>=selected.length))throw new ResourceOwnerError("cursor_invalid","material_cursor_stale");
  const items=selected.slice(offset,offset+input.page_size),next=offset+items.length;
  return materialPageSchema.parse({kind:"page",scope,catalog_revision:catalogRevision,offset,items,total_count:selected.length,...(next<selected.length?{next_cursor:{catalog_revision:catalogRevision,query_digest,offset:next}}:{})});
 }

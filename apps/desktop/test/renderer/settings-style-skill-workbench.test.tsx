@@ -5,6 +5,7 @@ import { useCallback, useState } from "react";
 import { afterEach, expect, it, vi } from "vitest";
 import { resourceDescriptor,taskResourceApi } from "../task-resource-fixtures.js";
 import { renderSettings } from "./settings-resource-fixture.js";
+import { mockSettingsScroll } from "./settings-scroll-fixture.js";
 import { SkillWorkbench } from "../../src/renderer/src/features/libraries/SkillWorkbench.js";
 import type { OnePixApi } from "../../src/preload/api.js";
 import { RenderStyleWorkbench } from "../../src/renderer/src/features/render-styles/RenderStyleWorkbench.js";
@@ -13,7 +14,7 @@ import { resourceIdentityKey, useSettingsResources } from "../../src/renderer/sr
 import { LocaleProvider } from "../../src/renderer/src/localization/LocaleProvider.js";
 import { resourceRefSchema } from "@onepix/domain";
 
-afterEach(cleanup);
+afterEach(() => { cleanup(); vi.unstubAllGlobals(); });
 it.each(["initial","trial-only-refresh"] as const)("shows a proved protected method on the existing Skill page: %s",async variant=>{
   let updated=false;
   const base=resourceDescriptor("web-research","skill","Web research",0);
@@ -237,12 +238,18 @@ it.each([false,true])("shows the compact StyleProfile table and reads the select
     expect(settings.mock.calls.filter(([request])=>request.action.kind==="list").at(-1)?.[0]).toMatchObject({target:{kind:"workspace"},action:{kind:"list",resource_kind:"style",query:"Documentary",lifecycle:"trashed",style_type:"layout"}});
   }
 });
-it("selects styles from the whole row or keyboard and keeps using another style independent of selection",async()=>{
+it("appends styles without moving visible rows and preserves row controls",async()=>{
+ const scroll=mockSettingsScroll();
  const {source}=await import("../../../../packages/resources/test/style-profile-fixture.js");
- const first=resourceDescriptor("style.first","style","First",0),second={...resourceDescriptor("style.second","style","Second",1),origin:"agent" as const},component={...resourceDescriptor("style.brand","style","Brand",0),style_type:"brand" as const};
+ const first=resourceDescriptor("style.first","style","First",0),second={...resourceDescriptor("style.second","style","Second",1),origin:"agent" as const},component={...resourceDescriptor("style.brand","style","Brand",0),style_type:"brand" as const,applicability:{...first.applicability,tags:["recommended"]}};
  const records=[first,second,component],body=source().body;
  const settings=vi.fn<OnePixApi["taskResources"]["settings"]>(async({action})=>{
-  if(action.kind==="list"){const items=records.filter(row=>!action.style_type||("style_type" in row?row.style_type:"preset")===action.style_type);return {kind:"settings",value:{kind:"list",page:{schema_version:1,scope:first.ref.scope,query_digest:"a".repeat(64),system_inventory_digest:"b".repeat(64),catalog_revision:0,offset:0,total_count:items.length,items}}};}
+  if(action.kind==="list"){
+   const rows=records.filter(row=>!action.style_type||("style_type" in row?row.style_type:"preset")===action.style_type);
+   const offset=action.cursor?.offset??0, items=rows.slice(offset,offset+2);
+   const cursor={schema_version:1 as const,scope:first.ref.scope,query_digest:"a".repeat(64),system_inventory_digest:"b".repeat(64),catalog_revision:0};
+   return {kind:"settings",value:{kind:"list",page:{...cursor,offset,total_count:rows.length,items,...(offset+items.length<rows.length?{next_cursor:{...cursor,offset:offset+items.length}}:{})}}};
+  }
   if(action.kind==="pending")return {kind:"settings",value:{kind:"pending",action:null,running:false}};
   if(action.kind==="get")return {kind:"settings",value:{kind:"get",descriptor:records.find(row=>row.ref.id===action.identity.id)!,body_summary:{subtype:"style"}}};
   if(action.kind==="read"){const descriptor=records.find(row=>row.ref.id===action.page.ref.id)!;return {kind:"settings",value:{kind:"read",page:{format:"json",ref:descriptor.ref,metadata:descriptor,recorded_state:{ref:descriptor.ref,state_revision:descriptor.state_revision,status:descriptor.status},current_state:null,text:JSON.stringify(body),offset:0,total_bytes:new TextEncoder().encode(JSON.stringify(body)).length}}};}
@@ -255,8 +262,11 @@ it("selects styles from the whole row or keyboard and keeps using another style 
  function Host(){const[detail,setDetail]=useState<React.ReactNode>();const publish=useCallback((value:React.ReactNode|undefined)=>setDetail(value),[]);return <><RenderStyleWorkbench embedded scopeFilter="global" api={api} active={false} projects={[]} utilityReady useDisabled={false} onUseStyle={use} onDetailChange={publish}/><aside>{detail}</aside></>;}
  render(<LocaleProvider settings={{get:async()=>({ui_language:"zh-CN"}),update:async value=>value}} systemLanguages={["zh-CN"]}><Host/></LocaleProvider>);
  fireEvent.change(screen.getByRole("combobox",{name:"资产类型"}),{target:{value:"all"}});
+ await screen.findByRole("button",{name:"选择First"});
+ await act(async()=>scroll.reveal());
  await screen.findByRole("button",{name:"选择Brand"});
  const table=await screen.findByRole("table",{name:"样式目录"}),firstRow=within(table).getByRole("button",{name:"选择First"}).closest("tr")!,secondRow=within(table).getByRole("button",{name:"选择Second"}).closest("tr")!,brandRow=within(table).getByRole("button",{name:"选择Brand"}).closest("tr")!;
+ expect(within(table).getAllByRole("row").slice(1)).toEqual([firstRow,secondRow,brandRow]);
  fireEvent.click(within(secondRow).getByRole("cell",{name:"Agent 添加"}));await screen.findByDisplayValue("Second");
  expect(within(secondRow).getByRole("button",{name:"选择Second"}).getAttribute("aria-pressed")).toBe("true");
  fireEvent.keyDown(firstRow,{key:"Enter"});await screen.findByDisplayValue("First");
@@ -321,8 +331,8 @@ it.each(["same-scope","selected-other-scope"] as const)("refreshes protected rea
  act(()=>mounted.result.current.select(resourceIdentityKey(base.ref)));
  await waitFor(()=>expect(mounted.result.current.detail?.descriptor.status.effective_ref).toBeNull());
  if(variant==="selected-other-scope"){
-  await waitFor(()=>expect(mounted.result.current.next).toBeDefined());
-  act(()=>mounted.result.current.next?.());
+  await waitFor(()=>expect(mounted.result.current.loadMore).toBeDefined());
+  act(()=>mounted.result.current.loadMore?.());
   await waitFor(()=>expect(api.settings).toHaveBeenCalledWith(expect.objectContaining({target:{kind:"workspace"},action:expect.objectContaining({kind:"changes"})})));
   await act(async()=>{await Promise.resolve();});
  }

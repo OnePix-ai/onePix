@@ -1,11 +1,12 @@
 // @vitest-environment happy-dom
-import { cleanup, fireEvent, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { afterEach, expect, it } from "vitest";
+import { afterEach, expect, it, vi } from "vitest";
 import { KnowledgeWorkbench } from "../../src/renderer/src/features/libraries/KnowledgeWorkbench.js";
 import { renderSettings, settingsFixture } from "./settings-resource-fixture.js";
 import { resourceDescriptor } from "../task-resource-fixtures.js";
-afterEach(cleanup);
+import { mockSettingsScroll } from "./settings-scroll-fixture.js";
+afterEach(() => { cleanup(); vi.unstubAllGlobals(); });
 it("finds documents when the keyword or lifecycle filter has no matching collection row", async () => {
  const f = settingsFixture("knowledge"), original = f.settings.getMockImplementation()!;
  const document = resourceDescriptor("knowledge.document-only", "knowledge", "孤立命中的文档", 0);
@@ -110,7 +111,8 @@ it("offers clone instead of editing protected resources and reads history withou
  await waitFor(()=>expect(f.settings).toHaveBeenCalledWith(expect.objectContaining({action:expect.objectContaining({kind:"history"})})));
  expect(f.settings.mock.calls.some(([input])=>input.action.kind==="restore_version")).toBe(false);
 });
-it("retains an explicitly selected project collection across pages when importing",async()=>{
+it("retains an explicitly selected project collection while appending before import",async()=>{
+ const scroll=mockSettingsScroll();
  const f=settingsFixture("knowledge"),original=f.settings.getMockImplementation()!,project_id=`project_${"p".repeat(26)}`;
  f.descriptor.ref.scope={kind:"project",project_id};const second=structuredClone(f.descriptor);second.ref.id="knowledge.second";second.name="其他集合";f.records.push(second);
  f.settings.mockImplementation(async request=>{
@@ -123,6 +125,6 @@ it("retains an explicitly selected project collection across pages when importin
  });
  const imports:unknown[]=[];f.api.importKnowledge=async request=>{imports.push(request);return {kind:"import",descriptor:null};};
  renderSettings(KnowledgeWorkbench,f.api,[{project_id,display_name:"项目甲"}]);const user=userEvent.setup();await user.selectOptions(screen.getByRole("combobox",{name:"范围"}),`project:${project_id}`);
- await user.click(await screen.findByRole("button",{name:"选择资料集合"}));await user.click(within(screen.getByRole("region",{name:"知识集合"})).getByRole("button",{name:"下一页"}));await screen.findByRole("button",{name:"选择其他集合"});
+ await user.click(await screen.findByRole("button",{name:"选择资料集合"}));act(()=>scroll.reveal(screen.getByRole("region",{name:"知识集合"})));await screen.findByRole("button",{name:"选择其他集合"});
  await user.click(screen.getByRole("button",{name:"导入源文件"}));await waitFor(()=>expect(imports).toHaveLength(1));expect(imports[0]).toMatchObject({target:{kind:"workspace",project_id},collection_ref:f.descriptor.ref});
 });

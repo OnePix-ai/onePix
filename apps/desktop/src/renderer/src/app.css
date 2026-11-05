@@ -205,6 +205,16 @@ button:disabled {
   scroll-behavior: smooth;
 }
 
+.workspace-main:has(> .library-workbench) {
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+.workspace-main:has(> .library-workbench) > .system-band {
+  flex: none;
+}
+
 .workspace-main:has(.task-session-route--agent) {
   display: flex;
   flex-direction: column;
@@ -4938,9 +4948,10 @@ h4 {
 
 .library-workbench {
   display: grid;
+  flex: 1;
   gap: 12px;
   grid-template-rows: auto auto minmax(0, 1fr);
-  min-height: 100%;
+  min-height: 0;
   min-width: 0;
   padding: 18px 20px;
 }
@@ -5053,22 +5064,17 @@ h4 {
   width: 38px;
 }
 
-.library-pagination {
+.library-load-anchor {
+  height: 1px;
+  pointer-events: none;
+}
+
+.library-load-error {
   align-items: center;
   display: flex;
   flex-wrap: wrap;
   gap: 8px;
-  justify-self: start;
-  margin-top: 14px;
-  max-width: 100%;
-  min-width: 0;
-}
-
-.library-pagination-current {
-  color: var(--color-text-muted);
-  font-size: 12px;
-  font-variant-numeric: tabular-nums;
-  white-space: nowrap;
+  margin-top: 8px;
 }
 
 .library-search {
@@ -5114,6 +5120,11 @@ h4 {
   min-height: 0;
   min-width: 0;
   overflow: auto;
+}
+
+.library-list-region:has(> .knowledge-layout-region) {
+  display: flex;
+  flex-direction: column;
 }
 
 .library-record-list,
@@ -5209,22 +5220,29 @@ h4 {
 
 .knowledge-layout-region {
   container: knowledge / inline-size;
+  flex: 1;
+  min-height: 0;
   min-width: 0;
 }
 
 .knowledge-master-detail {
-  align-items: start;
   display: grid;
   gap: 20px;
   grid-template-columns: minmax(160px, 0.28fr) minmax(0, 1fr);
+  grid-template-rows: minmax(0, 1fr);
+  height: 100%;
   min-width: 0;
 }
 
 .knowledge-collections-pane,
 .knowledge-documents-pane {
+  align-content: start;
   display: grid;
   gap: 8px;
+  min-height: 0;
   min-width: 0;
+  overflow: auto;
+  overscroll-behavior-y: contain;
 }
 
 .knowledge-master-detail h3 {
@@ -5294,6 +5312,7 @@ h4 {
 @container knowledge (max-width: 580px) {
   .knowledge-master-detail {
     grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: fit-content(40%) minmax(0, 1fr);
   }
 
   .knowledge-collections-pane {
@@ -5301,11 +5320,6 @@ h4 {
     border-right: 0;
     padding-bottom: 12px;
     padding-right: 0;
-  }
-
-  .knowledge-collection-list {
-    max-height: 220px;
-    overflow: auto;
   }
 }
 

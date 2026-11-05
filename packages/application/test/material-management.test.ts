@@ -22,7 +22,7 @@ it("paginates filtered material records using their real count and no phantom th
  const rows=[row("asset_a","Rabbit","grass"),row("asset_b","Other","rabbit reference"),row("asset_c","Unrelated","")],query={query:"rabbit",kind:"all" as const,source:"all" as const,page_size:1};
  const first=await selectMaterialPage(scope,3,rows,query);expect(first.total_count).toBe(2);expect(first.items).toHaveLength(1);expect(first.next_cursor).toBeDefined();
  const second=await selectMaterialPage(scope,3,rows,{...query,cursor:first.next_cursor});expect(second.total_count).toBe(2);expect(second.items).toHaveLength(1);expect(second.next_cursor).toBeUndefined();
- await expect(selectMaterialPage(scope,4,rows,{...query,cursor:first.next_cursor})).rejects.toThrow("material_cursor_stale");
+ await expect(selectMaterialPage(scope,4,rows,{...query,cursor:first.next_cursor})).rejects.toMatchObject({failure:{code:"cursor_invalid"}});
  await expect(selectMaterialPage(scope,3,rows,{...query,query:"different",cursor:first.next_cursor})).rejects.toThrow("material_cursor_stale");
 });
 it("does not leak a material from a different scope or accept ambiguous replacement input",async()=>{

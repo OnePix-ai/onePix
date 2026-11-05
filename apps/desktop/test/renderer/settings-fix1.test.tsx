@@ -6,7 +6,8 @@ import { ResourceSettingsEditor } from "../../src/renderer/src/features/librarie
 
 import { renderSettings, settingsFixture } from "./settings-resource-fixture.js";
 import type { SettingsResourceValue } from "@onepix/contracts";
-afterEach(cleanup);
+import { mockSettingsScroll } from "./settings-scroll-fixture.js";
+afterEach(() => { cleanup(); vi.unstubAllGlobals(); });
 const deferred = <T,>() => {
   let resolve!: (value: T) => void;
   const promise = new Promise<T>(done => {
@@ -153,6 +154,7 @@ it("refreshes a selected global detail after paging to B without replacing its d
     };
     return value;
   });
+  const scroll = mockSettingsScroll();
   renderSettings(MemoryWorkbench, f.api, [{
     project_id,
     display_name: "B"
@@ -161,9 +163,7 @@ it("refreshes a selected global detail after paging to B without replacing its d
   const content = await screen.findByLabelText("内容");
   await user.clear(content);
   await user.type(content, "Retained draft");
-  await user.click(screen.getByRole("button", {
-    name: "下一页"
-  }));
+  act(() => scroll.reveal());
   await waitFor(() => expect(f.settings.mock.calls.some(([request]) => request.target.project_id === project_id && request.action.kind === "list")).toBe(true));
   f.records[0] = {
     ...f.descriptor,
