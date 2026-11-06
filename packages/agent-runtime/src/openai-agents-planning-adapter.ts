@@ -33,6 +33,7 @@ import { z } from "zod";
 
 import { OnePixAgentsModelProvider } from "./model-bridge.js";
 import { portableJsonSchemaFromZod } from "./portable-json-schema.js";
+import { assetPreparationPlanFeedback } from "./planning-feedback-guidance.js";
 
 type AgentPlanningTraceStatus =
   | "cancelled"
@@ -642,6 +643,7 @@ function buildPlanningInstructions(
     "Copy citations only from context_items entries with an explicit citation. Registry and resource-directory metadata are not file-attachment citations. If no citation was supplied, return an empty citations array.",
     "For short-drama and series episode recipes, capability_catalog.production_capabilities supplies exact production route_id, subjects, reference bounds, lip_sync, dialogue_mapping, duration and output_sizes evidence. Choose only these retained routes; do not infer them from model names or generic input roles. Use active short-drama schema_version=2 with ordered dialogue_cues {utterance_id, delivery:on_screen|off_screen|narration}; canonical screenplay owns role, text and voice binding. Preserve continuous same-shot A/B/A dialogue rather than splitting it to satisfy old single-line limits. For native/postprocess on-screen dialogue, speaker_targets bind actual visible instance_id to unique left/right slots. A characterized first-frame-dual-driving-audio route requires two real visible targets and exact first_frame, driving_audio_left and driving_audio_right ports; full-shot per-role tracks contain only their on-screen cues, with genuine silent-listener intervals. Off-screen speech and narration never drive mouths. Use a separately authorized video.silent ordinary first-frame route for silent/reaction or off-screen-only shots; never invent a second actor or two fake silent driving tracks. Declare video.fallback only within the original model policy and cumulative budget; UNKNOWN or local cancellation never authorizes another submission. When exact lip sync is not requested, use video.dialogue_route=voiceover and a lip_sync=none first_frame video route (omit postprocess) for co-visible people, cartoon animals or realistic animals. Voiceover uses every canonical utterance and measured per-utterance subtitles and discards provider audio; it does not certify mouth motion or a speaking target. Protocol metadata and intended input slots do not prove generated identity, animal support or lip-sync quality. Preserve explicit exact-lip-sync requests: require a characterized native/postprocess route or explain unavailable capability, never silently downgrade.",
     "For each short-drama or episode input.shots[i].views, include every visible instance using an angle declared by its asset recipe; never invent future view IDs. For an instance first appearing in a scene, copy the exact object from its layout.initial_states into start_states; later copy the previous end state exactly, including pose, position, variant and held instances. Put movement in action and end_states, and preserve the full axis object across the shared scene.",
+    ...(executionKind === "short-drama" ? ["For an exact locked image listed in constraints.creation_work.asset_conditioning_references, copy its ArtifactRef to reference_artifact on that character asset's generate node. Use the matching native_continuity.visuals pin_id as the canonical screenplay and characters role_id, then bind its instance to the generated asset and its scoped shot views. Use an empty depends_on and omit source_binding_id. Leave that asset's sources and definition.source_binding_ids empty. Preserve the original character, appearance and scope locks, and keep hydrated subject packages on their existing verified-view bindings. Set asset_preparation.plan.publish=false when using reference_artifact."] : []),
     "Copy every consumed capability selection exactly from capability_catalog, including profile_id, provider_id, model_id, and workflow identity when present.",
     "Copy workflow_id only from the selected capability_catalog entry's workflow.workflow_id; omit workflow_id for direct API capabilities whose entry has no workflow; never derive workflow_id from model_id.",
     "For capabilities listed in resolved_model_policy.automatic_execution, choose a matching capability_catalog entry; every other resolved execution selection is locked and must be copied exactly.",
@@ -696,13 +698,20 @@ function planningObservationInstructions(feedback: AgentPlanningFeedbackV1): rea
     ...(guard === "native_work_output_mismatch" ? ["Copy the exact output dimensions, duration, tolerance and rational frame rate from constraints.creation_work; do not substitute defaults."] : []),
     ...(guard === "native_work_identity_mismatch" ? ["Preserve the exact original work ID, revision and host-supplied digest from constraints.current_work_ref for native recipes, including asset preparation and series works. The video-only constraints.creation_work snapshot must retain the same identity when present. Never invent or ask the user to calculate host proof fields."] : []),
     ...(["native_continuity_subject_missing","native_continuity_invariants_missing","native_continuity_subject_scope_mismatch"].includes(guard??"") ? ["Copy exact continuity preparation subject IDs, shot associations and invariant text from the trusted creation_work snapshot. These are host facts, not new user slots."] : []),
-    ...(guard === "native_continuity_reference_missing" ? ["Preserve the original per-shot reference artifacts through the source binding actually consumed by each asset view. An unused source or an adopt/transform dependency does not condition that output. Never substitute another source."] : []),
+    ...(guard === "native_continuity_reference_missing" ? ["Preserve the original per-shot reference artifacts through the source binding actually consumed by each asset view or through reference_artifact when the host lists that exact reference in constraints.creation_work.asset_conditioning_references. An unused source or an adopt/transform dependency does not condition that output. Never substitute another source."] : []),
+    ...(guard === "native_asset_view_unprepared" ? ["In asset_preparation.plan.assets, every recipe.required_views angle needs an exact authorized source or a generation node for that angle. For a secondary generated angle, use the verified first view as a dependency. Remove an extra angle only when it is unrequested and unused by any shot or layout."] : []),
     ...(guard === "native_continuity_reference_role_unsupported" ? ["Use only reference roles attested by the selected pipeline and model. Do not relabel a first/last frame or invent view authority to make a reference fit; unresolved capability gaps must remain unresolved."] : []),
     ...(guard === "native_continuity_voice_pin_ambiguous" ? ["The original shot-level voice pin has no unambiguous role binding when the same continuous shot contains multiple canonical speakers; matching voice settings across roles do not resolve the ambiguity. Preserve the original continuous shot, voice pin, canonical cues, each role's voice and budget. Do not choose the first speaker, share the pinned voice across roles, drop the pin or split an explicitly continuous shot to satisfy validation. Correct only from existing trusted role intent. If the intended role is genuinely unknown, leave this constraint unresolved for existing creator recovery to ask for clarification. This observation grants no additional tools, spending or planning attempts."] : []),
     ...(guard === "native_continuity_voice_mismatch" ? ["Keep the exact original voice selection, speed and reference audio for each bound shot. Do not invent an equivalent voice or silently drop the reference."] : []),
     ...(guard === "continuity_generation_required" ? ["Preserve fresh conditioned generation for required continuity inputs. Do not replace it with graphic, source reuse or animation strategies."] : []),
     ...(feedback.kind === "validation" ? ["Correct the listed schema-owned fields against the complete output schema. expected_type is a required JSON type, never a default value or evidence that the user omitted information."] : []),
+    ...(feedback.kind === "validation" ? assetPreparationPlanInstructions(feedback.issues) : []),
   ];
+}
+
+function assetPreparationPlanInstructions(issues: Parameters<typeof assetPreparationPlanFeedback>[0]): readonly string[] {
+  const guidance = assetPreparationPlanFeedback(issues);
+  return guidance ? [`Remove unexpected fields inside the required object. Keep the asset preparation plan and preserve the current work and its continuity requirements. ${JSON.stringify(guidance)}`] : [];
 }
 
 export class OpenAiAgentsPlanningAdapter implements AgentRuntimePortV2 {
@@ -773,6 +782,8 @@ export class OpenAiAgentsPlanningAdapter implements AgentRuntimePortV2 {
       let validationIssues: ReturnType<typeof boundedValidationIssues> = [];
       let validationBoundary: "candidate_schema" | "execution_input" = "candidate_schema";
       let receivedOutputInvalid = false;
+      let providerContextRetryInput: string | undefined;
+      let useCompactAfterProviderRejection = false;
       for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
         if (options.signal.aborted) throw abortError();
         const retryInstructions = [
@@ -789,14 +800,16 @@ export class OpenAiAgentsPlanningAdapter implements AgentRuntimePortV2 {
                   ? "The previous received response failed JSON decoding. Return one complete JSON candidate object without markdown or surrounding prose, with citations, execution_request, model_digest, plan, schema_version, skill. This is an output contract correction, not evidence of missing user requirements."
                   : "The previous candidate failed strict schema validation. Return the complete candidate envelope with citations, execution_request, model_digest, plan, schema_version, skill. Correct the listed schema-owned paths while preserving the full output contract.",
                 `[VALIDATION_ISSUES]\n${JSON.stringify(validationIssues)}\n[/VALIDATION_ISSUES]`,
+                ...assetPreparationPlanInstructions(validationIssues),
               ]),
         ];
-        const input = `[USER_GOAL]\n${request.goal}${
+        const input = providerContextRetryInput ?? `[USER_GOAL]\n${request.goal}${
           retryInstructions.length === 0
             ? ""
             : `\n\n[RETRY]\n${retryInstructions.join("\n")}`
         }`;
-        let outputType=fullOutputType;
+        providerContextRetryInput = undefined;
+        let outputType=useCompactAfterProviderRejection && compactOutputType ? compactOutputType : fullOutputType;
         const full=this.#config.model_provider.measureContext({input,systemInstructions:instructions,outputType});
         if(!full.fits){
           const compact=compactOutputType?this.#config.model_provider.measureContext({input,systemInstructions:instructions,outputType:compactOutputType}):undefined;
@@ -810,6 +823,17 @@ export class OpenAiAgentsPlanningAdapter implements AgentRuntimePortV2 {
           signal: options.signal,
         }).catch((error: unknown) => {
           if (options.signal.aborted) throw abortError();
+          if (error instanceof ProviderOperationError && error.failure.code === "UPSTREAM_REJECTED" &&
+              error.failure.phase === "submit" && error.failure.detail === "context_window_exceeded" &&
+              !error.failure.retryable && attempt < maxAttempts && outputType === fullOutputType && compactOutputType) {
+            const compact = this.#config.model_provider.measureContext({ input, systemInstructions: instructions, outputType: compactOutputType });
+            if (compact.fits && compact.input_bytes < full.input_bytes) {
+              usage = { ...usage, requests: usage.requests + 1 };
+              useCompactAfterProviderRejection = true;
+              providerContextRetryInput = input;
+              return undefined;
+            }
+          }
           // A decode failure proves a response was received. Submission/network
           // uncertainty and arbitrary SDK errors cannot authorize another call.
           if (!(error instanceof ProviderOperationError) ||
@@ -818,7 +842,7 @@ export class OpenAiAgentsPlanningAdapter implements AgentRuntimePortV2 {
           validationBoundary = "candidate_schema";
           validationIssues = [{ code: "custom", path: [] }];
           receivedOutputInvalid = true;
-          if (attempt < maxAttempts) return undefined;
+          if (attempt < maxAttempts && !useCompactAfterProviderRejection) return undefined;
           throw new AgentPlanningFailure({
             code: "invalid_model_output",
             diagnostic: {
@@ -883,7 +907,10 @@ export class OpenAiAgentsPlanningAdapter implements AgentRuntimePortV2 {
                   return false;
                 }
             })();
-            if (!accepted) continue;
+            if (!accepted) {
+              if (useCompactAfterProviderRejection) break;
+              continue;
+            }
           }
           await this.#recordTrace(
             "success",
@@ -898,6 +925,7 @@ export class OpenAiAgentsPlanningAdapter implements AgentRuntimePortV2 {
             status: "candidate",
           };
         }
+        if (useCompactAfterProviderRejection) break;
       }
       throw new AgentPlanningFailure({
         code: "invalid_model_output",
@@ -909,7 +937,7 @@ export class OpenAiAgentsPlanningAdapter implements AgentRuntimePortV2 {
             ? { schema_version: 1, boundary: validationBoundary, kind: "validation", issues: validationIssues.map(issue => ({ ...issue, path: [...issue.path] })) }
             : { schema_version: 1, boundary: validationBoundary, kind: "guard", guard: "model_output_schema_mismatch" },
         },
-        retryable: true,
+        retryable: !useCompactAfterProviderRejection,
       });
     } catch (error) {
       if (isAbortError(error)) {

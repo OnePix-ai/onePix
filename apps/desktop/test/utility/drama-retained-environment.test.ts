@@ -21,3 +21,30 @@ it.each(["voiceover","narration"] as const)("retains and reopens all-%s shots us
  const {creationAdmissionIdentity}=await import("@onepix/agent-contracts"),{productionDigest}=await import("../../../../packages/node-engine/src/internal/utility/short-drama/files.js"),{shortDramaPipelineInputSchema}=await import("@onepix/application"),{NativeDramaScreenplayOwner}=await import("../../../../packages/node-engine/src/internal/utility/short-drama/screenplay-owner.js"),{retainDramaEnvironment,readDramaEnvironment}=await import("../../../../packages/node-engine/src/internal/utility/short-drama/environment.js"),{f,options}=await dramaStoryboardHostFixture(),admission=f.f.f.f.admission;if("kind"in admission.request)throw Error("pipeline");const input=shortDramaPipelineInputSchema.parse(admission.request.input),primary=input.video.selection,silent={...primary,model_id:"ordinary-silent"},original=options.lease.productionCapabilities!;input.video.silent={selection:silent,route_id:"first-frame"};if(mode==="voiceover")input.video.dialogue_route="voiceover";else for(const shot of input.shots){shot.speaker_targets=[];for(const cue of shot.dialogue_cues)cue.delivery="narration";}admission.request.input=JSON.parse(JSON.stringify(input));admission.input_digest=productionDigest(admission.request);admission.identity_digest=productionDigest(creationAdmissionIdentity(admission));
  const lease={...options.lease,productionCapabilities:(selection:typeof primary,kind:"image"|"video"|"speech")=>selection.model_id===silent.model_id?{...original(primary,"video")!,model_id:silent.model_id}:original(selection,kind)},screenplay=(await new NativeDramaScreenplayOwner(options).resolve(admission,signal)).value,plan=resolveNativeDramaCapabilities(input,lease,screenplay);expect(plan.nodes.filter(row=>row.descriptor.capability==="video").map(row=>row.requirement.selection)).toEqual([silent,silent,silent]);await retainDramaEnvironment(options,admission,lease,screenplay,signal);const restored=await readDramaEnvironment(options,admission,screenplay,signal);expect(restored.productionCapabilities?.(primary,"video")).toBeUndefined();expect(resolveNativeDramaCapabilities(input,restored,screenplay)).toEqual(plan);expect(f.f.f.submits()).toBe(0);expect(f.requests).toHaveLength(0);
 });
+
+it("keeps retained execution facts when the registry adds unused routes", async () => {
+  const { NativeDramaScreenplayOwner } = await import("../../../../packages/node-engine/src/internal/utility/short-drama/screenplay-owner.js");
+  const { retainDramaEnvironment, readDramaEnvironment } = await import("../../../../packages/node-engine/src/internal/utility/short-drama/environment.js");
+  const { f, options } = await dramaStoryboardHostFixture();
+  const admission = f.f.f.f.admission;
+  if ("kind" in admission.request) throw Error("pipeline");
+  const screenplay = (await new NativeDramaScreenplayOwner(options).resolve(admission, signal)).value;
+  const initial = resolveNativeDramaCapabilities(admission.request.input as never, options.lease, screenplay);
+  await retainDramaEnvironment(options, admission, options.lease, screenplay, signal);
+  const updatedLease = { ...options.lease, productionCapabilities: (...args: Parameters<NonNullable<typeof options.lease.productionCapabilities>>) => {
+    const descriptor = options.lease.productionCapabilities?.(...args);
+    if (descriptor?.capability !== "video") return descriptor;
+    const silent = descriptor.routes.find(route => route.lip_sync === "none")!;
+    return { ...descriptor, routes: [...descriptor.routes,
+      { ...silent, id: "same-size" },
+      { ...silent, id: "new-size", output_sizes: [{ width: 720, height: 1280 }] },
+    ] };
+  } };
+  const { NativeDramaStoryboardOwner } = await import("../../../../packages/node-engine/src/internal/utility/short-drama/storyboard-production.js");
+  const storyboards = new NativeDramaStoryboardOwner({ ...options, lease: updatedLease });
+  expect(await storyboards.preflight(admission, screenplay, signal)).toEqual(initial);
+  await retainDramaEnvironment(options, admission, updatedLease, screenplay, signal);
+  const restored = await readDramaEnvironment(options, admission, screenplay, signal);
+  expect(resolveNativeDramaCapabilities(admission.request.input as never, restored, screenplay)).toEqual(initial);
+  expect(f.requests).toHaveLength(0);
+});

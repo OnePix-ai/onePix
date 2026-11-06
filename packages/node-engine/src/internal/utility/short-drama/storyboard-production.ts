@@ -12,7 +12,7 @@ import type {NativeProductionRequestOwner} from "./request-owner.js";
 import type {NativeProductionStyleOwner} from "./style-owner.js";
 import {NativeProductionStageStore} from "./records.js";
 import {NativeProductionFiles,productionDigest} from "./files.js";
-import {resolveNativeDramaCapabilities} from "./capabilities.js";
+import {resolveDramaEnvironmentPlan} from "./environment.js";
 export interface NativeDramaStoryboardOptions extends NativeDramaScreenplayOptions {
  lease:ProviderRegistryLease;requests:NativeProductionRequestOwner;images:Pick<StandardAssetPort,"generateImage">;
  preparedAssets:Pick<NativeDramaAssetOwner,"prepare">;dialogue:Pick<NativeDramaDialogueOwner,"produce">;canvas:Pick<ProductionCanvasNormalizer,"normalize">;styles?:Pick<NativeProductionStyleOwner,"resolve">;
@@ -26,7 +26,7 @@ export class NativeDramaStoryboardOwner {
  constructor(options:NativeDramaStoryboardOptions){this.options=options;}
  async preflight(admission:CreationAdmissionV2,screenplay:ScreenplayV1,signal:AbortSignal){
   const options=this.options;if("kind"in admission.request||admission.request.pipeline_id!=="short-drama")throw Error("drama_storyboard_original_owner");
-  const input=shortDramaPipelineInputSchema.parse(admission.request.input),plan=resolveNativeDramaCapabilities(input,options.lease,screenplay);signal.throwIfAborted();
+  const input=shortDramaPipelineInputSchema.parse(admission.request.input),plan=await resolveDramaEnvironmentPlan(options,admission,options.lease,screenplay,signal);signal.throwIfAborted();
   selectImageGenerationSize({width:input.output.width,height:input.output.height},options.lease.imageConfiguration?.(input.storyboard.selection));
   if(!options.styles&&admission.document.resource_bindings.some(row=>row.ref.kind==="style"))throw Error("production_style_owner_unavailable");
   for(const shot of input.shots)for(const purpose of ["storyboard","shot-video","composition"] as const){

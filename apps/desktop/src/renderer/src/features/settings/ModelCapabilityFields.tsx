@@ -1,5 +1,23 @@
+import { effectiveInputTokenBudget, resolveAgentContextBudget, type ContextBudgetV1 } from "@onepix/agent-contracts";
 import { modelTextSettingsSchema, type ModelTextSettings, type ModelReasoningCapabilityV1 } from "@onepix/model-ports";
 import { useI18n } from "../../localization/LocaleProvider.js";
+
+function ContextBudgetPreview({ windowTokens }: { readonly windowTokens: number | undefined }): React.JSX.Element | null {
+  const { t, locale } = useI18n();
+  let budget: ContextBudgetV1;
+  try {
+    budget = resolveAgentContextBudget(32_768, windowTokens);
+  } catch {
+    // The input can contain an invalid draft while the user edits it.
+    return null;
+  }
+  const format = new Intl.NumberFormat(locale);
+  return <p className="quiet-text">{t("reasoning.contextBudget", {
+    window: format.format(budget.context_window_tokens),
+    budget: format.format(effectiveInputTokenBudget(budget)),
+    source: t(windowTokens === undefined ? "contextBudget.source.fallback" : "contextBudget.source.declared"),
+  })}</p>;
+}
 
 export function ModelCapabilityFields({ values, disabled, onChange }: {
   readonly values: readonly ModelTextSettings[];
@@ -65,6 +83,7 @@ export function ModelCapabilityFields({ values, disabled, onChange }: {
               </label>) : null}
             </>}
           </div>
+          <ContextBudgetPreview windowTokens={value.context_window_tokens ?? undefined} />
         </fieldset>
       ))}
     </details>

@@ -91,6 +91,48 @@ it("keeps exact original reference associations when native preparation also int
   expect(() => assertContinuityNativeProduction(document, input)).not.toThrow();
 });
 
+it("conditions generated character views on both exact pinned library images without claiming adopted views", () => {
+  const { document, input } = originalReferenceFixture();
+  const reference = input.asset_preparation.plan.assets[0]!.sources[0]!.source;
+  const companion = { ...reference, id: `art_${"c".repeat(26)}`, digest: "c".repeat(64) };
+  document.artifacts.push({ id: "companion_image", revision: 1, kind: "image", digest: companion.digest, content: companion, dependencies: [] });
+  document.continuity!.visual_pins.push({ id: "companion_reference", kind: "character", artifact: { id: "companion_image", revision: 1 }, locked: true });
+  const association = { pin_id: "companion_reference", role: "reference_image" as const };
+  document.shots[0]!.continuity!.visuals.push(association);
+  document.shots[2]!.continuity = { visuals: [association] };
+  if (input.screenplay.kind !== "inline") throw Error("inline fixture required");
+  for (const scene of input.screenplay.value.scenes) scene.utterances = [];
+  for (const shot of input.shots) { shot.dialogue_cues = []; shot.speaker_targets = []; }
+  for (const [index, exactReference] of [reference, companion].entries()) {
+    const role = input.characters[index]!, originalRoleId = role.role_id;
+    role.role_id = document.continuity!.visual_pins[index]!.id;
+    input.screenplay.value.roles[index]!.role_id = role.role_id;
+    const prepared = document.continuity!.requirements!.find(requirement => requirement.preparation?.subject_ids.includes(originalRoleId))!;
+    prepared.preparation!.subject_ids = [role.role_id];
+    const asset = input.asset_preparation.plan.assets[index]!;
+    asset.sources = [];
+    asset.definition.source_binding_ids = [];
+    delete asset.nodes[0]!.source_binding_id;
+    Object.assign(asset.nodes[0]!, { reference_artifact: exactReference });
+  }
+  input.work.digest = digest(document);
+
+  expect(() => assertContinuityNativeProductionForPlanning(document, input)).not.toThrow();
+  const scenePlan=structuredClone(input),assets=scenePlan.asset_preparation.plan.assets;
+  delete assets[0]!.nodes[0]!.reference_artifact;
+  assets[2]!.definition.invariants.push(...assets[0]!.definition.invariants.map(invariant=>({...invariant,id:`copied_${invariant.id}`})));
+  assets[2]!.nodes[0]!.reference_artifact=reference;
+  expect(() => assertContinuityNativeProductionForPlanning(document, scenePlan)).toThrow("creation_continuity_native:reference_missing");
+  const wrongRole=structuredClone(input);
+  wrongRole.characters[0]!.instance_id=input.characters[1]!.instance_id;
+  wrongRole.characters[1]!.instance_id=input.characters[0]!.instance_id;
+  const wrongRoleDocument=structuredClone(document);
+  wrongRoleDocument.continuity!.requirements=wrongRoleDocument.continuity!.requirements!.filter(requirement=>requirement.kind==="scene"||!requirement.preparation);
+  expect(() => assertContinuityNativeProductionForPlanning(wrongRoleDocument, wrongRole)).toThrow("creation_continuity_native:reference_missing");
+  Object.assign(input.asset_preparation.plan.assets[1]!.nodes[0]!, { reference_artifact: reference });
+  expect(() => assertContinuityNativeProductionForPlanning(document, input)).toThrow("creation_continuity_native:reference_missing");
+});
+
 it.each(["missing", "foreign", "unused", "invariants"] as const)("refuses native preparation that drops original reference %s conditioning", drift => {
   const { document, input } = originalReferenceFixture(), asset = input.asset_preparation.plan.assets[0]!;
   if (drift === "missing") asset.sources = [];
@@ -112,7 +154,10 @@ it.each(["adopt", "transform"] as const)("does not treat an unrelated dependency
 
 it("retains an original known view adopted implicitly without an explicit preparation node", () => {
   const { document, input } = originalReferenceFixture(), asset = input.asset_preparation.plan.assets[0]!;
-  asset.nodes = asset.nodes.filter(node => node.angle !== "front");
+  const front = asset.nodes.find(node => node.angle === "front")!;
+  asset.nodes = asset.nodes.filter(node => node !== front).map(node => ({
+    ...node, depends_on: node.depends_on.filter(id => id !== front.id),
+  }));
   expect(() => assertContinuityNativeProduction(document, input)).not.toThrow();
 });
 

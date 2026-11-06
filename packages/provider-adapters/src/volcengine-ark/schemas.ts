@@ -1,3 +1,4 @@
+import { isCanonicalBase64 } from "../core/base64.js";
 import { parse as parseWithoutDuplicateKeys } from "json-dup-key-validator";
 import { z } from "zod";
 
@@ -11,8 +12,7 @@ const SEEDANCE_MODEL_ID = "doubao-seedance-2-0-260128";
 const strictBase64Schema = z.string()
   .min(4)
   .max(MAX_PROVIDER_JSON_BYTES)
-  .regex(/^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/u)
-  .refine(hasCanonicalBase64PadBits, "Expected canonical Base64 padding");
+  .refine(isCanonicalBase64, "Expected canonical Base64");
 
 const imageDataUrlSchema = z.string()
   .max(MAX_PROVIDER_JSON_BYTES)
@@ -223,27 +223,4 @@ function assertBoundedJsonDepth(text: string): void {
       if (depth < 0) throw new TypeError();
     }
   }
-}
-
-function hasCanonicalBase64PadBits(value: string): boolean {
-  if (value.endsWith("==")) {
-    const candidate = base64Value(value[value.length - 3]);
-    return candidate !== false && (candidate & 0x0f) === 0;
-  }
-  if (value.endsWith("=")) {
-    const candidate = base64Value(value[value.length - 2]);
-    return candidate !== false && (candidate & 0x03) === 0;
-  }
-  return true;
-}
-
-function base64Value(value: string | undefined): number | false {
-  if (value === undefined || value.length !== 1) return false;
-  const code = value.charCodeAt(0);
-  if (code >= 0x41 && code <= 0x5a) return code - 0x41;
-  if (code >= 0x61 && code <= 0x7a) return code - 0x61 + 26;
-  if (code >= 0x30 && code <= 0x39) return code - 0x30 + 52;
-  if (value === "+") return 62;
-  if (value === "/") return 63;
-  return false;
 }

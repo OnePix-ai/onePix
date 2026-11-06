@@ -1,7 +1,7 @@
 import {z} from "zod";
 import {videoCreationDocumentSchema,screenplaySchema,productionSnapshotSchema,productionDependencySchema,productionReferenceProjectionSchema,resourceRefSchema,taskIdSchema,type ProductionSnapshotV2,type ProductionDependencyV1} from "@onepix/domain";
 import {resolveShotDialogue,resolveMeasuredShotDialogue} from "./shot-dialogue.js";
-import {validateProductionContinuityProjection} from "./continuity-generation.js";
+import {validateProductionContinuityProjection,type VerifiedConditionedAppearance} from "./continuity-generation.js";
 import {canonicalCreationValue} from "./canonical-value.js";
 import {productionPackageInputSchema,productionValueDigest,productionAssetViewNodeId,compileProductionReferences,compileProductionVideoStyle} from "./production-references.js";
 import {productionCapabilityPlanSchema,compileProductionCapabilityPlan} from "./production-capability-plan.js";
@@ -12,7 +12,7 @@ export const productionSnapshotInputSchema=z.object({task_id:taskIdSchema,dialog
 export type ProductionSnapshotInputV1=z.input<typeof productionSnapshotInputSchema>;
 const same=(a:unknown,b:unknown)=>canonicalCreationValue(a)===canonicalCreationValue(b);
 /** Freeze exact owned inputs; actual source authority is verified separately by the original host owner. */
-export async function sealProductionSnapshot(raw:unknown):Promise<ProductionSnapshotV2>{
+export async function sealProductionSnapshot(raw:unknown,conditioned:readonly VerifiedConditionedAppearance[]=[]):Promise<ProductionSnapshotV2>{
  const input=productionSnapshotInputSchema.parse(raw),document=input.document,screenplay=input.screenplay.value,clock=input.clock.value,performances=input.performances;
  const records=[input.screenplay,input.style,input.capability_plan,input.clock,...input.references,...(input.shot_styles??[])];for(const record of records)if(record.reference.task_id!==input.task_id||record.reference.digest!==await productionValueDigest(record.value,true))throw Error("production_snapshot_resource_changed");
  if(new Set((input.shot_styles??[]).map(row=>row.shot_id)).size!==(input.shot_styles??[]).length||(input.shot_styles??[]).some(row=>!performances.some(performance=>performance.shot_id===row.shot_id)))throw Error("production_snapshot_shot_style_identity");
@@ -52,7 +52,7 @@ export async function sealProductionSnapshot(raw:unknown):Promise<ProductionSnap
   await dep("composition","composition","node",videoNode,{storyboard:board.media,performance,clock:clock.shots[index],dialogue:measured.map(row=>row.binding)},["frozen_inputs"]);await dep("composition","composition","caption",`caption_${shot.id}`,{dialogue_captions:shot.dialogue_captions??null,caption:shot.caption??null,timing:shot.caption_timing??null},["dialogue_captions","caption","caption_timing"]);
  }
  if(used.size!==lines.size||input.dialogue.length!==lines.size)throw Error("production_snapshot_unused_utterance");
- validateProductionContinuityProjection(document,projections,performances,input.characters,screenplay);
+ validateProductionContinuityProjection(document,projections,performances,input.characters,screenplay,conditioned);
  const unique=new Map<string,ProductionDependencyV1>();for(const row of dependencies){const key=canonicalCreationValue([row.consumer,row.source_kind,row.source_id,row.fields]),prior=unique.get(key);if(prior&&prior.digest!==row.digest)throw Error("production_snapshot_dependency_identity_conflict");unique.set(key,row);}
  return productionSnapshotSchema.parse({schema_version:2,...(input.dialogue_mode?{dialogue_mode:input.dialogue_mode}:{}),id:input.id,revision:input.revision,work:{id:document.id,revision:document.revision,digest:await productionValueDigest(document)},screenplay:input.screenplay.reference,packages:input.packages.map(row=>row.reference),instances:input.instances,characters:input.characters,layouts:input.layouts,performances,dialogue:input.dialogue,storyboards:input.storyboards,references:input.references.map(row=>({shot_id:row.value.shot_id,projection:row.reference})),style:input.style.reference,style_digest:input.style.reference.digest,...(input.shot_styles?.length?{shot_styles:input.shot_styles.map(({shot_id,reference})=>({shot_id,reference}))}:{}),capability_plan:input.capability_plan.reference,clock:input.clock.reference,dependencies:[...unique.values()]});
 }

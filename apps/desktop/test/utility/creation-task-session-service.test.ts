@@ -1371,7 +1371,9 @@ it("reads only the latest linked run for a sidebar summary and omits unverified 
   });
   const row=(await service.list({schema_version:1})).items[0]!;
   expect(row).toMatchObject({task_session_id:id,run_count:2});
-  expect(row.latest_run).toBeUndefined();
+  expect(row.latest_run).toMatchObject({
+    task_id: "task_new_film", ordinal: 2, selected: true, status: "completed", artifact_available: false,
+  });
   expect(load).toHaveBeenCalledExactlyOnceWith("task_new_film");
   expect(f.starts).toEqual([]);
 });

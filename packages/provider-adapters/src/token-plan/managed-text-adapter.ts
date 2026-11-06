@@ -1,4 +1,5 @@
 import { isContextWindowRejection } from "../llm/context-window-rejection.js";
+import { encodeProviderTextBody } from "../http/text-request-body.js";
 import { textJsonExecutionAllowed, rememberVerifiedTextExecution } from "../capabilities/evidence.js";
 import {
   managedTextGenerationRequestSchema,
@@ -236,9 +237,7 @@ export class TokenPlanManagedTextAdapter implements ManagedTextGenerationPort {
       total_timeout_ms: remainingMs,
     });
     const built: CanonicalProviderHttpRequest = {
-      body: new TextEncoder().encode(JSON.stringify(
-        encodeAlibabaResponsesRequest(this.#model, request),
-      )),
+      body: encodeProviderTextBody(encodeAlibabaResponsesRequest(this.#model, request)),
       credential: Object.freeze({
         credential_ref: this.#profile.credential_ref!,
         placements: Object.freeze([{ kind: "bearer" as const }]),

@@ -13,8 +13,13 @@ describe('complete prompt context budget', () => {
     expect(estimateTextTokens('视频')).toBe(3);
     expect(measurePromptContext('视频', budget).input_bytes).toBe(6);
   });
-  test('keeps the independent byte guard even with a very large declared context window', () => {
-    expect(measurePromptContext('x'.repeat(512 * 1024 + 1), { ...budget, context_window_tokens: 2_000_000 })).toMatchObject({ fits: false, band: 'overflow' });
+  test('raises the byte cap for large declared windows and reports the effective input budget', () => {
+    const prompt = 'x'.repeat(600 * 1024);
+    expect(measurePromptContext(prompt, { ...budget, context_window_tokens: 262_144 })).toMatchObject({ fits: false });
+    expect(measurePromptContext(prompt, { ...budget, context_window_tokens: 400_000 })).toMatchObject({ fits: true, input_budget_tokens: 398_000 });
+    const large = { ...budget, context_window_tokens: 2_000_000 };
+    expect(measurePromptContext(prompt, large)).toMatchObject({ fits: true, input_budget_tokens: 524_288 });
+    expect(measurePromptContext('x'.repeat(1024 * 1024 + 1), large)).toMatchObject({ fits: false, band: 'overflow' });
   });
   test('rejects impossible output reservations instead of silently producing a negative budget', () => {
     expect(contextBudgetSchema.safeParse({ ...budget, max_output_tokens: 9_500 }).success).toBe(false);

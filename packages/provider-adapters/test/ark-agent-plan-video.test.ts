@@ -1,4 +1,5 @@
 import { agentPlanVideoParameterValidator } from "../src/ark-agent-plan/video-contracts.js";
+import { arkAgentPlanProductionModel } from "../src/ark-agent-plan/production-capability.js";
 import { createHash } from "node:crypto";
 import { canonicalProviderJson } from "@onepix/provider-adapters";
 import { describe, expect, it, vi } from "vitest";
@@ -180,9 +181,9 @@ function accepted() { return response({ id: "cgt-1" }); }
 function state(status: "queued" | "running" | "cancelled") {
   return response({ created_at: 1, id: "cgt-1", model: MODEL_ID, status, updated_at: 2 });
 }
-function succeeded(url = "https://result-01.tos-cn-beijing.volces.com/video.mp4?X-Tos-Signature=secret") {
+function succeeded(url = "https://result-01.tos-cn-beijing.volces.com/video.mp4?X-Tos-Signature=secret", modelId = MODEL_ID) {
   return response({ content: { video_url: url }, created_at: 1, duration: 5, framespersecond: 24,
-    generate_audio: false, id: "cgt-1", model: MODEL_ID, ratio: "16:9", resolution: "720p", seed: 42,
+    generate_audio: false, id: "cgt-1", model: modelId, ratio: "16:9", resolution: "720p", seed: 42,
     status: "succeeded", updated_at: 2, usage: { completion_tokens: 1000, total_tokens: 1000 } });
 }
 
@@ -237,6 +238,24 @@ describe("Agent Plan video", () => {
     expect(result.adapter).toEqual(ADAPTER);
     expect(http.requests.map((r) => r.path)).toEqual(["/api/plan/v3/contents/generations/tasks", "/api/plan/v3/contents/generations/tasks/cgt-1"]);
     expect(http.requests[0]!.json).toMatchObject({ model: MODEL_ID, duration: 5 });
+  });
+  it.each([
+    [MODEL_ID, 1080, 1920, "1080p"],
+    ["doubao-seedance-2.0", 1920, 1080, "1080p"],
+    ["doubao-seedance-2.0-fast", 720, 1280, "720p"],
+  ] as const)("uses the selected %s model for a %i × %i first-frame request", async (modelId, width, height, resolution) => {
+    const model = { ...MODEL, model_id: modelId, parameter_schema: agentPlanVideoParameterValidator(modelId).parameter_schema };
+    const route = arkAgentPlanProductionModel(binding(model)).capability.routes.find(route =>
+      route.output_sizes?.some(size => size.width === width && size.height === height))!;
+    const http = new Http([accepted(), succeeded(undefined, modelId)]);
+    await adapterFor(http, { model }).adapter.generate(request({
+      selection: { ...request().selection, model_id: modelId }, width, height, inputs: [firstFrame()],
+      parameters: { ...route.request_parameters, [route.duration_parameter!]: route.duration_seconds[0] },
+    }), new AbortController().signal);
+    expect(http.requests[0]!.json).toMatchObject({
+      model: modelId, duration: 4, ratio: "adaptive", resolution, generate_audio: false,
+      content: [{ type: "text" }, { type: "image_url", role: "first_frame" }],
+    });
   });
   it("maps web search to official tools wire field", async () => {
     const http = new Http([accepted(),succeeded()]);

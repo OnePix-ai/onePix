@@ -10,6 +10,9 @@ import {FileAssetAdoptionStore,FileAssetPublicationStore,FileWorkspaceOwnerStore
 import {imageBytes} from "../../../../packages/media/test/composition-fixture.js";
 import {creationFixture} from "../../../../packages/application/test/creation-fixture.js";
 import {NativeAdoptedImages,resolveCreationAdoptedImage} from "../../../../packages/node-engine/src/internal/utility/assets/adopted-image-sources.js";
+import {NativeAdoptedAssetSources} from "../../../../packages/node-engine/src/internal/utility/assets/adopted-sources.js";
+import {productionAuthoringFixture} from "../../../../packages/application/test/production-authoring-fixture.js";
+import {defaultCreationLocalToolPolicy} from "@onepix/agent-contracts";
 import {NativeAssetAdoptionMaterializer} from "../../../../packages/node-engine/src/internal/utility/assets/adoption-owner.js";
 import {creationDurableActionEvidence} from "../../../../packages/node-engine/src/internal/utility/task-session/creation-durable-action-evidence.js";
 import {DesktopCreationCompositionAuthority} from "../../src/utility/media/creation-composition-authority.js";
@@ -76,6 +79,46 @@ it("uses both adopted character images in a draft and standard continuity materi
   const raw={task_id:pipelineTask,pipeline_id:"standard" as const,phase:"storyboard" as const,context,source:selection,kind:"image" as const},published=await owner.materialize(raw,signal());expect(published.generation_resource?.digest).toBe(refs[index]!.digest);expect((await f.resources.resolve(published.generation_resource!)).bytes).toEqual(rows[index]!.bytes);expect(await new DesktopPipelineSourceOwner(sourceOptions).materialize(raw,signal())).toEqual(published);
  }
 },30000);
+
+it("authenticates both generic library images for short-drama conditioning and rejects a forged admitted pin", async () => {
+ const f=await fixture(),pip=await f.adopt("pip",[20,30,40]),posy=await f.adopt("posy",[120,90,10]);
+ const references=[pip,posy].map(row=>row.adopted_images[0]!.artifact);
+ const forged=artifactRefSchema.parse({...references[1]!,id:`art_${"f".repeat(26)}`});
+ const pins=[...references,forged],document=videoCreationDocumentSchema.parse({...f.state.document,revision:1});
+ document.artifacts.push(...pins.map((content,index)=>({id:`character_image_${index}`,revision:0,kind:"image" as const,digest:content.digest,dependencies:[],content})));
+ document.continuity={schema_version:1,visual_pins:pins.map((_ref,index)=>({id:`character_${index}`,kind:"character",artifact:{id:`character_image_${index}`,revision:0},locked:true})),voice_pins:[]};
+ for(const shot of document.shots.slice(0,2))shot.continuity={visuals:document.continuity.visual_pins.map(pin=>({pin_id:pin.id,role:"reference_image"}))};
+ await f.service.reviseDocument({task_session_id:id,expected_revision:0,operation_id:"draft_character_sources",document});
+
+ const input=productionAuthoringFixture();
+ input.work={id:document.id,revision:document.revision,digest:hash(document)};
+ Object.assign(input.asset_preparation.plan.assets[0]!.nodes[0]!,{reference_artifact:references[0]});
+ Object.assign(input.asset_preparation.plan.assets[1]!.nodes[0]!,{reference_artifact:references[1]});
+ Object.assign(input.asset_preparation.plan.assets[1]!.nodes[1]!,{reference_artifact:forged,depends_on:[]});
+ const request={schema_version:1 as const,pipeline_id:"short-drama",pipeline_version:"1.0.0",input};
+ const admission=creationAdmissionSchema.parse({
+  schema_version:2,operation_id:"short_drama_generation",task_id:`task_${"b".repeat(26)}`,task_session_id:id,scope:"global",
+  input_revision:0,document,resource_catalog_revision:0,request,resources:[],models:[],budget:{max_calls:1,max_cost_microunits:0},
+  estimated_cost:{kind:"known",microunits:0},source:{kind:"direct"},identity_digest:"a".repeat(64),input_digest:hash(request),
+  intent_journal_revision:null,admitted_at:now,local_tool_policy:defaultCreationLocalToolPolicy,
+  workspace_output_owner:{schema_version:1,task_session_id:id,task_id:task,original_sha256:"a".repeat(64)},
+ });
+ const entry=()=>({
+  originalAdmission:async()=>admission,
+  sessions:{get:async()=>({...await f.sessions.get(id),operations:[{id:admission.operation_id,status:"running"}]}),store:f.sessions},
+  journal:f.journal,
+ }) as never;
+ const owner=new NativeAdoptedAssetSources({...f.options,entry,manifest:async()=>{throw Error("Generic images require no subject package");}});
+ const put=vi.spyOn(f.artifacts,"put");
+ for(const [index,ref]of references.entries()){
+  const result=await owner.conditioningReference(admission,ref,signal());
+  expect(result).toMatchObject({artifact:ref,adoption_id:[pip,posy][index]!.receipt.id,scope:{kind:"global"}});
+ }
+ await expect(owner.conditioningReference(admission,forged,signal())).rejects.toThrow("asset_conditioning_reference_unverified");
+ await f.owners.updateGrant(id,0,{writable_prefixes:[],revoked:false,source_read_revoked:true});
+ await expect(owner.assertConditioningOwner(admission,references[0]!,signal())).rejects.toThrow(/scope_denied/);
+ expect(put).not.toHaveBeenCalled();
+});
 
 it("rejects malformed convertible image bytes while retaining the committed adoption",async()=>{
  const f=await fixture();await expect(f.adopt("broken",[20,30,40],new Uint8Array([1,2,3]))).rejects.toThrow("adopted_image_media_type");const adoptionId=`asset_adopt_${hash({task:`agtask_${hash(id).slice(0,32)}`,key:hash({task_session_id:id,operation_id:"operation_broken"})}).slice(0,40)}`,saved=await new FileAssetAdoptionStore(f.root).load(adoptionId);expect(saved?.receipt?.entries).toHaveLength(1);expect(saved?.image_materialization).toBeUndefined();expect(await f.artifacts.list(task)).toEqual([]);

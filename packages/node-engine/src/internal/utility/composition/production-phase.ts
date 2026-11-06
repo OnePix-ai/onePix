@@ -41,8 +41,12 @@ export class DesktopProductionPhaseService implements ProductionPhasePort {
   if(!checkpoint?.original_request||checkpoint.completed_stage!=="prepare_production"||checkpoint.next_stage!=="produce_assets"||checkpoint.pipeline_id!==input.pipeline_id||!same(checkpoint.context,input.context)||compositionDigest(checkpoint.original_request)!==checkpoint.request_sha256)throw Error("production_plan_exact_checkpoint_required");
   if(!this.options.resolveProduction)throw Error("production_plan_host_resolution_required");
   const prepared=productionPhaseResultSchema.parse(checkpoint.context.production_preparation),plan=await this.options.resolveProduction(checkpoint,prepared,signal);
+  if (input.pipeline_id === "short-drama") {
+   if (prepared.continuity_sources?.length) throw Error("production_phase_drama_original_continuity_owner_required");
+   return plan;
+  }
   const proofs=validateContinuityPreparation(plan.document,prepared.continuity_sources,input.task_id),sources=new DesktopPipelineSourceOwner(this.options);
-  for(const proof of proofs){if(input.pipeline_id==="short-drama")throw Error("production_phase_drama_original_continuity_owner_required");await sources.verifyGenerationSource(proof,{task_id:input.task_id,pipeline_id:input.pipeline_id,request_digest:checkpoint.request_sha256},signal);}
+  for(const proof of proofs)await sources.verifyGenerationSource(proof,{task_id:input.task_id,pipeline_id:input.pipeline_id,request_digest:checkpoint.request_sha256},signal);
   return plan;
  }
  async prepare(raw:ProductionPhaseDraft,signal:AbortSignal):Promise<ProductionPhaseResult>{
@@ -147,15 +151,18 @@ export class DesktopProductionPhaseService implements ProductionPhasePort {
    await store.admit(owner);
   }
   const continuity_sources:ContinuityGenerationSource[]=[];
-  for(const selection of continuitySourceSelectors(owner.document)){
-   if(pipeline_id==="short-drama")throw Error("production_phase_drama_original_continuity_owner_required");
-   const source=owner.document.artifacts.find(row=>row.id===selection.original.id&&row.revision===selection.original.revision);
-   if(!source||source.kind!=="image"&&source.kind!=="audio")throw Error("production_continuity_original_source_missing");
-   const copied=await new DesktopPipelineSourceOwner(this.options).materialize({task_id:run.task_id,pipeline_id:pipeline_id,context:checkpoint.context,phase:"storyboard",kind:source.kind,source:selection},signal);
-   if(!copied.generation_resource)throw Error("production_continuity_generation_resource_missing");
-   continuity_sources.push({selection,artifact:copied.artifact,resource:copied.generation_resource,source_receipt:copied.source_receipt});
+  // The native snapshot already authenticates its exact role references and derivations.
+  // Only standard production consumes materialized generic continuity sources.
+  if (pipeline_id !== "short-drama") {
+   for(const selection of continuitySourceSelectors(owner.document)){
+    const source=owner.document.artifacts.find(row=>row.id===selection.original.id&&row.revision===selection.original.revision);
+    if(!source||source.kind!=="image"&&source.kind!=="audio")throw Error("production_continuity_original_source_missing");
+    const copied=await new DesktopPipelineSourceOwner(this.options).materialize({task_id:run.task_id,pipeline_id:pipeline_id,context:checkpoint.context,phase:"storyboard",kind:source.kind,source:selection},signal);
+    if(!copied.generation_resource)throw Error("production_continuity_generation_resource_missing");
+    continuity_sources.push({selection,artifact:copied.artifact,resource:copied.generation_resource,source_receipt:copied.source_receipt});
+   }
+   validateContinuityPreparation(owner.document,continuity_sources,run.task_id);
   }
-  validateContinuityPreparation(owner.document,continuity_sources,run.task_id);
   const targets=productionPhaseTargets(owner.document);
   const target_seal=productionPhaseTargetSealSchema.parse({schema_version:1,selector:policy.automatic_repair.target_selector,request_digest:checkpoint.request_sha256,policy_digest:compositionDigest(policy),draft_digest:owner.document_digest,targets});
   const draft_ref=await this.options.resources.putJson(run.task_id,owner.document,signal);

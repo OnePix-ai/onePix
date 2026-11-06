@@ -281,11 +281,12 @@ export class DesktopPlanningResearchPort implements AgentPlanningResearchPort {
   }
 }
 
-export function planningResearchRequested(request: AgentPlanRequestV2): boolean {
+export function planningResearchRequested(request: Pick<AgentPlanRequestV2, "capability_requirements" | "managed_tools" | "goal">): boolean {
   return request.capability_requirements.some(capability =>
     capability.startsWith("research.") || capability === "web.search") ||
     request.managed_tools?.tools.includes("web_search") === true ||
-    /(?:search|research|current|latest|news|source|fact|compare|benchmark|搜索|检索|调研|资料|当前|最新|新闻|来源|事实|对比|比较)/iu.test(request.goal);
+    /\b(?:search|research|look up|news|benchmark|fact[- ]check|public sources?|external sources?|(?:current|latest) (?:prices?|rates?|data|events|results|statistics))\b/iu.test(request.goal) ||
+    /搜索|调研|联网|上网|查证|查找公开|查询公开|检索公开|最新(?:公开资料|资讯|数据|价格|进展)|新闻/u.test(request.goal);
 }
 
 export function needsPlanningResearch(context: AgentContextV2, request?: AgentPlanRequestV2): boolean {

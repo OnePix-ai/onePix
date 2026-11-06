@@ -57,9 +57,12 @@ import {
   withKlingJwtAuthorization,
 } from "./kling-jwt.js";
 import { snapshotOwnDataEntries } from "./untrusted-snapshot.js";
+import { isProviderTextBody } from "../http/text-request-body.js";
 
 export const MAX_PROVIDER_REDIRECTS = 3;
 export const MAX_PROVIDER_REQUEST_BODY_BYTES = 1024 * 1024;
+// A 1 MiB prompt can expand sixfold when JSON escapes control characters.
+const MAX_TEXT_GENERATION_BODY_BYTES = 6 * MAX_PROVIDER_REQUEST_BODY_BYTES + 16 * 1024;
 export const MAX_PROVIDER_REQUEST_HEADER_BYTES = 16 * 1024;
 export const MAX_PROVIDER_RESPONSE_BODY_BYTES = 8 * 1024 * 1024;
 const MAX_PROVIDER_MEDIA_RESPONSE_BODY_BYTES = 64 * 1024 * 1024;
@@ -561,7 +564,7 @@ function snapshotLegacyProviderHttpRequest(
   ) {
     throw configInvalid();
   }
-  if (input.body !== undefined && (!(input.body instanceof Uint8Array) || input.body.byteLength > MAX_PROVIDER_REQUEST_BODY_BYTES)) {
+  if (input.body !== undefined && !(input.body instanceof Uint8Array)) {
     throw configInvalid();
   }
   const json = input.json === undefined
@@ -595,6 +598,15 @@ function snapshotLegacyProviderHttpRequest(
   }
 
   const headers = Object.fromEntries(headerEntries);
+  const textBody = input.body !== undefined && isProviderTextBody(input.body);
+  if (textBody && (input.method !== "POST" || input.operation !== "non-idempotent-submit" ||
+      !/\/(?:chat\/completions|responses)$/u.test(input.path) ||
+      !headerEntries.some(([name, value]) => name.toLowerCase() === "content-type" && value === "application/json"))) {
+    throw configInvalid();
+  }
+  if (input.body !== undefined && input.body.byteLength > (textBody ? MAX_TEXT_GENERATION_BODY_BYTES : MAX_PROVIDER_REQUEST_BODY_BYTES)) {
+    throw configInvalid();
+  }
 
   const jsonSnapshot = json === undefined ? undefined : cloneStrictJsonRecord(json);
   const credential = snapshotCredential(

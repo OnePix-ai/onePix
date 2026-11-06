@@ -19,6 +19,23 @@ function confirmedContinue(parent:CreationAdmissionV2,state:CreationStateV2,even
  return !!receipt&&events.filter(value=>value.payload.type==="control.notice"&&value.payload.text===payload.text).length===1;
 }
 const sameReview=(a:unknown,b:unknown)=>{if(!a||typeof a!=="object")return false;const {confirmed_at:_confirmed,...review}=a as Record<string,unknown>;return canonicalCreationValue(review)===canonicalCreationValue(b);};
+
+function approvedDramaCheckpointContinue(parent:CreationAdmissionV2,state:CreationStateV2,event:CreationJournalEventV2){
+ const phase=state.production_phase,payload=event.payload;
+ if(parent.source.kind!=="approved_plan"||"kind"in parent.request||parent.request.pipeline_id!=="short-drama"||
+    !phase?.checkpoint||phase.proof.pipeline_operation_id!==parent.operation_id||phase.proof.task_id!==parent.task_id||
+    phase.proof.request_digest!==parent.input_digest||phase.proof.original_document_revision!==parent.input_revision||
+    payload.type!=="control.notice"||payload.text.length>2048||!payload.text.startsWith("Continue creation: "))return false;
+ let value:unknown;try{value=JSON.parse(payload.text.slice("Continue creation: ".length));}catch{return false;}
+ const parsed=taskSessionCreationContinueRequestSchema.safeParse(value);if(!parsed.success)return false;
+ const request=parsed.data,operation=state.operations.find(row=>row.id===parent.operation_id);
+ const approval=state.receipts.find(row=>row.operation_id===`approve_${compositionDigest(parent.operation_id)}`&&row.document_revision===parent.input_revision);
+ return !!operation?.dispatched_at&&!operation.cancel_requested_at&&!!approval&&event.timestamp>=operation.dispatched_at&&event.timestamp<=phase.checkpoint.updated_at&&
+   request.expected_revision>=approval.revision&&request.expected_revision<=state.revision&&
+   request.task_session_id===parent.task_session_id&&event.task_session_id===parent.task_session_id&&
+   request.document_revision===parent.input_revision&&event.document_revision===parent.input_revision&&event.stage===operation.stage&&
+   event.event_id===`control_${compositionDigest(request.operation_id)}`&&payload.text===`Continue creation: ${canonicalCreationValue(request)}`;
+}
 /** A failed application has no derived work; only the original deterministic rejection closes its intent. */
 function closedFeedbackRejection(
  parent:CreationAdmissionV2,state:CreationStateV2,events:readonly CreationJournalEventV2[],
@@ -92,7 +109,8 @@ export function assertProductionPhaseIntent(parent:CreationAdmissionV2,state:Cre
  if(parent.source.kind!=="stage"){
   if((head?.revision??null)!==parent.intent_journal_revision){
    const boundary=parent.intent_journal_revision??0,remaining=events.filter(event=>event.sequence>=boundary),terminal=state.operations.some(operation=>operation.id===parent.operation_id&&operation.status==="succeeded");
-   if(!terminal||!head||head.revision!==head.event_count||remaining.length!==head.event_count-boundary||remaining.some((event,index)=>event.sequence!==boundary+index||!["user.production_assessment","user.series_assessment"].includes(event.payload.type)))throw Error("production_phase_unconsumed_intent");
+   if(!head||head.revision!==head.event_count||remaining.length!==head.event_count-boundary||remaining.some((event,index)=>event.sequence!==boundary+index||
+     !(approvedDramaCheckpointContinue(parent,state,event)||terminal&&["user.production_assessment","user.series_assessment"].includes(event.payload.type))))throw Error("production_phase_unconsumed_intent");
   }
   return;
  }

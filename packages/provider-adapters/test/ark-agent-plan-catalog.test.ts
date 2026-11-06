@@ -38,6 +38,47 @@ describe("Ark Agent Plan catalog authority", () => {
     expect(() => assertProfileMatchesTemplate({ ...p, endpoint: { kind: "https", proxy: null, origin: "https://example.com" } })).toThrow();
   });
 
+  it("registers verified production routes for the models in the provider profile", () => {
+    const p = { ...profile(), enabled: true, credential_ref: "credential_01j00000000000000000000000" };
+    const snapshot = createProviderConfigSnapshot({ schema_version: 6, profiles: [p], defaults: {}, agent_defaults: {}, revision: 1 });
+    const clock = { now: () => 0, setTimeout: () => 1, clearTimeout() {} };
+    const http = { async request(): Promise<never> { throw Error("unexpected provider call"); } };
+    const registration = createArkAgentPlanRegistration(p, createArkAgentPlanBindings(p), {
+      clock, concurrency: new ProviderConcurrencyRegistry(clock), http, snapshot_id: snapshot.snapshot_id,
+    });
+    const production = registration.production_capabilities!;
+    expect(Object.keys(production)).toEqual(p.models.filter(model =>
+      model.capabilities.includes("image") || model.capabilities.includes("video")
+    ).map(model => model.model_id));
+    for (const model of p.models.filter(model => model.capabilities.includes("image"))) {
+      expect(production[model.model_id]).toMatchObject({
+        model_id: model.model_id, capability: "image",
+        routes: [{ id: "image", inputs: [{ role: "reference_image", min: 0, max: 10 }], reference_derivation: true }],
+      });
+      expect(registration.image_configurations?.[model.model_id]?.dimensions).toMatchObject({
+        min_pixels: 921_600, max_pixels: 4_624_220, max_aspect_ratio: 16,
+      });
+    }
+    const video = production["doubao-seedance-2.5"]?.routes.find(route => route.id === "video");
+    expect(video).toMatchObject({
+      id: "video", inputs: [{ role: "first_frame", min: 1, max: 1 }], lip_sync: "none",
+      output_sizes: [{ width: 1080, height: 1920 }],
+      duration_parameter: "duration", request_parameters: { ratio: "adaptive", resolution: "1080p", generate_audio: false },
+    });
+    expect(video?.duration_seconds).toEqual(Array.from({ length: 27 }, (_, i) => i + 4));
+    const routes = production["doubao-seedance-2.0"]!.routes;
+    expect(routes.some(route => route.request_parameters?.resolution === "4k")).toBe(false);
+    const landscape = routes.find(route => route.output_sizes?.some(size => size.width === 1920 && size.height === 1080));
+    expect(landscape?.request_parameters).toMatchObject({ resolution: "1080p", generate_audio: false });
+    expect(landscape?.duration_seconds).toEqual(Array.from({ length: 12 }, (_, i) => i + 4));
+    for (const modelId of ["doubao-seedance-2.0-fast", "doubao-seedance-2.0-mini"]) {
+      const declared = production[modelId]!.routes;
+      const portrait = declared.find(route => route.output_sizes?.some(size => size.width === 720 && size.height === 1280));
+      expect(portrait?.request_parameters).toMatchObject({ resolution: "720p", generate_audio: false });
+      expect(declared.some(route => route.request_parameters?.resolution === "1080p")).toBe(false);
+    }
+  });
+
   it("tests connection with a bounded dedicated text call without a models endpoint", async () => {
     const p = { ...profile(), enabled: true, credential_ref: "credential_01j00000000000000000000000" };
     const snapshot = createProviderConfigSnapshot({ schema_version: 6, profiles: [p], defaults: {}, agent_defaults: {}, revision: 1 });

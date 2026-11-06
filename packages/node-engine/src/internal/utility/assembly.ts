@@ -1175,6 +1175,7 @@ const taskSessions = new FileTaskSessionStore(agentRoot);
 const workspaceAssetAnalysis=new NativeWorkspaceAssetAnalysisSources({root:agentRoot,entry:()=>creationEntry,resources:taskResourceStore,artifacts:artifactStore});
 const seriesAssessments=new NativeSeriesAssessments({entry:()=>creationEntry,current:(id,signal)=>seriesHost.currentAssessment(id,signal)});
 const creationEntry = new DesktopCreationEntry({
+  checkpoints: checkpointStore,
   ...(executionMode==="development"?{recordFailure:createBoundedDevelopmentDiagnosticWriter<CreationRuntimeFailureDiagnostic>(join(layout.cacheRoot,"creation-runtime-failures.jsonl"))}:{}),
   fileReferences:{materialize:async(session_id,reference,signal)=>{if(!creatorWorkspace.fileReference)throw Error("file_reference_native_owner_unavailable");return creationFileContextSchema.parse(await creatorWorkspace.fileReference({session_id,reference},signal));}},cancelledResearchLookup:(request,signal)=>browserResearch.creator(request,"lookup",signal),seriesAssessments,ownership:executionOwnership,series:{resumeRoot:(...args)=>seriesHost.resumeRoot(...args),prepare:(...args)=>seriesHost.children.prepare(...args),verify:(...args)=>seriesHost.children.verify(...args)},assessments:productionAssessments,production:{singleAcceptance:(root,signal)=>productionAssessments.assertSingleAccepted(root,signal),verifySeries:(...args)=>seriesHost.verify(...args),verifyDrama:(admission,output,signal)=>dramaDelivery.verify(admission,output,signal),verifyAsset:(admission,output,signal)=>assetDelivery.verify(admission,output,signal)},analysis:{source:async(id,artifact,signal)=>await productionWorkView.analysisSource(id,artifact,signal)??workspaceAssetAnalysis.source(id,artifact,signal),verifySource:async(admission,source,signal,mode)=>await workspaceAssetAnalysis.source(admission.task_session_id,source.artifact,signal)?workspaceAssetAnalysis.verify(admission,source,signal,mode):productionWorkView.verifyAnalysisSource(admission,source,signal,mode),verify:(admission,output)=>verifyCreationAnalysis({entry:()=>creationEntry,resources:taskResourceStore},admission,output)},
   analysisSnapshot:async()=>{const lease=providerHost.retainCurrent();try{return lease.snapshot;}finally{lease.release();}},root:agentRoot,sourceTasksRoot:tasksRoot,clock,metadata:taskSessions,workspaces:taskWorkspaceStore,tasks:taskStore,artifacts:artifactStore,events:eventJournal,inputs:{async verify(ref){await taskResourceResolver.resolve(ref,new AbortController().signal);}},savedSnapshots:providerSnapshotStore,resources:{managedDirectory:(task,signal,request)=>creationResourceAccess.managedDirectory(task,signal,request),directory:(scope,signal)=>creationResourceAccess.directory(scope,signal),validateBindings:(...args)=>creationResourceAccess.validateBindings(...args),get signal(){return creatorResourcePublication.signal;},observe(taskSession,signal,style,document){return creationResourceAccess.observe(taskSession,signal,style,document);},resolve(taskSession,boundary){return creationResourceAccess.resolve(taskSession,boundary);},recheck(taskSession,boundary){return creationResourceAccess.recheck(taskSession,boundary);}},kernel:coordinator,snapshots:execution});
@@ -1445,6 +1446,10 @@ const agentStart = new DesktopAgentExecutionStartPort({
 });
 const agentValidator = new PlanValidator();
 const agentNormalizer = new DeterministicAgentExecutionRequestNormalizer({
+  listNativeTemplates: async () => {
+    const recipes = await new PipelineRecipeOwner(bundleLoader).describe(templateCatalog, new AbortController().signal);
+    return recipes.map(recipe => recipe.bundle);
+  },
   resolveDefaultTemplate:
     createDesktopAgentPlanningDefaultTemplateResolver(templateCatalog),
   resolveTemplateCategory:
@@ -1581,6 +1586,9 @@ const taskSessionService = new CreationTaskSessionService({
   ownership:executionOwnership,
   entry: creationEntry, clock, metadata: taskSessions,
   batches: batchSummaryStore,
+  async adoptedImageScope(id,ref,revision,signal){
+    return (await resolveCreationAdoptedImage({root:agentRoot,resources:taskResourceStore,artifacts:artifactStore},id,ref,signal,revision))?.version.scope;
+  },
   async preview(id,ref,revision){return materializeCreationPreview({artifacts:artifactStore,clock,async verifyOwner(){
     if(!await creationEntry.dependencies.productionView?.verifyPreview(id,revision??(await creationEntry.sessions.get(id))!.document.revision,ref,new AbortController().signal))await verifyCreationPreviewArtifact(id,ref,revision);
   }},ref);},

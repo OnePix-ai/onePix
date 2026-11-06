@@ -33,6 +33,7 @@ import {
   imageToVideoOutputSchema,
   standardOutputSchema,
 } from "@onepix/pipelines";
+import { shortDramaPipelineOutputSchema } from "@onepix/pipelines/composition-sources";
 import { creationCompositionOutputSchema } from "@onepix/pipelines/creation-composition";
 import { compositionEvidenceSchema, normalizedProbeSchema } from "@onepix/media";
 import type { HistoryStoredBundle } from "@onepix/persistence";
@@ -46,13 +47,15 @@ const PIPELINE_TITLES: Readonly<Record<string, string>> = Object.freeze({
   "digital-human": "Digital Human",
   "creation.compose": "Edited Video",
   "image-to-video": "Image to Video",
+  "short-drama": "Short Drama",
   standard: "Standard Video",
 });
 const PERSISTENCE_WARNING = "Some task history could not be saved";
 
 interface KnownOutputFacts {
   readonly duration_seconds: number | null;
-  readonly final_path: string | undefined;
+  readonly final_path?: string | undefined;
+  readonly final_artifact?: ArtifactRecord | undefined;
   readonly frame_count: number | null;
   readonly persistence_warning: boolean;
 }
@@ -76,7 +79,8 @@ export function projectHistoryBundle(
 ): HistoryUtilityDetailV1 {
   const core = projectCore(bundle);
   const output = projectKnownOutput(bundle);
-  const finalMedia = projectFinalMedia(bundle, output.final_path);
+  const finalArtifact = finalVideoArtifact(bundle, output);
+  const finalMedia = finalArtifact && descriptor(finalArtifact, "video/mp4", "final_playback");
   const frames = projectFrames(bundle.storyboard, bundle.artifacts);
   const terminalDiagnostic = projectTerminalDiagnostic(bundle.run, bundle.events);
   const creationPreset = projectTaskCreationPreset(bundle, context);
@@ -128,7 +132,7 @@ export function projectHistoryBundle(
 export function resolveHistoryFinalVideoArtifact(
   bundle: HistoryStoredBundle,
 ): ArtifactRecord | undefined {
-  return finalVideoArtifact(bundle, projectKnownOutput(bundle).final_path);
+  return finalVideoArtifact(bundle, projectKnownOutput(bundle));
 }
 
 export function projectUnavailableHistorySummary(
@@ -266,9 +270,32 @@ function projectKnownOutput(bundle: HistoryStoredBundle): KnownOutputFacts {
       );
       return {
         duration_seconds: probe.data.format.duration,
-        final_path: artifact?.path,
+        final_artifact: artifact,
         // History frame_count describes storyboard shots, not decoded media frames.
         frame_count: null,
+        persistence_warning: false,
+      };
+    }
+    case "short-drama": {
+      const parsed = shortDramaPipelineOutputSchema.safeParse(output);
+      if (!parsed.success || parsed.data.task_id !== bundle.run.task_id ||
+        bundle.run.pipeline_version !== parsed.data.pipeline.version || bundle.run.status !== "completed") return emptyOutputFacts();
+      const { final_video: final, inventory, media_summary: probe } = parsed.data;
+      const publication = inventory.find(item =>
+        item.operation === "final" && item.artifact.id === final.id &&
+        item.artifact.digest === final.digest && item.path === `media/${final.id}.mp4`
+      );
+      const artifact = publication && bundle.artifacts.find(candidate =>
+        candidate.task_id === final.task_id && candidate.kind === "video" &&
+        candidate.path === publication.path && candidate.sha256 === final.digest &&
+        candidate.size === publication.size_bytes
+      );
+      return {
+        duration_seconds: probe.format.duration,
+        final_artifact: artifact,
+        frame_count: new Set(inventory.flatMap(item =>
+          item.operation === "visual" && item.frame_index !== null ? [item.frame_index] : []
+        )).size,
         persistence_warning: false,
       };
     }
@@ -345,33 +372,25 @@ function completedOutput(events: readonly TaskEventRecordV1[]): unknown {
 function emptyOutputFacts(): KnownOutputFacts {
   return {
     duration_seconds: null,
-    final_path: undefined,
     frame_count: null,
     persistence_warning: false,
   };
 }
 
-function projectFinalMedia(
-  bundle: HistoryStoredBundle,
-  outputPath: string | undefined,
-): HistoryMediaDescriptorV1 | undefined {
-  const artifact = finalVideoArtifact(bundle, outputPath);
-  return artifact === undefined
-    ? undefined
-    : descriptor(artifact, "video/mp4", "final_playback");
-}
-
 function finalVideoArtifact(
   bundle: HistoryStoredBundle,
-  outputPath: string | undefined,
+  output: KnownOutputFacts,
 ): ArtifactRecord | undefined {
-  const candidates = (bundle.run.pipeline_id === "creation.compose" ? [outputPath] : [
-    outputPath,
+  if (bundle.run.pipeline_id === "creation.compose" || bundle.run.pipeline_id === "short-drama") {
+    return output.final_artifact;
+  }
+  const candidates = [
+    output.final_path,
     bundle.storyboard?.final_video_path ?? undefined,
     "video/final.mp4",
     "final/video.mp4",
     "final.mp4",
-  ]).filter((value): value is string => value !== undefined);
+  ].filter((value): value is string => value !== undefined);
   for (const path of candidates) {
     const artifact = bundle.artifacts.find((candidate) => candidate.path === path);
     if (
@@ -457,6 +476,7 @@ function projectTerminalDiagnostic(
   run: TaskRunV1,
   events: readonly TaskEventRecordV1[],
 ): HistoryUtilityErrorV1 | null {
+  if (run.status !== "failed" && run.status !== "cancelled" && run.status !== "interrupted") return null;
   const eventError = [...events].reverse().find((record) =>
     record.kind === "pipeline" &&
     (record.event.type === "pipeline.failed" ||

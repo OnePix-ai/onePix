@@ -44,9 +44,11 @@ export function summarizeCreationProcess(event:Event,events:ReadonlyMap<string,E
  if(payload.type==="model.request"||payload.type==="model.failure"||payload.type==="model.unknown"||payload.type==="model.retry"||payload.type.startsWith("phase.feedback.")){
   const prior="request_event_id"in payload?original(payload.request_event_id):undefined;
   const request=payload.type==="model.request"||payload.type==="phase.feedback.request"?payload:prior?.payload.type==="model.request"||prior?.payload.type==="phase.feedback.request"?prior.payload:undefined;
-  const facts:Fact[]=request?[{kind:"resources",value:new Set(request.applied_resources.map(page=>JSON.stringify(page.ref))).size},...numeric("input_tokens","context_measurement"in request?request.context_measurement?.input_tokens_estimate:undefined)]:[];
+  const measurement=request?.type==="model.request"?request.context_measurement:undefined;
+  const contextBudget=request?.type==="model.request"?request.context_budget:undefined;
+  const facts:Fact[]=request?[{kind:"resources",value:new Set(request.applied_resources.map(page=>JSON.stringify(page.ref))).size},...numeric("input_tokens",measurement?.input_tokens_estimate)]:[];
   facts.push(...elapsed(prior));
-  return facts.length?{operation:"model",facts:facts.slice(0,3)}:undefined;
+  return facts.length?{operation:"model",facts:facts.slice(0,3),...(contextBudget?{context_budget:contextBudget}:{})}:undefined;
  }
  if(payload.type==="continuation.start"){
   const facts=[...numeric("model_limit",payload.model_call_limit),...numeric("tool_limit",payload.tool_call_limit)];

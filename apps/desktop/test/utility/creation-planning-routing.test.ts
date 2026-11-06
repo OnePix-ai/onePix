@@ -7,7 +7,8 @@ import { InMemoryMemoryStore } from "@onepix/memory";
 import { DeterministicTokenRetriever, InMemoryDocumentStore } from "@onepix/retrieval";
 import { SkillRegistry } from "@onepix/skills";
 import { ToolRegistry } from "@onepix/tools";
-import { pipelineRequestSchema } from "@onepix/domain";
+import { pipelineRequestSchema, templateBundleRefSchema } from "@onepix/domain";
+import { ImmutableTemplateBundleLoader, ImmutableTemplateCatalog } from "@onepix/resources/node";
 import { productionAuthoringFixture } from "../../../../packages/application/test/production-authoring-fixture.js";
 import { productionFixture } from "../../../../packages/application/test/production-snapshot-fixture.js";
 import { assetFixture } from "../../../../packages/application/test/asset-preparation-fixture.js";
@@ -17,6 +18,7 @@ import { validateDesktopAgentPlanningExecutionRequest } from "../../src/utility/
 import { planningValidationFeedback } from "../../../../packages/agent-planning/src/planning-validation-diagnostic.js";
 import { productionDigest } from "../../../../packages/node-engine/src/internal/utility/short-drama/files.js";
 import { dramaProductionHostFixture } from "./drama-production-host-fixture.js";
+import { PipelineRecipeOwner } from "../../../../packages/node-engine/src/internal/utility/composition/pipeline-recipe-owner.js";
 
 async function nativePlanningFixture(withOriginalReference = false) {
   const inventory = await loadCompiledAgentSkills(resolve("resources"));
@@ -107,6 +109,29 @@ it("prepares required short-drama work with its registered native skill and admi
   expect(admitted.plan.constraints).toEqual(goal.constraints);
   expect(prepared.request.constraints.creation_work).toMatchObject({ native_continuity: { requirements: source.continuity?.requirements } });
   expect(() => assertContinuityNativeProduction(source, input)).not.toThrow();
+});
+
+it("binds the only verified native composition template before a formal short-drama plan is approved", async () => {
+  const { candidate, prepared, input } = await nativePlanningFixture();
+  const root = resolve("resources");
+  const recipes = new PipelineRecipeOwner(new ImmutableTemplateBundleLoader(root));
+  const signal = new AbortController().signal;
+  const catalog = await recipes.describe(new ImmutableTemplateCatalog(root), signal);
+  expect(catalog).toHaveLength(1);
+  const invented = { ...input, template: templateBundleRefSchema.parse({ id: "onepix.1080x1920.vertical", version: "1.0.0", digest: input.work.digest }) };
+  await expect(recipes.prepare({ recipe: { bundle: invented.template, parameters: {} } }, signal)).rejects.toThrow();
+  const normalizer = new DeterministicAgentExecutionRequestNormalizer({
+    resolveDefaultTemplate: async () => input.template,
+    resolveTemplateCategory: async () => "video",
+    resolveSpeechVoiceId: async (_selection, requested) => requested,
+    listNativeTemplates: async () => catalog.map(row => row.bundle),
+  });
+  const inventedCandidate = agentPlanCandidateV2Schema.parse({ ...candidate, execution_request: { kind: "short-drama", input: invented } });
+  const normalized = await normalizer.normalize(inventedCandidate, prepared.validation);
+  const validated = await new PlanValidator().validate(normalized, prepared.validation);
+  if (validated.execution_request.kind !== "short-drama") throw Error("Expected native recipe");
+  expect(validated.execution_request.input).toEqual({ ...input, template: catalog[0]!.bundle });
+  await expect(recipes.prepare({ recipe: { bundle: validated.execution_request.input.template, parameters: {} } }, signal)).resolves.toHaveLength(1);
 });
 
 it("binds the authenticated work digest through actual native immutable screenplay resolution", async () => {

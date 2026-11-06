@@ -316,6 +316,10 @@ const directMediaOutputPolicyRuleManifestValue: DirectMediaOutputPolicyRuleManif
         host_pattern: "^result-[a-z0-9]{1,32}\\.tos-cn-beijing\\.volces\\.com$",
         port: 443,
       },
+      {
+        host_pattern: "^ark-(?:acg|content-generation)-cn-beijing\\.tos-cn-beijing\\.volces\\.com$",
+        port: 443,
+      },
     ],
     version: 1,
   },

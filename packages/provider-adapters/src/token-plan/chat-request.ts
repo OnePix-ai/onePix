@@ -1,4 +1,5 @@
 import { resolveTextReasoning } from "../capabilities/reasoning.js";
+import { encodeProviderTextBody } from "../http/text-request-body.js";
 import { jsonObjectProbeBody } from "../capabilities/probe-contract.js";
 import { textJsonExecutionAllowed } from "../capabilities/evidence.js";
 import {
@@ -136,7 +137,7 @@ export function buildTokenPlanChatRequest(
       ),
       total_timeout_ms: remainingMs,
     });
-    const body = new TextEncoder().encode(JSON.stringify({
+    const body = encodeProviderTextBody({
       ...resolveTextReasoning(authority.model, authority.request.reasoning, "chat-completions", authority.request.response_format, authority.request.max_output_tokens).parameters,
       max_completion_tokens: authority.request.max_output_tokens,
       messages: [{ content: authority.request.prompt, role: "user" }],
@@ -149,7 +150,7 @@ export function buildTokenPlanChatRequest(
         : {}),
       stream: false,
       temperature: authority.request.temperature,
-    }));
+    });
     const request: CanonicalProviderHttpRequest = {
       body,
       credential: Object.freeze({

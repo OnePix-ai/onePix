@@ -516,6 +516,7 @@ export class DesktopCreationRunnerFactory {
         },
         context: {
           fits: (turn, resources) => model.decisions.fitsContext!(turn, resources),
+          ...(model.contextBudgetSource ? {source:model.contextBudgetSource} : {}),
           ...(model.decisions.measureContext?{measure:(turn,resources)=>model.decisions.measureContext!(turn,resources)}:{})
         },
         resources:this.dependencies.assemblyDiagnostic?{validateDocument:resourcePort.validateDocument!,resolve:(current,after)=>this.dependencies.assemblyDiagnostic!.run("resources.resolve",()=>resourcePort.resolve(current,after))}:resourcePort,

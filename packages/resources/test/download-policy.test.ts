@@ -374,6 +374,8 @@ describe("direct media output origin policies", () => {
     ["dashscope-managed", "https://dashscope-result-sz.oss-cn-shenzhen.aliyuncs.com/result.png", true],
     ["dashscope-managed", "https://dashscope-a717.oss-accelerate.aliyuncs.com/result.png", true],
     ["ark-managed", "https://result-01.tos-cn-beijing.volces.com/result.png", true],
+    ["ark-managed", "https://ark-acg-cn-beijing.tos-cn-beijing.volces.com/result.mp4", true],
+    ["ark-managed", "https://ark-content-generation-cn-beijing.tos-cn-beijing.volces.com/result.mp4", true],
     ["kling-managed", "https://cdn-01.klingai.com/result.png", true],
   ] as const)("applies the immutable %s host rule", (policy_id, source, accepted) => {
     const policy = directMediaPolicy(policy_id);
@@ -395,6 +397,9 @@ describe("direct media output origin policies", () => {
     ["dashscope-managed", "https://attacker-a717.oss-accelerate.aliyuncs.com/result.png"],
     ["ark-managed", "https://result-01.tos-cn-beijing.volces.com.evil.test/result.png"],
     ["ark-managed", "https://result-01.tos-cn-beijing.object.example.test/result.png"],
+    ["ark-managed", "https://ark-acg-cn-beijing.tos-cn-beijing.volces.com.evil.test/result.mp4"],
+    ["ark-managed", "https://ark-content-generation-cn-beijing.tos-cn-beijing.volces.com:8443/result.mp4"],
+    ["ark-managed", "https://unreviewed-bucket.tos-cn-beijing.volces.com/result.mp4"],
     ["kling-managed", "https://cdn-01.klingai.com.evil.test/result.png"],
     ["kling-managed", "https://cdn.klingai.com/result.png"],
   ] as const)("rejects a host outside the %s code-owned grammar", (policy_id, source) => {

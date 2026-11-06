@@ -261,6 +261,13 @@ async function expectFailure(promise: Promise<unknown>, code: string, retryable:
 }
 
 describe("Agent Plan image", () => {
+  it("passes a multi-megabyte provider image through response decoding", async () => {
+    const data = "AQID".repeat(1_500_000);
+    const http = new ScriptedMediaHttp(reply({ created: 1, model: MODEL_ID, data: [{ b64_json: data }] }));
+    const state = adapterFor(http);
+    await expect(state.adapter.generate(REQUEST, new AbortController().signal)).resolves.toMatchObject({ adapter: ADAPTER });
+    expect(state.materializerState.calls[0]!.source).toEqual({ kind: "base64", data });
+  });
   it("exports the pinned parameter contract", () => {
     expect(agentPlanImageParameterValidator.parameter_schema).toEqual(PARAMETERS.parameter_schema);
   });

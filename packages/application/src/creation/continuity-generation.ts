@@ -1,5 +1,5 @@
 import {z} from "zod";
-import {artifactRefSchema,resourceRefSchema,type ProductionReferenceProjectionV1,type ShotPerformanceV2,type ScreenplayV1,type CharacterBindingV1,type VideoCreationDocumentV2} from "@onepix/domain";
+import {artifactRefSchema,resourceRefSchema,type ArtifactRef,type ProductionReferenceProjectionV1,type ShotPerformanceV2,type ScreenplayV1,type CharacterBindingV1,type VideoCreationDocumentV2} from "@onepix/domain";
 import {creationWorkSourceSelectorSchema,type CreationWorkSourceSelector} from "./creation-artifact-source.js";
 import {canonicalCreationValue} from "./contracts.js";
 export const continuityGenerationSourceSchema=z.object({selection:creationWorkSourceSelectorSchema.refine(value=>value.target.role==="continuity"),artifact:artifactRefSchema,resource:resourceRefSchema,source_receipt:resourceRefSchema}).strict();
@@ -34,11 +34,20 @@ export const continuityGenerationOutcomeSchema=z.discriminatedUnion("status",[
 export type ContinuityGenerationOutcome=z.infer<typeof continuityGenerationOutcomeSchema>;
 
 /** Existing pins may be shown as a projection; they cannot contradict canonical production inputs. */
-export function validateProductionContinuityProjection(document:VideoCreationDocumentV2,references:readonly ProductionReferenceProjectionV1[],performances:readonly ShotPerformanceV2[],characters:readonly CharacterBindingV1[],screenplay:ScreenplayV1){
+export interface VerifiedConditionedAppearance { readonly original: ArtifactRef; readonly derived: ArtifactRef; }
+export function validateProductionContinuityProjection(document:VideoCreationDocumentV2,references:readonly ProductionReferenceProjectionV1[],performances:readonly ShotPerformanceV2[],characters:readonly CharacterBindingV1[],screenplay:ScreenplayV1,conditioned:readonly VerifiedConditionedAppearance[]=[]){
  if(!document.continuity)return;const same=(a:unknown,b:unknown)=>canonicalCreationValue(a)===canonicalCreationValue(b);
  for(const shot of document.shots){const projection=references.find(row=>row.shot_id===shot.id),performance=performances.find(row=>row.shot_id===shot.id),associations=shot.continuity?.visuals??[];
-  const media=associations.map(association=>{const pin=document.continuity!.visual_pins.find(row=>row.id===association.pin_id),artifact=pin&&document.artifacts.find(row=>row.id===pin.artifact.id&&row.revision===pin.artifact.revision);if(!artifact||artifact.kind!=="image"||association.role!=="reference_image")throw Error("production_continuity_projection_mismatch");return artifact.content;});
-  if(associations.length&&(!projection||!same(media,projection.inputs.map(row=>row.artifact))))throw Error("production_continuity_projection_mismatch");
+  const media=associations.map(association=>{const pin=document.continuity!.visual_pins.find(row=>row.id===association.pin_id),artifact=pin&&document.artifacts.find(row=>row.id===pin.artifact.id&&row.revision===pin.artifact.revision);if(!pin||!artifact||artifact.kind!=="image"||association.role!=="reference_image")throw Error("production_continuity_projection_mismatch");return {pin,artifact:artifact.content};});
+  if (media.length && !same(media.map(row => row.artifact), projection?.inputs.map(row => row.artifact))) {
+   const match = media.map(({pin,artifact}) => {
+    const character = characters.find(row => row.role_id === pin.id);
+    const proved = pin.locked && pin.kind === "character" && projection?.bindings.some(binding => binding.instance_id === character?.instance_id &&
+      conditioned.some(row => same(row.original, artifact) && same(row.derived, projection.inputs[binding.input_index]?.artifact)));
+    return { proved, exact: projection?.inputs.some(row => same(row.artifact, artifact)) };
+   });
+   if (!match.some(row => row.proved) || match.some(row => !row.proved && !row.exact)) throw Error("production_continuity_projection_mismatch");
+  }
   const pin=document.continuity.voice_pins.find(row=>row.id===shot.continuity?.voice_pin_id);
   if(shot.continuity?.voice_pin_id){
    const ids=new Set(performance?.dialogue_cues.map(cue=>cue.utterance_id)??[]),roles=new Set(screenplay.scenes.flatMap(scene=>scene.utterances).filter(line=>ids.has(line.utterance_id)).map(line=>line.role_id));

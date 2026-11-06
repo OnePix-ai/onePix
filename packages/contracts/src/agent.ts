@@ -218,7 +218,7 @@ export const agentPlanStepViewSchema = z.object({
   description: z.string().min(1).max(4_096),
   id: dottedIdentifierSchema,
   stage: pipelineStageSchema,
-  tools: z.array(agentToolReferenceViewSchema).min(1).max(32),
+  tools: z.array(agentToolReferenceViewSchema).max(32),
 }).strict();
 
 const agentPlanCapabilitySelectionSchema = z.object({
@@ -255,9 +255,12 @@ const agentPlanExecutionViewSchema = z.discriminatedUnion("kind", [
     kind: z.enum([
       "action-transfer",
       "asset-based",
+      "asset-preparation",
       "audio-transcription",
       "digital-human",
       "image-to-video",
+      "series-production",
+      "short-drama",
       "standard",
     ]),
   }).strict(),

@@ -35,6 +35,8 @@ const guards = {
   "creation_continuity_native:shot_identity_mismatch": "native_continuity_shot_identity_mismatch",
   "creation_continuity_native:subject_missing": "native_continuity_subject_missing",
   "creation_continuity_native:invariants_missing": "native_continuity_invariants_missing",
+  "asset_missing_view_not_authorized": "native_asset_view_unprepared",
+  "asset_secondary_view_reference_required": "native_asset_view_unprepared",
   "creation_continuity_native:subject_not_in_shot": "native_continuity_subject_scope_mismatch",
   "creation_continuity_native:reference_missing": "native_continuity_reference_missing",
   "creation_continuity_native:reference_role_unsupported": "native_continuity_reference_role_unsupported",

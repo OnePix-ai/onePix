@@ -4,6 +4,7 @@ const count=z.number().int().safe().nonnegative();
 export const creationProcessSummarySchema=z.object({
  operation:z.enum(["command","revise_document","submit_review","model","continuation"]),
  tool:z.string().regex(/^[a-z][a-z0-9_.-]{0,95}$/iu).optional(),
+ context_budget:z.object({source:z.enum(["declared","fallback"]),input_budget_tokens:count.positive()}).strict().optional(),
  facts:z.array(z.union([
   z.object({kind:z.enum(["items","bytes","revision","resources","input_tokens","elapsed_ms","model_limit","tool_limit"]),value:count}).strict(),
   z.object({kind:z.literal("outcome"),value:z.enum(["saved","not_saved","applied","pending","superseded","updated"])}).strict(),

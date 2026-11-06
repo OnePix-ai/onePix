@@ -17,6 +17,8 @@ import {
 
 import {
   agentPlanImageModelIds,
+  agentPlanImageDimensions,
+  agentPlanImageInputLimit,
   agentPlanImageParameterValidator,
   agentPlanImageRequestSchema,
   parseAgentPlanImageResponse,
@@ -118,7 +120,9 @@ export class SeedreamImageAdapter implements ImageGenerationPort {
       if (this.#isAgentPlan()) {
         const pixels = request.width * request.height;
         const ratio = request.width / request.height;
-        if (request.inputs.length > 10 || pixels < 921_600 || pixels > 4_624_220 || ratio < 1 / 16 || ratio > 16) throw new TypeError();
+        const { min_pixels, max_pixels, max_aspect_ratio } = agentPlanImageDimensions;
+        if (request.inputs.length > agentPlanImageInputLimit || pixels < min_pixels || pixels > max_pixels ||
+            ratio < 1 / max_aspect_ratio || ratio > max_aspect_ratio) throw new TypeError();
       } else assertRequestShape(request);
     } catch {
       throw this.#failure("CONFIG_INVALID", request.correlation_id, "configure", false);
@@ -208,7 +212,7 @@ export class SeedreamImageAdapter implements ImageGenerationPort {
         ? parseAgentPlanImageResponse(value, this.#model.model_id)
         : seedreamImageResponseSchema.parse(value).data[0]!.b64_json;
     } catch {
-      throw this.#failure("OUTPUT_INVALID", request.correlation_id, "decode", false, "Provider output was invalid");
+      throw this.#failure("OUTPUT_INVALID", request.correlation_id, "decode", false, "ARK_IMAGE_OUTPUT_INVALID:response");
     }
 
     try {
@@ -237,7 +241,7 @@ export class SeedreamImageAdapter implements ImageGenerationPort {
       });
     } catch (value) {
       if (value instanceof MediaStopError) throw this.#stopFailure(value.reason, request.correlation_id);
-      throw this.#failure("OUTPUT_INVALID", request.correlation_id, "decode", false, "Provider output was invalid");
+      throw this.#failure("OUTPUT_INVALID", request.correlation_id, "decode", false, "ARK_IMAGE_OUTPUT_INVALID:materialization");
     }
   }
 

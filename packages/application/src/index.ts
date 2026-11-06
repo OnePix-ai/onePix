@@ -327,7 +327,7 @@ export {creationWorkSourceSelectorSchema,type CreationWorkSourceSelector,creatio
 
 export {phaseFeedbackStoryboardProofSchema,type PhaseFeedbackStoryboardProof,type PhaseFeedbackAuthorityMode} from "./creation/phase-feedback-storyboard.js";
 
-export {continuityGenerationOutcomeSchema,type ContinuityGenerationOutcome,continuityGenerationSourceSchema,continuitySourceSelectors,validateContinuityPreparation,type ContinuityGenerationSource} from "./creation/continuity-generation.js";
+export {continuityGenerationOutcomeSchema,type ContinuityGenerationOutcome,continuityGenerationSourceSchema,continuitySourceSelectors,validateContinuityPreparation,type ContinuityGenerationSource,type VerifiedConditionedAppearance} from "./creation/continuity-generation.js";
 
 export {pipelineNativeSourceSchema,pipelineNativeSourceTerminalSchema,pipelineProducedInputEvidenceSchema,type PipelineNativeSource,type PipelineNativeSourceTerminal,type PipelineProducedInputEvidence} from "./pipeline-native-source.js";
 

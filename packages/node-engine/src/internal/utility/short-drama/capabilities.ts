@@ -1,10 +1,22 @@
-import {dramaVideoNodeId,selectDramaVideoCandidate,shortDramaPipelineInputSchema,validateShortDramaScreenplay,resolveShotDialogue,compileProductionCapabilityPlan,assetPreparationReferenceCount,assetPreparationCapabilityId,assertAssetPreparationRecipe,assertDistinctProductionVoices,canonicalCreationValue,type ShortDramaPipelineInputV2,type ProductionRouteSelection,type ProductionCapabilityInputV1} from "@onepix/application";
+import {dramaVideoNodeId,selectDramaVideoCandidate,shortDramaPipelineInputSchema,validateShortDramaScreenplay,resolveShotDialogue,compileProductionCapabilityPlan,assetPreparationReferenceCount,assetPreparationCapabilityId,assertAssetPreparationRecipe,assertDistinctProductionVoices,canonicalCreationValue,type ShortDramaPipelineInputV2,type ProductionRouteSelection,type ProductionCapabilityInputV1,type ProductionCapabilityPlanV1} from "@onepix/application";
 import {compositionLimits} from "@onepix/media";
 import {screenplaySchema,type ScreenplayV1,type CapabilitySelection,type ProductionCapabilityV1} from "@onepix/domain";
 import type {ProviderRegistryLease} from "@onepix/model-ports";
 import {productionDigest} from "./files.js";
+
+/** An execution seals the exact routes it uses. Other catalog routes can be added independently. */
+export function sameNativeDramaRoutes(original: ProductionCapabilityPlanV1, current: ProductionCapabilityPlanV1): boolean {
+  const used = (plan: ProductionCapabilityPlanV1) => ({
+    ...plan,
+    nodes: plan.nodes.map(node => ({
+      ...node,
+      descriptor: { ...node.descriptor, routes: node.descriptor.routes.filter(route => route.id === node.route_id) },
+    })),
+  });
+  return canonicalCreationValue(used(original)) === canonicalCreationValue(used(current));
+}
 /** Only the retained real registry and authenticated canonical screenplay supply generation semantics. */
-export function resolveNativeDramaCapabilities(raw:ShortDramaPipelineInputV2,lease:ProviderRegistryLease,screenplay:ScreenplayV1){
+export function resolveNativeDramaCapabilities(raw:ShortDramaPipelineInputV2,lease:ProviderRegistryLease,screenplay:ScreenplayV1,retained?:ProductionCapabilityPlanV1){
  const input=shortDramaPipelineInputSchema.parse(raw);screenplaySchema.parse(screenplay);
  if(input.screenplay.kind==="inline"&&canonicalCreationValue(input.screenplay.value)!==canonicalCreationValue(screenplay))throw Error("drama_screenplay_authority_mismatch");
  validateShortDramaScreenplay(input,screenplay);
@@ -27,11 +39,19 @@ export function resolveNativeDramaCapabilities(raw:ShortDramaPipelineInputV2,lea
   const layout=input.layouts.find(row=>row.id===shot.layout_id)!,references=new Set([...shot.views.map(view=>productionDigest([instance(view.instance_id).asset_id,view.angle,view.custom_angle??null,view.view_id??null])),productionDigest([layout.scene.asset_id,layout.scene.angle,layout.scene.custom_angle??null,layout.scene.view_id??null])]),subjects=[...new Set([...shot.visible_instance_ids.map(subject),"scene" as const])];
   requirements.push({id:`storyboard_${shot.shot_id}`,purpose:"storyboard",selection:input.storyboard.selection,route_id:input.storyboard.route_id,subjects,reference_count:references.size,requires_reference_derivation:true,lip_sync:false,input_phase:"preflight",media:[]});
   const eligibleSilent=(route:ProductionCapabilityV1["routes"][number])=>route.lip_sync==="none"&&route.inputs.some(port=>port.role==="first_frame"&&port.min<=1&&port.max>=1)&&!route.inputs.some(port=>port.role!=="first_frame"&&port.min>0)&&subjects.every(value=>route.subjects.includes(value));
+  const baseId=dramaVideoNodeId(shot.shot_id,"base");
   let selection=input.video.selection,base:ProductionCapabilityV1["routes"][number];
   const usesSilent=!driven||input.video.dialogue_route==="postprocess";
   if(usesSilent&&input.video.silent){selection=input.video.silent.selection;const descriptor=capability(selection,"video"),candidate=descriptor.routes.find(row=>row.id===input.video.silent!.route_id);if(!candidate||!eligibleSilent(candidate))throw Error("drama_silent_route_unavailable");base=candidate;}
   else{const primary=capability(input.video.selection,"video"),selected=primary.routes.find(row=>row.id===input.video.route_id);if(!selected)throw Error("production_route_unavailable");base=selected;
-   if(usesSilent){const silent=primary.routes.filter(eligibleSilent),candidate=eligibleSilent(selected)?selected:silent.length===1?silent[0]:undefined;if(!candidate)throw Error("drama_silent_route_unavailable");base=candidate;}
+   if(usesSilent&&!eligibleSilent(selected)){
+    const originalRoute=retained?.nodes.find(node=>node.requirement.id===baseId)?.route_id;
+    const silent=primary.routes.filter(route=>eligibleSilent(route)&&
+      (!route.output_sizes||route.output_sizes.some(size=>size.width===input.output.width&&size.height===input.output.height))&&
+      (originalRoute===undefined||route.id===originalRoute));
+    if(silent.length!==1)throw Error("drama_silent_route_unavailable");
+    base=silent[0]!;
+   }
   }
   const addVideo=(id:string,routeSelection:ProductionRouteSelection,route:ProductionCapabilityV1["routes"][number],lipSync:boolean,generator=true)=>{
    if(generator&&!(input.video.fallback&&driven&&input.video.dialogue_route==="native")&&(!route.duration_parameter||!route.duration_seconds.some(seconds=>BigInt(seconds)*BigInt(input.output.fps.numerator)>=BigInt(shot.duration_frames??1)*BigInt(input.output.fps.denominator))))throw Error("drama_video_duration_mapping_unavailable");
@@ -46,7 +66,7 @@ export function resolveNativeDramaCapabilities(raw:ShortDramaPipelineInputV2,lea
    requirements.push({id,purpose:"shot-video",selection:routeSelection.selection,route_id:route.id,...(route.output_sizes?{output_size:{width:input.output.width,height:input.output.height}}:{}),subjects:dual?[...new Set(shot.speaker_targets.map(row=>subject(row.instance_id)))]:lipSync?drivenSubjects:subjects,reference_count:route.inputs.some(port=>port.role==="first_frame")?1:0,requires_reference_derivation:false,lip_sync:lipSync,...(dual?{driven_instances:shot.speaker_targets.map(row=>({...row,subject:subject(row.instance_id)}))}:{}),input_phase:"preflight",media:[]});
   };
   for(const row of rows){const speech=capability(row.character.voice.selection,"speech"),route=speech.routes.find(item=>item.id==="speech");if(!route)throw Error("production_voice_unavailable");requirements.push({id:`speech_${row.utterance.utterance_id}`,purpose:"speech",selection:row.character.voice.selection,route_id:route.id,subjects:[subject(row.character.instance_id)],reference_count:0,requires_reference_derivation:false,lip_sync:false,voice_id:row.character.voice.voice_id,input_phase:"preflight",media:[]});}
-  addVideo(dramaVideoNodeId(shot.shot_id,"base"),{selection,route_id:base.id},base,driven&&input.video.dialogue_route==="native");
+  addVideo(baseId,{selection,route_id:base.id},base,driven&&input.video.dialogue_route==="native");
   if(driven&&input.video.dialogue_route==="postprocess"){const lip=input.video.postprocess;if(!lip)throw Error("drama_postprocess_route_missing");const descriptor=capability(lip.selection,"video"),route=descriptor.routes.find(row=>row.id===lip.route_id);if(!route)throw Error("production_route_unavailable");addVideo(dramaVideoNodeId(shot.shot_id,"lip-sync"),lip,route,true,false);}
   if(input.video.fallback&&driven){const fallback=input.video.fallback,descriptor=capability(fallback.selection,"video"),route=descriptor.routes.find(row=>row.id===fallback.route_id);if(!route)throw Error("production_route_unavailable");addVideo(dramaVideoNodeId(shot.shot_id,"fallback"),fallback,route,driven&&input.video.dialogue_route==="native");}
  }

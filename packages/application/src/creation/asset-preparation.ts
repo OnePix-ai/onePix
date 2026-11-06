@@ -12,6 +12,7 @@ export interface AssetPreparationPorts {
  digest(value:unknown):string;
  assertCurrent(input:AssetPreparationInputV1,signal:AbortSignal):Promise<void>;
  authorizeRedraw?(source:AssetSourceBindingV1,input:AssetPreparationInputV1,node:AssetPreparationInputV1["asset"]["nodes"][number],signal:AbortSignal):Promise<void>;
+ conditioningReference?(reference:ArtifactRef,signal:AbortSignal):Promise<ArtifactRef>;
  normalize(source:AssetSourceBindingV1,signal:AbortSignal):Promise<AssetSourceBindingV1>;
  readNode(key:string,signal:AbortSignal):Promise<AssetViewV1|undefined>;
  /** Original immutable result retention; never selects it as current work. */
@@ -29,6 +30,7 @@ function order(input:Pick<AssetPreparationInputV1,"asset">){
 }
 /** Planned physical reference count is shared by native preflight and execution, including adopted aliases. */
 export function assetPreparationReferenceCount(asset:AssetPreparationInputV1["asset"],node:AssetPreparationInputV1["asset"]["nodes"][number]):number {
+ if(node.reference_artifact)return 1;
  const source=node.source_binding_id?asset.sources.find(row=>row.id===node.source_binding_id):asset.sources.find(row=>row.known_view===node.angle),refs=new Set<string>(source?[`source:${source.id}`]:[]);
  if(node.source_binding_id&&!source)throw Error("asset_preparation_source_missing");
  for(const id of node.depends_on){const parent=asset.nodes.find(row=>row.id===id);if(!parent)throw Error("asset_preparation_dependency_missing");const bound=parent.source_binding_id?asset.sources.find(row=>row.id===parent.source_binding_id):asset.sources.find(row=>row.known_view===parent.angle);refs.add(parent.kind!=="generate"&&bound?`source:${bound.id}`:`node:${id}`);}
@@ -70,6 +72,17 @@ export class AssetPreparationService implements AssetPreparationPort {
   if(actualRequirements.length){const plan=input.capability_plan!;const capabilities=[...new Map(plan.nodes.map(node=>[canonicalCreationValue([node.requirement.selection,node.descriptor]),{selection:node.requirement.selection,descriptor:node.descriptor}])).values()];compileProductionCapabilityPlan({schema_version:1,work_kind:"asset_preparation",provider_snapshot_digest:plan.provider_snapshot_digest,planning_cost_microunits:plan.planning_cost_microunits,capabilities,requirements:actualRequirements});}
   await this.ports.assertCurrent(input,signal);
   for(const {source,node}of redraws){if(!this.ports.authorizeRedraw)throw Error("asset_redraw_not_authorized");await this.ports.authorizeRedraw(source,input,node,signal);signal.throwIfAborted();}
+  const conditioning = new Map<string, ArtifactRef>();
+  for (const { reference_artifact } of ordered) {
+   if (!reference_artifact) continue;
+   const identity = canonicalCreationValue(reference_artifact);
+   if (conditioning.has(identity)) continue;
+   if (!this.ports.conditioningReference) throw Error("asset_conditioning_reference_unavailable");
+   await this.ports.assertCurrent(input,signal);
+   const projected = await this.ports.conditioningReference(reference_artifact, signal);
+   if (projected.kind !== "image" || projected.task_id !== input.task_id || projected.digest !== reference_artifact.digest) throw Error("asset_conditioning_reference_changed");
+   conditioning.set(identity, projected);
+  }
   const definition=await this.ports.putJson(asset.definition,signal);if(definition.task_id!==input.task_id)throw Error("asset_definition_task_mismatch");
   const definitionRef={scope:asset.definition.scope,asset_id:asset.definition.asset_id,revision:asset.definition.revision,digest:definition.digest};
   const sources:AssetSourceBindingV1[]=[];
@@ -83,7 +96,8 @@ export class AssetPreparationService implements AssetPreparationPort {
    const custom_angle="custom_angle"in node?node.custom_angle:source?.known_custom_angle;
    if(source?.known_custom_angle&&!same(source.known_custom_angle,custom_angle))throw Error("asset_custom_source_angle_mismatch");
    const style=compileProductionStyle({...input.style,schema_version:1,purpose:"asset-view",generation_requested:node.kind==="generate",locked_invariants:invariants,technical_view:{angle:node.angle,projection:input.projection,framing:input.framing,...(custom_angle?{custom_angle}:{})}});
-   const references=[...new Map([...(source?[source.normalized_source??source.source]:[]),...node.depends_on.map(id=>{const parent=byNode.get(id);if(!parent)throw Error("asset_view_dependency_missing");return parent.media;})].map(ref=>[canonicalCreationValue(ref),ref])).values()];
+   const conditioned="reference_artifact"in node&&node.reference_artifact?conditioning.get(canonicalCreationValue(node.reference_artifact)):undefined;
+   const references=[...new Map([...(conditioned?[conditioned]:source?[source.normalized_source??source.source]:[]),...node.depends_on.map(id=>{const parent=byNode.get(id);if(!parent)throw Error("asset_view_dependency_missing");return parent.media;})].map(ref=>[canonicalCreationValue(ref),ref])).values()];
    const reference=references[0];
    const key=`view_${this.ports.digest({work:input.work,operation_id:input.operation_id,definition:definitionRef,node,source:source??null,references,style:style.consumed_projection,width:input.width,height:input.height})}`;
    let view=await this.ports.readNode(key,signal);

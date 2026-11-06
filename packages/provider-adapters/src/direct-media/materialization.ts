@@ -1,3 +1,4 @@
+import { isCanonicalBase64 } from "../core/base64.js";
 import {assertAssetMediaRoute} from "@onepix/application";
 import {
   generationArtifactRefSchema,
@@ -21,8 +22,7 @@ const maxBase64EncodedBytes = 89_478_488;
 const strictBase64Schema = z.string()
   .min(4)
   .max(maxBase64EncodedBytes)
-  .regex(/^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/u)
-  .refine(hasCanonicalBase64PadBits, "Expected canonical Base64 padding");
+  .refine(isCanonicalBase64, "Expected canonical Base64");
 
 const httpsResultUrlSchema = z.string().refine((value) => {
   try {
@@ -195,29 +195,6 @@ export type DirectMediaVideoMaterializedResult = Extract<
 > & { readonly artifact: GenerationArtifactRef };
 export type DirectMediaImageMimeType = ImageMimeType;
 export type DirectMediaVideoMimeType = VideoMimeType;
-
-function hasCanonicalBase64PadBits(value: string): boolean {
-  if (value.endsWith("==")) {
-    const characterValue = base64Value(value[value.length - 3]);
-    return characterValue !== false && (characterValue & 0x0f) === 0;
-  }
-  if (value.endsWith("=")) {
-    const characterValue = base64Value(value[value.length - 2]);
-    return characterValue !== false && (characterValue & 0x03) === 0;
-  }
-  return true;
-}
-
-function base64Value(value: string | undefined): number | false {
-  if (value === undefined || value.length !== 1) return false;
-  const code = value.charCodeAt(0);
-  if (code >= 0x41 && code <= 0x5a) return code - 0x41;
-  if (code >= 0x61 && code <= 0x7a) return code - 0x61 + 26;
-  if (code >= 0x30 && code <= 0x39) return code - 0x30 + 52;
-  if (value === "+") return 62;
-  if (value === "/") return 63;
-  return false;
-}
 
 /** Current Utility upload resolution retains bounded bytes. Advertising a larger transport limit cannot widen it. */
 export function assertDirectMediaInputRoute(input:{expected_kind:DirectMediaResourceKind;content_type:string;size:number}):void {

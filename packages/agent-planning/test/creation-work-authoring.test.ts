@@ -130,3 +130,53 @@ test("plans retained voice continuity with structural proof while keeping inline
   input.characters[0]!.voice!.voice_id = "replacement";
   expect(() => assertCreationPlanningWorkNativeContinuity(snapshot, input)).toThrow("creation_continuity_native:voice_mismatch");
 });
+test("requires host-authenticated generic conditioning refs in a short-drama candidate", async () => {
+  const { shortDramaPipelineInputSchema } = await import("@onepix/application");
+  const { assertCreationPlanningWorkNativeContinuity, normalizeCreationPlanningWorkNativeReference } = await import("../src/creation-work-authoring.js");
+  const { productionAuthoringFixture } = await import("../../application/test/production-authoring-fixture.js");
+  const { assetFixture } = await import("../../application/test/asset-preparation-fixture.js");
+  const { productionFixture, digest } = await import("../../application/test/production-snapshot-fixture.js");
+  const input = shortDramaPipelineInputSchema.parse(productionAuthoringFixture());
+  const document = productionFixture().document, original = document.artifacts.find(artifact => artifact.kind === "image")!;
+  const source = original.content;
+  if (typeof source === "string") throw Error("expected original image");
+  const asset = input.asset_preparation.plan.assets[0]!, node = asset.nodes[0]!;
+  const scene = input.asset_preparation.plan.assets[2]!.definition;
+  document.continuity = {
+    schema_version: 1, voice_pins: [],
+    visual_pins: [{ id: input.characters[0]!.role_id, kind: "character", artifact: { id: original.id, revision: original.revision }, locked: true }],
+    requirements: [{ id: "scene", kind: "scene", shot_ids: ["S1"], invariants: scene.invariants[0]!.value, visual_inputs: [],
+      preparation: { pipeline: "short-drama", subject_ids: [scene.asset_id] } }],
+  };
+  document.shots[0]!.continuity = { visuals: [{ pin_id: input.characters[0]!.role_id, role: "reference_image" }] };
+  input.work = { id: document.id, revision: document.revision, digest: digest(document) };
+  node.reference_artifact = source;
+  const snapshot = (await creationPlanningWorkSnapshot(document))!;
+
+  expect(() => assertCreationPlanningWorkNativeContinuity(snapshot, input)).toThrow("creation_continuity_native:reference_missing");
+  const trusted = { ...snapshot, asset_conditioning_references: [source] };
+  expect(() => assertCreationPlanningWorkNativeContinuity(trusted, input)).not.toThrow();
+  asset.recipe.required_views.push("top");
+  expect(() => assertCreationPlanningWorkNativeContinuity(trusted, input)).toThrow("asset_missing_view_not_authorized");
+  asset.recipe.required_views.pop();
+  const missing = structuredClone(input);
+  delete missing.asset_preparation.plan.assets[0]!.nodes[0]!.reference_artifact;
+  missing.asset_preparation.plan.assets[2]!.definition.invariants = [];
+  const normalized = normalizeCreationPlanningWorkNativeReference(trusted, missing);
+  expect(normalized.asset_preparation.plan.assets[0]!.nodes[0]!.reference_artifact).toEqual(source);
+  expect(() => assertCreationPlanningWorkNativeContinuity(trusted, normalized)).not.toThrow();
+  expect(missing.asset_preparation.plan.assets[0]!.nodes[0]!.reference_artifact).toBeUndefined();
+  const conflicting = structuredClone(missing);
+  const wrong = { ...source, digest: "d".repeat(64) };
+  conflicting.asset_preparation.plan.assets[0]!.nodes[0]!.reference_artifact = wrong;
+  const retainedConflict = normalizeCreationPlanningWorkNativeReference(trusted, conflicting);
+  expect(retainedConflict.asset_preparation.plan.assets[0]!.nodes[0]!.reference_artifact).toEqual(wrong);
+  expect(() => assertCreationPlanningWorkNativeContinuity(trusted, retainedConflict)).toThrow("creation_continuity_native:reference_missing");
+  delete node.reference_artifact;
+  const claimedView = { ...assetFixture().asset.sources[0]!, asset_id: asset.definition.asset_id, source };
+  asset.sources = [claimedView];
+  asset.definition.source_binding_ids = [claimedView.id];
+  node.kind = "adopt";
+  node.source_binding_id = claimedView.id;
+  expect(() => assertCreationPlanningWorkNativeContinuity(trusted, input)).toThrow("creation_continuity_native:reference_missing");
+});

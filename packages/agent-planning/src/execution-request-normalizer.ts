@@ -42,6 +42,7 @@ type AgentExecutionKind =
   | "standard";
 
 export interface AgentExecutionRequestNormalizerDependencies {
+  listNativeTemplates?(): Promise<readonly TemplateBundleRef[]>;
   resolveDefaultTemplate(
     kind: "standard" | "asset-based",
   ): Promise<TemplateBundleRef>;
@@ -180,6 +181,14 @@ export class DeterministicAgentExecutionRequestNormalizer
       let execution=await this.normalizeExecutionRequest(candidate.execution_request);
       if(validation.request.constraints.creation_work!==undefined&&execution.kind==="short-drama"){
        execution={kind:"short-drama",input:normalizeCreationPlanningWorkNativeReference(validation.request.constraints.creation_work,execution.input)};
+      }
+      if (execution.kind === "short-drama" && this.dependencies.listNativeTemplates) {
+        const templates = await this.dependencies.listNativeTemplates();
+        const authored = execution.input.template;
+        const exact = templates.find(ref => ref.id === authored.id && ref.version === authored.version && ref.digest === authored.digest);
+        const template = exact ?? (templates.length === 1 ? templates[0] : undefined);
+        if (!template) throw schemaMismatch();
+        execution = { kind: "short-drama", input: { ...execution.input, template } };
       }
       if(validation.request.constraints.creation_work!==undefined&&(execution.kind==="standard"||execution.kind==="asset-based")){
        const authoring=normalizeCreationPlanningWorkAuthoring(validation.request.constraints.creation_work,execution.input.authoring);

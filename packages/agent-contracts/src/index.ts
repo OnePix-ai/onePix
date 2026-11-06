@@ -342,6 +342,6 @@ export {seriesScriptModelInputSchema,seriesScriptModelResultSchema,type SeriesSc
 
 export { creationManagedResourceDirectorySchema, creationPlanningObservationSchema, type CreationManagedResourceDirectory } from "./creation.js";
 
-export { contextBudgetSchema, contextMeasurementSchema, estimateTextTokens, measurePromptContext, type ContextBudgetV1, type ContextMeasurementV1 } from "./context-budget.js";
+export { contextBudgetSchema, contextMeasurementSchema, effectiveInputTokenBudget, estimateTextTokens, measurePromptContext, resolveAgentContextBudget, type ContextBudgetV1, type ContextMeasurementV1 } from "./context-budget.js";
 
 export { creationContextSummarySchema, creationContextCheckpointSchema, creationContextCompactionInputSchema, type CreationContextSummaryV1, type CreationContextCheckpointV1, type CreationContextCompactionInputV1 } from "./creation-context.js";

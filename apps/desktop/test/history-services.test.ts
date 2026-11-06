@@ -28,6 +28,7 @@ import {
   createDesktopHistoryService,
   type DesktopHistoryRepository,
 } from "../src/utility/history/services.js";
+import { resolveHistoryFinalVideoArtifact } from "../src/utility/history/project-history.js";
 
 const SIGNAL = new AbortController().signal;
 const TEMPLATE = templateBundleRefSchema.parse({
@@ -1021,6 +1022,75 @@ it("projects the exact completed creation output into history playback and refus
   ]) {
     addBundle(repository, { ...stored, events: [{ ...event, event: { ...event.event, output: altered } }] });
     expect((await service.get(taskId, SIGNAL)).final_media).toBeUndefined();
+  }
+});
+
+it("uses the published short-drama final for playback and save after a recovered failure", async () => {
+  const taskId = "task_short_drama_history" as TaskId;
+  const taskRun = run(taskId, "short-drama", "2026-08-04T08:00:00.000Z");
+  const finalId = `art_${"a".repeat(26)}`;
+  const finalPath = `media/${finalId}.mp4`;
+  const final = artifact(taskId, finalPath, "video", "c".repeat(64));
+  const finalRef = { schema_version: 1, task_id: taskId, id: finalId, digest: final.sha256, kind: "video" };
+  const output = {
+    schema_version: 1,
+    task_id: taskId,
+    pipeline: { id: "short-drama", version: "1.0.0" },
+    final_video: finalRef,
+    thumbnail: { schema_version: 1, task_id: taskId, id: `art_${"b".repeat(26)}`, digest: "d".repeat(64), kind: "image" },
+    snapshot: resource(taskId, "snapshot"),
+    publication: resource(taskId, "publication"),
+    work: resource(taskId, "work"),
+    assessment: resource(taskId, "assessment"),
+    media_summary: {
+      format: { duration: 5, format_name: "mp4" },
+      streams: [{ codec_type: "video", codec_name: "h264", width: 1080, height: 1920, pixel_format: "yuv420p", r_frame_rate: "30/1" }],
+    },
+    inventory: [{
+      artifact: finalRef,
+      frame_index: null,
+      operation: "final",
+      path: finalPath,
+      size_bytes: final.size,
+      generation_receipt: resource(taskId, "receipt"),
+    }],
+  };
+  const base = bundle(taskRun, metadata(taskId, {}));
+  const failed = {
+    journal_sequence: 0, schema_version: 1, task_id: taskId, kind: "pipeline",
+    event: {
+      schema_version: 1, sequence: 0, timestamp: "2026-08-04T08:00:01.000Z", type: "pipeline.failed",
+      error: { code: "PROVIDER_TRANSIENT", message: "Video provider is temporarily unavailable", retryable: true },
+    },
+  } as const;
+  const completed = {
+    journal_sequence: 1, schema_version: 1, task_id: taskId, kind: "pipeline",
+    event: { schema_version: 1, sequence: 1, timestamp: "2026-08-04T08:00:10.000Z", type: "pipeline.completed", output },
+  } as const;
+  const stored = { ...base, artifacts: [...base.artifacts, final], events: [failed, completed] };
+  const repository = new FakeHistoryRepository();
+  addBundle(repository, stored);
+  const service = createDesktopHistoryService(repository);
+  expect(await service.get(taskId, SIGNAL)).toMatchObject({
+    final_media: { task_id: taskId, digest: final.sha256, path: finalPath, purpose: "final_playback" },
+    summary: { status: "completed", duration_seconds: 5, has_final_video: true, diagnostic_code: null },
+    terminal_diagnostic: null,
+  });
+  expect(resolveHistoryFinalVideoArtifact(stored)).toEqual(final);
+
+  const running = { ...stored, run: { ...taskRun, status: "running" as const }, events: [failed] };
+  addBundle(repository, running);
+  expect((await service.get(taskId, SIGNAL)).terminal_diagnostic).toBeNull();
+
+  for (const replacement of [
+    { ...final, task_id: "task_other_owner" },
+    { ...final, sha256: "f".repeat(64) },
+    { ...final, size: final.size + 1 },
+  ]) {
+    const substituted = { ...stored, artifacts: [...base.artifacts, replacement] };
+    addBundle(repository, substituted);
+    expect((await service.get(taskId, SIGNAL)).final_media).toBeUndefined();
+    expect(resolveHistoryFinalVideoArtifact(substituted)).toBeUndefined();
   }
 });
 

@@ -24,6 +24,7 @@ export function validateShortDramaScreenplay(value:ShortDramaPipelineInputV2,scr
 }
 export const shortDramaPipelineInputSchema=input.superRefine((value,ctx)=>{
  const fail=(message:string)=>ctx.addIssue({code:"custom",message}),unique=(items:readonly string[])=>new Set(items).size===items.length,assets=value.asset_preparation.plan.assets;
+ if(value.asset_preparation.plan.publish&&assets.some(asset=>asset.nodes.some(node=>node.reference_artifact)))fail("asset_conditioning_reference_publication_forbidden");
  if(!unique(value.instances.map(row=>row.instance_id))||!unique(value.characters.map(row=>row.role_id))||!unique(value.characters.map(row=>row.instance_id))||!unique(value.layouts.map(row=>row.id))||!unique(value.shots.map(row=>row.shot_id)))fail("drama_authoring_identity_conflict");
  if(value.instances.some(instance=>!assets.some(asset=>asset.definition.asset_id===instance.asset_id))||value.characters.some(character=>!value.instances.some(instance=>instance.instance_id===character.instance_id)))fail("drama_authoring_asset_missing");
  validateProductionAuthoringStates(value,assets,(message,path)=>ctx.addIssue({code:"custom",message,path}));

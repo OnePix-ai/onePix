@@ -3,6 +3,7 @@ import type {
   ModelResponse,
 } from "@openai/agents";
 import {
+  textGenerationRequestSchema,
   type ManagedTextGenerationPort,
   type ManagedTextGenerationRequest,
   type ManagedTextGenerationResult,
@@ -17,6 +18,12 @@ import {
 import { describe, expect, test } from "vitest";
 
 const PROFILE_ID = "provider_profile_01j00000000000000000000000";
+
+test("the text generation port bounds Unicode prompts in UTF-8 bytes", () => {
+  const limit = 1_024 * 1_024;
+  expect(textGenerationRequestSchema.shape.prompt.safeParse("x".repeat(limit)).success).toBe(true);
+  expect(textGenerationRequestSchema.shape.prompt.safeParse("界".repeat(Math.floor(limit / 3) + 1)).success).toBe(false);
+});
 
 class FixtureTextGenerationPort implements TextGenerationPort {
   readonly calls: TextGenerationRequest[] = [];
@@ -344,6 +351,28 @@ describe("OnePix Agents model bridge", () => {
       retryable: false,
     });
     expect(textPort.calls).toHaveLength(0);
+  });
+
+  test.each([undefined, 262_144, 400_000])("keeps a 600 KiB prompt consistent between measurement and dispatch for window %s", async contextWindow => {
+    const { textPort } = fixture();
+    const provider = createOnePixAgentsModelProvider({
+      max_output_tokens: 32_768, model_id: "fixture", profile_id: PROFILE_ID,
+      provider_id: "fixture", text_generation: textPort,
+      ...(contextWindow === undefined ? {} : { context_window_tokens: contextWindow }),
+    });
+    const input = request({ input: "x".repeat(600 * 1024) });
+    const fits = contextWindow === 400_000;
+    expect(provider.measureContext(input).fits).toBe(fits);
+    if (fits) {
+      await provider.getModel().getResponse(input);
+      expect(textPort.calls).toHaveLength(1);
+      expect(textPort.calls[0]!.prompt).toContain(input.input);
+    } else {
+      await expect(provider.getModel().getResponse(input)).rejects.toMatchObject({
+        diagnostic: { reason: "prompt_too_large" },
+      });
+      expect(textPort.calls).toHaveLength(0);
+    }
   });
 
   test("bounds output and rejects unreviewed public configuration fields", () => {

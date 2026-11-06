@@ -53,7 +53,21 @@ export const instanceStateSchema=z.object({instance_id:productionIdSchema,varian
 export type InstanceStateV1=z.infer<typeof instanceStateSchema>;
 export const sceneLayoutSchema=z.object({schema_version:z.literal(1),id:productionIdSchema,revision,scene:z.object({definition:assetDefinitionRefSchema,view_set:productionRevisionRefSchema,view_id:productionIdSchema}).strict(),coordinate_system:z.literal("meters-z-up"),initial_states:z.array(instanceStateSchema).max(64),axis:z.object({id:productionIdSchema,origin:productionPositionSchema,direction:productionPositionSchema}).strict().refine(value=>value.direction.x!==0||value.direction.y!==0||value.direction.z!==0),relations:z.array(z.object({subject:productionIdSchema,relation:z.enum(["holds","left-of","right-of","near","on"]),object:productionIdSchema}).strict()).max(128),lighting:z.string().max(4096)}).strict().refine(value=>new Set(value.initial_states.map(state=>state.instance_id)).size===value.initial_states.length&&value.relations.every(relation=>value.initial_states.some(state=>state.instance_id===relation.subject)&&value.initial_states.some(state=>state.instance_id===relation.object)),"scene_layout_instance_missing");
 export type SceneLayoutV1=z.infer<typeof sceneLayoutSchema>;
-export const assetPreparationPlanSchema=z.object({schema_version:z.literal(1),id:productionIdSchema,revision,assets:z.array(z.object({definition:assetDefinitionSchema,sources:z.array(assetSourceBindingSchema).max(64),recipe:assetViewRecipeSchema,nodes:z.array(z.object({id:productionIdSchema,angle:assetViewAngleSchema,custom_angle:assetCustomAngleSchema.optional(),kind:z.enum(["adopt","transform","generate"]),depends_on:z.array(productionIdSchema).max(16),source_binding_id:productionIdSchema.optional()}).strict().refine(node=>(node.angle==="custom")===Boolean(node.custom_angle),"asset_node_custom_angle_missing")).max(32)}).strict()).min(1).max(32),publish:z.boolean()}).strict().superRefine((value,ctx)=>{
+const assetPreparationNodeSchema = z.object({
+  id: productionIdSchema, angle: assetViewAngleSchema, custom_angle: assetCustomAngleSchema.optional(),
+  kind: z.enum(["adopt", "transform", "generate"]), depends_on: z.array(productionIdSchema).max(16),
+  source_binding_id: productionIdSchema.optional(),
+  reference_artifact: artifactRefSchema.refine(ref => ref.kind === "image").optional(),
+}).strict()
+  .refine(node => (node.angle === "custom") === Boolean(node.custom_angle), "asset_node_custom_angle_missing")
+  .refine(node => !node.reference_artifact || node.kind === "generate" && !node.source_binding_id && !node.depends_on.length,
+    "asset_conditioning_reference_requires_generation");
+const assetPreparationAssetSchema = z.object({
+  definition: assetDefinitionSchema, sources: z.array(assetSourceBindingSchema).max(64),
+  recipe: assetViewRecipeSchema, nodes: z.array(assetPreparationNodeSchema).max(32),
+}).strict().refine(asset => !asset.nodes.some(node => node.reference_artifact) ||
+  !asset.sources.length && !asset.definition.source_binding_ids.length, "asset_conditioning_reference_source_conflict");
+export const assetPreparationPlanSchema=z.object({schema_version:z.literal(1),id:productionIdSchema,revision,assets:z.array(assetPreparationAssetSchema).min(1).max(32),publish:z.boolean()}).strict().superRefine((value,ctx)=>{
  if(new Set(value.assets.map(asset=>asset.definition.asset_id)).size!==value.assets.length||value.assets.some(asset=>asset.sources.some(source=>source.asset_id!==asset.definition.asset_id)||new Set(asset.nodes.map(node=>node.id)).size!==asset.nodes.length||asset.nodes.some(node=>node.depends_on.includes(node.id)||node.depends_on.some(id=>!asset.nodes.some(candidate=>candidate.id===id)))))ctx.addIssue({code:"custom",message:"asset_preparation_plan_invalid"});
 });
 export type AssetPreparationPlanV1=z.infer<typeof assetPreparationPlanSchema>;

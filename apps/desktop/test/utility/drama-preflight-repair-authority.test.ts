@@ -16,10 +16,10 @@ import {unavailableDramaGenerationAuthority} from "./drama-services-fixture.js";
 import {dramaPresentationFixture} from "./drama-presentation-host-fixture.js";
 import {dramaStoryboardHostFixture} from "./drama-storyboard-host-fixture.js";
 const signal=new AbortController().signal;
-it("rejects locked ordinary caption absence in actual native preflight before composition or paid media",async()=>{
+it("rejects adding dialogue captions to a locked caption-free draft before composition or paid media",async()=>{
  const {f,options}=await dramaStoryboardHostFixture(),asset=f.f.f,admission=asset.f.admission;
  if("kind"in admission.request||admission.document.work_kind!=="video")throw Error("Original video required");
- const shot=admission.document.shots[0]!;delete shot.caption;delete shot.caption_timing;shot.locked.caption=true;
+ const shot=admission.document.shots[1]!;delete shot.caption;delete shot.caption_timing;shot.locked.caption=true;
  admission.request.input.work={id:admission.document.id,revision:admission.document.revision,digest:productionDigest(admission.document)};admission.input_digest=productionDigest(admission.request);admission.identity_digest=productionDigest(creationAdmissionIdentity(admission));
  let compositions=0,videos=0;
  const created=createUtilityShortDramaTaskServiceFactory({...asset.hostOptions,authenticateGeneration:unavailableDramaGenerationAuthority,standardTaskServices:{create:()=>({services:{assets:{...asset.imageAssets,...f.options.assets,generateVideo:async()=>{videos++;throw Error("No video allowed");}}}})} as never,composition:()=>({sourceAuthority:options.authority,fullPipeline:{prepare:async()=>{compositions++;throw Error("Caption conflict must precede composition");},options:{runtime:{},utilityRoot:"unused"}}}) as never,audio:f.options.audio as never}).create(options.lease),context=shortDramaContextSchema.parse(await created.definition.createContext(admission.request.input as never,{taskId:admission.task_id} as never));

@@ -42,6 +42,16 @@ it("can derive an unrepresented required angle from an explicitly selected sourc
  const input=assetFixture("object",["left"],["front"]),f=preparationPorts();input.asset.nodes[0]!.depends_on=[];input.asset.nodes[0]!.source_binding_id="source_front";
  const result=await new AssetPreparationService(f.ports).prepare(input,signal);expect(f.generated).toHaveLength(1);expect(f.generated[0]!.reference).toEqual(input.asset.sources[0]!.source);expect(result.view_set.views[0]!.angle).toBe("left");
 });
+it("uses a projected work image only as a generated view's conditioning input", async () => {
+ const input=assetFixture("object",["front"],[]),f=preparationPorts(),original=assetFixture().asset.sources[0]!.source;
+ const projected={...original,id:`art_${"e".repeat(26)}`};
+ Object.assign(input.asset.nodes[0]!,{reference_artifact:original});
+ const service=new AssetPreparationService({...f.ports,conditioningReference:async()=>projected});
+ const result=await service.prepare(input,signal);
+ expect(f.generated[0]!.references).toEqual([projected]);
+ expect(result.sources).toEqual([]);
+ expect(result.view_set.views[0]!.origin.kind).toBe("generation");
+});
 it("requires actual normalization evidence for a region or EXIF-oriented source before generation",async()=>{const input=assetFixture(),f=preparationPorts();input.asset.sources[0]!.subject={kind:"region",authority:"user",region:{coordinate_system:"oriented-normalized",x:0,y:0,width:0.5,height:1}};await expect(new AssetPreparationService(f.ports).prepare(input,signal)).rejects.toThrow("asset_source_normalization_required");expect(f.generated).toHaveLength(0);});
 it("retains real opaque operation identities including separators",async()=>{const input=assetFixture(),f=preparationPorts();input.operation_id="asset:prepare.1";await expect(new AssetPreparationService(f.ports).prepare(input,signal)).resolves.toBeDefined();});
 it("requires original user redraw authority before replacing an already selected source view",async()=>{const input=assetFixture(),f=preparationPorts();input.asset.nodes[0]!.kind="generate";await expect(new AssetPreparationService(f.ports).prepare(input,signal)).rejects.toThrow("asset_redraw_not_authorized");expect(f.generated).toHaveLength(0);});

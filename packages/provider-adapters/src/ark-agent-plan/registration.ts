@@ -13,6 +13,7 @@ import { SeedanceVideoAdapter, type SeedanceVideoAdapterDependencies } from "../
 import { ARK_AGENT_PLAN_ID } from "./catalog.js";
 import { agentPlanImageParameterValidator } from "./image-contracts.js";
 import { agentPlanVideoParameterValidator } from "./video-contracts.js";
+import { arkAgentPlanProductionModel } from "./production-capability.js";
 import { ArkAgentPlanSpeechAdapter, type ArkAgentPlanSpeechAdapterDependencies } from "./speech-adapter.js";
 import { arkAgentPlanSpeechConfiguration } from "./speech-contracts.js";
 import { ArkAgentPlanAsrAdapter, type ArkAgentPlanAsrAdapterDependencies } from "./asr-adapter.js";
@@ -74,6 +75,7 @@ export function createArkAgentPlanRegistration(
   const textModel = profile.models.find(model => model.capabilities.includes("text"))!;
   const capabilities = (["text", "image", "video", "speech", "transcription"] as const)
     .filter(capability => profile.models.some(model => model.capabilities.includes(capability)));
+  const production = bindings.map(arkAgentPlanProductionModel);
   const textDependencies = snapshotLlmAdapterDependencies({ clock: dependencies.clock, concurrency: dependencies.concurrency, http: dependencies.http, snapshot_id: dependencies.snapshot_id });
   const probe = async (signal: AbortSignal): Promise<void> => {
     const correlation_id = "correlation_00000000000000000000000000";
@@ -107,6 +109,9 @@ export function createArkAgentPlanRegistration(
     connection: profile.enabled && textModel ? Object.freeze({ mode: "remote-safe" as const, probe }) : Object.freeze({ mode: "local-validation" as const }),
     descriptor: Object.freeze({ adapter: profile.adapter, capabilities: Object.freeze(capabilities), config_schema_version: 1 as const, display_name: profile.display_name, provider_id: profile.provider_id, transport_kinds: Object.freeze(["https", "websocket"] as const) }),
     directMediaBindings: bindings, models: profile.models, profile_id: profile.profile_id,
+    production_capabilities: Object.freeze(Object.fromEntries(production.map(entry => [entry.capability.model_id, entry.capability]))),
+    image_configurations: Object.freeze(Object.fromEntries(production.flatMap(entry =>
+      entry.image_configuration ? [[entry.capability.model_id, entry.image_configuration]] : []))),
     speech_configurations: Object.freeze(Object.fromEntries(profile.models
       .filter(model => model.capabilities.includes("speech"))
       .map(model => [model.model_id, arkAgentPlanSpeechConfiguration()]))),

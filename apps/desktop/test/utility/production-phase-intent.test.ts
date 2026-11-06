@@ -150,3 +150,51 @@ it.each(["failure-id","response-id","binding-model","foreign-reason","missing-re
  if(defect==="missing-response")f.rows.pop();
  expect(()=>api.assertProductionPhaseIntent(f.h.parent as never,f.h.state as never,f.rows,f.head())).toThrow("production_phase_unconsumed_intent");
 });
+
+it("retains approved short-drama checkpoint authority for the exact original Continue command", async () => {
+  const { compositionDigest: digest } = await import("../../src/utility/media/creation-composition-authority.js");
+  const h = phaseFeedbackFixture();
+  const parent = {
+    ...h.parent,
+    source: { kind: "approved_plan" },
+    request: { ...h.parent.request, pipeline_id: "short-drama" },
+    input_revision: 1,
+    intent_journal_revision: 0,
+  };
+  const state = {
+    ...h.state,
+    revision: 9,
+    operations: [{ id: parent.operation_id, status: "dispatched", stage: "rough_cut", dispatched_at: "2026-10-01T00:00:01Z" }],
+    receipts: [{ operation_id: `approve_${digest(parent.operation_id)}`, revision: 7, document_revision: 1 }],
+    production_phase: {
+      ...h.state.production_phase,
+      checkpoint: { ...h.state.production_phase.checkpoint, updated_at: "2026-10-01T00:00:03Z" },
+      proof: { ...h.state.production_phase.proof, original_document_revision: 1 },
+    },
+  };
+  const request = {
+    document_revision: 1,
+    expected_revision: 8,
+    operation_id: `task_session_operation_${"c".repeat(26)}`,
+    schema_version: 1,
+    task_session_id: parent.task_session_id,
+  };
+  const command = {
+    ...h.events[0]!,
+    timestamp: "2026-10-01T00:00:02Z",
+    event_id: `control_${digest(request.operation_id)}`,
+    payload: { type: "control.notice" as const, text: `Continue creation: ${JSON.stringify(request)}` },
+  };
+  const head = { ...h.head(), revision: 1, event_count: 1 };
+  const verify = (events: typeof h.events, current = state, journal = head) =>
+    api.assertProductionPhaseIntent(parent as never, current as never, events, journal);
+  expect(() => verify([command])).not.toThrow();
+  expect(() => verify([{ ...command, timestamp: "2026-10-01T00:00:04Z" }])).toThrow("production_phase_unconsumed_intent");
+  expect(() => verify([command], { ...state, receipts: [] })).toThrow("production_phase_unconsumed_intent");
+  expect(() => verify([command, {
+    ...command,
+    sequence: 1,
+    event_id: "new_intent",
+    payload: { type: "user.message", text: "Change the scene" },
+  }], state, { ...head, revision: 2, event_count: 2 })).toThrow("production_phase_unconsumed_intent");
+});

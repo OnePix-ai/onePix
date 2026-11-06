@@ -13,6 +13,12 @@ function fixture(lines=2){
 it("accepts a small canonical scene without modifying authored work",()=>{
  const f=fixture(3),before=structuredClone(f);expect(()=>assertDramaAuthoringCapacity(f.document,f.input,f.script)).not.toThrow();expect(f).toEqual(before);
 });
+it("admits a locked absence of captions for a silent draft shot", () => {
+ const f=fixture();
+ f.document.shots[0]!.locked.caption=true;
+ expect(f.input.shots[0]!.dialogue_cues).toEqual([]);
+ expect(() => assertDramaAuthoringCapacity(f.document,f.input,f.script)).not.toThrow();
+});
 it("rejects known layer or argument capacity before any provider/media preparation",()=>{
  expect(()=>{const f=fixture(16);assertDramaAuthoringCapacity(f.document,f.input,f.script);}).toThrow("drama_authoring_composition_capacity");
  const f=fixture(21);f.input.shots[1]!.dialogue_cues=f.script.scenes[0]!.utterances.slice(0,11).map(row=>({utterance_id:row.utterance_id,delivery:"on_screen"}));f.input.shots[2]!.dialogue_cues=f.script.scenes[0]!.utterances.slice(11).map(row=>({utterance_id:row.utterance_id,delivery:"on_screen"}));

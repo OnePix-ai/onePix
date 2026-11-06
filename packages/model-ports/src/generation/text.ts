@@ -17,7 +17,7 @@ import {
 
 export { managedToolNameSchema, type ManagedToolName };
 
-export const MAX_TEXT_GENERATION_PROMPT_CHARACTERS = 512 * 1_024;
+const maxPromptBytes = 1_024 * 1_024;
 export const MAX_TEXT_GENERATION_STREAM_DELTA_BYTES = 64 * 1_024;
 const maxOutputTokens = 32_768;
 
@@ -42,7 +42,10 @@ export type TextResponseFormat = z.infer<typeof textResponseFormatSchema>;
 export const textGenerationRequestSchema = z.object({
   correlation_id: correlationIdSchema,
   max_output_tokens: z.number().int().positive().max(maxOutputTokens),
-  prompt: z.string().min(1).max(MAX_TEXT_GENERATION_PROMPT_CHARACTERS),
+  prompt: z.string().min(1).max(maxPromptBytes).refine(
+    value => value.length <= Math.floor(maxPromptBytes / 3) || new TextEncoder().encode(value).byteLength <= maxPromptBytes,
+    "Text generation prompt exceeds the UTF-8 byte limit",
+  ),
   response_format: textResponseFormatSchema,
   reasoning: textReasoningRequestV1Schema.optional(),
   selection: generationCapabilitySelectionSchema,

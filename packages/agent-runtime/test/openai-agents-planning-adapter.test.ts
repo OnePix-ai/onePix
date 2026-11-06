@@ -64,6 +64,9 @@ import {
 } from "@onepix/agent-runtime";
 
 import { createAgentCreationReviewedDataset } from "../../agent-planning/test/fixtures/agent-creation-cases.js";
+import { shortDramaPipelineInputSchema } from "../../application/src/index.js";
+import { productionAuthoringFixture } from "../../application/test/production-authoring-fixture.js";
+import { portableJsonSchemaFromZod } from "../src/portable-json-schema.js";
 
 class NetworkProbe implements TextGenerationPort {
   calls = 0;
@@ -603,6 +606,39 @@ describe("OpenAiAgentsPlanningAdapter", () => {
     expect(sdk.runCalls[0]?.input).toContain("exact original shot IDs");
   });
 
+  test("directs a short-drama retry to correct the fields inside the required asset plan", async () => {
+    const { executionSchemas, modelProvider, reviewed } = await fixture();
+    const shortDrama = { id: "short-drama", version: "1.0.0" };
+    const request = { ...reviewed.request, pipeline: shortDrama };
+    const input = productionAuthoringFixture();
+    const candidate = {
+      ...reviewed.candidate, plan: { ...reviewed.candidate.plan, pipeline: shortDrama },
+      execution_request: { kind: "short-drama", input },
+    };
+    const invalidInput = {
+      ...input,
+      asset_preparation: { ...input.asset_preparation, plan: { ...input.asset_preparation.plan, privateExtraKey: true } },
+    };
+    sdk.finalOutputs.push({ ...candidate, execution_request: { kind: "short-drama", input: invalidInput } }, candidate);
+    const adapter = new OpenAiAgentsPlanningAdapter({
+      execution_request_schemas: { ...executionSchemas, "short-drama": portableJsonSchemaFromZod(shortDramaPipelineInputSchema, { reuseDefinitions: true }) },
+      model_id: "fixture-model", model_provider: modelProvider, prompt_version: "1.0.0",
+      validate_execution_request: (_kind, draft, reportIssues) => {
+        const result = shortDramaPipelineInputSchema.safeParse(draft);
+        if (!result.success) reportIssues?.(result.error.issues);
+        return result.success;
+      },
+    });
+    await expect(adapter.plan(request, reviewed.context, {
+      signal: new AbortController().signal,
+    })).resolves.toMatchObject({ status: "candidate", candidate: { execution_request: { input } } });
+    expect(sdk.runCalls).toHaveLength(2);
+    const retry = String(sdk.runCalls[1]?.input);
+    expect(retry).toContain("unexpected fields inside the required object");
+    expect(retry).toContain('"allowed_keys":["schema_version","id","revision","assets","publish"]');
+    expect(retry).not.toContain("privateExtraKey");
+  });
+
   test("retries when the injected application execution draft validator rejects", async () => {
     const { executionSchemas, modelProvider, reviewed } = await fixture();
     const invalidExecutionDraft = structuredClone(reviewed.candidate);
@@ -974,6 +1010,32 @@ describe("OpenAiAgentsPlanningAdapter", () => {
   });
 });
 
+
+test.each(["recovers", "rejected-again", "same-size", "invalid-output"] as const)("uses at most one strictly smaller formal request after a provider context rejection: %s", async outcome => {
+  const { reviewed, executionSchemas, modelProvider } = await fixture();
+  const schema = executionSchemas.standard!;
+  const adapter = new OpenAiAgentsPlanningAdapter({
+    execution_request_schemas: { ...executionSchemas, standard: { ...schema, description: "Optional schema prose. ".repeat(100) } },
+    compact_execution_request_schemas: { standard: outcome === "same-size" ? { ...schema, description: "Optional schema prose. ".repeat(100) } : schema },
+    model_id: "fixture-model", model_provider: modelProvider, prompt_version: "1.0.0",
+  });
+  const rejection = new ProviderOperationError({
+    adapter: { id: "fixture", version: "1.0.0" }, code: "UPSTREAM_REJECTED", phase: "submit",
+    correlation_id: `correlation_${"a".repeat(26)}`, detail: "context_window_exceeded", provider_id: "fixture-provider", retryable: false,
+  });
+  sdk.errors.push(rejection, ...(outcome === "rejected-again" ? [rejection] : []));
+  sdk.finalOutputs.push(...(outcome === "invalid-output" ? [null, reviewed.candidate] : [reviewed.candidate]));
+  const planned = adapter.plan(reviewed.request, reviewed.context, { signal: new AbortController().signal });
+  if (outcome === "recovers") await expect(planned).resolves.toBeDefined();
+  else await expect(planned).rejects.toMatchObject({ diagnostic: {
+    reason: outcome === "invalid-output" ? "model_output_schema_mismatch" : "provider_request_rejected",
+  } });
+  expect(sdk.runCalls).toHaveLength(outcome === "same-size" ? 1 : 2);
+  if (outcome !== "same-size") {
+    expect(sdk.runCalls[1]!.input).toBe(sdk.runCalls[0]!.input);
+    expect(JSON.stringify(sdk.agentConfigs[1]).length).toBeLessThan(JSON.stringify(sdk.agentConfigs[0]).length);
+  }
+});
 
 test.each([false,true])("measures the entire pinned formal prompt and uses an equivalent compact output without observer side effects, throws=%s",async observerThrows=>{
  const {reviewed,executionSchemas,networkProbe}=await fixture();

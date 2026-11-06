@@ -15,6 +15,18 @@ import {dramaVideoFixture} from "./drama-video-fixture.js";
 import {digest} from "./production-snapshot-fixture.js";
 import {binding} from "./dialogue-fixture.js";
 const signal=new AbortController().signal;
+it("sends the characterized fixed video parameters on silent first-frame generation and receipt replay", async () => {
+ const f=await dramaVideoFixture(),node=f.plan.nodes.find(node=>node.requirement.id==="video_S1")!;
+ const route=node.descriptor.routes.find(route=>route.id===node.route_id)!;
+ Object.assign(route,{duration_parameter:"duration",duration_seconds:[4,5],request_parameters:{ratio:"adaptive",resolution:"1080p",generate_audio:false}});
+ f.snapshot.capability_plan=json(f.plan);Object.assign(f.reference,json(f.snapshot));
+ const service=new DramaVideoService(f.ports as never),receipt=await service.produce(f.input("S1"),signal);
+ expect(f.requests[0]?.request.parameters).toEqual({duration:4,ratio:"adaptive",resolution:"1080p",generate_audio:false});
+ expect(receipt.requested_native_duration_seconds).toBe(4);
+ expect(receipt.range.duration_frames).toBe(f.clock.shots[0]!.duration_frames);
+ expect(await service.produce(f.input("S1"),signal)).toEqual(receipt);
+ expect(f.requests).toHaveLength(1);
+});
 async function dualFixture(listener=false,offscreen=false,samples=1601){
  const f=await dramaVideoFixture(),p=f.snapshot.performances,source=p[0]!,shot=p[1]!,script=f.prepared.screenplay.value,lines=script.scenes[0]!.utterances;
  lines.push({...lines[0]!,utterance_id:"line_A_reply",text:"again"});

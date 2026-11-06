@@ -120,6 +120,28 @@ it("does not debit a document revision as an additional tool execution",async()=
  expect(await runner.run({task_session_id:id,continuation_id:"revision_without_tool",model_call_limit:null,tool_call_limit:null,signal:new AbortController().signal})).toMatchObject({reason:"reply"});
  expect(reserveToolCall).not.toHaveBeenCalled();
 });
+it.each(["continuity scope", "locked duration"] as const)("returns the protected %s conflict to the next decision",async mode=>{
+ const before=creationFixture();
+ const reference={pin_id:"hero_pin",role:"reference_image" as const};
+ if(mode==="continuity scope"){
+  before.continuity={schema_version:1,visual_pins:[{id:"hero_pin",kind:"character",artifact:{id:"image_a",revision:0},locked:true}],voice_pins:[],
+   requirements:[{id:"hero_scope",kind:"character",shot_ids:["shot_1","shot_2"],invariants:"Keep the same hero.",visual_inputs:[reference]}]};
+  for(const shot of before.shots.slice(0,2))shot.continuity={visuals:[reference]};
+ }else before.shots[0]!.locked.duration=true;
+ const proposed=structuredClone(before);
+ if(mode==="continuity scope")proposed.continuity!.requirements![0]!.shot_ids=["shot_1"];
+ else proposed.shots[0]!.locked.duration=false;
+ proposed.revision=2;
+ const decision=(document:typeof before):CreationDecisionV2=>({schema_version:2,type:"revise_document",assistant_message:"Revise the work",document});
+ const s=await setup([decision({...before,revision:1}),decision(proposed),reply()]);
+ expect(await s.run()).toMatchObject({reason:"reply"});
+ const expected=mode==="continuity scope"
+  ?{reason:"INVALID_STATE",proposal_conflict:"locked_continuity_scope",affected_ids:["hero_scope"]}
+  :{reason:"INVALID_STATE",proposal_conflict:"locked_shot_duration",affected_ids:["shot_1"]};
+ expect(s.turns[2]!.observations).toContainEqual(expect.objectContaining({status:"failed",output:expected}));
+ expect((await s.sessions.get(id))!.document).toEqual({...before,revision:1});
+ expect(s.counts().submits).toBe(0);
+});
 async function setup(decisions: Array<CreationDecisionV2 | ((turn: CreationTurnV2) => Promise<CreationDecisionV2>)>, policy: ExecutionPolicyV1 = { schema_version: 1, mode: "interactive" },execute?:(input:unknown)=>Promise<{evidence:string}>,extraCommands:AgentCommandDefinition<unknown,unknown>[]=[] ) {
   const root = await mkdtemp(join(tmpdir(), "creator-runner-")); roots.push(root);
   const store = new FileCreationSessionStore(root); const sessions = new CreationSessionService({ store, clock });
@@ -1411,17 +1433,42 @@ it('keeps exact earlier prohibitions even when the model summary omits them',asy
  expect(s.turns[0]!.messages.some(message=>message.text.includes('拍摄备注 66'))).toBe(true);
 });
 
-it.each([false,true])('compacts once after an explicit provider context rejection; repeated rejection=%s',async repeated=>{
+it.each(['success', 'rejected', 'same-size'] as const)('checks for a smaller request after an explicit provider context rejection: %s',async outcome=>{
  const rejection=()=>new ProviderOperationError({adapter:{id:'provider',version:'1.0.0'},code:'UPSTREAM_REJECTED',phase:'submit',provider_id:'fixture',correlation_id:`correlation_${'a'.repeat(26)}`,retryable:false,detail:'context_window_exceeded'});
- const s=await setup([async()=>{throw rejection();},repeated?async()=>{throw rejection();}:reply()]);
+ const s=await setup([async()=>{throw rejection();},outcome==='rejected'?async()=>{throw rejection();}:reply()]);
  const journal=await contextTestJournal(s);let summaries=0;
+ Object.assign(s.dependencies.context,{source:'declared',measure:(turn:CreationTurnV2)=>{
+   const bytes=outcome!=='same-size'&&turn.context_checkpoint?1600:2000;
+   return {schema_version:1,estimation:'utf8-conservative-v1',input_bytes:bytes,input_tokens_estimate:bytes/2,input_budget_tokens:10000,utilization:bytes/20000,band:'normal',fits:true};
+ }});
  Object.assign(s.dependencies.decisions,{summarizeContext:async()=>{summaries++;return {schema_version:1,goal:'Film',requirements:['Keep chosen visuals'],decisions:[],open_items:[],next_steps:[]};}});
  for(let n=2;n<=20;n++)await s.runner.message({task_session_id:id,event_id:`provider_limit_note_${n}`,text:`Shot note ${n}`});
- expect(await s.run()).toMatchObject(repeated?{status:'blocked',reason:'provider_context_limit'}:{status:'yielded',reason:'reply'});
- expect(summaries).toBe(1);expect(s.turns).toHaveLength(2);
- expect(s.turns[1]!.context_checkpoint).toBeDefined();
- expect((await journal.readHead(id))!.continuation!.model_calls).toBe(3);
+ expect(await s.run()).toMatchObject(outcome==='success'?{status:'yielded',reason:'reply'}:{status:'blocked',reason:'provider_context_limit'});
+ expect(summaries).toBe(1);
+ expect(s.turns).toHaveLength(outcome==='same-size'?1:2);
+ if(outcome!=='same-size')expect(s.turns[1]!.context_checkpoint).toBeDefined();
+ expect((await journal.readHead(id))!.continuation!.model_calls).toBe(outcome==='same-size'?2:3);
  expect(journal.events.filter(e=>e.payload.type==='model.retry')).toHaveLength(1);
+ expect(journal.events.find(e=>e.payload.type==='model.request')?.payload).toMatchObject({context_budget:{source:'declared',input_budget_tokens:10000}});
+});
+
+it('keeps the maintenance context retry exhausted when the same review conversation re-enters', async () => {
+ const rejection = async () => { throw new ProviderOperationError({
+  adapter:{id:'provider',version:'1.0.0'},code:'UPSTREAM_REJECTED',phase:'submit',provider_id:'fixture',
+  correlation_id:`correlation_${'a'.repeat(26)}`,retryable:false,detail:'context_window_exceeded',
+ }); };
+ const s = await setup([review(), rejection, rejection, reply()]);
+ Object.assign(s.dependencies.context,{measure:(turn:CreationTurnV2)=>{
+  const bytes = turn.context_checkpoint ? 1600 : 2000;
+  return {schema_version:1,estimation:'utf8-conservative-v1',input_bytes:bytes,input_tokens_estimate:bytes/2,input_budget_tokens:10000,utilization:bytes/20000,band:'normal',fits:true};
+ }});
+ Object.assign(s.dependencies.decisions,{summarizeContext:async()=>({schema_version:1,goal:'Film',requirements:[],decisions:[],open_items:[],next_steps:[]})});
+ for(let n=2;n<=12;n++)await s.runner.message({task_session_id:id,event_id:`maintenance_history_${n}`,text:`Shot note ${n}`});
+ expect(await s.run()).toMatchObject({status:'awaiting_review'});
+ await s.runner.message({task_session_id:id,event_id:'maintenance_user',text:'Read the assets for this review'});
+ expect(await s.run()).toMatchObject({status:'blocked',reason:'provider_context_limit'});
+ expect(await s.run()).toMatchObject({status:'blocked',reason:'provider_context_limit'});
+ expect(s.turns).toHaveLength(3);
 });
 
 it('pauses the main continuation when compaction fails without replaying the same failed source',async()=>{

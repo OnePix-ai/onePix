@@ -13,3 +13,13 @@ it("labels model context as an estimate rather than actual token usage",async()=
  render(<LocaleProvider settings={{get:async()=>({ui_language:"en-US"}),update:async value=>value}}><CreationStageCard stage="brief" revision={1} payload={{type:"creation.stage",label:"Model request started",status:"running",review:false,summary:{operation:"model",facts:[{kind:"resources",value:2},{kind:"input_tokens",value:1200}]}}}/></LocaleProvider>);
  const summary=await screen.findByLabelText("Operation summary");expect(summary.textContent).toContain("2 integrated resources");expect(summary.textContent).toContain("Context ≈ 1,200 tokens");
 });
+it.each([
+ ["declared",524288,"Input budget 524,288 tokens (declared model limit)"],
+ ["fallback",90112,"Input budget 90,112 tokens (onePix fallback)"],
+] as const)("shows the effective input budget for a %s model window",async(source,input_budget_tokens,expected)=>{
+ render(<CreationStageCard stage="brief" revision={1} payload={{type:"creation.stage",label:"Model request started",status:"running",review:false,summary:{operation:"model",facts:[{kind:"resources",value:2},{kind:"input_tokens",value:1200},{kind:"elapsed_ms",value:1500}],context_budget:{source,input_budget_tokens}}}}/>);
+ const summary=await screen.findByLabelText("Operation summary");
+ expect(summary.textContent).toContain(expected);
+ expect(summary.textContent).toContain("Context ≈ 1,200 tokens");
+ expect(summary.textContent).toContain("Elapsed 1.5 s");
+});

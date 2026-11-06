@@ -134,6 +134,25 @@ const sessionView = {
 } as const;
 
 describe("closed Agent desktop contracts", () => {
+  it.each(["asset-preparation", "series-production", "short-drama"] as const)(
+    "accepts the %s approval summary with pipeline-owned steps",
+    kind => {
+      const view = {
+        ...sessionView,
+        plan: {
+          ...sessionView.plan,
+          execution: { kind },
+          pipeline: { id: kind, version: "1.0.0" },
+          steps: [{ ...sessionView.plan.steps[0], tools: [] }],
+        },
+      };
+      expect(agentSessionViewSchema.parse(view).plan).toMatchObject({
+        execution: { kind },
+        steps: [{ tools: [] }],
+      });
+    },
+  );
+
   it("exports the exact closed Agent channel surface", () => {
     expect(agentChannelNames).toEqual([
       "agent:activity-for-task",

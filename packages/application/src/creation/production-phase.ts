@@ -77,7 +77,10 @@ export class DefaultProductionPhaseService implements ProductionPhasePort {
   const result=productionPhaseResultSchema.parse(await this.host.prepare(input,signal));signal.throwIfAborted();
   const expectedShots=result.clock_evidence?allocateAutomaticAssetClock(input,result.clock_evidence.sources):input.shots;
   if(!expectedShots)throw Error("production_phase_automatic_asset_clock_not_admitted");
-  const draft=result.draft;validateContinuityPreparation(draft,result.continuity_sources,input.task_id);let start=0;
+  const draft=result.draft;
+  if(input.pipeline_id!=="short-drama")validateContinuityPreparation(draft,result.continuity_sources,input.task_id);
+  else if(result.continuity_sources?.length)throw Error("production_phase_drama_original_continuity_owner_required");
+  let start=0;
   const mismatch=draft.brief.title!==input.title||draft.brief.objective!==input.objective||canonicalCreationValue(draft.brief.output)!==canonicalCreationValue(input.output)||draft.shots.length!==input.shots.length||draft.timeline.clips.length!==input.shots.length||expectedShots.some((shot,index)=>{
    const actual=draft.shots[index],clip=draft.timeline.clips[index],expectedStart=start;start+=shot.duration_frames;
    return !actual||actual.id!==shot.id||actual.intent!==(shot.visual_intent??shot.text)||actual.duration_frames!==shot.duration_frames||!clip||clip.shot_id!==shot.id||clip.start_frame!==expectedStart||clip.duration_frames!==shot.duration_frames;

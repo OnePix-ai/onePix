@@ -28,7 +28,7 @@ import { createHash } from "node:crypto";
 import { canonicalCreationValue } from "@onepix/application";
 import { canonicalJson, creationPlanningWorkSnapshot } from "@onepix/agent-planning";
 import * as ipc from "@onepix/contracts";
-import { artifactRefSchema, creationDocumentSchema, taskSessionSchema, type TaskId, type TaskSessionId, type TaskSessionV1 } from "@onepix/domain";
+import { artifactRefSchema, creationDocumentSchema, sameResourceScope, taskSessionSchema, type ArtifactRef, type ResourceScope, type TaskId, type TaskSessionId, type TaskSessionV1 } from "@onepix/domain";
 import { batchCreateOutputSchema, type BatchCreateOutputV1, type CreationStateV2, type TaskSessionStore } from "@onepix/application";
 import { projectCreationCurrentWork } from "@onepix/agent-execution";
 import { creationAdmissionAuthorization, creationAdmissionIdentity, creationJournalEventSchema, reduceCreationJournal, type CreationJournalHeadV2, defaultCreationLocalToolPolicy, settledCancelledCreationConversation, type CreationAdmissionV2, type CreationContinuationV1, type CreationPlanningAttemptV2, type CreationPlanningBindingV2, type CreationJournalEventV2 } from "@onepix/agent-contracts";
@@ -108,6 +108,7 @@ export interface CreationTaskSessionServiceDependencies {
   ownership?:Pick<NativeExecutionOwnership,"withSession"|"withSessionControl"|"withTaskControl"|"currentSignal"|"untilAccepted"|"joinSession">;
   entry: DesktopCreationEntry;
   preview?: (id: TaskSessionId, artifact: import("@onepix/domain").ArtifactRef, documentRevision: number) => Promise<import("@onepix/domain").PreviewRef>;
+  adoptedImageScope?(id: TaskSessionId, artifact: ArtifactRef, documentRevision: number, signal: AbortSignal): Promise<ResourceScope | undefined>;
   metadata: TaskSessionStore;
   clock: {
     now(): Date;
@@ -772,13 +773,20 @@ export class CreationTaskSessionService {
       return this.publishPlanningResult(result, planned);
     }
     if (current.revision !== request.expected_revision) throw conflict();
-    const state = await this.dependencies.entry.sessions.get(request.task_session_id);
+    let state = await this.dependencies.entry.sessions.get(request.task_session_id);
     if (!state) throw Error("creation_session_missing");
     if (state.session.execution_policy.mode === "interactive") {
       await this.run(request.task_session_id, request.idempotency_key, signal);
       return this.publish(request.task_session_id);
     }
     await this.requireCurrentCreationIntent(current);
+    const stoppedRun = current.run_task_ids.at(-1);
+    if (stoppedRun && requiresOperationReconciliation(state) && await this.dependencies.entry.reconcileTerminalImageFailure(
+      request.task_session_id, stoppedRun, signal ?? new AbortController().signal,
+    )) {
+      state = await this.dependencies.entry.sessions.get(request.task_session_id);
+      if (!state) throw Error("creation_session_missing");
+    }
     const cursor = (await this.dependencies.entry.journal.readHead(request.task_session_id))?.continuation;
     if (cursor?.active_request || cursor?.active_decision || cursor?.active_compaction || cursor?.unknown_compaction || requiresOperationReconciliation(state) ||
         requiresContinuationReconciliation(cursor, await this.events(request.task_session_id))) throw conflict();
@@ -805,6 +813,21 @@ export class CreationTaskSessionService {
     await owner.check();
     const planningWork = await creationPlanningWorkSnapshot(state.document);
     const planningPipeline = planningWork?.required_pipeline ?? "standard";
+    const conditioningReferences: ArtifactRef[] = [];
+    if (this.dependencies.adoptedImageScope && planningWork?.native_continuity && state.document.work_kind === "video") {
+      const scope = current.project_id ? { kind: "project" as const, project_id: current.project_id } : { kind: "global" as const };
+      const locked = new Set(state.document.continuity?.visual_pins.filter(pin => pin.locked && pin.kind === "character").map(pin => pin.id));
+      const originals = new Map(planningWork.native_continuity.visuals.filter(visual => visual.role === "reference_image" && locked.has(visual.pin_id))
+        .map(visual => [canonicalCreationValue(visual.artifact), visual.artifact]));
+      const active = signal ?? new AbortController().signal;
+      for (const artifact of originals.values()) {
+        const sourceScope = await this.dependencies.adoptedImageScope(current.task_session_id, artifact, state.document.revision, active);
+        if (sourceScope && (sourceScope.kind === "global" ? original.local_tool_policy?.asset_access?.read_global : sameResourceScope(sourceScope, scope))) {
+          conditioningReferences.push(artifact);
+        }
+      }
+      await owner.check();
+    }
     const submittedRequest: ipc.AgentPlanningSubmittedRequestV1 = {
       task_session_id: current.task_session_id,
       request: {
@@ -820,7 +843,7 @@ export class CreationTaskSessionService {
         constraints: constraintsSchema.parse({
           language: "zh-CN",
           current_work_ref:{id:state.document.id,revision:state.document.revision,digest:createHash("sha256").update(canonicalCreationValue(state.document)).digest("hex")},
-          ...(planningWork ? { creation_work: planningWork } : {}),
+          ...(planningWork ? { creation_work: { ...planningWork, ...(conditioningReferences.length ? { asset_conditioning_references: conditioningReferences } : {}) } } : {}),
         }),
         context_scopes: current.project_id ? [{
           id: current.project_id,
@@ -1083,7 +1106,12 @@ export class CreationTaskSessionService {
       if(!grant){
         await this.reconcileCancelledUnadmittedAction(request,signal);
         const state=await this.creationDocumentCommand(request);
-        if(metadata.revision!==request.expected_metadata_revision||requiresOperationReconciliation(state)||
+        if (metadata.revision !== request.expected_metadata_revision) throw conflict();
+        const stoppedRun = metadata.run_task_ids.at(-1);
+        const readyState = stoppedRun && requiresOperationReconciliation(state) && await entry.reconcileTerminalImageFailure(
+          request.task_session_id, stoppedRun, signal ?? new AbortController().signal,
+        ) ? await entry.sessions.get(request.task_session_id) ?? state : state;
+        if(requiresOperationReconciliation(readyState)||
             requiresContinuationReconciliation((await entry.journal.readHead(request.task_session_id))?.continuation,await this.events(request.task_session_id)))throw conflict();
         const initial=await entry.initializations.get(request.task_session_id);
         const original=initial??(state.operations[0]?await entry.admissions.get(state.operations[0].id):undefined);
@@ -1358,6 +1386,13 @@ export class CreationTaskSessionService {
       if (previous.payload.type !== "control.notice" || previous.payload.text !== text) throw conflict();
     } else {
       await this.creationDocumentCommand(request);
+      const current = await this.required(request.task_session_id);
+      const lastRun = current.run_task_ids.at(-1);
+      if (lastRun && await this.dependencies.entry.resumePreparedDrama(request.task_session_id, lastRun,
+        signal ?? new AbortController().signal, () => this.acceptCreationProgress(request.task_session_id, accept))) {
+        await this.finishNativeCompletion(request.task_session_id, signal);
+        return this.publish(request.task_session_id);
+      }
       await this.dependencies.entry.controller.recordIntent({task_session_id:request.task_session_id,operation_id:request.operation_id,text,restart_recovery:true});
     }
     await this.acceptCreationProgress(request.task_session_id,accept);
@@ -1507,9 +1542,8 @@ export class CreationTaskSessionService {
       ...(metadata.project_id ? { project_id: metadata.project_id } : {}),
       ...(terminalOutcome ?? metadata.last_outcome ? { last_outcome: terminalOutcome ?? metadata.last_outcome } : {}),
       run_count: metadata.run_task_ids.length,
-      // A completed run alone cannot prove downloadable media. Detail keeps the
-      // full authenticated publication/preview path; the sidebar omits the hint.
-      ...(latestRun && latestRun.status !== "completed" ? { latest_run: latestRun } : {}),
+      // The run identifies the detail destination. Media is verified on demand there.
+      ...(latestRun ? { latest_run: { ...latestRun, artifact_available: false } } : {}),
     });
   }
   private async readDetail(raw: ipc.TaskSessionGetRequestV1, signal: AbortSignal | undefined, mode: "read" | "publish" | "snapshot"): Promise<ipc.TaskSessionDetailViewV1> {

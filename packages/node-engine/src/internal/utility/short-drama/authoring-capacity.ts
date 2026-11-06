@@ -8,7 +8,8 @@ export function assertDramaAuthoringCapacity(document:VideoCreationDocumentV2,ra
  validateShortDramaScreenplay(input,script);
  for(const previous of work.shots){
   const next=input.shots.find(shot=>shot.shot_id===previous.id);
-  if((!previous.performance&&previous.locked.caption)||previous.caption!==undefined||previous.caption_timing!==undefined||previous.recipe?.caption!==undefined||previous.dialogue_captions?.cues.some(cue=>(cue.text_source==="custom"||cue.timing_source==="custom")&&!next?.dialogue_cues.some(row=>row.utterance_id===cue.utterance_id)))throw Error("drama_authoring_caption_conflict");
+  const addsCaptionsToLockedDraft = !previous.performance && previous.locked.caption && (!next || next.dialogue_cues.length > 0);
+  if(addsCaptionsToLockedDraft||previous.caption!==undefined||previous.caption_timing!==undefined||previous.recipe?.caption!==undefined||previous.dialogue_captions?.cues.some(cue=>(cue.text_source==="custom"||cue.timing_source==="custom")&&!next?.dialogue_cues.some(row=>row.utterance_id===cue.utterance_id)))throw Error("drama_authoring_caption_conflict");
  }
  const lines=script.scenes.flatMap(scene=>scene.utterances),counts=input.shots.map(shot=>{
   const previous=work.shots.find(row=>row.id===shot.shot_id);

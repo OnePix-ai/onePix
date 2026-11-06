@@ -530,7 +530,7 @@ function TaskSessionRow({
         {renaming ? null : (
           <RowActionMenu
             actions={[
-              ...(task.latest_run?.artifact_available ? [{
+              ...(task.latest_run?.status === "completed" ? [{
                 danger: false,
                 icon: <FileVideo aria-hidden="true" size={15} />,
                 label: t("workspace.task.viewResult"),

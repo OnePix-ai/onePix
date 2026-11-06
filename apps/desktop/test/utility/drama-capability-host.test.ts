@@ -42,7 +42,7 @@ it.each(["human","animal"] as const)("compiles co-visible %s voiceover with real
 
 it("preflights characterized video canvas sizes before any media generation",()=>{
  const f=setup(),original=f.lease.productionCapabilities;f.input.video.dialogue_route="voiceover";f.input.video.route_id="first-frame";
- f.lease.productionCapabilities=(selection,kind)=>{const descriptor=original(selection,kind);return kind==="video"?productionCapabilitySchema.parse({...descriptor,routes:descriptor.routes.map(route=>({...route,output_sizes:[{width:1080,height:1920}]}))}):descriptor;};
+ f.lease.productionCapabilities=(selection,kind)=>{const descriptor=original(selection,kind);return kind==="video"?productionCapabilitySchema.parse({...descriptor,routes:[...descriptor.routes.map(route=>({...route,output_sizes:[{width:1080,height:1920}]})),{...descriptor.routes.find(route=>route.id==="first-frame")!,id:"square",output_sizes:[{width:1024,height:1024}]}]}):descriptor;};
  expect(resolveNativeDramaCapabilities(f.input,f.lease as never,f.input.screenplay.kind==="inline"?f.input.screenplay.value:undefined as never).nodes.find(row=>row.requirement.id==="video_S2")?.requirement).toMatchObject({output_size:{width:1080,height:1920}});
  f.input.output.width=1024;f.input.output.height=1024;expect(()=>resolveNativeDramaCapabilities(f.input,f.lease as never,f.input.screenplay.kind==="inline"?f.input.screenplay.value:undefined as never)).toThrow("production_output_size_unavailable");
 });

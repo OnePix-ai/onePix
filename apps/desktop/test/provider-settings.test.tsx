@@ -857,6 +857,27 @@ describe("ProviderSettings localization", () => {
 });
 
 describe("ProviderSettings text model capabilities", () => {
+  it("previews the effective Agent input budget when a model context window is declared", async () => {
+    const template = providerTemplateById("oneapi") as RendererProviderTemplate;
+    const fixture = harness([], [template]);
+    render(<ProviderSettings api={fixture.api} onWorkflowCatalogChanged={vi.fn()} />);
+
+    await userEvent.click(await screen.findByRole("button", { name: "Add provider" }));
+    fireEvent.change(screen.getByLabelText("Model ID"), { target: { value: "custom-text-model" } });
+    await userEvent.click(screen.getByText("Advanced model capabilities"));
+
+    expect(screen.getByText(/131,072 tokens \(onePix fallback\)/u)).toBeDefined();
+    expect(screen.getByText(/Effective Agent input budget is 90,112 tokens/u)).toBeDefined();
+
+    const window = screen.getByLabelText("Context window (tokens)");
+    fireEvent.change(window, { target: { value: "1000000" } });
+    expect(screen.getByText(/1,000,000 tokens \(declared model limit\)/u)).toBeDefined();
+    expect(screen.getByText(/Effective Agent input budget is 524,288 tokens/u)).toBeDefined();
+
+    fireEvent.change(window, { target: { value: "" } });
+    expect(screen.getByText(/Effective Agent input budget is 90,112 tokens/u)).toBeDefined();
+  });
+
   it("saves optional capabilities for the exact model ID entered during creation", async () => {
     const template = providerTemplateById("oneapi") as RendererProviderTemplate;
     const fixture = harness([], [template]);

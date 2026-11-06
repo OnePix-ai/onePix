@@ -9,13 +9,16 @@ import { UtilityProviderHost } from "../../src/utility/provider/host.js";
 import { createUtilityDirectMediaComposition } from "../../src/utility/provider/direct-media-composition.js";
 import { UtilityDirectMediaRecoveryService,createUtilityDirectMediaSnapshotRetention } from "../../src/utility/provider/direct-media-recovery.js";
 
-async function fixture(provider: boolean | "wavespeed" = false) {
-  const waveSpeed = provider === "wavespeed", plan = provider === true;
+async function fixture(provider: boolean | "wavespeed" | "ark-2.0" = false) {
+  const waveSpeed = provider === "wavespeed", plan = provider === true || provider === "ark-2.0";
   const created = createProfileFromTemplate({ template_id: waveSpeed ? "wavespeed" : plan ? "volcengine-agent-plan" : "aliyun-token-plan-personal", profile_id: `provider_profile_${"a".repeat(26)}`, alias: "Recovery" });
   const profile = { ...created,
     enabled: true, credential_ref: `credential_${"a".repeat(26)}`,
     models: waveSpeed || plan ? created.models : listTokenPlanReviewedModelDescriptors().filter(model => model.model_id === "happyhorse-1.1-t2v") };
-  const model = profile.models.find(model => model.model_id === (waveSpeed ? "wavespeed-ai/longcat-avatar-1.5/multi" : plan ? "doubao-seedance-2.5" : "happyhorse-1.1-t2v"))!;
+  const modelId = waveSpeed ? "wavespeed-ai/longcat-avatar-1.5/multi"
+    : provider === "ark-2.0" ? "doubao-seedance-2.0"
+    : plan ? "doubao-seedance-2.5" : "happyhorse-1.1-t2v";
+  const model = profile.models.find(model => model.model_id === modelId)!;
   const protocol = waveSpeed ? createDirectMediaProtocolBinding({
     adapter: profile.adapter, capability: "video", input_roles: ["first_frame", "driving_audio_left", "driving_audio_right"],
     model_id: model.model_id, model_version: "2026-11-05", operation: "wavespeed-avatar", output_policy: "wavespeed-managed",
@@ -58,6 +61,10 @@ async function fixture(provider: boolean | "wavespeed" = false) {
       artifact: artifactRefSchema.parse({ schema_version: 1, id: `art_${"a".repeat(26)}`, digest: "b".repeat(64), kind: "video", task_id: input.task_id }),
       width: 1280, height: 720, duration_seconds: 5, mime_type: "video/mp4" });} }) });
   const host = new UtilityProviderHost({ clock, credentialResolver: { resolve: async () => { throw Error("No network credential"); } }, directMedia,
+    directSpeech: {
+      finalizer: { async finalize() { throw Error("Video recovery must not finalize speech"); } },
+      http: { async request() { throw Error("Video recovery must not call speech"); } },
+    },
     createHttpTransport: () => http as unknown as ProviderHttpTransport, ids: { preparedProviderRegistryId: () => `provider_prepared_${"a".repeat(26)}` } });
   return { host, profile, snapshot, request, binding, methods, paths, bindings,
     ambiguous: (other=request) => bindings.withOutputHandoff(ownerFor(other),()=>bindings.bind({ snapshot, profile, model, credential_ref: profile.credential_ref,
@@ -106,7 +113,7 @@ it.each(["foreign-request", "foreign-protocol", "detached"] as const)("rejects %
   } finally { f.host.dispose(); }
 });
 
-it.each([false, true])("recovers one accepted video through its original binding with GET only (Plan=%s)", async plan => {
+it.each([false, true, "ark-2.0"] as const)("recovers one accepted video through its original binding with GET only (provider=%s)", async plan => {
   const f = await fixture(plan);
   try {
     const recovery = await f.host.prepareAcceptedVideoRecovery({ snapshot: f.snapshot, request: f.request, scope: "direct" }, new AbortController().signal);

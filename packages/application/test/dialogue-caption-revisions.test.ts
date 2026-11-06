@@ -34,6 +34,25 @@ it('preserves explicit custom provenance even with canonical matching text, cust
  before.shots[1]!.locked.caption=true;expect(()=>deriveProductionDocument(before,generated,'caption_locked')).toThrow('locked');
  const ordinary=structuredClone(f.original);ordinary.shots=[{id:'S2',intent:'ordinary',duration_frames:300,candidates:[],caption:'Keep ordinary custom',locked:{visual:false,duration:false,caption:false}}];expect(()=>deriveProductionDocument(ordinary,generated,'caption_migration')).toThrow('migration_conflict');
 });
+it('preserves locked caption absence and exact continuity pins through silent storyboard projection', async () => {
+ const f=await fixture(),original=structuredClone(f.original),ref=f.storyboards[0]!.media;
+ const pin={id:'cast_ref',kind:'character' as const,artifact:{id:'original_ref',revision:0},locked:true};
+ const visual={pin_id:pin.id,role:'reference_image' as const};
+ original.artifacts.push({...pin.artifact,kind:'image',content:ref,digest:ref.digest,dependencies:[]});
+ original.continuity={schema_version:1,visual_pins:[pin],voice_pins:[],requirements:[
+  {id:'cast',kind:'character',shot_ids:['S1','S2'],invariants:'Use the exact cast reference.',visual_inputs:[visual]},
+ ]};
+ original.shots=f.document.shots.slice(0,2).map((shot,index)=>({id:shot.id,intent:shot.intent,duration_frames:shot.duration_frames,
+  candidates:[],continuity:{visuals:[visual]},locked:{visual:false,duration:true,caption:index===0}}));
+ f.input.work={id:original.id,revision:original.revision,digest:digest(original)};
+ const storyboard=await buildDramaStoryboardDocument({...f,original});
+ expect(storyboard.continuity).toEqual(original.continuity);
+ expect(storyboard.shots.slice(0,2).map(shot=>shot.continuity)).toEqual(original.shots.map(shot=>shot.continuity));
+ expect(storyboard.shots[0]!.locked.caption).toBe(true);
+ expect(storyboard.shots[0]!.caption).toBeUndefined();
+ expect(storyboard.shots[0]!.dialogue_captions?.cues).toEqual([]);
+ expect(storyboard.artifacts).toContainEqual(original.artifacts[0]);
+});
 it('restores only requested automatic fields from measured canonical owner inputs, refusing forged clock or client automatic flags',async()=>{
  const f=await fixture(),custom=applyCreationEdit(f.document,{type:'set_dialogue_caption',expected_revision:f.document.revision,shot_id:'S2',utterance_id:'line_B',text:'custom',timing:{start_frame:82,duration_frames:100}}),intent={shot_id:'S2',utterance_id:'line_B',expected_revision:custom.revision,fields:['text'] as ('text'|'timing')[]},authority={screenplay:f.screenplay.value,characters:f.characters,mode:'native' as const,clock:f.clock,dialogue:f.dialogue};
  const text=await restoreAutomaticDialogueCaption(custom,intent,authority);expect(text.shots[1]!.dialogue_captions!.cues[1]).toMatchObject({text:f.screenplay.value.scenes[0]!.utterances[1]!.text,text_source:'screenplay',timing_source:'custom',start_frame:82,duration_frames:100});

@@ -1,0 +1,53 @@
+import {
+  imageGenerationConstraintsSchema, productionCapabilitySchema,
+  type ImageGenerationConstraints, type ProductionCapabilityV1,
+} from "@onepix/model-ports";
+import type { DirectMediaModelBinding } from "../direct-media/model-binding.js";
+import { MAX_PROVIDER_MEDIA_DATA_URL_DECODED_BYTES, MAX_PROVIDER_MEDIA_JSON_BODY_BYTES } from "../node/media-http-transport.js";
+import { agentPlanImageDimensions, agentPlanImageInputLimit } from "./image-contracts.js";
+import { agentPlanVideoDurations, agentPlanVideoModelDefinition, agentPlanVideoProductionOutputs } from "./video-contracts.js";
+
+type ProductionModel = { capability: ProductionCapabilityV1; image_configuration?: ImageGenerationConstraints };
+const mediaTypes = ["image/png", "image/jpeg", "image/webp"];
+const subjects = ["animal", "object", "scene", "other"] as const;
+const maxMediaBytes = MAX_PROVIDER_MEDIA_DATA_URL_DECODED_BYTES;
+// Reserve JSON and data-URL framing inside the adapter's encoded body cap.
+const imageTotalBytes = MAX_PROVIDER_MEDIA_JSON_BODY_BYTES * 3 / 4 - 1024 * 1024;
+
+/** Project native production routes from the same validated bindings used for provider calls. */
+export function arkAgentPlanProductionModel(binding: DirectMediaModelBinding): ProductionModel {
+  const { protocol } = binding;
+  const identity = {
+    schema_version: 1, mapping_version: "production-routes-1",
+    adapter: protocol.adapter, model_id: protocol.model_id, model_version: protocol.model_version,
+  };
+  if (protocol.protocol === "ark-agent-plan-image-v3-sync" && protocol.input_roles.includes("reference_image")) return {
+    capability: productionCapabilitySchema.parse({
+      ...identity, capability: "image", routes: [{
+        id: "image", subjects: ["human", ...subjects],
+        inputs: [{ role: "reference_image", min: 0, max: agentPlanImageInputLimit, media_types: mediaTypes, max_bytes: maxMediaBytes, streaming: false }],
+        max_total_bytes: imageTotalBytes, reference_derivation: true, lip_sync: "none", duration_seconds: [],
+      }],
+    }),
+    image_configuration: imageGenerationConstraintsSchema.parse({
+      schema_version: 1, id: `${protocol.provider_id}.${protocol.model_id.replace(/^doubao-/u, "")}`,
+      version: protocol.model_version, dimensions: agentPlanImageDimensions,
+    }),
+  };
+  if (protocol.protocol !== "ark-agent-plan-video-v3-async" || !protocol.input_roles.includes("first_frame")) {
+    throw new TypeError("Agent Plan production media binding is invalid");
+  }
+  const resolutions = new Set<string>(agentPlanVideoModelDefinition(protocol.model_id).resolutions);
+  const durationSeconds = agentPlanVideoDurations(protocol.model_id);
+  const routes = agentPlanVideoProductionOutputs.filter(output => resolutions.has(output.resolution)).map(({ id, resolution, width, height }) => {
+    const parameters = { ratio: "adaptive", resolution, generate_audio: false };
+    binding.parameters.parse({ ...parameters, duration: durationSeconds[0] });
+    return {
+      id, subjects, output_sizes: [{ width, height }],
+      inputs: [{ role: "first_frame", min: 1, max: 1, media_types: mediaTypes, max_bytes: maxMediaBytes, streaming: false }],
+      max_total_bytes: maxMediaBytes, reference_derivation: false, lip_sync: "none",
+      duration_parameter: "duration", duration_seconds: durationSeconds, request_parameters: parameters,
+    };
+  });
+  return { capability: productionCapabilitySchema.parse({ ...identity, capability: "video", routes }) };
+}

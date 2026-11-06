@@ -137,6 +137,7 @@ export { creationModelIdentitySchema, skillEvaluationModelIdentitySchema, type C
 export interface CreationModelLease {
   readonly identity: CreationModelIdentityV1;
   readonly decisions: CreationDecisionPort;
+  readonly contextBudgetSource?: "declared" | "fallback";
   executionInputs(overrides?: AgentModelOverrides): Omit<CreationExecutionInputsV1,"standard_template"|"standard_template_issue">;
   evaluationIdentity(taskId: TaskId): SkillEvaluationModelIdentityV1;
   release(): void;
@@ -552,7 +553,7 @@ export function createAgentRuntimeFactory(
       ...(options.recordCreationContextMetrics?{recordContextMetrics:options.recordCreationContextMetrics}:{}),
       model_provider: createOnePixAgentsModelProvider({ max_output_tokens: 32_768, ...selected, reasoning: { schema_version: 1, mode: identity.reasoning_mode ?? "auto", effort: "high" }, ...(contextWindow === undefined ? {} : { context_window_tokens: contextWindow }), text_generation: lease.resolveText(selected) }) });
     let released = false;
-    return Object.freeze({ identity, decisions,
+    return Object.freeze({ identity, decisions, contextBudgetSource: contextWindow === undefined ? "fallback" : "declared",
       executionInputs(overrides?:AgentModelOverrides){
         if(released)throw Error("creation_model_released");
         const policy=resolveExecutionPolicy(catalog,defaults,overrides?.execution);

@@ -98,11 +98,13 @@ export function assertCreationProposal(before: CreationDocumentV2, after: Creati
     });
     const nativeRealized=Boolean(requirement.preparation&&before.production?.snapshot),scoped=realized.length>0||nativeRealized||requirement.kind==="style"&&Boolean(before.style_selection);
     // Invariant prose is authoring intent, like shot.intent. Exact realized scope and inputs remain pins.
-    if(!next||next.kind!==requirement.kind||scoped&&canonicalCreationValue([...requirement.shot_ids].sort())!==canonicalCreationValue([...next.shot_ids].sort())||nativeRealized&&canonicalCreationValue(requirement.preparation)!==canonicalCreationValue(next.preparation??null)||realized.some(input=>!next.visual_inputs.some(value=>canonicalCreationValue(value)===canonicalCreationValue(input))))throw new CreationSessionError("INVALID_STATE",[requirement.id]);
+    if(!next||next.kind!==requirement.kind)throw new CreationSessionError("INVALID_STATE",[requirement.id]);
+    if(scoped&&canonicalCreationValue([...requirement.shot_ids].sort())!==canonicalCreationValue([...next.shot_ids].sort()))throw new CreationSessionError("INVALID_STATE",[requirement.id],"locked_continuity_scope");
+    if(nativeRealized&&canonicalCreationValue(requirement.preparation)!==canonicalCreationValue(next.preparation??null)||realized.some(input=>!next.visual_inputs.some(value=>canonicalCreationValue(value)===canonicalCreationValue(input))))throw new CreationSessionError("INVALID_STATE",[requirement.id]);
     if(requirement.kind==="style"&&before.style_selection&&canonicalCreationValue(before.style_selection)!==canonicalCreationValue(after.style_selection??null))throw new CreationSessionError("INVALID_STATE",[requirement.id]);
     for(const shotId of scoped?requirement.shot_ids:[]){
       const previous=before.shots.find(shot=>shot.id===shotId),current=after.shots.find(shot=>shot.id===shotId);
-      if(previous&&!current)throw new CreationSessionError("INVALID_STATE",[requirement.id,shotId]);
+      if(previous&&!current)throw new CreationSessionError("INVALID_STATE",[requirement.id,shotId],"locked_continuity_scope");
       for(const input of realized)if(previous?.continuity?.visuals.some(value=>value.pin_id===input.pin_id&&value.role===input.role)&&!current?.continuity?.visuals.some(value=>value.pin_id===input.pin_id&&value.role===input.role))throw new CreationSessionError("INVALID_STATE",[requirement.id,shotId,input.pin_id]);
     }
   }
@@ -148,18 +150,18 @@ export function assertCreationProposal(before: CreationDocumentV2, after: Creati
   for (const shot of before.shots) {
     const next = after.shots.find(s => s.id === shot.id);
     if (Object.values(shot.locked).some(Boolean) && !next) {
-      throw new CreationSessionError("INVALID_STATE");
+      throw new CreationSessionError("INVALID_STATE", [shot.id], "locked_shot_identity");
     }
     if (!next) {
       continue;
     }
     if (shot.locked.visual && shot.candidates.some(ref => !next.candidates.some(candidate => candidate.id === ref.id && candidate.revision === ref.revision))) {
-      throw new CreationSessionError("INVALID_STATE");
+      throw new CreationSessionError("INVALID_STATE", [shot.id], "locked_shot_visual");
     }
     for (const field of ["visual", "duration", "caption"] as const) {
       const key = field === "visual" ? "selected_visual" : field === "duration" ? "duration_frames" : "caption";
       if (shot.locked[field] && (!next.locked[field] || canonicalCreationValue(shot[key]) !== canonicalCreationValue(next[key]))) {
-        throw new CreationSessionError("INVALID_STATE");
+        throw new CreationSessionError("INVALID_STATE", [shot.id], `locked_shot_${field}`);
       }
     }
   }

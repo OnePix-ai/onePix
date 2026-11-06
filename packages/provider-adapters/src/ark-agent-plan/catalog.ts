@@ -1,6 +1,6 @@
 import { modelDescriptorSchema, providerTemplateSchema, type ModelDescriptor, type ProviderTemplate } from "@onepix/model-ports";
-import { agentPlanImageParameterValidator } from "./image-contracts.js";
-import { agentPlanVideoParameterValidator } from "./video-contracts.js";
+import { agentPlanImageModelIds, agentPlanImageParameterValidator } from "./image-contracts.js";
+import { agentPlanVideoModelIds, agentPlanVideoParameterValidator } from "./video-contracts.js";
 
 export const ARK_AGENT_PLAN_ID = "volcengine-agent-plan";
 export const ARK_AGENT_PLAN_ADAPTER = Object.freeze({ id: ARK_AGENT_PLAN_ID, version: "1.0.0" } as const);
@@ -19,8 +19,6 @@ const textModels = [
   ["kimi-k2.8-preview", 1_048_576], ["kimi-k3", 1_048_576], ["kimi-k3.1-pro", 1_048_576],
   ["ark-code-latest", 262_144],
 ] as const;
-const imageModels = ["doubao-seedream-5-0-pro", "doubao-seedream-5.0-flash"] as const;
-const videoModels = ["doubao-seedance-2.5", "doubao-seedance-2.0", "doubao-seedance-2.0-fast", "doubao-seedance-2.0-mini"] as const;
 
 export function arkAgentPlanModels(): readonly ModelDescriptor[] {
   // Existing text/image/video contract identities stay stable; these protocols
@@ -31,10 +29,10 @@ export function arkAgentPlanModels(): readonly ModelDescriptor[] {
       ...common, model_id, context_window_tokens, capabilities: ["text"], input_modalities: ["text"], output_modalities: ["text", "json"],
       parameter_schema: { type: "object", properties: {}, additionalProperties: false },
     })),
-    ...imageModels.map(model_id => modelDescriptorSchema.parse({
+    ...agentPlanImageModelIds.map(model_id => modelDescriptorSchema.parse({
       ...common, model_id, capabilities: ["image"], input_modalities: ["text", "image"], output_modalities: ["image"], parameter_schema: agentPlanImageParameterValidator.parameter_schema,
     })),
-    ...videoModels.map(model_id => modelDescriptorSchema.parse({
+    ...agentPlanVideoModelIds.map(model_id => modelDescriptorSchema.parse({
       ...common, model_id, capabilities: ["video"], input_modalities: ["text", "image", "audio"], output_modalities: ["video"], parameter_schema: agentPlanVideoParameterValidator(model_id).parameter_schema,
     })),
     ...([

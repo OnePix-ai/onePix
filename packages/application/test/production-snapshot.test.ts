@@ -1,5 +1,5 @@
 import {expect,it} from "vitest";
-import {productionReferenceProjectionSchema} from "@onepix/domain";
+import {artifactRefSchema,productionReferenceProjectionSchema} from "@onepix/domain";
 import {sealProductionSnapshot} from "../src/creation/production-snapshot.js";
 import {diffProductionDependencies} from "../src/creation/production-dependencies.js";
 import {validateProductionContinuityProjection} from "../src/creation/continuity-generation.js";
@@ -49,6 +49,19 @@ it("camera edits affect actual storyboards and their videos while preserving ret
 it("rejects a second editable continuity projection that differs from actual asset inputs",async()=>{
  const input=await snapshotFixture();input.document.continuity={schema_version:1,visual_pins:[{id:"unrelated_pin",kind:"reference",artifact:{id:"board_0",revision:0},locked:false}],voice_pins:[]};input.document.shots[0]!.continuity={visuals:[{pin_id:"unrelated_pin",role:"reference_image"}]};
  await expect(sealProductionSnapshot(input)).rejects.toThrow("production_continuity_projection_mismatch");
+});
+
+it("seals a verified winter appearance and permits the separate shared scene reference", async () => {
+ const input = await snapshotFixture(), shot = input.document.shots[0]!, role = input.characters[0]!;
+ const projection = productionReferenceProjectionSchema.parse(input.references[0]!.value);
+ const binding = projection.bindings.find(row => row.instance_id === role.instance_id)!;
+ const derived = projection.inputs[binding.input_index]!.artifact;
+ const original = artifactRefSchema.parse({ ...derived, id: `art_${"e".repeat(26)}`, digest: "e".repeat(64) });
+ input.document.artifacts.push({ id: "original_appearance", revision: 0, kind: "image", content: original, digest: original.digest, dependencies: [] });
+ input.document.continuity = { schema_version: 1, visual_pins: [{ id: role.role_id, kind: "character", artifact: { id: "original_appearance", revision: 0 }, locked: true }], voice_pins: [] };
+ shot.continuity = { visuals: [{ pin_id: role.role_id, role: "reference_image" }] };
+ await expect(sealProductionSnapshot(input, [{ original, derived }])).resolves.toMatchObject({ references: expect.any(Array) });
+ await expect(sealProductionSnapshot(input, [{ original, derived: projection.inputs.find(row => row.index !== binding.input_index)!.artifact }])).rejects.toThrow("production_continuity_projection_mismatch");
 });
 
 it("seals native prepared continuity without requiring a second editable copy of canonical references",async()=>{

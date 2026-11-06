@@ -15,6 +15,7 @@ import {
   appendPlanningResearchContextItems,
   DesktopPlanningResearchPort,
   needsPlanningResearch,
+  planningResearchRequested,
 } from "../../src/utility/agent/planning-research.js";
 
 const digest = "a".repeat(64);
@@ -55,6 +56,16 @@ function context(skillId = "exa-search-connector") {
 }
 
 describe("planning research composition", () => {
+  it.each([
+    ["继续当前作品，沿用已锁定的 reference_artifact。", false],
+    ["Continue the current draft with the existing source images.", false],
+    ["查询最新公开资料，比较价格。", true],
+    ["Research the current prices for a video.", true],
+  ] as const)("infers external research from the actual request: %s", (goal, expected) => {
+    const request = { goal, capability_requirements: [] };
+    expect(planningResearchRequested(request)).toBe(expected);
+  });
+
   it("routes only contexts containing an enabled connector Skill", () => {
     expect(needsPlanningResearch(context())).toBe(true);
     expect(needsPlanningResearch(context("script-to-video"))).toBe(false);

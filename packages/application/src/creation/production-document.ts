@@ -50,7 +50,8 @@ export function deriveProductionDocument(before:VideoCreationDocumentV2,raw:Vide
    const placeholder=selected&&"placeholder" in selected&&selected.placeholder?.kind==="storyboard";
    let dialogueCaptions=shot.dialogue_captions;
    if(shot.performance){
-    if(previous&&!previous.performance&&(previous.caption!==undefined||previous.caption_timing!==undefined||previous.recipe?.caption!==undefined||previous.locked.caption))throw Error("production_document_dialogue_caption_migration_conflict");
+    if(previous&&!previous.performance&&(previous.caption!==undefined||previous.caption_timing!==undefined||previous.recipe?.caption!==undefined||
+      previous.locked.caption&&shot.performance.dialogue_cues.length>0))throw Error("production_document_dialogue_caption_migration_conflict");
     if(previous?.dialogue_captions){
      const old=previous.dialogue_captions.cues;
      if(old.some(cue=>(cue.text_source==="custom"||cue.timing_source==="custom")&&!dialogueCaptions!.cues.some(next=>next.utterance_id===cue.utterance_id)))throw Error("production_document_dialogue_caption_removed_custom");

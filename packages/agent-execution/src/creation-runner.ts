@@ -46,6 +46,7 @@ export interface CreationResourceContextPort {
 export interface CreationContextBudgetPort {
   /** Pure measurement of the actual adapter prompt, including envelope/instructions overhead. */
   fits(turn: CreationTurnV2, resources: readonly CreationAppliedResourceV1[]): boolean;
+  source?: "declared" | "fallback";
   measure?(turn: CreationTurnV2, resources: readonly CreationAppliedResourceV1[]): import("@onepix/agent-contracts").ContextMeasurementV1;
 }
 export interface CreationRunnerDependencies {
@@ -126,6 +127,8 @@ async function findEvent(journal: CreationJournalStore, id: TaskSessionId, predi
   await scan(journal, id, event => { if (predicate(event)) found = event; });
   return found;
 }
+const providerContextRetryReason = "Compact after explicit provider context-window rejection";
+
 /** Retains essential corrections/cursors and bounded recent evidence; historical documents are discarded. */
 async function history(journal: CreationJournalStore, id: TaskSessionId, conversationId?:string) {
   const recovery=new CreationRecoveryTracker();
@@ -141,6 +144,9 @@ async function history(journal: CreationJournalStore, id: TaskSessionId, convers
   let checkpoint: CreationContextCheckpointV1 | undefined;
   const compactionRequests = new Map<string,string>(); const failedCompactions = new Map<string,{unknown:boolean;sequence:number}>();
   let providerContextRetries=0,contextRetryPending=false;
+  let rejectedContextBytes: number | undefined;
+  let contextRetryStop: "provider_context_limit" | "model_request_failed" | undefined;
+  let lastModelRequest: Event | undefined;
   let latestUser: Event | undefined; let trustedSequence = -1;
   let planningObservation: Event | undefined;
   let outputRepair: CreationOutputRepair | undefined; let repairRequest: string | undefined; let feedbackPending = false;
@@ -159,9 +165,23 @@ async function history(journal: CreationJournalStore, id: TaskSessionId, convers
     }
     if (p.type === "user.message" || p.type === "control.notice") trustedSequence = event.sequence;
     if (p.type === "control.notice") feedbackPending = false;
-    if(p.type==="model.retry"&&p.reason==="Compact after explicit provider context-window rejection"){providerContextRetries++;contextRetryPending=true;}
+    if (("conversation_id" in p ? p.conversation_id : undefined) === conversationId) {
+      if (p.type === "model.request") lastModelRequest = event;
+      if (p.type === "model.retry" && p.reason === providerContextRetryReason) {
+        providerContextRetries++;
+        contextRetryPending = true;
+        if (lastModelRequest?.event_id === p.request_event_id && lastModelRequest.payload.type === "model.request") {
+          rejectedContextBytes = lastModelRequest.payload.context_measurement?.input_bytes;
+        }
+      }
+      if (p.type === "model.decision") {
+        rejectedContextBytes = undefined;
+        contextRetryPending = false;
+      }
+      if (p.type === "model.failure" && p.context_retry_stop) contextRetryStop = p.context_retry_stop;
+    }
     if (p.type === "user.message" || p.type === "control.notice" && p.restart_recovery === true) {
-      contextReads.clear();providerContextRetries=0;contextRetryPending=false;
+      contextReads.clear();providerContextRetries=0;contextRetryPending=false;rejectedContextBytes=undefined;contextRetryStop=undefined;
       if(p.type === "user.message"){latestUser = event;planningObservation = undefined;}
       outputRepair = undefined; repairRequest = undefined; feedbackPending = false;
     }
@@ -204,7 +224,7 @@ async function history(journal: CreationJournalStore, id: TaskSessionId, convers
       recentBytes -= size(oldest.shift()!);
     }
   });
-  return { events: [...essential.values(), ...[...recent.values()].flat()].sort((a,b) => a.sequence - b.sequence), operationTools, acknowledgedCatalogRevision, latestUser, planningObservation, trustedSequence, outputRepair, feedbackPending, checkpoint, failedCompactions, providerContextRetries, contextRetryPending,recovery,contextReadObservations:contextReads.observations() };
+  return { events: [...essential.values(), ...[...recent.values()].flat()].sort((a,b) => a.sequence - b.sequence), operationTools, acknowledgedCatalogRevision, latestUser, planningObservation, trustedSequence, outputRepair, feedbackPending, checkpoint, failedCompactions, providerContextRetries, contextRetryPending,rejectedContextBytes,contextRetryStop,recovery,contextReadObservations:contextReads.observations() };
 }
 /** Used inside the trusted deterministic-media adapter, never accepts a replacement model payload. */
 export async function resolveCreationOperationPayload(journal: CreationJournalStore, sessions: CreationSessionService, taskSessionId: TaskSessionId, operationId: string) {
@@ -650,7 +670,10 @@ export class CreationRunner {
             const ledgerOperation = latest.operations.find(o => o.id === (action.payload.type === "action.intent" ? action.payload.operation_id : ""));
             const pendingOperation = ledgerOperation && ["prepared", "dispatched", "running", "unknown"].includes(ledgerOperation.status);
             const uncertain = pendingOperation || (!ledgerOperation && !!previous && !(error instanceof CreationActionAdmissionError));
-            outcome = { status: uncertain ? "unknown" : "failed", output: { reason: error instanceof Error ? error.message.slice(0, 4096) : "command_failed", ...(error instanceof CreationExecutionInputFailure?{validation:error.validation}:{}),...(!uncertain&&event.payload.decision.type==="command"&&event.payload.decision.tool.id==="pipeline.execute"?{failed_command_proposal:{history_tool:"creation.history.read",event_sequence:event.sequence,decision_event_id:event.event_id}}:{}) } };
+            const proposalConflict = !uncertain && event.payload.decision.type === "revise_document" && error instanceof CreationSessionError && error.proposal_conflict
+              ? { proposal_conflict: error.proposal_conflict, affected_ids: [...error.affected_ids] }
+              : {};
+            outcome = { status: uncertain ? "unknown" : "failed", output: { reason: error instanceof Error ? error.message.slice(0, 4096) : "command_failed", ...proposalConflict, ...(error instanceof CreationExecutionInputFailure?{validation:error.validation}:{}),...(!uncertain&&event.payload.decision.type==="command"&&event.payload.decision.tool.id==="pipeline.execute"?{failed_command_proposal:{history_tool:"creation.history.read",event_sequence:event.sequence,decision_event_id:event.event_id}}:{}) } };
           }
           const cancelled=await this.cancelledActionOutcome(execution,event,action,outcome);
           if(cancelled)return cancelled;
@@ -689,6 +712,11 @@ export class CreationRunner {
           return{status:"blocked",reason};
         }
         if (c.model_call_limit !== null && c.model_calls >= c.model_call_limit) { if(!conversationId)await append(id, { type: "continuation.yield", ...run, reason: "model_budget" }); return { status: "yielded", reason: "model_budget" }; }
+        if (retainedHistory.contextRetryStop) {
+          const reason = retainedHistory.contextRetryStop;
+          if (!conversationId) await append(id, {type:"continuation.yield", ...run, reason});
+          return {status:"blocked",reason};
+        }
         if(c.execution_time&&c.execution_time.policy.max_active_ms!==null&&c.execution_time.charged_ms>=c.execution_time.policy.max_active_ms)return {status:"blocked",reason:"active_time_budget_exhausted"};
         const context = await this.#d.authorization.resolve(state, input.signal, { kind: "context" });
         // A reservation alone does not prove its notices reached the model.
@@ -699,10 +727,15 @@ export class CreationRunner {
         if(retainedHistory.contextRetryPending||events.filter(e=>e.payload.type==="user.message"||e.payload.type==="control.notice").length>48){
           const result=await this.compactHistory(execution,state,head!,retainedHistory);
           if(result==="compacted"||result==="changed")continue;
-          const reason=result==="unknown"?"context_compaction_unknown":result==="failed"?"context_compaction_failed":retainedHistory.contextRetryPending?"provider_context_limit":"context_limit";
-          if(!conversationId)await append(id,{type:"continuation.yield",...run,reason});
-          return {status:"blocked",reason};
+          // With no older history to summarize, optional prompt material may
+          // still be removed before measuring the retry.
+          if (result !== "unavailable" || retainedHistory.rejectedContextBytes === undefined) {
+            const reason=result==="unknown"?"context_compaction_unknown":result==="failed"?"context_compaction_failed":retainedHistory.contextRetryPending?"provider_context_limit":"context_limit";
+            if(!conversationId)await append(id,{type:"continuation.yield",...run,reason});
+            return {status:"blocked",reason};
+          }
         }
+        const retryingContext = retainedHistory.rejectedContextBytes !== undefined;
         let turn: CreationTurnV2; let applied: readonly CreationAppliedResourceV1[];
         try {
           const catalog = resourceChangesPageSchema.parse(resources.catalog);
@@ -716,7 +749,18 @@ export class CreationRunner {
             const source=event.payload.type==="user.message"?sources.get(event.event_id):undefined;
             return {role:"user",text:event.payload.text,previews:[],...(source?{source_evidence:source}:{})};
           };
-          const messages: CreationTurnV2["messages"] = events.flatMap(e => e.payload.type === "user.message" || e.payload.type === "control.notice" ? [messageFor(e)] : []);
+          // A short confirmation can depend on the options in the preceding reply.
+          const latestUserSequence = retainedHistory.latestUser?.sequence;
+          const precedingReply = retryingContext && latestUserSequence !== undefined
+            ? events.findLast(e => e.sequence < latestUserSequence && e.payload.type === "assistant.response")
+            : undefined;
+          const messages = events.flatMap<CreationTurnV2["messages"][number]>(e => {
+            if (e.payload.type === "user.message" || e.payload.type === "control.notice") return [messageFor(e)];
+            if (e === precedingReply && e.payload.type === "assistant.response") {
+              return [{ role: "assistant", text: e.payload.text, previews: e.payload.verified_previews }];
+            }
+            return [];
+          });
           // Seed evicted exact reads first; ordinary events then restore their real order.
           const observations = new Map<string, CreationTurnV2["observations"][number]>(retainedHistory.contextReadObservations.map(row=>[row.operation_id,row]));
           for (const e of events) if (e.payload.type === "action.observation" || e.payload.type === "action.reconciliation") {
@@ -766,7 +810,7 @@ export class CreationRunner {
           // its execution heartbeat and cancellation between bounded candidates.
           await recoverySleep(0,input.signal);
           let measured=this.#d.context.measure?.(turn,applied);
-          if(measured&&!measured.fits&&turn.tools.some(row=>row.tool.id==="creation.tools.describe"&&row.schema_state!=="deferred")){
+          if(measured&&(!measured.fits||retryingContext)&&turn.tools.some(row=>row.tool.id==="creation.tools.describe"&&row.schema_state!=="deferred")){
             // Before paying for history compaction, remove only optional inline contracts.
             // Exact observed schemas and every current authority/evidence field remain intact.
             turn=parseCreationTurn({...turn,tools:this.#d.registry.creationDescriptors(context.task.allowed_commands,{defer_large_schemas:true,inline_schema_budget_bytes:0}).filter(tool=>!conversationId||tool.side_effect!=="external-cost")});
@@ -784,7 +828,7 @@ export class CreationRunner {
             }
           }
           if (!this.#d.context.fits(turn, applied)) throw new Error("context_limit");
-          for (const observation of successes.reverse()) {
+          for (const observation of retryingContext ? [] : successes.reverse()) {
             await recoverySleep(0,input.signal);
             selectedObservations.add(observation);
             try {
@@ -795,7 +839,7 @@ export class CreationRunner {
           }
           // Optional assistant history only consumes space after all essential state fits.
           const selected = new Set<string>();
-          for (const e of events.filter(e => e.payload.type === "assistant.response").slice(-8).reverse()) {
+          for (const e of retryingContext ? [] : events.filter(e => e.payload.type === "assistant.response").slice(-8).reverse()) {
             await recoverySleep(0,input.signal);
             if (e.payload.type !== "assistant.response") continue;
             selected.add(e.event_id);
@@ -811,10 +855,19 @@ export class CreationRunner {
           }
         } catch { input.signal.throwIfAborted();if(!conversationId)await append(id, { type: "continuation.yield", ...run, reason: "context_limit" }); return { status: "blocked", reason: "context_limit" }; }
         await recoverySleep(0,input.signal);
+        const measurement = this.#d.context.measure?.(turn, applied);
+        const rejectedBytes = retainedHistory.rejectedContextBytes;
+        if (rejectedBytes !== undefined && (measurement === undefined || measurement.input_bytes >= rejectedBytes)) {
+          if (!conversationId) await append(id, { type:"continuation.yield", ...run, reason:"provider_context_limit" });
+          return {status:"blocked",reason:"provider_context_limit"};
+        }
+        const source = this.#d.context.source;
         const request = await this.#d.journal.append(creationJournalEventSchema.parse({ schema_version: 2, task_session_id: id,
           event_id: crypto.randomUUID(), sequence: head!.event_count, timestamp: this.#d.clock.now().toISOString(),
           document_revision: state.document.revision, stage: state.session.current_stage,
-          payload: { type: "model.request", ...run, ...(conversationId?{conversation_id:conversationId}:{}), ...(turn.output_feedback?{output_repair_for:turn.output_feedback.failed_request_event_id}:{}),...(this.#d.context.measure?{context_measurement:this.#d.context.measure(turn,applied)}:{}), resource_catalog: turn.resource_catalog, resource_context_issues: turn.resource_context_issues, applied_resources: applied.map(creationAppliedResourceProof) } }), head!.revision);
+          payload: { type: "model.request", ...run, ...(conversationId?{conversation_id:conversationId}:{}), ...(turn.output_feedback?{output_repair_for:turn.output_feedback.failed_request_event_id}:{}),
+            ...(measurement ? { context_measurement: measurement, ...(source ? { context_budget: { source, input_budget_tokens: measurement.input_budget_tokens } } : {}) } : {}),
+            resource_catalog: turn.resource_catalog, resource_context_issues: turn.resource_context_issues, applied_resources: applied.map(creationAppliedResourceProof) } }), head!.revision);
         if (!request.appended) return { status: "unknown", reason: "model_reply_unknown" };
         const reservedState = await this.state(id); const reservedHead = await this.#d.journal.readHead(id);
         if (reservedState.revision !== state.revision || reservedHead?.revision !== request.head.revision) {
@@ -846,14 +899,14 @@ export class CreationRunner {
           }
           if(error instanceof ProviderOperationError&&error.failure.code==="UPSTREAM_REJECTED"&&error.failure.phase==="submit"&&error.failure.detail==="context_window_exceeded"&&!error.failure.retryable){
             await timing?.settle();
-            if((this.#d.maxNoProgressRetries??2)>0&&!retainedHistory.providerContextRetries&&!input.signal.aborted){await append(id,{type:"model.retry",...run,request_event_id:request.event.event_id,reason:"Compact after explicit provider context-window rejection"},request.event);continue;}
-            await append(id,{type:"model.failure",...run,request_event_id:request.event.event_id,message:"Provider context window exceeded after one compaction retry"},request.event);
+            if(measurement&&(this.#d.maxNoProgressRetries??2)>0&&!retainedHistory.providerContextRetries&&!input.signal.aborted){await append(id,{type:"model.retry",...run,request_event_id:request.event.event_id,reason:providerContextRetryReason},request.event);continue;}
+            await append(id,{type:"model.failure",...run,request_event_id:request.event.event_id,message:"Provider context window exceeded",context_retry_stop:"provider_context_limit"},request.event);
             if(!conversationId)await append(id,{type:"continuation.yield",...run,reason:"provider_context_limit"});
             return {status:"blocked",reason:"provider_context_limit"};
           }
           if (error instanceof ProviderOperationError && ["CONFIG_INVALID","CAPABILITY_UNAVAILABLE","AUTHENTICATION_FAILED","PERMISSION_DENIED","RATE_LIMITED","QUOTA_EXCEEDED","UPSTREAM_REJECTED","OUTPUT_INVALID","OUTPUT_REJECTED"].includes(error.failure.code)) {
             await timing?.settle();
-            if(error.failure.retryable&&error.failure.phase==="submit"&&["RATE_LIMITED","UPSTREAM_REJECTED"].includes(error.failure.code)&&(this.#d.maxNoProgressRetries??2)>0&&!input.signal.aborted){
+            if(!retryingContext&&error.failure.retryable&&error.failure.phase==="submit"&&["RATE_LIMITED","UPSTREAM_REJECTED"].includes(error.failure.code)&&(this.#d.maxNoProgressRetries??2)>0&&!input.signal.aborted){
               const priorRecovery=retainedHistory.recovery.snapshot(state.session.current_stage,state.document.revision,this.#d.maxNoProgressRetries??2);
               const attempts=priorRecovery.attempts+(priorRecovery.failure_sequence>=0?1:0);
               const delay=Math.max(Math.min(5000,500*2**attempts),error.failure.retry_after_ms??0);
@@ -863,7 +916,7 @@ export class CreationRunner {
                 continue;
               }
             }
-            if (error instanceof CreationDecisionOutputFailure && (this.#d.maxNoProgressRetries??2)>0 && latestUser && !outputRepair && !input.signal.aborted) {
+            if (!retryingContext && error instanceof CreationDecisionOutputFailure && (this.#d.maxNoProgressRetries??2)>0 && latestUser && !outputRepair && !input.signal.aborted) {
               const current = await this.state(id), currentHead = await this.#d.journal.readHead(id);
               const currentContinuation = currentHead?.continuation, currentLane = conversationId ? currentContinuation?.conversation : currentContinuation;
               const currentHistory = await history(this.#d.journal, id, conversationId);
@@ -884,6 +937,7 @@ export class CreationRunner {
               ["provider_output_incomplete", "provider_output_rejected", "provider_response_contract_invalid", "provider_json_content_invalid"].includes(error.failure.detail ?? "")
               ? ` (${error.failure.detail})` : "";
             await append(id, {type:"model.failure",...run,request_event_id:request.event.event_id,message:`Model request failed: ${error.failure.code}${decodeReason}`,
+              ...(retryingContext ? {context_retry_stop:"model_request_failed"} : {}),
               ...(error instanceof CreationDecisionOutputFailure ? { output_validation: error.diagnostic } : {})},request.event);
             if (!conversationId) await append(id,{type:"continuation.yield",...run,reason:"model_request_failed"});
             return {status:"blocked",reason:"model_request_failed"};

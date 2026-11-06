@@ -1,11 +1,12 @@
 import type {NativeWorkspaceAssetSources} from "./workspace-sources.js";
-import {assetImageTransformEvidenceSchema,assetAdoptionReceiptSchema,assetDefinitionSchema,assetPackageSchema,assetSourceBindingSchema,type AssetPreparationPlanV1,type AssetSourceBindingV1,type ResourceRef,type AssetAdoptionReceiptV1,type AssetVersionManifestV1} from "@onepix/domain";
+import {assetImageTransformEvidenceSchema,assetAdoptionReceiptSchema,assetDefinitionSchema,assetPackageSchema,assetSourceBindingSchema,sameResourceScope,type ArtifactRef,type AssetPreparationPlanV1,type AssetSourceBindingV1,type ResourceRef,type AssetAdoptionReceiptV1,type AssetVersionManifestV1} from "@onepix/domain";
 import {assetAdoptionAdmissionSchema,assetPreparationPipelineInputSchema,shortDramaPipelineInputSchema,type ArtifactStore} from "@onepix/application";
 import {FileAssetAdoptionStore,FileWorkspaceOwnerStore,type TaskResourceStore} from "@onepix/persistence";
 import type {CreationAdmissionV2} from "@onepix/agent-contracts";
 import type {DesktopCreationEntry} from "../task-session/creation-entry.js";
 import {NativeAssetPackageHydration} from "./hydration-owner.js";
 import {NativeAssetSnapshotAdoption} from "./snapshot-adoption.js";
+import {resolveCreationAdoptedImage} from "./adopted-image-sources.js";
 import {NativeProductionStageStore} from "../short-drama/records.js";
 import {productionDigest,productionBytesDigest} from "../short-drama/files.js";
 interface Options {reuse?:{authorizeTask(admission:CreationAdmissionV2,task:string,signal:AbortSignal):Promise<boolean>;authorizeReceipt(admission:CreationAdmissionV2,receipt:AssetAdoptionReceiptV1,signal:AbortSignal):Promise<boolean>};workspace?:Pick<NativeWorkspaceAssetSources,"verify"|"projectOne"|"authorizeRedraw">;series?:Pick<import("../series/source-authority.js").NativeSeriesSourceAuthority,"authorizeTask"|"authorizeReceipt">;root:string;entry():DesktopCreationEntry;resources:TaskResourceStore;artifacts:ArtifactStore;manifest(version:AssetAdoptionReceiptV1["version"],signal:AbortSignal):Promise<AssetVersionManifestV1>;inspectImage?:NonNullable<ConstructorParameters<typeof NativeAssetPackageHydration>[0]["inspectImage"]>;}
@@ -37,6 +38,38 @@ export class NativeAdoptedAssetSources {
   for(const source of asset.sources){const proof=await this.proof(admission,source,signal);if(!same(asset.definition,proof.definition)||!same(asset.recipe,proof.pkg.view_set.recipe)||!asset.recipe.required_views.every(angle=>asset.sources.some(row=>row.known_view===angle)))throw Error("asset_preparation_scope_denied");}
  }
  async verify(admission:CreationAdmissionV2,source:AssetSourceBindingV1,signal:AbortSignal){if(source.origin.kind==="workspace"){if(!this.options.workspace)throw Error("asset_source_assignment_required");await this.options.workspace.verify(admission,source,signal);return;}await this.proof(admission,source,signal);}
+ async assertConditioningOwner(admission: CreationAdmissionV2, reference: ArtifactRef, signal: AbortSignal): Promise<void> {
+  await this.task(admission, reference.task_id, signal);
+  const owner = await new FileWorkspaceOwnerStore(this.options.root).get(admission.task_session_id);
+  const scope = admission.scope === "global" ? { kind: "global" as const } : { kind: "project" as const, project_id: admission.project_id! };
+  if (!owner || owner.task_id !== reference.task_id || owner.revoked || owner.source_read_revoked || !sameResourceScope(owner.scope, scope)) {
+   throw Error("asset_conditioning_reference_scope_denied");
+  }
+  signal.throwIfAborted();
+ }
+ /** A generic image can condition generation without acquiring subject or camera-view authority. */
+ async conditioningReference(admission: CreationAdmissionV2, reference: ArtifactRef, signal: AbortSignal) {
+  if ("kind" in admission.request || admission.request.pipeline_id !== "short-drama" || admission.series_parent) throw Error("asset_conditioning_reference_not_admitted");
+  const plan = shortDramaPipelineInputSchema.parse(admission.request.input).asset_preparation.plan;
+  if (plan.publish || !plan.assets.some(asset => asset.nodes.some(node => node.reference_artifact && same(node.reference_artifact, reference)))) throw Error("asset_conditioning_reference_not_admitted");
+  const document = admission.document;
+  const pinned = document.work_kind === "video" && document.continuity?.visual_pins.some(pin =>
+    pin.locked && pin.kind === "character" && document.artifacts.some(artifact => artifact.id === pin.artifact.id && artifact.revision === pin.artifact.revision &&
+      artifact.kind === "image" && !artifact.placeholder && same(artifact.content, reference)) &&
+    document.shots.some(shot => shot.continuity?.visuals.some(binding => binding.pin_id === pin.id && binding.role === "reference_image")));
+  if (!pinned) throw Error("asset_conditioning_reference_not_admitted");
+  await this.assertConditioningOwner(admission, reference, signal);
+  const entry = this.options.entry();
+  const original = await resolveCreationAdoptedImage({ ...this.options, sessions: entry.sessions.store, journal: entry.journal },
+    admission.task_session_id, reference, signal, document.revision);
+  const scope = admission.scope === "global" ? { kind: "global" as const } : { kind: "project" as const, project_id: admission.project_id! };
+  if (!original || !sameResourceScope(original.scope, scope) ||
+      (original.version.scope.kind === "global" ? !admission.local_tool_policy?.asset_access?.read_global : !sameResourceScope(original.version.scope, scope))) {
+   throw Error("asset_conditioning_reference_unverified");
+  }
+  await this.assertConditioningOwner(admission, reference, signal);
+  return original;
+ }
  async authorizeRedraw(admission:CreationAdmissionV2,source:AssetSourceBindingV1,node:string,signal:AbortSignal):Promise<void>{if(source.origin.kind==="workspace"&&this.options.workspace)return this.options.workspace.authorizeRedraw(admission,source,node,signal);throw Error("asset_redraw_not_authorized");}
  async project(admission:CreationAdmissionV2,sources:readonly AssetSourceBindingV1[],signal:AbortSignal){
   if(!same(sources,this.selected(admission)))throw Error("asset_source_not_admitted");if(!sources.length)return[];await this.current(admission,signal);const stages=new NativeProductionStageStore({artifacts:this.options.artifacts,admission,originalAdmission:id=>this.options.entry().originalAdmission(id)}),key=`asset_sources_${productionDigest(sources)}`,prior=await stages.read(key,signal);if(prior){const value=prior as {original:unknown;projected:unknown[]};if(!same(value.original,sources))throw Error("asset_source_projection_changed");const projected=value.projected.map(row=>assetSourceBindingSchema.parse(row));for(const source of projected)await this.verify(admission,source,signal);return projected;}

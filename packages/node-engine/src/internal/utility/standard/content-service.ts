@@ -264,6 +264,10 @@ export function mapProviderFailure(
     })`
     : failure.detail === "DASHSCOPE_IMAGE_MATERIALIZATION_FAILED"
     ? `${capability} result download or validation failed`
+    : failure.detail === "ARK_IMAGE_OUTPUT_INVALID:response"
+    ? `${capability} provider response did not contain a valid image payload`
+    : failure.detail === "ARK_IMAGE_OUTPUT_INVALID:materialization"
+    ? `${capability} provider image could not be decoded or stored`
     : responseContentType !== undefined
     ? `${capability} provider returned invalid output (Content-Type: ${responseContentType})`
     : failure.detail === "TTS_JSON_RESPONSE_AUDIO_DATA"

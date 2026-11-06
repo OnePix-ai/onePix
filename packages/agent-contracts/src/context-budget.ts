@@ -1,4 +1,8 @@
+import { textOutputTokenAllowance } from '@onepix/model-ports';
 import { z } from 'zod';
+
+const DEFAULT_CONTEXT_WINDOW_TOKENS = 131_072;
+const BYTES_PER_ESTIMATED_TOKEN = 2;
 
 const tokens = z.number().int().safe().positive().max(2_097_152);
 export const contextBudgetSchema = z.object({
@@ -18,15 +22,32 @@ export const contextMeasurementSchema = z.object({
 }).strict();
 export type ContextMeasurementV1 = z.infer<typeof contextMeasurementSchema>;
 
+export function resolveAgentContextBudget(maxOutputTokens: number, contextWindowTokens = DEFAULT_CONTEXT_WINDOW_TOKENS): ContextBudgetV1 {
+  return contextBudgetSchema.parse({
+    schema_version: 1,
+    context_window_tokens: contextWindowTokens,
+    max_output_tokens: textOutputTokenAllowance(maxOutputTokens, contextWindowTokens),
+    safety_margin_tokens: Math.min(8192, Math.floor(contextWindowTokens / 8)),
+  });
+}
+
+export function effectiveInputTokenBudget(budget: ContextBudgetV1): number {
+  const promptByteLimit = (budget.context_window_tokens >= 400_000 ? 1024 : 512) * 1024;
+  return Math.min(
+    budget.context_window_tokens - budget.max_output_tokens - budget.safety_margin_tokens,
+    promptByteLimit / BYTES_PER_ESTIMATED_TOKEN,
+  );
+}
+
 /** Deliberately conservative shared estimate, not a vendor tokenizer or billable usage. */
-export function estimateTextTokens(text: string): number { return Math.ceil(new TextEncoder().encode(text).byteLength / 2); }
+export function estimateTextTokens(text: string): number { return Math.ceil(new TextEncoder().encode(text).byteLength / BYTES_PER_ESTIMATED_TOKEN); }
 export function measurePromptContext(prompt: string, rawBudget: ContextBudgetV1): ContextMeasurementV1 {
   const budget = contextBudgetSchema.parse(rawBudget);
   const input_bytes = new TextEncoder().encode(prompt).byteLength;
-  const input_tokens_estimate = Math.ceil(input_bytes / 2);
-  const input_budget_tokens = budget.context_window_tokens - budget.max_output_tokens - budget.safety_margin_tokens;
+  const input_tokens_estimate = Math.ceil(input_bytes / BYTES_PER_ESTIMATED_TOKEN);
+  const input_budget_tokens = effectiveInputTokenBudget(budget);
   const utilization = input_tokens_estimate / input_budget_tokens;
-  const fits = input_bytes <= 512 * 1024 && utilization <= 1;
+  const fits = input_tokens_estimate <= input_budget_tokens;
   return { schema_version: 1, input_bytes, input_tokens_estimate, input_budget_tokens, utilization, fits,
     band: !fits ? 'overflow' : utilization >= .8 ? 'compact' : utilization >= .7 ? 'prepare' : 'normal',
     estimation: 'utf8-conservative-v1' };

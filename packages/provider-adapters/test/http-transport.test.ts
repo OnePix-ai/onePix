@@ -30,6 +30,7 @@ import {
 import { createTestOnlyProviderHttpGrant } from "../src/internal/test-only-provider-http-grant.js";
 import { withProviderHttpTransportRequestExecutor } from "../src/internal/provider-http-transport-test-seam.js";
 import { snapshotProviderHttpRequest } from "../src/node/http-transport.js";
+import { encodeProviderTextBody } from "../src/http/text-request-body.js";
 
 const openServers: Array<{ close(): Promise<void> }> = [];
 const credentialRef = "credential_01j00000000000000000000000" as CredentialRef;
@@ -570,6 +571,32 @@ describe("provider HTTP transport", () => {
       failure: { code: "CONFIG_INVALID" },
     });
     expect(requests).toBe(0);
+  });
+
+  it("accepts an expanded JSON envelope only for a marked text submission", async () => {
+    const bodies: number[] = [];
+    const origin = "https://provider.example";
+    const transport = new ProviderHttpTransport(withProviderHttpTransportRequestExecutor({
+      credentialResolver: { resolve: async () => { throw Error("Unexpected credential"); } },
+      endpointPolicy: new ProviderEndpointPolicy({ lookup: async () => [{ address: "93.184.216.34", family: 4 }] }),
+    }, async (_url, options) => {
+      bodies.push((options?.body as Uint8Array).byteLength);
+      return { body: (async function* () {})(), headers: {}, statusCode: 204 } as never;
+    }));
+    const body = encodeProviderTextBody({ messages: [{ role: "user", content: '"'.repeat(600 * 1024) }] });
+    expect(body.byteLength).toBeGreaterThan(MAX_PROVIDER_REQUEST_BODY_BYTES);
+    const marked = { ...requestFor(origin), path: "/v1/chat/completions", body,
+      headers: { "content-type": "application/json" }, method: "POST", operation: "non-idempotent-submit",
+    } as const;
+    await expect(transport.request({ ...marked, path: "/v1/images/generations" }, new AbortController().signal))
+      .rejects.toMatchObject({ failure: { code: "CONFIG_INVALID" } });
+    await expect(transport.request({ ...marked, body: body.slice() }, new AbortController().signal))
+      .rejects.toMatchObject({ failure: { code: "CONFIG_INVALID" } });
+    const { origin: _origin, path: _path, ...canonical } = marked;
+    await expect(transport.request({
+      ...canonical, target: composeProviderRequestTarget(origin, "/v1", "/chat/completions"),
+    }, new AbortController().signal)).resolves.toMatchObject({ status: 204 });
+    expect(bodies).toEqual([body.byteLength]);
   });
 
   it("enforces request body and header byte bounds before sending", async () => {

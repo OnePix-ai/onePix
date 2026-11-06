@@ -6,7 +6,10 @@ import { resolveShotDialogue } from "./shot-dialogue.js";
 import { mergeProductionInvariants } from "./production-style.js";
 
 const id = z.string().min(1).max(128);
-const visual = z.object({ shot_id: id, pin_id: id, role: z.enum(["reference_image", "first_frame", "last_frame"]), artifact: artifactRefSchema.refine(value => value.kind === "image") }).strict();
+const visual = z.object({
+  shot_id: id, pin_id: id, pin_kind: creationContinuitySchema.shape.visual_pins.element.shape.kind.optional(),
+  role: z.enum(["reference_image", "first_frame", "last_frame"]), artifact: artifactRefSchema.refine(value => value.kind === "image"),
+}).strict();
 const voice = creationContinuitySchema.shape.voice_pins.element.omit({ reference_audio: true, locked: true }).extend({ shot_id: id, reference_audio: artifactRefSchema.refine(value => value.kind === "audio").optional() });
 export const creationNativeContinuityFactsSchema = z.object({
   schema_version: z.literal(1), work: z.object({ id, revision: z.number().int().safe().nonnegative() }).strict(),
@@ -26,7 +29,7 @@ export function creationNativeContinuityFacts(document: CreationDocumentV2): Fac
       const pin = document.continuity?.visual_pins.find(value => value.id === association.pin_id);
       const artifact = pin && document.artifacts.find(value => value.id === pin.artifact.id && value.revision === pin.artifact.revision);
       if (!pin || !artifact || artifact.kind !== "image" || artifact.placeholder) throw Error("creation_continuity_native:reference_missing");
-      visuals.push({ shot_id: shot.id, pin_id: pin.id, role: association.role, artifact: artifact.content });
+      visuals.push({ shot_id: shot.id, pin_id: pin.id, pin_kind: pin.kind, role: association.role, artifact: artifact.content });
     }
     if (shot.continuity?.voice_pin_id) {
       const pin = document.continuity?.voice_pins.find(value => value.id === shot.continuity?.voice_pin_id);
@@ -41,7 +44,7 @@ export function creationNativeContinuityFacts(document: CreationDocumentV2): Fac
 
 type Asset = ShortDramaPipelineInputV2["asset_preparation"]["plan"]["assets"][number];
 const same = (left: unknown, right: unknown) => canonicalCreationValue(left) === canonicalCreationValue(right);
-function usesReference(asset: Asset, angle: string, reference: ArtifactRef): boolean {
+function usesReference(asset: Asset, angle: string, reference: ArtifactRef, characterConditioning = false): boolean {
   const seen = new Set<string>();
   const selectedSource = (node: Asset["nodes"][number] | undefined, angle: string) => {
     if (node?.source_binding_id) return asset.sources.find(value => value.id === node.source_binding_id);
@@ -52,6 +55,7 @@ function usesReference(asset: Asset, angle: string, reference: ArtifactRef): boo
   const visit = (node: Asset["nodes"][number]): boolean => {
     if (seen.has(node.id)) return false;
     seen.add(node.id);
+    if (characterConditioning && node.kind === "generate" && node.reference_artifact && same(node.reference_artifact, reference)) return true;
     if (matches(selectedSource(node, node.angle))) return true;
     return node.kind === "generate" && node.depends_on.some(parent => {
       const selected = asset.nodes.find(value => value.id === parent);
@@ -71,6 +75,16 @@ function checkedNativeContinuityStructure(rawFacts: Facts, raw: ShortDramaPipeli
   const input = parsed.data, assets = input.asset_preparation.plan.assets;
   if (input.work.id !== facts.work.id || input.work.revision !== facts.work.revision) throw Error("creation_continuity_native:work_mismatch");
   if (input.shots.length !== facts.shot_ids.length || facts.shot_ids.some((id, index) => input.shots[index]?.shot_id !== id)) throw Error("creation_continuity_native:shot_identity_mismatch");
+  const characterInstance = (reference: Facts["visuals"][number]) => reference.pin_kind === "character" && reference.role === "reference_image"
+    ? input.characters.find(character => character.role_id === reference.pin_id)?.instance_id
+    : undefined;
+  for (const asset of assets) for (const node of asset.nodes) {
+    if (node.reference_artifact && (asset.definition.category === "scene" || !facts.visuals.some(reference =>
+      same(reference.artifact, node.reference_artifact) && input.instances.some(instance =>
+        instance.instance_id === characterInstance(reference) && instance.asset_id === asset.definition.asset_id)))) {
+      throw Error("creation_continuity_native:reference_missing");
+    }
+  }
   const retains = (asset: Asset | undefined, invariant: string) => {
     const locked = asset?.definition.invariants.filter(value => value.locked) ?? [];
     return locked.length ? locked.some(value => value.value.includes(invariant)) : asset && [asset.definition.description, asset.definition.name].some(value => value.trim().length > 0 && value === invariant);
@@ -103,7 +117,8 @@ function checkedNativeContinuityStructure(rawFacts: Facts, raw: ShortDramaPipeli
     const shot = input.shots.find(row => row.shot_id === reference.shot_id)!, layout = input.layouts.find(row => row.id === shot.layout_id);
     const consumed = assets.filter(asset => shot.views.some(view => {
       const instance = input.instances.find(row => row.instance_id === view.instance_id);
-      return instance?.asset_id === asset.definition.asset_id && usesReference(asset, view.angle, reference.artifact);
+      return instance?.asset_id === asset.definition.asset_id &&
+        usesReference(asset, view.angle, reference.artifact, !view.view_id && view.instance_id === characterInstance(reference));
     }) || layout?.scene.asset_id === asset.definition.asset_id && usesReference(asset, layout.scene.angle, reference.artifact));
     if (!consumed.length) throw Error("creation_continuity_native:reference_missing");
     for (const requirement of facts.requirements.filter(value => value.shot_ids.includes(reference.shot_id) && value.visual_inputs.some(input => input.pin_id === reference.pin_id))) {

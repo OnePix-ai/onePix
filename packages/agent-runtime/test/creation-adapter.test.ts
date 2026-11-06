@@ -132,6 +132,32 @@ it("passes finite planning feedback separately from conversation and execution a
  expect(prompt).toContain("state the last verified checkpoint");
  expect(prompt).toContain("choose one action that advances the task");
 });
+it("identifies the required plan object and its allowed fields in asset preparation feedback", async () => {
+  const current = parseCreationTurn({
+    ...turn(),
+    execution_policy: { schema_version: 1, mode: "plan_review", approved_plan_revision: null },
+    current_user_request: { event_id: "original-user", sequence: 1, text: "Create a film" },
+    planning_feedback: {
+      type: "planning.observation", operation_id: "failed-plan",
+      agent_session_id: `agt_${"a".repeat(32)}`, user_message_event_id: "original-user",
+      code: "invalid_model_output", retryable: true, document_revision: 0, stage: "research",
+      diagnostic: {
+        schema_version: 1, stage: "plan_validation", reason: "model_output_schema_mismatch",
+        planning_feedback: {
+          schema_version: 1, boundary: "execution_input", kind: "validation",
+          issues: [{ code: "unrecognized_keys", path: ["execution_request", "input", "asset_preparation", "plan"] }],
+        },
+      },
+    },
+  });
+  const port = new CountingPort([{ ...reply, planning_intent: "none" }]);
+  await adapter(port).decide(current, options());
+  expect(payload(port.calls[0]!.prompt).planning_feedback_guidance).toMatchObject({
+    object_path: ["execution_request", "input", "asset_preparation", "plan"],
+    object_required: true,
+    allowed_keys: ["schema_version", "id", "revision", "assets", "publish"],
+  });
+});
 it("anchors the latest original user message separately from obsolete pagination requests and assistant proposals",async()=>{
  const latest={role:"user" as const,text:"Save the skill and knowledge in this project. Keep the existing work unchanged.",previews:[]};
  const messages=[{role:"user" as const,text:"Read offset 40 and do not read the first page again",previews:[]},latest,{role:"assistant" as const,text:"Continue reading offset 40 as requested",previews:[]},{role:"user" as const,text:"Creation capability unavailable: creator_unavailable",previews:[]}];

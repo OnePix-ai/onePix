@@ -1,5 +1,5 @@
-import { productionRevisionRefSchema, outputSpecSchema, creationVisualRequirementSchema, type CreationDocumentV2 } from "@onepix/domain";
-import {assertCreationNativeContinuityFactsForPlanning,creationNativeContinuityFacts,creationNativeContinuityFactsSchema,canonicalCreationValue,creationShotVisualIntent,inheritPipelineVisualIntent,type PipelineAuthoring,type ShortDramaPipelineInputV2} from "@onepix/application";
+import { artifactRefSchema, productionRevisionRefSchema, outputSpecSchema, creationVisualRequirementSchema, type CreationDocumentV2 } from "@onepix/domain";
+import {assertAssetPreparationRecipe,assertCreationNativeContinuityFactsForPlanning,creationNativeContinuityFacts,creationNativeContinuityFactsSchema,canonicalCreationValue,creationShotVisualIntent,inheritPipelineVisualIntent,type PipelineAuthoring,type ShortDramaPipelineInputV2} from "@onepix/application";
 import {sha256Utf8} from "@onepix/retrieval";
 import { z } from "zod";
 
@@ -9,6 +9,7 @@ const creationWorkSchema = z.object({
   output: outputSpecSchema,
   required_pipeline:z.literal("short-drama").optional(),
   native_continuity:creationNativeContinuityFactsSchema.optional(),
+  asset_conditioning_references: z.array(artifactRefSchema.refine(ref => ref.kind === "image")).max(128).optional(),
   shots: z.array(z.object({
     id: z.string().min(1).max(128), duration_frames: z.number().int().safe().positive(),
     locked: z.object({ visual: z.boolean(), duration: z.boolean(), caption: z.boolean() }).strict(),
@@ -64,14 +65,73 @@ function nativeWorkReference(work:z.infer<typeof creationWorkSchema>,candidate:S
   return{id:work.id,revision:work.revision,digest:work.digest};
 }
 
-export function normalizeCreationPlanningWorkNativeReference(raw:unknown,input:ShortDramaPipelineInputV2):ShortDramaPipelineInputV2{
-  return{...input,work:nativeWorkReference(creationWorkSchema.parse(raw),input.work)};
+export function normalizeCreationPlanningWorkNativeReference(raw: unknown, input: ShortDramaPipelineInputV2): ShortDramaPipelineInputV2 {
+  const work = creationWorkSchema.parse(raw);
+  const workReference = nativeWorkReference(work, input.work);
+  const facts = work.native_continuity;
+  if (!facts) return { ...input, work: workReference };
+
+  const normalized = structuredClone(input);
+  normalized.work = workReference;
+  const assets = normalized.asset_preparation.plan.assets;
+  const verified = new Set(work.asset_conditioning_references?.map(canonicalCreationValue));
+  const same = (left: unknown, right: unknown) => canonicalCreationValue(left) === canonicalCreationValue(right);
+  const bound = new Map<string, typeof assets[number]>();
+  for (const reference of facts.visuals) {
+    if (reference.pin_kind !== "character" || reference.role !== "reference_image" ||
+        !verified.has(canonicalCreationValue(reference.artifact))) continue;
+    const character = normalized.characters.find(row => row.role_id === reference.pin_id);
+    const shot = normalized.shots.find(row => row.shot_id === reference.shot_id);
+    const view = shot?.views.find(row => row.instance_id === character?.instance_id);
+    const instance = normalized.instances.find(row => row.instance_id === character?.instance_id);
+    const asset = assets.find(row => row.definition.asset_id === instance?.asset_id);
+    if (!view || view.view_id || !asset || asset.definition.category === "scene" || asset.sources.length) continue;
+    const node = asset.nodes.find(row => row.angle === view.angle && same(row.custom_angle ?? null, view.custom_angle ?? null));
+    if (node?.kind !== "generate" || node.depends_on.length || node.source_binding_id ||
+        node.reference_artifact && !same(node.reference_artifact, reference.artifact)) continue;
+    node.reference_artifact ??= reference.artifact;
+    bound.set(JSON.stringify([reference.shot_id, reference.pin_id]), asset);
+  }
+
+  for (const [index, requirement] of facts.requirements.entries()) {
+    const targets = new Set<typeof assets[number]>();
+    for (const shotId of requirement.shot_ids) for (const visual of requirement.visual_inputs) {
+      if (visual.role !== "reference_image") continue;
+      const asset = bound.get(JSON.stringify([shotId, visual.pin_id]));
+      if (asset) targets.add(asset);
+    }
+    if (requirement.kind === "scene") for (const subjectId of requirement.preparation?.subject_ids ?? []) {
+      const asset = assets.find(row => row.definition.asset_id === subjectId && row.definition.category === "scene");
+      if (asset && requirement.shot_ids.every(id => {
+        const shot = normalized.shots.find(row => row.shot_id === id);
+        const scene = normalized.layouts.find(row => row.id === shot?.layout_id)?.scene;
+        return scene?.asset_id === subjectId && !scene.view_id && asset.nodes.some(node => node.kind === "generate" && node.angle === scene.angle &&
+          same(node.custom_angle ?? null, scene.custom_angle ?? null));
+      })) targets.add(asset);
+    }
+    for (const asset of targets) {
+      const invariants = asset.definition.invariants;
+      const id = `onepix-continuity-${index}`;
+      if (invariants.length < 64 && !invariants.some(row => row.id === id || row.locked && row.value.includes(requirement.invariants))) {
+        invariants.push({ id, kind: "other", value: requirement.invariants, locked: true });
+      }
+    }
+  }
+  return normalized;
 }
 
 export function assertCreationPlanningWorkNativeContinuity(raw:unknown,input:ShortDramaPipelineInputV2):void{
   const work=creationWorkSchema.parse(raw);
   if(work.required_pipeline&&!work.native_continuity)throw Error("Planning native work requires authenticated continuity facts");
+  const verified = new Set(work.asset_conditioning_references?.map(canonicalCreationValue));
+  for (const asset of input.asset_preparation.plan.assets) {
+    if (asset.sources.some(source => verified.has(canonicalCreationValue(source.source))) ||
+        asset.nodes.some(node => node.reference_artifact && (!work.native_continuity || !verified.has(canonicalCreationValue(node.reference_artifact))))) {
+      throw Error("creation_continuity_native:reference_missing");
+    }
+  }
   if(work.native_continuity)assertCreationNativeContinuityFactsForPlanning(work.native_continuity,input);
+  for (const asset of input.asset_preparation.plan.assets) assertAssetPreparationRecipe(asset);
 }
 
 export function assertCreationPlanningWorkAuthoring(raw: unknown, authoring: PipelineAuthoring | undefined): void {

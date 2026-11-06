@@ -1,4 +1,5 @@
 import type { TextExecutionConfigV1 } from "@onepix/model-ports";
+import { encodeProviderTextBody } from "../http/text-request-body.js";
 import { resolveTextReasoning } from "../capabilities/reasoning.js";
 import { jsonObjectProbeBody } from "../capabilities/probe-contract.js";
 import { textJsonExecutionAllowed } from "../capabilities/evidence.js";
@@ -83,7 +84,7 @@ function buildLlmChatRequestWithMode(
     );
     const deadline = snapshotDeadline(deadlineValue);
     const common = buildRequestCommon(authority.binding, authority.profile, deadline);
-    const body = new TextEncoder().encode(JSON.stringify({
+    const body = encodeProviderTextBody({
       ...resolveTextReasoning(authority.model, authority.request.reasoning, "chat-completions", authority.request.response_format, authority.request.max_output_tokens).parameters,
       max_tokens: authority.request.max_output_tokens,
       messages: [{ content: authority.request.prompt, role: "user" }],
@@ -94,7 +95,7 @@ function buildLlmChatRequestWithMode(
         : {}),
       stream,
       temperature: authority.request.temperature,
-    }));
+    });
     return Object.freeze({
       ...common,
       body,

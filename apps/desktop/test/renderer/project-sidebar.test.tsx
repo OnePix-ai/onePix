@@ -329,7 +329,7 @@ describe("ProjectSidebar", () => {
       created_at: "2026-10-13T00:00:00Z", updated_at: "2026-10-13T00:01:00Z",
       ...(projectScoped ? { project_id: PROJECT_A } : {}),
       latest_run: { task_id: "task_current_result", ordinal: 1, selected: true,
-        status: "completed", artifact_available: true, updated_at: "2026-10-13T00:01:00Z" },
+        status: "completed", artifact_available: false, updated_at: "2026-10-13T00:01:00Z" },
     });
     vi.mocked(api.taskSession.list).mockImplementation(async query => ({
       schema_version: 1, items: query.project_id === (projectScoped ? PROJECT_A : null) ? [current] : [],

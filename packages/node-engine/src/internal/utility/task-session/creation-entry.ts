@@ -1,4 +1,6 @@
 import {currentCreationIntent} from "./creation-intent.js";
+import {isTerminalArkImageFailure} from "./creation-terminal-image-failure.js";
+import {shortDramaPipelineInputSchema} from "@onepix/application";
 import {creationRuntimeFailureDiagnostic,type CreationRuntimeFailureDiagnostic,type CreationRuntimeDirectFailureFacts} from "./creation-runtime-diagnostic.js";
 import {requiresCreationContinuityAnalysis} from "./creation-continuity-analysis-readiness.js";
 import {safeVideoProviderRejection} from "../provider/dashscope-video-failure.js";
@@ -18,7 +20,7 @@ import { canonicalJson } from "@onepix/agent-planning";
 import { adoptCompletedMedia, completedCreationArtifacts, adoptCompletedVideo, completedCreationVideo, completedCreationTranscription } from "./creation-output.js";
 import { createHash } from "node:crypto";
 import { CreationController } from "@onepix/agent-execution";
-import { checkCreationCommitAdmission, assertCreationProposal, canonicalCreationValue, standardInputSchema, CreationOperationService, CreationSessionService, type TaskSessionStore, type TaskStore, type ArtifactStore, type EventJournalPort } from "@onepix/application";
+import { checkCreationCommitAdmission, assertCreationProposal, canonicalCreationValue, standardInputSchema, CreationOperationService, CreationSessionService, type TaskSessionStore, type TaskStore, type ArtifactStore, type EventJournalPort, type CheckpointStore } from "@onepix/application";
 import { FileCreationPlanningStore, FileCreationInitializationStore, FileCreationAdmissionStore, FileCreationJournalStore, FileCreationSessionStore, type TaskWorkspaceStore } from "@onepix/persistence";
 import { creationDocumentSchema, pipelineRequestSchema, taskSessionIdSchema, taskSessionSchema, resourceRevisionRefSchema, type ResourceRevisionRef, type ResourceRef, type ArtifactRef, type ProviderInvocationScope, type TaskId, type PipelineRequestV1, type TaskWorkspaceRecordV1, type TaskSessionV1 } from "@onepix/domain";
 import { defaultCreationLocalToolPolicy, creationPlanInputSchema, type CreationPlanningAttemptV2, type CreationAdmissionV2, type CreationPlanInput } from "@onepix/agent-contracts";
@@ -57,6 +59,7 @@ export interface DesktopCreationEntryDependencies {
     resume?(admission: CreationAdmissionV2): Promise<void>;
   };
   events?: Pick<EventJournalPort, "read">;
+  checkpoints?: Pick<CheckpointStore, "load">;
   composition?: Pick<DesktopCompletedCompositionPublication, "verify">;
   productionPhase?: {verifyVoice?(admission:CreationAdmissionV2,state:import("@onepix/application").CreationStateV2,input:Parameters<import("../task-resource-usage.js").TaskProviderAccounting["run"]>[0],signal:AbortSignal):Promise<void>;verify(admission:CreationAdmissionV2,state:import("@onepix/application").CreationStateV2,mode:"live"|"terminal"|"recovery",signal:AbortSignal):Promise<import("@onepix/application").ProductionPlan>};
   providerRecovery?: {resumeOwner(admission:CreationAdmissionV2,signal:AbortSignal):Promise<void>};
@@ -675,6 +678,45 @@ export class DesktopCreationEntry {
       this.#approvedPins.delete(admission.task_id);
     }
   }
+  /** Resume the pre-video checkpoint with all its original media receipts and approval. */
+  async resumePreparedDrama(taskSessionId: string, taskId: TaskId, signal: AbortSignal, accepted: () => Promise<void>): Promise<boolean> {
+    const { checkpoints, approved, tasks, inputs, productionPhase } = this.dependencies;
+    if (!checkpoints || !approved?.resume || !inputs) return false;
+    const run = await tasks.loadRun(taskId);
+    if (run?.status !== "failed" || run.pipeline_id !== "short-drama" || run.error?.code !== "WORKFLOW_FAILED" ||
+        run.origin?.kind !== "creation" || run.origin.task_session_id !== taskSessionId) return false;
+    const original = await this.originalAdmission(taskId);
+    const checkpoint = await checkpoints.load(taskId);
+    const beforeProduction = checkpoint?.completed_stage === "plan_storyboards" && checkpoint.next_stage === "prepare_production";
+    const beforeVideo = checkpoint?.completed_stage === "prepare_production" && checkpoint.next_stage === "produce_assets";
+    if (!original || original.source.kind !== "approved_plan" || original.series_parent || !checkpoint?.original_request ||
+        !beforeProduction && !beforeVideo || Object.keys(checkpoint.external_task_refs).length ||
+        checkpoint.request_sha256 !== original.input_digest || hash(checkpoint.original_request) !== hash(original.request)) return false;
+    const state = await this.sessions.get(taskSessionId);
+    const operation = state?.operations.at(-1);
+    const calls = operation?.provider_calls;
+    if (!state || !operation || operation.id !== original.operation_id || operation.status !== "failed" ||
+        (beforeProduction ? hash(state.document) !== hash(original.document) : !productionPhase || !state.production_phase?.production) ||
+        !calls?.length || calls.some(call => call.provider_task_id !== taskId || call.provider_snapshot_digest !== original.provider_snapshot?.digest ||
+          call.status !== "succeeded" || !call.result_ref || !["image", "speech"].includes(call.capability))) return false;
+    const service = new CreationOperationService({ admission: this.recoveryAdmission(), store: this.sessions.store, clock: this.dependencies.clock,
+      ...(beforeVideo && productionPhase ? { verifyProviderPhase: (state: import("@onepix/application").CreationStateV2) => productionPhase.verify(original, state, "recovery", signal) } : {}),
+      authorization: { resolve: async () => ({ scope: original.scope, ...(original.project_id ? { project_id: original.project_id } : {}),
+        capabilities: [operation.capability], ...creationAdmissionAuthorization(original) }) },
+      port: { id: "desktop_pipeline", supports_idempotency_lookup: false, submit: async () => { throw Error("creation_provider_outer_submit_forbidden"); }, lookup: async () => ({ status: "unknown" }) },
+    });
+    await service.beginNativePipelineRecovery({ task_session_id: taskSessionId, operation_id: operation.id, provider_task_id: taskId }, async (current, owned) => {
+      signal.throwIfAborted();
+      if (current.revision !== state.revision || originalDigest(owned) !== originalDigest(operation) || hash(await tasks.loadRun(taskId)) !== hash(run) ||
+          hash(await checkpoints.load(taskId)) !== hash(checkpoint) || await this.cancelled(original)) throw Error("creation_original_run_not_resumable");
+      for (const call of calls) await inputs.verify(call.result_ref!);
+      signal.throwIfAborted();
+    });
+    await accepted();
+    await approved.resume(original);
+    await this.controller.recover(taskSessionId, operation.id, this.recoveryAdmission());
+    return true;
+  }
   /** Native-only derivation; callers cannot submit a model-authored child admission or replacement allowance. */
   async startSeriesChild(rootTaskId:string,plan:ResourceRef,nodeId:string,signal:AbortSignal):Promise<void>{
     const d=this.dependencies;if(!d.series)throw Error("series_child_native_authority_required");const prepared=await d.series.prepare(rootTaskId,plan,nodeId,signal),{input,root,policy}=prepared,snapshot=await d.savedSnapshots?.loadForTask(root.task_id);
@@ -694,6 +736,36 @@ export class DesktopCreationEntry {
   async reserveModelCall(input:Parameters<CreationOperationService["reserveModelCall"]>[0],original:import("@onepix/agent-contracts").CreationInitializationV2|import("@onepix/agent-contracts").CreationIntentGrantV2|CreationAdmissionV2,budget=original.budget):Promise<void>{
     if(input.task_session_id!==original.task_session_id)throw Error("creation_model_budget_owner_mismatch");
     await this.callAccountingService(input.task_session_id,original,budget).reserveModelCall(input);
+  }
+  async reconcileTerminalImageFailure(taskSessionId: string, taskId: TaskId, signal: AbortSignal): Promise<boolean> {
+    const { events, savedSnapshots, tasks } = this.dependencies;
+    if (!events || !savedSnapshots) return false;
+    const run = await tasks.loadRun(taskId);
+    if (run?.origin?.kind !== "creation" || run.origin.task_session_id !== taskSessionId || run.pipeline_id !== "short-drama" || run.status !== "failed") return false;
+    const operationId = run.origin.operation_id;
+    const original = await this.originalAdmission(taskId);
+    const state = await this.sessions.get(taskSessionId);
+    const operation = state?.operations.find(row => row.id === operationId);
+    if (!original || "kind" in original.request || original.request.pipeline_id !== run.pipeline_id || original.series_parent ||
+        original.input_digest !== originalDigest(original.request) || original.identity_digest !== originalDigest(creationAdmissionIdentity(original)) ||
+        operation?.status !== "failed" || operation.outcome?.status !== "failed" || operation.outcome.error?.code !== "PROVIDER_REJECTED" ||
+        operation.provider_receipt !== taskId || operation.input_digest !== original.input_digest || operation.cancel_requested_at) return false;
+    const pending = operation.provider_calls?.filter(row => row.status === "unknown" || row.status === "dispatched");
+    const call = pending?.[0];
+    if (pending?.length !== 1 || call?.status !== "unknown" || call.capability !== "image" || call.provider_task_id !== taskId ||
+        call.provider_snapshot_digest !== original.provider_snapshot?.digest || call.result_ref) return false;
+    const input = shortDramaPipelineInputSchema.parse(original.request.input);
+    const selection = input.asset_preparation.image?.selection;
+    if (selection?.provider_id !== "volcengine-agent-plan" || input.storyboard.selection.provider_id !== selection.provider_id) return false;
+    const snapshot = await savedSnapshots.loadForTask(taskId);
+    if (!snapshot || snapshot.snapshot_id !== original.provider_snapshot?.id || originalDigest(snapshot) !== call.provider_snapshot_digest ||
+        !snapshot.profiles.some(profile => profile.profile_id === selection.profile_id && profile.provider_id === selection.provider_id && profile.adapter.id === selection.provider_id)) return false;
+    if (!isTerminalArkImageFailure(run, await events.read(taskId))) return false;
+    signal.throwIfAborted();
+    await checkCreationCommitAdmission(this.recoveryAdmission());
+    await this.callAccountingService(taskSessionId, original).settleProviderCall({ task_session_id: taskSessionId,
+      operation_id: operation.id, call_id: call.id, request_digest: call.request_digest, status: "failed" });
+    return true;
   }
   async reserveToolCall(input:Parameters<CreationOperationService["reserveToolCall"]>[0],original:import("@onepix/agent-contracts").CreationInitializationV2|import("@onepix/agent-contracts").CreationIntentGrantV2|CreationAdmissionV2):Promise<void>{
     if(input.task_session_id!==original.task_session_id)throw Error("creation_tool_budget_owner_mismatch");

@@ -5,7 +5,7 @@ import {creationExecutionTimePolicySchema} from "./creation-local-tools.js";
 import { phaseFeedbackPayloadSchemas,phaseFeedbackSlotSchema } from "./creation-phase-feedback.js";
 import { creationAppliedResourceProofsSchema, creationResourceContextIssuesSchema } from "./creation-port.js";
 import { creationAuxiliaryModelCallSchema } from "./creation-auxiliary-model.js";
-import { resourceChangesPageSchema, artifactRefSchema, creationStageSchema, taskIdSchema, taskSessionIdSchema } from "@onepix/domain";
+import { resourceChangesPageSchema, artifactRefSchema, creationProcessSummarySchema, creationStageSchema, taskIdSchema, taskSessionIdSchema } from "@onepix/domain";
 import { z } from "zod";
 import {productionAssessmentSchema} from "@onepix/domain";
 import { creationDecisionSchema, creationPlanningObservationSchema } from "./creation.js";
@@ -53,12 +53,14 @@ const payload = z.discriminatedUnion("type", [
   z.object({ type:z.literal("context.compaction.request"), ...conversational, through_sequence:integer, history_digest:z.string().regex(/^[a-f0-9]{64}$/u), source_count:integer.min(1) }).strict(),
   z.object({ type:z.literal("context.compaction.completed"), ...conversational, request_event_id:id, checkpoint:creationContextCheckpointSchema }).strict(),
   z.object({ type:z.literal("context.compaction.failure"), ...conversational, request_event_id:id, unknown:z.boolean(), reason:z.enum(["request_failed","context_changed","cancelled","invalid_summary","budget_exhausted"]) }).strict(),
-  z.object({ type: z.literal("model.request"), ...conversational, output_repair_for:id.optional(),context_measurement:contextMeasurementSchema.optional(), resource_catalog: resourceChangesPageSchema, resource_context_issues: creationResourceContextIssuesSchema.default([]), applied_resources: creationAppliedResourceProofsSchema(32) }).strict(),
+  z.object({ type: z.literal("model.request"), ...conversational, output_repair_for:id.optional(),context_measurement:contextMeasurementSchema.optional(),context_budget:creationProcessSummarySchema.shape.context_budget, resource_catalog: resourceChangesPageSchema, resource_context_issues: creationResourceContextIssuesSchema.default([]), applied_resources: creationAppliedResourceProofsSchema(32) }).strict(),
   z.object({ type:z.literal("auxiliary.model.reserve"), ...conversational, action_event_id:id, operation_id:id, call:creationAuxiliaryModelCallSchema }).strict(),
   z.object({ type: z.literal("model.decision"), ...conversational, request_event_id: id, decision: creationDecisionSchema }).strict(),
-  ...(["model.failure", "model.unknown"] as const).map(
-    (type) => z.object({ type: z.literal(type), ...conversational, request_event_id: id, message: text, ...(type === "model.failure" ? { output_validation: creationOutputDiagnosticSchema.optional() } : {}) }).strict(),
-  ),
+  z.object({ type: z.literal("model.failure"), ...conversational, request_event_id: id, message: text,
+    output_validation: creationOutputDiagnosticSchema.optional(),
+    context_retry_stop: z.enum(["provider_context_limit", "model_request_failed"]).optional(),
+  }).strict(),
+  z.object({ type: z.literal("model.unknown"), ...conversational, request_event_id: id, message: text }).strict(),
   z.object({ type: z.literal("model.retry"), ...conversational, request_event_id: id, reason: text, output_repair: creationOutputRepairSchema.optional() }).strict(),
   z.object({ type: z.literal("action.intent"), ...conversational, decision_event_id: id, operation_id: id }).strict(),
   z.object({ type: z.literal("action.observation"), ...conversational, action_event_id: id, operation_id: id, status: z.enum(["running", "unknown", "succeeded", "failed"]), output: json }).strict(),

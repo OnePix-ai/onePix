@@ -1,4 +1,4 @@
-import {expect,it} from "vitest";
+import {assert,expect,it} from "vitest";
 import {creationJournalEventSchema} from "@onepix/agent-contracts";
 import {projectCreationJournalPage} from "../src/creation-view.js";
 import {creationFixture} from "../../domain/test/creation-fixture.js";
@@ -15,7 +15,19 @@ it("shows the exact tool and a bounded result count without projecting tool argu
  expect(JSON.stringify(page)).not.toMatch(/PRIVATE_|\/private|private_path|900/);
 });
 it("shows only estimated context size and integrated resource count for model calls",()=>{
- expect(projectCreationJournalPage(task,{items:[request]}).items[0]).toMatchObject({summary:{operation:"model",facts:[{kind:"resources",value:0},{kind:"input_tokens",value:1200}]}});
+ const card=projectCreationJournalPage(task,{items:[request]}).items[0];
+ assert(card?.kind==="process");
+ expect(card.summary).toEqual({operation:"model",facts:[{kind:"resources",value:0},{kind:"input_tokens",value:1200}]});
+});
+it("projects the recorded model context budget onto its request and matching failure",()=>{
+ const model=event(0,{...request.payload,context_budget:{source:"declared",input_budget_tokens:8000}});
+ const failure=event(1,{type:"model.failure",continuation_id:"run",request_event_id:model.event_id,message:"PRIVATE_FAILURE"});
+ const page=projectCreationJournalPage(task,{items:[model,failure]});
+ const [started,failed]=page.items;
+ assert(started?.kind==="process"&&failed?.kind==="process");
+ expect(started.summary?.context_budget).toEqual({source:"declared",input_budget_tokens:8000});
+ expect(failed.summary).toEqual({operation:"model",facts:[{kind:"resources",value:0},{kind:"input_tokens",value:1200},{kind:"elapsed_ms",value:1000}],context_budget:{source:"declared",input_budget_tokens:8000}});
+ expect(JSON.stringify(page)).not.toContain("PRIVATE_FAILURE");
 });
 it("counts an integrated resource once when several exact pages of it were read",()=>{
  const ref={kind:"knowledge",id:"knowledge.test",scope:{kind:"global"},revision:0,digest:"a".repeat(64)};

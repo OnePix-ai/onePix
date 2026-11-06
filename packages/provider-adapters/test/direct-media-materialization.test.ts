@@ -26,6 +26,11 @@ const resource = {
 } as const;
 
 describe("direct media materialization contracts", () => {
+  it("validates multi-megabyte inline media without overflowing the regex stack", () => {
+    const data = "AQID".repeat(1_500_000);
+    expect(directMediaResultSourceSchema.safeParse({ data, kind: "base64" }).success).toBe(true);
+    expect(directMediaResultSourceSchema.safeParse({ data: `${data.slice(0, -4)}AQJ=`, kind: "base64" }).success).toBe(false);
+  });
   it.each([
     ["AQID", true],
     ["AQ==", true],
