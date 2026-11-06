@@ -65,6 +65,14 @@ describe("Alibaba Token Plan Responses codec", () => {
     ]);
   });
 
+  it("uses the documented Qwen effort when a caller requests deep reasoning", () => {
+    const encoded = encodeAlibabaResponsesRequest(model(), {
+      ...request(),
+      reasoning: { schema_version: 1, mode: "deep" },
+    });
+    expect(encoded).toMatchObject({ reasoning: { effort: "xhigh" }, text: { format: { type: "json_object" } } });
+  });
+
   it("rejects a managed tool unsupported by the exact catalog model", () => {
     expect(() => encodeAlibabaResponsesRequest(model("qwen3.7-max"), {
       ...request("qwen3.7-max"),

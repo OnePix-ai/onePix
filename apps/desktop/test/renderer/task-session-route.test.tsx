@@ -1499,11 +1499,12 @@ it.each(["ready","failed","unknown"] as const)("uses the completed saved convers
  expect(h.send).toHaveBeenCalledOnce();
 });
 
-it("keeps a saved planning failure in the conversation and accepts ordinary clarification beside historical failures",async()=>{
+it("accepts ordinary clarification beside a historical failure without inserting a canned Agent reply",async()=>{
  const current=detail();current.agent_composition={schema_version:3,source_selections:{knowledge:[],skills:[]}};current.agent_attempt_ids=[`agt_${"c".repeat(32)}`];
  current.planning_failure={schema_version:1,agent_session_id:current.agent_attempt_ids[0]!,original_request:{schema_version:1,task_session_id:ID,expected_revision:0,idempotency_key:`task_session_operation_${"d".repeat(26)}`},error:{code:"internal_error",retryable:true,diagnostic:{schema_version:1,stage:"context_assembly",reason:"unexpected_internal_failure"}}};
  current.conversation.push({...current.conversation[0]!,event_id:`task_session_event_${"f".repeat(26)}`,sequence:3,payload:{type:"assistant.failure",code:"WORKFLOW_FAILED",stage:"conversation",retryable:true}});
- const h=renderRoute(vi.fn(),current);await screen.findByText(/上次规划未完成/);
+ const h=renderRoute(vi.fn(),current);
+ expect(within(await screen.findByRole("log")).queryByText(/上次规划未完成/)).toBeNull();
  expect(screen.queryByRole("button",{name:"重新规划"})).toBeNull();expect(h.generate).not.toHaveBeenCalled();
  const input=screen.getByRole("textbox",{name:"对话消息"});await waitFor(()=>expect(input.hasAttribute("disabled")).toBe(false));
  await userEvent.type(input,"继续，保持原来的角色和镜头");await userEvent.click(screen.getByRole("button",{name:"开始"}));

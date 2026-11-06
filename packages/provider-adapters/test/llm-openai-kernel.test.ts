@@ -741,6 +741,27 @@ describe("shared adapter lifecycle and registration", () => {
     expect(models[0]!.capability_observations).toBeUndefined();
   });
 
+  it("retains text settings only for the exact IDs that own them when refreshing a catalog", async () => {
+    const binding = bindingFor("openai");
+    const base = profileFor(binding);
+    const configured: ModelDescriptor = {
+      ...base.models[0]!,
+      context_window_tokens: 65_536,
+      reasoning_capability: { schema_version: 1, dialect: "reasoning-effort", json_mode: "supported", efforts: ["low", "high"] },
+    };
+    const profile = { ...base, models: [configured] };
+    const http = new ScriptedHttp(response({ object: "list", data: [
+      { object: "model", id: configured.model_id }, { object: "model", id: "gpt-unconfigured" },
+    ] }));
+    const { adapter } = adapterFor(http, { binding, profile });
+    const [known, discovered] = await adapter.refreshModels(new AbortController().signal);
+
+    expect(known).toMatchObject({ model_id: configured.model_id, context_window_tokens: 65_536, reasoning_capability: configured.reasoning_capability });
+    expect(discovered?.model_id).toBe("gpt-unconfigured");
+    expect(discovered).not.toHaveProperty("context_window_tokens");
+    expect(discovered).not.toHaveProperty("reasoning_capability");
+  });
+
   it("omits unsupported realtime and embedding model families from compatible catalogs", async () => {
     const ids = ["gpt-realtime", "vendor/gpt-Realtime-preview", "text-embedding-3-small", "gpt-4.1-mini"];
     const http = new ScriptedHttp(response({ object: "list", data: ids.map(id => ({ object: "model", id })) }));

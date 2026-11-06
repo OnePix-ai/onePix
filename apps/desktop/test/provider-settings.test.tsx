@@ -856,6 +856,49 @@ describe("ProviderSettings localization", () => {
   });
 });
 
+describe("ProviderSettings text model capabilities", () => {
+  it("saves optional capabilities for the exact model ID entered during creation", async () => {
+    const template = providerTemplateById("oneapi") as RendererProviderTemplate;
+    const fixture = harness([], [template]);
+    render(<ProviderSettings api={fixture.api} onWorkflowCatalogChanged={vi.fn()} />);
+
+    await userEvent.click(await screen.findByRole("button", { name: "Add provider" }));
+    fireEvent.change(screen.getByLabelText("Model ID"), { target: { value: "custom-text-model" } });
+    await userEvent.click(screen.getByText("Advanced model capabilities"));
+    fireEvent.change(screen.getByLabelText("Context window (tokens)"), { target: { value: "65536" } });
+    await userEvent.selectOptions(screen.getByLabelText("Thinking interface"), "reasoning-effort");
+    await userEvent.click(screen.getByRole("checkbox", { name: "xhigh" }));
+    await userEvent.click(screen.getByRole("button", { name: "Create provider" }));
+
+    expect(fixture.create).toHaveBeenCalledWith(expect.objectContaining({
+      model_ids: ["custom-text-model"],
+      model_settings: [{
+        model_id: "custom-text-model", context_window_tokens: 65_536,
+        reasoning_capability: { schema_version: 1, dialect: "reasoning-effort", json_mode: "unknown", efforts: ["low", "high", "xhigh"] },
+      }],
+    }));
+  });
+
+  it("leaves capabilities unspecified when the model ID changes", async () => {
+    const template = providerTemplateById("oneapi") as RendererProviderTemplate;
+    const fixture = harness([], [template]);
+    render(<ProviderSettings api={fixture.api} onWorkflowCatalogChanged={vi.fn()} />);
+
+    await userEvent.click(await screen.findByRole("button", { name: "Add provider" }));
+    fireEvent.change(screen.getByLabelText("Model ID"), { target: { value: "original-text-model" } });
+    await userEvent.click(screen.getByText("Advanced model capabilities"));
+    const contextWindow = screen.getByLabelText("Context window (tokens)");
+    fireEvent.change(contextWindow, { target: { value: "2097153" } });
+    expect(screen.getByRole("button", { name: "Create provider" })).toHaveProperty("disabled", true);
+    fireEvent.change(screen.getByLabelText("Model ID"), { target: { value: "different-text-model" } });
+    expect(screen.getByLabelText("Context window (tokens)")).toHaveProperty("value", "");
+    await userEvent.click(screen.getByRole("button", { name: "Create provider" }));
+
+    expect(fixture.create.mock.calls[0]?.[0]).toMatchObject({ model_ids: ["different-text-model"] });
+    expect(fixture.create.mock.calls[0]?.[0]).not.toHaveProperty("model_settings");
+  });
+});
+
 describe("ProviderSettings Token Plan Personal", () => {
   it("creates the fixed preset without product-side restriction notices", async () => {
     const fixture = harness([], [TOKEN_PLAN_TEMPLATE]);
@@ -871,6 +914,7 @@ describe("ProviderSettings Token Plan Personal", () => {
     )).toBeNull();
     expect(screen.queryByLabelText("Base URL")).toBeNull();
     expect(screen.queryByLabelText("Model ID")).toBeNull();
+    expect(screen.queryByText("Advanced model capabilities")).toBeNull();
 
     await userEvent.click(screen.getByRole("button", { name: "Create provider" }));
     expect(fixture.create).toHaveBeenCalledWith({
@@ -1821,12 +1865,13 @@ describe("ProviderSettings aliased profiles", () => {
     await userEvent.click(await screen.findByRole("button", { name: "Add provider" }));
     const form = screen.getByRole("form", { name: "Add provider" });
     const providerType = within(form).getByLabelText("Provider type");
-    expect(within(form).getAllByRole("combobox")).toEqual([providerType]);
+    expect(within(form).getByText("Advanced model capabilities").closest("details")).toHaveProperty("open", false);
     expect(within(providerType).getAllByRole("option").map((option) =>
       (option as HTMLOptionElement).value
     )).toEqual(["openai-compatible", "dashscope", "edge-speech"]);
 
     await userEvent.selectOptions(providerType, "dashscope");
+    expect(within(form).queryByText("Advanced model capabilities")).toBeNull();
     await userEvent.click(within(form).getByRole("button", { name: "Create provider" }));
 
     expect(fixture.create).toHaveBeenCalledWith({

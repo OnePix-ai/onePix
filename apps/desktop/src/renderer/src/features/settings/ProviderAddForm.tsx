@@ -1,7 +1,9 @@
 import { useEffect, useRef, useState } from "react";
+import { modelTextSettingsSchema, type ModelTextSettings } from "@onepix/model-ports";
 
 import { useI18n } from "../../localization/LocaleProvider.js";
 import { localizedProviderName } from "../../localization/provider-names.js";
+import { ModelCapabilityFields } from "./ModelCapabilityFields.js";
 import { ProviderEditableFields } from "./ProviderEditableFields.js";
 import {
   canonicalProviderAlias,
@@ -46,6 +48,7 @@ export function ProviderAddForm({
   const [values, setValues] = useState<ProviderFieldValues>(() =>
     selectedTemplate === undefined ? {} : initialProviderFieldValues(selectedTemplate)
   );
+  const [modelSettings, setModelSettings] = useState<ModelTextSettings>();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | undefined>();
 
@@ -55,6 +58,7 @@ export function ProviderAddForm({
     aliasDirty.current = false;
     setAlias(suggestedProviderAlias(selectedTemplate, profiles, locale));
     setValues(initialProviderFieldValues(selectedTemplate));
+    setModelSettings(undefined);
     setError(undefined);
   }, [selectedTemplate?.template_id]);
 
@@ -65,10 +69,6 @@ export function ProviderAddForm({
   const canonicalAlias = canonicalProviderAlias(alias);
   const collision = selectedTemplate !== undefined && canonicalAlias !== undefined &&
     providerAliasConflict(alias, selectedTemplate.provider_id, profiles);
-  const valid = selectedTemplate !== undefined &&
-    canonicalAlias !== undefined &&
-    !collision &&
-    providerFieldsValid(selectedTemplate, values);
   const editorTemplate = selectedTemplate?.model_catalog?.descriptor_source === "provider"
     ? {
         ...selectedTemplate,
@@ -77,9 +77,23 @@ export function ProviderAddForm({
         ),
       }
     : selectedTemplate;
+  const modelField = editorTemplate?.editable_fields.find(field => field.kind === "model-id");
+  const modelId = modelField === undefined ? undefined : values[modelField.name];
+  const textModelId = typeof modelId === "string" && modelId !== "" && modelId !== modelField?.placeholder &&
+    editorTemplate?.profile_defaults.models[0]?.capabilities.includes("text") ? modelId : undefined;
+  const textModelSettings = textModelId === undefined ? undefined :
+    modelSettings?.model_id === textModelId ? modelSettings : { model_id: textModelId };
+  const hasModelSettings = textModelSettings?.context_window_tokens != null || textModelSettings?.reasoning_capability != null;
+  const validModelSettings = !hasModelSettings || modelTextSettingsSchema.safeParse(textModelSettings).success;
+  const valid = selectedTemplate !== undefined &&
+    canonicalAlias !== undefined &&
+    !collision &&
+    validModelSettings &&
+    providerFieldsValid(selectedTemplate, values);
 
   const updateValue = (name: string, value: ProviderFieldValue): void => {
     setValues((current) => ({ ...current, [name]: value }));
+    if (name === modelField?.name) setModelSettings(undefined);
     setError(undefined);
   };
 
@@ -90,11 +104,10 @@ export function ProviderAddForm({
     setBusy(true);
     setError(undefined);
     try {
-      const created = await api.providers.create(providerCreateCommand(
-        selectedTemplate,
-        canonicalAlias,
-        values,
-      ));
+      const created = await api.providers.create({
+        ...providerCreateCommand(selectedTemplate, canonicalAlias, values),
+        ...(hasModelSettings && textModelSettings !== undefined ? { model_settings: [textModelSettings] } : {}),
+      });
       await onCreated(created.profile_id);
     } catch (caught) {
       setError(safeProviderErrorCode(caught) === "PROVIDER_ALIAS_CONFLICT"
@@ -150,6 +163,14 @@ export function ProviderAddForm({
           />
         )}
       </div>
+      {textModelSettings === undefined ? null : <ModelCapabilityFields
+        values={[textModelSettings]}
+        disabled={busy}
+        onChange={settings => { setModelSettings(settings[0]); setError(undefined); }}
+      />}
+      {selectedTemplate?.model_catalog?.descriptor_source === "provider" ? (
+        <p className="quiet-text provider-status">{t("providers.modelsPending")}</p>
+      ) : null}
       {selectedTemplate?.template_id === "volcengine-agent-plan" && editorTemplate !== undefined ? (
         <details className="provider-catalog-configuration">
           <summary>{t("providers.catalogRefreshOptional")}</summary>
@@ -179,6 +200,8 @@ export function ProviderAddForm({
         <p className="error-text provider-status" role="alert">
           {t("providers.error.alias")}
         </p>
+      ) : !validModelSettings ? (
+        <p className="error-text provider-status" role="alert">{t("providers.error.editableField")}</p>
       ) : error === undefined ? null : (
         <p className="error-text provider-status" role="alert">{error}</p>
       )}

@@ -417,6 +417,7 @@ function projectJournalEvent(
         ...binding, kind: "message", role: "assistant", text,
       };
     case "continuation.start":
+    case "continuation.resume":
       return processCard(event, "Creation continued", "running");
     case "continuation.yield":
       if(payload.reason==="repeated_success_no_progress")return processCard(event,"Creation paused: repeated successful operations made no work progress","yielded");

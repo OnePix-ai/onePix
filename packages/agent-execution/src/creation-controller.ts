@@ -431,7 +431,15 @@ export class CreationController {
     return this.state(input.task_session_id);
   }
   async continue(input: CreationRunInput) {
-    const run: CreationRunInput = {task_session_id:input.task_session_id,continuation_id:input.continuation_id,model_call_limit:input.model_call_limit,tool_call_limit:input.tool_call_limit,signal:input.signal,...(input.context_retry?{context_retry:input.context_retry}:{})};
+    const run: CreationRunInput = {
+      task_session_id: input.task_session_id,
+      continuation_id: input.continuation_id,
+      model_call_limit: input.model_call_limit,
+      tool_call_limit: input.tool_call_limit,
+      signal: input.signal,
+      ...(input.context_retry ? { context_retry: input.context_retry } : {}),
+      ...(input.on_continuation_resumed ? { on_continuation_resumed: input.on_continuation_resumed } : {}),
+    };
     const originalRun=Object.freeze({continuation_id:run.continuation_id,model_call_limit:run.model_call_limit,tool_call_limit:run.tool_call_limit});
     const state = await this.state(run.task_session_id);
     if (!this.dependencies.runners) return {

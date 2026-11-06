@@ -1,4 +1,5 @@
 import { selectTextReasoningEffort, modelReasoningCapabilityV1Schema, textReasoningRequestV1Schema, type ModelDescriptor, type StrictJsonRecord, type TextGenerationRequest, type TextExecutionConfigV1, type TextReasoningEffectiveV1 } from "@onepix/model-ports";
+import { usesReviewedTokenPlanReasoning } from "../token-plan/text-settings.js";
 
 export interface ResolvedTextReasoning {
   readonly parameters: StrictJsonRecord;
@@ -13,8 +14,9 @@ export function resolveTextReasoning(model: ModelDescriptor, value: TextGenerati
   if (!capability) return fallback("Thinking controls are undeclared; effective thinking uses the provider default.");
   if (protocol === "responses" && capability.dialect !== "reasoning-effort") return fallback("Thinking controls are undeclared for this interface; effective thinking uses the provider default.");
   if (format === "json" && capability.json_mode === "unknown") return fallback("JSON and thinking compatibility is unverified; effective thinking uses the provider default.");
-  const high = request.mode === "deep" || request.mode === "auto" && request.effort !== "low";
   const disableForJson = format === "json" && capability.json_mode === "requires-disabled";
+  if (value === undefined && usesReviewedTokenPlanReasoning(model)) return fallback("No thinking mode was requested; effective thinking uses the provider default.");
+  const high = request.mode === "deep" || request.mode === "auto" && request.effort !== "low";
   let parameters: StrictJsonRecord;
   let effective: string;
   switch (capability.dialect) {

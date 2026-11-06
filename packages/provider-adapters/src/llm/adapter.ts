@@ -622,11 +622,17 @@ export class LlmTextAdapter implements TextGenerationPort {
     if (canonical === undefined || ids.length === 0) {
       throw this.#outputInvalid(PROBE_CORRELATION_ID, modelId);
     }
-    const { capability_observations: _observations, ...catalogHints } = canonical;
-    return Object.freeze(ids.map((id) => Object.freeze({
-      ...catalogHints,
-      model_id: id,
-    })));
+    const { capability_observations: _observations, context_window_tokens: _context, reasoning_capability: _reasoning, ...catalogHints } = canonical;
+    const configuredModels = new Map(this.#profile.models.map(model => [model.model_id, model]));
+    return Object.freeze(ids.map((id) => {
+      const configured = configuredModels.get(id);
+      return Object.freeze({
+        ...catalogHints,
+        model_id: id,
+        ...(configured?.context_window_tokens === undefined ? {} : { context_window_tokens: configured.context_window_tokens }),
+        ...(configured?.reasoning_capability === undefined ? {} : { reasoning_capability: configured.reasoning_capability }),
+      });
+    }));
   }
 
   async #request(

@@ -74,6 +74,8 @@ export interface CreationRunnerDependencies {
 export interface CreationRunInput {
   task_session_id: TaskSessionId; continuation_id: string;
   model_call_limit: number|null; tool_call_limit: number|null; signal: AbortSignal;
+  /** Host observer for the durable transition, before preparing the next model call. */
+  on_continuation_resumed?(): Promise<void>;
   /** Host-bound durable explicit command; never model supplied or an automatic notice. */
   context_retry?: {event_id:string;type:"user.message"|"control.notice";text:string};
 }
@@ -572,6 +574,7 @@ export class CreationRunner {
             return {status:"yielded",reason:"continuation_finished"};
           }
           await this.append(id,{type:"continuation.resume",continuation_id:input.continuation_id,reason:"authorized_work_progression"});
+          try { await input.on_continuation_resumed?.(); } catch { /* Observation only. */ }
         } else
         await this.append(id, { type: "continuation.start", continuation_id: input.continuation_id, model_call_limit: input.model_call_limit, tool_call_limit: input.tool_call_limit, ...(this.#d.executionTimePolicy?{active_time_policy:this.#d.executionTimePolicy}:{}) });
       }

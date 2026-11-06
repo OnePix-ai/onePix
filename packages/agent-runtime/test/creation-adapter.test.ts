@@ -128,6 +128,9 @@ it("passes finite planning feedback separately from conversation and execution a
  expect(prompt).toContain("only when the user has a meaningful choice");
  expect(prompt).toContain("only if the host shows a plan awaiting approval");
  expect(prompt).toContain("do not ask for new inputs to work around an internal failure");
+ expect(prompt).toContain("User-facing progress and handoff");
+ expect(prompt).toContain("state the last verified checkpoint");
+ expect(prompt).toContain("choose one action that advances the task");
 });
 it("anchors the latest original user message separately from obsolete pagination requests and assistant proposals",async()=>{
  const latest={role:"user" as const,text:"Save the skill and knowledge in this project. Keep the existing work unchanged.",previews:[]};

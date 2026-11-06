@@ -23,7 +23,7 @@ export function ModelCapabilityFields({ values, disabled, onChange }: {
           <div className="provider-editor__fields">
             <label className="field-label">
               <span>{t("reasoning.contextWindow")}</span>
-              <input type="number" min={1} max={2097152} value={value.context_window_tokens ?? ""} placeholder={t("reasoning.providerDefault")} onChange={event => { const raw = event.currentTarget.value; update(value.model_id, { context_window_tokens: raw === "" ? null : Number(raw) }); }} />
+              <input type="number" min={1} max={2097152} value={value.context_window_tokens ?? ""} placeholder={t("reasoning.contextDefault")} onChange={event => { const raw = event.currentTarget.value; update(value.model_id, { context_window_tokens: raw === "" ? null : Number(raw) }); }} />
             </label>
             <label className="field-label">
               <span>{t("reasoning.interface")}</span>

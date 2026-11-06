@@ -23,6 +23,7 @@ import {
 } from "./media-parameters.js";
 import { parseBoundedProviderJson } from "../llm/response.js";
 import { isUnsupportedModelCatalogId } from "../catalog/unsupported-models.js";
+import { reviewedTokenPlanTextSettings, TOKEN_PLAN_PROVIDER_ID } from "./text-settings.js";
 
 export const TOKEN_PLAN_ORIGIN =
   "https://token-plan.cn-beijing.maas.aliyuncs.com" as const;
@@ -39,7 +40,6 @@ export const TOKEN_PLAN_ADAPTER = Object.freeze({
   version: "1.0.0",
 } as const);
 
-const TOKEN_PLAN_PROVIDER_ID = "aliyun-token-plan";
 export const TOKEN_PLAN_CATALOG_VERSION = "2026-08-23" as const;
 export const TOKEN_PLAN_PENDING_MODEL_ID = "token-plan-catalog-pending" as const;
 const TOKEN_PLAN_PARAMETER_SCHEMA = Object.freeze({
@@ -214,6 +214,7 @@ function descriptor(modelBinding: TokenPlanModelBinding): ModelDescriptor {
     provider_id: TOKEN_PLAN_PROVIDER_ID,
     verified: true,
     version: TOKEN_PLAN_CATALOG_VERSION,
+    ...reviewedTokenPlanTextSettings(modelBinding.model_id),
   };
 }
 
@@ -438,6 +439,7 @@ function descriptorForDiscoveredModel(modelId: string): ModelDescriptor {
     provider_id: TOKEN_PLAN_PROVIDER_ID,
     verified: true,
     version: TOKEN_PLAN_CATALOG_VERSION,
+    ...reviewedTokenPlanTextSettings(modelId),
   });
   return modelDescriptorSchema.parse({
     ...preliminary,

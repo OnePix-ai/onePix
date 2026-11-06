@@ -28,8 +28,9 @@ export async function retainPlanningFeedback(input:{
   entry:DesktopCreationEntry;attempt:CreationPlanningAttemptV2;request:TaskSessionGenerateRequestV1;result:TaskSessionPlanningResult;
   check:()=>Promise<void>;signal:AbortSignal;now:()=>Date;
 }):Promise<{event:Observation;respond:boolean}|undefined>{
-  const {entry,attempt,request,result,signal}=input,diagnostic=result.error?.diagnostic;
-  if(result.status!=="failed"||result.error?.code!=="invalid_model_output"||!diagnostic||!["model_planning","plan_validation"].includes(diagnostic.stage)||!["model_output_invalid_json","model_output_schema_mismatch"].includes(diagnostic.reason))return;
+  const {entry,attempt,request,result,signal}=input;
+  const error=result.error,diagnostic=error?.diagnostic;
+  if(result.status!=="failed"||!error||!diagnostic||!["context_assembly","model_planning","plan_validation"].includes(diagnostic.stage))return;
   if(!result.original_generate||canonicalJson(result.original_generate)!==canonicalJson(request))throw Error("creation_plan_feedback_identity_conflict");
   signal.throwIfAborted();await input.check();
   const state=await entry.sessions.get(request.task_session_id),head=await entry.journal.readHead(request.task_session_id);
@@ -39,7 +40,7 @@ export async function retainPlanningFeedback(input:{
   if(!user||head?.revision!==attempt.journal_revision)return;
   const event=creationJournalEventSchema.parse({schema_version:2,task_session_id:request.task_session_id,event_id:eventId(attempt.operation_id),sequence:head?.event_count??0,
     timestamp:input.now().toISOString(),document_revision:state.document.revision,stage:state.session.current_stage,
-    payload:{type:"planning.observation",operation_id:attempt.operation_id,agent_session_id:result.agent_session_id,user_message_event_id:user.event_id,diagnostic,code:result.error!.code,retryable:result.error!.retryable}}) as Observation;
+    payload:{type:"planning.observation",operation_id:attempt.operation_id,agent_session_id:result.agent_session_id,user_message_event_id:user.event_id,diagnostic,code:error.code,retryable:error.retryable}}) as Observation;
   signal.throwIfAborted();await input.check();
   const saved=await entry.journal.append(event,head?.revision??null);
   return {event:saved.event as Observation,respond:saved.appended};

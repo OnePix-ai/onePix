@@ -6,6 +6,8 @@ import { afterEach, expect, it } from "vitest";
 import { creationJournalEventSchema } from "@onepix/agent-contracts";
 import { taskSessionSchema } from "@onepix/domain";
 import { FileCreationJournalStore, FileTaskSessionStore } from "@onepix/persistence";
+import { taskConversationTiming } from "../../src/renderer/src/features/tasks/task-conversation-timing.js";
+import { projectTaskConversation } from "../../src/renderer/src/features/tasks/task-conversation-turns.js";
 import { DesktopMemoryEvidence } from "../../src/utility/resources/memory-evidence.js";
 import { CreationConversationReader, projectCreationConversationEvent } from "../../src/utility/task-session/creation-conversation.js";
 const roots: string[] = [];
@@ -13,7 +15,7 @@ afterEach(async () => { await Promise.all(roots.splice(0).map(root => rm(root, {
 const task = `task_session_${"a".repeat(26)}`;
 const timestamp = "2026-09-09T00:00:00Z";
 const access = { actor: "agent" as const, task_scope: { kind: "global" as const }, allow_global: true };
-const event = (sequence: number, payload: unknown) => creationJournalEventSchema.parse({ schema_version: 2, task_session_id: task, event_id: `original:${sequence}`, sequence, timestamp, document_revision: 1, stage: "brief", payload });
+const event = (sequence: number, payload: unknown, at = timestamp) => creationJournalEventSchema.parse({ schema_version: 2, task_session_id: task, event_id: `original:${sequence}`, sequence, timestamp: at, document_revision: 1, stage: "brief", payload });
 it("projects a planning observation as a compact notice that blocks stale readiness without inventing an assistant failure",()=>{
  const row=projectCreationConversationEvent(event(2,{type:"planning.observation",operation_id:"plan:1",agent_session_id:`agt_${"a".repeat(32)}`,user_message_event_id:"original:0",code:"invalid_model_output",retryable:true,diagnostic:{schema_version:1,stage:"plan_validation",reason:"model_output_schema_mismatch",planning_feedback:{schema_version:1,boundary:"validation",kind:"guard",guard:"candidate_pipeline_mismatch"}}}));
  expect(row?.payload).toEqual({type:"system.notice",notice:"planning_failed"});
@@ -149,6 +151,28 @@ it("projects stage events and assistant preview identity with their original pro
  const projected=projectCreationConversationEvent(started);
  expect(projected?.creation).toMatchObject({event_id:started.event_id,document_revision:1,stage:"brief"});
  expect(projected?.payload).toMatchObject({type:"creation.stage",label:"Creation continued",status:"running"});
+});
+
+it("resumes the turn timer from durable continuation resumption before the next model request", async () => {
+ const f = await setup();
+ const continuation_id = "run:1";
+ const rows = [
+  event(0, {type:"user.message",text:"Continue"}),
+  event(1, {type:"continuation.start",continuation_id,model_call_limit:4,tool_call_limit:4}),
+  event(2, {type:"continuation.yield",continuation_id,reason:"reply"}, "2026-09-09T00:11:32Z"),
+  event(3, {type:"continuation.resume",continuation_id,reason:"authorized_work_progression"}, "2026-09-09T00:16:15Z"),
+ ];
+ for (const row of rows) await f.journal.append(row, row.sequence === 0 ? null : row.sequence);
+
+ const page = await f.reader.page(task);
+ const [turn] = projectTaskConversation(page.items);
+ expect(taskConversationTiming(turn!, {active:true,now:Date.parse("2026-09-09T00:17:55Z")}))
+  .toEqual({elapsedMs:792_000,live:true});
+
+ await f.journal.append(event(4, {type:"continuation.yield",continuation_id,reason:"reply"}, "2026-09-09T00:18:21Z"), 4);
+ const finished = await f.reader.page(task);
+ expect(taskConversationTiming(projectTaskConversation(finished.items)[0]!, {active:false,now:Date.parse("2026-09-09T00:30:00Z")}))
+  .toEqual({elapsedMs:818_000,live:false});
 });
 
 it("pages actual restricted feedback process and response previews through the shared conversation",async()=>{

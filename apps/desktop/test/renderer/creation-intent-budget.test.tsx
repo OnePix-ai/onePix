@@ -412,7 +412,10 @@ function reviewedPlan(){return agentPlanSummarySchema.parse({approval_points:[],
 
 it("keeps an old planning failure conversational and resumes through the ordinary message path",async()=>{
  const current=planningFailureDetail(),h=mount(current);
- await screen.findByText(/上次规划未完成/);
+ const timeline=await screen.findByRole("log");
+ expect(within(timeline).queryByText(/上次规划未完成/)).toBeNull();
+ expect(within(timeline).queryByText("规划未完成")).toBeNull();
+ expect(within(screen.getByRole("group",{name:"Agent 创作区"})).queryByText("规划未完成")).not.toBeNull();
  expect(screen.queryByRole("button",{name:"重新规划"})).toBeNull();
  expect(screen.queryByText(/unexpected_internal_failure/)).toBeNull();
  expect(h.generate).not.toHaveBeenCalled();

@@ -152,7 +152,6 @@ export function AgentTaskConversation({
   } : undefined);
   const canRecover = (conversationRecovery !== undefined || pendingRecoveryMessage !== undefined) && utilityReady && !savingComposition && operation === undefined && !active;
   const canStart = message.trim().length > 0 && (canSubmit || canRecover && isConversationRecoveryRequest(message));
-  const planningFailure=retryAction?.operation==="generating"||operation==="generating"||detail.phase==="planning"?undefined:detail.planning_failure;
   const continueNeedsIntent = detail.creation_intent_required || pendingIntent.current !== undefined || intent.changed || cancelledCreation || requiresConversationDefaults(detail) && !canResumeConfirmed || stoppedUnknownModel && !canRetryUnknownModel;
   const invoke = (
     nextOperation: Exclude<TaskSessionOperation, "loading">,
@@ -408,12 +407,14 @@ export function AgentTaskConversation({
       >
         {turns.map((turn, index) => {
           const latest = index === turns.length - 1;
-          const planningNoticeAnswered=(turn.items.findLast(item=>item.payload.type==="assistant.reply")?.sequence??-1)>(turn.items.findLast(item=>item.payload.type==="system.notice"&&item.payload.notice==="planning_failed")?.sequence??-1);
+          const planningNotice=turn.items.findLast(item=>item.payload.type==="system.notice"&&item.payload.notice==="planning_failed");
+          const showPlanningStatus=planningNotice!==undefined&&(turn.items.findLast(item=>item.payload.type==="assistant.reply")?.sequence??-1)<planningNotice.sequence;
+          const otherNotices=turn.notices.filter(notice=>notice.notice!=="planning_failed");
           const transientReply = !turn.user.recoveryControl && streamingReply?.turnSequence === turn.user.sequence
             ? streamingReply
             : undefined;
           const showAssistant = turn.items.some(item=>item.payload.type==="creation.stage" || item.payload.type==="resource.activity") || turn.activities.length > 0 || turn.reply !== undefined ||
-            turn.failure !== undefined || turn.notices.length > 0 || transientReply !== undefined ||
+            turn.failure !== undefined || otherNotices.length > 0 || transientReply !== undefined ||
             (latest && active);
           return (
             <div className="task-session-turn" key={turn.key}>
@@ -445,7 +446,7 @@ export function AgentTaskConversation({
                       </div>
                     )}
                     {turn.failure === undefined ? null : <TurnFailure failure={turn.failure} />}
-                    {turn.notices.filter(notice=>notice.notice!=="planning_failed"||!planningNoticeAnswered).map((notice, noticeIndex) => (
+                    {otherNotices.map((notice, noticeIndex) => (
                       <p key={`${notice.notice}:${String(noticeIndex)}`} role="alert">
                         {t(`taskSession.notice.${notice.notice}`)}
                         {notice.code === undefined ? null : <> (<code>{notice.code}</code>)</>}
@@ -470,11 +471,10 @@ export function AgentTaskConversation({
                   </div>
                 </article>
               )}
+              {showPlanningStatus?<p className="quiet-text" role="status">{t("taskSession.notice.planning_failed")}</p>:null}
             </div>
           );
         })}
-        {planningFailure?<article className="agent-message agent-message--assistant"><div className="agent-message-bubble task-session-assistant-bubble"><p role="status">{t("taskSession.planningRecovery.conversation",{reason:formatTaskConversationFailure({code:"WORKFLOW_FAILED",stage:"planning",reason:planningFailure.error.diagnostic?.reason,retryable:planningFailure.error.retryable},t).reason})}</p></div></article>:null}
-        {(conversationRecovery||pendingRecoveryMessage)&&(!composerBusy||canRecover)?<article className="agent-message agent-message--assistant"><div className="agent-message-bubble task-session-assistant-bubble"><p role="status">{t("taskSession.operationRecovery.conversation")}</p></div></article>:null}
         {detail.creation_readiness?.status==="resource_preparation_pending"?<p role="status">{t("taskSession.resourcePreparationPending")}</p>:null}
         {canResumeConfirmed ? <p role="status">{t("taskSession.confirmedResume")}</p> : null}
         <CreationWork continueBusy={canResumeConfirmed ? savingComposition || operation !== undefined : settingsBusy} onContinue={()=>{void continueCreation();}} continueDisabled={continueNeedsIntent && !canSubmit} onOpenTaskSession={onOpenTaskSession} workspace={api.project} api={api.taskSession} detail={detail} busy={settingsBusy} reviewBusy={composerBusy || (review !== undefined && !matchingReview)} apply={creationApply} onFeedback={text => {pendingIntent.current = undefined; setMessage(text);}}/>
@@ -492,6 +492,8 @@ export function AgentTaskConversation({
       <div className="agent-composer task-session-composer" role="group" aria-label={t("agent.composer.label")}>
         <div className="agent-composer__body">
           <TaskSettingsSummary detail={detail} projectApi={api.project}/>
+          {detail.planning_failure&&!composerBusy?<p className="quiet-text" role="status">{t("taskSession.notice.planning_failed")}</p>:null}
+          {(conversationRecovery||pendingRecoveryMessage)&&(!composerBusy||canRecover)?<p className="quiet-text" role="status">{t("taskSession.operationRecovery.conversation")}</p>:null}
           {detail.creation_intent_blocked === "reconciliation_required" ? <p className="quiet-text" role="status">{t("taskSession.intentReconciliationRequired")}</p> : detail.creation_intent_required ? <p className="quiet-text" role="status">{t("taskSession.intentRequired")}</p> : null}
           {detail.phase !== "running" && detail.phase !== "planning" && detail.creation?.recoverable_status.code === "model_result_unknown" ? <p className="quiet-text" role="status">{t(canRetryUnknownModel?"taskSession.modelUnknownRetry":"taskSession.modelUnknown")}</p> : null}
           {revisePlanAfterMessage ? <p role="status">{t("taskSession.planRevisionRequested")}</p> : null}

@@ -507,6 +507,7 @@ export class CreationTaskSessionService {
       model_call_limit: active?active.model_call_limit:(policy?.schema_version===2?policy.max_model_calls:8),
       tool_call_limit: active?active.tool_call_limit:(policy?.schema_version===2?policy.max_tool_calls:8),
       signal: signal ?? new AbortController().signal,
+      on_continuation_resumed: async () => { await this.publish(id, undefined, {reconcile:false}); },
       ...(contextRetry?{context_retry:contextRetry}:{})
     });
     if (result.status === "blocked" && !(result.cause instanceof CreationModelNotDispatchedError)) {

@@ -35,7 +35,7 @@ export function isCreationConversationEvent(event: CreationJournalEventV2): bool
   const p=event.payload;
   return p.type === "user.message" || p.type === "assistant.response" || p.type === "phase.feedback.response" || p.type === "planning.observation" ||
     p.type === "control.notice" && /^Creation capability unavailable: [a-z0-9_]{1,64}$/u.test(p.text) ||
-    ["phase.feedback.request","phase.feedback.failure","phase.feedback.unknown","continuation.start","continuation.yield","continuation.finish","continuation.cancel","model.request","model.failure","model.unknown","model.retry","action.intent","action.observation","application.receipt"].includes(p.type) ||
+    ["phase.feedback.request","phase.feedback.failure","phase.feedback.unknown","continuation.start","continuation.resume","continuation.yield","continuation.finish","continuation.cancel","model.request","model.failure","model.unknown","model.retry","action.intent","action.observation","application.receipt"].includes(p.type) ||
     p.type === "model.decision" && p.decision.type === "submit_review";
 }
 
