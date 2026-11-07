@@ -303,6 +303,12 @@ function isMatchingSafeFailureRecord(
   return safeFailureDigest(taskId, withoutObservationDigest(attributes.data)) === digest;
 }
 
+export function readDirectMediaSafeFailure(record: TaskEventRecordV1, taskId: TaskId): SafeFailureAttributes | undefined {
+  if (record.kind !== "trace" || record.event.name !== SAFE_FAILURE_EVENT) return;
+  const parsed = safeFailureAttributesSchema.safeParse(record.event.attributes);
+  if (parsed.success && isMatchingSafeFailureRecord(record, taskId, parsed.data.observation_digest)) return parsed.data;
+}
+
 function withoutObservationDigest(
   attributes: SafeFailureAttributes,
 ): Omit<SafeFailureAttributes, "observation_digest"> {

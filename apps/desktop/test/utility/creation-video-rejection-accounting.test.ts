@@ -1,10 +1,12 @@
 import {expect,it,vi} from 'vitest';
 import {CreationOperationService} from '@onepix/application';
 import {join} from 'node:path';
+import {createHash} from 'node:crypto';
 import {videoGenerationRequestSchema,ProviderOperationError,type ModelDescriptor,type SafeProviderProfileV4} from '@onepix/model-ports';
-import {createProviderConfigSnapshot,createDirectMediaModelBinding,createDirectMediaProtocolBinding,DashScopeVideoAdapter,ProviderConcurrencyRegistry,tokenPlanVideoParameterValidator} from '@onepix/provider-adapters';
+import {canonicalProviderJson,createProviderConfigSnapshot,createDirectMediaModelBinding,createDirectMediaProtocolBinding,DashScopeVideoAdapter,ProviderConcurrencyRegistry,tokenPlanVideoParameterValidator} from '@onepix/provider-adapters';
 import {FsTaskStore,FsTaskWorkspaceStore,FileTaskSessionStore,FileTaskMetadataInitializer,TaskResourceStore} from '@onepix/persistence';
-import {pipelineRequestSchema} from '@onepix/domain';
+import {pipelineRequestSchema,taskEventRecordSchema} from '@onepix/domain';
+import {CreationTaskSessionService} from '../../src/utility/task-session/creation-service.js';
 import {createCreationProviderAccounting} from '../../src/utility/task-session/creation-provider-accounting.js';
 import {DesktopCreationEntry} from '../../src/utility/task-session/creation-entry.js';
 import {installCleanupNativeEvidence,runCleanupOwnerOperation} from '../../../../tests/support/configuration-cleanup-native-evidence.js';
@@ -17,7 +19,7 @@ async function fixture(root:string,contradictory=false){
  const selection={profile_id:profileId,provider_id:profile.provider_id,model_id:modelId},snapshot=createProviderConfigSnapshot({schema_version:6,revision:1,profiles:[profile],defaults:{video:selection},agent_defaults:{}}),at=clock.now().toISOString();
  await workspaces.create({schema_version:1,task_id:taskId,display_title:'Original video',output_policy:'global',created_at:at,updated_at:at});
  const entry=new DesktopCreationEntry({root,clock,tasks,workspaces,metadata,artifacts:{list:async()=>[],get:async()=>undefined},snapshots:{retainForTasks:async()=>({snapshot,activate:async()=>{},release:async()=>{}})},kernel:{cancel:async()=>{},startWithAcceptance:(task_id,request,options)=>{const accepted=(async()=>{const run={schema_version:1 as const,task_id,pipeline_id:request.pipeline_id,pipeline_version:request.pipeline_version,status:'running' as const,origin:options?.origin,provider_invocation_scope:'direct' as const,created_at:at,updated_at:at};await tasks.saveRun(run);await new FileTaskMetadataInitializer(tasksRoot).initialize({run,request,scope:{kind:'global'}});})();return{accepted,completion:accepted};}}});
- await entry.start(taskId,pipelineRequestSchema.parse({schema_version:1,pipeline_id:'standard',pipeline_version:'1.0.0',input:{selection}}));
+ await entry.start(taskId,pipelineRequestSchema.parse({schema_version:1,pipeline_id:'standard',pipeline_version:'1.0.0',input:{selection,visual:selection}}));
  let requests=0,now=0;const semaphoreClock={now:()=>now,setTimeout:(callback:()=>void,delay:number)=>setTimeout(callback,delay),clearTimeout:(handle:unknown)=>clearTimeout(handle as ReturnType<typeof setTimeout>)};
  const forbidden=async():Promise<never>=>{throw Error('No accepted task, media, or network effect');};
  const http={request:async()=>{requests++;return{status:400,headers:{},body:new TextEncoder().encode(JSON.stringify({code:'InvalidParameter',message:'sk-private-response https://private.example/prompt',request_id:'private-id',...(contradictory?{output:{task_id:'unconfirmed-provider-task',task_status:'PENDING'}}:{})}))};}};
@@ -26,8 +28,59 @@ async function fixture(root:string,contradictory=false){
  const request=videoGenerationRequestSchema.parse({task_id:taskId,correlation_id:`correlation_${'a'.repeat(26)}`,selection,prompt:'private prompt',parameters:{},inputs:[],width:720,height:1280});
  const input={capability:'video',snapshot,request},admission=(await entry.originalAdmission(taskId))!;
  const state=()=>entry.sessions.get(admission.task_session_id);
- return{entry,resources,adapter,request,input,admission,state,requests:()=>requests};
+ return{entry,resources,adapter,request,input,admission,state,tasks,metadata,requests:()=>requests};
 }
+
+it("settles a retained terminal video refusal when reopening the original task without resubmitting it", async () => {
+ const evidence=await installCleanupNativeEvidence("video-terminal-refusal-reopen");
+ await runCleanupOwnerOperation(evidence,async signal=>{
+  const f=await fixture(evidence.path),{admission,entry,input,metadata,request,tasks}=f;
+  await expect(createCreationProviderAccounting({entry:()=>entry,resources:f.resources}).run(input,signal,async()=>{
+   throw Error("Video request outcome was not recorded");
+  })).rejects.toThrow("Video request outcome was not recorded");
+  const run=(await tasks.loadRun(request.task_id))!;
+  const error={code:"PROVIDER_REJECTED",message:"Video provider rejected the task (reason: content policy)",retryable:false} as const;
+  await tasks.saveRun({...run,status:"failed",error});
+  await entry.controller.recover(admission.task_session_id,admission.operation_id);
+  const before=(await f.state())!;
+  const call=before.operations[0]!.provider_calls![0]!;
+  expect(call.status).toBe("unknown");
+  const {task_id,selection}=request, timestamp=clock.now().toISOString();
+  const body={adapter_id:selection.provider_id,adapter_version:"1.0.0",binding_digest:"b".repeat(64),
+   code:"UPSTREAM_REJECTED",event_type:"direct-media.safe-failure",failure_class:"content_policy",
+   model_id:selection.model_id,phase:"poll",provider_id:selection.provider_id,retryable:false,schema_version:1};
+  const digest=createHash("sha256").update("onepix-direct-media-safe-failure-v1\0").update(canonicalProviderJson({body,task_id})).digest("hex");
+  const records=[
+   {kind:"pipeline",event:{type:"stage.started",stage:"produce_assets"}},
+   {kind:"trace",event:{name:"direct-media.safe-failure",attributes:{...body,observation_digest:digest}}},
+   {kind:"pipeline",event:{type:"pipeline.failed",error}},
+  ].map((record,journal_sequence)=>taskEventRecordSchema.parse({...record,journal_sequence,schema_version:1,task_id,
+   event:{...record.event,schema_version:1,sequence:journal_sequence,timestamp}}));
+  const invalid=taskEventRecordSchema.parse({...records[1],event:{...records[1]!.event,attributes:{...body,observation_digest:"c".repeat(64)}}});
+  let journal=[records[0]!,invalid,records[2]!];
+  const loadForTask=vi.fn(async()=>{throw Error("Original runtime snapshot is no longer usable");});
+  const reopened=new DesktopCreationEntry({...entry.dependencies,events:{read:async()=>journal},savedSnapshots:{loadForTask}});
+  const noPlanning=vi.fn(async()=>{throw Error("Reopening must not plan or submit");});
+  const service=new CreationTaskSessionService({entry:reopened,metadata,clock,planner:{
+   get:async()=>undefined,plan:noPlanning,recoverGenerate:noPlanning,approve:noPlanning,cancel:noPlanning,reject:noPlanning,
+  }});
+  const get={schema_version:1,task_session_id:admission.task_session_id} as const;
+  await service.get(get,signal);
+  expect((await f.state())!.operations[0]!.provider_calls).toEqual([call]);
+  journal=records;
+  const detail=await service.get(get,signal);
+  expect(detail.last_outcome).toBe("failed");
+  expect(detail.creation_intent_blocked).toBeUndefined();
+  const settled=(await f.state())!;
+  expect(settled.operations[0]!.provider_calls).toEqual([{...call,status:"failed"}]);
+  expect(settled.parent_allowance).toEqual(before.parent_allowance);
+  await service.get(get,signal);
+  expect((await f.state())!.revision).toBe(settled.revision);
+  expect(f.requests()).toBe(0);
+  expect(loadForTask).not.toHaveBeenCalled();
+  expect(noPlanning).not.toHaveBeenCalled();
+ },{deadline_ms:90000});
+},110000);
 it('persists an exact received submit rejection before settling failed and never resubmits the charged call',async()=>{
  const evidence=await installCleanupNativeEvidence('video-submit-rejection-accounting');
  await runCleanupOwnerOperation(evidence,async signal=>{

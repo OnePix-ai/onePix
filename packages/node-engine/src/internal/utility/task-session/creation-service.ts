@@ -781,7 +781,7 @@ export class CreationTaskSessionService {
     }
     await this.requireCurrentCreationIntent(current);
     const stoppedRun = current.run_task_ids.at(-1);
-    if (stoppedRun && requiresOperationReconciliation(state) && await this.dependencies.entry.reconcileTerminalImageFailure(
+    if (stoppedRun && requiresOperationReconciliation(state) && await this.dependencies.entry.reconcileTerminalProviderFailure(
       request.task_session_id, stoppedRun, signal ?? new AbortController().signal,
     )) {
       state = await this.dependencies.entry.sessions.get(request.task_session_id);
@@ -1108,7 +1108,7 @@ export class CreationTaskSessionService {
         const state=await this.creationDocumentCommand(request);
         if (metadata.revision !== request.expected_metadata_revision) throw conflict();
         const stoppedRun = metadata.run_task_ids.at(-1);
-        const readyState = stoppedRun && requiresOperationReconciliation(state) && await entry.reconcileTerminalImageFailure(
+        const readyState = stoppedRun && requiresOperationReconciliation(state) && await entry.reconcileTerminalProviderFailure(
           request.task_session_id, stoppedRun, signal ?? new AbortController().signal,
         ) ? await entry.sessions.get(request.task_session_id) ?? state : state;
         if(requiresOperationReconciliation(readyState)||
@@ -1557,6 +1557,20 @@ export class CreationTaskSessionService {
     if (reconciled) {
       metadata = await this.required(request.task_session_id);
       state = await this.dependencies.entry.sessions.get(request.task_session_id);
+    }
+    const lastRun = metadata.run_task_ids.at(-1);
+    if (mode === "read" && lastRun && state?.operations.some(operation => operation.status === "failed" &&
+      operation.outcome?.status === "failed" && operation.outcome.error?.provider_rejection &&
+      operation.provider_calls?.some(call => call.provider_task_id === lastRun && call.capability === "video" && call.status === "unknown"))) {
+      const active = signal ?? new AbortController().signal;
+      const settle = (ownerSignal: AbortSignal) => this.dependencies.entry.reconcileTerminalProviderFailure(request.task_session_id, lastRun, ownerSignal);
+      const ownership = this.dependencies.ownership;
+      try {
+        const settled = ownership ? await ownership.withSessionControl(request.task_session_id, active, settle) : await settle(active);
+        if (settled) state = await this.dependencies.entry.sessions.get(request.task_session_id);
+      } catch (error) {
+        if (!error || typeof error !== "object" || !("code" in error) || error.code !== "EXECUTION_BUSY") throw error;
+      }
     }
     let preview: import("@onepix/domain").PreviewRef | undefined;
     if (request.creation_preview) {

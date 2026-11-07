@@ -1,6 +1,7 @@
 import {currentCreationIntent} from "./creation-intent.js";
 import {isTerminalArkImageFailure} from "./creation-terminal-image-failure.js";
-import {shortDramaPipelineInputSchema} from "@onepix/application";
+import {isTerminalDashScopeVideoFailure} from "./creation-terminal-video-failure.js";
+import {capabilitySelectionSchema,shortDramaPipelineInputSchema} from "@onepix/application";
 import {creationRuntimeFailureDiagnostic,type CreationRuntimeFailureDiagnostic,type CreationRuntimeDirectFailureFacts} from "./creation-runtime-diagnostic.js";
 import {requiresCreationContinuityAnalysis} from "./creation-continuity-analysis-readiness.js";
 import {safeVideoProviderRejection} from "../provider/dashscope-video-failure.js";
@@ -737,30 +738,49 @@ export class DesktopCreationEntry {
     if(input.task_session_id!==original.task_session_id)throw Error("creation_model_budget_owner_mismatch");
     await this.callAccountingService(input.task_session_id,original,budget).reserveModelCall(input);
   }
-  async reconcileTerminalImageFailure(taskSessionId: string, taskId: TaskId, signal: AbortSignal): Promise<boolean> {
+  async reconcileTerminalProviderFailure(taskSessionId: string, taskId: TaskId, signal: AbortSignal): Promise<boolean> {
     const { events, savedSnapshots, tasks } = this.dependencies;
-    if (!events || !savedSnapshots) return false;
+    if (!events) return false;
     const run = await tasks.loadRun(taskId);
-    if (run?.origin?.kind !== "creation" || run.origin.task_session_id !== taskSessionId || run.pipeline_id !== "short-drama" || run.status !== "failed") return false;
+    if (run?.task_id !== taskId || run.origin?.kind !== "creation" || run.origin.task_session_id !== taskSessionId ||
+        !["short-drama", "standard"].includes(run.pipeline_id) || run.status !== "failed") return false;
+    const isImage = run.pipeline_id === "short-drama";
     const operationId = run.origin.operation_id;
     const original = await this.originalAdmission(taskId);
     const state = await this.sessions.get(taskSessionId);
     const operation = state?.operations.find(row => row.id === operationId);
-    if (!original || "kind" in original.request || original.request.pipeline_id !== run.pipeline_id || original.series_parent ||
+    if (!original || "kind" in original.request || original.task_session_id !== taskSessionId || original.operation_id !== operationId ||
+        original.request.pipeline_id !== run.pipeline_id || original.request.pipeline_version !== run.pipeline_version ||
+        original.series_parent || original.batch_parent ||
         original.input_digest !== originalDigest(original.request) || original.identity_digest !== originalDigest(creationAdmissionIdentity(original)) ||
         operation?.status !== "failed" || operation.outcome?.status !== "failed" || operation.outcome.error?.code !== "PROVIDER_REJECTED" ||
         operation.provider_receipt !== taskId || operation.input_digest !== original.input_digest || operation.cancel_requested_at) return false;
     const pending = operation.provider_calls?.filter(row => row.status === "unknown" || row.status === "dispatched");
     const call = pending?.[0];
-    if (pending?.length !== 1 || call?.status !== "unknown" || call.capability !== "image" || call.provider_task_id !== taskId ||
+    if (pending?.length !== 1 || call?.status !== "unknown" || call.capability !== (isImage ? "image" : "video") || call.provider_task_id !== taskId ||
         call.provider_snapshot_digest !== original.provider_snapshot?.digest || call.result_ref) return false;
-    const input = shortDramaPipelineInputSchema.parse(original.request.input);
-    const selection = input.asset_preparation.image?.selection;
-    if (selection?.provider_id !== "volcengine-agent-plan" || input.storyboard.selection.provider_id !== selection.provider_id) return false;
-    const snapshot = await savedSnapshots.loadForTask(taskId);
-    if (!snapshot || snapshot.snapshot_id !== original.provider_snapshot?.id || originalDigest(snapshot) !== call.provider_snapshot_digest ||
-        !snapshot.profiles.some(profile => profile.profile_id === selection.profile_id && profile.provider_id === selection.provider_id && profile.adapter.id === selection.provider_id)) return false;
-    if (!isTerminalArkImageFailure(run, await events.read(taskId))) return false;
+    if (isImage) {
+      const snapshot = await savedSnapshots?.loadForTask(taskId);
+      if (!snapshot || snapshot.snapshot_id !== original.provider_snapshot?.id || originalDigest(snapshot) !== call.provider_snapshot_digest) return false;
+      const input = shortDramaPipelineInputSchema.parse(original.request.input);
+      const selection = input.asset_preparation.image?.selection;
+      if (selection?.provider_id !== "volcengine-agent-plan" || input.storyboard.selection.provider_id !== selection.provider_id ||
+          !snapshot.profiles.some(profile => profile.profile_id === selection.profile_id && profile.provider_id === selection.provider_id && profile.adapter.id === selection.provider_id) ||
+          !isTerminalArkImageFailure(run, await events.read(taskId))) return false;
+    } else {
+      const visual = original.request.input.visual;
+      const rejection = run.error && safeVideoProviderRejection(run.error);
+      if (!visual || typeof visual !== "object" || Array.isArray(visual) || "mode" in visual || "workflow_id" in visual ||
+          state?.session.scope !== original.scope || state.session.project_id !== original.project_id ||
+          !operation.dispatched_at || operation.provider_id !== "desktop_pipeline" ||
+          hash(operation.authorization) !== hash(creationAdmissionAuthorization(original)) ||
+          !rejection || !operation.outcome.error.provider_rejection ||
+          hash(operation.outcome.error.provider_rejection) !== hash(rejection)) return false;
+      const selection = capabilitySelectionSchema.safeParse({ provider_id: visual.provider_id, profile_id: visual.profile_id, model_id: visual.model_id });
+      // Settling an observed refusal uses the original admission and receipt;
+      // the old runtime snapshot is needed only for executing provider calls.
+      if (!selection.success || !isTerminalDashScopeVideoFailure(run, await events.read(taskId), selection.data)) return false;
+    }
     signal.throwIfAborted();
     await checkCreationCommitAdmission(this.recoveryAdmission());
     await this.callAccountingService(taskSessionId, original).settleProviderCall({ task_session_id: taskSessionId,
