@@ -2217,6 +2217,33 @@ async function workingIntentFixture(unchangedComposition = false, project = fals
   return { f, service, id, authored, original, request };
 }
 
+it.each(["保存当前角色资产到全局素材中","把当前流程保存为技能"])("keeps the original yielded continuation for a fresh maintenance request: %s",async message=>{
+ const {f,service,id,authored}=await workingIntentFixture(true),entry=service.dependencies.entry;
+ const turns:import("@onepix/agent-contracts").CreationTurnV2[]=[];
+ const operations=new CreationOperationService({store:entry.sessions.store,clock:f.clock,authorization:{resolve:async()=>undefined},port:{id:"unused",supports_idempotency_lookup:true,submit:async()=>{throw Error("unexpected_media");},lookup:async()=>{throw Error("unexpected_media");}}});
+ entry.controller.dependencies.runners={open:async()=>({release(){},runner:new CreationRunner({
+  sessions:entry.sessions,journal:entry.journal,operations,clock:f.clock,registry:new AgentCommandRegistry([]),conversationModelDigest:"a".repeat(64),executionTimePolicy:{schema_version:1,max_active_ms:60000,max_dispatch_ms:10000},
+  authorization:{resolve:async(_state,signal)=>({signal,task:{id:`agtask_${"a".repeat(32)}`,allowed_commands:[],allocated_write_paths:[],depends_on:[],goal:"Create",max_retries:0,max_turns:8,required_artifact_kinds:[],skill:{id:"test.creator",version:"1.0.0"},worker_role:"text"},approval:{approval_id:"grant",approved_commands:[],bundle_digest:"a".repeat(64),budget:{max_cost_microunits:0,max_tool_calls:8,max_time_ms:60000,max_approval_points:0}} as import("@onepix/agent-execution").AgentCommandRunContext["approval"],autonomy:{allow_safe_local_reads:true,allow_safe_local_writes:true,max_parallel_workers:1}})},
+  decisions:{capabilities:{structured_json:true,native_tool_calls:false,vision:false},decide:async turn=>{turns.push(turn);return{schema_version:2,type:"reply",assistant_message:"Current request received",rolling_summary:""};}},
+  resources:{resolve:async(_state,after)=>({catalog:catalogFixture(after,after),applied_resources:[]})},context:{fits:()=>true},artifacts:{verify:async()=>undefined},generation:{prepare:async()=>{throw Error("unexpected_media");}}
+ })})};
+ await service.send({schema_version:1,task_session_id:id,expected_revision:(await f.metadata.get(id))!.revision,idempotency_key:`task_session_operation_${"a".repeat(26)}`,message:"Explain the current work"});
+ const original=(await entry.journal.readHead(id))!.continuation!;expect(original.status).toBe("yielded");expect(turns).toHaveLength(1);
+ const request={schema_version:1 as const,task_session_id:id,expected_revision:(await f.metadata.get(id))!.revision,idempotency_key:`task_session_operation_${"b".repeat(26)}`,message};
+ const detail=await service.send(request);
+ expect(turns).toHaveLength(2);expect(turns[1]!.current_user_request?.text).toBe(message);
+ await service.send(request);expect(turns).toHaveLength(2);
+ const current=(await entry.journal.readHead(id))!.continuation!;
+ expect(current).toMatchObject({continuation_id:original.continuation_id,model_calls:original.model_calls+1,model_call_limit:original.model_call_limit,tool_calls:original.tool_calls,tool_call_limit:original.tool_call_limit});
+ expect(current.execution_time!.charged_ms).toBeGreaterThanOrEqual(original.execution_time!.charged_ms);expect(current.conversation).toBeUndefined();
+ const events=(await entry.journal.page(id,{limit:100})).items;
+ expect(events.filter(event=>event.payload.type==="continuation.start")).toHaveLength(1);expect(events.filter(event=>event.payload.type==="conversation.start")).toHaveLength(1);
+ expect(events.filter(event=>event.payload.type==="user.message"&&event.payload.text===message)).toHaveLength(1);
+ expect(events.some(event=>event.payload.type==="control.notice"&&event.payload.text.includes("original_conversation_continuation_required"))).toBe(false);
+ expect(detail.conversation.findLast(event=>event.payload.type==="assistant.reply")?.payload).toMatchObject({message:"Current request received"});
+ expect((await entry.sessions.get(id))!.document).toEqual(authored);expect(f.starts).toEqual([]);
+});
+
 async function unknownIntentFixture(timePolicy = true, recovery: {dispatch_ms?:number; unknown_calls?:number; conversation?:boolean; project?:boolean} = {}) {
   const fixture = await workingIntentFixture(false,recovery.project);
   const { service, f, id, request } = fixture, entry = service.dependencies.entry;

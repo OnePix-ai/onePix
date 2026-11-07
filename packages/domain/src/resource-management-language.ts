@@ -34,8 +34,9 @@ export function hasCreationManagementIntent(message: string): boolean {
 function requestsCreativeProduction(text:string):boolean {
  const clauses=text.split(/[，,。.!！;；\n]+|然后|并且|接着|\band\b|(?:并|再)(?=重新|生成|制作|创作|创建|新建|编辑|修改|更新)/iu);
  const library= /知识|技能|记忆|样式|素材|资产|\b(?:knowledge|skill|memory|style|asset|library)\b/iu;
- const creation= /创建|新建|新增|生成|制作|创作|\b(?:create|make|generate|produce)\b/iu;
- const production= /(?:生成|制作|创作|创建|新建|重做|重拍|重建|\b(?:render|compose|generate|make|create|recreate|produce)\b).{0,96}(?:视频|短剧|影片|成片|镜头|预览|\b(?:video|film|movie|episode|shot|preview|mp4)\b)/iu;
+ const creation= /创建|新建|新增|(?<!已|经|曾|被)生成(?!过)|制作|创作|绘制|出图|\b(?:create|make|generate|produce|draw|paint)\b/iu;
+ const production= /(?:(?<!已|经|曾|被)生成(?!过)|制作|创作|创建|新建|重做|重拍|重建|绘制|\b(?:render|compose|generate|make|create|recreate|produce|draw|paint)\b).{0,96}(?:视频|短剧|影片|成片|镜头|预览|图片|图像|三视图|立绘|插画|\b(?:video|film|movie|episode|shot|preview|mp4|images?|pictures?|illustrations?|portraits?|character\s+sheets?)\b)/iu;
+ const imageProduction=/(?:^\s*(?:请)?|继续|重新|开始|直接)出图/iu;
  const composeWork=/(?:^\s*(?:请)?|请|重新|继续|修改)合成(?:新的?|一个|当前|现有)?(?:视频|短剧|影片|成片|预览)/iu;
  const sourcePreview=/\buse\b.{0,32}\b(?:generated|selected|current|existing|original)\b.{0,32}\b(?:images?|frames?|sources?|video|audio)\b.{0,24}\b(?:in|into)\b.{0,48}\bpreview\b/iu;
  const videoEdit= /(?:把|将)?(?:视频|短剧|影片|成片).{0,48}(?:改为|改成|调整|修改)|\b(?:change|edit|update)\b.{0,24}\bvideo\b/iu;
@@ -44,7 +45,7 @@ function requestsCreativeProduction(text:string):boolean {
  const continuation=/(?:继续|重新).{0,12}(?:创作|制作|生成)|(?:继续|接着|恢复)(?:当前|现有|这个|这段|原有|之前|上述|该).{0,64}(?:视频|短剧|影片|成片|镜头)|\bcontinue\s+(?:creating|making|generating|producing|creation)\b|\b(?:continue|resume)\s+(?:the\s+)?(?:current|existing|original|same|previous)\b.{0,64}\b(?:video|film|movie|episode|shot)\b/iu;
  const planning=/(?:准备|制定).{0,24}(?:执行|制作|创作)(?:方案|计划).{0,24}(?:审批|审核)|\b(?:prepare|draft)\b.{0,32}\b(?:execution|production)\s+plan\b.{0,32}\b(?:approval|review)\b/iu;
  return clauses.some(clause=>{
-  if(/^\s*(?:请\s*)?(?:不要|别|不必|不用|do not|don.t|never)/iu.test(clause)||!production.test(clause)&&!((sourcePreview.test(clause)||continuation.test(clause)||planning.test(clause)||workEdit.test(clause)||composeWork.test(clause))&&!library.test(clause))&&!videoEdit.test(clause))return false;
+  if(/^\s*(?:请\s*)?(?:不要|别|不必|不用|do not|don.t|never)/iu.test(clause)||!production.test(clause)&&!imageProduction.test(clause)&&!((sourcePreview.test(clause)||continuation.test(clause)||planning.test(clause)||workEdit.test(clause)||composeWork.test(clause))&&!library.test(clause))&&!videoEdit.test(clause))return false;
   const resource=library.exec(clause),create=creation.exec(clause);
   // Editing an explicitly named library record's metadata does not edit the video itself.
   if(resource&&/(?:名称|名字|元数据|标签|描述|改名|重命名|\b(?:name|metadata|tags|description|rename)\b)/iu.test(clause.slice(resource.index)))return false;
@@ -53,6 +54,11 @@ function requestsCreativeProduction(text:string):boolean {
    const afterTarget=clause.slice(resource.index+resource[0].length);
    const usedAsSource=/(?:使用|采用|引用|基于|根据|用|\b(?:using|with|from|based on)\b)\s*(?:the\s+)?$/iu.test(beforeTarget);
    const laterSave=/(?:保存|存为|整理为|\b(?:save|store)\b)/iu.test(beforeTarget);
+   // An image asset is the produced media itself. Its library noun cannot
+   // turn explicit image generation into creating only a library record.
+   const imageAsset=/(?:图片|图像|三视图|立绘|插画|\b(?:images?|pictures?|illustrations?|portraits?|character\s+sheets?)\b)/iu.test(beforeTarget)&&/^(?:素材|资产|assets?)$/iu.test(resource[0])&&
+    !/(?:知识库|知识|技能|记忆|样式|文件夹|目录|\b(?:knowledge|skill|memory|style|folder|directory)\b)(?:\s*[\w.-]+)?\s*$/iu.test(clause);
+   if(imageAsset)return true;
    const videoAfter=/^(?:\s*[\w.-]+)?(?:\s*的\s*视频|\s+(?:demo|demonstration)\s+video)/iu.test(afterTarget);
    const libraryObjectAtEnd=/(?:知识库|素材库|视频库|文件夹|目录|知识|技能|记忆|样式|素材|资产|\b(?:knowledge|skill|memory|style|asset|library|folder|directory)\b)(?:\s*[\w.-]+)?\s*$/iu.test(clause);
    const videoBefore=/(?:视频|短剧|影片|成片|\b(?:video|film|movie|episode)\b)/iu.test(beforeTarget);

@@ -44,6 +44,31 @@ it.each(["清除技能默认", "取消默认样式", "不设默认知识", "clea
 it.each(["把视频的字幕样式改成白底黑字", "使用知识 A 重新创建视频", "Create a video using skill A", "保存为技能 A，并重新制作视频"])("keeps creative and mixed requests on the new-intent path: %s",async text=>{const {isCreationResourceMaintenance}=await import("../src/resource-management-language.js");expect(isCreationResourceMaintenance(text)).toBe(false);});
 
 it.each([
+ "好，继续出图，然后将三视图资产存到全局素材中。",
+ "生成角色三视图，再保存到素材库",
+ "生成冬装角色图片并保存为全局资产",
+ "Save the assets, then generate a character image",
+ "Create a three-view character sheet and store it in the asset library",
+ "Generate character images and save them as assets",
+ "生成三视图资产并保存到素材库",
+ "生成角色图片资产并保存到全局素材库",
+ "继续上次要求：先生成三视图人物资产，再保存到全局素材。沿用已导入并锁定的参考图。",
+])("keeps image production plus publication out of pure maintenance: %s",async text=>{
+ const {isCreationResourceMaintenance}=await import("../src/resource-management-language.js");expect(isCreationResourceMaintenance(text)).toBe(false);
+});
+
+it.each([
+ "保存已生成的三视图资产到全局素材中",
+ "创建一份如何生成角色图片的知识",
+ "创建生成角色图片的技能",
+ "保存素材，不要继续出图",
+ "Save the character images; do not generate new images",
+ "创建三视图图片素材文件夹",
+])("keeps image library metadata and negated production in maintenance: %s",async text=>{
+ const {isCreationResourceMaintenance}=await import("../src/resource-management-language.js");expect(isCreationResourceMaintenance(text)).toBe(true);
+});
+
+it.each([
  "Use the generated image in a silent one-second preview; validate global skill id media.compose.trial against that original preview",
  "Compose the selected image into a preview and validate skill media.compose.trial",
  "Render the selected sources as a preview; save the method as a skill",

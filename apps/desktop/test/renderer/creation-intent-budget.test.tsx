@@ -87,6 +87,13 @@ it("starts a new explicit intent from the same composer after an unknown model r
  await start("换模型后继续创建");await waitFor(()=>expect(h.creationNewIntent).toHaveBeenCalledOnce());expect(h.send).not.toHaveBeenCalled();
 });
 
+it.each(["好，继续出图，然后将三视图资产存到全局素材中。","生成三视图资产并保存到素材库"])("hands ready image production plus publication to planning instead of stopping at pure maintenance: %s",async message=>{
+ const current=unplannedReviewFixture(),h=mount(current);
+ h.send.mockResolvedValueOnce(completedPlanningReply(current));
+ await start(message);await waitFor(()=>expect(h.generate).toHaveBeenCalledOnce());
+ expect(h.send).toHaveBeenCalledOnce();expect(h.send.mock.calls[0]![0]).toMatchObject({message});expect(h.approve).not.toHaveBeenCalled();
+});
+
 it("retries an uncertain submit with the original exact new-intent identity",async()=>{
  const h=mount();h.creationNewIntent.mockRejectedValueOnce(Error("connection closed"));
  await start("保留本次修改");await waitFor(()=>expect((screen.getByLabelText("对话消息") as HTMLTextAreaElement).value).toBe("保留本次修改"));

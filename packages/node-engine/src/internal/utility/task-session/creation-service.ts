@@ -485,7 +485,10 @@ export class CreationTaskSessionService {
       // A reply can yield after feedback that its original request never saw.
       // Only that durable, uncovered user event may own a successor; outcomes,
       // review lanes and unresolved receipts must keep their existing cursor.
-      if(active?.status==="yielded"&&!active.active_request&&!active.active_decision&&!active.active_action&&
+      // Library maintenance runs as a nested conversation under the original
+      // cursor and allowance; a new continuation ID cannot open that lane.
+      const maintenance=contextRetry?.type==="user.message"&&isCreationResourceMaintenance(contextRetry.text);
+      if(!maintenance&&active?.status==="yielded"&&!active.active_request&&!active.active_decision&&!active.active_action&&
           !active.conversation&&!active.phase_feedback&&!successorStarted&&continuationSequence>=0&&
           userSequence>continuationSequence&&controlSequence<=continuationSequence&&
           !active.execution_time?.reservations.some(reservation=>reservation.kind==="model"&&reservation.retained)&&
