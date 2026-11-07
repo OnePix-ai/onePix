@@ -244,7 +244,8 @@ export class DesktopPipelineRunCompositionPort implements FullPipelineCompositio
       if (!same(existing.snapshots.creation ?? null, creation ?? null)) throw Error("pipeline_composition_original_creation_mismatch");
       // Closed publication reads authenticate immutable owners and bytes below;
       // an OS mount number is not persistent media provenance after a reboot.
-      const closedPublicationRead=historical&&!freshDerivative&&run.status==="completed"&&existing.phase.kind==="final";
+      const closedPublicationRead=historical&&!freshDerivative&&(run.status==="completed"&&existing.phase.kind==="final"||
+        retainedRead&&run.status==="failed"&&existing.phase.kind==="storyboard");
       if (!same(existing.run, identity) || !same(existing.document, request.document) || !same(existing.checkpoint.context, request.context) || !same(existing.workspace, workspace.workspace) || !closedPublicationRead&&existing.workspace_root_digest !== workspace.root_digest) throw Error("pipeline_composition_original_binding_conflict");
       if(freshDerivative&&existing.phase.kind==="final"&&existing.checkpoint.context.production_plan){
         const sealed=await readSealedProductionPlan(this.options,run.task_id,signal);
@@ -477,7 +478,8 @@ export class DesktopPipelineRunCompositionPort implements FullPipelineCompositio
     if (records.length !== 1 || !same(records[0], source.record)) throw Error("pipeline_retained_storyboard_record_mismatch");
     const request = {phase: "storyboard" as const, task_id: run.task_id, pipeline_id: owner.run.pipeline_id, context: owner.checkpoint.context, document: owner.document};
     // The existing historical resolver preserves completed media after future-progression cancellation,
-    // but still rejects a cancelled/unknown original operation, foreign scope or changed workspace root.
+    // but still rejects a cancelled/unknown original operation or foreign scope. A definite
+    // failed producer's read-only receipt authenticates bytes after a disk remount as well.
     const original = await this.#original(request, signal, true, true, false, failedRead);
     if (!same(original.owner, owner) || !same(original.run, run)) throw Error("pipeline_retained_storyboard_original_mismatch");
     const terminal = await this.#owners.getPublication(ownerId);

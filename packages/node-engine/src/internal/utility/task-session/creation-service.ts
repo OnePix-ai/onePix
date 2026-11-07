@@ -1128,7 +1128,7 @@ export class CreationTaskSessionService {
           const candidate=await authenticateCreationPreparationOwner(entry,this.dependencies.metadata,metadata,signal??new AbortController().signal);
           if(candidate.adopted&&candidate.readinessProof){await candidate.check();retainedPreparation=candidate;}
         }
-        const resource_selection_intent=retainedPreparation?.intent??await entry.dependencies.resources?.observe?.(selected,signal,retainedCreationStyleRoot(authorizedMetadata,selected,state.document));
+        const resource_selection_intent=retainedPreparation?.intent??await entry.dependencies.resources?.observe?.(selected,signal,retainedCreationStyleRoot(authorizedMetadata,selected,state.document,authority?.resource_selection_intent));
         const resources=resource_selection_intent?[]:(await entry.dependencies.resources?.resolve(selected,{purpose:"selection",original_metadata:metadata,original:state.session,stage:state.session.current_stage,...(signal?{signal}:{})}))?.pages??[];
         const policy=request.creation_authorization.execution_policy;
         const analysisScope=await captureCreationAnalysisScope(entry,{task_session_id:request.task_session_id,work_id:state.document.id,scope:state.session.scope==="project"?{kind:"project",project_id:state.session.project_id!}:{kind:"global"},authorization:request.creation_authorization,...(original.analysis_scope?{original:original.analysis_scope}:{})});

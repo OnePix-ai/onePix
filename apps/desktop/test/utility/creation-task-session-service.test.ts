@@ -2686,7 +2686,7 @@ it("authenticates the actual persisted creator owner before readiness and refuse
 
 // Mirrors the persisted user task: initialization had automatic neutral Style,
 // then the settings surface saved an explicit preset before the follow-up message.
-async function editedResourceSelectionFixture() {
+async function editedResourceSelectionFixture(initialStyle:"automatic"|"clear"="automatic") {
  const {authenticateCreationPreparationOwner}=await import("../../src/utility/resources/creation-preparation-owner.js");
  const f=await desktopFixture(),service=f.service(),id=`task_session_${"p".repeat(26)}`;
  const neutral={kind:"style" as const,id:"onepix-neutral",scope:{kind:"global" as const},revision:2,digest:"1b5858514a476c490973a3159a891185dbe3238c880a93671f1ea80cb86136a2"};
@@ -2699,17 +2699,17 @@ async function editedResourceSelectionFixture() {
    const root=retained??selected??neutral;
    const defaults=(["memory","style","skill","knowledge"] as const).map(kind=>({request:{kind:"default" as const,resource_kind:kind,purpose:"creation"},observation:{observations:[{slot:{kind,scope:{kind:"global" as const},purpose:"creation"}}],automatic_context_suppressed:false}}));
    const neutralPins=[neutral,{...neutral,id:"onepix-neutral.layout",revision:0,digest:"de178f75daaf6b8601637da8fbf0689b5c027575915ed1af4002217ba32febb8"},{...neutral,id:"onepix-neutral.brand",revision:0,digest:"3f4f664ae1de00532081a742a28eaa267a6c641b64e54685d93c6035dbe0ad0f"}];
-   if(!selected&&!retained)return {schema_version:1,choices:defaults,rendering_fallback:neutral,style_root:neutral,style_pins:neutralPins};
-   return {schema_version:1,choices:[{request:{kind:"exact",ref:root},observation:{selection:{ref:root,from:{kind:"exact"}},observations:[],automatic_context_suppressed:false}}],rendering_fallback:null,style_root:root,style_pins:root.id===neutral.id?neutralPins:[root]};
+   if(!selected&&!retained&&selected!==null)return {schema_version:1,choices:defaults,rendering_fallback:neutral,style_root:neutral,style_pins:neutralPins};
+   return {schema_version:1,choices:[{request:{kind:"exact",ref:root},observation:{selection:{ref:root,from:{kind:"exact"}},observations:[],automatic_context_suppressed:false}}],rendering_fallback:null,style_root:root,style_pins:root.id===neutral.id?neutralPins:[root],...(selected===null?{style_selection:{schema_version:1 as const,preset:null}}:{})};
   },
   resolve:async task=>{
    const owner=await authenticateCreationPreparationOwner(f.entry,f.metadata,task,new AbortController().signal);
    await owner.check();
    const root=owner.intent!.style_root!;
-   return {pages:[],diagnostics:[],stylePins:owner.intent!.style_pins??[],styleRoot:root,styleSelection:{schema_version:1,preset:{...root,kind:"style"}}};
+   return {pages:[],diagnostics:[],stylePins:owner.intent!.style_pins??[],styleRoot:root,styleSelection:owner.intent!.style_selection??{schema_version:1,preset:{...root,kind:"style"}}};
   },
  };
- const created=await service.createAgent({schema_version:1,task_session_id:id,idempotency_key:`task_session_operation_${"p".repeat(26)}`,display_title:"波西和皮普拍皮球",output_policy:"global",agent_composition:{schema_version:3,source_selections:{knowledge:[],skills:[]}}});
+ const created=await service.createAgent({schema_version:1,task_session_id:id,idempotency_key:`task_session_operation_${"p".repeat(26)}`,display_title:"波西和皮普拍皮球",output_policy:"global",agent_composition:{schema_version:3,source_selections:{knowledge:[],skills:[],...(initialStyle==="clear"?{style:{schema_version:1 as const,preset:null}}:{})}}});
  const before=(await f.entry.sessions.get(id))!;
  const authored=videoCreationDocumentSchema.parse({...before.document,revision:before.document.revision+1,shots:[{id:"shot-1",duration_frames:48,intent:"波西和皮普拍皮球",candidates:[],locked:{caption:false,duration:false,visual:false}}]});
  await f.entry.sessions.reviseDocument({task_session_id:id,operation_id:"authored_characters",expected_revision:before.revision,document:authored});
@@ -2744,6 +2744,37 @@ it("reauthorizes a saved preset against the previous authorized composition inst
  expect(grant.resource_selection_intent!.style_root).toEqual(next);
  const {authenticateCreationPreparationOwner}=await import("../../src/utility/resources/creation-preparation-owner.js");
  expect((await authenticateCreationPreparationOwner(f.entry,f.metadata,(await f.metadata.get(id))!,new AbortController().signal)).adopted).toBe(true);
+ expect(f.starts).toEqual([]);
+});
+it.each(["automatic","clear"] as const)("starts a fresh intent with today's %s style after the previous default revision is retired",async mode=>{
+ const {f,service,id,edited,neutral,original,authored}=await editedResourceSelectionFixture(mode);
+ const state=(await f.entry.sessions.get(id))!;
+ const current={...neutral,revision:neutral.revision+1,digest:"f".repeat(64)};
+ const observe=vi.fn<NonNullable<NonNullable<typeof f.dependencies.resources>["observe"]>>(async(_task,_signal,retained)=>{
+  if(retained)throw Error("creation_style_exact_source_missing");
+  return {schema_version:1 as const,choices:[{
+   request:{kind:"default" as const,resource_kind:"style" as const,purpose:"creation"},
+   observation:{observations:[],automatic_context_suppressed:false},
+  }],rendering_fallback:current,style_root:current,style_pins:[current],...(mode==="clear"?{style_selection:{schema_version:1 as const,preset:null}}:{})};
+ });
+ f.dependencies.resources={...f.dependencies.resources!,observe};
+ const operation_id=`task_session_operation_${"u".repeat(26)}`;
+ const result=await service.creationNewIntent({
+  schema_version:1,task_session_id:id,operation_id,expected_revision:state.revision,
+  document_revision:state.document.revision,expected_metadata_revision:edited.revision,message:"开始",
+  agent_composition:{schema_version:3,source_selections:{knowledge:[],skills:[],...(mode==="clear"?{style:{schema_version:1 as const,preset:null}}:{})}},
+  creation_authorization:{schema_version:1,execution_policy:{mode:"plan_review"},capabilities:["creation.compose"],
+   budget:{max_calls:8,cost_policy:{kind:"unknown_allowed"}}},
+ });
+ expect(observe).toHaveBeenCalledOnce();
+ expect(observe.mock.calls[0]?.[2]).toBeUndefined();
+ expect(result.creation_intent_required).toBe(false);
+ expect(result.creation_intent_blocked).toBeUndefined();
+ expect(result.creation_document?.resource_bindings).toEqual([{ref:current}]);
+ expect(result.creation_document?.style_selection?.preset).toEqual(mode==="clear"?null:current);
+ expect(await f.entry.initializations.get(id)).toEqual(original);
+ expect(await f.entry.sessions.store.getDocument(id,authored.revision)).toEqual(authored);
+ expect((await new FileCreationIntentStore(f.root).get(operation_id))?.resource_selection_intent?.style_root).toEqual(current);
  expect(f.starts).toEqual([]);
 });
 it("refuses ordinary sends and continue before recording work when selections need a new intent",async()=>{

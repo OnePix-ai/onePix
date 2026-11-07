@@ -76,12 +76,17 @@ export function rebindCreationStyles(document:CreationDocumentV2, ready:Creation
   const selection=ready.styleSelection??(unchanged?oldSelection:undefined);
   return {...rest,resource_bindings:[...document.resource_bindings.filter(binding=>binding.ref.kind!=="style"||binding.target_shot_id),...bindings],...(selection?{style_selection:selection}:{})};
 }
-export function retainedCreationStyleRoot(previous:TaskSessionV1,next:TaskSessionV1,document:CreationDocumentV2):ResourceRevisionRef|undefined {
+export function retainedCreationStyleRoot(previous:TaskSessionV1,next:TaskSessionV1,document:CreationDocumentV2,original?:CreationResourceSelectionIntent):ResourceRevisionRef|undefined {
   const before=currentTaskComposition(previous.agent_composition)?.source_selections.style;
   const after=currentTaskComposition(next.agent_composition)?.source_selections.style;
   if(canonicalCreationValue(before??null)!==canonicalCreationValue(after??null))return;
   const roots=document.resource_bindings.filter(binding=>binding.ref.kind==="style"&&!binding.target_shot_id);
-  return roots.length===1?roots[0]!.ref:undefined;
+  const root=roots.length===1?roots[0]!.ref:undefined;
+  const automatic=original?.choices.find(choice=>choice.request.kind==="default"&&choice.request.resource_kind==="style");
+  const automaticRoot=automatic?.observation.selection?.ref??(automatic?original?.rendering_fallback:undefined);
+  const clearedRoot=before?.preset===null&&after?.preset===null&&original?.style_selection?.preset===null?original.style_root:undefined;
+  if(!before?.preset&&!after?.preset&&root&&[automaticRoot,clearedRoot].some(ref=>ref&&sameResourceRevision(root,ref)))return;
+  return root;
 }
 /** Exact read-only closure. No preview dispatch, current-default lookup or source mutation. */
 export async function resolveCreationStylePins(host:Awaited<ReturnType<typeof createDesktopCreationResourceSources>>,access:ResourceAccessContext,root:ResourceRevisionRef,selection?:StyleSelection) {

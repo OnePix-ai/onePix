@@ -35,6 +35,35 @@ it("retains the unique work root for unchanged task selections rather than follo
  expect(rebindCreationStyles(document,{pages:[],diagnostics:[],styleRoot:ref("old"),stylePins:[ref("old")]}).style_selection).toEqual(previous);
 });
 
+it("re-observes an inherited automatic style when a fresh creation intent is submitted",()=>{
+ const root=ref("old"),document={...creationFixture(),resource_bindings:[{ref:root}],style_selection:previous};
+ const automatic={schema_version:1 as const,choices:[{
+  request:{kind:"default" as const,resource_kind:"style" as const,purpose:"creation"},
+  observation:{observations:[],automatic_context_suppressed:false},
+ }],rendering_fallback:root,style_root:root};
+ expect(retainedCreationStyleRoot(metadata,metadata,document,automatic)).toBeUndefined();
+ const authored={...document,resource_bindings:[{ref:ref("authored")}]};
+ expect(retainedCreationStyleRoot(metadata,metadata,authored,automatic)).toEqual(ref("authored"));
+ const explicit={...metadata,agent_composition:{schema_version:3 as const,source_selections:{knowledge:[],skills:[],style:previous}}};
+ expect(retainedCreationStyleRoot(explicit,explicit,document,automatic)).toEqual(root);
+ const exact={...automatic,choices:[{
+  request:{kind:"exact" as const,ref:root},
+  observation:{selection:{ref:root,from:{kind:"exact" as const}},observations:[],automatic_context_suppressed:false},
+ }],rendering_fallback:null};
+ expect(retainedCreationStyleRoot(metadata,metadata,document,exact)).toEqual(root);
+});
+
+it("re-observes the neutral fallback of an explicit clear while preserving exact and authored style roots",()=>{
+ const root=ref("old"),selection={schema_version:1 as const,preset:null};
+ const cleared={...metadata,agent_composition:{schema_version:3 as const,source_selections:{knowledge:[],skills:[],style:selection}}};
+ const original={schema_version:1 as const,choices:[{request:{kind:"exact" as const,ref:root},observation:{selection:{ref:root,from:{kind:"exact" as const}},observations:[],automatic_context_suppressed:false}}],rendering_fallback:null,style_root:root,style_selection:selection};
+ const document={...creationFixture(),resource_bindings:[{ref:root}],style_selection:selection};
+ expect(retainedCreationStyleRoot(cleared,cleared,document,original)).toBeUndefined();
+ expect(retainedCreationStyleRoot(cleared,cleared,{...document,resource_bindings:[{ref:ref("authored")}]},original)).toEqual(ref("authored"));
+ const exact={...cleared,agent_composition:{...cleared.agent_composition,source_selections:{...cleared.agent_composition.source_selections,style:{...selection,preset:root}}}};
+ expect(retainedCreationStyleRoot(exact,exact,document,original)).toEqual(root);
+});
+
 it("pins exact preset components before work creation and retains explicit clear",async()=>{
  const { createDesktopCreationResourceSources }=await import("../../src/utility/resources/sources.js");
  const { mkdtemp,rm }=await import("node:fs/promises"),{tmpdir}=await import("node:os"),{join,resolve}=await import("node:path");

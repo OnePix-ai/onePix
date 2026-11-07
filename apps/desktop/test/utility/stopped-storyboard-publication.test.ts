@@ -33,3 +33,32 @@ it.each([
   expect(lookup).toHaveBeenCalledTimes(read?1:0);expect(admit).not.toHaveBeenCalled();
  }finally{await rm(root,{recursive:true,force:true});}
 });
+
+it.each([
+ {status:"failed",mode:"retained-read",defect:"none",expected:"independent_receipt_check"},
+ {status:"failed",mode:"accepted-recovery",defect:"none",expected:"pipeline_composition_original_binding_conflict"},
+ {status:"failed",mode:"current",defect:"none",expected:"pipeline_composition_original_binding_conflict"},
+ {status:"running",mode:"retained-read",defect:"none",expected:"pipeline_composition_original_binding_conflict"},
+ {status:"failed",mode:"retained-read",defect:"workspace",expected:"pipeline_composition_original_binding_conflict"},
+ {status:"failed",mode:"retained-read",defect:"creation",expected:"pipeline_composition_original_creation_mismatch"},
+] as const)("checks immutable receipts after a remount only for $status $mode with $defect defect",async({status,mode,defect,expected})=>{
+ const root=await realpath(await mkdtemp(join(tmpdir(),"onepix-stopped-storyboard-remount-")));
+ try{
+  const h=phaseFeedbackFixture(),tasksRoot=join(root,"tasks"),taskRoot=join(tasksRoot,h.owner.run.task_id);
+  await mkdir(taskRoot,{recursive:true});const stat=await lstat(taskRoot);
+  const owner={...h.owner,workspace_root_digest:compositionDigest({path:await realpath(taskRoot),dev:stat.dev+1,ino:stat.ino})};
+  const run={...owner.run,status},workspace=defect==="workspace"?{...owner.workspace,display_title:"Changed workspace"}:owner.workspace;
+  if(defect==="creation")owner.snapshots.creation!.identity_digest="f".repeat(64);
+  vi.spyOn(FilePipelineRunCompositionStore.prototype,"get").mockResolvedValue(owner);
+  vi.spyOn(FilePipelineRunCompositionStore.prototype,"getPublication").mockResolvedValue({owner_digest:compositionDigest(owner)} as never);
+  const lookup=vi.spyOn(FileCompositionExecutionStore.prototype,"lookup").mockRejectedValue(Error("independent_receipt_check"));
+  const admit=vi.spyOn(FilePipelineRunCompositionStore.prototype,"admit").mockRejectedValue(Error("unexpected_effect"));
+  const complete=vi.spyOn(FilePipelineRunCompositionStore.prototype,"complete").mockRejectedValue(Error("unexpected_effect"));
+  const retained=vi.fn(async()=>({parent:h.parent,run}));
+  const port=new DesktopPipelineRunCompositionPort({root,tasksRoot,tasks:{loadRun:async()=>run},workspaces:{load:async()=>workspace},creationAuthority:{resolveProducerOwner:async()=>({parent:h.parent,run}),resolveRetainedStoryboardOwner:retained}} as never);
+  await expect(port.readStoryboardPublication(owner.id,new AbortController().signal,mode)).rejects.toThrow(expected);
+  expect(retained).toHaveBeenCalledTimes(mode==="retained-read"?1:0);
+  expect(lookup).toHaveBeenCalledTimes(expected==="independent_receipt_check"?1:0);
+  expect(admit).not.toHaveBeenCalled();expect(complete).not.toHaveBeenCalled();
+ }finally{await rm(root,{recursive:true,force:true});}
+});
