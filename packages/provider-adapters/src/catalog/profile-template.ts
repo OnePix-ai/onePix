@@ -47,6 +47,7 @@ export function createProfileFromProviderTemplate(
   ));
   const parsed = safeProviderProfileV4Schema.parse({
     ...template.profile_defaults,
+    limits: canonicalProviderTemplateLimits(template.profile_defaults.limits, template),
     alias: providerAliasSchema.parse(input.alias),
     config,
     display_name: template.display_name,
@@ -78,7 +79,8 @@ export function assertProfileMatchesProviderTemplate(
   try {
     const parsed = safeProviderProfileV4Schema.parse(profile) as SafeProviderProfileV4;
     const parsedTemplate = providerTemplateSchema.parse(template);
-    const normalized = materializeMissingTemplateConfigDefaults(parsed, parsedTemplate);
+    const configured = materializeMissingTemplateConfigDefaults(parsed, parsedTemplate);
+    const normalized = { ...configured, limits: canonicalProviderTemplateLimits(configured.limits, parsedTemplate) };
     if (!matchesTemplateAuthority(normalized, parsedTemplate)) throw profileMismatch();
     return cloneAndFreeze(normalized);
   } catch {
@@ -137,6 +139,18 @@ const executionLimitNames = new Set([
   "total_timeout_ms",
 ]);
 
+/** A single timeout control owns hidden response timers; explicit phase timers remain independent. */
+export function canonicalProviderTemplateLimits(
+  limits: SafeProviderProfileV4["limits"],
+  template: ProviderTemplate,
+): SafeProviderProfileV4["limits"] {
+  const timeouts = template.editable_fields.filter(field => field.kind === "integer" &&
+    ["connect_timeout_ms", "first_byte_timeout_ms", "idle_timeout_ms", "total_timeout_ms"].includes(field.name));
+  return timeouts.length === 1 && timeouts[0]!.name === "total_timeout_ms"
+    ? { ...limits, first_byte_timeout_ms: limits.total_timeout_ms, idle_timeout_ms: limits.total_timeout_ms }
+    : { ...limits };
+}
+
 export function providerTemplateConfigFields(template: ProviderTemplate) {
   return template.editable_fields.filter((field) =>
     field.kind !== "origin" &&
@@ -162,7 +176,10 @@ function matchesTemplateLimits(
   limits: SafeProviderProfileV4["limits"],
   template: ProviderTemplate,
 ): boolean {
-  const canonical = template.profile_defaults.limits;
+  const canonical = {
+    ...canonicalProviderTemplateLimits({ ...template.profile_defaults.limits, total_timeout_ms: limits.total_timeout_ms }, template),
+    total_timeout_ms: template.profile_defaults.limits.total_timeout_ms,
+  };
   return Object.entries(limits).every(([name, value]) => {
     const canonicalValue = canonical[name as keyof typeof canonical];
     if (value === canonicalValue) return true;

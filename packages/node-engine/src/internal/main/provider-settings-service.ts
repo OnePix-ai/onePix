@@ -22,6 +22,7 @@ import {
 } from "@onepix/model-ports";
 import {
   assertProfileMatchesProviderTemplate,
+  canonicalProviderTemplateLimits,
 
   canonicalProviderJson,
   normalizeModelCapabilityEvidence,
@@ -1034,7 +1035,7 @@ function mergeEditableLimits(
   }
   const limits = { ...base };
   for (const name of fields.keys()) limits[name] = current[name];
-  if (command === undefined) return limits;
+  if (command === undefined) return canonicalProviderTemplateLimits(limits, template);
   for (const [name, value] of Object.entries(command)) {
     if (!isLimitName(name)) {
       throw new TypeError("Provider execution limit is not editable");
@@ -1049,7 +1050,7 @@ function mergeEditableLimits(
     }
     limits[name] = value;
   }
-  return limits;
+  return canonicalProviderTemplateLimits(limits, template);
 }
 
 function mergeEditableConfig(

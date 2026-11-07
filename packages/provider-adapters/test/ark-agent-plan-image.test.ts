@@ -14,6 +14,7 @@ import {
   createDirectMediaProtocolBinding,
   directMediaMaterializedResultSchema,
   ProviderConcurrencyRegistry,
+  readArkImageSubmitRejection,
   SeedreamImageAdapter,
   type DirectMediaResolvedResource,
   type DirectMediaResourceResolver,
@@ -261,6 +262,46 @@ async function expectFailure(promise: Promise<unknown>, code: string, retryable:
 }
 
 describe("Agent Plan image", () => {
+  it.each([
+    [400,"InvalidParameter","invalid_request","UPSTREAM_REJECTED",false,"invalid_parameter"],
+    [404,"ModelNotOpen","invalid_request","UPSTREAM_REJECTED",false,"model_not_open"],
+    [400,"InputImageSensitiveContentDetected","content_policy","UPSTREAM_REJECTED",false,"unknown"],
+    [400,"OutputImageSensitiveContentDetected.PolicyViolation","content_policy","UPSTREAM_REJECTED",false,"unknown"],
+    [403,"UnrecognizedPrivateCode","permission","PERMISSION_DENIED",false,"unknown"],
+    [429,"UnrecognizedPrivateCode","quota","RATE_LIMITED",true,"unknown"],
+    [404,"InvalidEndpointOrModel.NotFound","invalid_request","UPSTREAM_REJECTED",false,"model_not_found"],
+    [404,"InvalidEndpointOrModel.ModelIDAccessDisabled","invalid_request","UPSTREAM_REJECTED",false,"model_access_disabled"],
+    [404,"UnsupportedModel","invalid_request","UPSTREAM_REJECTED",false,"unsupported_model"],
+    [400,"InvalidEndpoint.ClosedEndpoint","invalid_request","UPSTREAM_REJECTED",false,"endpoint_closed"],
+    [400,"InvalidParameter.UnsupportedParameter","invalid_request","UPSTREAM_REJECTED",false,"unsupported_parameter"],
+    [400,"InputImageSensitiveContentDetected.PrivacyInformation","content_policy","UPSTREAM_REJECTED",false,"input_image_privacy"],
+    [400,"InvalidParameter.private-secret","invalid_request","UPSTREAM_REJECTED",false,"unknown"],
+  ] as const)("classifies received HTTP %s %s without retaining provider prose",async(status,code,category,failureCode,retryable,reason)=>{
+    const http=new ScriptedMediaHttp(reply({error:{code,message:"sk-private-response https://private.example/prompt"},request_id:"private-request"},status,{authorization:"Bearer private-header"}));
+    const state=adapterFor(http),error=await expectFailure(state.adapter.generate(REQUEST,new AbortController().signal),failureCode,retryable);
+    expect(error.failure).toMatchObject({phase:"submit",detail:`ARK_IMAGE_SUBMIT_REJECTION:${status}:${category}:${reason}`});
+    expect(readArkImageSubmitRejection(error,REQUEST)).toMatchObject({kind:"ark-image-submit-rejection",http_status:status,failure_class:category});
+    expect(readArkImageSubmitRejection(new ProviderOperationError(error.failure),REQUEST)).toBeUndefined();
+    expect(readArkImageSubmitRejection(error,{...REQUEST,prompt:REQUEST.prompt+" changed"})).toBeUndefined();
+    expect(JSON.stringify(error)).not.toMatch(/sk-private|private\.example|private-header|UnrecognizedPrivateCode/);
+    expect(JSON.stringify(error)).not.toContain(code);
+    expect(http.requests).toHaveLength(1);expect(state.materializerState.calls).toHaveLength(0);
+  });
+
+  it.each(["cancel", "deadline"] as const)("retains uncertainty when a received refusal loses the %s race", async mode => {
+    const controller = new AbortController(), clock = new ManualClock();
+    const http = new ScriptedMediaHttp(async () => {
+      if (mode === "cancel") controller.abort();
+      else clock.nowMs = PROFILE.limits.total_timeout_ms;
+      return reply({error:{code:"InvalidParameter"}},400);
+    });
+    const state = adapterFor(http,{clock});
+    const error = await expectFailure(state.adapter.generate(REQUEST,controller.signal),mode==="cancel"?"CANCELLED":"TIMEOUT",mode!=="cancel");
+    expect(readArkImageSubmitRejection(error,REQUEST)).toBeUndefined();
+    expect(http.requests).toHaveLength(1);
+    expect(state.materializerState.calls).toHaveLength(0);
+  });
+
   it("passes a multi-megabyte provider image through response decoding", async () => {
     const data = "AQID".repeat(1_500_000);
     const http = new ScriptedMediaHttp(reply({ created: 1, model: MODEL_ID, data: [{ b64_json: data }] }));

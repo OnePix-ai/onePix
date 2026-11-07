@@ -11,6 +11,41 @@ import {
 } from "@onepix/agent-planning";
 import { describe, expect, test } from "vitest";
 import { projectAgentExecutionCapabilities } from "../src/execution-capability-projection.js";
+import {artifactRefSchema,assetPreparationPlanSchema} from "@onepix/domain";
+import {assetPreparationPipelineInputSchema,canonicalCreationValue} from "@onepix/application";
+import {assetFixture} from "../../application/test/asset-preparation-fixture.js";
+import {digest} from "../../application/test/production-snapshot-fixture.js";
+
+function nativeAssetPlanning(){
+ const asset=assetPreparationPlanSchema.shape.assets.element.parse(assetFixture("human",["front","left","back"],[]).asset);
+ asset.definition.source_binding_ids=[];asset.nodes[0]!.reference_artifact=artifactRefSchema.parse({schema_version:1,task_id:"task_original_1000b_reference",id:`art_${"a".repeat(26)}`,kind:"image",digest:"a".repeat(64)});
+ const plan=assetPreparationPlanSchema.parse({schema_version:1,id:"original_preparation",revision:2,assets:[asset],publish:true}),work={id:"work_original",revision:3,digest:digest(plan)},input=assetPreparationPipelineInputSchema.parse({schema_version:1,work,plan,width:1080,height:1920,projection:"orthographic",framing:"full-subject",image:{selection,route_id:"reference-image"}}),validation=validationFor("asset-preparation");
+ validation.request.constraints.current_work_ref=work;validation.request.constraints.native_work=JSON.parse(canonicalCreationValue({schema_version:1,work_kind:"asset_preparation",preparation:plan}));
+ return{input,validation,plan};
+}
+
+test.each(["reference","entire-plan"] as const)("compiles exact committed asset preparation instead of the model's %s copy",async change=>{
+ const {input,validation,plan}=nativeAssetPlanning(),draft=structuredClone(input);
+ if(change==="reference")draft.plan.assets[0]!.nodes[0]!.reference_artifact!.task_id="task_original_100b_reference";
+ else draft.plan=assetPreparationPlanSchema.parse({schema_version:1,id:"model_preparation",revision:0,publish:false,assets:[assetFixture("object",["front","left","top"],["front"]).asset]});
+ const candidate=candidateWith({kind:"asset-preparation",input:draft}),before=structuredClone(candidate),normalized=await normalizer().normalize(candidate,validation),execution=parseAgentExecutionRequest(normalized.execution_request);
+ expect(execution).toEqual({kind:"asset-preparation",input:{...input,plan}});expect(candidate).toEqual(before);
+ expect(normalized.plan).toEqual(candidate.plan);expect(normalized.skill).toEqual(candidate.skill);
+ expect(plan.assets[0]!.nodes[0]!.reference_artifact!.task_id).toBe("task_original_1000b_reference");
+});
+
+test.each(["work-id","work-revision","work-digest","missing-reference","missing-native","missing-preparation","invalid-preparation","foreign-kind"] as const)("refuses to inject native preparation across %s",async boundary=>{
+ const {input,validation}=nativeAssetPlanning();
+ if(boundary==="work-id")input.work.id="foreign_work";
+ if(boundary==="work-revision")input.work.revision++;
+ if(boundary==="work-digest")input.work.digest="b".repeat(64);
+ if(boundary==="missing-reference")delete validation.request.constraints.current_work_ref;
+ if(boundary==="missing-native")delete validation.request.constraints.native_work;
+ if(boundary==="missing-preparation")validation.request.constraints.native_work={schema_version:1,work_kind:"asset_preparation"};
+ if(boundary==="invalid-preparation")validation.request.constraints.native_work={schema_version:1,work_kind:"asset_preparation",preparation:{invented:true}};
+ if(boundary==="foreign-kind")validation.request.constraints.native_work={schema_version:1,work_kind:"series",preparation:JSON.parse(canonicalCreationValue(input.plan))};
+ await expect(normalizer().normalize(candidateWith({kind:"asset-preparation",input}),validation)).rejects.toBeInstanceOf(AgentPlanningFailure);
+});
 
 const selection = {
   model_id: "fixture-model",

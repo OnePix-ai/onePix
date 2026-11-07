@@ -1165,6 +1165,8 @@ describe("PersistentProviderSettingsService", () => {
     expect(reconstructed.limits).toEqual({
       ...LIMITS,
       concurrency: 4,
+      first_byte_timeout_ms: 90_000,
+      idle_timeout_ms: 90_000,
       total_timeout_ms: 90_000,
     });
     expect(() => reconstructEditableProfile(base, template, {

@@ -1,4 +1,4 @@
-import {normalizeCreationPlanningWorkAuthoring,normalizeCreationPlanningWorkNativeReference} from "./creation-work-authoring.js";
+import {normalizeCreationPlanningAssetPreparation,normalizeCreationPlanningWorkAuthoring,normalizeCreationPlanningWorkNativeReference} from "./creation-work-authoring.js";
 import {z} from "zod";
 import {executionInputValidationFailure} from "./execution-input-validation.js";
 import { planningValidationFeedback } from "./planning-validation-diagnostic.js";
@@ -179,6 +179,9 @@ export class DeterministicAgentExecutionRequestNormalizer
       const candidate=agentPlanCandidateV2Schema.parse(rawCandidate);
       if(candidateExecutionRequest(candidate.execution_request).kind!==expectedExecutionKind(validation))throw schemaMismatch();
       let execution=await this.normalizeExecutionRequest(candidate.execution_request);
+      if(execution.kind==="asset-preparation"&&(validation.request.constraints.native_work!==undefined||validation.request.constraints.current_work_ref!==undefined)){
+       execution={kind:"asset-preparation",input:normalizeCreationPlanningAssetPreparation(validation.request.constraints.native_work,validation.request.constraints.current_work_ref,execution.input)};
+      }
       if(validation.request.constraints.creation_work!==undefined&&execution.kind==="short-drama"){
        execution={kind:"short-drama",input:normalizeCreationPlanningWorkNativeReference(validation.request.constraints.creation_work,execution.input)};
       }

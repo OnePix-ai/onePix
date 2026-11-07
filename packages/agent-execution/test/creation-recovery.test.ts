@@ -1,13 +1,42 @@
 import {expect,it} from "vitest";
 import type {CreationJournalEventV2} from "@onepix/agent-contracts";
 import {CreationRecoveryTracker} from "../src/creation-recovery.js";
-function fixture(){let sequence=0;const tracker=new CreationRecoveryTracker();const accept=(payload:unknown,revision=0)=>{const event={event_id:`event_${sequence}`,sequence:sequence++,stage:"brief",document_revision:revision,payload} as CreationJournalEventV2;tracker.accept(event);return event;};return{tracker,accept};}
+function fixture(){let sequence=0;const tracker=new CreationRecoveryTracker();const accept=(payload:unknown,revision=0,stage="brief")=>{const event={event_id:`event_${sequence}`,sequence:sequence++,stage,document_revision:revision,payload} as CreationJournalEventV2;tracker.accept(event);return event;};return{tracker,accept};}
 const command=(id:string,tool="workspace.write")=>({type:"model.decision",decision:{type:"command",tool:{id:tool}},request_event_id:`request_${id}`});
 function successfulCall(f:ReturnType<typeof fixture>,operation:string,tool:string,input:unknown,output:unknown,revision=0){
  const decision=f.accept({type:"model.decision",decision:{type:"command",tool:{id:tool,version:"1.0.0"},input}},revision);
  const action=f.accept({type:"action.intent",decision_event_id:decision.event_id,operation_id:operation},revision);
  f.accept({type:"action.observation",action_event_id:action.event_id,operation_id:operation,status:"succeeded",output},revision);
 }
+it.each(["explicit_user_model_retry","Correct one received invalid decision"])("ends a recovered model episode at its validated decision before normal asset business: %s",reason=>{
+ const f=fixture();f.accept({type:"model.unknown",request_event_id:"old_request",message:"Original response unavailable"});
+ f.accept({type:"user.message",text:"Continue the asset task"});f.accept({type:"model.retry",request_event_id:"old_request",reason});
+ f.accept({type:"model.request"});
+ expect(f.tracker.snapshot("brief",0,2)).toMatchObject({attempts:1,blocked:false});
+ const decision=f.accept({type:"model.decision",request_event_id:"recovered_request",decision:{schema_version:2,type:"command",assistant_message:"Publish the verified asset",tool:{id:"assets.register",version:"1.0.0"},input:{}}});
+ expect(f.tracker.snapshot("brief",0,2)).toMatchObject({attempts:0,failure_sequence:-1,blocked:false});
+ const action=f.accept({type:"action.intent",decision_event_id:decision.event_id,operation_id:"published_asset"});
+ f.accept({type:"action.observation",action_event_id:action.event_id,operation_id:"published_asset",status:"succeeded",output:{publication:{version:{asset_id:"character",revision:1,digest:"a".repeat(64),scope:{kind:"global"}}}}});
+ f.accept({type:"model.request"});successfulCall(f,"verify_publication","assets.query",{query:"character"},{items:[{asset_id:"character",revision:1}]});
+ f.accept({type:"model.request"});
+ expect(f.tracker.snapshot("brief",0,2)).toMatchObject({attempts:0,blocked:false});
+});
+it.each(["stage","revision"] as const)("does not clear a model recovery episode for a decision from another %s",boundary=>{
+ const f=fixture();f.accept({type:"model.retry",reason:"Retry received output"});f.accept({type:"model.request"});
+ f.accept({type:"model.decision",request_event_id:"different_request",decision:{schema_version:2,type:"reply",assistant_message:"Different work",rolling_summary:""}},boundary==="revision"?1:0,boundary==="stage"?"research":"brief");
+ expect(f.tracker.snapshot("brief",0,1)).toMatchObject({attempts:1,blocked:true,reason:"recovery_exhausted"});
+});
+it.each(["model.unknown","model.failure"] as const)("keeps model recovery exhausted when the retry ends with %s",type=>{
+ const f=fixture();f.accept({type:"model.retry",reason:"Retry received output"});f.accept({type:"model.request"});
+ f.accept({type,request_event_id:"retry_request",message:"No validated decision"});
+ expect(f.tracker.snapshot("brief",0,1)).toMatchObject({attempts:1,blocked:true,reason:"recovery_exhausted"});
+});
+it("preserves successful repetition protection after a model recovery succeeds",()=>{
+ const f=fixture();for(let n=0;n<3;n++)successfulCall(f,`read_${n}`,"assets.query",{query:"same"},{items:[]});
+ f.accept({type:"model.retry",reason:"Retry received output"});f.accept({type:"model.request"});
+ f.accept({type:"model.decision",request_event_id:"recovered_request",decision:{schema_version:2,type:"reply",assistant_message:"Model recovered",rolling_summary:""}});
+ expect(f.tracker.snapshot("brief",0,2)).toMatchObject({attempts:2,blocked:true,reason:"repeated_success_no_progress"});
+});
 it("pauses alternating successful queries and adoptions of the same exact assets without treating new receipt IDs as progress",()=>{
  const f=fixture(),pip={asset_id:"pip",revision:1,digest:"a".repeat(64),scope:{kind:"global"}},posy={...pip,asset_id:"posy"};
  for(let n=0;n<3;n++){
@@ -45,6 +74,11 @@ it("does not pause repeated schema reads interleaved with genuinely new adopted 
 function failure(f:ReturnType<typeof fixture>,id:string,reason="invalid_input",tool="workspace.write"){
  f.accept(command(id,tool));f.accept({type:"action.intent",decision_event_id:`event_${0}`,operation_id:id});f.accept({type:"action.observation",operation_id:id,status:"failed",output:{reason}});
 }
+it.each(["invalid_input","scope_denied"])("does not clear an existing failed tool episode on a validated model decision: %s",reason=>{
+ const f=fixture();failure(f,"failed_tool",reason);f.accept({type:"model.request"});
+ f.accept({type:"model.decision",request_event_id:"tool_recovery_request",decision:{schema_version:2,type:"reply",assistant_message:"A valid response alone does not repair the tool",rolling_summary:""}});
+ expect(f.tracker.snapshot("brief",0,1)).toMatchObject({attempts:1,blocked:true,reason:reason==="scope_denied"?"recovery_not_allowed":"recovery_exhausted"});
+});
 it.each([
  ["model","user.message"],["model","control.notice"],["tool","user.message"],["tool","control.notice"],
 ] as const)("opens a fresh bounded %s recovery episode only for actual user input (%s)",(origin,type)=>{

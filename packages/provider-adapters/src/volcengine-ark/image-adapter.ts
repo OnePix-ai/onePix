@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import {
   imageGenerationRequestSchema,
   imageGenerationResultSchema,
@@ -9,6 +10,7 @@ import {
   type ImageGenerationRequest,
   type ImageGenerationResult,
   type ModelDescriptor,
+  type ProviderFailure,
   type ProviderFailureCode,
   type ProviderSnapshotId,
   type SafeProviderProfileV4,
@@ -58,6 +60,81 @@ const PROTOCOL = "ark-image-v3-sync";
 const GENERATION_PATH = "/api/v3/images/generations";
 const FALLBACK_CORRELATION_ID = "correlation_00000000000000000000000000";
 const SUPPORTED_SIZES = new Set(["1920x1080", "1080x1920", "2048x2048"]);
+const explicitSubmitRejectionStatuses = new Set([400, 401, 402, 403, 404, 405, 413, 415, 422, 429]);
+type ArkImageFailureClass = "invalid_request" | "permission" | "quota" | "content_policy" | "upstream" | "unknown";
+export interface ArkImageSubmitRejection {
+  readonly schema_version: 1; readonly kind: "ark-image-submit-rejection";
+  readonly http_status: number; readonly failure_class: ArkImageFailureClass;
+  readonly request_digest: string; readonly task_id: ImageGenerationRequest["task_id"]; readonly profile_id: string;
+  readonly provider_id: string; readonly model_id: string; readonly correlation_id: string;
+  readonly adapter: ProviderFailure["adapter"]; readonly code: ProviderFailureCode; readonly phase: "submit"; readonly retryable: boolean;
+}
+const submitRejections = new WeakMap<ProviderOperationError, Readonly<ArkImageSubmitRejection>>();
+/** Runtime evidence belongs to the original received refusal and exact request.
+ * Serialized details and reconstructed errors cannot settle a provider call. */
+export function readArkImageSubmitRejection(error: unknown, request: unknown): Readonly<ArkImageSubmitRejection> | undefined {
+  if (!(error instanceof ProviderOperationError)) return;
+  const proof = submitRejections.get(error);
+  if (!proof) return;
+  try {
+    const parsed = imageGenerationRequestSchema.parse(request);
+    if (createHash("sha256").update(canonicalProviderJson(parsed)).digest("hex") === proof.request_digest) return proof;
+  } catch { /* An invalid request cannot provide refusal evidence. */ }
+  return;
+}
+// Exact official Ark codes only; never inspect or retain provider messages.
+// https://docs.volcengine.com/docs/ark/error-codes?lang=zh
+const contentPolicyCodes = new Set([
+  "SensitiveContentDetected", "SensitiveContentDetected.SevereViolation", "SensitiveContentDetected.Violence",
+  "InputTextSensitiveContentDetected", "InputImageSensitiveContentDetected", "OutputImageSensitiveContentDetected",
+  "InputTextSensitiveContentDetected.PolicyViolation", "InputImageSensitiveContentDetected.PolicyViolation",
+  "OutputImageSensitiveContentDetected.PolicyViolation", "InputImageSensitiveContentDetected.PrivacyInformation",
+  "OutputImageSensitiveContentDetected.DeepFake", "InputTextRiskDetection", "InputImageRiskDetection", "OutputImageRiskDetection",
+]);
+const rejectionReasons = Object.freeze({
+  "InvalidEndpointOrModel.NotFound": "model_not_found",
+  ModelNotOpen: "model_not_open",
+  "InvalidEndpointOrModel.ModelIDAccessDisabled": "model_access_disabled",
+  UnsupportedModel: "unsupported_model",
+  "InvalidEndpoint.ClosedEndpoint": "endpoint_closed",
+  "InvalidParameter.UnsupportedParameter": "unsupported_parameter",
+  InvalidParameter: "invalid_parameter",
+  MissingParameter: "invalid_parameter",
+  "InvalidParameter.TaskTypeConstraint": "invalid_parameter",
+  "InvalidParameter.TaskTypeMismatch": "invalid_parameter",
+  InvalidArgumentError: "invalid_parameter",
+  "InvalidArgumentError.UnknownRole": "invalid_parameter",
+  "InvalidArgumentError.InvalidImageDetail": "invalid_parameter",
+  "InvalidArgumentError.InvalidPixelLimit": "invalid_parameter",
+  "InputImageSensitiveContentDetected.PrivacyInformation": "input_image_privacy",
+} as const);
+function boundedSubmitBody(body: Uint8Array): Record<string, unknown> | undefined {
+  if (body.byteLength > 16 * 1024) return;
+  try {
+    const value = parseSeedreamProviderJson(body);
+    return value !== null && typeof value === "object" && !Array.isArray(value) ? value as Record<string, unknown> : undefined;
+  } catch { return; }
+}
+function submitProviderCode(body: Record<string, unknown> | undefined): unknown {
+  const error = body?.error;
+  return error !== null && typeof error === "object" && !Array.isArray(error) ? (error as Record<string, unknown>).code : body?.code;
+}
+function submitFailureClass(status: number, code: unknown): ArkImageFailureClass {
+  if (typeof code === "string" && contentPolicyCodes.has(code)) return "content_policy";
+  if (code === "ContentSecurityDetectionError") return "upstream";
+  if (status === 401 || status === 403) return "permission";
+  if (status === 402 || status === 429) return "quota";
+  return [400, 404, 405, 413, 415, 422].includes(status) ? "invalid_request" : "unknown";
+}
+const acceptedTaskStates = new Set(["ACCEPTED", "PENDING", "RUNNING", "QUEUED", "SUBMITTED", "SUCCEEDED", "COMPLETED", "UNKNOWN"]);
+function containsAcceptanceEvidence(value: unknown): boolean {
+  if (value === null || typeof value !== "object") return false;
+  if (Array.isArray(value)) return value.some(containsAcceptanceEvidence);
+  const record = value as Record<string, unknown>;
+  if (["task_id", "task_status", "data", "output", "image", "images", "b64_json", "url"].some(key => Object.hasOwn(record, key)) ||
+      record.accepted === true || typeof record.status === "string" && acceptedTaskStates.has(record.status.toUpperCase())) return true;
+  return Object.values(record).some(containsAcceptanceEvidence);
+}
 
 type SeedreamImageParameters = {
   readonly output_format?: "png" | "jpeg";
@@ -129,6 +206,7 @@ export class SeedreamImageAdapter implements ImageGenerationPort {
     }
 
     const deadlineAtMs = this.#deadlineAtMs(request.correlation_id);
+    let received: { readonly proof: Readonly<ArkImageSubmitRejection>; readonly failure: ProviderFailure } | undefined;
     try {
       return await this.#dependencies.concurrency.run(
         `${this.#dependencies.snapshot_id}:${this.#profile.profile_id}:image`,
@@ -136,7 +214,9 @@ export class SeedreamImageAdapter implements ImageGenerationPort {
         { deadline_at_ms: deadlineAtMs, signal },
         () => executeProviderOperation({
           clock: this.#dependencies.clock,
-          operation: () => this.#attempt(request, parameters, signal, deadlineAtMs),
+          operation: () => this.#attempt(request, parameters, signal, deadlineAtMs, (proof, failure) => {
+            if (!signal.aborted) received = { proof, failure };
+          }),
           policy: {
             deadline_at_ms: deadlineAtMs,
             initial_delay_ms: this.#profile.limits.retry_base_delay_ms,
@@ -149,7 +229,13 @@ export class SeedreamImageAdapter implements ImageGenerationPort {
         }),
       );
     } catch (value) {
-      throw this.#remapFailure(value, request.correlation_id);
+      const error = this.#remapFailure(value, request.correlation_id);
+      // Core normalizes errors. Bind only its unchanged received refusal, never
+      // a deadline, cancellation, network error or later ambiguous outcome.
+      if (received && !signal.aborted && canonicalProviderJson(error.failure) === canonicalProviderJson(received.failure)) {
+        submitRejections.set(error, received.proof);
+      }
+      throw error;
     }
   }
 
@@ -158,6 +244,7 @@ export class SeedreamImageAdapter implements ImageGenerationPort {
     parameters: SeedreamImageParameters,
     signal: AbortSignal,
     deadlineAtMs: number,
+    receiveRejection: (proof: Readonly<ArkImageSubmitRejection>, failure: ProviderFailure) => void,
   ): Promise<ImageGenerationResult> {
     let image: readonly string[];
     try {
@@ -203,7 +290,7 @@ export class SeedreamImageAdapter implements ImageGenerationPort {
       proxy: this.#profile.endpoint.proxy,
       redirectPolicy: "reject",
     }, signal, deadlineAtMs, request.correlation_id);
-    this.#throwForStatus(response, request.correlation_id);
+    this.#throwForStatus(response, request, receiveRejection);
 
     let base64: string;
     try {
@@ -315,23 +402,41 @@ export class SeedreamImageAdapter implements ImageGenerationPort {
     }
   }
 
-  #throwForStatus(response: ProviderHttpResponse, correlationId: string): void {
+  #throwForStatus(response: ProviderHttpResponse, request: ImageGenerationRequest,
+    receiveRejection: (proof: Readonly<ArkImageSubmitRejection>, failure: ProviderFailure) => void): void {
+    const correlationId = request.correlation_id;
     let status: number;
     try { status = response.status; } catch {
       throw this.#failure("OUTPUT_INVALID", correlationId, "decode", false, "Provider output was invalid");
     }
     if (status >= 200 && status < 300) return;
-    if (status === 401) throw this.#failure("AUTHENTICATION_FAILED", correlationId, "submit", false);
-    if (status === 403) throw this.#failure("PERMISSION_DENIED", correlationId, "submit", false);
-    if (status === 429) {
+    let body: Record<string, unknown> | undefined;
+    try { body = boundedSubmitBody(response.body); } catch { /* Missing body evidence retains uncertainty. */ }
+    const code = submitProviderCode(body);
+    const failureClass = submitFailureClass(status, code);
+    // A display-only allowlisted diagnosis never becomes settlement authority.
+    const reason = typeof code === "string" && Object.hasOwn(rejectionReasons, code)
+      ? rejectionReasons[code as keyof typeof rejectionReasons] : "unknown";
+    const detail = explicitSubmitRejectionStatuses.has(status)
+      ? `ARK_IMAGE_SUBMIT_REJECTION:${status}:${failureClass}:${reason}` : "Provider operation failed";
+    let error: ProviderOperationError;
+    if (status === 401) error = this.#failure("AUTHENTICATION_FAILED", correlationId, "submit", false, detail);
+    else if (status === 403) error = this.#failure("PERMISSION_DENIED", correlationId, "submit", false, detail);
+    else if (status === 429) {
       let retryAfterHeader: string | undefined;
       try { retryAfterHeader = response.headers["retry-after"]; } catch { retryAfterHeader = undefined; }
-      throw this.#failure("RATE_LIMITED", correlationId, "submit", true, "Provider operation failed", retryAfter(retryAfterHeader));
+      error = this.#failure("RATE_LIMITED", correlationId, "submit", true, detail, retryAfter(retryAfterHeader));
+    } else if (status >= 500 && status < 600) {
+      error = this.#failure("UPSTREAM_UNAVAILABLE", correlationId, "submit", true);
+    } else error = this.#failure("UPSTREAM_REJECTED", correlationId, "submit", false, detail);
+    if (explicitSubmitRejectionStatuses.has(status) && body && !containsAcceptanceEvidence(body)) {
+      receiveRejection(Object.freeze({schema_version: 1, kind: "ark-image-submit-rejection", http_status: status,
+        failure_class: failureClass, request_digest: createHash("sha256").update(canonicalProviderJson(request)).digest("hex"),
+        task_id: request.task_id, profile_id: this.#profile.profile_id, provider_id: this.#profile.provider_id, model_id: this.#model.model_id,
+        correlation_id: request.correlation_id, adapter: Object.freeze({...error.failure.adapter}), code: error.failure.code,
+        phase: "submit", retryable: error.failure.retryable}), error.failure);
     }
-    if (status >= 500 && status < 600) {
-      throw this.#failure("UPSTREAM_UNAVAILABLE", correlationId, "submit", true);
-    }
-    throw this.#failure("UPSTREAM_REJECTED", correlationId, "submit", false);
+    throw error;
   }
 
   #isAgentPlan(): boolean { return this.#profile.provider_id === "volcengine-agent-plan"; }

@@ -329,11 +329,13 @@ export class CreationRunner {
         state.session.current_stage !== action.stage || (!input.conversation_id && state.session.phase !== "working")) throw new CreationActionAdmissionError("stale_candidate");
     if(input.conversation_id) {
       const binding=continuation!.conversation!.binding;
+      const quiescentWorking=binding.phase==="working"&&["active","yielded"].includes(continuation!.status)&&
+        !continuation!.active_action&&!continuation!.active_request&&!continuation!.active_decision&&!continuation!.active_compaction&&!continuation!.phase_feedback;
       if (this.#d.conversationModelDigest !== binding.model_digest || await digest(state.document) !== binding.work_digest ||
           await digest({scope:state.session.scope,project_id:state.session.project_id??null}) !== binding.scope_digest ||
           await digest(state.session.pending_review??null) !== binding.review_digest || await digest(state.session.execution_policy) !== binding.policy_digest ||
           state.revision !== binding.state_revision+(state.model_calls?.length??0)-(binding.model_call_count??0)+(state.tool_calls?.length??0)-(binding.tool_call_count??0) || state.session.phase !== binding.phase ||
-          !(decision.type === "command" && metadata && metadata.side_effect !== "external-cost" || decision.type === "revise_document" && binding.phase === "awaiting_review" && !continuation!.active_action)) throw new CreationActionAdmissionError("stale_candidate");
+          !(decision.type === "command" && metadata && metadata.side_effect !== "external-cost" || decision.type === "revise_document" && (binding.phase === "awaiting_review" && !continuation!.active_action || quiescentWorking))) throw new CreationActionAdmissionError("stale_candidate");
     }
     input.signal.throwIfAborted();
     const request: AgentCommandRequestV1 | undefined = decision.type === "command" ? this.#d.registry.authorize({
@@ -528,7 +530,7 @@ export class CreationRunner {
     return {status:"cancelled",reason:"reconciliation_pending"};
   }
   private async ownsConversationRevision(state:CreationStateV2,lane:NonNullable<NonNullable<CreationJournalHeadV2["continuation"]>["conversation"]>):Promise<boolean>{
-    if(lane.binding.phase!=="awaiting_review"||state.session.phase!=="working")return false;
+    if(!["awaiting_review","working"].includes(lane.binding.phase)||state.session.phase!=="working")return false;
     const decisions=new Set<string>();let committed=false;
     await scan(this.#d.journal,state.session.task_session_id,event=>{
       const p=event.payload;if(!("conversation_id" in p)||p.conversation_id!==lane.conversation_id)return;
@@ -537,6 +539,16 @@ export class CreationRunner {
       if(p.type==="action.intent"&&decisions.has(p.decision_event_id)&&state.receipts.some(receipt=>receipt.operation_id===p.operation_id&&(lane.revision_receipt===undefined||receipt.revision===lane.revision_receipt)))committed=true;
     });
     return committed;
+  }
+  private async finishConversationRevision(input:CreationRunInput,lane:NonNullable<NonNullable<CreationJournalHeadV2["continuation"]>["conversation"]>):Promise<void>{
+    const resumeReview=lane.binding.phase==="awaiting_review";
+    await this.append(input.task_session_id,{type:"conversation.finish",continuation_id:input.continuation_id,conversation_id:lane.conversation_id,reason:"document_revised",...(resumeReview?{resume_work:true as const}:{})});
+    // Working conversations retain their yielded outer cursor. Resume it through
+    // the ordinary transition, preserving its original cumulative allowance.
+    if(!resumeReview&&(await this.#d.journal.readHead(input.task_session_id))?.continuation?.status==="yielded"){
+      await this.append(input.task_session_id,{type:"continuation.resume",continuation_id:input.continuation_id,reason:"authorized_work_progression"});
+      try{await input.on_continuation_resumed?.();}catch{/* Observation only. */}
+    }
   }
   async run(input: CreationRunInput): Promise<CreationRunResult> {
     const id = input.task_session_id;
@@ -616,7 +628,7 @@ export class CreationRunner {
         if(lane.active_compaction)return {status:"blocked",reason:"context_compaction_unknown"};
         if (lane.active_request) return { status: "unknown", reason: "model_reply_unknown" };
         if(conversationId&&c.conversation?.response?.type==="revise_document"&&c.conversation.revision_receipt!==undefined&&await this.ownsConversationRevision(state,c.conversation)){
-          await append(id,{type:"conversation.finish",...run,conversation_id:conversationId,reason:"document_revised",resume_work:true});
+          await this.finishConversationRevision(input,c.conversation);
           conversationId=undefined;delete execution.conversation_id;continue;
         }
         if(!conversationId&&this.#d.phaseFeedback&&lane.active_action){const result=await new CreationPhaseFeedbackRunner({...this.#d,port:this.#d.phaseFeedback!}).run(input);if(result)return result;}
@@ -630,7 +642,7 @@ export class CreationRunner {
             if(conversationId && event.payload.decision.type==="revise_document" && c.conversation?.revision_receipt!==undefined) {
               const changed=await this.state(id);
               if(changed.session.phase!=="working" || changed.document.revision!==event.payload.decision.document.revision)throw Error("conversation_revision_receipt_mismatch");
-              await append(id,{type:"conversation.finish",...run,conversation_id:conversationId,reason:"document_revised",resume_work:true});
+              await this.finishConversationRevision(input,c.conversation);
               conversationId=undefined;delete execution.conversation_id;continue;
             }
             if (event.payload.decision.type === "reply") { await append(id, conversationId ? { type:"conversation.finish", ...run, conversation_id:conversationId, reason:"reply" } : {type:"continuation.yield",...run,reason:"reply"}); return { status: "yielded", reason: "reply" }; }

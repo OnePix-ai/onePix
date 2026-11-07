@@ -5,6 +5,7 @@ export {
 export {
   assertProfileMatchesProviderTemplate,
   assertProfileMatchesTemplate,
+  canonicalProviderTemplateLimits,
   createProfileFromProviderTemplate,
   createProfileFromTemplate,
   providerTemplateConfigFields,

@@ -6,6 +6,7 @@ import {confirmedCreationResume} from "./creation-confirmed-resume.js";
 import {finishNativeCreationCompletion} from "./creation-native-completion.js";
 import {lookupCancelledResearchAction} from "./cancelled-research-recovery.js";
 import {creationAssetPolicy} from "./creation-asset-policy.js";
+import {creationPlanningContext} from "./creation-planning-context.js";
 import { requireVideoCreationDocument,assertCreationContinuityReady } from "@onepix/domain";
 import { CreationModelNotDispatchedError, checkCreationCommitAdmission } from "@onepix/application";
 import type {NativeExecutionOwnership} from "../../../execution-ownership.js";
@@ -255,15 +256,18 @@ export class CreationTaskSessionService {
     const observedIntent=original?.resource_selection_intent??(!original?await this.dependencies.entry.dependencies.resources?.observe?.(metadata,signal):undefined);
     const resolved = original || observedIntent ? undefined : await this.dependencies.entry.dependencies.resources?.resolve(metadata, { initializing: true, stage: "brief", ...(signal ? { signal } : {}) });
     const resources = resolved?.pages ?? [];
-    const document = creationDocumentSchema.parse({
-      schema_version: 2, work_kind: "video",
+    const authorizedPipelines=new Set(("creation_authorization" in request?request.creation_authorization?.capabilities:undefined)?.filter(capability=>capability!=="asset.analysis"));
+    const workKind=kind==="agent"&&authorizedPipelines.size===1&&authorizedPipelines.has("asset-preparation")?"asset_preparation":
+      kind==="agent"&&authorizedPipelines.size===1&&authorizedPipelines.has("series-production")?"series":"video";
+    const document = original?.document ?? creationDocumentSchema.parse({
+      schema_version: 2, work_kind: workKind,
       id: `work_${hash(request.task_session_id).slice(0, 26)}`,
       revision: 0,
       brief: {
         title: request.display_title,
         objective: "initial_message" in request ? request.initial_message ?? request.display_title : request.display_title,
         language: "zh-CN",
-        output: {
+        ...(workKind==="video"?{output: {
           schema_version: 1,
           width: 1080,
           height: 1920,
@@ -273,21 +277,22 @@ export class CreationTaskSessionService {
           },
           duration_frames: 1,
           duration_tolerance_frames: 0
-        }
+        }}:{})
       },
+      ...(workKind==="asset_preparation"?{packages:[]}:workKind==="series"?{series:{}}:{
       shots: [],
-      artifacts: [],
       timeline: {
         clips: []
       },
       audio_tracks: [],
       // These manual forms arrange independent scenes without a typed cast.
       // Retained initialization is immutable; Agent work must declare its own graph.
-      ...(original?.document.work_kind === "video" && original.document.continuity ? { continuity: original.document.continuity }
-        : !original && kind === "manual" && "draft" in request && ["script", "assets", "batch"].includes(request.draft.kind)
+      ...(kind === "manual" && "draft" in request && ["script", "assets", "batch"].includes(request.draft.kind)
           ? { continuity: { schema_version: 1, requirements: [], visual_pins: [], voice_pins: [] } } : {}),
-      resource_bindings: original?.document.resource_bindings ?? creationStyleBindings(resources,resolved?.stylePins,resolved?.styleRoot),
-      ...(original?.document.style_selection??resolved?.styleSelection?{style_selection:original?.document.style_selection??resolved?.styleSelection}:{})
+      }),
+      artifacts: [],
+      resource_bindings: creationStyleBindings(resources,resolved?.stylePins,resolved?.styleRoot),
+      ...(resolved?.styleSelection?{style_selection:resolved.styleSelection}:{})
     });
     const requested = "creation_authorization" in request ? request.creation_authorization?.execution_policy : undefined;
     const execution_policy = requested?.mode === "interactive" ? {schema_version:1 as const,...requested} : requested?.mode === "direct" ? {schema_version:1 as const,mode:"direct" as const,submitted_input_revision:document.revision} : {schema_version:1 as const,mode:"plan_review" as const,approved_plan_revision:null};
@@ -815,7 +820,7 @@ export class CreationTaskSessionService {
     const planCalls=Math.min(MAX_TOOL_CALLS,original.budget.max_calls??MAX_TOOL_CALLS,state.parent_allowance?.max_calls??MAX_TOOL_CALLS);
     await owner.check();
     const planningWork = await creationPlanningWorkSnapshot(state.document);
-    const planningPipeline = planningWork?.required_pipeline ?? "standard";
+    const planningPipeline = state.document.work_kind==="asset_preparation"?"asset-preparation":state.document.work_kind==="series"?"series-production":planningWork?.required_pipeline ?? "standard";
     const conditioningReferences: ArtifactRef[] = [];
     if (this.dependencies.adoptedImageScope && planningWork?.native_continuity && state.document.work_kind === "video") {
       const scope = current.project_id ? { kind: "project" as const, project_id: current.project_id } : { kind: "global" as const };
@@ -831,22 +836,27 @@ export class CreationTaskSessionService {
       }
       await owner.check();
     }
+    const planningContext=creationPlanningContext(events,state.document,{
+      language:"zh-CN",
+      current_work_ref:{id:state.document.id,revision:state.document.revision,digest:createHash("sha256").update(canonicalCreationValue(state.document)).digest("hex")},
+      ...(planningWork?{creation_work:{...planningWork,...(conditioningReferences.length?{asset_conditioning_references:conditioningReferences}:{})}}:{}),
+      ...(state.document.work_kind==="asset_preparation"?{native_work:{schema_version:1,work_kind:state.document.work_kind,...(state.document.preparation?{preparation:state.document.preparation}:{})}}:
+        state.document.work_kind==="series"?{native_work:{schema_version:1,work_kind:state.document.work_kind,series:state.document.series}}:{}),
+    });
     const submittedRequest: ipc.AgentPlanningSubmittedRequestV1 = {
       task_session_id: current.task_session_id,
       request: {
         schema_version: 1,
-        goal: events.filter(event => event.payload.type === "user.message").map(event => event.payload.type === "user.message" ? event.payload.text : "").join("\n"),
+        goal: planningContext.goal,
         budget: {
           max_approval_points: 3,
           max_cost_microunits: 5_000_000,
           max_time_ms: 300_000,
           max_tool_calls: planCalls
         },
-        capability_requirements: [planningPipeline === "short-drama" ? "short-drama" : "video-generation"],
+        capability_requirements: [planningPipeline === "asset-preparation"||planningPipeline === "series-production"||planningPipeline === "short-drama" ? planningPipeline : "video-generation"],
         constraints: constraintsSchema.parse({
-          language: "zh-CN",
-          current_work_ref:{id:state.document.id,revision:state.document.revision,digest:createHash("sha256").update(canonicalCreationValue(state.document)).digest("hex")},
-          ...(planningWork ? { creation_work: { ...planningWork, ...(conditioningReferences.length ? { asset_conditioning_references: conditioningReferences } : {}) } } : {}),
+          ...planningContext.constraints,
         }),
         context_scopes: current.project_id ? [{
           id: current.project_id,
@@ -855,7 +865,7 @@ export class CreationTaskSessionService {
           id: "local",
           kind: "user"
         }],
-        desired_artifact_kinds: ["video"],
+        desired_artifact_kinds: [state.document.work_kind==="asset_preparation"?"image":"video"],
         preferred_pipeline: {
           id: planningPipeline,
           version: "1.0.0"

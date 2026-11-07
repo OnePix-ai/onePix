@@ -400,11 +400,12 @@ class OnePixTextGenerationModel implements Model {
   ) {
     const port = this.config.managed_text_generation;
     if (port === undefined) throw new Error("agent_managed_tools_unavailable");
-    const result = managedTextGenerationResultSchema.parse(
-      await port.generateManaged(request, signal),
-    );
-    this.recordManagedTrace?.(result.managed_tool_trace);
-    return result;
+    const received = await port.generateManaged(request, signal);
+    throwIfAborted(signal);
+    const result = managedTextGenerationResultSchema.safeParse(received);
+    if (!result.success) throw invalidOutputFailure(this.config, request.correlation_id);
+    this.recordManagedTrace?.(result.data.managed_tool_trace);
+    return result.data;
   }
 }
 

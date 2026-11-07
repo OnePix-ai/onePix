@@ -12,6 +12,7 @@ import { ImmutableTemplateBundleLoader, ImmutableTemplateCatalog } from "@onepix
 import { productionAuthoringFixture } from "../../../../packages/application/test/production-authoring-fixture.js";
 import { productionFixture } from "../../../../packages/application/test/production-snapshot-fixture.js";
 import { assetFixture } from "../../../../packages/application/test/asset-preparation-fixture.js";
+import { seriesProductionFixture } from "../../../../packages/application/test/series-production-fixture.js";
 import { loadCompiledAgentSkills } from "../../../../packages/node-engine/src/internal/utility/agent/compiled-skills.js";
 import { DesktopAgentPlanningPreparer } from "../../src/utility/agent/service.js";
 import { validateDesktopAgentPlanningExecutionRequest } from "../../src/utility/agent/planning-schemas.js";
@@ -93,6 +94,84 @@ async function nativePlanningFixture(withOriginalReference = false) {
   const normalized = await normalizer.normalize(candidate, prepared.validation);
   return { prepared, manifest, bundle, goal, input, source, candidate, normalizer, normalized };
 }
+
+it.each(["asset-preparation", "series-production"] as const)("prepares %s with its registered native skill and original authority", async pipelineId => {
+  const inventory = await loadCompiledAgentSkills(resolve("resources"));
+  const bundle = inventory.bundles.find(row => row.manifest.id === pipelineId)!;
+  const manifest = inventory.manifests.find(row => row.id === pipelineId)!;
+  const tools = new ToolRegistry();
+  const skills = new SkillRegistry(tools, [manifest], bundle.manifest.dependencies.commands, [bundle]);
+  const documents = new InMemoryDocumentStore();
+  const recipe = productionAuthoringFixture();
+  const execution = pipelineId === "asset-preparation"
+    ? { kind: pipelineId, input: { ...recipe.asset_preparation, work: recipe.work } }
+    : { kind: pipelineId, input: (await seriesProductionFixture(["E1"])).input };
+  const planning = { provider_id: "planning", profile_id: `provider_profile_${"b".repeat(26)}`, model_id: "planning" };
+  const image = recipe.storyboard.selection, video = recipe.video.selection, speech = recipe.characters[0]!.voice!.selection;
+  const capability_catalog = [
+    { ...planning, capabilities: ["text" as const] },
+    { ...image, capabilities: ["image" as const, "text" as const] },
+    { ...video, capabilities: ["video" as const] },
+    { ...speech, capabilities: ["speech" as const] },
+  ].map(row => ({ ...row, alias: "Fixture", model_display_name: row.model_id, provider_display_name: row.provider_id, planning_capability: "supported" as const, supports_structured_json: true }));
+  const goal = agentGoalRequestSchema.parse({
+    schema_version: 1, goal: "Prepare the original native work", desired_artifact_kinds: [pipelineId === "asset-preparation" ? "image" : "video"],
+    preferred_pipeline: { id: pipelineId, version: "1.0.0" }, capability_requirements: [pipelineId],
+    constraints: {
+      current_work_ref: execution.input.work,
+      ...(execution.kind === "asset-preparation" ? { native_work: { schema_version: 1, work_kind: "asset_preparation", preparation: execution.input.plan } } : {}),
+      execution_policy: { schema_version: 1, mode: "plan_review", approved_plan_revision: null },
+      workspace_permissions: { readable_prefixes: ["sources"], writable_prefixes: ["output"] },
+    },
+    context_scopes: [], budget: { max_approval_points: 3, max_cost_microunits: 5000000, max_time_ms: 300000, max_tool_calls: 8 },
+    prompt_version: "1.0.0", skill_set_version: "9.0.0",
+  });
+  const preparer = new DesktopAgentPlanningPreparer({
+    builtinSkills: inventory.manifests,
+    context: new ContextAssembler({ documents, retriever: new DeterministicTokenRetriever(documents), memory: new InMemoryMemoryStore(), skills, tools }),
+    pipelines: [{ id: "standard", version: "1.0.0" }, { id: pipelineId, version: "1.0.0" }],
+    promptDigest: "c".repeat(64), toolMetadata: [],
+    runtime: { selection: async () => ({
+      capability_catalog, model_digest: "d".repeat(64), planning_model_digest: "d".repeat(64),
+      ...planning, snapshot_id: "provider_snapshot_native_planning_fixture",
+      resolved_model_policy: { schema_version: 2, planning, execution: { text: image, image, video, speech }, automatic_execution: [] },
+    }) },
+  });
+
+  const prepared = await preparer.prepare(goal, `agt_${"a".repeat(32)}`);
+  expect(prepared.request).toMatchObject({ pipeline: goal.preferred_pipeline, budget: goal.budget, constraints: goal.constraints, capability_requirements: [pipelineId] });
+  expect(prepared.context.available_skills).toEqual([{ id: pipelineId, version: manifest.version }]);
+  expect(manifest.version).not.toBe(goal.skill_set_version);
+  expect(prepared.context.skill_manifests).toMatchObject([{ id: pipelineId, version: manifest.version, allowed_tools: [], execution: manifest.execution }]);
+  expect(prepared.context.available_tools).toEqual([]);
+  expect(skills.resolveRuntime(prepared.context.available_skills[0]!)?.manifest.permissions).toEqual({ browser: false, scripts: false, credential_slots: [], network_hosts: [], workspace_prefixes: [] });
+  expect(validateDesktopAgentPlanningExecutionRequest(pipelineId, execution.input)).toBe(true);
+  const candidate = agentPlanCandidateV2Schema.parse({
+    schema_version: 2, citations: [], execution_request: execution,
+    model_digest: prepared.expected_model_digest, skill: { id: manifest.id, version: manifest.version },
+    plan: {
+      schema_version: 1, pipeline: goal.preferred_pipeline, budget: goal.budget, constraints: goal.constraints,
+      capability_requirements: [pipelineId], target_artifacts: prepared.request.target_artifacts,
+      approval_points: [], estimates: { tool_calls: 0, approval_points: 0, cost_microunits: 0, time_ms: 1 }, max_steps: 1,
+      steps: [{ id: "native-preparation", version: "1.0.0", description: "Prepare native work", stage: "setup_environment", tools: [] }],
+    },
+  });
+  if (execution.kind === "asset-preparation") {
+    const drift = structuredClone(execution); drift.input.plan.publish = !drift.input.plan.publish;
+    const wrong = agentPlanCandidateV2Schema.parse({ ...candidate, execution_request: drift });
+    await expect(new PlanValidator().validate(wrong, prepared.validation)).rejects.toThrow("Planning must preserve the original work reference");
+    const unexpected = async (): Promise<never> => { throw Error("Native preparation must not select defaults"); };
+    const normalized = await new DeterministicAgentExecutionRequestNormalizer({ resolveDefaultTemplate: unexpected, resolveTemplateCategory: unexpected, resolveSpeechVoiceId: unexpected }).normalize(wrong, prepared.validation);
+    const sealed = await new PlanValidator().validate(normalized, prepared.validation);
+    expect(sealed.execution_request).toEqual(execution);
+    await expect(new PlanValidator().revalidateBundle(sealed, prepared.validation)).resolves.toEqual(sealed);
+    await expect(new PlanValidator().revalidateBundle({ ...sealed, execution_request: drift }, prepared.validation)).rejects.toThrow("Planning must preserve the original work reference");
+    expect(normalized.plan).toEqual(candidate.plan);
+  }
+  const admitted = await new PlanValidator().validate(candidate, prepared.validation);
+  expect(admitted).toMatchObject({ status: "awaiting_approval", execution_request: execution, plan: { budget: goal.budget, constraints: goal.constraints, approval_points: [] } });
+  await expect(new PlanValidator().validate({ ...candidate, plan: { ...candidate.plan, budget: { ...goal.budget, max_cost_microunits: 6000000 } } }, prepared.validation)).rejects.toThrow("Candidate budget does not match");
+});
 
 it("prepares required short-drama work with its registered native skill and admits the typed candidate", async () => {
   const { prepared, manifest, bundle, goal, input, source, normalized } = await nativePlanningFixture();

@@ -39,6 +39,15 @@ function adapterProfile(profile: SafeProviderProfileV4): SafeProviderProfileV4 {
 
 
 describe("provider template catalog", () => {
+  it("materializes one effective timeout for single-timeout profile defaults and validation", () => {
+    const template = providerTemplateById("volcengine-agent-plan"), created = createProfileFromProviderTemplate({ alias: "Single timeout", profile_id: PROFILE_A, template_id: template.template_id }, template);
+    expect(created.limits).toMatchObject({ connect_timeout_ms: 5_000, first_byte_timeout_ms: 600_000, idle_timeout_ms: 600_000, total_timeout_ms: 600_000 });
+    const existing = { ...created, limits: { ...created.limits, first_byte_timeout_ms: 120_000, idle_timeout_ms: 120_000, total_timeout_ms: 300_000 } };
+    expect(assertProfileMatchesProviderTemplate(existing, template).limits).toEqual({ ...existing.limits, first_byte_timeout_ms: 300_000, idle_timeout_ms: 300_000 });
+    expect(existing.limits.first_byte_timeout_ms).toBe(120_000);
+    for (const total_timeout_ms of [29_999, 600_001, 300_000.5]) expect(() => assertProfileMatchesProviderTemplate({ ...existing, limits: { ...existing.limits, total_timeout_ms } }, template)).toThrow();
+  });
+
   it("lists the existing provider types without creating disabled profiles", () => {
     expect(listProviderTemplates().map(({ template_id }) => template_id)).toEqual([
       "aihubmix",
@@ -250,7 +259,7 @@ describe("provider template catalog", () => {
           limits: { ...base.limits, concurrency, total_timeout_ms: totalTimeout },
         };
         expect(assertProfileMatchesProviderTemplate(candidate, template), template.template_id)
-          .toEqual(candidate);
+          .toEqual({ ...candidate, limits: { ...candidate.limits, first_byte_timeout_ms: totalTimeout, idle_timeout_ms: totalTimeout } });
       }
       for (const limits of [
         { ...base.limits, concurrency: 0 },

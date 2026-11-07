@@ -7,6 +7,7 @@ import type {DesktopCreationEntry} from "../task-session/creation-entry.js";
 import {NativeAssetPackageHydration} from "./hydration-owner.js";
 import {NativeAssetSnapshotAdoption} from "./snapshot-adoption.js";
 import {resolveCreationAdoptedImage} from "./adopted-image-sources.js";
+import {resolveCreationFileArtifact} from "../task-session/creation-file-references.js";
 import {NativeProductionStageStore} from "../short-drama/records.js";
 import {productionDigest,productionBytesDigest} from "../short-drama/files.js";
 interface Options {reuse?:{authorizeTask(admission:CreationAdmissionV2,task:string,signal:AbortSignal):Promise<boolean>;authorizeReceipt(admission:CreationAdmissionV2,receipt:AssetAdoptionReceiptV1,signal:AbortSignal):Promise<boolean>};workspace?:Pick<NativeWorkspaceAssetSources,"verify"|"projectOne"|"authorizeRedraw">;series?:Pick<import("../series/source-authority.js").NativeSeriesSourceAuthority,"authorizeTask"|"authorizeReceipt">;root:string;entry():DesktopCreationEntry;resources:TaskResourceStore;artifacts:ArtifactStore;manifest(version:AssetAdoptionReceiptV1["version"],signal:AbortSignal):Promise<AssetVersionManifestV1>;inspectImage?:NonNullable<ConstructorParameters<typeof NativeAssetPackageHydration>[0]["inspectImage"]>;}
@@ -38,7 +39,7 @@ export class NativeAdoptedAssetSources {
   for(const source of asset.sources){const proof=await this.proof(admission,source,signal);if(!same(asset.definition,proof.definition)||!same(asset.recipe,proof.pkg.view_set.recipe)||!asset.recipe.required_views.every(angle=>asset.sources.some(row=>row.known_view===angle)))throw Error("asset_preparation_scope_denied");}
  }
  async verify(admission:CreationAdmissionV2,source:AssetSourceBindingV1,signal:AbortSignal){if(source.origin.kind==="workspace"){if(!this.options.workspace)throw Error("asset_source_assignment_required");await this.options.workspace.verify(admission,source,signal);return;}await this.proof(admission,source,signal);}
- async assertConditioningOwner(admission: CreationAdmissionV2, reference: ArtifactRef, signal: AbortSignal): Promise<void> {
+ private async conditioningOwner(admission: CreationAdmissionV2, reference: ArtifactRef, signal: AbortSignal): Promise<void> {
   await this.task(admission, reference.task_id, signal);
   const owner = await new FileWorkspaceOwnerStore(this.options.root).get(admission.task_session_id);
   const scope = admission.scope === "global" ? { kind: "global" as const } : { kind: "project" as const, project_id: admission.project_id! };
@@ -47,27 +48,42 @@ export class NativeAdoptedAssetSources {
   }
   signal.throwIfAborted();
  }
+ async assertConditioningOwner(admission: CreationAdmissionV2, reference: ArtifactRef, signal: AbortSignal): Promise<void> {
+  if (!("kind" in admission.request) && admission.request.pipeline_id === "asset-preparation") {
+   // A cached copy does not outlive its captured path ACL or original source proof.
+   await this.conditioningReference(admission, reference, signal);
+  } else await this.conditioningOwner(admission, reference, signal);
+ }
  /** A generic image can condition generation without acquiring subject or camera-view authority. */
  async conditioningReference(admission: CreationAdmissionV2, reference: ArtifactRef, signal: AbortSignal) {
-  if ("kind" in admission.request || admission.request.pipeline_id !== "short-drama" || admission.series_parent) throw Error("asset_conditioning_reference_not_admitted");
-  const plan = shortDramaPipelineInputSchema.parse(admission.request.input).asset_preparation.plan;
-  if (plan.publish || !plan.assets.some(asset => asset.nodes.some(node => node.reference_artifact && same(node.reference_artifact, reference)))) throw Error("asset_conditioning_reference_not_admitted");
+  if ("kind" in admission.request || admission.series_parent) throw Error("asset_conditioning_reference_not_admitted");
+  const standalone = admission.request.pipeline_id === "asset-preparation";
+  const plan = standalone ? assetPreparationPipelineInputSchema.parse(admission.request.input).plan : admission.request.pipeline_id === "short-drama" ? shortDramaPipelineInputSchema.parse(admission.request.input).asset_preparation.plan : undefined;
+  if (!plan || !standalone && plan.publish || !plan.assets.some(asset => asset.nodes.some(node => node.reference_artifact && same(node.reference_artifact, reference)))) throw Error("asset_conditioning_reference_not_admitted");
   const document = admission.document;
   const pinned = document.work_kind === "video" && document.continuity?.visual_pins.some(pin =>
     pin.locked && pin.kind === "character" && document.artifacts.some(artifact => artifact.id === pin.artifact.id && artifact.revision === pin.artifact.revision &&
       artifact.kind === "image" && !artifact.placeholder && same(artifact.content, reference)) &&
     document.shots.some(shot => shot.continuity?.visuals.some(binding => binding.pin_id === pin.id && binding.role === "reference_image")));
-  if (!pinned) throw Error("asset_conditioning_reference_not_admitted");
-  await this.assertConditioningOwner(admission, reference, signal);
+  if (standalone ? document.work_kind !== "asset_preparation" || !document.preparation || !same(document.preparation, plan) : !pinned) throw Error("asset_conditioning_reference_not_admitted");
+  await this.conditioningOwner(admission, reference, signal);
   const entry = this.options.entry();
+  const scope = admission.scope === "global" ? { kind: "global" as const } : { kind: "project" as const, project_id: admission.project_id! };
+  if (standalone) {
+   const captured = await resolveCreationFileArtifact({ ...this.options, tasksRoot: entry.dependencies.sourceTasksRoot, sessions: entry.sessions.store }, admission.task_session_id, reference, signal);
+   if (captured) {
+    if (!captured.record || !captured.artifact || reference.kind !== "image" || !["image/png", "image/jpeg", "image/webp"].includes(captured.media_type) || !sameResourceScope(captured.reference.scope, scope)) throw Error("asset_conditioning_reference_unverified");
+    await this.conditioningOwner(admission, reference, signal);
+    return { ...captured, record: captured.record };
+   }
+  }
   const original = await resolveCreationAdoptedImage({ ...this.options, sessions: entry.sessions.store, journal: entry.journal },
     admission.task_session_id, reference, signal, document.revision);
-  const scope = admission.scope === "global" ? { kind: "global" as const } : { kind: "project" as const, project_id: admission.project_id! };
   if (!original || !sameResourceScope(original.scope, scope) ||
       (original.version.scope.kind === "global" ? !admission.local_tool_policy?.asset_access?.read_global : !sameResourceScope(original.version.scope, scope))) {
    throw Error("asset_conditioning_reference_unverified");
   }
-  await this.assertConditioningOwner(admission, reference, signal);
+  await this.conditioningOwner(admission, reference, signal);
   return original;
  }
  async authorizeRedraw(admission:CreationAdmissionV2,source:AssetSourceBindingV1,node:string,signal:AbortSignal):Promise<void>{if(source.origin.kind==="workspace"&&this.options.workspace)return this.options.workspace.authorizeRedraw(admission,source,node,signal);throw Error("asset_redraw_not_authorized");}

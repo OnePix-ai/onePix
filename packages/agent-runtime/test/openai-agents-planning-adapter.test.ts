@@ -1011,7 +1011,7 @@ describe("OpenAiAgentsPlanningAdapter", () => {
 });
 
 
-test.each(["recovers", "rejected-again", "same-size", "invalid-output"] as const)("uses at most one strictly smaller formal request after a provider context rejection: %s", async outcome => {
+test.each(["recovers", "rejected-again", "same-size"] as const)("uses at most one strictly smaller formal request after a provider context rejection: %s", async outcome => {
   const { reviewed, executionSchemas, modelProvider } = await fixture();
   const schema = executionSchemas.standard!;
   const adapter = new OpenAiAgentsPlanningAdapter({
@@ -1024,17 +1024,96 @@ test.each(["recovers", "rejected-again", "same-size", "invalid-output"] as const
     correlation_id: `correlation_${"a".repeat(26)}`, detail: "context_window_exceeded", provider_id: "fixture-provider", retryable: false,
   });
   sdk.errors.push(rejection, ...(outcome === "rejected-again" ? [rejection] : []));
-  sdk.finalOutputs.push(...(outcome === "invalid-output" ? [null, reviewed.candidate] : [reviewed.candidate]));
+  sdk.finalOutputs.push(reviewed.candidate);
   const planned = adapter.plan(reviewed.request, reviewed.context, { signal: new AbortController().signal });
   if (outcome === "recovers") await expect(planned).resolves.toBeDefined();
   else await expect(planned).rejects.toMatchObject({ diagnostic: {
-    reason: outcome === "invalid-output" ? "model_output_schema_mismatch" : "provider_request_rejected",
+    reason: "provider_request_rejected",
   } });
   expect(sdk.runCalls).toHaveLength(outcome === "same-size" ? 1 : 2);
   if (outcome !== "same-size") {
     expect(sdk.runCalls[1]!.input).toBe(sdk.runCalls[0]!.input);
     expect(JSON.stringify(sdk.agentConfigs[1]).length).toBeLessThan(JSON.stringify(sdk.agentConfigs[0]).length);
   }
+});
+
+test.each([
+  ["candidate-schema", "recovers"], ["candidate-schema", "exhausts"],
+  ["execution-input", "recovers"], ["execution-input", "exhausts"],
+  ["decode", "recovers"], ["decode", "exhausts"],
+] as const)("corrects a received compact %s failure within the total attempt ceiling: %s", async (boundary, outcome) => {
+  const { reviewed, executionSchemas, modelProvider, traces } = await fixture();
+  const schema = executionSchemas.standard;
+  const adapter = new OpenAiAgentsPlanningAdapter({
+    execution_request_schemas: { ...executionSchemas, standard: { ...schema, description: "Optional schema prose. ".repeat(100) } },
+    compact_execution_request_schemas: { standard: schema },
+    model_id: "fixture-model", model_provider: modelProvider, prompt_version: "1.0.0",
+    trace: { record: trace => { traces.push(trace); } },
+    ...(boundary === "execution-input" ? { validate_execution_request: (_kind: unknown, input: unknown) =>
+      input !== null && typeof input === "object" && "mode" in input && input.mode === "fixed" } : {}),
+  });
+  const rejection = new ProviderOperationError({
+    adapter: { id: "fixture", version: "1.0.0" }, code: "UPSTREAM_REJECTED", phase: "submit",
+    correlation_id: `correlation_${"a".repeat(26)}`, detail: "context_window_exceeded", provider_id: "fixture-provider", retryable: false,
+  });
+  const decodeFailure = new ProviderOperationError({
+    adapter: { id: "fixture", version: "1.0.0" }, code: "OUTPUT_INVALID", phase: "decode",
+    correlation_id: `correlation_${"b".repeat(26)}`, detail: "private-invalid-envelope", provider_id: "fixture-provider", retryable: false,
+  });
+  const { plan, ...envelope } = reviewed.candidate;
+  const invalidCandidate = boundary === "execution-input"
+    ? { ...reviewed.candidate, execution_request: { kind: "standard", input: { mode: "unsupported" } } }
+    : { ...envelope, type: "private-invalid-envelope", execution_request: { kind: "standard", input: { plan } } };
+  sdk.errors.push(rejection, ...(boundary === "decode" ? [decodeFailure, ...(outcome === "exhausts" ? [decodeFailure] : [])] : []));
+  if (boundary !== "decode") sdk.finalOutputs.push(invalidCandidate);
+  sdk.finalOutput = outcome === "recovers" ? reviewed.candidate : invalidCandidate;
+
+  const planned = adapter.plan(reviewed.request, reviewed.context, { signal: new AbortController().signal });
+  if (outcome === "recovers") await expect(planned).resolves.toEqual({ status: "candidate", candidate: reviewed.candidate });
+  else await expect(planned).rejects.toMatchObject({ code: "invalid_model_output", retryable: false, diagnostic: {
+    reason: boundary === "decode" ? "model_output_invalid_json" : "model_output_schema_mismatch",
+  } });
+  expect(sdk.runCalls).toHaveLength(3);
+  expect(traces.at(-1)).toMatchObject({ requests: 3, status: outcome === "recovers" ? "success" : "invalid_model_output" });
+  expect(sdk.runCalls[1]!.input).toBe(sdk.runCalls[0]!.input);
+  expect(sdk.runCalls[2]!.input).toContain(boundary === "decode" ? "received response failed JSON decoding" : "previous candidate failed strict schema validation");
+  expect(sdk.runCalls[2]!.input).not.toContain("private-invalid-envelope");
+  const agents = sdk.agentConfigs as { model: unknown; outputType: unknown; tools: unknown[]; modelSettings: { toolChoice: string } }[];
+  expect(agents[2]!.outputType).toBe(agents[1]!.outputType);
+  for (const agent of agents) {
+    expect(agent.model).toBe(modelProvider.getModel("fixture-model"));
+    expect(agent.tools).toEqual([]);
+    expect(agent.modelSettings.toolChoice).toBe("none");
+  }
+});
+
+test.each(["network", "submit", "poll", "cancel", "managed"] as const)("does not spend a compact correction attempt on %s uncertainty or authority", async kind => {
+  const { reviewed, executionSchemas, modelProvider } = await fixture();
+  const schema = executionSchemas.standard;
+  const adapter = new OpenAiAgentsPlanningAdapter({
+    execution_request_schemas: { ...executionSchemas, standard: { ...schema, description: "Optional schema prose. ".repeat(100) } },
+    compact_execution_request_schemas: { standard: schema },
+    model_id: "fixture-model", model_provider: modelProvider, prompt_version: "1.0.0",
+  });
+  const rejection = new ProviderOperationError({
+    adapter: { id: "fixture", version: "1.0.0" }, code: "UPSTREAM_REJECTED", phase: "submit",
+    correlation_id: `correlation_${"a".repeat(26)}`, detail: "context_window_exceeded", provider_id: "fixture-provider", retryable: false,
+  });
+  const uncertain = new ProviderOperationError({
+    adapter: { id: "fixture", version: "1.0.0" }, code: kind === "network" ? "NETWORK_UNAVAILABLE" : "OUTPUT_INVALID",
+    phase: kind === "poll" ? "poll" : "submit", correlation_id: `correlation_${"b".repeat(26)}`,
+    detail: "Unknown compact result", provider_id: "fixture-provider", retryable: true,
+  });
+  const controller = new AbortController();
+  sdk.errors.push(rejection, uncertain);
+  if (kind === "cancel") sdk.onRun = () => { if (sdk.runCalls.length === 2) controller.abort(); };
+  if (kind === "managed") vi.spyOn(modelProvider, "getManagedModel").mockImplementation(() => modelProvider.getModel());
+
+  await expect(adapter.plan({ ...reviewed.request, ...(kind === "managed" ? { managed_tools: { max_calls: 1, tools: ["web_search" as const] } } : {}) }, reviewed.context, { signal: controller.signal }))
+    .rejects.toMatchObject(kind === "cancel" ? { name: "AbortError" } : { code: "provider_error", diagnostic: {
+      reason: kind === "managed" ? "provider_request_rejected" : kind === "network" ? "provider_network_unavailable" : "provider_request_failed",
+    } });
+  expect(sdk.runCalls).toHaveLength(kind === "managed" ? 1 : 2);
 });
 
 test.each([false,true])("measures the entire pinned formal prompt and uses an equivalent compact output without observer side effects, throws=%s",async observerThrows=>{

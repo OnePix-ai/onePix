@@ -224,6 +224,18 @@ export class StandardContentService implements StandardContentPort {
   }
 }
 
+const arkImageRejectionReasons = Object.freeze({
+  model_not_found: "selected model or endpoint was not found",
+  model_not_open: "selected model is not enabled for this account",
+  model_access_disabled: "access by model ID is disabled",
+  unsupported_model: "selected model is not supported",
+  endpoint_closed: "selected endpoint is closed",
+  unsupported_parameter: "a request parameter is not supported",
+  invalid_parameter: "a request parameter is invalid",
+  input_image_privacy: "input image triggered the privacy policy",
+  unknown: "unknown provider reason",
+} as const);
+
 export function mapProviderFailure(
   failure: ProviderFailure,
   capability: "Speech" | "Text" | "Transcription" | "Video" | "Vision" = "Text",
@@ -231,6 +243,13 @@ export function mapProviderFailure(
   const code = providerCodeMap[failure.code];
   const videoTerminalClass = capability === "Video" ? safeDashScopeVideoTerminalFailureClass(failure) : undefined;
   const videoSubmitRejection=capability==="Video"?safeDashScopeVideoSubmitRejection(failure):undefined;
+  // Display-only finite diagnostics. Provider-call settlement independently
+  // requires the adapter's original, request-bound runtime evidence.
+  const arkImageRejection=capability==="Vision"&&failure.adapter.version==="1.0.0"&&
+    (failure.adapter.id==="volcengine-agent-plan"&&failure.provider_id==="volcengine-agent-plan"||
+     failure.adapter.id==="volcengine-ark-media"&&failure.provider_id==="volcengine-ark")&&
+    failure.phase==="submit"&&["UPSTREAM_REJECTED","AUTHENTICATION_FAILED","PERMISSION_DENIED","RATE_LIMITED"].includes(failure.code)
+    ? /^ARK_IMAGE_SUBMIT_REJECTION:(400|401|402|403|404|405|413|415|422|429):(invalid_request|permission|quota|content_policy|upstream|unknown):(model_not_found|model_not_open|model_access_disabled|unsupported_model|endpoint_closed|unsupported_parameter|invalid_parameter|input_image_privacy|unknown)$/u.exec(failure.detail):null;
   const videoTerminalReasons = videoProviderFailureReasons;
   const safeHttpStatus = /^HTTP [1-5][0-9]{2}$/u.test(failure.detail)
     ? ` (${failure.detail})`
@@ -254,6 +273,8 @@ export function mapProviderFailure(
     : undefined;
   const baseMessage = videoSubmitRejection!==undefined
     ? `Video provider rejected the request (HTTP ${videoSubmitRejection.status}; reason: ${videoTerminalReasons[videoSubmitRejection.failure_class]})`
+    : arkImageRejection!==null
+    ? `Vision provider rejected the request (HTTP ${arkImageRejection[1]}; reason: ${videoTerminalReasons[arkImageRejection[2] as keyof typeof videoTerminalReasons]}; diagnosis: ${arkImageRejectionReasons[arkImageRejection[3] as keyof typeof arkImageRejectionReasons]})`
     : videoTerminalClass !== undefined
     ? `Video provider rejected the task (reason: ${videoTerminalReasons[videoTerminalClass]})`
     : failure.code === "CONFIG_INVALID" && visualPhase !== undefined

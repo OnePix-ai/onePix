@@ -4,11 +4,12 @@ import {tmpdir} from "node:os";
 import {join} from "node:path";
 import {afterEach,expect,it,vi} from "vitest";
 import {canonicalCreationValue,CreationSessionService,compileMediaAssetManifest,assetPublicationIntentSchema,CreationOperationService,createStandardInput} from "@onepix/application";
-import {assetPublicationSchema,assetAdoptionReceiptSchema,templateBundleRefSchema,pipelineCheckpointSchema,artifactRefSchema,videoCreationDocumentSchema} from "@onepix/domain";
+import {assetPublicationSchema,assetAdoptionReceiptSchema,templateBundleRefSchema,pipelineCheckpointSchema,artifactRefSchema,videoCreationDocumentSchema,assetPreparationDocumentSchema,assetPreparationPlanSchema} from "@onepix/domain";
 import {creationJournalEventSchema,creationAdmissionSchema,creationAdmissionAuthorization,type CreationJournalStore,type CreationJournalEventV2} from "@onepix/agent-contracts";
 import {FileAssetAdoptionStore,FileAssetPublicationStore,FileWorkspaceOwnerStore,FileCreationSessionStore,FsArtifactStore,TaskResourceStore,FsTaskStore,FsTaskWorkspaceStore,FsCheckpointStore,FileCreationAdmissionStore} from "@onepix/persistence";
 import {imageBytes} from "../../../../packages/media/test/composition-fixture.js";
 import {creationFixture} from "../../../../packages/application/test/creation-fixture.js";
+import {assetFixture} from "../../../../packages/application/test/asset-preparation-fixture.js";
 import {NativeAdoptedImages,resolveCreationAdoptedImage} from "../../../../packages/node-engine/src/internal/utility/assets/adopted-image-sources.js";
 import {NativeAdoptedAssetSources} from "../../../../packages/node-engine/src/internal/utility/assets/adopted-sources.js";
 import {productionAuthoringFixture} from "../../../../packages/application/test/production-authoring-fixture.js";
@@ -21,9 +22,9 @@ import {FfmpegRuntimeResolver,MediaExecutionError} from "@onepix/media/node";
 const roots:string[]=[];afterEach(async()=>{vi.restoreAllMocks();for(const root of roots.splice(0))await rm(root,{recursive:true,force:true});});
 const hash=(value:unknown)=>createHash("sha256").update(canonicalCreationValue(value)).digest("hex"),byteHash=(value:Uint8Array)=>createHash("sha256").update(value).digest("hex"),now="2026-11-01T00:00:00.000Z",clock={now:()=>new Date(now)},signal=()=>new AbortController().signal;
 const id=`task_session_${"a".repeat(26)}`,task="task_adopted_images",identity="nfi1:darwin:0000000000000001:0000000000000002:00000000000000000000000000000003";
-async function fixture(){
+async function fixture(native=false){
  const root=await mkdtemp(join(tmpdir(),"onepix-adopted-image-"));roots.push(root);const tasksRoot=join(root,"tasks"),sessions=new FileCreationSessionStore(root),service=new CreationSessionService({store:sessions,clock}),artifacts=new FsArtifactStore(tasksRoot,clock),resources=new TaskResourceStore(tasksRoot);
- await service.create({task_session_id:id,scope:"global",document:creationFixture(),execution_policy:{schema_version:1,mode:"direct",submitted_input_revision:0},resource_catalog_revision:0});
+ const video=creationFixture();await service.create({task_session_id:id,scope:"global",document:native?assetPreparationDocumentSchema.parse({schema_version:2,work_kind:"asset_preparation",id:video.id,revision:0,brief:{title:video.brief.title,objective:video.brief.objective,language:video.brief.language},artifacts:[],resource_bindings:[],packages:[]}):video,execution_policy:{schema_version:1,mode:"direct",submitted_input_revision:0},resource_catalog_revision:0});
  const state=(await sessions.get(id))!,owners=new FileWorkspaceOwnerStore(root);await owners.create({schema_version:2,session_id:id,original_sha256:"a".repeat(64),source:"initialization",source_operation_id:"original",task_id:task,root_id:"root_global",root_identity:identity,root_revision:0,scope:{kind:"global"},created_at:now,writable_prefixes:[""],revision:0,revoked:false});
  await new FsTaskWorkspaceStore(tasksRoot).create({schema_version:1,task_id:task,display_title:"Adopted character references",output_policy:"global",created_at:now,updated_at:now});await new FsTaskStore(tasksRoot).saveMetadata(task,{task_id:task,status:"running",created_at:now,input:{text:"Adopt images"}});
  const events:CreationJournalEventV2[]=[],journal={visit:async(_id:string,visit:(event:CreationJournalEventV2)=>void)=>{for(const event of events)visit(event);}} as CreationJournalStore;
@@ -118,6 +119,19 @@ it("authenticates both generic library images for short-drama conditioning and r
  await f.owners.updateGrant(id,0,{writable_prefixes:[],revoked:false,source_read_revoked:true});
  await expect(owner.assertConditioningOwner(admission,references[0]!,signal())).rejects.toThrow(/scope_denied/);
  expect(put).not.toHaveBeenCalled();
+});
+
+it("allows an exact adopted media image to condition standalone generated views without a verified subject package",async()=>{
+ const f=await fixture(true),row=await f.adopt("portrait",[20,30,40]),reference=row.adopted_images[0]!.artifact,asset=assetPreparationPlanSchema.shape.assets.element.parse(assetFixture("human",["front","left","back"],[]).asset);
+ asset.definition.source_binding_ids=[];asset.nodes[0]!.reference_artifact=reference;
+ const document=assetPreparationDocumentSchema.parse({...f.state.document,revision:1,preparation:{schema_version:1,id:"portrait_views",revision:0,assets:[asset],publish:true}});await f.service.reviseDocument({task_session_id:id,expected_revision:0,operation_id:"prepare_views",document});
+ const request={schema_version:1,pipeline_id:"asset-preparation",pipeline_version:"1.0.0",input:{schema_version:1,work:{id:document.id,revision:document.revision,digest:hash(document)},plan:document.preparation,width:32,height:32,projection:"orthographic",framing:"full-subject"}},admission=creationAdmissionSchema.parse({schema_version:2,operation_id:"generate_views",task_id:`task_${"b".repeat(26)}`,task_session_id:id,scope:"global",input_revision:0,document,resource_catalog_revision:0,request,resources:[],models:[],budget:{max_calls:3,max_cost_microunits:0},estimated_cost:{kind:"known",microunits:0},source:{kind:"direct"},identity_digest:"a".repeat(64),input_digest:hash(request),intent_journal_revision:null,admitted_at:now,local_tool_policy:defaultCreationLocalToolPolicy,workspace_output_owner:{schema_version:1,task_session_id:id,task_id:task,original_sha256:"a".repeat(64)}});
+ const owner=new NativeAdoptedAssetSources({...f.options,entry:()=>({dependencies:{sourceTasksRoot:f.tasksRoot},originalAdmission:async()=>admission,sessions:{get:async()=>({...await f.sessions.get(id),operations:[{id:admission.operation_id,status:"running"}]}),store:f.sessions},journal:f.journal}) as never,manifest:async()=>{throw Error("Media image is no verified subject package");}});
+ await expect(owner.conditioningReference(admission,reference,signal())).resolves.toMatchObject({artifact:reference,adoption_id:row.receipt.id});
+ admission.local_tool_policy={...defaultCreationLocalToolPolicy,asset_access:{read_global:false,write_global:false}};await expect(owner.conditioningReference(admission,reference,signal())).rejects.toThrow("asset_conditioning_reference_unverified");admission.local_tool_policy=defaultCreationLocalToolPolicy;
+ const unselected={...reference,id:`art_${"e".repeat(26)}`};await expect(owner.conditioningReference(admission,unselected,signal())).rejects.toThrow("asset_conditioning_reference_not_admitted");
+ if(admission.document.work_kind!=="asset_preparation")throw Error("asset");const originalPlan=admission.document.preparation!;admission.document.preparation={...originalPlan,revision:1};await expect(owner.conditioningReference(admission,reference,signal())).rejects.toThrow("asset_conditioning_reference_not_admitted");admission.document.preparation=originalPlan;
+ admission.series_parent={} as never;await expect(owner.conditioningReference(admission,reference,signal())).rejects.toThrow("asset_conditioning_reference_not_admitted");
 });
 
 it("rejects malformed convertible image bytes while retaining the committed adoption",async()=>{

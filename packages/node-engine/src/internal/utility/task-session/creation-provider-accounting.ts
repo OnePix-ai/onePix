@@ -1,6 +1,6 @@
 import {taskOwnershipScope} from "@onepix/domain";
 import {workflowSubmitRequestSchema,workflowSubmissionSchema,providerFailureSchema,providerProfileIdSchema} from "@onepix/model-ports";
-import {readDashScopeImageLocalRejection,readDashScopeVideoSubmitRejection,readWaveSpeedVideoSubmitRejection} from "@onepix/provider-adapters";
+import {readArkImageSubmitRejection,readDashScopeImageLocalRejection,readDashScopeVideoSubmitRejection,readWaveSpeedVideoSubmitRejection} from "@onepix/provider-adapters";
 import {speechSynthesisResultSchema,videoGenerationResultSchema,imageGenerationResultSchema} from "@onepix/model-ports";
 import {artifactRecordSchema,artifactRefSchema,historyJsonValueSchema} from "@onepix/domain";
 import {assertCreationBatchChildRequest} from "./creation-batch-proof.js";
@@ -31,6 +31,7 @@ const submitRejectionSchema=providerFailureSchema.omit({detail:true,retry_after_
  failure_class:z.enum(["invalid_request","permission","quota","content_policy","upstream","unknown"]),
  request_digest:z.string().regex(/^[a-f0-9]{64}$/u),task_id:taskIdSchema,profile_id:providerProfileIdSchema,model_id:z.string().min(1).max(128),phase:z.literal("submit"),
 }).strict();
+const arkImageRejectionSchema=submitRejectionSchema.extend({kind:z.literal("ark-image-submit-rejection")}).strict();
 const waveSpeedRejectionSchema=providerFailureSchema.omit({detail:true,retry_after_ms:true}).extend({
  schema_version:z.literal(1),kind:z.literal("wavespeed-video-submit-rejection"),provider_id:z.literal("wavespeed"),
  failure_class:z.enum(["invalid_request","permission","quota","upstream","unknown"]),
@@ -43,7 +44,7 @@ const waveSpeedSubmitRejectionSchema=waveSpeedRejectionSchema.extend({
  http_status:z.union([z.literal(200),z.literal(400),z.literal(401),z.literal(402),z.literal(403),z.literal(404),z.literal(405),z.literal(413),z.literal(415),z.literal(422),z.literal(429)]),
 }).strict();
 const waveSpeedFallbackRejectionSchema=waveSpeedSubmitRejectionSchema.refine(row=>row.fallback_reason===undefined||row.http_status===405&&row.failure_class==="invalid_request"&&row.code==="UPSTREAM_REJECTED"&&row.adapter.id==="wavespeed-avatar"&&row.adapter.version==="1.0.0");
-const submitFailureReceiptSchema=resultSchema.omit({output:true,kind:true}).extend({kind:z.literal("creation-provider-submit-failure"),rejection:z.discriminatedUnion("kind",[submitRejectionSchema,waveSpeedFallbackRejectionSchema])}).strict();
+const submitFailureReceiptSchema=resultSchema.omit({output:true,kind:true}).extend({kind:z.literal("creation-provider-submit-failure"),rejection:z.discriminatedUnion("kind",[submitRejectionSchema,arkImageRejectionSchema,waveSpeedFallbackRejectionSchema])}).strict();
 const localImageRejectionSchema=providerFailureSchema.omit({detail:true,retry_after_ms:true}).extend({
  schema_version:z.literal(1),kind:z.literal("dashscope-image-local-rejection"),
  code:z.literal("CONFIG_INVALID"),phase:z.literal("configure"),retryable:z.literal(false),
@@ -219,13 +220,14 @@ export function createCreationProviderAccounting(options:CreationProviderAccount
   }catch(error){
    let failed=false;
    if(input.capability==="image")try{
-    const rejection=hash(input.request)===identity.request_digest?readDashScopeImageLocalRejection(error,input.request):undefined;
+    const rejection=hash(input.request)===identity.request_digest?(readDashScopeImageLocalRejection(error,input.request)??readArkImageSubmitRejection(error,input.request)):undefined;
     if(rejection){
-     const receipt=localFailureReceiptSchema.parse({schema_version:1,kind:"creation-provider-local-failure",call_id:callId,request_digest:identity.request_digest,provider_task_id:run.task_id,provider_snapshot_digest:snapshotDigest,rejection});
+     const local=rejection.kind==="dashscope-image-local-rejection";
+     const receipt=(local?localFailureReceiptSchema:submitFailureReceiptSchema).parse({schema_version:1,kind:local?"creation-provider-local-failure":"creation-provider-submit-failure",call_id:callId,request_digest:identity.request_digest,provider_task_id:run.task_id,provider_snapshot_digest:snapshotDigest,rejection});
      const result_ref=await options.resources.putJson(run.task_id,receipt);
      await service.settleProviderCall({...settlement,status:"failed",result_ref});failed=true;
     }
-   }catch{/* A missing original unsent receipt must retain uncertainty. */}
+   }catch{/* Missing durable original refusal evidence must retain uncertainty. */}
    if(input.capability==="video"&&!recovered)try{
     const rejection=hash(input.request)===identity.request_digest?(readDashScopeVideoSubmitRejection(error,input.request)??readWaveSpeedVideoSubmitRejection(error,input.request)):undefined;
     if(rejection){

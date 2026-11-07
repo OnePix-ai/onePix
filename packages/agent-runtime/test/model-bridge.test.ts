@@ -3,6 +3,7 @@ import type {
   ModelResponse,
 } from "@openai/agents";
 import {
+  ProviderOperationError,
   textGenerationRequestSchema,
   type ManagedTextGenerationPort,
   type ManagedTextGenerationRequest,
@@ -272,6 +273,89 @@ describe("OnePix Agents model bridge", () => {
       max_calls: 1,
       tools: ["web_search"],
     })).toThrow("agent_managed_tools_unavailable");
+  });
+
+  test.each([
+    {
+      kind: "incomplete envelope",
+      result: { response_format: "json", response: { answer: "private managed result" }, managed_tool_trace: [] },
+    },
+    {
+      kind: "invalid managed trace",
+      result: {
+        adapter: { id: "fixture-managed", version: "1.0.0" }, diagnostics: [],
+        response_format: "json", response: { answer: "private managed result" },
+        managed_tool_trace: [{ tool: "private invalid tool", status: "completed", elapsed_ms: 1, result_count: 0, citations: [] }],
+      },
+    },
+  ])("classifies a received managed $kind as an output decode failure without replay", async ({ result }) => {
+    const port = new FixtureManagedTextGenerationPort(result as ManagedTextGenerationResult);
+    const provider = createOnePixAgentsModelProvider({
+      managed_text_generation: port, text_generation: port, max_output_tokens: 2048,
+      model_id: "explicit-model-id", profile_id: PROFILE_ID, provider_id: "fixture-provider",
+    });
+    const error = await provider.getManagedModel({ max_calls: 1, tools: ["web_search"] })
+      .getResponse(request()).catch(error => error);
+
+    expect(error).toMatchObject({ name: "ProviderOperationError", failure: {
+      code: "OUTPUT_INVALID", phase: "decode", retryable: false, provider_id: "fixture-provider",
+      correlation_id: port.managedCalls[0]!.correlation_id,
+    } });
+    expect(JSON.stringify(error)).not.toMatch(/private managed result|private invalid tool/);
+    expect(port.managedCalls).toHaveLength(1);
+    expect(port.managedCalls[0]!.selection).toEqual({
+      model_id: "explicit-model-id", profile_id: PROFILE_ID, provider_id: "fixture-provider",
+    });
+    expect(port.calls).toHaveLength(0);
+    expect(provider.consumeManagedToolTrace()).toEqual([]);
+  });
+
+  test.each([
+    new TypeError("network response unavailable"),
+    new ProviderOperationError({
+      adapter: { id: "fixture-managed", version: "1.0.0" }, code: "SUBMISSION_UNKNOWN",
+      correlation_id: `correlation_${"a".repeat(26)}`, detail: "Unknown managed submission",
+      phase: "submit", provider_id: "fixture-provider", retryable: false,
+    }),
+    new DOMException("Provider cancelled", "AbortError"),
+  ])("preserves an unreceived managed failure without classifying or replaying it: %s", async failure => {
+    const port = new FixtureManagedTextGenerationPort({} as ManagedTextGenerationResult);
+    port.generateManaged = async (request, signal) => {
+      port.managedCalls.push(request);
+      port.signals.push(signal);
+      throw failure;
+    };
+    const provider = createOnePixAgentsModelProvider({
+      managed_text_generation: port, text_generation: port, max_output_tokens: 2048,
+      model_id: "explicit-model-id", profile_id: PROFILE_ID, provider_id: "fixture-provider",
+    });
+
+    await expect(provider.getManagedModel({ max_calls: 1, tools: ["web_search"] })
+      .getResponse(request())).rejects.toBe(failure);
+    expect(port.managedCalls).toHaveLength(1);
+    expect(port.calls).toHaveLength(0);
+    expect(provider.consumeManagedToolTrace()).toEqual([]);
+  });
+
+  test("honours cancellation after a managed response arrives before decoding its envelope", async () => {
+    const controller = new AbortController();
+    const port = new FixtureManagedTextGenerationPort({} as ManagedTextGenerationResult);
+    const generate = port.generateManaged.bind(port);
+    port.generateManaged = async (request, signal) => {
+      const result = await generate(request, signal);
+      controller.abort();
+      return result;
+    };
+    const provider = createOnePixAgentsModelProvider({
+      managed_text_generation: port, text_generation: port, max_output_tokens: 2048,
+      model_id: "explicit-model-id", profile_id: PROFILE_ID, provider_id: "fixture-provider",
+    });
+
+    await expect(provider.getManagedModel({ max_calls: 1, tools: ["web_search"] })
+      .getResponse(request({ signal: controller.signal }))).rejects.toMatchObject({ name: "AbortError" });
+    expect(port.managedCalls).toHaveLength(1);
+    expect(port.calls).toHaveLength(0);
+    expect(provider.consumeManagedToolTrace()).toEqual([]);
   });
 
   test("honours pre-cancellation and falls back to one immediate final response", async () => {

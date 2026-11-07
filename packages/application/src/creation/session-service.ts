@@ -13,6 +13,8 @@ import {
   resourceRefSchema,
   taskSessionIdSchema,
   type CreationDocumentV2,
+  type AssetPreparationPlanV1,
+  type AssetSourceBindingV1,
   type TaskSessionId,
 } from "@onepix/domain";
 import {
@@ -71,7 +73,21 @@ function replaceDocument(state: CreationStateV2, document: CreationDocumentV2): 
   state.session.phase = "working";
   delete state.session.pending_review;
 }
-export function assertCreationProposal(before: CreationDocumentV2, after: CreationDocumentV2): void {
+const unpreparedAssetSourceConditioning=Symbol("unprepared_asset_source_conditioning");
+type PreparationAsset=AssetPreparationPlanV1["assets"][number];
+function conditionsOriginalSource(previous:PreparationAsset,next:PreparationAsset,source:AssetSourceBindingV1):boolean{
+  if(source.subject.kind!=="single"||source.normalized_source||source.transformation_receipt||source.image.exif_orientation!==1||next.sources.length||next.definition.source_binding_ids.length||previous.recipe.required_views.some(angle=>!next.recipe.required_views.includes(angle)))return false;
+  const nodes=new Map(next.nodes.map(node=>[node.id,node])),checked=new Map<string,boolean>(),visiting=new Set<string>();
+  const conditioned=(id:string):boolean=>{
+    if(checked.has(id))return checked.get(id)!;
+    if(visiting.has(id))return false;
+    visiting.add(id);const node=nodes.get(id);
+    const result=!!node&&node.kind==="generate"&&(node.reference_artifact?canonicalCreationValue(node.reference_artifact)===canonicalCreationValue(source.source):node.depends_on.length>0&&node.depends_on.every(conditioned));
+    visiting.delete(id);checked.set(id,result);return result;
+  };
+  return next.nodes.every(node=>conditioned(node.id))&&next.recipe.required_views.every(angle=>next.nodes.some(node=>node.angle===angle&&conditioned(node.id)));
+}
+export function assertCreationProposal(before: CreationDocumentV2, after: CreationDocumentV2, draftProof?:typeof unpreparedAssetSourceConditioning): void {
   if (after.work_kind!==before.work_kind || after.id !== before.id || after.revision !== before.revision + 1) {
     throw new CreationSessionError("INVALID_STATE");
   }
@@ -85,8 +101,8 @@ export function assertCreationProposal(before: CreationDocumentV2, after: Creati
   if(before.work_kind!=="video"||after.work_kind!=="video"){
     if(before.work_kind==="asset_preparation"&&after.work_kind==="asset_preparation")for(const previous of before.preparation?.assets??[]){
       const next=after.preparation?.assets.find(asset=>asset.definition.asset_id===previous.definition.asset_id);
-      for(const source of previous.sources)if(!next?.sources.some(candidate=>candidate.id===source.id&&canonicalCreationValue(candidate)===canonicalCreationValue(source)))throw new CreationSessionError("INVALID_STATE",[previous.definition.asset_id,source.id]);
-      for(const invariant of previous.definition.invariants.filter(item=>item.locked))if(!next||!next.definition.invariants.some(item=>item.id===invariant.id&&item.value===invariant.value&&item.kind===invariant.kind&&item.locked))throw new CreationSessionError("INVALID_STATE",[previous.definition.asset_id,invariant.id]);
+      for(const source of previous.sources)if(!next?.sources.some(candidate=>candidate.id===source.id&&canonicalCreationValue(candidate)===canonicalCreationValue(source))&&!(draftProof===unpreparedAssetSourceConditioning&&!before.packages.length&&!after.packages.length&&next&&conditionsOriginalSource(previous,next,source)))throw new CreationSessionError("INVALID_STATE",[previous.definition.asset_id,source.id],"locked_asset_source");
+      for(const invariant of previous.definition.invariants.filter(item=>item.locked))if(!next||!next.definition.invariants.some(item=>item.id===invariant.id&&item.value===invariant.value&&item.kind===invariant.kind&&item.locked))throw new CreationSessionError("INVALID_STATE",[previous.definition.asset_id,invariant.id],"locked_asset_invariant");
     }
     return;
   }
@@ -315,13 +331,30 @@ export class CreationSessionService {
       }
     });
   }
+  private async assetSourcesStillUnprepared(state:CreationStateV2):Promise<boolean>{
+    if(state.operations.length)return false;
+    const revisions=new Set([0,...state.undo_stack,...state.redo_stack,...state.receipts.map(receipt=>receipt.document_revision)]);
+    try{for(const revision of revisions){
+      const document=await this.store.getDocument(state.session.task_session_id,revision);
+      if(!document||document.id!==state.document.id||document.work_kind==="asset_preparation"&&document.packages.length)return false;
+    }}catch{return false;}
+    return true;
+  }
   async reviseDocument(raw: ReviseCreationDocumentInput, beforeCommit?: () => Promise<void>, admission?: CreationCommitAdmission) {
     const input = parse(reviseCreationDocumentInputSchema, raw);
-    return this.mutate("revise_document", input, state => {
+    return this.mutate("revise_document", input, async state => {
       const before=state.document,declaring=before.work_kind!==input.document.work_kind;
       if(declaring){
         if(!state.initial_work_kinds?.includes(input.document.work_kind)||before.work_kind!=="video"||before.shots.length||before.artifacts.length||before.audio_tracks.length||before.timeline.clips.length||state.operations.length||state.production_phase||state.pipeline_stage_review||input.document.id!==before.id||input.document.revision!==before.revision+1||canonicalCreationValue(input.document.resource_bindings)!==canonicalCreationValue(before.resource_bindings)||canonicalCreationValue(input.document.style_selection??null)!==canonicalCreationValue(before.style_selection??null))throw new CreationSessionError("INVALID_STATE");
-      }else assertCreationProposal(before,input.document);
+      }else{
+        const next=input.document;
+        const conditioning=before.work_kind==="asset_preparation"&&next.work_kind==="asset_preparation"&&!before.packages.length&&!next.packages.length&&before.preparation?.assets.some(previous=>{
+          const asset=next.preparation?.assets.find(asset=>asset.definition.asset_id===previous.definition.asset_id);
+          return asset&&previous.sources.some(source=>!asset.sources.some(candidate=>canonicalCreationValue(candidate)===canonicalCreationValue(source))&&conditionsOriginalSource(previous,asset,source));
+        });
+        const proof=conditioning&&await this.assetSourcesStillUnprepared(state)?unpreparedAssetSourceConditioning:undefined;
+        assertCreationProposal(before,next,proof);
+      }
       replaceDocument(state, input.document);
       if(declaring){delete state.initial_work_kinds;state.undo_stack=[];state.redo_stack=[];}
       else if(input.document.work_kind!=="video"||input.document.shots.length||input.document.artifacts.length||input.document.production)delete state.initial_work_kinds;

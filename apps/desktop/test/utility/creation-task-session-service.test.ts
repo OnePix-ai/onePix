@@ -3,7 +3,7 @@ import { createOnePixUserDataLayoutFromRoot, onePixPathFlavorForPlatform } from 
 import { installCleanupNativeEvidence, runCleanupOwnerOperation } from "../../../../tests/support/configuration-cleanup-native-evidence.js";
 import { schemaPlanningSelectionFixture } from "../../../../tests/support/configuration-cleanup-planning-fixtures.js";
 import { taskSessionCreateAgentRequestSchema, taskSessionGenerateRequestSchema, type TaskSessionGenerateRequestV1 } from "@onepix/contracts";
-import { videoCreationDocumentSchema, artifactRefSchema, pipelineRequestSchema, previewRefSchema, templateBundleRefSchema, defaultTaskCreationDraft } from "@onepix/domain";
+import { videoCreationDocumentSchema, artifactRefSchema, resourceRefSchema, assetPreparationPlanSchema, pipelineRequestSchema, previewRefSchema, templateBundleRefSchema, defaultTaskCreationDraft } from "@onepix/domain";
 import { sourcePage } from "../../../../packages/agent-contracts/test/creation-source-fixture.js";
 import { creationFixture } from "../../../../packages/application/test/creation-fixture.js";
 import { creationAppliedResourceProof } from "@onepix/agent-contracts";
@@ -2026,6 +2026,61 @@ it("sends current exact guidance and its real task binding to the live planner w
  expect(captured!.request.constraints.creation_work).toEqual({schema_version:1,id:document.id,revision:document.revision,digest:createHash("sha256").update(canonicalCreationValue(document)).digest("hex"),output:requireVideoCreationDocument(document).brief.output,shots:[]});
  expect(JSON.stringify(captured!.request.constraints.creation_work)).not.toContain("artifacts");
  expect(captured!.request).toMatchObject({preferred_pipeline:{id:"standard",version:"1.0.0"},capability_requirements:["video-generation"]});
+});
+
+it.each([
+ {capabilities:["asset-preparation"] as const,work_kind:"asset_preparation"},
+ {capabilities:["series-production"] as const,work_kind:"series"},
+ {capabilities:["standard","asset-preparation"] as const,work_kind:"video"},
+])("initializes an explicitly authorized workflow family without a video placeholder: $work_kind",async({capabilities,work_kind})=>{
+ const f=await desktopFixture(),service=f.service(),id=`task_session_${"n".repeat(26)}`;
+ const creation_authorization={schema_version:1 as const,execution_policy:{mode:"plan_review" as const},capabilities:[...capabilities],budget:{max_calls:8,cost_policy:{kind:"unknown_allowed" as const}}};
+ const request={schema_version:1 as const,task_session_id:id,idempotency_key:`task_session_operation_${"n".repeat(26)}`,display_title:"Explicit native work",output_policy:"global" as const,initial_message:"Prepare the requested native work",creation_authorization,agent_composition:{schema_version:3 as const,source_selections:{knowledge:[],skills:[]}}};
+ await service.createAgent(request);
+ const original=(await f.entry.initializations.get(id))!,state=(await f.entry.sessions.get(id))!;
+ expect(original.document.work_kind).toBe(work_kind);expect(state.document.work_kind).toBe(work_kind);
+ expect(original.creation_authorization).toEqual(creation_authorization);
+ if(work_kind!=="video")expect(state.initial_work_kinds).toBeUndefined();
+ else expect(state.initial_work_kinds).toEqual(["video","asset_preparation"]);
+ await service.createAgent(request);
+ expect((await f.entry.initializations.get(id))!.document).toEqual(original.document);expect(f.starts).toEqual([]);
+});
+
+it("anchors planning to the latest original request while retaining historical instructions as ordered context",async()=>{
+ const f=await desktopFixture(),service=f.service(),id=`task_session_${"q".repeat(26)}`;
+ const created=await service.createAgent({schema_version:1,task_session_id:id,idempotency_key:`task_session_operation_${"a".repeat(26)}`,display_title:"Planning request provenance",output_policy:"global",initial_message:"Create a five-second character film",agent_composition:{schema_version:3,source_selections:{knowledge:[],skills:[]}}});
+ const old="Download the reference only. Do not generate video in this turn.";
+ await service.send({schema_version:1,task_session_id:id,expected_revision:created.revision,idempotency_key:`task_session_operation_${"b".repeat(26)}`,message:old});
+ const latest="Generate the character views first, publish them as global assets, then finish the film.";
+ await service.send({schema_version:1,task_session_id:id,expected_revision:(await f.metadata.get(id))!.revision,idempotency_key:`task_session_operation_${"c".repeat(26)}`,message:latest});
+ const before=(await f.entry.sessions.get(id))!,events=(await f.entry.journal.page(id,{limit:100})).items;
+ let captured:Parameters<typeof f.planner.plan>[0]|undefined;
+ const failed={agent_session_id:`agt_${"a".repeat(32)}`,status:"failed",failure_code:"agent_unavailable"};f.planner.plan=async request=>{captured=request;return failed;};f.planner.get=async()=>failed;
+ await generateInFixture(service,f.metadata,{schema_version:1,task_session_id:id,expected_revision:(await f.metadata.get(id))!.revision,idempotency_key:`task_session_operation_${"d".repeat(26)}`});
+ expect(captured!.request.goal).toBe(latest);expect(captured!.request.goal).not.toContain(old);
+ const user=events.find(event=>event.event_id===`task_session_operation_${"c".repeat(26)}`)!;
+ expect(captured!.request.constraints).toMatchObject({current_user_request:{event_id:user.event_id,sequence:user.sequence},current_work_objective:before.document.brief.objective,conversation_context:{schema_version:1,entries:expect.arrayContaining([expect.objectContaining({role:"user",text:old})])}});
+ expect((await f.entry.sessions.get(id))!.document).toEqual(before.document);
+ expect((await f.entry.journal.page(id,{limit:100})).items.slice(0,events.length)).toEqual(events);expect(f.starts).toEqual([]);
+});
+
+it.each(["asset_preparation","series"] as const)("routes the current %s work to its native pipeline and artifact contract",async work_kind=>{
+ const f=await desktopFixture(),service=f.service(),id=`task_session_${"q".repeat(26)}`;
+ const model_overrides={schema_version:2 as const,planning:{provider_id:"selected-provider",profile_id:`provider_profile_${"p".repeat(26)}`,model_id:"selected-model"}};
+ const created=await service.createAgent({schema_version:1,task_session_id:id,idempotency_key:`task_session_operation_${"a".repeat(26)}`,display_title:"Native work",output_policy:"global",initial_message:"Prepare the current native work",agent_composition:{schema_version:3,source_selections:{knowledge:[],skills:[]},model_overrides}});
+ const initial=(await f.entry.sessions.get(id))!,base={schema_version:2 as const,id:initial.document.id,revision:initial.document.revision+1,brief:{title:"Native work",objective:"Prepare the current native work",language:"en"},artifacts:[],resource_bindings:initial.document.resource_bindings,...(initial.document.style_selection?{style_selection:initial.document.style_selection}:{})};
+ const {assetFixture}=await import("../../../../packages/application/test/asset-preparation-fixture.js");
+ const preparation=assetPreparationPlanSchema.parse({schema_version:1,id:"exact_preparation",revision:0,assets:[assetFixture("human",["front"],[]).asset],publish:false});
+ const series={manifest:resourceRefSchema.parse({schema_version:1,task_id:"task_fixture",id:`res_${"m".repeat(26)}`,digest:"e".repeat(64)})};
+ const document=work_kind==="asset_preparation"?{...base,work_kind,preparation,packages:[]}:{...base,work_kind,series};
+ await f.entry.sessions.reviseDocument({task_session_id:id,operation_id:"declare-native-work",expected_revision:initial.revision,document});
+ const original=await f.entry.initializations.get(id);let captured:Parameters<typeof f.planner.plan>[0]|undefined;
+ const failed={agent_session_id:`agt_${"a".repeat(32)}`,status:"failed",failure_code:"agent_unavailable"};f.planner.plan=async request=>{captured=request;return failed;};f.planner.get=async()=>failed;
+ await generateInFixture(service,f.metadata,{schema_version:1,task_session_id:id,expected_revision:created.revision,idempotency_key:`task_session_operation_${"b".repeat(26)}`});
+ const pipeline=work_kind==="asset_preparation"?"asset-preparation":"series-production";
+ expect(captured!.request).toMatchObject({preferred_pipeline:{id:pipeline,version:"1.0.0"},capability_requirements:[pipeline],desired_artifact_kinds:[work_kind==="asset_preparation"?"image":"video"],model_overrides,constraints:{current_work_ref:{id:document.id,revision:document.revision,digest:createHash("sha256").update(canonicalCreationValue(document)).digest("hex")}}});
+ expect(captured!.request.constraints?.creation_work).toBeUndefined();expect(await f.entry.initializations.get(id)).toEqual(original);expect((await f.entry.sessions.get(id))!.document).toEqual(document);expect(f.starts).toEqual([]);
+ expect(captured!.request.constraints?.native_work).toEqual(work_kind==="asset_preparation"?{schema_version:1,work_kind,preparation}:{schema_version:1,work_kind,series});
 });
 
 it("routes prepared continuity work to its native short-drama planner without changing the original grant or frame clock",async()=>{

@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import type { TextGenerationRequest } from "@onepix/model-ports";
 import type { ProviderAdapterContext } from "../src/index.js";
 import type { ProviderHttpRequestInput, ProviderHttpStreamResponse } from "@onepix/provider-adapters/node";
-import { createArkAgentPlanBindings, createArkAgentPlanRegistration, createProfileFromTemplate, createProviderConfigSnapshot, ProviderConcurrencyRegistry } from "../src/index.js";
+import { assertProfileMatchesTemplate, createArkAgentPlanBindings, createArkAgentPlanRegistration, createProfileFromTemplate, createProviderConfigSnapshot, ProviderConcurrencyRegistry } from "../src/index.js";
 import { withJsonObjectEvidence } from "./fixtures/capability-evidence.js";
 
 describe("Agent Plan text through combined registration", () => {
@@ -12,7 +12,8 @@ describe("Agent Plan text through combined registration", () => {
     { stream: false, omitCatalogEdition: true },
     { stream: true, omitCatalogEdition: true },
   ])("executes verified Agent JSON output on the dedicated route (stream=$stream, omitCatalogEdition=$omitCatalogEdition)", async ({ stream, omitCatalogEdition }) => {
-    const created = createProfileFromTemplate({ alias: "Plan", profile_id: "provider_profile_01j00000000000000000000000", template_id: "volcengine-agent-plan" });
+    const defaults = createProfileFromTemplate({ alias: "Plan", profile_id: "provider_profile_01j00000000000000000000000", template_id: "volcengine-agent-plan" });
+    const created = assertProfileMatchesTemplate({ ...defaults, limits: { ...defaults.limits, first_byte_timeout_ms: 120_000, idle_timeout_ms: 120_000, total_timeout_ms: 300_000 } });
     const { model_catalog_edition: _edition, ...config } = created.config;
     const profile = withJsonObjectEvidence({ ...created, ...(omitCatalogEdition ? { config } : {}), enabled: true, credential_ref: "credential_01j00000000000000000000000" });
     const model = profile.models[0]!;
@@ -46,6 +47,7 @@ describe("Agent Plan text through combined registration", () => {
       await expect(adapter.generate(request, new AbortController().signal)).resolves.toMatchObject({ response_format: "json", response: { script: "ready" } });
     }
     expect(requests).toHaveLength(1);
+    expect(requests[0]!.limits).toEqual({ connect_timeout_ms: 5_000, first_byte_timeout_ms: 300_000, idle_timeout_ms: 300_000, total_timeout_ms: 300_000 });
     expect("target" in requests[0]! && String(requests[0].target)).toBe("https://ark.cn-beijing.volces.com/api/plan/v3/chat/completions");
     expect(JSON.parse(new TextDecoder().decode(requests[0]!.body))).toMatchObject({ stream, model: model.model_id, response_format: { type: "json_object" } });
     expect(requests[0]!.credential?.purpose.provider_id).toBe("volcengine-agent-plan");

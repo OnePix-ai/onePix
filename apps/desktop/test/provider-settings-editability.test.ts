@@ -15,6 +15,7 @@ import {
 
 import { createAtomicFileAdapter } from "../src/main/atomic-file-adapter.js";
 import { projectRendererCapabilityCatalog } from "../src/main/provider-capability-catalog.js";
+import { sanitizeProviderProfileForRenderer } from "../src/main/provider-profile-projection.js";
 import {
   PersistentProviderSettingsService,
   reconstructEditableProfile,
@@ -34,15 +35,56 @@ describe("saved built-in provider editability", () => {
     await rm(root, { force: true, recursive: true });
   });
 
-  const open = (): Promise<PersistentProviderSettingsService> =>
+  const open = (credentialConfigured = false): Promise<PersistentProviderSettingsService> =>
     PersistentProviderSettingsService.create({
       createSnapshot: createProviderConfigSnapshot,
-      credentials: { configured: async () => false },
+      credentials: { configured: async () => credentialConfigured },
       file: createAtomicFileAdapter(root, "providers.json"),
       nextPreparedSettingsId: () => `prepared_provider_settings_${++preparedSequence}`,
       nextProfileId: () => PROFILE_ID,
       templateById: providerTemplateById,
     });
+
+  it.each(["volcengine-agent-plan", "openai-compatible", "wavespeed"])("keeps the single %s timeout effective through create, update and reopen", async templateId => {
+    const template = providerTemplateById(templateId), service = await open();
+    const created = await service.prepareCreate({ template_id: templateId, limits: { total_timeout_ms: 300_000 } });
+    await service.commitPrepared(created.prepared_settings_id);
+    const original = service.current().profiles[0]!;
+    expect(original.limits).toMatchObject({ connect_timeout_ms: template.profile_defaults.limits.connect_timeout_ms, first_byte_timeout_ms: 300_000, idle_timeout_ms: 300_000, total_timeout_ms: 300_000 });
+    for (const total_timeout_ms of [450_000, 30_000]) {
+      const updated = await service.prepareUpdate({ profile_id: PROFILE_ID, limits: { total_timeout_ms } });
+      await service.commitPrepared(updated.prepared_settings_id);
+      const reopened = (await open()).current().profiles[0]!;
+      expect(reopened.limits).toEqual({ ...original.limits, first_byte_timeout_ms: total_timeout_ms, idle_timeout_ms: total_timeout_ms, total_timeout_ms });
+      expect(reopened.models).toEqual(original.models);expect(reopened.config).toEqual(original.config);expect(reopened.endpoint).toEqual(original.endpoint);
+    }
+    const aliasOnly = await service.prepareUpdate({ profile_id: PROFILE_ID, alias: "Same timeout" });
+    expect(aliasOnly.profile.limits).toMatchObject({ first_byte_timeout_ms: 30_000, idle_timeout_ms: 30_000, total_timeout_ms: 30_000 });
+    await expect(service.prepareUpdate({ profile_id: PROFILE_ID, limits: { total_timeout_ms: 29_999 } })).rejects.toMatchObject({ code: "PROVIDER_PROFILE_UPDATE_INVALID" });
+  });
+
+  it("canonicalizes saved single-timeout profiles without losing their credentials or model catalog", async () => {
+    const template = providerTemplateById("volcengine-agent-plan"), original = createProfileFromTemplate({ alias: "Current account", profile_id: PROFILE_ID, template_id: template.template_id });
+    const saved = { ...original, credential_ref: `credential_${"a".repeat(26)}` as const,
+      limits: { ...template.profile_defaults.limits, total_timeout_ms: 300_000 } };
+    await createAtomicFileAdapter(root, "providers.json").writeAtomic(new TextEncoder().encode(JSON.stringify({ schema_version: 6, revision: 1, defaults: {}, agent_defaults: {}, profiles: [saved] })));
+    const service = await open(true), loaded = service.current().profiles[0]!;
+    expect(loaded.limits).toEqual({ ...saved.limits, first_byte_timeout_ms: 300_000, idle_timeout_ms: 300_000 });
+    expect(loaded.credential_ref).toBe(saved.credential_ref);expect(loaded.models).toEqual(saved.models);expect(loaded.config).toEqual(saved.config);
+    expect(sanitizeProviderProfileForRenderer(loaded, template).limits).toEqual(loaded.limits);
+    const update = await service.prepareUpdate({ profile_id: PROFILE_ID, limits: { total_timeout_ms: 300_000 } });
+    await service.commitPrepared(update.prepared_settings_id);
+    expect((await open(true)).current().profiles[0]).toEqual(loaded);
+    expect(saved.limits.first_byte_timeout_ms).toBe(120_000);
+  });
+
+  it("preserves independently editable response timeouts when only their total changes", async () => {
+    const service = await open(), created = await service.prepareCreate({ template_id: "aliyun-token-plan-personal", limits: { first_byte_timeout_ms: 60_000, idle_timeout_ms: 90_000, total_timeout_ms: 180_000 } });
+    await service.commitPrepared(created.prepared_settings_id);
+    const updated = await service.prepareUpdate({ profile_id: PROFILE_ID, limits: { total_timeout_ms: 300_000 } });
+    await service.commitPrepared(updated.prepared_settings_id);
+    expect((await open()).current().profiles[0]!.limits).toMatchObject({ first_byte_timeout_ms: 60_000, idle_timeout_ms: 90_000, total_timeout_ms: 300_000 });
+  });
 
   it("saves WaveSpeed without a Key and preserves both fixed models through settings edits", async () => {
     const template = listProviderTemplates().find(row => row.provider_id === "wavespeed");

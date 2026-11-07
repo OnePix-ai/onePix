@@ -1,5 +1,6 @@
 import { requireVideoCreationDocument, templateBundleRefSchema } from "@onepix/domain";
 import { creationFixture } from "../../domain/test/creation-fixture.js";
+import { assetFixture } from "../../application/test/asset-preparation-fixture.js";
 import { sourcePage } from "../../agent-contracts/test/creation-source-fixture.js";
 import { catalogFixture } from "../../agent-contracts/test/creation-catalog-fixture.js";
 import { describe, expect, it } from "vitest";
@@ -72,12 +73,160 @@ it("compiles a typed partial document section against the exact host work and pr
  await expect(adapter(port).decide(current,options())).resolves.toMatchObject({type:"revise_document",document:{...before,revision:before.revision+1,brief:{...before.brief,title:"Winter snowball film"}}});
  expect(current.document).toEqual(before);expect(port.calls).toHaveLength(1);
 });
+it.each(["plan_review", "direct", "interactive"] as const)("guides reusable referenced views through pending native preparation under the original %s authority", async mode => {
+  const current = turn(), document = creationFixture();
+  const pin = { id: "character_reference", kind: "character" as const, artifact: { id: "image_a", revision: 0 }, locked: true };
+  const visual = { pin_id: pin.id, role: "reference_image" as const }, shot_ids = document.shots.map(shot => shot.id);
+  const identity = { id: "original_identity", kind: "character" as const, shot_ids, invariants: "Preserve the supplied real subject identity and age", visual_inputs: [visual] };
+  document.continuity = { schema_version: 1, requirements: [identity], visual_pins: [pin], voice_pins: [] };
+  for (const shot of document.shots) shot.continuity = { visuals: [visual] };
+  current.document = document;
+  current.execution_policy = mode === "plan_review"
+    ? { schema_version: 1, mode, approved_plan_revision: null }
+    : mode === "direct" ? { schema_version: 1, mode, submitted_input_revision: document.revision } : { schema_version: 1, mode };
+  current.current_user_request = { event_id: "original-user", sequence: 1, text: "Prepare reusable front, three-quarter and side views with a blue coat from the existing real reference, deliver them in one framed reference sheet, then animate one person walking." };
+  const preparation = { id: "shared_appearance", kind: "appearance", shot_ids, invariants: "The same subject wears a blue coat", visual_inputs: [], preparation: { pipeline: "short-drama", subject_ids: [pin.id] } };
+  const before = structuredClone(current), port = new CountingPort([{ schema_version: 2, type: "revise_document", assistant_message: "Prepare the shared referenced appearance", document: { continuity: { requirements: [identity, preparation] } } }]);
+  const decision = await adapter(port).decide(current, options());
+  expect(decision).toMatchObject({ type: "revise_document", document: { work_kind: "video", id: document.id, revision: document.revision + 1, artifacts: document.artifacts, shots: document.shots, continuity: { requirements: [identity, preparation], visual_pins: [pin] } } });
+  expect(current).toEqual(before);
+  const sent = payload(port.calls[0]!.prompt), instructions = port.calls[0]!.prompt.split("[USER]\n")[0]!;
+  expect(sent.trusted_state.execution_policy).toEqual(current.execution_policy);
+  expect(sent.current_document.continuity).toEqual(document.continuity);
+  expect(sent.current_user_request).toEqual(current.current_user_request);
+  expect(instructions).toContain("explicit reusable multi-view/appearance preparation from references");
+  expect(instructions).toContain("add a separate pending requirement with visual_inputs=[] and preparation={pipeline:short-drama,subject_ids:[exact canonical subject IDs]}");
+  expect(instructions).toContain("Preserve realized identity requirements, locked source pins and scoped shot associations");
+  expect(instructions).toContain("uses exact locked reference_artifact/verified-view bindings when supplied");
+  expect(instructions).toContain("Keep the populated video work_kind, work identity, execution_policy, approval, scopes, model selections and cumulative budget");
+  expect(instructions).toContain("Put angles/framing and sheet composition/delivery in recipes/delivery, outside identity/appearance invariants");
+  expect(instructions).toContain("each generated view depicts one subject at its named angle, never a whole sheet or duplicate subjects in final motion");
+});
+it("keeps ordinary referenced video eligible without mandatory reusable asset preparation", async () => {
+  const current = turn(), document = creationFixture();
+  document.shots = [document.shots[0]!]; document.timeline.clips = [];
+  current.document = document;
+  current.execution_policy = { schema_version: 1, mode: "plan_review", approved_plan_revision: null };
+  current.current_user_request = { event_id: "original-user", sequence: 1, text: "Animate this existing image as one short walking clip." };
+  const port = new CountingPort([{ ...reply, planning_intent: "ready" }]);
+  await expect(adapter(port).decide(current, options())).resolves.toMatchObject({ type: "reply", planning_intent: "ready" });
+  expect(port.calls[0]!.prompt.split("[USER]\n")[0]!).toContain("Ordinary referenced clips without reusable-view/appearance preparation need no short-drama");
+});
 it.each(["series","asset_preparation"] as const)("compiles incremental %s work without inventing video-only fields or changing original refs",async work_kind=>{
  const base=turn(),common={schema_version:2,id:"work-demo",revision:0,brief:{title:"Demo",objective:"Read",language:"en"},artifacts:[],resource_bindings:[]};
  const current=parseCreationTurn({...base,document:{...common,work_kind,...(work_kind==="series"?{series:{}}:{packages:[]})}});
  const port=new CountingPort([{schema_version:2,type:"revise_document",assistant_message:"Revise objective",document:{brief:{objective:"Preserve character continuity"}}}]);
  const result=await adapter(port).decide(current,options());expect(result).toMatchObject({type:"revise_document",document:{...current.document,revision:1,brief:{...current.document.brief,objective:"Preserve character continuity"}}});
  if(result.type!=="revise_document")throw Error("Expected revision");expect(result.document).not.toHaveProperty("shots");expect(current.document.revision).toBe(0);
+});
+it.each((["asset_preparation", "series"] as const).flatMap(work_kind => (["interactive", "direct", "plan_review"] as const).flatMap(mode => (["minimal", "partial", "full"] as const).map(form => ({ work_kind, mode, form })))))("declares authorized pristine $work_kind work under $mode with a $form proposal through the real adapter and original host guard", async ({ work_kind, mode, form }) => {
+  const current = turn(); current.initial_work_kinds = ["video", "asset_preparation", "series"];
+  current.execution_policy = mode === "plan_review" ? { schema_version: 1, mode, approved_plan_revision: null } : mode === "direct" ? { schema_version: 1, mode, submitted_input_revision: 0 } : { schema_version: 1, mode };
+  const style = { kind: "style" as const, id: "original_style", scope: { kind: "global" as const }, revision: 1, digest: "a".repeat(64) };
+  current.document.resource_bindings = [{ ref: style }];
+  current.document.style_selection = { schema_version: 1, preset: style, components: { art: null, brand: null, camera: null, layout: null } };
+  const { output: _output, ...brief } = requireVideoCreationDocument(current.document).brief;
+  const changed = form === "partial" ? { brief: { title: "Requested native title" }, artifacts: [creationFixture().artifacts[0]!] } : {};
+  const document = { schema_version: 2, work_kind, id: current.document.id, revision: 1, brief: { ...brief, ...changed.brief }, artifacts: changed.artifacts ?? [], resource_bindings: current.document.resource_bindings, style_selection: current.document.style_selection, ...(work_kind === "asset_preparation" ? { packages: [] } : { series: {} }) };
+  const port = new CountingPort([{ schema_version: 2, type: "revise_document", assistant_message: "Declare the original native work", document: form === "full" ? document : { work_kind, ...changed } }]);
+  const decision = await adapter(port).decide(current, options());
+  expect(decision).toMatchObject({ type: "revise_document", document });
+  if (decision.type !== "revise_document") throw Error("Expected native declaration");
+  for (const field of ["shots", "timeline", "audio_tracks"]) expect(decision.document).not.toHaveProperty(field);
+  expect(payload(port.calls[0]!.prompt).trusted_state.initial_work_kinds).toEqual(["video", "asset_preparation", "series"]);
+  expect(port.calls[0]!.prompt.split("[USER]\n")[0]!).toContain("For initial_work_kinds, declare the native document.work_kind before commands or source/artifact edits");
+  expect(port.calls[0]!.prompt.split("[USER]\n")[0]!).not.toContain("declarations instead require the full target schema");
+  if (work_kind === "asset_preparation") expect(decision.document).not.toHaveProperty("preparation");
+  let stored: CreationStateV2 | undefined;
+  const documents = new Map<number, CreationTurnV2["document"]>();
+  const service = new CreationSessionService({ clock: { now: () => new Date("2026-10-21T00:00:00Z") }, store: {
+    async get() { return stored && structuredClone(stored); },
+    async getDocument(_id, revision) { const saved = documents.get(revision); return saved && structuredClone(saved); },
+    async save(state, expected) { if ((stored?.revision ?? null) !== expected) return false; stored = structuredClone(state); documents.set(state.document.revision, structuredClone(state.document)); return true; },
+  } });
+  await service.create({ task_session_id: current.task_session_id, scope: "global", document: current.document, initial_work_kinds: current.initial_work_kinds, execution_policy: current.execution_policy, resource_catalog_revision: 0 });
+  if (work_kind === "asset_preparation" && mode === "plan_review" && form === "minimal") {
+    for (const change of [{ style_selection: null }, { resource_bindings: [] }]) {
+      const conflicting = await adapter(new CountingPort([{ schema_version: 2, type: "revise_document", assistant_message: "Attempt a binding change", document: { work_kind, ...change } }])).decide(current, options());
+      if (conflicting.type !== "revise_document") throw Error("Expected a declaration proposal");
+      await expect(service.reviseDocument({ task_session_id: current.task_session_id, expected_revision: 0, operation_id: "conflicting_binding", document: conflicting.document })).rejects.toThrow();
+    }
+  }
+  await service.reviseDocument({ task_session_id: current.task_session_id, expected_revision: 0, operation_id: "declare_original_work", document: decision.document });
+  const committed = (await service.get(current.task_session_id))!;
+  expect(committed.document).toEqual(decision.document);
+  expect(committed.session.execution_policy).toEqual(current.execution_policy);
+  expect(committed.initial_work_kinds).toBeUndefined();
+  await expect(service.reviseDocument({ task_session_id: current.task_session_id, expected_revision: committed.revision, operation_id: "change_bound_kind", document: { ...current.document, revision: 2 } })).rejects.toThrow();
+});
+it("preserves typed source bindings and separates standalone conditioning from verified-view authority", async () => {
+  const current = turn(); current.initial_work_kinds = ["video", "asset_preparation"];
+  const preparation = { schema_version: 1, id: "original_preparation", revision: 0, publish: false, assets: [assetFixture("human", ["front", "left", "back"], ["front"]).asset] };
+  const port = new CountingPort([{ schema_version: 2, type: "revise_document", assistant_message: "Declare native source preparation", document: { work_kind: "asset_preparation", preparation } }]);
+  await expect(adapter(port).decide(current, options())).resolves.toMatchObject({ type: "revise_document", document: { work_kind: "asset_preparation", preparation } });
+  const instructions = port.calls[0]!.prompt.split("[USER]\n")[0]!;
+  expect(instructions).toContain("Standalone: commit document.preparation before ready");
+  expect(instructions).toContain("exact captured/adopted image ArtifactRef");
+  expect(instructions).toContain("no verified-view claim");
+  expect(instructions).toContain("later nodes depends_on the generated front node");
+  expect(instructions).toContain("description/invariants describe one subject");
+  expect(instructions).toContain("workspace.import -> creation.source.adopt");
+  expect(instructions).toContain("Generate in admitted work scope");
+  expect(instructions).toContain("publish/promote to global only through authorized native publication after real output");
+});
+it.each(["absent", "denied", "shots", "artifacts", "audio"] as const)("rejects an initial native declaration when original permission or pristine work is %s", async boundary => {
+  const current = turn(), video = requireVideoCreationDocument(current.document);
+  if (boundary !== "absent") current.initial_work_kinds = boundary === "denied" ? ["video"] : ["video", "asset_preparation"];
+  if (boundary === "shots") video.shots = [{ id: "original_shot", intent: "Keep this video", duration_frames: 90, candidates: [], locked: { visual: false, caption: false, duration: false } }];
+  if (boundary === "artifacts") video.artifacts = [creationFixture().artifacts[0]!];
+  if (boundary === "audio") video.audio_tracks = [{ id: "original_track", role: "music", locked: false, clips: [] }];
+  const before = structuredClone(current), { output: _output, ...brief } = video.brief;
+  const port = new CountingPort([{ schema_version: 2, type: "revise_document", assistant_message: "Attempt another work kind", document: { schema_version: 2, work_kind: "asset_preparation", id: video.id, revision: 1, brief, artifacts: [], resource_bindings: [], packages: [] } }]);
+  await expect(adapter(port).decide(current, options())).rejects.toBeInstanceOf(CreationDecisionOutputFailure);
+  expect(current).toEqual(before);
+});
+it.each([
+  { field: "id", value: { private_rejected_value: true }, code: "invalid_type", expected_type: "string" },
+  { field: "revision", value: "private_rejected_value", code: "invalid_type", expected_type: "number" },
+  { field: "packages", value: { private_rejected_value: true }, code: "invalid_type", expected_type: "array" },
+  { field: "id", value: "private_rejected_identity", code: "invalid_value" },
+])("reports the selected initial native branch's exact $field diagnostic for $value", async ({ field, value, code, expected_type }) => {
+  const current = turn(); current.initial_work_kinds = ["video", "asset_preparation", "series"];
+  const document: Record<string, unknown> = { schema_version: 2, work_kind: "asset_preparation", id: current.document.id, revision: 1, brief: { title: "Asset", objective: "Prepare exact views", language: "en" }, artifacts: [], resource_bindings: [], packages: [] };
+  if (value === undefined) delete document[field]; else document[field] = value;
+  const corrected = { ...document, [field]: field === "packages" ? [] : field === "id" ? current.document.id : 1 };
+  const proposal = { schema_version: 2, type: "revise_document", assistant_message: "private_rejected_prose", document };
+  const before = structuredClone(current), port = new CountingPort([proposal, { ...proposal, document: corrected }]), creator = adapter(port);
+  const failure: unknown = await creator.decide(current, options()).then(() => undefined, error => error);
+  expect(failure).toBeInstanceOf(CreationDecisionOutputFailure);
+  if (!(failure instanceof CreationDecisionOutputFailure)) throw Error("Expected the native declaration to remain rejected");
+  expect(failure.diagnostic).toEqual({ schema_version: 1, decision_type: "revise_document", issues: [{ code, path: ["document", field], ...(expected_type ? { expected_type } : {}) }] });
+  expect(JSON.stringify(failure.diagnostic)).not.toContain("private_rejected");
+  const feedback = { ...failure.diagnostic, failed_request_event_id: "rejected_native_declaration" };
+  await expect(creator.decide({ ...current, output_feedback: feedback }, options())).resolves.toMatchObject({ type: "revise_document", document: corrected });
+  expect(payload(port.calls[1]!.prompt).output_feedback).toEqual(feedback);
+  expect(current).toEqual(before);
+});
+it.each(["single", "ambiguous", "unknown"] as const)("rejects omitted or unknown initial work kind with a finite %s diagnostic", async boundary => {
+  const current = turn(); current.initial_work_kinds = boundary === "single" ? ["video", "asset_preparation"] : ["video", "asset_preparation", "series"];
+  const document = { packages: [], ...(boundary === "unknown" ? { work_kind: "private_rejected_kind" } : {}) };
+  const port = new CountingPort([{ schema_version: 2, type: "revise_document", assistant_message: "private_rejected_prose", document }]);
+  const failure: unknown = await adapter(port).decide(current, options()).then(() => undefined, error => error);
+  expect(failure).toBeInstanceOf(CreationDecisionOutputFailure);
+  if (!(failure instanceof CreationDecisionOutputFailure)) return;
+  expect(failure.diagnostic.issues).toEqual(boundary === "single" ? [{ code: "invalid_type", path: ["document", "work_kind"], expected_type: "string" }] : [{ code: "invalid_union", path: ["document"] }]);
+  expect(JSON.stringify(failure.diagnostic)).not.toContain("private_rejected");
+  expect(current.document.work_kind).toBe("video");
+});
+it("keeps arbitrary native declaration keys out of selected-branch diagnostics", async () => {
+  const current = turn(); current.initial_work_kinds = ["video", "asset_preparation"];
+  const document = { schema_version: 2, work_kind: "asset_preparation", id: current.document.id, revision: 1, brief: { title: "Asset", objective: "Views", language: "en" }, artifacts: [], resource_bindings: [], packages: [], private_rejected_key: "private_rejected_value" };
+  const port = new CountingPort([{ schema_version: 2, type: "revise_document", assistant_message: "private_rejected_prose", document }]);
+  const failure: unknown = await adapter(port).decide(current, options()).then(() => undefined, error => error);
+  expect(failure).toBeInstanceOf(CreationDecisionOutputFailure);
+  if (!(failure instanceof CreationDecisionOutputFailure)) return;
+  expect(failure.diagnostic).toEqual({ schema_version: 1, decision_type: "revise_document", issues: [{ code: "unrecognized_keys", path: ["document"] }] });
+  expect(JSON.stringify(failure.diagnostic)).not.toContain("private_rejected");
 });
 it("clears an optional document section explicitly without treating an omitted section as removal",async()=>{
  const current=turn();requireVideoCreationDocument(current.document).continuity={schema_version:1,visual_pins:[],voice_pins:[]};

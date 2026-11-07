@@ -1,6 +1,22 @@
-import {expect,it} from "vitest";
+import {z} from "zod";
+import {expect,it,vi} from "vitest";
 import {assetHostFixture as setup} from "./asset-preparation-host-fixture.js";
 const signal=new AbortController().signal;
+it("conditions standalone generated views on the exact portrait and then the generated canonical view",async()=>{
+ const {NativeAssetPreparationHost}=await import("../../../../packages/node-engine/src/internal/utility/assets/preparation-services.js"),{artifactRefSchema}=await import("@onepix/domain"),{productionDigest}=await import("../../../../packages/node-engine/src/internal/utility/short-drama/files.js"),{creationAdmissionIdentity}=await import("@onepix/agent-contracts"),{imageBytes}=await import("../../../../packages/media/test/composition-fixture.js"),f=await setup(),admission=f.f.admission;
+ const record=await f.hostOptions.artifacts.put({task_id:admission.task_id,path:"portrait.png",kind:"image",bytes:imageBytes([20,30,40],32,32)}),reference=artifactRefSchema.parse({schema_version:1,task_id:admission.task_id,id:`art_${"a".repeat(26)}`,kind:"image",digest:record.sha256});
+ f.hostOptions.manifest.bind(reference,record);f.input.plan.assets[0]!.nodes[0]!.reference_artifact=reference;
+ if(admission.document.work_kind!=="asset_preparation"||"kind"in admission.request)throw Error("asset pipeline");admission.document.preparation=f.input.plan;f.input.work.digest=productionDigest(admission.document);admission.request.input=z.record(z.string(),z.json()).parse(f.input);admission.input_digest=productionDigest(admission.request);admission.identity_digest=productionDigest(creationAdmissionIdentity(admission));
+ const conditioningReference=vi.fn(async()=>({record,media_type:"image/png"})),assertConditioningOwner=vi.fn(async()=>{}),host=new NativeAssetPreparationHost({...f.hostOptions,sources:{verify:async()=>{throw Error("No verified-view adoption");},authorizeRedraw:async()=>{throw Error("No redraw");},conditioningReference,assertConditioningOwner}},f.lease as never);
+ await host.preflight(admission.task_id,f.input,signal);expect(f.submits()).toBe(0);
+ const packages=await host.prepare(admission.task_id,f.input,await host.normalize(admission.task_id,f.input,signal),signal),pkg=packages[0]!;
+ expect(pkg.sources).toEqual([]);expect(pkg.view_set.views.every(view=>view.origin.kind==="generation")).toBe(true);
+ const requests=f.requests as {inputs:{resource:{digest:string}}[]}[];
+ expect(requests.map(row=>row.inputs.map(input=>input.resource.digest))).toEqual([[reference.digest],[pkg.view_set.views[0]!.media.digest],[pkg.view_set.views[0]!.media.digest]]);
+ expect(conditioningReference).toHaveBeenCalledWith(admission,reference,signal);expect(assertConditioningOwner).toHaveBeenCalled();
+ admission.series_parent={} as never;await expect(host.preflight(admission.task_id,f.input,signal)).rejects.toThrow("asset_conditioning_reference_not_admitted");delete admission.series_parent;
+ assertConditioningOwner.mockRejectedValue(Error("source_read_revoked"));await expect(host.prepare(admission.task_id,f.input,[],signal)).rejects.toThrow("source_read_revoked");expect(f.submits()).toBe(3);
+});
 it("preflights and prepares separate assets with the same local view node name",async()=>{
  const {creationAdmissionIdentity}=await import("@onepix/agent-contracts"),{productionDigest}=await import("../../../../packages/node-engine/src/internal/utility/short-drama/files.js"),f=await setup(),first=f.input.plan.assets[0]!;
  first.recipe.required_views=["front"];first.nodes=[{id:"front_view",angle:"front",kind:"generate",depends_on:[]}];const second=structuredClone(first);second.definition.asset_id="second_cup";second.definition.name="Second cup";f.input.plan.assets.push(second);

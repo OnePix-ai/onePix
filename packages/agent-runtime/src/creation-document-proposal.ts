@@ -17,10 +17,20 @@ function partialObject(schema:z.ZodObject):z.ZodObject{
  }))).strict();
 }
 function shape(document:CreationDocumentV2){return creationDocumentSchema.options.find(schema=>schema.shape.work_kind.value===document.work_kind)!;}
-export function creationDocumentProposalSchema(document:CreationDocumentV2){
- return partialObject(z.object({...shape(document).shape,id:z.literal(document.id),revision:z.literal(document.revision+1)})).superRefine((proposal,ctx)=>{
+export function creationDocumentProposalKinds(document:CreationDocumentV2,initialWorkKinds:readonly CreationDocumentV2["work_kind"][]=[]):readonly CreationDocumentV2["work_kind"][]{
+ if(document.work_kind!=="video"||document.shots.length||document.artifacts.length||document.audio_tracks.length||document.timeline.clips.length||document.production)return[document.work_kind];
+ return creationDocumentSchema.options.map(schema=>schema.shape.work_kind.value).filter(kind=>kind===document.work_kind||initialWorkKinds.includes(kind));
+}
+export function creationInitialDocumentProposalSchema(document:CreationDocumentV2,initialWorkKinds:readonly CreationDocumentV2["work_kind"][],kind:unknown){
+ const selected=creationDocumentSchema.options.find(schema=>schema.shape.work_kind.value!==document.work_kind&&schema.shape.work_kind.value===kind&&creationDocumentProposalKinds(document,initialWorkKinds).includes(schema.shape.work_kind.value));
+ return selected?partialObject(z.object({...selected.shape,id:z.string().pipe(z.literal(document.id)),revision:z.number().pipe(z.literal(document.revision+1))})).required({work_kind:true}):undefined;
+}
+export function creationDocumentProposalSchema(document:CreationDocumentV2,initialWorkKinds:readonly CreationDocumentV2["work_kind"][]=[]){
+ const current=partialObject(z.object({...shape(document).shape,id:z.literal(document.id),revision:z.literal(document.revision+1)})).superRefine((proposal,ctx)=>{
   if(!Object.keys(proposal).some(key=>!["id","revision","schema_version","work_kind"].includes(key)))ctx.addIssue({code:"custom",message:"Document proposal requires a changed section",params:{constraint:"document_changes_required"}});
  });
+ const declarations=creationDocumentSchema.options.flatMap(schema=>{const selected=creationInitialDocumentProposalSchema(document,initialWorkKinds,schema.shape.work_kind.value);return selected?[selected]:[];});
+ return declarations.length?z.union([current,...declarations]):current;
 }
 function merge(base:Record<string,unknown>,patch:Record<string,unknown>,schema:z.ZodObject):Record<string,unknown>{
  const next=structuredClone(base);
@@ -33,7 +43,12 @@ function merge(base:Record<string,unknown>,patch:Record<string,unknown>,schema:z
  return next;
 }
 /** A model proposal never becomes state until the complete canonical validator and owner admit it. */
-export function compileCreationDocumentProposal(document:CreationDocumentV2,proposal:Record<string,unknown>):unknown{
+export function compileCreationDocumentProposal(document:CreationDocumentV2,proposal:Record<string,unknown>,initialWorkKinds:readonly CreationDocumentV2["work_kind"][]=[]):unknown{
+ if(proposal.work_kind!==undefined&&proposal.work_kind!==document.work_kind){
+  const patch=creationDocumentProposalSchema(document,initialWorkKinds).parse(proposal),selected=creationDocumentSchema.options.find(schema=>schema.shape.work_kind.value===proposal.work_kind)!;
+  const base={schema_version:document.schema_version,id:document.id,revision:document.revision+1,work_kind:proposal.work_kind,brief:{title:document.brief.title,objective:document.brief.objective,language:document.brief.language},artifacts:document.artifacts,resource_bindings:document.resource_bindings,...(document.style_selection?{style_selection:document.style_selection}:{}),...(proposal.work_kind==="asset_preparation"?{packages:[]}:{series:{}})};
+  return {...merge(base,patch,selected),id:document.id,revision:document.revision+1};
+ }
  // A newly proposed continuity section has no existing inventory to preserve.
  // Seed only its host version and empty collections; explicit values still merge
  // unchanged and the complete document validator must resolve every reference.

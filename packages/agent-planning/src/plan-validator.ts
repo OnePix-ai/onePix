@@ -1,4 +1,4 @@
-import { assertCreationPlanningWorkReference, assertCreationPlanningWorkAuthoring, assertCreationPlanningWorkPipeline, assertCreationPlanningWorkNativeContinuity } from "./creation-work-authoring.js";
+import { assertCreationPlanningAssetPreparation, assertCreationPlanningWorkReference, assertCreationPlanningWorkAuthoring, assertCreationPlanningWorkPipeline, assertCreationPlanningWorkNativeContinuity } from "./creation-work-authoring.js";
 import { sharedResourceContextPointer } from "./shared-resource-context.js";
 import {
   creationAppliedResourceProof,
@@ -297,6 +297,7 @@ export class PlanValidator {
 
     const execution = parseAgentExecutionRequest(candidate.execution_request);
     if(validation.request.constraints.current_work_ref!==undefined)assertCreationPlanningWorkReference(validation.request.constraints.current_work_ref,execution.kind,execution.kind==="short-drama"||execution.kind==="asset-preparation"||execution.kind==="series-production"?execution.input.work:undefined);
+    if(execution.kind==="asset-preparation"&&(validation.request.constraints.native_work!==undefined||validation.request.constraints.current_work_ref!==undefined))assertCreationPlanningAssetPreparation(validation.request.constraints.native_work,validation.request.constraints.current_work_ref,execution.input);
     if(validation.request.constraints.creation_work!==undefined)assertCreationPlanningWorkPipeline(validation.request.constraints.creation_work,execution.kind,execution.kind==="short-drama"?execution.input:undefined,execution.kind==="short-drama"||execution.kind==="asset-preparation"||execution.kind==="series-production"?execution.input.work:undefined);
     if(validation.request.constraints.creation_work!==undefined&&execution.kind==="short-drama")assertCreationPlanningWorkNativeContinuity(validation.request.constraints.creation_work,execution.input);
     if (validation.request.constraints.creation_work !== undefined && (execution.kind === "standard" || execution.kind === "asset-based")) {

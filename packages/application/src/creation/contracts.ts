@@ -295,7 +295,7 @@ export async function checkCreationCommitAdmission(admission?: CreationCommitAdm
   admission?.assertActive?.();
 }
 export type CreationSessionErrorCode = "NOT_FOUND" | "REVISION_CONFLICT" | "OPERATION_ID_REUSED" | "REVIEW_CONFLICT" | "ACTIVE_OPERATION" | "INVALID_STATE" | "AUTHORIZATION_DENIED" | "BUDGET_EXCEEDED";
-type CreationProposalConflict = "locked_continuity_scope" | "locked_shot_identity" | "locked_shot_visual" | "locked_shot_duration" | "locked_shot_caption";
+type CreationProposalConflict = "locked_continuity_scope" | "locked_shot_identity" | "locked_shot_visual" | "locked_shot_duration" | "locked_shot_caption" | "locked_asset_source" | "locked_asset_invariant";
 export class CreationSessionError extends Error {
   readonly code: CreationSessionErrorCode;
   readonly affected_ids: readonly string[];

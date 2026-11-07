@@ -1,5 +1,5 @@
-import { artifactRefSchema, productionRevisionRefSchema, outputSpecSchema, creationVisualRequirementSchema, type CreationDocumentV2 } from "@onepix/domain";
-import {assertAssetPreparationRecipe,assertCreationNativeContinuityFactsForPlanning,creationNativeContinuityFacts,creationNativeContinuityFactsSchema,canonicalCreationValue,creationShotVisualIntent,inheritPipelineVisualIntent,type PipelineAuthoring,type ShortDramaPipelineInputV2} from "@onepix/application";
+import { assetPreparationPlanSchema, artifactRefSchema, productionRevisionRefSchema, outputSpecSchema, creationVisualRequirementSchema, type CreationDocumentV2 } from "@onepix/domain";
+import {assertAssetPreparationRecipe,assertCreationNativeContinuityFactsForPlanning,creationNativeContinuityFacts,creationNativeContinuityFactsSchema,canonicalCreationValue,creationShotVisualIntent,inheritPipelineVisualIntent,type AssetPreparationPipelineInputV1,type PipelineAuthoring,type ShortDramaPipelineInputV2} from "@onepix/application";
 import {sha256Utf8} from "@onepix/retrieval";
 import { z } from "zod";
 
@@ -19,6 +19,23 @@ const creationWorkSchema = z.object({
   }).strict()).max(64),
 }).strict().refine(value => new Set(value.shots.map(shot => shot.id)).size === value.shots.length);
 type CreationPlanningWorkSnapshot = z.output<typeof creationWorkSchema> & { readonly digest: string };
+
+const nativeAssetWorkSchema = z.object({
+  schema_version: z.literal(1), work_kind: z.literal("asset_preparation"), preparation: assetPreparationPlanSchema,
+}).strict();
+
+/** Reuse committed native authoring only after the exact host work reference is bound. */
+export function normalizeCreationPlanningAssetPreparation(raw:unknown,reference:unknown,input:AssetPreparationPipelineInputV1):AssetPreparationPipelineInputV1 {
+  assertCreationPlanningWorkReference(reference,"asset-preparation",input.work);
+  const work=nativeAssetWorkSchema.parse(raw);
+  return {...input,plan:work.preparation};
+}
+
+/** Persisted or direct candidates must not bypass deterministic native plan reuse. */
+export function assertCreationPlanningAssetPreparation(raw:unknown,reference:unknown,input:AssetPreparationPipelineInputV1):void {
+  const normalized=normalizeCreationPlanningAssetPreparation(raw,reference,input);
+  if(canonicalCreationValue(normalized.plan)!==canonicalCreationValue(input.plan))throw Error("Planning must preserve the original work reference");
+}
 
 /** Exact work clocks, native requirements and source references from the authenticated current work. */
 export async function creationPlanningWorkSnapshot(document: CreationDocumentV2, workDigest?:string):Promise<CreationPlanningWorkSnapshot|undefined> {

@@ -1,10 +1,11 @@
+import {z} from "zod";
 import { createHash } from "node:crypto";
 import { mkdir, mkdtemp, readFile, realpath, rename, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { expect, it } from "vitest";
-import { taskSessionSchema, videoCreationDocumentSchema } from "@onepix/domain";
-import { FileTaskSessionStore, FsArtifactStore, TaskResourceStore } from "@onepix/persistence";
+import { expect, it, vi } from "vitest";
+import { assetPreparationDocumentSchema, assetPreparationPlanSchema, taskSessionSchema, videoCreationDocumentSchema } from "@onepix/domain";
+import { FileTaskSessionStore, FileWorkspaceOwnerStore, FsArtifactStore, TaskResourceStore } from "@onepix/persistence";
 import { createHostWorkspaceCommandDefinitions } from "@onepix/agent-execution";
 import { WorkspaceHost } from "../src/main/workspace-host.js";
 import { workspaceOperationEvidenceFixture } from "../../../tests/support/workspace-operation-evidence-fixture.js";
@@ -28,7 +29,7 @@ import type {TextGenerationRequest,TextGenerationResult} from "@onepix/model-por
 const scope = { kind: "global" as const };
 const id = `task_session_${"f".repeat(26)}`;
 const PNG = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=", "base64");
-async function fixture(name = "brief.txt", bytes: Uint8Array = Buffer.from("用户明确要求：使用真正的文件内容。"),existing=false,directory=false) {
+async function fixture(name = "brief.txt", bytes: Uint8Array = Buffer.from("用户明确要求：使用真正的文件内容。"),existing=false,directory=false,asset=false) {
  const temporary = await realpath(await mkdtemp(join(tmpdir(), "onepix-creation-file-")));
  const root = join(temporary,"agent"), tasksRoot = join(temporary,"tasks"), workspace = join(temporary,"workspace");
  await mkdir(workspace,{recursive:true});
@@ -45,7 +46,7 @@ async function fixture(name = "brief.txt", bytes: Uint8Array = Buffer.from("用�
  const metadata = new FileTaskSessionStore(root);
  const entry = new DesktopCreationEntry({root,sourceTasksRoot:tasksRoot,clock,metadata,workspaces:{load:async()=>undefined},tasks:{loadRun:async()=>undefined,loadMetadata:async()=>undefined},artifacts,kernel:{cancel:async()=>{},startWithAcceptance(){throw Error("paid calls forbidden");}},snapshots:{retainForTasks:async()=>{throw Error("paid calls forbidden");}}});
  const composition={schema_version:3 as const,source_selections:{knowledge:[],skills:[]},file_references:existing?[]:[reference]};
- const document=videoCreationDocumentSchema.parse({schema_version:2,work_kind:"video",id:"work-files",revision:0,brief:{title:"Film",objective:"Read selected source",language:"zh-CN",output:{schema_version:1,width:64,height:64,fps:{numerator:30,denominator:1},duration_frames:1,duration_tolerance_frames:0}},shots:[],artifacts:[],timeline:{clips:[]},audio_tracks:[],resource_bindings:[]});
+ const document=asset?assetPreparationDocumentSchema.parse({schema_version:2,work_kind:"asset_preparation",id:"work-files",revision:0,brief:{title:"Views",objective:"Prepare referenced views",language:"en"},artifacts:[],packages:[],resource_bindings:[]}):videoCreationDocumentSchema.parse({schema_version:2,work_kind:"video",id:"work-files",revision:0,brief:{title:"Film",objective:"Read selected source",language:"zh-CN",output:{schema_version:1,width:64,height:64,fps:{numerator:30,denominator:1},duration_frames:1,duration_tolerance_frames:0}},shots:[],artifacts:[],timeline:{clips:[]},audio_tracks:[],resource_bindings:[]});
  await entry.controller.create({operation_id:"initialize-files",task_session_id:id,kind:"agent",display_title:"Film",output_policy:"global",scope:"global",document,agent_composition:composition,execution_policy:{schema_version:1,mode:"interactive"},resource_catalog_revision:0,resources:[],models:[],budget:{max_calls:4,max_cost_microunits:0,cost_policy:{kind:"unknown_allowed"}}});
  await metadata.save(taskSessionSchema.parse({schema_version:1,task_session_id:id,kind:"agent",phase:"draft",revision:0,created_at:clock.now().toISOString(),updated_at:clock.now().toISOString(),display_title:"Film",output_policy:"global",agent_composition:composition,agent_session_ids:[],run_task_ids:[]}),null);
  if(existing){reference=await service.capture({scope,node_id:node.node_id,task_session_id:id});const current=(await metadata.get(id))!;await metadata.save(taskSessionSchema.parse({...current,revision:current.revision+1,agent_composition:{...composition,file_references:[reference]}}),current.revision);}
@@ -116,6 +117,32 @@ it("retains real media as an authenticated artifact available to analysis and ge
  await rename(source,`${source}.original`);await writeFile(source,"tampered snapshot");
  await expect(f.service.materialize(id,f.reference)).rejects.toThrow();
  expect(await readFile(join(f.workspace,"reference.png"))).toEqual(PNG);
+});
+
+it("authenticates captured portrait conditioning for standalone preparation without workspace adoption or view claims",async()=>{
+ const {NativeAdoptedAssetSources}=await import("../../../packages/node-engine/src/internal/utility/assets/adopted-sources.js"),{assetFixture}=await import("../../../packages/application/test/asset-preparation-fixture.js"),{creationAdmissionSchema}=await import("@onepix/agent-contracts"),{canonicalCreationValue}=await import("@onepix/application"),f=await fixture("portrait.png",PNG,false,false,true),context=await f.service.materialize(id,f.reference),reference=context.media!.artifact,signal=new AbortController().signal,sourceOwner=(await new FileWorkspaceOwnerStore(f.root).get(id))!;
+ const asset=assetPreparationPlanSchema.shape.assets.element.parse(assetFixture("human",["front","left","back"],[]).asset);asset.definition.source_binding_ids=[];asset.nodes[0]!.reference_artifact=reference;
+ const document=assetPreparationDocumentSchema.parse({...((await f.entry.sessions.get(id))!.document),revision:1,preparation:{schema_version:1,id:"portrait_views",revision:0,assets:[asset],publish:true}});
+ await f.entry.sessions.reviseDocument({task_session_id:id,expected_revision:0,operation_id:"prepare_views",document});
+ const request={schema_version:1,pipeline_id:"asset-preparation",pipeline_version:"1.0.0",input:{schema_version:1,work:{id:document.id,revision:document.revision,digest:createHash("sha256").update(canonicalCreationValue(document)).digest("hex")},plan:document.preparation,width:32,height:32,projection:"orthographic",framing:"full-subject"}},admission=creationAdmissionSchema.parse({schema_version:2,operation_id:"generate_views",task_id:`task_${"a".repeat(26)}`,task_session_id:id,scope:"global",input_revision:0,document,resource_catalog_revision:0,request,resources:[],models:[],budget:{max_calls:3,max_cost_microunits:0},estimated_cost:{kind:"known",microunits:0},source:{kind:"direct"},identity_digest:"a".repeat(64),input_digest:"b".repeat(64),intent_journal_revision:null,admitted_at:"2026-11-02T00:00:00Z",workspace_output_owner:{schema_version:1,task_session_id:id,task_id:sourceOwner.task_id,original_sha256:sourceOwner.original_sha256}});
+ let cancelled=false;const entry=()=>({dependencies:f.entry.dependencies,originalAdmission:async()=>admission,sessions:{get:async()=>({...await f.entry.sessions.get(id),operations:[{id:admission.operation_id,status:"running",...(cancelled?{cancel_requested_at:"2026-11-02T00:00:00Z"}:{})}]}),store:f.entry.sessions.store},journal:f.entry.journal}) as never;
+ const owner=new NativeAdoptedAssetSources({root:f.root,resources:f.resources,artifacts:f.artifacts,entry,manifest:async()=>{throw Error("No subject version needed");}});
+ expect(await owner.conditioningReference(admission,reference,signal)).toMatchObject({artifact:reference,record:context.media!.record,media_type:"image/png"});
+ expect(asset.sources).toEqual([]);expect(asset.definition.source_binding_ids).toEqual([]);
+ await writeFile(join(f.workspace,"portrait.png"),"external original changed after capture");
+ await expect(owner.conditioningReference(admission,reference,signal)).resolves.toMatchObject({artifact:reference});
+ for(const ref of [{...reference,digest:"e".repeat(64)},{...reference,task_id:`task_${"e".repeat(26)}`},{...reference,id:`art_${"e".repeat(26)}`}])await expect(owner.conditioningReference(admission,ref,signal)).rejects.toThrow();
+ const abort=new AbortController();abort.abort(Error("cancelled"));await expect(owner.conditioningReference(admission,reference,abort.signal)).rejects.toThrow("cancelled");
+ cancelled=true;await expect(owner.conditioningReference(admission,reference,signal)).rejects.toThrow("asset_source_current_owner");cancelled=false;
+ const {assetHostFixture}=await import("./utility/asset-preparation-host-fixture.js"),{NativeAssetPreparationHost}=await import("../../../packages/node-engine/src/internal/utility/assets/preparation-services.js"),{productionDigest}=await import("../../../packages/node-engine/src/internal/utility/short-drama/files.js"),{creationAdmissionIdentity}=await import("@onepix/agent-contracts"),g=await assetHostFixture(),active=g.f.admission;
+ const activeDocument=assetPreparationDocumentSchema.parse({...document,preparation:{...document.preparation!,publish:false}});active.document=activeDocument;g.f.state.document=activeDocument;active.task_session_id=id;active.workspace_output_owner=admission.workspace_output_owner;
+ g.input.plan=activeDocument.preparation!;g.input.work={id:activeDocument.id,revision:activeDocument.revision,digest:productionDigest(activeDocument)};if("kind"in active.request)throw Error("native");active.request.input=z.record(z.string(),z.json()).parse(g.input);active.input_digest=productionDigest(active.request);active.identity_digest=productionDigest(creationAdmissionIdentity(active));
+ const nativeSources=new NativeAdoptedAssetSources({root:f.root,resources:f.resources,artifacts:f.artifacts,manifest:async()=>{throw Error("No source view proof");},entry:()=>({dependencies:f.entry.dependencies,originalAdmission:async()=>active,sessions:{get:async()=>g.f.state,store:f.entry.sessions.store},journal:f.entry.journal}) as never});
+ const store=g.hostOptions.artifacts,combined={list:(task:string)=>task===reference.task_id?f.artifacts.list(task):store.list(task),get:(task:string,path:string)=>task===reference.task_id?f.artifacts.get(task,path):store.get(task,path),put:store.put.bind(store)},retain=g.hostOptions.requests.retain.bind(g.hostOptions.requests);
+ const retained=vi.spyOn(g.hostOptions.requests,"retain").mockImplementation(async(...args)=>{await retain(...args);const grant=await f.authority.viewGrant(id);await f.authority.updateGrant(id,grant.revision,grant.writable_prefixes,false,false,[{schema_version:1,path:"portrait.png",read:false}]);});
+ try{const host=new NativeAssetPreparationHost({...g.hostOptions,artifacts:combined,sources:nativeSources},g.lease as never);await expect(host.prepare(active.task_id,g.input,[],signal)).rejects.toThrow("file_reference_access_denied");expect(retained).toHaveBeenCalledOnce();expect(g.submits()).toBe(0);}finally{retained.mockRestore();const grant=await f.authority.viewGrant(id);await f.authority.updateGrant(id,grant.revision,grant.writable_prefixes,false,false,[]);}
+ const snapshot=join(f.tasksRoot,context.media!.record.task_id,context.media!.record.path);await writeFile(snapshot,"tampered snapshot");await expect(owner.conditioningReference(admission,reference,signal)).rejects.toThrow();await writeFile(snapshot,PNG);
+ const grant=await f.authority.viewGrant(id);await f.authority.updateGrant(id,grant.revision,[],false,true);await expect(owner.conditioningReference(admission,reference,signal)).rejects.toThrow(/scope_denied|access_denied/);
 });
 
 it.each([false,true])("puts actual selected file bytes into durable model requests and reads the immutable remainder (existing=%s)",async existing=>{

@@ -1,5 +1,7 @@
 export {
   SeedreamImageAdapter,
+  readArkImageSubmitRejection,
+  type ArkImageSubmitRejection,
   type SeedreamImageAdapterDependencies,
 } from "./image-adapter.js";
 export {

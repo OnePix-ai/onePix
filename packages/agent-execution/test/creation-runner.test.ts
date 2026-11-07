@@ -912,6 +912,94 @@ it("commits an actual requested script revision before replacing its pending rev
  expect((await s.journal.readHead(id))!.continuation!.model_calls).toBe(3);
 });
 
+it("commits an authorized conversation revision at a quiescent working continuation without renewing its allowance", async () => {
+ const document=creationFixture();document.revision=1;document.shots[0]!.caption="Prepare the required asset views before production";
+ const s=await setup([reply(),{schema_version:2,type:"revise_document",assistant_message:"Recorded the asset preparation requirement",document},reply()]);
+ const decide=s.dependencies.decisions.decide;
+ s.dependencies.decisions.decide=async turn=>{
+  const c=(await s.journal.readHead(id))!.continuation!,request=c.conversation?.active_request??c.active_request!;
+  await s.dependencies.operations.reserveModelCall({task_session_id:id,call_id:`model_${request.event_id}`,kind:"main",request_digest:createHash("sha256").update(canonicalCreationValue(turn)).digest("hex"),model_digest:"a".repeat(64),estimated_cost:{kind:"known",microunits:1}});
+  return decide(turn);
+ };
+ expect(await s.run()).toMatchObject({status:"yielded",reason:"reply"});
+ const original=(await s.journal.readHead(id))!.continuation!;
+ const grant={event_id:"working_asset_request",type:"user.message" as const,text:"Save assets from the current work without generation"};
+ await s.runner.message({task_session_id:id,event_id:grant.event_id,text:grant.text});
+ expect(await s.runner.run({task_session_id:id,continuation_id:"run_1",model_call_limit:999,tool_call_limit:999,signal:new AbortController().signal,context_retry:grant})).toMatchObject({status:"yielded",reason:"reply"});
+ const state=(await s.sessions.get(id))!,c=(await s.journal.readHead(id))!.continuation!;
+ expect(state.document).toEqual(document);expect(state.receipts).toHaveLength(1);expect(state.model_calls).toHaveLength(3);
+ expect(state.session.phase).toBe("working");expect(state.session.pending_review).toBeUndefined();expect(state.session.confirmations).toEqual([]);
+ expect(c).toMatchObject({continuation_id:original.continuation_id,model_call_limit:original.model_call_limit,tool_call_limit:original.tool_call_limit,model_calls:3,tool_calls:1});
+ expect(c.conversation).toBeUndefined();expect(c.consumed_conversations).toContain(grant.event_id);
+ expect(s.turns[2]!.document).toEqual(document);expect(s.counts()).toEqual({reads:0,submits:0});
+ const events:CreationJournalEventV2[]=[];await s.journal.visit(id,event=>{events.push(event);});
+ expect(events.find(event=>event.payload.type==="conversation.start")?.payload).toMatchObject({binding:{phase:"working",model_call_count:1}});
+ expect(events.find(event=>event.payload.type==="conversation.finish")?.payload).toMatchObject({reason:"document_revised"});
+ expect(events.find(event=>event.payload.type==="conversation.finish")?.payload).not.toHaveProperty("resume_work");
+});
+
+it.each(["receipt","observation","response","finish","resume"] as const)("recovers its own committed working conversation revision after interruption before %s",async boundary=>{
+ const document=creationFixture();document.revision=1;document.shots[0]!.caption="Committed asset preparation requirement";
+ const s=await setup([reply(),{schema_version:2,type:"revise_document",assistant_message:"Revised",document},reply()]);
+ await s.run();const grant={event_id:"working_revision",type:"user.message" as const,text:"Save assets from the current work without generation"};
+ await s.runner.message({task_session_id:id,event_id:grant.event_id,text:grant.text});
+ const append=s.journal.append.bind(s.journal);let interrupted=false;
+ const target=boundary==="receipt"?"application.receipt":boundary==="observation"?"action.observation":boundary==="response"?"assistant.response":boundary==="finish"?"conversation.finish":"continuation.resume";
+ const spy=vi.spyOn(s.journal,"append").mockImplementation(async(event,revision)=>{
+  if(!interrupted&&event.payload.type===target){interrupted=true;throw Error("interrupted_working_revision");}
+  return append(event,revision);
+ });
+ expect(await s.runner.run({task_session_id:id,continuation_id:"run_1",model_call_limit:10,tool_call_limit:10,signal:new AbortController().signal,context_retry:grant})).toMatchObject({reason:"interrupted_working_revision"});spy.mockRestore();
+ const committed=(await s.sessions.get(id))!;expect(committed.document).toEqual(document);
+ const restarted=new runnerModule.CreationRunner({...s.dependencies,journal:new FileCreationJournalStore(s.root)});
+ const resume=()=>restarted.run({task_session_id:id,continuation_id:"run_1",model_call_limit:999,tool_call_limit:999,signal:new AbortController().signal});
+ expect(await resume()).toMatchObject({status:"yielded",reason:"reply"});
+ expect((await s.sessions.get(id))!.document).toEqual(document);expect((await s.sessions.get(id))!.receipts).toEqual(committed.receipts);
+ const c=(await s.journal.readHead(id))!.continuation!;expect(c.conversation).toBeUndefined();expect(c.model_calls).toBe(3);expect(c.tool_calls).toBe(1);
+ const head=await s.journal.readHead(id);expect(await resume()).toMatchObject({reason:"continuation_finished"});expect(await s.journal.readHead(id)).toEqual(head);
+ expect(s.counts()).toEqual({reads:0,submits:0});
+});
+
+it("rejects a working conversation revision while the original media action remains unknown",async()=>{
+ const document=creationFixture();document.revision=1;document.shots[0]!.caption="Must not replace an active producer's work";
+ const s=await setup([{schema_version:2,type:"command",assistant_message:"Generate",tool,input:{query:"film"}},{schema_version:2,type:"revise_document",assistant_message:"Revised",document},reply()]);
+ s.dependencies.registry=new AgentCommandRegistry([{...tool,approval:"always",description:"Original producer",idempotency:"keyed",sideEffect:"external-cost",inputSchema:z.object({query:z.string()}),outputSchema:z.unknown(),execute:async()=>{throw Error("must not redispatch");}}]);
+ expect(await s.run()).toMatchObject({status:"running",reason:"operation_pending"});const before=(await s.sessions.get(id))!,original=(await s.journal.readHead(id))!.continuation!;
+ const grant={event_id:"working_unknown_revision",type:"user.message" as const,text:"Save assets from the current work without generation"};
+ await s.runner.message({task_session_id:id,event_id:grant.event_id,text:grant.text});
+ await s.runner.run({task_session_id:id,continuation_id:"run_1",model_call_limit:10,tool_call_limit:10,signal:new AbortController().signal,context_retry:grant});
+ expect((await s.sessions.get(id))!.document).toEqual(before.document);expect((await s.sessions.get(id))!.receipts).toEqual(before.receipts);
+ const c=(await s.journal.readHead(id))!.continuation!;expect(c.active_action).toEqual(original.active_action);expect(c.active_decision).toEqual(original.active_decision);
+ expect(s.turns.at(-1)!.observations).toContainEqual(expect.objectContaining({status:"failed",output:{reason:"stale_candidate"}}));
+ expect(s.counts().submits).toBe(1);
+});
+
+it.each(["message","work","scope","review","policy","model","cancel"] as const)("rechecks %s authority before committing a deferred working conversation revision",async change=>{
+ const document=creationFixture();document.revision=1;document.shots[0]!.caption="The stale conversation proposal";
+ const s=await setup([reply(),{schema_version:2,type:"revise_document",assistant_message:"Revised",document},reply()]),gate=deferredBoundary();
+ const dependencies={...s.dependencies,resources:{...s.dependencies.resources,validateDocument:async()=>{await gate.wait();}}};
+ const runner=new runnerModule.CreationRunner(dependencies),run=(context_retry?:{event_id:string;type:"user.message";text:string})=>runner.run({task_session_id:id,continuation_id:"run_1",model_call_limit:10,tool_call_limit:10,signal:new AbortController().signal,...(context_retry?{context_retry}:{})});
+ await run();const before=(await s.sessions.get(id))!,grant={event_id:"deferred_working_revision",type:"user.message" as const,text:"Save assets from the current work without generation"};
+ await runner.message({task_session_id:id,event_id:grant.event_id,text:grant.text});
+ const running=run(grant);await gate.reached;let restoreScope:(()=>void)|undefined;
+ if(change==="message")await runner.message({task_session_id:id,event_id:"newer_working_intent",text:"Keep the original draft unchanged"});
+ else if(change==="model")dependencies.conversationModelDigest="b".repeat(64);
+ else if(change==="cancel")await hostControl(s,"continuation.cancel");
+ else if(change==="work")await s.sessions.edit({task_session_id:id,operation_id:"current_user_edit",expected_revision:before.revision,edit:{type:"set_caption",expected_revision:before.document.revision,shot_id:"shot_3",caption:"The current user version"}});
+ else if(change==="review")await s.sessions.submitReview({task_session_id:id,operation_id:"current_user_review",expected_revision:before.revision,stage:"brief",document_revision:before.document.revision,artifacts:[{id:"image_a",revision:0}],summary:"Current exact review"});
+ else if(change==="policy")await s.sessions.setPolicy({task_session_id:id,operation_id:"current_user_policy",expected_revision:before.revision,execution_policy:{schema_version:1,mode:"plan_review",approved_plan_revision:null}});
+ else{
+  const get=s.sessions.get.bind(s.sessions),spy=vi.spyOn(s.sessions,"get").mockImplementation(async taskId=>{
+   const state=await get(taskId);return state?{...state,session:{...state.session,scope:"project",project_id:`project_${"b".repeat(26)}`}}:state;
+  });restoreScope=()=>spy.mockRestore();
+ }
+ const current=(await s.sessions.get(id))!;gate.release();await running;restoreScope?.();
+ const after=(await s.sessions.get(id))!;expect(after.document).toEqual(current.document);expect(after.receipts).toEqual(current.receipts);
+ const events:CreationJournalEventV2[]=[];await s.journal.visit(id,event=>{events.push(event);});
+ expect(events.filter(event=>event.payload.type==="action.observation").at(-1)?.payload).toMatchObject({status:"failed",output:{reason:"stale_candidate"}});
+ expect(s.counts()).toEqual({reads:0,submits:0});
+});
+
 it("answers a completed-work follow-up without reopening work or dispatching media", async () => {
  const s=await setup([reply(),reply()]);await s.run();
  const previous=(await s.sessions.get(id))!,completed={...previous,revision:previous.revision+1,session:{...previous.session,current_stage:"final" as const,phase:"completed" as const}};

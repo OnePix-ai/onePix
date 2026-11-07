@@ -40,6 +40,8 @@ export class CreationRecoveryTracker {
    return;
   }
   if(p.type==="model.decision"){
+   // A validated decision completes model recovery; later business calls are not retries of that response.
+   if(this.#chain?.tool==="model"&&this.#chain.stage===event.stage&&this.#chain.revision===event.document_revision)this.#chain=undefined;
    this.#decisions.set(event.event_id,p.decision.type==="command"?p.decision.tool.id:"creation.application");
    if(this.#decisions.size>128)this.#decisions.delete(this.#decisions.keys().next().value!);
    return;

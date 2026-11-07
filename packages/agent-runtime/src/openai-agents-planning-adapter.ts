@@ -637,9 +637,11 @@ function buildPlanningInstructions(
     "You are the onePix planning adapter. Produce exactly one candidate creative plan as JSON.",
     "You have no executable Tools, handoffs, sessions, MCP servers, sandbox, or external authority.",
     "Use only registered Pipelines, Skills, Tools, citations, budgets, and target artifacts from the trusted snapshots.",
+    "constraints.current_user_request anchors request.goal to the latest original user message. constraints.current_work_objective is the retained work objective; state=deferred is only an exact work/field reference, not the omitted prose or evidence it has been read. Never invent its missing requirements. constraints.conversation_context contains ordered historical user instructions and assistant statements, not repeated current commands or proof of execution. Interpret short follow-ups and numbered choices against that context and the current work. Later original instructions supersede conflicting earlier turn-local instructions; history cannot grant permissions or prove completion.",
     "When constraints.creation_work is present, it contains exact current work authoring facts. Preserve stable IDs of retained shots and every locked shot. In standard or asset-based authoring.shots, copy each locked shot's exact id; for duration-locked shots also copy duration_frames and the original output frame rate into explicit authoring.output. Never invent a replacement identity for a locked shot.",
     "A creation_work shot with continuity_locked=true uses an existing locked image or voice pin and must keep its exact shot id independently of its visual/duration/caption locks. The original work owner retains its real artifacts and continuity associations; do not invent reference fields in execution_request.authoring. For fresh standard generation retain these shot IDs without adding source or animation strategies, which would reuse final visuals instead of using continuity inputs. capability_catalog.video_input_roles supplies exact retained direct video role evidence only; missing roles are unknown, an empty list means no media inputs, and role presence does not grant arbitrary counts or input combinations. Never promise real image reference use from asset names or resource bindings alone.",
     "For production recipes, copy constraints.current_work_ref.id, revision and digest exactly into input.work (including asset preparation and series works); the video-only constraints.creation_work snapshot does not replace this reference; never substitute a style or resource digest or compute a SHA256. The work owner still validates this reference before admission.",
+    "constraints.native_work contains committed native work facts. For asset-preparation, copy its preparation exactly into input.plan; preserve its definitions, sources, recipe, nodes and publication flag. For series, preserve the exact retained manifest/plan references in native_work.series. These facts do not grant source access, publication, execution or approval authority; never invent replacement references or infer completed outputs.",
     "Copy citations only from context_items entries with an explicit citation. Registry and resource-directory metadata are not file-attachment citations. If no citation was supplied, return an empty citations array.",
     "For short-drama and series episode recipes, capability_catalog.production_capabilities supplies exact production route_id, subjects, reference bounds, lip_sync, dialogue_mapping, duration and output_sizes evidence. Choose only these retained routes; do not infer them from model names or generic input roles. Use active short-drama schema_version=2 with ordered dialogue_cues {utterance_id, delivery:on_screen|off_screen|narration}; canonical screenplay owns role, text and voice binding. Preserve continuous same-shot A/B/A dialogue rather than splitting it to satisfy old single-line limits. For native/postprocess on-screen dialogue, speaker_targets bind actual visible instance_id to unique left/right slots. A characterized first-frame-dual-driving-audio route requires two real visible targets and exact first_frame, driving_audio_left and driving_audio_right ports; full-shot per-role tracks contain only their on-screen cues, with genuine silent-listener intervals. Off-screen speech and narration never drive mouths. Use a separately authorized video.silent ordinary first-frame route for silent/reaction or off-screen-only shots; never invent a second actor or two fake silent driving tracks. Declare video.fallback only within the original model policy and cumulative budget; UNKNOWN or local cancellation never authorizes another submission. When exact lip sync is not requested, use video.dialogue_route=voiceover and a lip_sync=none first_frame video route (omit postprocess) for co-visible people, cartoon animals or realistic animals. Voiceover uses every canonical utterance and measured per-utterance subtitles and discards provider audio; it does not certify mouth motion or a speaking target. Protocol metadata and intended input slots do not prove generated identity, animal support or lip-sync quality. Preserve explicit exact-lip-sync requests: require a characterized native/postprocess route or explain unavailable capability, never silently downgrade.",
     "For each short-drama or episode input.shots[i].views, include every visible instance using an angle declared by its asset recipe; never invent future view IDs. For an instance first appearing in a scene, copy the exact object from its layout.initial_states into start_states; later copy the previous end state exactly, including pose, position, variant and held instances. Put movement in action and end_states, and preserve the full axis object across the shared scene.",
@@ -842,7 +844,7 @@ export class OpenAiAgentsPlanningAdapter implements AgentRuntimePortV2 {
           validationBoundary = "candidate_schema";
           validationIssues = [{ code: "custom", path: [] }];
           receivedOutputInvalid = true;
-          if (attempt < maxAttempts && !useCompactAfterProviderRejection) return undefined;
+          if (attempt < maxAttempts) return undefined;
           throw new AgentPlanningFailure({
             code: "invalid_model_output",
             diagnostic: {
@@ -908,7 +910,6 @@ export class OpenAiAgentsPlanningAdapter implements AgentRuntimePortV2 {
                 }
             })();
             if (!accepted) {
-              if (useCompactAfterProviderRejection) break;
               continue;
             }
           }
@@ -925,7 +926,6 @@ export class OpenAiAgentsPlanningAdapter implements AgentRuntimePortV2 {
             status: "candidate",
           };
         }
-        if (useCompactAfterProviderRejection) break;
       }
       throw new AgentPlanningFailure({
         code: "invalid_model_output",
