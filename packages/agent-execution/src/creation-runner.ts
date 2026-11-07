@@ -137,6 +137,7 @@ async function history(journal: CreationJournalStore, id: TaskSessionId, convers
   const required = new Set([c?.active_decision?.event_id, c?.active_action?.event_id, c?.active_request?.event_id, c?.conversation?.active_request?.event_id, c?.conversation?.active_decision?.event_id, c?.conversation?.active_action?.event_id]);
   const essential = new Map<string, Event>(); const recent = new Map<string, Event[]>();
   const operationTools = new Map<string, Command["tool"]>();
+  const operationSequences = new Map<string, number>();
   let acknowledgedCatalogRevision: number | undefined;
   let pendingCatalogRequest: { id: string; revision: number } | undefined;
   let currentTool: Command["tool"] = { id: "creation.application", version: "1.0.0" };
@@ -196,14 +197,14 @@ async function history(journal: CreationJournalStore, id: TaskSessionId, convers
     if (p.type === "model.request") pendingCatalogRequest = { id: event.event_id, revision: p.resource_catalog.through_revision };
     if (p.type === "model.decision" && p.request_event_id === pendingCatalogRequest?.id) acknowledgedCatalogRevision = pendingCatalogRequest.revision;
     if (p.type === "model.decision") currentTool = p.decision.type === "command" ? p.decision.tool : { id: "creation.application", version: "1.0.0" };
-    if (p.type === "action.intent") operationTools.set(p.operation_id, currentTool);
+    if (p.type === "action.intent") { operationTools.set(p.operation_id, currentTool); operationSequences.set(p.operation_id, event.sequence); }
     if(p.type==="action.observation"||p.type==="action.reconciliation"){
       const tool=operationTools.get(p.operation_id);
-      if(tool)contextReads.accept({operation_id:p.operation_id,tool,status:p.status,output:p.output});
+      if(tool)contextReads.accept({operation_id:p.operation_id,tool,status:p.status,output:p.output,source_event:{event_id:event.event_id,sequence:event.sequence,timestamp:event.timestamp,action_sequence:operationSequences.get(p.operation_id)!}});
     }
     if (operationTools.size > 128) {
       const retained = new Set([...essential.values(), ...(recent.get("action.observation") ?? []), ...(recent.get("action.reconciliation") ?? [])].flatMap(e => e.payload.type === "action.observation" || e.payload.type === "action.reconciliation" ? [e.payload.operation_id] : []));
-      for (const operationId of operationTools.keys()) if (!retained.has(operationId) && operationId !== (p.type === "action.intent" ? p.operation_id : "")) operationTools.delete(operationId);
+      for (const operationId of operationTools.keys()) if (!retained.has(operationId) && operationId !== (p.type === "action.intent" ? p.operation_id : "")) { operationTools.delete(operationId); operationSequences.delete(operationId); }
     }
     const observationKey = p.type === "action.observation" || p.type === "action.reconciliation" ? `observation:${p.operation_id}` : event.event_id;
     const superseded = essential.get(observationKey);
@@ -224,7 +225,7 @@ async function history(journal: CreationJournalStore, id: TaskSessionId, convers
       recentBytes -= size(oldest.shift()!);
     }
   });
-  return { events: [...essential.values(), ...[...recent.values()].flat()].sort((a,b) => a.sequence - b.sequence), operationTools, acknowledgedCatalogRevision, latestUser, planningObservation, trustedSequence, outputRepair, feedbackPending, checkpoint, failedCompactions, providerContextRetries, contextRetryPending,rejectedContextBytes,contextRetryStop,recovery,contextReadObservations:contextReads.observations() };
+  return { events: [...essential.values(), ...[...recent.values()].flat()].sort((a,b) => a.sequence - b.sequence), operationTools, operationSequences, acknowledgedCatalogRevision, latestUser, planningObservation, trustedSequence, outputRepair, feedbackPending, checkpoint, failedCompactions, providerContextRetries, contextRetryPending,rejectedContextBytes,contextRetryStop,recovery,contextReadObservations:contextReads.observations() };
 }
 /** Used inside the trusted deterministic-media adapter, never accepts a replacement model payload. */
 export async function resolveCreationOperationPayload(journal: CreationJournalStore, sessions: CreationSessionService, taskSessionId: TaskSessionId, operationId: string) {
@@ -620,7 +621,7 @@ export class CreationRunner {
         }
         if(!conversationId&&this.#d.phaseFeedback&&lane.active_action){const result=await new CreationPhaseFeedbackRunner({...this.#d,port:this.#d.phaseFeedback!}).run(input);if(result)return result;}
         const retainedHistory = await history(this.#d.journal, id, conversationId);
-        const { events, operationTools, acknowledgedCatalogRevision, latestUser, trustedSequence, outputRepair, feedbackPending, checkpoint } = retainedHistory;
+        const { events, operationTools, operationSequences, acknowledgedCatalogRevision, latestUser, trustedSequence, outputRepair, feedbackPending, checkpoint } = retainedHistory;
         if (lane.active_decision) {
           const event = events.find(e => e.event_id === lane.active_decision!.event_id)!;
           if (event.payload.type !== "model.decision") throw new Error("decision_missing");
@@ -768,7 +769,7 @@ export class CreationRunner {
             const tool = operationTools.get(observation.operation_id);
             if (!tool) throw new Error("context_limit");
             observations.delete(observation.operation_id);
-            observations.set(observation.operation_id, { operation_id: observation.operation_id, tool, status: observation.status, output: observation.output });
+            observations.set(observation.operation_id, { operation_id: observation.operation_id, tool, status: observation.status, output: observation.output, source_event:{event_id:e.event_id,sequence:e.sequence,timestamp:e.timestamp,action_sequence:operationSequences.get(observation.operation_id)!} });
           }
           const ordinaryObservations=[...observations.values()],latestSuccess=ordinaryObservations.findLast(row=>row.status==="succeeded");
           const latestBrowser=ordinaryObservations.findLast(row=>{
@@ -785,7 +786,7 @@ export class CreationRunner {
             if(ordinary&&ordinary.status!=="succeeded")continue;
             if(ordinary&&canonical(ordinary.tool)!==canonical(fact.tool))throw Error("context_limit");
             durableIds.add(fact.operation_id);
-            if(!essentialFull.has(fact.operation_id))observations.set(fact.operation_id,fact);
+            if(!essentialFull.has(fact.operation_id))observations.set(fact.operation_id,{...fact,...(ordinary?.source_event?{source_event:ordinary.source_event}:{})});
           }
           if(durable?.truncated){
             const notice={operation_id:"context:durable-action-evidence",tool:{id:"creation.application",version:"1.0.0"},status:"succeeded" as const,output:{schema_version:1,kind:"durable_action_evidence",truncated:true,retained:durable.items.length,history_tool:"creation.history.read"}};

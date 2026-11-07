@@ -39,6 +39,35 @@ it("settles a host-proven unsent model request without poisoning it as an unknow
 });
 afterEach(async () => { await Promise.all(roots.splice(0).map(root => rm(root, { recursive: true, force: true }))); });
 const reply = (): Extract<CreationDecisionV2, { type: "reply" }> => ({ schema_version: 2, type: "reply", assistant_message: "Need your feedback", rolling_summary: "" });
+it("keeps original failure provenance before a new user request and fresh success provenance after it",async()=>{
+ const command:CreationDecisionV2={schema_version:2,type:"command",assistant_message:"Read current source",tool,input:{query:"film"}};
+ let attempts=0;const s=await setup([command,reply(),command,reply()],undefined,async()=>{if(++attempts===1)throw Error("Old import failed");return{evidence:"Verified after update"};});
+ expect(await s.run()).toMatchObject({reason:"reply"});
+ await s.runner.message({task_session_id:id,event_id:"updated-user-request",text:"The application is updated. Open and download again."});
+ expect(await s.run("after_update")).toMatchObject({reason:"reply"});
+ const events:CreationJournalEventV2[]=[];await s.journal.visit(id,event=>{events.push(event);});
+ const old=events.find(event=>event.payload.type==="action.observation"&&event.payload.status==="failed")!,fresh=events.find(event=>event.payload.type==="action.observation"&&event.payload.status==="succeeded")!,current=s.turns.at(-1)!;
+ expect(old.sequence).toBeLessThan(current.current_user_request!.sequence);expect(fresh.sequence).toBeGreaterThan(current.current_user_request!.sequence);
+ for(const event of [old,fresh]){
+  if(event.payload.type!=="action.observation")throw Error("Expected original observation");const operationId=event.payload.operation_id,action=events.find(entry=>entry.payload.type==="action.intent"&&entry.payload.operation_id===operationId)!;
+  expect(current.observations).toContainEqual(expect.objectContaining({source_event:{event_id:event.event_id,sequence:event.sequence,timestamp:event.timestamp,action_sequence:action.sequence}}));
+ }
+ expect(current.observations.find(row=>row.status==="succeeded")!.output).toEqual({evidence:"Verified after update"});expect(s.counts().reads).toBe(2);
+});
+it("retains original journal provenance when a durable compact receipt replaces an older full result",async()=>{
+ const command=(query:string):CreationDecisionV2=>({schema_version:2,type:"command",assistant_message:"Read source",tool,input:{query}});
+ const s=await setup([command("first source"),command("second source"),reply()]);
+ const resolve=s.dependencies.resources.resolve;
+ s.dependencies.resources.resolve=async(...args)=>{
+  const events:CreationJournalEventV2[]=[];await s.journal.visit(id,event=>{events.push(event);});
+  const first=events.find(event=>event.payload.type==="action.observation"&&event.payload.status==="succeeded");
+  return {...await resolve(...args),...(first?.payload.type==="action.observation"?{durable_observations:{items:[{operation_id:first.payload.operation_id,tool,status:"succeeded" as const,output:{evidence:"Compact original receipt"}}],truncated:false}}:{})};
+ };
+ expect(await s.run()).toMatchObject({reason:"reply"});
+ const events:CreationJournalEventV2[]=[];await s.journal.visit(id,event=>{events.push(event);});const first=events.find(event=>event.payload.type==="action.observation"&&event.payload.status==="succeeded")!;
+ const action=events.find(event=>event.payload.type==="action.intent")!;
+ expect(s.turns.at(-1)!.observations).toContainEqual(expect.objectContaining({output:{evidence:"Compact original receipt"},source_event:{event_id:first.event_id,sequence:first.sequence,timestamp:first.timestamp,action_sequence:action.sequence}}));
+});
 it("anchors only the durable user message when a later host control notice is projected as user context",async()=>{
  const s=await setup([reply()]);await s.runner.message({task_session_id:id,event_id:"original-user",text:"Save this workflow as a skill"});
  const head=await s.journal.readHead(id),state=(await s.sessions.get(id))!;
@@ -377,9 +406,13 @@ it("keeps recent research evidence within the actual context budget and retains 
   } });
   expect(await runner.run({ task_session_id: id, continuation_id: "bounded_research", model_call_limit: 10, tool_call_limit: 10, signal: new AbortController().signal })).toMatchObject({ status: "yielded", reason: "reply" });
   const finalTurn = s.turns.at(-1)!;
-  expect(finalTurn.observations).toHaveLength(3);
   expect(finalTurn.observations[0]).toMatchObject({ status: "failed" });
-  expect(finalTurn.observations.filter(o => o.status === "succeeded").map(o => (o.output as { evidence: string }).evidence.slice(0, 8))).toEqual(["Result 2", "Result 3"]);
+  const results=finalTurn.observations.filter(o=>o.status==="succeeded").map(o=>(o.output as {evidence:string}).evidence.slice(0,8));
+  expect(results.at(-1)).toBe("Result 3");expect(results).toEqual(["Result 1","Result 2","Result 3"].slice(-results.length));
+  const bytes=(rows:CreationTurnV2["observations"])=>new TextEncoder().encode(JSON.stringify(rows)).byteLength;
+  expect(bytes(finalTurn.observations)).toBeLessThanOrEqual(37_000);
+  const retained=new Set(finalTurn.observations.map(row=>row.operation_id)),omitted=s.turns.flatMap(turn=>turn.observations).findLast(row=>row.status==="succeeded"&&!retained.has(row.operation_id));
+  expect(omitted).toBeDefined();expect(bytes([...finalTurn.observations,omitted!])).toBeGreaterThan(37_000);
   expect(finalTurn.messages.find(m => m.role === "user")?.text).toBe("Research and prepare a film; keep the chosen visuals");
   const events = (await s.journal.page(id, { limit: 100 })).items;
   expect(events.filter(e => e.payload.type === "action.observation")).toHaveLength(4);
@@ -614,6 +647,10 @@ it("supplies the original cancelled action's reconciled result to the next autho
  await s.journal.append({schema_version:2,task_session_id:id,event_id:"new_authorized_run",sequence:head.event_count,timestamp:clock.now().toISOString(),document_revision:state.document.revision,stage:state.session.current_stage,payload:{type:"continuation.start",continuation_id:"run_2",model_call_limit:10,tool_call_limit:10}},head.revision);
  expect(await runner.run({task_session_id:id,continuation_id:"run_2",model_call_limit:10,tool_call_limit:10,signal:new AbortController().signal})).toMatchObject({status:"yielded"});
  expect(s.turns[1]!.observations).toContainEqual(expect.objectContaining({tool,status:"failed",output:{reason:"Original owner confirmed failure"}}));
+ const events:CreationJournalEventV2[]=[];await s.journal.visit(id,event=>{events.push(event);});const original=events.find(event=>event.payload.type==="action.reconciliation")!;
+ const action=events.find(event=>event.payload.type==="action.intent")!;
+ expect(s.turns[1]!.observations).toContainEqual(expect.objectContaining({source_event:{event_id:original.event_id,sequence:original.sequence,timestamp:original.timestamp,action_sequence:action.sequence}}));
+ expect(original.sequence).toBeLessThan(s.turns[1]!.current_user_request!.sequence);
 });
 
 it("honors journal cancellation during deferred generation preparation before creating or submitting work", async () => {

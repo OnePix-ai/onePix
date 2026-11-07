@@ -1,5 +1,22 @@
 import { expect, it, vi } from "vitest";
 import { creatorBrowserInputs } from "@onepix/research";
+import { runInNewContext } from "node:vm";
+it("returns a safe lost-page reason so a new request can open a fresh browser session",async()=>{
+ const {CreatorResearchBrowser}=await import("../../src/main/creator-research-browser.js"),{CreatorPageActionError}=await import("../../src/main/creator-browser-scripts.js");
+ const pages={create:vi.fn(async()=>{throw Error("read must not open a page");})};
+ const browser=new CreatorResearchBrowser({pages,clock:{now:()=>new Date()},ids:{nextPageId:()=>`page_${"a".repeat(32)}`,nextPartitionId:()=>"onepix-research-unavailable"},resolver:{resolve:async()=>[]},commit:async()=>{throw Error("read must not import");}});
+ const markDispatched=vi.fn(),context={owner:{request:{command:{id:"browser.read",version:"1.0.0"},input:{schema_version:1,observed:{page_id:`page_${"a".repeat(32)}`,snapshot_epoch:1,viewport_epoch:1}}}} as any,grant_id:"grant",signal:new AbortController().signal,deadline:"2099-01-01T00:00:00Z",consume:async()=>{},revalidate:async()=>{},markDispatched};
+ await expect(browser.perform(context)).rejects.toBeInstanceOf(CreatorPageActionError);
+ await expect(browser.perform(context)).rejects.toThrow("research_page_unavailable");expect(pages.create).not.toHaveBeenCalled();expect(markDispatched).not.toHaveBeenCalled();
+});
+it.each([false,true])("transports only safe isolated action errors across Electron (unknown=%s)",async unknown=>{
+ const {ElectronResearchBrowserPageFactory}=await import("../../src/main/electron-browser-research-page.js");
+ const context=unknown?{__onePixResearchObservation:{valid:true,get view(){throw Error("private page error text");}}}:{};
+ const contents={executeJavaScript:vi.fn(),executeJavaScriptInIsolatedWorld:async(_world:number,scripts:{code:string}[])=>{try{return runInNewContext(scripts[0]!.code,context);}catch{throw Error("Script failed to execute");}},getURL:()=>"https://example.com/",isDestroyed:()=>false,loadURL:async()=>{},on(){},removeListener(){},setWindowOpenHandler(){},stop(){},close(){}};
+ const session={clearStorageData:async()=>{},on(){},removeListener(){},setPermissionCheckHandler(){},setPermissionRequestHandler(){},webRequest:{onBeforeRequest(){}}};
+ const page=await new ElectronResearchBrowserPageFactory({createView:()=>({webContents:contents}),sessionFromPartition:()=>session}).create({authorizeUrl:async()=>true,denyDownloads:true,denyPermissions:true,denyPopups:true,partition:"onepix-research-errors",webPreferences:{contextIsolation:true,nodeIntegration:false,sandbox:true,webSecurity:true}});
+ try{await expect(page.act!({type:"check"})).rejects.toThrow(unknown?"research_page_action_failed":"research_stale_observation");}finally{page.close();}
+});
 it("requires both original observation epochs and rejects arbitrary page code or upload fields",()=>{
  const observed={page_id:`page_${"a".repeat(32)}`,snapshot_epoch:1,viewport_epoch:1};
  expect(creatorBrowserInputs["browser.click"].safeParse({schema_version:1,observed,target:{kind:"point",x:10,y:10}}).success).toBe(true);

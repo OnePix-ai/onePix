@@ -68,6 +68,8 @@ const observationSchema = z.object({
   tool: toolReferenceSchema,
   status: z.enum(["succeeded", "failed", "running", "unknown"]),
   output: toolJson,
+  /** Host journal provenance; output data cannot establish when an action ran. */
+  source_event: z.object({event_id:identifier,sequence:revision,timestamp:z.iso.datetime({offset:true}),action_sequence:revision.optional()}).strict().optional(),
 }).strict();
 
 /** Host-observed planning failure only; it neither changes user intent nor grants another attempt. */

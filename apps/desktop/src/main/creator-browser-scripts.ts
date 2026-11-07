@@ -9,6 +9,10 @@ export const creatorPageActionSchema=z.discriminatedUnion("type",[
  z.object({type:z.literal("scroll"),delta_y:z.number().int().min(-10000).max(10000)}).strict(),
 ]);
 export type CreatorPageAction=z.infer<typeof creatorPageActionSchema>;
+export const creatorPageActionFailureSchema=z.enum(["research_page_unavailable","research_stale_observation","research_stale_element","research_stale_viewport","research_action_not_authorized","research_page_action_failed"]);
+export class CreatorPageActionError extends Error {
+ constructor(readonly reason:z.infer<typeof creatorPageActionFailureSchema>){super(reason);}
+}
 const helpers=`
  const key="__onePixResearchObservation";
  const visible=e=>!!e&&e.isConnected&&!e.disabled&&e.getAttribute("aria-hidden")!=="true"&&e.getClientRects().length>0&&getComputedStyle(e).visibility!=="hidden"&&getComputedStyle(e).display!=="none";
@@ -60,7 +64,10 @@ export function creatorActionScript(raw:CreatorPageAction):string{
  return `(()=>{${helpers}
  const action=${JSON.stringify(action)};
  const state=globalThis[key];
- if(!state||!state.valid||JSON.stringify(state.view)!==JSON.stringify(viewport()))throw Error("research_stale_observation");
+ // Reading an unchanged download URL is independent of unrelated DOM updates.
+ // All interactions still need the complete original observation to be valid.
+ const downloadTarget=action.type==="target"&&action.purpose==="download";
+ if(!state||!state.valid&&!downloadTarget||JSON.stringify(state.view)!==JSON.stringify(viewport()))throw Error("research_stale_observation");
  if(action.type==="check")return {status:"valid"};
  let selected,hitCanvas=false;
  if(action.type==="click"&&action.target.kind==="point"){

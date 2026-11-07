@@ -938,7 +938,7 @@ async function bootstrap(): Promise<void> {
       const browser = new BrowserResearchHost(browserDependencies);
       const researchAuthority=new CreatorResearchAuthority(layout.agentRoot),researchStore=new FileCreationResearchStore(layout.agentRoot,{now:()=>new Date()});
       const researchImports=new CreatorResearchImportHost({root:layout.agentRoot,authority:researchAuthority,store:researchStore,workspaces:workspaceAuthority,files:projectFiles,native:nativeWorkspace,artifacts:new FsArtifactStore(tasksRoot,{now:()=>new Date()}),clock:{now:()=>new Date()},changed:(scope,paths)=>{for(const window of BrowserWindow.getAllWindows())if(window.webContents.getURL()===trustedAppUrl)window.webContents.send(ipcChannels.workspaceFilesChanged,{schema_version:1,scope,paths});}});
-      const creatorBrowser=new CreatorResearchBrowser({...browserDependencies,commit:(context,bytes,source)=>researchImports.commit(context,bytes,source)});
+      const creatorBrowser=new CreatorResearchBrowser({...browserDependencies,prepareImport:context=>researchImports.prepare(context),commit:(context,bytes,source)=>researchImports.commit(context,bytes,source)});
       const creator=new CreatorResearchHost({authority:researchAuthority,store:researchStore,clock:{now:()=>new Date()},search:externalSearch,browser:creatorBrowser});
       const host = openBrowserResearchBridgeGeneration({
         browser,creator,

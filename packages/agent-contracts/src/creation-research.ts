@@ -45,10 +45,30 @@ export type CreationResearchLedgerV1=z.infer<typeof creationResearchLedgerSchema
 export type CreationResearchReservationV1=z.infer<typeof creationResearchReservationSchema>;
 export type CreationResearchOutcomeV1=z.infer<typeof creationResearchOutcomeSchema>;
 
+const researchImportSourceSchema=z.object({kind:z.enum(["screenshot","download"]),source_url:z.url().max(8192),observed:z.object({page_id:z.string().regex(/^page_[a-f0-9]{32}$/u),snapshot_epoch:count.min(1),viewport_epoch:count.min(1)}).strict(),retrieved_at:z.iso.datetime(),content_digest:digest,content_type:z.string().max(128),rights:z.literal("unknown")}).strict();
+const nativeImportBinding=z.object({operation_id:digest,binding_sha256:digest}).strict();
+export const creationResearchNativeImportSchema=z.object({
+ schema_version:z.literal(1),namespace:z.literal("workspace-operations-v3"),root_path:z.string().min(1).max(4096),lease_id:id,
+ source:researchImportSourceSchema,byte_count:count.min(1).max(128*1024*1024),path:z.string().min(1).max(4096),
+ format:z.object({extension:z.enum(["png","jpg","webp","mp4","wav","mp3","pdf","txt"]),kind:z.enum(["image","video","audio"]).optional()}).strict(),
+ write:nativeImportBinding,directories:z.array(nativeImportBinding.extend({path:z.string().min(1).max(4096)})).length(3),
+}).strict();
+export type CreationResearchNativeImportV1=z.infer<typeof creationResearchNativeImportSchema>;
+
+/** Host-owned destination frozen before receiving bytes; importing fences every native effect. */
+export const creationResearchDestinationSchema=z.object({
+ schema_version:z.literal(1),grant_id:grantId,operation_id:digest,input_digest:digest,
+ task_session_id:taskSessionIdSchema,task_id:taskIdSchema,work_id:id,
+ workspace_owner_digest:digest,root_id:id,root_identity:nativeFileIdentitySchema,root_revision:count,root_path_digest:digest,
+ output_prefix:z.string().min(1).max(4096),phase:z.enum(["prepared","importing"]),
+ native_import:creationResearchNativeImportSchema.optional(),
+}).strict();
+export type CreationResearchDestinationV1=z.infer<typeof creationResearchDestinationSchema>;
+
 export const creationResearchImportSchema=z.object({
  schema_version:z.literal(1),id:z.string().regex(/^import_[a-f0-9]{26}$/u),grant_id:grantId,operation_id:digest,input_digest:digest,
  task_session_id:taskSessionIdSchema,task_id:taskIdSchema,work_id:id,scope:z.enum(["global","project"]),project_id:projectIdSchema.optional(),
- source:z.object({kind:z.enum(["screenshot","download"]),source_url:z.url().max(8192),observed:z.object({page_id:z.string().regex(/^page_[a-f0-9]{32}$/u),snapshot_epoch:count.min(1),viewport_epoch:count.min(1)}).strict(),retrieved_at:z.iso.datetime(),content_digest:digest,content_type:z.string().max(128),rights:z.literal("unknown")}).strict(),
+ source:researchImportSourceSchema,
  workspace:z.object({root_id:id,root_identity:nativeFileIdentitySchema,root_revision:count,path:z.string().min(1).max(4096),native_operation_id:digest,binding_sha256:digest}).strict(),
  resource:resourceRefSchema,media:z.object({artifact:artifactRefSchema,record:artifactRecordSchema}).strict().optional(),byte_count:count.min(1),committed_at:z.iso.datetime(),
 }).strict().superRefine((value,ctx)=>{

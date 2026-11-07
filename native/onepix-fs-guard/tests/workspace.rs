@@ -54,6 +54,12 @@ impl Fixture {
         let identity = onepix_fs_guard::platform::opaque(onepix_fs_guard::platform::identity(&onepix_fs_guard::platform::open_root(&self.root).unwrap()).unwrap());
         json!({"schema_version":2,"type":"prepare","lease_id":"project-a","operation_id":sha(id.as_bytes()),"binding_sha256":sha(format!("binding-{id}").as_bytes()),"root_identity":identity,"history_owner":{"session_id":"task_session_original","task_id":"task_original","action_id":id,"command_sha256":sha(id.as_bytes())},"operation":op,"path":path,"expected_sha256":digest})
     }
+    fn operations(&self) -> PathBuf {
+        let root_identity = onepix_fs_guard::platform::opaque(onepix_fs_guard::platform::identity(
+            &onepix_fs_guard::platform::open_root(&self.root).unwrap(),
+        ).unwrap());
+        self.root.join(".onepix").join(onepix_fs_guard::workspace::operations_namespace(&root_identity))
+    }
     fn mutate(&self, r: Value) -> Value {
         let mut s = self.session();
         let prepared = s.send(&r);
@@ -83,6 +89,80 @@ impl Drop for Session {
         let _ = self.child.wait();
     }
 }
+
+#[test]
+fn retired_v2_evidence_does_not_block_current_identity_or_adopt_its_effects() {
+    let f = Fixture::new();
+    std::fs::write(f.root.join("source.txt"), b"user source").unwrap();
+    std::fs::write(f.root.join("generated.mp4"), b"\0generated media\xff").unwrap();
+    let mut request = f.request("retired-operation", "write", "new.txt", None);
+    request["text"] = json!("current output");
+    let mut previous = onepix_fs_guard::platform::identity(
+        &onepix_fs_guard::platform::open_root(&f.root).unwrap(),
+    ).unwrap();
+    previous.volume ^= 2;
+    previous.mount ^= 2;
+    let previous_identity = onepix_fs_guard::platform::opaque(previous);
+    assert_ne!(request["root_identity"], previous_identity);
+    let retired = f.root.join(".onepix/workspace-operations-v2");
+    let old_slot = retired.join(request["operation_id"].as_str().unwrap());
+    std::fs::create_dir_all(&old_slot).unwrap();
+    std::fs::write(retired.join("owner.json"), serde_json::to_vec(&json!({
+        "schema_version": 2, "root_identity": previous_identity,
+    })).unwrap()).unwrap();
+    let mut old_request = request.clone();
+    old_request["root_identity"] = json!(previous_identity);
+    std::fs::write(old_slot.join("request.json"), serde_json::to_vec(&old_request).unwrap()).unwrap();
+    std::fs::write(old_slot.join("result.json"), serde_json::to_vec(&json!({
+        "schema_version": 2, "type": "result", "status": "committed",
+        "operation_id": request["operation_id"], "binding_sha256": request["binding_sha256"],
+        "sha256": sha(b"retired output"), "byte_count": 14,
+    })).unwrap()).unwrap();
+    std::fs::write(old_slot.join("effect.json"), b"{\"effect_started\":true}").unwrap();
+    std::fs::write(old_slot.join("old"), b"retained prior media").unwrap();
+    let retired_before = control_snapshot(&retired);
+    let source_before = control_snapshot(&f.root.join("source.txt"));
+    let media_before = control_snapshot(&f.root.join("generated.mp4"));
+
+    assert_eq!(f.session().send(&lookup_frame(&request))["status"], "missing");
+    assert_eq!(f.mutate(request.clone())["status"], "committed");
+    assert_eq!(std::fs::read(f.root.join("new.txt")).unwrap(), b"current output");
+    assert_eq!(f.session().send(&lookup_frame(&request))["status"], "exact-effect-proof");
+    let mkdir = f.request("current-mkdir", "mkdir", "new-folder", None);
+    assert_eq!(f.mutate(mkdir)["status"], "committed");
+    assert!(f.root.join("new-folder").is_dir());
+    let current = f.root.join(".onepix").join(format!(
+        "workspace-operations-v3-{}", sha(request["root_identity"].as_str().unwrap().as_bytes()),
+    ));
+    let owner: Value = serde_json::from_slice(&std::fs::read(current.join("owner.json")).unwrap()).unwrap();
+    assert_eq!(owner, json!({"schema_version": 3, "root_identity": request["root_identity"]}));
+    assert_eq!(control_snapshot(&retired), retired_before);
+    assert_eq!(control_snapshot(&f.root.join("source.txt")), source_before);
+    assert_eq!(control_snapshot(&f.root.join("generated.mp4")), media_before);
+}
+
+#[test]
+fn current_identity_owner_tampering_still_denies_mutations_lookup_and_history() {
+    let f = Fixture::new();
+    std::fs::write(f.root.join("a.txt"), b"original").unwrap();
+    let (request, receipt) = original_move(&f, "owner-tamper-move", "a.txt", "b.txt");
+    let current = f.root.join(".onepix").join(format!(
+        "workspace-operations-v3-{}", sha(request["root_identity"].as_str().unwrap().as_bytes()),
+    ));
+    std::fs::write(current.join("owner.json"), serde_json::to_vec(&json!({
+        "schema_version": 3, "root_identity": "foreign root",
+    })).unwrap()).unwrap();
+    let before = control_snapshot(&f.root);
+    let mut write = f.request("owner-tamper-write", "write", "forbidden.txt", None);
+    write["text"] = json!("forbidden");
+    assert_eq!(f.session().send(&write)["type"], "error");
+    assert_eq!(f.session().send(&lookup_frame(&request))["type"], "error");
+    assert_eq!(f.session().send(&history_frame(&[(&request, &receipt)], false))["type"], "error");
+    assert_eq!(control_snapshot(&f.root), before);
+    assert_eq!(std::fs::read(f.root.join("b.txt")).unwrap(), b"original");
+    assert!(!f.root.join("forbidden.txt").exists());
+}
+
 #[test]
 fn workspace_create_overwrite_copy_move_trash_restore_and_replay() {
     let f = Fixture::new();
@@ -98,8 +178,8 @@ fn workspace_create_overwrite_copy_move_trash_restore_and_replay() {
     r["text"] = json!("new");
     assert_eq!(f.mutate(r.clone())["status"], "committed");
     assert_eq!(
-        std::fs::read(f.root.join(format!(
-            ".onepix/workspace-operations-v2/{}/old",
+        std::fs::read(f.operations().join(format!(
+            "{}/old",
             r["operation_id"].as_str().unwrap()
         )))
         .unwrap(),
@@ -225,8 +305,8 @@ fn lost_response_lookup_only_observes_original_proof() {
     assert!(original.child.wait().unwrap().success());
     // Deliberately never consume the committed response from the original pipe.
     let result: Value = serde_json::from_slice(
-        &std::fs::read(f.root.join(format!(
-            ".onepix/workspace-operations-v2/{}/result.json",
+        &std::fs::read(f.operations().join(format!(
+            "{}/result.json",
             r["operation_id"].as_str().unwrap()
         )))
         .unwrap(),
@@ -252,8 +332,8 @@ fn restore_collision_keeps_recoverable_original() {
     assert_ne!(s.send(&commit(&r))["status"], "committed");
     assert_eq!(std::fs::read(f.root.join("a")).unwrap(), b"occupied");
     assert_eq!(
-        std::fs::read(f.root.join(format!(
-            ".onepix/workspace-operations-v2/{}/old",
+        std::fs::read(f.operations().join(format!(
+            "{}/old",
             trash["operation_id"].as_str().unwrap()
         )))
         .unwrap(),
@@ -343,8 +423,8 @@ fn directory_member_swap_and_staged_bytes_tamper_cannot_commit() {
     r["text"] = json!("expected");
     let mut s = f.session();
     assert_eq!(s.send(&r)["type"], "prepared");
-    let stage = f.root.join(format!(
-        ".onepix/workspace-operations-v2/{}/new",
+    let stage = f.operations().join(format!(
+        "{}/new",
         r["operation_id"].as_str().unwrap()
     ));
     std::fs::write(&stage, b"tampered").unwrap();
@@ -467,8 +547,8 @@ fn changed_receipt_binding_is_retained_instead_of_replayed() {
     r["text"] = json!("original");
     let mut receipt = f.mutate(r.clone());
     receipt["binding_sha256"] = json!(sha(b"other binding"));
-    let file = f.root.join(format!(
-        ".onepix/workspace-operations-v2/{}/result.json",
+    let file = f.operations().join(format!(
+        "{}/result.json",
         r["operation_id"].as_str().unwrap()
     ));
     std::fs::write(file, receipt.to_string()).unwrap();
@@ -506,8 +586,8 @@ fn fix1_committed_byte_count_must_match_bound_content_summary() {
         let mut receipt = f.mutate(r.clone());
         receipt["byte_count"] = json!(0);
         std::fs::write(
-            f.root.join(format!(
-                ".onepix/workspace-operations-v2/{}/result.json",
+            f.operations().join(format!(
+                "{}/result.json",
                 r["operation_id"].as_str().unwrap()
             )),
             receipt.to_string(),
@@ -620,8 +700,8 @@ __attribute__((section("__DATA,__interpose")))={(const void*)interrupted_rename,
     writeln!(s.child.stdin.as_mut().unwrap(), "{}", commit(&r)).unwrap();
     assert_eq!(s.child.wait().unwrap().code(), Some(87));
     drop(s);
-    let slot = f.root.join(format!(
-        ".onepix/workspace-operations-v2/{}",
+    let slot = f.operations().join(format!(
+        "{}",
         r["operation_id"].as_str().unwrap()
     ));
     assert_eq!(std::fs::read(slot.join("old")).unwrap(), b"old");
@@ -694,7 +774,7 @@ fn keepalive_keeps_only_ready_original_admission_live_without_ack_or_effect() {
         writeln!(s.child.stdin.as_mut().unwrap(),"{keep}").unwrap();
         std::thread::sleep(std::time::Duration::from_millis(700));
         assert!(!f.root.join("note.txt").exists());
-        assert!(!f.root.join(".onepix/workspace-operations-v2").join(r["operation_id"].as_str().unwrap()).join("effect.json").exists());
+        assert!(!f.operations().join(r["operation_id"].as_str().unwrap()).join("effect.json").exists());
     }
     let result=s.send(&json!({"schema_version":2,"type":"commit","operation_id":r["operation_id"],"binding_sha256":r["binding_sha256"]}));
     assert_eq!(result["status"],"committed");assert_eq!(std::fs::read(f.root.join("note.txt")).unwrap(),b"Original note");
@@ -736,7 +816,7 @@ fn pure_workspace_lookup_observes_proof_and_explicit_original_reconcile_flushes(
 fn untagged_original_operation_is_retained_without_a_new_namespace_or_retry(){
  let f=Fixture::new();let mut request=f.request("prior-unknown","write","new.txt",None);request["text"]=json!("never");
  let original=f.root.join(".onepix/workspace-operations").join(request["operation_id"].as_str().unwrap());std::fs::create_dir_all(&original).unwrap();std::fs::write(original.join("partial"),b"unknown original").unwrap();
- assert_eq!(f.session().send(&request)["status"],"retained");assert!(!f.root.join("new.txt").exists());assert!(!f.root.join(".onepix/workspace-operations-v2").exists());assert_eq!(std::fs::read(original.join("partial")).unwrap(),b"unknown original");
+ assert_eq!(f.session().send(&request)["status"],"retained");assert!(!f.root.join("new.txt").exists());assert!(!f.operations().exists());assert_eq!(std::fs::read(original.join("partial")).unwrap(),b"unknown original");
 }
 
 #[test]
@@ -744,7 +824,7 @@ fn reconcile_waits_for_original_lease_admission_before_durability_effect(){
  let f=Fixture::new();let mut r=f.request("reconcile-admission","write","note.txt",None);r["text"]=json!("original");
  assert_eq!(f.mutate(r.clone())["status"],"committed");
  let mut recovery=lookup_frame(&r);recovery["type"]=json!("reconcile");
- let proof=f.root.join(".onepix/workspace-operations-v2").join(r["operation_id"].as_str().unwrap()).join("reconciled.json");
+ let proof=f.operations().join(r["operation_id"].as_str().unwrap()).join("reconciled.json");
  {let mut s=f.session();assert_eq!(s.send(&recovery)["type"],"reconcile_ready");assert!(!proof.exists());}
  assert!(!proof.exists());
  let mut s=f.session();assert_eq!(s.send(&recovery)["type"],"reconcile_ready");
@@ -759,7 +839,7 @@ fn original_reconciled_trash_retains_durable_result_after_completion_publication
  let barrier=custody_path(&f,&r);std::fs::create_dir_all(&barrier).unwrap();
  let receipt=f.mutate(r.clone());assert_eq!(receipt["status"],"retained");assert!(receipt.get("history_witness").is_none());
  std::fs::remove_dir(&barrier).unwrap();
- let slot=f.root.join(".onepix/workspace-operations-v2").join(r["operation_id"].as_str().unwrap());
+ let slot=f.operations().join(r["operation_id"].as_str().unwrap());
  let original=std::fs::read(slot.join("result.json")).unwrap();assert_eq!(serde_json::from_slice::<Value>(&original).unwrap()["status"],"committed");
  {let mut s=f.session();let mut recovery=lookup_frame(&r);recovery["type"]=json!("reconcile");assert_eq!(s.send(&recovery)["type"],"reconcile_ready");let mut complete=commit(&r);complete["type"]=json!("complete_reconcile");assert_eq!(s.send(&complete)["status"],"committed");}
  let mut restore=f.request("restore-reconciled","restore","note.txt",Some(&sha(b"original")));restore["destination"]=json!("returned.txt");restore["trash_operation_id"]=r["operation_id"].clone();
@@ -812,7 +892,7 @@ fn historical_move_trash_restore_uses_original_custody_after_restart_without_liv
 #[test]
 fn post_custody_original_result_replacement_is_rejected_even_with_recomputed_json(){
     let f=Fixture::new();std::fs::write(f.root.join("a.txt"),b"original").unwrap();let (r,receipt)=original_move(&f,"tampered-completion","a.txt","b.txt");
-    let frame=history_frame(&[(&r,&receipt)],false);let slot=f.root.join(".onepix/workspace-operations-v2").join(r["operation_id"].as_str().unwrap());
+    let frame=history_frame(&[(&r,&receipt)],false);let slot=f.operations().join(r["operation_id"].as_str().unwrap());
     let original=std::fs::read(slot.join("result.json")).unwrap();let mut changed:Value=serde_json::from_slice(&original).unwrap();changed["status"]=json!("retained");
     std::fs::write(slot.join("result.json"),serde_json::to_vec(&changed).unwrap()).unwrap();
     let before=control_snapshot(f.root.parent().unwrap());assert_eq!(f.session().send(&frame)["type"],"error");assert_eq!(control_snapshot(f.root.parent().unwrap()),before);
@@ -836,7 +916,7 @@ fn history_rejects_wrong_owner_witness_object_record_and_budget_without_repair()
             "missing-custody"=>std::fs::remove_file(&path).unwrap(),
             "missing-intent"=>std::fs::remove_file(path.with_extension("intent.json")).unwrap(),
             "missing-lock"=>std::fs::remove_file(f.lease.join(format!("lease-{}.lock",sha(b"project-a")))).unwrap(),
-            "missing-slot"=>{let slot=f.root.join(".onepix/workspace-operations-v2").join(r["operation_id"].as_str().unwrap());std::fs::rename(&slot,slot.with_extension("retained")).unwrap();},
+            "missing-slot"=>{let slot=f.operations().join(r["operation_id"].as_str().unwrap());std::fs::rename(&slot,slot.with_extension("retained")).unwrap();},
             "oversized"=>std::fs::write(&path,vec![b' ';65537]).unwrap(),
             "duplicate"=>{let entry=frame["entries"][0].clone();frame["entries"].as_array_mut().unwrap().push(entry);},
             "too-many"=>frame["entries"]=json!(vec![frame["entries"][0].clone();33]),
@@ -863,7 +943,7 @@ fn completion_publication_failure_is_retained_until_explicit_original_reconcile_
     let mut r=f.request("custody-failed","move","a.txt",Some(&sha(b"original")));r["destination"]=json!("b.txt");
     let barrier=custody_path(&f,&r);std::fs::create_dir_all(&barrier).unwrap();
     let reply=f.mutate(r.clone());assert_eq!(reply["status"],"retained");assert!(reply.get("history_witness").is_none());
-    let slot=f.root.join(".onepix/workspace-operations-v2").join(r["operation_id"].as_str().unwrap());let original=std::fs::read(slot.join("result.json")).unwrap();assert_eq!(serde_json::from_slice::<Value>(&original).unwrap()["status"],"committed");assert_eq!(std::fs::read(f.root.join("b.txt")).unwrap(),b"original");
+    let slot=f.operations().join(r["operation_id"].as_str().unwrap());let original=std::fs::read(slot.join("result.json")).unwrap();assert_eq!(serde_json::from_slice::<Value>(&original).unwrap()["status"],"committed");assert_eq!(std::fs::read(f.root.join("b.txt")).unwrap(),b"original");
     // Test-owned failure barrier only; recovery itself has no deletion/backfill path.
     std::fs::remove_dir(&barrier).unwrap();let mut request=lookup_frame(&r);request["type"]=json!("reconcile");
     {let mut child=f.session();assert_eq!(child.send(&request)["type"],"reconcile_ready");assert!(!barrier.exists());}
@@ -899,7 +979,7 @@ fn custody_ancestor_replacement_after_prepare_rejects_commit(){
 #[test]
 fn result_publication_failure_after_real_effect_has_no_historical_completion(){
  let f=Fixture::new();std::fs::write(f.root.join("a.txt"),b"original").unwrap();let mut r=f.request("result-write-failed","move","a.txt",Some(&sha(b"original")));r["destination"]=json!("b.txt");
- let slot=f.root.join(".onepix/workspace-operations-v2").join(r["operation_id"].as_str().unwrap());
+ let slot=f.operations().join(r["operation_id"].as_str().unwrap());
  {let mut child=f.session();assert_eq!(child.send(&r)["type"],"prepared");std::fs::write(slot.join("result.json"),b"null").unwrap();let reply=child.send(&commit(&r));assert_eq!(reply["status"],"retained");assert!(reply.get("history_witness").is_none());}
  assert!(!f.root.join("a.txt").exists());assert_eq!(std::fs::read(f.root.join("b.txt")).unwrap(),b"original");assert_eq!(std::fs::read(slot.join("result.json")).unwrap(),b"null");assert!(!custody_path(&f,&r).exists());assert!(custody_path(&f,&r).with_extension("intent.json").exists());
 }
@@ -908,7 +988,7 @@ fn result_publication_failure_after_real_effect_has_no_historical_completion(){
 fn blocked_original_intent_prevents_the_visible_effect_instead_of_claiming_late_failure(){
  let f=Fixture::new();std::fs::write(f.root.join("a.txt"),b"original").unwrap();std::fs::write(f.lease.join(".onepix-workspace-completions-v1"),b"intent blocked").unwrap();
  let mut r=f.request("intent-blocked","move","a.txt",Some(&sha(b"original")));r["destination"]=json!("b.txt");let reply=f.mutate(r.clone());assert_eq!(reply["status"],"retained");assert!(reply.get("history_witness").is_none());assert_eq!(std::fs::read(f.root.join("a.txt")).unwrap(),b"original");assert!(!f.root.join("b.txt").exists());
- let slot=f.root.join(".onepix/workspace-operations-v2").join(r["operation_id"].as_str().unwrap());assert!(slot.join("effect.json").exists());assert!(!slot.join("result.json").exists());
+ let slot=f.operations().join(r["operation_id"].as_str().unwrap());assert!(slot.join("effect.json").exists());assert!(!slot.join("result.json").exists());
 }
 #[test]
 fn an_agent_selected_private_slot_root_cannot_forge_reconcile_history_from_equal_bytes(){
@@ -916,7 +996,7 @@ fn an_agent_selected_private_slot_root_cannot_forge_reconcile_history_from_equal
  let barrier=custody_path(&f,&r);std::fs::create_dir_all(&barrier).unwrap();let first=f.mutate(r.clone());assert_eq!(first["status"],"retained");assert_eq!(std::fs::read(f.root.join("b.txt")).unwrap(),b"original");std::fs::remove_dir(&barrier).unwrap();
  // Replace current user bytes through the actual allowed workspace write operation.
  let mut replace=f.request("same-bytes-new-object","write","b.txt",Some(&sha(b"original")));replace["text"]=json!("original");assert_eq!(f.mutate(replace)["status"],"committed");
- let slot=f.root.join(".onepix/workspace-operations-v2").join(r["operation_id"].as_str().unwrap());let old=std::fs::read(slot.join("effect.json")).unwrap();let mut forged:Value=serde_json::from_slice(&old).unwrap();let object=onepix_fs_guard::platform::opaque(onepix_fs_guard::platform::identity(&std::fs::File::open(f.root.join("b.txt")).unwrap()).unwrap());forged["source"]["identity"]=json!(object);forged["target"]["identity"]=forged["source"]["identity"].clone();
+ let slot=f.operations().join(r["operation_id"].as_str().unwrap());let old=std::fs::read(slot.join("effect.json")).unwrap();let mut forged:Value=serde_json::from_slice(&old).unwrap();let object=onepix_fs_guard::platform::opaque(onepix_fs_guard::platform::identity(&std::fs::File::open(f.root.join("b.txt")).unwrap()).unwrap());forged["source"]["identity"]=json!(object);forged["target"]["identity"]=forged["source"]["identity"].clone();
  // The exact admitted API seam: a selected project root is the old private slot.
  let alias=Fixture{root:slot.clone(),lease:f.lease.clone()};let mut patch=alias.request("rewrite-private-effect","write","effect.json",Some(&sha(&old)));patch["text"]=json!(serde_json::to_string(&forged).unwrap());assert_eq!(alias.mutate(patch)["status"],"committed");
  let mut recovery=lookup_frame(&r);recovery["type"]=json!("reconcile");let before=control_snapshot(f.root.parent().unwrap());assert_eq!(f.session().send(&recovery)["status"],"retained");assert_eq!(control_snapshot(f.root.parent().unwrap()),before);assert!(!custody_path(&f,&r).exists());assert!(!slot.join("reconciled.json").exists());assert_eq!(std::fs::read(f.root.join("b.txt")).unwrap(),b"original");
@@ -946,7 +1026,7 @@ fn missing_parent_conflict_remains_original_after_parent_and_source_are_created(
     let first={let mut session=f.session();session.send(&request)};
     assert_eq!(first["type"],"result");assert_eq!(first["status"],"conflict");
     std::fs::create_dir(f.root.join("dir")).unwrap();std::fs::write(f.root.join("dir/a"),b"old").unwrap();
-    let result_path=f.root.join(".onepix/workspace-operations-v2").join(request["operation_id"].as_str().unwrap()).join("result.json");
+    let result_path=f.operations().join(request["operation_id"].as_str().unwrap()).join("result.json");
     let original_result=std::fs::read(&result_path).unwrap();
     {let mut session=f.session();assert_eq!(session.send(&request),first);}
     {let mut session=f.session();assert_eq!(session.send(&lookup_frame(&request)),first);}
@@ -1014,7 +1094,7 @@ fn trial_setup_reader_never_repairs_missing_tampered_or_replaced_custody(){
  for control in ["request.json","content.json","effect.json","result.json","intent","completion"] {
   for change in ["missing","same-byte-replacement","tampered","oversized"] {
    let f=Fixture::new();let (r,receipt)=original_trial_setup(&f,&format!("setup-{control}-{change}"));
-   let target=match control{"intent"=>setup_custody_path(&f,&r,true),"completion"=>setup_custody_path(&f,&r,false),_=>f.root.join(".onepix/workspace-operations-v2").join(r["operation_id"].as_str().unwrap()).join(control)};
+   let target=match control{"intent"=>setup_custody_path(&f,&r,true),"completion"=>setup_custody_path(&f,&r,false),_=>f.operations().join(r["operation_id"].as_str().unwrap()).join(control)};
    let held=std::fs::File::open(&target).unwrap();let original_id=onepix_fs_guard::platform::identity(&held).unwrap();let original_bytes=std::fs::read(&target).unwrap();let preserved=target.with_extension("preserved");std::fs::rename(&target,&preserved).unwrap();
    if change!="missing"{std::fs::write(&target,if change=="same-byte-replacement"{original_bytes.clone()}else if change=="oversized"{vec![b' ';65537]}else{b"{}".to_vec()}).unwrap();let replacement=std::fs::File::open(&target).unwrap();assert_ne!(onepix_fs_guard::platform::identity(&replacement).unwrap(),original_id);}
    let before=control_snapshot(f.root.parent().unwrap());assert_eq!(f.session().send(&setup_read(&r,&receipt))["type"],"error");assert_eq!(control_snapshot(f.root.parent().unwrap()),before);assert_eq!(std::fs::read(&preserved).unwrap(),original_bytes);if change=="missing"{assert!(!target.exists());}drop(held);
@@ -1093,7 +1173,7 @@ fn committed_inline_write_content_refusal_cannot_be_bypassed_by_result_shape() {
             request["max_bytes"] = json!(8);
             let receipt = f.mutate(request.clone());
             assert_eq!(receipt["status"], "committed");
-            let slot = f.root.join(".onepix/workspace-operations-v2").join(request["operation_id"].as_str().unwrap());
+            let slot = f.operations().join(request["operation_id"].as_str().unwrap());
             let content = slot.join("content.json");
             let original = std::fs::read(&content).unwrap();
             std::fs::rename(&content, slot.join("preserved-content.json")).unwrap();

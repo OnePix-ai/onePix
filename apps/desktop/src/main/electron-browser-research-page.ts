@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { CREATOR_OBSERVE_SCRIPT, creatorActionScript, type CreatorPageAction } from "./creator-browser-scripts.js";
+import { CREATOR_OBSERVE_SCRIPT, creatorActionScript, creatorPageActionFailureSchema, CreatorPageActionError, type CreatorPageAction } from "./creator-browser-scripts.js";
 import type {
   ResearchBrowserPage,
   ResearchBrowserPageFactory,
@@ -234,7 +234,12 @@ implements ResearchBrowserPageFactory {
       async act(action:CreatorPageAction){
         if(closed||!webContents.executeJavaScriptInIsolatedWorld)throw Error("research_interactive_page_unavailable");
         const code=creatorActionScript(action);if(action.type!=="check"&&action.type!=="target")trustedActionActive=true;
-        const result=await webContents.executeJavaScriptInIsolatedWorld(1001,[{code}],false);
+        // Electron discards thrown isolated-world error messages. Carry only
+        // fixed host reason codes; never forward page text, stacks or causes.
+        const transport=`(()=>{try{return {ok:true,value:${code}};}catch(error){const reasons=${JSON.stringify(creatorPageActionFailureSchema.options)};return {ok:false,reason:reasons.includes(error?.message)?error.message:"research_page_action_failed"};}})()`;
+        const envelope=z.discriminatedUnion("ok",[z.object({ok:z.literal(true),value:z.unknown()}).strict(),z.object({ok:z.literal(false),reason:creatorPageActionFailureSchema}).strict()]).parse(await webContents.executeJavaScriptInIsolatedWorld(1001,[{code:transport}],false));
+        if(!envelope.ok)throw new CreatorPageActionError(envelope.reason);
+        const result=envelope.value;
         if(action.type==="click"&&action.target.kind==="point"&&(result as {status?:unknown})?.status==="coordinate"){
           const target=z.object({status:z.literal("coordinate"),point:z.object({x:z.number().nonnegative().max(16384),y:z.number().nonnegative().max(16384)}).strict(),local_only:z.boolean()}).strict().parse(result);
           if(target.point.x!==Math.round(action.target.x)||target.point.y!==Math.round(action.target.y)||!webContents.sendInputEvent)throw Error("research_coordinate_unavailable");

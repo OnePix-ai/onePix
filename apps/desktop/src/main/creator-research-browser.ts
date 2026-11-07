@@ -3,9 +3,11 @@ import { z } from "zod";
 import { browserObservationSchema, browserElementSchema, creatorBrowserInputs, type BrowserObservationV1, type CreatorBrowserTool } from "@onepix/research";
 import { normalizeResearchSnapshot, type BrowserResearchHostDependencies, type ResearchBrowserPage } from "./browser-research-host.js";
 import { validatePublicResearchUrl } from "./browser-research-policy.js";
+import { CreatorPageActionError } from "./creator-browser-scripts.js";
 import { ClosedResearchOpenError, CommittedResearchResult, RejectedResearchDownload, type CreatorResearchBrowserContext, type CreatorResearchBrowserPort } from "./creator-research-host.js";
 export interface ResearchImportSource {readonly kind:"screenshot"|"download";readonly source_url:string;readonly observed:BrowserObservationV1["observed"];readonly retrieved_at:string;readonly content_digest:string;readonly content_type:string;readonly rights:"unknown";}
 export interface CreatorResearchBrowserOptions extends BrowserResearchHostDependencies {
+ readonly prepareImport?:(context:CreatorResearchBrowserContext)=>Promise<unknown>;
  readonly commit:(context:CreatorResearchBrowserContext,bytes:Uint8Array,source:ResearchImportSource)=>Promise<unknown>;
 }
 interface Page {page:ResearchBrowserPage;owner:string;openingOperation:string;epoch:number;history:string[];observation?:BrowserObservationV1;active?:CreatorResearchBrowserContext;busy:boolean;}
@@ -13,6 +15,8 @@ interface Page {page:ResearchBrowserPage;owner:string;openingOperation:string;ep
 export class CreatorResearchBrowser implements CreatorResearchBrowserPort {
  readonly #pages=new Map<string,Page>();
  readonly #opening=new Set<string>();
+ readonly #downloads=new Set<string>();
+ originalDownloadIsClosed(grantId:string,operationId:string){return !this.#downloads.has(JSON.stringify([grantId,operationId]));}
  originalOpenIsClosed(grantId:string,operationId:string){
   return !this.#opening.has(JSON.stringify([grantId,operationId]))&&![...this.#pages.values()].some(page=>page.owner===grantId&&page.openingOperation===operationId);
  }
@@ -42,11 +46,12 @@ export class CreatorResearchBrowser implements CreatorResearchBrowserPort {
   }
   if(!("observed" in input))throw Error("research_observation_required");
   const state=this.#pages.get(input.observed.page_id);
-  if(!state)throw Error("research_page_unavailable");
+  if(!state)throw new CreatorPageActionError("research_page_unavailable");
   if(state.owner!==context.grant_id)throw Error("research_page_owner_mismatch");
   if(state.busy)throw Error("research_page_busy");
   if(tool!=="browser.read"&&(!state.observation||JSON.stringify(state.observation.observed)!==JSON.stringify(input.observed)))throw Error("research_stale_observation");
-  state.busy=true;state.active=context;const id=input.observed.page_id;
+  state.busy=true;state.active=context;const id=input.observed.page_id,downloadKey=JSON.stringify([context.grant_id,context.owner.operation_id]);
+  if(tool==="browser.download")this.#downloads.add(downloadKey);
   try{
    if(tool==="browser.close"){this.#pages.delete(id);state.page.close();return {closed:true};}
    if(tool==="browser.read")return await this.#observe(id,state,context);
@@ -57,7 +62,8 @@ export class CreatorResearchBrowser implements CreatorResearchBrowserPort {
    }
    if(!state.page.act)throw Error("research_interactive_page_unavailable");
    if(tool==="browser.screenshot"||tool==="browser.download"){
-    await state.page.act({type:"check"});const observation=state.observation;
+    await this.options.prepareImport?.(context);
+    if(tool==="browser.screenshot")await state.page.act({type:"check"});const observation=state.observation;
     let bytes:Uint8Array,content_type:string,url=observation.page.canonical_url;
     if(tool==="browser.screenshot"){
      if(!state.page.capture)throw Error("research_screenshot_unavailable");state.page.show?.();bytes=await state.page.capture();content_type="image/png";await state.page.act({type:"check"});await context.consume({network_requests:0,bytes:bytes.byteLength});
@@ -67,7 +73,14 @@ export class CreatorResearchBrowser implements CreatorResearchBrowserPort {
      if(target.role!=="link"||target.research_action!=="navigate"||!target.href||!state.page.download)throw Error("research_download_not_authorized");
      await validatePublicResearchUrl(target.href,this.options.resolver);await context.revalidate();
      delete state.observation;context.markDispatched();
-     const received=await state.page.download(target.href,context.signal,amount=>context.consume({network_requests:0,bytes:amount}));bytes=received.bytes;content_type=received.content_type;url=received.url;
+     let received:Awaited<ReturnType<NonNullable<ResearchBrowserPage["download"]>>>;
+     try{received=await state.page.download(target.href,context.signal,amount=>context.consume({network_requests:0,bytes:amount}));}
+     catch(error){
+      await context.revalidate();context.signal.throwIfAborted();
+      const reason=error instanceof Error&&["research_download_not_authorized","research_download_redirect_invalid","research_download_type_rejected","research_download_size_limit","research_download_empty","research_download_redirect_limit"].includes(error.message)?error.message:"research_download_failed";
+      throw new RejectedResearchDownload(reason);
+     }
+     bytes=received.bytes;content_type=received.content_type;url=received.url;
      if(download.expected_sha256&&digest(bytes)!==download.expected_sha256){
       await context.revalidate();context.signal.throwIfAborted();
       return new RejectedResearchDownload();
@@ -98,7 +111,7 @@ export class CreatorResearchBrowser implements CreatorResearchBrowserPort {
    }
    return await this.#observe(id,state,context);
   }catch(error){delete state.observation;throw error;}
-  finally{delete state.active;state.busy=false;}
+  finally{delete state.active;state.busy=false;this.#downloads.delete(downloadKey);}
  }
  async #observe(id:string,state:Page,context:CreatorResearchBrowserContext){
   if(!state.page.observe)throw Error("research_interactive_page_unavailable");

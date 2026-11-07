@@ -46,6 +46,16 @@ it("Main never grants research to historical tasks with only browser availabilit
  const f=await fixture(false);const {CreatorResearchAuthority}=await import("../../src/main/creator-research-authority.js");
  await expect(new CreatorResearchAuthority(f.root).resolve(f.request,"dispatch")).rejects.toThrow("research_authorization_required");
 });
+
+it.each([false,true])("preserves safe page errors only before dispatch (dispatched=%s)",async dispatched=>{
+ const f=await fixture(true,"browser.download",{schema_version:1,observed:{page_id:`page_${"a".repeat(32)}`,snapshot_epoch:1,viewport_epoch:1},element_id:"element_1"});
+ const {CreatorResearchAuthority}=await import("../../src/main/creator-research-authority.js"),{CreatorResearchHost}=await import("../../src/main/creator-research-host.js"),{CreatorPageActionError}=await import("../../src/main/creator-browser-scripts.js"),{FileCreationResearchStore}=await import("@onepix/persistence");
+ let calls=0;
+ const host=new CreatorResearchHost({authority:new CreatorResearchAuthority(f.root),store:new FileCreationResearchStore(f.root,f.entry.dependencies.clock),clock:f.entry.dependencies.clock,search:{pinConnectors:async()=>[],searchPinned:async()=>{throw Error("not search");}},browser:{perform:async context=>{calls++;if(dispatched)context.markDispatched();throw new CreatorPageActionError("research_stale_element");}}});
+ const result=await host.execute(f.request,new AbortController().signal);
+ expect(result).toMatchObject(dispatched?{status:"unknown"}:{status:"failed",output:{reason:"research_stale_element"}});
+ expect(await host.execute(f.request,new AbortController().signal)).toEqual(result);expect(calls).toBe(1);
+});
 it("Main fences corrupt original user evidence instead of replacing authority",async()=>{
  const f=await fixture();const {CreatorResearchAuthority}=await import("../../src/main/creator-research-authority.js");
  await writeFile(join(f.root,"creation-initializations-v2",recordFileName(f.id)),"{broken");
@@ -147,7 +157,7 @@ it("preserves and returns the successful receipt when the following ledger write
  expect(await host.lookup(f.request)).toMatchObject({status:"succeeded"});expect(calls).toBe(1);
 });
 
-it.each(["normal", "lost outcome"])("%s: publishes downloaded bytes through real native Workspace and Artifact owners without a fake pipeline run",async(mode)=>{
+it.each(["normal", "lost outcome", "rebound root", "root changed during transfer", "invalid downloaded bytes"])("%s: publishes downloaded bytes through real native Workspace and Artifact owners without a fake pipeline run",async(mode)=>{
  const observed={page_id:`page_${"a".repeat(32)}`,snapshot_epoch:1,viewport_epoch:1};
  const f=await fixture(true,"browser.download",{schema_version:1,observed,element_id:"element_1"});
  const {mkdir,readFile}=await import("node:fs/promises"),{resolve}=await import("node:path"),{createHash}=await import("node:crypto");
@@ -160,11 +170,21 @@ it.each(["normal", "lost outcome"])("%s: publishes downloaded bytes through real
  const files=new ProjectFileService({ ...await productEntryNativeFixture(globalRoot),globalWorkspaceRoot:globalRoot,projects,resources,previewProtocol:new ProjectPreviewProtocol({ ...await productEntryNativeFixture(globalRoot),globalWorkspaceRoot:globalRoot,projects,clock,nextPreviewId:()=>`project_preview_${"a".repeat(26)}`}),agentDocuments:{deleteIfOwned:async()=>false,ingest:async()=>{throw Error("not a document");}},shell:{openPath:async()=>""}});
  const authority=new CreatorResearchAuthority(f.root),store=new FileCreationResearchStore(f.root,clock),workspaces=new WorkspaceAuthority({root:f.root,tasksRoot,files,now:()=>clock.now().getTime()});
  const imports=new CreatorResearchImportHost({root:f.root,authority,store,workspaces,files,artifacts,clock,native:new NativeWorkspaceClient({leaseRoot,resolver:testRecordLeaseResolver})});
- const bytes=await readFile(resolve("packages/media/test/fixtures/composition-style/title-360x640.png"));const source={kind:"download" as const,source_url:"https://example.com/asset.png",observed,retrieved_at:clock.now().toISOString(),content_digest:createHash("sha256").update(bytes).digest("hex"),content_type:"image/png",rights:"unknown" as const};
- let calls=0,nativeEffectMarks=0;let importError:unknown;const host=new CreatorResearchHost({authority,store,clock,search:{pinConnectors:async()=>[],searchPinned:async()=>{throw Error("not search");}},browser:{perform:async context=>{calls++;await context.consume({network_requests:1,bytes:bytes.length});try{return new CommittedResearchResult(await imports.commit({...context,markDispatched(){nativeEffectMarks++;context.markDispatched();}},bytes,source));}catch(error){importError=error;throw error;}}}});
+ if(mode==="rebound root"){
+  await workspaces.describe(f.id);
+  const {FileWorkspaceOwnerStore}=await import("@onepix/persistence"),{writeAgentRecord}=await import("../../../../packages/persistence/src/agent-record-file.js");
+  const workspace=(await new FileWorkspaceOwnerStore(f.root).get(f.id))!;
+  await writeAgentRecord(f.root,"workspace-owners-v2",f.id,{...workspace,root_identity:"nfi1:windows:0000000000000001:00000000000000000000000000000003"});
+ }
+ const bytes=mode==="invalid downloaded bytes"?Buffer.from([1,2,3]):await readFile(resolve("packages/media/test/fixtures/composition-style/title-360x640.png"));const source={kind:"download" as const,source_url:"https://example.com/asset.png",observed,retrieved_at:clock.now().toISOString(),content_digest:createHash("sha256").update(bytes).digest("hex"),content_type:"image/png",rights:"unknown" as const};
+ let calls=0,nativeEffectMarks=0;let importError:unknown;const host=new CreatorResearchHost({authority,store,clock,search:{pinConnectors:async()=>[],searchPinned:async()=>{throw Error("not search");}},browser:{perform:async context=>{calls++;await imports.prepare(context);await context.consume({network_requests:1,bytes:bytes.length});if(mode==="root changed during transfer"){const current=await files.workspaceRoot({kind:"global"});vi.spyOn(files,"workspaceRoot").mockResolvedValue({...current,revision:current.revision+1});}try{return new CommittedResearchResult(await imports.commit({...context,markDispatched(){nativeEffectMarks++;context.markDispatched();}},bytes,source));}catch(error){importError=error;throw error;}}}});
  const records=await import("../../../../packages/persistence/src/agent-record-file.js"),originalWrite=records.writeAgentRecord;let lostWrites=0;
  const drop=mode==="lost outcome"?vi.spyOn(records,"writeAgentRecord").mockImplementation(async(...args)=>{if(args[1]==="creation-research-v1"&&(args[3] as any).outcome){lostWrites++;throw Error("first_outcome_write_lost");}return originalWrite(...args);}):undefined;
  let result;try{result=await host.execute(f.request,new AbortController().signal);}finally{drop?.mockRestore();}
+ if(mode==="root changed during transfer"||mode==="invalid downloaded bytes"){
+  expect(result).toEqual({status:"failed",output:{reason:mode==="root changed during transfer"?"research_workspace_root_changed":"research_import_type_invalid"}});
+  expect(nativeEffectMarks).toBe(0);expect(await host.lookup(f.request)).toEqual(result);expect(await host.execute(f.request,new AbortController().signal)).toEqual(result);expect(calls).toBe(1);return;
+ }
  if(mode==="lost outcome")expect(lostWrites).toBe(1);
  if(importError)throw importError;expect(result.status).toBe("succeeded");if(result.status!=="succeeded")throw Error(JSON.stringify(result));
  const {creationResearchImportSchema}=await import("@onepix/agent-contracts");const publication=creationResearchImportSchema.parse((result.output as any).imported??result.output);expect(nativeEffectMarks).toBe(1);
@@ -190,6 +210,48 @@ it.each(["normal", "lost outcome"])("%s: publishes downloaded bytes through real
  expect(Buffer.from((await artifacts.get(preview.task_id,`previews/${preview.digest}.png`))!)).toEqual(bytes);
  await expect(resolveCreationResearchArtifact({root:f.root,sessions:f.entry.sessions.store,artifacts},`task_session_${"e".repeat(26)}`,publication.media!.artifact)).rejects.toThrow("owner_mismatch");
 
+});
+
+it("returns a settled pre-import failure to the Agent without an unknown result or repeated download",async()=>{
+ const observed={page_id:`page_${"a".repeat(32)}`,snapshot_epoch:1,viewport_epoch:1},f=await fixture(true,"browser.download",{schema_version:1,observed,element_id:"element_1"});
+ const {CreatorResearchAuthority}=await import("../../src/main/creator-research-authority.js"),{CreatorResearchHost,RejectedResearchDownload}=await import("../../src/main/creator-research-host.js"),{FileCreationResearchStore}=await import("@onepix/persistence");
+ const clock={now:()=>new Date("2026-09-27T00:00:00Z")},store=new FileCreationResearchStore(f.root,clock);let calls=0;
+ const host=new CreatorResearchHost({authority:new CreatorResearchAuthority(f.root),store,clock,search:{pinConnectors:async()=>[],searchPinned:async()=>{throw Error("not search");}},browser:{perform:async context=>{calls++;await context.consume({network_requests:1,bytes:12});return new RejectedResearchDownload("research_workspace_not_authorized");}}});
+ const result=await host.execute(f.request,new AbortController().signal);
+ expect(result).toEqual({status:"failed",output:{reason:"research_workspace_not_authorized"}});
+ expect(await host.lookup(f.request)).toEqual(result);expect(await host.execute(f.request,new AbortController().signal)).toEqual(result);expect(calls).toBe(1);
+});
+
+it.each([false,true])("retires expired inactive download evidence without replay or changing accounting (native intent=%s)",async bound=>{
+ const observed={page_id:`page_${"a".repeat(32)}`,snapshot_epoch:1,viewport_epoch:1},f=await fixture(true,"browser.download",{schema_version:1,observed,element_id:"element_1"});
+ const {CreatorResearchAuthority}=await import("../../src/main/creator-research-authority.js"),{CreatorResearchHost}=await import("../../src/main/creator-research-host.js"),{FileCreationResearchStore}=await import("@onepix/persistence");
+ let now=Date.parse("2026-09-27T00:00:00Z"),closed=false,calls=0;
+ const clock={now:()=>new Date(now)},store=new FileCreationResearchStore(f.root,clock),authority=new CreatorResearchAuthority(f.root);
+ const host=new CreatorResearchHost({authority,store,clock,search:{pinConnectors:async()=>[],searchPinned:async()=>{throw Error("not search");}},browser:{perform:async context=>{calls++;context.markDispatched();throw Error("original transfer lost");},originalDownloadIsClosed:()=>closed}});
+ expect(await host.execute(f.request,new AbortController().signal)).toMatchObject({status:"unknown"});
+ closed=true;expect(await host.lookup(f.request)).toMatchObject({status:"unknown"});
+ now+=300001;closed=false;expect(await host.lookup(f.request)).toMatchObject({status:"unknown"});
+ closed=true;await f.append("retry-download",{type:"user.message",text:"Continue"});
+ const owner=await authority.resolve(f.request,"lookup"),before=await store.get(owner.grant_id);
+ expect(await host.lookup(f.request)).toEqual({status:"failed",output:{reason:"research_download_session_unavailable"}});
+ expect(await store.get(owner.grant_id)).toEqual(before);expect(calls).toBe(1);
+ const {FileWorkspaceOwnerStore}=await import("@onepix/persistence"),{researchDigest}=await import("../../src/main/creator-research-authority.js");
+ const original=(await f.entry.initializations.get(f.id))!,root_identity="nfi1:windows:0000000000000001:00000000000000000000000000000002";
+ const workspace=await new FileWorkspaceOwnerStore(f.root).create({schema_version:2,session_id:f.id,original_sha256:original.identity_digest,source:"initialization",source_operation_id:original.operation_id,task_id:`task_${"b".repeat(26)}`,root_id:"root_global",root_identity,root_revision:0,scope:{kind:"global"},created_at:original.created_at,writable_prefixes:[],revision:0,revoked:false});
+ const destination=await store.prepareImportDestination({schema_version:1,grant_id:owner.grant_id,operation_id:owner.operation_id,input_digest:owner.input_digest,task_session_id:f.id,task_id:workspace.task_id,work_id:owner.work_id,workspace_owner_digest:researchDigest(workspace),root_id:workspace.root_id,root_identity,root_revision:0,root_path_digest:researchDigest("/workspace"),output_prefix:`onepix-output/${workspace.task_id}`,phase:"prepared"});
+ expect(await host.lookup(f.request)).toMatchObject({status:"failed"});
+ const source={kind:"download" as const,source_url:"https://example.com/source.png",observed,retrieved_at:clock.now().toISOString(),content_digest:"f".repeat(64),content_type:"image/png",rights:"unknown" as const};
+ const path=`${destination.output_prefix}/research/${owner.operation_id}.png`,operation_id=researchDigest({research_operation:owner.operation_id,kind:"workspace-import"}),binding_sha256=researchDigest({owner:owner.grant_id,action:owner.operation_id,source,root:root_identity,path});
+ const nativeImport={schema_version:1 as const,namespace:"workspace-operations-v3" as const,root_path:"/workspace",lease_id:"project_00000000000000000000000000",source,path,byte_count:12,format:{extension:"png" as const,kind:"image" as const},write:{operation_id,binding_sha256},directories:["onepix-output",destination.output_prefix,`${destination.output_prefix}/research`].map(path=>({path,operation_id:researchDigest({operation_id,directory:path}),binding_sha256:researchDigest({binding_sha256,directory:path})}))};
+ await store.beginImport(destination,nativeImport);
+ const fenced=(await store.getImportDestination(owner.grant_id,owner.operation_id))!;expect(fenced.native_import).toEqual(nativeImport);
+ await expect(store.beginImport(fenced,{...nativeImport,path:"unrelated.png"})).rejects.toThrow("research_native_import_conflict");
+ if(!bound){
+  const {writeAgentRecord}=await import("../../../../packages/persistence/src/agent-record-file.js");
+  await writeAgentRecord(f.root,"creation-research-v1",`destination:${owner.grant_id}:${owner.operation_id}`,{...destination,phase:"importing"});
+ }
+ expect(await host.lookup(f.request)).toMatchObject(bound?{status:"unknown"}:{status:"failed",output:{reason:"research_import_publication_unavailable",retained_files:true}});
+ expect(await store.get(owner.grant_id)).toEqual(before);expect(calls).toBe(1);
 });
 
 it.each(["normal", "cancelled", "authority changed"])("persists a completed download digest refusal without import or redispatch while retaining its actual network charge: %s",async(mode)=>{

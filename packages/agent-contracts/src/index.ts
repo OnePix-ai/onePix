@@ -314,6 +314,7 @@ export { creationIntentGrantSchema, type CreationIntentGrantV2 } from "./creatio
 export { creationResearchGrantSchema, creationResearchActionSchemaV1, creationResearchReservationSchema, creationResearchLedgerSchema, creationResearchOutcomeSchema, creationResearchReceiptSchema, type CreationResearchGrantV1, type CreationResearchActionV1, type CreationResearchLedgerV1, type CreationResearchReservationV1, type CreationResearchOutcomeV1 } from "./creation-research.js";
 
 export { creationResearchImportSchema, type CreationResearchImportV1 } from "./creation-research.js";
+export { creationResearchDestinationSchema, creationResearchNativeImportSchema, type CreationResearchDestinationV1, type CreationResearchNativeImportV1 } from "./creation-research.js";
 
 export {creationResourceSelectionIntentSchema,type CreationResourceSelectionIntent} from "./creation-resource-selection.js";
 

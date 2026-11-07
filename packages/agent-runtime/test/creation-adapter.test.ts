@@ -178,6 +178,29 @@ it("deduplicates exact current text while retaining its own previews, source evi
 it("keeps conversation text unchanged when no message exactly matches the anchored current request",async()=>{
  const raw=parseCreationTurn({...turn(),current_user_request:{event_id:"new-current",sequence:10,text:"A distinct new instruction"}}),port=new CountingPort();await adapter(port).decide(raw,options());expect(payload(port.calls[0]!.prompt).conversation).toEqual(raw.messages);
 });
+it("separates historical and current-request receipts by host journal sequence without altering tool output",async()=>{
+ const source_event={event_id:"old-failure",sequence:190,timestamp:"2026-09-07T00:00:00Z"},output={reason:"Import failed",sequence:999,source_event:{sequence:999}};
+ const observations=[{operation_id:"old-download",tool,status:"failed",output,source_event},{operation_id:"new-open",tool,status:"succeeded",output:{page:"Verified current page"},source_event:{event_id:"fresh-result",sequence:204,timestamp:"2026-09-07T00:01:00Z",action_sequence:203}},{operation_id:"unlocated-receipt",tool,status:"failed",output:{reason:"No journal locator"}}];
+ const current=parseCreationTurn({...turn(),current_user_request:{event_id:"updated-request",sequence:195,text:"The application is updated. Open and download again."},observations}),before=JSON.stringify(current),port=new CountingPort(),creator=adapter(port),measured=creator.measureContext(current,[]);
+ await creator.decide(current,options());const sent=payload(port.calls[0]!.prompt);
+ expect(sent.evidence.observations).toEqual([{...observations[0],request_relation:"before_current_request"},{...observations[1],request_relation:"after_current_request"},observations[2]]);
+ expect(sent.evidence.observations[0].output).toEqual(output);expect(JSON.stringify(current)).toBe(before);
+ expect(new TextEncoder().encode(port.calls[0]!.prompt).byteLength).toBe(measured.input_bytes);
+});
+it("does not treat a late receipt for an earlier action as a new current-request invocation",async()=>{
+ const receipt={event_id:"late-result",sequence:204,timestamp:"2026-09-07T00:01:00Z"};
+ const observations=[{operation_id:"late-old-action",tool,status:"failed",output:{reason:"Original action reconciled",action_sequence:999},source_event:{...receipt,action_sequence:181}},{operation_id:"late-unlinked-action",tool,status:"succeeded",output:{receipt:"Verified without action time"},source_event:{...receipt,event_id:"unlinked-result"}},{operation_id:"same-sequence-action",tool,status:"succeeded",output:{receipt:"No later invocation proof"},source_event:{...receipt,event_id:"same-sequence-result",action_sequence:195}}];
+ const current=parseCreationTurn({...turn(),current_user_request:{event_id:"fresh-user",sequence:195,text:"Open and download again after the update"},observations}),port=new CountingPort();
+ await adapter(port).decide(current,options());
+ expect(payload(port.calls[0]!.prompt).evidence.observations).toEqual([{...observations[0],request_relation:"before_current_request"},observations[1],observations[2]]);
+});
+it("does not infer current-request execution without a current original request or a strictly later event",async()=>{
+ const observation={operation_id:"located",tool,status:"succeeded",output:{sequence:999},source_event:{event_id:"observed",sequence:10,timestamp:"2026-09-07T00:00:00Z"}};
+ for(const current_user_request of [undefined,{event_id:"current-user",sequence:10,text:"Read again"}]){
+  const port=new CountingPort();await adapter(port).decide(parseCreationTurn({...turn(),...(current_user_request?{current_user_request}:{}),observations:[observation]}),options());
+  expect(payload(port.calls[0]!.prompt).evidence.observations).toEqual([observation]);
+ }
+});
 it("abbreviates only deferred discovery descriptions while retaining exact contracts and effect metadata",async()=>{
  const base=turn(),description="😺 Start only the authorized production after reading its exact contract. ".repeat(20),deferred={...base.tools[0]!,tool:{id:"pipeline.execute",version:"1.0.0"},description,side_effect:"external-cost" as const,schema_state:"deferred" as const},inline={...base.tools[0]!,description},output={description,input_schema:{type:"object",properties:{mode:{const:"exact"}}}};
  const current=parseCreationTurn({...base,tools:[deferred,inline],observations:[{operation_id:"describe-original",tool:{id:"creation.tools.describe",version:"1.0.0"},status:"succeeded",output}]}),before=JSON.stringify(current),port=new CountingPort(),creator=adapter(port),measured=creator.measureContext(current,[]);await creator.decide(current,options());const sent=payload(port.calls[0]!.prompt);

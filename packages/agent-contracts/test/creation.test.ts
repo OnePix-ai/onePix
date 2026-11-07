@@ -103,6 +103,15 @@ describe("creation decision contract", () => {
 });
 
 describe("creation turn context", () => {
+  it("preserves bounded journal provenance outside the original tool output",()=>{
+    const raw=turn(),source_event={event_id:"observed-result",sequence:41,timestamp:"2026-09-07T00:00:00Z",action_sequence:37};
+    const observation={...raw.observations[0]!,source_event};
+    expect(parseCreationTurn({...raw,observations:[observation]}).observations).toEqual([observation]);
+    for(const invalid of [{...source_event,sequence:-1},{...source_event,sequence:1.5},{...source_event,action_sequence:-1},{...source_event,action_sequence:1.5},{...source_event,timestamp:"yesterday"},{...source_event,event_id:""},{...source_event,request_relation:"after_current_request"}]){
+      expect(()=>parseCreationTurn({...raw,observations:[{...observation,source_event:invalid}]})).toThrow();
+    }
+    expect(()=>parseCreationTurn({...raw,observations:[{...observation,request_relation:"after_current_request"}]})).toThrow();
+  });
   it("binds finite planning feedback to the original current user and an existing work revision",()=>{
     const current_user_request={event_id:"original-user",sequence:1,text:"Create a film"};
     const planning_feedback={type:"planning.observation",operation_id:"plan:1",agent_session_id:`agt_${"a".repeat(32)}`,user_message_event_id:"original-user",code:"invalid_model_output",retryable:true,diagnostic:{schema_version:1,stage:"plan_validation",reason:"model_output_schema_mismatch"},document_revision:0,stage:"research"};

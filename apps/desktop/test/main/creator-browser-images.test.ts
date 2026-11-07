@@ -42,7 +42,7 @@ function characterPage() {
     innerWidth: 1160, innerHeight: 728, devicePixelRatio: 1, scrollX: 0, scrollY: 0,
   };
   const run = (code: string): unknown => runInNewContext(code, context);
-  return { window, tab, panel, image: tab.querySelector("img")!, run, observe: () => run(CREATOR_OBSERVE_SCRIPT) as { text: string; elements: BrowserObservationV1["elements"] } };
+  return { window, tab, panel, context, image: tab.querySelector("img")!, run, observe: () => run(CREATOR_OBSERVE_SCRIPT) as { text: string; elements: BrowserObservationV1["elements"] } };
 }
 
 it("exposes the rendered character image through the existing observed download target", () => {
@@ -184,6 +184,33 @@ it("downloads only the observed character image through the real fixed scripts, 
     await expect(f.browser.perform(f.context("browser.download", request))).rejects.toThrow("research_stale_observation");
     expect(f.forwarded).toHaveLength(1);
   } finally { f.browser.dispose(); }
+});
+
+it("downloads an unchanged observed resource after unrelated page mutation while keeping interaction stale",async()=>{
+ const f=await browserFixture();
+ try{
+  const target=f.first.elements.find(element=>element.name==="Pip portrait")!;
+  f.dom.window.document.querySelector("footer")!.textContent="Background update";
+  await new Promise(resolve=>setTimeout(resolve,0));
+  expect(()=>f.dom.run(creatorActionScript({type:"check"}))).toThrow("research_stale_observation");
+  const result=await f.browser.perform(f.context("browser.download",{schema_version:1,observed:f.first.observed,element_id:target.element_id}));
+  expect(result).toBeInstanceOf(CommittedResearchResult);expect(f.forwarded).toEqual([imageUrl]);expect(f.commit).toHaveBeenCalledOnce();
+ }finally{f.browser.dispose();}
+});
+
+it.each(["hidden","replaced","source","page","viewport"] as const)("refuses a changed download target before network: %s",async change=>{
+ const f=await browserFixture();
+ try{
+  const target=f.first.elements.find(element=>element.name==="Pip portrait")!;
+  if(change==="hidden")f.dom.image.style.display="none";
+  if(change==="replaced")f.dom.image.replaceWith(f.dom.image.cloneNode(true));
+  if(change==="source")Object.defineProperty(f.dom.image,"currentSrc",{get:()=>"https://fixture.example/replaced.jpg"});
+  if(change==="page")f.dom.window.location.href="https://fixture.example/another/";
+  if(change==="viewport")f.dom.context.innerWidth-=20;
+  await new Promise(resolve=>setTimeout(resolve,0));
+  await expect(f.browser.perform(f.context("browser.download",{schema_version:1,observed:f.first.observed,element_id:target.element_id}))).rejects.toThrow(/research_stale_(?:element|observation)/);
+  expect(f.forwarded).toEqual([]);expect(f.commit).not.toHaveBeenCalled();
+ }finally{f.browser.dispose();}
 });
 
 it("rejects a private redirect from an observed image before dispatch or import", async () => {

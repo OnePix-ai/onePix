@@ -1348,22 +1348,47 @@ export class CreationTaskSessionService {
     const entry=this.dependencies.entry;
     if(!entry.dependencies.cancelledResearchLookup||this.#activeContinuations.has(id)||this.#resuming.has(id))return;
     const head=await entry.journal.readHead(id),cursor=head?.continuation;
-    if(cursor?.status!=="cancelled"||cursor.conversation||cursor.phase_feedback)return;
+    if(!cursor||cursor.phase_feedback)return;
+    const conversation=cursor.conversation;
+    if(conversation?(cursor.active_action||cursor.active_request||cursor.active_decision||conversation.active_request||conversation.active_compaction||conversation.response):(cursor.status!=="cancelled"&&!(cursor.status==="active"&&cursor.active_action)))return;
     const state=await entry.sessions.get(id);
     if(!state||requiresOperationReconciliation(state))return;
     const events=await this.events(id),terminal=originalTerminalActions(events);
-    const pending=events.filter(event=>event.payload.type==="action.intent"&&event.payload.continuation_id===cursor.continuation_id&&event.payload.conversation_id===undefined&&!terminal.has(event.event_id));
+    const closeConversation=async(initial:CreationJournalHeadV2,action:CreationJournalEventV2)=>{
+      if(!conversation)return;
+      let recovered=initial;
+      const append=async(suffix:string,payload:CreationJournalEventV2["payload"])=>{signal.throwIfAborted();recovered=(await entry.journal.append(creationJournalEventSchema.parse({schema_version:2,task_session_id:id,event_id:`research_${suffix}_${intentDigest(action.event_id).slice(0,40)}`,sequence:recovered.event_count,timestamp:this.dependencies.clock.now().toISOString(),document_revision:action.document_revision,stage:action.stage,payload}),recovered.revision)).head;};
+      if(!settledCancelledCreationConversation(recovered.continuation))await append("cancel",{type:"continuation.cancel",continuation_id:cursor.continuation_id,reason:"research_context_recovered"});
+      await append("close",{type:"conversation.finish",continuation_id:cursor.continuation_id,conversation_id:conversation.conversation_id,reason:"cancelled"});
+    };
+    if(conversation&&!conversation.active_action){
+      // Resume only our exact durable recovery, including a crash after its
+      // terminal observation or cancellation. Never look up or dispatch again.
+      const observation=events.findLast(event=>event.payload.type==="action.observation"&&event.payload.continuation_id===cursor.continuation_id&&event.payload.conversation_id===conversation.conversation_id&&["succeeded","failed"].includes(event.payload.status)&&event.event_id===`reconcile_${intentDigest(event.payload.action_event_id).slice(0,40)}`);
+      if(observation?.payload.type!=="action.observation")return;
+      const proof=observation.payload,action=events.find(event=>event.event_id===proof.action_event_id);
+      if(action?.payload.type!=="action.intent"||action.payload.continuation_id!==cursor.continuation_id||action.payload.conversation_id!==conversation.conversation_id||action.payload.operation_id!==proof.operation_id||action.sequence>=observation.sequence)return;
+      const decision=events.find(event=>event.event_id===(action.payload.type==="action.intent"?action.payload.decision_event_id:undefined));
+      if(decision?.payload.type!=="model.decision"||decision.payload.conversation_id!==conversation.conversation_id||decision.payload.decision.type!=="command"||decision.payload.decision.tool.id!=="browser.download")return;
+      if(conversation.active_decision?(conversation.active_decision.event_id!==decision.event_id||conversation.active_decision.action_status!=="completed"):!settledCancelledCreationConversation(cursor))return;
+      await closeConversation(head!,action);return;
+    }
+    const pending=events.filter(event=>event.payload.type==="action.intent"&&event.payload.continuation_id===cursor.continuation_id&&event.payload.conversation_id===conversation?.conversation_id&&!terminal.has(event.event_id));
     if(pending.length!==1)return;
     const action=pending[0]!;
     if(action.payload.type!=="action.intent")return;
     const decision=events.find(event=>event.event_id===(action.payload.type==="action.intent"?action.payload.decision_event_id:undefined));
     if(!decision)return;
+    if((conversation||cursor.status!=="cancelled")&&(decision.payload.type!=="model.decision"||decision.payload.decision.type!=="command"||decision.payload.decision.tool.id!=="browser.download"||!events.some(event=>event.payload.type==="action.observation"&&event.payload.action_event_id===action.event_id&&event.payload.status==="unknown")))return;
     const result=await lookupCancelledResearchAction(entry.dependencies.cancelledResearchLookup,action,decision,signal);
     if(!result)return;
     const latest=await entry.journal.readHead(id),current=await entry.sessions.get(id);
     if(latest?.revision!==head!.revision||current?.revision!==state.revision)throw conflict();
-    await entry.journal.append(creationJournalEventSchema.parse({schema_version:2,task_session_id:id,event_id:`reconcile_${intentDigest(action.event_id).slice(0,40)}`,sequence:latest.event_count,timestamp:this.dependencies.clock.now().toISOString(),document_revision:action.document_revision,stage:action.stage,
-      payload:{type:"action.reconciliation",continuation_id:action.payload.continuation_id,action_event_id:action.event_id,decision_event_id:action.payload.decision_event_id,operation_id:action.payload.operation_id,status:result.status,output:result.output}}),latest.revision);
+    const recovered=await entry.journal.append(creationJournalEventSchema.parse({schema_version:2,task_session_id:id,event_id:`reconcile_${intentDigest(action.event_id).slice(0,40)}`,sequence:latest.event_count,timestamp:this.dependencies.clock.now().toISOString(),document_revision:action.document_revision,stage:action.stage,
+      payload:cursor.status==="cancelled"&&!conversation
+        ?{type:"action.reconciliation",continuation_id:action.payload.continuation_id,action_event_id:action.event_id,decision_event_id:action.payload.decision_event_id,operation_id:action.payload.operation_id,status:result.status,output:result.output}
+        :{type:"action.observation",continuation_id:action.payload.continuation_id,...(conversation?{conversation_id:conversation.conversation_id}:{}),action_event_id:action.event_id,operation_id:action.payload.operation_id,status:result.status,output:result.output}}),latest.revision);
+    await closeConversation(recovered.head,action);
   }
   async creationContinue(raw: ipc.TaskSessionCreationContinueRequestV1, signal?:AbortSignal) {
     const ownership=this.dependencies.ownership;

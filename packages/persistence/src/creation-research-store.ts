@@ -1,4 +1,6 @@
 import { FileWorkspaceOwnerStore } from "./workspace-owner-store.js";
+import { createHash } from "node:crypto";
+import { creationResearchDestinationSchema, creationResearchNativeImportSchema, type CreationResearchDestinationV1, type CreationResearchNativeImportV1 } from "@onepix/agent-contracts";
 import { z } from "zod";
 import { taskIdSchema } from "@onepix/domain";
 import { creationResearchImportSchema, type CreationResearchImportV1, creationResearchGrantSchema, creationResearchActionSchemaV1, creationResearchLedgerSchema, creationResearchOutcomeSchema, creationResearchReceiptSchema, type CreationResearchLedgerV1, type CreationResearchGrantV1, type CreationResearchActionV1, type CreationResearchOutcomeV1, type CreationResearchReservationV1 } from "@onepix/agent-contracts";
@@ -9,6 +11,11 @@ const grantId=z.string().regex(/^research_grant_[a-f0-9]{64}$/u);
 const operationId=z.string().regex(/^[a-f0-9]{64}$/u);
 const receiptKey=(grant:string,operation:string)=>`${grant}:${operation}`;
 const same=(a:unknown,b:unknown)=>canonicalAgentJson(a)===canonicalAgentJson(b);
+const hash=(value:unknown)=>createHash("sha256").update(canonicalAgentJson(value)).digest("hex");
+const matchesNativeImport=(destination:CreationResearchDestinationV1,imported:CreationResearchImportV1)=>{
+ const intent=destination.native_import;
+ return !intent||(same(intent.source,imported.source)&&intent.byte_count===imported.byte_count&&intent.path===imported.workspace.path&&intent.write.operation_id===imported.workspace.native_operation_id&&intent.write.binding_sha256===imported.workspace.binding_sha256&&intent.format.kind===imported.media?.artifact.kind);
+};
 const actionOf=(value:CreationResearchReservationV1):CreationResearchActionV1=>({operation_id:value.operation_id,action_id:value.action_id,input_digest:value.input_digest,tool_id:value.tool_id,cost:value.cost});
 /** Original research evidence/accounting only. Never submits or guesses lost effects. */
 export class FileCreationResearchStore {
@@ -16,6 +23,38 @@ export class FileCreationResearchStore {
  readonly clock:{now():Date};
  constructor(root:string,clock:{now():Date}){this.root=root;this.clock=clock;}
  get(rawId:string){const id=grantId.parse(rawId);return readCreationContextEvidence(this.root,namespace,id,value=>creationResearchLedgerSchema.parse(value),value=>value.grant.id);}
+ getImportDestination(rawGrant:string,rawOperation:string){
+  const key=`destination:${grantId.parse(rawGrant)}:${operationId.parse(rawOperation)}`;
+  return readCreationContextEvidence(this.root,namespace,key,value=>creationResearchDestinationSchema.parse(value),value=>`destination:${value.grant_id}:${value.operation_id}`);
+ }
+ async prepareImportDestination(raw:CreationResearchDestinationV1){
+  const value=creationResearchDestinationSchema.parse(raw),key=`destination:${value.grant_id}:${value.operation_id}`;
+  return withAgentRecordLease(this.root,namespace,value.grant_id,async()=>{
+   const ledger=await this.get(value.grant_id),operation=ledger?.operations.find(item=>item.operation_id===value.operation_id);
+   const owner=await new FileWorkspaceOwnerStore(this.root).get(value.task_session_id);
+   if(value.phase!=="prepared"||value.native_import!==undefined||!ledger||!operation||operation.input_digest!==value.input_digest||!["browser.download","browser.screenshot"].includes(operation.tool_id)||ledger.grant.task_session_id!==value.task_session_id||ledger.grant.work_id!==value.work_id||!owner||owner.task_id!==value.task_id||owner.root_id!==value.root_id||value.workspace_owner_digest!==hash(owner)||value.output_prefix!==`onepix-output/${owner.task_id}`||!same(owner.scope,ledger.grant.scope==="project"?{kind:"project",project_id:ledger.grant.project_id}:{kind:"global"})||owner.revoked)throw Error("research_destination_not_owned");
+   const previous=await this.getImportDestination(value.grant_id,value.operation_id);
+   if(previous){const {native_import:_intent,...identity}=previous;if(!same({...identity,phase:"prepared"},value))throw Error("research_destination_conflict");return previous;}
+   await writeAgentRecord(this.root,namespace,key,value);return value;
+  });
+ }
+ async beginImport(raw:CreationResearchDestinationV1,rawIntent:CreationResearchNativeImportV1){
+  const {native_import:_previousIntent,...value}=creationResearchDestinationSchema.parse(raw),intent=creationResearchNativeImportSchema.parse(rawIntent);
+  const operation_id=hash({research_operation:value.operation_id,kind:"workspace-import"});
+  const binding_sha256=hash({owner:value.grant_id,action:value.operation_id,source:intent.source,root:value.root_identity,path:intent.path});
+  const directories=["onepix-output",value.output_prefix,`${value.output_prefix}/research`].map(path=>({path,operation_id:hash({operation_id,directory:path}),binding_sha256:hash({binding_sha256,directory:path})}));
+  if(hash(intent.root_path)!==value.root_path_digest||intent.path!==`${value.output_prefix}/research/${value.operation_id}.${intent.format.extension}`||!same(intent.write,{operation_id,binding_sha256})||!same(intent.directories,directories))throw Error("research_native_import_conflict");
+  return withAgentRecordLease(this.root,namespace,value.grant_id,async()=>{
+   const previous=await this.getImportDestination(value.grant_id,value.operation_id);
+   const {native_import:previousIntent,...identity}=previous??{};
+   if(!previous||!same({...identity,phase:"prepared"},{...value,phase:"prepared"}))throw Error("research_destination_conflict");
+   const owner=await new FileWorkspaceOwnerStore(this.root).get(value.task_session_id);
+   if(!owner||owner.revoked||hash(owner)!==value.workspace_owner_digest||intent.lease_id!==(owner.scope.kind==="project"?owner.scope.project_id:"project_00000000000000000000000000"))throw Error("research_native_import_conflict");
+   if(previous.phase==="importing"){if(!same(previousIntent,intent))throw Error("research_native_import_conflict");return previous;}
+   const next={...previous,phase:"importing" as const,native_import:intent};
+   await writeAgentRecord(this.root,namespace,`destination:${value.grant_id}:${value.operation_id}`,next);return next;
+  });
+ }
  async #receipt(grant:string,operation:string){return readCreationContextEvidence(this.root,namespace,receiptKey(grantId.parse(grant),operationId.parse(operation)),value=>creationResearchReceiptSchema.parse(value),value=>receiptKey(value.grant_id,value.operation.operation_id));}
  async getImport(task:string,id:string){
   const key=`import:${taskIdSchema.parse(task)}:${z.string().regex(/^import_[a-f0-9]{26}$/u).parse(id)}`;
@@ -27,7 +66,9 @@ export class FileCreationResearchStore {
   if(!workspace)return undefined;
   const imported=await this.getImport(workspace.task_id,`import_${reservation.operation_id.slice(0,26)}`);
   if(!imported)return undefined;
-  if(imported.grant_id!==ledger.grant.id||imported.operation_id!==reservation.operation_id||imported.input_digest!==reservation.input_digest||imported.task_session_id!==ledger.grant.task_session_id||imported.work_id!==ledger.grant.work_id||imported.scope!==ledger.grant.scope||imported.project_id!==ledger.grant.project_id||`browser.${imported.source.kind}`!==reservation.tool_id||imported.workspace.root_id!==workspace.root_id||imported.workspace.root_identity!==workspace.root_identity||imported.workspace.root_revision!==workspace.root_revision)throw Error("research_import_receipt_conflict");
+  if(imported.grant_id!==ledger.grant.id||imported.operation_id!==reservation.operation_id||imported.input_digest!==reservation.input_digest||imported.task_session_id!==ledger.grant.task_session_id||imported.work_id!==ledger.grant.work_id||imported.scope!==ledger.grant.scope||imported.project_id!==ledger.grant.project_id||`browser.${imported.source.kind}`!==reservation.tool_id||imported.workspace.root_id!==workspace.root_id)throw Error("research_import_receipt_conflict");
+  const destination=await this.getImportDestination(ledger.grant.id,reservation.operation_id);
+  if(destination&&(destination.phase!=="importing"||destination.task_id!==imported.task_id||destination.root_id!==imported.workspace.root_id||destination.root_identity!==imported.workspace.root_identity||destination.root_revision!==imported.workspace.root_revision||!matchesNativeImport(destination,imported)))throw Error("research_import_receipt_conflict");
   return imported;
  }
  async publishImport(raw:CreationResearchImportV1){
@@ -36,6 +77,8 @@ export class FileCreationResearchStore {
    const ledger=await this.get(value.grant_id),operation=ledger?.operations.find(operation=>operation.operation_id===value.operation_id);
    if(!ledger||!operation||operation.input_digest!==value.input_digest||operation.tool_id!==`browser.${value.source.kind}`||ledger.grant.task_session_id!==value.task_session_id||ledger.grant.work_id!==value.work_id||ledger.grant.scope!==value.scope||ledger.grant.project_id!==value.project_id)throw Error("research_import_not_owned");
    const previous=await this.getImport(value.task_id,value.id);if(previous){if(!same(previous,value))throw Error("research_import_conflict");return previous;}
+   const destination=await this.getImportDestination(value.grant_id,value.operation_id);
+   if(destination&&(destination.phase!=="importing"||destination.task_id!==value.task_id||destination.root_id!==value.workspace.root_id||destination.root_identity!==value.workspace.root_identity||destination.root_revision!==value.workspace.root_revision||!value.workspace.path.startsWith(`${destination.output_prefix}/research/`)||!matchesNativeImport(destination,value)))throw Error("research_import_destination_mismatch");
    await writeAgentRecord(this.root,namespace,`import:${value.task_id}:${value.id}`,value);return value;
   });
  }

@@ -8,7 +8,7 @@ afterEach(() => vi.restoreAllMocks());
 it("refuses a browser import into a workspace subtree denied to Agent writes before native dispatch", async () => {
   const task_id = "task_research_acl", session_id = "task_session_research_acl", output_prefix = `onepix-output/${task_id}`;
   const root_identity = "nfi1:windows:0000000000000001:00000000000000000000000000000002";
-  const owner = { task_id, scope: { kind: "global" }, root_identity, root_revision: 0, revoked: false, writable_prefixes: [],
+  const owner = { task_id, root_id:"root_global", scope: { kind: "global" }, root_identity, root_revision: 0, revoked: false, writable_prefixes: [],
     path_permissions: [{ schema_version: 1, path: `${output_prefix}/research`, write: false }] };
   vi.spyOn(FileWorkspaceOwnerStore.prototype, "get").mockResolvedValue(owner as never);
   const native = { mutate: vi.fn(async () => { throw Error("unexpected_native_dispatch"); }) };

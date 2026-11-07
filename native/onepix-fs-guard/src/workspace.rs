@@ -6,6 +6,13 @@ use std::path::Path;
 pub const MAX_FRAME: usize = 2 * 1024 * 1024;
 const MAX_BYTES: u64 = 1024 * 1024 * 1024;
 const INLINE_TEXT_LIMIT: usize = 262144;
+
+/// Partition private operation evidence by the complete attested root identity.
+pub fn operations_namespace(root_identity: &str) -> String {
+    use sha2::{Digest, Sha256};
+    format!("workspace-operations-v3-{:x}", Sha256::digest(root_identity.as_bytes()))
+}
+
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 struct Request {
@@ -664,6 +671,8 @@ mod implementation {
             platform::record_entry_exists(&old.file,&c(id)?)
         }
         fn evidence_with_controls(&self,create:bool,controls:&mut impl EffectControlReader)->Result<(Held,Held),E>{
+            let root_identity = platform::opaque(self.id);
+            let namespace = operations_namespace(&root_identity);
             if create {
                 match platform::create_dir_exclusive(&self.file, &c(".onepix")?) {
                     Ok(_) => platform::sync_dir(&self.file)?,
@@ -673,12 +682,12 @@ mod implementation {
             }
             let private = Held::new(&self.file, ".onepix", true)?;
             if create {
-                match platform::create_dir_exclusive(&private.file, &c("workspace-operations-v2")?) {
+                match platform::create_dir_exclusive(&private.file, &c(&namespace)?) {
                     Ok(dir) => {
                         write_json(
                             &dir,
                             "owner.json",
-                            &json!({"schema_version":2,"root_identity":platform::opaque(self.id)}),
+                            &json!({"schema_version":3,"root_identity":root_identity}),
                         )?;
                         platform::sync_dir(&private.file)?
                     }
@@ -686,9 +695,9 @@ mod implementation {
                     Err(e) => return Err(e),
                 }
             }
-            let operations = Held::new(&private.file, "workspace-operations-v2", true)?;
+            let operations = Held::new(&private.file, &namespace, true)?;
             if controls.json(&operations.file, "owner.json")?
-                != json!({"schema_version":2,"root_identity":platform::opaque(self.id)})
+                != json!({"schema_version":3,"root_identity":root_identity})
             {
                 return Err(E::IdentityChanged);
             }
@@ -883,10 +892,11 @@ mod implementation {
         // later control read. Ordinary Root::evidence create/live semantics stay separate.
         fn evidence(root:&Root,budget:&mut usize)->Result<(Held,Held,Control),E>{
             let private=Held::new(&root.file,".onepix",true)?;
-            let operations=Held::new(&private.file,"workspace-operations-v2",true)?;
+            let root_identity=platform::opaque(root.id);
+            let operations=Held::new(&private.file,&operations_namespace(&root_identity),true)?;
             let (raw,owner)=bytes(&operations.file,"owner.json",budget)?;
             if serde_json::from_slice::<Value>(&raw).map_err(|_|E::InvalidEntry)?
-                !=json!({"schema_version":2,"root_identity":platform::opaque(root.id)}){return Err(E::IdentityChanged);}
+                !=json!({"schema_version":3,"root_identity":root_identity}){return Err(E::IdentityChanged);}
             private.check()?;operations.check()?;root.check()?;
             Ok((private,operations,owner))
         }
@@ -2075,7 +2085,7 @@ mod implementation {
             }
             fn request(&self,id:&str,operation:&str,path:&str)->Value{request_at(&self.root,"history_original",id,operation,path,&hash(b"original"))}
             fn mutate(&self,request:&Value)->Value{mutate_at(&self.lease,&self.root,request)}
-            fn slot(&self,request:&Value)->PathBuf{self.root.join(".onepix/workspace-operations-v2").join(request["operation_id"].as_str().unwrap())}
+            fn slot(&self,request:&Value)->PathBuf{self.root.join(".onepix").join(operations_namespace(request["root_identity"].as_str().unwrap())).join(request["operation_id"].as_str().unwrap())}
             fn history(&self,entries:&[(&Value,&Value,bool)])->Value{
                 let first=entries[0].0;json!({"schema_version":1,"type":"observe_workspace_history","lease_id":first["lease_id"],"root_identity":first["root_identity"],"entries":entries.iter().map(|(request,completion,current_trash)|json!({"operation_id":request["operation_id"],"binding_sha256":request["binding_sha256"],"owner":request["history_owner"],"witness":completion["history_witness"],"current_trash":current_trash})).collect::<Vec<_>>()})
             }
@@ -2294,7 +2304,7 @@ mod implementation {
         fn history_owner_admission_rejects_oversize_before_reading_controls_or_reaching_tail(){
             let case=Case::new();let request=case.request("owner-budget-trash","trash","a.txt");let completed=case.mutate(&request);let frame=case.history(&[(&request,&completed,true)]);
             let original=Workspace::new(&case.lease,&case.root).frame(frame.clone());assert_eq!(original["type"],"historical-transition-proof");assert_eq!(original["proofs"].as_array().unwrap().len(),1);
-            let operations=case.root.join(".onepix/workspace-operations-v2");let raw=std::fs::read_to_string(operations.join("owner.json")).unwrap();
+            let operations=case.slot(&request).parent().unwrap().to_path_buf();let raw=std::fs::read_to_string(operations.join("owner.json")).unwrap();
             let padded=format!("{}{}"," ".repeat(65537),raw);assert!(padded.len()<262144);
             // Actual admitted alias write, not a fabricated completion or owner receipt.
             // JSON ownership value is unchanged, isolating the admission byte bound.
@@ -2335,7 +2345,7 @@ mod implementation {
                 let request = json!({"schema_version":2,"type":"prepare","operation_id":hash(b"real-precommit-conflict"),"binding_sha256":hash(b"real-precommit-binding"),"lease_id":"conflict-payload","root_identity":platform::opaque(platform::identity(&platform::open_root(&root).unwrap()).unwrap()),"operation":"write","path":"a","expected_sha256":null,"text":"new","max_bytes":8});
                 let conflict = Workspace::new(&lease, &root).frame(request.clone());
                 assert_eq!(conflict["status"], "conflict");
-                let slot = root.join(".onepix/workspace-operations-v2").join(request["operation_id"].as_str().unwrap());
+                let slot = root.join(".onepix").join(operations_namespace(request["root_identity"].as_str().unwrap())).join(request["operation_id"].as_str().unwrap());
                 assert!(!slot.join("content.json").exists(), "a real precondition refusal precedes content sealing");
                 assert!(!slot.join("effect.json").exists()); assert!(!slot.join("new").exists());
                 let raw_request = std::fs::read(slot.join("request.json")).unwrap();

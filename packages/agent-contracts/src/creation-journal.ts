@@ -225,7 +225,14 @@ export function reduceCreationJournal(previous: CreationJournalHeadV2 | undefine
         c.consumed_conversations.push(c.conversation.binding.message_event_id);delete c.conversation;break;
       }
       case "continuation.yield": case "continuation.finish": case "continuation.cancel":
-        if(p.type==="continuation.cancel" && c.conversation){c.status="cancelled";break;}
+        if(p.type==="continuation.cancel" && c.conversation){
+          c.status="cancelled";
+          // A completed nested action can be cancelled before its reply is
+          // emitted. Pending/unknown actions keep their original ownership.
+          const conversation=c.conversation;
+          if(!conversation.active_action&&!conversation.active_request&&!conversation.active_compaction&&conversation.active_decision?.action_status==="completed")delete conversation.active_decision;
+          break;
+        }
         requireTransition(!c.conversation && (p.type === "continuation.cancel" || idle));
         delete c.active_request;
         delete c.active_compaction;

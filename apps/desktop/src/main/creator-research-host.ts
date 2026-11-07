@@ -1,4 +1,5 @@
 import { creatorResearchActionTimeoutMs } from "../shared/creator-research-limits.js";
+import { CreatorPageActionError } from "./creator-browser-scripts.js";
 import { creationResearchGrantSchema, type CreationResearchOutcomeV1 } from "@onepix/agent-contracts";
 import { webSearchRequestSchema } from "@onepix/research";
 import type { FileCreationResearchStore } from "@onepix/persistence";
@@ -16,8 +17,10 @@ export interface CreatorResearchBrowserContext {
 }
 /** Trusted imported bytes already have their immutable owner receipt, even if the page is lost. */
 export class CommittedResearchResult {constructor(readonly output:unknown){}}
-/** Internal terminal result: the full download was received but rejected before import. */
-export class RejectedResearchDownload {}
+/** Confirmed rejection before any native import effect; safe for Agent correction. */
+export class RejectedResearchDownload extends Error {
+ constructor(readonly reason="research_operation_failed"){super(reason);}
+}
 /** The original read-only opening ended and its isolated page has been closed. */
 export class ClosedResearchOpenError extends Error {
  constructor(cause?:unknown){super("research_browser_open_failed",{cause});this.name="ClosedResearchOpenError";}
@@ -26,6 +29,8 @@ export interface CreatorResearchBrowserPort {
  perform(context:CreatorResearchBrowserContext):Promise<unknown>;
  /** No network or page effect: verifies the original ephemeral open is gone. */
  originalOpenIsClosed?(grantId:string,operationId:string):boolean;
+ /** The original transfer/import promise has ended; never closes or repeats it. */
+ originalDownloadIsClosed?(grantId:string,operationId:string):boolean;
  dispose?():void;
 }
 export interface CreatorResearchHostOptions {
@@ -44,16 +49,32 @@ export class CreatorResearchHost {
   const owner=await this.options.authority.resolve(raw,"lookup");
   const {store,browser,clock}=this.options;
   const result=await store.lookup(owner.grant_id,owner.operation_id);
-  if(result?.status!=="unknown"||owner.request.command.id!=="browser.open")return result;
+  const download=owner.request.command.id==="browser.download";
+  if(result?.status!=="unknown"||!download&&owner.request.command.id!=="browser.open")return result;
   const reservation=(await store.get(owner.grant_id))?.operations.find(item=>item.operation_id===owner.operation_id);
   // A lost temporary page is a failed read, not an uncertain user mutation.
-  // Report only the exact expired opening after its page/effect is gone. This
+  // Report only the exact expired read after its page/transfer is gone. This
   // lookup stays read-only: original unknown receipts/accounting remain intact;
   // the runner may record that this read can no longer supply evidence. No
   // click, search, download or import is retried or settled by this recovery.
-  if(!reservation||reservation.status!=="reserved"||clock.now().getTime()<Date.parse(reservation.deadline)||browser.originalOpenIsClosed?.(owner.grant_id,owner.operation_id)!==true)return result;
-  if(reservation.tool_id!=="browser.open"||reservation.action_id!==owner.action_event_id||reservation.input_digest!==owner.input_digest)throw Error("research_receipt_conflict");
-  return {status:"failed" as const,output:{reason:"research_browser_session_unavailable"}};
+  if(!reservation||reservation.status!=="reserved"||clock.now().getTime()<Date.parse(reservation.deadline))return result;
+  const closed=download?browser.originalDownloadIsClosed?.(owner.grant_id,owner.operation_id):browser.originalOpenIsClosed?.(owner.grant_id,owner.operation_id);
+  if(closed!==true)return result;
+  if(reservation.tool_id!==owner.request.command.id||reservation.action_id!==owner.action_event_id||reservation.input_digest!==owner.input_digest)throw Error("research_receipt_conflict");
+  if(download){
+   const destination=await store.getImportDestination(owner.grant_id,owner.operation_id);
+   // An admitted native import is still uncertain without its publication. Never
+   // retire or replay it. Missing old destination state is retired read-only;
+   // any old files and its charged unknown reservation remain untouched.
+   if(destination?.phase==="importing"){
+    if(destination.native_import)return result;
+    // An incomplete pre-release import cannot be reconstructed. Retire only
+    // its unavailable publication; retain every possible file/effect and its
+    // unknown reservation. A new user intent must use a fresh action/path.
+    return {status:"failed" as const,output:{reason:"research_import_publication_unavailable",retained_files:true,original_result:"unknown"}};
+   }
+  }
+  return {status:"failed" as const,output:{reason:download?"research_download_session_unavailable":"research_browser_session_unavailable"}};
  }
  async execute(raw:unknown,signal:AbortSignal):Promise<CreationResearchOutcomeV1|{status:"unknown";output:{reason:string}}>{
   signal.throwIfAborted();
@@ -97,16 +118,19 @@ export class CreatorResearchHost {
    void effect.then(()=>{this.#physicalEffects--;},()=>{this.#physicalEffects--;});
    const output=await untilAborted(effect,controller.signal);
    if(!(output instanceof CommittedResearchResult))controller.signal.throwIfAborted();
-   outcome=output instanceof RejectedResearchDownload&&action.tool_id==="browser.download"
-    ?{status:"failed",output:{reason:"research_operation_failed"}}
+   outcome=output instanceof RejectedResearchDownload&&["browser.download","browser.screenshot"].includes(action.tool_id)
+    ?{status:"failed",output:{reason:output.reason}}
     :{status:"succeeded",output:JSON.parse(JSON.stringify(output instanceof CommittedResearchResult?output.output:output))};
   }catch(error){
    // The failed original action is durable; even a lost post-effect snapshot is
    // never permission to guess/replay the click or repeat the download.
    const closedRead=action.tool_id==="browser.open"&&error instanceof ClosedResearchOpenError;
-   if(dispatched&&!closedRead)return {status:"unknown",output:{reason:"original_research_reply_unavailable"}};
-   const reason=closedRead?"research_browser_open_failed":controller.signal.aborted?"research_cancelled_or_deadline_exhausted":error instanceof Error&&error.message==="Original search connector is unavailable"?"research_original_search_connector_unavailable":"research_operation_failed";
-   outcome={status:"failed",output:{reason}};
+   if(error instanceof RejectedResearchDownload&&["browser.download","browser.screenshot"].includes(action.tool_id))outcome={status:"failed",output:{reason:error.reason}};
+   else {
+    if(dispatched&&!closedRead)return {status:"unknown",output:{reason:"original_research_reply_unavailable"}};
+    const reason=closedRead?"research_browser_open_failed":controller.signal.aborted?"research_cancelled_or_deadline_exhausted":error instanceof CreatorPageActionError?error.reason:error instanceof Error&&error.message==="Original search connector is unavailable"?"research_original_search_connector_unavailable":"research_operation_failed";
+    outcome={status:"failed",output:{reason}};
+   }
   }finally{clearTimeout(timer);signal.removeEventListener("abort",abort);}
   // Persistence failure is not an external operation failure: keep the original
   // completed receipt, including the receipt-before-ledger recovery window.

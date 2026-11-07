@@ -1729,7 +1729,7 @@ button:disabled {
   display: grid;
   gap: 12px;
   grid-template-columns: minmax(0, 0.9fr) minmax(0, 0.9fr) minmax(0, 1.4fr);
-  padding: 8px 10px;
+  padding: 7px 10px;
 }
 
 .task-settings-row :is(input, select) {
@@ -5612,7 +5612,7 @@ h4 {
   .new-task-context-controls {
     gap: 8px;
     grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) minmax(0, 1.25fr);
-    padding: 8px;
+    padding: 7px 8px;
   }
 
   .task-settings-row__field {
