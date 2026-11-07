@@ -1,4 +1,5 @@
 import {expect,it} from "vitest";
+import {creationShotRecipeSchema} from "@onepix/domain";
 import {productionAuthoringFixture} from "../../../../packages/application/test/production-authoring-fixture.js";
 import {productionFixture} from "../../../../packages/application/test/production-snapshot-fixture.js";
 import {assertDramaAuthoringCapacity} from "../../../../packages/node-engine/src/internal/utility/short-drama/authoring-capacity.js";
@@ -12,6 +13,28 @@ function fixture(lines=2){
 }
 it("accepts a small canonical scene without modifying authored work",()=>{
  const f=fixture(3),before=structuredClone(f);expect(()=>assertDramaAuthoringCapacity(f.document,f.input,f.script)).not.toThrow();expect(f).toEqual(before);
+});
+it("admits an unlocked ordinary draft caption with one dialogue owner without mutating authored text or timing",()=>{
+ const f=fixture(1),shot=f.document.shots[1]!;shot.duration_frames=120;f.document.timeline.clips[1]!.duration_frames=120;f.document.timeline.clips[2]!.start_frame+=30;f.document.brief.output.duration_frames+=30;
+ shot.caption="闪身步！";shot.caption_timing={start_frame:40,duration_frames:55};
+ const before=structuredClone(f);expect(()=>assertDramaAuthoringCapacity(f.document,f.input,f.script)).not.toThrow();expect(f).toEqual(before);
+});
+it.each(["no dialogue owner","multiple dialogue owners","caption lock"])("refuses ambiguous ordinary draft caption projection: %s",reason=>{
+ const f=fixture(reason==="multiple dialogue owners"?2:1),shot=f.document.shots[1]!;shot.caption="Keep authored words";
+ if(reason==="no dialogue owner"){f.input.shots[1]!.dialogue_cues=[];f.input.shots[2]!.dialogue_cues=[{utterance_id:"line_0",delivery:"on_screen"}];}
+ if(reason==="caption lock")shot.locked.caption=true;
+ const before=structuredClone(f);expect(()=>assertDramaAuthoringCapacity(f.document,f.input,f.script)).toThrow("drama_authoring_caption_conflict");expect(f).toEqual(before);
+});
+it("refuses to merge an independent recipe caption into the draft's sole dialogue owner",()=>{
+ const f=fixture(1),shot=f.document.shots[1]!;shot.caption="Keep authored words";
+ shot.recipe=creationShotRecipeSchema.parse({schema_version:1,policy:"caption-recipe-v1",bundle:{id:"onepix.1080x1920.fixture",version:"1.0.0",digest:"a".repeat(64)},parameters:{},caption:"Independent subtitle",layout:{id:"fixture",description:"Explicit caption",layers:["media","caption"],regions:{media:{x:0,y:0,width:1,height:1},caption:{x:0.1,y:0.7,width:0.8,height:0.2}}},overrides:{}});
+ const before=structuredClone(f);expect(()=>assertDramaAuthoringCapacity(f.document,f.input,f.script)).toThrow("drama_authoring_caption_conflict");expect(f).toEqual(before);
+});
+it.each([20000,20001])("checks the projected dialogue caption text boundary before paid media: %i characters",length=>{
+ const f=fixture(1);f.document.shots[1]!.caption="a".repeat(length);const before=structuredClone(f);
+ if(length===20000)expect(()=>assertDramaAuthoringCapacity(f.document,f.input,f.script)).not.toThrow();
+ else expect(()=>assertDramaAuthoringCapacity(f.document,f.input,f.script)).toThrow("drama_authoring_caption_conflict");
+ expect(f).toEqual(before);
 });
 it("admits a locked absence of captions for a silent draft shot", () => {
  const f=fixture();

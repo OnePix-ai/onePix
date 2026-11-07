@@ -48,6 +48,35 @@ it("validates the exact persisted output owner reference used by kernel admissio
   expect(workspace.workspaceOutputOwnerRefSchema.safeParse({ schema_version: 1, task_session_id: "task_session_01k00000000000000000000000", task_id: "task_01k00000000000000000000000", original_sha256: "not-a-digest" }).success).toBe(false);
 });
 
+describe("default output directory permissions", () => {
+  const owner = { output_prefix: "onepix-output/task_current", writable_prefixes: [] };
+  it("grants read and write throughout onepix-output without making other workspace paths writable", () => {
+    const policy = workspace.workspaceGrantPathPolicy(owner);
+    for (const path of ["onepix-output", "onepix-output/task_current", "onepix-output/task_previous/notes.txt", "onepix-output/task_current/media/video.mp4"]) {
+      expect(workspace.workspacePathAllows(policy, path, "read"), path).toBe(true);
+      expect(workspace.workspacePathAllows(policy, path, "write"), path).toBe(true);
+    }
+    for (const path of ["", "sources", "sources/notes.txt", "onepix-output-old/notes.txt"]) {
+      expect(workspace.workspacePathAllows(policy, path, "read"), path).toBe(true);
+      expect(workspace.workspacePathAllows(policy, path, "write"), path).toBe(false);
+    }
+  });
+  it("preserves explicit parent opt-outs and more specific child choices for both dimensions", () => {
+    const policy = workspace.workspaceGrantPathPolicy({ ...owner, path_permissions: [
+      { schema_version: 1, path: "onepix-output", read: false, write: false },
+      { schema_version: 1, path: "onepix-output/task_previous/allowed", read: true, write: true },
+      { schema_version: 1, path: "onepix-output/task_previous/allowed/private.txt", write: false },
+    ] });
+    expect(workspace.workspacePathAllows(policy, "onepix-output/task_current/media/video.mp4", "read")).toBe(false);
+    expect(workspace.workspacePathAllows(policy, "onepix-output/task_current/media/video.mp4", "write")).toBe(false);
+    expect(workspace.workspacePathAllows(policy, "onepix-output/task_previous/allowed/notes.txt", "read")).toBe(true);
+    expect(workspace.workspacePathAllows(policy, "onepix-output/task_previous/allowed/notes.txt", "write")).toBe(true);
+    expect(workspace.workspacePathAllows(policy, "onepix-output/task_previous/allowed/private.txt", "write")).toBe(false);
+    expect(workspace.workspaceSubtreeAllows(policy, "onepix-output", "write")).toBe(false);
+    expect(workspace.workspacePathAllows(workspace.workspaceGrantPathPolicy({ ...owner, source_read_revoked: true }), "onepix-output/task_current/notes.txt", "read")).toBe(false);
+  });
+});
+
 describe("inherited workspace path permissions", () => {
   const now = Date.parse("2026-09-12T09:00:00.000Z");
   function grant(path_permissions: unknown[]) {

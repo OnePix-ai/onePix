@@ -704,6 +704,38 @@ it("edits new-task draft root permissions before a durable session exists", asyn
   expect(await screen.findByRole("checkbox",{name:"写入 剧本.md"})).toHaveProperty("checked",true);
 });
 
+it.each([
+  { scope: SCOPE, mode: "draft" }, { scope: SCOPE, mode: "task" },
+  { scope: { kind: "global" } as const, mode: "draft" }, { scope: { kind: "global" } as const, mode: "task" },
+])("defaults output rows to read and write, with inherited user opt-outs in $scope.kind $mode", async ({ scope, mode }) => {
+  const output = { ...node("o", "onepix-output"), kind: "directory" as const, expandable: true, relative_path: "onepix-output" };
+  const directory = { ...node("d", "task_previous"), kind: "directory" as const, expandable: true, relative_path: "onepix-output/task_previous" };
+  const child = { ...node("m", "video.mp4"), relative_path: "onepix-output/task_previous/media/video.mp4" };
+  const source = { ...node("s", "source.txt"), relative_path: "source.txt" };
+  let rules: import("@onepix/agent-contracts").WorkspacePathPermissionV1[] = [];
+  let view: import("@onepix/contracts").WorkspaceGrantViewV1 = { schema_version: 1, root_id: "root_current", task_id: TASK_ID, output_prefix: `onepix-output/${TASK_ID}`, writable_prefixes: [], revoked: false, revision: 0 };
+  const api = { ...apiHarness().project, getWorkspaceGrant: async () => view,
+    updateWorkspaceGrant: async (_id: string, revision: number, _prefixes: string[], _revoked: boolean, _source?: boolean, path_permissions?: import("@onepix/agent-contracts").WorkspacePathPermissionV1[]) => {
+      view = { ...view, revision: revision + 1, path_permissions }; return view;
+    } };
+  vi.mocked(api.listFiles).mockImplementation(async (_scope, parent) => ({ schema_version: 1, scope, scope_revision: 7, cursor: null,
+    items: parent === null ? [output, source] : parent === output.node_id ? [directory] : [child] }));
+  const panel = () => localized(<WorkspaceContextPanel api={api} available onCollapse={() => undefined} scope={scope}
+    {...(mode === "task" ? { taskSessionId: "task_session_output_defaults" } : { draftPermissions: { rules, onChange: next => { rules = next; rendered.rerender(panel()); } } })} />);
+  const rendered = render(panel());
+  expect(await screen.findByRole("checkbox", { name: "读取 onepix-output" })).toHaveProperty("checked", true);
+  expect(screen.getByRole("checkbox", { name: "写入 onepix-output" })).toHaveProperty("checked", true);
+  expect(screen.getByRole("checkbox", { name: "写入 source.txt" })).toHaveProperty("checked", false);
+  await userEvent.click(screen.getByRole("button", { name: "onepix-output" }));
+  expect(await screen.findByRole("checkbox", { name: "写入 onepix-output/task_previous" })).toHaveProperty("checked", true);
+  await userEvent.click(screen.getByRole("checkbox", { name: "写入 onepix-output" }));
+  await userEvent.click(screen.getByRole("checkbox", { name: "读取 onepix-output" }));
+  await userEvent.click(screen.getByRole("button", { name: "task_previous" }));
+  expect(await screen.findByRole("checkbox", { name: "写入 onepix-output/task_previous/media/video.mp4" })).toHaveProperty("checked", false);
+  expect(screen.getByRole("checkbox", { name: "读取 onepix-output/task_previous/media/video.mp4" })).toHaveProperty("checked", false);
+  expect(mode === "task" ? view.path_permissions : rules).toEqual([{ schema_version: 1, path: "onepix-output", read: false, write: false }]);
+});
+
 it("lets the user grant and revoke writes on the exact file row", async () => {
   const sessionId = "task_session_01k00000000000000000000000", selected = node("t", "说明.txt");
   let view: import("@onepix/contracts").WorkspaceGrantViewV1 = { schema_version: 1, root_id: "root_project", task_id: TASK_ID, output_prefix: `onepix-output/${TASK_ID}`, writable_prefixes: [], revoked: false, revision: 0 };

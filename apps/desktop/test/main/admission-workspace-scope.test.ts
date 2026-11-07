@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
 import { canonicalCreationValue, creationStateSchema, type CreationStateV2 } from "@onepix/application";
-import { creationAdmissionAuthorization, creationAdmissionSchema, creationInitializationSchema, defaultCreationLocalToolPolicy } from "@onepix/agent-contracts";
+import { creationAdmissionAuthorization, creationAdmissionSchema, creationInitializationSchema, defaultCreationLocalToolPolicy, workspacePathAllows } from "@onepix/agent-contracts";
 import { FileCreationAdmissionStore, FileCreationInitializationStore, FileCreationSessionStore, FileTaskSessionStore, FileWorkspaceOwnerStore, FsTaskStore, FsTaskWorkspaceStore, TaskResourceStore } from "@onepix/persistence";
 import { creationFixture } from "../../../../packages/application/test/creation-fixture.js";
 import { WorkspaceAuthority } from "../../src/main/workspace-authority.js";
@@ -45,6 +45,28 @@ async function fixture(source: "admission" | "initialization" = "admission", out
   const sourceTask = { task_session_id: sessionId, task_id: taskId, original_owner_digest: original.identity_digest, scope, work_id: document.id, resource, byte_count: retained.size };
   return { root, tasksRoot, tasks, workspaces, metadata, owners, sessions, admissions, admission, original, state, operation, workspace, owner, files, authority, sourceTask };
 }
+
+it.each([true, false])("gives %s existing-owner state the same output directory defaults while retaining saved denials", async createOwner => {
+  const f = await fixture("admission", "global", createOwner);
+  const grant = await f.authority.skillGrant(sessionId);
+  for (const path of ["onepix-output", "onepix-output/task_previous/media/video.mp4"]) {
+    expect(workspacePathAllows(grant, path, "read")).toBe(true);
+    expect(workspacePathAllows(grant, path, "write")).toBe(true);
+  }
+  expect(workspacePathAllows(grant, "source.txt", "write")).toBe(false);
+  await f.owners.updateGrant(sessionId, 0, { writable_prefixes: [], revoked: false, path_permissions: [
+    { schema_version: 1, path: "onepix-output", write: false },
+    { schema_version: 1, path: "onepix-output/task_previous/notes.txt", write: true },
+  ] });
+  const reopened = new WorkspaceAuthority({ root: f.root, tasksRoot: f.tasksRoot, files: f.files as never, now: () => Date.parse(time) });
+  const updated = await reopened.skillGrant(sessionId);
+  expect(workspacePathAllows(updated, "onepix-output/task_previous/media/video.mp4", "write")).toBe(false);
+  expect(workspacePathAllows(updated, "onepix-output/task_previous/notes.txt", "write")).toBe(true);
+  expect((await reopened.viewGrant(sessionId)).path_permissions).toEqual([
+    { schema_version: 1, path: "onepix-output", write: false },
+    { schema_version: 1, path: "onepix-output/task_previous/notes.txt", write: true },
+  ]);
+});
 
 it("opens an admission-backed project source without replacing its selected global run destination", async () => {
   const f = await fixture("admission", "global", false);

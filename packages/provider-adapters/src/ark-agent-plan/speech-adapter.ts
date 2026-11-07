@@ -5,6 +5,7 @@ import {
 } from "@onepix/model-ports";
 import { createProviderFailure } from "../core/failure.js";
 import { type ProviderSemaphoreClock } from "../core/semaphore.js";
+import { composeProviderRequestTarget } from "../http/request-target.js";
 import { snapshotDirectTtsAdapterDependencies, type DirectTtsAdapterDependencies } from "../tts/adapter.js";
 import {
   ARK_AGENT_PLAN_SPEECH_RESOURCE_ID, ARK_AGENT_PLAN_SPEECH_TARGET, ARK_AGENT_PLAN_SPEECH_VOICE_IDS,
@@ -28,6 +29,7 @@ export class ArkAgentPlanSpeechAdapter implements SpeechSynthesisPort {
     const parsed = speechRequestSchema.safeParse(rawRequest);
     if (!parsed.success || !(signal instanceof AbortSignal) || !ARK_AGENT_PLAN_SPEECH_VOICE_IDS.includes(parsed.data.voice) || parsed.data.reference_audio !== undefined) throw this.#failure("CONFIG_INVALID", correlation, "configure");
     const request = parsed.data, deadline = this.#dependencies.clock.now() + this.#profile.limits.total_timeout_ms;
+    const target = new URL(ARK_AGENT_PLAN_SPEECH_TARGET);
     if (!Number.isSafeInteger(deadline)) throw this.#failure("CONFIG_INVALID", correlation, "configure");
     const scope = speechStopScope(signal, deadline, this.#dependencies.clock);
     let submitted = false;
@@ -41,7 +43,7 @@ export class ArkAgentPlanSpeechAdapter implements SpeechSynthesisPort {
           try {
             submitted = true;
             response = await scope.race(() => this.#dependencies.http.request({
-              target: new URL(ARK_AGENT_PLAN_SPEECH_TARGET), method: "POST", operation: "non-idempotent-submit", redirectPolicy: "reject", proxy: null,
+              target: composeProviderRequestTarget(target.origin, "", target.pathname), method: "POST", operation: "non-idempotent-submit", redirectPolicy: "reject", proxy: null,
               credential: { credential_ref: this.#profile.credential_ref!, placements: [{ kind: "header-api-key", name: "x-api-key" }], purpose: { kind: "provider-http", authorization: "api-key", provider_id: this.#profile.provider_id, profile_id: this.#profile.profile_id } },
               headers: { accept: "application/json", "content-type": "application/json", "x-api-resource-id": ARK_AGENT_PLAN_SPEECH_RESOURCE_ID },
               body: new TextEncoder().encode(JSON.stringify({ req_params: { text: request.text, speaker: request.voice, audio_params: { format: "mp3", sample_rate: 24000, speech_rate: Number(((request.speed - 1) * 100).toFixed(10)) } } })),

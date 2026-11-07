@@ -2525,7 +2525,8 @@ h4 {
 }
 
 .conversation-sent-time {
-  justify-self: center;
+  justify-self: end;
+  text-align: right;
 }
 
 .conversation-elapsed {

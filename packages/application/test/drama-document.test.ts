@@ -1,9 +1,32 @@
 import {expect,it} from "vitest";
+import {videoCreationDocumentSchema,creationShotRecipeSchema} from "@onepix/domain";
 import {shortDramaPipelineInputSchema} from "../src/creation/production-input.js";
 import {buildDramaStoryboardDocument} from "../src/creation/drama-document.js";
 import {productionFixture,digest} from "./production-snapshot-fixture.js";
 import {productionAuthoringFixture} from "./production-authoring-fixture.js";
 function fixture(){const f=productionFixture(),original=structuredClone(f.document);original.shots=[];original.timeline.clips=[];original.artifacts=[];original.audio_tracks=[];const input=shortDramaPipelineInputSchema.parse(productionAuthoringFixture());input.work={id:original.id,revision:original.revision,digest:digest(original)};return{...f,original,input};}
+function authoredDraft(){const f=fixture();f.original.shots=f.document.shots.map(shot=>{const{selected_visual:_selected,...draft}=structuredClone(shot);return{...draft,candidates:[]};});return f;}
+it.each([
+ {caption:"闪身步！",source_duration:126,timing:{start_frame:40,duration_frames:55},expected:{start_frame:40,duration_frames:55}},
+ {caption:"Authored text remains distinct from canonical dialogue",source_duration:100,timing:undefined,expected:{start_frame:0,duration_frames:100}},
+ {caption:"",source_duration:126,timing:undefined,expected:{start_frame:0,duration_frames:126}},
+])("projects a single-owner ordinary draft caption $caption into exclusive custom dialogue captions",async({caption,source_duration,timing,expected})=>{
+ const f=authoredDraft(),shot=f.original.shots[2]!;shot.caption=caption;shot.duration_frames=source_duration;if(timing)shot.caption_timing=timing;f.input.work.digest=digest(f.original);
+ const before=structuredClone(f.original),document=await buildDramaStoryboardDocument({...f,clock:f.clock.value});
+ expect(videoCreationDocumentSchema.safeParse(document).success).toBe(true);expect(f.original).toEqual(before);expect(document.revision).toBe(before.revision+1);
+ expect(document.shots[2]!.dialogue_captions?.cues).toEqual([{utterance_id:"line_B",text:caption,text_source:"custom",timing_source:"custom",...expected}]);
+ expect(document.shots[2]).not.toHaveProperty("caption");expect(document.shots[2]).not.toHaveProperty("caption_timing");expect(document.shots[2]!.locked).toEqual(shot.locked);
+});
+it.each(["no dialogue owner","caption lock","independent recipe caption"])("rejects ordinary draft caption projection with %s",async reason=>{
+ const f=authoredDraft(),shot=f.original.shots[reason==="no dialogue owner"?0:2]!;shot.caption="Keep authored words";
+ if(reason==="caption lock")shot.locked.caption=true;
+ if(reason==="independent recipe caption")shot.recipe=creationShotRecipeSchema.parse({schema_version:1,policy:"caption-recipe-v1",bundle:{id:"onepix.1080x1920.fixture",version:"1.0.0",digest:"a".repeat(64)},parameters:{},caption:"Independent subtitle",layout:{id:"fixture",description:"Explicit caption",layers:["media","caption"],regions:{media:{x:0,y:0,width:1,height:1},caption:{x:0.1,y:0.7,width:0.8,height:0.2}}},overrides:{}});
+ f.input.work.digest=digest(f.original);const before=structuredClone(f.original);await expect(buildDramaStoryboardDocument({...f,clock:f.clock.value})).rejects.toThrow("production_document_dialogue_caption_migration_conflict");expect(f.original).toEqual(before);
+});
+it.each([undefined,{start_frame:100,duration_frames:70}])("refuses to shorten an authored caption window beyond the measured shot: %j",async timing=>{
+ const f=authoredDraft(),shot=f.original.shots[2]!;shot.caption="Keep the exact authored window";shot.duration_frames=200;if(timing)shot.caption_timing=timing;
+ f.input.work.digest=digest(f.original);const before=structuredClone(f.original);await expect(buildDramaStoryboardDocument({...f,clock:f.clock.value})).rejects.toThrow("Dialogue captions must match ordered cues within the shot");expect(f.original).toEqual(before);
+});
 it.each(["required","optional"] as const)("uses real still storyboards as a provisional projection without changing original %s video motion",async motion=>{
  const f=fixture();f.original.shots=f.input.shots.map((shot,index)=>({id:shot.shot_id,intent:shot.action,duration_frames:f.clock.value.shots[index]!.duration_frames,candidates:[],visual_requirement:{motion,description:`Actual native motion for ${shot.shot_id}`},locked:{visual:false,duration:false,caption:false}}));f.input.work.digest=digest(f.original);const before=structuredClone(f.original);
  const document=await buildDramaStoryboardDocument({...f,clock:f.clock.value});expect(f.original).toEqual(before);for(const shot of document.shots){expect(shot.visual_motion?.kind).toBe("still");expect(shot.visual_requirement).toEqual(motion==="required"?undefined:before.shots.find(row=>row.id===shot.id)?.visual_requirement);expect(document.artifacts.find(row=>row.id===shot.selected_visual?.id)).not.toHaveProperty("placeholder");}

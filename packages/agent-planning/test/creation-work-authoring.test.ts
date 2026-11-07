@@ -3,7 +3,61 @@ import { constraintsSchema, preflightSafeJsonValue } from "@onepix/agent-contrac
 import { videoCreationDocumentSchema } from "@onepix/domain";
 import { creationFixture } from "../../application/test/creation-fixture.js";
 import { canonicalSha256, creationPlanningWorkSnapshot } from "../src/index.js";
-import { assertCreationPlanningWorkAuthoring, assertCreationPlanningWorkPipeline } from "../src/creation-work-authoring.js";
+import { assertCreationPlanningWorkAuthoring, assertCreationPlanningWorkPipeline, assertCreationPlanningWorkNativeContinuity, normalizeCreationPlanningWorkNativeReference } from "../src/creation-work-authoring.js";
+
+async function pendingSubjectFixture(kind:"character"|"appearance"="character",custom=false){
+ const {shortDramaPipelineInputSchema}=await import("@onepix/application"),{productionAuthoringFixture}=await import("../../application/test/production-authoring-fixture.js"),{productionFixture,digest}=await import("../../application/test/production-snapshot-fixture.js"),input=shortDramaPipelineInputSchema.parse(productionAuthoringFixture()),document=productionFixture().document;
+ const character=input.characters[0]!,instance=input.instances.find(row=>row.instance_id===character.instance_id)!,asset=input.asset_preparation.plan.assets.find(row=>row.definition.asset_id===instance.asset_id)!;
+ const invariant="Retain the same cream fur, upright ears, yellow overalls and white shirt in every scoped shot.",sceneInvariant="Retain the same stone alley, crate positions and afternoon light.",styleInvariant="Use the same flat cartoon outlines and colors for every subject and background.";
+ asset.definition.invariants=[];input.asset_preparation.plan.assets.find(row=>row.definition.category==="scene")!.definition.invariants=[];
+ if(custom){asset.recipe.required_views=asset.recipe.required_views.map(angle=>angle==="front"?"custom":angle);asset.nodes[0]!.angle="custom";asset.nodes[0]!.custom_angle={yaw_degrees:45,pitch_degrees:0};for(const shot of input.shots)for(const view of shot.views.filter(view=>view.instance_id===instance.instance_id)){view.angle="custom";view.custom_angle={yaw_degrees:45,pitch_degrees:0};}}
+ document.continuity={schema_version:1,visual_pins:[],voice_pins:[],requirements:[
+  {id:"pending_subject",kind,shot_ids:["S1","S2"],visual_inputs:[],invariants:invariant,preparation:{pipeline:"short-drama",subject_ids:[character.role_id]}},
+  {id:"pending_scene",kind:"scene",shot_ids:["S1","S2"],visual_inputs:[],invariants:sceneInvariant,preparation:{pipeline:"short-drama",subject_ids:["room"]}},
+  {id:"global_look",kind:"style",shot_ids:["S1","S2"],visual_inputs:[],invariants:styleInvariant},
+ ]};input.work={id:document.id,revision:document.revision,digest:digest(document)};
+ return{input,snapshot:(await creationPlanningWorkSnapshot(document))!,invariant,styleInvariant,assetId:asset.definition.asset_id,instanceId:instance.instance_id};
+}
+
+test.each(["character","appearance"] as const)("carries pending %s invariants from host facts through exact scoped generated views without source pins",async kind=>{
+ for(const custom of [false,true]){
+  const f=await pendingSubjectFixture(kind,custom),before=structuredClone(f.input);
+  expect(f.snapshot.native_continuity?.visuals).toEqual([]);expect(()=>assertCreationPlanningWorkNativeContinuity(f.snapshot,f.input)).toThrow("invariants_missing");
+  const normalized=normalizeCreationPlanningWorkNativeReference(f.snapshot,f.input),asset=normalized.asset_preparation.plan.assets.find(row=>row.definition.asset_id===f.assetId)!;
+  expect(asset.definition.invariants).toContainEqual({id:"onepix-continuity-0",kind:"other",value:f.invariant,locked:true});
+  expect(()=>assertCreationPlanningWorkNativeContinuity(f.snapshot,normalized)).not.toThrow();expect(f.input).toEqual(before);
+  expect(normalized.asset_preparation.style).toEqual(f.input.asset_preparation.style);expect(normalized.asset_preparation.plan.assets.flatMap(row=>row.definition.invariants).some(row=>row.value===f.styleInvariant)).toBe(false);
+  expect(normalizeCreationPlanningWorkNativeReference(f.snapshot,normalized)).toEqual(normalized);
+ }
+});
+
+test.each(["subject","instance","asset","scene-asset","visible","view","claimed-view","angle","custom-angle","adopted-view","duplicate-role","shared-instance","duplicate-instance","duplicate-asset","duplicate-view","duplicate-node","lock-collision","unverified-reference","visual-input","style-subject"] as const)("does not grant pending subject authority across %s",async boundary=>{
+ const f=await pendingSubjectFixture("character",boundary==="custom-angle"),input=f.input,character=input.characters[0]!,instance=input.instances.find(row=>row.instance_id===f.instanceId)!,asset=input.asset_preparation.plan.assets.find(row=>row.definition.asset_id===f.assetId)!,shot=input.shots.find(row=>row.shot_id==="S2")!,view=shot.views.find(row=>row.instance_id===f.instanceId)!;
+ if(boundary==="subject")f.snapshot.native_continuity!.requirements[0]!.preparation!.subject_ids=["unknown_subject"];
+ if(boundary==="visual-input")f.snapshot.native_continuity!.requirements[0]!.visual_inputs=[{pin_id:"unverified_pin",role:"reference_image"}];
+ if(boundary==="style-subject")f.snapshot.native_continuity!.requirements[0]!.kind="style";
+ if(boundary==="instance")character.instance_id="unknown_instance";
+ if(boundary==="asset")instance.asset_id="unknown_asset";
+ if(boundary==="scene-asset")instance.asset_id="room";
+ if(boundary==="visible")shot.visible_instance_ids=shot.visible_instance_ids.filter(id=>id!==f.instanceId);
+ if(boundary==="view")shot.views=shot.views.filter(row=>row!==view);
+ if(boundary==="claimed-view")view.view_id="claimed_existing_view";
+ if(boundary==="angle")view.angle="top";
+ if(boundary==="custom-angle")view.custom_angle={yaw_degrees:90,pitch_degrees:0};
+ if(boundary==="adopted-view")asset.nodes[0]!.kind="adopt";
+ if(boundary==="duplicate-role")input.characters.push({...character,instance_id:input.instances[1]!.instance_id});
+ if(boundary==="shared-instance")input.characters[1]!.instance_id=f.instanceId;
+ if(boundary==="duplicate-instance")input.instances.push(structuredClone(instance));
+ if(boundary==="duplicate-asset")input.asset_preparation.plan.assets.push(structuredClone(asset));
+ if(boundary==="duplicate-view")shot.views.push(structuredClone(view));
+ if(boundary==="duplicate-node")asset.nodes.push({...asset.nodes[0]!,id:"ambiguous_front"});
+ if(boundary==="lock-collision")asset.definition.invariants.push({id:"onepix-continuity-0",kind:"other",value:"Unrelated unlocked model text",locked:false});
+ if(boundary==="unverified-reference"){const {artifactRefSchema}=await import("@onepix/domain");asset.nodes[0]!.reference_artifact=artifactRefSchema.parse({schema_version:1,task_id:"task_unverified",id:`art_${"a".repeat(26)}`,kind:"image",digest:"a".repeat(64)});}
+ const normalized=normalizeCreationPlanningWorkNativeReference(f.snapshot,input);
+ expect(normalized.asset_preparation.plan.assets.flatMap(row=>row.definition.invariants).some(row=>row.locked&&row.value===f.invariant)).toBe(false);
+ if(boundary==="unverified-reference")expect(normalized.asset_preparation.plan.assets[0]!.nodes[0]!.reference_artifact).toEqual(asset.nodes[0]!.reference_artifact);
+ expect(()=>assertCreationPlanningWorkNativeContinuity(f.snapshot,normalized)).toThrow();
+});
 
 test("keeps the maximum current shot set within the existing constraint node and byte budget", async () => {
   const document = creationFixture();

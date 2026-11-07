@@ -117,6 +117,20 @@ export function normalizeCreationPlanningWorkNativeReference(raw: unknown, input
       const asset = bound.get(JSON.stringify([shotId, visual.pin_id]));
       if (asset) targets.add(asset);
     }
+    if (!requirement.visual_inputs.length && (requirement.kind === "character" || requirement.kind === "appearance")) for (const subjectId of requirement.preparation?.subject_ids ?? []) {
+      const characters = normalized.characters.filter(row => row.role_id === subjectId), character = characters.length === 1 ? characters[0] : undefined;
+      if (!character || normalized.characters.filter(row => row.instance_id === character.instance_id).length !== 1) continue;
+      const instances = normalized.instances.filter(row => row.instance_id === character.instance_id), instance = instances.length === 1 ? instances[0] : undefined;
+      const matchingAssets = assets.filter(row => row.definition.asset_id === instance?.asset_id), asset = matchingAssets.length === 1 ? matchingAssets[0] : undefined;
+      if (!instance || !asset || asset.definition.category === "scene") continue;
+      if (requirement.shot_ids.every(id => {
+        const shots = normalized.shots.filter(row => row.shot_id === id), shot = shots.length === 1 ? shots[0] : undefined;
+        const views = shot?.views.filter(row => row.instance_id === instance.instance_id), view = views?.length === 1 ? views[0] : undefined;
+        const nodes = asset.nodes.filter(node => node.angle === view?.angle && same(node.custom_angle ?? null, view?.custom_angle ?? null)), node = nodes.length === 1 ? nodes[0] : undefined;
+        return shot?.visible_instance_ids.includes(instance.instance_id) && view && !view.view_id && asset.recipe.required_views.includes(view.angle) &&
+          node?.kind === "generate" && (!node.reference_artifact || bound.get(JSON.stringify([id, subjectId])) === asset);
+      })) targets.add(asset);
+    }
     if (requirement.kind === "scene") for (const subjectId of requirement.preparation?.subject_ids ?? []) {
       const asset = assets.find(row => row.definition.asset_id === subjectId && row.definition.category === "scene");
       if (asset && requirement.shot_ids.every(id => {

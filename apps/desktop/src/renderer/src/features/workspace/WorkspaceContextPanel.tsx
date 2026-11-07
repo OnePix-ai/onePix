@@ -106,7 +106,7 @@ function FileContextPanel({
     revision: JSON.stringify([refreshKey, scopeRevision]),
     referenceAllowed:referenceTarget?.kind!=="creation"||!selected?true:grant
       ? !grant.revoked&&workspacePathAllows(workspaceGrantPathPolicy(grant),selected.relative_path,"read")
-      : taskSessionId?false:workspacePathAllows({readable_prefixes:[""],writable_prefixes:[],path_permissions:draftPermissions?.rules??[]},selected.relative_path,"read"),
+      : taskSessionId?false:workspacePathAllows(workspaceGrantPathPolicy({output_prefix:"onepix-output",writable_prefixes:[],path_permissions:draftPermissions?.rules??[]}),selected.relative_path,"read"),
   });
   useEffect(() => {
     const epoch = ++grantEpoch.current;
@@ -221,7 +221,7 @@ function FileContextPanel({
               policy: workspaceGrantPathPolicy(grant),
               busy: grantBusy, onChange: (path, dimension, allowed) => { void updateGrant(path, dimension, allowed); },
             } : !taskSessionId && draftPermissions ? {
-              policy: {readable_prefixes:[""],writable_prefixes:[],path_permissions:draftPermissions.rules},
+              policy: workspaceGrantPathPolicy({output_prefix:"onepix-output",writable_prefixes:[],path_permissions:draftPermissions.rules}),
               busy: draftPermissions.disabled === true,
               onChange: (path,dimension,allowed) => draftPermissions.onChange(updateWorkspacePathPermission(draftPermissions.rules,path,dimension,allowed)),
             } : undefined}

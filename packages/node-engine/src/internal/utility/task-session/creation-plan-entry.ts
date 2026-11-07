@@ -62,6 +62,15 @@ export class DesktopCreationPlanEntry {
         };
       }
     };
+    const verifyResume = async (admission: CreationAdmissionV2) => {
+      if(admission.source.kind!=="approved_plan")throw Error("creation_approved_recovery_binding_mismatch");
+      const original=admission.source,current=await dependencies.sessions.get(original.bundle.agent_session_id);
+      if(!current||current.status!=="started"||current.pipeline_task_id!==admission.task_id||current.approval_id!==original.approval_id||canonicalJson(current.bundle)!==canonicalJson(original.bundle)||approvedTaskId(original.bundle.bundle_digest)!==admission.task_id)throw Error("creation_approved_recovery_binding_mismatch");
+      const request=parseAgentExecutionRequest(original.bundle.execution_request);
+      if(request.kind==="batch")throw Error("creation_approved_batch_resume_unavailable");
+      const pipeline=pipelineRequestSchema.parse({schema_version:1,pipeline_id:request.kind,pipeline_version:"1.0.0",input:request.input});
+      if(canonicalJson(pipeline)!==canonicalJson(admission.request))throw Error("creation_approved_recovery_binding_mismatch");
+    };
     entry.dependencies.approved = {
       submit: async admission => {
         if (admission.source.kind !== "approved_plan") throw Error("creation_plan_evidence_required");
@@ -86,18 +95,10 @@ export class DesktopCreationPlanEntry {
         };
       },
       lookup: admission => "kind" in admission.request ? dependencies.batch.lookup(admission) : entry.lookup(admission),
+      verifyResume,
       resume: async admission => {
-        if(admission.source.kind!=="approved_plan")throw Error("creation_approved_recovery_binding_mismatch");
-        const original=admission.source;
-        const verifyApproval=async()=>{const current=await dependencies.sessions.get(original.bundle.agent_session_id);
-          if(!current||current.status!=="started"||current.pipeline_task_id!==admission.task_id||current.approval_id!==original.approval_id||canonicalJson(current.bundle)!==canonicalJson(original.bundle)||approvedTaskId(original.bundle.bundle_digest)!==admission.task_id)throw Error("creation_approved_recovery_binding_mismatch");
-        };
-        await verifyApproval();
-        const request=parseAgentExecutionRequest(original.bundle.execution_request);
-        if(request.kind==="batch")throw Error("creation_approved_batch_resume_unavailable");
-        const pipeline=pipelineRequestSchema.parse({schema_version:1,pipeline_id:request.kind,pipeline_version:"1.0.0",input:request.input});
-        if(canonicalJson(pipeline)!==canonicalJson(admission.request))throw Error("creation_approved_recovery_binding_mismatch");
-        await entry.resumeApprovedKernel(admission,verifyApproval);
+        await verifyResume(admission);
+        await entry.resumeApprovedKernel(admission,()=>verifyResume(admission));
       },
       cancel: async admission => {
         if ("kind" in admission.request) return dependencies.batch.cancel(admission);

@@ -19,6 +19,7 @@ import type {AcceptedVideoRecovery} from "../provider/host.js";
 import type {ArtifactStore} from "@onepix/application";
 import type {StandardArtifactManifestRegistry} from "../standard/media-service.js";
 import {speechArtifactRecordCandidates} from "../speech/artifact-record.js";
+import {verifyCreationProviderLocalUnsent} from "./creation-provider-local-unsent.js";
 export interface CreationProductionRequestAuthority {verifyRequest(admission:CreationAdmissionV2,state:import("@onepix/application").CreationStateV2,input:Parameters<TaskProviderAccounting["run"]>[0],signal:AbortSignal):Promise<void>;}
 export interface CreationProviderAccountingOptions {outputHandoff?:{run<T>(owner:import("@onepix/provider-adapters").DirectMediaTaskOutputOwner,dispatch:()=>Promise<T>):Promise<T>};revisions?:{resolve:import("../short-drama/voice-revision.js").NativeVoiceRevisions["accounting"]};series?:Pick<import("./creation-series-proof.js").NativeSeriesChildAuthority,"resolve">;entry:()=>DesktopCreationEntry;resources:TaskResourceStore;production?:CreationProductionRequestAuthority;recovery?:Pick<CreationProviderRecovery,"prepareCall"|"acknowledgeResult">;localProductionFence?:{assertProviderAllowed(taskId:string):void};originalArtifacts?:{store:Pick<ArtifactStore,"list"|"get"|"getVerified">;manifest:Pick<StandardArtifactManifestRegistry,"restoreProviderResult"|"transferRestoredProviderResult">};}
 const hash=(value:unknown)=>createHash("sha256").update(canonicalCreationValue(value)).digest("hex");
@@ -187,7 +188,10 @@ export function createCreationProviderAccounting(options:CreationProviderAccount
    await entry.reserveModelCall({task_session_id:root.task_session_id,call_id:callId,kind:"batch_provider",request_digest:identity.request_digest,model_digest:snapshotDigest,estimated_cost:identity.estimated_cost},root,admission.budget);
   }
   let reservation:Awaited<ReturnType<typeof service.reserveProviderCall>>|undefined;
-  for(let attempt=0;attempt<8;attempt++)try{reservation=revision?await service.reserveProductionRevisionCall(callInput,async()=>{await revision.verify();await authority(true);}):await service.reserveProviderCall(callInput);break;}catch(error){if(!(error instanceof CreationSessionError)||error.code!=="REVISION_CONFLICT"||attempt===7)throw error;}
+  for(let attempt=0;attempt<8;attempt++)try{reservation=revision?await service.reserveProductionRevisionCall(callInput,async()=>{await revision.verify();await authority(true);}):await service.reserveProviderCall(callInput,async(_state,_operation,prior)=>{
+   await verifyCreationProviderLocalUnsent({call:prior,snapshot:input.snapshot,request:input.request,resolve:(ref,active)=>options.resources.resolve(ref,active)},signal);
+   await authority(true);
+  });break;}catch(error){if(!(error instanceof CreationSessionError)||error.code!=="REVISION_CONFLICT"||attempt===7)throw error;}
   if(!reservation)throw Error("creation_provider_reservation_conflict");
   if(!reservation.dispatch){
    const saved=await options.resources.resolve(reservation.call.result_ref!,signal),proof=resultSchema.parse(JSON.parse(new TextDecoder().decode(saved.bytes)));

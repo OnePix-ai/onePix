@@ -257,7 +257,7 @@ export class CreationOperationService {
     throw new CreationSessionError("REVISION_CONFLICT");
   }
   /** Durable actual-call reservation. A saved unknown dispatch is never permission to replay. */
-  async reserveProviderCall(raw:z.infer<typeof creationProviderCallInputSchema>):Promise<{dispatch:boolean;call:CreationProviderCallV1}>{
+  async reserveProviderCall(raw:z.infer<typeof creationProviderCallInputSchema>,verifyLocalUnsent?:(state:CreationStateV2,operation:CreationOperationV1,prior:CreationProviderCallV1)=>Promise<void>):Promise<{dispatch:boolean;call:CreationProviderCallV1}>{
     const input=parse(creationProviderCallInputSchema,raw),state=await this.state(input.task_session_id),op=this.operation(state,input.operation_id);
     if(input.production_revision)throw new CreationSessionError("AUTHORIZATION_DENIED");
     const prior=op.provider_calls?.find(call=>call.id===input.call_id);
@@ -266,7 +266,7 @@ export class CreationOperationService {
       const {id:_id,status:_status,created_at:_created,updated_at:_updated,result_ref:_result,actual_cost_microunits:_cost,...saved}=prior;
       if(canonicalCreationValue(saved)!==canonicalCreationValue(identity))throw new CreationSessionError("OPERATION_ID_REUSED");
       if(prior.status==="succeeded"&&prior.result_ref)return {dispatch:false,call:prior};
-      throw Error("creation_provider_outcome_unknown");
+      if(prior.status!=="failed"||!prior.result_ref||typeof verifyLocalUnsent!=="function")throw Error("creation_provider_outcome_unknown");
     }
     if(!op.dispatched_at||op.cancel_requested_at||!["dispatched","running"].includes(op.status))throw new CreationSessionError("AUTHORIZATION_DENIED");
     let projected=preparation(op);
@@ -285,6 +285,17 @@ export class CreationOperationService {
     const grant=await this.admit(state,projected);
     if(grant.grant_digest!==op.authorization.grant_digest||grant.allowance_owner_digest!==op.authorization.allowance_owner_digest)throw new CreationSessionError("AUTHORIZATION_DENIED");
     if(input.estimated_cost.kind==="unknown"&&(grant.cost_policy?.kind==="bounded"||state.parent_allowance?.cost_policy?.kind==="bounded"))throw new CreationSessionError("BUDGET_EXCEEDED");
+    if(prior){
+      await assertBudget(state,grant);
+      // Verification observes a copy; it cannot mutate the reservation being committed.
+      const proofState=structuredClone(state),proofOperation=this.operation(proofState,op.id);
+      await verifyLocalUnsent!(proofState,proofOperation,proofOperation.provider_calls!.find(call=>call.id===prior.id)!);
+      if((await this.state(input.task_session_id)).revision!==state.revision)throw new CreationSessionError("REVISION_CONFLICT");
+      prior.status="dispatched";prior.updated_at=this.clock.now().toISOString();
+      const retryGrant=await this.recoveryAuthority(state,op);
+      if(input.estimated_cost.kind==="unknown"&&(retryGrant.cost_policy?.kind==="bounded"||state.parent_allowance?.cost_policy?.kind==="bounded"))throw new CreationSessionError("BUDGET_EXCEEDED");
+      await this.commit(state,op);return{dispatch:true,call:prior};
+    }
     const now=this.clock.now().toISOString(),call:CreationProviderCallV1={id:call_id,...identity,status:"dispatched",created_at:now,updated_at:now};
     op.provider_calls=[...(op.provider_calls??[]),call];await assertBudget(state,grant);
     await this.commit(state,op);return {dispatch:true,call};
@@ -362,6 +373,7 @@ export class CreationOperationService {
     const grant=await this.admit(state,projected);
     if(grant.grant_digest!==operation.authorization.grant_digest||grant.allowance_owner_digest!==operation.authorization.allowance_owner_digest)throw new CreationSessionError("AUTHORIZATION_DENIED");
     await assertBudget(state,grant);
+    return grant;
   }
   /** Late original responses may settle after cancellation; they never authorize another call. */
   async settleProviderCall(raw:z.infer<typeof creationProviderCallSettlementSchema>):Promise<CreationProviderCallV1>{
@@ -373,6 +385,8 @@ export class CreationOperationService {
         if(input.status!=="succeeded"||canonicalCreationValue(call.result_ref)!==canonicalCreationValue(input.result_ref))throw new CreationSessionError("OPERATION_ID_REUSED");
         if(input.actual_cost_microunits===undefined||input.actual_cost_microunits<=(call.actual_cost_microunits??0))return call;
       }
+      // A retry's old failure proof remains immutable, but cannot describe its new outcome.
+      if(call.status==="dispatched"&&call.result_ref&&!input.result_ref)delete call.result_ref;
       call.status=input.status;call.updated_at=this.clock.now().toISOString();
       if(input.result_ref)call.result_ref=input.result_ref;
       if(input.actual_cost_microunits!==undefined)call.actual_cost_microunits=Math.max(call.actual_cost_microunits??0,input.actual_cost_microunits);

@@ -17,6 +17,8 @@ import { creationStyleBindings, creationStyleBindingsFromIntent, rebindCreationS
 import { creationAppliedResourceProof } from "@onepix/agent-contracts";
 import type { DesktopCompletedCompositionPublication } from "../composition/completed-publication.js";
 import { creationCompositionOutputSchema, isCreationCompositionPipeline } from "@onepix/pipelines/creation-composition";
+import {createShortDramaDefinition,shortDramaContextSchema} from "@onepix/pipelines";
+import {verifyCreationProviderLocalUnsent,type CreationLocalUnsentResolver} from "./creation-provider-local-unsent.js";
 import { canonicalJson } from "@onepix/agent-planning";
 import { adoptCompletedMedia, completedCreationArtifacts, adoptCompletedVideo, completedCreationVideo, completedCreationTranscription } from "./creation-output.js";
 import { createHash } from "node:crypto";
@@ -57,6 +59,7 @@ export interface DesktopCreationEntryDependencies {
     submit(admission: CreationAdmissionV2): Promise<unknown>;
     lookup(admission: CreationAdmissionV2): Promise<unknown>;
     cancel(admission: CreationAdmissionV2): Promise<unknown>;
+    verifyResume?(admission: CreationAdmissionV2): Promise<void>;
     resume?(admission: CreationAdmissionV2): Promise<void>;
   };
   events?: Pick<EventJournalPort, "read">;
@@ -74,6 +77,7 @@ export interface DesktopCreationEntryDependencies {
   compositionPreparation?: import("../composition/preparation.js").DesktopCompositionPreparation;
   inputs?: {
     verify(ref: ResourceRef): Promise<void>;
+    resolve?: CreationLocalUnsentResolver;
   };
   resources?: {
     readonly signal?:AbortSignal;
@@ -679,27 +683,61 @@ export class DesktopCreationEntry {
       this.#approvedPins.delete(admission.task_id);
     }
   }
-  /** Resume the pre-video checkpoint with all its original media receipts and approval. */
+  /** Resume a pristine setup or prepared checkpoint under its original approval. */
   async resumePreparedDrama(taskSessionId: string, taskId: TaskId, signal: AbortSignal, accepted: () => Promise<void>): Promise<boolean> {
     const { checkpoints, approved, tasks, inputs, productionPhase } = this.dependencies;
     if (!checkpoints || !approved?.resume || !inputs) return false;
     const run = await tasks.loadRun(taskId);
-    if (run?.status !== "failed" || run.pipeline_id !== "short-drama" || run.error?.code !== "WORKFLOW_FAILED" ||
+    if (run?.status !== "failed" || run.pipeline_id !== "short-drama" || !["WORKFLOW_FAILED","PROVIDER_REJECTED"].includes(run.error?.code??"") ||
         run.origin?.kind !== "creation" || run.origin.task_session_id !== taskSessionId) return false;
     const original = await this.originalAdmission(taskId);
     const checkpoint = await checkpoints.load(taskId);
+    const beforeSetup = checkpoint?.completed_stage === null && checkpoint.next_stage === "setup_environment";
+    const beforeDialogue = checkpoint?.completed_stage === "prepare_assets" && checkpoint.next_stage === "synthesize_dialogue";
     const beforeProduction = checkpoint?.completed_stage === "plan_storyboards" && checkpoint.next_stage === "prepare_production";
     const beforeVideo = checkpoint?.completed_stage === "prepare_production" && checkpoint.next_stage === "produce_assets";
     if (!original || original.source.kind !== "approved_plan" || original.series_parent || !checkpoint?.original_request ||
-        !beforeProduction && !beforeVideo || Object.keys(checkpoint.external_task_refs).length ||
+        !beforeSetup && !beforeDialogue && !beforeProduction && !beforeVideo || Object.keys(checkpoint.external_task_refs).length ||
+        run.error?.code !== (beforeDialogue ? "PROVIDER_REJECTED" : "WORKFLOW_FAILED") ||
         checkpoint.request_sha256 !== original.input_digest || hash(checkpoint.original_request) !== hash(original.request)) return false;
     const state = await this.sessions.get(taskSessionId);
     const operation = state?.operations.at(-1);
     const calls = operation?.provider_calls;
     if (!state || !operation || operation.id !== original.operation_id || operation.status !== "failed" ||
-        (beforeProduction ? hash(state.document) !== hash(original.document) : !productionPhase || !state.production_phase?.production) ||
-        !calls?.length || calls.some(call => call.provider_task_id !== taskId || call.provider_snapshot_digest !== original.provider_snapshot?.digest ||
-          call.status !== "succeeded" || !call.result_ref || !["image", "speech"].includes(call.capability))) return false;
+        (beforeSetup || beforeDialogue || beforeProduction ? hash(state.document) !== hash(original.document) : !productionPhase || !state.production_phase?.production) ||
+        (beforeSetup ? Boolean(calls?.length) : !calls?.length || calls.some(call => call.provider_task_id !== taskId || call.provider_snapshot_digest !== original.provider_snapshot?.digest ||
+          !call.result_ref || !["image", "speech"].includes(call.capability) || !(call.status === "succeeded" || beforeDialogue && call.capability === "speech" && call.status === "failed")))) return false;
+    if(beforeDialogue&&(!inputs.resolve||!calls?.some(call=>call.capability==="speech"&&call.status==="failed")))return false;
+    let verifySetup: (() => Promise<void>) | undefined;
+    if (beforeSetup || beforeDialogue) {
+      if (!approved.verifyResume || !original.provider_snapshot || "kind" in original.request || original.request.pipeline_id !== "short-drama" ||
+          run.task_id !== taskId || run.origin.operation_id !== operation.id || original.task_id !== taskId || original.task_session_id !== taskSessionId ||
+          checkpoint.task_id !== taskId || checkpoint.pipeline_id !== run.pipeline_id || checkpoint.pipeline_version !== run.pipeline_version ||
+          run.pipeline_version !== original.request.pipeline_version || operation.outcome?.status !== "failed" || operation.outcome.error?.code !== (beforeDialogue ? "PROVIDER_REJECTED" : "WORKFLOW_FAILED") ||
+          state.operations.some(row => row.id !== operation.id && (["dispatched", "running", "unknown"].includes(row.status) ||
+            row.provider_calls?.some(call => call.provider_task_id === taskId)))) return false;
+      const context = shortDramaContextSchema.safeParse(checkpoint.context);
+      if (!context.success) return false;
+      const initial = await createShortDramaDefinition({provider_snapshot:{provider_snapshot_id:original.provider_snapshot.id,provider_snapshot_sha256:original.provider_snapshot.id.slice("provider_snapshot_".length)}})
+        .createContext(shortDramaPipelineInputSchema.parse(original.request.input), {taskId} as never);
+      if(beforeSetup){if(hash(context.data)!==hash(initial))return false;}
+      else{
+        const {prepared_style:_style,prepared_recipes:_recipes,...remaining}=context.data;
+        if(!remaining.screenplay||!remaining.assets||hash({...remaining,screenplay:null,assets:null})!==hash(initial))return false;
+      }
+      const reference = original.provider_snapshot;
+      verifySetup = async () => {
+        const snapshot = await this.dependencies.savedSnapshots?.loadForTask(taskId);
+        if (!snapshot || snapshot.snapshot_id !== reference.id || originalDigest(snapshot) !== reference.digest) throw Error("creation_original_snapshot_unavailable");
+        if(beforeDialogue){
+          for(const call of calls??[])if(call.status==="failed")await verifyCreationProviderLocalUnsent({call,snapshot,resolve:inputs.resolve!},signal);else await inputs.verify(call.result_ref!);
+          await inputs.verify(context.data.screenplay!);await inputs.verify(context.data.assets!);
+        }
+        await approved.verifyResume!(original);
+        signal.throwIfAborted();
+      };
+      await verifySetup();
+    }
     const service = new CreationOperationService({ admission: this.recoveryAdmission(), store: this.sessions.store, clock: this.dependencies.clock,
       ...(beforeVideo && productionPhase ? { verifyProviderPhase: (state: import("@onepix/application").CreationStateV2) => productionPhase.verify(original, state, "recovery", signal) } : {}),
       authorization: { resolve: async () => ({ scope: original.scope, ...(original.project_id ? { project_id: original.project_id } : {}),
@@ -710,10 +748,15 @@ export class DesktopCreationEntry {
       signal.throwIfAborted();
       if (current.revision !== state.revision || originalDigest(owned) !== originalDigest(operation) || hash(await tasks.loadRun(taskId)) !== hash(run) ||
           hash(await checkpoints.load(taskId)) !== hash(checkpoint) || await this.cancelled(original)) throw Error("creation_original_run_not_resumable");
-      for (const call of calls) await inputs.verify(call.result_ref!);
+      if (beforeSetup || beforeDialogue) {
+        if (hash(await this.originalAdmission(taskId)) !== hash(original)) throw Error("creation_original_run_not_resumable");
+        await verifySetup!();
+      }
+      if(!beforeDialogue)for (const call of calls ?? []) await inputs.verify(call.result_ref!);
       signal.throwIfAborted();
     });
     await accepted();
+    if(verifySetup)await verifySetup();
     await approved.resume(original);
     await this.controller.recover(taskSessionId, operation.id, this.recoveryAdmission());
     return true;

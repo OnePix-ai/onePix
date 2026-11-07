@@ -3,6 +3,7 @@ import { videoCreationDocumentSchema, type CreationArtifactRevisionRef, type Vid
 import { canonicalCreationValue } from "./contracts.js";
 import { assertCreationProposal } from "./session-service.js";
 import { resolvedStyleResourceBindings, type ResolvedStylePlanV1 } from "./resolved-style-plan.js";
+import { projectDraftDialogueCaption } from "./dialogue-caption.js";
 const key=(ref:CreationArtifactRevisionRef)=>`${ref.id}:${ref.revision}`;
 /** Keep one work identity and immutable alternatives across actual kernel phases. */
 export function deriveProductionDocument(before:VideoCreationDocumentV2,raw:VideoCreationDocumentV2,namespace:string,copies:readonly {generated:CreationArtifactRevisionRef;original:CreationArtifactRevisionRef}[]=[],finalNarration?:FinalNarrationJoin,stylePlan?:ResolvedStylePlanV1,automaticCaptionTiming:readonly string[]=[]):VideoCreationDocumentV2{
@@ -49,9 +50,11 @@ export function deriveProductionDocument(before:VideoCreationDocumentV2,raw:Vide
    const selected=generated.artifacts.find(artifact=>shot.selected_visual&&key(artifact)===key(shot.selected_visual));
    const placeholder=selected&&"placeholder" in selected&&selected.placeholder?.kind==="storyboard";
    let dialogueCaptions=shot.dialogue_captions;
+   const draftCaption=previous&&shot.performance?projectDraftDialogueCaption(previous,shot.performance.dialogue_cues):undefined;
    if(shot.performance){
-    if(previous&&!previous.performance&&(previous.caption!==undefined||previous.caption_timing!==undefined||previous.recipe?.caption!==undefined||
+    if(previous&&!previous.performance&&((previous.caption!==undefined||previous.caption_timing!==undefined||previous.recipe?.caption!==undefined)&&!draftCaption||
       previous.locked.caption&&shot.performance.dialogue_cues.length>0))throw Error("production_document_dialogue_caption_migration_conflict");
+    if(draftCaption)dialogueCaptions={schema_version:1,cues:dialogueCaptions!.cues.map(cue=>cue.utterance_id===draftCaption.utterance_id?{...draftCaption}:cue)};
     if(previous?.dialogue_captions){
      const old=previous.dialogue_captions.cues;
      if(old.some(cue=>(cue.text_source==="custom"||cue.timing_source==="custom")&&!dialogueCaptions!.cues.some(next=>next.utterance_id===cue.utterance_id)))throw Error("production_document_dialogue_caption_removed_custom");
@@ -62,8 +65,8 @@ export function deriveProductionDocument(before:VideoCreationDocumentV2,raw:Vide
    const derived={...shot,...(dialogueCaptions?{dialogue_captions:dialogueCaptions}:{}),...(!placeholder&&previous?.visual_requirement?{visual_requirement:previous.visual_requirement}:{}),...(previous?.continuity?{continuity:previous.continuity}:{}),...(previous&&(previous.locked.caption||previous.caption!==undefined)?{caption:previous.caption}:{}),...(previous&&(previous.locked.caption||previous.caption_timing&&!automaticCaptionTiming.includes(shot.id))?{caption_timing:previous.caption_timing}:{}),...(previous?.recipe?{recipe:previous.recipe}:{}),locked:previous?.locked??shot.locked,candidates:candidates.filter((ref,index)=>candidates.findIndex(value=>key(value)===key(ref))===index),selected_visual:shot.selected_visual?map(shot.selected_visual):null};
    // A locked absence must remove the generated field, not retain undefined in
    // the JSON document that will be sealed by the production owner store.
-   if(derived.caption===undefined)delete derived.caption;
-   if(derived.caption_timing===undefined)delete derived.caption_timing;
+   if(derived.caption===undefined||draftCaption)delete derived.caption;
+   if(derived.caption_timing===undefined||draftCaption)delete derived.caption_timing;
    return derived;
   }),
   timeline:{...generated.timeline,clips:generated.timeline.clips.map(clip=>({...clip,artifact:map(clip.artifact)}))},

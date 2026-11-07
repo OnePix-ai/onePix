@@ -101,8 +101,8 @@ export function AgentConversationTimeline({
               aria-label={t("agent.message.you")}
               className="agent-message agent-message--user"
             >
-              <ConversationSentTime timestamp={turn.sentAt} />
               <div className="agent-message-bubble"><p>{turn.goal}</p></div>
+              <ConversationSentTime timestamp={turn.sentAt} />
             </article>
             {session?.plan !== undefined && session.status !== "failed" ? (
               <article

@@ -419,8 +419,8 @@ export function AgentTaskConversation({
           return (
             <div className="task-session-turn" key={turn.key}>
               {turn.continued?null:<article className="agent-message agent-message--user">
-                <ConversationSentTime timestamp={turn.user.timestamp}/>
                 <div className="agent-message-bubble"><p>{turn.user.message}</p></div>
+                <ConversationSentTime timestamp={turn.user.timestamp}/>
               </article>}
               {!showAssistant ? null : (
                 <article className="agent-message agent-message--assistant">

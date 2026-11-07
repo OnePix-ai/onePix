@@ -1,8 +1,14 @@
 import {z} from 'zod';
-import {videoCreationDocumentSchema,type VideoCreationDocumentV2,type ScreenplayV1,type CharacterBindingV1,type DialogueAudioBindingV1} from '@onepix/domain';
+import {videoCreationDocumentSchema,dialogueCaptionsSchema,type VideoCreationDocumentV2,type ScreenplayV1,type CharacterBindingV1,type DialogueAudioBindingV1,type DialogueCaptionsV1} from '@onepix/domain';
 import {resolveShotDialogue,resolveMeasuredShotDialogue} from './shot-dialogue.js';
 import {assertCreationProposal} from './session-service.js';
 import type {DialogueClockV2} from './dialogue-clock.js';
+/** A sole dialogue owner can retain an unlocked draft's authored caption without guessing attribution or timing. */
+export function projectDraftDialogueCaption(shot:VideoCreationDocumentV2['shots'][number],cues:readonly {utterance_id:string}[]):DialogueCaptionsV1['cues'][number]|undefined{
+ if(shot.performance||shot.locked.caption||shot.caption===undefined||shot.recipe?.caption!==undefined||cues.length!==1)return undefined;
+ const projected=dialogueCaptionsSchema.safeParse({schema_version:1,cues:[{utterance_id:cues[0]!.utterance_id,text:shot.caption,text_source:'custom',timing_source:'custom',...(shot.caption_timing??{start_frame:0,duration_frames:shot.duration_frames})}]});
+ return projected.success?projected.data.cues[0]:undefined;
+}
 /** Visual ownership at a measured handoff changes to the incoming sentence. Audio is never retimed. */
 export function captionFramesForShot(shot:DialogueClockV2['shots'][number],placements:readonly DialogueClockV2['placements'][number][]):{utterance_id:string;start_frame:number;duration_frames:number}[]{
  if(new Set(shot.utterance_ids).size!==shot.utterance_ids.length||placements.length!==shot.utterance_ids.length||!Number.isSafeInteger(shot.start_frame)||!Number.isSafeInteger(shot.duration_frames)||shot.start_frame<0||shot.duration_frames<1)throw Error('dialogue_caption_clock_conflict');

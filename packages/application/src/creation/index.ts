@@ -132,7 +132,7 @@ export { creationNativeContinuityFactsSchema, creationNativeContinuityFacts, ass
 
 export {performanceDrivingAudioInputSchema,performanceDrivingAudioReceiptSchema,type PerformanceDrivingAudioInputV2,type PerformanceDrivingAudioReceiptV2,type PerformanceDrivingAudioPort} from "./dialogue-driving-contracts.js";
 export {silentPerformanceDrivingInputSchema,silentPerformanceDrivingReceiptSchema,type SilentPerformanceDrivingInputV1,type SilentPerformanceDrivingReceiptV1} from "./dialogue-driving-contracts.js";
-export {captionFramesForShot,restoreAutomaticDialogueCaption,dialogueCaptionRestoreSchema,type DialogueCaptionRestoreIntent,type DialogueCaptionAuthority} from './dialogue-caption.js';
+export {captionFramesForShot,projectDraftDialogueCaption,restoreAutomaticDialogueCaption,dialogueCaptionRestoreSchema,type DialogueCaptionRestoreIntent,type DialogueCaptionAuthority} from './dialogue-caption.js';
 
 export {selectDramaVideoCandidate,assertDramaVideoCandidatePair,dramaVideoFallbackDecisionSchema,type DramaVideoPrimaryOutcome,type DramaVideoFallbackDecision} from "./drama-video-candidate.js";
 export {dramaVideoDirectRequest} from "./drama-video.js";

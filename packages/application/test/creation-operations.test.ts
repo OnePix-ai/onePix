@@ -5,6 +5,7 @@ import { afterEach, expect, it, vi } from "vitest";
 import { videoCreationDocumentSchema,resourceRefSchema } from "@onepix/domain";
 import { CreationSessionService } from "../src/creation/session-service.js";
 import { CreationOperationService, type CreationOperationAuthorization, type CreationOperationPort } from "../src/creation/operation-service.js";
+import type {CreationStateV2,CreationOperationV1,CreationProviderCallV1} from "../src/creation/contracts.js";
 import { FileCreationSessionStore } from "../../persistence/src/creation-session-store.js";
 import { creationFixture } from "./creation-fixture.js";
 const id = `task_session_${"a".repeat(26)}`;
@@ -12,6 +13,59 @@ const clock = {
   now: () => new Date("2026-09-07T00:00:00.000Z")
 };
 const roots: string[] = [];
+
+async function failedLocalCall(){
+ const f=await setup({submit:async()=>({status:"running",provider_receipt:"original",actual_cost_microunits:20})});
+ f.setGrant({scope:"global",capabilities:["image.generate"],input_revision:0,approved_plan_revision:null,max_calls:1,max_cost_microunits:100});
+ await f.operations.prepare(f.request);await f.operations.execute(await f.command());
+ const call={task_session_id:id,operation_id:f.request.operation_id,call_id:"original-local-call",provider_task_id:"task_original_provider",capability:"speech",request_digest:"c".repeat(64),provider_snapshot_digest:"d".repeat(64),estimated_cost:{kind:"known" as const,microunits:30}},receipt=resourceRefSchema.parse({schema_version:1,task_id:call.provider_task_id,id:`res_${"a".repeat(26)}`,digest:"a".repeat(64)});
+ await f.operations.reserveProviderCall(call);await f.operations.settleProviderCall({task_session_id:id,operation_id:call.operation_id,call_id:call.call_id,request_digest:call.request_digest,status:"failed",result_ref:receipt,actual_cost_microunits:0});
+ return{...f,call,receipt};
+}
+
+it("retries only a host-proved local-unsent failure on its original call and debit",async()=>{
+ const f=await failedLocalCall(),before=(await f.store.get(id))!,prior=before.operations[0]!.provider_calls![0]!,verify=vi.fn(async(state:CreationStateV2,operation:CreationOperationV1,call:CreationProviderCallV1)=>{expect(state.document).toEqual(before.document);expect(operation.id).toBe(f.call.operation_id);expect(call).toEqual(prior);});
+ const result=await f.operations.reserveProviderCall(f.call,verify);
+ expect(result).toEqual({dispatch:true,call:{...prior,status:"dispatched",updated_at:clock.now().toISOString()}});
+ const after=(await f.store.get(id))!;expect(after.operations[0]!.provider_calls).toEqual([result.call]);expect(result.call.result_ref).toEqual(f.receipt);expect(after.parent_allowance).toEqual(before.parent_allowance);expect(after.operations[0]!.authorization).toEqual(before.operations[0]!.authorization);expect(after.operations[0]!.observed_cost_microunits).toBe(20);expect(verify).toHaveBeenCalledOnce();
+ await expect(f.operations.reserveProviderCall(f.call,verify)).rejects.toThrow("creation_provider_outcome_unknown");
+ await expect(f.operations.reserveProviderCall({...f.call,call_id:"new-debit"})).rejects.toMatchObject({code:"BUDGET_EXCEEDED"});
+ const output=resourceRefSchema.parse({...f.receipt,id:`res_${"b".repeat(26)}`,digest:"b".repeat(64)});await f.operations.settleProviderCall({task_session_id:id,operation_id:f.call.operation_id,call_id:f.call.call_id,request_digest:f.call.request_digest,status:"succeeded",result_ref:output,actual_cost_microunits:5});
+ expect((await f.store.get(id))!.operations[0]!.provider_calls).toHaveLength(1);expect(prior.result_ref).toEqual(f.receipt);expect(await f.operations.reserveProviderCall(f.call)).toMatchObject({dispatch:false,call:{result_ref:output}});
+});
+
+it.each(["unknown","dispatched","no-receipt","no-verifier","forged-proof"] as const)("does not retry a local failure with %s authority",async defect=>{
+ const f=await failedLocalCall();
+ if(defect==="unknown"||defect==="dispatched"||defect==="no-receipt"){const state=(await f.store.get(id))!,revision=state.revision,prior=state.operations[0]!.provider_calls![0]!;if(defect==="no-receipt")delete prior.result_ref;else prior.status=defect;state.revision++;await f.store.save(state,revision);}
+ const before=(await f.store.get(id))!,verify=vi.fn(async()=>{throw Error("local_unsent_receipt_unverified");});
+ await expect(f.operations.reserveProviderCall(f.call,defect==="no-verifier"?undefined:verify)).rejects.toThrow(defect==="forged-proof"?"local_unsent_receipt_unverified":"creation_provider_outcome_unknown");
+ if(defect!=="forged-proof")expect(verify).not.toHaveBeenCalled();expect(await f.store.get(id)).toEqual(before);
+});
+
+it.each(["cancel","revoked","budget"] as const)("rechecks %s after trusted local-unsent verification",async defect=>{
+ const f=await failedLocalCall(),before=(await f.store.get(id))!;
+ await expect(f.operations.reserveProviderCall(f.call,async()=>{
+  if(defect==="cancel")await f.operations.cancel(await f.command());
+  if(defect==="revoked")f.setGrant(undefined);
+  if(defect==="budget")f.setGrant({scope:"global",capabilities:["image.generate"],input_revision:0,approved_plan_revision:null,max_calls:0,max_cost_microunits:100});
+ })).rejects.toBeDefined();
+ const after=(await f.store.get(id))!;expect(after.operations[0]!.provider_calls).toEqual(before.operations[0]!.provider_calls);if(defect==="cancel")expect(after.operations[0]!.status).toBe("cancelled");else expect(after).toEqual(before);
+});
+
+it("allows only one CAS winner to retry the same proved local-unsent reservation",async()=>{
+ const f=await failedLocalCall(),ready=Promise.withResolvers<void>();let entered=0;
+ const verify=async()=>{if(++entered===2)ready.resolve();await ready.promise;};
+ const results=await Promise.allSettled([f.operations.reserveProviderCall(f.call,verify),f.operations.reserveProviderCall(f.call,verify)]);
+ expect(results.filter(result=>result.status==="fulfilled")).toHaveLength(1);expect(results.filter(result=>result.status==="rejected")).toHaveLength(1);expect((await f.store.get(id))!.operations[0]!.provider_calls).toHaveLength(1);
+});
+
+it("does not reuse an old unsent proof for a new failed outcome without a replacement receipt",async()=>{
+ const f=await failedLocalCall(),verify=vi.fn(async()=>{});
+ await f.operations.reserveProviderCall(f.call,verify);expect((await f.store.get(id))!.operations[0]!.provider_calls![0]!.result_ref).toEqual(f.receipt);
+ await f.operations.settleProviderCall({task_session_id:id,operation_id:f.call.operation_id,call_id:f.call.call_id,request_digest:f.call.request_digest,status:"failed"});
+ expect((await f.store.get(id))!.operations[0]!.provider_calls![0]!.result_ref).toBeUndefined();
+ await expect(f.operations.reserveProviderCall(f.call,verify)).rejects.toThrow("creation_provider_outcome_unknown");expect(verify).toHaveBeenCalledOnce();
+});
 it("shares unique tool reservations across restarts without resetting or double charging",async()=>{
  const f=await setup({submit:async()=>({status:"unknown"})});
  const grant={scope:"global" as const,capabilities:["image.generate"],input_revision:0,approved_plan_revision:null,max_calls:null,max_tool_calls:2,max_cost_microunits:100};f.setGrant(grant);

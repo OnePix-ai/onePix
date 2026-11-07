@@ -1,5 +1,7 @@
 import {expect,it,vi} from 'vitest';
 import {CreationOperationService} from '@onepix/application';
+import {canonicalCreationValue} from '@onepix/application';
+import {createHash} from 'node:crypto';
 import {join} from 'node:path';
 import {imageGenerationRequestSchema,ProviderOperationError,type ModelDescriptor,type SafeProviderProfileV4} from '@onepix/model-ports';
 import {createProviderConfigSnapshot,createDirectMediaModelBinding,createDirectMediaProtocolBinding,DashScopeImageAdapter,SeedreamImageAdapter,ProviderConcurrencyRegistry,tokenPlanImageParameterValidator} from '@onepix/provider-adapters';
@@ -11,6 +13,7 @@ import {DesktopCreationEntry} from '../../src/utility/task-session/creation-entr
 import {mapProviderFailure} from '../../src/utility/standard/content-service.js';
 import {installCleanupNativeEvidence,runCleanupOwnerOperation} from '../../../../tests/support/configuration-cleanup-native-evidence.js';
 const clock={now:()=>new Date('2026-10-26T00:00:00Z')};
+const localHash=(value:unknown)=>createHash('sha256').update(canonicalCreationValue(value)).digest('hex');
 async function fixture(root:string,ark?:{status:number;body:unknown;failure?:ProviderOperationError}){
  const taskId='task_image_rejection_accounting',tasksRoot=join(root,'tasks'),tasks=new FsTaskStore(tasksRoot),workspaces=new FsTaskWorkspaceStore(tasksRoot),metadata=new FileTaskSessionStore(root),resources=new TaskResourceStore(tasksRoot);
  const providerId=ark?'volcengine-agent-plan':'aliyun-token-plan',adapterIdentity={id:providerId,version:'1.0.0'},profileId='provider_profile_01jv0000000000000000000000',modelId=ark?'doubao-seedream-5-0-pro':'wan2.7-image',parameters=ark?agentPlanImageParameterValidator:tokenPlanImageParameterValidator(modelId);
@@ -99,7 +102,7 @@ it.each(["exact", "forged", "foreign", "receipt-write", "settlement-write"] as c
      expect(call.status).toBe("unknown");
      expect(call.result_ref).toBeUndefined();
     }
-    await expect(accounting.run(f.input, signal, dispatch)).rejects.toThrow("creation_provider_outcome_unknown");
+    await expect(accounting.run(f.input, signal, dispatch)).rejects.toThrow(mode==="exact"?"creation_provider_local_unsent_unproven":"creation_provider_outcome_unknown");
     expect(dispatch).toHaveBeenCalledTimes(1);
     expect((await f.state())!.operations[0]!.provider_calls).toEqual(calls);
    } finally {
@@ -163,7 +166,7 @@ it.each(["exact","policy","quota","forged","foreign","mutated","accepted-task","
      expect(call.result_ref).toBeUndefined();
     }
     // A fresh accounting instance still cannot replay either a failed or an unknown original call.
-    await expect(createCreationProviderAccounting({entry:()=>f.entry,resources:f.resources}).run(f.input,signal,dispatch)).rejects.toThrow(mode==="mutated"?"OPERATION_ID_REUSED":"creation_provider_outcome_unknown");
+    await expect(createCreationProviderAccounting({entry:()=>f.entry,resources:f.resources}).run(f.input,signal,dispatch)).rejects.toThrow(mode==="mutated"?"OPERATION_ID_REUSED":mode==="exact"||mode==="policy"||mode==="quota"?"creation_provider_local_unsent_unproven":"creation_provider_outcome_unknown");
     expect(dispatch).toHaveBeenCalledTimes(1);
     expect((await f.state())!.operations[0]!.provider_calls).toEqual(calls);
    }finally{receiptWrite?.mockRestore();settlement?.mockRestore();}
@@ -199,3 +202,22 @@ it.each([
  expect(mapProviderFailure(error.failure,"Vision").message).toContain(`diagnosis: ${text}`);
  expect(mapProviderFailure(new ProviderOperationError({...error.failure,detail:"ARK_IMAGE_SUBMIT_REJECTION:400:invalid_request:private_secret"}).failure,"Vision").message).not.toMatch(/private_secret|HTTP 400/);
 });
+
+it.each(["exact","unknown","forged","drift"] as const)("retries only a durable native local-unsent original call (%s)",async mode=>{
+ const evidence=await installCleanupNativeEvidence(`native-local-unsent-${mode}`);
+ await runCleanupOwnerOperation(evidence,async signal=>{
+  const f=await fixture(evidence.path,{status:400,body:{error:{code:"InvalidParameter"}}}),accounting=createCreationProviderAccounting({entry:()=>f.entry,resources:f.resources});
+  await accounting.run(f.input,signal,async()=>{throw Error("Original local preflight stopped");}).catch(()=>undefined);
+  const state=(await f.state())!,revision=state.revision,operation=state.operations[0]!,call=operation.provider_calls![0]!;
+  const receipt={schema_version:1,kind:"creation-provider-local-failure",call_id:call.id,request_digest:call.request_digest,provider_task_id:call.provider_task_id,provider_snapshot_digest:call.provider_snapshot_digest,
+   rejection:{schema_version:1,kind:mode==="forged"?"remote-rejection":"native-provider-preflight-rejection",disposition:"local-unsent",capability:"image",adapter:{id:"volcengine-agent-plan",version:"1.0.0"},
+    ...f.request.selection,correlation_id:f.request.correlation_id,phase:"configure",code:"CONFIG_INVALID",retryable:false,reason:"http-target-policy",request_digest:mode==="drift"?"f".repeat(64):call.request_digest,task_id:f.request.task_id}};
+  call.result_ref=await f.resources.putJson(f.request.task_id,receipt);if(mode!=="unknown")call.status="failed";state.revision++;await f.entry.sessions.store.save(state,revision);
+  const before=(await f.state())!,dispatch=vi.fn(async()=>({ok:true})),result=await accounting.run(f.input,signal,dispatch).catch((error:unknown)=>error);
+  const after=(await f.state())!;
+  if(mode==="exact"){
+   expect(result).toEqual({ok:true});expect(dispatch).toHaveBeenCalledOnce();expect(after.operations[0]!.provider_calls).toHaveLength(1);expect(after.operations[0]!.provider_calls![0]!.status).toBe("succeeded");
+   expect(after.parent_allowance).toEqual(before.parent_allowance);expect(after.operations[0]!.provider_calls![0]!.request_digest).toBe(localHash(f.request));
+  }else{expect(result).toBeInstanceOf(Error);expect(dispatch).not.toHaveBeenCalled();expect(after).toEqual(before);}
+ },{deadline_ms:90000});
+},110000);

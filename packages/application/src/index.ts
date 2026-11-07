@@ -435,7 +435,7 @@ export {performanceDrivingAudioInputSchema,performanceDrivingAudioReceiptSchema,
 export {silentPerformanceDrivingInputSchema,silentPerformanceDrivingReceiptSchema,type SilentPerformanceDrivingInputV1,type SilentPerformanceDrivingReceiptV1} from "./creation/dialogue-driving-contracts.js";
 
 export {resolveShotDialogue,resolveMeasuredShotDialogue,type ResolvedShotDialogue,type MeasuredShotDialogue} from "./creation/shot-dialogue.js";
-export {captionFramesForShot,restoreAutomaticDialogueCaption,dialogueCaptionRestoreSchema,type DialogueCaptionRestoreIntent,type DialogueCaptionAuthority} from './creation/dialogue-caption.js';
+export {captionFramesForShot,projectDraftDialogueCaption,restoreAutomaticDialogueCaption,dialogueCaptionRestoreSchema,type DialogueCaptionRestoreIntent,type DialogueCaptionAuthority} from './creation/dialogue-caption.js';
 
 export {selectDramaVideoCandidate,assertDramaVideoCandidatePair,dramaVideoFallbackDecisionSchema,type DramaVideoPrimaryOutcome,type DramaVideoFallbackDecision} from "./creation/drama-video-candidate.js";
 export {dramaVideoDirectRequest} from "./creation/drama-video.js";

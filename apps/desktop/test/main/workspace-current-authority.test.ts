@@ -4,7 +4,7 @@ import {mkdir,mkdtemp} from "node:fs/promises";
 import {join} from "node:path";
 import {afterEach,expect,it,vi} from "vitest";
 import {canonicalCreationValue,CreationSessionService} from "@onepix/application";
-import {creationInitializationSchema,creationIntentGrantSchema,creationJournalEventSchema,defaultCreationLocalToolPolicy,reduceCreationJournal,type CreationJournalEventV2,type CreationJournalHeadV2} from "@onepix/agent-contracts";
+import {creationInitializationSchema,creationIntentGrantSchema,creationJournalEventSchema,defaultCreationLocalToolPolicy,reduceCreationJournal,workspaceGrantAllows,type CreationJournalEventV2,type CreationJournalHeadV2} from "@onepix/agent-contracts";
 import {taskSessionSchema} from "@onepix/domain";
 import {FileAssetPublicationStore,FileCreationAdmissionStore,FileCreationInitializationStore,FileCreationIntentStore,FileCreationJournalStore,FileCreationModelPinStore,FileCreationSessionStore,FileCreationSourceAdoptionStore,FileSkillEvaluationTrialStore,FileTaskSessionStore,FileWorkspaceOperationStore,FileWorkspaceOwnerStore,FsTaskStore,FsTaskWorkspaceStore} from "@onepix/persistence";
 import {ProjectFileServiceError} from "../../src/main/project-file-service.js";
@@ -76,6 +76,17 @@ async function fixture(phase:"working"|"awaiting_review"|"completed"="working",i
  const authority=()=>new WorkspaceAuthority({root,tasksRoot:join(root,"tasks"),files:files as never,now:()=>now});
  return{root,original,execution,owner,metadata,state:state!,events,append,commandAction,authority,files,trial,conversation_id,head:()=>head!,setNow:(value:number)=>{now=value;},now:()=>now};
 }
+it("authorizes workspace writes throughout the output directory while enforcing explicit child denials",async()=>{
+ const f=await fixture("working",false,false,true),command={schema_version:1 as const,root_id:f.owner.root_id,operation:"write" as const,path:"onepix-output/task_previous/media/notes.txt",text:"updated output",expected_sha256:null};
+ const action=f.commandAction("workspace.write",command),authority=f.authority(),signal=new AbortController().signal;
+ const binding=await authority.authenticate({session_id:id,action_id:action.event_id,command},"execute",signal);
+ expect(workspaceGrantAllows(binding.grant,command,f.now())).toBe(true);
+ expect(workspaceGrantAllows(binding.grant,{...command,path:"source.txt"},f.now())).toBe(false);
+ f.owner.path_permissions=[{schema_version:1,path:"onepix-output/task_previous/media",write:false}];
+ const denied=await authority.authenticate({session_id:id,action_id:action.event_id,command},"commit",signal);
+ expect(workspaceGrantAllows(denied.grant,command,f.now())).toBe(false);
+});
+
 it("keeps an authorized unavailable asset root distinct from revoked access and storage failure",async()=>{
  const project_id=`project_${"p".repeat(26)}`,f=await fixture("working",false,false,false,project_id);
  const sample=assetAdoptionFixture().publication,scope={kind:"project" as const,project_id};

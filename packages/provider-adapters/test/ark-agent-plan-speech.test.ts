@@ -1,10 +1,15 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
+import type { Dispatcher } from "undici";
 import { safeProviderProfileV4Schema, type ModelDescriptor, type SpeechSynthesisRequest } from "@onepix/model-ports";
 import { createProfileFromTemplate, ProviderConcurrencyRegistry } from "../src/index.js";
 import type { ProviderHttpRequestInput, ProviderHttpResponse } from "../src/http/contracts.js";
+import type { DirectTtsHttpTransport } from "../src/tts/http.js";
 import type { DirectSpeechAudioFinalizerPort } from "../src/speech/contracts.js";
 import { ArkAgentPlanSpeechAdapter } from "../src/ark-agent-plan/speech-adapter.js";
 import { arkAgentPlanSpeechConfiguration, createArkAgentPlanSpeechVoiceCatalogSource } from "../src/ark-agent-plan/speech-contracts.js";
+import { ProviderEndpointPolicy } from "../src/http/endpoint-policy.js";
+import { createProviderSpeechHttpBoundary } from "../src/node/speech-http-transport.js";
+import { withProviderHttpTransportRequestExecutor } from "../src/internal/provider-http-transport-test-seam.js";
 
 const MODEL_ID = "doubao-seed-tts-2.0";
 const PROFILE_ID = "provider_profile_01j00000000000000000000000";
@@ -21,7 +26,7 @@ const AUDIO = Uint8Array.of(0x49, 0x44, 0x33, 0x04, 0x11, 0x22);
 const encode = (value: string) => new TextEncoder().encode(value);
 const row = (value: unknown) => JSON.stringify(value);
 const success = () => [row({ code: 0, data: Buffer.from(AUDIO.slice(0, 3)).toString("base64") }), row({ code: 0, data: null, sentence: { text: "untrusted transcript" } }), row({ code: 0, data: Buffer.from(AUDIO.slice(3)).toString("base64") }), row({ code: 20000000, data: null, usage: { text_words: 6 } })].join("\n");
-function fixture(options: { body?: string; status?: number; send?: (input: ProviderHttpRequestInput, signal: AbortSignal) => Promise<ProviderHttpResponse>; finalizer?: DirectSpeechAudioFinalizerPort["finalize"] } = {}) {
+function fixture(options: { body?: string; status?: number; http?: DirectTtsHttpTransport; send?: (input: ProviderHttpRequestInput, signal: AbortSignal) => Promise<ProviderHttpResponse>; finalizer?: DirectSpeechAudioFinalizerPort["finalize"] } = {}) {
   const clock = { now: () => Date.now(), setTimeout: (callback: () => void, ms: number) => setTimeout(callback, ms), clearTimeout: (handle: unknown) => clearTimeout(handle as ReturnType<typeof setTimeout>) };
   const requests: ProviderHttpRequestInput[] = [];
   let bytes: Uint8Array | undefined;
@@ -29,12 +34,50 @@ function fixture(options: { body?: string; status?: number; send?: (input: Provi
     bytes = input.bytes.slice();
     return { artifact: { digest: "a".repeat(64), id: "art_01j00000000000000000000000", kind: "audio" as const, schema_version: 1 as const, task_id: input.task_id }, channels: 1, duration_seconds: 1, format: input.requested_format, sample_rate: 24000 };
   }));
-  const adapter = new ArkAgentPlanSpeechAdapter(profile(), model, { clock, concurrency: new ProviderConcurrencyRegistry(clock), snapshot_id: `provider_snapshot_${"a".repeat(64)}`, finalizer: { finalize }, http: { async request(input, signal) { requests.push(input); return options.send ? options.send(input, signal) : { status: options.status ?? 200, headers: { "content-type": "application/json" }, body: encode(options.body ?? success()) }; } } });
+  const adapter = new ArkAgentPlanSpeechAdapter(profile(), model, { clock, concurrency: new ProviderConcurrencyRegistry(clock), snapshot_id: `provider_snapshot_${"a".repeat(64)}`, finalizer: { finalize }, http: options.http ?? { async request(input, signal) { requests.push(input); return options.send ? options.send(input, signal) : { status: options.status ?? 200, headers: { "content-type": "application/json" }, body: encode(options.body ?? success()) }; } } });
   return { adapter, requests, finalize, bytes: () => bytes };
 }
 afterEach(() => vi.useRealTimers());
 
 describe("Ark Agent Plan TTS", () => {
+  it("runs the adapter through the real speech HTTP boundary with the authorized API-key route", async () => {
+    let dispatchedUrl: string | undefined, dispatchedBody: string | undefined, executions = 0;
+    let dispatchedHeaders: Readonly<Record<string, string>> | undefined;
+    const resolve = vi.fn(async () => ({ async use<T>(consumer: (secret: Uint8Array) => Promise<T>) {
+      const secret = encode("synthetic-plan-key");
+      try { return await consumer(secret); } finally { secret.fill(0); }
+    } }));
+    type Executor = Parameters<typeof withProviderHttpTransportRequestExecutor>[1];
+    const execute = async <TOpaque = null>(url: Parameters<Executor>[0], options?: Parameters<Executor>[1]): Promise<Dispatcher.ResponseData<TOpaque>> => {
+      executions += 1;
+      dispatchedUrl = String(url);
+      const submitted = options as { readonly body?: Uint8Array; readonly headers?: Readonly<Record<string, string>> };
+      dispatchedBody = new TextDecoder().decode(submitted.body); dispatchedHeaders = submitted.headers;
+      return { statusCode: 200, statusText: "OK", headers: { "content-type": "application/json" }, trailers: {}, opaque: null, context: {}, body: (async function* () { yield encode(success()); })() } as unknown as Dispatcher.ResponseData<TOpaque>;
+    };
+    const http = createProviderSpeechHttpBoundary().createTransport(withProviderHttpTransportRequestExecutor({
+      credentialResolver: { resolve },
+      endpointPolicy: new ProviderEndpointPolicy({ lookup: async () => [{ address: "93.184.216.34", family: 4 }] }),
+    }, execute));
+    const f = fixture({ http });
+    const result = await f.adapter.synthesize(request(), new AbortController().signal);
+    expect(result).toMatchObject({ artifact: { task_id: TASK_ID }, format: "mp3" });
+    expect(f.bytes()).toEqual(AUDIO); expect(f.finalize).toHaveBeenCalledOnce();
+    expect(dispatchedUrl).toBe("https://openspeech.bytedance.com/api/v3/plan/tts/unidirectional");
+    expect(dispatchedHeaders).toMatchObject({ "x-api-key": "synthetic-plan-key", "x-api-resource-id": "seed-tts-2.0" });
+    expect(JSON.parse(dispatchedBody!)).toMatchObject({ req_params: { text: "你好，一素。", speaker: "zh_female_vv_uranus_bigtts" } });
+    expect(resolve).toHaveBeenCalledWith("credential_01j00000000000000000000000", { kind: "provider-http", authorization: "api-key", provider_id: "volcengine-agent-plan", profile_id: PROFILE_ID }, expect.any(AbortSignal));
+    expect(executions).toBe(1);
+  });
+
+  it("rejects an uncomposed Plan URL before DNS, credential resolution or request execution", async () => {
+    const f = fixture(); await f.adapter.synthesize(request(), new AbortController().signal);
+    const resolve = vi.fn(), lookup = vi.fn(), execute = vi.fn();
+    const http = createProviderSpeechHttpBoundary().createTransport(withProviderHttpTransportRequestExecutor({ credentialResolver: { resolve }, endpointPolicy: new ProviderEndpointPolicy({ lookup }) }, execute));
+    await expect(http.request({ ...f.requests[0]!, target: new URL("https://openspeech.bytedance.com/api/v3/plan/tts/unidirectional") } as ProviderHttpRequestInput, new AbortController().signal)).rejects.toMatchObject({ failure: { code: "CONFIG_INVALID", phase: "configure" } });
+    expect(lookup).not.toHaveBeenCalled(); expect(resolve).not.toHaveBeenCalled(); expect(execute).not.toHaveBeenCalled();
+  });
+
   it("submits only the exact Plan speech route and finalizes complete validated audio once", async () => {
     const f = fixture();
     const result = await f.adapter.synthesize(request(), new AbortController().signal);

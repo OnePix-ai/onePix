@@ -59,11 +59,10 @@ export type WorkspaceDirectoryGrantV1 = z.infer<typeof workspaceDirectoryGrantSc
 export function workspacePrefixContains(prefix: string, path: string): boolean {
   return prefix === "" || path === prefix || path.startsWith(`${prefix}/`);
 }
-/** One default policy for UI, workspace commands, Skills and browser imports. */
+/** The output directory is writable by default; explicit path rules retain precedence. */
 export function workspaceGrantPathPolicy(owner: { readonly output_prefix: string; readonly writable_prefixes: readonly string[]; readonly source_read_revoked?: boolean | undefined; readonly path_permissions?: readonly WorkspacePathPermissionV1[] | undefined }) {
-  const media = `${owner.output_prefix}/media`;
-  return { readable_prefixes: owner.source_read_revoked ? [] : [""], writable_prefixes: [owner.output_prefix, ...owner.writable_prefixes],
-    protected_prefixes: owner.writable_prefixes.some(prefix => workspacePrefixContains(prefix, media)) ? [] : [media],
+  return { readable_prefixes: owner.source_read_revoked ? [] : [""], writable_prefixes: [...new Set(["onepix-output", owner.output_prefix, ...owner.writable_prefixes])],
+    protected_prefixes: [],
     ...(owner.path_permissions ? { path_permissions: owner.path_permissions.map(rule => ({ ...rule })) } : {}) };
 }
 /** A rule overrides defaults and ancestors only for the dimension it declares. */
