@@ -1357,7 +1357,8 @@ function planningRequest(
       budget: {
         max_approval_points: 3,
         max_cost_microunits: 5_000_000,
-        max_time_ms: 300_000,
+        // Match the configured 600s model-call ceiling plus settlement for new plans.
+        max_time_ms: 630_000,
         max_tool_calls: 3,
       },
       capability_requirements: ["video-generation"],

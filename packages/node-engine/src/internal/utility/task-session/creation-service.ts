@@ -851,7 +851,8 @@ export class CreationTaskSessionService {
         budget: {
           max_approval_points: 3,
           max_cost_microunits: 5_000_000,
-          max_time_ms: 300_000,
+          // New planning/transport allowances contain a configured 600s model call and settlement.
+          max_time_ms: 630_000,
           max_tool_calls: planCalls
         },
         capability_requirements: [planningPipeline === "asset-preparation"||planningPipeline === "series-production"||planningPipeline === "short-drama" ? planningPipeline : "video-generation"],

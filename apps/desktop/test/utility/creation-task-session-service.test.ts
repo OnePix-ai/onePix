@@ -1783,7 +1783,7 @@ it.each([1,3,8])("binds a fresh exact plan request to its original finite %i-cal
  const original=await f.entry.initializations.get(id);let submitted:unknown;
  f.planner.plan=async request=>{submitted=request.request.budget;const planned={agent_session_id:`agt_${"1".repeat(32)}`,status:"awaiting_approval",plan:{...summary("1"),budget:request.request.budget}};f.planner.get=async()=>planned;return planned;};
  const result=await generateInFixture(service,f.metadata,{schema_version:1,task_session_id:id,expected_revision:initial.revision,idempotency_key:`task_session_operation_${"b".repeat(26)}`});
- expect(submitted).toMatchObject({max_tool_calls:calls});expect(result.plan?.budget.max_tool_calls).toBe(calls);expect(await f.entry.initializations.get(id)).toEqual(original);
+ expect(submitted).toMatchObject({max_tool_calls:calls,max_time_ms:630000});expect(result.plan?.budget.max_tool_calls).toBe(calls);expect(await f.entry.initializations.get(id)).toEqual(original);
 });
 
 it.each(["missing","foreign"] as const)("refuses %s original budget evidence before a fresh planning dispatch",async variant=>{
@@ -2119,7 +2119,7 @@ it("routes prepared continuity work to its native short-drama planner without ch
  const failed={agent_session_id:`agt_${"2".repeat(32)}`,status:"failed",failure_code:"agent_unavailable"};
  f.planner.plan=async request=>{captured=request;return failed;};f.planner.get=async()=>failed;
  await generateInFixture(service,f.metadata,{schema_version:1,task_session_id:id,expected_revision:created.revision,idempotency_key:`task_session_operation_${"b".repeat(26)}`});
- expect(captured!.request).toMatchObject({preferred_pipeline:{id:"short-drama",version:"1.0.0"},capability_requirements:["short-drama"],budget:{max_approval_points:3,max_cost_microunits:5000000,max_time_ms:300000,max_tool_calls:8},source_guidance:source_selections,constraints:{creation_work:{id:document.id,revision:4,required_pipeline:"short-drama",output:{width:1080,height:1920,duration_frames:150,fps:{numerator:30,denominator:1}},shots:[{id:"shot_snowball_01",duration_frames:75,locked:{caption:true,duration:true,visual:false},continuity_locked:true},{id:"shot_snowball_02",duration_frames:75,locked:{caption:true,duration:true,visual:false},continuity_locked:true}]}}});
+ expect(captured!.request).toMatchObject({preferred_pipeline:{id:"short-drama",version:"1.0.0"},capability_requirements:["short-drama"],budget:{max_approval_points:3,max_cost_microunits:5000000,max_time_ms:630000,max_tool_calls:8},source_guidance:source_selections,constraints:{creation_work:{id:document.id,revision:4,required_pipeline:"short-drama",output:{width:1080,height:1920,duration_frames:150,fps:{numerator:30,denominator:1}},shots:[{id:"shot_snowball_01",duration_frames:75,locked:{caption:true,duration:true,visual:false},continuity_locked:true},{id:"shot_snowball_02",duration_frames:75,locked:{caption:true,duration:true,visual:false},continuity_locked:true}]}}});
  expect(captured!.host_selection.host_request).toMatchObject({kind:"task_session_generate",generate:{task_session_id:id,idempotency_key:`task_session_operation_${"b".repeat(26)}`}});
  expect(await f.entry.initializations.get(id)).toEqual(initialization);
  expect((await f.entry.sessions.get(id))!.document).toEqual(document);

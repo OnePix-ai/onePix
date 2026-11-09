@@ -20,10 +20,13 @@ Every changed allowance increases or preserves the prior allowance. Explicit use
 | Protected system/style preparation IPC |240s |270s | The original persisted preparation lifetime remains 240s; the waiter needs 30s for terminal settlement. |
 | Full decoded media scans (parent implementation) | Frame count 15s; clock/scene scans 30s |120s | Counting/clock/scene inspection decodes admitted 120-second sources; ordinary metadata probes retain 15s. |
 | New host model dispatch (parent implementation) |300s default/schema ceiling |630s default/schema ceiling | LLM profiles allow 600s including retry/queue time;30s covers settlement. Existing explicit smaller dispatch/active budgets are retained. |
+| Newly created task-session planning goals |300s |630s | The budget also sizes the outer Agent Utility waiter. A 600s configured planning request needs settlement headroom. Existing submitted goals and original grants are unchanged. |
 
 RunningHub's adjustment is **anchored to the original request dispatch time**, not to receipt of each notification. Only the first matching strict startup event may adjust the timer; request/profile/snapshot mismatch, wrong concurrency, duplicates and old-generation events cannot extend it. The minimum remains the prior `max(default * 12, 60s)`, so caller-configured larger allowances are preserved. Zero sources fail before the host announces work. Caller cancellation and Utility shutdown remain immediate.
 
 The 630-second model-turn allowance applies to LLM dispatch. WaveSpeed's configurable 3,600-second ceiling belongs to independently budgeted background media execution; it is not a model-turn allowance.
+
+Live follow-up on 2026-11-10 found a saved Ark profile with a 300-second total, first-byte and idle timeout. A series planning call failed after 300 seconds with `provider_timeout`; the catalog's 600-second default does not overwrite saved profile choices. This is distinct from the new-goal default above: changing that default alone cannot fix a smaller provider timeout. Raising the saved profile to 600 seconds through onePix settings is pending desktop unlock; already submitted requests retain their original snapshots. The two new-goal entry regressions failed against 300 seconds, then passed at 630 seconds. The final affected planning/recovery/cancellation selection passed 62 tests; TypeScript checking, desktop build and the 18-module JavaScript check also passed. No full suite or release evidence gates were run for this local default change.
 
 ## Retained families and classifications
 
