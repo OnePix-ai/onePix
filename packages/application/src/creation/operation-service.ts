@@ -1,7 +1,7 @@
 import {beginCreationExecution} from "./execution-lifecycle.js";
 import { z } from "zod";
 import {creationProviderReservedCost} from "./allowance-ledger.js";
-import type { TaskSessionId } from "@onepix/domain";
+import {creationApplicableStages,type TaskSessionId} from "@onepix/domain";
 import {
   canonicalCreationValue,
   checkCreationCommitAdmission,
@@ -257,6 +257,14 @@ export class CreationOperationService {
     throw new CreationSessionError("REVISION_CONFLICT");
   }
   /** Durable actual-call reservation. A saved unknown dispatch is never permission to replay. */
+  private async confirmedProducerStage(state:CreationStateV2,operation:CreationOperationV1):Promise<boolean>{
+    const proof=state.pipeline_stage_review;
+    if(!proof||!["asset-preparation","short-drama"].includes(operation.capability)||proof.pipeline_id!==operation.capability||proof.operation_id!==operation.id||proof.task_id!==operation.provider_receipt||proof.request_digest!==operation.input_digest||proof.work.id!==state.document.id||proof.work.revision!==state.document.revision||operation.document_revision!==state.document.revision||canonicalCreationValue(operation.resource_versions)!==canonicalCreationValue(state.document.resource_bindings))return false;
+    const stages=creationApplicableStages(state.document.work_kind),index=stages.indexOf(proof.stage);
+    if(index<0||stages[Math.min(index+1,stages.length-1)]!==state.session.current_stage||!state.session.confirmations.some(review=>review.id===proof.phase_id&&review.stage===proof.stage&&review.document_revision===proof.work.revision))return false;
+    const currentDigest=Array.from(new Uint8Array(await globalThis.crypto.subtle.digest("SHA-256",new TextEncoder().encode(canonicalCreationValue(state.document))))).map(value=>value.toString(16).padStart(2,"0")).join("");
+    return currentDigest===proof.work.digest;
+  }
   async reserveProviderCall(raw:z.infer<typeof creationProviderCallInputSchema>,verifyLocalUnsent?:(state:CreationStateV2,operation:CreationOperationV1,prior:CreationProviderCallV1)=>Promise<void>):Promise<{dispatch:boolean;call:CreationProviderCallV1}>{
     const input=parse(creationProviderCallInputSchema,raw),state=await this.state(input.task_session_id),op=this.operation(state,input.operation_id);
     if(input.production_revision)throw new CreationSessionError("AUTHORIZATION_DENIED");
@@ -272,7 +280,7 @@ export class CreationOperationService {
     let projected=preparation(op);
     if(op.document_revision!==state.document.revision||op.stage!==state.session.current_stage||canonicalCreationValue(op.resource_versions)!==canonicalCreationValue(state.document.resource_bindings)){
       const seriesStageOnly=state.document.work_kind==="series"&&op.capability==="series-production"&&op.document_revision===state.document.revision&&canonicalCreationValue(op.resource_versions)===canonicalCreationValue(state.document.resource_bindings);
-      if(seriesStageOnly)projected={...projected,stage:state.session.current_stage};
+      if(seriesStageOnly||await this.confirmedProducerStage(state,op))projected={...projected,stage:state.session.current_stage};
       else{
         const phase=state.production_phase;
         if(!phase?.production||!this.verifyProviderPhase||phase.proof.pipeline_operation_id!==op.id||phase.proof.original_document_revision!==op.document_revision)throw new CreationSessionError("INVALID_STATE");
@@ -361,7 +369,7 @@ export class CreationOperationService {
     let projected=preparation(operation);
     if(operation.document_revision!==state.document.revision||operation.stage!==state.session.current_stage||canonicalCreationValue(operation.resource_versions)!==canonicalCreationValue(state.document.resource_bindings)){
       const seriesStageOnly=state.document.work_kind==="series"&&operation.capability==="series-production"&&operation.document_revision===state.document.revision&&canonicalCreationValue(operation.resource_versions)===canonicalCreationValue(state.document.resource_bindings);
-      if(seriesStageOnly)projected={...projected,stage:state.session.current_stage};
+      if(seriesStageOnly||await this.confirmedProducerStage(state,operation))projected={...projected,stage:state.session.current_stage};
       else{
         if(!this.verifyProviderPhase||state.production_phase?.proof.pipeline_operation_id!==operation.id||state.production_phase.proof.original_document_revision!==operation.document_revision)throw new CreationSessionError("INVALID_STATE");
         const plan=await this.verifyProviderPhase(state,operation);

@@ -1,8 +1,58 @@
 import { mkdir, readFile, open } from "node:fs/promises";
 import { resolve } from "node:path";
 import { expect, test } from "vitest";
+import { execFile } from "node:child_process";
+import { promisify } from "node:util";
 import { testRecordLeaseResolver } from "./support/configure-record-lease.js";
 import * as support from "./support/configuration-cleanup-native-evidence.js";
+import { acquireNativeTestPowerGuard } from "./support/native-test-power-guard.js";
+
+const executeFile = promisify(execFile);
+
+test.skipIf(process.platform !== "darwin")("fails a protected check when its power helper dies before close notification arrives", async () => {
+  const guard = await acquireNativeTestPowerGuard();
+  expect(guard.childPid).toBeTypeOf("number");
+  process.kill(guard.childPid!, "SIGKILL");
+  // The native close event cannot be delivered until this synchronous turn yields.
+  guard.assertActive();
+  await expect(guard.release()).rejects.toThrow("native_test_power_guard_lost");
+});
+
+test.skipIf(process.platform !== "darwin").each(["success", "body-error", "shutdown-error", "deadline"])(
+  "native owner prevents idle sleep through shutdown and drain, then releases its assertion: %s",
+  async outcome => {
+    let powerPid: number | undefined;
+    const stages: string[] = [];
+    const assertProtected = async (stage: string) => {
+      expect(powerPid, "Native owner must acquire an OS idle-sleep assertion before doing work").toBeTypeOf("number");
+      const { stdout } = await executeFile("/usr/bin/pmset", ["-g", "assertions"]);
+      expect(stdout).toMatch(new RegExp(`pid ${powerPid}\\(caffeinate\\)`));
+      stages.push(stage);
+    };
+    const evidence = {
+      record: async (value: Record<string, unknown>) => {
+        if (value.event === "owner_power_guard") powerPid = Number(value.child_pid);
+      },
+      drain: async () => { await assertProtected("drain"); },
+    };
+    const work = support.runCleanupOwnerOperation(evidence, async signal => {
+      await assertProtected("body");
+      if (outcome === "body-error") throw Error("body_error");
+      if (outcome === "deadline") await new Promise<void>(resolve => signal.addEventListener("abort", () => resolve(), { once: true }));
+    }, {
+      deadline_ms: outcome === "deadline" ? 100 : 30_000,
+      shutdown: async () => {
+        await assertProtected("shutdown");
+        if (outcome === "shutdown-error") throw Error("shutdown_error");
+      },
+    });
+    if (outcome === "success") await work;
+    else await expect(work).rejects.toThrow(outcome === "deadline" ? "cleanup_owner_deadline" : `${outcome.replace("-error", "")}_error`);
+    expect(stages).toEqual(["body", "shutdown", "drain"]);
+    const { stdout } = await executeFile("/usr/bin/pmset", ["-g", "assertions"]);
+    expect(stdout).not.toMatch(new RegExp(`pid ${powerPid}\\(caffeinate\\)`));
+  },
+);
 
 test("original launch and original wait settlement persist before final aggregate", async () => {
   const path = resolve("test-results/native-evidence", `streamed-native-observer-${process.pid}-${Date.now()}`);

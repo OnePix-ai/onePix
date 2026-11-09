@@ -6,6 +6,7 @@ import { directMediaMaterializedResultSchema, type DirectMediaMaterializedResult
 
 import {
   preparedProviderRegistryIdSchema,
+  providerWorkflowRefreshWorkloadSchema,
   type ActionTransferCapabilityEntry,
   type PreparedProviderRegistry,
   type ProviderActivationResult,
@@ -13,6 +14,7 @@ import {
   type ProviderConnectionTestResult,
   type ImageToVideoCapabilityEntry,
   type PreparedProviderWorkflowRefresh,
+  type ProviderWorkflowRefreshWorkload,
   type ProviderModelCatalogRefresh,
   type ProviderModelCapabilityProbeResultV1,
   type ProviderVoiceCatalogResult,
@@ -383,6 +385,7 @@ export class UtilityProviderHost implements ProviderUtilityControl {
     profileId: ProviderProfileId,
     snapshot: ProviderConfigSnapshot,
     signal: AbortSignal,
+    onStarted?: (workload: ProviderWorkflowRefreshWorkload) => void,
   ): Promise<PreparedProviderWorkflowRefresh> {
     this.#assertAvailable();
     let candidate: RegistryBundle | undefined;
@@ -420,6 +423,11 @@ export class UtilityProviderHost implements ProviderUtilityControl {
       ) {
         throw new TypeError("RunningHub workflow source set is incomplete");
       }
+      const workload = providerWorkflowRefreshWorkloadSchema.parse({
+        source_count: workflows.catalog.runningHubSources.length,
+        concurrency: Math.min(profile.limits.concurrency, 4),
+      });
+      onStarted?.(workload);
       const refreshedMappings = await refreshCompleteRunningHubSourceSet({
         dependencies: this.#dependencies,
         descriptors,

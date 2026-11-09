@@ -16,7 +16,8 @@ const videoDigest = "c13676f98e5bde13252216857a34558b965a7cfb99aaafe8e8bfeb18dfa
 const sha = (bytes: Uint8Array) => createHash("sha256").update(bytes).digest("hex");
 
 test("recovers the original saved review decision and plays and exports its existing immutable video", async ({}, info) => {
-  test.setTimeout(300000);
+  // Three original IPC mutations each admit 300s, followed by recovery and export checks.
+  test.setTimeout(1800000);
   test.skip(process.env.ONEPIX_ORIGINAL_PROVENANCE_DIAGNOSTIC!=="1","Explicit historical-profile diagnostic");
   const source = process.env.ONEPIX_LIVE_STAGE_REUSE;
   if (!source) throw Error("The preserved App11 profile is required");

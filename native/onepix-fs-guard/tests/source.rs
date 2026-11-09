@@ -69,3 +69,21 @@ fn directory_metadata_children_remain_bound_to_the_original_directory_session(){
  assert_eq!(entry["identity"],platform::opaque(platform::identity(&File::open(root.join("note.txt")).unwrap()).unwrap()));
  for name in ["../note.txt","folder/note.txt","note.txt:stream"]{assert!(session.handle(frame(json!({"schema_version":2,"type":"entry","name":name,"entry_kind":"file"}))).is_err());}
 }
+#[test]
+fn directory_absence_requires_the_original_directory_binding(){
+ let root=fixture();std::fs::create_dir(root.join("outputs")).unwrap();
+ let identity=platform::opaque(platform::identity(&platform::open_root(&root).unwrap()).unwrap());
+ let mut session=Session::new(&root,platform::open_root(&root.join("outputs")).unwrap());
+ session.handle(frame(json!({"schema_version":2,"type":"open","root_identity":identity,"path":"outputs","max_bytes":0,"metadata_only":true,"entry_kind":"directory"}))).unwrap();
+ assert_eq!(session.handle(frame(json!({"schema_version":2,"type":"entry","name":"missing","entry_kind":"directory"}))).unwrap_err(),"source_entry_missing");
+ std::fs::rename(root.join("outputs"),root.join("original_outputs")).unwrap();std::fs::create_dir(root.join("outputs")).unwrap();
+ assert_eq!(session.handle(frame(json!({"schema_version":2,"type":"entry","name":"missing","entry_kind":"directory"}))).unwrap_err(),"source_identity_changed");
+}
+#[cfg(unix)]
+#[test]
+fn a_dangling_directory_symlink_is_not_an_absence_proof(){
+ let root=fixture();std::os::unix::fs::symlink(root.join("missing"),root.join("link")).unwrap();
+ let original=platform::open_root(&root).unwrap();let identity=platform::opaque(platform::identity(&original).unwrap());let mut session=Session::new(&root,original);
+ session.handle(frame(json!({"schema_version":2,"type":"open","root_identity":identity,"path":null,"max_bytes":0,"metadata_only":true,"entry_kind":"directory"}))).unwrap();
+ assert_eq!(session.handle(frame(json!({"schema_version":2,"type":"entry","name":"link","entry_kind":"directory"}))).unwrap_err(),"source_entry_invalid");
+}

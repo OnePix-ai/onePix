@@ -4,8 +4,8 @@ import { z } from "zod";
 import { canonicalCreationValue, creationSourceAdoptInputSchema, creationSourceAdmissionSchema, creationSourceAdoptionSchema, type ArtifactStore, type CreationSessionStore, type CreationSourceAdoption } from "@onepix/application";
 import { artifactRefSchema, relativeArtifactPathSchema, taskOwnershipScope } from "@onepix/domain";
 import { workspaceCommandSchema, type CreationJournalEventV2 } from "@onepix/agent-contracts";
-import { FileCreationSourceAdoptionStore, FileWorkspaceOwnerStore, FileWorkspaceOperationStore, FileCreationJournalStore, FileCreationInitializationStore, FileCreationAdmissionStore, FileTaskSessionStore, FsTaskStore, FsTaskWorkspaceStore, TaskResourceStore } from "@onepix/persistence";
-import type { AgentCommandDefinition } from "@onepix/agent-execution";
+import { FileCreationSourceAdoptionStore, FileWorkspaceOwnerStore, FileWorkspaceOperationStore, FileCreationJournalStore, FileCreationInitializationStore, FileCreationAdmissionStore, FileTaskSessionStore, FsArtifactStore, FsTaskStore, FsTaskWorkspaceStore, TaskResourceStore } from "@onepix/persistence";
+import type { AgentCommandDefinition, AgentCommandExecutionContext } from "@onepix/agent-execution";
 import type { CreationResourceExecutionBinding } from "./creation-runner-factory.js";
 import { creationAdmissionIdentity } from "@onepix/agent-contracts";
 import type { DesktopCreationEntry } from "./creation-entry.js";
@@ -35,15 +35,61 @@ export async function verifyCreationSourceAdoption(options:{root:string;tasksRoo
  signal.throwIfAborted();return receipt;
 }
 /** Historical verification uses saved import/task bytes and current work access, never external source binding. */
-export async function resolveCreationWorkspaceArtifact(options:Parameters<typeof verifyCreationSourceAdoption>[0],sessionId:string,raw:unknown){
+export async function resolveCreationWorkspaceArtifact(options:Parameters<typeof verifyCreationSourceAdoption>[0],sessionId:string,raw:unknown,signal:AbortSignal=new AbortController().signal){
  const ref=artifactRefSchema.parse(raw);if(!/^art_[a-f0-9]{26}$/u.test(ref.id))return undefined;
  const saved=await new FileCreationSourceAdoptionStore(options.root).get(`adoption_${ref.id.slice(4)}`);
  if(!saved?.receipt)return undefined;
  if(saved.source.task_session_id!==sessionId||!same(saved.receipt.artifact,ref))throw Error("source_adoption_artifact_mismatch");
- return verifyCreationSourceAdoption(options,saved.receipt);
+ return verifyCreationSourceAdoption(options,saved.receipt,signal);
+}
+async function readAdoption(options:Pick<CreationSourceCommandOptions,"entry"|"taskSessionId"|"resources"|"artifacts">,raw:unknown,context:Pick<AgentCommandExecutionContext,"request"|"signal">&{task:Pick<AgentCommandExecutionContext["task"],"id">},recover=false){
+ const {entry,resources,artifacts}=options,root=entry.dependencies.root,store=new FileCreationSourceAdoptionStore(root);
+   context.signal.throwIfAborted();const input=creationSourceAdoptInputSchema.parse(raw),sessionId=options.taskSessionId,state=await entry.sessions.get(sessionId);
+   if(!state)throw Error("source_adoption_work_access_denied");
+   const id=`adoption_${digest({import_operation_id:input.import_operation_id,work_id:state.document.id,task_session_id:sessionId}).slice(0,26)}`,saved=await store.get(id);
+   if(!saved)return {status:"unknown" as const,output:{reason:"source_adoption_incomplete"}};
+   let action:CreationJournalEventV2|undefined;await entry.journal.visit(sessionId,event=>{if(event.event_id===saved.source.action_id)action=event;});
+   if(!action||action.payload.type!=="action.intent"||saved.source.action_digest!==digest(action)||saved.source.request_digest!==digest(input)||saved.source.task_session_id!==sessionId||!same(context.request,{schema_version:1,command_id:`cmd_${action.event_id.replaceAll("-","")}`,task_id:`agtask_${digest(sessionId).slice(0,32)}`,command:{id:"creation.source.adopt",version:"1.0.0"},input,idempotency_key:digest({task_session_id:sessionId,operation_id:action.payload.operation_id})})||context.task.id!==context.request.task_id)throw Error("source_adoption_original_conflict");
+   const verification={root,tasksRoot:entry.dependencies.sourceTasksRoot,sessions:entry.sessions.store,artifacts};
+   let receipt=saved.receipt;
+   if(!receipt&&recover){
+    // Complete only an already published snapshot. Never repeat an import or artifact write.
+    const resource=await resources.resolve(saved.source.resource,context.signal),media=mediaKinds[resource.mediaType];
+    const record=media?(await artifacts.list(saved.source.task_id)).find(value=>value.path===`adopted/${id}.${media.extension}`):undefined;
+    if(!media||!record)return {status:"unknown" as const,output:{reason:"source_adoption_incomplete"}};
+    if(record.kind!==media.kind||record.sha256!==saved.source.resource.digest||record.size!==saved.source.byte_count)throw Error("source_adoption_snapshot_corrupt");
+    receipt=creationSourceAdoptionSchema.parse({schema_version:1,id,source:saved.source,artifact:{schema_version:1,id:`art_${id.slice(9)}`,task_id:saved.source.task_id,kind:media.kind,digest:saved.source.resource.digest},record,created_at:action.timestamp});
+    const candidate=receipt;
+    const check=async()=>{await verifyCreationSourceAdoption(verification,candidate,context.signal);};
+    await check();
+    // The manifest is already committed; this idempotent read clears only its matching pending marker.
+    const checkAccess=async()=>{
+     context.signal.throwIfAborted();
+     const current=await entry.sessions.get(sessionId),owner=await new FileWorkspaceOwnerStore(root).get(sessionId);
+     if(!current||!owner||owner.revoked||current.document.id!==saved.source.work_id||owner.task_id!==saved.source.task_id||owner.original_sha256!==saved.source.original_owner_digest||!same(owner.scope,saved.source.scope)||current.session.scope!==saved.source.scope.kind||current.session.project_id!==(saved.source.scope.kind==="project"?saved.source.scope.project_id:undefined))throw Error("source_adoption_work_access_denied");
+     context.signal.throwIfAborted();
+    };
+    const published=await artifacts.put({task_id:record.task_id,kind:record.kind,path:record.path,bytes:resource.bytes,admit:checkAccess});
+    if(!same(published,record))throw Error("source_adoption_snapshot_corrupt");
+    await check();await store.finish(candidate,check);
+   }
+   if(!receipt)return {status:"unknown" as const,output:{reason:"source_adoption_incomplete"}};
+   return {status:"succeeded" as const,output:output(await verifyCreationSourceAdoption(verification,receipt,context.signal))};
+  }
+
+/** Explicit Continue may seal only the original pending source action's already published artifact. */
+export async function reconcilePublishedCreationSourceAdoption(entry:DesktopCreationEntry,sessionId:string,signal:AbortSignal){
+ const head=await entry.journal.readHead(sessionId),cursor=head?.continuation;
+ if(cursor?.status!=="active"||!cursor.active_action||cursor.conversation||!entry.dependencies.sourceTasksRoot)return;
+ let action:CreationJournalEventV2|undefined,decision:CreationJournalEventV2|undefined;
+ await entry.journal.visit(sessionId,event=>{if(event.event_id===cursor.active_action!.event_id)action=event;if(event.event_id===cursor.active_decision?.event_id)decision=event;});
+ if(action?.payload.type!=="action.intent"||decision?.payload.type!=="model.decision"||decision.payload.decision.type!=="command"||decision.payload.decision.tool.id!=="creation.source.adopt"||action.payload.decision_event_id!==decision.event_id)return;
+ const task_id=`agtask_${digest(sessionId).slice(0,32)}`;
+ await readAdoption({entry,taskSessionId:sessionId,resources:new TaskResourceStore(entry.dependencies.sourceTasksRoot),artifacts:new FsArtifactStore(entry.dependencies.sourceTasksRoot,entry.dependencies.clock)},decision.payload.decision.input,{signal,task:{id:task_id},request:{schema_version:1,command_id:`cmd_${action.event_id.replaceAll("-","")}`,task_id,command:decision.payload.decision.tool,input:decision.payload.decision.input,idempotency_key:digest({task_session_id:sessionId,operation_id:action.payload.operation_id})}},true);
 }
 export function createCreatorSourceCommands(options:CreationSourceCommandOptions):readonly AgentCommandDefinition<unknown,unknown>[] {
  const {entry,binding,resources,artifacts}=options,root=entry.dependencies.root,store=new FileCreationSourceAdoptionStore(root);
+
  const commands:AgentCommandDefinition<unknown,unknown>[]=[{id:"creation.source.adopt",version:"1.0.0",sideEffect:"local-write",approval:"conditional",idempotency:"keyed",description:"Adopt the exact committed workspace.import operation into an immutable work artifact. Supply only its original operation_id. A browser.download operation is not a workspace import: use its returned media.artifact directly in revise_document. Changed workspace source bytes require a new import. Source snapshots remain stable.",inputSchema:creationSourceAdoptInputSchema,outputSchema:z.json(),
   async preflight(raw,context,recovering){
    const input=creationSourceAdoptInputSchema.parse(raw),owned=await binding.resolve(context,recovering?"lookup":"execute");
@@ -83,19 +129,12 @@ export function createCreatorSourceCommands(options:CreationSourceCommandOptions
    const receipt=creationSourceAdoptionSchema.parse({schema_version:1,id,source,artifact,record,created_at:owned.action.timestamp});
    await store.finish(receipt,check);return output(await verifyCreationSourceAdoption({root,tasksRoot:entry.dependencies.sourceTasksRoot,sessions:entry.sessions.store,artifacts},receipt,context.signal));
   },
-  async lookup(raw,context){
-   context.signal.throwIfAborted();const input=creationSourceAdoptInputSchema.parse(raw),sessionId=options.taskSessionId,state=await entry.sessions.get(sessionId);
-   if(!state)throw Error("source_adoption_work_access_denied");
-   const id=`adoption_${digest({import_operation_id:input.import_operation_id,work_id:state.document.id,task_session_id:sessionId}).slice(0,26)}`,saved=await store.get(id);
-   if(!saved?.receipt)return {status:"unknown" as const,output:{reason:"source_adoption_incomplete"}};
-   let action:CreationJournalEventV2|undefined;await entry.journal.visit(sessionId,event=>{if(event.event_id===saved.source.action_id)action=event;});
-   if(!action||action.payload.type!=="action.intent"||saved.source.action_digest!==digest(action)||saved.source.request_digest!==digest(input)||saved.source.task_session_id!==sessionId||!same(context.request,{schema_version:1,command_id:`cmd_${action.event_id.replaceAll("-","")}`,task_id:`agtask_${digest(sessionId).slice(0,32)}`,command:{id:"creation.source.adopt",version:"1.0.0"},input,idempotency_key:digest({task_session_id:sessionId,operation_id:action.payload.operation_id})})||context.task.id!==context.request.task_id)throw Error("source_adoption_original_conflict");
-   return {status:"succeeded" as const,output:output(await verifyCreationSourceAdoption({root,tasksRoot:entry.dependencies.sourceTasksRoot,sessions:entry.sessions.store,artifacts},saved.receipt,context.signal))};
-  }
+  lookup:(raw,context)=>readAdoption(options,raw,context),
+  reconcile:(raw,context)=>readAdoption(options,raw,context,true)
 
  }];
  if(options.sourceRefresh)commands.push(createSourceRefreshCommand(options));
- return commands.map(command=>({...command,reconcile:async(input:unknown,context:import("@onepix/agent-execution").AgentCommandExecutionContext)=>await command.lookup!(input,context)??{status:"unknown" as const,output:{reason:"source_adoption_incomplete"}}}));
+ return commands.map(command=>({...command,reconcile:command.reconcile??(async(input:unknown,context:AgentCommandExecutionContext)=>await command.lookup!(input,context)??{status:"unknown" as const,output:{reason:"source_adoption_incomplete"}})}));
 }
 function output(receipt:CreationSourceAdoption){return {schema_version:1,artifact:receipt.artifact,record:receipt.record,origin:{workspace_adoption:{id:receipt.id,receipt_digest:digest(receipt)}},source:{root_id:receipt.source.root_id,path:receipt.source.relative_path,digest:receipt.source.resource.digest}};}
 

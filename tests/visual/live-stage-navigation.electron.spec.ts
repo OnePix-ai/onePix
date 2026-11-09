@@ -8,7 +8,8 @@ import { onePixElectronArgs } from "../e2e/support/onepix-electron-launch.js";
 import { listenCreationModelFixture } from "./fixtures/live-stage-model-server.js";
 
 test("preserves resource navigation and narrow existing-task editing surfaces", async ({}, info) => {
-  test.setTimeout(300000);
+  // Two viewport sizes each visit five libraries with 15s heading and 60s load waits.
+  test.setTimeout(1080000);
   test.skip(process.env.ONEPIX_ORIGINAL_PROVENANCE_DIAGNOSTIC!=="1","Explicit historical-profile navigation diagnostic");
   const root = resolve(".");
   const reused = process.env.ONEPIX_LIVE_STAGE_REUSE;

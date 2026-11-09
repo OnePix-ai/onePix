@@ -1,6 +1,7 @@
 import type { TextExecutionConfigV1 } from "@onepix/model-ports";
 import {
   utilityCommandSchema,
+  utilityEventSchema,
   providerVoiceCatalogResultSchema,
   providerModelCapabilityProbeResultV1Schema,
   type ProviderModelCapabilityProbeResultV1,
@@ -29,6 +30,7 @@ import type {
 import { cloneAndFreezeProviderModelCatalogRefresh } from "../shared/provider-model-refresh.js";
 
 const MAX_ISSUED_REQUEST_IDS = 4_096;
+const PROVIDER_REQUEST_TRANSPORT_GRACE_MS = 30_000;
 
 export interface ProviderUtilityClientTimer {
   clearTimeout(handle: unknown): void;
@@ -60,7 +62,16 @@ interface PendingRequest {
   readonly reject: (error: ProviderUtilityClientError) => void;
   readonly resolve: (event: UtilityEvent) => void;
   readonly signal: AbortSignal | undefined;
-  readonly timeout: unknown;
+  timeout: unknown;
+  readonly workflowRefresh: {
+    readonly profileId: ProviderProfileId;
+    readonly snapshotId: ProviderSnapshotId;
+    readonly startedAtMs: number;
+    readonly minimumTimeoutMs: number;
+    readonly providerTimeoutMs: number;
+    readonly concurrency: number;
+    observed: boolean;
+  } | undefined;
 }
 
 interface ReadinessWaiter {
@@ -353,6 +364,7 @@ export class ProviderUtilityClient implements ProviderUtilityClientContract {
       "provider.tested",
       (metadata) => ({ ...metadata, profile_id: profileId, type: "provider.test" }),
       signal,
+      this.#profileRequestTimeout(profileId, this.#dependencies.requestTimeoutMs),
     );
     if (event.type !== "provider.tested") throw clientError("PROVIDER_UTILITY_INVALID_RESPONSE");
     return Object.freeze({
@@ -483,7 +495,7 @@ export class ProviderUtilityClient implements ProviderUtilityClientContract {
         type: "provider.model-refresh",
       }),
       undefined,
-      Math.max(this.#dependencies.requestTimeoutMs * 12, 60_000),
+      this.#profileRequestTimeout(profileId, Math.max(this.#dependencies.requestTimeoutMs * 12, 60_000)),
     );
     if (
       event.type !== "provider.models-refreshed" ||
@@ -546,7 +558,7 @@ export class ProviderUtilityClient implements ProviderUtilityClientContract {
         type: "provider.voice-refresh",
       }),
       undefined,
-      Math.max(this.#dependencies.requestTimeoutMs * 12, 60_000),
+      this.#profileRequestTimeout(profileId, Math.max(this.#dependencies.requestTimeoutMs * 12, 60_000)),
     );
     if (
       event.type !== "provider.voices-refreshed" ||
@@ -568,6 +580,7 @@ export class ProviderUtilityClient implements ProviderUtilityClientContract {
   async prepareWorkflowRefresh(
     profileId: ProviderProfileId,
     snapshot: ProviderConfigSnapshot,
+    signal?: AbortSignal,
   ): Promise<PreparedProviderWorkflowRefresh> {
     const event = await this.#request(
       "provider.workflow-refreshed",
@@ -577,7 +590,7 @@ export class ProviderUtilityClient implements ProviderUtilityClientContract {
         snapshot,
         type: "provider.workflow-refresh",
       }),
-      undefined,
+      signal,
       Math.max(this.#dependencies.requestTimeoutMs * 12, 60_000),
     );
     if (
@@ -621,6 +634,15 @@ export class ProviderUtilityClient implements ProviderUtilityClientContract {
     this.#rejectPending(clientError("PROVIDER_UTILITY_DISPOSED"));
     this.#failReadiness(clientError("PROVIDER_UTILITY_DISPOSED"));
     this.#markUnready();
+  }
+
+  #profileRequestTimeout(profileId: ProviderProfileId, minimumMs: number): number {
+    try {
+      const profile = this.#dependencies.currentSnapshot().profiles.find(value => value.profile_id === profileId);
+      return profile === undefined ? minimumMs : Math.max(minimumMs, profile.limits.total_timeout_ms + PROVIDER_REQUEST_TRANSPORT_GRACE_MS);
+    } catch {
+      return minimumMs;
+    }
   }
 
   #request(
@@ -687,6 +709,9 @@ export class ProviderUtilityClient implements ProviderUtilityClientContract {
         ),
         timeoutMs,
       );
+      const profile = command.type === "provider.workflow-refresh"
+        ? command.snapshot.profiles.find(value => value.profile_id === command.profile_id)
+        : undefined;
       this.#pending.set(requestId, {
         abortListener,
         expectedType,
@@ -694,6 +719,11 @@ export class ProviderUtilityClient implements ProviderUtilityClientContract {
         resolve,
         signal,
         timeout,
+        workflowRefresh: command.type === "provider.workflow-refresh" && profile !== undefined ? {
+          profileId: command.profile_id, snapshotId: command.snapshot.snapshot_id,
+          startedAtMs: this.#dependencies.clock.now().getTime(), minimumTimeoutMs: timeoutMs,
+          providerTimeoutMs: profile.limits.total_timeout_ms, concurrency: Math.min(profile.limits.concurrency, 4), observed: false,
+        } : undefined,
       });
       signal?.addEventListener("abort", abortListener!, { once: true });
       try {
@@ -713,6 +743,19 @@ export class ProviderUtilityClient implements ProviderUtilityClientContract {
     if (!event.type.startsWith("provider.")) return;
     const pending = this.#pending.get(event.request_id);
     if (pending === undefined) return;
+    if (event.type === "provider.workflow-refresh-started") {
+      const original = pending.workflowRefresh;
+      const parsed = utilityEventSchema.safeParse(event);
+      if (!original || original.observed || !parsed.success || parsed.data.type !== "provider.workflow-refresh-started" ||
+          event.profile_id !== original.profileId || event.snapshot_id !== original.snapshotId || event.workload.concurrency !== original.concurrency) return;
+      const batchMs = Math.ceil(event.workload.source_count / original.concurrency) * original.providerTimeoutMs + PROVIDER_REQUEST_TRANSPORT_GRACE_MS;
+      const deadline = original.startedAtMs + Math.max(original.minimumTimeoutMs, batchMs);
+      original.observed = true;
+      this.#dependencies.timer.clearTimeout(pending.timeout);
+      pending.timeout = this.#dependencies.timer.setTimeout(() => this.#finishRequest(event.request_id,
+        () => pending.reject(clientError("PROVIDER_UTILITY_TIMEOUT"))), Math.max(0, deadline - this.#dependencies.clock.now().getTime()));
+      return;
+    }
     if (event.type === "provider.failed") {
       this.#finishRequest(
         event.request_id,

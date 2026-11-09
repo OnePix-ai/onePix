@@ -1,0 +1,55 @@
+import {mkdtemp,rm} from "node:fs/promises";
+import {tmpdir} from "node:os";
+import {join} from "node:path";
+import {createHash} from "node:crypto";
+import {afterEach,expect,it} from "vitest";
+import {assetPreparationDocumentSchema} from "@onepix/domain";
+import {FileCreationSessionStore} from "../../persistence/src/creation-session-store.js";
+import {CreationSessionService} from "../src/creation/session-service.js";
+import {CreationOperationService} from "../src/creation/operation-service.js";
+import {CreationPipelineStageReviewService} from "../src/creation/pipeline-stage-review.js";
+import {canonicalCreationValue} from "../src/creation/contracts.js";
+import {assetFixture} from "./asset-preparation-fixture.js";
+import {creationFixture} from "./creation-fixture.js";
+const roots:string[]=[],id=`task_session_${"a".repeat(26)}`,task="task_original_producer",clock={now:()=>new Date("2026-11-08T00:00:00Z")};
+const digest=(value:unknown)=>createHash("sha256").update(canonicalCreationValue(value)).digest("hex");
+afterEach(async()=>{for(const root of roots.splice(0))await rm(root,{recursive:true,force:true});});
+async function fixture(pipeline:"asset-preparation"|"short-drama"){
+ const root=await mkdtemp(join(tmpdir(),"producer-calls-"));roots.push(root);
+ const store=new FileCreationSessionStore(root),sessions=new CreationSessionService({store,clock});
+ const document=pipeline==="short-drama"?creationFixture():assetPreparationDocumentSchema.parse({schema_version:2,work_kind:"asset_preparation",id:"asset_work",revision:0,brief:{title:"Cup",objective:"Standard views",language:"en"},artifacts:[],resource_bindings:[],preparation:{schema_version:1,id:"cup_plan",revision:0,assets:[assetFixture().asset],publish:false},packages:[]});
+ await sessions.create({task_session_id:id,scope:"global",document,execution_policy:{schema_version:1,mode:"interactive"},resource_catalog_revision:0});
+ let granted=true;
+ const operations=new CreationOperationService({store,clock,authorization:{resolve:async()=>granted?{scope:"global",capabilities:[pipeline],input_revision:0,approved_plan_revision:null,max_calls:1,max_cost_microunits:0,cost_policy:{kind:"unknown_allowed"}}:undefined},port:{id:"desktop_pipeline",supports_idempotency_lookup:true,submit:async()=>({status:"running",provider_receipt:task}),lookup:async()=>({status:"running",provider_receipt:task})}});
+ const input={task_session_id:id,operation_id:"original_pipeline",expected_revision:0,stage:"brief" as const,document_revision:0,input_revision:0,input_digest:"b".repeat(64),capability:pipeline,resource_versions:document.resource_bindings,estimated_cost:{kind:"unknown" as const}};
+ await operations.prepare(input);await operations.execute({task_session_id:id,operation_id:input.operation_id,expected_revision:(await store.get(id))!.revision});
+ await new CreationPipelineStageReviewService({sessions:store,clock,digest,authority:{verify:async()=>{}}}).publish({task_session_id:id,expected_revision:(await store.get(id))!.revision,proof:{schema_version:1,pipeline_id:pipeline,operation_id:input.operation_id,task_id:task,phase_id:"original_brief_review",stage:"brief",request_digest:input.input_digest,checkpoint_digest:"c".repeat(64),work:{id:document.id,revision:0,digest:digest(document)},resources:[],artifacts:[],summary:"Original brief"}},new AbortController().signal);
+ await sessions.confirmReview({task_session_id:id,operation_id:"confirm_brief",expected_revision:(await store.get(id))!.revision,stage:"brief",document_revision:0});
+ const call={task_session_id:id,operation_id:input.operation_id,call_id:"original_image",provider_task_id:task,capability:"image",request_digest:"d".repeat(64),provider_snapshot_digest:"e".repeat(64),estimated_cost:{kind:"unknown" as const}};
+ return {store,operations,call,revoke:()=>{granted=false;}};
+}
+it.each(["asset-preparation","short-drama"] as const)("retains the original %s ledger after its confirmed stage advances",async pipeline=>{
+ const f=await fixture(pipeline),before=(await f.store.get(id))!;
+ expect(await f.operations.reserveProviderCall(f.call)).toMatchObject({dispatch:true});
+ await expect(f.operations.reserveProviderCall(f.call)).rejects.toThrow("creation_provider_outcome_unknown");
+ await expect(f.operations.reserveProviderCall({...f.call,call_id:"over_budget"})).rejects.toMatchObject({code:"BUDGET_EXCEEDED"});
+ const after=(await f.store.get(id))!;expect(after.operations[0]!.stage).toBe("brief");expect(after.operations[0]!.authorization).toEqual(before.operations[0]!.authorization);expect(after.operations[0]!.provider_calls).toHaveLength(1);
+});
+it.each(["no-proof","operation","task","pipeline","request","work-digest","confirmation","stage","document","resources","cancelled","revoked"] as const)("rejects a producer stage projection with %s evidence",async defect=>{
+ const f=await fixture("asset-preparation"),state=(await f.store.get(id))!,previous=state.revision;
+ if(defect==="no-proof")delete state.pipeline_stage_review;
+ else if(defect==="operation")state.pipeline_stage_review!.operation_id="foreign_operation";
+ else if(defect==="task")state.pipeline_stage_review!.task_id="task_foreign";
+ else if(defect==="pipeline")state.pipeline_stage_review!.pipeline_id="short-drama";
+ else if(defect==="request")state.pipeline_stage_review!.request_digest="f".repeat(64);
+ else if(defect==="work-digest")state.pipeline_stage_review!.work.digest="f".repeat(64);
+ else if(defect==="confirmation")state.session.confirmations=[];
+ else if(defect==="stage")state.session.current_stage="final";
+ else if(defect==="document")state.document.brief.title="Changed content";
+ else if(defect==="resources")state.document.resource_bindings=[{ref:{kind:"style",id:"foreign",revision:1,scope:{kind:"global"},digest:"f".repeat(64)}}];
+ else if(defect==="cancelled")state.operations[0]!.cancel_requested_at=clock.now().toISOString();
+ else f.revoke();
+ if(defect==="document"||defect==="resources")state.document.revision++;
+ state.revision++;expect(await f.store.save(state,previous)).toBe(true);
+ const before=await f.store.get(id);await expect(f.operations.reserveProviderCall(f.call)).rejects.toBeDefined();expect(await f.store.get(id)).toEqual(before);
+});

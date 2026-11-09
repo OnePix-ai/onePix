@@ -1789,6 +1789,10 @@ export function createUtilityRuntime(
               command.profile_id,
               command.snapshot as ProviderConfigSnapshot,
               controller!.signal,
+              workload => {
+                if (state.terminal || controller!.signal.aborted) return;
+                post({ request_id: command.request_id, schema_version: 1, timestamp: clock.now().toISOString(), type: "provider.workflow-refresh-started", profile_id: command.profile_id, snapshot_id: command.snapshot.snapshot_id, workload });
+              },
             );
             finishProviderRequest(state, () => {
               post({

@@ -3,7 +3,7 @@ import { artifactRefSchema,requireVideoCreationDocument } from "@onepix/domain";
 import { createHash } from "node:crypto";
 import { canonicalCreationValue } from "@onepix/application";
 import { sourcePage } from "../../agent-contracts/test/creation-source-fixture.js";
-import { creationJournalEventSchema, reduceCreationJournal, type CreationJournalStore, type CreationJournalEventV2, type CreationJournalHeadV2, creationAppliedResourceProof } from "@onepix/agent-contracts";
+import { creationJournalEventSchema, reduceCreationJournal, type CreationJournalStore, type CreationJournalEventV2, type CreationJournalHeadV2, creationAppliedResourceProof, defaultCreationLocalToolPolicy } from "@onepix/agent-contracts";
 import { catalogFixture } from "../../agent-contracts/test/creation-catalog-fixture.js";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -39,6 +39,37 @@ it("settles a host-proven unsent model request without poisoning it as an unknow
 });
 afterEach(async () => { await Promise.all(roots.splice(0).map(root => rm(root, { recursive: true, force: true }))); });
 const reply = (): Extract<CreationDecisionV2, { type: "reply" }> => ({ schema_version: 2, type: "reply", assistant_message: "Need your feedback", rolling_summary: "" });
+it.each(["new-host", "retained-finite"] as const)("contains a configured ten-minute model response only within its original allowance: %s", async scope => {
+ const s=await setup([reply()]);const journal=await contextTestJournal(s);const failures:unknown[]=[];
+ if(defaultCreationLocalToolPolicy.schema_version!==2)throw Error("Expected explicit host time policy");
+ const policy=scope==="new-host"?defaultCreationLocalToolPolicy.active_time:{schema_version:1 as const,max_active_ms:null,max_dispatch_ms:300_000};
+ const deadlines:Array<{at:number;controller:AbortController}>=[];let ticks=0;
+ const timeout=vi.spyOn(AbortSignal,"timeout").mockImplementation(duration=>{const controller=new AbortController();deadlines.push({at:ticks+duration,controller});return controller.signal;});
+ const decide=s.dependencies.decisions.decide;
+ try {
+  const runner=new runnerModule.CreationRunner({...s.dependencies,decisions:{...s.dependencies.decisions,decide:async(turn,{signal})=>{
+   ticks=600_000;for(const deadline of deadlines)if(deadline.at<=ticks)deadline.controller.abort(new DOMException("The operation was aborted due to timeout","TimeoutError"));
+   signal.throwIfAborted();return decide(turn);
+  }},executionTimePolicy:policy,activeTimeClock:{now:()=>ticks},recordFailure:error=>failures.push(String(error))});
+  const result=await runner.run({task_session_id:id,continuation_id:"model_deadline",model_call_limit:10,tool_call_limit:10,signal:new AbortController().signal});
+  expect(result,JSON.stringify(failures)).toMatchObject(scope==="new-host"?{status:"yielded",reason:"reply"}:{status:"unknown",reason:"model_reply_unknown"});
+  expect(journal.head!.continuation!.execution_time!.policy).toEqual(policy);
+  if(scope==="new-host")expect(journal.events).toContainEqual(expect.objectContaining({payload:expect.objectContaining({type:"execution.time.settle",elapsed_ms:600_000})}));
+  else expect(journal.head!.continuation!.execution_time!.reservations[0]).toMatchObject({reserved_ms:300_000});
+ } finally { timeout.mockRestore(); }
+});
+it.each([false,true])("recovers an interrupted safe read through its explicit lookup after time settlement (revoked=%s)",async revoked=>{
+ const readTool={id:"test.original.read",version:"1.0.0"};let executions=0,lookups=0,lost=false;
+ const command:AgentCommandDefinition<unknown,unknown>={...readTool,description:"Original local read",approval:"never",idempotency:"safe",sideEffect:"local-read",inputSchema:z.object({}),outputSchema:z.object({evidence:z.string()}),execute:async()=>{executions++;return{evidence:"Original source"};},lookup:async()=>{lookups++;return{status:"succeeded",output:{evidence:"Original source"}};}};
+ const s=await setup([{schema_version:2,type:"command",assistant_message:"Read original source",tool:readTool,input:{}},reply()],undefined,undefined,[command]);
+ const append=s.journal.append.bind(s.journal);s.journal.append=async(event,revision)=>{if(event.payload.type==="action.observation"&&!lost){lost=true;throw Error("observation_write_lost");}return append(event,revision);};
+ const runner=new runnerModule.CreationRunner({...s.dependencies,executionTimePolicy:{schema_version:1,max_active_ms:10000,max_dispatch_ms:5000},authorization:{resolve:async(_state,_signal,purpose)=>{if(lost&&purpose?.kind==="command"&&purpose.phase!=="lookup")throw Error("creation_active_time_reservation_missing");if(lost&&revoked&&purpose?.kind==="command")throw Error("original_read_revoked");return s.dependencies.authorization.resolve();}}});
+ const run=()=>runner.run({task_session_id:id,continuation_id:"original_safe_read",model_call_limit:10,tool_call_limit:10,signal:new AbortController().signal});
+ expect(await run()).toMatchObject({status:"blocked",reason:"observation_write_lost"});
+ const before=(await s.journal.readHead(id))!;expect(before.continuation!.execution_time!.reservations.find(row=>row.kind==="tool")!.elapsed_ms).toBeDefined();
+ expect(await run()).toMatchObject(revoked?{status:"unknown"}:{reason:"reply"});
+ expect(executions).toBe(1);expect(lookups).toBe(revoked?0:1);expect(s.counts().submits).toBe(0);expect((await s.journal.readHead(id))!.continuation!.tool_calls).toBe(1);
+});
 it("keeps original failure provenance before a new user request and fresh success provenance after it",async()=>{
  const command:CreationDecisionV2={schema_version:2,type:"command",assistant_message:"Read current source",tool,input:{query:"film"}};
  let attempts=0;const s=await setup([command,reply(),command,reply()],undefined,async()=>{if(++attempts===1)throw Error("Old import failed");return{evidence:"Verified after update"};});

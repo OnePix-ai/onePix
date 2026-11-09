@@ -98,8 +98,9 @@ const VOICE_CATALOG = {
 } as const;
 
 class ManualTimer implements ProviderUtilityClientTimer {
-  readonly scheduled: Array<{ callback: () => void; cleared: boolean; id: number }> = [];
+  readonly scheduled: Array<{ callback: () => void; cleared: boolean; id: number; deadline: number }> = [];
   #nextId = 1;
+  #now = 0;
   clearTimeout(handle: unknown): void {
     const timer = this.scheduled.find(({ id }) => id === handle);
     if (timer !== undefined) timer.cleared = true;
@@ -110,9 +111,22 @@ class ManualTimer implements ProviderUtilityClientTimer {
     timer.cleared = true;
     timer.callback();
   }
-  setTimeout(callback: () => void): unknown {
+  advanceBy(milliseconds: number): void {
+    const end = this.#now + milliseconds;
+    for (;;) {
+      const next = this.scheduled.filter(timer => !timer.cleared && timer.deadline <= end)
+        .sort((left, right) => left.deadline - right.deadline)[0];
+      if (next === undefined) break;
+      this.#now = next.deadline;
+      next.cleared = true;
+      next.callback();
+    }
+    this.#now = end;
+  }
+  get now(): number { return this.#now; }
+  setTimeout(callback: () => void, delayMs: number): unknown {
     const id = this.#nextId++;
-    this.scheduled.push({ callback, cleared: false, id });
+    this.scheduled.push({ callback, cleared: false, id, deadline: this.#now + delayMs });
     return id;
   }
 }
@@ -170,16 +184,16 @@ function harness(ids: readonly string[] = [
   "provider_request_01j00000000000000000000003",
   "provider_request_01j00000000000000000000004",
   "provider_request_01j00000000000000000000005",
-]) {
+], requestTimeoutMs = 5_000) {
   const supervisor = new FakeSupervisor();
   const timer = new ManualTimer();
   let index = 0;
   let currentSnapshot = SNAPSHOT;
   const client = new ProviderUtilityClient({
-    clock: { now: () => new Date("2026-07-29T00:00:00.000Z") },
+    clock: { now: () => new Date(Date.parse("2026-07-29T00:00:00.000Z") + timer.now) },
     currentSnapshot: () => currentSnapshot,
     nextRequestId: () => ids[index++] ?? ids.at(-1)!,
-    requestTimeoutMs: 5_000,
+    requestTimeoutMs,
     supervisor,
     timer,
   });
@@ -200,13 +214,14 @@ async function settle(): Promise<void> {
 async function markReady(
   client: ProviderUtilityClient,
   supervisor: FakeSupervisor,
+  snapshotId = SNAPSHOT.snapshot_id,
 ): Promise<void> {
   const activating = client.activatePrepared(PREPARED_ID);
   const command = supervisor.commands.at(-1)!;
   supervisor.emit({
     request_id: command.request_id,
     schema_version: 1,
-    snapshot_id: SNAPSHOT.snapshot_id,
+    snapshot_id: snapshotId,
     timestamp: "2026-07-29T00:00:00.000Z",
     type: "provider.activated",
   });
@@ -214,6 +229,127 @@ async function markReady(
 }
 
 describe("ProviderUtilityClient", () => {
+  it.each([1, 21, 256])("allows a delayed complete refresh of %s original RunningHub sources", async sourceCount => {
+    const { client, supervisor, timer } = harness();
+    const profile = createProfileFromTemplate({ alias: "RunningHub", profile_id: PROFILE_ID, template_id: "runninghub" });
+    const snapshot = createProviderConfigSnapshot({ defaults: {}, profiles: [profile], revision: 3, agent_defaults: {}, schema_version: 6 });
+    let completed = false;
+    const pending = client.prepareWorkflowRefresh(PROFILE_ID, snapshot).then(value => { completed = true; return value; }, error => { completed = true; return error; });
+    const command = supervisor.commands.at(-1)!;
+    timer.advanceBy(10_000);
+    supervisor.emit({ request_id: command.request_id, schema_version: 1, timestamp: "2026-07-29T00:00:10.000Z", type: "provider.workflow-refresh-started", profile_id: PROFILE_ID, snapshot_id: snapshot.snapshot_id, workload: { source_count: sourceCount, concurrency: 4 } });
+    timer.advanceBy(sourceCount === 1 ? 65_000 : sourceCount === 21 ? 350_000 : 3_800_000);
+    await settle();
+    expect(completed).toBe(false);
+    supervisor.emit({ request_id: command.request_id, schema_version: 1, timestamp: "2026-07-29T00:00:00.000Z", type: "provider.workflow-refreshed", profile_id: PROFILE_ID, snapshot_id: snapshot.snapshot_id, prepared_id: PREPARED_ID, workflow_availability: WORKFLOW_AVAILABILITY });
+    await expect(pending).resolves.toMatchObject({ prepared_id: PREPARED_ID });
+    client.dispose();
+  });
+
+  it("anchors a workflow batch deadline to dispatch and ignores mismatched or duplicate startup events", async () => {
+    const { client, supervisor, timer } = harness();
+    const profile = createProfileFromTemplate({ alias: "RunningHub", profile_id: PROFILE_ID, template_id: "runninghub" });
+    const snapshot = createProviderConfigSnapshot({ defaults: {}, profiles: [profile], revision: 3, agent_defaults: {}, schema_version: 6 });
+    let completed = false;
+    const pending = client.prepareWorkflowRefresh(PROFILE_ID, snapshot).catch(error => { completed = true; return error; });
+    const command = supervisor.commands.at(-1)!;
+    const started = { request_id: command.request_id, schema_version: 1 as const, timestamp: "2026-07-29T00:00:10.000Z", type: "provider.workflow-refresh-started" as const, profile_id: PROFILE_ID, snapshot_id: snapshot.snapshot_id, workload: { source_count: 21, concurrency: 4 } };
+    timer.advanceBy(10_000);
+    supervisor.emit({ ...started, snapshot_id: SNAPSHOT.snapshot_id });
+    supervisor.emit(started);
+    timer.advanceBy(190_000);
+    supervisor.emit(started);
+    timer.advanceBy(189_999);
+    await settle();
+    expect(completed).toBe(false);
+    timer.advanceBy(1);
+    await expect(pending).resolves.toMatchObject({ code: "PROVIDER_UTILITY_TIMEOUT" });
+    client.dispose();
+  });
+
+  it("preserves a longer workflow transport allowance and cancels its waiter immediately", async () => {
+    const { client, supervisor, timer } = harness(undefined, 300_000);
+    const profile = createProfileFromTemplate({ alias: "RunningHub", profile_id: PROFILE_ID, template_id: "runninghub" });
+    const snapshot = createProviderConfigSnapshot({ defaults: {}, profiles: [profile], revision: 3, agent_defaults: {}, schema_version: 6 });
+    const controller = new AbortController();
+    let completed = false;
+    const pending = client.prepareWorkflowRefresh(PROFILE_ID, snapshot, controller.signal).catch(error => { completed = true; return error; });
+    const command = supervisor.commands.at(-1)!;
+    supervisor.emit({ request_id: command.request_id, schema_version: 1, timestamp: "2026-07-29T00:00:00.000Z", type: "provider.workflow-refresh-started", profile_id: PROFILE_ID, snapshot_id: snapshot.snapshot_id, workload: { source_count: 1, concurrency: 4 } });
+    timer.advanceBy(500_000);
+    await settle();
+    expect(completed).toBe(false);
+    controller.abort();
+    await expect(pending).resolves.toMatchObject({ code: "CANCELLED" });
+    client.dispose();
+  });
+
+  it("does not revive a workflow refresh from an old Utility generation", async () => {
+    const { client, supervisor } = harness();
+    const profile = createProfileFromTemplate({ alias: "RunningHub", profile_id: PROFILE_ID, template_id: "runninghub" });
+    const snapshot = createProviderConfigSnapshot({ defaults: {}, profiles: [profile], revision: 3, agent_defaults: {}, schema_version: 6 });
+    const pending = client.prepareWorkflowRefresh(PROFILE_ID, snapshot).catch(error => error);
+    const command = supervisor.commands.at(-1)!;
+    supervisor.generationDisposed();
+    supervisor.emit({ request_id: command.request_id, schema_version: 1, timestamp: "2026-07-29T00:00:00.000Z", type: "provider.workflow-refresh-started", profile_id: PROFILE_ID, snapshot_id: snapshot.snapshot_id, workload: { source_count: 21, concurrency: 4 } });
+    await expect(pending).resolves.toMatchObject({ code: "PROVIDER_UTILITY_RESTARTED" });
+    client.dispose();
+  });
+
+  it.each(["connection", "models", "voices"] as const)("waits for a valid %s reply through the selected provider deadline and transport settlement", async (operation) => {
+    const { client, supervisor, timer, setCurrentSnapshot } = harness();
+    const base = createProfileFromTemplate({ alias: "Slow provider", profile_id: PROFILE_ID, template_id: operation === "voices" ? "elevenlabs" : "openai" });
+    const profile = { ...base, limits: { ...base.limits, total_timeout_ms: 180_000, first_byte_timeout_ms: 180_000, idle_timeout_ms: 180_000 } };
+    const snapshot = createProviderConfigSnapshot({ defaults: {}, profiles: [profile], revision: 3, agent_defaults: {}, schema_version: 6 });
+    setCurrentSnapshot(snapshot);
+    await markReady(client, supervisor, snapshot.snapshot_id);
+    let completed = false;
+    const pending = (operation === "connection"
+      ? client.testConnection(PROFILE_ID, new AbortController().signal)
+      : operation === "models" ? client.refreshModels(PROFILE_ID) : client.refreshVoices(PROFILE_ID, "eleven_multilingual_v2"))
+      .then(value => { completed = true; return value; }, error => { completed = true; return error; });
+    const command = supervisor.commands.at(-1)!;
+    timer.advanceBy(190_000);
+    await settle();
+    expect(completed).toBe(false);
+    const metadata = { request_id: command.request_id, schema_version: 1 as const, timestamp: "2026-07-29T00:00:00.000Z", profile_id: PROFILE_ID };
+    if (operation === "connection") supervisor.emit({ ...metadata, type: "provider.tested", mode: "remote-safe", model_id: profile.models[0]!.model_id, provider_id: profile.provider_id });
+    else if (operation === "models") supervisor.emit({ ...metadata, type: "provider.models-refreshed", models: REFRESH_EVENT_MODELS, stale: false });
+    else supervisor.emit({ ...metadata, type: "provider.voices-refreshed", model_id: "eleven_multilingual_v2", catalog: VOICE_CATALOG, custom_voice_id_allowed: false });
+    expect(await pending).not.toBeInstanceOf(Error);
+    client.dispose();
+  });
+
+  it("still expires the selected provider connection after its original deadline and transport grace", async () => {
+    const { client, supervisor, timer, setCurrentSnapshot } = harness();
+    const profile = createProfileFromTemplate({ alias: "Slow provider", profile_id: PROFILE_ID, template_id: "aliyun-token-plan-personal" });
+    const snapshot = createProviderConfigSnapshot({ defaults: {}, profiles: [profile], revision: 3, agent_defaults: {}, schema_version: 6 });
+    setCurrentSnapshot(snapshot);
+    await markReady(client, supervisor, snapshot.snapshot_id);
+    let completed = false;
+    const pending = client.testConnection(PROFILE_ID, new AbortController().signal).catch(error => { completed = true; return error; });
+    timer.advanceBy(209_999);
+    await settle();
+    expect(completed).toBe(false);
+    timer.advanceBy(1);
+    await expect(pending).resolves.toMatchObject({ code: "PROVIDER_UTILITY_TIMEOUT" });
+    client.dispose();
+  });
+
+  it("preserves a larger caller transport allowance and immediate cancellation", async () => {
+    const { client, supervisor, timer, setCurrentSnapshot } = harness(undefined, 300_000);
+    const profile = createProfileFromTemplate({ alias: "Provider", profile_id: PROFILE_ID, template_id: "openai" });
+    const snapshot = createProviderConfigSnapshot({ defaults: {}, profiles: [profile], revision: 3, agent_defaults: {}, schema_version: 6 });
+    setCurrentSnapshot(snapshot);
+    await markReady(client, supervisor, snapshot.snapshot_id);
+    const controller = new AbortController();
+    const pending = client.testConnection(PROFILE_ID, controller.signal).catch(error => error);
+    timer.advanceBy(200_000);
+    controller.abort();
+    await expect(pending).resolves.toMatchObject({ code: "CANCELLED" });
+    client.dispose();
+  });
+
   const probeResult = {
     model_id: "selected-model",
     observation: {

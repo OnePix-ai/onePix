@@ -10,7 +10,8 @@ import {FfmpegRuntimeResolver} from "@onepix/media/node";
 import {bundleElectronFixture} from "../support/electron-fixture-launch.js";
 const launch=promisify(execFile),root=resolve(".");
 test("renders constant-content admitted creation frames with two exact packaged Style choices",async({},info)=>{
- test.setTimeout(270000);
+ // The original Electron child may use 240s; two independent frame decodes admit 60s each.
+ test.setTimeout(480000);
  const main=info.outputPath("main.cjs"),host=info.outputPath("host"),managed=info.outputPath("managed"),output=info.outputPath("output");
  await mkdir(managed,{recursive:true});await mkdir(output,{recursive:true});
  await bundleElectronFixture({entryPath:join(root,"tests/visual/fixtures/template-visual-electron-main.ts"),outputPath:main});

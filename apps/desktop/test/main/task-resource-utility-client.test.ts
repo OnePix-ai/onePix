@@ -111,6 +111,38 @@ it("gives original Skill evaluation and Style preview enough transport time for 
  f.event({schema_version:1,type:"task-resources.failed",request_id:command.request_id,timestamp:command.timestamp,code:"revision_conflict"});await promise;timer.mockRestore();f.client.dispose();
 });
 
+it.each(["prepare_system", "prepare_style_preview"] as const)("accepts %s settlement after the original four-minute preparation lifetime", async kind => {
+ vi.useFakeTimers();
+ const f=fixture(),ref={kind:"style" as const,id:"onepix-neutral",scope:{kind:"global" as const},revision:1,digest:"a".repeat(64)};
+ const sample={schema_version:1 as const,id:"scene-long-zh" as const,aspect:"16:9" as const};
+ const action=kind==="prepare_system"?{kind,ref}:{kind,ref,sample};
+ let completed=false;
+ try {
+  const pending=f.client.invoke({kind:"settings",target,action},new AbortController().signal).then(value=>{completed=true;return value;},error=>{completed=true;return error;});
+  const command=await pendingCommand(f);
+  await vi.advanceTimersByTimeAsync(245000);
+  expect(completed).toBe(false);
+  const value=kind==="prepare_system"?{kind:"system_preparation" as const,ref,state:"ready" as const,issues:[]}:{kind:"style_preview_preparation" as const,ref,sample,state:"ready" as const,issues:[]};
+  f.event({schema_version:1,type:"task-resources.result",request_id:command.request_id,timestamp:command.timestamp,result:{kind:"settings",value}});
+  expect(await pending).toEqual({kind:"settings",value});
+ } finally {f.client.dispose();vi.useRealTimers();}
+});
+
+it("cancels protected preparation immediately while waiting for settlement",async()=>{
+ vi.useFakeTimers();
+ const f=fixture(),controller=new AbortController(),ref={kind:"style" as const,id:"onepix-neutral",scope:{kind:"global" as const},revision:1,digest:"a".repeat(64)};
+ try {
+  let completed=false;
+  const pending=f.client.invoke({kind:"settings",target,action:{kind:"prepare_system",ref}},controller.signal).catch(error=>{completed=true;return error;});
+  const command=await pendingCommand(f);
+  await vi.advanceTimersByTimeAsync(245000);
+  expect(completed).toBe(false);
+  controller.abort();
+  expect(await pending).toBeInstanceOf(Error);
+  expect(f.commands.at(-1)).toMatchObject({type:"task-resources.cancel",request_id:command.request_id});
+ } finally {f.client.dispose();vi.useRealTimers();}
+});
+
 it("retains protected preparation after cancellation or unknown reply and retries the exact original envelope",async()=>{
  const f=fixture(),controller=new AbortController(),ref={kind:"style" as const,id:"onepix-neutral",scope:{kind:"global" as const},revision:1,digest:"a".repeat(64)},action={kind:"prepare_system" as const,ref};
  const first=f.client.invoke({kind:"settings",target,action},controller.signal).catch(error=>error),original=await pendingCommand(f);

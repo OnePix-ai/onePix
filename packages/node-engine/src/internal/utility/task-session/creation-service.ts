@@ -7,14 +7,14 @@ import {finishNativeCreationCompletion} from "./creation-native-completion.js";
 import {lookupCancelledResearchAction} from "./cancelled-research-recovery.js";
 import {creationAssetPolicy} from "./creation-asset-policy.js";
 import {creationPlanningContext} from "./creation-planning-context.js";
-import { requireVideoCreationDocument,assertCreationContinuityReady } from "@onepix/domain";
+import { assertCreationContinuityReady } from "@onepix/domain";
 import { CreationModelNotDispatchedError, checkCreationCommitAdmission } from "@onepix/application";
 import type {NativeExecutionOwnership} from "../../../execution-ownership.js";
 import {authenticateCreationPreparationOwner} from "../resources/creation-preparation-owner.js";
 import {CreationResourcePreparationUnavailable} from "../resources/preparation-unavailable.js";
 import {MAX_TOOL_CALLS,constraintsSchema} from "@onepix/agent-contracts";
 import {creationSourceViews} from "./creation-source-views.js";
-import {resolveCreationWorkspaceArtifact} from "./creation-source-adoption.js";
+import {resolveCreationWorkspaceArtifact,reconcilePublishedCreationSourceAdoption} from "./creation-source-adoption.js";
 import {captureCreationAnalysisScope} from "./creation-analysis-authority.js";
 import { ONE_CLICK_PROVIDER_CALL_LIMIT } from "./creation-one-click-budget.js";
 import { currentCreationIntent, intentDigest, intentNotice } from "./creation-intent.js";
@@ -1196,9 +1196,9 @@ export class CreationTaskSessionService {
       metadata=await this.required(request.task_session_id);
       if(!originalMetadataCurrent(metadata)&&!activatedMetadataCurrent(metadata))throw conflict();
       if(!recoveryState||!reopened&&canonicalJson(recoveryState.document)!==canonicalJson(grant.document)||recoveryState.session.scope!==grant.scope||recoveryState.session.project_id!==grant.project_id)throw conflict();
-      if(!isCreationResourceMaintenance(request.message)&&!reopened&&(recoveryState.session.phase!=="working"||!requireVideoCreationDocument(recoveryState.document).shots.length)){
+      if(!isCreationResourceMaintenance(request.message)&&!reopened&&(recoveryState.session.phase!=="working"||recoveryState.document.work_kind==="video"&&!recoveryState.document.shots.length)){
         let source=grant.document;
-        if(!requireVideoCreationDocument(source).shots.length&&grant.original_owner.source==="admission"&&entry.dependencies.completedWork){
+        if(source.work_kind==="video"&&!source.shots.length&&grant.original_owner.source==="admission"&&entry.dependencies.completedWork){
           const admission=await entry.admissions.get(grant.original_owner.operation_id);
           if(!admission||admission.identity_digest!==grant.original_owner.identity_digest||admission.task_session_id!==request.task_session_id)throw Error("creation_intent_owner_missing");
           if(!("kind" in admission.request)&&["standard","asset-based","short-drama"].includes(admission.request.pipeline_id))source=await entry.dependencies.completedWork(admission.task_id,signal??new AbortController().signal);
@@ -1311,8 +1311,11 @@ export class CreationTaskSessionService {
     accept?.(accepted);
     const state=await this.dependencies.entry.sessions.get(command.task_session_id),phase=state?.production_phase;
     const phaseConfirmation=command.stage==="rough_cut"&&phase?.review.stage==="rough_cut"&&phase.review.id===command.review_id&&phase.review.document_revision===command.document_revision;
-    const waiting=phaseConfirmation&&(await this.dependencies.entry.dependencies.tasks.loadRun(phase.proof.task_id))?.status==="awaiting_review";
-    if(waiting)await this.dependencies.entry.resume(phase!.proof.task_id,command.task_session_id);
+    const producer=state?.pipeline_stage_review;
+    const producerConfirmation=producer?.phase_id===command.review_id&&producer.stage===command.stage&&producer.work.revision===command.document_revision;
+    const resumeTask=phaseConfirmation?phase!.proof.task_id:producerConfirmation?producer!.task_id:undefined;
+    const waiting=resumeTask&&(await this.dependencies.entry.dependencies.tasks.loadRun(resumeTask))?.status==="awaiting_review";
+    if(waiting)await this.dependencies.entry.resume(resumeTask,command.task_session_id);
     else await this.run(command.task_session_id, command.operation_id);
     return this.publish(command.task_session_id);
   }
@@ -1433,6 +1436,7 @@ export class CreationTaskSessionService {
       }
       await this.dependencies.entry.controller.recordIntent({task_session_id:request.task_session_id,operation_id:request.operation_id,text,restart_recovery:true});
     }
+    await reconcilePublishedCreationSourceAdoption(this.dependencies.entry,request.task_session_id,signal??new AbortController().signal);
     await this.acceptCreationProgress(request.task_session_id,accept);
     if(!await this.resumeConfirmed(request.task_session_id,signal))await this.runExplicitModelRecovery(request.task_session_id,request.operation_id,{event_id:`control_${hash(request.operation_id)}`,type:"control.notice",text},signal);
     return this.publish(request.task_session_id);

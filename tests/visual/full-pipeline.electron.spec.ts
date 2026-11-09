@@ -9,6 +9,7 @@ import { expect, test } from "@playwright/test";
 import { build } from "vite";
 import { bundleElectronFixture } from "../support/electron-fixture-launch.js";
 import { fullPipelineVisualTimeouts } from "../support/full-pipeline-visual-timeouts.js";
+import { visualFixtureTimeouts } from "../support/visual-fixture-timeouts.js";
 const root = resolve(".");
 const electron = createRequire(import.meta.url)("electron") as string;
 const launch = promisify(execFile);
@@ -83,7 +84,7 @@ import { inspectIndependentTracks } from "./full-pipeline-audio.js";
 import { creationAdmissionIdentity } from "@onepix/agent-contracts";
 import { compositionDigest } from "../../apps/desktop/src/utility/media/creation-composition-authority.js";
 test("runs fix1 mixed narration animation and effects through original direct and approved factory owners", async ({}, info) => {
-  test.setTimeout(360000);
+  test.setTimeout(visualFixtureTimeouts.playwrightMs);
   const replaySource = process.env.ONEPIX_FIX1_REUSE_OUTPUT;
   if(replaySource)test.skip(process.env.ONEPIX_ORIGINAL_PROVENANCE_DIAGNOSTIC!=="1","Explicit historical output diagnostic");
   const replayOutput=replaySource?await copyHistoricalProfile(replaySource,info.outputPath("replayed-output")):undefined;
@@ -92,7 +93,7 @@ test("runs fix1 mixed narration animation and effects through original direct an
   const resultFile = join(output, "result.json");
   let failure: unknown;
   const { FORCE_COLOR: _force, NO_COLOR: _no, ...environment } = process.env;
-  try { if (!replayOutput) await launch(electron, ["--force-color-profile=srgb", main, resultFile, host, join(root, "resources"), output], { timeout: 340000, maxBuffer: 256 * 1024, env: { ...environment, ONEPIX_FULL_PIPELINE_FIXTURE: "1", ONEPIX_FULL_PIPELINE_FIX1: "1", ONEPIX_VISUAL_MANAGED_ROOT: managed } }); } catch (error) { failure = error; }
+  try { if (!replayOutput) await launch(electron, ["--force-color-profile=srgb", main, resultFile, host, join(root, "resources"), output], { timeout: visualFixtureTimeouts.childProcessMs, maxBuffer: 256 * 1024, env: { ...environment, ONEPIX_FULL_PIPELINE_FIXTURE: "1", ONEPIX_FULL_PIPELINE_FIX1: "1", ONEPIX_VISUAL_MANAGED_ROOT: managed } }); } catch (error) { failure = error; }
   const result = JSON.parse(await readFile(resultFile, "utf8").catch(error => { throw failure ?? error; }));
   expect(result.fatal, String(failure ?? "")).toBeUndefined(); expect(failure).toBeUndefined();
   expect(result.fullPipeline.summaries.map((item: { kind: string }) => item.kind)).toEqual(process.env.ONEPIX_FIX1_CASES?.split(",") ?? ["standard-fix1", "asset-direct", "asset-approved"]);

@@ -33,3 +33,37 @@ it.each(["unconfirmed","wrong_confirmation","changed_document","paused_revision_
  if(kind==="changed_owner")f.entry.originalAdmission=async()=>({...f.h.parent,task_session_id:"foreign"}) as Awaited<ReturnType<typeof f.entry.originalAdmission>>;
  expect(await confirmedCreationResume(f.entry,f.h.parent.task_session_id)).toBeUndefined();
 });
+function producerFixture(){
+ const f=fixture(),parent=f.h.parent,pipeline="asset-preparation" as const;
+ if("kind"in parent.request)throw Error("pipeline_fixture_required");
+ parent.request={...parent.request,pipeline_id:pipeline} as typeof parent.request;
+ parent.input_digest=digest(parent.request);
+ const proof={schema_version:1 as const,pipeline_id:pipeline,operation_id:parent.operation_id,task_id:parent.task_id,phase_id:"producer_confirmed",stage:"brief" as const,request_digest:parent.input_digest,checkpoint_digest:"b".repeat(64),work:{id:f.state.document.id,revision:f.state.document.revision,digest:digest(f.state.document)},resources:[],artifacts:[],summary:"Review the original sources"};
+ const state={...f.state,production_phase:undefined,pipeline_stage_review:proof,session:{...f.state.session,confirmations:[{id:proof.phase_id,stage:proof.stage,document_revision:proof.work.revision,confirmed_at:"2026-10-26T08:33:49Z"}]}};
+ state.operations[0]!.input_digest=parent.input_digest;
+ const waiting={...f.waiting,pipeline_id:pipeline,review:{phase_id:proof.phase_id,stage:proof.stage,checkpoint_digest:proof.checkpoint_digest,request_digest:proof.request_digest,work:{id:proof.work.id,revision:proof.work.revision}}};
+ const dependencies={...f.entry.dependencies,tasks:{loadRun:async()=>waiting},producerStageResume:vi.fn()};
+ const entry={...f.entry,sessions:{get:async()=>structuredClone(state)},dependencies} as unknown as Parameters<typeof confirmedCreationResume>[0];
+ return {...f,state,waiting,entry,proof,dependencies};
+}
+it("routes a confirmed producer checkpoint to its original task without executing a resume",async()=>{
+ const f=producerFixture(),before=structuredClone(f.state);
+ expect(await confirmedCreationResume(f.entry,f.h.parent.task_session_id)).toBe(f.h.parent.task_id);
+ expect(f.state).toEqual(before);expect(f.dependencies.producerStageResume).not.toHaveBeenCalled();
+});
+it.each(["unconfirmed","wrong_confirmation","changed_document","foreign_pipeline","foreign_origin","cancelled","unknown_provider","other_unknown","model_unknown","nested","changed_checkpoint","changed_owner"] as const)("keeps producer %s unavailable for an original resume",async kind=>{
+ const f=producerFixture();
+ if(kind==="unconfirmed")f.state.session.confirmations=[];
+ if(kind==="wrong_confirmation")f.state.session.confirmations[0]!.document_revision--;
+ if(kind==="changed_document")f.state.document.revision++;
+ if(kind==="foreign_pipeline")Object.assign(f.waiting,{pipeline_id:"short-drama"});
+ if(kind==="foreign_origin")f.waiting.origin.operation_id="foreign";
+ if(kind==="cancelled")Object.assign(f.state.operations[0]!,{cancel_requested_at:"2026-10-26T08:34:00Z"});
+ if(kind==="unknown_provider")f.state.operations[0]!.provider_calls.push({status:"unknown"});
+ if(kind==="other_unknown")f.state.operations.push({...f.state.operations[0]!,id:"other",status:"unknown"});
+ if(kind==="model_unknown")Object.assign(f.head.continuation!,{active_request:{event_id:"pending",status:"unknown"}});
+ if(kind==="nested")Object.assign(f.head.continuation!,{conversation:{conversation_id:"pending"}});
+ if(kind==="changed_checkpoint")f.waiting.review.checkpoint_digest="c".repeat(64);
+ if(kind==="changed_owner")f.entry.originalAdmission=async()=>({...f.h.parent,task_session_id:"foreign"}) as Awaited<ReturnType<typeof f.entry.originalAdmission>>;
+ expect(await confirmedCreationResume(f.entry,f.h.parent.task_session_id)).toBeUndefined();
+});

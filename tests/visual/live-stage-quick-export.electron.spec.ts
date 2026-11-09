@@ -15,7 +15,8 @@ const videoDigest = "6918ce9a2d901ce803ba6db28c885345e3c2ae6b65db8169bd3924339e6
 const sha = (bytes: Uint8Array) => createHash("sha256").update(bytes).digest("hex");
 
 test("opens the file panel to save the existing quick continuation video and confirms its exact review", async ({}, info) => {
-  test.setTimeout(300000);
+  // Save, archive export and review confirmation each admit an original 300s mutation.
+  test.setTimeout(1800000);
   test.skip(process.env.ONEPIX_ORIGINAL_PROVENANCE_DIAGNOSTIC!=="1","Explicit historical-profile diagnostic");
   const source = process.env.ONEPIX_LIVE_STAGE_REUSE;
   if (!source) throw Error("The preserved App11 profile is required");

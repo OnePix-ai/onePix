@@ -1165,8 +1165,9 @@ describe("createUtilityRuntime", () => {
         refreshModels: unusedModelRefresh,
         listVoices: unusedVoiceCatalog,
         refreshVoices: unusedVoiceCatalog,
-        prepareWorkflowRefresh: (_profileId, _snapshot, signal) => {
+        prepareWorkflowRefresh: (_profileId, _snapshot, signal, onStarted) => {
           refreshSignal = signal;
+          onStarted?.({ source_count: 21, concurrency: 4 });
           return new Promise((_resolve, reject) => {
             signal.addEventListener("abort", () => reject(signal.reason), {
               once: true,
@@ -1191,6 +1192,9 @@ describe("createUtilityRuntime", () => {
     });
     await settleBackground();
     expect(refreshSignal?.aborted).toBe(false);
+    expect(port.posted.filter(event => event.request_id === requestId)).toEqual([expect.objectContaining({
+      type: "provider.workflow-refresh-started", profile_id: "provider_profile_01j00000000000000000000000", snapshot_id: providerSnapshot.snapshot_id, workload: { source_count: 21, concurrency: 4 },
+    })]);
 
     port.emit(shutdownCommand);
     await settleBackground();
@@ -1198,7 +1202,7 @@ describe("createUtilityRuntime", () => {
     expect(refreshSignal?.aborted).toBe(true);
     expect(hostDisposed).toBe(1);
     expect(port.listenerCount()).toBe(0);
-    expect(port.posted.filter((event) => event.request_id === requestId)).toEqual([]);
+    expect(port.posted.filter((event) => event.request_id === requestId && event.type !== "provider.workflow-refresh-started")).toEqual([]);
   });
 
   it("turns a digest-mismatched safe snapshot into a sanitized Provider failure", async () => {

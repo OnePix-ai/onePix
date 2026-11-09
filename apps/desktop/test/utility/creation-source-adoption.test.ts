@@ -6,13 +6,13 @@ import {registerNativeGlobalWorkspace} from "@onepix/persistence";
 import {createDesktopCompositionHost} from "../../src/utility/composition/host.js";
 import {FsCheckpointStore} from "@onepix/persistence";
 import { createHash } from "node:crypto";
-import { mkdir,  writeFile, rename, realpath } from "node:fs/promises";
+import { mkdir,  writeFile, rename, realpath, readFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
-import { expect, it } from "vitest";
+import { expect, it, vi } from "vitest";
 import { PNG } from "pngjs";
 import { createHostWorkspaceCommandDefinitions } from "@onepix/agent-execution";
 import { compositionRequestSchema } from "@onepix/application";
-import { FsArtifactStore, FsProjectRepository, FsTaskStore, FsTaskWorkspaceStore, FileTaskSessionStore, FileWorkspaceOperationStore, TaskResourceStore } from "@onepix/persistence";
+import { FsArtifactStore, FsProjectRepository, FsTaskStore, FsTaskWorkspaceStore, FileTaskSessionStore, FileWorkspaceOperationStore, FileCreationSourceAdoptionStore, TaskResourceStore } from "@onepix/persistence";
 
 import { WorkspaceAuthority } from "../../src/main/workspace-authority.js";
 import { WorkspaceHost } from "../../src/main/workspace-host.js";
@@ -22,13 +22,17 @@ import { DesktopCreationEntry } from "../../src/utility/task-session/creation-en
 import { CreationTaskSessionService } from "../../src/utility/task-session/creation-service.js";
 import { DesktopCreationRunnerFactory } from "../../src/utility/task-session/creation-runner-factory.js";
 import { createCreatorSourceCommands, resolveCreationWorkspaceArtifact } from "../../src/utility/task-session/creation-source-adoption.js";
+import { assetHostFixture } from "./asset-preparation-host-fixture.js";
+import { NativeAdoptedAssetSources } from "../../../../packages/node-engine/src/internal/utility/assets/adopted-sources.js";
+import { FileWorkspaceOwnerStore } from "@onepix/persistence";
+import { canonicalCreationValue } from "@onepix/application";
 import { creationModelFixture } from "./creation-model-fixture.js";
 import { installCleanupNativeEvidence, runCleanupOwnerOperation } from "../../../../tests/support/configuration-cleanup-native-evidence.js";
 const packet = resolve(tmpdir(),"windows-native-source-adoption");
 const clock = { now: () => new Date("2026-10-01T00:00:00.000Z") };
 const forbidden = (): never => { throw Error("Unrelated provider or native mutation"); };
 
-it("adopts an actual committed workspace import into a work artifact and composition origin", async () => {
+it.each(["complete", "interrupted", "missing"])("adopts an actual committed workspace import into a work artifact and composition origin (%s)", async mode => {
  const evidence = await installCleanupNativeEvidence("local-source-first", { evidence_root: packet });
  await runCleanupOwnerOperation(evidence, async signal => {
   const root=await realpath(evidence.path), tasksRoot=join(root,"tasks"), globalRoot=join(root,"global");await mkdir(globalRoot);
@@ -43,7 +47,7 @@ it("adopts an actual committed workspace import into a work artifact and composi
   const service=new CreationTaskSessionService({entry,clock,metadata,planner:{approve:forbidden,cancel:forbidden,get:forbidden,plan:forbidden,recoverGenerate:forbidden,reject:forbidden}});
   const id=`task_session_${"a".repeat(26)}`;
   await service.createAgent({schema_version:1,task_session_id:id,idempotency_key:`task_session_operation_${"a".repeat(26)}`,display_title:"Local source work",output_policy:"global",creation_authorization:{schema_version:1,execution_policy:{mode:"direct"},capabilities:["creation.compose"],budget:{max_calls:10,cost_policy:{kind:"unknown_allowed"}}}});
-  let turnIndex=0;let importId="";let replay:(()=>Promise<unknown>)|undefined;
+  let turnIndex=0;let importId="";let replay:(()=>Promise<unknown>)|undefined;let reconcile:(()=>Promise<unknown>)|undefined;let foreignReconcile:(()=>Promise<unknown>)|undefined;
   const model=creationModelFixture({capabilities:{structured_json:true,native_tool_calls:false,vision:false},fitsContext:()=>true,async decide(turn){
    for(const observation of turn.observations){const value=observation.output as Record<string,unknown>;if(value?.status==="committed"&&typeof value.operation_id==="string")importId=value.operation_id;}
    const input=turnIndex===0?{schema_version:1,root_id:"root_global",operation:"import",path:"candidate.png",expected_sha256:sourceDigest}:{schema_version:1,import_operation_id:importId};
@@ -54,20 +58,79 @@ it("adopts an actual committed workspace import into a work artifact and composi
   const skill=await loadCurrentScriptToVideoSkill();
   const runner=new DesktopCreationRunnerFactory({entry,runtime:model.runtime,catalogChanges:async(scope,after)=>({schema_version:1,scope,system_inventory_digest:"a".repeat(64),after_revision:after,through_revision:after,catalog_revision:after,items:[]}),skills:{resolve:()=>skill},verifyArtifact:async()=>{},commands:async(_state,binding)=>{
    await authority.describe(id);
-   return [...createHostWorkspaceCommandDefinitions({execute:async(input,context)=>{const owned=await binding.resolve(context,"execute");await owned.revalidate();return host.execute({session_id:id,action_id:owned.action.event_id,command:input},signal);},lookup:async(input,context)=>{const owned=await binding.resolve(context,"lookup");return host.lookup({session_id:id,action_id:owned.action.event_id,command:input},signal);}}),...createCreatorSourceCommands({entry,taskSessionId:id,binding,resources,artifacts,sourceAdmission:(request,signal)=>authority.sourceAdmission(request,signal)}).map(command=>({...command,execute:async(input:unknown,context:import("@onepix/agent-execution").AgentCommandExecutionContext)=>{try{replay=()=>command.lookup!(input,context);return await command.execute(input,context);}catch(error){await evidence.record({event:"adoption_error",error:String(error),stack:error instanceof Error?error.stack:undefined});throw error;}}}))];
+   return [...createHostWorkspaceCommandDefinitions({execute:async(input,context)=>{const owned=await binding.resolve(context,"execute");await owned.revalidate();return host.execute({session_id:id,action_id:owned.action.event_id,command:input},signal);},lookup:async(input,context)=>{const owned=await binding.resolve(context,"lookup");return host.lookup({session_id:id,action_id:owned.action.event_id,command:input},signal);}}),...createCreatorSourceCommands({entry,taskSessionId:id,binding,resources,artifacts,sourceAdmission:(request,signal)=>authority.sourceAdmission(request,signal)}).map(command=>({...command,execute:async(input:unknown,context:import("@onepix/agent-execution").AgentCommandExecutionContext)=>{try{replay=()=>command.lookup!(input,context);reconcile=()=>command.reconcile!(input,context);foreignReconcile=()=>command.reconcile!(input,{...context,request:{...context.request,idempotency_key:"e".repeat(64)}});return await command.execute(input,context);}catch(error){await evidence.record({event:"adoption_error",error:String(error),stack:error instanceof Error?error.stack:undefined});throw error;}}}))];
   }});
   entry.controller.dependencies.runners=runner;
+  if(mode!=="complete"){
+   const put=artifacts.put.bind(artifacts);
+   vi.spyOn(artifacts,"put").mockImplementationOnce(async input=>{
+    if(mode==="missing")throw Error("publication_response_lost");
+    return put({...input,admit:async()=>{await input.admit?.();if(await artifacts.readSnapshot(input.task_id,input.path))throw Error("publication_response_lost");}});
+   });
+  }
   await entry.controller.send({task_session_id:id,event_id:"choose_local_source",text:"Use candidate.png in this work"});
   await entry.controller.continue({task_session_id:id,continuation_id:"source_run",model_call_limit:5,tool_call_limit:5,signal});
   const events:import("@onepix/agent-contracts").CreationJournalEventV2[]=[];await entry.journal.visit(id,event=>events.push(event));
   const observations=events.filter(event=>event.payload.type==="action.observation").map(event=>(event.payload as Extract<typeof event.payload,{type:"action.observation"}>));
   expect(observations[0]).toMatchObject({status:"succeeded",output:{status:"committed",resource:{digest:sourceDigest}}});
-  expect(observations[1],"The real imported ResourceRef needs a host adoption receipt, not an invented producer").toMatchObject({status:"succeeded",output:{schema_version:1,artifact:{kind:"image",digest:sourceDigest},origin:{workspace_adoption:{id:expect.any(String),receipt_digest:expect.any(String)}}}});
-  const adopted=observations[1]!.output as unknown as {artifact:import("@onepix/domain").ArtifactRef;record:import("@onepix/domain").ArtifactRecord;origin:{workspace_adoption:{id:string;receipt_digest:string}}};
+  if(mode!=="complete"){
+   expect(observations[1]).toMatchObject({status:"unknown",output:{reason:"source_adoption_incomplete"}});
+   await expect(replay!()).resolves.toMatchObject({status:"unknown"});
+  }
+  if(mode==="missing"){
+   await expect(reconcile!()).resolves.toMatchObject({status:"unknown"});
+   expect(await artifacts.list((observations[0]!.output as {resource:{task_id:string}}).resource.task_id)).toEqual([]);
+   return;
+  }
+  if(mode==="interrupted"){
+   await expect(foreignReconcile!()).rejects.toThrow("source_adoption_original_conflict");
+   const task=(observations[0]!.output as {resource:{task_id:string}}).resource.task_id;
+   const record=(await artifacts.list(task))[0]!,id=record.path.slice("adopted/".length,-4);
+   const receipts=new FileCreationSourceAdoptionStore(root);
+   expect(JSON.parse(await readFile(join(tasksRoot,task,"artifact-pending.json"),"utf8")).artifact.path).toBe(record.path);
+   await writeFile(join(tasksRoot,task,record.path),new Uint8Array(bytes.length).fill(1));
+   await expect(reconcile!()).rejects.toThrow();
+   expect((await receipts.get(id))?.receipt).toBeUndefined();
+   await writeFile(join(tasksRoot,task,record.path),bytes);
+   await rename(globalRoot,join(root,"source-temporarily-offline"));
+  }
+  let adoption:unknown=observations[1];
+  if(mode==="interrupted"){
+   const before=(await entry.sessions.get(id))!;
+   await service.creationContinue({schema_version:1,task_session_id:id,expected_revision:before.revision,document_revision:before.document.revision,operation_id:`task_session_operation_${"b".repeat(26)}`});
+   const recovered:import("@onepix/agent-contracts").CreationJournalEventV2[]=[];await entry.journal.visit(id,event=>recovered.push(event));
+   adoption=recovered.findLast(event=>event.payload.type==="action.observation"&&event.payload.status==="succeeded"&&event.payload.output!==null&&typeof event.payload.output==="object"&&"origin" in event.payload.output)?.payload;
+  }
+  if(mode==="interrupted"){
+   await rename(join(root,"source-temporarily-offline"),globalRoot);
+   const task=(observations[0]!.output as {resource:{task_id:string}}).resource.task_id;
+   await expect(readFile(join(tasksRoot,task,"artifact-pending.json"))).rejects.toMatchObject({code:"ENOENT"});
+   expect(await artifacts.list(task)).toHaveLength(1);
+  }
+  expect(adoption,"Published snapshots must recover their original adoption receipt without repeating the import or artifact write").toMatchObject({status:"succeeded",output:{schema_version:1,artifact:{kind:"image",digest:sourceDigest},origin:{workspace_adoption:{id:expect.any(String),receipt_digest:expect.any(String)}}}});
+  const adopted=(adoption as {output:unknown}).output as unknown as {artifact:import("@onepix/domain").ArtifactRef;record:import("@onepix/domain").ArtifactRecord;origin:{workspace_adoption:{id:string;receipt_digest:string}}};
   expect(await artifacts.get(adopted.artifact.task_id,adopted.record.path)).toEqual(bytes);
   await expect(replay!()).resolves.toMatchObject({status:"succeeded",output:{artifact:adopted.artifact}});
   const {createNativeWorkspaceAssetSources}=await import("../../../../packages/node-engine/src/internal/utility/assets/native-workspace-sources.js"),sources=createNativeWorkspaceAssetSources({root,entry:()=>entry,resources,artifacts,inspectImage:async()=>({width:1,height:1,exif_orientation:1}),series:{resolve:async()=>{throw Error("No series grant");}}}),original=await sources.options.readOriginal(adopted.origin.workspace_adoption.id,new AbortController().signal);expect(original.artifact).toEqual(adopted.artifact);expect(original.bytes).toEqual(bytes);const actor={task_session_id:id,task_id:adopted.artifact.task_id,scope:"global",document:(await entry.sessions.get(id))!.document};await sources.options.assertScope(actor as never,original,new AbortController().signal);await expect(sources.options.assertReference(actor as never,{task_id:"task_foreign"} as never,adopted.artifact.task_id,new AbortController().signal)).rejects.toThrow("asset_source_scope_denied");
+  // The current pipeline owner is isolated from the real native import/adoption evidence.
+  const prepared=await assetHostFixture(),admission=prepared.f.admission,owner=(await new FileWorkspaceOwnerStore(root).get(id))!;
+  admission.task_session_id=id;admission.scope="global";delete admission.project_id;
+  admission.document.id=(await entry.sessions.get(id))!.document.id;admission.document.revision=(await entry.sessions.get(id))!.document.revision;
+  if(admission.document.work_kind!=="asset_preparation"||"kind"in admission.request)throw Error("fixture_asset_document_required");
+  prepared.input.plan.assets[0]!.nodes[0]!.reference_artifact=adopted.artifact;
+  admission.document.preparation=prepared.input.plan;
+  prepared.input.work={id:admission.document.id,revision:admission.document.revision,digest:createHash("sha256").update(canonicalCreationValue(admission.document)).digest("hex")};
+  admission.request.input=JSON.parse(JSON.stringify(prepared.input));
+  admission.workspace_output_owner={schema_version:1,task_session_id:id,task_id:owner.task_id,original_sha256:owner.original_sha256};
+  prepared.f.state.document=admission.document;
+  const conditioning=new NativeAdoptedAssetSources({root,resources,artifacts,manifest:forbidden,entry:()=>({dependencies:entry.dependencies,originalAdmission:async()=>admission,sessions:{get:async()=>prepared.f.state,store:entry.sessions.store}} as unknown as DesktopCreationEntry)});
+  await expect(conditioning.conditioningReference(admission,adopted.artifact,signal)).resolves.toMatchObject({record:adopted.record,media_type:"image/png"});
+  const narrowed=await authority.viewGrant(id);
+  await authority.updateGrant(id,narrowed.revision,[],false,false,[{schema_version:1,path:"candidate.png",read:false}]);
+  await expect(conditioning.assertConditioningOwner(admission,adopted.artifact,signal)).rejects.toThrow("asset_conditioning_reference_scope_denied");
+  await authority.updateGrant(id,narrowed.revision+1,[],false,false,[]);
   const grant=await authority.viewGrant(id);await authority.updateGrant(id,grant.revision,[],false,true);
+  await expect(conditioning.assertConditioningOwner(admission,adopted.artifact,signal)).rejects.toThrow("asset_source_scope_denied");
   await expect(sources.options.assertScope(actor as never,original,new AbortController().signal)).rejects.toThrow("asset_source_scope_denied");
   await authority.updateGrant(id,grant.revision+1,[],false);
   expect((await authority.viewGrant(id)).source_read_revoked).toBe(true);

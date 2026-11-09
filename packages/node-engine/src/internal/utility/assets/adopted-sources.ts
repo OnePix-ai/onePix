@@ -2,11 +2,12 @@ import type {NativeWorkspaceAssetSources} from "./workspace-sources.js";
 import {assetImageTransformEvidenceSchema,assetAdoptionReceiptSchema,assetDefinitionSchema,assetPackageSchema,assetSourceBindingSchema,sameResourceScope,type ArtifactRef,type AssetPreparationPlanV1,type AssetSourceBindingV1,type ResourceRef,type AssetAdoptionReceiptV1,type AssetVersionManifestV1} from "@onepix/domain";
 import {assetAdoptionAdmissionSchema,assetPreparationPipelineInputSchema,shortDramaPipelineInputSchema,type ArtifactStore} from "@onepix/application";
 import {FileAssetAdoptionStore,FileWorkspaceOwnerStore,type TaskResourceStore} from "@onepix/persistence";
-import type {CreationAdmissionV2} from "@onepix/agent-contracts";
+import {workspaceGrantPathPolicy,workspacePathAllows,type CreationAdmissionV2} from "@onepix/agent-contracts";
 import type {DesktopCreationEntry} from "../task-session/creation-entry.js";
 import {NativeAssetPackageHydration} from "./hydration-owner.js";
 import {NativeAssetSnapshotAdoption} from "./snapshot-adoption.js";
 import {resolveCreationAdoptedImage} from "./adopted-image-sources.js";
+import {resolveCreationWorkspaceArtifact} from "../task-session/creation-source-adoption.js";
 import {resolveCreationFileArtifact} from "../task-session/creation-file-references.js";
 import {NativeProductionStageStore} from "../short-drama/records.js";
 import {productionDigest,productionBytesDigest} from "../short-drama/files.js";
@@ -75,6 +76,15 @@ export class NativeAdoptedAssetSources {
     if (!captured.record || !captured.artifact || reference.kind !== "image" || !["image/png", "image/jpeg", "image/webp"].includes(captured.media_type) || !sameResourceScope(captured.reference.scope, scope)) throw Error("asset_conditioning_reference_unverified");
     await this.conditioningOwner(admission, reference, signal);
     return { ...captured, record: captured.record };
+   }
+   const imported=await resolveCreationWorkspaceArtifact({...this.options,tasksRoot:entry.dependencies.sourceTasksRoot,sessions:entry.sessions.store},admission.task_session_id,reference,signal);
+   if(imported){
+    const resource=await this.options.resources.resolve(imported.source.resource,signal),media_type=resource.mediaType==="image/png"||resource.mediaType==="image/jpeg"||resource.mediaType==="image/webp"?resource.mediaType:undefined;
+    const owner=await new FileWorkspaceOwnerStore(this.options.root).get(admission.task_session_id);
+    if(!owner||!workspacePathAllows(workspaceGrantPathPolicy({...owner,output_prefix:`onepix-output/${owner.task_id}`}),imported.source.relative_path,"read"))throw Error("asset_conditioning_reference_scope_denied");
+    if(reference.kind!=="image"||!media_type||!sameResourceScope(imported.source.scope,scope))throw Error("asset_conditioning_reference_unverified");
+    await this.conditioningOwner(admission,reference,signal);
+    return {record:imported.record,media_type};
    }
   }
   const original = await resolveCreationAdoptedImage({ ...this.options, sessions: entry.sessions.store, journal: entry.journal },

@@ -19,7 +19,7 @@ import {AssetCatalogOwner} from "./catalog-owner.js";
 import {AssetLocationOwner} from "./location-owner.js";
 import {DualScopeAssetAdoptionAuthority,NativeAssetAdoptionMaterializer} from "./adoption-owner.js";
 const hash=(value:unknown)=>createHash("sha256").update(canonicalCreationValue(value)).digest("hex");
-export function createCreatorAssetCommands(options:{root:string;flows?:Pick<NativeAssetCommandFlows,"execute"|"lookup">;binding:CreationResourceExecutionBinding;bridge:Pick<WorkspaceBridgeClient,"assetAdmission">;packages:NativeAssetPackageReader;resources:TaskResourceStore;artifacts:ArtifactStore;inspectImage?:ConstructorParameters<typeof NativeAssetPackageHydration>[0]["inspectImage"]}){
+export function createCreatorAssetCommands(options:{root:string;flows?:Pick<NativeAssetCommandFlows,"execute"|"lookup">&Partial<Pick<NativeAssetCommandFlows,"settlePreflight">>;binding:CreationResourceExecutionBinding;bridge:Pick<WorkspaceBridgeClient,"assetAdmission">;packages:NativeAssetPackageReader;resources:TaskResourceStore;artifacts:ArtifactStore;inspectImage?:ConstructorParameters<typeof NativeAssetPackageHydration>[0]["inspectImage"]}){
  const publications=new FileAssetPublicationStore(options.root),catalog=new FileAssetCatalogStore(options.root),references=new FileAssetReferenceStore(options.root),adoptions=new FileAssetAdoptionStore(options.root);
  const managementAdmissions=new AssetManagementAdmissions(publications);
  const lifecycleOperation=(owned:{task_session_id:string;action:{event_id:string}})=>`asset_lifecycle_${hash({session:owned.task_session_id,action:owned.action.event_id}).slice(0,40)}`;
@@ -75,7 +75,7 @@ export function createCreatorAssetCommands(options:{root:string;flows?:Pick<Nati
    const receipt=await adopter(command,context,check).adopt(requestAdoption,context.signal);const asset_package=await hydration(context).prepare(receipt.id,context.signal),adopted_images=await adoptedImages(context).prepare(receipt.id,context.signal);return{...receipt,...(asset_package?{asset_package}:{}),...(adopted_images.length?{adopted_images}:{})};
   },
   async settlePreflight(raw,context){
-   const command=assetWorkspaceCommandSchema.parse(raw);if(command.operation!=="adopt")return undefined;
+   const command=assetWorkspaceCommandSchema.parse(raw);if(command.operation!=="adopt"){if(command.operation!=="promote"&&command.operation!=="copy")return undefined;const owned=await options.binding.resolve(context,"lookup");await owned.revalidate();return options.flows?.settlePreflight?.(command,owned,context.signal);}
    const owned=await options.binding.resolve(context,"lookup");await owned.revalidate();
    // Existing state must be handled by original lookup/reconciliation, including corruption.
    if(await adoptions.load(operationId(context)))return undefined;
@@ -92,13 +92,13 @@ export function createCreatorAssetCommands(options:{root:string;flows?:Pick<Nati
     return rejection?{code:rejection.code,message:rejection.message,retryable:rejection.retryable}:undefined;
 
   },
-  async reconcile(raw,context){const command=assetWorkspaceCommandSchema.parse(raw);if(command.operation!=="adopt"){const owned=await options.binding.resolve(context,"lookup");await owned.revalidate();const denied=await rejection(command,owned);if(denied)return{status:"succeeded",output:denied};return await managementLookup(command,owned)??await lifecycleLookup(command,owned)??options.flows?.lookup(command,owned);}const owned=await options.binding.resolve(context,"lookup");await owned.revalidate();
+  async reconcile(raw,context){const command=assetWorkspaceCommandSchema.parse(raw);if(command.operation!=="adopt"){const owned=await options.binding.resolve(context,"lookup");await owned.revalidate();const denied=await rejection(command,owned);if(denied)return{status:"succeeded",output:denied};return await managementLookup(command,owned)??await lifecycleLookup(command,owned)??options.flows?.lookup(command,owned,context.signal);}const owned=await options.binding.resolve(context,"lookup");await owned.revalidate();
    const state=await adoptions.load(operationId(context));
    if(state&&(state.admission.request.target_work.id!==owned.original.document.id||hash(state.admission.request.version)!==hash(command.version)||hash(state.admission.request.target_scope)!==hash(owned.access.task_scope)))throw Error("asset_adoption_original_conflict");
    if(state?.rejection)return{status:"failed",output:state.rejection};
    if(!state?.receipt)return undefined;const imageOwner=adoptedImages(context),rejected=await imageOwner.rejection(state.id,context.signal);if(rejected)return{status:"failed",output:rejected};try{const asset_package=await hydration(context).prepare(state.id,context.signal),adopted_images=await imageOwner.prepare(state.id,context.signal);return{status:"succeeded",output:{...state.receipt,...(asset_package?{asset_package}:{}),...(adopted_images.length?{adopted_images}:{})}};}catch(error){const failure=await imageOwner.rejection(state.id,context.signal);if(failure)return{status:"failed",output:failure};throw error;}},
   async lookup(raw,context){
-   const command=assetWorkspaceCommandSchema.parse(raw);if(command.operation!=="adopt"){const owned=await options.binding.resolve(context,"lookup");await owned.revalidate();const denied=await rejection(command,owned);if(denied)return{status:"succeeded",output:denied};return await managementLookup(command,owned)??await lifecycleLookup(command,owned)??options.flows?.lookup(command,owned);}
+   const command=assetWorkspaceCommandSchema.parse(raw);if(command.operation!=="adopt"){const owned=await options.binding.resolve(context,"lookup");await owned.revalidate();const denied=await rejection(command,owned);if(denied)return{status:"succeeded",output:denied};return await managementLookup(command,owned)??await lifecycleLookup(command,owned)??options.flows?.lookup(command,owned,context.signal);}
    const owned=await options.binding.resolve(context,"lookup");await owned.revalidate();const state=await adoptions.load(operationId(context));
    if(state&&(state.admission.request.target_work.id!==owned.original.document.id||hash(state.admission.request.version)!==hash(command.version)))throw Error("asset_adoption_original_conflict");
    if(state?.rejection)return{status:"failed",output:state.rejection};

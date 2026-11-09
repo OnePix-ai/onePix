@@ -5,6 +5,7 @@ import { basename, resolve } from "node:path";
 import { NativeAgentRecordLeasePort } from "../../apps/desktop/src/native-fs-guard/record-client.js";
 import { configureAgentRecordLeasePort, type AgentRecordLeasePort } from "../../packages/persistence/src/agent-record-lease.js";
 import { testRecordLeaseResolver } from "./configure-record-lease.js";
+import { acquireNativeTestPowerGuard } from "./native-test-power-guard.js";
 
 const base = resolve("test-results/native-evidence");
 export const nativeEvidenceRoot=(requested?:string):string=>{
@@ -249,6 +250,33 @@ export async function installCleanupNativeEvidence(
 
 /** Prospective fixture fence: cancellation still awaits the original operation and its children. */
 export async function runCleanupOwnerOperation<T>(
+  evidence: Parameters<typeof runFencedOwnerOperation<T>>[0],
+  operation: (signal: AbortSignal) => Promise<T>,
+  options: Parameters<typeof runFencedOwnerOperation<T>>[2],
+): Promise<T> {
+  if (!Number.isSafeInteger(options.deadline_ms) || options.deadline_ms <= 0) throw Error("Invalid fixture deadline");
+  const power = await acquireNativeTestPowerGuard();
+  let bodyError: unknown;
+  let rejected = false;
+  try {
+    power.assertActive();
+    if (power.childPid !== undefined) await evidence.record({ event: "owner_power_guard", child_pid: power.childPid });
+    return await runFencedOwnerOperation(evidence, operation, options);
+  } catch (error) {
+    rejected = true; bodyError = error; throw error;
+  } finally {
+    const powerErrors: unknown[] = [];
+    try { power.assertActive(); } catch (error) { powerErrors.push(error); }
+    try { await power.release(); } catch (error) { if (!powerErrors.includes(error)) powerErrors.push(error); }
+    if (powerErrors.length) {
+      if (rejected) throw new AggregateError([bodyError, ...powerErrors], "native_test_power_guard_failed", { cause: bodyError });
+      if (powerErrors.length === 1) throw powerErrors[0];
+      throw new AggregateError(powerErrors, "native_test_power_guard_failed");
+    }
+  }
+}
+
+async function runFencedOwnerOperation<T>(
   evidence: {
     record(value: Record<string, unknown>): Promise<void>;
     cancelOwned?(): Promise<void>;

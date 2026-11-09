@@ -78,7 +78,11 @@ impl Session {
                 if self.metadata_entries>=5000{return Err("source_entries_exceeded")}self.metadata_entries+=1;
                 let component=CString::new(name.as_str()).map_err(|_|"source_path_invalid")?;
                 let directory=entry_kind=="directory";
-                let child=if directory{platform::open_dir_at(&opened.file,&component)}else{platform::open_regular_at(&opened.file,&component)}.map_err(|_|"source_entry_invalid")?;
+                let child=match if directory{platform::open_dir_at(&opened.file,&component)}else{platform::open_regular_at(&opened.file,&component)}{
+                    Ok(child)=>child,
+                    Err(platform::NativeError::NotFound)=>{self.stable()?;return Err("source_entry_missing")},
+                    Err(_)=>return Err("source_entry_invalid"),
+                };
                 let id=platform::identity(&child).map_err(|_|"source_entry_invalid")?;
                 if id.volume!=opened.root.volume || id.mount!=opened.root.mount{return Err("source_volume_invalid")}
                 let size=if directory{0}else{platform::verify_regular(&child).map_err(|_|"source_entry_invalid")?;child.metadata().map_err(|_|"source_entry_invalid")?.len()};

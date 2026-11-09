@@ -98,7 +98,8 @@ export const SPEECH_PROVIDERS_PHASE_DEADLINE_MS = Object.freeze({
   "check": 900_000,
   "coverage": 300_000,
   "desktop-build": 300_000,
-  "e2e": 300_000,
+  // Four Quick Create cases (1,080s), two settings cases (90s), plus startup/cleanup.
+  "e2e": 1_800_000,
   "focused-tests": 300_000,
   "native-smoke": 180_000,
   "package-verification": 900_000,

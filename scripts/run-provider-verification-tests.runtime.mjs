@@ -64,7 +64,8 @@ export const PROVIDER_VERIFICATION_PHASE_DEADLINE_MS = Object.freeze({
   "fixture-matrix": 600_000,
   coverage: 600_000,
   repeat: 900_000,
-  e2e: 600_000,
+  // The selected files run serially: 1,170s of test allowances plus startup/cleanup.
+  e2e: 1_800_000,
   "desktop-build": 300_000,
   "package-verification": 900_000,
   "native-smoke": 180_000,

@@ -3,7 +3,7 @@ import { createOnePixUserDataLayoutFromRoot, onePixPathFlavorForPlatform } from 
 import { installCleanupNativeEvidence, runCleanupOwnerOperation } from "../../../../tests/support/configuration-cleanup-native-evidence.js";
 import { schemaPlanningSelectionFixture } from "../../../../tests/support/configuration-cleanup-planning-fixtures.js";
 import { taskSessionCreateAgentRequestSchema, taskSessionGenerateRequestSchema, type TaskSessionGenerateRequestV1 } from "@onepix/contracts";
-import { videoCreationDocumentSchema, artifactRefSchema, resourceRefSchema, assetPreparationPlanSchema, pipelineRequestSchema, previewRefSchema, templateBundleRefSchema, defaultTaskCreationDraft } from "@onepix/domain";
+import { assetPreparationDocumentSchema, videoCreationDocumentSchema, artifactRefSchema, resourceRefSchema, assetPreparationPlanSchema, pipelineRequestSchema, previewRefSchema, templateBundleRefSchema, defaultTaskCreationDraft } from "@onepix/domain";
 import { sourcePage } from "../../../../packages/agent-contracts/test/creation-source-fixture.js";
 import { creationFixture } from "../../../../packages/application/test/creation-fixture.js";
 import { creationAppliedResourceProof } from "@onepix/agent-contracts";
@@ -532,6 +532,23 @@ it.each(["confirm", "continue", "plan-review continue"] as const)("accepts durab
     expect(lifetimes).toHaveLength(1);
   } finally { finish.resolve(); await pending; await Promise.all(lifetimes); }
 });
+
+it("resumes the original producer task after its stage confirmation",async()=>{
+ const f=await desktopFixture(),service=f.service(),entry=service.dependencies.entry,id=`task_session_${"u".repeat(26)}`,task=`task_${"u".repeat(26)}`;
+ await service.createAgent({schema_version:1,task_session_id:id,idempotency_key:`task_session_operation_${"u".repeat(26)}`,display_title:"Producer review",output_policy:"global",creation_authorization:{schema_version:1,execution_policy:{mode:"interactive"},capabilities:["asset-preparation"],budget:{max_calls:4,cost_policy:{kind:"unknown_allowed"}}}});
+ let state=(await entry.sessions.get(id))!;
+ await entry.sessions.submitReview({task_session_id:id,operation_id:"producer_review",expected_revision:state.revision,document_revision:state.document.revision,stage:"brief",artifacts:[],summary:"Review the source plan"});
+ state=(await entry.sessions.get(id))!;
+ const proof={schema_version:1 as const,pipeline_id:"asset-preparation" as const,operation_id:"original_producer",task_id:task,phase_id:state.session.pending_review!.id,stage:"brief" as const,request_digest:"a".repeat(64),checkpoint_digest:"b".repeat(64),work:{id:state.document.id,revision:state.document.revision,digest:createHash("sha256").update(canonicalCreationValue(state.document)).digest("hex")},resources:[],artifacts:[],summary:"Review the source plan"};
+ expect(await entry.sessions.store.save({...state,revision:state.revision+1,pipeline_stage_review:proof},state.revision)).toBe(true);
+ state=(await entry.sessions.get(id))!;
+ vi.spyOn(entry.dependencies.tasks,"loadRun").mockResolvedValue({status:"awaiting_review",task_id:task} as never);
+ const resumed:string[]=[];vi.spyOn(entry,"resume").mockImplementation(async taskId=>{expect((await entry.sessions.get(id))!.session.confirmations.some(row=>row.id===proof.phase_id)).toBe(true);resumed.push(taskId);});
+ vi.spyOn(entry.controller,"continue").mockResolvedValue({status:"yielded",reason:"reply"});
+ await service.creationConfirmReview({schema_version:1,task_session_id:id,operation_id:`task_session_operation_${"v".repeat(26)}`,expected_revision:state.revision,document_revision:state.document.revision,stage:"brief",review_id:proof.phase_id});
+ expect(resumed).toEqual([task]);
+});
+
 it.each(["interactive", "plan_review"] as const)("accepts durable new intent at its workflow boundary (%s)", async mode => {
   const f = await desktopFixture(), service = f.service(), id = `task_session_${"n".repeat(26)}`;
   await service.createAgent({ schema_version: 1, task_session_id: id, idempotency_key: `task_session_operation_${"n".repeat(26)}`,
@@ -3062,6 +3079,21 @@ it.each([false,true])("binds global asset publication to the original explicit u
 });
 it.each([false,true])("retains original initialization while explicitly changing global asset publication on a new intent (%s)",async publish_global=>{
  const f=await desktopFixture(),service=f.service(),id=`task_session_${"n".repeat(26)}`;await service.createAgent({schema_version:1,task_session_id:id,idempotency_key:`task_session_operation_${"n".repeat(26)}`,display_title:"Asset intent",output_policy:"global",creation_authorization:{schema_version:1,execution_policy:{mode:"direct"},capabilities:["asset-preparation"],assets:{publish_global:!publish_global},budget:{max_calls:3,cost_policy:{kind:"unknown_allowed"}}}});const original=await f.entry.initializations.get(id),state=(await f.entry.sessions.get(id))!,operation_id=`task_session_operation_${"o".repeat(26)}`;const result=await service.creationNewIntent({schema_version:1,task_session_id:id,operation_id,expected_revision:state.revision,document_revision:state.document.revision,expected_metadata_revision:0,message:"Update the selected asset permission",agent_composition:{schema_version:3,source_selections:{knowledge:[],skills:[]}},creation_authorization:{schema_version:1,execution_policy:{mode:"interactive"},capabilities:["asset-preparation"],assets:{publish_global},budget:{max_calls:3,cost_policy:{kind:"unknown_allowed"}}}});expect(await f.entry.initializations.get(id)).toEqual(original);expect(result.creation_assets).toEqual({publish_global});expect((await new FileCreationIntentStore(f.entry.dependencies.root).get(operation_id))!.local_tool_policy?.asset_publication?.write_global).toBe(publish_global);expect(f.starts).toEqual([]);
+});
+
+
+it.each(["working","awaiting_review"] as const)("resumes asset preparation through a new intent from %s without requiring video shots",async phase=>{
+ const f=await desktopFixture(),service=f.service(),id=`task_session_${"q".repeat(26)}`;
+ const authorization={schema_version:1 as const,execution_policy:{mode:"interactive" as const},capabilities:["asset-preparation" as const],assets:{publish_global:true},budget:{max_calls:3,cost_policy:{kind:"unknown_allowed" as const}}};
+ await service.createAgent({schema_version:1,task_session_id:id,idempotency_key:`task_session_operation_${"q".repeat(26)}`,display_title:"Character preparation",output_policy:"global",creation_authorization:authorization});
+ const original=await f.entry.initializations.get(id),before=(await f.entry.sessions.get(id))!,content="Retain the original character source notes";
+ const document=assetPreparationDocumentSchema.parse({schema_version:2,work_kind:"asset_preparation",id:before.document.id,revision:before.document.revision+1,brief:{title:"Character",objective:"Prepare global character images",language:"en"},artifacts:[{id:"source_notes",revision:0,kind:"text",digest:createHash("sha256").update(content).digest("hex"),dependencies:[],content}],resource_bindings:before.document.resource_bindings,packages:[]});
+ await f.entry.sessions.reviseDocument({task_session_id:id,operation_id:"prepare_character_document",expected_revision:before.revision,document});
+ let state=(await f.entry.sessions.get(id))!;
+ if(phase==="awaiting_review"){await f.entry.sessions.submitReview({task_session_id:id,operation_id:"review_character",expected_revision:state.revision,document_revision:state.document.revision,stage:state.session.current_stage,artifacts:[],summary:"Review the character sources"});state=(await f.entry.sessions.get(id))!;}
+ await service.creationNewIntent({schema_version:1,task_session_id:id,operation_id:`task_session_operation_${"r".repeat(26)}`,expected_revision:state.revision,document_revision:state.document.revision,expected_metadata_revision:(await f.metadata.get(id))!.revision,message:"Continue creating the character images and publish the completed global assets",agent_composition:{schema_version:3,source_selections:{knowledge:[],skills:[]}},creation_authorization:authorization});
+ const resumed=(await f.entry.sessions.get(id))!;
+ expect(resumed.session.phase).toBe("working");expect(resumed.document.work_kind).toBe("asset_preparation");expect(resumed.document.artifacts).toEqual(document.artifacts);expect(resumed.document).not.toHaveProperty("shots");expect(await f.entry.initializations.get(id)).toEqual(original);expect(f.starts).toEqual([]);
 });
 
 it("activates a fresh user grant after unknown compaction retires a nested review conversation", async () => {

@@ -304,6 +304,7 @@ export class CreationRunner {
     input.signal.throwIfAborted();
     const decision = decisionEvent.payload.decision;
     const metadata = decision.type === "command" ? this.#d.registry.snapshot().find(c => c.id === decision.tool.id && c.version === decision.tool.version) : undefined;
+
     const key = metadata?.idempotency === "keyed" ? await digest({ task_session_id: input.task_session_id, operation_id: action.payload.operation_id }) : undefined;
     const before = await this.state(input.task_session_id);
     const context = await this.#d.authorization.resolve(before, input.signal, decision.type === "command" ? { kind: "command", phase: "dispatch", operation_id: action.payload.operation_id, tool: decision.tool } : { kind: "context" });
@@ -369,6 +370,12 @@ export class CreationRunner {
       return observeOperation((await this.state(input.task_session_id)).revision);
     }
     const metadata = decision.type === "command" ? this.#d.registry.snapshot().find(c => c.id === decision.tool.id && c.version === decision.tool.version) : undefined;
+    if(decision.type==="command"&&recovering&&metadata?.idempotency==="safe"&&metadata.side_effect==="local-read"&&metadata.has_read_only_lookup){
+      const context=await this.#d.authorization.resolve(state,input.signal,{kind:"command",phase:"lookup",operation_id,tool:decision.tool});
+      const originalRequest={schema_version:1 as const,command_id:`cmd_${action.event_id.replaceAll("-","")}`,task_id:context.task.id,command:decision.tool,input:decision.input};
+      const observation=await this.#d.registry.lookupCreation(originalRequest,{...context,signal:AbortSignal.any([context.signal,input.signal])});
+      if(observation!==undefined)return observation;
+    }
     if (decision.type === "command" && recovering && metadata?.idempotency === "keyed" && metadata.side_effect !== "external-cost") {
       // Durable owner lookup is not a new mutation admission. Never turn a stale receipt into a resubmit.
       const idempotency_key = await digest({ task_session_id: input.task_session_id, operation_id });

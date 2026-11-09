@@ -30,3 +30,20 @@ it("edits a selected identity into the next immutable revision and updates subje
  expect(result.manifest.derived_from).toEqual(version);
  expect(fixture.manifest.name).toBe("Cup");
 });
+
+it("starts an independent global revision when promotion preserves the project asset ID", async () => {
+ const fixture=assetAdoptionFixture({kind:"project",project_id:`project_${"a".repeat(26)}`});
+ const source=assetVersionManifestSchema.parse({...fixture.manifest,asset:{...fixture.manifest.asset,revision:2}});
+ const version={...source.asset,digest:assetFixtureHash(source)};
+ const result=await compileAssetScopeTransform({source,source_version:version,target_scope:{kind:"global"},target_asset_id:source.asset.asset_id,definition_bytes:new Map([["definition",fixture.bytes.definition]])});
+ expect(result.manifest.asset).toEqual({scope:{kind:"global"},asset_id:"cup",revision:1});
+ expect(result.manifest.derived_from).toEqual(version);
+ expect(JSON.parse(new TextDecoder().decode(result.definition_overrides.get("definition")))).toMatchObject({asset_id:"cup",scope:{kind:"global"}});
+ expect(result.manifest.entries.find(entry=>entry.id==="front")).toEqual(source.entries.find(entry=>entry.id==="front"));
+ expect(source.asset).toEqual({scope:fixture.manifest.asset.scope,asset_id:"cup",revision:2});
+});
+
+it("still requires the next revision for edits within the same scoped identity", async () => {
+ const fixture=assetAdoptionFixture();
+ await expect(compileAssetScopeTransform({source:fixture.manifest,source_version:fixture.publication.version,target_scope:{kind:"global"},target_asset_id:"cup",definition_bytes:new Map([["definition",fixture.bytes.definition]])})).rejects.toThrow("asset_scope_revision_conflict");
+});

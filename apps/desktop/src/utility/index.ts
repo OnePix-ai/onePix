@@ -21,7 +21,7 @@ const executionMode=parseUtilityExecutionMode(process.argv[5]);
 const repositoryRoot=normalize(join(resourcesRoot,".."));
 const timer={clearTimeout:(handle:unknown)=>clearTimeout(handle as NodeJS.Timeout),setTimeout:(callback:()=>void,ms:number)=>setTimeout(callback,ms)};
 const creatorWorkspace=new WorkspaceBridgeClient(),browserResearch=createDesktopBrowserResearchClient();
-const externalSearch=new ExternalSearchBridgeClient({nextRequestId:()=>`search_${randomBytes(16).toString("hex")}`,timeoutMs:25000,timer});
+const externalSearch=new ExternalSearchBridgeClient({nextRequestId:()=>`search_${randomBytes(16).toString("hex")}`,timer});
 const renderBridge=new UtilityRenderBridgeClient({clock:{now:()=>new Date()},publish:event=>utilityPort.postMessage(utilityEventSchema.parse(event)),timer});
 let credentialBridge:ProviderCredentialBridgeClient|undefined;
 const host=await createNodeCreationHost({installation:{onePixRoot,resourcesRoot,nativeFsGuardResourcesRoot,executionMode,repositoryRoot,documentRuntimeRoot:executionMode==="packaged"?join(resourcesRoot,"document-runtime"):join(repositoryRoot,"apps/desktop/out/document-runtime")},events:utilityPort,

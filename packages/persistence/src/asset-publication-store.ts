@@ -9,6 +9,7 @@ import type { ProjectOutputIntentRecordV1 } from "./project-output-intent-store.
 const namespace = "asset-publications-v1";
 const evidenceNamespace = "asset-native-evidence-v1";
 const commandEvidenceSchema=z.object({schema_version:z.literal(1),id:z.string().regex(/^command_[a-f0-9]{64}$/u),value:z.json().refine(value=>new TextEncoder().encode(JSON.stringify(value)).byteLength<=1_000_000)}).strict();
+const unpublishedRejectionSchema=z.object({schema_version:z.literal(1),kind:z.literal("unpublished-asset-command"),intent:assetPublicationIntentSchema}).strict();
 const hash = (value: unknown) => createHash("sha256").update(canonicalAgentJson(value)).digest("hex");
 const stateSchema = z.object({ schema_version: z.literal(1), id: assetPublicationIntentSchema.shape.operation_id, intent: assetPublicationIntentSchema, receipt: assetPublicationSchema.optional() }).strict();
 const taskIndexSchema = z.object({ schema_version: z.literal(1), id: z.string().min(1).max(256), task_id: taskIdSchema, operation_id: assetPublicationIntentSchema.shape.operation_id }).strict();
@@ -26,9 +27,26 @@ export class FileAssetPublicationStore implements AssetPublicationStore {
  readonly root:string;
  constructor(root:string){this.root=root;}
  async commandEvidence(id:string){const key=commandEvidenceSchema.shape.id.parse(`command_${id}`);return(await readOnlyAssetRecord(this.root,evidenceNamespace,key,value=>commandEvidenceSchema.parse(value),value=>value.id))?.value;}
- async retainCommandEvidence(id:string,value:unknown,admit:()=>Promise<void>){
+ async retainCommandEvidence(id:string,value:unknown,admit:()=>Promise<void>,assertActive:()=>void=()=>undefined){
   const record=commandEvidenceSchema.parse({schema_version:1,id:`command_${id}`,value});
-  await withAgentRecordLease(this.root,evidenceNamespace,record.id,async()=>{const prior=await this.commandEvidence(id);if(prior!==undefined){if(hash(prior)!==hash(record.value))throw Error("asset_command_identity_conflict");return;}await writeAgentRecord(this.root,evidenceNamespace,record.id,record,{check:admit,assertActive:()=>undefined},{createOnly:true});});
+  await withAgentRecordLease(this.root,evidenceNamespace,record.id,async()=>{const prior=await this.commandEvidence(id);if(prior!==undefined){if(hash(prior)!==hash(record.value))throw Error("asset_command_identity_conflict");return;}await writeAgentRecord(this.root,evidenceNamespace,record.id,record,{check:admit,assertActive},{createOnly:true});});
+ }
+ async unpublishedRejection(intent:AssetPublicationIntentV1){
+  const raw=await this.commandEvidence(hash(["unpublished-asset-command-v1",intent.operation_id]));if(raw===undefined)return undefined;
+  const value=unpublishedRejectionSchema.parse(raw);if(hash(value.intent)!==hash(intent))throw Error("asset_publication_identity_conflict");return value;
+ }
+ /** The same namespace lease surrounds preparation and native dispatch. A
+  * reserved intent additionally requires a trusted native output-absence guard;
+  * committed receipts and uncertain native outputs cannot be sealed here. */
+ async rejectUnpublished(raw:AssetPublicationIntentV1,admit:()=>Promise<void>,withReservedOutputAbsent?:(seal:(boundary?:{verify():Promise<void>;assertActive():void})=>Promise<z.infer<typeof unpublishedRejectionSchema>>)=>Promise<z.infer<typeof unpublishedRejectionSchema>|undefined>){
+  const intent=assetPublicationIntentSchema.parse(raw);assertIntent(intent);if(!intent.operation_id.startsWith("asset_command_"))throw Error("asset_publication_command_required");
+  return withAgentRecordLease(this.root,namespace,intent.operation_id,async()=>{
+   const prior=await this.load(intent.operation_id);if(prior?.receipt)return undefined;
+   if(prior&&hash(prior.intent)!==hash(intent))throw Error("asset_publication_identity_conflict");
+   const value=unpublishedRejectionSchema.parse({schema_version:1,kind:"unpublished-asset-command",intent});
+   const seal=async(boundary?:{verify():Promise<void>;assertActive():void})=>{await this.retainCommandEvidence(hash(["unpublished-asset-command-v1",intent.operation_id]),value,async()=>{await admit();await boundary?.verify();},()=>boundary?.assertActive());return value;};
+   return prior?withReservedOutputAbsent?.(seal):seal();
+  });
  }
  async listOriginals(scope:AssetPublicationV1["version"]["scope"]) {
   const records=await listAgentRecords(this.root,namespace,(raw)=>{
@@ -89,6 +107,7 @@ export class FileAssetPublicationStore implements AssetPublicationStore {
  async createIntent(raw: AssetPublicationIntentV1) {
   const intent = assetPublicationIntentSchema.parse(raw); assertIntent(intent);
   return withAgentRecordLease(this.root, namespace, intent.operation_id, async () => {
+   if(await this.unpublishedRejection(intent))throw Error("asset_publication_not_started");
    await new FileAssetReferenceStore(this.root).assertAvailable(intent.version);
    const prior = await this.load(intent.operation_id);
    if (prior && canonicalAgentJson(prior.intent) !== canonicalAgentJson(intent)) throw Error("asset_publication_identity_conflict");

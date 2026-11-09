@@ -3,7 +3,7 @@ import {z} from "zod";
 import {templateBundleRefSchema,pipelineRequestSchema} from "@onepix/domain";
 import {createHash} from "node:crypto";
 import {CreationController} from "@onepix/agent-execution";
-import {canonicalCreationValue,createBatchChildRequest,createStandardInput} from "@onepix/application";
+import {canonicalCreationValue,createBatchChildRequest,createStandardInput,CreationPipelineStageReviewService} from "@onepix/application";
 import {join,resolve} from "node:path";
 import {expect,it} from "vitest";
 import {FsTaskStore,FsTaskWorkspaceStore,FileTaskSessionStore,FileTaskMetadataInitializer,TaskResourceStore,FsTaskResourceUsageStore} from "@onepix/persistence";
@@ -166,7 +166,7 @@ it("admits the explicit Standard visual identity with prompt bounds and no image
  },{deadline_ms:90000});
 },110000);
 
-it("accounts standalone asset images without requiring video shots or a narration voice",async()=>{
+it.each(["direct","interactive"] as const)("accounts standalone asset images in %s mode without requiring video shots or a narration voice",async mode=>{
  const evidence=await installCleanupNativeEvidence("asset-image-accounting");
  await runCleanupOwnerOperation(evidence,async signal=>{
   const {assetPreparationDocumentSchema}=await import("@onepix/domain"),{assetFixture}=await import("../../../../packages/application/test/asset-preparation-fixture.js");
@@ -175,10 +175,18 @@ it("accounts standalone asset images without requiring video shots or a narratio
   const taskId="task_standalone_asset_accounting",at=clock.now().toISOString(),workspace={schema_version:1 as const,task_id:taskId,display_title:"Cup views",output_policy:"global" as const,created_at:at,updated_at:at};await workspaces.create(workspace);
   const entry=new DesktopCreationEntry({root,clock,tasks,workspaces,metadata,artifacts:{list:async()=>[],get:async()=>undefined},snapshots:{retainForTasks:async()=>({snapshot,activate:async()=>{},release:async()=>{}})},kernel:{cancel:async()=>{},startWithAcceptance:(task_id,request,options)=>{const accepted=(async()=>{const run={schema_version:1 as const,task_id,pipeline_id:request.pipeline_id,pipeline_version:request.pipeline_version,status:"running" as const,origin:options?.origin,provider_invocation_scope:"direct" as const,created_at:at,updated_at:at};await tasks.saveRun(run);await new FileTaskMetadataInitializer(tasksRoot).initialize({run,request,scope:{kind:"global"}});})();return{accepted,completion:accepted};}}});
   const session=await entry.bind(taskId,workspace),asset=assetFixture("object",["front","left","top"],[]).asset,document=assetPreparationDocumentSchema.parse({schema_version:2,work_kind:"asset_preparation",id:"cup_work",revision:0,brief:{title:"Cup",objective:"Prepare three views",language:"en"},artifacts:[],resource_bindings:[],preparation:{schema_version:1,id:"cup_plan",revision:0,assets:[asset],publish:false},packages:[]});
-  await entry.sessions.create({task_session_id:session,scope:"global",document,execution_policy:{schema_version:1,mode:"direct",submitted_input_revision:0},resource_catalog_revision:0});
+  await entry.sessions.create({task_session_id:session,scope:"global",document,execution_policy:mode==="direct"?{schema_version:1,mode,submitted_input_revision:0}:{schema_version:1,mode},resource_catalog_revision:0});
   await entry.start(taskId,pipelineRequestSchema.parse({schema_version:1,pipeline_id:"asset-preparation",pipeline_version:"1.0.0",input:{schema_version:1,work:{id:document.id,revision:0,digest:createHash("sha256").update(canonicalCreationValue(document)).digest("hex")},plan:document.preparation,width:1024,height:1024,projection:"orthographic",framing:"full-subject",image:{selection,route_id:"reference-image"}}}),session);
+  if(mode==="interactive"){
+   const current=(await entry.sessions.get(session))!,admission=(await entry.originalAdmission(taskId))!;
+   const revision=current.revision;current.session.execution_policy={schema_version:1,mode:"interactive"};current.revision++;expect(await entry.sessions.store.save(current,revision)).toBe(true);
+   await new CreationPipelineStageReviewService({sessions:entry.sessions.store,clock,digest:value=>createHash("sha256").update(canonicalCreationValue(value)).digest("hex"),authority:{verify:async()=>{}}}).publish({task_session_id:session,expected_revision:current.revision,proof:{schema_version:1,pipeline_id:"asset-preparation",operation_id:admission.operation_id,task_id:taskId,phase_id:"original_asset_brief",stage:"brief",request_digest:admission.input_digest,checkpoint_digest:"c".repeat(64),work:{id:document.id,revision:document.revision,digest:createHash("sha256").update(canonicalCreationValue(document)).digest("hex")},resources:[],artifacts:[],summary:"Original brief"}},signal);
+   const pending=(await entry.sessions.get(session))!;
+   await entry.sessions.confirmReview({task_session_id:session,operation_id:"confirm_original_asset_brief",expected_revision:pending.revision,stage:"brief",document_revision:document.revision});
+   expect((await entry.sessions.get(session))!.session.current_stage).toBe("storyboard");
+  }
   let verified=0,dispatches=0;const accounting=createCreationProviderAccounting({entry:()=>entry,resources,production:{verifyRequest:async()=>{verified++;}}});
   expect(await accounting.run({capability:"image",snapshot,request:{task_id:taskId,correlation_id:`correlation_${"k".repeat(26)}`,selection}},signal,async()=>{dispatches++;return{asset_image:"observed"};})).toEqual({asset_image:"observed"});
-  expect(verified).toBe(1);expect(dispatches).toBe(1);const admission=(await entry.originalAdmission(taskId))!,state=(await entry.sessions.get(session))!;expect(admission.document.work_kind).toBe("asset_preparation");expect(state.operations[0]!.provider_calls).toHaveLength(1);expect(state.session.confirmations).toEqual([]);
+  expect(verified).toBe(1);expect(dispatches).toBe(1);const admission=(await entry.originalAdmission(taskId))!,state=(await entry.sessions.get(session))!;expect(admission.document.work_kind).toBe("asset_preparation");expect(state.operations[0]!.provider_calls).toHaveLength(1);expect(state.session.confirmations).toHaveLength(mode==="interactive"?1:0);
  },{deadline_ms:90000});
 },110000);

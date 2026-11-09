@@ -8,6 +8,8 @@ import type {
 import { MediaExecutionError, mediaDiagnostic } from "./media-executor.js";
 
 const probeTimeoutMs = 15_000;
+// Counting scans the decoded stream, unlike an ordinary container/header probe.
+const decodedProbeTimeoutMs = 120_000;
 const probeLogBytes = 1024 * 1024 / 4;
 
 export interface MediaProcessRunner {
@@ -109,7 +111,7 @@ export class FfmpegProbeAdapter {
       executable: "ffprobe",
       logBudgetBytes: probeLogBytes,
       signal: context.signal,
-      timeoutMs: probeTimeoutMs,
+      timeoutMs: countFrames ? decodedProbeTimeoutMs : probeTimeoutMs,
     });
     if (!result.ok) {
       if (

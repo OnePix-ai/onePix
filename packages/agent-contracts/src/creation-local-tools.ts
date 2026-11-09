@@ -1,7 +1,7 @@
 import { z } from "zod";
 import { preflightJsonValue } from "./safety.js";
 
-export const creationExecutionTimePolicySchema = z.object({schema_version:z.literal(1),max_active_ms:z.number().int().min(1).max(1_800_000).nullable(),max_dispatch_ms:z.number().int().min(1).max(300_000)}).strict().refine(value=>value.max_active_ms===null||value.max_dispatch_ms<=value.max_active_ms);
+export const creationExecutionTimePolicySchema = z.object({schema_version:z.literal(1),max_active_ms:z.number().int().min(1).max(1_800_000).nullable(),max_dispatch_ms:z.number().int().min(1).max(630_000)}).strict().refine(value=>value.max_active_ms===null||value.max_dispatch_ms<=value.max_active_ms);
 export type CreationExecutionTimePolicy = z.infer<typeof creationExecutionTimePolicySchema>;
 const legacy = z.object({
   schema_version: z.literal(1),
@@ -34,7 +34,8 @@ export type CreationLocalToolPolicy = z.infer<typeof creationLocalToolPolicySche
 const hostPolicy = policy.parse({
   schema_version: 2,
   max_model_calls:null,
-  active_time:{schema_version:1,max_active_ms:null,max_dispatch_ms:300_000},
+  // Provider profiles allow ten-minute requests; leave time to settle their original result.
+  active_time:{schema_version:1,max_active_ms:null,max_dispatch_ms:630_000},
   resource_mutations: ["resources.style.mutate", "resources.knowledge.mutate", "resources.memory.mutate", "resources.skill.mutate", "resources.skill.trial", "resources.skill.prove", "resources.author"].map(id => ({ id, version: "1.0.0" })),
   workspace_mutations: ["workspace.write", "workspace.patch", "workspace.mkdir", "workspace.copy", "workspace.move", "workspace.trash", "workspace.restore", "workspace.import", "workspace.export"].map(id => ({ id, version: "1.0.0" })),
   source_mutations: [{ id: "creation.source.adopt", version: "1.0.0" },{ id: "creation.source.refresh", version: "1.0.0" },{ id: "creation.screenplay.revise", version: "1.0.0" },{id:"creation.caption.restore",version:"1.0.0"}],

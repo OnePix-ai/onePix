@@ -53,7 +53,7 @@ export async function executeTimedExtraction(job:Job,io:CompositionIO,store:Arti
   await check();return sampledFramesSchema.parse({kind:"sampled-frames",...clock,coverage:"sampled-only",frames:sampled});
  }
  await check();
- const result=await io.runner.run({executable:"ffmpeg",argv:["-hide_banner","-loglevel","info","-nostdin","-copyts","-noautorotate","-i",input.path,"-map","0:v:0","-an","-vf",`select=gt(scene\\,${job.threshold}),showinfo,metadata=mode=print:key=lavfi.scene_score`,"-fps_mode","passthrough","-f","null","-"],cwd:io.workspace.work,correlationId:io.context.correlationId,signal:io.context.signal,timeoutMs:30000,logBudgetBytes:262144});
+ const result=await io.runner.run({executable:"ffmpeg",argv:["-hide_banner","-loglevel","info","-nostdin","-copyts","-noautorotate","-i",input.path,"-map","0:v:0","-an","-vf",`select=gt(scene\\,${job.threshold}),showinfo,metadata=mode=print:key=lavfi.scene_score`,"-fps_mode","passthrough","-f","null","-"],cwd:io.workspace.work,correlationId:io.context.correlationId,signal:io.context.signal,timeoutMs:120000,logBudgetBytes:262144});
  if(!result.ok)throw new MediaExecutionError(result.diagnostic);
  const log=result.stderr,filterTime=log.match(/config in time_base:\s*(\d+)\/(\d+)/u);
  if(!filterTime||Number(filterTime[1])*time_base.denominator!==Number(filterTime[2])*time_base.numerator)throw new CompositionError("SOURCE_TIMING",[],"Scene filter native time base differs from decoded clock");

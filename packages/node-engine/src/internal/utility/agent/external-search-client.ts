@@ -39,6 +39,7 @@ export class ExternalSearchBridgeClient implements WebSearchPort {
   #sequence = 0;
   readonly #pending = new Map<string, Pending>();
   readonly #timer: Timer;
+  readonly #timeoutMs: number;
   #closeListener: PortListener | undefined;
   #disposed = false;
   #messageListener: PortListener | undefined;
@@ -46,10 +47,12 @@ export class ExternalSearchBridgeClient implements WebSearchPort {
 
   constructor(private readonly dependencies: {
     readonly nextRequestId: () => string;
-    readonly timeoutMs: number;
+    readonly timeoutMs?: number;
     readonly timer?: Timer;
   }) {
-    if (!Number.isSafeInteger(dependencies.timeoutMs) || dependencies.timeoutMs <= 0) {
+    // Two connector attempts each allow 20 seconds, followed by bounded bridge settlement.
+    this.#timeoutMs = dependencies.timeoutMs === undefined ? 60_000 : dependencies.timeoutMs;
+    if (!Number.isSafeInteger(this.#timeoutMs) || this.#timeoutMs <= 0) {
       throw new TypeError("Invalid external search timeout");
     }
     this.#timer = dependencies.timer ?? {
@@ -119,7 +122,7 @@ export class ExternalSearchBridgeClient implements WebSearchPort {
       const pending = this.#take(requestId);
       if (!pending) return;
       cancel(); pending.reject(new Error("External search operation timed out"));
-    }, this.dependencies.timeoutMs);
+    }, this.#timeoutMs);
     this.#pending.set(requestId, { sequence, kind, abort, reject, resolve, signal, timeout });
     signal.addEventListener("abort", abort, { once: true });
     try { this.#port.postMessage(message); }

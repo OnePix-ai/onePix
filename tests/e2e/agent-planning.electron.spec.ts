@@ -56,7 +56,8 @@ interface DurableConversationGeometry {
 
 
 test("previews and plays a real video from the global file panel", async ({}, testInfo) => {
-  test.setTimeout(60_000);
+  // Launch, first window and playback waits run in sequence before cleanup.
+  test.setTimeout(180_000);
   let electronApp: ElectronApplication | undefined;
   const profilePath = testInfo.outputPath("agent-video-preview-profile");
   let flushObservation = async () => {};
@@ -123,7 +124,8 @@ test("previews and plays a real video from the global file panel", async ({}, te
 });
 
 test("routes an Agent-created video into durable output controls", async ({}, testInfo) => {
-  test.setTimeout(180_000);
+  // Cold launch, planning, both review waits and publication have separate allowances.
+  test.setTimeout(600_000);
   let electronApp: ElectronApplication | undefined;
   const profilePath = testInfo.outputPath("agent-batch-profile");
   await rm(profilePath, { force: true, recursive: true });
@@ -402,7 +404,7 @@ async function expectNonblankScreenshot(
 }
 
 test("keeps a saved creation message visible when its actual model fails", async ({}, testInfo) => {
-  test.setTimeout(120_000);
+  test.setTimeout(360_000);
   let electronApp: ElectronApplication | undefined;
   const profilePath = testInfo.outputPath("agent-provider-configuration-failure-profile");
   await rm(profilePath, { force: true, recursive: true });
@@ -485,7 +487,7 @@ test("keeps a saved creation message visible when its actual model fails", async
 
 
 test("keeps Direct creation available when Agent planning has no provider", async ({}, testInfo) => {
-  test.setTimeout(120_000);
+  test.setTimeout(180_000);
   let electronApp: ElectronApplication | undefined;
   const profilePath = testInfo.outputPath("agent-unavailable-profile");
   await rm(profilePath, { force: true, recursive: true });

@@ -74,7 +74,7 @@ it("copies complete selected bytes into a new publication task without appending
  const before = await artifacts.list(sourceTask);
  const manifest = assetVersionManifestSchema.parse({ schema_version: 1, asset: { scope: { kind: "global" }, asset_id: "cup", revision: 1 }, name: "Cup", content: { kind: "media", entry_id: "front" }, entries: [{ id: "front", path: "front.png", digest, byte_count: 3, media_type: "image/png", role: "media", required: true, metadata: { kind: "image", width: 1, height: 1 } }], evidence: [] });
  const intent = assetPublicationIntentSchema.parse({ schema_version: 1, operation_id: "publish_payload", publication_task_id: publicationTask, source_task_id: sourceTask, source_work: { id: "work", revision: 0, digest: "b".repeat(64) }, root_binding: { scope: { kind: "global" }, root_id: "root_global", identity: rootIdentity, revision: 0 }, version: { ...manifest.asset, digest: hash(manifest) }, manifest, payload_digest: nativeAssetPayloadDigest(manifest), request_digest: "d".repeat(64), source_authorization_digest: "e".repeat(64), target_admission_digest: "f".repeat(64), expected_catalog_revision: 0 });
- const payload = new NativeAssetPublicationPayload({ artifacts, workspaces, clock, source: { read: async (_intent, entry) => { const value = await artifacts.get(sourceTask, entry.path); if (!value) throw Error("missing"); return value; } }, revalidate: async () => undefined });
+ const payload = new NativeAssetPublicationPayload({ artifacts, workspaces, clock, source: { withStream:async()=>{throw Error("bounded media must not repeat full admission for every stream chunk");},read: async (_intent, entry) => { const value = await artifacts.get(sourceTask, entry.path); if (!value) throw Error("missing"); return value; } }, revalidate: async () => undefined });
  const first = await payload.prepare(intent, new AbortController().signal);
  expect(first.digest).toBe(intent.payload_digest);
  expect(Array.from((await artifacts.get(publicationTask, "front.png"))!)).toEqual([1, 2, 3]);
@@ -92,4 +92,16 @@ it("copies complete selected bytes into a new publication task without appending
  await expect(originalResolver.resolve(sourceTask)).rejects.toThrow();
  const changedSource = new NativeAssetPublicationPayload({ artifacts, workspaces, clock, source: { read: async () => new Uint8Array([9,9,9]) }, revalidate: async () => undefined });
  await expect(changedSource.prepare(intent, new AbortController().signal)).rejects.toThrow("asset_publication_source_changed");
+});
+
+it("keeps large media streamed with complete digest verification and live chunk admission",async()=>{
+ const root=await realpath(await mkdtemp(join(tmpdir(),"onepix-large-asset-payload-"))),clock={now:()=>new Date("2026-11-08T00:00:00Z")},bytes=new Uint8Array(16*1024*1024+1).fill(7);
+ const artifacts=new FsArtifactStore(join(root,"tasks"),clock),workspaces=new FsTaskWorkspaceStore(join(root,"tasks")),digest=createHash("sha256").update(bytes).digest("hex");
+ const manifest=assetVersionManifestSchema.parse({schema_version:1,asset:{scope:{kind:"global"},asset_id:"large_media",revision:1},name:"Large media",content:{kind:"media",entry_id:"media"},entries:[{id:"media",path:"media.mp4",digest,byte_count:bytes.length,media_type:"video/mp4",role:"media",required:true,metadata:{kind:"video",width:2048,height:2048,fps:{numerator:30,denominator:1},duration_frames:30}}],evidence:[]});
+ const intent=assetPublicationIntentSchema.parse({schema_version:1,operation_id:"publish_large",publication_task_id:`task_${"p".repeat(26)}`,source_task_id:`task_${"s".repeat(26)}`,source_work:{id:"work",revision:0,digest:"b".repeat(64)},root_binding:{scope:{kind:"global"},root_id:"root_global",identity:rootIdentity,revision:0},version:{...manifest.asset,digest:hash(manifest)},manifest,payload_digest:nativeAssetPayloadDigest(manifest),request_digest:"d".repeat(64),source_authorization_digest:"e".repeat(64),target_admission_digest:"f".repeat(64),expected_catalog_revision:0});
+ let reads=0,admissions=0,verified=0;
+ const payload=new NativeAssetPublicationPayload({artifacts,workspaces,clock,revalidate:async()=>{admissions++;},source:{read:async()=>{throw Error("large media must stay streamed");},withStream:async(_intent,_entry,consume)=>consume({size:bytes.length,sha256:digest,stat:async()=>{throw Error("unused");},read:async(buffer,offset,length,position)=>{reads++;const chunk=bytes.subarray(position,position+length);buffer.set(chunk,offset);return{bytesRead:chunk.length};},verify:async()=>{verified++;}})}});
+ expect((await payload.prepare(intent,new AbortController().signal)).digest).toBe(intent.payload_digest);
+ expect(reads).toBeGreaterThan(1);expect(admissions).toBeGreaterThan(reads);expect(verified).toBe(1);
+ expect((await artifacts.list(intent.publication_task_id)).find(row=>row.path==="media.mp4")).toMatchObject({size:bytes.length,sha256:digest});
 });

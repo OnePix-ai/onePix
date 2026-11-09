@@ -51,7 +51,7 @@ function readable(event:CreationJournalEventV2):string|undefined{
   return undefined;
 }
 export function createCreationContextCommandDefinitions(input:{task_session_id:string;journal:CreationJournalStore;registry:()=>AgentCommandRegistry;verify():Promise<void>}):readonly AgentCommandDefinition<unknown,unknown>[] {
-  return [
+  const commands:readonly AgentCommandDefinition<unknown,unknown>[] = [
     {id:'creation.tools.describe',version:'1.0.0',approval:'never',idempotency:'safe',sideEffect:'local-read',
       description:'Read one exact allowed command input schema. For pipeline.execute choose one pipeline_kind; for resources.author choose one resource_kind. This read does not grant execution or spending authority.',
       inputSchema:describeInput,outputSchema:z.object({descriptor}).strict(),
@@ -98,4 +98,7 @@ export function createCreationContextCommandDefinitions(input:{task_session_id:s
         return {event:{event_id:selected.event_id,sequence:selected.sequence,type:selected.payload.type,text,offset:request.offset,total_bytes:bytes.length,...(end<bytes.length?{next_offset:end}:{}),page_digest:await sha256(bytes.slice(request.offset,end))},next_cursor:selected.sequence};
       }},
   ];
+  // These two commands only observe this journal/registry and recheck current access.
+  // Their explicit lookup can recover a lost observation without a new dispatch grant.
+  return commands.map(command=>({...command,lookup:async(raw,context)=>({status:'succeeded',output:await command.execute(raw,context)})}));
 }

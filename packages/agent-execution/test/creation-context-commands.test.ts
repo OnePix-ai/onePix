@@ -17,6 +17,13 @@ function fixture(payload: unknown = {type:'user.message',text:'保留蓝色外�
  const context={signal:new AbortController().signal,task:{allowed_commands:[pipeline,...commands.map(({id,version})=>({id,version}))]}} as AgentCommandExecutionContext;
  return {registry,commands,context,event,events};
 }
+it('exposes an explicit read-only history lookup that rechecks current access',async()=>{
+ const f=fixture();let allowed=true,checks=0;
+ const definitions=createCreationContextCommandDefinitions({task_session_id:f.event.task_session_id,journal:{readHead:async()=>undefined,append:async()=>{throw Error('read only');},page:async()=>({items:[f.event]})},registry:()=>f.registry,verify:async()=>{checks++;if(!allowed)throw Error('read_access_revoked');}});
+ const read=definitions.find(command=>command.id==='creation.history.read')!;
+ expect(read.lookup).toBeDefined();expect(await read.lookup!({event_sequence:0,offset:0,limit_bytes:4096},f.context)).toMatchObject({status:'succeeded',output:{event:{event_id:f.event.event_id}}});expect(checks).toBeGreaterThan(0);
+ allowed=false;await expect(read.lookup!({event_sequence:0,offset:0,limit_bytes:4096},f.context)).rejects.toThrow('read_access_revoked');
+});
 it('publishes metadata first and retrieves only a requested pipeline schema without weakening dispatch validation',async()=>{
  const {registry,commands,context}=fixture();
  const full=registry.creationDescriptors([pipeline])[0]!;

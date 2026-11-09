@@ -17,6 +17,11 @@ export function compileProductionStyle(raw:unknown):ProductionStyleProjectionV1 
  const effect=(path:string,mechanism:ProductionStyleProjectionV1["effects"][number]["mechanism"],reason:string)=>effects.push({path,mechanism,reason,visual_assessment:"not-assessed"});
  const locks=input.locked_invariants.filter(item=>item.locked);if(locks.length){projection.locks=locks;const spoken=new Set<string>();for(const lock of locks){const key=canonicalCreationValue([lock.kind,lock.value]);if(!spoken.has(key)){spoken.add(key);prompt.push(`Preserve locked ${lock.kind}: ${lock.value}`);}}}
  if(technical){if(!input.technical_view)throw Error("production_technical_view_required");projection.technical_view=z.json().parse(JSON.parse(JSON.stringify(input.technical_view)) as unknown);prompt.push(`Technical asset view: ${input.technical_view.angle}; ${input.technical_view.projection}; ${input.technical_view.framing}. ${input.technical_view.framing==="scene-wide"?"Preserve the complete environment, architecture, furniture and spatial relationships; readable neutral lighting.":"Plain background, full subject, readable neutral lighting."}${input.technical_view.custom_angle?` yaw ${input.technical_view.custom_angle.yaw_degrees} degrees; pitch ${input.technical_view.custom_angle.pitch_degrees} degrees.`:""}`);}
+ if(technical&&input.technical_view){
+  projection.technical_composition="single-view";
+  prompt.push(`Output a single continuous image showing ONLY the ${input.technical_view.angle} view. ${input.technical_view.framing==="scene-wide"?"Show one continuous scene.":"Show exactly one instance of the subject."} No collage, contact sheet, grid, split panels or additional angles, even if the asset description describes a set of views.`);
+ }
+
  const appearanceLocked=locks.some(lock=>["material","color","costume","marking"].includes(lock.kind));
  if(input.art)for(const [field,value]of Object.entries(input.art)){
   if(["schema_version","policy"].includes(field)||value===""||value==="unspecified"||value===null||Array.isArray(value)&&!value.length)continue;

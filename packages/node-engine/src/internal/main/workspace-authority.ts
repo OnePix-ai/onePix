@@ -1,23 +1,25 @@
 import {AssetManagementAdmissions,assetManagementSourceTarget} from "../utility/assets/management-admission.js";
 import {requireAssetManagementIntent,assetManagementReadScopes} from "../utility/assets/management-authority.js";
 import {creationManagementEvidence} from "../utility/resources/resource-management-intent.js";
-import {assetWorkspaceCommandSchema,assetWorkspaceAdmissionSchema,type AssetWorkspaceCommandV1} from "@onepix/agent-contracts";
+import {assetWorkspaceCommandSchema,assetWorkspaceAdmissionSchema,type AssetWorkspaceCommandV1,type AssetWorkspaceAdmissionV1} from "@onepix/agent-contracts";
 import {assetVersionRefSchema,sameResourceScope,taskOwnershipScope,type AssetVersionRefV1,type ResourceScope} from "@onepix/domain";
 import {FileAssetPublicationStore,FileAssetCatalogStore,FileAssetReferenceStore} from "@onepix/persistence";
-import {resolveActivatedCreationIntent} from "../creation-intent-authority.js";
+import {resolveActivatedCreationIntent,resolveActivatedCreationIntentFromEvents} from "../creation-intent-authority.js";
 import { creationModelIdentitySchema } from "../creation-model-identity.js";
 import { verifyCreationConversationAction } from "@onepix/agent-execution";
 import { createHash, randomBytes } from "node:crypto";
 import { classifyCreationSourceBytes, creationSourceAffectedShots, creationSourceRefreshInputSchema, creationSourceRefreshSchema, creationSourceAdoptInputSchema, creationSourceAdmissionSchema, canonicalCreationValue, type CreationStateV2 } from "@onepix/application";
 import { taskSessionIdSchema, taskIdSchema, type TaskSessionId } from "@onepix/domain";
 import { reduceCreationJournal, creationInitializationSchema, creationAdmissionSchema, workspaceCommandSchema, workspaceMutationReceiptSchema, workspacePrefixContains, workspacePathAllows, workspaceGrantPathPolicy, type WorkspacePathPermissionV1, type CreationJournalEventV2, type CreationJournalHeadV2, type CreationInitializationV2, type CreationAdmissionV2, type CreationIntentGrantV2, type WorkspaceOperation, type WorkspaceCommandV1 } from "@onepix/agent-contracts";
-import { FileCreationModelPinStore, FileCreationSourceAdoptionStore, FileWorkspaceOperationStore, FileSkillEvaluationTrialStore, FileCreationInitializationStore, FileCreationAdmissionStore, FileCreationJournalStore, FileCreationSessionStore, FileTaskSessionStore, FileWorkspaceOwnerStore, FsTaskStore, FsTaskWorkspaceStore, type WorkspaceOwnerV1 } from "@onepix/persistence";
+import { FileCreationIntentStore, FileCreationModelPinStore, FileCreationSourceAdoptionStore, FileWorkspaceOperationStore, FileSkillEvaluationTrialStore, FileCreationInitializationStore, FileCreationAdmissionStore, FileCreationJournalStore, FileCreationSessionStore, FileTaskSessionStore, FileWorkspaceOwnerStore, FsTaskStore, FsTaskWorkspaceStore, type WorkspaceOwnerV1 } from "@onepix/persistence";
 import { ProjectFileServiceError, type ProjectFileService } from "./project-file-service.js";
 import type { WorkspaceHostBinding, WorkspaceHostRequest, NativeWorkspaceHistoryProof,NativeWorkspaceSetupDescriptor,NativeWorkspaceSetupGuard,NativeWorkspaceSetupProof } from "./workspace-host.js";
 
 const hash = (value: unknown) => createHash("sha256").update(canonicalCreationValue(value)).digest("hex");
 type Phase = "execute" | "commit" | "lookup";
 type Action = CreationJournalEventV2 & { payload: Extract<CreationJournalEventV2["payload"], { type: "action.intent" }> };
+type AssetAdmissionRequest={session_id:string;action_id:string;preflight_only?:true;command:AssetWorkspaceCommandV1;read_version?:AssetVersionRefV1|undefined};
+interface AssetAdmissionMemory {admission:AssetWorkspaceAdmissionV1;head_digest:string;state_digest:string;owner_digest:string;expires_at:number;execution:CreationInitializationV2|CreationAdmissionV2|CreationIntentGrantV2;pin:{key:{task_session_id:TaskSessionId;continuation_id:string;original_owner_digest:string};digest:string}|null;}
 /** A v2 grant uses the already charged original dispatch; lookup never renews it. */
 export function workspaceActionExpiresAt(original: CreationInitializationV2 | CreationAdmissionV2 | CreationIntentGrantV2, start: CreationJournalEventV2, action: Action, events: readonly CreationJournalEventV2[], head: CreationJournalHeadV2 | undefined, phase: Phase, now: number): string {
   const policy = original.local_tool_policy;
@@ -111,6 +113,7 @@ export class WorkspaceAuthority {
   readonly #tasks: FsTaskStore;
   readonly #workspaces: FsTaskWorkspaceStore;
   readonly #opening = new Map<string, Promise<WorkspaceOwnerV1>>();
+  readonly #assetAdmissionMemory=new Map<string,AssetAdmissionMemory>();
   constructor(private readonly options: { root: string; tasksRoot: string; files: ProjectFileService; now: () => number; observeOriginalMutations?: (requests:readonly WorkspaceHostRequest[],currentTrash:string|undefined,signal:AbortSignal)=>Promise<readonly NativeWorkspaceHistoryProof[]>; lookupOriginalMutation?: (request: WorkspaceHostRequest, signal: AbortSignal) => Promise<unknown>; readOriginalMutationBinding?: (request: WorkspaceHostRequest, signal: AbortSignal) => Promise<{operation_id:string;binding_sha256:string}>; observeOriginalTrialSetup?:(request:WorkspaceHostRequest,signal:AbortSignal)=>Promise<NativeWorkspaceSetupProof>; readOriginalTrialSetup?:(request:WorkspaceHostRequest,signal:AbortSignal)=>Promise<NativeWorkspaceSetupProof> }) {
     this.#sessions = new FileCreationSessionStore(options.root); this.#metadata = new FileTaskSessionStore(options.root);
     this.#initializations = new FileCreationInitializationStore(options.root); this.#admissions = new FileCreationAdmissionStore(options.root);
@@ -136,7 +139,7 @@ export class WorkspaceAuthority {
   /** Exact activated execution intent is distinct from the immutable source/root owner. */
   async #executionOriginal(id:TaskSessionId,action:Action,events:readonly CreationJournalEventV2[],original:CreationInitializationV2|CreationAdmissionV2){
     if(!events.some(event=>event.payload.type==="continuation.start"&&event.payload.continuation_id===action.payload.continuation_id))throw Error("workspace_action_mismatch");
-    const intent=await resolveActivatedCreationIntent({root:this.options.root,journal:this.#journal,initializations:this.#initializations,admissions:this.#admissions},id,action.payload.continuation_id);
+    const intent=await resolveActivatedCreationIntentFromEvents({root:this.options.root,journal:this.#journal,initializations:this.#initializations,admissions:this.#admissions},id,events,action.payload.continuation_id);
     return intent?.grant??original;
   }
   async #owner(id: TaskSessionId): Promise<WorkspaceOwnerV1> {
@@ -326,10 +329,34 @@ export class WorkspaceAuthority {
     if(hash(current)!==hash(owner)||latest?.revision!==head?.revision||work?.revision!==state.revision)throw Error("asset_authority_changed");
     return{task_session_id:id,source_scopes:scopes,authority_digest:hash({owner,execution:(activated?.grant??original).identity_digest,head_revision:head?.revision,state_revision:state.revision}),...(sourceRoot?{source_root:sourceRoot}:sourceRootUnavailable?{source_root_unavailable:true as const}:{})};
   }
+  /** Reuse only immutable derivations from a fully verified identical head.
+   * readHead still verifies the complete history at the final live boundary. */
+  async #rememberedAssetAdmission(key:string,request:AssetAdmissionRequest,owner:WorkspaceOwnerV1,original:CreationInitializationV2|CreationAdmissionV2,state:CreationStateV2,signal:AbortSignal){
+    const prior=this.#assetAdmissionMemory.get(key);if(!prior)return undefined;
+    const changed=()=>{this.#assetAdmissionMemory.delete(key);return undefined;};
+    if(hash(owner)!==prior.owner_digest||hash(state)!==prior.state_digest)return changed();
+    const live=()=>{signal.throwIfAborted();if(this.options.now()>=prior.expires_at)throw Error("workspace_time_expired");};live();
+    const execution="original_owner"in prior.execution?await new FileCreationIntentStore(this.options.root).get(prior.execution.operation_id):original;
+    if(!execution||hash(execution)!==hash(prior.execution))return changed();
+    if(prior.pin){const pin=await new FileCreationModelPinStore({root:this.options.root,modelSchema:creationModelIdentitySchema}).get(prior.pin.key);if(!pin||hash(pin)!==prior.pin.digest)return changed();}
+    const target=await this.options.files.workspaceRoot(prior.admission.target_scope);
+    if(target.root_identity!==prior.admission.target_root.identity||target.revision!==prior.admission.target_root.revision)return changed();
+    const version="version"in request.command?request.command.version:request.read_version;
+    if(version){const store=new FileAssetPublicationStore(this.options.root);await store.findPublication(version);const location=await store.loadLocation(version),root=await this.options.files.workspaceRoot(version.scope),binding={...location.binding,identity:root.root_identity,revision:root.revision};if(hash(binding)!==hash(prior.admission.source_root))return changed();}
+    const current=await this.#sourceOwner(taskSessionIdSchema.parse(request.session_id)),work=await this.#sessions.get(request.session_id);
+    if(hash(current)!==prior.owner_digest||!work||hash(work)!==prior.state_digest)return changed();
+    // This is the normal, fully validating history read, never an unchecked pointer.
+    const head=await this.#journal.readHead(request.session_id);if(!head||hash(head)!==prior.head_digest)return changed();
+    live();return assetWorkspaceAdmissionSchema.parse(prior.admission);
+  }
   /** An asset action derives both scopes from the original work and original journal decision. */
-  async assetAdmission(request:{session_id:string;action_id:string;preflight_only?:true;command:AssetWorkspaceCommandV1;read_version?:AssetVersionRefV1|undefined},signal:AbortSignal){
+  async assetAdmission(request:AssetAdmissionRequest,signal:AbortSignal){
     signal.throwIfAborted();if(request.preflight_only&&request.command.operation!=="adopt")throw Error("asset_preflight_operation_denied");const command=assetWorkspaceCommandSchema.parse(request.command),id=taskSessionIdSchema.parse(request.session_id),owner=await this.#sourceOwner(id);
-    const {original,state}=await this.#original(id),head=await this.#journal.readHead(id);
+    const {original,state}=await this.#original(id);
+    if(owner.revoked||owner.source_read_revoked)throw Error("asset_scope_denied");
+    const memoryKey=hash({session_id:id,action_id:request.action_id,command,read_version:request.read_version??null});
+    if(!request.preflight_only){const remembered=await this.#rememberedAssetAdmission(memoryKey,request,owner,original,state,signal);if(remembered)return remembered;}
+    const head=await this.#journal.readHead(id);
     if(!head)throw Error("asset_action_stale");
     if(owner.revoked||owner.source_read_revoked)throw Error("asset_scope_denied");
     const events:CreationJournalEventV2[]=[];await this.#journal.visit(id,event=>{if(events.length>=10000)throw Error("workspace_journal_limit");events.push(event);});
@@ -339,10 +366,12 @@ export class WorkspaceAuthority {
     const modelRequest=events.find(event=>event.event_id===(decision.payload as Extract<typeof decision.payload,{type:"model.decision"}>).request_event_id),start=events.find(event=>event.payload.type==="continuation.start"&&event.payload.continuation_id===payload.continuation_id);
     if(!start||start.payload.type!=="continuation.start"||modelRequest?.payload.type!=="model.request")throw Error("asset_action_stale");
     const execution=await this.#executionOriginal(id,action as Action,events,original),policy=execution.local_tool_policy;if(command.operation!=="query"&&command.operation!=="impact"&&!policy?.asset_mutations?.some(ref=>ref.id===`assets.${command.operation}`))throw Error("asset_scope_denied");
+    let pinProof:AssetAdmissionMemory["pin"]=null;
     if(payload.conversation_id){
-      const pin=await new FileCreationModelPinStore({root:this.options.root,modelSchema:creationModelIdentitySchema}).get({task_session_id:id,continuation_id:payload.continuation_id,original_owner_digest:execution.identity_digest});
+      const key={task_session_id:id,continuation_id:payload.continuation_id,original_owner_digest:execution.identity_digest},pin=await new FileCreationModelPinStore({root:this.options.root,modelSchema:creationModelIdentitySchema}).get(key);
       if(!pin)throw Error("workspace_original_model_pin_missing");
       verifyCreationConversationAction({action,decision,request:modelRequest,events,head,state,phase:"dispatch",digest:hash,model_digest:hash(pin.model)});
+      pinProof={key,digest:hash(pin)};
     }else if(head?.continuation?.status!=="active"||head.continuation.active_action?.event_id!==action.event_id||head.continuation.active_decision?.event_id!==decision.event_id||state.session.phase!=="working"||action.document_revision!==state.document.revision||action.stage!==state.session.current_stage||events.some(event=>(event.payload.type==="user.message"||event.payload.type==="control.notice")&&event.sequence>modelRequest.sequence))throw Error("asset_action_stale");
     const originalDeadline=workspaceActionExpiresAt(execution,start,action as Action,events,head,request.preflight_only?"lookup":"execute",this.options.now());
     if(!request.preflight_only&&this.options.now()>=Date.parse(originalDeadline)||policy?.max_tool_calls!==null&&policy?.max_tool_calls!==undefined&&events.filter(event=>event.payload.type==="action.intent"&&event.payload.continuation_id===payload.continuation_id).length>policy.max_tool_calls)throw Error("asset_action_stale");
@@ -372,7 +401,9 @@ export class WorkspaceAuthority {
     }
     const latest=await this.#journal.readHead(id),current=await this.#sourceOwner(id),work=await this.#sessions.get(id);
     signal.throwIfAborted();if(hash(current)!==hash(owner)||latest?.revision!==head.revision||work?.revision!==state.revision)throw Error("asset_authority_changed");
-    return assetWorkspaceAdmissionSchema.parse({schema_version:1,...(request.preflight_only?{preflight_only:true}:{}),task_session_id:id,task_id:owner.task_id,action_id:action.event_id,action_digest:hash(action),request_digest:hash(command),work:{id:state.document.id,revision:state.document.revision,digest:hash(state.document)},target_scope:targetScope,target_root:targetRoot,source_scopes:scopes,...(sourceRoot?{source_root:sourceRoot}:{}),owner_digest:owner.original_sha256,grant_revision:owner.revision});
+    const admission=assetWorkspaceAdmissionSchema.parse({schema_version:1,...(request.preflight_only?{preflight_only:true}:{}),task_session_id:id,task_id:owner.task_id,action_id:action.event_id,action_digest:hash(action),request_digest:hash(command),work:{id:state.document.id,revision:state.document.revision,digest:hash(state.document)},target_scope:targetScope,target_root:targetRoot,source_scopes:scopes,...(sourceRoot?{source_root:sourceRoot}:{}),owner_digest:owner.original_sha256,grant_revision:owner.revision});
+    if(!request.preflight_only){if(this.#assetAdmissionMemory.size>=32)this.#assetAdmissionMemory.clear();this.#assetAdmissionMemory.set(memoryKey,{admission:structuredClone(admission),head_digest:hash(head),state_digest:hash(state),owner_digest:hash(owner),expires_at:Date.parse(originalDeadline),execution:structuredClone(execution),pin:pinProof});}
+    return admission;
   }
   /** A new keyed adoption action may inspect only the historical import's exact locator. */
   async sourceAdmission(request:{session_id:string;action_id:string;import_operation_id:string},signal:AbortSignal){

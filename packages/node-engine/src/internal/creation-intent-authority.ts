@@ -16,6 +16,11 @@ export async function resolveActivatedCreationIntent(entry: CreationIntentEviden
   await entry.journal.visit(id, event => {
     events.push(event);
   });
+  return resolveActivatedCreationIntentFromEvents(entry,id,events,continuationId);
+}
+/** Reuse a complete projection already validated by the journal store in this
+ * admission. The caller still compares its original head/state before return. */
+export async function resolveActivatedCreationIntentFromEvents(entry:CreationIntentEvidence,id:string,events:readonly CreationJournalEventV2[],continuationId?:string){
   const start = continuationId ? events.find(event => event.payload.type === "continuation.start" && event.payload.continuation_id === continuationId) : undefined;
   const boundary = start?.sequence ?? Infinity;
   const activation = events.findLast(event => event.sequence < boundary && event.payload.type === "control.notice" && event.payload.text.startsWith("Creation intent grant: "));

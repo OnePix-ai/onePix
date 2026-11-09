@@ -2,6 +2,11 @@ import {expect,it} from "vitest";
 import {defaultStyleBrand,defaultStyleLayout} from "@onepix/domain";
 import {compileProductionStyle} from "../src/creation/production-style.js";
 const camera={schema_version:1,framing:"close-up",angle:"low",focal_intent:"shallow depth of field",motion:"push-in",strength:0.8,pacing:"slow",transition:"cut",applies_to:["image","video"],policy:{importance:"preferred",mechanisms:["prompt-guidance"]}};
+it.each(["front","left","back","three-quarter-left"])("limits an asset node to one %s view even when its asset describes a full view set",angle=>{
+ const style=compileProductionStyle({schema_version:1,purpose:"asset-view",locked_invariants:[],technical_view:{angle,projection:"perspective",framing:"full-subject"}});
+ expect(style.consumed_projection.technical_composition).toBe("single-view");expect(style.prompt).toContain(`ONLY the ${angle} view`);expect(style.prompt).toContain("exactly one instance of the subject");expect(style.prompt).toContain("No collage, contact sheet, grid, split panels or additional angles");
+ const storyboard=compileProductionStyle({schema_version:1,purpose:"storyboard",locked_invariants:[]});expect(storyboard.prompt).not.toContain("No collage");
+});
 it("camera changes do not change the technical view consumed projection",()=>{
  const base={schema_version:1,purpose:"asset-view",camera,locked_invariants:[],technical_view:{angle:"front",projection:"orthographic",framing:"full-subject"}};
  const first=compileProductionStyle(base),second=compileProductionStyle({...base,camera:{...camera,motion:"pan",focal_intent:"deep focus"}});

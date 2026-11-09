@@ -28,7 +28,7 @@ export async function boundedCompositionBytes(path: string, maxBytes = compositi
 }
 export async function inspectFrameClock(io: CompositionIO, path: string, selector: "v:0" | "a:0") {
   const result = await io.runner.run({ executable: "ffprobe", argv: ["-v", "error", "-select_streams", selector, "-show_frames", "-show_entries", "frame=best_effort_timestamp,duration", "-of", "compact=p=0", path],
-    cwd: io.workspace.work, correlationId: io.context.correlationId, signal: io.context.signal, timeoutMs: 30_000, logBudgetBytes: 262144 });
+    cwd: io.workspace.work, correlationId: io.context.correlationId, signal: io.context.signal, timeoutMs: 120_000, logBudgetBytes: 262144 });
   if (!result.ok) { const { MediaExecutionError } = await import("./media-executor.js"); throw new MediaExecutionError(result.diagnostic); }
   const frames: { pts: string; duration: string }[] = [];
   for (const line of result.stdout.split(/\r?\n/u)) {

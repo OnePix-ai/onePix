@@ -1,4 +1,4 @@
-import {expect,it} from "vitest";
+import {expect,it,vi} from "vitest";
 import {assetHostFixture} from "./asset-preparation-host-fixture.js";
 it("refuses library publication absent the original preparation publish grant before any output effect",async()=>{
  const {NativePreparedAssetPublication}=await import("../../../../packages/node-engine/src/internal/utility/assets/prepared-publication.js"),f=await assetHostFixture(),host=f.context.services.assets,signal=new AbortController().signal,packages=await host.prepare(f.f.admission.task_id,f.input,await host.normalize(f.f.admission.task_id,f.input,signal),signal);let effects=0;
@@ -12,6 +12,12 @@ it.each([false,true])("copies native prepared views to a separate durable public
  const nativeCommit={complete:async(task:string)=>{const state=await publications.loadByTask(task);if(!state)throw Error("original intent");const rows=await target.list(task);commits++;committed={schema_version:1,state:"committed",task_id:task,output_owner_task_id:task,project_id:`project_${"0".repeat(26)}`,expected_project_revision:0,expected_root_identity:identity,manifest_sha256:state.intent.payload_digest,artifact_count:rows.length,total_bytes:rows.reduce((sum,row)=>sum+row.size,0),attempt_id:"controlled_native_commit",protocol_version:"2.0",slot:0,prepared_at:clock.now().toISOString(),updated_at:clock.now().toISOString()};}};
  const owner=new NativePreparedAssetPublication({...f.nativeOptions,artifacts:artifacts as never,entry:f.hostOptions.entry,publications,catalog,workspaces,clock,publisher:nativeCommit,intents:{load:async()=>committed} as never,packages:{verifyPublication:async()=>{}},binding:async()=>({scope:{kind:"global"},root_id:"root_global",identity,revision:0})} as never),host=new NativeAssetPreparationHost({...f.hostOptions,artifacts:artifacts as never,publication:owner},f.lease as never),sources=await host.normalize(admission.task_id,f.input,signal),packages=await host.prepare(admission.task_id,f.input,sources,signal),published=packages[0]!;
  expect(published.sources).toEqual([]);expect(published.view_set.views.every(view=>view.origin.kind==="generation")).toBe(true);expect(published.publication).toBeDefined();const record=await publications.findPublication(published.publication!);expect(record.publication_task_id).not.toBe(admission.task_id);expect((await target.list(record.publication_task_id)).length).toBeGreaterThan(4);expect((await catalog.list({kind:"global"})).entries[0]!.selected).toBe(true);expect(commits).toBe(1);
+ const retained=(await publications.load(record.operation_id))!;
+ const staticCompile=vi.spyOn(owner as any,"compile").mockRejectedValue(Error("immutable_media_recompiled_inside_native_lease"));
+ await expect(owner.verifyIntent(retained.intent,signal)).resolves.toBeUndefined();expect(staticCompile).not.toHaveBeenCalled();
+ await expect(owner.verifyIntent({...retained.intent,payload_digest:"f".repeat(64)},signal)).rejects.toThrow("asset_publication_original_proof");
+ operation.cancel_requested_at=clock.now().toISOString();await expect(owner.verifyIntent(retained.intent,signal)).rejects.toThrow("asset_publication_original_grant");delete operation.cancel_requested_at;
+ staticCompile.mockRestore();
  const {publication:_selected,...original}=published;expect((await owner.publish(admission,original,signal)).publication).toEqual(published.publication);expect(commits).toBe(1);expect(f.submits()).toBe(3);
  }finally{await rm(root,{recursive:true,force:true});}
 },60000);

@@ -30,6 +30,24 @@ function fixture(streams: Record<string, unknown>[] = [video()]) {
 }
 
 describe("exact FFprobe evidence", () => {
+  it("allows a full decoded frame count beyond metadata latency without extending ordinary probes", async () => {
+    const adapter = new FfmpegProbeAdapter({ run: async request => {
+      // A bounded video decode takes 90s; reading only its metadata takes 20s.
+      const elapsed = request.argv.includes("-count_frames") ? 90_000 : 20_000;
+      if (request.timeoutMs <= elapsed) return { ok: false, diagnostic: {
+        code: "MEDIA_TIMEOUT", correlation_id: request.correlationId,
+        detail: "Media process timed out", retryable: false, stage: "media",
+      } };
+      return { ok: true, exitCode: 0, stderr: "", stdout: JSON.stringify({
+        format: { duration: "120", format_name: "mov,mp4" },
+        streams: [video(0, { duration: "120", duration_ts: 3_600_000, nb_read_frames: "3600" })],
+      }) };
+    } });
+    const counted = await adapter.inspect("/owned/input.mp4", { ...context, countFrames: true });
+    expect(counted.timing.videoExact?.decoded_frames).toBe("3600");
+    await expect(adapter.inspect("/owned/input.mp4", context)).rejects.toMatchObject({ diagnostic: { code: "MEDIA_TIMEOUT" } });
+  });
+
   it("retains ticks and only acknowledges counts requested by this inspection", async () => {
     const { adapter, run } = fixture();
     const normal = await adapter.inspect("/owned/input.mp4", context);

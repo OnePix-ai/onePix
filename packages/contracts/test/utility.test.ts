@@ -53,6 +53,14 @@ const WORKFLOW_AVAILABILITY = {
 } as const;
 
 describe("provider Utility contracts", () => {
+  it("accepts only bounded original workflow refresh startup metadata", () => {
+    const event = { ...ENVELOPE, type: "provider.workflow-refresh-started", profile_id: PROFILE_ID, snapshot_id: SNAPSHOT.snapshot_id, workload: { source_count: 21, concurrency: 4 } };
+    expect(utilityEventSchema.parse(event)).toEqual(event);
+    for (const workload of [{source_count:0,concurrency:4},{source_count:257,concurrency:4},{source_count:21,concurrency:0},{source_count:21,concurrency:5},{source_count:21,concurrency:4,timeout_ms:600000}]) {
+      expect(utilityEventSchema.safeParse({...event,workload}).success).toBe(false);
+    }
+  });
+
   it("accepts only the exact bounded prepared Registry ID", () => {
     expect(preparedProviderRegistryIdSchema.parse(PREPARED_ID)).toBe(PREPARED_ID);
     for (const value of [

@@ -12,8 +12,8 @@ export async function compileAssetScopeTransform(input: {
  const source = assetVersionManifestSchema.parse(input.source), original = assetVersionRefSchema.parse(input.source_version);
  if (original.asset_id !== source.asset.asset_id || original.revision !== source.asset.revision || !sameResourceScope(original.scope, source.asset.scope) || original.digest !== await hash(encoded(source))) throw Error("asset_scope_source_mismatch");
  const asset = assetIdentitySchema.parse({ scope: input.target_scope, asset_id: input.target_asset_id, revision: input.revision ?? 1 });
- const editing = asset.asset_id === original.asset_id;
- if (editing && (!sameResourceScope(asset.scope, original.scope) || asset.revision !== original.revision + 1)) throw Error("asset_scope_revision_conflict");
+ const editing = asset.asset_id === original.asset_id && sameResourceScope(asset.scope, original.scope);
+ if (editing && asset.revision !== original.revision + 1) throw Error("asset_scope_revision_conflict");
  if (!editing && asset.revision !== 1) throw Error("asset_scope_new_identity_required");
  const overrides = new Map<string, Uint8Array>();
  const entries = [];

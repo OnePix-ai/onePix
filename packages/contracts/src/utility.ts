@@ -122,6 +122,12 @@ export const preparedProviderRegistryIdSchema = z.string().regex(
 export const providerRemovalReservationIdSchema = z.string().regex(
   /^provider_removal_[a-z0-9]{26}$/u,
 );
+export const providerWorkflowRefreshWorkloadSchema = z.object({
+  source_count: z.number().int().min(1).max(256),
+  concurrency: z.number().int().min(1).max(4),
+}).strict();
+export type ProviderWorkflowRefreshWorkload = z.infer<typeof providerWorkflowRefreshWorkloadSchema>;
+
 export const providerRemovalReservationLeaseTimeoutMs = 30_000;
 export const providerRemovalReservationRenewIntervalMs = 10_000;
 export type ProviderRemovalReservationId = z.infer<
@@ -787,6 +793,13 @@ export const utilityEventSchema = z.discriminatedUnion("type", [
     type: z.literal("provider.workflow-cataloged"),
     workflows: z.array(workflowCatalogEntrySchema),
   }).strict(),
+  z.object({
+    ...providerUtilityEnvelope,
+    type: z.literal("provider.workflow-refresh-started"),
+    profile_id: providerProfileIdSchema,
+    snapshot_id: providerSnapshotIdSchema,
+    workload: providerWorkflowRefreshWorkloadSchema,
+  }).strict(),
   z
     .object({
       ...providerUtilityEnvelope,
@@ -907,6 +920,7 @@ export interface ProviderUtilityControl {
     profile_id: ProviderProfileId,
     snapshot: ProviderConfigSnapshot,
     signal: AbortSignal,
+    onStarted?: (workload: ProviderWorkflowRefreshWorkload) => void,
   ): Promise<PreparedProviderWorkflowRefresh>;
 }
 

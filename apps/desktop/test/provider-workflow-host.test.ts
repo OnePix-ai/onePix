@@ -484,6 +484,22 @@ function createRunningHubRefreshHost(input: {
 }
 
 describe("Utility workflow provider composition", () => {
+  it("rejects an empty RunningHub source set before announcing or performing refresh work", async () => {
+    const profile = runningHubProfile();
+    let started = false, refreshed = false;
+    const host = createRunningHubRefreshHost({
+      profile, catalog: { entries: [], comfyUiBundles: [], runningHubSources: [], runningHubMappings: [] },
+      publish: async () => { throw Error("Empty refresh cannot publish"); },
+      refresh: async () => { refreshed = true; throw Error("Empty refresh cannot dispatch"); },
+    });
+    try {
+      await expect(host.prepareWorkflowRefresh(profile.profile_id, snapshot(profile), new AbortController().signal, () => { started = true; }))
+        .rejects.toMatchObject({ code: "WORKFLOW_MAPPING_STALE" });
+      expect(started).toBe(false);
+      expect(refreshed).toBe(false);
+    } finally { host.dispose(); }
+  });
+
   it("loads only strict packaged workflow resources from the supplied package root", async () => {
     const userDataRoot = await workflowUserDataRoot("onepix-workflow-user-");
     const { loadUtilityWorkflowCatalog } = await import(
@@ -926,13 +942,16 @@ describe("Utility workflow provider composition", () => {
     const candidateSnapshot = snapshot(profile, 2);
     await host.applyStartupSnapshot(currentSnapshot);
     const oldLease = host.retainCurrent();
+    let startupEvents = 0;
 
     const prepared = await host.prepareWorkflowRefresh(
       profile.profile_id,
       candidateSnapshot,
       new AbortController().signal,
+      workload => { expect(calls).toBe(0); expect(workload).toEqual({ source_count: 21, concurrency: 4 }); startupEvents += 1; },
     );
 
+    expect(startupEvents).toBe(1);
     expect(calls).toBe(fixtures.catalog.runningHubSources.length);
     expect(calls).toBe(21);
     expect(maximumActive).toBe(4);
