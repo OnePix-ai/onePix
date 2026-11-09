@@ -4,7 +4,8 @@ import {tmpdir} from "node:os";
 import {join} from "node:path";
 import {afterEach,expect,it,vi} from "vitest";
 import {canonicalCreationValue,CreationSessionService,compileMediaAssetManifest,assetPublicationIntentSchema} from "@onepix/application";
-import {artifactRefSchema,assetPublicationSchema,assetAdoptionReceiptSchema,resourceRefSchema} from "@onepix/domain";
+import {artifactRefSchema,assetPublicationSchema,assetAdoptionReceiptSchema,assetSourceBindingSchema,resourceRefSchema} from "@onepix/domain";
+import type {AdoptedImageSource} from "../../../../packages/node-engine/src/internal/utility/assets/adopted-image-sources.js";
 import {creationJournalEventSchema,creationResearchGrantSchema,creationResearchImportSchema,type CreationJournalEventV2,type CreationTurnV2} from "@onepix/agent-contracts";
 import {FileAssetAdoptionStore,FileAssetPublicationStore,FileCreationResearchStore,FileCreationSessionStore,FileWorkspaceOwnerStore} from "@onepix/persistence";
 import {creationFixture} from "../../../../packages/application/test/creation-fixture.js";
@@ -63,6 +64,22 @@ it("retains both exact adopted character resources across later operations and r
  expect(facts.items.find(row=>row.operation_id==="operation_posy")?.output).toMatchObject({entries:[{target:posy.resource}]});
  expect(await creationDurableActionEvidence({...f,sessions:new FileCreationSessionStore(f.root)})).toEqual(facts);
  expect(await import("node:fs/promises").then(fs=>fs.readdir(f.root,{recursive:true}))).toEqual(before);
+});
+it.each(["none","angle","source","adoption"] as const)("retains only the exact verified view binding in durable context: %s",async fault=>{
+ const f=await fixture(),row=await f.adopted("view"),artifact=artifactRefSchema.parse({schema_version:1,task_id:task,id:`art_${"v".repeat(26)}`,kind:"image",digest:row.resource.digest});
+ const binding=assetSourceBindingSchema.parse({schema_version:1,id:"front_view",asset_id:row.receipt.version.asset_id,source:artifact,origin:{kind:"asset-version",version:row.receipt.version,adoption:row.resource},image:{width:32,height:32,exif_orientation:1},subject:{kind:"unresolved"},known_view:"front"});
+ const authority:AdoptedImageSource={adoption:row.resource,adoption_id:row.receipt.id,entry_id:"media",receipt_digest:hash(row.receipt),version:row.receipt.version,task_id:task,work_id:f.state.document.id,scope:{kind:"global"},artifact,binding,record:{schema_version:1,task_id:task,path:"verified.png",kind:"image",created_at:now,sha256:artifact.digest,size:3},media_type:"image/png"};
+ const selected=structuredClone(binding);
+ if(fault==="angle")selected.known_view="back";
+ if(fault==="source")selected.source={...selected.source,digest:"f".repeat(64)};
+ if(fault==="adoption"&&selected.origin.kind==="asset-version")selected.origin.adoption={...selected.origin.adoption,digest:"f".repeat(64)};
+ const image={entry_id:"media",artifact,binding:selected};
+ if(row.observation.payload.type!=="action.observation")throw Error("Observation fixture required");
+ row.observation.payload.output=JSON.parse(JSON.stringify({...row.receipt,adopted_images:[image]}));
+ const verifyAdoptedImage=vi.fn(async()=>authority),facts=await creationDurableActionEvidence({...f,verifyAdoptedImage});
+ expect(verifyAdoptedImage).toHaveBeenCalledWith(artifact,image);
+ if(fault==="none"){expect(facts.truncated).toBe(false);expect(facts.items[0]?.output).toMatchObject({adopted_images:[image]});}
+ else{expect(facts.items).toEqual([]);expect(facts.truncated).toBe(true);}
 });
 it.each(["bytes","foreign action","foreign task","revoked"])("does not retain an adoption when its original owner proof fails: %s",async fault=>{
  const f=await fixture(),row=await f.adopted("pip");

@@ -169,7 +169,9 @@ export function CreationWork({
   },[workspace,detail.task_session_id,detail.project_id,sourceVersions]);
   if(detail.creation_history)return <ConversationDetails ownerKey={detail.task_session_id} title={detail.creation_history.title??detail.display_title} summary={t("creation.work.historyReadOnly")}><p>{t("creation.work.historyReadOnly")}</p></ConversationDetails>;
   if(work&&detail.creation_document&&detail.creation_document.work_kind!=="video")return <ProductionWorkSummary api={api} detail={detail} document={detail.creation_document} busy={busy} apply={apply} onOpenTaskSession={onOpenTaskSession} onContinue={onContinue} continueDisabled={continueDisabled}/>;
-  if (!work || !doc || !doc.shots.length && !doc.artifacts.length && !work.pending_review&&!detail.creation_source_links?.length) return null;
+  // Source adoption can need recovery before it adds anything to the document.
+  // Keep the existing work controls available throughout that preparation.
+  if (!work || !doc) return null;
   const base = () => ({
     schema_version: 1 as const,
     task_session_id: detail.task_session_id,

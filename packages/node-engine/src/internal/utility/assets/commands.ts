@@ -2,7 +2,7 @@ import {assetManagementPreAdmissionRejection} from "./management-preflight.js";
 import {AssetManagementAdmissions,assetManagementReceipt,assetManagementSourceTarget,assetManagementTargetScope,type AssetManagementAdmission} from "./management-admission.js";
 import {requireAssetManagementIntent,assetManagementReadScopes} from "./management-authority.js";
 import type {NativeAssetCommandFlows} from "./command-flows.js";
-import {NativeAdoptedImages} from "./adopted-image-sources.js";
+import {NativeAdoptedImages,adoptedImageReference} from "./adopted-image-sources.js";
 import {NativeAssetPackageHydration} from "./hydration-owner.js";
 import {FileWorkspaceOwnerStore} from "@onepix/persistence";
 import {createHash} from "node:crypto";
@@ -107,7 +107,7 @@ export function createCreatorAssetCommands(options:{root:string;flows?:Pick<Nati
    const rejectedImage=await adoptedImages(context).rejection(state.id,context.signal);if(rejectedImage)return{status:"failed",output:rejectedImage};
    const target=new NativeAssetAdoptionMaterializer({resources:options.resources,artifacts:options.artifacts,revalidate:async()=>{throw Error("lookup_has_no_effect_authority");}});
    for(const entry of state.receipt.entries)await target.verify(state.admission,entry,context.signal);
-   const packageOwner=hydration(context),asset_package=await packageOwner.read(state.id,context.signal);if(!asset_package&&await packageOwner.isPackage(state.id,context.signal))return undefined;const imageOwner=adoptedImages(context),adopted_images=(await imageOwner.read(state.id,context.signal)).map(({entry_id,artifact})=>({entry_id,artifact}));if(!adopted_images.length&&await imageOwner.isImage(state.id,context.signal))return undefined;return{status:"succeeded",output:{...state.receipt,...(asset_package?{asset_package}:{}),...(adopted_images.length?{adopted_images}:{})}};
+   const packageOwner=hydration(context),asset_package=await packageOwner.read(state.id,context.signal);if(!asset_package&&await packageOwner.isPackage(state.id,context.signal))return undefined;const imageOwner=adoptedImages(context),adopted_images=(await imageOwner.read(state.id,context.signal)).map(adoptedImageReference);if(!adopted_images.length&&await imageOwner.isImage(state.id,context.signal))return undefined;return{status:"succeeded",output:{...state.receipt,...(asset_package?{asset_package}:{}),...(adopted_images.length?{adopted_images}:{})}};
   }
  });
 }

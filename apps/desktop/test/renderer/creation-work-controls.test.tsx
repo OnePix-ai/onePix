@@ -18,6 +18,19 @@ function completedPolicyDetail(): TaskSessionDetailViewV1 {
   } as unknown as TaskSessionDetailViewV1;
 }
 
+it("keeps the original recovery control available before any shots or artifacts exist", () => {
+  const detail = completedPolicyDetail(), document = detail.creation_document!;
+  if (document.work_kind !== "video") throw Error("Video fixture required");
+  document.shots = [];
+  document.artifacts = [];
+  detail.creation!.phase = "working";
+  detail.creation!.current_stage = "brief";
+  const onContinue = vi.fn();
+  render(<ChineseWork api={{} as TaskSessionApi} detail={detail} busy={false} onFeedback={vi.fn()} apply={vi.fn()} onContinue={onContinue} />);
+  fireEvent.click(screen.getByRole("button", {name: "继续制作"}));
+  expect(onContinue).toHaveBeenCalledOnce();
+});
+
 it("changes a completed work policy when only final execution bookkeeping advanced its version", async () => {
   const displayed = completedPolicyDetail(), latest = structuredClone(displayed);
   latest.creation!.aggregate_revision = 18;
