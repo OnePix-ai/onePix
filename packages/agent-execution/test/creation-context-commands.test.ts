@@ -2,7 +2,7 @@ import { expect, it } from 'vitest';
 import { AgentCommandRegistry, type AgentCommandExecutionContext } from '../src/command-registry.js';
 import { createPipelineCommandDefinition } from '../src/pipeline-command.js';
 import { createCreationContextCommandDefinitions } from '../src/creation-context-commands.js';
-import { creationJournalEventSchema } from '@onepix/agent-contracts';
+import { creationJournalEventSchema, preflightSafeJsonValue } from '@onepix/agent-contracts';
 import {createStandardInput,createAssetBasedInput} from '@onepix/application';
 import {templateBundleRefSchema} from '@onepix/domain';
 
@@ -17,6 +17,13 @@ function fixture(payload: unknown = {type:'user.message',text:'保留蓝色外�
  const context={signal:new AbortController().signal,task:{allowed_commands:[pipeline,...commands.map(({id,version})=>({id,version}))]}} as AgentCommandExecutionContext;
  return {registry,commands,context,event,events};
 }
+it('keeps the exact series contract safe to publish as a durable tool observation',async()=>{
+ const {commands,context,event}=fixture(),describe=commands.find(command=>command.id==='creation.tools.describe')!;
+ const output=await describe.execute({tool:pipeline,pipeline_kind:'series-production'},context);
+ const snapshot=preflightSafeJsonValue(output,{maxSerializedBytes:256*1024,maxArrayItems:4096,maxDepth:64,maxNodes:65536,maxObjectKeys:2048,maxStringBytes:256*1024});
+ expect(snapshot.ok,snapshot.ok?'':JSON.stringify(snapshot.issues)).toBe(true);
+ expect(creationJournalEventSchema.parse({...event,payload:{type:'action.observation',continuation_id:'series_contract',action_event_id:'describe_action',operation_id:'describe_operation',status:'succeeded',output}}).payload).toMatchObject({status:'succeeded'});
+});
 it('exposes an explicit read-only history lookup that rechecks current access',async()=>{
  const f=fixture();let allowed=true,checks=0;
  const definitions=createCreationContextCommandDefinitions({task_session_id:f.event.task_session_id,journal:{readHead:async()=>undefined,append:async()=>{throw Error('read only');},page:async()=>({items:[f.event]})},registry:()=>f.registry,verify:async()=>{checks++;if(!allowed)throw Error('read_access_revoked');}});

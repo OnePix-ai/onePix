@@ -5,6 +5,17 @@ const unknown={status:"unknown" as const},known=(value:string|boolean|number)=>(
 const script=(text:string,revision=0)=>screenplaySchema.parse({schema_version:1,id:"script",revision,language:"zh",roles:[{role_id:"A",name:"甲"},{role_id:"B",name:"乙"}],scenes:[{scene_id:"window",heading:"窗边",action:"两人相约",utterances:[{utterance_id:"line_A",role_id:"A",text,emotion:"平静",locked:true}]}]});
 const state=()=>createStoryStateSnapshot({schema_version:1,series_id:"series_A",story_time:{anchor:"story_day_1",offset_minutes:0},facts:[{fact_id:"day",value:unknown},{fact_id:"time",value:unknown},{fact_id:"gate",value:unknown},{fact_id:"cancelled",value:known(false)}],knowledge:[],audience:[{fact_id:"gate",revealed:false}],entity_states:[]});
 const change=(fact_id:string,value:string,quote:string)=>({kind:"fact" as const,fact_id,before:unknown,after:known(value),evidence:{scene_id:"window",kind:"utterance" as const,utterance_id:"line_A",start:0,end:quote.length,quote}});
+it("updates identified entity properties with exact evidence and detects repeated property changes",async()=>{
+ const initial=await createStoryStateSnapshot({...((await state()).content),entity_states:[{entity_id:"A",properties:[{property_id:"z_location",value:known("garden")},{property_id:"a_courage",value:known(false)}]}]});
+ expect(initial.content.entity_states[0]!.properties.map(row=>row.property_id)).toEqual(["a_courage","z_location"]);
+ const screenplay=script("我勇敢地走进花园。"),quote=screenplay.scenes[0]!.utterances[0]!.text,evidence=change("unused","unused",quote).evidence;
+ const base={schema_version:1 as const,episode_id:"E1",input_state:initial,screenplay,requires:[]},delta={kind:"entity" as const,entity_id:"A",property_id:"a_courage",before:known(false),after:known(true),evidence};
+ const result=await applyStoryState({...base,changes:[delta,{...delta,property_id:"map_found",before:unknown,after:known(true)}]});
+ expect(result.output_state.content.entity_states[0]!.properties).toEqual([{property_id:"a_courage",value:known(true)},{property_id:"map_found",value:known(true)},{property_id:"z_location",value:known("garden")}]);
+ await expect(applyStoryState({...base,changes:[delta,delta]})).rejects.toThrow("series_story_duplicate_change");
+ await expect(applyStoryState({...base,changes:[{...delta,before:known(true)}]})).rejects.toThrow("series_story_conflict");
+ await expect(createStoryStateSnapshot({...initial.content,entity_states:[{entity_id:"A",properties:[{property_id:"same",value:unknown},{property_id:"same",value:unknown}]}]})).rejects.toThrow("series_story_state_identity");
+});
 it("computes exact per-episode checkpoints and keeps machine time outside the story",async()=>{
  const initial=await state(),s1=script("我们明天见。"),e1=await applyStoryState({schema_version:1,episode_id:"E1",input_state:initial,screenplay:s1,changes:[change("day","tomorrow",s1.scenes[0]!.utterances[0]!.text)],requires:[]});
  const s2=script("明天九点见。",1),e2=await applyStoryState({schema_version:1,episode_id:"E2",input_state:e1.output_state,screenplay:s2,changes:[change("time","09:00",s2.scenes[0]!.utterances[0]!.text)],requires:[{kind:"fact",fact_id:"day",value:known("tomorrow")}]});
