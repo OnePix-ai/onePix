@@ -10,8 +10,8 @@ import {
   type AgentContextV2,
   type AgentPlanCandidateV2,
   type AgentPlanRequestV2,
-  type AgentRunOptionsV2,
-  type AgentRuntimePortV2,
+  type AgentRunOptions,
+  type AgentRuntimePort,
   type AgentSessionV1,
 } from "@onepix/agent-contracts";
 import {
@@ -178,10 +178,10 @@ class FixtureNormalizer implements AgentExecutionRequestNormalizerPort {
   }
 }
 
-class FixtureRuntime implements AgentRuntimePortV2 {
+class FixtureRuntime implements AgentRuntimePort {
   calls = 0;
   context?: AgentContextV2;
-  readonly options: AgentRunOptionsV2[] = [];
+  readonly options: AgentRunOptions[] = [];
   readonly result = Promise.resolve({ candidate, status: "candidate" as const });
   signal?: AbortSignal;
 
@@ -203,7 +203,7 @@ function deferred<T>() {
 }
 
 function coordinatorFixture(
-  runtime: AgentRuntimePortV2 = new FixtureRuntime(),
+  runtime: AgentRuntimePort = new FixtureRuntime(),
   startImplementation?: AgentExecutionStartPort["start"],
   retryPendingImplementation?: AgentExecutionStartPort["retryPending"],
   preparedContext: PreparedAgentPlanningContext = prepared,
@@ -463,8 +463,8 @@ describe("AgentPlanningCoordinator", () => {
     context.context_digest = await canonicalSha256(contextBody);
     const nativeCandidate = agentPlanCandidateV2Schema.parse({ ...reviewed.candidate, execution_request: { kind: "short-drama", input }, plan: { ...reviewed.candidate.plan, pipeline, constraints: request.constraints } });
     const actualValidation = { context, request, expected_model_digest: nativeCandidate.model_digest };
-    const runOptions: AgentRunOptionsV2[] = [], observations: unknown[] = [];
-    const runtime: AgentRuntimePortV2 = { plan: async (_request, _context, options) => { runOptions.push(options); return { candidate: nativeCandidate, status: "candidate" }; } };
+    const runOptions: AgentRunOptions[] = [], observations: unknown[] = [];
+    const runtime: AgentRuntimePort = { plan: async (_request, _context, options) => { runOptions.push(options); return { candidate: nativeCandidate, status: "candidate" }; } };
     const fixture = coordinatorFixture(runtime, undefined, undefined, { context, request, expected_model_digest: nativeCandidate.model_digest, validation: actualValidation }, undefined, undefined, event => observations.push(event));
     fixture.validator.validate = value => new PlanValidator().validate(value, actualValidation);
     const result = await fixture.coordinator.plan(goal);
@@ -697,7 +697,7 @@ describe("AgentPlanningCoordinator", () => {
     const pending = deferred<{ candidate: typeof candidate; status: "candidate" }>();
     const started = deferred<void>();
     let releases = 0;
-    const runtime: AgentRuntimePortV2 = {
+    const runtime: AgentRuntimePort = {
       async plan(_request, _context, options) {
         started.resolve();
         expect(options.signal.aborted).toBe(false);
@@ -729,7 +729,7 @@ describe("AgentPlanningCoordinator", () => {
   test("aborts in-flight planning and rejects new plans after disposal", async () => {
     const pending = deferred<{ candidate: typeof candidate; status: "candidate" }>();
     const started = deferred<AbortSignal>();
-    const runtime: AgentRuntimePortV2 = {
+    const runtime: AgentRuntimePort = {
       async plan(_request, _context, options) {
         started.resolve(options.signal);
         return pending.promise;

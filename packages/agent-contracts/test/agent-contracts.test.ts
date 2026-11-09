@@ -4,17 +4,13 @@ import { fileURLToPath } from "node:url";
 import { describe, expect, test } from "vitest";
 
 import {
-  agentContextSchema,
-  agentPlanRequestSchema,
   agentTraceSchema,
   approvalDecisionSchema,
   approvalRequestSchema,
   budgetConsumptionSchema,
   budgetPolicySchema,
   creativePlanSchema,
-  NullAgentRuntime,
   preflightSafeJsonValue,
-  validateAgentPlanResultForContext,
   validateBudgetConsumptionAgainstPolicy,
   portableJsonSchemaSchema,
 } from "@onepix/agent-contracts";
@@ -91,19 +87,6 @@ const validTrace = {
   schema_version: 1,
   skill: { id: "storyboard.skill", version: "1.0.0" },
   tool: { id: "image.generate", version: "1.0.0" },
-} as const;
-
-const validRequest = {
-  pipeline: validPlan.pipeline,
-  prompt_version: "1.0.0",
-  schema_version: 1,
-  target_artifacts: validPlan.target_artifacts,
-} as const;
-
-const validContext = {
-  available_pipelines: [validPlan.pipeline],
-  pipeline_task_id: "task_fixture",
-  schema_version: 1,
 } as const;
 
 function schemaWithNestedItems(depth: number): Record<string, unknown> {
@@ -391,14 +374,10 @@ describe("Agent-ready planning contracts", () => {
   test("enforces Agent-facing task ID and artifact path byte boundaries after Domain validation", () => {
     const taskId128 = `t${"a".repeat(127)}`;
     const taskId129 = `t${"a".repeat(128)}`;
-    expect(agentContextSchema.parse({
-      ...validContext,
+    expect(agentTraceSchema.parse({
+      ...validTrace,
       pipeline_task_id: taskId128,
     })).toMatchObject({ pipeline_task_id: taskId128 });
-    expect(() => agentContextSchema.parse({
-      ...validContext,
-      pipeline_task_id: taskId129,
-    })).toThrow();
     expect(() => agentTraceSchema.parse({
       ...validTrace,
       pipeline_task_id: taskId129,
@@ -414,10 +393,6 @@ describe("Agent-ready planning contracts", () => {
     })).toMatchObject({ target_artifacts: [{ path: artifactPath4096 }] });
     expect(() => creativePlanSchema.parse({
       ...validPlan,
-      target_artifacts: [{ ...validPlan.target_artifacts[0], path: artifactPath4097 }],
-    })).toThrow();
-    expect(() => agentPlanRequestSchema.parse({
-      ...validRequest,
       target_artifacts: [{ ...validPlan.target_artifacts[0], path: artifactPath4097 }],
     })).toThrow();
   });
@@ -541,11 +516,6 @@ describe("Agent-ready planning contracts", () => {
     expect(() => creativePlanSchema.parse({ ...validPlan, steps: [{ ...validPlan.steps[0], id: tokenLikeId }] })).toThrow();
     expect(() => creativePlanSchema.parse({ ...validPlan, steps: [{ ...validPlan.steps[0], tools: [{ id: tokenLikeId, version: "1.0.0" }] }] })).toThrow();
     expect(() => creativePlanSchema.parse({ ...validPlan, approval_points: [{ ...validPlan.approval_points[0], checkpoint_id: tokenLikeId }] })).toThrow();
-
-    expect(() => agentPlanRequestSchema.parse({ ...validRequest, pipeline: { id: tokenLikeId, version: "1.0.0" } })).toThrow();
-    expect(() => agentPlanRequestSchema.parse({ ...validRequest, target_artifacts: [{ ...validPlan.target_artifacts[0], path: secretPath }] })).toThrow();
-    expect(() => agentContextSchema.parse({ ...validContext, available_pipelines: [{ id: tokenLikeId, version: "1.0.0" }] })).toThrow();
-    expect(() => agentContextSchema.parse({ ...validContext, pipeline_task_id: tokenLikeId })).toThrow();
 
     expect(() => approvalRequestSchema.parse({ approval_point: validPlan.approval_points[0], pipeline_task_id: tokenLikeId, plan: validPlan, schema_version: 1 })).toThrow();
     expect(() => approvalDecisionSchema.parse({ approval_id: tokenLikeId, decision: "approved" })).toThrow();
@@ -836,71 +806,6 @@ describe("Agent-ready planning contracts", () => {
     expect(() => approvalDecisionSchema.parse({ decision: "denied", reason: "Basic secret-value" })).toThrow();
     expect(() => approvalDecisionSchema.parse({ decision: "denied", reason: "https://example.test/file?sig=secret-value" })).toThrow();
     expect(() => approvalDecisionSchema.parse({ decision: "denied", reason: "raw provider response: secret-value" })).toThrow();
-  });
-
-  test("validates planned results against the request pipeline and registered context", () => {
-    expect(agentContextSchema.parse(validContext)).toEqual(validContext);
-    expect(() => agentPlanRequestSchema.parse({
-      ...validRequest,
-      target_artifacts: [validPlan.target_artifacts[0], { ...validPlan.target_artifacts[0], kind: "thumbnail" }],
-    })).toThrow();
-    expect(() => agentContextSchema.parse({
-      ...validContext,
-      available_pipelines: [validPlan.pipeline, validPlan.pipeline],
-    })).toThrow();
-
-    expect(validateAgentPlanResultForContext({ plan: validPlan, status: "planned" }, validRequest, validContext)).toEqual({
-      plan: validPlan,
-      status: "planned",
-    });
-    expect(() => validateAgentPlanResultForContext(
-      { plan: { ...validPlan, pipeline: { id: "other.pipeline", version: "1.0.0" } }, status: "planned" },
-      validRequest,
-      { ...validContext, available_pipelines: [{ id: "other.pipeline", version: "1.0.0" }] },
-    )).toThrow();
-    expect(() => validateAgentPlanResultForContext(
-      { plan: validPlan, status: "planned" },
-      validRequest,
-      { ...validContext, available_pipelines: [{ ...validPlan.pipeline, version: "2.0.0" }] },
-    )).toThrow();
-    expect(validateAgentPlanResultForContext(
-      { plan: { ...validPlan, target_artifacts: [...validPlan.target_artifacts].reverse() }, status: "planned" },
-      validRequest,
-      validContext,
-    )).toMatchObject({ status: "planned" });
-    expect(() => validateAgentPlanResultForContext(
-      { plan: { ...validPlan, target_artifacts: [validPlan.target_artifacts[0]] }, status: "planned" },
-      validRequest,
-      validContext,
-    )).toThrow();
-    expect(() => validateAgentPlanResultForContext(
-      { plan: { ...validPlan, target_artifacts: [...validPlan.target_artifacts, { kind: "video", path: "video/final.mp4" }] }, status: "planned" },
-      validRequest,
-      validContext,
-    )).toThrow();
-    expect(() => validateAgentPlanResultForContext(
-      { plan: { ...validPlan, target_artifacts: [{ ...validPlan.target_artifacts[0], kind: "thumbnail" }, validPlan.target_artifacts[1]] }, status: "planned" },
-      validRequest,
-      validContext,
-    )).toThrow();
-    expect(validateAgentPlanResultForContext({ reason: "agent_disabled", status: "disabled" }, validRequest, {
-      ...validContext,
-      available_pipelines: [],
-    })).toEqual({ reason: "agent_disabled", status: "disabled" });
-    expect(() => agentPlanRequestSchema.parse({
-      ...validRequest,
-      prompt_version: "1",
-    })).toThrow();
-  });
-
-  test("returns the disabled discriminant without Agent configuration", async () => {
-    const request = agentPlanRequestSchema.parse(validRequest);
-    const context = agentContextSchema.parse(validContext);
-
-    await expect(new NullAgentRuntime().plan(request, context)).resolves.toEqual({
-      reason: "agent_disabled",
-      status: "disabled",
-    });
   });
 
   test("sanitizes trace payloads while retaining bounded trace metadata", () => {

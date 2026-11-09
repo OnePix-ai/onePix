@@ -4,10 +4,10 @@ import {
   AgentPlanningFailure,
   agentPlanCandidateV2Schema,
   type AgentContextV2,
-  type AgentPlanCandidateV2Result,
+  type AgentPlanResult,
   type AgentPlanRequestV2,
-  type AgentRunOptionsV2,
-  type AgentRuntimePortV2,
+  type AgentRunOptions,
+  type AgentRuntimePort,
 } from "@onepix/agent-contracts";
 import { batchCreateInputSchema } from "@onepix/application/batch";
 
@@ -16,13 +16,13 @@ const batchMarker = "[onepix-agent-fixture-batch]";
 const providerConfigurationFailureMarker =
   "[onepix-agent-fixture-provider-configuration-invalid]";
 
-export function createE2eAgentRuntime(): AgentRuntimePortV2 {
+export function createE2eAgentRuntime(): AgentRuntimePort {
   return Object.freeze({
     async plan(
       request: AgentPlanRequestV2,
       context: AgentContextV2,
-      options: AgentRunOptionsV2,
-    ): Promise<AgentPlanCandidateV2Result> {
+      options: AgentRunOptions,
+    ): Promise<AgentPlanResult> {
       options.signal.throwIfAborted();
       if (request.goal.includes(delayMarker)) {
         await delay(60_000, undefined, { signal: options.signal });

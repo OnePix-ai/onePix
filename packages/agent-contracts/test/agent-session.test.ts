@@ -4,7 +4,6 @@ import {
   agentApprovalDecisionV1Schema,
   agentCapabilityCatalogSchema,
   agentCapabilityCatalogEntrySchema,
-  agentContextSchema,
   agentContextV2Schema,
   agentExactModelSelectionSchema,
   agentExecutionModelCapabilitySchema,
@@ -14,15 +13,14 @@ import {
   agentModelOverridesV2Schema,
   agentPlanBundleSchema,
   agentPlanCandidateV2Schema,
-  agentPlanRequestSchema,
   agentPlanRequestV2Schema,
+  agentPlanResultSchema,
   agentPublicErrorSchema,
   agentResolvedModelPolicySchema,
   agentResolvedModelPolicyV1Schema,
   agentResolvedModelPolicyV2Schema,
   agentSessionSchema,
   NullAgentRuntime,
-  NullAgentRuntimeV2,
 } from "@onepix/agent-contracts";
 
 const digestA = "a".repeat(64);
@@ -595,6 +593,11 @@ describe("Agent session-oriented V2 contracts", () => {
       target_artifacts: [...targetArtifacts, targetArtifacts[0]],
     })).toThrow(/duplicate/i);
     expect(() => agentPlanRequestV2Schema.parse({ ...validRequest, agent_session_id: "task-1" })).toThrow();
+    expect(() => agentPlanRequestV2Schema.parse({ ...validRequest, prompt_version: "1" })).toThrow();
+    expect(() => agentPlanRequestV2Schema.parse({ ...validRequest, pipeline: { id: "sk-proj-abcdefghijklmnop", version: "1.0.0" } })).toThrow();
+    expect(() => agentPlanRequestV2Schema.parse({ ...validRequest, target_artifacts: [{ ...targetArtifacts[0], path: "frames/access_token=secret-value.png" }] })).toThrow();
+    expect(agentPlanRequestV2Schema.parse({ ...validRequest, target_artifacts: [{ kind: "video", path: `${"a".repeat(4_090)}.mp4` }] }).target_artifacts).toHaveLength(1);
+    expect(() => agentPlanRequestV2Schema.parse({ ...validRequest, target_artifacts: [{ kind: "video", path: `${"a".repeat(4_091)}.mp4` }] })).toThrow();
   });
 
   test("fits a maximum goal alongside bounded internal request metadata", () => {
@@ -613,6 +616,8 @@ describe("Agent session-oriented V2 contracts", () => {
 
   test("accepts only bounded unique context and registry snapshots", () => {
     expect(agentContextV2Schema.parse(validContext)).toEqual(validContext);
+    expect(() => agentContextV2Schema.parse({ ...validContext, available_pipelines: [validPlan.pipeline, validPlan.pipeline] })).toThrow(/unique/i);
+    expect(() => agentContextV2Schema.parse({ ...validContext, available_pipelines: [{ id: "sk-proj-abcdefghijklmnop", version: "1.0.0" }] })).toThrow();
     expect(() => agentContextV2Schema.parse({
       ...validContext,
       available_tools: [...validContext.available_tools, validContext.available_tools[0]],
@@ -639,6 +644,19 @@ describe("Agent session-oriented V2 contracts", () => {
       execution_request: { ...validCandidate.execution_request, api_key: "secret-value" },
     })).toThrow();
     expect(() => agentPlanCandidateV2Schema.parse({ ...validCandidate, execution_request: [] })).toThrow(/object/i);
+  });
+
+  test("accepts current runtime candidate results and rejects direct-plan results", () => {
+    expect(agentPlanResultSchema.parse({ status: "candidate", candidate: validCandidate })).toEqual({
+      status: "candidate", candidate: validCandidate,
+    });
+    expect(() => agentPlanResultSchema.parse({ status: "planned", plan: validPlan })).toThrow();
+    expect(() => agentPlanResultSchema.parse({ status: "candidate", candidate: {
+      ...validCandidate, execution_request: { api_key: "secret-value" },
+    } })).toThrow();
+    expect(agentPlanResultSchema.parse({ status: "disabled", reason: "agent_disabled" })).toEqual({
+      status: "disabled", reason: "agent_disabled",
+    });
   });
 
   test("accepts only immutable awaiting-approval bundles", () => {
@@ -758,22 +776,8 @@ describe("Agent session-oriented V2 contracts", () => {
     })).toThrow();
   });
 
-  test("keeps both disabled runtime adapters available", async () => {
+  test("returns disabled when the current planning runtime is not configured", async () => {
     await expect(new NullAgentRuntime().plan(
-      agentPlanRequestSchema.parse({
-        pipeline: validPlan.pipeline,
-        prompt_version: "1.0.0",
-        schema_version: 1,
-        target_artifacts: targetArtifacts,
-      }),
-      agentContextSchema.parse({
-        available_pipelines: [validPlan.pipeline],
-        pipeline_task_id: "task_fixture",
-        schema_version: 1,
-      }),
-    )).resolves.toEqual({ reason: "agent_disabled", status: "disabled" });
-
-    await expect(new NullAgentRuntimeV2().plan(
       agentPlanRequestV2Schema.parse(validRequest),
       agentContextV2Schema.parse(validContext),
       { signal: new AbortController().signal },

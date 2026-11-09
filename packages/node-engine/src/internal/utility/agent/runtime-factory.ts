@@ -23,10 +23,10 @@ import {
   type AgentModelOverrides,
   type AgentResolvedModelPolicy,
   type AgentContextV2,
-  type AgentPlanCandidateV2Result,
+  type AgentPlanResult,
   type AgentPlanRequestV2,
-  type AgentRunOptionsV2,
-  type AgentRuntimePortV2,
+  type AgentRunOptions,
+  type AgentRuntimePort,
   type CreationDecisionPort,
   type AgentConversationDecisionV1,
   type AgentConversationRequestV1,
@@ -115,7 +115,7 @@ export interface AgentRuntimePlanningAttemptV1 extends AgentRuntimeSelectionV1 {
   researchDecisions?(
     request: AgentPlanRequestV2,
   ): AgentPlanningResearchDecisionPort;
-  readonly runtime: AgentRuntimePortV2;
+  readonly runtime: AgentRuntimePort;
 }
 
 export interface AgentRuntimeBuilderInput extends Omit<
@@ -150,7 +150,7 @@ export interface SkillEvaluationModelLease {
 }
 
 export interface AgentRuntimeFactory {
-  readonly runtime: AgentRuntimePortV2;
+  readonly runtime: AgentRuntimePort;
   beginSkillEvaluation(taskId: TaskId, overrides?: AgentModelOverrides): Promise<SkillEvaluationModelLease | undefined>;
   restoreSkillEvaluation(identity: SkillEvaluationModelIdentityV1): Promise<SkillEvaluationModelLease>;
   availability(): Promise<AgentAvailabilityV1>;
@@ -175,7 +175,7 @@ export interface AgentRuntimeFactoryOptions {
   readonly reservePlanningCall?:(agentSessionId:string,request:unknown)=>Promise<void>;
   readonly executionMode: UtilityExecutionMode;
   readonly fixtureCatalogDrifted?: (() => boolean) | undefined;
-  readonly fixtureRuntime?: AgentRuntimePortV2;
+  readonly fixtureRuntime?: AgentRuntimePort;
   readonly providerHost: {
     retainAgentCurrent(): ProviderRegistryLease;
     restore?(snapshot: ProviderConfigSnapshot, taskId: TaskId | undefined, scope: "agent-interactive"): Promise<ProviderRegistryLease>;
@@ -190,7 +190,7 @@ export interface AgentRuntimeFactoryOptions {
     ): ManagedTextGenerationPort;
     wrapText(agentSessionId: string, port: TextGenerationPort): TextGenerationPort;
   };
-  readonly runtimeBuilder?: (input: AgentRuntimeBuilderInput) => AgentRuntimePortV2;
+  readonly runtimeBuilder?: (input: AgentRuntimeBuilderInput) => AgentRuntimePort;
   readonly useFixture?: boolean;
 }
 
@@ -327,9 +327,9 @@ export function createAgentRuntimeFactory(
     lease: ProviderRegistryLease,
     request: AgentPlanRequestV2,
     context: AgentContextV2,
-    runOptions: AgentRunOptionsV2,
+    runOptions: AgentRunOptions,
     trace?: AgentPlanningRuntimeTracePort,
-  ): Promise<AgentPlanCandidateV2Result> => {
+  ): Promise<AgentPlanResult> => {
     const selected = resolvePlanningSelectionFromLease(
       lease,
       planningResolutionForRequest(request),
@@ -400,12 +400,12 @@ export function createAgentRuntimeFactory(
     });
   };
 
-  const runtime: AgentRuntimePortV2 = Object.freeze({
+  const runtime: AgentRuntimePort = Object.freeze({
     async plan(
       request: AgentPlanRequestV2,
       context: AgentContextV2,
-      runOptions: AgentRunOptionsV2,
-    ): Promise<AgentPlanCandidateV2Result> {
+      runOptions: AgentRunOptions,
+    ): Promise<AgentPlanResult> {
       if (fixtureEnabled) {
         const selected = fixtureSelection(
           request.resolved_model_policy ?? request.model_overrides,
@@ -470,11 +470,11 @@ export function createAgentRuntimeFactory(
         released = true;
         retainedLease.release();
       };
-      const boundRuntime: AgentRuntimePortV2 = Object.freeze({
+      const boundRuntime: AgentRuntimePort = Object.freeze({
         async plan(
           request: AgentPlanRequestV2,
           context: AgentContextV2,
-          runOptions: AgentRunOptionsV2,
+          runOptions: AgentRunOptions,
         ) {
           if (released) throw new Error("agent_provider_snapshot_released");
           return planWithLease(retainedLease, request, context, runOptions, trace);
@@ -1169,7 +1169,7 @@ function digestSelection(
   return hash.digest("hex");
 }
 
-function defaultRuntimeBuilder(input: AgentRuntimeBuilderInput): AgentRuntimePortV2 {
+function defaultRuntimeBuilder(input: AgentRuntimeBuilderInput): AgentRuntimePort {
   const modelProvider = createOnePixAgentsModelProvider({
     ...(input.managed_text_generation === undefined
       ? {}

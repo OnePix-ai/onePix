@@ -12,7 +12,7 @@ import { DeterministicTokenRetriever, sha256Utf8 } from "@onepix/retrieval";
 import { DynamicSkillCatalog, SkillRegistry } from "@onepix/skills";
 import { ToolRegistry, type ToolDefinition } from "@onepix/tools";
 import { FileAgentSessionStore, FileDocumentStore, FilePlanningAttachmentStore, FileTaskSessionStore, FileMemoryStore } from "@onepix/persistence";
-import { agentCitationSchema, creationAppliedResourceProof, type AgentContextV2, type AgentPlanRequestV2, type AgentPlanCandidateV2Result, type PlanningWorkerDecisionV1, agentPlanCandidateV2ResultSchema } from "@onepix/agent-contracts";
+import { agentCitationSchema, creationAppliedResourceProof, type AgentContextV2, type AgentPlanRequestV2, type AgentPlanResult, type PlanningWorkerDecisionV1, agentPlanResultSchema } from "@onepix/agent-contracts";
 import { CreationResourceSourceReader, SkillResourceOwner, MemoryResourceOwner } from "@onepix/library-management";
 import { AgentDocumentGrantReader, AgentDocumentImportService } from "../../src/main/agent-document-import-service.js";
 import { resolvePlanningWorkspace } from "../../src/main/planning-workspace-resolution.js";
@@ -171,12 +171,12 @@ test.each(["text", "public-research", "source-change", "core-research"] as const
     let planningActive = true;
     let begins = 0;
     let modelCalls = 0;
-    const model = { plan: async (modelRequest: AgentPlanRequestV2, context: AgentContextV2): Promise<AgentPlanCandidateV2Result> => {
+    const model = { plan: async (modelRequest: AgentPlanRequestV2, context: AgentContextV2): Promise<AgentPlanResult> => {
       await evidence.record({ event: "phase", phase: "model_begin" });
       modelCalls++;
       captured = { request: modelRequest, context };
       const citation = context.context_items.flatMap(item => item.citation ? [item.citation] : []).find(citation => "kind" in citation && citation.proof.kind === "indexed_excerpt" && citation.proof.resource_ref.id === fact.ref.id);
-      return agentPlanCandidateV2ResultSchema.parse({ status: "candidate", candidate: { ...base.candidate, execution_request: { kind: "standard", input: { ...baseExecution.input, template_params: baseExecution.input.template_params ?? {} } }, citations: citation ? [citation] : [], skill: { id: "script-to-video", version: "1.0.0" }, plan: { ...base.candidate.plan, capability_requirements: modelRequest.capability_requirements, constraints: modelRequest.constraints, target_artifacts: modelRequest.target_artifacts, steps: base.candidate.plan.steps.map(step => ({ ...step, tools: step.tools.map(tool => ({ ...tool, id: "media.render" })) })) } } });
+      return agentPlanResultSchema.parse({ status: "candidate", candidate: { ...base.candidate, execution_request: { kind: "standard", input: { ...baseExecution.input, template_params: baseExecution.input.template_params ?? {} } }, citations: citation ? [citation] : [], skill: { id: "script-to-video", version: "1.0.0" }, plan: { ...base.candidate.plan, capability_requirements: modelRequest.capability_requirements, constraints: modelRequest.constraints, target_artifacts: modelRequest.target_artifacts, steps: base.candidate.plan.steps.map(step => ({ ...step, tools: step.tools.map(tool => ({ ...tool, id: "media.render" })) })) } } });
     } };
     const policy = base.request.resolved_model_policy!;
     const planningModel = policy.planning;

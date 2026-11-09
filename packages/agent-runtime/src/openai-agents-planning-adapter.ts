@@ -17,10 +17,10 @@ import {
   portableJsonSchemaSchema,
   type AgentContextV2,
   type AgentPlanCandidateV2,
-  type AgentPlanCandidateV2Result,
+  type AgentPlanResult,
   type AgentPlanRequestV2,
-  type AgentRunOptionsV2,
-  type AgentRuntimePortV2,
+  type AgentRunOptions,
+  type AgentRuntimePort,
   type PortableJsonSchema,
   type AgentPlanningFeedbackV1,
 } from "@onepix/agent-contracts";
@@ -716,7 +716,7 @@ function assetPreparationPlanInstructions(issues: Parameters<typeof assetPrepara
   return guidance ? [`Remove unexpected fields inside the required object. Keep the asset preparation plan and preserve the current work and its continuity requirements. ${JSON.stringify(guidance)}`] : [];
 }
 
-export class OpenAiAgentsPlanningAdapter implements AgentRuntimePortV2 {
+export class OpenAiAgentsPlanningAdapter implements AgentRuntimePort {
   readonly #config: ParsedAdapterConfig;
 
   constructor(config: OpenAiAgentsPlanningAdapterConfig) {
@@ -726,8 +726,8 @@ export class OpenAiAgentsPlanningAdapter implements AgentRuntimePortV2 {
   async plan(
     rawRequest: AgentPlanRequestV2,
     rawContext: AgentContextV2,
-    options: AgentRunOptionsV2,
-  ): Promise<AgentPlanCandidateV2Result> {
+    options: AgentRunOptions,
+  ): Promise<AgentPlanResult> {
     if (options.signal.aborted) throw abortError();
     const startedAt = performance.now();
     let usage = { inputTokens: 0, outputTokens: 0, requests: 0, totalTokens: 0 };

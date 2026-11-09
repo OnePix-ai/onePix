@@ -6,9 +6,9 @@ import {
   type AgentContextV2,
   type AgentPlanCandidateV2,
   type AgentPlanRequestV2,
-  type AgentPlanCandidateV2Result,
-  type AgentRunOptionsV2,
-  type AgentRuntimePortV2,
+  type AgentPlanResult,
+  type AgentRunOptions,
+  type AgentRuntimePort,
 } from "@onepix/agent-contracts";
 
 import { canonicalJson } from "./canonical.js";
@@ -72,7 +72,7 @@ function parseFixtureEntry(rawEntry: unknown): AgentFixtureEntryV1 {
   return { candidate, context, request };
 }
 
-export class FixtureAgentRuntime implements AgentRuntimePortV2 {
+export class FixtureAgentRuntime implements AgentRuntimePort {
   readonly #candidates = new Map<string, AgentPlanCandidateV2>();
 
   constructor(entries: readonly AgentFixtureEntryV1[]) {
@@ -92,8 +92,8 @@ export class FixtureAgentRuntime implements AgentRuntimePortV2 {
   async plan(
     rawRequest: AgentPlanRequestV2,
     rawContext: AgentContextV2,
-    options: AgentRunOptionsV2,
-  ): Promise<AgentPlanCandidateV2Result> {
+    options: AgentRunOptions,
+  ): Promise<AgentPlanResult> {
     if (options.signal.aborted) {
       throw abortError();
     }

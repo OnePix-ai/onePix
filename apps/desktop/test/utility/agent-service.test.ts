@@ -8,7 +8,7 @@ import {
   agentPlanBundleSchema,
   agentSessionSchema,
   MAX_AGENT_CONTEXT_BYTES,
-  type AgentRuntimePortV2,
+  type AgentRuntimePort,
   type AgentSessionV1,
 } from "@onepix/agent-contracts";
 import {
@@ -1132,7 +1132,7 @@ describe("Agent runtime factory", () => {
 
   it("uses an explicit development fixture but never enables it in packaged mode", async () => {
     const fixtureCalls: unknown[] = [];
-    const fixture: AgentRuntimePortV2 = {
+    const fixture: AgentRuntimePort = {
       async plan(request, context) {
         fixtureCalls.push({ context, request });
         return { reason: "agent_disabled", status: "disabled" };
@@ -1232,7 +1232,7 @@ describe("Agent runtime factory", () => {
 
   it("projects a distinct exact fixture profile when the E2E catalog drifts", async () => {
     let drifted = false;
-    const fixture: AgentRuntimePortV2 = {
+    const fixture: AgentRuntimePort = {
       async plan() {
         return { reason: "agent_disabled", status: "disabled" };
       },

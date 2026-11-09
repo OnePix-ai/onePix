@@ -6,7 +6,7 @@ import type {
   AgentPlanRequestV2,
   PlanningResearchTurnV1,
   PlanningWorkerDecisionV1,
-  AgentRuntimePortV2,
+  AgentRuntimePort,
   AgentSessionV1,
   AgentTraceLinkV1,
   BudgetPolicy,
@@ -45,7 +45,7 @@ export interface PreparedAgentPlanningContext {
   /** Connector order admitted when this planning context was assembled. */
   readonly research_connectors?: readonly ("exa" | "tavily")[] | undefined;
   /** Runtime bound to the same provider snapshot used while preparing context. */
-  readonly runtime?: AgentRuntimePortV2 | undefined;
+  readonly runtime?: AgentRuntimePort | undefined;
   readonly validation: PlanValidationContext;
 }
 
@@ -144,7 +144,7 @@ export interface AgentPlanningCoordinatorDependencies {
   readonly recordValidationFailure?: (diagnostic: PlanningValidationFailureDiagnostic) => void;
   readonly preparer: AgentPlanningPreparerPort;
   readonly research?: AgentPlanningResearchPort | undefined;
-  readonly runtime: AgentRuntimePortV2;
+  readonly runtime: AgentRuntimePort;
   readonly sessions: AgentSessionStore;
   readonly start: AgentExecutionStartPort;
   readonly trace: AgentTraceStore;

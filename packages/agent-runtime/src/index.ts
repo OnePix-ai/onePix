@@ -1,11 +1,11 @@
-import type { AgentRuntimePortV2 } from "@onepix/agent-contracts";
+import type { AgentRuntimePort } from "@onepix/agent-contracts";
 import type { TextGenerationPort } from "@onepix/model-ports";
 import type { Model } from "@openai/agents";
 
 type SdkModelCompatibility = Model extends object ? true : false;
 
 export interface AgentRuntimeAdapterBoundaryV1 {
-  readonly planning: AgentRuntimePortV2;
+  readonly planning: AgentRuntimePort;
   readonly text_generation: TextGenerationPort;
 }
 
