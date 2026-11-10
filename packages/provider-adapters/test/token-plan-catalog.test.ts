@@ -127,19 +127,19 @@ describe("Token Plan Personal catalog", () => {
         { kind: "model-id", name: "model_id" },
         {
           kind: "integer",
-          maximum: 300_000,
+          maximum: 1_800_000,
           minimum: 30_000,
           name: "first_byte_timeout_ms",
         },
         {
           kind: "integer",
-          maximum: 300_000,
+          maximum: 1_800_000,
           minimum: 30_000,
           name: "idle_timeout_ms",
         },
         {
           kind: "integer",
-          maximum: 600_000,
+          maximum: 1_800_000,
           minimum: 60_000,
           name: "total_timeout_ms",
         },
@@ -160,9 +160,9 @@ describe("Token Plan Personal catalog", () => {
           proxy: null,
         },
         limits: {
-          first_byte_timeout_ms: 120_000,
-          idle_timeout_ms: 120_000,
-          total_timeout_ms: 180_000,
+          first_byte_timeout_ms: 600_000,
+          idle_timeout_ms: 600_000,
+          total_timeout_ms: 600_000,
         },
         result_origins: [
           "https://dashscope-result.oss-cn-hangzhou.aliyuncs.com",

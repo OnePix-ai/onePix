@@ -1,3 +1,4 @@
+import {providerRequestTimeoutPolicy} from "@onepix/model-ports";
 import { createHash } from "node:crypto";
 
 import type {
@@ -1357,8 +1358,8 @@ function planningRequest(
       budget: {
         max_approval_points: 3,
         max_cost_microunits: 5_000_000,
-        // Match the configured 600s model-call ceiling plus settlement for new plans.
-        max_time_ms: 630_000,
+        // Contain the shared maximum provider request and its settlement for new plans.
+        max_time_ms: providerRequestTimeoutPolicy.max_ms + providerRequestTimeoutPolicy.settlement_ms,
         max_tool_calls: 3,
       },
       capability_requirements: ["video-generation"],

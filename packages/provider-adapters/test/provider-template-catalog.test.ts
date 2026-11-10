@@ -39,13 +39,23 @@ function adapterProfile(profile: SafeProviderProfileV4): SafeProviderProfileV4 {
 
 
 describe("provider template catalog", () => {
+  it("uses ten-minute defaults and a thirty-minute configurable ceiling for every provider",()=>{
+    for(const template of listProviderTemplates()){
+      const created=createProfileFromProviderTemplate({alias:"Shared timeout policy",profile_id:PROFILE_A,template_id:template.template_id},template);
+      expect(created.limits,template.template_id).toMatchObject({first_byte_timeout_ms:600000,idle_timeout_ms:600000,total_timeout_ms:600000});
+      const configurable=assertProfileMatchesProviderTemplate({...created,limits:{...created.limits,first_byte_timeout_ms:1800000,idle_timeout_ms:1800000,total_timeout_ms:1800000}},template);
+      expect(configurable.limits.total_timeout_ms,template.template_id).toBe(1800000);
+      for(const field of template.editable_fields.filter(field=>field.kind==="integer"&&["first_byte_timeout_ms","idle_timeout_ms","total_timeout_ms"].includes(field.name)))expect(field,template.template_id).toMatchObject({maximum:1800000});
+      expect(()=>assertProfileMatchesProviderTemplate({...created,limits:{...created.limits,total_timeout_ms:1800001}},template),template.template_id).toThrow();
+    }
+  });
   it("materializes one effective timeout for single-timeout profile defaults and validation", () => {
     const template = providerTemplateById("volcengine-agent-plan"), created = createProfileFromProviderTemplate({ alias: "Single timeout", profile_id: PROFILE_A, template_id: template.template_id }, template);
     expect(created.limits).toMatchObject({ connect_timeout_ms: 5_000, first_byte_timeout_ms: 600_000, idle_timeout_ms: 600_000, total_timeout_ms: 600_000 });
     const existing = { ...created, limits: { ...created.limits, first_byte_timeout_ms: 120_000, idle_timeout_ms: 120_000, total_timeout_ms: 300_000 } };
     expect(assertProfileMatchesProviderTemplate(existing, template).limits).toEqual({ ...existing.limits, first_byte_timeout_ms: 300_000, idle_timeout_ms: 300_000 });
     expect(existing.limits.first_byte_timeout_ms).toBe(120_000);
-    for (const total_timeout_ms of [29_999, 600_001, 300_000.5]) expect(() => assertProfileMatchesProviderTemplate({ ...existing, limits: { ...existing.limits, total_timeout_ms } }, template)).toThrow();
+    for (const total_timeout_ms of [29_999, 1_800_001, 300_000.5]) expect(() => assertProfileMatchesProviderTemplate({ ...existing, limits: { ...existing.limits, total_timeout_ms } }, template)).toThrow();
   });
 
   it("lists the existing provider types without creating disabled profiles", () => {
@@ -252,7 +262,7 @@ describe("provider template catalog", () => {
         profile_id: PROFILE_A,
         template_id: template.template_id,
       }, template);
-      const maximumTimeout = template.template_id === "wavespeed" ? 3_600_000 : 600_000;
+      const maximumTimeout = 1_800_000;
       for (const [concurrency, totalTimeout] of [[1, 30_000], [64, maximumTimeout]] as const) {
         const candidate = {
           ...base,
@@ -276,7 +286,7 @@ describe("provider template catalog", () => {
       expect(base.limits.concurrency, template.template_id).toBeGreaterThanOrEqual(1);
       expect(base.limits.concurrency, template.template_id).toBeLessThanOrEqual(64);
       expect(base.limits.total_timeout_ms, template.template_id).toBe(
-        ["volcengine-agent-plan", "wavespeed"].includes(template.template_id) ? 600_000 : 60_000,
+        600_000,
       );
     }
   });

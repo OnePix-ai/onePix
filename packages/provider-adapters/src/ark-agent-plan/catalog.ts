@@ -1,4 +1,4 @@
-import { modelDescriptorSchema, providerTemplateSchema, type ModelDescriptor, type ProviderTemplate } from "@onepix/model-ports";
+import { modelDescriptorSchema, providerTemplateSchema, providerRequestTimeoutPolicy, type ModelDescriptor, type ProviderTemplate } from "@onepix/model-ports";
 import { agentPlanImageModelIds, agentPlanImageParameterValidator } from "./image-contracts.js";
 import { agentPlanVideoModelIds, agentPlanVideoParameterValidator } from "./video-contracts.js";
 
@@ -56,12 +56,12 @@ export function arkAgentPlanTemplate(): ProviderTemplate {
       { kind: "enum", name: "base_path", default: ARK_AGENT_PLAN_BASE_PATH, options: [ARK_AGENT_PLAN_BASE_PATH] },
       { kind: "enum", name: "model_catalog_edition", default: "personal", options: ["personal", "enterprise"] },
       { kind: "integer", name: "concurrency", minimum: 1, maximum: 64 },
-      { kind: "integer", name: "total_timeout_ms", minimum: 30_000, maximum: 600_000 },
+      { kind: "integer", name: "total_timeout_ms", minimum: 30_000, maximum: providerRequestTimeoutPolicy.max_ms },
     ],
     profile_defaults: {
       adapter: ARK_AGENT_PLAN_ADAPTER, credential_kind: "bearer", enabled: false,
       endpoint: { kind: "https", origin: ARK_AGENT_PLAN_ORIGIN, proxy: null },
-      limits: { concurrency: 2, connect_timeout_ms: 5_000, first_byte_timeout_ms: 120_000, idle_timeout_ms: 120_000, max_attempts: 3, retry_base_delay_ms: 250, retry_max_delay_ms: 5_000, total_timeout_ms: 600_000 },
+      limits: { concurrency: 2, connect_timeout_ms: 5_000, first_byte_timeout_ms: providerRequestTimeoutPolicy.default_ms, idle_timeout_ms: providerRequestTimeoutPolicy.default_ms, max_attempts: 3, retry_base_delay_ms: 250, retry_max_delay_ms: 5_000, total_timeout_ms: providerRequestTimeoutPolicy.default_ms },
       models: arkAgentPlanModels(), result_origins: [],
     },
   });

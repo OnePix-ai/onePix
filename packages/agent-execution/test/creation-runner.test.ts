@@ -39,7 +39,7 @@ it("settles a host-proven unsent model request without poisoning it as an unknow
 });
 afterEach(async () => { await Promise.all(roots.splice(0).map(root => rm(root, { recursive: true, force: true }))); });
 const reply = (): Extract<CreationDecisionV2, { type: "reply" }> => ({ schema_version: 2, type: "reply", assistant_message: "Need your feedback", rolling_summary: "" });
-it.each(["new-host", "retained-finite"] as const)("contains a configured ten-minute model response only within its original allowance: %s", async scope => {
+it.each(["new-host", "retained-finite"] as const)("contains a configured thirty-minute model response only within its original allowance: %s", async scope => {
  const s=await setup([reply()]);const journal=await contextTestJournal(s);const failures:unknown[]=[];
  if(defaultCreationLocalToolPolicy.schema_version!==2)throw Error("Expected explicit host time policy");
  const policy=scope==="new-host"?defaultCreationLocalToolPolicy.active_time:{schema_version:1 as const,max_active_ms:null,max_dispatch_ms:300_000};
@@ -48,13 +48,13 @@ it.each(["new-host", "retained-finite"] as const)("contains a configured ten-min
  const decide=s.dependencies.decisions.decide;
  try {
   const runner=new runnerModule.CreationRunner({...s.dependencies,decisions:{...s.dependencies.decisions,decide:async(turn,{signal})=>{
-   ticks=600_000;for(const deadline of deadlines)if(deadline.at<=ticks)deadline.controller.abort(new DOMException("The operation was aborted due to timeout","TimeoutError"));
+   ticks=1_800_000;for(const deadline of deadlines)if(deadline.at<=ticks)deadline.controller.abort(new DOMException("The operation was aborted due to timeout","TimeoutError"));
    signal.throwIfAborted();return decide(turn);
   }},executionTimePolicy:policy,activeTimeClock:{now:()=>ticks},recordFailure:error=>failures.push(String(error))});
   const result=await runner.run({task_session_id:id,continuation_id:"model_deadline",model_call_limit:10,tool_call_limit:10,signal:new AbortController().signal});
   expect(result,JSON.stringify(failures)).toMatchObject(scope==="new-host"?{status:"yielded",reason:"reply"}:{status:"unknown",reason:"model_reply_unknown"});
   expect(journal.head!.continuation!.execution_time!.policy).toEqual(policy);
-  if(scope==="new-host")expect(journal.events).toContainEqual(expect.objectContaining({payload:expect.objectContaining({type:"execution.time.settle",elapsed_ms:600_000})}));
+  if(scope==="new-host")expect(journal.events).toContainEqual(expect.objectContaining({payload:expect.objectContaining({type:"execution.time.settle",elapsed_ms:1_800_000})}));
   else expect(journal.head!.continuation!.execution_time!.reservations[0]).toMatchObject({reserved_ms:300_000});
  } finally { timeout.mockRestore(); }
 });

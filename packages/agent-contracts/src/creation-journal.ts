@@ -1,7 +1,7 @@
 import { creationContextCheckpointSchema } from "./creation-context.js";
 import { contextMeasurementSchema } from "./context-budget.js";
 import { creationOutputDiagnosticSchema, creationOutputRepairSchema } from "./creation-output-feedback.js";
-import {creationExecutionTimePolicySchema} from "./creation-local-tools.js";
+import {creationExecutionTimePolicySchema,MAX_CREATION_DISPATCH_MS} from "./creation-local-tools.js";
 import { phaseFeedbackPayloadSchemas,phaseFeedbackSlotSchema } from "./creation-phase-feedback.js";
 import { creationAppliedResourceProofsSchema, creationResourceContextIssuesSchema } from "./creation-port.js";
 import { creationAuxiliaryModelCallSchema } from "./creation-auxiliary-model.js";
@@ -44,8 +44,8 @@ const payload = z.discriminatedUnion("type", [
     model_call_limit: integer.min(1).nullable(), tool_call_limit: integer.nullable(), quota_from_continuation_id:id.optional(),
   }).strict(),
   z.object({type:z.literal("continuation.resume"),...run,reason:text}).strict(),
-  z.object({type:z.literal("execution.time.reserve"),...conversational,call_event_id:id,kind:z.enum(["model","tool"]),reserved_ms:integer.min(1).max(630_000)}).strict(),
-  z.object({type:z.literal("execution.time.settle"),...conversational,call_event_id:id,elapsed_ms:integer.max(630_000)}).strict(),
+  z.object({type:z.literal("execution.time.reserve"),...conversational,call_event_id:id,kind:z.enum(["model","tool"]),reserved_ms:integer.min(1).max(MAX_CREATION_DISPATCH_MS)}).strict(),
+  z.object({type:z.literal("execution.time.settle"),...conversational,call_event_id:id,elapsed_ms:integer.max(MAX_CREATION_DISPATCH_MS)}).strict(),
   ...(["continuation.yield", "continuation.finish", "continuation.cancel"] as const).map(
     (type) => z.object({ type: z.literal(type), ...run, reason: text }).strict(),
   ),

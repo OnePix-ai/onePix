@@ -23,6 +23,7 @@ export {
   type ProviderExecutionLimits,
   type SafeProviderProxy,
 } from "./endpoint.js";
+export { providerRequestTimeoutPolicy } from "./request-timeouts.js";
 export {
   displayNameSchema,
   isModelCapabilityCandidate,

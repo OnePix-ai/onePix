@@ -54,10 +54,10 @@ function input() {
 }
 
 describe("controlled Ark Agent Plan ASR transport", () => {
-  it("uses a fixed endpoint and lease-authenticated handshake and waits for terminal recognition", async () => {
+  it.each([1000,1_800_000])("uses a fixed endpoint and lease-authenticated handshake with %ims response timeouts", async timeout => {
     const values = setup();
     values.socket.onSend = value => queueMicrotask(() => values.socket.emit("message", frame(value[1] === 0x11 ? {} : payload, value[1] !== 0x11), true));
-    await expect(values.transport.recognize(input(), new AbortController().signal)).resolves.toEqual(payload);
+    await expect(values.transport.recognize({...input(),first_byte_timeout_ms:timeout,idle_timeout_ms:timeout,deadline_at_ms:Date.now()+timeout}, new AbortController().signal)).resolves.toEqual(payload);
     expect(values.target()).toBe("wss://openspeech.bytedance.com/api/v3/plan/sauc/bigmodel_nostream");
     expect(values.options()).toMatchObject({ headers: { "X-Api-Key": "plan-test-key", "X-Api-Resource-Id": "volc.seedasr.sauc.duration", "X-Api-Sequence": "-1" }, perMessageDeflate: false, followRedirects: false });
     expect(values.options()?.headers["X-Api-Request-Id"]).toMatch(/^[0-9a-f-]{36}$/u);

@@ -2,6 +2,7 @@ import {
   modelDescriptorSchema,
   modelIdSchema,
   providerTemplateSchema,
+  providerRequestTimeoutPolicy,
   type ModelDescriptor,
   type ModelModality,
   type ProviderCapability,
@@ -50,12 +51,12 @@ const TOKEN_PLAN_PARAMETER_SCHEMA = Object.freeze({
 const TOKEN_PLAN_LIMITS = Object.freeze({
   concurrency: 2,
   connect_timeout_ms: 5_000,
-  first_byte_timeout_ms: 120_000,
-  idle_timeout_ms: 120_000,
+  first_byte_timeout_ms: providerRequestTimeoutPolicy.default_ms,
+  idle_timeout_ms: providerRequestTimeoutPolicy.default_ms,
   max_attempts: 3,
   retry_base_delay_ms: 250,
   retry_max_delay_ms: 5_000,
-  total_timeout_ms: 180_000,
+  total_timeout_ms: providerRequestTimeoutPolicy.default_ms,
 } as const);
 
 function binding(
@@ -315,19 +316,19 @@ export function tokenPlanPersonalTemplate(): ProviderTemplate {
       { kind: "model-id", name: "model_id" },
       {
         kind: "integer",
-        maximum: 300_000,
+        maximum: providerRequestTimeoutPolicy.max_ms,
         minimum: 30_000,
         name: "first_byte_timeout_ms",
       },
       {
         kind: "integer",
-        maximum: 300_000,
+        maximum: providerRequestTimeoutPolicy.max_ms,
         minimum: 30_000,
         name: "idle_timeout_ms",
       },
       {
         kind: "integer",
-        maximum: 600_000,
+        maximum: providerRequestTimeoutPolicy.max_ms,
         minimum: 60_000,
         name: "total_timeout_ms",
       },

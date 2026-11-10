@@ -225,7 +225,7 @@ describe("UtilityTaskSessionService", () => {
     expect(plan).toHaveBeenCalledWith(expect.objectContaining({
       request: expect.objectContaining({
         model_overrides: { planning: null, schema_version: 2 },
-        budget: expect.objectContaining({max_time_ms:630000}),
+        budget: expect.objectContaining({max_time_ms:1830000}),
         selected_skills: [{ id: "video.storyboard", version: "1.0.0" }],
       }),
     }), expect.any(AbortSignal));

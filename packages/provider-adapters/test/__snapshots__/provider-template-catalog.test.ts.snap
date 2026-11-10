@@ -20,12 +20,12 @@ exports[`provider template catalog > pins the shipped adapter, provider, endpoin
     "limits": {
       "concurrency": 2,
       "connect_timeout_ms": 5000,
-      "first_byte_timeout_ms": 30000,
-      "idle_timeout_ms": 30000,
+      "first_byte_timeout_ms": 600000,
+      "idle_timeout_ms": 600000,
       "max_attempts": 3,
       "retry_base_delay_ms": 250,
       "retry_max_delay_ms": 5000,
-      "total_timeout_ms": 60000,
+      "total_timeout_ms": 600000,
     },
     "models": [
       {
@@ -60,12 +60,12 @@ exports[`provider template catalog > pins the shipped adapter, provider, endpoin
     "limits": {
       "concurrency": 2,
       "connect_timeout_ms": 5000,
-      "first_byte_timeout_ms": 30000,
-      "idle_timeout_ms": 30000,
+      "first_byte_timeout_ms": 600000,
+      "idle_timeout_ms": 600000,
       "max_attempts": 3,
       "retry_base_delay_ms": 250,
       "retry_max_delay_ms": 5000,
-      "total_timeout_ms": 60000,
+      "total_timeout_ms": 600000,
     },
     "models": [
       {
@@ -100,12 +100,12 @@ exports[`provider template catalog > pins the shipped adapter, provider, endpoin
     "limits": {
       "concurrency": 2,
       "connect_timeout_ms": 5000,
-      "first_byte_timeout_ms": 30000,
-      "idle_timeout_ms": 30000,
+      "first_byte_timeout_ms": 600000,
+      "idle_timeout_ms": 600000,
       "max_attempts": 3,
       "retry_base_delay_ms": 250,
       "retry_max_delay_ms": 5000,
-      "total_timeout_ms": 60000,
+      "total_timeout_ms": 600000,
     },
     "models": [
       {
@@ -140,12 +140,12 @@ exports[`provider template catalog > pins the shipped adapter, provider, endpoin
     "limits": {
       "concurrency": 2,
       "connect_timeout_ms": 5000,
-      "first_byte_timeout_ms": 120000,
-      "idle_timeout_ms": 120000,
+      "first_byte_timeout_ms": 600000,
+      "idle_timeout_ms": 600000,
       "max_attempts": 3,
       "retry_base_delay_ms": 250,
       "retry_max_delay_ms": 5000,
-      "total_timeout_ms": 180000,
+      "total_timeout_ms": 600000,
     },
     "models": [
       {
@@ -182,12 +182,12 @@ exports[`provider template catalog > pins the shipped adapter, provider, endpoin
     "limits": {
       "concurrency": 1,
       "connect_timeout_ms": 5000,
-      "first_byte_timeout_ms": 30000,
-      "idle_timeout_ms": 30000,
+      "first_byte_timeout_ms": 600000,
+      "idle_timeout_ms": 600000,
       "max_attempts": 3,
       "retry_base_delay_ms": 250,
       "retry_max_delay_ms": 5000,
-      "total_timeout_ms": 60000,
+      "total_timeout_ms": 600000,
     },
     "models": [
       {
@@ -222,12 +222,12 @@ exports[`provider template catalog > pins the shipped adapter, provider, endpoin
     "limits": {
       "concurrency": 2,
       "connect_timeout_ms": 5000,
-      "first_byte_timeout_ms": 30000,
-      "idle_timeout_ms": 30000,
+      "first_byte_timeout_ms": 600000,
+      "idle_timeout_ms": 600000,
       "max_attempts": 3,
       "retry_base_delay_ms": 250,
       "retry_max_delay_ms": 5000,
-      "total_timeout_ms": 60000,
+      "total_timeout_ms": 600000,
     },
     "models": [
       {
@@ -262,12 +262,12 @@ exports[`provider template catalog > pins the shipped adapter, provider, endpoin
     "limits": {
       "concurrency": 1,
       "connect_timeout_ms": 5000,
-      "first_byte_timeout_ms": 30000,
-      "idle_timeout_ms": 30000,
+      "first_byte_timeout_ms": 600000,
+      "idle_timeout_ms": 600000,
       "max_attempts": 3,
       "retry_base_delay_ms": 250,
       "retry_max_delay_ms": 5000,
-      "total_timeout_ms": 60000,
+      "total_timeout_ms": 600000,
     },
     "models": [
       {
@@ -302,12 +302,12 @@ exports[`provider template catalog > pins the shipped adapter, provider, endpoin
     "limits": {
       "concurrency": 2,
       "connect_timeout_ms": 5000,
-      "first_byte_timeout_ms": 30000,
-      "idle_timeout_ms": 30000,
+      "first_byte_timeout_ms": 600000,
+      "idle_timeout_ms": 600000,
       "max_attempts": 3,
       "retry_base_delay_ms": 250,
       "retry_max_delay_ms": 5000,
-      "total_timeout_ms": 60000,
+      "total_timeout_ms": 600000,
     },
     "models": [
       {
@@ -343,12 +343,12 @@ exports[`provider template catalog > pins the shipped adapter, provider, endpoin
     "limits": {
       "concurrency": 1,
       "connect_timeout_ms": 5000,
-      "first_byte_timeout_ms": 30000,
-      "idle_timeout_ms": 30000,
+      "first_byte_timeout_ms": 600000,
+      "idle_timeout_ms": 600000,
       "max_attempts": 3,
       "retry_base_delay_ms": 250,
       "retry_max_delay_ms": 5000,
-      "total_timeout_ms": 60000,
+      "total_timeout_ms": 600000,
     },
     "models": [
       {
@@ -384,12 +384,12 @@ exports[`provider template catalog > pins the shipped adapter, provider, endpoin
     "limits": {
       "concurrency": 2,
       "connect_timeout_ms": 5000,
-      "first_byte_timeout_ms": 30000,
-      "idle_timeout_ms": 30000,
+      "first_byte_timeout_ms": 600000,
+      "idle_timeout_ms": 600000,
       "max_attempts": 3,
       "retry_base_delay_ms": 250,
       "retry_max_delay_ms": 5000,
-      "total_timeout_ms": 60000,
+      "total_timeout_ms": 600000,
     },
     "models": [
       {
@@ -498,12 +498,12 @@ exports[`provider template catalog > pins the shipped adapter, provider, endpoin
     "limits": {
       "concurrency": 2,
       "connect_timeout_ms": 5000,
-      "first_byte_timeout_ms": 30000,
-      "idle_timeout_ms": 30000,
+      "first_byte_timeout_ms": 600000,
+      "idle_timeout_ms": 600000,
       "max_attempts": 3,
       "retry_base_delay_ms": 250,
       "retry_max_delay_ms": 5000,
-      "total_timeout_ms": 60000,
+      "total_timeout_ms": 600000,
     },
     "models": [
       {
@@ -538,12 +538,12 @@ exports[`provider template catalog > pins the shipped adapter, provider, endpoin
     "limits": {
       "concurrency": 1,
       "connect_timeout_ms": 5000,
-      "first_byte_timeout_ms": 30000,
-      "idle_timeout_ms": 30000,
+      "first_byte_timeout_ms": 600000,
+      "idle_timeout_ms": 600000,
       "max_attempts": 3,
       "retry_base_delay_ms": 250,
       "retry_max_delay_ms": 5000,
-      "total_timeout_ms": 60000,
+      "total_timeout_ms": 600000,
     },
     "models": [
       {
@@ -578,12 +578,12 @@ exports[`provider template catalog > pins the shipped adapter, provider, endpoin
     "limits": {
       "concurrency": 1,
       "connect_timeout_ms": 5000,
-      "first_byte_timeout_ms": 30000,
-      "idle_timeout_ms": 30000,
+      "first_byte_timeout_ms": 600000,
+      "idle_timeout_ms": 600000,
       "max_attempts": 3,
       "retry_base_delay_ms": 250,
       "retry_max_delay_ms": 5000,
-      "total_timeout_ms": 60000,
+      "total_timeout_ms": 600000,
     },
     "models": [
       {
@@ -618,12 +618,12 @@ exports[`provider template catalog > pins the shipped adapter, provider, endpoin
     "limits": {
       "concurrency": 2,
       "connect_timeout_ms": 5000,
-      "first_byte_timeout_ms": 30000,
-      "idle_timeout_ms": 30000,
+      "first_byte_timeout_ms": 600000,
+      "idle_timeout_ms": 600000,
       "max_attempts": 3,
       "retry_base_delay_ms": 250,
       "retry_max_delay_ms": 5000,
-      "total_timeout_ms": 60000,
+      "total_timeout_ms": 600000,
     },
     "models": [
       {
@@ -658,12 +658,12 @@ exports[`provider template catalog > pins the shipped adapter, provider, endpoin
     "limits": {
       "concurrency": 2,
       "connect_timeout_ms": 5000,
-      "first_byte_timeout_ms": 30000,
-      "idle_timeout_ms": 30000,
+      "first_byte_timeout_ms": 600000,
+      "idle_timeout_ms": 600000,
       "max_attempts": 3,
       "retry_base_delay_ms": 250,
       "retry_max_delay_ms": 5000,
-      "total_timeout_ms": 60000,
+      "total_timeout_ms": 600000,
     },
     "models": [
       {
@@ -698,12 +698,12 @@ exports[`provider template catalog > pins the shipped adapter, provider, endpoin
     "limits": {
       "concurrency": 1,
       "connect_timeout_ms": 5000,
-      "first_byte_timeout_ms": 30000,
-      "idle_timeout_ms": 30000,
+      "first_byte_timeout_ms": 600000,
+      "idle_timeout_ms": 600000,
       "max_attempts": 3,
       "retry_base_delay_ms": 250,
       "retry_max_delay_ms": 5000,
-      "total_timeout_ms": 60000,
+      "total_timeout_ms": 600000,
     },
     "models": [
       {
@@ -738,12 +738,12 @@ exports[`provider template catalog > pins the shipped adapter, provider, endpoin
     "limits": {
       "concurrency": 2,
       "connect_timeout_ms": 5000,
-      "first_byte_timeout_ms": 30000,
-      "idle_timeout_ms": 30000,
+      "first_byte_timeout_ms": 600000,
+      "idle_timeout_ms": 600000,
       "max_attempts": 3,
       "retry_base_delay_ms": 250,
       "retry_max_delay_ms": 5000,
-      "total_timeout_ms": 60000,
+      "total_timeout_ms": 600000,
     },
     "models": [
       {
@@ -778,12 +778,12 @@ exports[`provider template catalog > pins the shipped adapter, provider, endpoin
     "limits": {
       "concurrency": 2,
       "connect_timeout_ms": 5000,
-      "first_byte_timeout_ms": 30000,
-      "idle_timeout_ms": 30000,
+      "first_byte_timeout_ms": 600000,
+      "idle_timeout_ms": 600000,
       "max_attempts": 3,
       "retry_base_delay_ms": 250,
       "retry_max_delay_ms": 5000,
-      "total_timeout_ms": 60000,
+      "total_timeout_ms": 600000,
     },
     "models": [
       {
@@ -820,12 +820,12 @@ exports[`provider template catalog > pins the shipped adapter, provider, endpoin
     "limits": {
       "concurrency": 2,
       "connect_timeout_ms": 5000,
-      "first_byte_timeout_ms": 30000,
-      "idle_timeout_ms": 30000,
+      "first_byte_timeout_ms": 600000,
+      "idle_timeout_ms": 600000,
       "max_attempts": 3,
       "retry_base_delay_ms": 250,
       "retry_max_delay_ms": 5000,
-      "total_timeout_ms": 60000,
+      "total_timeout_ms": 600000,
     },
     "models": [
       {
@@ -860,12 +860,12 @@ exports[`provider template catalog > pins the shipped adapter, provider, endpoin
     "limits": {
       "concurrency": 2,
       "connect_timeout_ms": 5000,
-      "first_byte_timeout_ms": 30000,
-      "idle_timeout_ms": 30000,
+      "first_byte_timeout_ms": 600000,
+      "idle_timeout_ms": 600000,
       "max_attempts": 3,
       "retry_base_delay_ms": 250,
       "retry_max_delay_ms": 5000,
-      "total_timeout_ms": 60000,
+      "total_timeout_ms": 600000,
     },
     "models": [
       {
@@ -900,12 +900,12 @@ exports[`provider template catalog > pins the shipped adapter, provider, endpoin
     "limits": {
       "concurrency": 1,
       "connect_timeout_ms": 5000,
-      "first_byte_timeout_ms": 30000,
-      "idle_timeout_ms": 30000,
+      "first_byte_timeout_ms": 600000,
+      "idle_timeout_ms": 600000,
       "max_attempts": 3,
       "retry_base_delay_ms": 250,
       "retry_max_delay_ms": 5000,
-      "total_timeout_ms": 60000,
+      "total_timeout_ms": 600000,
     },
     "models": [
       {
@@ -940,12 +940,12 @@ exports[`provider template catalog > pins the shipped adapter, provider, endpoin
     "limits": {
       "concurrency": 2,
       "connect_timeout_ms": 5000,
-      "first_byte_timeout_ms": 30000,
-      "idle_timeout_ms": 30000,
+      "first_byte_timeout_ms": 600000,
+      "idle_timeout_ms": 600000,
       "max_attempts": 3,
       "retry_base_delay_ms": 250,
       "retry_max_delay_ms": 5000,
-      "total_timeout_ms": 60000,
+      "total_timeout_ms": 600000,
     },
     "models": [
       {
@@ -980,12 +980,12 @@ exports[`provider template catalog > pins the shipped adapter, provider, endpoin
     "limits": {
       "concurrency": 2,
       "connect_timeout_ms": 5000,
-      "first_byte_timeout_ms": 30000,
-      "idle_timeout_ms": 30000,
+      "first_byte_timeout_ms": 600000,
+      "idle_timeout_ms": 600000,
       "max_attempts": 3,
       "retry_base_delay_ms": 250,
       "retry_max_delay_ms": 5000,
-      "total_timeout_ms": 60000,
+      "total_timeout_ms": 600000,
     },
     "models": [
       {
@@ -1020,12 +1020,12 @@ exports[`provider template catalog > pins the shipped adapter, provider, endpoin
     "limits": {
       "concurrency": 2,
       "connect_timeout_ms": 5000,
-      "first_byte_timeout_ms": 30000,
-      "idle_timeout_ms": 30000,
+      "first_byte_timeout_ms": 600000,
+      "idle_timeout_ms": 600000,
       "max_attempts": 3,
       "retry_base_delay_ms": 250,
       "retry_max_delay_ms": 5000,
-      "total_timeout_ms": 60000,
+      "total_timeout_ms": 600000,
     },
     "models": [
       {
@@ -1060,12 +1060,12 @@ exports[`provider template catalog > pins the shipped adapter, provider, endpoin
     "limits": {
       "concurrency": 2,
       "connect_timeout_ms": 5000,
-      "first_byte_timeout_ms": 30000,
-      "idle_timeout_ms": 30000,
+      "first_byte_timeout_ms": 600000,
+      "idle_timeout_ms": 600000,
       "max_attempts": 3,
       "retry_base_delay_ms": 250,
       "retry_max_delay_ms": 5000,
-      "total_timeout_ms": 60000,
+      "total_timeout_ms": 600000,
     },
     "models": [
       {
@@ -1100,12 +1100,12 @@ exports[`provider template catalog > pins the shipped adapter, provider, endpoin
     "limits": {
       "concurrency": 2,
       "connect_timeout_ms": 5000,
-      "first_byte_timeout_ms": 30000,
-      "idle_timeout_ms": 30000,
+      "first_byte_timeout_ms": 600000,
+      "idle_timeout_ms": 600000,
       "max_attempts": 3,
       "retry_base_delay_ms": 250,
       "retry_max_delay_ms": 5000,
-      "total_timeout_ms": 60000,
+      "total_timeout_ms": 600000,
     },
     "models": [
       {
@@ -1140,12 +1140,12 @@ exports[`provider template catalog > pins the shipped adapter, provider, endpoin
     "limits": {
       "concurrency": 2,
       "connect_timeout_ms": 5000,
-      "first_byte_timeout_ms": 30000,
-      "idle_timeout_ms": 30000,
+      "first_byte_timeout_ms": 600000,
+      "idle_timeout_ms": 600000,
       "max_attempts": 3,
       "retry_base_delay_ms": 250,
       "retry_max_delay_ms": 5000,
-      "total_timeout_ms": 60000,
+      "total_timeout_ms": 600000,
     },
     "models": [
       {
@@ -1182,12 +1182,12 @@ exports[`provider template catalog > pins the shipped adapter, provider, endpoin
     "limits": {
       "concurrency": 2,
       "connect_timeout_ms": 5000,
-      "first_byte_timeout_ms": 30000,
-      "idle_timeout_ms": 30000,
+      "first_byte_timeout_ms": 600000,
+      "idle_timeout_ms": 600000,
       "max_attempts": 3,
       "retry_base_delay_ms": 250,
       "retry_max_delay_ms": 5000,
-      "total_timeout_ms": 60000,
+      "total_timeout_ms": 600000,
     },
     "models": [
       {
@@ -1222,12 +1222,12 @@ exports[`provider template catalog > pins the shipped adapter, provider, endpoin
     "limits": {
       "concurrency": 2,
       "connect_timeout_ms": 5000,
-      "first_byte_timeout_ms": 30000,
-      "idle_timeout_ms": 30000,
+      "first_byte_timeout_ms": 600000,
+      "idle_timeout_ms": 600000,
       "max_attempts": 3,
       "retry_base_delay_ms": 250,
       "retry_max_delay_ms": 5000,
-      "total_timeout_ms": 60000,
+      "total_timeout_ms": 600000,
     },
     "models": [
       {
@@ -1262,12 +1262,12 @@ exports[`provider template catalog > pins the shipped adapter, provider, endpoin
     "limits": {
       "concurrency": 4,
       "connect_timeout_ms": 5000,
-      "first_byte_timeout_ms": 30000,
-      "idle_timeout_ms": 30000,
+      "first_byte_timeout_ms": 600000,
+      "idle_timeout_ms": 600000,
       "max_attempts": 3,
       "retry_base_delay_ms": 250,
       "retry_max_delay_ms": 5000,
-      "total_timeout_ms": 60000,
+      "total_timeout_ms": 600000,
     },
     "models": [
       {
@@ -1304,12 +1304,12 @@ exports[`provider template catalog > pins the shipped adapter, provider, endpoin
     "limits": {
       "concurrency": 1,
       "connect_timeout_ms": 5000,
-      "first_byte_timeout_ms": 30000,
-      "idle_timeout_ms": 30000,
+      "first_byte_timeout_ms": 600000,
+      "idle_timeout_ms": 600000,
       "max_attempts": 3,
       "retry_base_delay_ms": 250,
       "retry_max_delay_ms": 5000,
-      "total_timeout_ms": 60000,
+      "total_timeout_ms": 600000,
     },
     "models": [
       {
@@ -1344,8 +1344,8 @@ exports[`provider template catalog > pins the shipped adapter, provider, endpoin
     "limits": {
       "concurrency": 2,
       "connect_timeout_ms": 5000,
-      "first_byte_timeout_ms": 120000,
-      "idle_timeout_ms": 120000,
+      "first_byte_timeout_ms": 600000,
+      "idle_timeout_ms": 600000,
       "max_attempts": 3,
       "retry_base_delay_ms": 250,
       "retry_max_delay_ms": 5000,
@@ -1573,12 +1573,12 @@ exports[`provider template catalog > pins the shipped adapter, provider, endpoin
     "limits": {
       "concurrency": 2,
       "connect_timeout_ms": 5000,
-      "first_byte_timeout_ms": 30000,
-      "idle_timeout_ms": 30000,
+      "first_byte_timeout_ms": 600000,
+      "idle_timeout_ms": 600000,
       "max_attempts": 3,
       "retry_base_delay_ms": 250,
       "retry_max_delay_ms": 5000,
-      "total_timeout_ms": 60000,
+      "total_timeout_ms": 600000,
     },
     "models": [
       {
@@ -1613,12 +1613,12 @@ exports[`provider template catalog > pins the shipped adapter, provider, endpoin
     "limits": {
       "concurrency": 2,
       "connect_timeout_ms": 5000,
-      "first_byte_timeout_ms": 30000,
-      "idle_timeout_ms": 30000,
+      "first_byte_timeout_ms": 600000,
+      "idle_timeout_ms": 600000,
       "max_attempts": 3,
       "retry_base_delay_ms": 250,
       "retry_max_delay_ms": 5000,
-      "total_timeout_ms": 60000,
+      "total_timeout_ms": 600000,
     },
     "models": [
       {
@@ -1662,8 +1662,8 @@ exports[`provider template catalog > pins the shipped adapter, provider, endpoin
     "limits": {
       "concurrency": 2,
       "connect_timeout_ms": 5000,
-      "first_byte_timeout_ms": 120000,
-      "idle_timeout_ms": 120000,
+      "first_byte_timeout_ms": 600000,
+      "idle_timeout_ms": 600000,
       "max_attempts": 3,
       "retry_base_delay_ms": 2000,
       "retry_max_delay_ms": 10000,
@@ -1713,12 +1713,12 @@ exports[`provider template catalog > pins the shipped adapter, provider, endpoin
     "limits": {
       "concurrency": 2,
       "connect_timeout_ms": 5000,
-      "first_byte_timeout_ms": 30000,
-      "idle_timeout_ms": 30000,
+      "first_byte_timeout_ms": 600000,
+      "idle_timeout_ms": 600000,
       "max_attempts": 3,
       "retry_base_delay_ms": 250,
       "retry_max_delay_ms": 5000,
-      "total_timeout_ms": 60000,
+      "total_timeout_ms": 600000,
     },
     "models": [
       {
@@ -1753,12 +1753,12 @@ exports[`provider template catalog > pins the shipped adapter, provider, endpoin
     "limits": {
       "concurrency": 2,
       "connect_timeout_ms": 5000,
-      "first_byte_timeout_ms": 30000,
-      "idle_timeout_ms": 30000,
+      "first_byte_timeout_ms": 600000,
+      "idle_timeout_ms": 600000,
       "max_attempts": 3,
       "retry_base_delay_ms": 250,
       "retry_max_delay_ms": 5000,
-      "total_timeout_ms": 60000,
+      "total_timeout_ms": 600000,
     },
     "models": [
       {
@@ -1793,12 +1793,12 @@ exports[`provider template catalog > pins the shipped adapter, provider, endpoin
     "limits": {
       "concurrency": 1,
       "connect_timeout_ms": 5000,
-      "first_byte_timeout_ms": 30000,
-      "idle_timeout_ms": 30000,
+      "first_byte_timeout_ms": 600000,
+      "idle_timeout_ms": 600000,
       "max_attempts": 3,
       "retry_base_delay_ms": 250,
       "retry_max_delay_ms": 5000,
-      "total_timeout_ms": 60000,
+      "total_timeout_ms": 600000,
     },
     "models": [
       {

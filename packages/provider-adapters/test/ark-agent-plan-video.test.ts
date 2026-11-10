@@ -16,6 +16,8 @@ import {
   createDirectMediaProtocolBinding,
   createDirectMediaTaskRecovery,
   createProviderConfigSnapshot,
+  createProfileFromTemplate,
+  assertProfileMatchesTemplate,
   directMediaMaterializedResultSchema,
   directMediaTaskIdentityKey,
   ProviderConcurrencyRegistry,
@@ -78,7 +80,7 @@ function binding(model = MODEL, overrides: Record<string, unknown> = {}) {
 function snapshot(profile = PROFILE): ProviderConfigSnapshot {
   return createProviderConfigSnapshot({
     defaults: { video: {
-      model_id: profile.models[0]!.model_id,
+      model_id: profile.models.find(model=>model.capabilities.includes("video"))!.model_id,
       profile_id: profile.profile_id,
       provider_id: profile.provider_id,
     } },
@@ -215,6 +217,18 @@ async function fails(promise: Promise<unknown>, code: string, retryable?: boolea
 }
 
 describe("Agent Plan video", () => {
+  it.each([1_799_000,1_800_001])("keeps one original thirty-minute video deadline through polling: completion at %ims",async completedAt=>{
+    const base=createProfileFromTemplate({alias:"One hour",profile_id:PROFILE.profile_id,template_id:"volcengine-agent-plan"});
+    const profile=assertProfileMatchesTemplate({...base,enabled:true,credential_ref:CREDENTIAL_REF,limits:{...base.limits,total_timeout_ms:1_800_000}});
+    const clock=new Clock(),http=new Http([accepted(),async()=>{clock.nowMs=completedAt;return state("running");},succeeded()]);
+    const {adapter}=adapterFor(http,{profile,clock});
+    const pending=adapter.generate(request(),new AbortController().signal);
+    if(completedAt<1_800_000)await expect(pending).resolves.toMatchObject({artifact:{kind:"video"},duration_seconds:5});
+    else await fails(pending,"TIMEOUT");
+    expect(http.requests.filter(row=>row.method==="POST")).toHaveLength(1);
+    expect(http.requests[0]!.limits.total_timeout_ms).toBe(1_800_000);
+    if(completedAt<1_800_000)expect(http.requests.at(-1)!.limits.total_timeout_ms).toBeLessThan(1000);
+  });
   it.each([
     {config:{base_path:"/api/v3"}},
     {template_id:"volcengine-ark-media"},

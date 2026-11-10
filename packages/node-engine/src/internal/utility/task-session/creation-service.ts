@@ -1,4 +1,5 @@
 import {taskOwnershipScope} from "@onepix/domain";
+import {providerRequestTimeoutPolicy} from "@onepix/model-ports";
 import {retainedPlanningFeedback,assertOriginalPlanningFeedback,retainPlanningFeedback} from "./creation-planning-feedback.js";
 import {cancelledAdmittedPipeline,cancelledUnadmittedAssetAdoption,cancelledUnadmittedPipeline} from "./cancelled-pipeline-recovery.js";
 import {failedCreationContinue} from "./creation-failed-continue.js";
@@ -851,8 +852,8 @@ export class CreationTaskSessionService {
         budget: {
           max_approval_points: 3,
           max_cost_microunits: 5_000_000,
-          // New planning/transport allowances contain a configured 600s model call and settlement.
-          max_time_ms: 630_000,
+          // Contain the shared maximum provider request and its settlement.
+          max_time_ms: providerRequestTimeoutPolicy.max_ms + providerRequestTimeoutPolicy.settlement_ms,
           max_tool_calls: planCalls
         },
         capability_requirements: [planningPipeline === "asset-preparation"||planningPipeline === "series-production"||planningPipeline === "short-drama" ? planningPipeline : "video-generation"],

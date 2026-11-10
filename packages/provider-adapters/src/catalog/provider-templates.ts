@@ -1,6 +1,7 @@
 import {
   providerTemplateIdSchema,
   providerTemplateSchema,
+  providerRequestTimeoutPolicy,
   type ModelDescriptor,
   type ProviderTemplate,
   type ProviderTemplateId,
@@ -33,19 +34,19 @@ const DEFAULT_INVOCATION_SCOPES = ["agent-interactive", "direct"] as const;
 const DEFAULT_LIMITS = {
   concurrency: 2,
   connect_timeout_ms: 5_000,
-  first_byte_timeout_ms: 30_000,
-  idle_timeout_ms: 30_000,
+  first_byte_timeout_ms: providerRequestTimeoutPolicy.default_ms,
+  idle_timeout_ms: providerRequestTimeoutPolicy.default_ms,
   max_attempts: 3,
   retry_base_delay_ms: 250,
   retry_max_delay_ms: 5_000,
-  total_timeout_ms: 60_000,
+  total_timeout_ms: providerRequestTimeoutPolicy.default_ms,
 } as const;
 
 const EDITABLE_EXECUTION_LIMITS = [
   { kind: "integer", maximum: 64, minimum: 1, name: "concurrency" },
   {
     kind: "integer",
-    maximum: 600_000,
+    maximum: providerRequestTimeoutPolicy.max_ms,
     minimum: 30_000,
     name: "total_timeout_ms",
   },
