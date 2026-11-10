@@ -121,3 +121,33 @@ it.each(["保存角色资产，直接开始生成素材、配音、三段视频�
 it.each(["创建素材、配音和视频制作知识","保存素材，不要生成素材、配音和最终视频","创建素材、视频文件夹","创建素材、视频目录 A"])("keeps library objects and negated media lists in maintenance: %s",async text=>{
  const {isCreationResourceMaintenance}=await import("../src/resource-management-language.js");expect(isCreationResourceMaintenance(text)).toBe(true);
 });
+it.each([
+ "保存素材，完成三个独立MP4。",
+ "保存素材，导出三集视频。",
+ "完成素材、配音、三集视频及最终MP4，不新增人物，不克隆儿童声音。",
+ "Save the assets; finish three separate MP4 episodes.",
+ "Save the assets; export the final video.",
+ "保存素材，只需导出视频。",
+ "保存素材，需要完成视频。",
+])("routes explicit completion and export to production with retained asset constraints: %s",async text=>{
+ const {isCreationResourceMaintenance}=await import("../src/resource-management-language.js");expect(isCreationResourceMaintenance(text)).toBe(false);
+});
+it.each([
+ "保存素材，不要完成新视频。",
+ "保存素材，请不要导出视频。",
+ "保存知识，完成视频剪辑技能。",
+ "完成一份如何生成视频的知识，并保存到知识库。",
+ "保存一份如何导出视频的知识。",
+ "保存素材，已经完成视频。",
+ "保存素材，已导出视频。",
+ "把“完成三个独立MP4”保存为知识。",
+ 'Save this instruction as knowledge: "export the final video".',
+ "保存素材，不导出视频。",
+ "保存素材，未完成视频。",
+ "保存素材，无需导出视频。",
+ "保存素材，暂时不要导出视频。",
+ "Save the assets; no need to export the video.",
+ "Save the assets; I did not export the video.",
+])("keeps negated completion and export or library-targeted completion in maintenance: %s",async text=>{
+ const {isCreationResourceMaintenance}=await import("../src/resource-management-language.js");expect(isCreationResourceMaintenance(text)).toBe(true);
+});

@@ -34,8 +34,8 @@ export function hasCreationManagementIntent(message: string): boolean {
 function requestsCreativeProduction(text:string):boolean {
  const clauses=text.split(/[，,。.!！;；\n]+|然后|并且|接着|\band\b|(?:并|再)(?=重新|生成|制作|创作|创建|新建|编辑|修改|更新)/iu);
  const library= /知识|技能|记忆|样式|素材|资产|\b(?:knowledge|skill|memory|style|asset|library)\b/iu;
- const creation= /创建|新建|新增|(?<!已|经|曾|被)生成(?!过)|制作|创作|绘制|出图|\b(?:create|make|generate|produce|draw|paint)\b/iu;
- const production= /(?:(?<!已|经|曾|被)生成(?!过)|制作|创作|创建|新建|重做|重拍|重建|绘制|\b(?:render|compose|generate|make|create|recreate|produce|draw|paint)\b).{0,96}(?:视频|短剧|影片|成片|镜头|预览|图片|图像|三视图|立绘|插画|\b(?:video|film|movie|episode|shot|preview|mp4|images?|pictures?|illustrations?|portraits?|character\s+sheets?)\b)/iu;
+ const creation= /创建|新建|新增|(?<!已|经|曾|被)生成(?!过)|制作|创作|绘制|出图|(?<!已|经|曾|被|不|未|没|无需|无须|不必|不用|不要|不需要|没必要)(?:完成|导出)|\b(?:create|make|generate|produce|draw|paint)\b|\b(?<!\b(?:not|never|don.t|didn.t|doesn.t|can.t|cannot|no\s+need\s+to)\s+)(?:complete|finish|export)\b/iu;
+ const production= /(?:(?<!已|经|曾|被)生成(?!过)|制作|创作|创建|新建|重做|重拍|重建|绘制|(?<!已|经|曾|被|不|未|没|无需|无须|不必|不用|不要|不需要|没必要)(?:完成|导出)|\b(?:render|compose|generate|make|create|recreate|produce|draw|paint)\b|\b(?<!\b(?:not|never|don.t|didn.t|doesn.t|can.t|cannot|no\s+need\s+to)\s+)(?:complete|finish|export)\b).{0,96}(?:视频|短剧|影片|成片|镜头|预览|图片|图像|三视图|立绘|插画|\b(?:video|film|movie|episode|shot|preview|mp4|images?|pictures?|illustrations?|portraits?|character\s+sheets?)\b)/iu;
  const imageProduction=/(?:^\s*(?:请)?|继续|重新|开始|直接)出图/iu;
  const composeWork=/(?:^\s*(?:请)?|请|重新|继续|修改)合成(?:新的?|一个|当前|现有)?(?:视频|短剧|影片|成片|预览)/iu;
  const sourcePreview=/\buse\b.{0,32}\b(?:generated|selected|current|existing|original)\b.{0,32}\b(?:images?|frames?|sources?|video|audio)\b.{0,24}\b(?:in|into)\b.{0,48}\bpreview\b/iu;

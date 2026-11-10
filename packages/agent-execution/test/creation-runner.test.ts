@@ -284,13 +284,24 @@ it("pauses repeated successful tools even with unlimited calls and retains that 
  expect(await restored.run({task_session_id:id,continuation_id:"successful_loop_restart",model_call_limit:null,tool_call_limit:null,signal:new AbortController().signal})).toMatchObject({reason:"repeated_success_no_progress"});
  expect(s.turns).toHaveLength(3);expect(s.counts().reads).toBe(3);
 });
-it.each(["maintenance","mixed","forged"] as const)("keeps the resource-maintenance lane bound to its exact original request during human recovery, %s",async mode=>{
+it.each([
+ {mode:"maintenance",text:"把本次流程保存为技能，把角色调研保存为知识，不要生成视频"},
+ {mode:"mixed",text:"继续生成视频并保存技能"},
+ {mode:"forged",text:"继续生成视频并保存技能"},
+ ...[
+  "保存素材，完成三个独立MP4。",
+  "保存素材，导出三集视频。",
+  "完成素材、配音、三集视频及最终MP4，不新增人物，不克隆儿童声音。",
+  "Save the assets; finish three separate MP4 episodes.",
+  "Save the assets; export the final video.",
+ ].map(text=>({mode:"completion",text})),
+])("keeps the resource-maintenance lane bound to its exact original request during human recovery, $mode: $text",async({mode,text})=>{
  const command={schema_version:2 as const,type:"command" as const,assistant_message:"Try input",tool,input:{query:"film"}};
  const media={id:"test.media",version:"1.0.0",approval:"always",idempotency:"safe",sideEffect:"external-cost",description:"Generate media",inputSchema:z.object({}),outputSchema:z.object({}),execute:async()=>{throw Error("No media invocation");}} satisfies AgentCommandDefinition<unknown,unknown>;
  const s=await setup([command,command,command,reply()],undefined,async()=>{throw Error("invalid_input");},[media]);
  expect(await s.run()).toMatchObject({reason:"recovery_exhausted"});const before=(await s.journal.readHead(id))!.continuation!;
  const maintenance="把本次流程保存为技能，把角色调研保存为知识，不要生成视频";
- const text=mode==="maintenance"?maintenance:"继续生成视频并保存技能",grant={event_id:"new_library_request",type:"user.message" as const,text:mode==="forged"?maintenance:text};
+ const grant={event_id:"new_library_request",type:"user.message" as const,text:mode==="forged"?maintenance:text};
  await s.runner.message({task_session_id:id,event_id:grant.event_id,text});
  const result=await s.runner.run({task_session_id:id,continuation_id:"run_1",model_call_limit:10,tool_call_limit:10,signal:new AbortController().signal,context_retry:grant});
  expect(result).toMatchObject({reason:"reply"});
@@ -298,6 +309,7 @@ it.each(["maintenance","mixed","forged"] as const)("keeps the resource-maintenan
  const events:CreationJournalEventV2[]=[];await s.journal.visit(id,event=>{events.push(event);});
  expect(events.some(event=>event.payload.type==="conversation.start"&&event.payload.binding.message_event_id===grant.event_id)).toBe(mode==="maintenance");
  if(mode==="maintenance")expect(s.turns.at(-1)!.tools.some(row=>row.tool.id===media.id)).toBe(false);
+ if(mode==="completion")expect(s.turns.at(-1)!.tools.some(row=>row.tool.id===media.id)).toBe(true);
  const after=(await s.journal.readHead(id))!.continuation!;
  expect(after.model_call_limit).toBe(before.model_call_limit);expect(after.tool_call_limit).toBe(before.tool_call_limit);expect(after.model_calls).toBe(before.model_calls+1);expect(s.counts().submits).toBe(0);
 });
