@@ -77,8 +77,16 @@ it.each([false,true,"plain","plain-interrupted","plain-malformed","package-inter
   const output=observations[1]!.output as unknown as {adopted_images:{entry_id:string;artifact:import("@onepix/domain").ArtifactRef;binding:import("@onepix/domain").AssetSourceBindingV1}[]};
   expect(output.adopted_images).toHaveLength(3);
   for(const image of output.adopted_images)expect(image.binding).toMatchObject({source:image.artifact,origin:{kind:"asset-version",version:receipt.version},subject:{kind:"unresolved"},known_view:expect.any(String)});
-  const {resolveCreationAdoptedImage}=await import("../../../../packages/node-engine/src/internal/utility/assets/adopted-image-sources.js");
+  const {resolveCreationAdoptedImage,resolveCreationAdoptedImages}=await import("../../../../packages/node-engine/src/internal/utility/assets/adopted-image-sources.js");
   const before=await t.artifacts.list(receipt.target_task_id);
+  const current=(await entry.sessions.get(id))!;
+  const document={...current.document,revision:current.document.revision+1,artifacts:[...current.document.artifacts,...output.adopted_images.map((image,index)=>({id:`selected_view_${index}`,revision:0,kind:"image" as const,digest:image.artifact.digest,dependencies:[],content:image.artifact}))]};
+  await entry.sessions.reviseDocument({task_session_id:id,operation_id:"select_subject_views",expected_revision:current.revision,document});
+  const planningImages=await resolveCreationAdoptedImages({root:t.root,resources,artifacts:t.artifacts,sessions:entry.sessions.store,journal:entry.journal},id,document.revision,new AbortController().signal);
+  const savedAdoption=await new (await import("@onepix/persistence")).FileAssetAdoptionStore(t.root).load(receipt.id);
+  const pkg=JSON.parse(new TextDecoder().decode((await resources.resolve(savedAdoption!.hydration!.package,new AbortController().signal)).bytes));
+  const definition=JSON.parse(new TextDecoder().decode((await resources.resolve(pkg.definition,new AbortController().signal)).bytes));
+  expect(planningImages).toEqual(output.adopted_images.map(image=>({...image,version:receipt.version,asset:{definition,recipe:pkg.view_set.recipe}})));
   for(const image of output.adopted_images){
    const source=await resolveCreationAdoptedImage({root:t.root,resources,artifacts:t.artifacts,sessions:entry.sessions.store,journal:entry.journal},id,image.artifact);
    expect(source).toMatchObject({adoption_id:receipt.id,entry_id:image.entry_id,artifact:image.artifact,version:receipt.version,binding:image.binding});

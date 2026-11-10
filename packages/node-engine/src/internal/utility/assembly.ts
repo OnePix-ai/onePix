@@ -2,7 +2,7 @@ import {NativeUnpublishedAssetCommand} from "./assets/unpublished-command.js";
 import {resolveCreationFileArtifact,createCreationFileReadCommand,resolveCreationPlanningFileContexts,verifyCreationFileSelection} from "./task-session/creation-file-references.js";
 import {createUtilityDirectMediaSnapshotRetention} from "./provider/direct-media-recovery.js";
 import {creationFileContextSchema} from "@onepix/agent-contracts";
-import {resolveCreationAdoptedImage} from "./assets/adopted-image-sources.js";
+import {resolveCreationAdoptedImage,resolveCreationAdoptedImages} from "./assets/adopted-image-sources.js";
 import {NativeMaterialLifecycle} from "./assets/material-lifecycle.js";
 import {NativeMaterialFileCleanup} from "./assets/material-file-cleanup.js";
 import {NativeWorkspaceClient} from "../native-fs-guard/workspace-client.js";
@@ -1590,6 +1590,7 @@ const taskSessionService = new CreationTaskSessionService({
   async adoptedImageScope(id,ref,revision,signal){
     return (await resolveCreationAdoptedImage({root:agentRoot,resources:taskResourceStore,artifacts:artifactStore},id,ref,signal,revision))?.version.scope;
   },
+  async adoptedImages(id,revision,signal){return resolveCreationAdoptedImages({root:agentRoot,resources:taskResourceStore,artifacts:artifactStore},id,revision,signal);},
   async preview(id,ref,revision){return materializeCreationPreview({artifacts:artifactStore,clock,async verifyOwner(){
     if(!await creationEntry.dependencies.productionView?.verifyPreview(id,revision??(await creationEntry.sessions.get(id))!.document.revision,ref,new AbortController().signal))await verifyCreationPreviewArtifact(id,ref,revision);
   }},ref);},

@@ -10,7 +10,7 @@ import {FileAssetAdoptionStore,FileAssetPublicationStore,FileWorkspaceOwnerStore
 import {imageBytes} from "../../../../packages/media/test/composition-fixture.js";
 import {creationFixture} from "../../../../packages/application/test/creation-fixture.js";
 import {assetFixture} from "../../../../packages/application/test/asset-preparation-fixture.js";
-import {NativeAdoptedImages,resolveCreationAdoptedImage} from "../../../../packages/node-engine/src/internal/utility/assets/adopted-image-sources.js";
+import {NativeAdoptedImages,resolveCreationAdoptedImage,resolveCreationAdoptedImages} from "../../../../packages/node-engine/src/internal/utility/assets/adopted-image-sources.js";
 import {NativeAdoptedAssetSources} from "../../../../packages/node-engine/src/internal/utility/assets/adopted-sources.js";
 import {productionAuthoringFixture} from "../../../../packages/application/test/production-authoring-fixture.js";
 import {defaultCreationLocalToolPolicy} from "@onepix/agent-contracts";
@@ -44,6 +44,18 @@ async function fixture(native=false){
  const options={root,resources,artifacts,sessions,journal},resolve=(ref:Parameters<typeof resolveCreationAdoptedImage>[2])=>resolveCreationAdoptedImage(options,id,ref,signal());
  return {root,tasksRoot,sessions,service,state,resources,artifacts,owners,owner,events,journal,adopt,options,resolve};
 }
+it("collects only current adopted image facts and rejects revoked source authority",async()=>{
+ const f=await fixture(),one=await f.adopt("one",[20,30,40]),two=await f.adopt("two",[50,60,70]);
+ const document=videoCreationDocumentSchema.parse({...f.state.document,revision:1,artifacts:[...f.state.document.artifacts,{id:"retained_image",revision:0,kind:"image",digest:one.adopted_images[0]!.artifact.digest,dependencies:[],content:one.adopted_images[0]!.artifact}]});
+ await f.service.reviseDocument({task_session_id:id,operation_id:"retain_one",expected_revision:0,document});
+ const before=await f.artifacts.list(task),rows=await resolveCreationAdoptedImages(f.options,id,1,signal());
+ expect(rows).toHaveLength(1);expect(rows[0]).toMatchObject({entry_id:"media",artifact:one.adopted_images[0]!.artifact,version:one.receipt.version});
+ expect(rows.some(row=>row.artifact.digest===two.adopted_images[0]!.artifact.digest)).toBe(false);
+ expect(await f.artifacts.list(task)).toEqual(before);
+ const owner=(await f.owners.get(id))!;await f.owners.updateGrant(id,owner.revision,{writable_prefixes:[],revoked:false,source_read_revoked:true});
+ await expect(resolveCreationAdoptedImages(f.options,id,1,signal())).rejects.toThrow("adopted_image_scope_denied");
+});
+
 it("derives two streamed image refs and preserves their exact originals across restart and compaction",async()=>{
  const f=await fixture(),pip=await f.adopt("pip",[20,30,40]),posy=await f.adopt("posy",[120,90,10]);expect("kind"in pip.resource).toBe(false);expect(pip.adopted_images).toHaveLength(1);
  const references=[pip,posy].map(row=>row.adopted_images[0]!.artifact),before=await readdir(f.root,{recursive:true}),put=vi.spyOn(f.artifacts,"put");

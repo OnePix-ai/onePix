@@ -1,6 +1,6 @@
 import {createHash} from "node:crypto";
 import {z} from "zod";
-import {assetPackageSchema,artifactRefSchema,resourceRefSchema,productionIdSchema,type AssetAdoptionReceiptV1,type AssetVersionManifestV1} from "@onepix/domain";
+import {assetPackageSchema,assetDefinitionSchema,artifactRefSchema,resourceRefSchema,productionIdSchema,type AssetAdoptionReceiptV1,type AssetVersionManifestV1} from "@onepix/domain";
 import {canonicalCreationValue} from "@onepix/application";
 import {FileAssetAdoptionStore} from "@onepix/persistence";
 import type {AdoptedImageSource,ImageOptions} from "./adopted-image-sources.js";
@@ -22,6 +22,9 @@ export async function readAdoptedPackageImages(options:ImageOptions,receipt:Asse
  });
  const reference=await hydration.read(receipt.id,signal);if(!reference)return [];
  const value=await options.resources.resolve(reference,signal),pkg=assetPackageSchema.parse(JSON.parse(new TextDecoder("utf-8",{fatal:true}).decode(value.bytes)));
+ const definitionValue=await options.resources.resolve(pkg.definition,signal);
+ if(pkg.definition.task_id!==receipt.target_task_id||definitionValue.mediaType!=="application/json"||definitionValue.bytes.length>1_000_000||createHash("sha256").update(definitionValue.bytes).digest("hex")!==pkg.definition.digest)throw Error("adopted_package_definition_changed");
+ const asset={definition:assetDefinitionSchema.parse(JSON.parse(new TextDecoder("utf-8",{fatal:true}).decode(definitionValue.bytes))),recipe:pkg.view_set.recipe};
  const definition=receipt.entries.find(row=>row.entry_id===content.definition_entry_id);
  if(!definition||"kind"in definition.target)throw Error("adopted_package_definition_missing");
  const original=await options.resources.resolve(definition.target,signal);
@@ -49,7 +52,7 @@ export async function readAdoptedPackageImages(options:ImageOptions,receipt:Asse
   const prefix="kind"in selected.target?`asset-adoptions/${receipt.id}/${entry.id}.`:`asset-hydration/media/${entry.digest}.`;
   const matches=records.filter(row=>row.task_id===receipt.target_task_id&&row.path.startsWith(prefix)&&row.sha256===entry.digest&&row.kind==="image"&&row.size===entry.byte_count);
   if(matches.length!==1)throw Error("adopted_package_view_record_mismatch");
-  images.set(`${entry.id}:${binding.id}`,{adoption,adoption_id:receipt.id,entry_id:entry.id,receipt_digest:hash(receipt),version:receipt.version,task_id:receipt.target_task_id,work_id:receipt.target_work.id,scope:receipt.target_scope,artifact:view.media,record:matches[0]!,media_type:entry.media_type,binding});
+  images.set(`${entry.id}:${binding.id}`,{adoption,adoption_id:receipt.id,entry_id:entry.id,receipt_digest:hash(receipt),version:receipt.version,task_id:receipt.target_task_id,work_id:receipt.target_work.id,scope:receipt.target_scope,artifact:view.media,record:matches[0]!,media_type:entry.media_type,binding,asset});
  }
  signal.throwIfAborted();return [...images.values()];
 }

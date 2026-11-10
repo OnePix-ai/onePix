@@ -1,5 +1,6 @@
 import {createHash} from "node:crypto";
-import {assetAdoptionReceiptSchema,artifactRefSchema,type ArtifactRef,type ArtifactRecord,type AssetVersionManifestV1,type ResourceRef,type AssetSourceBindingV1} from "@onepix/domain";
+import {z} from "zod";
+import {assetAdoptionReceiptSchema,artifactRefSchema,assetSourceBindingSchema,type ArtifactRef,type ArtifactRecord,type AssetVersionManifestV1,type ResourceRef,type AssetSourceBindingV1,type AssetPreparationPlanV1} from "@onepix/domain";
 import {canonicalCreationValue,type ArtifactStore,type AssetAdoptionAdmissionV1,type CreationSessionStore} from "@onepix/application";
 import {assetWorkspaceCommandSchema,type CreationJournalStore,type CreationJournalEventV2} from "@onepix/agent-contracts";
 import {FileAssetAdoptionStore,FileAssetPublicationStore,FileCreationJournalStore,FileCreationSessionStore,FileWorkspaceOwnerStore,type TaskResourceStore} from "@onepix/persistence";
@@ -10,8 +11,9 @@ import {readAdoptedPackageImages} from "./adopted-package-images.js";
 const hash=(value:unknown)=>createHash("sha256").update(canonicalCreationValue(value)).digest("hex"),same=(a:unknown,b:unknown)=>hash(a)===hash(b),bytesHash=(bytes:Uint8Array)=>createHash("sha256").update(bytes).digest("hex");
 class InvalidAdoptedImage extends Error {}
 export type AdoptedImageReference = {entry_id:string;artifact:ArtifactRef;binding?:AssetSourceBindingV1|undefined;};
-export interface AdoptedImageSource {adoption:ResourceRef;adoption_id:string;entry_id:string;receipt_digest:string;version:AssetVersionManifestV1["asset"]&{digest:string};task_id:string;work_id:string;scope:AssetAdoptionAdmissionV1["request"]["target_scope"];artifact:ArtifactRef;record:ArtifactRecord;media_type:string;binding?:AssetSourceBindingV1;}
+export interface AdoptedImageSource {adoption:ResourceRef;adoption_id:string;entry_id:string;receipt_digest:string;version:AssetVersionManifestV1["asset"]&{digest:string};task_id:string;work_id:string;scope:AssetAdoptionAdmissionV1["request"]["target_scope"];artifact:ArtifactRef;record:ArtifactRecord;media_type:string;binding?:AssetSourceBindingV1;asset?:Pick<AssetPreparationPlanV1["assets"][number],"definition"|"recipe">;}
 export const adoptedImageReference=({entry_id,artifact,binding}:AdoptedImageSource):AdoptedImageReference=>({entry_id,artifact,...(binding?{binding}:{})});
+export type PlanningAdoptedImage=AdoptedImageReference&Pick<AdoptedImageSource,"version"|"asset">;
 export interface ImageOptions {root:string;resources:Pick<TaskResourceStore,"resolve">&Partial<Pick<TaskResourceStore,"putJson">>;artifacts:Pick<ArtifactStore,"get"|"list">&Partial<Pick<ArtifactStore,"put"|"getVerified">>;authorize?(admission:AssetAdoptionAdmissionV1,signal:AbortSignal,mode:"read"|"write"):Promise<void>;inspectImage?(artifact:ArtifactRef,record:ArtifactRecord,signal:AbortSignal):Promise<{width:number;height:number;exif_orientation:number}>;}
 /** A bounded derivation from an immutable task-local adoption; original receipt targets stay unchanged. */
 export class NativeAdoptedImages {
@@ -89,4 +91,25 @@ export async function resolveCreationAdoptedImage(options:ImageOptions&{sessions
   const source=(await new NativeAdoptedImages({...options,authorize:async()=>{const latest=await new FileWorkspaceOwnerStore(options.root).get(sessionId);if(!same(latest,owner))throw Error("adopted_image_scope_changed");}}).read(receipt.id,signal)).find(row=>same(row.artifact,ref)&&(!expectedImage||same(adoptedImageReference(row),expectedImage)));
   if(!source||!adopted_images.some(row=>same(row,adoptedImageReference(source))))throw Error("adopted_image_conversion_missing");return source;
  }return undefined;
+}
+/** Project current image facts without granting new access, copying files or losing same-pixel view bindings. */
+export async function resolveCreationAdoptedImages(options:ImageOptions&{sessions?:CreationSessionStore;journal?:CreationJournalStore},sessionId:string,documentRevision:number,signal:AbortSignal):Promise<PlanningAdoptedImage[]>{
+ const sessions=options.sessions??new FileCreationSessionStore(options.root),journal=options.journal??new FileCreationJournalStore(options.root),state=await sessions.get(sessionId);
+ if(!state||state.document.revision!==documentRevision)throw Error("adopted_image_document_changed");
+ const refs=new Set(state.document.artifacts.flatMap(row=>{const parsed=artifactRefSchema.safeParse(row.content);return row.kind==="image"&&parsed.success?[hash(parsed.data)]:[];}));
+ const schema=z.object({entry_id:z.string().min(1).max(128),artifact:artifactRefSchema,binding:assetSourceBindingSchema.optional()}).strict(),candidates=new Map<string,AdoptedImageReference>();
+ let count=0;if(!journal.visit)throw Error("adopted_image_journal_required");
+ await journal.visit(sessionId,event=>{
+  signal.throwIfAborted();if(++count>10000)throw Error("adopted_image_journal_limit");
+  const observed=event.payload;if(event.task_session_id!==sessionId||(observed.type!=="action.observation"&&observed.type!=="action.reconciliation")||observed.status!=="succeeded")return;
+  const output=observed.output;if(!output||typeof output!=="object"||Array.isArray(output)||!Array.isArray(output.adopted_images))return;
+  for(const raw of output.adopted_images){const parsed=schema.safeParse(raw);if(!parsed.success||!refs.has(hash(parsed.data.artifact)))continue;candidates.set(hash(parsed.data),parsed.data);if(candidates.size>128)throw Error("adopted_image_planning_limit");}
+ });
+ const images:PlanningAdoptedImage[]=[];
+ for(const image of candidates.values()){
+  const source=await resolveCreationAdoptedImage({...options,sessions,journal},sessionId,image.artifact,signal,documentRevision,image);
+  if(source)images.push({...adoptedImageReference(source),version:source.version,...(source.asset?{asset:source.asset}:{})});
+ }
+ const latest=await sessions.get(sessionId);if(!latest||latest.document.revision!==documentRevision||latest.document.id!==state.document.id)throw Error("adopted_image_document_changed");
+ signal.throwIfAborted();return images;
 }

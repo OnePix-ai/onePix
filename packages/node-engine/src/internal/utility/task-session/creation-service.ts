@@ -1,4 +1,5 @@
 import {taskOwnershipScope} from "@onepix/domain";
+import type {PlanningAdoptedImage} from "../assets/adopted-image-sources.js";
 import {providerRequestTimeoutPolicy} from "@onepix/model-ports";
 import {retainedPlanningFeedback,assertOriginalPlanningFeedback,retainPlanningFeedback} from "./creation-planning-feedback.js";
 import {cancelledAdmittedPipeline,cancelledUnadmittedAssetAdoption,cancelledUnadmittedPipeline} from "./cancelled-pipeline-recovery.js";
@@ -111,6 +112,7 @@ export interface CreationTaskSessionServiceDependencies {
   entry: DesktopCreationEntry;
   preview?: (id: TaskSessionId, artifact: import("@onepix/domain").ArtifactRef, documentRevision: number) => Promise<import("@onepix/domain").PreviewRef>;
   adoptedImageScope?(id: TaskSessionId, artifact: ArtifactRef, documentRevision: number, signal: AbortSignal): Promise<ResourceScope | undefined>;
+  adoptedImages?(id:TaskSessionId,documentRevision:number,signal:AbortSignal):Promise<PlanningAdoptedImage[]>;
   metadata: TaskSessionStore;
   clock: {
     now(): Date;
@@ -837,12 +839,26 @@ export class CreationTaskSessionService {
       }
       await owner.check();
     }
+    const seriesImages:PlanningAdoptedImage[]=[];
+    if(state.document.work_kind==="series"&&this.dependencies.adoptedImages){
+      const scope=current.project_id?{kind:"project" as const,project_id:current.project_id}:{kind:"global" as const};
+      const images=await this.dependencies.adoptedImages(current.task_session_id,state.document.revision,signal??new AbortController().signal);
+      for(const image of images)if(image.binding?.origin.kind==="asset-version"&&(image.version.scope.kind==="global"?original.local_tool_policy?.asset_access?.read_global:sameResourceScope(image.version.scope,scope)))seriesImages.push(image);
+      await owner.check();
+    }
+    const seriesAssets=new Map<string,{version:PlanningAdoptedImage["version"];definition:NonNullable<PlanningAdoptedImage["asset"]>["definition"];recipe:NonNullable<PlanningAdoptedImage["asset"]>["recipe"];sources:NonNullable<PlanningAdoptedImage["binding"]>[]}>();
+    for(const image of seriesImages){
+      if(!image.asset||image.binding?.origin.kind!=="asset-version")continue;
+      const key=canonicalCreationValue({version:image.version,adoption:image.binding.origin.adoption});
+      const asset=seriesAssets.get(key)??{version:image.version,...image.asset,sources:[]};
+      asset.sources.push(image.binding);seriesAssets.set(key,asset);
+    }
     const planningContext=creationPlanningContext(events,state.document,{
       language:"zh-CN",
       current_work_ref:{id:state.document.id,revision:state.document.revision,digest:createHash("sha256").update(canonicalCreationValue(state.document)).digest("hex")},
       ...(planningWork?{creation_work:{...planningWork,...(conditioningReferences.length?{asset_conditioning_references:conditioningReferences}:{})}}:{}),
       ...(state.document.work_kind==="asset_preparation"?{native_work:{schema_version:1,work_kind:state.document.work_kind,...(state.document.preparation?{preparation:state.document.preparation}:{})}}:
-        state.document.work_kind==="series"?{native_work:{schema_version:1,work_kind:state.document.work_kind,series:state.document.series}}:{}),
+        state.document.work_kind==="series"?{native_work:{schema_version:1,work_kind:state.document.work_kind,series:state.document.series,...(seriesImages.length?{adopted_images:seriesImages.map(({asset:_asset,...image})=>image)}:{}),...(seriesAssets.size?{adopted_assets:[...seriesAssets.values()]}:{})}}:{}),
     });
     const submittedRequest: ipc.AgentPlanningSubmittedRequestV1 = {
       task_session_id: current.task_session_id,

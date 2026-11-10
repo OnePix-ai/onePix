@@ -3,7 +3,7 @@ import { createOnePixUserDataLayoutFromRoot, onePixPathFlavorForPlatform } from 
 import { installCleanupNativeEvidence, runCleanupOwnerOperation } from "../../../../tests/support/configuration-cleanup-native-evidence.js";
 import { schemaPlanningSelectionFixture } from "../../../../tests/support/configuration-cleanup-planning-fixtures.js";
 import { taskSessionCreateAgentRequestSchema, taskSessionGenerateRequestSchema, type TaskSessionGenerateRequestV1 } from "@onepix/contracts";
-import { assetPreparationDocumentSchema, videoCreationDocumentSchema, artifactRefSchema, resourceRefSchema, assetPreparationPlanSchema, pipelineRequestSchema, previewRefSchema, templateBundleRefSchema, defaultTaskCreationDraft } from "@onepix/domain";
+import { assetPreparationDocumentSchema, videoCreationDocumentSchema, artifactRefSchema, resourceRefSchema, assetPreparationPlanSchema, assetViewRecipeSchema, pipelineRequestSchema, previewRefSchema, templateBundleRefSchema, defaultTaskCreationDraft } from "@onepix/domain";
 import { sourcePage } from "../../../../packages/agent-contracts/test/creation-source-fixture.js";
 import { creationFixture } from "../../../../packages/application/test/creation-fixture.js";
 import { creationAppliedResourceProof } from "@onepix/agent-contracts";
@@ -2098,6 +2098,28 @@ it.each(["asset_preparation","series"] as const)("routes the current %s work to 
  expect(captured!.request).toMatchObject({preferred_pipeline:{id:pipeline,version:"1.0.0"},capability_requirements:[pipeline],desired_artifact_kinds:[work_kind==="asset_preparation"?"image":"video"],model_overrides,constraints:{current_work_ref:{id:document.id,revision:document.revision,digest:createHash("sha256").update(canonicalCreationValue(document)).digest("hex")}}});
  expect(captured!.request.constraints?.creation_work).toBeUndefined();expect(await f.entry.initializations.get(id)).toEqual(original);expect((await f.entry.sessions.get(id))!.document).toEqual(document);expect(f.starts).toEqual([]);
  expect(captured!.request.constraints?.native_work).toEqual(work_kind==="asset_preparation"?{schema_version:1,work_kind,preparation}:{schema_version:1,work_kind,series});
+});
+
+it.each(["global","foreign-project"] as const)("retains only accessible verified subject views in series planning (%s)",async sourceScope=>{
+ const f=await desktopFixture(),service=f.service(),id=`task_session_${"j".repeat(26)}`;
+ const created=await service.createAgent({schema_version:1,task_session_id:id,idempotency_key:`task_session_operation_${"a".repeat(26)}`,display_title:"Three episodes",output_policy:"global",initial_message:"Create three episodes with this character",agent_composition:{schema_version:3,source_selections:{knowledge:[],skills:[]}}});
+ const initial=(await f.entry.sessions.get(id))!;
+ const {assetFixture}=await import("../../../../packages/application/test/asset-preparation-fixture.js");
+ const fixture=assetFixture("human",["front","left"],["front","left"]);
+ // Equal pixels can still carry distinct, authoritative view bindings.
+ const version={asset_id:"person",scope:sourceScope==="global"?{kind:"global" as const}:{kind:"project" as const,project_id:`project_${"f".repeat(26)}`},revision:1,digest:"d".repeat(64)};
+ const imageArtifact=artifactRefSchema.parse(fixture.asset.sources[0]!.source);
+ const adoption=resourceRefSchema.parse({schema_version:1,task_id:imageArtifact.task_id,id:`res_${"r".repeat(26)}`,digest:"e".repeat(64)});
+ const images=fixture.asset.sources.map((binding,index)=>({entry_id:`view_${index}`,artifact:imageArtifact,binding:{...binding,source:imageArtifact,origin:{kind:"asset-version" as const,version,adoption}}}));
+ const asset={definition:{...fixture.asset.definition,scope:version.scope},recipe:assetViewRecipeSchema.parse(fixture.asset.recipe)};
+ service.dependencies.adoptedImages=async()=>[...images.map(image=>({...image,version,asset})),{entry_id:"ordinary_image",artifact:imageArtifact,version}];
+ const document={schema_version:2 as const,work_kind:"series" as const,id:initial.document.id,revision:initial.document.revision+1,brief:{title:"Three episodes",objective:"Create three episodes with this character",language:"en"},artifacts:images.slice(0,1).map(image=>({id:"character_front",revision:0,kind:"image" as const,digest:image.artifact.digest,dependencies:[],content:image.artifact})),resource_bindings:initial.document.resource_bindings,series:{}};
+ await f.entry.sessions.reviseDocument({task_session_id:id,operation_id:"declare-series",expected_revision:initial.revision,document});
+ let captured:Parameters<typeof f.planner.plan>[0]|undefined;
+ const failed={agent_session_id:`agt_${"a".repeat(32)}`,status:"failed",failure_code:"agent_unavailable"};f.planner.plan=async request=>{captured=request;return failed;};f.planner.get=async()=>failed;
+ await generateInFixture(service,f.metadata,{schema_version:1,task_session_id:id,expected_revision:created.revision,idempotency_key:`task_session_operation_${"b".repeat(26)}`});
+ expect(captured!.request.constraints?.native_work).toEqual({schema_version:1,work_kind:"series",series:{},...(sourceScope==="global"?{adopted_images:images.map(image=>({...image,version})),adopted_assets:[{version,...asset,sources:images.map(image=>image.binding)}]}:{})});
+ expect((await f.entry.sessions.get(id))!.document).toEqual(document);expect(f.starts).toEqual([]);
 });
 
 it("routes prepared continuity work to its native short-drama planner without changing the original grant or frame clock",async()=>{
