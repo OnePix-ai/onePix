@@ -36,7 +36,7 @@ interface Options {
  retained:Pick<NativeRetainedScreenplayReader,"adopt">;
  inspectImage?:ConstructorParameters<typeof NativeAssetPackageHydration>[0]["inspectImage"];
  publish(taskId:string,signal:AbortSignal,verify:()=>Promise<void>):Promise<void>;
- /** Production assembly verifies an original current single-episode user acceptance. Tests substitute this port explicitly. */
+ /** Production assembly verifies an optional original current standalone user acceptance. Tests substitute this port explicitly. */
  acceptance:{assertCurrent(root:CreationAdmissionV2,signal:AbortSignal):Promise<void>};
  afterCheckpoint?:NonNullable<SeriesProductionServices["series"]["afterCheckpoint"]>;
 }
