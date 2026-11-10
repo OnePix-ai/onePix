@@ -1,6 +1,6 @@
 # Series planning admission and host sealing
 
-Status: proposed; implementation requires user approval.
+Status: approved by the user on 2026-11-10; implementation in progress.
 
 ## Intent and confirmed evidence
 

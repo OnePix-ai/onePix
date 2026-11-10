@@ -4,7 +4,7 @@ import {capabilitySelectionSchema as generationCapabilitySelectionSchema} from "
 import {productionStyleInputSchema} from "./production-style.js";
 import {productionPhasePolicySchema,defaultProductionPhasePolicy} from "./production-phase-policy.js";
 import {resolveShotDialogue} from "./shot-dialogue.js";
-import {validateProductionAuthoringStates} from "./production-authoring-state.js";
+import {validateProductionAuthoring} from "./production-authoring-validation.js";
 export const productionRouteSelectionSchema=z.object({selection:generationCapabilitySelectionSchema,route_id:productionIdSchema}).strict();
 export const assetPreparationPipelineInputSchema=z.object({schema_version:z.literal(1),work:productionRevisionRefSchema,plan:assetPreparationPlanSchema,width:z.number().int().min(16).max(4096),height:z.number().int().min(16).max(4096),projection:assetViewSchema.shape.projection,framing:assetViewSchema.shape.framing,image:productionRouteSelectionSchema.optional(),style:productionStyleInputSchema.omit({purpose:true,technical_view:true,generation_requested:true}).optional()}).strict();
 export type ProductionRouteSelection=z.infer<typeof productionRouteSelectionSchema>;
@@ -23,17 +23,7 @@ export function validateShortDramaScreenplay(value:ShortDramaPipelineInputV2,scr
  for(const shot of value.shots)resolveShotDialogue(shot,screenplay,value.characters,value.video.dialogue_route);
 }
 export const shortDramaPipelineInputSchema=input.superRefine((value,ctx)=>{
- const fail=(message:string)=>ctx.addIssue({code:"custom",message}),unique=(items:readonly string[])=>new Set(items).size===items.length,assets=value.asset_preparation.plan.assets;
- if(value.asset_preparation.plan.publish&&assets.some(asset=>asset.nodes.some(node=>node.reference_artifact)))fail("asset_conditioning_reference_publication_forbidden");
- if(!unique(value.instances.map(row=>row.instance_id))||!unique(value.characters.map(row=>row.role_id))||!unique(value.characters.map(row=>row.instance_id))||!unique(value.layouts.map(row=>row.id))||!unique(value.shots.map(row=>row.shot_id)))fail("drama_authoring_identity_conflict");
- if(value.instances.some(instance=>!assets.some(asset=>asset.definition.asset_id===instance.asset_id))||value.characters.some(character=>!value.instances.some(instance=>instance.instance_id===character.instance_id)))fail("drama_authoring_asset_missing");
- validateProductionAuthoringStates(value,assets,(message,path)=>ctx.addIssue({code:"custom",message,path}));
- for(const layout of value.layouts){const asset=assets.find(row=>row.definition.asset_id===layout.scene.asset_id);if(!asset||asset.definition.category!=="scene"||!asset.recipe.required_views.includes(layout.scene.angle))fail("drama_scene_asset_missing");}
- for(const shot of value.shots){
-  if(!unique(shot.dialogue_cues.map(cue=>cue.utterance_id))||shot.speaker_targets.length>2||!unique(shot.speaker_targets.map(target=>target.slot))||!unique(shot.speaker_targets.map(target=>target.instance_id))||shot.speaker_targets.some(target=>!shot.visible_instance_ids.includes(target.instance_id)||!value.characters.some(character=>character.instance_id===target.instance_id)))fail("drama_speaker_target_mismatch");
-  if(shot.duration_policy!=="auto"&&shot.duration_frames===undefined)fail("drama_explicit_duration_missing");
-  for(const view of shot.views){const instance=value.instances.find(row=>row.instance_id===view.instance_id),asset=instance&&assets.find(row=>row.definition.asset_id===instance.asset_id);if(!shot.visible_instance_ids.includes(view.instance_id)||!asset?.recipe.required_views.includes(view.angle))fail("drama_requested_view_missing");}
- }
- if(value.video.dialogue_route==="postprocess"&&!value.video.postprocess)fail("drama_postprocess_route_missing");
+ const fail=(message:string)=>ctx.addIssue({code:"custom",message});
+ validateProductionAuthoring(value,value.asset_preparation.plan.assets,value.asset_preparation.plan.publish,(message,path)=>ctx.addIssue({code:"custom",message,path}));
  if(value.screenplay.kind==="inline")try{validateShortDramaScreenplay(value,value.screenplay.value);}catch(error){fail(error instanceof Error?error.message:"drama_screenplay_invalid");}
 });
