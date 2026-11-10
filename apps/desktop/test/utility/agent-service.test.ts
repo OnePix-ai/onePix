@@ -4503,3 +4503,37 @@ it.each([false,true])("projects unique public capability identities across autho
  expect(session.bundle).toEqual(original);expect(projectAgentExecutionCapabilities(parseAgentExecutionRequest(session.bundle!.execution_request))).toEqual(perShot);
  expect(agentStatusEventSchema.parse({schema_version:1,sequence:0,session:projected,timestamp:NOW}).session).toEqual(projected);
 });
+
+function readOnlyTaskProjectionService(stored:AgentSessionV1){
+ const forbidden=async():Promise<never>=>{throw Error("Projection cannot change durable state or dispatch work");};
+ return new AgentUtilityService({
+  clock:{now:()=>NOW},coordinator:{claimPlanningSession:forbidden,refuseClaimedPlanningSession:forbidden,planClaimed:forbidden,approveAndStart:forbidden,cancel:forbidden,plan:forbidden,reject:forbidden,replay:forbidden,dispose(){}},
+  documents:{deleteDocument:forbidden},execution:{dispose(){}},nextOwnerToken:()=>{throw Error("Task read must not mint an owner token");},publish(){throw Error("Task read must not publish state");},runtime:{availability:forbidden},
+  sessions:{get:async id=>id===stored.agent_session_id?stored:undefined,list:forbidden,save:forbidden},workspace:{capturePlan(){throw Error("Task read must not capture a plan");}},
+ });
+}
+function incompatibleExecutionSession(status:AgentSessionV1["status"]="awaiting_approval"){
+ const seed=reviewedSession("fixture");
+ return agentSessionSchema.parse({...seed,status,...(status==="starting"||status==="started"?{approval_id:"approval-original"}:{}),...(status==="started"?{pipeline_task_id:"task_original"}:{}),bundle:{...seed.bundle,execution_request:{kind:"standard",input:{schema_version:999}}}});
+}
+it.each(["awaiting_approval","rejected","stale"] as const)("keeps an incompatible %s proposal readable without repairing or exposing its execution",async status=>{
+ const stored=incompatibleExecutionSession(status),before=structuredClone(stored),service=readOnlyTaskProjectionService(stored),expected={code:"invalid_model_output",diagnostic:{schema_version:1,stage:"plan_validation",reason:"model_output_schema_mismatch"},retryable:true};
+ const publicView=projectAgentSessionView(stored,OWNER_TOKEN);
+ expect(publicView).toMatchObject({status:"failed",error:expected,revision:stored.revision});expect(publicView.plan).toBeUndefined();
+ const taskView=await service.getForTask(stored.agent_session_id);
+ expect(taskView).toMatchObject({status:"failed",error:expected,failure_code:"model_output_schema_mismatch"});expect(taskView).not.toHaveProperty("plan");expect(taskView).not.toHaveProperty("owner_token");
+ expect(JSON.stringify(publicView)).not.toContain('"schema_version":999');expect(JSON.stringify(taskView)).not.toContain("execution_request");expect(stored).toEqual(before);
+});
+it.each(["starting","started"] as const)("does not silently retire incompatible %s execution evidence",async status=>{
+ const stored=incompatibleExecutionSession(status),before=structuredClone(stored),service=readOnlyTaskProjectionService(stored);
+ expect(()=>projectAgentSessionView(stored,OWNER_TOKEN)).toThrow();await expect(service.getForTask(stored.agent_session_id)).rejects.toThrow();expect(stored).toEqual(before);
+});
+it("does not hide inconsistent approval evidence behind an incompatible unapproved projection",async()=>{
+ const stored={...incompatibleExecutionSession(),approval_id:"approval-original"},before=structuredClone(stored),service=readOnlyTaskProjectionService(stored);
+ expect(()=>projectAgentSessionView(stored,OWNER_TOKEN)).toThrow();await expect(service.getForTask(stored.agent_session_id)).rejects.toThrow();expect(stored).toEqual(before);
+});
+it("retains the reviewed public plan for a valid unapproved proposal",async()=>{
+ const stored=reviewedSession("fixture"),before=structuredClone(stored),service=readOnlyTaskProjectionService(stored),publicView=projectAgentSessionView(stored,OWNER_TOKEN);
+ expect(publicView.status).toBe("awaiting_approval");expect(publicView.error).toBeUndefined();expect(publicView.plan?.execution).toEqual({kind:"standard"});
+ expect(await service.getForTask(stored.agent_session_id)).toMatchObject({status:"awaiting_approval",plan:publicView.plan});expect(stored).toEqual(before);
+});

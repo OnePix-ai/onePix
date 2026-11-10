@@ -1388,10 +1388,22 @@ export function projectAgentSessionView(
   ownerToken: string,
 ): AgentSessionViewV1 {
   const session = agentSessionSchema.parse(rawSession);
-  const bundle = session.bundle;
-  const execution = bundle === undefined
-    ? undefined
-    : parseAgentExecutionRequest(bundle.execution_request);
+  let bundle = session.bundle;
+  let execution: ReturnType<typeof parseAgentExecutionRequest> | undefined;
+  let status = session.status;
+  let error = session.error;
+  try {
+    execution = bundle === undefined ? undefined : parseAgentExecutionRequest(bundle.execution_request);
+  } catch (cause) {
+    // An obsolete unapproved proposal remains durable history, never executable authority.
+    if (!(cause instanceof z.ZodError) || session.approval_id !== undefined ||
+        session.pipeline_task_id !== undefined || !["awaiting_approval", "rejected", "stale"].includes(session.status)) throw cause;
+    bundle = undefined;
+    status = "failed";
+    error = { code: "invalid_model_output", diagnostic: {
+      schema_version: 1, stage: "plan_validation", reason: "model_output_schema_mismatch",
+    }, retryable: true };
+  }
   const capabilitySelections = execution === undefined ? undefined : [...new Map(
     projectAgentExecutionCapabilities(execution).map(({purpose,selection}) => {
       const value = {...selection,purpose};
@@ -1401,7 +1413,7 @@ export function projectAgentSessionView(
   return agentSessionViewSchema.parse({
     agent_session_id: session.agent_session_id,
     created_at: session.created_at,
-    ...(session.error === undefined ? {} : { error: session.error }),
+    ...(error === undefined ? {} : { error }),
     goal: session.goal_request.goal,
     ...(session.goal_request.source_guidance?{source_guidance:session.goal_request.source_guidance}:{}),
     ...(session.interrupted_from === undefined
@@ -1444,7 +1456,7 @@ export function projectAgentSessionView(
         }),
     revision: session.revision,
     schema_version: 1,
-    status: session.status,
+    status,
     updated_at: session.updated_at,
   });
 }
@@ -1459,9 +1471,9 @@ function taskSessionPlanningResult(
   );
   return Object.freeze({
     agent_session_id: session.agent_session_id,
-    ...(session.error === undefined
+    ...(projected.error === undefined
       ? {}
-      : { failure_code: session.error.diagnostic?.reason ?? session.error.code }),
+      : { failure_code: projected.error.diagnostic?.reason ?? projected.error.code }),
     ...(projected.error === undefined ? {} : { error: projected.error }),
     ...(session.planning_admission?.original_request.kind === "task_session_generate"
       ? { original_generate: session.planning_admission.original_request.generate }
@@ -1470,7 +1482,7 @@ function taskSessionPlanningResult(
       ? {}
       : { pipeline_task_id: session.pipeline_task_id }),
     ...(projected.plan === undefined ? {} : { plan: projected.plan }),
-    status: session.status,
+    status: projected.status,
   });
 }
 

@@ -3795,3 +3795,19 @@ it("reauthorizes a quarantined creation model pin without rewriting the existing
   expect(await readFile(quarantine, "utf8")).toBe("retained original evidence");
   expect(f.starts).toEqual([]);
 });
+
+it("lets an incompatible unapproved plan be revised through normal conversation while retaining its original history",async()=>{
+ const f=await desktopFixture(),service=f.service(),id=`task_session_${"q".repeat(26)}`,oldId=`agt_${"1".repeat(32)}`;
+ let calls=0,incompatible=false,original:TaskSessionGenerateRequestV1|undefined;
+ f.planner.plan=async request=>{calls++;const source=request.host_selection.host_request;if(source.kind!=="task_session_generate")throw Error("generate");if(calls===1)original=source.generate;return{agent_session_id:`agt_${String(calls).repeat(32)}`,status:"awaiting_approval",plan:summary(String(calls))};};
+ f.planner.get=async agent_session_id=>agent_session_id===oldId&&incompatible?{agent_session_id,status:"failed",failure_code:"model_output_schema_mismatch",error:{code:"invalid_model_output",diagnostic:{schema_version:1,stage:"plan_validation",reason:"model_output_schema_mismatch"},retryable:true},...(original?{original_generate:original}:{})}:{agent_session_id,status:"awaiting_approval",plan:summary(agent_session_id===oldId?"1":"2")};
+ const created=await service.createAgent({schema_version:1,task_session_id:id,idempotency_key:`task_session_operation_${"a".repeat(26)}`,display_title:"Film",output_policy:"global",initial_message:"Make three films"});
+ const first=await generateInFixture(service,f.metadata,{schema_version:1,task_session_id:id,expected_revision:created.revision,idempotency_key:`task_session_operation_${"b".repeat(26)}`});
+ const history=await f.entry.planning.getBinding(oldId),before=(await f.metadata.get(id))!;incompatible=true;
+ const readable=await service.get({schema_version:1,task_session_id:id});expect(readable.phase).toBe("conversing");expect(readable.plan).toBeUndefined();expect(readable.planning_failure?.error.code).toBe("invalid_model_output");
+ expect((await service.list({schema_version:1,phase:"awaiting_approval"})).items).toEqual([]);expect((await service.list({schema_version:1,phase:"conversing"})).items.map(row=>row.task_session_id)).toEqual([id]);expect(await f.metadata.get(id)).toEqual(before);
+ const corrected=await service.send({schema_version:1,task_session_id:id,expected_revision:first.revision,idempotency_key:`task_session_operation_${"c".repeat(26)}`,message:"Use complete scene assets and create a fresh plan"});
+ expect(corrected.phase).toBe("conversing");expect((await f.metadata.get(id))!.current_agent_session_id).toBeUndefined();expect(await f.entry.planning.getBinding(oldId)).toEqual(history);
+ const next=await generateInFixture(service,f.metadata,{schema_version:1,task_session_id:id,expected_revision:corrected.revision,idempotency_key:`task_session_operation_${"d".repeat(26)}`});
+ expect(next.plan?.bundle_digest).toBe("2".repeat(64));expect((await f.metadata.get(id))!.agent_session_ids).toContain(oldId);expect(calls).toBe(2);expect(f.starts).toEqual([]);
+});

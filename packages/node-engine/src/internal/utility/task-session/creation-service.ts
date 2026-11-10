@@ -1574,7 +1574,7 @@ export class CreationTaskSessionService {
     // Journal revisions count events, including the current intent activation.
     const currentIntentPlan = (revision: number | null | undefined) => !activeIntent || (revision ?? 0) > activeIntent.activation.sequence;
     const bound = await this.dependencies.entry.planning.getBinding(metadata.current_agent_session_id);
-    if (bound !== undefined && bound.attempt.task_session_id === metadata.task_session_id && currentIntentPlan(bound.attempt.journal_revision) && await this.dependencies.entry.planningOriginCurrent(bound.attempt)) return true;
+    if (bound !== undefined && bound.attempt.task_session_id === metadata.task_session_id && currentIntentPlan(bound.attempt.journal_revision) && await this.dependencies.entry.planningOriginCurrent(bound.attempt) && (await this.dependencies.planner.get(metadata.current_agent_session_id))?.plan !== undefined) return true;
     for (const op of state?.operations ?? []) {
       const admission = await this.dependencies.entry.admissions.get(op.id);
       if (admission?.task_session_id === metadata.task_session_id && admission.source.kind === "approved_plan" && admission.source.bundle.agent_session_id === metadata.current_agent_session_id && currentIntentPlan(bound?.attempt.journal_revision ?? admission.intent_journal_revision)) return true;

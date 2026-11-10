@@ -64,6 +64,8 @@
 
 ### Task 4: Verify, integrate and produce
 
+Follow-up found on the actual desktop restart: the saved unapproved candidate is now correctly rejected by the stronger schema, but strict plan projection makes the whole task unreadable (`refresh_required`). Treat this as a recovery defect within the approved repair: preserve the original bundle unchanged; project only an unapproved incompatible candidate as a bounded existing planning failure without an approvable plan. Exclude approved/starting/started executions from this fallback. Task summary/detail must expose a conversational phase so the existing new-message/replan path can retire the old binding. Cover projection, no mutation, approval boundaries and task phase with focused failing tests before the fix.
+
 - [x] Run final affected regressions, `pnpm typecheck`, `pnpm build`, and `git diff --check`; inspect complete results.
 - [x] Obtain one fresh whole-change review; address important findings with failing tests first.
 - [ ] Merge/push main under the standing user authorization. Restart the built app only when the current operation is settled.
