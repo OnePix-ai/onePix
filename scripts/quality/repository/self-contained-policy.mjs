@@ -67,9 +67,7 @@ export function scanTrackedFiles(files) {
     if (normalized.endsWith(".py")) {
       violations.push({ code: "python-source", path: normalized });
     }
-    if (normalized === "README.md" && source.split(legacyName).length - 1 !== 1) {
-      violations.push({ code: "legacy-readme-count", path: normalized });
-    } else if (normalized !== "README.md" && source.includes(legacyName)) {
+    if (source.includes(legacyName)) {
       violations.push({ code: "legacy-name", path: normalized });
     }
     if (

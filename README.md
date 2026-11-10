@@ -2,328 +2,122 @@
 
 > 沧海一粟，万象一素。
 
-onePix is the Electron + React + TypeScript successor to Pixelle-Video. It combines typed Provider adapters and a deterministic media Pipeline with an Agent-native manager/worker execution layer.
+**简体中文** | [English](README.en.md)
 
-## Status
+onePix 是基于 Electron、React 和 TypeScript 的桌面视频创作应用。你可以通过对话让智能体规划和制作视频，也可以使用表单一键创建，在同一个工作台中管理项目、素材、创作过程和成片。
 
-The migration is complete and self-contained for all locally applicable onePix
-requirements. The capability inventory, full compatibility and application suites,
-native darwin-x64 package smoke, and consolidated local gates pass for the
-audited candidate. See the [final completion audit](docs/migration/final-completion-audit.md)
-for the requirement-by-requirement evidence. Cross-platform signing,
-notarization and trusted attestations remain `NOT_AVAILABLE`; local success never
-substitutes for missing trusted target evidence.
+项目仍在开发中，尚未公开发布。部分创作能力需要先在设置中配置相应的模型、服务提供方和凭据，实际可用能力取决于所选服务及配置。
 
-## Product Naming
+## 界面预览
 
-- Product: `onePix`
-- Chinese name: `一素`
-- npm scope: `@onepix/*`
-- Desktop application ID: `ai.onepix.desktop`
+![onePix 任务详情与右栏产物：左侧任务导航，中间创作对话，右侧文件上下文与成片预览](docs/images/onepix-task-workspace.png)
 
-## Architecture
+交互创作任务示例。任务详情集中展示创作对话和执行状态；右栏提供文件上下文、运行版本、视频预览及成片保存与归档导出入口。
 
-```text
-React Renderer
-  -> typed Preload IPC
-  -> Electron Main
-  -> Utility Process: deterministic pipelines, providers, persistence, FFmpeg
-  -> sandboxed RenderWindow: template rendering
-```
+## 主要功能
 
-Agent planning, memory, retrieval, tools, and skills sit above the deterministic pipeline kernel and cannot bypass it.
+- **智能体创作**：用自然语言描述目标，结合项目文件、知识、记忆和技能完成规划与制作。
+- **三种执行策略**：直接完成无需强制审阅；计划审批在批准后连续执行；交互创作按所选策略提供阶段预览、确认和反馈修改。
+- **手动与批量创建**：支持文稿成片、素材成片、数字人、图生视频、动作迁移和批量任务，保留一键创建路径。
+- **短剧与剧集制作**：通过智能体串联剧本、角色素材、对白、分镜与成片，复用共享素材并按剧集查看制作进度和结果。
+- **任务与产物管理**：查看任务状态、创作记录和运行版本，预览图像、音频与视频，保存成片、导出任务归档，并恢复可继续的运行。
+- **创作资源**：管理样式、素材、知识、记忆和技能，在任务中引用经过授权的文件与版本化资源。
+- **项目工作区**：按项目组织任务和文件，选择项目或全局产物位置。
+- **模型与服务配置**：配置文本、视觉、图像、视频和语音等能力的服务提供方，以及搜索连接器。
 
-## Development
+## 快速开始
 
-- [Frozen compatibility baselines](docs/development/characterization.md)
+### 环境要求
 
-Electron 43 installs its native binary explicitly rather than from a dependency
-`postinstall` hook. Provision a clean checkout before running the gates:
+- Node.js `>=24 <26`。
+- pnpm `11.x`；仓库固定使用 `pnpm@11.7.0`。
+- Rust / Cargo `1.85.1`，通过 rustup 安装，用于编译原生文件系统保护模块。
+- 对应目标平台的 FFmpeg 运行时，通过下方命令准备。
+
+当前运行时准备脚本支持 macOS Apple Silicon、macOS Intel 和 Windows x64。
+
+### 安装并启动
+
+在仓库根目录运行：
 
 ```bash
 pnpm install --frozen-lockfile
 pnpm electron:install
 pnpm native-fs-guard:build -- --host
-pnpm ffmpeg:provision -- --target darwin-x64
-pnpm check
-pnpm test:deterministic-core
-pnpm test:deterministic-core:coverage
-pnpm test:media-resources
-pnpm build
+pnpm ffmpeg:provision -- --target darwin-arm64
+pnpm dev
 ```
 
-Use `darwin-arm64` on Apple Silicon and `win32-x64` on 64-bit Windows. Start the
-current desktop workbench in development mode with `pnpm dev`.
+`darwin-arm64` 适用于 Apple Silicon；Intel Mac 改用 `darwin-x64`，Windows x64 改用 `win32-x64`。Electron 二进制需要显式安装；`pnpm dev` 启动前也会自动构建当前平台的文件系统保护模块。
 
-The deterministic-core gate verifies all eight frozen compatibility-baseline
-Golden fixtures by indexed SHA-256 before
-parsing, enforces package import boundaries with the TypeScript compiler API, and
-requires at least 90% Domain/Pipeline lines, statements, and functions with 85%
-branches.
+### 创建第一个视频
 
-### Specialized pipeline gates
+1. 在设置中添加所需的服务提供方，选择模型并配置凭据。
+2. 新建任务，选择智能体创作或手动创作；按需关联项目和素材。
+3. 输入创作目标或填写表单。智能体任务可选择直接完成、计划审批或交互创作；手动任务可直接开始制作。
+4. 在任务详情中查看进度，在右栏预览和保存成片，或导出任务归档。
 
-The four specialized pipelines retain frozen characterization evidence and
-candidate-bound local gates under their capability names:
+## 开发
 
-```bash
-pnpm asset-pipeline:gate
-pnpm digital-human-pipeline:gate
-pnpm image-to-video-pipeline:gate
-pnpm action-transfer-pipeline:gate
+项目采用 pnpm workspaces 和严格 TypeScript。常用命令：
+
+| 命令 | 用途 |
+| --- | --- |
+| `pnpm dev` | 启动桌面开发工作台 |
+| `pnpm build` | 构建桌面应用 |
+| `pnpm typecheck` | TypeScript 类型检查 |
+| `pnpm vitest run <测试路径>` | 运行受影响的测试 |
+| `pnpm test` | 运行 Vitest 测试集 |
+| `pnpm check` | 类型检查与 Vitest 测试集 |
+| `pnpm verify:task` | 按变更范围选择开发检查 |
+| `pnpm package:current` | 生成并验证当前宿主平台的本地应用包 |
+
+局部修改优先运行受影响的测试和直接回归检查；只有跨模块风险、验证系统变更或明确需要时才扩大范围。具体规则见 [AGENTS.md](AGENTS.md) 和[开发验证说明](docs/development/verification.md)。
+
+普通本地应用包未签名，不代表正式发布。开发检查结果也不能替代候选版本和可信发布证据；发布流程见[发布候选运行手册](docs/release/release-candidate.md)。
+
+## 架构
+
+```text
+React Renderer
+  → 类型化 Preload IPC
+  → Electron Main
+  → Utility Process / 共享 Node 引擎
+      → 智能体规划与执行
+      → 确定性媒体流水线
+      → 模型适配、JSON 持久化、资源与 FFmpeg
+  → 隔离的 RenderWindow：模板渲染
 ```
 
-Each gate runs its semantic characterization and production-scan entrypoints;
-the legacy source implementation is never loaded.
+- `apps/desktop`：桌面主进程、预加载桥接、界面和 Utility 宿主。
+- `packages/domain`、`contracts`、`agent-contracts`：领域模型与版本化运行时契约。
+- `packages/application`、`pipelines`、`media`、`model-ports`：应用用例、确定性执行、媒体处理和模型端口。
+- `packages/agent-*`、`tools`、`skills`、`memory`、`retrieval`、`research`：智能体编排与上下文能力。
+- `packages/provider-adapters`、`persistence`、`resources`、`library-management`：服务适配、存储和资源管理。
+- `packages/node-engine`：桌面 Utility 与 CLI 共用的执行宿主。
+- `resources`：内置样式、模板、技能和媒体资源；`tests`：单元、契约、集成与界面检查。
 
-### Desktop workflow gates
+所有创作方式共享任务、产物、资源契约和确定性媒体内核。智能体不能绕过内核；渲染界面不能直接访问 Node.js、服务凭据、FFmpeg 或任意文件系统路径。JSON 任务文件是首发版本的事实来源，升级须保留用户源文件和生成媒体。
 
-The Renderer, History storage, History workbench, and Batch creation checks use
-their capability entrypoints:
+## 进一步阅读
 
-```bash
-pnpm history-storage:gate
-pnpm history-workbench:check
-pnpm batch-creation:check
-pnpm test:desktop-workflows:coverage
-pnpm desktop-workflows:gate
-```
+- [智能体创作与资源](docs/agent-planning.md)
+- [样式系统](docs/style-system.md)
+- [开发验证](docs/development/verification.md)
+- [标准流水线验证](docs/development/standard-pipeline-verification.md)
+- [发布候选运行手册](docs/release/release-candidate.md)
+- [签名与公证](docs/release/signing-and-notarization.md)
+- [更新通道](docs/release/update-channels.md)
 
-The consolidated gate retains the existing local-only phase order, 70% line and
-60% branch Renderer coverage floors, package smoke, and production scan. Its
-candidate-bound evidence is written under `test-results/desktop-workflows/`.
+<details>
+<summary>Provider 发布验证边界</summary>
 
-### Provider core verification
+在干净且已提交的候选版本上运行 `pnpm provider-verification:gate` 和 `pnpm provider-verification:audit`。本地成功为 `LOCAL_PASS`；缺少可信 CI 产物时仍为 `TRUSTED_EVIDENCE_BLOCKED`。
 
-The provider-core gate is offline and permits only exact `127.0.0.1` fixture
-connections:
+受保护的发布流程需要同一候选版本的 `darwin-x64`、`darwin-arm64` 和 `win32-x64` 证据。单独批准的付费媒体验证通过仓库 secret `DASHSCOPE_API_KEY` 获取凭据；`NO_GENERATED_MEDIA_RETAINED` 表示不保留生成媒体等敏感验证内容。以仓库中的[受保护构建工作流](.github/workflows/desktop-build.yml)为准。
 
-```bash
-pnpm test:provider-core
-pnpm test:provider-core:coverage
-pnpm test:provider-core:canonical
-pnpm test:provider-core:repeat
-pnpm provider-core:audit
-```
+</details>
 
-Provider core reports two separate evidence dimensions. `LOCAL_PASS` means the schema-2
-canonical run, 20 fresh sequential attempts, package scan, candidate snapshot,
-and repository toolchain policy all passed in the controlled local checkout.
-It never implies trusted CI status. `TRUSTED_EVIDENCE_PASS` requires a distinct,
-same-candidate GitHub Actions contract record and all three native package
-records from the exact workflow `run_id` and `run_attempt`, with every wrapper,
-summary, scan, and package subject verified through GitHub attestations.
-Without those downloaded CI artifacts, a successful local audit reports
-`LOCAL_PASS / TRUSTED_EVIDENCE_BLOCKED`.
+## 许可证
 
-The real Text Provider smoke is never part of a normal gate. It runs only when
-`ONEPIX_LIVE_TEXT_PROVIDER=1` and `ONEPIX_LIVE_TEXT_ORIGIN`,
-`ONEPIX_LIVE_TEXT_MODEL`, and `ONEPIX_LIVE_TEXT_API_KEY` are all set:
-
-```bash
-pnpm vitest run tests/smoke/providers.smoke.spec.ts
-```
-
-Its result contains only provider/model/adapter identity, PASS/FAIL phase,
-token counts, and duration. It does not retain the prompt, output, key, or full
-provider response. A skipped or incomplete smoke is not trusted audit evidence.
-
-### Workflow provider candidate gate
-
-The workflow-provider capability is locally complete only for the exact clean,
-already committed candidate
-that passes the consolidated gate in one controlled checkout:
-
-```bash
-pnpm workflow-providers:gate
-```
-
-The gate owns one fresh generation claim and runs the retained component
-commands represented by `pnpm check`, `pnpm test:workflow-providers`,
-`pnpm --filter @onepix/desktop build`, and `pnpm package:current`. Running a
-component or `pnpm workflow-providers:audit` alone cannot promote pre-package
-evidence to `LOCAL_PASS`.
-
-`pnpm test:workflow-providers` verifies the reviewed 29-workflow inventory, focused contracts,
-Electron settings flow, at least 85% workflow-provider line coverage and 80%
-branch coverage, and exactly 20 offline submit/collect/cancel/ambiguous-submit
-attempts with zero external provider connections. The consolidated gate resets
-and binds its ignored evidence to `test-results/workflow-providers/<candidate>/local`, the
-generation claim, and the exact safe snapshot; stale, extra, symlinked, dirty,
-or different-HEAD evidence is invalid. The bounded full-regression phase is
-recorded without a network-count claim because it includes contracts that
-exercise child-process and network-guard behavior; the guarded workflow-provider
-phases carry the zero-external-connection evidence. `LOCAL_PASS` is local
-evidence only and is written only after package verification and native smoke.
-Cross-platform GitHub Actions and trusted CI evidence remain deferred, and the provider platform
-remains incomplete until provider verification and deferred trusted evidence pass.
-
-### Direct-media provider candidate gate
-
-The direct-media provider capability consolidates the seven direct Vision, Image, and Video provider mappings
-into one clean-candidate local gate:
-
-```bash
-pnpm direct-media-providers:gate
-pnpm direct-media-providers:audit
-```
-
-The gate records eleven candidate-bound phases under
-`test-results/direct-media-providers/<candidate>/local`: full check, frozen provider compatibility,
-provider contracts, focused integration tests, coverage,
-20 async lifecycle repeats, Electron settings E2E, desktop build, package
-verification, native smoke, and production scan. Evidence is valid only for a
-clean committed `HEAD`, one safe snapshot and generation, exact phase/output
-hashes, and a maximum age of 24 hours. The gate requires at least 85% direct-provider
-lines and 80% branches and rejects legacy runtime material, vendor SDK imports,
-test grants/fixtures, credentials, signed URLs, and sibling-repository paths
-from production output.
-
-`LOCAL_PASS / DEFERRED_NOT_RUN` is intentionally local-only. The direct-media provider gate never
-pushes, dispatches a workflow, or claims trusted CI; cross-platform GitHub
-Actions remain deferred until the consolidated migration candidate is ready.
-
-### Speech-provider runtime candidate gate
-
-The speech-provider capability binds Edge and reviewed ComfyUI Speech to immutable task Provider leases
-and seals the complete offline desktop path behind one clean-candidate gate:
-
-```bash
-pnpm speech-providers:gate
-pnpm speech-providers:audit
-```
-
-The gate records ten exact phases under `test-results/speech-providers/<candidate>/local`:
-full check, Speech contracts, focused runtime tests, coverage, 20 repeats,
-Provider settings plus Quick Create E2E, desktop build, package verification,
-native smoke, and production scan. Coverage must reach at least 80% branches
-and 85% functions, lines, and statements. Every repeat records zero external
-connections, zero paid operations, and the exact safe-result digest.
-
-Evidence is bound to one committed `HEAD`, safe snapshot, generation, phase
-order, output SHA-256, and 24-hour freshness. The package gate also verifies
-the reviewed `ws@8.21.0` source/license material and rejects an unbundled `ws`
-runtime import. `LOCAL_PASS / DEFERRED_NOT_RUN` remains local-only: the speech-provider gate never
-pushes or dispatches GitHub Actions, and the provider platform remains incomplete until provider verification and
-deferred trusted evidence pass.
-
-### Provider verification release-candidate evidence gate
-
-Provider verification consolidates the offline Provider matrix and release boundary into one
-clean-candidate local gate:
-
-```bash
-pnpm provider-verification:gate
-pnpm provider-verification:audit
-```
-
-A successful final local run reports `LOCAL_PASS` while trusted artifacts are
-still absent as `TRUSTED_EVIDENCE_BLOCKED`; local success is never trusted
-completion. The final manually dispatched release workflow must bind the same
-candidate to the package targets `darwin-x64`, `darwin-arm64`, and
-`win32-x64`, plus one separately budget-approved DashScope media smoke. Its
-repository secret is named `DASHSCOPE_API_KEY` and is never accepted through
-source, command arguments, logs, or chat.
-
-The media lane retains only redacted, attested JSON evidence. The policy marker
-`NO_GENERATED_MEDIA_RETAINED` means generated video, decoded output, prompt,
-Provider response, signed URL, request identifiers, and credentials are removed
-before artifact upload. The protected `desktop-build.yml` workflow remains the
-authoritative current operating and attestation contract.
-
-## Packaging
-
-Ordinary local desktop packages are unsigned and are never publication
-candidates. The current-host package gate uses the native architecture. Signed
-macOS x64, macOS arm64, and Windows x64 distributables are reserved for the
-protected release workflow and are built once per target.
-
-```bash
-pnpm package:current
-node scripts/verify-package.mjs release
-node scripts/verify-package.mjs --smoke release
-```
-
-## Developer Verification
-
-For ordinary onePix development work, run the task verifier once after the
-final code change:
-
-```bash
-pnpm verify:task
-```
-
-It selects proportionate checks from the changed paths and writes
-development-only feedback. See [Development verification](docs/development/verification.md)
-for the Focused, Task, Integration, and Candidate levels, options, escalation,
-and reporting rules.
-
-## Release Hardening Release Operations
-
-Run the complete Release Hardening gate only from a clean committed candidate:
-
-```bash
-pnpm release-hardening:gate
-pnpm release-hardening:audit
-```
-
-The expected local audit state before the final protected workflow is
-`LOCAL_PASS / TRUSTED_DEFERRED`. Remote publication remains deferred until Agent Creation
-and the final post-Agent-Creation local gate are complete. The gate includes a canonical
-candidate-bound `update-fixture.json`; protected target collection additionally
-requires byte-bound `target-verification.json` plus protected lifecycle,
-startup, performance, and stability reports before attestation.
-
-- [Release candidate runbook](docs/release/release-candidate.md)
-- [Signing and notarization](docs/release/signing-and-notarization.md)
-- [Lifecycle and rollback](docs/release/lifecycle-and-rollback.md)
-- [Update channels](docs/release/update-channels.md)
-- [Recovery and performance evidence](docs/release/recovery-and-performance.md)
-
-## Agent-Assisted Creation
-
-Manual one-click creation and Agent creation use the same work documents,
-resource owners and deterministic Pipeline. Agent offers three policies:
-direct completion without mandatory reviews, approval of an exact saved plan
-followed by continuous execution, and interactive creation with the selected
-stage review policy. Current forms, conversation, previews and settings remain
-the entry surfaces. See [Agent creation and resources](docs/agent-planning.md)
-for authority, files, research, recovery and CLI boundaries.
-
-Styles describe presentation, Knowledge supplies source evidence, Memory holds
-stable preferences, and Skills describe bounded methods. Their versioned
-catalogs and validation/publication lifecycles are shared by settings and
-authorized Agent conversation; there is no fixed catalog count. Custom Skills
-require execution/judgement evidence before publication. System resources stay
-read-only, and updates to current defaults do not rewrite historical work pins.
-Authorized ordinary resource/file/research conversations can preserve a waiting
-review or completed video without automatically generating another video.
-
-Desktop Utility and the delivered CLI instantiate the shared
-`@onepix/node-engine` host. Durable versioned intents bind the original message,
-work, model decision, operation and receipt to finite cumulative authority.
-UNKNOWN operations retain their original allowance and are lookup-only on
-recovery. Registered research/import owners can collect permitted source
-content into task resources; models receive no unrestricted filesystem,
-browser, Provider-secret or media-kernel access.
-
-Validate a current command request without effects, or inspect paginated
-capabilities through an explicitly configured local host:
-
-```bash
-pnpm agent:cli validate create path/to/create-request.json
-pnpm agent:cli --host path/to/installation.json capabilities
-```
-
-Run the consolidated Release Hardening/Agent Creation local candidate gate from a clean commit:
-
-```bash
-pnpm agent-creation:gate
-```
-
-The gate runs typecheck, deterministic-core boundaries, the Release Hardening gate, agent-skill checks,
-six-mode evaluation, the Agent Creation production scan, the Agent Electron E2E, local
-packaging, supply-chain checks, and the candidate-bound audit. Do not
-dispatch GitHub Actions from this command. See
-[Agent Creation Local Verification](docs/release/agent-creation-local-verification.md) for the exact
-sequence and protected-CI policy.
+[Apache-2.0](LICENSE)

@@ -64,9 +64,20 @@ describe("repository self-contained policy", () => {
     }
   }, 10_000);
 
-  it("allows one README history statement and rejects operational references", () => {
+  it.each(["README.md", "README.en.md"])("allows %s without a legacy history statement", (path) => {
+    expect(scanTrackedFiles([
+      { path, bytes: Buffer.from("# onePix / 一素\n") },
+    ])).toEqual([]);
+  });
+
+  it.each(["README.md", "README.en.md"])("rejects a legacy history statement in %s", (path) => {
+    expect(scanTrackedFiles([
+      { path, bytes: Buffer.from(`Migrated from ${sourceName}.\n`) },
+    ])).toEqual([{ code: "legacy-name", path }]);
+  });
+
+  it("rejects operational references", () => {
     const violations = scanTrackedFiles([
-      { path: "README.md", bytes: Buffer.from(`Migrated from ${sourceName}.\n`) },
       { path: "scripts/gate.mjs", bytes: Buffer.from(`const root = \"../${sourceName}\";`) },
       { path: ".github/workflows/build.yml", bytes: Buffer.from(`${referenceVariable}: legacy`) },
     ]);
@@ -230,7 +241,7 @@ describe("repository self-contained policy", () => {
     ]);
   });
 
-  it("rejects duplicate README history, constructed names, and runnable Markdown commands", () => {
+  it("rejects repeated README references, constructed names, and runnable Markdown commands", () => {
     const constructed = `["Pixelle", "Video"].join("-")`;
     const concatenated = `"Pixelle" + "-" + "Video"`;
     const violations = scanTrackedFiles([
@@ -240,7 +251,7 @@ describe("repository self-contained policy", () => {
       { path: "docs/runbook.md", bytes: Buffer.from("```sh\npython3 tool.py\n```\n") },
     ]);
     expect(violations.map(({ code }: { code: string }) => code)).toEqual([
-      "legacy-readme-count", "constructed-legacy-name", "constructed-legacy-name", "python-execution",
+      "legacy-name", "constructed-legacy-name", "constructed-legacy-name", "python-execution",
     ]);
   });
 
