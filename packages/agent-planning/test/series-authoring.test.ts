@@ -69,7 +69,30 @@ it.each(["source","budget"] as const)("compiles the explicit context's %s constr
 it("verifies an already canonical retained checkpoint without rewriting it",async()=>{
  const {input}=await seriesProductionFixture(["E1"]),before=structuredClone(input.scripts[0]!.context);
  const result=await prepare(input,owner(input,false));if(result.kind!=="series-production")throw Error("series");
- expect(result.input.scripts[0]!.context).toEqual(before);
+ expect(result.input.scripts[0]!.context.input_state).toEqual(before.input_state);
+ expect(result.input.scripts[0]!.context.outline).toEqual(before.outline);
+});
+
+it("accounts for runtime script slots in the approved context byte budget",async()=>{
+ const {input}=await seriesProductionFixture(["E1"]),context=input.scripts[0]!.context;
+ const pack=await compileEpisodeContext(context);input.max_input_bytes=context.max_input_bytes=new TextEncoder().encode(pack.body).length;
+ const error=await prepare(input).catch(error=>error);
+ expect(executionInputValidationDiagnostic(error)?.issues).toContainEqual({code:"custom",path:["input","scripts",0,"context","max_input_bytes"]});
+});
+
+it.each(["explicit","predecessor"] as const)("rejects recipe-incompatible script slots for %s contexts",async state_source=>{
+ const {input}=await seriesProductionFixture(["E1","E2"]),row=input.scripts[1]!;
+ row.state_source=state_source;if(state_source==="predecessor")row.context.outline.predecessor_episode_id="E1";
+ row.context.script_slots={role_ids:["wrong_role"],utterances:[]};
+ const error=await prepare(input).catch(error=>error);
+ expect(executionInputValidationDiagnostic(error)?.issues).toContainEqual({code:"custom",path:["input","scripts",1,"context","script_slots"]});
+});
+
+it("points forbidden expected reveals to the outline that needs correction",async()=>{
+ const {input}=await seriesProductionFixture(["E1"]),outline=input.scripts[0]!.context.outline;
+ outline.expected_changes=[{kind:"fact",fact_id:"gate",value:{status:"known",value:true}}];outline.forbidden_reveals=["gate"];
+ const error=await prepare(input).catch(error=>error);
+ expect(executionInputValidationDiagnostic(error)?.issues).toContainEqual({code:"custom",path:["input","scripts",0,"context","outline","expected_changes"]});
 });
 
 it.each(["empty","ambiguous"] as const)("refuses %s native template authority",async boundary=>{

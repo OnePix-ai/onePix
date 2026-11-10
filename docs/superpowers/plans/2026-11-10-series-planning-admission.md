@@ -64,8 +64,8 @@
 
 ### Task 4: Verify, integrate and produce
 
-- [ ] Run final affected regressions, `pnpm typecheck`, `pnpm build`, and `git diff --check`; inspect complete results.
-- [ ] Obtain one fresh whole-change review; address important findings with failing tests first.
+- [x] Run final affected regressions, `pnpm typecheck`, `pnpm build`, and `git diff --check`; inspect complete results.
+- [x] Obtain one fresh whole-change review; address important findings with failing tests first.
 - [ ] Merge/push main under the standing user authorization. Restart the built app only when the current operation is settled.
 - [ ] In onePix, revise the existing series plan using the specific rejected story/asset references. Obtain a fresh plan; check actual scene definitions, templates, context compilation, three independent episode outputs and sub-minute timing.
 - [ ] Obtain the specific image-transmission confirmation at generation time. Approve and execute within the existing scope, then inspect all three real MP4 outputs and durations. Code verification alone does not complete production.

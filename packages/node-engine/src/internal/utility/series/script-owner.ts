@@ -1,16 +1,14 @@
 import {z} from "zod";
 import {seriesScriptModelResultSchema,type SeriesScriptModelInputV1} from "@onepix/agent-contracts";
 import {screenplaySchema,resourceRefSchema} from "@onepix/domain";
-import {compileEpisodeContext,verifyEpisodeContext,applyStoryState,productionValueDigest,canonicalCreationValue,type EpisodeContextInputV1,type SeriesProductionInputV1} from "@onepix/application";
+import {bindSeriesScriptContext,compileEpisodeContext,verifyEpisodeContext,applyStoryState,productionValueDigest,canonicalCreationValue,type EpisodeContextInputV1,type SeriesProductionInputV1} from "@onepix/application";
 import {seriesScriptInputSchema as inputSchema,seriesPreparedScriptsSchema as preparedSchema,type SeriesScriptInputV1,type SeriesPreparedScriptsV1,type SeriesScriptPort} from "@onepix/application";
 export type {SeriesScriptInputV1,SeriesPreparedScriptsV1,SeriesScriptPort} from "@onepix/application";
 /** Shared pure request identity for preparation and wording cold reads. Slots are authoring constraints, never canonical dialogue. */
 export function buildSeriesScriptRequest(input:SeriesProductionInputV1,providerSnapshotDigest:string):SeriesScriptInputV1{
  return inputSchema.parse({schema_version:1,series_id:input.series_id,provider_snapshot_digest:providerSnapshotDigest,episodes:input.scripts.map(row=>{
   const episode=input.episodes.find(value=>value.episode_id===row.context.outline.episode_id);if(!episode)return row;
-  const role_ids=episode.recipe.characters.map(value=>value.role_id),ids=episode.recipe.shots.flatMap(shot=>shot.dialogue_cues.map(cue=>cue.utterance_id)),slots=row.context.script_slots;
-  if(new Set(ids).size!==ids.length||slots&&(slots.role_ids.length!==role_ids.length||slots.role_ids.some(role=>!role_ids.includes(role))||slots.utterances.length!==ids.length||slots.utterances.some((slot,index)=>slot.utterance_id!==ids[index]||slot.role_id!==undefined&&!role_ids.includes(slot.role_id))))throw Error("series_script_slots_mismatch");
-  return{...row,context:{...row.context,script_slots:slots??{role_ids,utterances:ids.map(utterance_id=>({utterance_id}))}}};
+  return{...row,context:bindSeriesScriptContext(row.context,episode.recipe)};
  })});
 }
 const modelResultSchema=seriesScriptModelResultSchema;

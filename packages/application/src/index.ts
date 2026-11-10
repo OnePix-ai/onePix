@@ -412,6 +412,7 @@ export {validateSeriesGraph,SeriesCoordinator,type SeriesCoordinatorOptions,type
 
 export {seriesScriptInputSchema,seriesPreparedScriptsSchema,type SeriesScriptInputV1,type SeriesPreparedScriptsV1,type SeriesScriptPort} from "./series/script-contracts.js";
 export {seriesProductionInputSchema,type SeriesProductionInputV1} from "./series/production-input.js";
+export {bindSeriesScriptContext} from "./series/script-slots.js";
 export {seriesEpisodeDeliverySchema,seriesDeliveryInputSchema,seriesDeliverySchema,deriveSeriesDelivery,type SeriesDeliveryV1} from "./series/delivery.js";
 
 export {seriesConsumptionSchema,deriveSeriesImpact,type SeriesImpactInputV1,type SeriesImpactReportV1} from "./series/impact-service.js";
