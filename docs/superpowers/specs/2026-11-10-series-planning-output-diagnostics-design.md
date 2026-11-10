@@ -1,6 +1,6 @@
 # Series planning output diagnostics
 
-Status: proposed; implementation requires user approval.
+Status: deferred; not implemented. A later request produced a parseable candidate. Review then found concrete execution-admission defects; see `2026-11-10-series-planning-admission-design.md`. Output truncation remains unproven and is not a reason to increase allowances.
 
 ## Intent and evidence
 
