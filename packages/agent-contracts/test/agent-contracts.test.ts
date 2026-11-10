@@ -203,6 +203,34 @@ describe("Agent-ready planning contracts", () => {
     expect(preflightSafeJsonValue({ result_origin: url }, composedSafetyOptions)).toMatchObject({ ok: true, value: { result_origin: url } });
   });
 
+  test.each([
+    "resources.knowledge.read-section",
+    "Use resources.knowledge.read-section to read the original knowledge section.",
+    "Call resources.knowledge.read-section.",
+    "Call resources.knowledge.read-section. Then read the original section.",
+    "使用resources.knowledge.read-section读取原文。",
+    "Read `resources.knowledge.read-section` (resources.knowledge.read-section).",
+  ])("retains the exact public native command in safe technical queries: %s", query => {
+    expect(preflightSafeJsonValue({ query, limit: 8 }, composedSafetyOptions)).toMatchObject({ ok: true, value: { query, limit: 8 } });
+  });
+
+  test("does not exempt extended command-like tokens or credentials beside the public native command", () => {
+    const command = "resources.knowledge.read-section";
+    const jwt = "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjMifQ.dGVzdHNpZ25hdHVyZQ";
+    for (const query of [
+      `x${command}`, `${command}x`, `x-${command}`, `${command}-extra`,
+      `_${command}`, `${command}_extra`, `prefix.${command}`, `${command}.suffix`, `${command}..suffix`,
+      "Resources.knowledge.read-section", "resources.something.read-section",
+      `${command} ${jwt}`, `${jwt} ${command}`, `${command}.${jwt}`, `${jwt}.${command}`,
+      `${command}${jwt}`, `${jwt}${command}`,
+      `${command}. ${jwt}`, `${command}.\n${jwt}`, `${command}.)${jwt}`,
+      `Bearer ${command}`, `Authorization: Bearer ${command}`, `token=${command}`,
+      `${command} token=private-value`, `${command} sk-${"a".repeat(20)}`,
+    ]) {
+      expect(preflightSafeJsonValue({ query, limit: 8 }, composedSafetyOptions).ok, query).toBe(false);
+    }
+  });
+
   test("keeps compact JWTs and provider credentials blocked across URL components", () => {
     const jwt = "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjMifQ.dGVzdHNpZ25hdHVyZQ";
     for (const secret of [

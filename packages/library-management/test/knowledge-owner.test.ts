@@ -160,6 +160,29 @@ async function setup(sourceText?: string) {
   };
 }
 describe("knowledge source ownership and real revision-keyed indexing", () => {
+  it("searches the real file projection using an exact public native command in a technical query", async () => {
+    const fixture = await setup("Knowledge section retrieval preserves the original source text and citation."), owner = fixture.create();
+    if (fixture.body.subtype !== "document") throw new Error("Expected original document fixture");
+    const sourceDigest = fixture.body.source.snapshot.digest;
+    value(await owner.mutate(context("technical_document"), fixture.input));
+    for (const action of ["validate", "rebuild_projection"] as const) {
+      const current = value(await owner.get(context("read"), document))!;
+      value(await owner.mutate(context(`technical_${action}`), {
+        schema_version: 1, action, identity: document, expected_revision: 0,
+        expected_state_revision: current.state.state_revision, reason: "Prepare original technical knowledge",
+      }));
+    }
+    const current = value(await owner.get(context("read"), document))!, ref = current.content.metadata.ref;
+    expect(current.state.status.projection).toMatchObject({ state: "ready", ref });
+    for (const query of ["resources.knowledge.read-section", "Use resources.knowledge.read-section to retrieve an original section"]) {
+      const page = value(await owner.search(context("technical_search"), ref, { query, limit: 8 }));
+      expect(page).toMatchObject({ indexed: true, ref, total_count: 1, items: [{
+        text: fixture.content, citation: { resource_ref: ref, section_id: "movement", source_digest: sourceDigest },
+      }] });
+    }
+    expect(value(await owner.readSection(context("read"), ref, "movement", { offset: 0, limit: 65_536 })).text).toBe(fixture.content);
+    expect(value(await owner.history(context("read"), document, { limit: 8 })).items).toEqual([ref]);
+  });
   it("paginates knowledge collections and exact collection documents independently before applying cursors", async () => {
     const fixture = await setup();
     const owner = fixture.create();

@@ -472,7 +472,7 @@ export function isSecretBearingKey(key: string): boolean {
   );
 }
 
-/** Long DNS labels can resemble compact tokens; only hostname spans get that exception. */
+/** Exempt only verified hostname spans and the exact public command that resembles a compact token. */
 function hasCompactJwt(value: string): boolean {
   if (!compactJwtPattern.test(value)) return false;
   const hostnames: { start: number; end: number }[] = [];
@@ -490,7 +490,12 @@ function hasCompactJwt(value: string): boolean {
   // Overlapping triples retain tokens after a long hostname prefix.
   for (const match of value.matchAll(new RegExp(`(?=(${compactJwtPattern.source}))`, "gu"))) {
     const token = match[1]!;
-    if (!hostnames.some(host => match.index >= host.start && match.index + token.length <= host.end)) return true;
+    const end = match.index + token.length;
+    const publicNativeCommand = token === "resources.knowledge.read-section" &&
+      !/[A-Za-z0-9_.-]/u.test(value.charAt(match.index - 1)) &&
+      (!/[A-Za-z0-9_.-]/u.test(value.charAt(end)) ||
+        value.charAt(end) === "." && !/[A-Za-z0-9_.-]/u.test(value.charAt(end + 1)));
+    if (!publicNativeCommand && !hostnames.some(host => match.index >= host.start && match.index + token.length <= host.end)) return true;
     // Real JWT headers are JSON objects, including when a token is placed in a hostname.
     try {
       const header = JSON.parse(atob(token.split(".")[0]!.replaceAll("-", "+").replaceAll("_", "/"))) as unknown;

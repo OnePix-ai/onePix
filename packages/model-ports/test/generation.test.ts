@@ -864,6 +864,18 @@ describe("provider-neutral generation contracts", () => {
     })).toThrow();
   });
 
+  it("accepts the exact public native command in a structured Creator response while rejecting mixed credentials", () => {
+    const command = "resources.knowledge.read-section";
+    const response = { schema_version: 2, type: "command", tool: { id: command, version: "1.0.0" }, input: { query: command, limit: 8 } };
+    expect(textGenerationResultSchema.safeParse({ ...validJsonResult, response }).success).toBe(true);
+    for (const query of [
+      `${command} eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjMifQ.dGVzdHNpZ25hdHVyZQ`,
+      `Bearer ${command}`, `token=${command}`,
+    ]) {
+      expect(textGenerationResultSchema.safeParse({ ...validJsonResult, response: { ...response, input: { query, limit: 8 } } }).success, query).toBe(false);
+    }
+  });
+
   it.each(["角色 / 场景 / 镜头", "image / video", "卡通 / 现实", "阶段 / 继续"]) ("accepts narrative slash separators in structured generation: %s", assistant_message => {
     const response = { schema_version: 2, type: "reply", assistant_message, rolling_summary: "Brief ready" };
     expect(textGenerationResultSchema.safeParse({ ...validJsonResult, response }).success).toBe(true);
