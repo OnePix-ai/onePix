@@ -2089,6 +2089,8 @@ it.each(["asset_preparation","series"] as const)("routes the current %s work to 
  const {assetFixture}=await import("../../../../packages/application/test/asset-preparation-fixture.js");
  const preparation=assetPreparationPlanSchema.parse({schema_version:1,id:"exact_preparation",revision:0,assets:[assetFixture("human",["front"],[]).asset],publish:false});
  const series={manifest:resourceRefSchema.parse({schema_version:1,task_id:"task_fixture",id:`res_${"m".repeat(26)}`,digest:"e".repeat(64)})};
+ const nativeTemplate=templateBundleRefSchema.parse({id:"onepix.1080x1920.actual-caption",version:"1.0.0",digest:"f".repeat(64)});
+ if(work_kind==="series")Object.assign(service.dependencies,{nativeTemplates:async()=>[nativeTemplate]});
  const document=work_kind==="asset_preparation"?{...base,work_kind,preparation,packages:[]}:{...base,work_kind,series};
  await f.entry.sessions.reviseDocument({task_session_id:id,operation_id:"declare-native-work",expected_revision:initial.revision,document});
  const original=await f.entry.initializations.get(id);let captured:Parameters<typeof f.planner.plan>[0]|undefined;
@@ -2097,7 +2099,34 @@ it.each(["asset_preparation","series"] as const)("routes the current %s work to 
  const pipeline=work_kind==="asset_preparation"?"asset-preparation":"series-production";
  expect(captured!.request).toMatchObject({preferred_pipeline:{id:pipeline,version:"1.0.0"},capability_requirements:[pipeline],desired_artifact_kinds:[work_kind==="asset_preparation"?"image":"video"],model_overrides,constraints:{current_work_ref:{id:document.id,revision:document.revision,digest:createHash("sha256").update(canonicalCreationValue(document)).digest("hex")}}});
  expect(captured!.request.constraints?.creation_work).toBeUndefined();expect(await f.entry.initializations.get(id)).toEqual(original);expect((await f.entry.sessions.get(id))!.document).toEqual(document);expect(f.starts).toEqual([]);
- expect(captured!.request.constraints?.native_work).toEqual(work_kind==="asset_preparation"?{schema_version:1,work_kind,preparation}:{schema_version:1,work_kind,series});
+ expect(captured!.request.constraints?.native_work).toEqual(work_kind==="asset_preparation"?{schema_version:1,work_kind,preparation}:{schema_version:1,work_kind,series,native_templates:[nativeTemplate]});
+});
+
+it("authenticates fresh series planning from the saved generate owner and invalidates changed goal facts",async()=>{
+ const f=await desktopFixture(),service=f.service(),id=`task_session_${"n".repeat(26)}`;
+ const created=await service.createAgent({schema_version:1,task_session_id:id,idempotency_key:`task_session_operation_${"a".repeat(26)}`,display_title:"Owned series",output_policy:"global",initial_message:"Create three episodes",agent_composition:{schema_version:3,source_selections:{knowledge:[],skills:[]}}});
+ const initial=(await f.entry.sessions.get(id))!;
+ const document={schema_version:2 as const,work_kind:"series" as const,id:initial.document.id,revision:initial.document.revision+1,brief:{title:"Owned series",objective:"Create three episodes",language:"en"},artifacts:[],resource_bindings:initial.document.resource_bindings,series:{}};
+ await f.entry.sessions.reviseDocument({task_session_id:id,operation_id:"declare-series",expected_revision:initial.revision,document});
+ const {agentSessionSchema,agentPlanningAdmissionSchema}=await import("@onepix/agent-contracts"),{resolvePlanningSeriesAuthoringOwner}=await import("../../../../packages/node-engine/src/internal/utility/series/authoring-owner.js");
+ const hash=(value:unknown)=>createHash("sha256").update(canonicalCreationValue(value)).digest("hex"),failed={agent_session_id:`agt_${"a".repeat(32)}`,status:"failed",failure_code:"agent_unavailable"};
+ f.planner.plan=async request=>{
+  const goal=structuredClone(request.request),admission=agentPlanningAdmissionSchema.parse({schema_version:1,host_selection:request.host_selection,original_request:request.host_selection.host_request,submitted_goal:request.request,submitted_goal_digest:hash(request.request)});
+  const session=agentSessionSchema.parse({schema_version:1,agent_session_id:failed.agent_session_id,status:"planning",created_at:f.now,updated_at:f.now,revision:0,goal_request:goal,authoritative_goal_digest:hash(goal),planning_admission:admission});
+  const options={entry:f.entry,tasks:f.metadata,agents:{get:async()=>session},signal:new AbortController().signal};
+  const proof=await resolvePlanningSeriesAuthoringOwner(options,failed.agent_session_id);
+  expect(proof).toMatchObject({fresh:true,work:{id:document.id,revision:document.revision,digest:hash(document)}});await proof!.check();
+  const stale=vi.spyOn(f.entry,"planningOriginCurrent").mockResolvedValueOnce(false);
+  await expect(proof!.check()).rejects.toThrow("series_planning_owner_changed");stale.mockRestore();
+  const old=structuredClone(session),oldOriginal=old.planning_admission!.original_request;
+  if(oldOriginal.kind!=="task_session_generate")throw Error("generate");oldOriginal.generate.idempotency_key=`task_session_operation_${"z".repeat(26)}`;old.planning_admission!.host_selection.host_request=structuredClone(oldOriginal);
+  await expect(resolvePlanningSeriesAuthoringOwner({...options,agents:{get:async()=>old}},failed.agent_session_id)).rejects.toThrow();
+  session.goal_request.constraints.current_work_ref={id:"foreign_work",revision:document.revision,digest:hash(document)};session.authoritative_goal_digest=hash(session.goal_request);
+  await expect(proof!.check()).rejects.toThrow("series_planning_work_changed");
+  return failed;
+ };f.planner.get=async()=>failed;
+ await generateInFixture(service,f.metadata,{schema_version:1,task_session_id:id,expected_revision:created.revision,idempotency_key:`task_session_operation_${"b".repeat(26)}`});
+ expect((await f.entry.sessions.get(id))!.document).toEqual(document);expect(f.starts).toEqual([]);
 });
 
 it.each(["global","foreign-project"] as const)("retains only accessible verified subject views in series planning (%s)",async sourceScope=>{

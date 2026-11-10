@@ -56,11 +56,11 @@
 
 **Interfaces:** The owner helper derives `work` and `fresh` from an authenticated current creation state. Planning resolves its original saved generate attempt and verifies `planningOriginCurrent`; direct entry uses the existing live-stage authorization. Supply current native template references through a host dependency, not Renderer metadata.
 
-- [ ] Write cases proving stale/foreign work and old generate attempts fail; fresh empty series succeeds; prior operations or committed series references prevent resealing; direct preparation receives identical host facts; approved replay bypasses preparation.
-- [ ] Observe focused failures, then wire host owner/template ports and recheck ownership after asynchronous reads.
-- [ ] Give the planning adapter precise guidance for scene definitions, known required facts, original adopted bindings and host-owned digest/template fields. Keep its strict output schema and approval scope.
-- [ ] Run the focused node entry tests and planning regressions; expect all pass.
-- [ ] Commit `fix: authenticate series authoring in desktop entry paths`.
+- [x] Write cases proving stale/foreign work and old generate attempts fail; fresh empty series succeeds; prior operations or committed series references prevent resealing; direct preparation receives identical host facts; approved replay bypasses preparation.
+- [x] Observe focused failures, then wire host owner/template ports and recheck ownership after asynchronous reads.
+- [x] Give the planning adapter precise guidance for scene definitions, known required facts, original adopted bindings and host-owned digest/template fields. Keep its strict output schema and approval scope.
+- [x] Run the focused node entry tests and planning regressions; expect all pass.
+- [x] Commit `fix: authenticate series authoring in desktop entry paths`.
 
 ### Task 4: Verify, integrate and produce
 

@@ -766,6 +766,14 @@ describe("AgentPlanningCoordinator", () => {
     expect((fixture.runtime as FixtureRuntime).calls).toBe(0);
   });
 
+  test("starts the immutable reviewed bundle even when new authoring normalization becomes unavailable", async () => {
+    const fixture=coordinatorFixture(),planned=await fixture.coordinator.plan(goal),original=structuredClone(planned.bundle!.execution_request);
+    fixture.normalizer.failure=Error("authoring owner no longer available");
+    await expect(fixture.coordinator.approveAndStart(approval())).resolves.toMatchObject({status:"started"});
+    expect(fixture.starts).toHaveLength(1);
+    expect(fixture.starts[0]).toMatchObject({request:original});
+  });
+
   test("claims approval once and starts exactly one deterministic task", async () => {
     const fixture = coordinatorFixture();
     await fixture.coordinator.plan(goal);

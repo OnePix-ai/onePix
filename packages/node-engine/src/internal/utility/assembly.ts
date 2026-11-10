@@ -83,6 +83,7 @@ import { NativeAgentRecordLeasePort } from "../native-fs-guard/record-client.js"
 import { NativeFsGuardResolver } from "../native-fs-guard/resolver.js";
 import { materializeCreationPreview } from "./task-session/creation-preview.js";
 import { authenticateCreationPreparationOwner } from "./resources/creation-preparation-owner.js";
+import {resolvePlanningSeriesAuthoringOwner} from "./series/authoring-owner.js";
 import { DesktopSystemKnowledgePreparation } from "./resources/system-knowledge-preparation.js";
 import { DesktopSystemStylePreparation } from "./resources/system-style-preparation.js";
 import { DesktopPipelineTerminalOwner } from "./composition/pipeline-terminal-owner.js";
@@ -1446,11 +1447,13 @@ const agentStart = new DesktopAgentExecutionStartPort({
   workspace: agentWorkspaceBindings,
 });
 const agentValidator = new PlanValidator();
-const agentNormalizer = new DeterministicAgentExecutionRequestNormalizer({
-  listNativeTemplates: async () => {
+const readNativeTemplateReferences=async()=>{
     const recipes = await new PipelineRecipeOwner(bundleLoader).describe(templateCatalog, new AbortController().signal);
     return recipes.map(recipe => recipe.bundle);
-  },
+};
+const agentNormalizer = new DeterministicAgentExecutionRequestNormalizer({
+  seriesAuthoringOwner:agentSessionId=>resolvePlanningSeriesAuthoringOwner({entry:creationEntry,tasks:taskSessions,agents:agentSessions,signal:executionOwnership.currentSignal()??new AbortController().signal},agentSessionId),
+  listNativeTemplates:readNativeTemplateReferences,
   resolveDefaultTemplate:
     createDesktopAgentPlanningDefaultTemplateResolver(templateCatalog),
   resolveTemplateCategory:
@@ -1586,6 +1589,7 @@ const verifyCreationPreviewArtifact=createCreationArtifactVerifier({entry:creati
 const taskSessionService = new CreationTaskSessionService({
   ownership:executionOwnership,
   entry: creationEntry, clock, metadata: taskSessions,
+  nativeTemplates:readNativeTemplateReferences,
   batches: batchSummaryStore,
   async adoptedImageScope(id,ref,revision,signal){
     return (await resolveCreationAdoptedImage({root:agentRoot,resources:taskResourceStore,artifacts:artifactStore},id,ref,signal,revision))?.version.scope;

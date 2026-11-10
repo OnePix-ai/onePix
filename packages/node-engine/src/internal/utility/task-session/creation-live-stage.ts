@@ -1,4 +1,5 @@
 import {taskOwnershipScope} from "@onepix/domain";
+import {resolveSeriesAuthoringOwner} from "../series/authoring-owner.js";
 import {resolveCreationFileArtifact} from "./creation-file-references.js";
 import {TaskResourceStore} from "@onepix/persistence";
 import {resolveCreationAdoptedImage} from "../assets/adopted-image-sources.js";
@@ -199,7 +200,13 @@ export class DesktopCreationLiveStage {
   if(!local&&!analysis&&(command.tool.id!=="pipeline.execute"||command.tool.version!=="1.0.0"))throw Error("creation_media_command_unsupported");
   const task_id=creationStageTaskId(state.session.task_session_id,binding.operation_id);
   const auth=await this.authorization(state,analysis);
-  let typed=analysis?{kind:"asset.analysis" as const,input:await this.analysis(command.input,state,auth,binding.action.timestamp)}:local?{kind:"creation.compose" as const,input:await this.compose(command.input,state,task_id,binding.operation_id)}:auth.original?agentExecutionRequestSchema.parse(command.input):await prepareCreationExecutionRequest(command.input,await this.requireExecutionInputs());
+  const seriesCommand=command.input!==null&&typeof command.input==="object"&&!Array.isArray(command.input)&&command.input.kind==="series-production";
+  const seriesOwner=!auth.original&&!analysis&&!local&&seriesCommand&&state.document.work_kind==="series"?await resolveSeriesAuthoringOwner({read:()=>this.entry.sessions.get(state.session.task_session_id),authorize:async()=>{
+   const current=await this.entry.sessions.get(state.session.task_session_id);if(!current)throw Error("series_authoring_owner_changed");
+   const latest=await this.authorization(current);
+   if(latest.initial.identity_digest!==auth.initial.identity_digest||latest.owner.original_sha256!==auth.owner.original_sha256)throw Error("series_authoring_owner_changed");
+  }}):undefined;
+  let typed=analysis?{kind:"asset.analysis" as const,input:await this.analysis(command.input,state,auth,binding.action.timestamp)}:local?{kind:"creation.compose" as const,input:await this.compose(command.input,state,task_id,binding.operation_id)}:auth.original?agentExecutionRequestSchema.parse(command.input):await prepareCreationExecutionRequest(command.input,await this.requireExecutionInputs(),seriesOwner);
   if(typed.kind==="batch")throw Error("creation_stage_batch_unsupported");
   if(!auth.original&&(typed.kind==="standard"||typed.kind==="asset-based")&&state.document.work_kind==="video"){
    const authoring=inheritPipelineVisualIntent(typed.input.authoring,state.document.shots);

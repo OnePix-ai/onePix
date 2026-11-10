@@ -7,6 +7,17 @@ const template=templateBundleRefSchema.parse({id:"onepix.720x1280.test",version:
 const catalog=[{...select("text"),capabilities:["text"]},{...select("selected-video"),capabilities:["video"]},{...select("other-video"),capabilities:["video"]},{...select("speech"),capabilities:["speech"],speech_configuration:{voice_ids:["saved-voice"],custom_voice_id_allowed:false,speed:{min:0.5,max:2},reference_audio:false}}].map(row=>({...row,alias:"Saved",provider_display_name:"Configured",model_display_name:row.model_id}));
 const inputs=()=>creationExecutionInputsSchema.parse({schema_version:1,provider_snapshot:{id:`provider_snapshot_${"a".repeat(64)}`,digest:"a".repeat(64)},capability_catalog:catalog,capability_defaults:{text:select("text"),video:select("selected-video"),speech:select("speech")},resolved_model_policy:{schema_version:2,planning:select("text"),execution:{text:select("text"),video:select("selected-video"),speech:select("speech")},automatic_execution:["image","vision","transcription"]},standard_template:template});
 const request=(video="selected-video",voice:string|null="saved-voice")=>({kind:"standard",input:{schema_version:2,mode:"generate",text:"Paper boat on a pond",text_selection:select("text"),visual:select(video),speech:{mode:"direct",selection:select("speech"),...(voice===null?{}:{voice_id:voice})},authoring:{schema_version:1,narration:true,visual_kind:"video"},n_scenes:1}});
+it("seals direct series authoring with the same owned state and retained template catalog",async()=>{
+ const {seriesProductionFixture}=await import("../../../../packages/application/test/series-production-fixture.js"),{createStoryStateSnapshot,canonicalCreationValue}=await import("@onepix/application"),{input}=await seriesProductionFixture(["E1"]);
+ input.script_model=select("text");input.shared_assets.image!.selection=select("image");
+ for(const episode of input.episodes){episode.recipe.storyboard.selection=select("image");episode.recipe.video.selection=select("selected-video");for(const character of episode.recipe.characters)if(character.voice){character.voice.selection=select("speech");character.voice.voice_id="saved-voice";}}
+ input.scripts[0]!.context.input_state.digest="a".repeat(64);input.scripts[0]!.context.outline.input_state_digest="a".repeat(64);
+ const configured=inputs();configured.capability_catalog=[...configured.capability_catalog,{...select("image"),capabilities:["image"],alias:"Image",provider_display_name:"Configured",model_display_name:"image"}];
+ configured.authoring_recipes=[{schema_version:1,policy:"caption-recipe-v1",bundle:template,layout:"video-caption",parameters:{}}];
+ const result=await prepareCreationExecutionRequest(JSON.parse(canonicalCreationValue({kind:"series-production",input})),configured,{work:input.work,fresh:true,check:async()=>{}});
+ if(result.kind!=="series-production")throw Error("series");
+ expect(result.input.scripts[0]!.context.input_state).toEqual(await createStoryStateSnapshot(input.scripts[0]!.context.input_state.content));expect(result.input.episodes[0]!.recipe.template).toEqual(template);
+});
 it("rejects a conflicting selected video model before submission instead of substituting it",async()=>{
  const submit=vi.fn();await expect(prepareCreationExecutionRequest(request("other-video"),inputs()).then(submit)).rejects.toThrow("creation_execution_model_unavailable:video");expect(submit).not.toHaveBeenCalled();
 });

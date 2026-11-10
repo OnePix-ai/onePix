@@ -1,10 +1,10 @@
 import {templateBundleRefSchema} from "@onepix/domain";
 import type {CapabilitySelection} from "@onepix/application";
 import type {CreationExecutionInputsV1,JsonValue} from "@onepix/agent-contracts";
-import {CreationExecutionInputFailure,executionInputValidationDiagnostic,AgentExecutionModelUnavailableError,assertExecutionSelectionsMatchPolicy,DeterministicAgentExecutionRequestNormalizer,type AgentExecutionRequestV1} from "@onepix/agent-planning";
+import {CreationExecutionInputFailure,executionInputValidationDiagnostic,AgentExecutionModelUnavailableError,assertExecutionSelectionsMatchPolicy,DeterministicAgentExecutionRequestNormalizer,type AgentExecutionRequestV1,type SeriesAuthoringOwner} from "@onepix/agent-planning";
 
 /** Original retained metadata supplies choices; it never grants spending or execution authority. */
-export async function prepareCreationExecutionRequest(raw:JsonValue,inputs:CreationExecutionInputsV1):Promise<AgentExecutionRequestV1>{
+export async function prepareCreationExecutionRequest(raw:JsonValue,inputs:CreationExecutionInputsV1,seriesOwner?:SeriesAuthoringOwner):Promise<AgentExecutionRequestV1>{
  let voiceUnavailable=false;
  const resolveVoice=(selection:CapabilitySelection,requested:string|undefined)=>{
    const row=inputs.capability_catalog.find(row=>row.profile_id===selection.profile_id&&row.provider_id===selection.provider_id&&row.model_id===selection.model_id&&!selection.workflow_id);
@@ -14,6 +14,7 @@ export async function prepareCreationExecutionRequest(raw:JsonValue,inputs:Creat
    return voice;
  };
  const normalizer=new DeterministicAgentExecutionRequestNormalizer({
+  ...(inputs.authoring_recipes?{listNativeTemplates:async()=>inputs.authoring_recipes!.map(recipe=>recipe.bundle)}:{}),
   async resolveDefaultTemplate(){
    if(inputs.standard_template)return inputs.standard_template;
    const supplied=typeof raw==="object"&&raw!==null&&!Array.isArray(raw)&&typeof raw.input==="object"&&raw.input!==null&&!Array.isArray(raw.input)?raw.input.template:undefined;
@@ -23,7 +24,7 @@ export async function prepareCreationExecutionRequest(raw:JsonValue,inputs:Creat
   async resolveSpeechVoiceId(selection,requested){return resolveVoice(selection,requested);},
  });
  try{
-  const execution=await normalizer.normalizeExecutionRequest(raw);
+  const execution=await normalizer.normalizeExecutionRequest(raw,seriesOwner);
   // Typed speech branches that already carry a complete execution input still
   // require the same retained voice catalogue before submission.
   const validateVoice=(speech:{selection:CapabilitySelection;voice_id?:string|undefined;mode?:string|undefined}|null|undefined)=>{
