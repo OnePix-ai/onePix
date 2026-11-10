@@ -3,6 +3,7 @@ import {
   assetBasedInputSchema,
   digitalHumanInputSchema,
   imageToVideoInputSchema,
+  seriesProductionInputSchema,
   standardInputSchema,
 } from "@onepix/application";
 import {
@@ -73,6 +74,22 @@ export interface HistoryProjectionContext {
   readonly workspace_available?: boolean;
 }
 
+/** Completed stages follow checkpoint persistence. The native resume action still verifies original authority and checkpoint. */
+function hasFailedSeriesCheckpoint(bundle:HistoryStoredBundle):boolean {
+  const {run,metadata}=bundle;
+  if(run.status!=="failed"||run.pipeline_id!=="series-production"||run.origin?.kind!=="creation"||!metadata||metadata.task_id!==run.task_id||metadata.created_at!==run.created_at||!seriesProductionInputSchema.safeParse(metadata.input).success)return false;
+  let matchingPipeline=false,checkpoint=false;
+  for(const record of bundle.events){
+    if(record.kind!=="pipeline"||record.task_id!==run.task_id)continue;
+    const event=record.event;
+    if(event.type==="pipeline.started"||event.type==="pipeline.resumed"){
+      matchingPipeline=event.pipeline_id===run.pipeline_id&&event.pipeline_version===run.pipeline_version;
+      if(!matchingPipeline)checkpoint=false;
+    }else if(matchingPipeline&&event.type==="stage.completed"&&event.stage==="resolve_series")checkpoint=true;
+  }
+  return checkpoint;
+}
+
 export function projectHistoryBundle(
   bundle: HistoryStoredBundle,
   context: HistoryProjectionContext = {},
@@ -100,7 +117,7 @@ export function projectHistoryBundle(
     persistence_warning: persistenceWarning,
     pipeline_id: bundle.run.pipeline_id,
     ...(context.project_id === undefined ? {} : { project_id: context.project_id }),
-    resumable: bundle.run.status === "interrupted",
+    resumable: bundle.run.status === "interrupted" || hasFailedSeriesCheckpoint(bundle),
     schema_version: 1,
     similar_task_available: creationPreset !== undefined,
     status: bundle.run.status,

@@ -28,9 +28,62 @@ import {
   createDesktopHistoryService,
   type DesktopHistoryRepository,
 } from "../src/utility/history/services.js";
-import { resolveHistoryFinalVideoArtifact } from "../src/utility/history/project-history.js";
+import { projectHistoryBundle,projectUnavailableHistorySummary,resolveHistoryFinalVideoArtifact } from "../src/utility/history/project-history.js";
+import {failedSeriesHistoryFixture} from "./history-series-recovery-fixture.js";
 
 const SIGNAL = new AbortController().signal;
+
+it("exposes manual checkpoint recovery for the original failed creation series without changing retryability",async()=>{
+ const stored=await failedSeriesHistoryFixture(),before=structuredClone(stored),projected=projectHistoryBundle(stored);
+ expect(projected.summary).toMatchObject({task_id:stored.run.task_id,status:"failed",resumable:true});
+ expect(projected.terminal_diagnostic).toMatchObject({code:"WORKFLOW_FAILED",retryable:false});
+ expect(stored).toEqual(before);
+});
+
+it.each([
+ "missing metadata","wrong metadata task","wrong metadata creation time","invalid series input",
+ "missing origin","standalone origin","different pipeline","missing progress","started only",
+ "trace completion only","foreign task completion","wrong pipeline lifecycle","wrong version lifecycle",
+ "completion before start","unrelated stage completion","later mismatched lifecycle","completed run","cancelled run",
+] as const)("keeps failed series checkpoint recovery unavailable for %s",async(kind)=>{
+ const stored=await failedSeriesHistoryFixture(),metadata=stored.metadata!,events=[...stored.events];let value:HistoryStoredBundle=stored;
+ switch(kind){
+  case "missing metadata":value={...stored,metadata:undefined};break;
+  case "wrong metadata task":value={...stored,metadata:{...metadata,task_id:"task_other"}};break;
+  case "wrong metadata creation time":value={...stored,metadata:{...metadata,created_at:"2026-11-11T00:00:01.000Z"}};break;
+  case "invalid series input":value={...stored,metadata:{...metadata,input:{}}};break;
+  case "missing origin":value={...stored,run:{...stored.run,origin:undefined}};break;
+  case "standalone origin":value={...stored,run:{...stored.run,origin:{kind:"standalone"}}};break;
+  case "different pipeline":value={...stored,run:{...stored.run,pipeline_id:"short-drama"}};break;
+  case "missing progress":value={...stored,events:[]};break;
+  case "started only":value={...stored,events:events.filter(row=>row.kind!=="pipeline"||row.event.type!=="stage.completed")};break;
+  case "trace completion only":value={...stored,events:events.map((row):TaskEventRecordV1=>row.kind==="pipeline"&&row.event.type==="stage.completed"?{...row,kind:"trace",event:{schema_version:1,sequence:row.event.sequence,timestamp:row.event.timestamp,name:"stage.completed",attributes:{stage:"resolve_series"}}}:row)};break;
+  case "foreign task completion":value={...stored,events:events.map(row=>row.kind==="pipeline"&&row.event.type==="stage.completed"?{...row,task_id:"task_other"}:row)};break;
+  case "wrong pipeline lifecycle":value={...stored,events:events.map((row):TaskEventRecordV1=>row.kind==="pipeline"&&row.event.type==="pipeline.started"?{...row,event:{...row.event,pipeline_id:"short-drama"}}:row)};break;
+  case "wrong version lifecycle":value={...stored,events:events.map((row):TaskEventRecordV1=>row.kind==="pipeline"&&row.event.type==="pipeline.started"?{...row,event:{...row.event,pipeline_version:"2.0.0"}}:row)};break;
+  case "completion before start":value={...stored,events:[events[2]!,events[0]!,events[1]!,...events.slice(3)]};break;
+  case "unrelated stage completion":value={...stored,events:events.map((row):TaskEventRecordV1=>row.kind==="pipeline"&&row.event.type==="stage.completed"?{...row,event:{...row.event,stage:"plan_visuals"}}:row)};break;
+  case "later mismatched lifecycle":{const started=events[0]!;if(started.kind!=="pipeline"||started.event.type!=="pipeline.started")throw Error("Expected pipeline start");value={...stored,events:[...events,{...started,journal_sequence:5,event:{...started.event,sequence:5,type:"pipeline.resumed",pipeline_version:"2.0.0"}}]};break;}
+  case "completed run":value={...stored,run:{...stored.run,status:"completed"}};break;
+  case "cancelled run":value={...stored,run:{...stored.run,status:"cancelled"}};break;
+ }
+ expect(projectHistoryBundle(value).summary.resumable).toBe(false);
+});
+
+it("retains original series checkpoint recovery after a matching later resume lifecycle",async()=>{
+ const stored=await failedSeriesHistoryFixture(),started=stored.events[0]!;
+ if(started.kind!=="pipeline"||started.event.type!=="pipeline.started")throw Error("Expected pipeline start");
+ const resumed:TaskEventRecordV1={...started,journal_sequence:5,event:{...started.event,sequence:5,type:"pipeline.resumed"}};
+ expect(projectHistoryBundle({...stored,events:[...stored.events,resumed]}).summary.resumable).toBe(true);
+});
+
+it("keeps incomplete history conservative and preserves existing interrupted recovery",async()=>{
+ const stored=await failedSeriesHistoryFixture();
+ expect(projectUnavailableHistorySummary(stored.run).resumable).toBe(false);
+ const interrupted={...stored.run,status:"interrupted" as const};
+ expect(projectUnavailableHistorySummary(interrupted).resumable).toBe(true);
+ expect(projectHistoryBundle({...stored,run:interrupted,metadata:undefined,events:[]}).summary.resumable).toBe(true);
+});
 const TEMPLATE = templateBundleRefSchema.parse({
   digest: "a".repeat(64),
   id: "onepix.1080x1920.image-default",

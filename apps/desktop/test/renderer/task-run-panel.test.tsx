@@ -2,7 +2,7 @@
 
 import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import type { HistoryDetailV1, TaskSessionRunSummaryV1 } from "@onepix/contracts";
+import {historyDetailSchema,type HistoryDetailV1,type TaskSessionRunSummaryV1} from "@onepix/contracts";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import type { OnePixApi, TaskEvent } from "../../src/preload/api.js";
@@ -11,6 +11,8 @@ import {
   TaskRunPanel,
 } from "../../src/renderer/src/features/tasks/TaskRunPanel.js";
 import { LocaleProvider } from "../../src/renderer/src/localization/LocaleProvider.js";
+import {projectHistoryBundle} from "../../src/utility/history/project-history.js";
+import {failedSeriesHistoryFixture} from "../history-series-recovery-fixture.js";
 
 const older: TaskSessionRunSummaryV1 = {
   artifact_available: true,
@@ -40,6 +42,18 @@ function deferred<Value>() {
 }
 
 describe("TaskRunPanel", () => {
+  it("offers manual recovery of the exact failed series checkpoint from the real history projection",async()=>{
+    const stored=await failedSeriesHistoryFixture(),detail=historyDetailSchema.parse(projectHistoryBundle(stored));
+    const run:TaskSessionRunSummaryV1={...newer,task_id:stored.run.task_id,updated_at:stored.run.updated_at};
+    const resume=vi.fn(async()=>undefined),get=vi.fn(async()=>detail);
+    const api={history:{get},task:{resume}} as unknown as OnePixApi;
+    render(<LocaleProvider settings={{get:async()=>({ui_language:"en-US"}),update:async settings=>settings}} systemLanguages={["en-US"]}><TaskRunPanel api={api} runs={[run]}/></LocaleProvider>);
+    const control=await screen.findByRole("button",{name:"Resume task"});
+    expect(resume).not.toHaveBeenCalled();expect(detail.terminal_diagnostic?.retryable).toBe(false);
+    await userEvent.click(control);
+    await waitFor(()=>expect(resume).toHaveBeenCalledExactlyOnceWith(stored.run.task_id));
+    expect((screen.getByRole("combobox",{name:"Select generated version"}) as HTMLSelectElement).value).toBe(stored.run.task_id);
+  });
   it("projects a live worker interruption and waits for actual recovery without changing the selected version", async () => {
     const run = { ...newer, status: "running" as const };
     const get = vi.fn(async () => ({
