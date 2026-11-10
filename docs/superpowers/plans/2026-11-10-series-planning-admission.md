@@ -44,11 +44,11 @@
 
 **Interfaces:** `SeriesAuthoringOwner { work: ProductionRevisionRef; fresh: boolean; check(): Promise<void> }` is host-only, never IPC data. `normalizeExecutionRequest(raw, owner?)` uses it for series. Normalizer dependency `seriesAuthoringOwner?(agentSessionId: string)` resolves the planning owner. Shared helper seals only fresh, non-retained explicit inputs; all explicit contexts run through `compileEpisodeContext`.
 
-- [ ] Write cases for canonical fresh sealing with unchanged story content; missing/foreign owner; forged retained digest; unknown required fact; valid predecessor with non-exhaustive goals; template exact/single/ambiguous/unavailable; owner revocation during normalization. Assert inputs remain unchanged.
-- [ ] Run the smallest failing cases before implementation.
-- [ ] Implement owned-work matching, fresh snapshot derivation, explicit context compilation and finite issue paths. Preserve predecessor runtime rebasing and original source verification. Resolve every embedded template from the authoritative port, sharing the standalone resolver.
-- [ ] Run the new file plus existing normalizer/diagnostic tests; expect all pass.
-- [ ] Commit `fix: seal owned series proposals before approval`.
+- [x] Write cases for canonical fresh sealing with unchanged story content; missing/foreign owner; forged retained digest; unknown required fact; valid predecessor with non-exhaustive goals; template exact/single/ambiguous/unavailable; owner revocation during normalization. Assert inputs remain unchanged.
+- [x] Run the smallest failing cases before implementation.
+- [x] Implement owned-work matching, fresh snapshot derivation, explicit context compilation and finite issue paths. Preserve predecessor runtime rebasing and original source verification. Resolve every embedded template from the authoritative port, sharing the standalone resolver.
+- [x] Run the new file plus existing normalizer/diagnostic tests; expect all pass.
+- [x] Commit `fix: seal owned series proposals before approval`.
 
 ### Task 3: Authenticate both product entry paths
 

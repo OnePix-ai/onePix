@@ -141,6 +141,20 @@ function candidateWith(executionRequest: unknown) {
   });
 }
 
+test("resolves series sealing authority from the original planning session rather than model constraints",async()=>{
+ const {seriesProductionFixture}=await import("../../application/test/series-production-fixture.js"),{createStoryStateSnapshot}=await import("@onepix/application"),{input}=await seriesProductionFixture(["E1"]);
+ input.scripts[0]!.context.input_state.digest="a".repeat(64);input.scripts[0]!.context.outline.input_state_digest="b".repeat(64);
+ const validation=validationFor("series-production");
+ const service=new DeterministicAgentExecutionRequestNormalizer({
+  listNativeTemplates:async()=>[defaultTemplate],seriesAuthoringOwner:async id=>id===`agt_${"6".repeat(32)}`?{work:input.work,fresh:true,check:async()=>{}}:undefined,
+  resolveDefaultTemplate:async()=>defaultTemplate,resolveTemplateCategory:async()=>"image",resolveSpeechVoiceId:async(_selection,voice)=>voice,
+ });
+ const result=await service.normalize(candidateWith({kind:"series-production",input}),validation),execution=parseAgentExecutionRequest(result.execution_request);
+ if(execution.kind!=="series-production")throw Error("series");
+ expect(execution.input.scripts[0]!.context.input_state).toEqual(await createStoryStateSnapshot(input.scripts[0]!.context.input_state.content));
+ expect(execution.input.episodes[0]!.recipe.template).toEqual(defaultTemplate);
+});
+
 function normalizer(
   templateCategory: "static" | "image" | "video" = "image",
 ) {

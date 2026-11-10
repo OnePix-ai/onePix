@@ -51,6 +51,7 @@ export {
   DeterministicAgentExecutionRequestNormalizer,
   type AgentExecutionRequestNormalizerDependencies,
 } from "./execution-request-normalizer.js";
+export type {SeriesAuthoringOwner} from "./series-authoring.js";
 export {
   FixtureAgentRuntime,
   type AgentFixtureEntryV1,

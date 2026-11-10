@@ -1,4 +1,5 @@
 import {normalizeCreationPlanningAssetPreparation,normalizeCreationPlanningWorkAuthoring,normalizeCreationPlanningWorkNativeReference} from "./creation-work-authoring.js";
+import {sealSeriesAuthoring,seriesAuthoringIssue,type SeriesAuthoringOwner} from "./series-authoring.js";
 import {z} from "zod";
 import {executionInputValidationFailure} from "./execution-input-validation.js";
 import { planningValidationFeedback } from "./planning-validation-diagnostic.js";
@@ -43,6 +44,7 @@ type AgentExecutionKind =
 
 export interface AgentExecutionRequestNormalizerDependencies {
   listNativeTemplates?(): Promise<readonly TemplateBundleRef[]>;
+  seriesAuthoringOwner?(agentSessionId:string):Promise<SeriesAuthoringOwner|undefined>;
   resolveDefaultTemplate(
     kind: "standard" | "asset-based",
   ): Promise<TemplateBundleRef>;
@@ -178,20 +180,13 @@ export class DeterministicAgentExecutionRequestNormalizer
     try {
       const candidate=agentPlanCandidateV2Schema.parse(rawCandidate);
       if(candidateExecutionRequest(candidate.execution_request).kind!==expectedExecutionKind(validation))throw schemaMismatch();
-      let execution=await this.normalizeExecutionRequest(candidate.execution_request);
+      const seriesOwner=candidateExecutionRequest(candidate.execution_request).kind==="series-production"?await this.dependencies.seriesAuthoringOwner?.(validation.request.agent_session_id):undefined;
+      let execution=await this.normalizeExecutionRequest(candidate.execution_request,seriesOwner);
       if(execution.kind==="asset-preparation"&&(validation.request.constraints.native_work!==undefined||validation.request.constraints.current_work_ref!==undefined)){
        execution={kind:"asset-preparation",input:normalizeCreationPlanningAssetPreparation(validation.request.constraints.native_work,validation.request.constraints.current_work_ref,execution.input)};
       }
       if(validation.request.constraints.creation_work!==undefined&&execution.kind==="short-drama"){
        execution={kind:"short-drama",input:normalizeCreationPlanningWorkNativeReference(validation.request.constraints.creation_work,execution.input)};
-      }
-      if (execution.kind === "short-drama" && this.dependencies.listNativeTemplates) {
-        const templates = await this.dependencies.listNativeTemplates();
-        const authored = execution.input.template;
-        const exact = templates.find(ref => ref.id === authored.id && ref.version === authored.version && ref.digest === authored.digest);
-        const template = exact ?? (templates.length === 1 ? templates[0] : undefined);
-        if (!template) throw schemaMismatch();
-        execution = { kind: "short-drama", input: { ...execution.input, template } };
       }
       if(validation.request.constraints.creation_work!==undefined&&(execution.kind==="standard"||execution.kind==="asset-based")){
        const authoring=normalizeCreationPlanningWorkAuthoring(validation.request.constraints.creation_work,execution.input.authoring);
@@ -205,15 +200,24 @@ export class DeterministicAgentExecutionRequestNormalizer
   }
 
   /** Shared host normalization before either formal approval or direct command admission. */
-  async normalizeExecutionRequest(raw: JsonValue): Promise<AgentExecutionRequestV1> {
+  async normalizeExecutionRequest(raw: JsonValue,seriesOwner?:SeriesAuthoringOwner): Promise<AgentExecutionRequestV1> {
     let inputOnly=true;
     try {
       const executionRequest=candidateExecutionRequest(raw);
       const kind=executionRequest.kind;
       let input;
       switch (kind) {
-        case "series-production":input=seriesProductionInputSchema.parse(executionRequest.input);break;
-        case "short-drama":input=shortDramaPipelineInputSchema.parse(executionRequest.input);break;
+        case "series-production":{
+          const series=await sealSeriesAuthoring(seriesProductionInputSchema.parse(executionRequest.input),seriesOwner);
+          const templates=await this.dependencies.listNativeTemplates?.();
+          if(!templates)seriesAuthoringIssue(["episodes"],"series_template_owner_required");
+          input=seriesProductionInputSchema.parse({...series,episodes:series.episodes.map((episode,index)=>({...episode,recipe:{...episode.recipe,template:this.nativeTemplate(episode.recipe.template,templates,["episodes",index,"recipe","template"])}}))});
+          await seriesOwner!.check();break;
+        }
+        case "short-drama":{
+          const drama=shortDramaPipelineInputSchema.parse(executionRequest.input);
+          input=this.dependencies.listNativeTemplates?{...drama,template:this.nativeTemplate(drama.template,await this.dependencies.listNativeTemplates(),["template"])}:drama;break;
+        }
         case "asset-preparation":input=assetPreparationPipelineInputSchema.parse(executionRequest.input);break;
         case "standard": {
           const draft = standardDraftInputSchema.parse(executionRequest.input);
@@ -275,5 +279,11 @@ export class DeterministicAgentExecutionRequestNormalizer
       if(error instanceof z.ZodError)throw executionInputValidationFailure(error,inputOnly?["input"]:[]);
       throw normalizationFailure(error);
     }
+  }
+  private nativeTemplate(authored:TemplateBundleRef,templates:readonly TemplateBundleRef[],path:(string|number)[]):TemplateBundleRef{
+    const exact=templates.find(ref=>ref.id===authored.id&&ref.version===authored.version&&ref.digest===authored.digest);
+    const template=exact??(templates.length===1?templates[0]:undefined);
+    if(!template)seriesAuthoringIssue(path,"native_template_selection_required");
+    return template;
   }
 }
