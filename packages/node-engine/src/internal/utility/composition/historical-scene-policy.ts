@@ -1,4 +1,4 @@
-import {validateLocalCompositionRepair,type CreationCompositionAdmission,type CompositionExecutionBinding,type LocalCompositionRepairV1} from "@onepix/application";
+import {shortDramaFinalCompositionBudgetPolicy,validateLocalCompositionRepair,type CreationCompositionAdmission,type CompositionExecutionBinding,type LocalCompositionRepairV1} from "@onepix/application";
 import {authoredSceneText,creationVisibleTitle,type VideoCreationDocumentV2 } from "@onepix/domain";
 import { styleRenderBudgetSchema } from "@onepix/library-management";
 import { compositionSceneSchema,mediaLimits } from "@onepix/media";
@@ -76,7 +76,9 @@ export function historicalCompositionTitlePolicy(binding:CompositionExecutionBin
  const producing=policies.find(policy=>manifests.some(manifest=>manifest?.budget_id===policy.id));
  if(!producing||manifests.some(manifest=>manifest&&manifest.budget_id!==producing.id))throw Error("Original scene producing policy differs");
  const storyboard=binding.variant.id==="storyboard"&&binding.variant.purpose==="preview"&&binding.variant.policy_version==="production-phase-v1";
- const expectedMedia=kind==="pipeline-run"?storyboard?{id:`phase_media_${compositionDigest(id)}`,policy:"production-phase-v1"}:{id:`pipeline_media_${compositionDigest(id)}`,policy:"pipeline-composition-v1"}:{id:`creation_media_${digest}`,policy:"composition-v1:media-1"};
+ const pipelineFinalPolicy=binding.variant.id==="final"&&binding.variant.purpose==="export"&&binding.budget.policy_version===shortDramaFinalCompositionBudgetPolicy
+  ?shortDramaFinalCompositionBudgetPolicy:"pipeline-composition-v1";
+ const expectedMedia=kind==="pipeline-run"?storyboard?{id:`phase_media_${compositionDigest(id)}`,policy:"production-phase-v1"}:{id:`pipeline_media_${compositionDigest(id)}`,policy:pipelineFinalPolicy}:{id:`creation_media_${digest}`,policy:"composition-v1:media-1"};
  if(binding.budget.id!==expectedMedia.id||binding.budget.policy_version!==expectedMedia.policy||binding.budget.parent.id!==id||binding.document_digest!==compositionDigest(binding.document))throw Error("Original scene owner differs");
  for(const [index,manifest]of manifests.entries()){
   const scene=compositionSceneSchema.parse(binding.scenes[index]);

@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import {originalPipelineStyleBudget,historicalCompositionTitlePolicy,type HistoricalCompositionParent} from "../composition/historical-scene-policy.js";
 import { z } from "zod";
-import { canonicalCreationValue, compositionExecutionBindingSchema, compositionExecutionIntentSchema, compositionExecutionJournalSchema, snapshotResourceOwnerInput, type CompositionExecutionAttempt, type CompositionExecutionStage } from "@onepix/application";
+import { canonicalCreationValue, compositionExecutionBindingSchema, compositionExecutionIntentSchema, compositionExecutionJournalSchema, defaultCompositionInputBytes, shortDramaFinalCompositionBudgetPolicy, snapshotResourceOwnerInput, type CompositionExecutionAttempt, type CompositionExecutionStage } from "@onepix/application";
 import { artifactRecordSchema, artifactRefSchema, findStyleComponent, resourceRefSchema, sha256Schema, styleAssetDependencies, styleSourceRevisionSchema, type ArtifactRecord, type StyleSourceRevision } from "@onepix/domain";
 import { compositionEvidenceSchema, mediaJobSchema, normalizedProbeSchema, planComposition, type CompositionEvidence, type CompositionJob, type MediaJob, type NormalizedProbe } from "@onepix/media";
 import { FfmpegMediaExecutor, verifiedMediaOutputSchema, type VerifiedMediaOutput } from "@onepix/media/node";
@@ -218,6 +218,7 @@ export class CompositionExecutionService{
    thumbnail_path:`media/${thumbnailId}.png`,
    thumbnail:{...original.thumbnail,output:{...original.thumbnail.output,id:thumbnailId}},
    budget:{...original.budget,id:`${execution_id}_budget`,parent:{id:original.budget.id,digest:digest(original.budget)},policy_version:policy,
+    composition:{...original.budget.composition,max_input_bytes:Math.min(original.budget.composition.max_input_bytes,defaultCompositionInputBytes)},
     thumbnail:{...original.budget.thumbnail,max_duration_ms:600_000}},
    retained_export:{recovery_id:request.recovery_id,original_execution_id:original.intent.execution_id,original_journal_digest:journalDigest,video_receipt:composition.receipt_ref},
   });
@@ -318,7 +319,10 @@ export class CompositionExecutionService{
    if(!await this.#options.store.claimDispatch(binding,stage,reserved.attempt.correlation_id))return recover((await this.#options.store.get(binding)).attempts[stage]!,active);
    active.throwIfAborted();
    const presentation="authorized" in prepared?representativeCompositionPresentation(prepared.authorized,prepared.authorized.representative_admission):undefined;
-   await executor.execute(job,{taskId:binding.task_id,correlationId:reserved.attempt.correlation_id,signal:active,...(job.kind==="composition"&&presentation?.explicitPresentationTitles?{compositionPresentationTitles:presentation.explicitPresentationTitles}:{})});active.throwIfAborted();
+   await executor.execute(job,{taskId:binding.task_id,correlationId:reserved.attempt.correlation_id,signal:active,
+    ...(job.kind==="composition"&&presentation?.explicitPresentationTitles?{compositionPresentationTitles:presentation.explicitPresentationTitles}:{}),
+    ...(stage==="composition"&&binding.budget.policy_version===shortDramaFinalCompositionBudgetPolicy?{compositionMaxInputBytes:binding.budget.composition.max_input_bytes}:{}),
+   });active.throwIfAborted();
    if(stage==="thumbnail"&&this.#options.authority.verifyDerivative&&!retained)await revalidate(active);
    return await recover((await this.#options.store.get(binding)).attempts[stage]!,active);
   }finally{clearTimeout(timer);signal.removeEventListener("abort",abort);}

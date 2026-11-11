@@ -26,7 +26,8 @@ import { join } from "node:path";
 import { createHash } from "node:crypto";
 import {
   checkCreationCommitAdmission, canonicalCreationValue, capabilitySelectionSchema, standardInputSchema, assetBasedInputSchema, pipelineRunCompositionIdentitySchema,
-  pipelineRunCompositionRecordSchema, selectedCompositionArtifacts,
+  pipelineRunCompositionRecordSchema, selectedCompositionArtifacts, defaultCompositionInputBytes,
+  shortDramaFinalCompositionInputBytes, shortDramaFinalCompositionBudgetPolicy,
   type CheckpointStore, type PipelineRunCompositionRecord, type TaskStore,
 } from "@onepix/application";
 import { videoCreationDocumentSchema, historyJsonValueSchema, pipelineRequestSchema, type ResourceRef, type ArtifactRef, type TaskId, type TaskSessionId } from "@onepix/domain";
@@ -364,6 +365,7 @@ export class DesktopPipelineRunCompositionPort implements FullPipelineCompositio
     const resources = [...(originalCreation?.parent.resources.map(proof => proof.ref) ?? []), ...document.resource_bindings.map(binding => binding.ref)]
       .filter((ref, index, all) => all.findIndex(candidate => same(candidate, ref)) === index);
     const parentDigest = compositionDigest({ identity, request: originalRequest, checkpoint, document, workspace, creation: creation ?? null });
+    const shortDrama = run.pipeline_id === "short-drama";
     const owner = pipelineRunCompositionRecordSchema.parse({ phase: { kind: "final" }, schema_version: 1, id, execution_id: `pipeline_execution_${compositionDigest(id)}`, run: identity, request: originalRequest, request_digest: checkpoint.request_sha256,
       workspace: workspace.workspace, scope, workspace_root_digest: workspace.root_digest,
       snapshots: { provider: { id: trace.provider_snapshot_id, digest: trace.provider_snapshot_sha256 }, resources, models, ...(creation ? { creation } : {}) },
@@ -371,7 +373,12 @@ export class DesktopPipelineRunCompositionPort implements FullPipelineCompositio
       variant: { id: "final", revision: 0, purpose: "export", policy_version: "composition-v1" }, styles: document.resource_bindings.filter(binding => binding.ref.kind === "style").map(binding => binding.ref),
       // Export thumbnails include a full decode-count of the final video and
       // verification of its original publication, in addition to extraction.
-      budget: { schema_version: 1, id: `pipeline_media_${compositionDigest(id)}`, parent: { id, digest: parentDigest }, policy_version: "pipeline-composition-v1", composition: { max_attempts: 1, max_input_bytes: 256 * 1024 * 1024, max_output_bytes: 512 * 1024 * 1024, max_duration_ms: 600_000 }, thumbnail: { max_attempts: 1, max_input_bytes: 512 * 1024 * 1024, max_output_bytes: 24 * 1024 * 1024, max_duration_ms: 600_000 } },
+      budget: {
+        schema_version: 1, id: `pipeline_media_${compositionDigest(id)}`, parent: { id, digest: parentDigest },
+        policy_version: shortDrama ? shortDramaFinalCompositionBudgetPolicy : "pipeline-composition-v1",
+        composition: { max_attempts: 1, max_input_bytes: shortDrama ? shortDramaFinalCompositionInputBytes : defaultCompositionInputBytes, max_output_bytes: 512 * 1024 * 1024, max_duration_ms: 600_000 },
+        thumbnail: { max_attempts: 1, max_input_bytes: 512 * 1024 * 1024, max_output_bytes: 24 * 1024 * 1024, max_duration_ms: 600_000 },
+      },
     });
     await this.#owners.admit(owner);
     return { owner, run };

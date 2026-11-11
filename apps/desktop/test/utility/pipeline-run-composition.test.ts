@@ -2,6 +2,8 @@ import { rm, mkdir, realpath, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { expect, it, vi } from "vitest";
 import { FsArtifactStore, FsTaskStore, FsTaskWorkspaceStore, FsCheckpointStore, TaskResourceStore, FilePipelineRunCompositionStore } from "@onepix/persistence";
+import { shortDramaSourceInventoryItemSchema } from "@onepix/pipelines/composition-sources";
+import type { FullPipelineCompositionRequest } from "@onepix/pipelines";
 import * as host from "../../src/utility/composition/host.js";
 import { compositionDigest, verifiedCompositionBytes } from "../../src/utility/media/creation-composition-authority.js";
 import { harness, imagePlan, imageBytes, taskId } from "../../../../packages/media/test/composition-fixture.js";
@@ -64,14 +66,15 @@ it.each(["authority-refused", "owner-refused", "workspace-refused", "cancelled"]
   }
 });
 
-it.each([{ styled: false, lostResponse: false, reusedSpeech: false, dialogue:false }, { styled: true, lostResponse: false, reusedSpeech: false, dialogue:false }, { styled:true,lostResponse:false,reusedSpeech:false,dialogue:true }, { styled: false, lostResponse: true, reusedSpeech: false,dialogue:false }, { styled: false, lostResponse: false, reusedSpeech: true,dialogue:false }])("composes exact same-task sources with styled=$styled reusedSpeech=$reusedSpeech dialogue=$dialogue under its running standalone owner and reads terminal evidence after checkpoint cleanup", async ({ styled, lostResponse, reusedSpeech, dialogue }) => {
+it.each([{ styled: false, lostResponse: false, reusedSpeech: false, dialogue:false }, { styled: true, lostResponse: false, reusedSpeech: false, dialogue:false }, { styled:true,lostResponse:false,reusedSpeech:false,dialogue:true }, { styled: false, lostResponse: true, reusedSpeech: false,dialogue:false }, { styled: false, lostResponse: false, reusedSpeech: true,dialogue:false }, { styled: true, lostResponse: false, reusedSpeech: false, dialogue: false, shortDrama: true }])("composes exact same-task sources with styled=$styled reusedSpeech=$reusedSpeech dialogue=$dialogue shortDrama=$shortDrama and reads terminal evidence after checkpoint cleanup", async ({ styled, lostResponse, reusedSpeech, dialogue, shortDrama }) => {
   expect(host).toHaveProperty("DesktopPipelineRunCompositionPort");
+  const pipelineId = shortDrama ? "short-drama" : "standard";
   const h = await harness();
   try {
     const clock = { now: () => new Date("2026-09-12T00:00:00Z") }, tasksRoot = join(h.root, "tasks"), root = join(h.root, "owners");
     const artifacts = new FsArtifactStore(tasksRoot, clock), tasks = new FsTaskStore(tasksRoot), workspaces = new FsTaskWorkspaceStore(tasksRoot), checkpoints = new FsCheckpointStore(tasksRoot), resources = new TaskResourceStore(tasksRoot);
     await workspaces.create({ schema_version: 1, task_id: taskId, display_title: "真实单任务", output_policy: "global", created_at: clock.now().toISOString(), updated_at: clock.now().toISOString() });
-    const run = { schema_version: 1 as const, task_id: taskId, pipeline_id: "standard", pipeline_version: "1.0.0", origin: dialogue?{kind:"creation" as const,operation_id:"original_creation",task_session_id:`task_session_${"c".repeat(26)}`}:{ kind: "standalone" as const }, provider_invocation_scope: "direct" as const, status: "running" as const, created_at: clock.now().toISOString(), updated_at: clock.now().toISOString() };
+    const run = { schema_version: 1 as const, task_id: taskId, pipeline_id: pipelineId, pipeline_version: "1.0.0", origin: dialogue?{kind:"creation" as const,operation_id:"original_creation",task_session_id:`task_session_${"c".repeat(26)}`}:{ kind: "standalone" as const }, provider_invocation_scope: "direct" as const, status: "running" as const, created_at: clock.now().toISOString(), updated_at: clock.now().toISOString() };
     await tasks.saveRun(run); await tasks.saveMetadata(taskId, { task_id: taskId, status: "running", created_at: run.created_at, input: { text: "original" } });
     const bytes = imageBytes([80, 120, 30]), plan = imagePlan([bytes]); plan.document.resource_bindings = [];
     const styles = new FileResourceOwnerRepository({ root, kind: "style", body: styleProfileBodySchema, isSystemId: () => false });
@@ -107,23 +110,30 @@ it.each([{ styled: false, lostResponse: false, reusedSpeech: false, dialogue:fal
     }
     if(styled){
       const {buildResolvedStylePlan,applyResolvedStylePlan}=await import("@onepix/application"),source=styleSource();
-      const resolved_style_plan=buildResolvedStylePlan({task_id:taskId,request_digest:compositionDigest({schema_version:1,pipeline_id:"standard",pipeline_version:"1.0.0",input:context.input}),scope:{kind:"global"},root:source.metadata.ref,selection:{schema_version:1,preset:{...source.metadata.ref,kind:"style"}},neutral:source.metadata.ref,sources:[source],shots:plan.document.shots.map(shot=>({id:shot.id,kind:"image",existing:true,locked:false}))},compositionDigest);
+      const resolved_style_plan=buildResolvedStylePlan({task_id:taskId,request_digest:compositionDigest({schema_version:1,pipeline_id:pipelineId,pipeline_version:"1.0.0",input:context.input}),scope:{kind:"global"},root:source.metadata.ref,selection:{schema_version:1,preset:{...source.metadata.ref,kind:"style"}},neutral:source.metadata.ref,sources:[source],shots:plan.document.shots.map(shot=>({id:shot.id,kind:"image",existing:true,locked:false}))},compositionDigest);
       plan.document=applyResolvedStylePlan(plan.document,resolved_style_plan);Object.assign(context,{resolved_style_plan});
     }
     if(dialogue){
       const {shotPerformanceSchema}=await import("@onepix/domain"),shot=plan.document.shots[0]!;shot.performance=shotPerformanceSchema.parse({schema_version:2,shot_id:shot.id,layout:{id:"room",revision:0,digest:"a".repeat(64)},visible_instance_ids:[],dialogue_cues:["A1","B2","A3"].map(utterance_id=>({utterance_id,delivery:"off_screen"})),speaker_targets:[],views:[],start_states:[],end_states:[],action:"",gaze:"",axis_id:"axis"});
       const caption=shot.caption!;delete shot.caption;shot.dialogue_captions={schema_version:1,cues:["A1","B2","A3"].map((utterance_id,i)=>({utterance_id,text:caption,start_frame:i*10,duration_frames:10,text_source:"screenplay",timing_source:"clock"}))};
     }
-    await checkpoints.save({ schema_version: 1, task_id: taskId, pipeline_id: "standard", pipeline_version: "1.0.0", request_sha256: compositionDigest({ schema_version: 1, pipeline_id: "standard", pipeline_version: "1.0.0", input: context.input }), completed_stage: "produce_assets", next_stage: "post_production", context, updated_at: clock.now().toISOString(), external_task_refs: {} });
+    const dramaInventory = shortDrama ? [shortDramaSourceInventoryItemSchema.parse({
+      ...context.inventory[0], generation_receipt: await resources.putJson(taskId, { kind: "original-short-drama-visual" }),
+    })] : undefined;
+    const compositionContext = dramaInventory ? { ...context, inventory: dramaInventory } : context;
+    const checkpoint = pipelineCheckpointSchema.parse({ schema_version: 1, task_id: taskId, pipeline_id: pipelineId, pipeline_version: "1.0.0", request_sha256: compositionDigest({ schema_version: 1, pipeline_id: pipelineId, pipeline_version: "1.0.0", input: context.input }), completed_stage: "produce_assets", next_stage: "post_production", context: compositionContext, updated_at: clock.now().toISOString(), external_task_refs: {} });
+    await checkpoints.save(checkpoint);
     let writes = 0, sourceReads = 0, firstProbeSourceReads: number | undefined;
     const originalRequest={schema_version:1,pipeline_id:"standard",pipeline_version:"1.0.0",input:context.input};
     const creationAuthority={resolveProducerOwner:async()=>({parent:{operation_id:"original_creation",task_session_id:`task_session_${"c".repeat(26)}`,identity_digest:"a".repeat(64),input_digest:compositionDigest(originalRequest),source:{kind:"direct"},request:originalRequest,resources:[]}} as never)};
-    const options = { ...(dialogue?{creationAuthority}:{}),styleScenes, root, tasksRoot, utilityRoot: h.root, tasks, workspaces, checkpoints, resources, runtime: h.runtime, artifacts: {
+    const options = { ...(dialogue?{creationAuthority}:{}), ...(dramaInventory ? {
+      dramaFinal: { read: async () => ({ document: plan.document, inventory: dramaInventory }) },
+    } : {}), styleScenes, root, tasksRoot, utilityRoot: h.root, tasks, workspaces, checkpoints, resources, runtime: h.runtime, artifacts: {
       get: async (...args: Parameters<typeof artifacts.get>) => { if (args[1] === record.path) sourceReads++; return artifacts.get(...args); },
       getVerified: async (expected: Parameters<typeof artifacts.getVerified>[0]) => { if (expected.path === record.path) sourceReads++; return artifacts.getVerified(expected); },
       list: artifacts.list.bind(artifacts), put: async (request: Parameters<typeof artifacts.put>[0]) => { writes++; const value = await artifacts.put(request); if (lostResponse && writes === 1) throw Error("original_publication_response_lost"); return value; },
     } };
-    const request = { task_id: taskId, pipeline_id: "standard" as const, context, document: plan.document };
+    const request: FullPipelineCompositionRequest = { task_id: taskId, pipeline_id: pipelineId, context: checkpoint.context, document: plan.document };
     const port = new host.DesktopPipelineRunCompositionPort(options);
     if (lostResponse) await expect(port.compose(request, new AbortController().signal)).rejects.toThrow();
     const observers: { mockRestore(): void }[] = [];
@@ -165,6 +175,10 @@ it.each([{ styled: false, lostResponse: false, reusedSpeech: false, dialogue:fal
     if(styled)expect(ready.style_effects).toMatchObject({kind:"style-local-execution",root:styleSource().metadata.ref,shots:[{effects:expect.arrayContaining([expect.objectContaining({path:"layout",execution:"applied"})])}],visual_assessment:"not-assessed"});
     expect(ready.artifact.task_id).toBe(taskId); expect(ready.probe.streams).toEqual([expect.objectContaining({ codec_type: "video", width: styled ? 1080 : 160, height: styled ? 1920 : 90 })]); expect(writes).toBe(2);
     const owner = await new FilePipelineRunCompositionStore(root).get(ready.owner_id);
+    expect(owner?.budget).toMatchObject({
+      policy_version: shortDrama ? "short-drama-final-v1" : "pipeline-composition-v1",
+      composition: { max_input_bytes: (shortDrama ? 384 : 256) * 1024 * 1024, max_duration_ms: 600_000 },
+    });
     expect(owner?.snapshots.models.map(model => model.model_id)).toEqual(["text", "analysis", "animation", "shot"]);
     expect(owner?.run.origin).toEqual(run.origin); expect(owner?.sources[0]?.artifact).toEqual(plan.sources[0]!.artifact); expect(owner?.document).toEqual(plan.document);
     if (styled && owner) {
@@ -269,7 +283,7 @@ it("admits style rendering under its exact pipeline-run owner without creation i
 });
 
 import { FileResourceOwnerRepository, FileResourceAttachmentStore, FileStyleRenderAttemptStore, resourceOwnerCommandDigest } from "@onepix/persistence";
-import { styleProfileBodySchema } from "@onepix/domain";
+import { pipelineCheckpointSchema, styleProfileBodySchema } from "@onepix/domain";
 import type { ResourceOwnerCommit } from "@onepix/application";
 import { source as styleSource } from "../../../../packages/resources/test/style-profile-fixture.js";
 import { StyleFontLoader, StylePlanePublisher, ImmutableTemplateBundleLoader } from "@onepix/resources/node";

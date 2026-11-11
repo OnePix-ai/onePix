@@ -10,7 +10,7 @@ import {
   resourceScopeSchema, resourceRefSchema, sameResourceScope, sha256Schema, taskIdSchema, taskRunOriginSchema, taskWorkspaceRecordSchema, taskOwnershipScope,
 } from "@onepix/domain";
 import { capabilitySelectionSchema } from "../capability.js";
-import { compositionExecutionBudgetSchema, compositionExecutionVariantSchema } from "./composition-execution-contracts.js";
+import { compositionExecutionBudgetSchema, compositionExecutionVariantSchema, shortDramaFinalCompositionBudgetPolicy } from "./composition-execution-contracts.js";
 
 const id = z.string().min(1).max(256);
 /** Immutable identity only: mutable run status is checked separately at dispatch. */
@@ -69,6 +69,9 @@ export const pipelineRunCompositionRecordSchema = z.object({
         : checkpoint.completed_stage !== (run.pipeline_id==="short-drama"?"plan_storyboards":"initialize_storyboard") || checkpoint.next_stage !== "prepare_production" || v.variant.purpose !== "preview" || v.variant.policy_version !== "production-phase-v1") ||
       v.workspace.task_id !== run.task_id || v.sources.some(source => source.artifact.task_id !== run.task_id) ||
       v.budget.parent.id !== v.id) c.addIssue({ code: "custom", message: "pipeline_composition_original_identity_mismatch" });
+  if (v.budget.policy_version === shortDramaFinalCompositionBudgetPolicy && (run.pipeline_id !== "short-drama" || v.phase.kind !== "final" || v.variant.id !== "final")) {
+    c.addIssue({ code: "custom", message: "pipeline_composition_short_drama_final_budget_mismatch" });
+  }
   if (v.phase.kind === "final" && v.document.timeline.clips.some(clip => v.document.artifacts.some(artifact => artifact.id === clip.artifact.id && artifact.revision === clip.artifact.revision && "placeholder" in artifact && artifact.placeholder))) {
     c.addIssue({ code: "custom", message: "pipeline_final_placeholder_promotion_denied" });
   }

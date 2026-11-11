@@ -1,4 +1,4 @@
-import { MediaProcessSupervisor } from "@onepix/media/node";
+import { FfmpegMediaExecutor, MediaProcessSupervisor } from "@onepix/media/node";
 import { createHash } from "node:crypto";
 import { rm, readFile, writeFile, cp, mkdir, readdir, rename, realpath } from "node:fs/promises";
 import { join } from "node:path";
@@ -140,12 +140,15 @@ it("preserves completed video when thumbnail publication is interrupted",async()
  expect(await new CompositionExecutionService({...f.options,artifacts:f.artifacts}).reconcile(f.intent,signal())).toMatchObject({status:"pending",stage:"thumbnail",reason:"publication"});
  expect(videos).toBe(1);expect(thumbnails).toBe(1);
 },30000);
-it("recovers one expired export thumbnail while preserving the authenticated original video",async()=>{
+it.each([false,true])("recovers one expired export thumbnail while preserving the authenticated original video (larger input allowance: %s)",async enlarged=>{
  const f=await setup(),owner={kind:"pipeline-run" as const,id:"original_pipeline",digest:"b".repeat(64)};
  const intent={execution_id:"original_pipeline_execution",owner:{kind:"pipeline-run" as const,admission_id:owner.id,task_id:taskId,run_created_at:"2026-09-08T00:00:00Z",request_digest:"e".repeat(64)}};
- const authorized={...f.auth,owner,variant:{...f.auth.variant,purpose:"export" as const}};
+ const budget=enlarged?{...f.auth.budget,policy_version:"short-drama-final-v1",
+  composition:{...f.auth.budget.composition,max_input_bytes:384*1024*1024}}:f.auth.budget;
+ const authorized={...f.auth,owner,budget,variant:{...f.auth.variant,id:enlarged?"final":f.auth.variant.id,purpose:"export" as const}};
  const options={...f.options,authority:{resolve:async()=>authorized}};
  const supervisor=vi.spyOn(MediaProcessSupervisor.prototype,"run");
+ const execution=vi.spyOn(FfmpegMediaExecutor.prototype,"execute");
  const claim=f.store.claimDispatch.bind(f.store);
  const interrupt=vi.spyOn(f.store,"claimDispatch").mockImplementation(async(binding,stage,correlation)=>{
   const dispatched=await claim(binding,stage,correlation);
@@ -178,6 +181,11 @@ it("recovers one expired export thumbnail while preserving the authenticated ori
  expect(ready.video.evidence.video.frames).toBe(30);
  expect(ready.thumbnail.image).toMatchObject({width:90,height:160});
  expect(ready.thumbnail.artifact.id).not.toBe(original.binding.thumbnail.output.id);
+ expect(ready.binding.budget.composition.max_input_bytes).toBe(256*1024*1024);
+ expect(ready.binding.budget.parent).toEqual({id:budget.id,digest:hash(budget)});
+ expect(execution.mock.calls.map(([job,context])=>[job.kind,context.compositionMaxInputBytes])).toEqual([
+  ["composition",enlarged?384*1024*1024:undefined],["compositionThumbnail",undefined],
+ ]);
  expect(await readFile(path)).toEqual(videoBefore);
  expect(await f.store.lookup(intent)).toEqual(original);
  const recoveredJournal=await f.store.lookup(ready.binding.intent);

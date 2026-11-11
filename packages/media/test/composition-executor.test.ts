@@ -1,17 +1,48 @@
 import { PNG } from "pngjs";
 import { readFile, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import { afterEach, expect, it } from "vitest";
+import { afterEach, expect, it, vi } from "vitest";
 import { artifactRefSchema } from "@onepix/domain";
 import { compositionSampleBoundary, planComposition, type CompositionPlanInput } from "../src/index.js";
 import { context, digest, harness, imageBytes, imagePlan, rasterBytes, taskId } from "./composition-fixture.js";
 import { compositionGraph, mediaFilter, fitFilter } from "../src/node/composition-graph.js";
 import { executeComposition } from "../src/node/composition-execution.js";
 import type { CompositionIO } from "../src/node/composition-inspection.js";
+import * as compositionInspection from "../src/node/composition-inspection.js";
 import type { ArtifactStore } from "@onepix/application";
 
 const roots: string[] = [];
 afterEach(async () => { for (const root of roots.splice(0)) await rm(root, { recursive: true, force: true }); });
+
+it("applies a trusted composition input allowance to the kernel while preserving the default aggregate limit", async () => {
+ const raw=imagePlan([imageBytes([1,2,3]),imageBytes([4,5,6]),imageBytes([7,8,9])]);
+ // Reuse one synthetic byte buffer to test accounting without encoding three large files.
+ const bytes=new Uint8Array(96*1024*1024),reached=Error("Third source reached decoded inspection");
+ const inspect=vi.spyOn(compositionInspection,"inspectCompositionMedia").mockImplementation(async(_io,path)=>{
+  const index=Number(path);
+  if(index===2)throw reached;
+  return{evidence:raw.sources[index]!.evidence};
+ });
+ try{
+  const io={context,snapshot:async(ref)=>({bytes,path:String(raw.sources.findIndex(row=>row.artifact.id===ref.id))})} as CompositionIO;
+  await expect(executeComposition(raw.job,io,{} as ArtifactStore)).rejects.toMatchObject({code:"LIMIT",affected_ids:[raw.sources[2]!.original.id]});
+  expect(inspect).toHaveBeenCalledTimes(2);
+  inspect.mockClear();
+  await expect(executeComposition(raw.job,{...io,context:{...context,compositionMaxInputBytes:384*1024*1024}},{} as ArtifactStore)).rejects.toBe(reached);
+  expect(inspect).toHaveBeenCalledTimes(3);
+ }finally{inspect.mockRestore();}
+});
+
+it("validates and forwards the host-only input allowance through the media executor", async () => {
+ const h=await harness();roots.push(h.root);
+ const source=imageBytes([1,2,3]),raw=imagePlan([source]);
+ h.values.set(raw.sources[0]!.artifact.digest,source);
+ await expect(h.executor.execute(raw.job,{...context,compositionMaxInputBytes:source.byteLength-1})).rejects.toMatchObject({diagnostic:{composition_code:"LIMIT"}});
+ for(const compositionMaxInputBytes of [0,1.5,NaN,384*1024*1024+1]){
+  await expect(h.executor.execute(raw.job,{...context,compositionMaxInputBytes})).rejects.toMatchObject({diagnostic:{code:"MEDIA_INPUT_INVALID"}});
+ }
+ expect(h.records).toHaveLength(0);
+});
 it("paints bounded style shapes with real accent pixels and rounded transparent corners", async () => {
   const h = await harness(); roots.push(h.root);
   const source = imageBytes([15, 25, 35]); const raw = imagePlan([source]);

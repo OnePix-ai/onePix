@@ -2,6 +2,73 @@ import { expect, it } from "vitest";
 import * as application from "../src/index.js";
 
 import { pipelineRunCompositionFixture as fixture } from "./pipeline-run-composition-fixture.js";
+import { localRepairFixture } from "./local-composition-repair-fixture.js";
+
+it("admits the larger input allowance only for the bounded short-drama final policy", () => {
+  const schema = application.compositionExecutionBudgetSchema;
+  const historical = fixture().budget;
+  const standardLimit = 256 * 1024 * 1024;
+  const dramaLimit = 384 * 1024 * 1024;
+  const withInputBytes = (policy_version: string, max_input_bytes: number) => ({
+    ...historical, policy_version, composition: { ...historical.composition, max_input_bytes },
+  });
+
+  expect(schema.safeParse(withInputBytes(historical.policy_version, standardLimit)).success).toBe(true);
+  expect(schema.safeParse(withInputBytes(historical.policy_version, standardLimit + 1)).success).toBe(false);
+  expect(schema.safeParse(withInputBytes("short-drama-final-v1", dramaLimit)).success).toBe(true);
+  expect(schema.safeParse(withInputBytes("short-drama-final-v1", dramaLimit + 1)).success).toBe(false);
+});
+
+it("binds the short-drama final allowance to the original pipeline export", () => {
+  const { binding } = localRepairFixture();
+  const budget = {
+    ...binding.budget, policy_version: "short-drama-final-v1",
+    composition: { ...binding.budget.composition, max_input_bytes: 384 * 1024 * 1024 },
+  };
+  const schema = application.compositionExecutionBindingSchema;
+  const value = { ...binding, budget };
+  expect(schema.safeParse(value).success).toBe(true);
+  expect(schema.safeParse({ ...value, variant: { ...value.variant, purpose: "preview" } }).success).toBe(false);
+  expect(schema.safeParse({ ...value, variant: { ...value.variant, id: "different_export" } }).success).toBe(false);
+  const retained_export = { recovery_id: "retained_export", original_execution_id: "original_execution",
+    original_journal_digest: "d".repeat(64), video_receipt: binding.work_ref };
+  expect(schema.safeParse({ ...binding, retained_export }).success).toBe(true);
+  expect(schema.safeParse({ ...value, retained_export }).success).toBe(false);
+  for (const owner of [
+    { kind: "creation", admission_id: "foreign_creation" },
+    { kind: "representative", admission_id: "foreign_preview" },
+    { ...binding.intent.owner, task_id: "task_01k00000000000000000000001" },
+  ]) {
+    expect(schema.safeParse({ ...value, intent: { ...binding.intent, owner } }).success).toBe(false);
+  }
+});
+
+it("limits the short-drama final allowance to final short-drama owners and reads prior budgets", () => {
+  const schema = application.pipelineRunCompositionRecordSchema;
+  const standard = fixture();
+  const final = { ...standard,
+    run: { ...standard.run, pipeline_id: "short-drama" },
+    request: { ...standard.request, pipeline_id: "short-drama" },
+    checkpoint: { ...standard.checkpoint, pipeline_id: "short-drama" },
+  };
+  const budget = { ...standard.budget, policy_version: "short-drama-final-v1",
+    composition: { ...standard.budget.composition, max_input_bytes: 384 * 1024 * 1024 },
+  };
+  const storyboard = { ...final,
+    phase: { kind: "storyboard", phase_id: "phase_drama", source_map: final.document.shots.map(shot => ({
+      shot_id: shot.id, source: shot.selected_visual, treatment: "selected-source",
+    })) },
+    checkpoint: { ...final.checkpoint, completed_stage: "plan_storyboards", next_stage: "prepare_production" },
+    variant: { id: "storyboard", revision: 0, purpose: "preview", policy_version: "production-phase-v1" },
+  };
+
+  expect(schema.parse(final).budget).toEqual(standard.budget);
+  expect(schema.safeParse(storyboard).success).toBe(true);
+  expect(schema.safeParse({ ...final, budget }).success).toBe(true);
+  expect(schema.safeParse({ ...standard, budget }).success).toBe(false);
+  expect(schema.safeParse({ ...storyboard, budget }).success).toBe(false);
+  expect(schema.safeParse({ ...final, budget, variant: { ...final.variant, id: "different_export" } }).success).toBe(false);
+});
 
 it("requires an explicit authentic standalone run binding without a fabricated creation session", () => {
   expect(application).toHaveProperty("pipelineRunCompositionRecordSchema");

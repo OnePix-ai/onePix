@@ -36,10 +36,15 @@ export async function executeComposition(job: CompositionJob, io: CompositionIO,
   if (canonical(expected) !== canonical(job)) throw new CompositionError("INVALID", [job.work.id], "Composition numeric fields differ from the admitted document");
   const movieClock = movieTimescale(job);
   const inputs = new Map<string, CompositionInput>(); const freshSources = [];
+  const maxInputBytes = io.context.compositionMaxInputBytes ?? compositionLimits.maxAggregateInputBytes;
   let sourceBytes = 0;
+  const chargeInput = (bytes: Uint8Array, id: string) => {
+    sourceBytes += bytes.byteLength;
+    if (sourceBytes > maxInputBytes) throw new CompositionError("LIMIT", [id], `Aggregate input bytes exceed ${maxInputBytes} bytes`);
+  };
   for (const source of job.sources) {
-    const snapshot = await io.snapshot(source.artifact); sourceBytes += snapshot.bytes.byteLength;
-    if (sourceBytes > compositionLimits.maxAggregateInputBytes) throw new CompositionError("LIMIT", [source.original.id], "Aggregate input bytes exceed 256 MiB");
+    const snapshot = await io.snapshot(source.artifact);
+    chargeInput(snapshot.bytes, source.original.id);
     let inspected;
     try { inspected = await inspectCompositionMedia(io, snapshot.path, snapshot.bytes); }
     catch (error) { if (error instanceof CompositionError) throw new CompositionError(error.code, [source.original.id], error.message); throw error; }
@@ -52,8 +57,7 @@ export async function executeComposition(job: CompositionJob, io: CompositionIO,
   for (const scene of job.scenes) for (const plane of scene.layers) {
     if (plane.kind !== "raster" && plane.kind!=="image") continue;
     const snapshot = await io.snapshot(plane.artifact);
-    sourceBytes += snapshot.bytes.byteLength;
-    if (sourceBytes > compositionLimits.maxAggregateInputBytes) throw new CompositionError("LIMIT", [plane.id], "Aggregate input bytes exceed 256 MiB");
+    chargeInput(snapshot.bytes, plane.id);
     if(plane.kind==="image"){
       const decoded=await inspectCompositionMedia(io,snapshot.path,snapshot.bytes);
       if(decoded.evidence.kind!=="image")throw new CompositionError("MISSING_CONTENT",[plane.id],"Image layer must decode to a single still image");
@@ -63,8 +67,7 @@ export async function executeComposition(job: CompositionJob, io: CompositionIO,
     if (!png.hasAlpha) throw new CompositionError("TEXT_EVIDENCE", [plane.id], "Raster plane must contain actual transparency");
     if (plane.text) {
       const measured = await io.snapshot(plane.text.measurement_ref);
-      sourceBytes += measured.bytes.byteLength;
-      if (sourceBytes > compositionLimits.maxAggregateInputBytes) throw new CompositionError("LIMIT", [plane.id], "Aggregate input bytes exceed 256 MiB");
+      chargeInput(measured.bytes, plane.id);
       if (measured.bytes.byteLength > 262144) throw new CompositionError("TEXT_EVIDENCE", [plane.id], "Text measurement exceeds byte capacity");
       let parsed;
       try { parsed = compositionTextEvidenceSchema.parse(JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(measured.bytes))); }
