@@ -1465,8 +1465,15 @@ export class CreationTaskSessionService {
   private completionPending(state: CreationStateV2, operation: CreationStateV2["operations"][number]): boolean {
     if (!operation.dispatched_at || operation.cancel_requested_at) return false;
     if (["dispatched", "running", "unknown"].includes(operation.status)) return true;
-    if (operation.status !== "succeeded" || operation.outcome?.status !== "succeeded" || !operation.outcome.artifacts.length) return false;
+    if (operation.status !== "succeeded" || operation.outcome?.status !== "succeeded") return false;
     const receipt = state.receipts.find(row => row.operation_id === `adopt_${hash(operation.id)}`);
+    if (operation.capability === "series-production") {
+      return !receipt && state.document.work_kind === "series" && state.document.revision === operation.document_revision &&
+        operation.provider_id === "desktop_pipeline" && operation.provider_receipt !== undefined &&
+        operation.outcome.provider_receipt === operation.provider_receipt && operation.outcome.results?.length === 1 &&
+        operation.outcome.results[0]?.task_id === operation.provider_receipt;
+    }
+    if (!operation.outcome.artifacts.length) return false;
     if (!receipt) return state.document.revision === operation.document_revision || state.production_phase?.proof.pipeline_operation_id === operation.id;
     if (!this.dependencies.entry.dependencies.quality || receipt.document_revision !== state.document.revision) return false;
     const video = operation.outcome.artifacts.find(ref => ref.kind === "video");

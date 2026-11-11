@@ -1555,6 +1555,77 @@ it.each(["same revision", "revised work", "unknown provider call"] as const)("se
   expect(adopt).not.toHaveBeenCalled();
   expect(f.starts).toEqual([]);
 });
+it.each(["current intent", "newer intent"] as const)("reconciles the latest succeeded JSON-only series on reopen only under its original intent (%s)", async mode => {
+  const f = await desktopFixture(), id = `task_session_${"s".repeat(26)}`, project_id = `project_${"p".repeat(26)}`;
+  const earlier = `task_${"e".repeat(26)}`, task_id = `task_${"n".repeat(26)}`, operation_id = "latest_series_operation";
+  const digest = (value: unknown) => createHash("sha256").update(canonicalCreationValue(value)).digest("hex");
+  const ref = (task: string, suffix: string) => resourceRefSchema.parse({ schema_version: 1, task_id: task, id: `res_${suffix.repeat(26)}`, digest: suffix.repeat(64) });
+  const document = seriesCreationDocumentSchema.parse({ schema_version: 2, work_kind: "series", id: "series_work", revision: 0,
+    brief: { title: "Series", objective: "Publish the latest result", language: "en" },
+    resource_bindings: [], artifacts: [], series: { delivery: ref(earlier, "a") } });
+  const { seriesProductionFixture } = await import("../../../../packages/application/test/series-production-fixture.js");
+  const { input } = await seriesProductionFixture(["E1"]);
+  const request = pipelineRequestSchema.parse({ schema_version: 1, pipeline_id: "series-production", pipeline_version: "1.0.0",
+    input: { ...input, work: { id: document.id, revision: document.revision, digest: digest(document) } } });
+  const execution_policy = { schema_version: 1, mode: "direct", submitted_input_revision: 0 } as const;
+  await f.entry.sessions.create({ task_session_id: id, scope: "project", project_id, document, resource_catalog_revision: 0, execution_policy });
+  const continuation = { continuation_id: "latest_series_continuation" };
+  const append = async (payload: Parameters<typeof f.entry.journal.append>[0]["payload"]) => {
+    const head = await f.entry.journal.readHead(id), sequence = head?.event_count ?? 0;
+    const event = creationJournalEventSchema.parse({ schema_version: 2, task_session_id: id, event_id: `series_${sequence}`, sequence,
+      timestamp: f.now, document_revision: document.revision, stage: "brief", payload });
+    return (await f.entry.journal.append(event, head?.revision ?? null)).event;
+  };
+  await append({ type: "continuation.start", ...continuation, model_call_limit: 2, tool_call_limit: 1 });
+  const model = await append({ type: "model.request", ...continuation, resource_catalog: catalogFixture(), resource_context_issues: [], applied_resources: [] });
+  const command = { kind: "series-production", input: request.input };
+  const decision = await append({ type: "model.decision", ...continuation, request_event_id: model.event_id,
+    decision: { schema_version: 2, type: "command", assistant_message: "Produce the next version", tool: { id: "pipeline.execute", version: "1.0.0" }, input: command } });
+  const action = await append({ type: "action.intent", ...continuation, decision_event_id: decision.event_id, operation_id });
+  const source = { kind: "stage", ...continuation, action_event_id: action.event_id, action_digest: digest(action), decision_event_id: decision.event_id,
+    decision_digest: digest(decision), command_input_digest: digest(command), model_digest: "d".repeat(64), execution_policy,
+    authorization: { kind: "initialization", operation_id: "initialize_series", identity_digest: "e".repeat(64), approved_plan_revision: null } } as const;
+  const base = creationAdmissionSchema.parse({ schema_version: 2, task_id, task_session_id: id, operation_id, scope: "project", project_id,
+    input_revision: 0, document, resource_catalog_revision: 0, resources: [], models: [], request,
+    budget: { max_calls: 8, max_cost_microunits: 0, cost_policy: { kind: "unknown_allowed" } }, estimated_cost: { kind: "unknown" },
+    intent_journal_revision: 4, input_digest: digest(request), identity_digest: "0".repeat(64), admitted_at: f.now, source });
+  const admission = await f.entry.admissions.save({ ...base, identity_digest: digest(creationAdmissionIdentity(base)) });
+  const delivery_reference = ref(task_id, "b"), evidence = ref(task_id, "c");
+  const { deriveSeriesDelivery } = await import("@onepix/application");
+  const delivery = await deriveSeriesDelivery({ schema_version: 1, task_id, series_id: input.series_id, requested_episode_ids: ["E1"],
+    journal: evidence, manifest: evidence, shared_assets: [], episodes: [{ episode_id: "E1", node_id: "episode_E1", task_id: `task_${"x".repeat(26)}`, status: "blocked" }],
+    root_publication: { status: "published", receipt: evidence }, product_acceptance: "unassessed" });
+  const terminal = { schema_version: 1, task_id, pipeline: { id: "series-production", version: "1.0.0" }, delivery, delivery_reference };
+  const state = (await f.entry.sessions.get(id))!;
+  const operation = { id: operation_id, capability: "series-production", provider_id: "desktop_pipeline", provider_receipt: task_id,
+    stage: "brief", document_revision: 0, input_revision: 0, input_digest: admission.input_digest, admission_digest: admission.identity_digest,
+    command_input_digest: source.command_input_digest, resource_versions: [], authorization: creationAdmissionAuthorization(admission), estimated_cost: admission.estimated_cost,
+    status: "succeeded", outcome: { status: "succeeded", provider_receipt: task_id, artifacts: [], results: [delivery_reference] },
+    created_at: f.now, updated_at: f.now, dispatched_at: f.now } as const;
+  expect(await f.entry.sessions.store.save({ ...state, revision: state.revision + 1, operations: [{ ...operation, resource_versions: [], outcome: { ...operation.outcome, artifacts: [], results: [delivery_reference] } }] }, state.revision)).toBe(true);
+  await f.metadata.save({ schema_version: 1, task_session_id: id, kind: "agent", phase: "idle", revision: 0, created_at: f.now, updated_at: f.now,
+    display_title: "Latest series", output_policy: "project", project_id, agent_session_ids: [], run_task_ids: [earlier, task_id] }, null);
+  f.runs.set(task_id, { schema_version: 1, task_id, pipeline_id: "series-production", pipeline_version: "1.0.0", provider_invocation_scope: "agent-interactive",
+    status: "completed", created_at: f.now, updated_at: f.now, origin: { kind: "creation", task_session_id: id, operation_id } });
+  if (mode === "newer intent") await append({ type: "user.message", text: "A newer direction" });
+  const selected = seriesCreationDocumentSchema.parse({ ...document, revision: 1, series: { delivery: delivery_reference } });
+  const verifySeries = vi.fn(async () => selected);
+  f.dependencies.production = { verifySeries, verifyAsset: async () => { throw Error("No asset publication"); } };
+  f.dependencies.events = { read: async () => [{ kind: "pipeline", task_id, event: { type: "pipeline.completed", output: terminal } }] as never };
+  const service = f.service();
+  await service.list({ schema_version: 1, project_id });
+  expect(verifySeries).not.toHaveBeenCalled();
+  const detail = await service.get({ schema_version: 1, task_session_id: id });
+  expect(detail.creation_document).toEqual(mode === "current intent" ? selected : document);
+  if (mode === "current intent") {
+    expect(verifySeries).toHaveBeenCalledExactlyOnceWith(admission, terminal, expect.any(AbortSignal));
+    expect((await f.entry.sessions.get(id))?.receipts.map(row => row.operation_id)).toEqual([`adopt_${digest(operation_id)}`]);
+    await service.get({ schema_version: 1, task_session_id: id });
+    expect(verifySeries).toHaveBeenCalledTimes(1);
+  } else expect(verifySeries).not.toHaveBeenCalled();
+  expect(await f.entry.sessions.store.getDocument(id, 0)).toEqual(document);
+  expect(f.starts).toEqual([]);
+});
 it("reads a fresh sidebar owner after awaiting dormant approval authority", async()=>{
   const f=await desktopFixture(),service=f.service(),id=`task_session_${"q".repeat(26)}`;
   const result={agent_session_id:`agt_${"1".repeat(32)}`,status:"awaiting_approval",plan:summary("1")};

@@ -408,7 +408,15 @@ export class CreationSessionService {
     return this.mutate("adopt_completed_document", input, async state => {
       const operation = state.operations.find(value => value.id === input.pipeline_operation_id);
       if (!operation || operation.status !== "succeeded" || operation.outcome?.status !== "succeeded" || operation.cancel_requested_at) throw new CreationSessionError("INVALID_STATE");
-      if(state.document.work_kind==="series"&&input.document.work_kind==="series"){const delivery=input.document.series.delivery,receipt=operation.provider_receipt;if(operation.provider_id!=="desktop_pipeline"||operation.capability!=="series-production"||!receipt||operation.outcome.provider_receipt!==receipt||!delivery||delivery.task_id!==receipt||!operation.outcome.results?.some(ref=>canonicalCreationValue(ref)===canonicalCreationValue(delivery)))throw new CreationSessionError("INVALID_STATE");}
+      let proposalBase = state.document;
+      if (proposalBase.work_kind === "series" && input.document.work_kind === "series") {
+        const delivery = input.document.series.delivery, receipt = operation.provider_receipt;
+        if (operation.provider_id !== "desktop_pipeline" || operation.capability !== "series-production" || !receipt ||
+            operation.outcome.provider_receipt !== receipt || !delivery || delivery.task_id !== receipt ||
+            !operation.outcome.results?.some(ref => canonicalCreationValue(ref) === canonicalCreationValue(delivery))) throw new CreationSessionError("INVALID_STATE");
+        // The native terminal result authorizes only the delivery replacement.
+        proposalBase = { ...proposalBase, series: { ...proposalBase.series, delivery } };
+      }
       else if(!operation.outcome.artifacts.length)throw new CreationSessionError("INVALID_STATE");
       const phase = state.production_phase;
       if (operation.document_revision !== state.document.revision || phase?.proof.pipeline_operation_id === operation.id) {
@@ -419,7 +427,7 @@ export class CreationSessionService {
       }
       const completedArtifacts = operation.outcome.artifacts;
       if (completedArtifacts.some(ref => !input.document.artifacts.some(artifact => typeof artifact.content === "object" && canonicalCreationValue(artifact.content) === canonicalCreationValue(ref) && artifact.digest === ref.digest))) throw new CreationSessionError("INVALID_STATE");
-      assertCreationProposal(state.document, input.document);
+      assertCreationProposal(proposalBase, input.document);
       replaceDocument(state, input.document);
       state.session.current_stage = "final";
       if(input.defer_completion){

@@ -65,7 +65,7 @@ export class NativeSeriesHost {
    if(!receipt||receipt.document_revision!==adopted.revision||state.document.revision<adopted.revision||
        receipt.revision>state.revision||!same(await entry.sessions.store.getDocument(root.task_session_id,adopted.revision),adopted))throw Error("series_original_root_changed");
    const command={task_session_id:root.task_session_id,operation_id:receiptId,document:adopted};
-   const identity=root.source.kind==="stage"?{kind:"revise_document",...command}:
+   const identity=root.source.kind==="stage"&&!root.document.series.delivery?{kind:"revise_document",...command}:
     {kind:"adopt_completed_document",...command,pipeline_operation_id:root.operation_id};
    if(receipt.command_identity!==productionDigest(identity))throw Error("series_original_root_changed");
   }

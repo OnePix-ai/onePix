@@ -2,7 +2,7 @@ import {mkdtemp,realpath,rm} from "node:fs/promises";
 import {tmpdir} from "node:os";
 import {join} from "node:path";
 import {expect,it,vi} from "vitest";
-import {pipelineRequestSchema,seriesCreationDocumentSchema,seriesRunJournalSchema} from "@onepix/domain";
+import {pipelineRequestSchema,resourceRefSchema,seriesCreationDocumentSchema,seriesRunJournalSchema} from "@onepix/domain";
 import {CreationOperationService,CreationSessionService,deriveSeriesDelivery,seriesChildIdentity} from "@onepix/application";
 import {creationAdmissionAuthorization,creationAdmissionIdentity} from "@onepix/agent-contracts";
 import {FileCreationSessionStore,FsArtifactStore,FsProjectOutputIntentStore,FsTaskStore,FsTaskWorkspaceStore,TaskResourceStore} from "@onepix/persistence";
@@ -15,13 +15,14 @@ import {StandardArtifactManifestRegistry} from "../../../../packages/node-engine
 import {canonicalNativeManifestSha256} from "../../../../packages/node-engine/src/internal/native-fs-guard/protocol.js";
 import {assetHostFixture} from "./asset-preparation-host-fixture.js";
 
-async function fixture(source:"stage"|"direct"){
+async function fixture(source:"stage"|"direct",replacement=false){
  const root=await realpath(await mkdtemp(join(tmpdir(),"onepix-series-adopted-read-")));
  try{
   const signal=new AbortController().signal,seed=await assetHostFixture(),{input}=await seriesProductionFixture(["E1"]),admission=structuredClone(seed.f.admission);
   const project_id=input.manifest.project_id,clock={now:()=>new Date("2026-10-21T00:00:00Z")},now=clock.now().toISOString();
   admission.scope="project";admission.project_id=project_id;
-  admission.document=seriesCreationDocumentSchema.parse({schema_version:2,work_kind:"series",id:"series_work",revision:0,brief:{title:"Test series",objective:"Retained delivery",language:"zh"},resource_bindings:[],artifacts:[],series:{}});
+  const previousDelivery=resourceRefSchema.parse({schema_version:1,task_id:`task_${"e".repeat(26)}`,id:`res_${"e".repeat(26)}`,digest:"e".repeat(64)});
+  admission.document=seriesCreationDocumentSchema.parse({schema_version:2,work_kind:"series",id:"series_work",revision:0,brief:{title:"Test series",objective:"Retained delivery",language:"zh"},resource_bindings:[],artifacts:[],series:replacement?{delivery:previousDelivery}:{}});
   if(source==="stage")admission.source={kind:"stage",continuation_id:"original_continuation",action_event_id:"original_action",action_digest:"a".repeat(64),decision_event_id:"original_decision",decision_digest:"b".repeat(64),command_input_digest:"c".repeat(64),model_digest:"d".repeat(64),execution_policy:{schema_version:1,mode:"direct",submitted_input_revision:0},authorization:{kind:"initialization",operation_id:"original_initialization",identity_digest:"e".repeat(64),approved_plan_revision:null}};
   input.work={id:admission.document.id,revision:0,digest:productionDigest(admission.document)};
   admission.request=pipelineRequestSchema.parse({schema_version:1,pipeline_id:"series-production",pipeline_version:"1.0.0",input});
@@ -54,7 +55,7 @@ async function fixture(source:"stage"|"direct"){
   const adopted=await host.verify(admission,terminal,signal),before=(await sessions.get(admission.task_session_id))!;
   await operations.recordOutcome({task_session_id:admission.task_session_id,operation_id:admission.operation_id,expected_revision:before.revision,outcome:{status:"succeeded",provider_receipt:task_id,artifacts:[],results:[delivery_reference]}});
   const state=(await sessions.get(admission.task_session_id))!,command={task_session_id:admission.task_session_id,operation_id:`adopt_${productionDigest(admission.operation_id)}`,expected_revision:state.revision,document:adopted};
-  if(source==="stage")await sessions.reviseDocument(command);else await sessions.adoptCompletedDocument({...command,pipeline_operation_id:admission.operation_id});
+  if(source==="stage"&&!replacement)await sessions.reviseDocument(command);else await sessions.adoptCompletedDocument({...command,pipeline_operation_id:admission.operation_id});
   const original=(await sessions.get(admission.task_session_id))!;
   await host.authorize(admission,signal,"read");
   await sessions.reviseDocument({task_session_id:admission.task_session_id,operation_id:"intent_readiness_original",expected_revision:original.revision,document:{...adopted,revision:adopted.revision+1}});
@@ -62,8 +63,8 @@ async function fixture(source:"stage"|"direct"){
  }catch(error){await rm(root,{recursive:true,force:true});throw error;}
 }
 
-it.each(["stage","direct"] as const)("reads an authenticated adopted %s series delivery after a later work revision",async source=>{
- const f=await fixture(source);
+it.each([["stage",false],["stage",true],["direct",false]] as const)("reads an authenticated adopted %s series delivery after a later work revision (replacement=%s)",async (source,replacement)=>{
+ const f=await fixture(source,replacement);
  try{
   const before=await f.sessions.get(f.admission.task_session_id);
   await expect(f.host.authorize(f.admission,f.signal,"read")).resolves.toBeUndefined();
