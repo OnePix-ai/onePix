@@ -26,7 +26,7 @@ import { FileWorkspaceOwnerStore, FileCreationIntentStore, FileCreationModelPinS
 import { creationIntentGrantSchema } from "@onepix/agent-contracts";
 import {currentTaskComposition,isCreationResourceMaintenance} from "@onepix/domain";
 import { creationStyleBindingsCoverIntent, creationStyleBindingsFromIntent, creationStyleBindings, rebindCreationStyles, retainedCreationStyleRoot, requireResolvedCreationSelections } from "./creation-resources.js";
-import { creationAppliedResourceProof } from "@onepix/agent-contracts";
+import { creationAppliedResourceProof, currentCreationResourceChoices } from "@onepix/agent-contracts";
 import { createHash } from "node:crypto";
 import { canonicalCreationValue } from "@onepix/application";
 import { canonicalJson, creationPlanningWorkSnapshot } from "@onepix/agent-planning";
@@ -1773,7 +1773,7 @@ export class CreationTaskSessionService {
       }
     }
     const creation_readiness={schema_version:1 as const,status:initializationReady?"ready" as const:"resource_preparation_pending" as const,issues:initializationReady?[]:["style:preparation_pending:original rendering readiness is unavailable; ordinary maintenance may continue" as const]};
-    const styleObservation=originalSelection?.choices.find(choice=>choice.request.kind==="exact"?choice.request.ref.kind==="style":choice.request.resource_kind==="style")?.observation;
+    const styleObservation=currentCreationResourceChoices(originalSelection).find(choice=>choice.request.kind==="exact"?choice.request.ref.kind==="style":choice.request.resource_kind==="style")?.observation;
     const styleRef=styleObservation?.selection?.ref??originalSelection?.rendering_fallback;
     const styleProvenance=styleRef&&state?.document.resource_bindings.some(binding=>canonicalJson(binding.ref)===canonicalJson(styleRef))?{ref:styleRef,source:styleObservation?.selection?(styleObservation.selection.from.kind==="exact"?"explicit" as const:"default" as const):"product_fallback" as const,automatic_context_suppressed:styleObservation?.automatic_context_suppressed??false}:undefined;
     const modelLane=intentHead?.continuation?.conversation??intentHead?.continuation;

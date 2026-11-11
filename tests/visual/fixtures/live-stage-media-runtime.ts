@@ -160,7 +160,7 @@ export async function runLiveStageMediaFixture(options: { resourcesRoot: string;
     snapshots: { retainForTasks: async () => ({ snapshot, activate: async () => {}, release: async () => {} }) },
     productionPhase: { verifyVoice: (admission,state,input,signal) => host.phaseFeedback.verifyVoice(admission,state,input,signal),
       verify: (admission,state,mode,signal) => host.phaseFeedback.verifyProduction(admission,state,mode,signal) },
-    savedSnapshots: { loadForTask: async () => snapshot }, ...(fix1 ? { resources: { resolve: async () => ({ pages: [sourcePage("Original knowledge", "knowledge"), sourcePage("Original memory", "memory"), sourcePage("Original skill", "skill")], diagnostics: [] }) } } : {}), quality:host.quality, composition: host.completed, completedWork:(id,signal)=>host.fullPipeline.readCompletedWork(id,signal), compositionPreparation: host.preparation,
+    savedSnapshots: { loadForTask: async () => snapshot }, ...(fix1 ? { resources: { resolve: async () => ({ pages: [sourcePage("Original knowledge", "knowledge"), sourcePage("Original skill", "skill")], diagnostics: [] }) } } : {}), quality:host.quality, composition: host.completed, completedWork:(id,signal)=>host.fullPipeline.readCompletedWork(id,signal), compositionPreparation: host.preparation,
   });
   const agentSessions = new FileAgentSessionStore(root);
   const bindWorkspace = async (_key: string, taskId: string) => {

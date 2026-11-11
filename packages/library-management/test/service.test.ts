@@ -22,13 +22,14 @@ import { beforeEach, describe, expect, test } from "vitest";
 const AT = "2026-08-12T10:00:00.000Z";
 const LATER = "2026-08-12T10:02:00.000Z";
 
-function memory(overrides: Record<string, unknown> = {}): ManagedLibraryRecordV1 {
+function document(overrides: Record<string, unknown> = {}): ManagedLibraryRecordV1 {
   return {
     content: "Durable preference.",
     created_at: AT,
-    id: "memory.preference",
-    kind: "memory",
-    name: "Preference",
+    id: "knowledge.preference",
+    kind: "knowledge-document",
+    collection_id: "knowledge.guides",
+    display_name: "Preference",
     origin: "human-created",
     revision: 0,
     schema_version: 1,
@@ -128,9 +129,9 @@ function command(
     actor: "human",
     expected_revision: operation === "upsert" ? null : 0,
     operation,
-    record_id: "memory.preference",
+    record_id: "knowledge.preference",
     schema_version: 1,
-    ...(operation === "upsert" ? { record: memory() } : {}),
+    ...(operation === "upsert" ? { record: document() } : {}),
     ...overrides,
   };
 }
@@ -331,7 +332,7 @@ beforeEach(() => {
 
 describe("LibraryManagementService human policy", () => {
   test("projects bounded persisted Agent approvals without candidate bodies", async () => {
-    records.values.set("memory.preference", memory());
+    records.values.set("knowledge.preference", document());
     await service.mutate(command("delete", {
       actor: "agent",
       expected_revision: 0,
@@ -344,7 +345,7 @@ describe("LibraryManagementService human policy", () => {
       expected_revision: 0,
       expires_at: "2026-08-12T10:01:00.000Z",
       operation: "delete",
-      record_id: "memory.preference",
+      record_id: "knowledge.preference",
       schema_version: 1,
     }]);
     expect(JSON.stringify(await service.pendingApprovals(100)))
@@ -357,7 +358,7 @@ describe("LibraryManagementService human policy", () => {
     now = LATER;
     const updated = await service.mutate(command("upsert", {
       expected_revision: 0,
-      record: memory({ content: "Updated preference.", revision: 88 }),
+      record: document({ content: "Updated preference.", revision: 88 }),
     }));
     const deleted = await service.mutate(command("delete", { expected_revision: 1 }));
 
@@ -368,10 +369,10 @@ describe("LibraryManagementService human policy", () => {
     });
     expect(deleted).toEqual({ record: null, schema_version: 1, status: "applied" });
     expect(records.calls).toEqual([
-      "commit:memory.preference:0:null", "apply:memory.preference:0:active", "audit:applied",
-      "commit:memory.preference:1:0", "apply:memory.preference:1:active", "audit:applied",
-      "commit:memory.preference:2:1", "remove:memory.preference:1",
-      "delete:memory.preference:2", "audit:applied",
+      "commit:knowledge.preference:0:null", "apply:knowledge.preference:0:active", "audit:applied",
+      "commit:knowledge.preference:1:0", "apply:knowledge.preference:1:active", "audit:applied",
+      "commit:knowledge.preference:2:1", "remove:knowledge.preference:1",
+      "delete:knowledge.preference:2", "audit:applied",
     ]);
     expect(audits.events.map((event) => [event.previous_digest, event.resulting_digest])).toEqual([
       [null, expect.stringMatching(/^[a-f0-9]{64}$/u)],
@@ -381,16 +382,16 @@ describe("LibraryManagementService human policy", () => {
   });
 
   test("returns and audits a CAS conflict without materializing", async () => {
-    records.values.set("memory.preference", memory());
+    records.values.set("knowledge.preference", document());
     records.forceConflict = true;
 
     const result = await service.mutate(command("upsert", {
       expected_revision: 0,
-      record: memory({ content: "Candidate survives outside the service." }),
+      record: document({ content: "Candidate survives outside the service." }),
     }));
 
-    expect(result).toEqual({ current: memory(), schema_version: 1, status: "conflict" });
-    expect(records.calls).toEqual(["commit:memory.preference:1:0", "audit:conflict"]);
+    expect(result).toEqual({ current: document(), schema_version: 1, status: "conflict" });
+    expect(records.calls).toEqual(["commit:knowledge.preference:1:0", "audit:conflict"]);
     expect(audits.events[0]).toMatchObject({
       actor: "human",
       previous_digest: expect.stringMatching(/^[a-f0-9]{64}$/u),
@@ -400,26 +401,26 @@ describe("LibraryManagementService human policy", () => {
   });
 
   test("binds CAS to the initially observed revision across an intervening writer", async () => {
-    records.values.set("memory.preference", memory());
+    records.values.set("knowledge.preference", document());
     records.onGet = (count) => {
       if (count === 2) {
-        records.values.set("memory.preference", memory({ content: "Concurrent update.", revision: 1 }));
+        records.values.set("knowledge.preference", document({ content: "Concurrent update.", revision: 1 }));
       }
     };
     records.beforeCommit = () => {
       records.beforeCommit = undefined;
       if (records.getCount === 1) {
-        records.values.set("memory.preference", memory({ content: "Concurrent update.", revision: 1 }));
+        records.values.set("knowledge.preference", document({ content: "Concurrent update.", revision: 1 }));
       }
     };
 
     const result = await service.mutate(command("upsert", {
       expected_revision: 0,
-      record: memory({ content: "Stale candidate." }),
+      record: document({ content: "Stale candidate." }),
     }));
 
     expect(result).toEqual({
-      current: memory({ content: "Concurrent update.", revision: 1 }),
+      current: document({ content: "Concurrent update.", revision: 1 }),
       schema_version: 1,
       status: "conflict",
     });
@@ -436,7 +437,7 @@ describe("LibraryManagementService human policy", () => {
     await firstEntered;
     const second = service.mutate(command("upsert", {
       expected_revision: 0,
-      record: memory({ content: "Second." }),
+      record: document({ content: "Second." }),
     }));
 
     expect(records.writes).toHaveLength(1);
@@ -493,7 +494,7 @@ describe("LibraryManagementService Agent approval policy", () => {
     async (operation) => {
       const current = operation === "restore"
         ? packagedCollection({ origin: "human-created", packaged_ref: { id: "knowledge.creative-briefing", version: "1.0.0" }, status: "disabled" })
-        : operation === "activate" ? skill() : memory();
+        : operation === "activate" ? skill() : document();
       records.values.set(current.id, current);
       if (operation === "restore") catalog.values.set(current.id, packagedCollection());
 
@@ -522,12 +523,12 @@ describe("LibraryManagementService Agent approval policy", () => {
   );
 
   test("requires approval before an Agent replaces an active record", async () => {
-    records.values.set("memory.preference", memory());
+    records.values.set("knowledge.preference", document());
 
     const result = await service.mutate(command("upsert", {
       actor: "agent",
       expected_revision: 0,
-      record: memory({ content: "Agent replacement.", origin: "agent-created" }),
+      record: document({ content: "Agent replacement.", origin: "agent-created" }),
     }));
 
     expect(result).toMatchObject({ status: "approval_required" });
@@ -535,7 +536,7 @@ describe("LibraryManagementService Agent approval policy", () => {
   });
 
   test("rejects a caller-supplied approval identity instead of persisting an unbound command", async () => {
-    records.values.set("memory.preference", memory());
+    records.values.set("knowledge.preference", document());
 
     await expect(service.mutate(command("delete", {
       actor: "agent",
@@ -564,7 +565,7 @@ describe("LibraryManagementService Agent approval policy", () => {
   });
 
   test("approves the exact bound command and records the human approval in the applied audit", async () => {
-    records.values.set("memory.preference", memory());
+    records.values.set("knowledge.preference", document());
     const pending = await service.mutate(command("delete", { actor: "agent" }));
     if (pending.status !== "approval_required") throw new Error("Expected pending approval");
 
@@ -576,7 +577,7 @@ describe("LibraryManagementService Agent approval policy", () => {
   });
 
   test("denies by deleting the candidate and appending a digest-preserving event", async () => {
-    records.values.set("memory.preference", memory());
+    records.values.set("knowledge.preference", document());
     const pending = await service.mutate(command("delete", { actor: "agent" }));
     if (pending.status !== "approval_required") throw new Error("Expected pending approval");
 
@@ -591,12 +592,12 @@ describe("LibraryManagementService Agent approval policy", () => {
   });
 
   test("rejects expired, digest-tampered, and mismatched approval identities", async () => {
-    records.values.set("memory.preference", memory());
+    records.values.set("knowledge.preference", document());
     const expired = await service.mutate(command("delete", { actor: "agent" }));
     if (expired.status !== "approval_required") throw new Error("Expected pending approval");
     now = LATER;
     await expect(service.approve(expired.approval_id)).rejects.toMatchObject({ code: "approval_error" });
-    expect(records.values.has("memory.preference")).toBe(true);
+    expect(records.values.has("knowledge.preference")).toBe(true);
 
     now = AT;
     const tampered = await service.mutate(command("delete", { actor: "agent" }));
@@ -611,27 +612,27 @@ describe("LibraryManagementService Agent approval policy", () => {
   });
 
   test("keeps a stale approved candidate and returns a conflict without materializing", async () => {
-    records.values.set("memory.preference", memory());
+    records.values.set("knowledge.preference", document());
     const pending = await service.mutate(command("delete", { actor: "agent" }));
     if (pending.status !== "approval_required") throw new Error("Expected pending approval");
-    records.values.set("memory.preference", memory({ content: "Concurrent update.", revision: 1 }));
+    records.values.set("knowledge.preference", document({ content: "Concurrent update.", revision: 1 }));
     records.calls.length = 0;
 
     const result = await service.approve(pending.approval_id);
 
-    expect(result).toEqual({ current: memory({ content: "Concurrent update.", revision: 1 }), schema_version: 1, status: "conflict" });
+    expect(result).toEqual({ current: document({ content: "Concurrent update.", revision: 1 }), schema_version: 1, status: "conflict" });
     expect(approvals.values.has(pending.approval_id)).toBe(true);
     expect(records.calls).toEqual(["audit:conflict"]);
   });
 
   test("keeps an old approval stale after a failed delete is compensated", async () => {
-    records.values.set("memory.preference", memory());
+    records.values.set("knowledge.preference", document());
     const pending = await service.mutate(command("delete", { actor: "agent" }));
     if (pending.status !== "approval_required") throw new Error("Expected pending approval");
     materialization.fail = true;
 
     await expect(service.mutate(command("delete"))).rejects.toMatchObject({ code: "storage_error" });
-    expect(records.values.get("memory.preference")).toMatchObject({ revision: 1, status: "disabled" });
+    expect(records.values.get("knowledge.preference")).toMatchObject({ revision: 1, status: "disabled" });
 
     materialization.fail = false;
     records.calls.length = 0;
@@ -755,14 +756,14 @@ describe("LibraryManagementService records and effects", () => {
   });
 
   test("compensates a materialization failure with a disabled revision and throws a closed error", async () => {
-    records.values.set("memory.preference", memory());
+    records.values.set("knowledge.preference", document());
     materialization.fail = true;
 
     let caught: unknown;
     try {
       await service.mutate(command("upsert", {
         expected_revision: 0,
-        record: memory({ content: "Would be active." }),
+        record: document({ content: "Would be active." }),
       }));
     } catch (error) {
       caught = error;
@@ -771,12 +772,12 @@ describe("LibraryManagementService records and effects", () => {
     expect(caught).toBeInstanceOf(LibraryServiceError);
     expect(caught).toMatchObject({ code: "storage_error", message: "Library service operation failed" });
     expect(String(caught)).not.toContain("raw materializer detail");
-    expect(records.values.get("memory.preference")).toMatchObject({ revision: 2, status: "disabled" });
+    expect(records.values.get("knowledge.preference")).toMatchObject({ revision: 2, status: "disabled" });
     expect(audits.events.at(-1)).toMatchObject({ result: "materialization-failed" });
     expect(records.calls).toEqual([
-      "commit:memory.preference:1:0",
-      "apply:memory.preference:1:active",
-      "commit:memory.preference:2:1",
+      "commit:knowledge.preference:1:0",
+      "apply:knowledge.preference:1:active",
+      "commit:knowledge.preference:2:1",
       "audit:materialization-failed",
     ]);
   });

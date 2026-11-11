@@ -56,9 +56,10 @@ function record(overrides: Record<string, unknown> = {}): Record<string, unknown
   return {
     content: "Concise durable preference.",
     created_at: AT,
-    id: "memory.preference",
-    kind: "memory",
-    name: "Preference",
+    id: "knowledge.preference",
+    kind: "knowledge-document",
+    collection_id: "knowledge.guides",
+    display_name: "Preference",
     origin: "human-created",
     revision: 0,
     schema_version: 1,
@@ -70,7 +71,7 @@ function record(overrides: Record<string, unknown> = {}): Record<string, unknown
 }
 
 function commonRecord(overrides: Record<string, unknown> = {}): Record<string, unknown> {
-  const { content: _content, kind: _kind, name: _name, status: _status, ...common } = record();
+  const { content: _content, kind: _kind, collection_id: _collection, display_name: _name, status: _status, ...common } = record();
   return { ...common, ...overrides };
 }
 
@@ -102,7 +103,6 @@ describe("managed library records", () => {
   });
 
   test("snapshots every record kind as deeply frozen, strict data", () => {
-    const memory = snapshotLocalLibraryRecordInput(record());
     const collection = snapshotLocalLibraryRecordInput(commonRecord({
       description: "Reusable guidance.",
       display_name: "Creative briefing",
@@ -128,17 +128,16 @@ describe("managed library records", () => {
       validation_issues: ["Needs human review before activation"],
     }));
 
-    expect([memory.kind, collection.kind, document.kind, draft.kind]).toEqual([
-      "memory",
+    expect([collection.kind, document.kind, draft.kind]).toEqual([
       "knowledge-collection",
       "knowledge-document",
       "skill",
     ]);
-    expect(Object.isFrozen(memory)).toBe(true);
+    expect(Object.isFrozen(document)).toBe(true);
     expect(Object.isFrozen(collection.scope)).toBe(true);
     if (draft.kind !== "skill") throw new Error("Expected a Skill record");
     expect(Object.isFrozen(draft.definition)).toBe(true);
-    expect(Reflect.set(memory, "name", "Changed")).toBe(false);
+    expect(Reflect.set(document, "display_name", "Changed")).toBe(false);
   });
 
   test("accepts a disabled local projection of a packaged built-in", () => {
@@ -198,14 +197,6 @@ describe("managed library records", () => {
     expect(getterCalls).toBe(0);
   });
 
-  test("enforces the exact UTF-8 record budget", () => {
-    const atLimit = record({ content: "界".repeat(10_922) + "aa" });
-    const overLimit = record({ content: "界".repeat(10_922) + "aaa" });
-
-    expect(snapshotLocalLibraryRecordInput(atLimit).kind).toBe("memory");
-    expectInvalid(overLimit);
-  });
-
   test("enforces UTF-8 byte limits for every bounded library text field", () => {
     const at128 = "界".repeat(42) + "aa";
     const over128 = `${at128}a`;
@@ -218,8 +209,6 @@ describe("managed library records", () => {
     const at262144 = "界".repeat(87_381) + "a";
     const over262144 = `${at262144}a`;
 
-    expect(snapshotLocalLibraryRecordInput(record({ name: at128 })).kind).toBe("memory");
-    expectInvalid(record({ name: over128 }));
     expect(snapshotLocalLibraryRecordInput(commonRecord({
       description: at1024,
       display_name: at128,
@@ -231,6 +220,14 @@ describe("managed library records", () => {
     expectInvalid(commonRecord({
       description: over1024,
       display_name: "Byte limits",
+      id: "knowledge.byte-limits",
+      kind: "knowledge-collection",
+      status: "active",
+      version: "1.0.0",
+    }));
+    expectInvalid(commonRecord({
+      description: "Reusable guidance",
+      display_name: over128,
       id: "knowledge.byte-limits",
       kind: "knowledge-collection",
       status: "active",
@@ -292,7 +289,7 @@ describe("library mutations", () => {
       expected_revision: null,
       operation: "upsert",
       record: record(),
-      record_id: "memory.preference",
+      record_id: "knowledge.preference",
       schema_version: 1,
     });
     const result = snapshotLibraryMutationResultInput({
@@ -304,12 +301,12 @@ describe("library mutations", () => {
     expect(command.operation).toBe("upsert");
     expect(Object.isFrozen(command)).toBe(true);
     expect(result.status).toBe("applied");
-    expect(() => snapshotLibraryMutationCommandInput({ ...command, record_id: "memory.other" })).toThrow(LibraryInputError);
+    expect(() => snapshotLibraryMutationCommandInput({ ...command, record_id: "knowledge.other" })).toThrow(LibraryInputError);
     expect(() => snapshotLibraryMutationCommandInput({
       actor: "human",
       expected_revision: null,
       operation: "upsert",
-      record_id: "memory.preference",
+      record_id: "knowledge.preference",
       schema_version: 1,
     })).toThrow(LibraryInputError);
   });
@@ -322,7 +319,7 @@ describe("library audit event", () => {
       actor: "human",
       event_id: "library-event.1",
       previous_digest: null,
-      record_id: "memory.preference",
+      record_id: "knowledge.preference",
       result: "applied",
       resulting_digest: SHA256,
       schema_version: 1,

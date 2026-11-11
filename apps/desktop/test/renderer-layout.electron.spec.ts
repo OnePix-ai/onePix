@@ -70,8 +70,8 @@ const viewports = [
 const styleDescriptor = resourceDescriptor("style.editorial", "style", "Editorial", 0);
 const layoutResources = [
   {
-    descriptor: resourceDescriptor("memory.language", "memory", "Language preference", 0),
-    body: { schema_version: 1, preference_key: "language", content: "Use the task language", basis: "inferred", evidence: [{ kind: "inference", rationale: "Layout fixture" }], merged_sources: [] },
+    descriptor: resourceDescriptor("knowledge.language", "knowledge", "Language guidance", 0),
+    body: { schema_version: 1, subtype: "collection", description: "Use the task language" },
   },
   {
     descriptor: resourceDescriptor("brand-tone", "skill", "brand-tone", 0),
@@ -119,12 +119,12 @@ function stressFilmStillFrame(frame: string): string {
     ],
     [
       ">把素材、节奏与观点整理成一段清晰而可传递的视觉叙事。</p>",
-      ">从素材语义、镜头节奏到版式层级，让 Memory、RAG、Tools 与 Skills 在同一个可追溯流程里协作，并保留创作者最终判断。</p>",
+      ">从素材语义、镜头节奏到版式层级，让 RAG、Tools 与 Skills 在同一个可追溯流程里协作，并保留创作者最终判断。</p>",
     ],
     [">@onePix</span>", ">@onepix-agent-workspace</span>"],
     [
       ">Agent-ready visual storytelling</span>",
-      ">Memory · RAG · Tools · Skills</span>",
+      ">RAG · Tools · Skills</span>",
     ],
   ] as const;
   return replacements.reduce(
@@ -1719,7 +1719,7 @@ describe("onePix renderer Electron layout fixture", () => {
         .getByRole("button", { name: "Create and open" }).click();
 
       await page.getByRole("button", { name: "Open projects" }).click();
-      await page.getByRole("button", { exact: true, name: "Memory" }).click();
+      await page.getByRole("button", { exact: true, name: "Knowledge" }).click();
       await page.locator("[data-testid=library-workbench]").waitFor();
       const libraryGeometry = await page.locator("[data-testid=library-workbench]")
         .evaluate((workbench) => {
@@ -1940,7 +1940,7 @@ describe("onePix renderer Electron layout fixture", () => {
       expect(geometry.titleContent).toBe(
         "把零散灵感整理成可被理解、编辑与持续延展的完整视觉叙事",
       );
-      expect(geometry.textContent).toContain("Memory、RAG、Tools 与 Skills");
+      expect(geometry.textContent).toContain("RAG、Tools 与 Skills");
       expect(geometry.textBottom).toBeDefined();
       expect(geometry.footerTop).toBeDefined();
       expect(

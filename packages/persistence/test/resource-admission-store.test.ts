@@ -33,8 +33,8 @@ const context = {
   timestamp: "2026-09-07T01:00:00Z"
 };
 const identity = {
-  kind: "memory" as const,
-  id: "memory.story",
+  kind: "style" as const,
+  id: "style.story",
   scope
 };
 function command(): ResourceOwnerCommit<z.infer<typeof body>> {
@@ -99,9 +99,9 @@ function command(): ResourceOwnerCommit<z.infer<typeof body>> {
 function store(path: string) {
   return new FileResourceIntentAdmissionStore({
     root: path,
-    kind: "memory",
+    kind: "style",
     body,
-    isSystemId: (_kind, id) => id === "memory.builtin"
+    isSystemId: (_kind, id) => id === "style.builtin"
   });
 }
 const intent = () => ({
@@ -115,7 +115,7 @@ describe("durable typed resource intent admission", () => {
     for (const path of [fixture, join(fixture, "missing")]) {
       expect(await store(path).get(context, context.operation_id, intent().intent_digest)).toEqual({ status: "ok", value: undefined });
       expect(await store(path).readOriginal(context, context.operation_id)).toEqual({ status: "ok", value: undefined });
-      await expect(lstat(join(path, "resource-memory-intents-v1"))).rejects.toMatchObject({ code: "ENOENT" });
+      await expect(lstat(join(path, "resource-style-intents-v1"))).rejects.toMatchObject({ code: "ENOENT" });
       if (path !== fixture) await expect(lstat(path)).rejects.toMatchObject({ code: "ENOENT" });
     }
   });
@@ -137,7 +137,7 @@ describe("durable typed resource intent admission", () => {
     const admitted = saved.value;
     const repository = () => new FileResourceOwnerRepository({
       root: path,
-      kind: "memory",
+      kind: "style",
       body,
       isSystemId: () => false
     });
@@ -270,7 +270,7 @@ describe("durable typed resource intent admission", () => {
         command: expected
       }
     });
-    const directory = join(path, "resource-memory-intents-v1");
+    const directory = join(path, "resource-style-intents-v1");
     const filename = (await readdir(directory)).find(name => name.endsWith(".json"))!;
     await rename(join(directory, filename), join(directory, `${filename}.test.bad`));
     expect(await store(path).admit(context, intent())).toMatchObject({
@@ -290,7 +290,7 @@ it("reads original admission by host operation while preserving caller binding a
  expect(await store(path).readOriginal(context,context.operation_id)).toEqual(saved);
  expect(await admissions.readOriginal({...context,actor:"user"},context.operation_id)).toMatchObject({status:"error",error:{code:"operation_conflict"}});
  expect(await admissions.readOriginal({...context,task_scope:{kind:"project",project_id:`project_${"p".repeat(26)}`}},context.operation_id)).toMatchObject({status:"error",error:{code:"operation_conflict"}});
- const folder=join(path,"resource-memory-intents-v1"),files=await readdir(folder);
+ const folder=join(path,"resource-style-intents-v1"),files=await readdir(folder);
  const original=files.find(file=>file.endsWith(".json"))!;
  await rename(join(folder,original),join(folder,original+".test.bad"));
  expect(await admissions.readOriginal(context,context.operation_id)).toMatchObject({status:"error",error:{code:"recovery_required"}});

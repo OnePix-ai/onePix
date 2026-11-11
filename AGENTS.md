@@ -11,6 +11,8 @@ Do not introduce alternate spellings such as `OnePix`, `onePIX`, or `One Pixel` 
 
 ## Upgrade and Source Boundaries
 
+- Use the existing data directories, storage layout, and protocol versions for feature changes. Add or remove fields and content within the current contracts as needed. Introducing a replacement directory or a new protocol version requires an explicit user request.
+
 onePix has not been publicly released. Upgrades may replace internal contracts, storage formats, and implementations directly; reproducing obsolete behavior or supporting old and new product runtimes in parallel is not a requirement. Preserve the product capabilities and experience constraints below. This policy supersedes historical compatibility requirements in earlier repository design documents.
 
 Preserve user source files and generated media. Retire incompatible local task state non-destructively; permission to break compatibility does not authorize clearing user data.
@@ -19,7 +21,7 @@ The legacy source implementation maintained outside this repository remains read
 
 ## Product Experience Constraints
 
-- Build on the existing page navigation, layout, and short interaction paths. Add necessary controls, previews, and status within current surfaces; do not make major layout changes or relocate the styles, knowledge, memory, skills, and settings entries.
+- Build on the existing page navigation, layout, and short interaction paths. Add necessary controls, previews, and status within current surfaces; do not make major layout changes or relocate the styles, knowledge, skills, and settings entries.
 - Preserve one-click video creation and the existing plan-review-approve-execute-pipeline path. Interactive creation with stage previews and repeated feedback is an additional workflow, not a replacement for those capabilities.
 - Keep one-click creation free of mandatory plan or stage review. Once a plan is approved, execute within its authorized scope without adding mandatory stage confirmations. Interactive creation follows its selected stage review policy.
 - Share current work/artifact contracts, resources, and the deterministic media kernel across these workflows. Product workflow choices are not legacy runtime compatibility modes.
@@ -28,7 +30,7 @@ The legacy source implementation maintained outside this repository remains read
 
 - Domain, application, pipeline, model-port, and Agent contracts must not depend on Electron, React, provider SDKs, or concrete storage implementations.
 - Renderer code cannot access Node.js, arbitrary IPC channels, provider secrets, FFmpeg, or unrestricted filesystem APIs.
-- Agent planning, memory, retrieval, tools, and skills sit above the deterministic pipeline kernel and cannot bypass it.
+- Agent planning, retrieval, tools, and skills sit above the deterministic pipeline kernel and cannot bypass it.
 - JSON task artifacts remain the first-release source of truth.
 
 ## Development Rules

@@ -13,13 +13,15 @@ const DIGEST = "a".repeat(64);
 
 function event(overrides: Record<string, unknown> = {}) {
   return {
-    activity_id: "activity_memory_loading",
+    activity_id: "activity_knowledge_retrieval",
     agent_session_id: SESSION_ID,
     detail: {
-      item_count: 2,
-      scopes: [{ id: "launch", kind: "project" }],
+      citations: [],
+      cited_count: 0,
+      retained_count: 1,
+      retrieved_count: 2,
     },
-    kind: "memory_loading",
+    kind: "knowledge_retrieval",
     schema_version: 1,
     sequence: 1,
     status: "completed",
@@ -29,6 +31,27 @@ function event(overrides: Record<string, unknown> = {}) {
 }
 
 describe("Agent activity contracts", () => {
+  test("reads original retired telemetry without accepting a new event of that kind", () => {
+    const retired = event({
+      activity_id: "activity_memory_loading",
+      kind: "memory_loading",
+      detail: { item_count: 0, scopes: [{ id: "launch", kind: "project" }] },
+    });
+    const current = event({ sequence: 2 });
+    const snapshot = {
+      activities: [retired, current],
+      agent_session_id: SESSION_ID,
+      last_sequence: 2,
+      schema_version: 1,
+    };
+    expect(agentActivitySnapshotSchema.parse(snapshot)).toEqual(snapshot);
+    expect(agentActivityEventSchema.safeParse(retired).success).toBe(false);
+    expect(agentActivitySnapshotSchema.safeParse({
+      ...snapshot,
+      activities: [{ ...retired, detail: { item_count: -1, scopes: [] } }, current],
+    }).success).toBe(false);
+  });
+
   test("accepts bounded provider planning failure reasons", () => {
     const reasons = [
       "provider_authentication_failed",
@@ -69,7 +92,6 @@ describe("Agent activity contracts", () => {
         detail: { skills: [{ id: "script-to-video", version: "1.0.0" }] },
         kind: "skill_resolution",
       }),
-      event(),
       event({
         activity_id: "activity_knowledge_retrieval",
         detail: {
@@ -122,7 +144,6 @@ describe("Agent activity contracts", () => {
       "request_resolution",
       "model_selection",
       "skill_resolution",
-      "memory_loading",
       "knowledge_retrieval",
       "tool_validation",
       "plan_generation",

@@ -23,7 +23,6 @@ import {
   type UtilityEvent,
 } from "@onepix/contracts";
 import { templateBundleRefSchema } from "@onepix/domain";
-import { InMemoryMemoryStore } from "@onepix/memory";
 import type { ProviderRegistryLease } from "@onepix/model-ports";
 import { createProviderConfigSnapshot } from "@onepix/provider-adapters";
 import type { TaskWorkspaceOwnership } from "@onepix/persistence";
@@ -449,7 +448,6 @@ async function createConnectedAgentHarness(): Promise<ConnectedAgentHarness> {
   });
   const context = new ContextAssembler({
     documents,
-    memory: new InMemoryMemoryStore(),
     retriever: new DeterministicTokenRetriever(documents),
     skills,
     tools,

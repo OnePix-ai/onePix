@@ -33,12 +33,9 @@ import {
   skillReferenceSchema,
 } from "@onepix/domain";
 import {
-  MAX_MEMORY_QUERY_LIMIT,
-  type MemoryScopeV1,
-  type MemoryStore,
-} from "@onepix/memory";
-import {
   admittedRetrievalChunksSchema,
+  MAX_DOCUMENT_QUERY_LIMIT,
+  type DocumentScopeV1,
   sha256Utf8,
   type DocumentStore,
   type RetrievalResultV1,
@@ -84,7 +81,7 @@ const contextAssemblyInputDataSchema = z
       .max(MAX_AGENT_CONTEXT_BYTES),
     prompt_digest: z.string().regex(/^[a-f0-9]{64}$/u),
     request: agentPlanRequestV2Schema,
-    retrieval_limit: z.number().int().min(1).max(MAX_MEMORY_QUERY_LIMIT).optional(),
+    retrieval_limit: z.number().int().min(1).max(MAX_DOCUMENT_QUERY_LIMIT).optional(),
     admitted_chunks: admittedRetrievalChunksSchema.optional(),
     selected_skills: z.array(skillReferenceSchema).min(1).max(64),
     resource_directory:resourceCatalogPageSchema.refine(page=>page.items.length<=16,"Resource directory exceeds 16 items").optional(),
@@ -154,11 +151,11 @@ function referenceKey(reference: { readonly id: string; readonly version: string
   return `${reference.id}@${reference.version}`;
 }
 
-function memoryScope(scope: AgentContextScopeV1): MemoryScopeV1 {
-  return `${scope.kind}:${scope.id}` as MemoryScopeV1;
+function documentScope(scope: AgentContextScopeV1): DocumentScopeV1 {
+  return `${scope.kind}:${scope.id}` as DocumentScopeV1;
 }
 
-function contextScope(scope: MemoryScopeV1): AgentContextScopeV1 {
+function contextScope(scope: DocumentScopeV1): AgentContextScopeV1 {
   const separator = scope.indexOf(":");
   return agentContextScopeSchema.parse({
     id: scope.slice(separator + 1),
@@ -210,7 +207,6 @@ interface RankedContextItem {
 export interface ContextAssemblerDependencies {
   readonly activities?: AgentActivitySink | undefined;
   readonly documents: DocumentStore;
-  readonly memory: MemoryStore;
   readonly retriever: Retriever;
   readonly skills: SkillCatalogPort;
   readonly tools: ToolRegistry;
@@ -231,10 +227,6 @@ export interface AgentContextAssemblyReportV1 {
     readonly citations: readonly AgentCitationV1[];
     readonly retained_count: number;
     readonly retrieved_count: number;
-  };
-  readonly memory: {
-    readonly item_count: number;
-    readonly scopes: readonly AgentContextScopeV1[];
   };
   readonly skills: readonly AgentSkillReferenceV1[];
   readonly tools: readonly {
@@ -309,19 +301,10 @@ export class ContextAssembler {
         status: "completed",
       });
 
-      const scopes = input.request.context_scopes.map(memoryScope);
-      let memoryItems: readonly RankedContextItem[];
+      const scopes = input.request.context_scopes.map(documentScope);
       let retrievalItems: readonly RankedContextItem[];
       if (scopes.length === 0) {
-        memoryItems = [];
         retrievalItems = [];
-        await recordAgentActivity(this.#dependencies.activities, {
-          activity_id: agentActivityId(agentSessionId, "memory_loading"),
-          agent_session_id: agentSessionId,
-          detail: { item_count: 0, scopes: [] },
-          kind: "memory_loading",
-          status: "skipped",
-        });
         await recordAgentActivity(this.#dependencies.activities, {
           activity_id: agentActivityId(agentSessionId, "knowledge_retrieval"),
           agent_session_id: agentSessionId,
@@ -335,20 +318,6 @@ export class ContextAssembler {
           status: "skipped",
         });
       } else {
-        const memoryActivityId = await startActivity("memory_loading");
-        memoryItems = input.admitted_chunks === undefined
-          ? await this.#memoryItems(scopes)
-          : [];
-        await completeActivity({
-          activity_id: memoryActivityId,
-          agent_session_id: agentSessionId,
-          detail: {
-            item_count: memoryItems.length,
-            scopes: input.request.context_scopes,
-          },
-          kind: "memory_loading",
-          status: "completed",
-        });
         await startActivity("knowledge_retrieval");
         retrievalItems = await this.#retrievalItems(
           input.request.goal,
@@ -376,7 +345,7 @@ export class ContextAssembler {
           score: Number.POSITIVE_INFINITY,
         });
       }
-      const items = [...memoryItems, ...retrievalItems, ...sourceItems];
+      const items = [...retrievalItems, ...sourceItems];
 
       const availablePipelines = [...input.available_pipelines]
       .sort((left, right) => compareText(referenceKey(left), referenceKey(right)));
@@ -446,10 +415,6 @@ export class ContextAssembler {
             citations: retained.filter(({item})=>item.citation).map(({item})=>item.citation!),
             retained_count: retained.filter(({ item }) => item.citation !== undefined).length,
             retrieved_count: retrievalItems.length + sourceItems.length,
-          },
-          memory: {
-            item_count: memoryItems.length,
-            scopes: input.request.context_scopes,
           },
           skills: availableSkills,
           tools: tools.map(({ id, version }) => ({ id, version })),
@@ -623,33 +588,10 @@ export class ContextAssembler {
     return deepFreeze(selected);
   }
 
-  async #memoryItems(scopes: readonly MemoryScopeV1[]): Promise<readonly RankedContextItem[]> {
-    const entries = await this.#dependencies.memory.list({
-      limit: MAX_MEMORY_QUERY_LIMIT,
-      scopes,
-    });
-    const items: RankedContextItem[] = [];
-    for (const entry of entries) {
-      const content = canonicalJson(entry.value);
-      items.push({
-        item: {
-          content,
-          content_digest: await sha256Utf8(content),
-          scope: contextScope(entry.scope),
-          stable_id: await boundedStableId("memory", entry.id),
-          truncated: false,
-        },
-        retrieval: false,
-        score: Number.POSITIVE_INFINITY,
-      });
-    }
-    return items;
-  }
-
   async #retrievalItems(
     goal: string,
     constraints: unknown,
-    scopes: readonly MemoryScopeV1[],
+    scopes: readonly DocumentScopeV1[],
     limit: number,
     admittedChunks?: ContextAssemblyInput["admitted_chunks"],
   ): Promise<readonly RankedContextItem[]> {

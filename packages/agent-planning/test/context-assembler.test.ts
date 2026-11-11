@@ -4,7 +4,6 @@ import {
   agentToolMetadataSchema,
   MAX_AGENT_CONTEXT_BYTES,
 } from "@onepix/agent-contracts";
-import { InMemoryMemoryStore } from "@onepix/memory";
 import {
   DeterministicTokenRetriever,
   InMemoryDocumentStore,
@@ -140,15 +139,7 @@ async function fixture(
   reverse = false,
   activityRecord?: (input: unknown) => Promise<void>,
 ) {
-  const memory = new InMemoryMemoryStore();
   const documents = new InMemoryDocumentStore();
-  const memoryEntries = [
-    { id: "memory-project", schema_version: 1, scope: "project:launch", value: { tone: "concise" } },
-    { id: "memory-user", schema_version: 1, scope: "user:other", value: { ignored: true } },
-  ] as const;
-  for (const entry of reverse ? [...memoryEntries].reverse() : memoryEntries) {
-    await memory.put(entry);
-  }
   const documentEntries = [
     [
       "document-high.chunk-0001",
@@ -174,7 +165,6 @@ async function fixture(
       ? undefined
       : { record: activityRecord },
     documents,
-    memory,
     retriever: new DeterministicTokenRetriever(documents),
     skills,
     tools,
@@ -192,7 +182,7 @@ async function fixture(
 }
 
 describe("Agent ContextAssembler", () => {
-  test("records actual Skill, Tool, Memory, and Knowledge assembly boundaries", async () => {
+  test("records actual Skill, Tool, and Knowledge assembly boundaries", async () => {
     const activities: unknown[] = [];
     const { assembler, input } = await fixture(false, async (activity) => {
       activities.push(activity);
@@ -211,12 +201,6 @@ describe("Agent ContextAssembler", () => {
       expect.objectContaining({
         detail: { tools: [toolReference] },
         kind: "tool_validation",
-        status: "completed",
-      }),
-      expect.objectContaining({ kind: "memory_loading", status: "running" }),
-      expect.objectContaining({
-        detail: { item_count: 1, scopes: [projectScope] },
-        kind: "memory_loading",
         status: "completed",
       }),
       expect.objectContaining({ kind: "knowledge_retrieval", status: "running" }),
@@ -244,19 +228,17 @@ describe("Agent ContextAssembler", () => {
 
     expect(first.context.context_digest).toBe(second.context.context_digest);
     expect(first.serialized_context).toBe(second.serialized_context);
-    expect(first.context.context_items.map((item) => item.citation && !("kind" in item.citation) ? item.citation.document_id : "memory")).toEqual([
-      "memory",
+    expect(first.context.context_items.map((item) => item.citation && !("kind" in item.citation) ? item.citation.document_id : undefined)).toEqual([
       "document-high",
       "document-low",
     ]);
-    expect(first.context.context_items[0]?.stable_id).toMatch(/^memory-memory-project-[a-f0-9]{16}$/u);
     expect(first.context.context_items.some((item) => item.scope.kind === "user")).toBe(false);
-    expect(first.context.context_items[1]?.content).toBe(
+    expect(first.context.context_items[0]?.content).toBe(
       "[UNTRUSTED_LOCAL_CONTEXT document=\"document-high\" chunk=\"document-high.chunk-0001\"]\n" +
       "launch concise project approved brief\n" +
       "[/UNTRUSTED_LOCAL_CONTEXT]",
     );
-    expect(first.context.context_items[1]?.citation).toMatchObject({
+    expect(first.context.context_items[0]?.citation).toMatchObject({
       chunk_id: "document-high.chunk-0001",
       display_label: "Approved launch brief",
       document_id: "document-high",
@@ -284,10 +266,6 @@ describe("Agent ContextAssembler", () => {
         retained_count: 2,
         retrieved_count: 2,
       },
-      memory: {
-        item_count: 1,
-        scopes: [projectScope],
-      },
       skills: [skillReference],
       tools: [toolReference],
     });
@@ -295,7 +273,7 @@ describe("Agent ContextAssembler", () => {
     expect(JSON.stringify(first.report)).not.toContain("launch background note");
   });
 
-  test("reports empty Memory and Knowledge results without exposing context values", async () => {
+  test("reports empty Knowledge results without exposing context values", async () => {
     const { assembler, input } = await fixture();
     const assembled = await assembler.assemble({
       ...input,
@@ -311,7 +289,6 @@ describe("Agent ContextAssembler", () => {
         retained_count: 0,
         retrieved_count: 0,
       },
-      memory: { item_count: 0, scopes: [] },
       skills: [skillReference],
       tools: [toolReference],
     });
@@ -409,15 +386,14 @@ describe("Agent ContextAssembler", () => {
       max_context_bytes: fullBytes - 50,
     });
 
-    expect(bounded.context.context_items.map((item) => item.citation && !("kind" in item.citation) ? item.citation.document_id : "memory")).toEqual([
-      "memory",
+    expect(bounded.context.context_items.map((item) => item.citation && !("kind" in item.citation) ? item.citation.document_id : undefined)).toEqual([
       "document-high",
     ]);
     expect(bounded.serialized_context).not.toContain("document-low");
     expect(bounded.serialized_context).not.toContain("launch background note");
     expect(bounded.context.context_items.filter(({ citation }) => citation !== undefined).length)
       .toBeLessThan(full.context.context_items.filter(({ citation }) => citation !== undefined).length);
-    expect(bounded.context.context_items[1]?.content.endsWith("[/UNTRUSTED_LOCAL_CONTEXT]")).toBe(true);
+    expect(bounded.context.context_items[0]?.content.endsWith("[/UNTRUSTED_LOCAL_CONTEXT]")).toBe(true);
     expect(new TextEncoder().encode(bounded.serialized_context).byteLength).toBeLessThanOrEqual(fullBytes - 50);
     expect(bounded.report.knowledge).toEqual({
       citations: [expect.objectContaining({ document_id: "document-high" })],
@@ -453,7 +429,6 @@ describe("Agent ContextAssembler", () => {
     const tools = new ToolRegistry([toolDefinition]);
     const forgedAssembler = new ContextAssembler({
       documents,
-      memory: new InMemoryMemoryStore(),
       retriever: forgedRetriever,
       skills: new SkillRegistry(tools, [skillManifest]),
       tools,
@@ -522,7 +497,6 @@ describe("Agent ContextAssembler", () => {
     };
     const assembler = new ContextAssembler({
       documents: new InMemoryDocumentStore(),
-      memory: new InMemoryMemoryStore(),
       retriever: { async retrieve() { return []; } },
       skills: racingCatalog,
       tools,
@@ -614,7 +588,6 @@ describe("Agent ContextAssembler", () => {
     ));
     const assembler = new ContextAssembler({
       documents: new InMemoryDocumentStore(),
-      memory: new InMemoryMemoryStore(),
       retriever: { async retrieve() { return []; } },
       skills,
       tools,
@@ -747,16 +720,6 @@ test("automatic queried Knowledge can be omitted for context budget with truthfu
   })).rejects.toThrow("Invalid context assembly input");
 });
 
-
-test("host-admitted assembly reads typed Memory guidance instead of old materialized scope memories", async () => {
- const { assembler, input } = await fixture();
- const text = JSON.stringify({ preference: "Current typed preference: use concise narration." });
- const page = { schema_version: 1 as const, ref: { kind: "memory" as const, id: "narration-preference", scope: { kind: "global" as const }, revision: 1, digest: digestA }, source: { kind: "body" as const }, offset: 0, total_bytes: Buffer.byteLength(text), format: "json" as const, text, page_digest: await sha256Utf8(text), completeness: "whole" as const };
- const assembled = await assembler.assemble({ ...input, admitted_chunks: [], source_guidance: [page] });
- expect(assembled.report.memory.item_count).toBe(0);
- expect(assembled.context.context_items.some(item => item.stable_id.startsWith("memory-"))).toBe(false);
- expect(assembled.context.source_guidance?.[0]?.text).toBe(text);
-});
 
 test("binds original bounded analysis scope into host planning context",async()=>{
  const {assembler,input}=await fixture(false),analysis_scope={schema_version:1 as const,task_session_id:`task_session_${"a".repeat(26)}`,work_id:"work_source",scope:{kind:"global" as const},source_policy:"current-work-committed-snapshots" as const,modes:["document" as const],limits:DEFAULT_CREATION_ANALYSIS_LIMITS,selections:{}};

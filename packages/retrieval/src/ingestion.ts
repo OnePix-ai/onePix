@@ -1,10 +1,9 @@
 import { createHash } from "node:crypto";
 
-import type { MemoryScopeV1 } from "@onepix/memory";
-
 import {
   snapshotDocumentIdInput,
   snapshotDocumentScopeInput,
+  type DocumentScopeV1,
   type Sha256,
 } from "./document-store.js";
 
@@ -32,7 +31,7 @@ export interface AgentDocumentImportInput {
   readonly bytes: Uint8Array;
   readonly display_name: string;
   readonly document_id: string;
-  readonly scope: MemoryScopeV1;
+  readonly scope: DocumentScopeV1;
 }
 
 export interface IngestedAgentDocumentChunkV1 {
@@ -48,7 +47,7 @@ export interface IngestedAgentDocumentV1 {
   readonly display_label: string;
   readonly document_id: string;
   readonly schema_version: 1;
-  readonly scope: MemoryScopeV1;
+  readonly scope: DocumentScopeV1;
   readonly source_sha256: Sha256;
 }
 
@@ -57,7 +56,7 @@ interface ParsedInput {
   readonly displayName: string;
   readonly documentId: string;
   readonly extension: string;
-  readonly scope: MemoryScopeV1;
+  readonly scope: DocumentScopeV1;
 }
 
 interface RawChunk {
@@ -139,7 +138,7 @@ function parseInput(value: unknown): ParsedInput {
     throw new AgentDocumentIngestionError("unsupported_document_type");
   }
   let documentId: string;
-  let scope: MemoryScopeV1;
+  let scope: DocumentScopeV1;
   try {
     documentId = snapshotDocumentIdInput(raw.document_id);
     scope = snapshotDocumentScopeInput(raw.scope);

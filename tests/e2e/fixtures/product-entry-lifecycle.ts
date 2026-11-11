@@ -1,17 +1,16 @@
-import {memoryMessageEvidenceSchema,type MemoryMessageEvidence,resourceCatalogPageSchema,resourceCommitReceiptSchema,resourceDefaultBindingSchema,resourceRevisionRefSchema,type ResourceRevisionRef} from "@onepix/domain";
+import {resourceCatalogPageSchema,resourceCommitReceiptSchema,resourceDefaultBindingSchema,resourceRevisionRefSchema,type ResourceRevisionRef} from "@onepix/domain";
 import {resourceMutationOutcomeSchema,resourceReadPageSchema} from "../../../packages/library-management/src/index.js";
 import {source} from "../../../packages/resources/test/style-profile-fixture.js";
 
-export const lifecycleKinds=["style","knowledge","memory","skill"] as const;
+export const lifecycleKinds=["style","knowledge","skill"] as const;
 type Kind=typeof lifecycleKinds[number];
-type Envelope={conversation:{role:string;text:string;source_evidence?:MemoryMessageEvidence}[];available_tools:{tool:{id:string;version:string}}[];evidence:{observations:{tool:{id:string};status:string;output:unknown}[]}};
+type Envelope={conversation:{role:string;text:string}[];available_tools:{tool:{id:string;version:string}}[];evidence:{observations:{tool:{id:string};status:string;output:unknown}[]}};
 /** A bounded controlled model script which advances only from actual owner observations. */
 export function resourceLifecycle(kind:Kind,group:"publication"|"lifecycle"="publication"){
  const scope={kind:"global" as const},identity={kind,id:`entry.lifecycle.${kind}`,scope},clone={...identity,id:`entry.clone.${kind}`};
- const marker=kind==="memory"?"I prefer verifying the original fact before shortening it.":`Latest permitted ${kind} source: verify the original fact before shortening it.`;
- let memoryEvidence:MemoryMessageEvidence|undefined;
+ const marker=`Latest permitted ${kind} source: verify the original fact before shortening it.`;
  const fields={name:`Entry ${kind}`,summary:marker,applicability:{stages:[],tags:[],languages:[],condition:""}};
- const body=(updated:boolean):unknown=>kind==="style"?{...source().body,description:updated?marker:source().body.description}:kind==="knowledge"?{schema_version:1,subtype:"collection",description:updated?marker:"Original source collection"}:kind==="memory"?{schema_version:1,preference_key:updated?"entry.source":"entry.source.initial",content:marker,basis:"explicit",evidence:[memoryEvidence],merged_sources:[]}:{schema_version:1,manifest:{schema_version:2,id:identity.id,version:"1.0.0",description:marker,capabilities:["text"],dependencies:{commands:[],skills:[]},permissions:{browser:false,scripts:false,credential_slots:[],network_hosts:[],workspace_prefixes:[]},execution:{worker_role:"editor",max_turns:2,max_retries:0,completion_artifact_kinds:["text"]}},markdown:`---\nname: ${identity.id}\ndescription: ${JSON.stringify(marker)}\n---\n${updated?marker:"Keep the original source fact"}`,files:[],resource_dependencies:[],examples:[{id:"facts",execution:{kind:"text"},input:"The library opened in 1998. Shorten this without changing its date.",criteria:[{id:"preserve",instruction:"Output retains library and the exact opening year 1998."}]}]};
+ const body=(updated:boolean):unknown=>kind==="style"?{...source().body,description:updated?marker:source().body.description}:kind==="knowledge"?{schema_version:1,subtype:"collection",description:updated?marker:"Original source collection"}:{schema_version:1,manifest:{schema_version:2,id:identity.id,version:"1.0.0",description:marker,capabilities:["text"],dependencies:{commands:[],skills:[]},permissions:{browser:false,scripts:false,credential_slots:[],network_hosts:[],workspace_prefixes:[]},execution:{worker_role:"editor",max_turns:2,max_retries:0,completion_artifact_kinds:["text"]}},markdown:`---\nname: ${identity.id}\ndescription: ${JSON.stringify(marker)}\n---\n${updated?marker:"Keep the original source fact"}`,files:[],resource_dependencies:[],examples:[{id:"facts",execution:{kind:"text"},input:"The library opened in 1998. Shorten this without changing its date.",criteria:[{id:"preserve",instruction:"Output retains library and the exact opening year 1998."}]}]};
  let cloneExisting=false;
  let step=0,pending:ReturnType<typeof command>|undefined,ref:ResourceRevisionRef|undefined,cloneRef:ResourceRevisionRef|undefined,stateRevision=0,cloneState=0,defaultRevision:number|null=null;
  const observed:unknown[]=[];
@@ -38,7 +37,6 @@ export function resourceLifecycle(kind:Kind,group:"publication"|"lifecycle"="pub
   ()=>command("resources.list",{scope,kinds:[kind],query:"Entry",lifecycle:"live",defaults_only:false,limit:64}),
  ];
  return {marker,group,observed,get ref(){return ref;},continueClone(){if(cloneExisting)return;if(group!=="publication"||step!==actions().length||pending||!ref)throw Error("original_publication_not_complete");cloneExisting=true;step=0;},decide(envelope:Envelope):unknown{
-  if(kind==="memory"){const message=envelope.conversation.find(item=>item.role==="user"&&item.text===`Remember: ${marker}`);memoryEvidence=memoryMessageEvidenceSchema.parse(message?.source_evidence);}
   if(pending){
    const last=envelope.evidence.observations.at(-1);if(!last||last.tool.id!==pending.tool.id||last.status!=="succeeded")throw Error("original_lifecycle_observation_required");
    const result=last.output as {status:string;value:unknown;error?:{code:string}};observed.push({step,command:pending,output:last.output});

@@ -1,4 +1,4 @@
-import { cp, lstat, mkdtemp, readdir, readFile, rename, rm, symlink, writeFile } from "node:fs/promises";
+import { cp, lstat, mkdir, mkdtemp, readdir, readFile, rename, rm, symlink, writeFile } from "node:fs/promises";
 import { fork, type ChildProcess } from "node:child_process";
 import { once } from "node:events";
 import { tmpdir } from "node:os";
@@ -13,7 +13,9 @@ import {
   resourceContentDigest,
   resourceOwnerCommandDigest,
 } from "../src/resource-owner-store.js";
-import { FileResourceCommitStore, readResourceRecord } from "../src/resource-commit-store.js";
+import { FileResourceCommitStore, readResourceRecord, resourceHash } from "../src/resource-commit-store.js";
+import { canonicalAgentJson, recordFileName } from "../src/agent-record-file.js";
+import { FileResourceIntentAdmissionStore } from "../src/resource-admission-store.js";
 import * as atomic from "../src/atomic-json.js";
 
 const roots: string[] = [];
@@ -43,16 +45,16 @@ const hasResult = (message: unknown) => typeof message === "object" && message !
 const body = z.object({ text: z.string().min(1) }).strict();
 type Body = z.infer<typeof body>;
 const global = { kind: "global" } as const;
-const identity = { id: "memory.pace", kind: "memory", scope: global } as const;
+const identity = { id: "style.pace", kind: "style", scope: global } as const;
 const timestamp = "2026-09-07T00:00:00Z";
 function owner(root: string) {
-  return new FileResourceOwnerRepository({ root, kind: "memory", body, isSystemId: (_kind: string, id: string) => id === "memory.system" });
+  return new FileResourceOwnerRepository({ root, kind: "style", body, isSystemId: (_kind: string, id: string) => id === "style.system" });
 }
 function catalog(root: string) {
   return new FileResourceCatalog({ root, describe: (value: { metadata: ResourceRevisionMetadata; state: ResourceOwnedState; defaults: readonly ResourceDefaultBinding[] }) => ({ ...value.metadata, state_revision: value.state.state_revision, status: value.state.status, default_bindings: [...value.defaults], system_protected: false, allowed_operations: [...resourceOperationSchema.options], restrictions: [] }) });
 }
-function create(text = "short sentences", id: string = identity.id): ResourceOwnerCommit<Body> {
-  const content = { metadata: { schema_version: 1 as const, ref: { ...identity, id, revision: 0, digest: "0".repeat(64) }, name: "Pace", summary: "Narration preference", applicability: { stages: [], tags: [], languages: [], condition: "General videos" }, origin: "agent" as const, dependencies: [], created_at: timestamp, updated_at: timestamp }, body: { text } };
+function create(text = "short sentences", id: string = identity.id, kind: ResourceRevisionMetadata["ref"]["kind"] = identity.kind): ResourceOwnerCommit<Body> {
+  const content = { metadata: { schema_version: 1 as const, ref: { ...identity, id, kind, revision: 0, digest: "0".repeat(64) }, name: "Pace", summary: "Narration preference", applicability: { stages: [], tags: [], languages: [], condition: "General videos" }, origin: "agent" as const, dependencies: [], created_at: timestamp, updated_at: timestamp }, body: { text } };
   content.metadata.ref.digest = resourceContentDigest(content);
   const ref = content.metadata.ref;
   return { schema_version: 1, action: "create", primary: { kind: "content", expected_revision: null, expected_state_revision: null, content, state: { ref, state_revision: 0, status: { lifecycle: "live", requested_enabled: true, effective_ref: ref, validation: { state: "passed", ref, issues: [] }, projection: { state: "not_required", ref, issues: [] } } } }, default_changes: [] };
@@ -79,13 +81,87 @@ function revised(command: ResourceOwnerCommit<Body>, text: string): ResourceOwne
 }
 
 describe("typed durable resource ownership", () => {
+  it("keeps the existing catalog, knowledge, defaults and intent after removing memory", async () => {
+    const root = await newRoot();
+    const options = { root, kind: "knowledge" as const, body, isSystemId: () => false };
+    const knowledge = new FileResourceOwnerRepository(options);
+    const admissions = new FileResourceIntentAdmissionStore(options);
+    const saved = create("Reusable guidance", "knowledge.guide", "knowledge");
+    const access = context(saved, "save_guide");
+    if (saved.primary?.kind !== "content") throw Error("Expected owned knowledge fixture");
+    const { content, state } = saved.primary;
+    const ref = state.ref;
+    const put = async (namespace: string, key: string, value: unknown) => {
+      const directory = join(root, namespace);
+      await mkdir(directory, { recursive: true });
+      const path = join(directory, recordFileName(key));
+      await writeFile(path, canonicalAgentJson(value));
+      return path;
+    };
+    const admission = { schema_version: 1, operation_id: access.operation_id, actor: access.actor,
+      task_scope: global, intent_digest: "a".repeat(64), reason: "Save reusable guidance", command_digest: access.command_digest,
+      command: saved, admitted_at: timestamp };
+    await put("resource-knowledge-intents-v1", access.operation_id, { admission, digest: resourceHash(admission) });
+    await put("resource-knowledge-revisions-v1", canonicalAgentJson(ref), content);
+    const slot = { kind: "knowledge", scope: global, purpose: "creation" } as const;
+    const defaultBinding = { ...slot, schema_version: 1, revision: 0, target: ref, updated_at: timestamp };
+    const commit = { schema_version: 1, catalog_revision: 1, previous_digest: null, actor: access.actor,
+      task_scope: global, primary: { metadata: content.metadata, state }, default_bindings: [defaultBinding],
+      receipt: { schema_version: 1, catalog_revision: 1, operation_id: access.operation_id, command_digest: access.command_digest,
+        action: "create", resource_ref: ref, state_revision: 0, default_bindings: [defaultBinding], committed_at: timestamp,
+        result: { saved: true, live: true, validation: "passed", projection: "not_required", enabled: true } } };
+    const digest = resourceHash(commit);
+    await put("resource-commits-v1", "commit:1", { ...commit, digest });
+    const memoryRef = { ...ref, id: "memory.preference", kind: "memory" };
+    const retired = { ...commit, catalog_revision: 2, previous_digest: digest,
+      primary: { metadata: { ...content.metadata, ref: memoryRef }, state: { ...state, ref: memoryRef,
+        status: { ...state.status, effective_ref: memoryRef, validation: { ...state.status.validation, ref: memoryRef }, projection: { ...state.status.projection, ref: memoryRef } } } },
+      default_bindings: [], receipt: { ...commit.receipt, catalog_revision: 2, operation_id: "resource_operation_retired",
+        resource_ref: memoryRef, default_bindings: [] } };
+    const retiredDigest = resourceHash(retired);
+    const retiredPath = await put("resource-commits-v1", "commit:2", { ...retired, digest: retiredDigest });
+    const retiredDefault = { ...defaultBinding, kind: "memory", target: memoryRef };
+    const retiredDefaults = { schema_version: 1, catalog_revision: 3, previous_digest: retiredDigest, actor: access.actor,
+      task_scope: global, default_bindings: [retiredDefault], receipt: { schema_version: 1, catalog_revision: 3,
+        operation_id: "resource_operation_retired_default", command_digest: access.command_digest, action: "set_default",
+        default_bindings: [retiredDefault], committed_at: timestamp, result: { saved: true } } };
+    const retiredDefaultDigest = resourceHash(retiredDefaults);
+    await put("resource-commits-v1", "commit:3", { ...retiredDefaults, digest: retiredDefaultDigest });
+
+    const existingCatalog = catalog(root);
+    const commits = new FileResourceCommitStore(root);
+    expect(await commits.readSnapshot()).toMatchObject({ revision: 3, digest: retiredDefaultDigest, commits: [{ catalog_revision: 1 }] });
+    expect(await admissions.readOriginal(access, access.operation_id)).toEqual({ status: "ok", value: admission });
+    expect(await knowledge.readRevision(access, ref)).toMatchObject({ status: "ok", value: { body: { text: "Reusable guidance" } } });
+    expect(await existingCatalog.getDefault(access, slot)).toEqual({ status: "ok", value: defaultBinding });
+    expect(await existingCatalog.list(access, { scope: global, kinds: [], query: "", lifecycle: "all", defaults_only: false, limit: 64 })).toMatchObject({
+      status: "ok", value: { total_count: 1, items: [{ ref }] },
+    });
+    expect(await existingCatalog.changes(access, { scope: global, after_revision: 1, limit: 64 })).toMatchObject({ status: "ok", value: { through_revision: 3, items: [] } });
+    const next = revised(saved, "Updated guidance");
+    const reuse = context(next, "retired");
+    expect(await knowledge.lookupOperation(reuse, reuse.operation_id, reuse.command_digest)).toEqual({ status: "conflict" });
+    expect(await knowledge.commit(reuse, next)).toMatchObject({ status: "error", error: { code: "operation_conflict" } });
+    expect(await knowledge.commit(context(next, "update_guide"), next)).toMatchObject({ status: "ok", value: { catalog_revision: 4 } });
+    expect(await existingCatalog.changes(access, { scope: global, after_revision: 2, limit: 64 })).toMatchObject({ status: "ok", value: { through_revision: 4, items: [{ catalog_revision: 4 }] } });
+    expect(await readFile(retiredPath, "utf8")).toBe(canonicalAgentJson({ ...retired, digest: retiredDigest }));
+    expect((await readdir(root)).sort()).toEqual(["resource-commits-v1", "resource-knowledge-intents-v1", "resource-knowledge-revisions-v1"]);
+
+    for (const revision of [3, 4]) await rm(join(root, "resource-commits-v1", recordFileName(`commit:${revision}`)));
+    await writeFile(retiredPath, canonicalAgentJson({ ...retired, digest: "0".repeat(64) }));
+    await expect(commits.readSnapshot()).rejects.toThrow();
+    const mixed = { ...retired, default_bindings: [defaultBinding], receipt: { ...retired.receipt, default_bindings: [defaultBinding] } };
+    await writeFile(retiredPath, canonicalAgentJson({ ...mixed, digest: resourceHash(mixed) }));
+    await expect(commits.readSnapshot()).rejects.toThrow();
+  });
+
   it("reads an absent catalog and revision without creating a root or namespace", async () => {
     const fixture = await mkdtemp(join(tmpdir(), "onepix-resource-read-missing-"));
     for (const root of [fixture, join(fixture, "missing")]) {
-      expect(await new FileResourceCommitStore(root).readSnapshot()).toEqual({ revision: 0, digest: null, commits: [], current: new Map(), defaults: new Map() });
-      expect(await readResourceRecord(root, "resource-memory-revisions-v1", "absent", value => value)).toBeUndefined();
+      expect(await new FileResourceCommitStore(root).readSnapshot()).toEqual({ revision: 0, digest: null, commits: [], current: new Map(), defaults: new Map(), operationIds: new Set() });
+      expect(await readResourceRecord(root, "resource-style-revisions-v1", "absent", value => value)).toBeUndefined();
       await expect(lstat(join(root, "resource-commits-v1"))).rejects.toMatchObject({ code: "ENOENT" });
-      await expect(lstat(join(root, "resource-memory-revisions-v1"))).rejects.toMatchObject({ code: "ENOENT" });
+      await expect(lstat(join(root, "resource-style-revisions-v1"))).rejects.toMatchObject({ code: "ENOENT" });
       if (root !== fixture) await expect(lstat(root)).rejects.toMatchObject({ code: "ENOENT" });
     }
   });
@@ -195,7 +271,7 @@ describe("typed durable resource ownership", () => {
     expect(await owner(root).readVersion(access, { ...ref, digest: "f".repeat(64) })).toMatchObject({ status: "error", error: { code: "validation_failed" } });
     expect(await owner(root).readVersion(access, { ...ref, revision: 99 })).toEqual({ status: "ok", value: undefined });
     expect(await owner(root).readVersion(access, { ...ref, scope: { kind: "project", project_id: `project_${"b".repeat(26)}` } })).toMatchObject({ status: "error", error: { code: "scope_denied" } });
-    const directory = join(root, "resource-memory-revisions-v1");
+    const directory = join(root, "resource-style-revisions-v1");
     const path = join(directory, (await readdir(directory)).find(name => name.endsWith(".json"))!);
     const corrupt = JSON.parse(await readFile(path, "utf8")); corrupt.body.text = "Changed original bytes"; await writeFile(path, JSON.stringify(corrupt));
     expect(await owner(root).readVersion(access, ref)).toMatchObject({ status: "error", error: { code: "recovery_required" } });
@@ -270,7 +346,7 @@ describe("typed durable resource ownership", () => {
     const root = await newRoot(); const repository = owner(root); const initial = create(); const access = context(initial, "initial");
     expect((await repository.commit(access, initial)).status).toBe("ok");
     const primary = initial.primary!;
-    const slot = { scope: global, kind: "memory" as const, purpose: "narration" };
+    const slot = { scope: global, kind: "style" as const, purpose: "narration" };
     const setDefault: ResourceOwnerCommit<Body> = { schema_version: 1, action: "set_default", default_changes: [{ slot, expected_revision: null, target: primary.state.ref }] };
     expect((await repository.commit(context(setDefault, "default"), setDefault)).status).toBe("ok");
     const trash: ResourceOwnerCommit<Body> = { schema_version: 1, action: "trash", primary: { kind: "state", expected_revision: 0, expected_state_revision: 0, state: { ...primary.state, state_revision: 1, status: { ...primary.state.status, lifecycle: "trashed", requested_enabled: false, effective_ref: null } } }, default_changes: [] };
@@ -286,7 +362,7 @@ describe("typed durable resource ownership", () => {
 
   it("keeps an accepted append replayable when acknowledgement fails", async () => {
     const root = await newRoot(); const command = create(); let bodyWrites = 0;
-    const repository = new FileResourceOwnerRepository({ root, kind: "memory", body, isSystemId: () => false, hooks: { afterBody: async () => { bodyWrites++; }, afterAppend: async () => { throw new Error("host interrupted after publication"); } } });
+    const repository = new FileResourceOwnerRepository({ root, kind: "style", body, isSystemId: () => false, hooks: { afterBody: async () => { bodyWrites++; }, afterAppend: async () => { throw new Error("host interrupted after publication"); } } });
     const admission = context(command, "interrupted");
     expect(await repository.commit(admission, command)).toMatchObject({ status: "error", error: { code: "recovery_required" } });
     expect(await owner(root).lookupOperation(admission, admission.operation_id, admission.command_digest)).toMatchObject({ status: "committed", receipt: { catalog_revision: 1 } });
@@ -296,7 +372,7 @@ describe("typed durable resource ownership", () => {
 
   it("does not expose a body candidate until its commit exists", async () => {
     const root = await newRoot(); const command = create(); const admission = context(command, "before_append");
-    const repository = new FileResourceOwnerRepository({ root, kind: "memory", body, isSystemId: () => false, hooks: { beforeAppend: async () => { throw new Error("interrupted before commit"); } } });
+    const repository = new FileResourceOwnerRepository({ root, kind: "style", body, isSystemId: () => false, hooks: { beforeAppend: async () => { throw new Error("interrupted before commit"); } } });
     expect((await repository.commit(admission, command)).status).toBe("error");
     expect(await owner(root).get(admission, identity)).toEqual({ status: "ok", value: undefined });
     expect(await owner(root).readRevision(admission, command.primary!.state.ref)).toEqual({ status: "ok", value: undefined });
@@ -307,7 +383,7 @@ describe("typed durable resource ownership", () => {
     const root = await newRoot(); const command = create("original"); const admission = context(command, "snapshot");
     let announce!: () => void; let resume!: () => void;
     const paused = new Promise<void>((resolve) => { announce = resolve; }); const gate = new Promise<void>((resolve) => { resume = resolve; });
-    const repository = new FileResourceOwnerRepository({ root, kind: "memory", body, isSystemId: () => false, hooks: { afterBody: async () => { announce(); await gate; } } });
+    const repository = new FileResourceOwnerRepository({ root, kind: "style", body, isSystemId: () => false, hooks: { afterBody: async () => { announce(); await gate; } } });
     const pending = repository.commit(admission, command); await paused;
     if (command.primary?.kind !== "content") throw new Error("fixture requires content");
     command.primary.content.body.text = "changed during await"; resume();
@@ -316,7 +392,7 @@ describe("typed durable resource ownership", () => {
   });
 
   it("rejects protected IDs, other projects, forged origin and incorrect content digests", async () => {
-    const root = await newRoot(); const system = create("cannot overwrite", "memory.system");
+    const root = await newRoot(); const system = create("cannot overwrite", "style.system");
     expect(await owner(root).commit(context(system, "system"), system)).toMatchObject({ status: "error", error: { code: "protected_resource" } });
     const foreign = create();
     if (foreign.primary?.kind !== "content") throw new Error("fixture requires content");
@@ -336,45 +412,45 @@ describe("typed durable resource ownership", () => {
   it("keeps corrupted committed bytes distinct from missing after restart", async () => {
     const root = await newRoot(); const command = create(); const admission = context(command, "corrupt");
     expect((await owner(root).commit(admission, command)).status).toBe("ok");
-    const directory = join(root, "resource-memory-revisions-v1"); const files = (await readdir(directory)).filter((name) => name.endsWith(".json"));
+    const directory = join(root, "resource-style-revisions-v1"); const files = (await readdir(directory)).filter((name) => name.endsWith(".json"));
     const path = join(directory, files[0]!); const stored = JSON.parse(await readFile(path, "utf8")); stored.body.text = "corrupt";
     await writeFile(path, JSON.stringify(stored));
     for (let attempt = 0; attempt < 2; attempt++) expect(await owner(root).get(admission, identity)).toMatchObject({ status: "error", error: { code: "recovery_required" } });
   });
 
   it("rejects uncommitted and inaccessible dependency references before publishing", async () => {
-    const root = await newRoot(); const source = create("source", "memory.source");
-    const dependent = create("dependent", "memory.dependent");
+    const root = await newRoot(); const source = create("source", "style.source");
+    const dependent = create("dependent", "style.dependent");
     if (dependent.primary?.kind !== "content") throw new Error("fixture requires content");
     dependent.primary.content.metadata.dependencies = [source.primary!.state.ref]; rehash(dependent);
     expect(await owner(root).commit(context(dependent, "missing_dependency"), dependent)).toMatchObject({ status: "error", error: { code: "validation_failed" } });
     expect((await owner(root).commit(context(source, "source"), source)).status).toBe("ok");
     expect((await owner(root).commit(context(dependent, "dependent"), dependent)).status).toBe("ok");
-    const foreign = create("foreign", "memory.foreign");
+    const foreign = create("foreign", "style.foreign");
     if (foreign.primary?.kind !== "content") throw new Error("fixture requires content");
     foreign.primary.content.metadata.dependencies = [{ ...source.primary!.state.ref, scope: { kind: "project", project_id: `project_${"b".repeat(26)}` } }]; rehash(foreign);
     expect(await owner(root).commit(context(foreign, "foreign_dependency"), foreign)).toMatchObject({ status: "error", error: { code: "scope_denied" } });
     const trash = trashCommand(source);
-    expect(await owner(root).commit(context(trash, "referenced_source"), trash)).toMatchObject({ status: "error", error: { code: "dependency_conflict", conflicts: [{ id: "memory.dependent" }] } });
+    expect(await owner(root).commit(context(trash, "referenced_source"), trash)).toMatchObject({ status: "error", error: { code: "dependency_conflict", conflicts: [{ id: "style.dependent" }] } });
   });
 
   it("requires a committed exact clone source and preserves its provenance", async () => {
-    const root = await newRoot(); const source = create("source", "memory.source");
-    const clone = { ...create("clone", "memory.clone"), action: "clone" as const };
+    const root = await newRoot(); const source = create("source", "style.source");
+    const clone = { ...create("clone", "style.clone"), action: "clone" as const };
     expect(await owner(root).commit(context(clone, "no_source"), clone)).toMatchObject({ status: "error", error: { code: "validation_failed" } });
     if (clone.primary?.kind !== "content") throw new Error("fixture requires content");
     clone.primary.content.metadata.derived_from = source.primary!.state.ref; rehash(clone);
     expect(await owner(root).commit(context(clone, "uncommitted_source"), clone)).toMatchObject({ status: "error", error: { code: "validation_failed" } });
     expect((await owner(root).commit(context(source, "source"), source)).status).toBe("ok");
     expect((await owner(root).commit(context(clone, "clone"), clone)).status).toBe("ok");
-    expect(await owner(root).get(context(clone, "read"), { ...identity, id: "memory.clone" })).toMatchObject({ status: "ok", value: { content: { metadata: { derived_from: source.primary!.state.ref } } } });
+    expect(await owner(root).get(context(clone, "read"), { ...identity, id: "style.clone" })).toMatchObject({ status: "ok", value: { content: { metadata: { derived_from: source.primary!.state.ref } } } });
   });
 
   it("keeps global change notifications visible when a project default is cleared atomically", async () => {
     const root = await newRoot(); const initial = create();
     const project = { kind: "project", project_id: `project_${"b".repeat(26)}` } as const;
     expect((await owner(root).commit(context(initial, "initial"), initial)).status).toBe("ok");
-    const slot = { scope: project, kind: "memory" as const, purpose: "narration" };
+    const slot = { scope: project, kind: "style" as const, purpose: "narration" };
     const binding: ResourceOwnerCommit<Body> = { schema_version: 1, action: "set_default", default_changes: [{ slot, expected_revision: null, target: initial.primary!.state.ref }] };
     expect((await owner(root).commit(context(binding, "project_default", project), binding)).status).toBe("ok");
     const trash = { ...trashCommand(initial), default_changes: [{ slot, expected_revision: 0, target: null }] };
@@ -385,9 +461,9 @@ describe("typed durable resource ownership", () => {
   });
 
   it("rejects unrelated default mutations bundled with a primary resource change", async () => {
-    const root = await newRoot(); const first = create("first", "memory.first"); const second = create("second", "memory.second");
+    const root = await newRoot(); const first = create("first", "style.first"); const second = create("second", "style.second");
     for (const [index, command] of [first, second].entries()) expect((await owner(root).commit(context(command, `create_${index}`), command)).status).toBe("ok");
-    const slot = { scope: global, kind: "memory" as const, purpose: "narration" };
+    const slot = { scope: global, kind: "style" as const, purpose: "narration" };
     const setDefault: ResourceOwnerCommit<Body> = { schema_version: 1, action: "set_default", default_changes: [{ slot, expected_revision: null, target: second.primary!.state.ref }] };
     expect((await owner(root).commit(context(setDefault, "default"), setDefault)).status).toBe("ok");
     const unrelated = { ...trashCommand(first), default_changes: [{ slot, expected_revision: 0, target: null }] };
@@ -403,26 +479,26 @@ describe("typed durable resource ownership", () => {
     update.primary.content.metadata.ref.revision = 1; rehash(update);
     const next: ResourceOwnerCommit<Body> = { ...update, action: "update", primary: { ...update.primary, expected_revision: 0, expected_state_revision: 0, state: { ...update.primary.state, state_revision: 1, status: { ...update.primary.state.status, effective_ref: initial.primary!.state.ref, projection: { state: "failed", ref: update.primary.state.ref, issues: ["index unavailable"] } } } } };
     expect(await owner(root).commit(context(next, "update"), next)).toMatchObject({ status: "ok", value: { result: { saved: true, live: true, projection: "failed", enabled: true } } });
-    const setDefault: ResourceOwnerCommit<Body> = { schema_version: 1, action: "set_default", default_changes: [{ slot: { scope: global, kind: "memory", purpose: "narration" }, expected_revision: null, target: initial.primary!.state.ref }] };
+    const setDefault: ResourceOwnerCommit<Body> = { schema_version: 1, action: "set_default", default_changes: [{ slot: { scope: global, kind: "style", purpose: "narration" }, expected_revision: null, target: initial.primary!.state.ref }] };
     expect(await owner(root).commit(context(setDefault, "default"), setDefault)).toMatchObject({ status: "ok", value: { default_bindings: [{ target: initial.primary!.state.ref }] } });
   });
 
   it("rejects a builtin default whose owner returns state for another identity", async () => {
-    const root = await newRoot(); const system = create("system", "memory.system");
+    const root = await newRoot(); const system = create("system", "style.system");
     if (system.primary?.kind !== "content") throw new Error("fixture requires content");
     system.primary.content.metadata.origin = "system"; rehash(system);
     const content = system.primary.content; const state = system.primary.state;
-    const repository = new FileResourceOwnerRepository({ root, kind: "memory", body, isSystemId: (_kind, id) => id === "memory.system", readSystem: async () => ({ content, state: { ...state, ref: { ...state.ref, id: "memory.unrelated" } } }) });
-    const command: ResourceOwnerCommit<Body> = { schema_version: 1, action: "set_default", default_changes: [{ slot: { scope: global, kind: "memory", purpose: "narration" }, expected_revision: null, target: state.ref }] };
+    const repository = new FileResourceOwnerRepository({ root, kind: "style", body, isSystemId: (_kind, id) => id === "style.system", readSystem: async () => ({ content, state: { ...state, ref: { ...state.ref, id: "style.unrelated" } } }) });
+    const command: ResourceOwnerCommit<Body> = { schema_version: 1, action: "set_default", default_changes: [{ slot: { scope: global, kind: "style", purpose: "narration" }, expected_revision: null, target: state.ref }] };
     expect(await repository.commit(context(command, "bad_system_state"), command)).toMatchObject({ status: "error", error: { code: "validation_failed" } });
   });
 
   it("bounds default purposes per resource and scope without truncating the catalog", async () => {
     const root = await newRoot(); const initial = create();
     expect((await owner(root).commit(context(initial, "initial"), initial)).status).toBe("ok");
-    const defaults: ResourceOwnerCommit<Body> = { schema_version: 1, action: "set_default", default_changes: Array.from({ length: 32 }, (_, index) => ({ slot: { scope: global, kind: "memory", purpose: `purpose.${index}` }, expected_revision: null, target: initial.primary!.state.ref })) };
+    const defaults: ResourceOwnerCommit<Body> = { schema_version: 1, action: "set_default", default_changes: Array.from({ length: 32 }, (_, index) => ({ slot: { scope: global, kind: "style", purpose: `purpose.${index}` }, expected_revision: null, target: initial.primary!.state.ref })) };
     expect((await owner(root).commit(context(defaults, "defaults"), defaults)).status).toBe("ok");
-    const extra: ResourceOwnerCommit<Body> = { schema_version: 1, action: "set_default", default_changes: [{ slot: { scope: global, kind: "memory", purpose: "extra" }, expected_revision: null, target: initial.primary!.state.ref }] };
+    const extra: ResourceOwnerCommit<Body> = { schema_version: 1, action: "set_default", default_changes: [{ slot: { scope: global, kind: "style", purpose: "extra" }, expected_revision: null, target: initial.primary!.state.ref }] };
     expect(await owner(root).commit(context(extra, "extra"), extra)).toMatchObject({ status: "error", error: { code: "unsupported_capability" } });
     const page = await catalog(root).list(context(initial, "read"), { scope: global, kinds: [], query: "", lifecycle: "all", defaults_only: false, limit: 64 });
     expect(page.status).toBe("ok");
@@ -454,27 +530,27 @@ describe("typed durable resource ownership", () => {
   it("pages resources whose combined bodies exceed one record and rejects stale cursors", async () => {
     const root = await newRoot(); const access = context(create(), "read");
     for (let index = 0; index < 7; index++) {
-      const command = create(`${index}${"x".repeat(180_000)}`, `memory.item${index}`);
+      const command = create(`${index}${"x".repeat(180_000)}`, `style.item${index}`);
       expect((await owner(root).commit(context(command, `create_${index}`), command)).status).toBe("ok");
     }
     const query = { scope: global, kinds: [], query: "", lifecycle: "all", defaults_only: false, limit: 3 } as const;
     const first = await catalog(root).list(access, { ...query, kinds: [] });
     expect(first).toMatchObject({ status: "ok", value: { offset: 0, total_count: 7 } });
     if (first.status !== "ok" || !first.value.next_cursor) throw new Error("catalog must continue");
-    expect(first.value.items.map((item) => item.ref.id)).toEqual(["memory.item0", "memory.item1", "memory.item2"]);
+    expect(first.value.items.map((item) => item.ref.id)).toEqual(["style.item0", "style.item1", "style.item2"]);
     const next = await catalog(root).list(access, { ...query, kinds: [], cursor: first.value.next_cursor });
     expect(next).toMatchObject({ status: "ok", value: { offset: 3, total_count: 7 } });
     if (next.status !== "ok" || !next.value.next_cursor) throw new Error("catalog must continue");
-    expect(next.value.items.map((item) => item.ref.id)).toEqual(["memory.item3", "memory.item4", "memory.item5"]);
+    expect(next.value.items.map((item) => item.ref.id)).toEqual(["style.item3", "style.item4", "style.item5"]);
     const last = await catalog(root).list(access, { ...query, kinds: [], cursor: next.value.next_cursor });
     expect(last.status).toBe("ok");
     if (last.status !== "ok") throw new Error("catalog failed");
-    expect(last.value.items.map((item) => item.ref.id)).toEqual(["memory.item6"]);
+    expect(last.value.items.map((item) => item.ref.id)).toEqual(["style.item6"]);
     expect(last.value.next_cursor).toBeUndefined();
     expect(await catalog(root).list(access, { ...query, kinds: [], query: "different", cursor: first.value.next_cursor })).toMatchObject({ status: "error", error: { code: "cursor_invalid" } });
-    const additional = create("new", "memory.new"); expect((await owner(root).commit(context(additional, "additional"), additional)).status).toBe("ok");
+    const additional = create("new", "style.new"); expect((await owner(root).commit(context(additional, "additional"), additional)).status).toBe("ok");
     expect(await catalog(root).list(access, { ...query, kinds: [], cursor: first.value.next_cursor })).toMatchObject({ status: "error", error: { code: "cursor_invalid" } });
-    const directory = join(root, "resource-memory-revisions-v1");
+    const directory = join(root, "resource-style-revisions-v1");
     const sizes = await Promise.all((await readdir(directory)).filter((name) => name.endsWith(".json")).map(async (name) => (await readFile(join(directory, name))).length));
     expect(sizes.reduce((sum, size) => sum + size, 0)).toBeGreaterThan(1_048_576);
     expect(sizes.every((size) => size < 1_048_576)).toBe(true);
@@ -483,17 +559,17 @@ describe("typed durable resource ownership", () => {
   it("filters origin and update time before counting and slicing catalog pages", async () => {
     const root=await newRoot(),access=context(create(),"filter_read");
     for(const [index,origin,date] of [[0,"user","2026-09-01T00:00:00Z"],[1,"agent",timestamp],[2,"user",timestamp],[3,"user",timestamp]] as const){
-      const command=create("Source",`memory.filtered${index}`);
+      const command=create("Source",`style.filtered${index}`);
       if(command.primary?.kind!=="content")throw Error("content required");
       Object.assign(command.primary.content.metadata,{origin,created_at:date,updated_at:date});rehash(command);
       expect((await owner(root).commit(context(command,`filter_${index}`),command)).status).toBe("ok");
     }
     const query={scope:global,kinds:[],query:"",lifecycle:"all",defaults_only:false,limit:1,origin:"user",updated_after:"2026-09-06T00:00:00Z"} as const;
     const first=await catalog(root).list(access,{...query,kinds:[]});
-    expect(first).toMatchObject({status:"ok",value:{total_count:2,items:[{ref:{id:"memory.filtered2"}}]}});
+    expect(first).toMatchObject({status:"ok",value:{total_count:2,items:[{ref:{id:"style.filtered2"}}]}});
     if(first.status!=="ok"||!first.value.next_cursor)throw Error("filtered continuation required");
     const last=await catalog(root).list(access,{...query,kinds:[],cursor:first.value.next_cursor});
-    expect(last).toMatchObject({status:"ok",value:{total_count:2,items:[{ref:{id:"memory.filtered3"}}]}});
+    expect(last).toMatchObject({status:"ok",value:{total_count:2,items:[{ref:{id:"style.filtered3"}}]}});
     if(last.status!=="ok")throw Error("filtered page failed");expect(last.value.next_cursor).toBeUndefined();
     for(const changed of [{origin:"agent" as const},{updated_after:"2026-09-05T00:00:00Z"}])expect(await catalog(root).list(access,{...query,...changed,kinds:[],cursor:first.value.next_cursor})).toMatchObject({status:"error",error:{code:"cursor_invalid"}});
   });
@@ -514,12 +590,12 @@ describe("typed durable resource ownership", () => {
 
   it.each(["afterLinkBeforeSync", "afterLink"])("recovers the exact resource/default receipt after killing a writer at %s", async (boundary) => {
     const sourceRoot = await newRoot(); const targetRoot = await newRoot(); const initial = create();
-    const slot = { scope: global, kind: "memory" as const, purpose: "narration" };
+    const slot = { scope: global, kind: "style" as const, purpose: "narration" };
     const command = { ...initial, default_changes: [{ slot, expected_revision: null, target: initial.primary!.state.ref }] };
     const admission = context(command, "crash_boundary");
     const original = await owner(sourceRoot).commit(admission, command); expect(original.status).toBe("ok");
     const record = (await new FileResourceCommitStore(sourceRoot).readSnapshot()).commits[0]!;
-    await cp(join(sourceRoot, "resource-memory-revisions-v1"), join(targetRoot, "resource-memory-revisions-v1"), { recursive: true });
+    await cp(join(sourceRoot, "resource-style-revisions-v1"), join(targetRoot, "resource-style-revisions-v1"), { recursive: true });
     const input = join(targetRoot, "commit-input.json"); await writeFile(input, JSON.stringify(record));
     const worker = startWorker(boundary, targetRoot, input);
     await workerMessage(worker, (message) => message === "linked"); await stopWorker(worker);
@@ -544,7 +620,7 @@ describe("typed durable resource ownership", () => {
     const root = await newRoot(); const initial = create();
     const project = { kind: "project", project_id: `project_${"b".repeat(26)}` } as const;
     expect((await owner(root).commit(context(initial, "initial"), initial)).status).toBe("ok");
-    const binding: ResourceOwnerCommit<Body> = { schema_version: 1, action: "set_default", default_changes: [{ slot: { scope: project, kind: "memory", purpose: "narration" }, expected_revision: null, target: initial.primary!.state.ref }] };
+    const binding: ResourceOwnerCommit<Body> = { schema_version: 1, action: "set_default", default_changes: [{ slot: { scope: project, kind: "style", purpose: "narration" }, expected_revision: null, target: initial.primary!.state.ref }] };
     expect((await owner(root).commit(context(binding, "project_default", project), binding)).status).toBe("ok");
     const query = { scope: global, kinds: [], query: "", lifecycle: "all", defaults_only: false, limit: 64 } as const;
     const broad = context(initial, "read", project);
@@ -564,7 +640,7 @@ describe("typed durable resource ownership", () => {
   });
 
   it("protects a source still used by an effective historical dependent", async () => {
-    const root = await newRoot(); const source = create("source", "memory.source"); const dependent = create("uses source", "memory.dependent");
+    const root = await newRoot(); const source = create("source", "style.source"); const dependent = create("uses source", "style.dependent");
     if (dependent.primary?.kind !== "content") throw new Error("fixture requires content");
     dependent.primary.content.metadata.dependencies = [source.primary!.state.ref]; rehash(dependent);
     for (const [index, command] of [source, dependent].entries()) expect((await owner(root).commit(context(command, `create_${index}`), command)).status).toBe("ok");
@@ -575,7 +651,7 @@ describe("typed durable resource ownership", () => {
     candidate.primary.state.status.projection = { state: "failed", ref: candidate.primary.state.ref, issues: ["index failed"] };
     expect((await owner(root).commit(context(candidate, "candidate"), candidate)).status).toBe("ok");
     const trash = trashCommand(source);
-    expect(await owner(root).commit(context(trash, "trash_source"), trash)).toMatchObject({ status: "error", error: { code: "dependency_conflict", conflicts: [{ id: "memory.dependent" }] } });
+    expect(await owner(root).commit(context(trash, "trash_source"), trash)).toMatchObject({ status: "error", error: { code: "dependency_conflict", conflicts: [{ id: "style.dependent" }] } });
   });
 
   it.each(["metadata", "state", "defaults", "mutating_input"])("rejects uncommitted %s supplied by a catalog descriptor callback", async (mode) => {
@@ -586,16 +662,16 @@ describe("typed durable resource ownership", () => {
       const result = { ...value.metadata, state_revision: value.state.state_revision, status: value.state.status, default_bindings: [...value.defaults], system_protected: false, allowed_operations: [...resourceOperationSchema.options], restrictions: [] };
       if (mode === "metadata") result.summary = "uncommitted change";
       if (mode === "state") result.state_revision = 99;
-      if (mode === "defaults") result.default_bindings = [{ schema_version: 1, scope: global, kind: "memory", purpose: "invented", revision: 0, target: initial.primary!.state.ref, updated_at: timestamp }];
+      if (mode === "defaults") result.default_bindings = [{ schema_version: 1, scope: global, kind: "style", purpose: "invented", revision: 0, target: initial.primary!.state.ref, updated_at: timestamp }];
       return result;
     } });
     expect(await invalidCatalog.list(context(initial, "read"), { scope: global, kinds: [], query: "", lifecycle: "all", defaults_only: false, limit: 64 })).toMatchObject({ status: "error", error: { code: "validation_failed" } });
   });
 
   it("rejects stale default CAS and scopes catalog and change continuation", async () => {
-    const root = await newRoot(); const initial = create(); const second = create("second", "memory.second");
+    const root = await newRoot(); const initial = create(); const second = create("second", "style.second");
     for (const [index, command] of [initial, second].entries()) expect((await owner(root).commit(context(command, `create_${index}`), command)).status).toBe("ok");
-    const slot = { scope: global, kind: "memory" as const, purpose: "narration" };
+    const slot = { scope: global, kind: "style" as const, purpose: "narration" };
     const setDefault: ResourceOwnerCommit<Body> = { schema_version: 1, action: "set_default", default_changes: [{ slot, expected_revision: null, target: initial.primary!.state.ref }] };
     expect((await owner(root).commit(context(setDefault, "default"), setDefault)).status).toBe("ok");
     const stale = { ...setDefault, default_changes: [{ slot, expected_revision: null, target: second.primary!.state.ref }] };
@@ -620,7 +696,7 @@ describe("typed durable resource ownership", () => {
     expect(last.status === "ok" && last.value.next_cursor).toBeUndefined();
   });
 
-  it.each(["resource-commits-v1", "resource-memory-revisions-v1"])("retains explicit quarantine evidence in %s across restart", async (namespace) => {
+  it.each(["resource-commits-v1", "resource-style-revisions-v1"])("retains explicit quarantine evidence in %s across restart", async (namespace) => {
     const root = await newRoot(); const command = create(); const access = context(command, "initial");
     expect((await owner(root).commit(access, command)).status).toBe("ok");
     const directory = join(root, namespace); const name = (await readdir(directory)).find((entry) => entry.endsWith(".json"))!;
@@ -634,7 +710,7 @@ describe("typed durable resource ownership", () => {
     const rawContext = { ...context(command, "original_context", project) }; const original = structuredClone(rawContext);
     let announce!: () => void; let resume!: () => void;
     const paused = new Promise<void>((resolve) => { announce = resolve; }); const gate = new Promise<void>((resolve) => { resume = resolve; });
-    const repository = new FileResourceOwnerRepository({ root, kind: "memory", body, isSystemId: () => false, hooks: { afterBody: async () => { announce(); await gate; } } });
+    const repository = new FileResourceOwnerRepository({ root, kind: "style", body, isSystemId: () => false, hooks: { afterBody: async () => { announce(); await gate; } } });
     const pending = repository.commit(rawContext, command); await paused;
     rawContext.actor = "system"; rawContext.task_scope = global; rawContext.allow_global = false; rawContext.operation_id = "resource_operation_changed"; resume();
     expect(await pending).toMatchObject({ status: "ok", value: { operation_id: "resource_operation_original_context" } });
@@ -650,17 +726,17 @@ describe("typed durable resource ownership", () => {
 });
 
 it("validates current packaged lookup and its one-version history using the original body contract", async () => {
-  const root = await newRoot(), command = create("packaged", "memory.system");
+  const root = await newRoot(), command = create("packaged", "style.system");
   if (command.primary?.kind !== "content") throw new Error("fixture");
   const content = command.primary.content; content.metadata.origin = "system"; content.metadata.ref.digest = resourceContentDigest(content);
   const ref = content.metadata.ref, state = command.primary.state;
-  const options = { root, kind: "memory" as const, body, isSystemId: (_kind: string, id: string) => id === ref.id, getSystem: async () => ({ content, state }) };
+  const options = { root, kind: "style" as const, body, isSystemId: (_kind: string, id: string) => id === ref.id, getSystem: async () => ({ content, state }) };
   const reader = new FileResourceOwnerRepository(options), id = { id: ref.id, kind: ref.kind, scope: ref.scope }, access = context(command, "read_current_system");
   expect(await reader.get(access, id)).toEqual({ status: "ok", value: { content, state } });
   expect(await reader.history(access, id, { limit: 1 })).toMatchObject({ status: "ok", value: { items: [ref], total_count: 1 } });
   const wrong = new FileResourceOwnerRepository({ ...options, getSystem: async () => ({ content: { ...content, body: { text: "substituted" } }, state }) });
   expect(await wrong.get(access, id)).toMatchObject({ status: "error", error: { code: "validation_failed" } });
-  expect(await reader.get(access, { ...id, id: "memory.other" })).toEqual({ status: "ok", value: undefined });
+  expect(await reader.get(access, { ...id, id: "style.other" })).toEqual({ status: "ok", value: undefined });
 });
 
 it("resolves cross-kind exact packaged dependencies and rejects altered original source evidence", async () => {
@@ -672,7 +748,7 @@ it("resolves cross-kind exact packaged dependencies and rejects altered original
   const custom = create("depends on actual packaged knowledge");
   if (custom.primary?.kind !== "content") throw new Error("fixture");
   custom.primary.content.metadata.dependencies = [content.metadata.ref]; rehash(custom);
-  const options = { root, kind: "memory" as const, body, isSystemId: (kind: string, id: string) => kind === "knowledge" && id === "knowledge.system" };
+  const options = { root, kind: "style" as const, body, isSystemId: (kind: string, id: string) => kind === "knowledge" && id === "knowledge.system" };
   expect(await new FileResourceOwnerRepository(options).commit(context(custom, "without_system_port"), custom)).toMatchObject({ status: "error", error: { code: "validation_failed" } });
   const invalid = new FileResourceOwnerRepository({ ...options, readSystemDependency: async () => ({ content: { ...content, body: { text: "substituted" } }, state }) });
   expect(await invalid.commit(context(custom, "forged_system_body"), custom)).toMatchObject({ status: "error", error: { code: "validation_failed" } });

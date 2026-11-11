@@ -42,7 +42,7 @@ export const agentConversationTurnSchema = z.object({
 export const agentConversationContextItemSchema = z.object({
   content: contextTextSchema,
   content_digest: sha256Schema,
-  kind: z.enum(["knowledge", "memory"]),
+  kind: z.enum(["knowledge"]),
   label: labelSchema,
 }).strict();
 
@@ -76,7 +76,7 @@ export const agentConversationDecisionSchema = z.object({
 
 export const agentConversationActivitySchema = z.object({
   item_count: z.number().int().safe().nonnegative(),
-  kind: z.enum(["decision", "knowledge", "memory", "skills"]),
+  kind: z.enum(["decision", "knowledge", "skills"]),
   schema_version: z.literal(1),
   sequence: z.number().int().safe().nonnegative(),
   status: z.enum(["completed", "failed", "running"]),

@@ -6,7 +6,7 @@ import { join, resolve } from "node:path";
 import { afterEach, expect, it } from "vitest";
 import { unwrapResource } from "@onepix/application";
 import { taskSessionSchema, type ResourceScope, type ResourceRevisionRef, type CreationStage } from "@onepix/domain";
-import { MemoryResourceOwner, SkillResourceOwner, StyleResourceOwner } from "@onepix/library-management";
+import { SkillResourceOwner, StyleResourceOwner } from "@onepix/library-management";
 import { createDesktopCreationResourceSources } from "../../src/utility/resources/sources.js";
 import { loadCreationResources } from "../../src/utility/task-session/creation-resources.js";
 const roots: string[] = [];
@@ -14,19 +14,22 @@ afterEach(async () => { for (const root of roots.splice(0)) await rm(root, { rec
 const global = { kind: "global" } as const;
 const project = { kind: "project", project_id: `project_${"p".repeat(26)}` } as const;
 const now = "2026-09-10T00:00:00Z";
+async function failStylePreparation(ref: ResourceRevisionRef): Promise<void> {
+ if(ref.kind==="style")throw Error("system_style_adopted_readiness_missing");
+}
 it.each([false,true])("keeps resource maintenance available with an unprepared pinned style after adoption=%s",async readinessCommitted=>{
  const f=await fixture(),ref:ResourceRevisionRef={kind:"style",id:"onepix-neutral",scope:global,revision:0,digest:"6bdd69461d3db64545fb2780f5941846b5c89320b19019d6621f73638cbfe0db"};
  const exact=unwrapResource(await f.host.repositories.style.readVersion(f.access(),ref))!;
  expect(exact.recorded_state.status.validation.state).toBe("unverified");
- const memory=await f.save("Keep the verified workflow reusable");
- const boundResources=[{ref},{ref:memory.state.ref}];
+ const knowledge=await f.save("Keep the verified workflow reusable");
+ const boundResources=[{ref},{ref:knowledge.state.ref}];
  const boundary={taskSession:f.task,sources:async()=>f.host,metadata:{get:async()=>f.task},boundResources,readiness:{schema_version:1 as const,choices:[],rendering_fallback:null,style_root:ref},readinessCommitted,
-  prepareResource:async()=>{throw Error("system_style_adopted_readiness_missing");}};
+  prepareResource:failStylePreparation};
  const resolved=await loadCreationResources({...boundary,purpose:"context"});
- expect(resolved.pages.some(page=>page.ref.kind==="memory"&&page.text.includes("Keep the verified workflow reusable"))).toBe(true);
+ expect(resolved.pages.some(page=>page.ref.kind==="knowledge"&&page.text.includes("Keep the verified workflow reusable"))).toBe(true);
  expect(resolved.pages.some(page=>page.ref.kind==="style")).toBe(false);
  expect(resolved.diagnostics).toContain("style:preparation_pending:original rendering readiness is unavailable; ordinary maintenance may continue");
- expect(boundResources).toEqual([{ref},{ref:memory.state.ref}]);
+ expect(boundResources).toEqual([{ref},{ref:knowledge.state.ref}]);
  for(const purpose of ["selection","adoption"] as const)await expect(loadCreationResources({...boundary,purpose})).rejects.toThrow("system_style_adopted_readiness_missing");
  expect(unwrapResource(await f.host.repositories.style.readVersion(f.access(),ref))?.recorded_state).toEqual(exact.recorded_state);
 });
@@ -35,16 +38,16 @@ it("keeps maintenance readable when an adopted style source is no longer install
  expect(unwrapResource(await f.host.repositories.style.readVersion(f.access(),ref))).toBeUndefined();
  const layout={kind:"style" as const,id:"onepix-neutral.layout",scope:global,revision:0,digest:"de178f75daaf6b8601637da8fbf0689b5c027575915ed1af4002217ba32febb8"};
  const brand={kind:"style" as const,id:"onepix-neutral.brand",scope:global,revision:0,digest:"3f4f664ae1de00532081a742a28eaa267a6c641b64e54685d93c6035dbe0ad0f"};
- const memory=await f.save("Retain the current video and save resources only"),boundResources=[{ref,dependencies:[layout,brand]},{ref:memory.state.ref}];
+ const knowledge=await f.save("Retain the current video and save resources only"),boundResources=[{ref,dependencies:[layout,brand]},{ref:knowledge.state.ref}];
  const boundary={taskSession:f.task,sources:async()=>f.host,metadata:{get:async()=>f.task},boundResources,boundStyleSelection:{schema_version:1 as const,preset:{...ref,kind:"style" as const},components:{layout,brand,art:null,camera:null}},readiness:{schema_version:1 as const,choices:[],rendering_fallback:null,style_root:ref},readinessCommitted:true,
-  prepareResource:async()=>{throw Error("system_style_adopted_readiness_missing");}};
+  prepareResource:failStylePreparation};
  const resolved=await loadCreationResources({...boundary,purpose:"context"});
- expect(resolved.pages.some(page=>page.ref.kind==="memory"&&page.text.includes("Retain the current video"))).toBe(true);
+ expect(resolved.pages.some(page=>page.ref.kind==="knowledge"&&page.text.includes("Retain the current video"))).toBe(true);
  expect(resolved.pages.some(page=>page.ref.kind==="style")).toBe(false);
  expect(resolved.stylePins).toEqual([]);expect(resolved.diagnostics).toContain("style:preparation_pending:original rendering readiness is unavailable; ordinary maintenance may continue");
  for(const purpose of ["selection","adoption"] as const)await expect(loadCreationResources({...boundary,purpose})).rejects.toThrow("system_style_adopted_readiness_missing");
  await expect(loadCreationResources({...boundary,purpose:"context",readinessCommitted:false})).rejects.toThrow("creation_resource_selection_unavailable");
- expect(boundResources).toEqual([{ref,dependencies:[layout,brand]},{ref:memory.state.ref}]);
+ expect(boundResources).toEqual([{ref,dependencies:[layout,brand]},{ref:knowledge.state.ref}]);
 });
 it.each(["absent","unknown"] as const)("builtin style: verified source ignores old %s preview receipts while retaining owner checks",async status=>{
  const f=await fixture(),ref=(await f.host.inventory.headers()).find(item=>item.metadata.ref.kind==="style"&&item.metadata.ref.id==="onepix-neutral")!.metadata.ref;
@@ -65,31 +68,31 @@ it.each(["absent","unknown"] as const)("builtin style: verified source ignores o
 async function fixture() {
  const root = await mkdtemp(join(tmpdir(), "onepix-creator-context-")); roots.push(root);
  const host = await createDesktopCreationResourceSources({now:()=>"2026-10-21T00:00:00Z",signal:new AbortController().signal, root, resourcesRoot: resolve("resources"), policyKeys: { knowledge:"1".repeat(64), style:"2".repeat(64), skill:"3".repeat(64) } });
- const owner = new MemoryResourceOwner({ ...host.ownerDependencies.memory, publications:host.repositories.memory, evidence:{resolve:async()=>undefined} });
+ const owner = host.knowledge;
  let sequence=0;
  const access=(scope:ResourceScope=global)=>({actor:"user" as const,task_scope:scope,allow_global:true,operation_id:`resource_operation_context_${++sequence}`,timestamp:now});
  const task=taskSessionSchema.parse({schema_version:1,task_session_id:`task_session_${"a".repeat(26)}`,kind:"agent",phase:"draft",revision:0,created_at:now,updated_at:now,display_title:"Film",output_policy:"global",agent_session_ids:[],run_task_ids:[]});
  let current=task;
  const save=async(content:string,scope:ResourceScope=global,stages:CreationStage[]=[])=>{
-   const identity={kind:"memory" as const,id:"memory.preference",scope}, old=unwrapResource(await owner.get(access(scope),identity));
-   unwrapResource(await owner.mutate(access(scope),{schema_version:1,action:old?"update":"create",identity,...(old?{expected_revision:old.state.ref.revision}:{}),fields:{name:"Preference",summary:"Creator preference",applicability:{stages,tags:[],languages:[],condition:""}},body:{schema_version:1,preference_key:"subtitles",content,basis:"explicit",evidence:[{kind:"user_edit"}],merged_sources:[]},reason:"Save preference"}));
+   const identity={kind:"knowledge" as const,id:"knowledge.notes",scope}, old=unwrapResource(await owner.get(access(scope),identity));
+   unwrapResource(await owner.mutate(access(scope),{schema_version:1,action:old?"update":"create",identity,...(old?{expected_revision:old.state.ref.revision}:{}),fields:{name:"Preference",summary:"Creator preference",applicability:{stages,tags:[],languages:[],condition:""}},body:{schema_version:1,subtype:"collection",description:content},reason:"Save preference"}));
    const saved=unwrapResource(await owner.get(access(scope),identity))!;
    unwrapResource(await owner.mutate(access(scope),{schema_version:1,action:"validate",identity,expected_revision:saved.state.ref.revision,expected_state_revision:saved.state.state_revision,reason:"Validate saved preference"}));
    return unwrapResource(await owner.get(access(scope),identity))!;
  };
- const setDefault=async(ref:ResourceRevisionRef|null,scope:ResourceScope=global,purpose="creation")=>{const slot={scope,kind:"memory" as const,purpose},old=unwrapResource(await host.catalog.getDefault(access(scope),slot));unwrapResource(await owner.mutate(access(scope),{schema_version:1,action:"set_default",change:{slot,expected_revision:old?.revision??null,target:ref},reason:"Choose default"}));};
+ const setDefault=async(ref:ResourceRevisionRef|null,scope:ResourceScope=global,purpose="creation")=>{const slot={scope,kind:"knowledge" as const,purpose},old=unwrapResource(await host.catalog.getDefault(access(scope),slot));unwrapResource(await owner.mutate(access(scope),{schema_version:1,action:"set_default",change:{slot,expected_revision:old?.revision??null,target:ref},reason:"Choose default"}));};
  const load=(boundary:{signal?:AbortSignal;stage?:CreationStage}={})=>loadCreationResources({taskSession:current,sources:async()=>host,metadata:{get:async()=>current},...boundary});
  return {root,host,owner,access,task,save,setDefault,load,setTask:(value:typeof task)=>{current=value;}};
 }
 it("uses shared actual owner mutations at the next boundary with exact text proofs and removes disabled guidance",async()=>{
  const f=await fixture();const first=await f.save("Keep captions concise");await f.setDefault(first.state.ref);
  const initial=await f.load();expect(initial.pages).toHaveLength(1);expect(initial.diagnostics).toEqual([]);
- expect(initial.pages[0]!.ref).toEqual(first.state.ref);expect(JSON.parse(initial.pages[0]!.text).content).toBe("Keep captions concise");
+ expect(initial.pages[0]!.ref).toEqual(first.state.ref);expect(JSON.parse(initial.pages[0]!.text).description).toBe("Keep captions concise");
  expect(initial.pages[0]!.page_digest).toBe(createHash("sha256").update(initial.pages[0]!.text).digest("hex"));expect(initial.pages[0]!.page_digest).not.toBe(first.state.ref.digest);
  const second=await f.save("Use complete sentences");await f.setDefault(second.state.ref);expect((await f.load()).pages[0]!.ref).toEqual(second.state.ref);expect(initial.pages[0]!.ref).toEqual(first.state.ref);
  const current=unwrapResource(await f.owner.get(f.access(),{id:second.state.ref.id,kind:second.state.ref.kind,scope:second.state.ref.scope}))!;
  unwrapResource(await f.owner.mutate(f.access(),{schema_version:1,action:"set_enabled",identity:{kind:second.state.ref.kind,id:second.state.ref.id,scope:global},expected_revision:current.state.ref.revision,expected_state_revision:current.state.state_revision,enabled:false,reason:"Disable guidance"}));
- expect(await f.load()).toEqual({pages:[],stylePins:[],diagnostics:["memory:default_inactive:use resources.get-default with purpose creation and reselect an effective resource"]});
+ expect(await f.load()).toEqual({pages:[],stylePins:[],diagnostics:["knowledge:default_inactive:use resources.get-default with purpose creation and reselect an effective resource"]});
 });
 it("shows an admitted exact candidate as trial-only guidance before ordinary actions",async()=>{
  const f=await fixture(),host=f.host;
@@ -186,8 +189,8 @@ it("loads multiple exact explicit refs and refuses stale refs instead of silentl
 
 it("resolves explicit new-intent selections against unchanged original metadata only", async () => {
   const f = await fixture();
-  const memory = await f.save("Keep the original narration");
-  await f.setDefault(memory.state.ref);
+  const knowledge = await f.save("Keep the original narration");
+  await f.setDefault(knowledge.state.ref);
   const candidate = taskSessionSchema.parse({ ...f.task, agent_composition: { schema_version: 2, source_selections: { knowledge: [], skills: [] } } });
   const boundary = { taskSession: candidate, original_metadata: f.task, sources: async () => f.host, metadata: { get: async () => f.task } };
   expect((await loadCreationResources(boundary)).pages).toHaveLength(1);
@@ -349,7 +352,7 @@ it("progressive Knowledge loading selects matching later source ranges and keeps
 
 },90000);
 
-it("reports a recoverable context limit instead of dropping required memory constraints", async () => {
+it("reports a recoverable context limit instead of dropping required knowledge", async () => {
  const f=await fixture(),saved=await f.save("Keep every required brand constraint. ".repeat(100));await f.setDefault(saved.state.ref);
- await expect(loadCreationResources({taskSession:f.task,sources:async()=>f.host,metadata:{get:async()=>f.task},query:"A product video",max_context_bytes:512})).rejects.toThrow("context_limit");
+ await expect(loadCreationResources({taskSession:f.task,sources:async()=>f.host,metadata:{get:async()=>f.task},max_context_bytes:512})).rejects.toThrow("context_limit");
 });

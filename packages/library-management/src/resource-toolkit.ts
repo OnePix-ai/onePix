@@ -3,7 +3,6 @@ import { ResourceOwnerError, resourceCatalogQuerySchema, resourceHistoryPageSche
 import { resourceCatalogPageSchema, resourceChangesCursorSchema, resourceChangesPageSchema, resourceDefaultBindingSchema, resourceDefaultSlotSchema, resourceIdSchema, resourceIdentitySchema, resourceRevisionRefSchema, resourceScopeSchema, sha256Schema, styleSourceBodySchema } from "@onepix/domain";
 import { skillBundlePathV2Schema } from "@onepix/skills";
 import { KnowledgeResourceOwner, knowledgeDocumentBodySchema, knowledgeEvidenceSchema, knowledgeResourceBodySchema, knowledgeSearchCursorSchema, knowledgeSearchInputSchema } from "./knowledge-owner.js";
-import { MemoryResourceOwner, memoryResourceBodySchema } from "./memory-owner.js";
 import { SkillResourceOwner, skillResourceBodySchema } from "./skill-owner.js";
 import { StyleResourceOwner } from "./style-owner.js";
 import { ResourceSelectionResolver, resourceSelectionRequestSchema, resolvedResourceSelectionSchema } from "./resource-selection.js";
@@ -25,7 +24,6 @@ export interface ResourceReadToolkitDependencies {
   readonly mode: "read";
   readonly owners: {
     readonly knowledge: Pick<KnowledgeResourceOwner, ResourceReadMethods | "readSection" | "search">;
-    readonly memory: Pick<MemoryResourceOwner, ResourceReadMethods>;
     readonly skill: Pick<SkillResourceOwner, ResourceReadMethods>;
     readonly style: Pick<StyleResourceOwner, ResourceReadMethods>;
   };
@@ -34,7 +32,7 @@ export interface ResourceReadToolkitDependencies {
 }
 export interface ResourceToolkitDependencies {
   readonly mode?: "full";
-  readonly owners: { readonly knowledge: KnowledgeResourceOwner; readonly memory: MemoryResourceOwner; readonly skill: SkillResourceOwner; readonly style: StyleResourceOwner };
+  readonly owners: { readonly knowledge: KnowledgeResourceOwner; readonly skill: SkillResourceOwner; readonly style: StyleResourceOwner };
   readonly catalog: ResourceCatalogPort;
   readonly files: ResourceAttachmentStore;
 }
@@ -72,7 +70,7 @@ export function createResourceToolkit(deps: ResourceToolkitDependencies | Resour
       ...(lookup ? { lookup: (input: unknown, context: ResourceToolkitContext) => invoke(input, context, lookup, true) } : {}),
     });
   };
-  add("resources.list", "Discover styles, knowledge, memory and skills in the permitted scope. Query filters metadata; summaries are not full reads. Follow next_cursor to finish the snapshot.", resourceCatalogQuerySchema, resourceCatalogPageSchema, async (input, ctx) => unwrapResource(await catalog.list(ctx.access, input)));
+  add("resources.list", "Discover styles, knowledge and skills in the permitted scope. Query filters metadata; summaries are not full reads. Follow next_cursor to finish the snapshot.", resourceCatalogQuerySchema, resourceCatalogPageSchema, async (input, ctx) => unwrapResource(await catalog.list(ctx.access, input)));
   add("resources.get", "Read the current metadata and lifecycle/validation/preview status without loading the full body. Use its exact ref with resources.read.", z.object({ identity: resourceIdentitySchema }).strict(), resourceCurrentSummarySchema.nullable(), async (input, ctx) => {
     const current = unwrapResource<ResourceOwnedCurrent<unknown> | undefined>(await owners[input.identity.kind].get(ctx.access, input.identity));
     return current ? { metadata: current.content.metadata, state: current.state } : null;
@@ -111,8 +109,8 @@ export function createResourceToolkit(deps: ResourceToolkitDependencies | Resour
     if (!page) throw new ResourceOwnerError("not_found", "Owned skill file bytes are missing");
     return { ...utf8Page(page.bytes, page.offset, page.total_bytes), ref: input.ref, source: file.ref };
   });
-  if (mutations) for (const kind of ["knowledge", "memory", "skill", "style"] as const) {
-    const body = { knowledge: knowledgeResourceBodySchema, memory: memoryResourceBodySchema, skill: skillResourceBodySchema, style: styleSourceBodySchema }[kind];
+  if (mutations) for (const kind of ["knowledge", "skill", "style"] as const) {
+    const body = { knowledge: knowledgeResourceBodySchema, skill: skillResourceBodySchema, style: styleSourceBodySchema }[kind];
     add(`resources.${kind}.mutate`, `Create, update, clone, trash, restore, validate, enable or set a default ${kind}. System sources are read-only; clone them to a new custom ID. Use purpose creation when setting the automatic creator-context default for this kind; a null slot suppresses automatic selection. Read current revisions before edits. Saved content is separate from validation/preview readiness; pending is not usable.`, resourceMutationInputSchema(kind, body as z.ZodType), resourceMutationOutcomeSchema, async (input, ctx) => {
       if (!ctx.mutation) throw new ResourceOwnerError("scope_denied", "Resource mutation requires original host operation authority");
       return unwrapResource(await mutations[kind].mutate(ctx.mutation, input));

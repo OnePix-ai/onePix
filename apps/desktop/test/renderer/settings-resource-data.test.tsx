@@ -6,48 +6,48 @@ import { settingsFixture } from "./settings-resource-fixture.js";
 import { resourceDescriptor } from "../task-resource-fixtures.js";
 afterEach(cleanup);
 it("loads only selected body and does not drain catalog continuation", async () => {
- const f=settingsFixture("memory");for(let i=1;i<32;i++)f.records.push(resourceDescriptor(`memory.${i}`,"memory",`Memory ${i}`,0));
+ const f=settingsFixture();for(let i=1;i<32;i++)f.records.push(resourceDescriptor(`knowledge.${i}`,"knowledge",`Collection ${i}`,0));
  const original=f.settings.getMockImplementation()!;
  f.settings.mockImplementation(async request=>{const result=await original(request);if(result.kind==="settings"&&result.value.kind==="list")return {...result,value:{kind:"list",page:{...result.value.page,total_count:10000,next_cursor:{schema_version:1,scope:{kind:"global"},query_digest:"a".repeat(64),system_inventory_digest:"b".repeat(64),catalog_revision:0,offset:32}}}};return result;});
- const {result}=renderHook(()=>useSettingsResources({api:f.api,projects:[],onDetailChange:()=>{},utilityReady:true},"memory","global","","all"));
+ const {result}=renderHook(()=>useSettingsResources({api:f.api,projects:[],onDetailChange:()=>{},utilityReady:true},"knowledge","global","","all"));
  await waitFor(()=>expect(result.current.loading).toBe(false));
  expect(f.settings.mock.calls.filter(([request])=>request.action.kind==="list")).toHaveLength(1);
  expect(f.settings.mock.calls.filter(([request])=>request.action.kind==="read")).toHaveLength(1);
 });
 it("settles a deferred save after catalog polling refresh without stranding busy state", async () => {
- const f=settingsFixture("memory"), original=f.settings.getMockImplementation()!;
+ const f=settingsFixture(), original=f.settings.getMockImplementation()!;
  let finish:((value:Awaited<ReturnType<typeof original>>)=>void)|undefined;
  f.settings.mockImplementation(async request=>{
-  if(request.action.kind==="save_memory")return new Promise(resolve=>{finish=resolve;});
+  if(request.action.kind==="save_collection")return new Promise(resolve=>{finish=resolve;});
   const value=await original(request);
   if(request.action.kind==="changes"&&finish&&value.kind==="settings"&&value.value.kind==="changes")return {kind:"settings",value:{kind:"changes",page:{...value.value.page,catalog_revision:1,through_revision:1}}};
   return value;
  });
- const {result}=renderHook(()=>useSettingsResources({api:f.api,projects:[],onDetailChange:()=>{},utilityReady:true},"memory","global","","all"));
+ const {result}=renderHook(()=>useSettingsResources({api:f.api,projects:[],onDetailChange:()=>{},utilityReady:true},"knowledge","global","","all"));
  await waitFor(()=>expect(result.current.loading).toBe(false));
  let operation:Promise<boolean>;
- const action={kind:"save_memory" as const,id:"memory.first",expected_revision:0,fields:{name:"Preference",summary:"",applicability:{stages:[],tags:[],languages:[],condition:""}},preference_key:"language",content:"Concise"};
+ const action={kind:"save_collection" as const,id:"knowledge.first",expected_revision:0,fields:{name:"Collection",summary:"",applicability:{stages:[],tags:[],languages:[],condition:""}},description:"Concise"};
  act(()=>{operation=result.current.mutate({kind:"global"},action);});await waitFor(()=>expect(result.current.submitting).toBe(true));
  await waitFor(()=>expect(f.settings.mock.calls.filter(([request])=>request.action.kind==="list").length).toBeGreaterThan(1),{timeout:4000});await waitFor(()=>expect(result.current.loading).toBe(false));
  await act(async()=>{finish!(await original({target:{kind:"workspace"},action}));await operation;});
  expect(result.current.submitting).toBe(false);expect(await operation!).toBe(true);
 });
 it("ignores old API save completion while allowing the replacement API to submit", async()=>{
- const f=settingsFixture("memory"), replacement=settingsFixture("memory"), original=f.settings.getMockImplementation()!;
+ const f=settingsFixture(), replacement=settingsFixture(), original=f.settings.getMockImplementation()!;
  let finish:((value:Awaited<ReturnType<typeof original>>)=>void)|undefined;
- f.settings.mockImplementation(async request=>request.action.kind==="save_memory"?new Promise(resolve=>{finish=resolve;}):original(request));
- const {result,rerender}=renderHook(({api})=>useSettingsResources({api,projects:[],onDetailChange:()=>{},utilityReady:true},"memory","global","","all"),{initialProps:{api:f.api}});
- await waitFor(()=>expect(result.current.loading).toBe(false));const action={kind:"save_memory" as const,id:"memory.first",expected_revision:0,fields:{name:"Preference",summary:"",applicability:{stages:[],tags:[],languages:[],condition:""}},preference_key:"language",content:"Concise"};
+ f.settings.mockImplementation(async request=>request.action.kind==="save_collection"?new Promise(resolve=>{finish=resolve;}):original(request));
+ const {result,rerender}=renderHook(({api})=>useSettingsResources({api,projects:[],onDetailChange:()=>{},utilityReady:true},"knowledge","global","","all"),{initialProps:{api:f.api}});
+ await waitFor(()=>expect(result.current.loading).toBe(false));const action={kind:"save_collection" as const,id:"knowledge.first",expected_revision:0,fields:{name:"Collection",summary:"",applicability:{stages:[],tags:[],languages:[],condition:""}},description:"Concise"};
  let operation:Promise<boolean>;act(()=>{operation=result.current.mutate({kind:"global"},action);});await waitFor(()=>expect(result.current.submitting).toBe(true));
  rerender({api:replacement.api});await waitFor(()=>expect(result.current.submitting).toBe(false));
  await act(async()=>{finish!(await original({target:{kind:"workspace"},action}));expect(await operation).toBe(false);});
- expect(replacement.settings.mock.calls.some(([request])=>request.action.kind==="save_memory")).toBe(false);
+ expect(replacement.settings.mock.calls.some(([request])=>request.action.kind==="save_collection")).toBe(false);
 });
-function pagedMemoryFixture() {
- const fixture = settingsFixture("memory");
+function pagedKnowledgeFixture() {
+ const fixture = settingsFixture();
  const original = fixture.settings.getMockImplementation()!;
- const second = resourceDescriptor("memory.second", "memory", "Second page", 0);
- const third = resourceDescriptor("memory.third", "memory", "Third page", 0);
+ const second = resourceDescriptor("knowledge.second", "knowledge", "Second page", 0);
+ const third = resourceDescriptor("knowledge.third", "knowledge", "Third page", 0);
  fixture.records.push(second, third);
  let revision = 0;
  const pending = { wait: undefined as Promise<void> | undefined, error: false };
@@ -67,8 +67,8 @@ function pagedMemoryFixture() {
  return { ...fixture, second, third, pending, expire: () => { revision++; } };
 }
 it("appends one page per request and keeps loaded rows while waiting", async () => {
- const f = pagedMemoryFixture();
- const { result } = renderHook(() => useSettingsResources({ api: f.api, projects: [], onDetailChange: () => {}, utilityReady: true }, "memory", "global", "", "all"));
+ const f = pagedKnowledgeFixture();
+ const { result } = renderHook(() => useSettingsResources({ api: f.api, projects: [], onDetailChange: () => {}, utilityReady: true }, "knowledge", "global", "", "all"));
  await waitFor(() => expect(result.current.loadMore).toBeTypeOf("function"));
  let release!: () => void;
  f.pending.wait = new Promise<void>(resolve => { release = resolve; });
@@ -87,8 +87,8 @@ it("appends one page per request and keeps loaded rows while waiting", async () 
  expect(f.settings.mock.calls.filter(([request]) => request.action.kind === "list")).toHaveLength(2);
 });
 it("discards an in-flight append after changing the query", async () => {
- const f = pagedMemoryFixture();
- const { result, rerender } = renderHook(({ query }) => useSettingsResources({ api: f.api, projects: [], onDetailChange: () => {}, utilityReady: true }, "memory", "global", query, "all"), { initialProps: { query: "" } });
+ const f = pagedKnowledgeFixture();
+ const { result, rerender } = renderHook(({ query }) => useSettingsResources({ api: f.api, projects: [], onDetailChange: () => {}, utilityReady: true }, "knowledge", "global", query, "all"), { initialProps: { query: "" } });
  await waitFor(() => expect(result.current.loadMore).toBeTypeOf("function"));
  let release!: () => void;
  f.pending.wait = new Promise<void>(resolve => { release = resolve; });
@@ -101,8 +101,8 @@ it("discards an in-flight append after changing the query", async () => {
  expect(result.current.loadingMore).toBe(false);
 });
 it("recovers an expired append cursor from a fresh snapshot and keeps the selection", async () => {
- const f = pagedMemoryFixture();
- const { result } = renderHook(() => useSettingsResources({ api: f.api, projects: [], onDetailChange: () => {}, utilityReady: true }, "memory", "global", "", "all"));
+ const f = pagedKnowledgeFixture();
+ const { result } = renderHook(() => useSettingsResources({ api: f.api, projects: [], onDetailChange: () => {}, utilityReady: true }, "knowledge", "global", "", "all"));
  await waitFor(() => expect(result.current.loadMore).toBeTypeOf("function"));
  act(() => result.current.loadMore!());
  await waitFor(() => expect(result.current.records).toHaveLength(2));
@@ -118,8 +118,8 @@ it("recovers an expired append cursor from a fresh snapshot and keeps the select
  expect(result.current.loadMore).toBeUndefined();
 });
 it("retains the current list and allows retry after a failed append", async () => {
- const f = pagedMemoryFixture();
- const { result } = renderHook(() => useSettingsResources({ api: f.api, projects: [], onDetailChange: () => {}, utilityReady: true }, "memory", "global", "", "all"));
+ const f = pagedKnowledgeFixture();
+ const { result } = renderHook(() => useSettingsResources({ api: f.api, projects: [], onDetailChange: () => {}, utilityReady: true }, "knowledge", "global", "", "all"));
  await waitFor(() => expect(result.current.loadMore).toBeTypeOf("function"));
  f.pending.error = true;
  act(() => result.current.loadMore!());
@@ -132,13 +132,13 @@ it("retains the current list and allows retry after a failed append", async () =
  expect(result.current.loadMoreError).toBeUndefined();
 });
 it("unblocks continuation after a transient catalog polling failure clears", async () => {
- const f = pagedMemoryFixture();
+ const f = pagedKnowledgeFixture();
  const original = f.settings.getMockImplementation()!;
  let failPoll = true;
  f.settings.mockImplementation(async request => request.action.kind === "changes" && failPoll ? { kind: "error", code: "recovery_required" } : original(request));
  vi.useFakeTimers();
  try {
-  const { result, unmount } = renderHook(() => useSettingsResources({ api: f.api, projects: [], onDetailChange: () => {}, utilityReady: true }, "memory", "global", "", "all"));
+  const { result, unmount } = renderHook(() => useSettingsResources({ api: f.api, projects: [], onDetailChange: () => {}, utilityReady: true }, "knowledge", "global", "", "all"));
   await act(async () => {});
   await act(async () => vi.advanceTimersByTimeAsync(2000));
   expect(result.current.loadMoreError).toContain("recovery_required");
@@ -154,10 +154,10 @@ it("unblocks continuation after a transient catalog polling failure clears", asy
  }
 });
 it("opens a receipt reference independently of the first catalog page",async()=>{
- const f=settingsFixture("memory"),original=f.settings.getMockImplementation()!,selected=resourceDescriptor("memory.receipt","memory","Receipt memory",3);f.records.push(selected);
+ const f=settingsFixture(),original=f.settings.getMockImplementation()!,selected=resourceDescriptor("knowledge.receipt","knowledge","Receipt collection",3);f.records.push(selected);
  f.settings.mockImplementation(async request=>{const result=await original(request);if(request.action.kind==="list"&&result.kind==="settings"&&result.value.kind==="list")return {...result,value:{...result.value,page:{...result.value.page,items:[f.records[0]!],total_count:2}}};return result;});
- const {result}=renderHook(()=>useSettingsResources({api:f.api,projects:[],onDetailChange:()=>{},utilityReady:true,initialReference:selected.ref},"memory","global","","all"));
+ const {result}=renderHook(()=>useSettingsResources({api:f.api,projects:[],onDetailChange:()=>{},utilityReady:true,initialReference:selected.ref},"knowledge","global","","all"));
  await waitFor(()=>expect(result.current.detail?.descriptor.ref.id).toBe(selected.ref.id));
- expect(f.settings.mock.calls.filter(([request])=>request.action.kind==="get").map(([request])=>request.action)).toContainEqual({kind:"get",identity:{id:selected.ref.id,kind:"memory",scope:{kind:"global"}}});
+ expect(f.settings.mock.calls.filter(([request])=>request.action.kind==="get").map(([request])=>request.action)).toContainEqual({kind:"get",identity:{id:selected.ref.id,kind:"knowledge",scope:{kind:"global"}}});
  expect(result.current.selected).toContain(selected.ref.id);
 });

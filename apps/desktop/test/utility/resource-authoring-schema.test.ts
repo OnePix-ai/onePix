@@ -11,7 +11,12 @@ function setup(){
  const context={signal:new AbortController().signal,task:{allowed_commands:[tool,{id:"resources.read",version:"1.0.0"},...commands.map(({id,version})=>({id,version}))]}} as AgentCommandExecutionContext;
  return {registry,context,describe:commands[0]!};
 }
-it.each(["knowledge","memory","skill","style"])("loads only the exact %s authoring contract while retaining original dispatch validation",async kind=>{
+it("exposes only the supported reusable resource kinds for authoring", () => {
+ const jsonSchema = z.object({ oneOf: z.array(z.object({ properties: z.object({ kind: z.object({ const: z.string() }) }) })) });
+ const kinds = jsonSchema.parse(resourceAuthorInputJsonSchema).oneOf.map(branch => branch.properties.kind.const);
+ expect(kinds).toEqual(["knowledge", "skill", "style"]);
+});
+it.each(["knowledge","skill","style"])("loads only the exact %s authoring contract while retaining original dispatch validation",async kind=>{
  const {registry,context,describe}=setup(),full=registry.creationDescriptors([tool])[0]!;
  const result=await describe.execute({tool,resource_kind:kind},context) as {descriptor:{resource_kind:string;input_schema:{oneOf:{properties:{kind:{const:string}}}[]}}};
  expect(result.descriptor.resource_kind).toBe(kind);

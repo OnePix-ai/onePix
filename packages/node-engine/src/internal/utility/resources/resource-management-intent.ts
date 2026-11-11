@@ -13,7 +13,7 @@ export interface CreationManagementEvidence {
   readonly scope: ResourceScope;
 }
 export interface CreationManagementRequest {
-  readonly kind: "style" | "knowledge" | "memory" | "skill" | "asset";
+  readonly kind: "style" | "knowledge" | "skill" | "asset";
   readonly action: string;
   readonly enabled?: boolean|undefined;
   readonly default_mode?: "set"|"clear"|undefined;

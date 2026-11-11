@@ -156,20 +156,20 @@ const learningConfigurationFactSchema = z.discriminatedUnion("command", [
   }).strict(),
   z.object({
     command: z.literal("library.read"),
-    library_kind: z.enum(["knowledge", "memory", "skill"]),
+    library_kind: z.enum(["knowledge", "skill"]),
     scope: learningLibraryScopeSchema,
   }).strict(),
   z.object({
     command: z.literal("library.draft-upsert"),
     expected_revision: learningRevisionSchema.nullable(),
     record_id: learningRecordIdSchema,
-    record_kind: z.enum(["knowledge-collection", "knowledge-document", "memory", "skill"]),
+    record_kind: z.enum(["knowledge-collection", "knowledge-document", "skill"]),
     scope: learningLibraryScopeSchema,
   }).strict(),
   z.object({
     command: z.literal("library.change-request"),
     expected_revision: learningRevisionSchema,
-    library_kind: z.enum(["knowledge", "memory", "skill"]),
+    library_kind: z.enum(["knowledge", "skill"]),
     operation: z.enum(["activate", "delete", "disable", "restore"]),
     record_id: learningRecordIdSchema,
     scope: learningLibraryScopeSchema,

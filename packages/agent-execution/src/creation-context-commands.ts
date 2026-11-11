@@ -4,7 +4,7 @@ import { portableJsonSchemaSchema, type PortableJsonSchema, type CreationJournal
 import type { AgentCommandDefinition, AgentCommandRegistry } from './command-registry.js';
 
 const pipelineKinds=['standard','asset-based','digital-human','image-to-video','action-transfer','audio-transcription','batch','asset-preparation','short-drama','series-production'] as const;
-const resourceKinds=['knowledge','memory','skill','style'] as const;
+const resourceKinds=['knowledge','skill','style'] as const;
 const integer=z.number().int().safe().nonnegative();
 const describeInput=z.object({tool:toolReferenceSchema,pipeline_kind:z.enum(pipelineKinds).optional(),resource_kind:z.enum(resourceKinds).describe('Selects the resources.author input kind. Optional on resource reads as a hint; their full exact input contract remains unchanged.').optional()}).strict();
 const descriptor=z.object({tool:toolReferenceSchema,resource_kind:z.enum(resourceKinds).optional(),description:z.string(),side_effect:z.enum(['none','local-read','local-write','external-cost','research']),input_schema:portableJsonSchemaSchema}).strict();

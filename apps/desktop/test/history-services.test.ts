@@ -1169,5 +1169,5 @@ it("projects style execution only for the final media of its original completed 
  expect(projectHistoryBundle(value).style_execution).toMatchObject({layout_shots:1,visual_assessment:"not-assessed"});
  report.output.digest="f".repeat(64);expect(projectHistoryBundle(value).style_execution).toBeUndefined();
  report.output.digest="c".repeat(64);report.task_id="task_another";expect(projectHistoryBundle(value).style_execution).toBeUndefined();
- report.task_id=taskId;report.root.kind="memory";expect(projectHistoryBundle(value).style_execution).toBeUndefined();
+ report.task_id=taskId;report.root.kind="knowledge";expect(projectHistoryBundle(value).style_execution).toBeUndefined();
 });

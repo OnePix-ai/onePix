@@ -33,7 +33,6 @@ export const DESKTOP_WORKFLOWS_COVERAGE_TESTS = Object.freeze([
   "apps/desktop/test/renderer/focus-drawer.test.tsx",
   "apps/desktop/test/renderer/knowledge-workbench.test.tsx",
   "apps/desktop/test/renderer/library-workbench.test.tsx",
-  "apps/desktop/test/renderer/memory-workbench.test.tsx",
   "apps/desktop/test/renderer/new-task-workspace.test.tsx",
   "apps/desktop/test/renderer/project-action-menu.test.tsx",
   "apps/desktop/test/renderer/project-file-tree.test.tsx",

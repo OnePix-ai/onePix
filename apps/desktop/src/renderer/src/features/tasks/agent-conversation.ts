@@ -1,9 +1,12 @@
+import type { AgentActivitySnapshotV1 } from "@onepix/agent-contracts";
 import {
   agentActivitySnapshotViewSchema,
   type AgentActivitySnapshotViewV1,
   type AgentActivityStatusEventV1,
   type AgentSessionViewV1,
 } from "@onepix/contracts/agent";
+
+type SnapshotActivity = AgentActivitySnapshotV1["activities"][number];
 
 export const MAX_AGENT_CONVERSATION_TURNS = 64;
 
@@ -124,9 +127,9 @@ export function mergeAgentActivitySnapshot(
 
 function availableActivitySnapshot(
   agentSessionId: string,
-  candidates: readonly AgentActivityStatusEventV1["event"][],
+  candidates: readonly SnapshotActivity[],
 ): AgentActivitySnapshotViewV1 {
-  const byId = new Map<string, AgentActivityStatusEventV1["event"]>();
+  const byId = new Map<string, SnapshotActivity>();
   for (const candidate of candidates) {
     const current = byId.get(candidate.activity_id);
     if (

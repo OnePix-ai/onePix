@@ -651,7 +651,7 @@ export class UtilityTaskSessionService {
     ));
     let stage: AssistantFailureStage = "context";
     try {
-      for (const kind of ["memory", "knowledge", "skills"] as const) {
+      for (const kind of ["knowledge", "skills"] as const) {
         events = await this.#appendProcessActivity(
           initialSession.task_session_id,
           request.idempotency_key,
@@ -664,7 +664,6 @@ export class UtilityTaskSessionService {
       const loaded = await this.#dependencies.context.load(initialSession, signal);
       this.#assertActive(initialSession.task_session_id, active);
       for (const [kind, itemCount] of [
-        ["memory", loaded.context.filter((item) => item.kind === "memory").length],
         ["knowledge", loaded.context.filter((item) => item.kind === "knowledge").length],
         ["skills", loaded.skills.length],
       ] as const) {
@@ -842,7 +841,7 @@ export class UtilityTaskSessionService {
         throw taskCancelledError();
       }
       if (stage === "context") {
-        for (const kind of ["memory", "knowledge", "skills"] as const) {
+        for (const kind of ["knowledge", "skills"] as const) {
           events = await this.#appendProcessActivity(
             initialSession.task_session_id,
             request.idempotency_key,
@@ -1060,7 +1059,7 @@ export class UtilityTaskSessionService {
   async #appendProcessActivity(
     taskSessionId: TaskSessionId,
     operationId: string,
-    kind: "decision" | "knowledge" | "memory" | "planning" | "skills",
+    kind: "decision" | "knowledge" | "planning" | "skills",
     status: "completed" | "failed" | "running",
     itemCount: number,
     events: readonly TaskConversationEventV1[],
@@ -1109,7 +1108,7 @@ export class UtilityTaskSessionService {
   ): Promise<TaskConversationEventV1[]> {
     let events = await this.#allEvents(taskSessionId);
     const latest = new Map<
-      "decision" | "knowledge" | "memory" | "planning" | "skills",
+      "decision" | "knowledge" | "planning" | "skills",
       "completed" | "failed" | "running"
     >();
     for (const event of events) {

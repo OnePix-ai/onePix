@@ -237,7 +237,7 @@ describe("Renderer task localization", () => {
     expect(screen.getByTestId("project-sidebar")).toBeDefined();
     expect(within(screen.getByTestId("project-sidebar")).getByText("项目")).toBeDefined();
     expect(screen.getByRole("button", { name: "新任务" })).toBeDefined();
-    expect(screen.getByRole("button", { name: "记忆" })).toBeDefined();
+    expect(screen.queryByRole("button", { name: "记忆" })).toBeNull();
     expect(await screen.findByRole("heading", { name: "执行服务" })).toBeDefined();
     expect(await screen.findByText("执行服务已就绪")).toBeDefined();
 

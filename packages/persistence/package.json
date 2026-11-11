@@ -13,7 +13,6 @@
     "@onepix/application": "workspace:*",
     "@onepix/domain": "workspace:*",
     "@onepix/library-management": "workspace:*",
-    "@onepix/memory": "workspace:*",
     "@onepix/model-ports": "workspace:*",
     "@onepix/retrieval": "workspace:*",
     "json-dup-key-validator": "1.0.3",

@@ -304,7 +304,7 @@ export { creationResearchGrantSchema, creationResearchActionSchemaV1, creationRe
 export { creationResearchImportSchema, type CreationResearchImportV1 } from "./creation-research.js";
 export { creationResearchDestinationSchema, creationResearchNativeImportSchema, type CreationResearchDestinationV1, type CreationResearchNativeImportV1 } from "./creation-research.js";
 
-export {creationResourceSelectionIntentSchema,type CreationResourceSelectionIntent} from "./creation-resource-selection.js";
+export {creationResourceSelectionIntentSchema,currentCreationResourceChoices,type CreationResourceSelectionIntent} from "./creation-resource-selection.js";
 
 export {planningAttachmentOwnerReferenceSchema,planningAttachmentOwnerSchema,planningAttachmentReceiptSchema,planningAttachmentChunkProofSchema,type PlanningAttachmentOwnerV1,type PlanningAttachmentOwnerReferenceV1,type PlanningAttachmentReceiptV1,type PlanningAttachmentChunkProofV1} from "./planning-attachments.js";
 

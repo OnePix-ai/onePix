@@ -39,7 +39,9 @@ export function AgentProcessDisclosure({
   const [expanded, setExpanded] = useState(false);
   const sessionId = activitySessionId(snapshot);
   const activities = snapshot?.record_status === "available"
-    ? snapshot.snapshot.activities
+    ? snapshot.snapshot.activities.filter(
+      (activity): activity is AgentActivityEventV1 => activity.kind !== "memory_loading",
+    )
     : [];
   const failedSequence = activities.reduce(
     (latest, activity) => activity.status === "failed"
@@ -72,8 +74,8 @@ export function AgentProcessDisclosure({
     onLayoutChange?.();
   }, [expanded, onLayoutChange]);
 
-  const summary = processSummary(snapshot, t);
-  const available = snapshot?.record_status === "available" && activities.length > 0;
+  const summary = processSummary(activities, snapshot?.record_status, t);
+  const available = activities.length > 0;
   const running = activities.some(({ status }) => status === "running");
 
   return (
@@ -180,16 +182,13 @@ function ActivityStatusIcon({
 }
 
 function processSummary(
-  snapshot: AgentActivitySnapshotViewV1 | undefined,
+  activities: readonly AgentActivityEventV1[],
+  recordStatus: AgentActivitySnapshotViewV1["record_status"] | undefined,
   t: Translate,
 ): string {
-  if (snapshot === undefined || snapshot.record_status === "unavailable") {
+  if (recordStatus === undefined || recordStatus === "unavailable") {
     return t("agent.process.summary.unavailable");
   }
-  if (snapshot.record_status === "missing") {
-    return t("agent.process.summary.noRecord");
-  }
-  const activities = snapshot.snapshot.activities;
   if (activities.length === 0) return t("agent.process.summary.noRecord");
   const failed = [...activities].reverse().find(({ status }) => status === "failed");
   if (failed !== undefined) {
@@ -213,7 +212,6 @@ function processSummary(
       { count: activities.length },
     );
   }
-  const memory = activities.find(({ kind }) => kind === "memory_loading");
   const knowledge = activities.find(({ kind }) => kind === "knowledge_retrieval");
   const skills = activities.find(({ kind }) => kind === "skill_resolution");
   return t(
@@ -225,7 +223,6 @@ function processSummary(
       knowledge: knowledge?.kind === "knowledge_retrieval"
         ? knowledge.detail?.cited_count ?? 0
         : 0,
-      memory: memory?.kind === "memory_loading" ? memory.detail?.item_count ?? 0 : 0,
       skills: skills?.kind === "skill_resolution" ? skills.detail?.skills.length ?? 0 : 0,
     },
   );
@@ -268,15 +265,6 @@ function activityEvidenceDetail(activity: AgentActivityEventV1, t: Translate, lo
         : t("agent.process.skills", {
           count: detail.skills.length,
           references: detail.skills.map(({ id, version }) => `${id}@${version}`).join(", "),
-        });
-    }
-    case "memory_loading": {
-      const detail = activity.detail;
-      return detail.scopes.length === 0
-        ? t("agent.process.memory.none", { items: detail.item_count })
-        : t("agent.process.memory", {
-          items: detail.item_count,
-          references: detail.scopes.map(({ id, kind }) => `${kind}:${id}`).join(", "),
         });
     }
     case "knowledge_retrieval": {
@@ -336,7 +324,6 @@ function activityKindKey(kind: AgentActivityEventV1["kind"]): MessageKey {
     case "request_resolution": return "agent.process.kind.requestResolution";
     case "model_selection": return "agent.process.kind.modelSelection";
     case "skill_resolution": return "agent.process.kind.skillResolution";
-    case "memory_loading": return "agent.process.kind.memoryLoading";
     case "knowledge_retrieval": return "agent.process.kind.knowledgeRetrieval";
     case "tool_validation": return "agent.process.kind.toolValidation";
     case "plan_generation": return "agent.process.kind.planGeneration";

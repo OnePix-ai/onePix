@@ -3,18 +3,13 @@ import {
   type JsonPreflightOptions,
 } from "@onepix/agent-contracts";
 import type { OnePixErrorRecord } from "@onepix/domain";
-import { onePixErrorRecordSchema } from "@onepix/domain";
-import {
-  MAX_MEMORY_QUERY_SCOPES,
-  memoryQuerySchema,
-  memoryScopeSchema,
-  type MemoryQueryV1,
-  type MemoryScopeV1,
-} from "@onepix/memory";
+import { onePixErrorRecordSchema, taskIdSchema, type TaskId } from "@onepix/domain";
 import { z } from "zod";
 
 export const MAX_RETRIEVAL_DOCUMENT_BYTES = 65_536;
 export const MAX_RETRIEVAL_DOCUMENT_LABEL_BYTES = 192;
+export const MAX_DOCUMENT_QUERY_LIMIT = 64;
+export const MAX_DOCUMENT_QUERY_SCOPES = 32;
 
 const globalIdPattern = /^[a-z][a-z0-9._-]{0,127}$/u;
 const sha256Pattern = /^[a-f0-9]{64}$/u;
@@ -29,7 +24,7 @@ const documentSafetyOptions: JsonPreflightOptions = {
 };
 
 const querySafetyOptions: JsonPreflightOptions = {
-  maxArrayItems: MAX_MEMORY_QUERY_SCOPES,
+  maxArrayItems: MAX_DOCUMENT_QUERY_SCOPES,
   maxDepth: 8,
   maxNodes: 128,
   maxObjectKeys: 8,
@@ -54,7 +49,17 @@ const retrievalInputError = Object.freeze(onePixErrorRecordSchema.parse({
 
 export type DocumentId = string;
 export type Sha256 = string;
-export type DocumentListQueryV1 = MemoryQueryV1;
+export type DocumentScopeV1 =
+  | `run:${TaskId}`
+  | `project:${string}`
+  | `user:${string}`
+  | `episodic:${string}`
+  | `artifact:${string}`;
+
+export interface DocumentListQueryV1 {
+  readonly limit: number;
+  readonly scopes: readonly DocumentScopeV1[];
+}
 
 export interface RetrievalDocumentV1 {
   readonly content: string;
@@ -63,7 +68,7 @@ export interface RetrievalDocumentV1 {
   readonly document_id?: DocumentId;
   readonly id: DocumentId;
   readonly schema_version: 1;
-  readonly scope: MemoryScopeV1;
+  readonly scope: DocumentScopeV1;
   readonly source_sha256?: Sha256;
 }
 
@@ -72,11 +77,26 @@ export interface DocumentStore {
   get(id: string): Promise<RetrievalDocumentV1 | undefined>;
   list(query: DocumentListQueryV1): Promise<readonly RetrievalDocumentV1[]>;
   delete(id: string): Promise<boolean>;
-  clearScope(scope: MemoryScopeV1): Promise<number>;
+  clearScope(scope: DocumentScopeV1): Promise<number>;
 }
 
 const documentIdSchema = z.string().regex(globalIdPattern);
 const sha256Schema = z.string().regex(sha256Pattern);
+export const documentScopeSchema = z.string().refine((value) => {
+  const separator = value.indexOf(":");
+  if (separator <= 0) return false;
+  const kind = value.slice(0, separator);
+  const payload = value.slice(separator + 1);
+  if (kind === "run") return taskIdSchema.safeParse(payload).success;
+  if (kind === "artifact") return sha256Pattern.test(payload);
+  return ["project", "user", "episodic"].includes(kind) && globalIdPattern.test(payload);
+}, "Invalid document scope") as z.ZodType<DocumentScopeV1>;
+
+const documentListQuerySchema = z.object({
+  limit: z.number().int().min(1).max(MAX_DOCUMENT_QUERY_LIMIT),
+  scopes: z.array(documentScopeSchema).min(1).max(MAX_DOCUMENT_QUERY_SCOPES),
+}).strict().refine(query => new Set(query.scopes).size === query.scopes.length, "Document query scopes must be unique");
+
 const retrievalDocumentSchema = z
   .object({
     content: z.string(),
@@ -89,7 +109,7 @@ const retrievalDocumentSchema = z
     document_id: documentIdSchema.optional(),
     id: documentIdSchema,
     schema_version: z.literal(1),
-    scope: memoryScopeSchema,
+    scope: documentScopeSchema,
     source_sha256: sha256Schema.optional(),
   })
   .strict()
@@ -141,15 +161,15 @@ export function snapshotRetrievalDocumentInput(value: unknown): RetrievalDocumen
 }
 
 export function snapshotDocumentListQueryInput(value: unknown): DocumentListQueryV1 {
-  return snapshotWithSchema(value, memoryQuerySchema, querySafetyOptions);
+  return snapshotWithSchema(value, documentListQuerySchema, querySafetyOptions);
 }
 
 export function snapshotDocumentIdInput(value: unknown): string {
   return snapshotWithSchema(value, documentIdSchema, scalarSafetyOptions);
 }
 
-export function snapshotDocumentScopeInput(value: unknown): MemoryScopeV1 {
-  return snapshotWithSchema(value, memoryScopeSchema, scalarSafetyOptions);
+export function snapshotDocumentScopeInput(value: unknown): DocumentScopeV1 {
+  return snapshotWithSchema(value, documentScopeSchema, scalarSafetyOptions);
 }
 
 export function retrievalBoundaryError(): OnePixErrorRecord {

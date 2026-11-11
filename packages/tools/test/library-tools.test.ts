@@ -46,8 +46,8 @@ function fixture(output?: AgentLibraryMutationOutput) {
     async list(input) {
       reads.push(input);
       return Object.freeze([{
-        id: "memory.brand-voice",
-        kind: "memory",
+        id: "knowledge.brand-voice",
+        kind: "knowledge",
         revision: 2,
         status: "active",
         updated_at: now,
@@ -117,23 +117,24 @@ describe("Agent library Tool policy", () => {
 
   test("keeps the three public inputs strict and excludes caller authority", () => {
     const read = {
-      kind: "memory",
+      kind: "knowledge",
       limit: 20,
       scope: "global",
     } as const;
     const draft = {
       record: {
         content: "Prefer concise product copy.",
-        kind: "memory",
-        name: "Brand voice",
+        kind: "knowledge-document",
+        collection_id: "knowledge.guides",
+        display_name: "Brand voice",
         scope: projectId,
       },
-      record_id: "memory.brand-voice",
+      record_id: "knowledge.brand-voice",
     } as const;
     const request = {
       expected_revision: 2,
       operation: "delete",
-      record_id: "memory.brand-voice",
+      record_id: "knowledge.brand-voice",
     } as const;
 
     expect(libraryReadToolInputSchema.parse(read)).toEqual(read);
@@ -174,22 +175,22 @@ describe("Agent library Tool execution", () => {
     const { reads, registry } = registeredFixture();
     const definition = registry.resolve({ id: "library.read", version: "1.0.0" });
     const input = definition?.inputSchema.parse({
-      kind: "memory",
+      kind: "knowledge",
       limit: 20,
       scope: projectId,
     });
 
     await expect(definition?.execute(input, context([]))).resolves.toEqual({
       records: [{
-        id: "memory.brand-voice",
-        kind: "memory",
+        id: "knowledge.brand-voice",
+        kind: "knowledge",
         revision: 2,
         status: "active",
         updated_at: now,
       }],
     });
     expect(reads).toEqual([{
-      kind: "memory",
+      kind: "knowledge",
       limit: 20,
       scope: { kind: "project", project_id: projectId },
     }]);
@@ -202,15 +203,16 @@ describe("Agent library Tool execution", () => {
     const input = definition?.inputSchema.parse({
       record: {
         content: "private editorial preference",
-        kind: "memory",
-        name: "Editorial preference",
+        kind: "knowledge-document",
+        collection_id: "knowledge.guides",
+        display_name: "Editorial preference",
         scope: "global",
       },
-      record_id: "memory.editorial-preference",
+      record_id: "knowledge.editorial-preference",
     });
 
     await expect(definition?.execute(input, context(traces))).resolves.toEqual({
-      record_id: "memory.editorial-preference",
+      record_id: "knowledge.editorial-preference",
       revision: 0,
       status: "applied",
     });
@@ -219,15 +221,16 @@ describe("Agent library Tool execution", () => {
       operation: "draft-upsert",
       record: {
         content: "private editorial preference",
-        kind: "memory",
-        name: "Editorial preference",
+        kind: "knowledge-document",
+        collection_id: "knowledge.guides",
+        display_name: "Editorial preference",
         scope: { kind: "global" },
       },
-      record_id: "memory.editorial-preference",
+      record_id: "knowledge.editorial-preference",
     }]);
     expect(traces).toEqual([{
       operation: "draft-upsert",
-      record_id: "memory.editorial-preference",
+      record_id: "knowledge.editorial-preference",
       status: "applied",
       tool_operation: "library.draft-upsert",
     }]);
@@ -263,56 +266,59 @@ describe("Agent library Tool execution", () => {
   test("preserves an applied deletion receipt through the Tool boundary without a live resource revision", async () => {
     const { registry } = registeredFixture({
       deleted: true,
-      record_id: "memory.outdated",
+      record_id: "knowledge.outdated",
       status: "applied",
     });
     const definition = registry.resolve({ id: "library.change-request", version: "1.0.0" });
     const input = definition!.inputSchema.parse({
       expected_revision: 3,
       operation: "delete",
-      record_id: "memory.outdated",
+      record_id: "knowledge.outdated",
     });
     const traces: unknown[] = [];
     await expect(definition!.execute(input, context(traces))).resolves.toEqual({
       deleted: true,
-      record_id: "memory.outdated",
+      record_id: "knowledge.outdated",
       status: "applied",
     });
     expect(traces).toEqual([{
       operation: "delete",
-      record_id: "memory.outdated",
+      record_id: "knowledge.outdated",
       status: "applied",
       tool_operation: "library.change-request",
     }]);
   });
 
   test.each([
-    ["oversized Memory", {
+    ["oversized knowledge", {
       record: {
-        content: "x".repeat(32_769),
-        kind: "memory",
-        name: "Oversized",
+        content: "x".repeat(262_145),
+        kind: "knowledge-document",
+        collection_id: "knowledge.guides",
+        display_name: "Oversized",
         scope: "global",
       },
-      record_id: "memory.oversized",
+      record_id: "knowledge.oversized",
     }],
-    ["multibyte-overflow Memory", {
+    ["multibyte-overflow knowledge", {
       record: {
-        content: "界".repeat(10_923),
-        kind: "memory",
-        name: "Multibyte overflow",
+        content: "界".repeat(87_382),
+        kind: "knowledge-document",
+        collection_id: "knowledge.guides",
+        display_name: "Multibyte overflow",
         scope: "global",
       },
-      record_id: "memory.multibyte-overflow",
+      record_id: "knowledge.multibyte-overflow",
     }],
-    ["credential-bearing Memory", {
+    ["credential-bearing knowledge", {
       record: {
         content: "Authorization: Bearer private-library-token",
-        kind: "memory",
-        name: "Credentials",
+        kind: "knowledge-document",
+        collection_id: "knowledge.guides",
+        display_name: "Credentials",
         scope: "global",
       },
-      record_id: "memory.credentials",
+      record_id: "knowledge.credentials",
     }],
     ["executable Skill field", {
       record: {

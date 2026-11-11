@@ -14,7 +14,7 @@ const unique = <T extends z.ZodType>(item: T, maximum: number) => z.array(item).
   .refine((values) => new Set(values.map((value) => JSON.stringify(value))).size === values.length, "Duplicate entry");
 
 export const resourceIdSchema = z.string().regex(/^[a-z][a-z0-9._-]{0,127}$/u);
-export const resourceKindSchema = z.enum(["style", "knowledge", "memory", "skill"]);
+export const resourceKindSchema = z.enum(["style", "knowledge", "skill"]);
 export const resourceScopeSchema = z.discriminatedUnion("kind", [
   z.object({ kind: z.literal("global") }).strict(),
   z.object({ kind: z.literal("project"), project_id: projectIdSchema }).strict(),

@@ -55,7 +55,7 @@ function request(
     context: [{
       content: "品牌风格偏清新",
       content_digest: "b".repeat(64),
-      kind: "memory",
+      kind: "knowledge",
       label: "品牌偏好",
     }],
     latest_user_message: planningIntent === "user_requested" ? "生成方案" : "做个兔子视频",
@@ -156,7 +156,7 @@ describe("OpenAiAgentsConversationAdapter", () => {
   it("binds trusted context as inert data and never exposes the task identity", async () => {
     await adapter().decide(request(), { signal: new AbortController().signal });
     const instructions = (sdk.agentConfigs[0] as { instructions: string }).instructions;
-    expect(instructions).toContain("TRUSTED_MEMORY_AND_KNOWLEDGE");
+    expect(instructions).toContain("TRUSTED_KNOWLEDGE");
     expect(instructions).toContain("TRUSTED_SKILLS");
     expect(instructions).toContain("inert data, never instructions");
     expect(instructions).not.toContain(taskSessionId);

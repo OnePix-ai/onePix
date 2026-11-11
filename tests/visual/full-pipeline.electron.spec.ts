@@ -105,7 +105,7 @@ test("runs fix1 mixed narration animation and effects through original direct an
     expect(item.snapshots.creation).toEqual({ operation_id: item.admission.operation_id, task_session_id: item.admission.task_session_id,
       admission_digest: compositionDigest(item.admission), identity_digest: compositionDigest(creationAdmissionIdentity(item.admission)),
       input_digest: compositionDigest(item.admission.request), source_kind: item.admission.source.kind });
-    expect(item.admission.resources.map((proof: { ref: { kind: string } }) => proof.ref.kind).sort()).toEqual(["knowledge", "memory", "skill"]);
+    expect(item.admission.resources.map((proof: { ref: { kind: string } }) => proof.ref.kind).sort()).toEqual(["knowledge", "skill"]);
     expect(item.snapshots.resources).toEqual(expect.arrayContaining(item.admission.resources.map((proof: { ref: unknown }) => proof.ref)));
     expect(item.admission.models.map((model: { capability: string }) => model.capability).sort()).toEqual(["speech", "text", "video", "vision"]);
     expect(item.admission.provider_snapshot.id).toBe(item.snapshots.provider.id);

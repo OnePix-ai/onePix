@@ -53,16 +53,15 @@ message. Pipeline internals become commands only through a stable schema and
 an owned application port. Capability and resource catalogs are versioned,
 filtered and paginated; their counts are not a product contract.
 
-## Four resource roles
+## Resource roles
 
 | Resource | Purpose | Publication and use |
 | --- | --- | --- |
 | Style | Presentation and supported per-shot authoring recipes | Validate the current style/recipe, then resolve the exact selected resource revision |
-| Knowledge | Source evidence for content and retrieval | Validate the source-backed resource and retain provenance with its content |
-| Memory | Stable preferences grounded in genuine user evidence | Validate the original scope/content before publication and default use |
+| Knowledge | Source evidence, reusable project guidance and reviewed lessons | Validate the source-backed resource and retain provenance with its content |
 | Skill | A bounded method with declared capabilities | Compile and validate, then obtain the required execution/judgement evidence before publication |
 
-Existing Styles, Knowledge, Memory and Skill settings entries share the same
+Existing Styles, Knowledge and Skill settings entries share the same
 owners as Agent commands. Authorized conversation can read full paginated
 content, create and update custom resources, manage clone/trash/restore and
 select defaults through the current typed lifecycle. A candidate, a validated

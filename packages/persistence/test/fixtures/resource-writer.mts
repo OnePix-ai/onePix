@@ -7,7 +7,7 @@ const [mode, root, inputPath] = process.argv.slice(2);
 if (!mode || !root || !inputPath) process.exit(2);
 const input = JSON.parse(await readFile(inputPath, "utf8"));
 if (mode === "owner") {
-  const repository = new FileResourceOwnerRepository({ root, kind: "memory", body: z.object({ text: z.string().min(1) }).strict(), isSystemId: () => false, hooks: {
+  const repository = new FileResourceOwnerRepository({ root, kind: "style", body: z.object({ text: z.string().min(1) }).strict(), isSystemId: () => false, hooks: {
     afterBody: async () => {
       await new Promise<void>((resolve) => {
         process.once("message", () => resolve());

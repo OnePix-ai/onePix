@@ -41,7 +41,7 @@ test("four distinct fresh current tasks automatically receive each exact full de
    proofs.push({kind,ref,source,save,receipts,default_receipt:set.value.outcome,defaultAfter,resolved});
   }
   const ids=[];
-  for(const kind of automaticKinds){const id=await entry.create(`Automatically adopt the exact default ${kind} in this fresh task.`);ids.push(id);const source=model.automaticPages.get(kind)!,ref=source.ref,guidance=kind==="skill"?source.text:(JSON.parse(source.text) as Record<string,string>)[kind==="memory"?"content":"description"];
+  for(const kind of automaticKinds){const id=await entry.create(`Automatically adopt the exact default ${kind} in this fresh task.`);ids.push(id);const source=model.automaticPages.get(kind)!,ref=source.ref,guidance=kind==="skill"?source.text:(JSON.parse(source.text) as Record<string,string>).description;
    const prefix=`Automatic ${kind} adoption verified: ${ref.id} revision ${ref.revision}. Current guidance: `,expectedReply=prefix+guidance;
    let current:Awaited<ReturnType<typeof detail>>|undefined;
    await Promise.race([expect.poll(async()=>{
@@ -59,6 +59,6 @@ test("four distinct fresh current tasks automatically receive each exact full de
    }else await expect(renderedReply.getByText(expectedReply,{exact:true})).toBeVisible();
    const actualCall=model.calls.findLast(call=>(call as {envelope?:{trusted_state?:{task_session_id:string}}}).envelope?.trusted_state?.task_session_id===id);expect(actualCall).toBeDefined();expect(current.agent_composition&&"source_selections" in current.agent_composition?current.agent_composition.source_selections:undefined).toMatchObject({knowledge:[],skills:[]});expect(requireVideoCreationDocument(current.creation_document)?.shots).toHaveLength(0);await writeFile(join(owned,`fresh-${kind}.json`),JSON.stringify({detail:current,actual_model_request:actualCall,expected_owner_full_page:model.automaticPages.get(kind)},null,2));
   }
-  expect(new Set(ids).size).toBe(4);await writeFile(join(owned,"proof.json"),JSON.stringify({fresh_task_ids:ids,proofs,original_records:await originalCreationRecords(entry.profile),model_calls:model.calls,scope:"Actual owners publish fresh resources; four different new current-form tasks receive exact whole body or full Skill method source and immutable ref automatically. Actual settings owner validation and four fresh Agent/model source adoption, zero paid calls; no resource/task record seeding."},null,2));
+  expect(new Set(ids).size).toBe(automaticKinds.length);await writeFile(join(owned,"proof.json"),JSON.stringify({fresh_task_ids:ids,proofs,original_records:await originalCreationRecords(entry.profile),model_calls:model.calls,scope:"Actual owners publish fresh resources; three different new current-form tasks receive exact whole body or full Skill method source and immutable ref automatically. Actual settings owner validation and three fresh Agent/model source adoptions, zero paid calls; no resource/task record seeding."},null,2));
  }finally{try{if(entry)await entry.close();}finally{await model.close();}}
 });

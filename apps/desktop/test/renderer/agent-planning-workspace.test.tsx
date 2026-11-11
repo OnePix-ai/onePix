@@ -290,17 +290,6 @@ const PROCESS_ACTIVITY = agentActivitySnapshotViewSchema.parse({
         timestamp: NOW,
       },
       {
-        activity_id: "activity_memory_loading",
-        agent_session_id: SESSION_ID,
-        detail: { item_count: 2, scopes: [{ id: "global", kind: "user" }] },
-        duration_ms: 5,
-        kind: "memory_loading",
-        schema_version: 1,
-        sequence: 4,
-        status: "completed",
-        timestamp: NOW,
-      },
-      {
         activity_id: "activity_knowledge_retrieval",
         agent_session_id: SESSION_ID,
         detail: {
@@ -630,11 +619,43 @@ function CrashingRendererSurface(): React.JSX.Element {
 }
 
 describe("Agent process disclosure", () => {
+  it("shows current plan activity without counting a retired activity from the saved snapshot", async () => {
+    if (PROCESS_ACTIVITY.record_status !== "available") throw Error("Expected saved activities");
+    const sequence = PROCESS_ACTIVITY.snapshot.last_sequence + 1;
+    const saved = agentActivitySnapshotViewSchema.parse({
+      ...PROCESS_ACTIVITY,
+      snapshot: {
+        ...PROCESS_ACTIVITY.snapshot,
+        last_sequence: sequence,
+        activities: [
+          ...PROCESS_ACTIVITY.snapshot.activities,
+          {
+            activity_id: "activity_memory_loading",
+            agent_session_id: SESSION_ID,
+            error: { code: "provider_error", retryable: false },
+            kind: "memory_loading",
+            schema_version: 1,
+            sequence,
+            status: "failed",
+            timestamp: NOW,
+          },
+        ],
+      },
+    });
+
+    render(<AgentProcessDisclosure snapshot={saved} />);
+    await userEvent.setup().click(screen.getByRole("button", { name: /Process complete · 7 steps/u }));
+    const details = screen.getByRole("region", { name: "Agent process details" });
+    expect(within(details).getAllByRole("listitem")).toHaveLength(7);
+    expect(within(details).getByText("Plan validation")).toBeDefined();
+    expect(within(details).queryByRole("alert")).toBeNull();
+  });
+
   it("keeps a completed process collapsed until the user expands safe details", async () => {
     const user = userEvent.setup();
     const { container } = render(<AgentProcessDisclosure snapshot={PROCESS_ACTIVITY} />);
 
-    const toggle = screen.getByRole("button", { name: /Process complete · 8 steps/u });
+    const toggle = screen.getByRole("button", { name: /Process complete · 7 steps/u });
     expect(toggle.getAttribute("aria-expanded")).toBe("false");
     expect(screen.queryByRole("region", { name: "Agent process details" })).toBeNull();
 
@@ -643,13 +664,10 @@ describe("Agent process disclosure", () => {
     const region = screen.getByRole("region", { name: "Agent process details" });
     expect(within(region).getByText("Model selection")).toBeDefined();
     expect(within(region).getByText("Skills")).toBeDefined();
-    expect(within(region).getByText("Memory")).toBeDefined();
     expect(within(region).getByText("Knowledge retrieval")).toBeDefined();
     expect(within(region).getByText("Tool validation")).toBeDefined();
     expect(within(region).getByText("Plan validation")).toBeDefined();
-    expect(region.textContent).toContain("user:global");
     expect(region.textContent).toContain("brief.md");
-    expect(container.textContent).not.toContain("raw memory value");
     expect(container.textContent).not.toContain("Authorization: Bearer");
   });
 
@@ -1346,7 +1364,7 @@ describe("inline Agent planning workspace", () => {
     Object.defineProperty(conversation, "scrollHeight", { configurable: true, value: 900 });
     conversation.scrollTop = 0;
 
-    await userEvent.click(screen.getByRole("button", { name: /Process complete · 8 steps/u }));
+    await userEvent.click(screen.getByRole("button", { name: /Process complete · 7 steps/u }));
 
     await waitFor(() => expect(conversation.scrollTop).toBe(900));
   });
@@ -1438,7 +1456,7 @@ describe("inline Agent planning workspace", () => {
     );
 
     await userEvent.click(screen.getByRole("switch", { name: "Manual parameters" }));
-    expect(await screen.findByRole("button", { name: /Process complete · 8 steps/u }))
+    expect(await screen.findByRole("button", { name: /Process complete · 7 steps/u }))
       .toBeDefined();
   });
 

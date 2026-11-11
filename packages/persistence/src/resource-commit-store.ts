@@ -3,8 +3,8 @@ import { readdir } from "node:fs/promises";
 import { z } from "zod";
 import { preflightSafeJsonValue } from "@onepix/agent-contracts";
 import {
-  isoDateTimeSchema, resourceCommitReceiptSchema, resourceDefaultBindingSchema,
-  resourceOperationIdSchema, resourceRevisionMetadataSchema, resourceScopeSchema,
+  isoDateTimeSchema, resourceActionSchema, resourceCommitReceiptSchema, resourceDefaultBindingSchema,
+  resourceOperationIdSchema, resourceRevisionMetadataSchema, resourceRevisionRefSchema, resourceScopeSchema,
   resourceStateSchema, sameResourceIdentity, sameResourceRevision, sameResourceScope,
   sha256Schema, type ResourceDefaultBinding, type ResourceDefaultSlot, type ResourceIdentity,
   type ResourceRevisionMetadata,
@@ -26,9 +26,12 @@ export const resourceCommitContextSchema = resourceAccessContextSchema.extend({
 }).strict();
 const headerSchema = z.object({ metadata: resourceRevisionMetadataSchema, state: resourceStateSchema }).strict()
   .refine((value) => sameResourceRevision(value.metadata.ref, value.state.ref), "Header and state must name the same content");
-export const resourceCommitRecordSchema = z.object({
+const commitEnvelope = {
   schema_version: z.literal(1), catalog_revision: revision.min(1), previous_digest: sha256Schema.nullable(), digest: sha256Schema,
   actor: resourceAccessContextSchema.shape.actor, task_scope: resourceScopeSchema,
+};
+export const resourceCommitRecordSchema = z.object({
+  ...commitEnvelope,
   primary: headerSchema.optional(), default_bindings: z.array(resourceDefaultBindingSchema).max(64), receipt: resourceCommitReceiptSchema,
 }).strict().superRefine((value, ctx) => {
   if (value.catalog_revision !== value.receipt.catalog_revision || (value.catalog_revision === 1) !== (value.previous_digest === null)) ctx.addIssue({ code: "custom", message: "Invalid commit sequence binding" });
@@ -38,6 +41,41 @@ export const resourceCommitRecordSchema = z.object({
   } else if (value.receipt.resource_ref || value.receipt.action !== "set_default") ctx.addIssue({ code: "custom", message: "Commit primary is required" });
 });
 export type ResourceCommitRecord = z.infer<typeof resourceCommitRecordSchema>;
+
+// A retired row still occupies its original position in the shared digest chain.
+// Only its envelope is used. Its content and receipt are never published.
+const retiredKind = z.literal("memory");
+const retiredRef = resourceRevisionRefSchema.extend({ kind: retiredKind });
+const retiredBindings = z.array(z.object({
+  ...resourceDefaultBindingSchema.shape, kind: retiredKind, target: retiredRef.nullable(),
+}).strict()).max(64);
+const retiredCommitSchema = z.object({
+  ...commitEnvelope,
+  primary: z.object({
+    metadata: z.object({ ref: retiredRef, dependencies: z.array(retiredRef).max(64), derived_from: retiredRef.optional() }),
+    state: z.object({ ref: retiredRef, state_revision: revision, status: z.object({
+      effective_ref: retiredRef.nullable(), validation: z.object({ ref: retiredRef }), projection: z.object({ ref: retiredRef }),
+    }) }),
+  }).strict().optional(),
+  default_bindings: retiredBindings,
+  receipt: z.object({
+    schema_version: z.literal(1), catalog_revision: revision, operation_id: resourceOperationIdSchema,
+    action: resourceActionSchema, resource_ref: retiredRef.optional(), state_revision: revision.optional(),
+    default_bindings: retiredBindings,
+  }),
+}).strict().refine(({ primary, receipt, catalog_revision, default_bindings }) => {
+  if (receipt.catalog_revision !== catalog_revision || canonicalAgentJson(default_bindings) !== canonicalAgentJson(receipt.default_bindings)) return false;
+  if (!primary) return receipt.action === "set_default" && !receipt.resource_ref && receipt.state_revision === undefined && default_bindings.length > 0;
+  const ref = canonicalAgentJson(primary.metadata.ref);
+  return receipt.action !== "set_default" && receipt.resource_ref !== undefined && receipt.state_revision === primary.state.state_revision &&
+    ref === canonicalAgentJson(primary.state.ref) && ref === canonicalAgentJson(receipt.resource_ref);
+}, "Retired catalog record has an inconsistent receipt");
+
+type RetiredCommit = Pick<ResourceCommitRecord, "catalog_revision" | "previous_digest" | "digest"> & {
+  readonly receipt: Pick<ResourceCommitRecord["receipt"], "operation_id">;
+  readonly retired: true;
+};
+
 export interface ResourceHeader { readonly metadata: ResourceRevisionMetadata; readonly state: ResourceOwnedState }
 export interface ResourceSnapshot {
   readonly revision: number;
@@ -45,6 +83,7 @@ export interface ResourceSnapshot {
   readonly commits: readonly ResourceCommitRecord[];
   readonly current: ReadonlyMap<string, ResourceHeader>;
   readonly defaults: ReadonlyMap<string, ResourceDefaultBinding>;
+  readonly operationIds: ReadonlySet<string>;
 }
 
 export class ResourceStoreFailure extends Error {
@@ -86,7 +125,7 @@ export function resourceAccess(raw: ResourceAccessContext): ResourceAccessContex
 }
 
 function requireResourceNamespace(name: string) {
-  if (![RESOURCE_COMMIT_DIRECTORY, "resource-style-revisions-v1", "resource-knowledge-revisions-v1", "resource-memory-revisions-v1", "resource-skill-revisions-v1"].includes(name)) throw new ResourceStoreFailure("validation_failed", "Unknown resource namespace");
+  if (![RESOURCE_COMMIT_DIRECTORY, "resource-style-revisions-v1", "resource-knowledge-revisions-v1", "resource-skill-revisions-v1"].includes(name)) throw new ResourceStoreFailure("validation_failed", "Unknown resource namespace");
 }
 export async function resourceDirectory(root: string, name: string) {
   requireResourceNamespace(name);
@@ -120,6 +159,20 @@ function parseCommit(value: unknown): ResourceCommitRecord {
   return parsed;
 }
 
+function parseCatalogCommit(value: unknown): ResourceCommitRecord | RetiredCommit {
+  const active = resourceCommitRecordSchema.safeParse(value);
+  if (active.success) {
+    if (resourceCommitDigest(active.data) !== active.data.digest) throw new ResourceStoreFailure("recovery_required", "Resource commit digest does not match");
+    return active.data;
+  }
+  const retired = retiredCommitSchema.safeParse(value);
+  if (!retired.success) throw active.error;
+  const { digest, ...original } = value as z.infer<typeof retiredCommitSchema>;
+  if (resourceHash(original) !== digest) throw new ResourceStoreFailure("recovery_required", "Resource commit digest does not match");
+  const { catalog_revision, previous_digest, receipt: { operation_id } } = retired.data;
+  return { catalog_revision, previous_digest, digest, receipt: { operation_id }, retired: true };
+}
+
 /** The append itself is authority. No mutable per-resource/default pointers are consulted. */
 export class FileResourceCommitStore {
   readonly root: string;
@@ -127,24 +180,27 @@ export class FileResourceCommitStore {
 
   async readSnapshot(): Promise<ResourceSnapshot> {
     const directory = await existingResourceDirectory(this.root, RESOURCE_COMMIT_DIRECTORY);
-    if (directory === undefined) return { revision: 0, digest: null, commits: [], current: new Map(), defaults: new Map() };
+    if (directory === undefined) return { revision: 0, digest: null, commits: [], current: new Map(), defaults: new Map(), operationIds: new Set() };
     return withDirectoryGuard(directory.path, async guard => {
       const entries = await readdir(directory.path, { withFileTypes: true });
       if (entries.some((entry) => /^r[a-f0-9]{58}\.json.*\.bad$/u.test(entry.name))) throw new ResourceStoreFailure("recovery_required", "Resource catalog contains quarantined evidence");
-      const commits: ResourceCommitRecord[] = [];
+      const entriesByRevision: (ResourceCommitRecord | RetiredCommit)[] = [];
       for (const entry of entries) {
         if (!/^r[a-f0-9]{58}\.json$/u.test(entry.name)) continue;
         if (!entry.isFile() || entry.isSymbolicLink()) throw new ResourceStoreFailure("recovery_required", "Resource catalog entry is not a regular record");
-        const commit = await readCreateOnlyAtomicJson(directory.path, entry.name, parseCommit, directory.identity);
+        const commit = await readCreateOnlyAtomicJson(directory.path, entry.name, parseCatalogCommit, directory.identity);
         if (!commit || recordFileName(`commit:${commit.catalog_revision}`) !== entry.name) throw new ResourceStoreFailure("recovery_required", "Resource catalog identity does not match");
-        commits.push(commit);
+        entriesByRevision.push(commit);
       }
-      commits.sort((a, b) => a.catalog_revision - b.catalog_revision);
+      entriesByRevision.sort((a, b) => a.catalog_revision - b.catalog_revision);
+      const commits: ResourceCommitRecord[] = [];
       const current = new Map<string, ResourceHeader>(); const defaults = new Map<string, ResourceDefaultBinding>(); const operations = new Set<string>();
       let previous: string | null = null;
-      for (const [index, commit] of commits.entries()) {
+      for (const [index, commit] of entriesByRevision.entries()) {
         if (commit.catalog_revision !== index + 1 || commit.previous_digest !== previous || operations.has(commit.receipt.operation_id)) throw new ResourceStoreFailure("recovery_required", "Resource commit sequence is inconsistent");
         operations.add(commit.receipt.operation_id); previous = commit.digest;
+        if ("retired" in commit) continue;
+        commits.push(commit);
         if (commit.primary) {
           const key = resourceIdentityKey(commit.primary.metadata.ref); const old = current.get(key);
           const next = commit.primary;
@@ -159,7 +215,7 @@ export class FileResourceCommitStore {
         }
       }
       await guard.assertStable(true);
-      return { revision: commits.length, digest: previous, commits, current, defaults };
+      return { revision: entriesByRevision.length, digest: previous, commits, current, defaults, operationIds: operations };
     }, directory.identity);
   }
 

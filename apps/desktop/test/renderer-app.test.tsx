@@ -1611,9 +1611,7 @@ describe("Standard Quick Create", () => {
       "https://github.com/OnePix-ai/onePix",
     )).toBeDefined();
 
-    await userEvent.click(screen.getByRole("button", { name: "Memory" }));
-    expect(await within(main).findByRole("heading", { name: "Memory" })).toBeDefined();
-    expect(within(context).getByRole("region", { name: "Memory" })).toBeDefined();
+    expect(screen.queryByRole("button", { name: "Memory" })).toBeNull();
     await userEvent.click(screen.getByRole("button", { name: "Knowledge" }));
     expect(await within(main).findByRole("heading", { name: "Knowledge" })).toBeDefined();
     expect(within(context).getByRole("region", { name: "Knowledge" })).toBeDefined();
@@ -1697,7 +1695,7 @@ describe("Standard Quick Create", () => {
     expect(screen.getByRole("button", { name: "New task" })).toBeDefined();
     expect(screen.getByText("Other")).toBeDefined();
     expect(screen.getByTestId("configuration-nav").textContent)
-      .toContain("AssetsMemoryKnowledgeSkill librarySettings");
+      .toContain("AssetsKnowledgeSkill librarySettings");
     expect(screen.getAllByRole("separator")).toHaveLength(2);
 
     await user.click(await screen.findByRole("button", {

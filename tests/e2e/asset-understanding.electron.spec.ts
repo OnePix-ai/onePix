@@ -39,7 +39,7 @@ test("retained genuine local-source work opens through built Main Utility and ex
   await expect(englishChanged).toContainText("Affected shots: 3");await expect(englishChanged).toContainText("Last checked:");await expect(englishChanged.getByRole("button",{name:"Request source refresh",exact:true})).toBeEnabled();
   await page.screenshot({path:info.outputPath("retained-source-status-en.png"),fullPage:true});
   await page.getByRole("dialog").getByRole("button",{name:"Close",exact:true}).click();
-  for(const name of ["Styles","Knowledge","Memory","Skill library","Settings"])await expect(page.getByTestId("configuration-nav").getByRole("button",{name,exact:true})).toBeVisible();
+  for(const name of ["Styles","Knowledge","Skill library","Settings"])await expect(page.getByTestId("configuration-nav").getByRole("button",{name,exact:true})).toBeVisible();
   await page.locator(".new-task-button").click();await expect(page.locator(".new-agent-task-composer")).toBeVisible();await page.screenshot({path:info.outputPath("existing-agent-surface.png"),fullPage:true});await page.locator(".creation-mode-switch").click();await expect(page.locator(".quick-create-form")).toBeVisible();await page.screenshot({path:info.outputPath("existing-one-click-surface.png"),fullPage:true});
  }catch(error){bodyError=error;}finally{
   try {

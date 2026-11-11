@@ -8,7 +8,7 @@ type Sources=Awaited<ReturnType<typeof createDesktopCreationResourceSources>>;
 /** Metadata only; a directory entry neither adopts content nor grants its actions. */
 export async function readCreationResourceDirectory(sources:Sources,access:ResourceAccessContext,signal:AbortSignal){
  signal.throwIfAborted();
- const page=unwrapResource(await sources.catalog.list(access,{scope:access.task_scope,kinds:["knowledge","skill","style","memory"],query:"",lifecycle:"live",defaults_only:false,limit:16}));
+ const page=unwrapResource(await sources.catalog.list(access,{scope:access.task_scope,kinds:["knowledge","skill","style"],query:"",lifecycle:"live",defaults_only:false,limit:16}));
  signal.throwIfAborted();return page;
 }
 export interface CreationManagedDiscoveryOptions {
@@ -22,11 +22,11 @@ export interface CreationManagedDiscoveryOptions {
  /** Host-owned query with fresh scope/path checks; never a model supplied inventory. */
  readonly assets?: (query: AssetCatalogQueryV1, signal: AbortSignal) => Promise<AssetCatalogPageV1>;
 }
-/** Small per-owner pages prevent one large library from hiding memory or media. Continue each exact query/cursor independently. */
+/** Small per-owner pages prevent one large library from hiding other resources or media. Continue each exact query/cursor independently. */
 export async function readCreationManagedResourceDirectory(sources:Sources,rawAccess:ResourceAccessContext,signal:AbortSignal,rawOptions:CreationManagedDiscoveryOptions={}):Promise<CreationManagedResourceDirectory>{
  const access=snapshotResourceAccessContext(rawAccess),{assets,...raw}=rawOptions,options=structuredClone(raw);
- const kinds=options.kinds??["memory","style","knowledge","skill","media"];
- if(!kinds.length||kinds.length>5||new Set(kinds).size!==kinds.length||kinds.some(kind=>!["memory","style","knowledge","skill","media"].includes(kind)))throw Error("creation_discovery_kinds_invalid");
+ const kinds=options.kinds??["style","knowledge","skill","media"];
+ if(!kinds.length||kinds.length>4||new Set(kinds).size!==kinds.length||kinds.some(kind=>!["style","knowledge","skill","media"].includes(kind)))throw Error("creation_discovery_kinds_invalid");
  const requestedLimit=options.limit??16;
  if(!Number.isSafeInteger(requestedLimit)||requestedLimit<1||requestedLimit>16||options.cursor&&kinds.length!==1)throw Error("creation_discovery_page_invalid");
  const query=(options.query??"").trim();if(new TextEncoder().encode(query).byteLength>2048)throw Error("creation_discovery_query_limit");

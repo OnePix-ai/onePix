@@ -77,9 +77,9 @@ describe("Agent execution contracts", () => {
       { base_bundle: { digest: "a".repeat(64), id: "onepix.16x9.review", version: "1.0.0" }, command: "render-style.create" },
       { command: "render-style.update", expected_revision: 4, render_style_id: renderStyleId },
       { command: "render-style.remove", expected_revision: 4, render_style_id: renderStyleId },
-      { command: "library.read", library_kind: "memory", scope },
-      { command: "library.draft-upsert", expected_revision: null, record_id: "memory.review", record_kind: "memory", scope },
-      { command: "library.change-request", expected_revision: 5, library_kind: "memory", operation: "disable", record_id: "memory.review", scope },
+      { command: "library.read", library_kind: "knowledge", scope },
+      { command: "library.draft-upsert", expected_revision: null, record_id: "knowledge.review", record_kind: "knowledge-document", scope },
+      { command: "library.change-request", expected_revision: 5, library_kind: "knowledge", operation: "disable", record_id: "knowledge.review", scope },
     ] as const;
     const parsed = agentLearningContextSchema.parse({
       ...request().learning_context,

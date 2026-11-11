@@ -10,7 +10,6 @@ export type WorkspaceDrawer = "files" | "projects";
 export type WorkspacePanel = "context" | "sidebar";
 export type ConfigurationDestination =
   | "knowledge"
-  | "memory"
   | "settings"
   | "skills"
   | "styles";

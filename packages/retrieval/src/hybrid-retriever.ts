@@ -1,5 +1,4 @@
-import { MAX_MEMORY_QUERY_LIMIT } from "@onepix/memory";
-import { retrievalBoundaryError, sha256Utf8, snapshotRetrievalDocumentInput, type DocumentStore, type RetrievalDocumentV1 } from "./document-store.js";
+import { MAX_DOCUMENT_QUERY_LIMIT, retrievalBoundaryError, sha256Utf8, snapshotRetrievalDocumentInput, type DocumentStore, type RetrievalDocumentV1 } from "./document-store.js";
 import { EmbeddingError, validateEmbeddingVector, type EmbeddingOptions, type EmbeddingPort } from "./embedding.js";
 import { DeterministicTokenRetriever, InMemoryDocumentStore } from "./in-memory-retrieval.js";
 import { snapshotRetrievalQueryInput, tokenizeRetrievalText, type RetrievalQueryV1, type RetrievalResultV1, type Retriever } from "./retriever.js";
@@ -33,7 +32,7 @@ export class HybridRetriever implements Retriever {
       // semantic ranking. A backend never sees another scope or unselected chunk.
       const snapshot = new InMemoryDocumentStore();
       for (const document of documents) await snapshot.put(document);
-      keyword = await new DeterministicTokenRetriever(snapshot).retrieve({ ...query, limit: MAX_MEMORY_QUERY_LIMIT });
+      keyword = await new DeterministicTokenRetriever(snapshot).retrieve({ ...query, limit: MAX_DOCUMENT_QUERY_LIMIT });
     } catch { throw retrievalBoundaryError(); }
     const fallback = (reason: NonNullable<HybridRetrievalReport["fallback_reason"]>): HybridRetrievalReport => Object.freeze({ mode: "keyword_only", fallback_reason: reason, results: Object.freeze(keyword.slice(0, query.limit)) });
     if (!this.#embedding) return fallback("embedding_unconfigured");
@@ -78,8 +77,8 @@ export class HybridRetriever implements Retriever {
   }
   async #read(query: RetrievalQueryV1): Promise<readonly RetrievalDocumentV1[]> {
     const ids = query.admitted_chunks?.map(proof => proof.chunk_id) ?? query.chunk_ids;
-    const raw = ids === undefined ? await this.#documents.list({ limit: MAX_MEMORY_QUERY_LIMIT, scopes: query.scopes }) : await Promise.all(ids.map(id => this.#documents.get(id)));
-    if (!Array.isArray(raw) || raw.length > (ids?.length ?? MAX_MEMORY_QUERY_LIMIT)) throw retrievalBoundaryError();
+    const raw = ids === undefined ? await this.#documents.list({ limit: MAX_DOCUMENT_QUERY_LIMIT, scopes: query.scopes }) : await Promise.all(ids.map(id => this.#documents.get(id)));
+    if (!Array.isArray(raw) || raw.length > (ids?.length ?? MAX_DOCUMENT_QUERY_LIMIT)) throw retrievalBoundaryError();
     const documents: RetrievalDocumentV1[] = [];
     const seen = new Set<string>();
     for (const [index, value] of raw.entries()) {

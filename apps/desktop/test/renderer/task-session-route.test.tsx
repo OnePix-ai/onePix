@@ -34,7 +34,7 @@ function detail(revision = 1): TaskSessionDetailViewV1 {
         event_id: `task_session_event_${"c".repeat(26)}`,
         payload: {
           item_count: 2,
-          kind: "memory",
+          kind: "knowledge",
           status: "completed",
           type: "process.activity",
         },
@@ -409,7 +409,7 @@ describe("TaskSessionRoute", () => {
     if(kind==="stage")current.creation={...current.creation!,current_stage:"final"};
     if(kind==="unselected")current.runs=current.runs.map(run=>({...run,selected:false}));
     if(kind==="running"||kind==="queued")current.runs=current.runs.map(run=>({...run,status:kind}));
-    if(kind==="activity")current.conversation.push({...current.conversation[0]!,event_id:`task_session_event_${"z".repeat(26)}`,sequence:27,payload:{type:"process.activity",kind:"memory",status:"running",item_count:1}});
+    if(kind==="activity")current.conversation.push({...current.conversation[0]!,event_id:`task_session_event_${"z".repeat(26)}`,sequence:27,payload:{type:"process.activity",kind:"knowledge",status:"running",item_count:1}});
     const h=renderRoute(vi.fn(),current);h.api.taskSession.creationConfirmReview=vi.fn(async()=>current);
     const rowConfirm=await screen.findByRole("button",{name:"确认此版本并继续"});expect(rowConfirm).toHaveProperty("disabled",true);
     await userEvent.click(rowConfirm);expect(h.api.taskSession.creationConfirmReview).not.toHaveBeenCalled();expect(screen.queryByRole("dialog")).toBeNull();
@@ -424,7 +424,7 @@ describe("TaskSessionRoute", () => {
     if(kind==="stale")current.creation={...current.creation!,document_revision:4};
     if(kind==="no-review"){const {pending_review:_review,...creation}=current.creation!;current.creation=creation;}
     if(kind==="running")current.runs=[{...current.runs[0]!,status:"running"}];
-    if(kind==="activity")current.conversation.push({...current.conversation[1]!,event_id:`task_session_event_${"z".repeat(26)}`,sequence:3,payload:{type:"process.activity",kind:"memory",status:"running",item_count:1}});
+    if(kind==="activity")current.conversation.push({...current.conversation[1]!,event_id:`task_session_event_${"z".repeat(26)}`,sequence:3,payload:{type:"process.activity",kind:"knowledge",status:"running",item_count:1}});
     const h=renderRoute(vi.fn(),current);expect((await screen.findByRole("textbox")).hasAttribute("disabled")).toBe(true);expect(h.send).not.toHaveBeenCalled();
   });
 
@@ -870,7 +870,7 @@ describe("TaskSessionRoute", () => {
     const process = screen.getByText("任务过程 · 1 步").closest("details");
     expect(process?.hasAttribute("open")).toBe(false);
     await userEvent.click(screen.getByText("任务过程 · 1 步"));
-    expect(within(process!).getByText("已加载记忆")).toBeDefined();
+    expect(within(process!).getByText("已召回知识")).toBeDefined();
     expect(within(process!).getByText("2")).toBeDefined();
     expect(process?.closest(".agent-message-bubble")?.textContent)
       .toContain("你希望画风偏卡通还是写实？");

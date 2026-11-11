@@ -17,12 +17,12 @@ describe("Agent conversation contracts", () => {
     })).toMatchObject({ decision: "continue" });
   });
 
-  it("captures trusted intent, recent turns, memory, knowledge, and skills", () => {
+  it("captures trusted intent, recent turns, knowledge, and skills", () => {
     expect(agentConversationRequestSchema.parse({
       context: [{
         content: "品牌风格偏清新",
         content_digest: "b".repeat(64),
-        kind: "memory",
+        kind: "knowledge",
         label: "品牌偏好",
       }],
       latest_user_message: "做成卡通风格，生成方案",

@@ -12,7 +12,6 @@ export {
   managedKnowledgeCollectionSchema,
   managedKnowledgeDocumentSchema,
   managedLibraryRecordSchema,
-  managedMemoryRecordSchema,
   managedSkillRecordSchema,
   skillDefinitionSchema,
   pendingLibraryApprovalSummarySchema,
@@ -35,7 +34,6 @@ export {
   type ManagedKnowledgeCollectionV1,
   type ManagedKnowledgeDocumentV1,
   type ManagedLibraryRecordV1,
-  type ManagedMemoryRecordV1,
   type ManagedSkillRecordV2,
   type PendingLibraryApprovalSummaryV1,
 } from "./records.js";
@@ -57,7 +55,6 @@ export {
   type LibraryManagementServiceDependencies,
   type LibraryServiceErrorCode,
 } from "./service.js";
-export { MemoryResourceOwner, memoryResourceBodySchema, memoryMessageEvidenceSchema, type MemoryResourceBody, type MemoryMessageEvidence, type MemoryEvidencePort, type MemoryResourceOwnerDependencies } from "./memory-owner.js";
 export { KnowledgeResourceOwner, knowledgeEvidenceSchema, knowledgeReviewSubject, type KnowledgeHumanReviewPort, type KnowledgeHumanReviewRef, type KnowledgeEvidenceSource, knowledgeResourceBodySchema, knowledgeDocumentBodySchema, knowledgeSearchInputSchema, knowledgeSearchCursorSchema, readOwnedResourceBytes, type KnowledgeResourceBody, type KnowledgeDocumentBody, type KnowledgeDocumentRevision, type KnowledgeProjectionPort, type KnowledgeResourceOwnerDependencies, type KnowledgeSearchInput, type KnowledgeSearchPage, type KnowledgeSearchHit } from "./knowledge-owner.js";
 export {
   SkillResourceOwner, skillResourceBodySchema,

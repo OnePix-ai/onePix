@@ -1,4 +1,4 @@
-import { knowledgeResourceBodySchema, memoryResourceBodySchema, skillResourceBodySchema, type KnowledgeResourceBody, type MemoryResourceBody, type SkillResourceBody } from "@onepix/library-management";
+import { knowledgeResourceBodySchema, skillResourceBodySchema, type KnowledgeResourceBody, type SkillResourceBody } from "@onepix/library-management";
 import { styleSourceBodySchema, type StyleSourceBody } from "@onepix/domain";
 import { sameResourceScope, type ResourceCatalogCursor, type ResourceCatalogPage, type ResourceDescriptor, type ResourceIdentity, type ResourceRevisionRef, type ResourceScope } from "@onepix/domain";
 import type { SettingsResourceAction, SettingsResourceRequest, SettingsResourceValue } from "@onepix/contracts";
@@ -12,14 +12,14 @@ export interface ResourceSettingsProps extends LibrarySurfaceProps {
 export type SettingsScopeFilter = "all" | "global" | `project:${string}`;
 export type SettingsRow = {
   descriptor: ResourceDescriptor;
-  subtype: "memory" | "collection" | "document" | "skill" | "style";
+  subtype: "collection" | "document" | "skill" | "style";
   collection?: ResourceRevisionRef | undefined;
 };
 export type SettingsRecord = {
   descriptor: ResourceDescriptor;
   skill_trials?:Extract<SettingsResourceValue,{kind:"get"}>["skill_trials"];
   skill_trial_issues?:readonly string[];
-  body: MemoryResourceBody | KnowledgeResourceBody | SkillResourceBody | StyleSourceBody;
+  body: KnowledgeResourceBody | SkillResourceBody | StyleSourceBody;
 };
 type SettingsCatalogPage = { scopeIndex: number; cursor?: ResourceCatalogCursor };
 type SettingsCatalogFilters = Pick<Extract<SettingsResourceAction, {kind:"list"}>, "origin" | "updated_after" | "knowledge_subtype" | "knowledge_collection">;
@@ -67,14 +67,14 @@ export async function readSettingsBody(api: OnePixApi["taskResources"], ref: Res
     text += result.page.text;
     if (result.page.next_offset === undefined) {
       const body: unknown = JSON.parse(text);
-      return ref.kind === "memory" ? memoryResourceBodySchema.parse(body) : ref.kind === "knowledge" ? knowledgeResourceBodySchema.parse(body) : ref.kind === "skill" ? skillResourceBodySchema.parse(body) : styleSourceBodySchema.parse(body);
+      return ref.kind === "knowledge" ? knowledgeResourceBodySchema.parse(body) : ref.kind === "skill" ? skillResourceBodySchema.parse(body) : styleSourceBodySchema.parse(body);
     }
     if (result.page.next_offset <= offset) throw Error("cursor_invalid");
     offset = result.page.next_offset;
   }
   throw Error("recovery_required");
 }
-export function useSettingsResources(props: ResourceSettingsProps, kind: "knowledge" | "memory" | "skill" | "style", scopeFilter: SettingsScopeFilter, query: string, lifecycle: "live" | "trashed" | "all", filters: SettingsCatalogFilters = {}, styleType?: "layout" | "brand" | "art" | "camera" | "preset", catalogOnly = false) {
+export function useSettingsResources(props: ResourceSettingsProps, kind: "knowledge" | "skill" | "style", scopeFilter: SettingsScopeFilter, query: string, lifecycle: "live" | "trashed" | "all", filters: SettingsCatalogFilters = {}, styleType?: "layout" | "brand" | "art" | "camera" | "preset", catalogOnly = false) {
   const {
     api,
     utilityReady,
@@ -449,7 +449,7 @@ export function useSettingsResources(props: ResourceSettingsProps, kind: "knowle
     let readableCandidate: SettingsRecord | undefined;
     void (async () => {
       // Selection is independent of the current catalog page; refresh its actual head even after cursor recovery.
-      const [resourceKind, scope, id] = JSON.parse(selected) as ["memory" | "knowledge" | "skill" | "style", ResourceScope, string];
+      const [resourceKind, scope, id] = JSON.parse(selected) as ["knowledge" | "skill" | "style", ResourceScope, string];
       const header = await settingsCall(api, scope, {
         kind: "get",
         identity: {

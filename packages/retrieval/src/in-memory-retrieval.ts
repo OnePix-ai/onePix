@@ -1,6 +1,5 @@
-import { MAX_MEMORY_QUERY_LIMIT } from "@onepix/memory";
-
 import {
+  MAX_DOCUMENT_QUERY_LIMIT,
   retrievalBoundaryError,
   sha256Utf8,
   snapshotDocumentIdInput,
@@ -75,7 +74,7 @@ export class DeterministicTokenRetriever implements Retriever {
       if (queryTokens.size === 0) return Object.freeze([]);
       const exactIds=parsed.admitted_chunks?.map(proof=>proof.chunk_id)??parsed.chunk_ids;
       const rawDocuments = exactIds === undefined ? await this.#documents.list({
-        limit: MAX_MEMORY_QUERY_LIMIT,
+        limit: MAX_DOCUMENT_QUERY_LIMIT,
         scopes: parsed.scopes,
       }) : await Promise.all(exactIds.map(async id => {
         const document = await this.#documents.get(id);

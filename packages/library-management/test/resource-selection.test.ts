@@ -3,7 +3,8 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, expect, it } from "vitest";
-import { canonicalCreationValue, type ResourceResult, type ResourceMutationContext } from "@onepix/application";
+import { z } from "zod";
+import { canonicalCreationValue, TypedResourceOwner, type ResourceResult, type ResourceMutationContext } from "@onepix/application";
 import type { ResourceScope, ResourceRevisionRef } from "@onepix/domain";
 import { FileResourceCatalog, FileResourceOwnerRepository, FileResourceIntentAdmissionStore } from "@onepix/persistence";
 import * as library from "../src/index.js";
@@ -15,25 +16,39 @@ function value<T>(result: ResourceResult<T>): T { expect(result.status, JSON.str
 async function fixture() {
   const root = await mkdtemp(join(tmpdir(), "onepix-resource-selection-")); roots.push(root); let sequence = 0;
   const context = (task_scope: ResourceScope = globalScope): ResourceMutationContext => ({ actor: "user", task_scope, allow_global: true, operation_id: `resource_operation_selection_${++sequence}`, timestamp: "2026-09-09T04:00:00Z" });
-  const repository = new FileResourceOwnerRepository({ root, kind: "memory", body: library.memoryResourceBodySchema, isSystemId: () => false });
-  const owner = new library.MemoryResourceOwner({ repository, publications: repository, admissions: new FileResourceIntentAdmissionStore({ root, kind: "memory", body: library.memoryResourceBodySchema, isSystemId: () => false }), isSystemId: () => false, digests: { digest: async input => createHash("sha256").update(canonicalCreationValue(input)).digest("hex") }, evidence: { resolve: async () => undefined } });
+  const body = z.object({ guidance: z.string() }).strict();
+  const isSystemId = () => false;
+  const kind = "style" as const;
+  const repository = new FileResourceOwnerRepository({ root, kind, body, isSystemId });
+  const admissions = new FileResourceIntentAdmissionStore({ root, kind, body, isSystemId });
+  const owner = new TypedResourceOwner({
+    repository, admissions, isSystemId,
+    digests: { digest: async input => createHash("sha256").update(canonicalCreationValue(input)).digest("hex") },
+  }, {
+    kind, body,
+    projectionRequired: () => false,
+    prepare: async (_context, _identity, value) => ({ body: value, dependencies: [] }),
+    validate: async (_context, revision) => revision.body.guidance === "Use different subtitles."
+      ? { state: "failed", issues: ["Style validation failed"] }
+      : { state: "passed", issues: [] },
+  });
   const catalog = new FileResourceCatalog({ root, system: async () => [], describe: library.describeResource });
   const save = async (id: string, scope: ResourceScope = globalScope, actor: "user" | "agent" = "user", content = "以后使用简洁字幕。") => {
-    const identity = { kind: "memory" as const, id, scope }, access = context(scope);
+    const identity = { kind: "style" as const, id, scope }, access = context(scope);
     const old = value(await owner.get(access, identity));
-    value(await owner.mutate({ ...access, actor, ...(actor === "agent" ? { allow_global_write: true } : {}) }, { schema_version: 1, action: old ? "update" : "create", identity, ...(old ? { expected_revision: old.state.ref.revision } : {}), fields: { name: id, summary: "Subtitle preference", applicability: { stages: [], tags: [], languages: [], condition: "Subtitles" } }, body: { schema_version: 1, preference_key: "subtitles", content, basis: "explicit", evidence: [{ kind: "user_edit" }], merged_sources: [] }, reason: "Save original preference" }));
+    value(await owner.mutate({ ...access, actor, ...(actor === "agent" ? { allow_global_write: true } : {}) }, { schema_version: 1, action: old ? "update" : "create", identity, ...(old ? { expected_revision: old.state.ref.revision } : {}), fields: { name: id, summary: "Subtitle preference", applicability: { stages: [], tags: [], languages: [], condition: "Subtitles" } }, body: { guidance: content }, reason: "Save original preference" }));
     const current = value(await owner.get(access, identity))!;
     value(await owner.mutate(context(scope), { schema_version: 1, action: "validate", identity, expected_revision: current.state.ref.revision, expected_state_revision: current.state.state_revision, reason: "Verify original user save" }));
     return value(await owner.get(access, identity))!;
   };
   const setDefault = async (scope: ResourceScope, target: ResourceRevisionRef | null) => {
-    const slot = { kind: "memory" as const, scope, purpose: "video" }, access = context(scope), current = value(await catalog.getDefault(access, slot));
+    const slot = { kind: "style" as const, scope, purpose: "video" }, access = context(scope), current = value(await catalog.getDefault(access, slot));
     value(await owner.mutate(access, { schema_version: 1, action: "set_default", change: { slot, expected_revision: current?.revision ?? null, target }, reason: "Choose the exact default" }));
   };
-  const resolver = () => new library.ResourceSelectionResolver({ catalog, owners: { memory: owner } });
+  const resolver = () => new library.ResourceSelectionResolver({ catalog, owners: { style: owner } });
   return { context, owner, catalog, save, setDefault, resolver };
 }
-const byDefault = { kind: "default", resource_kind: "memory", purpose: "video" } as const;
+const byDefault = { kind: "default", resource_kind: "style", purpose: "video" } as const;
 it("selects the real exact effective default and preserves its original binding", async () => {
   const f = await fixture(), saved = await f.save("preference"), ref = saved.state.status.effective_ref!;
   await f.setDefault(globalScope, ref);
@@ -52,7 +67,7 @@ it("uses project override, global fallback and an explicit null without confusin
   await f.setDefault(projectScope, null);
   expect(value(await f.resolver().resolve(f.context(projectScope), byDefault))).toBeUndefined();
 });
-it("retains last-good after an unconfirmed edit, while rejecting an exact candidate or another scope", async () => {
+it("retains last-good after a failed edit, while rejecting an exact candidate or another scope", async () => {
   const f = await fixture(), original = await f.save("preference");
   await f.setDefault(globalScope, original.state.ref);
   const changed = await f.save("preference", globalScope, "agent", "Use different subtitles.");
@@ -67,7 +82,7 @@ it("detects a new project override while resolving global fallback", async () =>
   const f = await fixture(), global = await f.save("global"), local = await f.save("local", projectScope);
   await f.setDefault(globalScope, global.state.ref);
   let reads = 0;
-  const resolver = new library.ResourceSelectionResolver({ owners: { memory: f.owner }, catalog: { getDefault: async (context, slot) => {
+  const resolver = new library.ResourceSelectionResolver({ owners: { style: f.owner }, catalog: { getDefault: async (context, slot) => {
     const result = await f.catalog.getDefault(context, slot);
     if (++reads === 2) await f.setDefault(projectScope, local.state.ref);
     return result;
@@ -78,7 +93,7 @@ it("detects a new project override while resolving global fallback", async () =>
 it("detects changes to an existing default and does not adopt the replacement in the same call", async () => {
   const f = await fixture(), first = await f.save("first"), second = await f.save("second");
   await f.setDefault(globalScope, first.state.ref); let reads = 0;
-  const resolver = new library.ResourceSelectionResolver({ owners: { memory: f.owner }, catalog: { getDefault: async (context, slot) => {
+  const resolver = new library.ResourceSelectionResolver({ owners: { style: f.owner }, catalog: { getDefault: async (context, slot) => {
     const result = await f.catalog.getDefault(context, slot);
     if (++reads === 1) await f.setDefault(globalScope, second.state.ref);
     return result;
@@ -87,7 +102,7 @@ it("detects changes to an existing default and does not adopt the replacement in
 });
 it("rechecks actual enablement after the initial owner read", async () => {
   const f = await fixture(), current = await f.save("preference"); let reads = 0;
-  const resolver = new library.ResourceSelectionResolver({ catalog: f.catalog, owners: { memory: { get: async (context, identity) => {
+  const resolver = new library.ResourceSelectionResolver({ catalog: f.catalog, owners: { style: { get: async (context, identity) => {
     const result = await f.owner.get(context, identity);
     if (++reads === 1) value(await f.owner.mutate(f.context(), { schema_version: 1, action: "set_enabled", identity, expected_revision: current.state.ref.revision, expected_state_revision: current.state.state_revision, enabled: false, reason: "Stop using this preference" }));
     return result;
@@ -97,15 +112,15 @@ it("rechecks actual enablement after the initial owner read", async () => {
 it("does not consult global defaults without access, and rejects a default owner returning another slot", async () => {
   const f = await fixture(), global = await f.save("preference"); await f.setDefault(globalScope, global.state.ref);
   const queried: ResourceScope[] = [];
-  const resolver = new library.ResourceSelectionResolver({ owners: { memory: f.owner }, catalog: { getDefault: async (context, slot) => { queried.push(slot.scope); return f.catalog.getDefault(context, slot); } } });
+  const resolver = new library.ResourceSelectionResolver({ owners: { style: f.owner }, catalog: { getDefault: async (context, slot) => { queried.push(slot.scope); return f.catalog.getDefault(context, slot); } } });
   expect(value(await resolver.resolve({ ...f.context(projectScope), allow_global: false }, byDefault))).toBeUndefined();
   expect(queried.every(scope => scope.kind === "project")).toBe(true);
-  const misbound = new library.ResourceSelectionResolver({ owners: { memory: f.owner }, catalog: { getDefault: context => f.catalog.getDefault(context, { kind: "memory", scope: globalScope, purpose: "video" }) } });
+  const misbound = new library.ResourceSelectionResolver({ owners: { style: f.owner }, catalog: { getDefault: context => f.catalog.getDefault(context, { kind: "style", scope: globalScope, purpose: "video" }) } });
   expect(await misbound.resolve(f.context(projectScope), byDefault)).toMatchObject({ status: "error", error: { code: "validation_failed" } });
 });
 it("rejects malformed null default output instead of treating it as an absent binding", async () => {
   const f = await fixture(), saved = await f.save("preference"); await f.setDefault(globalScope, saved.state.ref);
-  const resolver = new library.ResourceSelectionResolver({ owners: { memory: f.owner }, catalog: { getDefault: async (context, slot) => {
+  const resolver = new library.ResourceSelectionResolver({ owners: { style: f.owner }, catalog: { getDefault: async (context, slot) => {
     const actual = await f.catalog.getDefault(context, slot);
     return { ...actual, value: null } as never;
   } } });

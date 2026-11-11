@@ -15,7 +15,7 @@ const recordIdSchema = z.string().regex(/^[a-z][a-z0-9._-]{0,127}$/u);
 const scopeInputSchema = z.string().regex(/^(?:global|project_[a-z0-9]{26})$/u);
 
 export const libraryReadToolInputSchema = z.strictObject({
-  kind: z.enum(["knowledge", "memory", "skill"]),
+  kind: z.enum(["knowledge", "skill"]),
   limit: z.int().positive().max(100),
   scope: scopeInputSchema,
 });
@@ -25,9 +25,8 @@ const draftRecordInputSchema = z.strictObject({
   content: z.string().max(262_144).optional(),
   description: z.string().max(1_024).optional(),
   display_name: z.string().max(192).optional(),
-  kind: z.enum(["knowledge-collection", "knowledge-document", "memory", "skill"]),
+  kind: z.enum(["knowledge-collection", "knowledge-document", "skill"]),
   manifest: z.unknown().optional(),
-  name: z.string().max(128).optional(),
   scope: scopeInputSchema,
   version: contractVersionSchema.optional(),
 });
@@ -46,7 +45,7 @@ export const libraryChangeRequestToolInputSchema = z.strictObject({
 
 const recordSummarySchema = z.strictObject({
   id: recordIdSchema,
-  kind: z.enum(["knowledge", "memory", "skill"]),
+  kind: z.enum(["knowledge", "skill"]),
   revision: z.int().nonnegative(),
   status: z.enum(["active", "disabled", "draft", "invalid"]),
   updated_at: isoDateTimeSchema,
@@ -66,7 +65,7 @@ const mutationOutputSchema = z.strictObject({
 
 export interface AgentLibraryRecordSummary {
   readonly id: string;
-  readonly kind: "knowledge" | "memory" | "skill";
+  readonly kind: "knowledge" | "skill";
   readonly revision: number;
   readonly status: "active" | "disabled" | "draft" | "invalid";
   readonly updated_at: string;
@@ -97,7 +96,7 @@ export type AgentLibraryMutationOutput =
 
 export interface AgentLibraryManagementPort {
   list(input: {
-    readonly kind: "knowledge" | "memory" | "skill";
+    readonly kind: "knowledge" | "skill";
     readonly limit: number;
     readonly scope: AgentLibraryScope;
   }): Promise<readonly AgentLibraryRecordSummary[]>;
@@ -199,17 +198,7 @@ function ownedDraftInput(input: LibraryDraftUpsertToolInput): AgentLibraryMutati
   const scope = ownedScope(record.scope);
   let ownedRecord: Readonly<Record<string, unknown>>;
 
-  if (record.kind === "memory") {
-    assertExactKeys(record, ["content", "kind", "name", "scope"]);
-    assertBytes(record.content, 32_768);
-    assertBytes(record.name, 128);
-    ownedRecord = Object.freeze({
-      content: record.content,
-      kind: record.kind,
-      name: record.name,
-      scope,
-    });
-  } else if (record.kind === "knowledge-collection") {
+  if (record.kind === "knowledge-collection") {
     assertExactKeys(record, ["description", "display_name", "kind", "scope", "version"]);
     assertBytes(record.description, 1_024);
     assertBytes(record.display_name, 128);

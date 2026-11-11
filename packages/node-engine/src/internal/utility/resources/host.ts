@@ -1,7 +1,7 @@
 import { skillInvocationSources } from "./skill-invocation-sources.js";
 import { type ArtifactStore, type ResourceAccessContext, type ResourceMutationContext } from "@onepix/application";
-import { MemoryResourceOwner, SkillResourceOwner, TaskBoundSkillRuntime, StyleResourceOwner, createResourceToolkit, type SkillEvaluationPort, type SkillRuntimeGrants } from "@onepix/library-management";
-import { FileCompositionExecutionStore, FileCreationJournalStore, FileTaskSessionStore, FileStylePreviewTaskOwner, FileStyleRenderAttemptStore, FileSystemResourceAvailabilityStore, type ProjectRepository, type TaskResourceStore } from "@onepix/persistence";
+import { SkillResourceOwner, TaskBoundSkillRuntime, StyleResourceOwner, createResourceToolkit, type SkillEvaluationPort, type SkillRuntimeGrants } from "@onepix/library-management";
+import { FileCompositionExecutionStore, FileStylePreviewTaskOwner, FileStyleRenderAttemptStore, FileSystemResourceAvailabilityStore, type ProjectRepository, type TaskResourceStore } from "@onepix/persistence";
 import { ContentAddressedBlobStore, ImmutableTemplateBundleLoader, StyleImageLoader, StyleFontLoader, StylePlanePublisher, StyleSourceValidator } from "@onepix/resources/node";
 import type { VerifiedFfmpegRuntime } from "@onepix/media/node";
 import { StyleRepresentativeSceneOwner } from "../media/style-representative-owner.js";
@@ -9,8 +9,6 @@ import { StyleRepresentativeProjectionService } from "../media/style-representat
 import { TemplateRenderService, type TemplateRenderServiceDependencies } from "../media/template-render-service.js";
 import { DesktopSystemResourceAvailability } from "./system-availability.js";
 import type { createDesktopCreationResourceSources } from "./sources.js";
-import { DesktopMemoryEvidence } from "./memory-evidence.js";
-import { CreationConversationReader } from "../task-session/creation-conversation.js";
 
 export interface DesktopCreationResourceHostOptions {
   readonly sources: Awaited<ReturnType<typeof createDesktopCreationResourceSources>>;
@@ -41,9 +39,8 @@ export async function createDesktopCreationResourceHost(options: DesktopCreation
   if (typeof options.resolveStyleExecution !== "function") throw Error("Style preview requires its original execution lifetime");
   const sources = options.sources;
   const { policies, inventory, bytesDigest, catalog } = sources;
-  const { memory, skill } = sources.ownerDependencies;
+  const { skill } = sources.ownerDependencies;
   const styleOwner = createDesktopStyleResourceOwner(options);
-  const memoryEvidence = new DesktopMemoryEvidence({ sessions: new FileTaskSessionStore(options.root), conversations: new CreationConversationReader(new FileCreationJournalStore(options.root)) });
   // This closure is used only after construction; it reads the same actual owner family.
   const skillRuntime: TaskBoundSkillRuntime = new TaskBoundSkillRuntime({
     bytesDigest, resolveGrants: options.resolveSkillGrants,
@@ -51,14 +48,13 @@ export async function createDesktopCreationResourceHost(options: DesktopCreation
   });
   const owners = Object.freeze({
     knowledge: sources.knowledge,
-    memory: new MemoryResourceOwner({ ...memory, evidence: memoryEvidence, publications: memory.repository }),
     skill: new SkillResourceOwner({ ...skill, files: inventory.files, bytesDigest, runtime: skillRuntime, evaluation: options.skillEvaluation }),
     style: styleOwner,
   });
   const availability = new DesktopSystemResourceAvailability({ store: new FileSystemResourceAvailabilityStore(options.root), source: inventory, owners, policyKeys: policies, clock: () => options.clock.now().toISOString() });
 
   return Object.freeze({
-    owners, catalog, files: inventory.files, availability, memoryEvidence, skillRuntime,
+    owners, catalog, files: inventory.files, availability, skillRuntime,
     repositories: sources.repositories,
     toolkit: createResourceToolkit({ owners, catalog, files: inventory.files }),
   });

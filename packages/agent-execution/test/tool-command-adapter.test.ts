@@ -315,8 +315,8 @@ describe("Tool to Agent command adapter", () => {
       version: "1.0.0",
     }]);
     const command = request("library.draft-upsert", {
-      record_id: "memory.example",
-      record: { content: "Remember this", kind: "memory", name: "example", scope: "global" },
+      record_id: "knowledge.example",
+      record: { content: "Remember this", kind: "knowledge-document", collection_id: "knowledge.collection", display_name: "example", scope: "global" },
     }, IDEMPOTENCY_KEY);
     const executionContext = context(["library.draft-upsert"]);
 
@@ -324,7 +324,7 @@ describe("Tool to Agent command adapter", () => {
     await expect(registry.execute(command, executionContext)).rejects.toThrow(/terminal/i);
     expect(mutations).toEqual([expect.objectContaining({
       operation: "draft-upsert",
-      record_id: "memory.example",
+      record_id: "knowledge.example",
     })]);
     expect(reports).toEqual([{
       code: "tool_trace_delivery_failed",
@@ -347,12 +347,12 @@ describe("Tool to Agent command adapter", () => {
     }));
 
     await expect(registry.execute(
-      request("library.read", { kind: "memory", limit: 2, scope: "global" }),
+      request("library.read", { kind: "knowledge", limit: 2, scope: "global" }),
       context(["library.read"]),
     )).resolves.toEqual({ records: [] });
 
     expect(events).toEqual([expect.objectContaining({
-      arguments: { kind: "memory", limit: 2, scope: "global" },
+      arguments: { kind: "knowledge", limit: 2, scope: "global" },
       budget_consumption: expect.objectContaining({ approval_requests: 0, tool_calls: 1 }),
       pipeline_task_id: `agent_${TASK_ID}`,
       tool: { id: "library.read", version: "1.0.0" },

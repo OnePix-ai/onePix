@@ -3045,7 +3045,7 @@ async function editedResourceSelectionFixture(initialStyle:"automatic"|"clear"="
    observedRoots.push(retained);
    const selected=currentTaskComposition(task.agent_composition)?.source_selections.style?.preset;
    const root=retained??selected??neutral;
-   const defaults=(["memory","style","skill","knowledge"] as const).map(kind=>({request:{kind:"default" as const,resource_kind:kind,purpose:"creation"},observation:{observations:[{slot:{kind,scope:{kind:"global" as const},purpose:"creation"}}],automatic_context_suppressed:false}}));
+   const defaults=(["style","skill","knowledge"] as const).map(kind=>({request:{kind:"default" as const,resource_kind:kind,purpose:"creation"},observation:{observations:[{slot:{kind,scope:{kind:"global" as const},purpose:"creation"}}],automatic_context_suppressed:false}}));
    const neutralPins=[neutral,{...neutral,id:"onepix-neutral.layout",revision:0,digest:"de178f75daaf6b8601637da8fbf0689b5c027575915ed1af4002217ba32febb8"},{...neutral,id:"onepix-neutral.brand",revision:0,digest:"3f4f664ae1de00532081a742a28eaa267a6c641b64e54685d93c6035dbe0ad0f"}];
    if(!selected&&!retained&&selected!==null)return {schema_version:1,choices:defaults,rendering_fallback:neutral,style_root:neutral,style_pins:neutralPins};
    return {schema_version:1,choices:[{request:{kind:"exact",ref:root},observation:{selection:{ref:root,from:{kind:"exact"}},observations:[],automatic_context_suppressed:false}}],rendering_fallback:null,style_root:root,style_pins:root.id===neutral.id?neutralPins:[root],...(selected===null?{style_selection:{schema_version:1 as const,preset:null}}:{})};

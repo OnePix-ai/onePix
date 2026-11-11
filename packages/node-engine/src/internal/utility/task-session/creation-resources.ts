@@ -1,6 +1,6 @@
 import { readRelevantKnowledge } from "../resources/relevant-knowledge.js";
 import { skillInvocationSources } from "../resources/skill-invocation-sources.js";
-import { creationAppliedResourceProof, parseCreationAppliedResources, creationResourceSelectionIntentSchema, type CreationResourceSelectionIntent, type CreationAppliedResourceV1, type CreationResourceContextIssue } from "@onepix/agent-contracts";
+import { creationAppliedResourceProof, parseCreationAppliedResources, creationResourceSelectionIntentSchema, currentCreationResourceChoices, type CreationResourceSelectionIntent, type CreationAppliedResourceV1, type CreationResourceContextIssue } from "@onepix/agent-contracts";
 import { ResourceOwnerError, readStyleDependencies, canonicalCreationValue, creationSessionSchema, snapshotResourceOwnerInput, unwrapResource, type CreationSessionV1, type ResourceOwnedRevision, type TaskSessionStore, type ResourceAccessContext } from "@onepix/application";
 import { currentTaskComposition, styleSelectionReferences, type StyleSelection, type TaskSourceSelections, type ResourceScope, type ResourceRevisionRef, sameResourceRevision, taskSessionSchema, type TaskSessionV1, type CreationStage, type CreationResourceSource } from "@onepix/domain";
 import { readSkillGuidance, TaskBoundSkillRuntime, SkillResourceOwner, ResourceSelectionResolver, type SkillRuntimeGrants, CreationResourceSourceReader, CREATION_RESOURCE_DEFAULT_PURPOSE, knowledgeResourceBodySchema } from "@onepix/library-management";
@@ -59,7 +59,7 @@ export function creationStyleBindings(pages:readonly CreationAppliedResourceV1[]
 }
 /** The original read-only observation freezes the exact closure before preparation. */
 export function creationStyleBindingsFromIntent(intent:CreationResourceSelectionIntent):CreationDocumentV2["resource_bindings"] {
- const refs=[...(intent.style_pins??[]),...intent.choices.flatMap(choice=>choice.observation.selection?.ref.kind==="style"?[choice.observation.selection.ref]:[]),...(intent.rendering_fallback?[intent.rendering_fallback]:[])];
+ const refs=[...(intent.style_pins??[]),...currentCreationResourceChoices(intent).flatMap(choice=>choice.observation.selection?.ref.kind==="style"?[choice.observation.selection.ref]:[]),...(intent.rendering_fallback?[intent.rendering_fallback]:[])];
  return creationStyleBindings([],refs,intent.style_root);
 }
 export function creationStyleBindingsCoverIntent(actual:CreationDocumentV2["resource_bindings"],intent:CreationResourceSelectionIntent):boolean {
@@ -82,7 +82,7 @@ export function retainedCreationStyleRoot(previous:TaskSessionV1,next:TaskSessio
   if(canonicalCreationValue(before??null)!==canonicalCreationValue(after??null))return;
   const roots=document.resource_bindings.filter(binding=>binding.ref.kind==="style"&&!binding.target_shot_id);
   const root=roots.length===1?roots[0]!.ref:undefined;
-  const automatic=original?.choices.find(choice=>choice.request.kind==="default"&&choice.request.resource_kind==="style");
+  const automatic=currentCreationResourceChoices(original).find(choice=>choice.request.kind==="default"&&choice.request.resource_kind==="style");
   const automaticRoot=automatic?.observation.selection?.ref??(automatic?original?.rendering_fallback:undefined);
   const clearedRoot=before?.preset===null&&after?.preset===null&&original?.style_selection?.preset===null?original.style_root:undefined;
   if(!before?.preset&&!after?.preset&&root&&[automaticRoot,clearedRoot].some(ref=>ref&&sameResourceRevision(root,ref)))return;
@@ -206,8 +206,9 @@ export async function loadCreationResourceGuidance(input: {
   let resolvedRoot:ResourceRevisionRef|undefined;
   const selections: { request: import("@onepix/library-management").ResourceSelectionRequest; ref: CreationAppliedResourceV1["ref"]; admittedStyle?:boolean }[] = [];
   const readiness=input.readiness?creationResourceSelectionIntentSchema.parse(input.readiness):undefined;
+  const readinessChoices=currentCreationResourceChoices(readiness);
   const resolver=new ResourceSelectionResolver({catalog:host.catalog,owners:host.repositories});
-  const recheckIntent=async()=>{if(readiness&&!input.readinessCommitted)for(const chosen of readiness.choices)unwrapResource(await resolver.recheck(access,chosen.observation));};
+  const recheckIntent=async()=>{if(readiness&&!input.readinessCommitted)for(const chosen of readinessChoices)unwrapResource(await resolver.recheck(access,chosen.observation));};
   await recheckIntent();
   const omittedStyles=new Set<string>();
   const omitUnpreparedStyle=async(ref:ResourceRevisionRef)=>{
@@ -236,7 +237,7 @@ export async function loadCreationResourceGuidance(input: {
   const adoptedStyle=!explicit.style?adopted.find(binding=>binding.ref.kind==="style"&&!binding.target_shot_id):undefined;
   const selectedStyle=explicit.style??(adoptedStyle?input.boundStyleSelection??{schema_version:1 as const,preset:{...adoptedStyle.ref,kind:"style" as const}}:undefined);
   const neutralStyle=selectedStyle?.preset===null?(await host.inventory.headers()).find(header=>header.metadata.ref.id==="onepix-neutral")?.metadata.ref:undefined;
-  const requests = (["memory", "style", "skill", "knowledge"] as const).flatMap<import("@onepix/library-management").ResourceSelectionRequest>(kind => {
+  const requests = (["style", "skill", "knowledge"] as const).flatMap<import("@onepix/library-management").ResourceSelectionRequest>(kind => {
     const explicitRefs=kind==="knowledge"?explicit.knowledge:kind==="skill"?explicit.skills:[];
     const bound=kind==="style"?adoptedStyle?[adoptedStyle.ref,...(adoptedStyle.dependencies??[])]:[]:adopted.filter(binding=>binding.ref.kind===kind).map(binding=>binding.ref);
     const refs=explicitRefs.length?explicitRefs:bound;
@@ -246,7 +247,7 @@ export async function loadCreationResourceGuidance(input: {
       return [...inherited,...[...(root?[root]:[]),...styleSelectionReferences(selectedStyle)].filter((ref,i,all)=>all.findIndex(other=>sameResourceRevision(other,ref))===i).map(ref=>({kind:"exact" as const,ref}))];
     }
     if(refs.length)return refs.map(ref=>({kind:"exact" as const,ref}));
-    if(readiness)return readiness.choices.flatMap(choice=>choice.observation.selection?.ref.kind===kind?[{kind:"exact" as const,ref:choice.observation.selection.ref}]:[]);
+    if(readiness)return readinessChoices.flatMap(choice=>choice.observation.selection?.ref.kind===kind?[{kind:"exact" as const,ref:choice.observation.selection.ref}]:[]);
     return [{kind:"default",resource_kind:kind,purpose:CREATION_RESOURCE_DEFAULT_PURPOSE}];
   });
   for (const request of requests) {
@@ -316,7 +317,7 @@ export async function loadCreationResourceGuidance(input: {
     }
     const primary = kind === "skill" ? { kind: "skill_file" as const, path: "SKILL.md" } : { kind: "body" as const };
     let page = await add(primary, 0);
-    if (query && (kind === "memory" || kind === "style" || kind === "skill")) while (page.next_offset !== undefined) page = await add(primary, page.next_offset);
+    if (query && (kind === "style" || kind === "skill")) while (page.next_offset !== undefined) page = await add(primary, page.next_offset);
     if (kind === "knowledge") {
       // Complete bounded metadata is required to enumerate real sections. Other bodies/methods remain honest excerpts.
       let bodyText = page.text;

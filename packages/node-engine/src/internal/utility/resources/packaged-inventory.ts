@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { z } from "zod";
 import { defaultRenderStyleIntent, defaultRenderStyleSpec, resourceIdentitySchema, resourceRevisionRefSchema, resourceRevisionMetadataSchema, resourceStateSchema, styleProfileBodySchema, styleSourceBodySchema, sameResourceIdentity, sameResourceRevision, type ResourceIdentity, type ResourceRevisionRef, type ResourceState } from "@onepix/domain";
 import { createResourceOwnerSchemas, resourceOwnerResult, requireOwnerScope, snapshotResourceOwnerInput, unwrapResource, type ResourceAttachmentStore, type ResourceOwnedCurrent, type ResourceOwnedRevision } from "@onepix/application";
-import { knowledgeResourceBodySchema, memoryResourceBodySchema, skillResourceBodySchema } from "@onepix/library-management";
+import { knowledgeResourceBodySchema, skillResourceBodySchema } from "@onepix/library-management";
 import { FileResourceAttachmentStore } from "@onepix/persistence";
 import { loadPackagedKnowledgeSources, loadPackagedResourceExamples } from "@onepix/resources/node";
 import { resourceContentDigest } from "../../../../../persistence/src/resource-owner-store.js";
@@ -23,7 +23,7 @@ const access = { actor: "system", task_scope: scope, allow_global: true } as con
 const hash = (value: unknown) => createHash("sha256").update(canonicalAgentJson(value)).digest("hex");
 const bytes = (text: string) => new TextEncoder().encode(text);
 const key = (ref: ResourceIdentity) => `${ref.kind}:${ref.id}`;
-const schemas = { knowledge: knowledgeResourceBodySchema, memory: memoryResourceBodySchema, skill: skillResourceBodySchema, style: styleSourceBodySchema };
+const schemas = { knowledge: knowledgeResourceBodySchema, skill: skillResourceBodySchema, style: styleSourceBodySchema };
 
 /** Start only the current pair; join every started publication before advancing or rejecting. */
 async function publishInPairs<T>(operations: readonly (() => Promise<T>)[]): Promise<T[]> {

@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { z } from "zod";
 import { createResourceOwnerSchemas, resourceHistoryPageSchema, resourceLifecycleIntentSchema, type ResourceOwnerCommit } from "../src/resources/contracts.js";
 
-const identity = { kind: "memory", id: "preference.pace", scope: { kind: "global" } } as const;
+const identity = { kind: "style", id: "preference.pace", scope: { kind: "global" } } as const;
 const fields = { name: "节奏偏好", summary: "偏好简洁节奏", applicability: { stages: ["script"], tags: [], languages: ["zh"], condition: "常规内容" } };
 const schemas = createResourceOwnerSchemas(z.object({ preference: z.string().min(1), evidence: z.array(z.string()) }).strict());
 const create = { schema_version: 1, action: "create", identity, fields, body: { preference: "句子简短", evidence: ["用户明确要求"] }, reason: "保存复用偏好" };

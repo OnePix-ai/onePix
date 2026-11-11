@@ -1,4 +1,5 @@
 export {
+  MAX_DOCUMENT_QUERY_LIMIT,
   MAX_RETRIEVAL_DOCUMENT_BYTES,
   MAX_RETRIEVAL_DOCUMENT_LABEL_BYTES,
   retrievalBoundaryError,
@@ -9,6 +10,7 @@ export {
   snapshotRetrievalDocumentInput,
   type DocumentId,
   type DocumentListQueryV1,
+  type DocumentScopeV1,
   type DocumentStore,
   type RetrievalDocumentV1,
   type Sha256,

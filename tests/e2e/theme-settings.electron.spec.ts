@@ -178,7 +178,6 @@ async function expectPinnedNavigation(page: Page, compact: boolean): Promise<voi
   const labels = await configuration.getByRole("button").allTextContents();
   expect(labels.map((label) => label.trim())).toEqual([
     "Assets",
-    "Memory",
     "Knowledge",
     "Skill library",
     "Settings",

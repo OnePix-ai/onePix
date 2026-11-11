@@ -8,7 +8,7 @@ import { preflightJsonValue } from "./safety.js";
 const encoder = new TextEncoder();
 const appliedResourceSchema = creationResourceSourcePageSchema.refine(value => encoder.encode(value.text).byteLength <= 32768, "Creation source page exceeds 32 KiB");
 export const creationAppliedResourceProofSchema = creationResourceSourceProofSchema.refine(value => (value.next_offset ?? value.total_bytes) - value.offset <= 32768, "Creation source proof exceeds 32 KiB");
-const resourceContextIssues = (["memory", "style", "skill", "knowledge"] as const).flatMap(kind => [
+const resourceContextIssues = (["style", "skill", "knowledge"] as const).flatMap(kind => [
   `${kind}:default_inactive:use resources.get-default with purpose creation and reselect an effective resource` as const,
   `${kind}:stage_not_applicable:exact omitted at this stage; use resources.get-default with purpose creation to inspect` as const,
   `${kind}:stage_not_applicable:default omitted at this stage; use resources.get-default with purpose creation to inspect` as const,

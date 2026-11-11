@@ -5,7 +5,7 @@ import { useI18n } from "../../localization/LocaleProvider.js";
 import { readSettingsBody, settingsCall, type ResourceSettingsProps, type SettingsRecord, type SettingsRow } from "./ResourceSettingsData.js";
 import { ResourceDetailStatus, ResourceDiagnostics, resourceDetailLabel } from "./ResourceDetailStatus.js";
 interface Props extends Pick<ResourceSettingsProps, "api" | "projects"> {
-  readonly kind: "memory" | "collection" | "document";
+  readonly kind: "collection" | "document";
   readonly record?: SettingsRecord;
   readonly scope: ResourceScope;
   readonly collections: readonly SettingsRow[];
@@ -30,11 +30,11 @@ export function ResourceSettingsEditor({
     t
   } = useI18n();
   const [base, setBase] = useState(record?.descriptor);
-  const [id, setId] = useState(record?.descriptor.ref.id ?? `${kind === "memory" ? "memory" : "knowledge"}.user-${Date.now().toString(36)}`);
+  const [id, setId] = useState(record?.descriptor.ref.id ?? `knowledge.user-${Date.now().toString(36)}`);
   const [name, setName] = useState(record?.descriptor.name ?? "");
   const [summary, setSummary] = useState(record?.descriptor.summary ?? "");
   const [condition, setCondition] = useState(record?.descriptor.applicability.condition ?? "");
-  const [content, setContent] = useState(record && "content" in record.body ? record.body.content : record && "description" in record.body ? record.body.description : "");
+  const [content, setContent] = useState(record && "description" in record.body ? record.body.description : "");
   const [scope, setScope] = useState<ResourceScope>(record?.descriptor.ref.scope ?? initialScope);
   const [collection, setCollection] = useState<ResourceRevisionRef | undefined>(record && "collection" in record.body ? record.body.collection : selectedCollection);
   const [documentBase, setDocumentBase] = useState(record);
@@ -56,7 +56,6 @@ export function ResourceSettingsEditor({
     setName(record.descriptor.name);
     setSummary(record.descriptor.summary);
     setCondition(record.descriptor.applicability.condition);
-    if ("content" in record.body) setContent(record.body.content);
     if ("description" in record.body) setContent(record.body.description);
     if ("collection" in record.body) setCollection(record.body.collection);
   };
@@ -130,12 +129,7 @@ export function ResourceSettingsEditor({
       fields,
       expected_revision: base?.ref.revision ?? null
     };
-    const action: SettingsResourceAction | undefined = kind === "memory" ? {
-      ...common,
-      kind: "save_memory",
-      preference_key: record && "preference_key" in record.body ? record.body.preference_key : id,
-      content
-    } : kind === "collection" ? {
+    const action: SettingsResourceAction | undefined = kind === "collection" ? {
       ...common,
       kind: "save_collection",
       description: content
@@ -159,7 +153,7 @@ export function ResourceSettingsEditor({
     }
   };
   const identity = base && {
-    kind: base.ref.kind as "memory" | "knowledge",
+    kind: "knowledge" as const,
     id: base.ref.id,
     scope: base.ref.scope
   };
@@ -167,7 +161,7 @@ export function ResourceSettingsEditor({
     if (!base) return;
     await mutate(scope, {
       kind: "lifecycle",
-      resource_kind: kind === "memory" ? "memory" : "knowledge",
+      resource_kind: "knowledge",
       id,
       expected_revision: base.ref.revision,
       expected_state_revision: base.state_revision,
@@ -209,35 +203,34 @@ export function ResourceSettingsEditor({
     try {
       const value = await settingsCall(api, scope, {
         kind: "get_default",
-        resource_kind: kind === "memory" ? "memory" : "knowledge"
+        resource_kind: "knowledge"
       });
       if (epoch !== generation.current) return;
       if (value.kind !== "get_default") throw Error("recovery_required");
       if (target === null && (!displayed || !displayed.target || !value.binding?.target || value.binding.revision !== displayed.revision || !sameResourceRevision(value.binding.target, displayed.target))) throw Error("revision_conflict");
       await mutate(scope, {
         kind: "set_default",
-        resource_kind: kind === "memory" ? "memory" : "knowledge",
+        resource_kind: "knowledge",
         expected_revision: target === null ? displayed!.revision : value.binding?.revision ?? null,
         target: target ? {
           ...target,
-          kind: kind === "memory" ? "memory" : "knowledge"
+          kind: "knowledge"
         } : null
       });
     } catch (failure) {
       if (epoch === generation.current) setError(String(failure));
     }
   };
-  const resourceKind = kind === "memory" ? "memory" as const : "knowledge" as const;
-  return <form className="library-detail-form" aria-label={t(kind === "memory" ? "memory.details" : "knowledge.documentDetails")} onSubmit={event => {
+  return <form className="library-detail-form" aria-label={t("knowledge.documentDetails")} onSubmit={event => {
     event.preventDefault();
     void save();
   }}>
-    {base ? <ResourceDetailStatus descriptor={base} originDetails={record && "basis" in record.body ? ` · ${resourceDetailLabel(t, "basis", record.body.basis)} · ${record.body.evidence.map(entry => resourceDetailLabel(t, "evidence", entry.kind)).join(", ")}` : ""}>
+    {base ? <ResourceDetailStatus descriptor={base}>
       {record && "source" in record.body ? <p>{resourceDetailLabel(t, "knowledgeOrigin", record.body.source.origin.kind)} · {resourceDetailLabel(t, "usage", record.body.source.usage.state)} · {record.body.sections.length} {t("resourceSettings.sections")}</p> : null}
     </ResourceDetailStatus> : null}
-    {!base ? <label>{t(kind === "memory" ? "memory.id" : "knowledge.id")}<input className="library-control" value={id} required onChange={event => changed(() => setId(event.currentTarget.value))} /></label> : null}
-    <label>{t("memory.name")}<input className="library-control" value={name} required disabled={locked || busy} onChange={event => changed(() => setName(event.currentTarget.value))} /></label>
-    <label>{t(kind === "memory" ? "memory.content" : kind === "collection" ? "knowledge.description" : "knowledge.documentContent")}<textarea rows={9} value={content} required={kind !== "collection"} disabled={locked || busy || loadingText} onChange={event => changed(() => setContent(event.currentTarget.value))} /></label>
+    {!base ? <label>{t("knowledge.id")}<input className="library-control" value={id} required onChange={event => changed(() => setId(event.currentTarget.value))} /></label> : null}
+    <label>{t("resourceSettings.name")}<input className="library-control" value={name} required disabled={locked || busy} onChange={event => changed(() => setName(event.currentTarget.value))} /></label>
+    <label>{t(kind === "collection" ? "knowledge.description" : "knowledge.documentContent")}<textarea rows={9} value={content} required={kind !== "collection"} disabled={locked || busy || loadingText} onChange={event => changed(() => setContent(event.currentTarget.value))} /></label>
     <label>{t("resourceSettings.summary")}<input className="library-control" value={summary} disabled={locked || busy} onChange={event => changed(() => setSummary(event.currentTarget.value))} /></label>
     <label>{t("resourceSettings.applicability")}<input className="library-control" value={condition} disabled={locked || busy} onChange={event => changed(() => setCondition(event.currentTarget.value))} /></label>
     <label>{t("library.scope")}<select className="library-control" value={scope.kind === "global" ? "global" : `project:${scope.project_id}`} disabled={Boolean(base) || busy} onChange={event => changed(() => setScope(event.currentTarget.value === "global" ? {
@@ -248,18 +241,18 @@ export function ResourceSettingsEditor({
       }))}><option value="global">{t("library.scope.global")}</option>{projects.map(project => <option key={project.project_id} value={`project:${project.project_id}`}>{project.display_name}</option>)}</select></label>
     {kind === "document" ? <label>{t("knowledge.collections")}<select className="library-control" disabled={locked || busy} value={collection ? JSON.stringify(collection) : ""} onChange={event => changed(() => setCollection(event.currentTarget.value ? JSON.parse(event.currentTarget.value) : undefined))}><option value="">{t("resourceSettings.chooseCollection")}</option>{collection && !collections.some(item => JSON.stringify(item.descriptor.ref) === JSON.stringify(collection)) ? <option value={JSON.stringify(collection)}>{collection.id} @{collection.revision}</option> : null}{collections.map(item => <option key={JSON.stringify(item.descriptor.ref)} value={JSON.stringify(item.descriptor.ref)}>{item.descriptor.name} @{item.descriptor.ref.revision}</option>)}</select></label> : null}
     {error ? <div role="alert"><ResourceDiagnostics issues={[error]} /></div> : null}
-    {dirty && record && base && (base.ref.digest !== record.descriptor.ref.digest || base.state_revision !== record.descriptor.state_revision) ? <div className="library-conflict" role="alert"><p>{t("resourceSettings.changed")}</p><button className="secondary-button library-control" type="button" onClick={() => setBase(record.descriptor)}>{t("memory.keepDraft")}</button><button className="secondary-button library-control" type="button" onClick={() => {
+    {dirty && record && base && (base.ref.digest !== record.descriptor.ref.digest || base.state_revision !== record.descriptor.state_revision) ? <div className="library-conflict" role="alert"><p>{t("resourceSettings.changed")}</p><button className="secondary-button library-control" type="button" onClick={() => setBase(record.descriptor)}>{t("resourceSettings.keepDraft")}</button><button className="secondary-button library-control" type="button" onClick={() => {
         dirtyRef.current = false;
         setDirty(false);
         loadValues();
-      }}>{t("memory.useCurrent")}</button></div> : null}
+      }}>{t("resourceSettings.useCurrent")}</button></div> : null}
     <div className="library-dialog-actions">
-      {!locked ? <button className="action-button library-control" disabled={busy || loadingText} type="submit">{t(kind === "memory" ? "memory.save" : kind === "document" ? "knowledge.saveDocument" : "common.save")}</button> : null}
+      {!locked ? <button className="action-button library-control" disabled={busy || loadingText} type="submit">{t(kind === "document" ? "knowledge.saveDocument" : "common.save")}</button> : null}
       {!base?.system_protected && operation("validate") ? <button className="secondary-button library-control" type="button" disabled={busy || dirty} onClick={() => void lifecycle("validate")}>{t("resourceSettings.validate")}</button> : null}
       {operation("rebuild_projection") ? <button className="secondary-button library-control" type="button" disabled={busy || dirty} onClick={() => void lifecycle("rebuild_projection")}>{t("resourceSettings.reindex")}</button> : null}
       {!base?.system_protected && operation("set_enabled") && base ? <button className="secondary-button library-control" type="button" disabled={busy || dirty} onClick={() => void mutate(scope, {
         kind: "set_enabled",
-        resource_kind: resourceKind,
+        resource_kind: "knowledge",
         id,
         expected_revision: base.ref.revision,
         expected_state_revision: base.state_revision,
@@ -276,7 +269,7 @@ export function ResourceSettingsEditor({
         id: cloneId,
         source: {
           ...base.ref,
-          kind: resourceKind
+          kind: "knowledge"
         }
       })}>{t("resourceSettings.clone")}</button></div> : null}
     {history ? <div><h3>{t("resourceSettings.history")}</h3>{history.map(ref => <button className="secondary-button library-control" key={ref.digest} type="button" onClick={() => void readSettingsBody(api, ref).then(body => {
@@ -284,13 +277,13 @@ export function ResourceSettingsEditor({
         setHistoryText(JSON.stringify(body, null, 2));
       }).catch(failure => setError(String(failure)))}>{ref.revision} · {ref.digest.slice(0, 12)}</button>)}{historyText ? <pre>{historyText}</pre> : null}{historyRef && base && !locked ? <button className="secondary-button library-control" type="button" disabled={busy || dirty} onClick={() => void mutate(scope, {
         kind: "restore_version",
-        resource_kind: resourceKind,
+        resource_kind: "knowledge",
         id,
         expected_revision: base.ref.revision,
         expected_state_revision: base.state_revision,
         source: {
           ...historyRef,
-          kind: resourceKind
+          kind: "knowledge"
         }
       })}>{t("resourceSettings.restoreVersion")}</button> : null}</div> : null}
   </form>;

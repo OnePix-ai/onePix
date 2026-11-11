@@ -2,16 +2,14 @@ import {
   preflightSafeJsonValue,
   type JsonPreflightOptions,
 } from "@onepix/agent-contracts";
-import {
-  MAX_MEMORY_QUERY_LIMIT,
-  MAX_MEMORY_QUERY_SCOPES,
-  memoryScopeSchema,
-  type MemoryScopeV1,
-} from "@onepix/memory";
 import { z } from "zod";
 
 import {
+  MAX_DOCUMENT_QUERY_LIMIT,
+  MAX_DOCUMENT_QUERY_SCOPES,
   MAX_RETRIEVAL_DOCUMENT_LABEL_BYTES,
+  documentScopeSchema,
+  type DocumentScopeV1,
   retrievalBoundaryError,
   type DocumentId,
   type Sha256,
@@ -38,13 +36,13 @@ const citationSafetyOptions: JsonPreflightOptions = {
 export interface RetrievalQueryV1 {
   readonly admitted_chunks?: readonly {
     readonly chunk_id:string; readonly document_id:string; readonly source_sha256:string;
-    readonly content_digest:string; readonly byte_length:number; readonly scope:MemoryScopeV1; readonly display_label:string;
+    readonly content_digest:string; readonly byte_length:number; readonly scope:DocumentScopeV1; readonly display_label:string;
   }[];
   /** Exact caller-verified selection. An empty selection performs no scope sweep. */
   readonly chunk_ids?: readonly DocumentId[];
   readonly limit: number;
   readonly query: string;
-  readonly scopes: readonly MemoryScopeV1[];
+  readonly scopes: readonly DocumentScopeV1[];
 }
 
 export interface RetrievalResultV1 {
@@ -53,7 +51,7 @@ export interface RetrievalResultV1 {
   readonly content_sha256: Sha256;
   readonly display_label: string;
   readonly document_id: DocumentId;
-  readonly scope: MemoryScopeV1;
+  readonly scope: DocumentScopeV1;
   readonly score: number;
 }
 
@@ -62,7 +60,7 @@ export interface RetrievalCitationV1 {
   readonly content_digest: Sha256;
   readonly display_label: string;
   readonly document_id: DocumentId;
-  readonly scope: MemoryScopeV1;
+  readonly scope: DocumentScopeV1;
 }
 
 export class RetrievalCitationError extends Error {
@@ -85,7 +83,7 @@ export const admittedRetrievalChunksSchema = z.array(z.object({
   source_sha256: z.string().regex(/^[a-f0-9]{64}$/u),
   content_digest: z.string().regex(/^[a-f0-9]{64}$/u),
   byte_length: z.number().int().min(1).max(65_536),
-  scope: memoryScopeSchema,
+  scope: documentScopeSchema,
   display_label: z.string().min(1).max(192),
 }).strict()).max(1_024).refine(
   chunks => new Set(chunks.map(chunk => chunk.chunk_id)).size === chunks.length,
@@ -96,9 +94,9 @@ const retrievalQuerySchema = z
   .object({
     admitted_chunks: admittedRetrievalChunksSchema.optional(),
     chunk_ids: z.array(z.string().regex(/^[a-z][a-z0-9._-]{0,127}$/u)).max(1_024).optional(),
-    limit: z.number().int().min(1).max(MAX_MEMORY_QUERY_LIMIT),
+    limit: z.number().int().min(1).max(MAX_DOCUMENT_QUERY_LIMIT),
     query: z.string(),
-    scopes: z.array(memoryScopeSchema).min(1).max(MAX_MEMORY_QUERY_SCOPES),
+    scopes: z.array(documentScopeSchema).min(1).max(MAX_DOCUMENT_QUERY_SCOPES),
   })
   .strict()
   .superRefine((query, context) => {
@@ -121,7 +119,7 @@ const citationSchema = z
       }
     }),
     document_id: z.string().regex(/^[a-z][a-z0-9._-]{0,127}$/u),
-    scope: memoryScopeSchema,
+    scope: documentScopeSchema,
   })
   .strict() as z.ZodType<RetrievalCitationV1>;
 

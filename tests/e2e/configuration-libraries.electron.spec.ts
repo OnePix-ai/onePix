@@ -18,7 +18,7 @@ async function list(page: Page, resource_kind: ResourceDescriptor["ref"]["kind"]
   return value.page.items;
 }
 
-test("current shared sources appear on the four existing pages and protected clones stay mutable", async ({}, info) => {
+test("current shared sources appear on the three existing pages and protected clones stay mutable", async ({}, info) => {
   test.setTimeout(240_000);
   const profile = info.outputPath(`cleanup-${randomUUID()}`);
   const original = await launchCleanupElectron(profile);
@@ -29,18 +29,17 @@ test("current shared sources appear on the four existing pages and protected clo
     await page.getByTestId("configuration-nav").getByRole("button", { name: /^(Settings|设置)$/u }).click();
     await page.locator(".language-preference__control").selectOption("en-US");
     await expect.poll(() => page.evaluate(() => document.documentElement.lang)).toBe("en-US");
-    const fields = { name: "Cleanup shared preference", summary: "Current shared source", applicability: { stages: [], tags: [], languages: [], condition: "" } };
-    expect((await settings(page, { kind: "save_memory", id: "cleanup.preference", expected_revision: null, fields, preference_key: "cleanup.concise", content: "Keep the exact current narration concise." })).kind).toBe("mutation");
+    const fields = { name: "Cleanup shared facts", summary: "Current shared source", applicability: { stages: [], tags: [], languages: [], condition: "" } };
     expect((await settings(page, { kind: "save_collection", id: "cleanup.collection", expected_revision: null, fields: { ...fields, name: "Cleanup shared facts" }, description: "Preserved authored current facts" })).kind).toBe("mutation");
     const nav = page.getByTestId("configuration-nav");
-    for (const [kind, label] of [["memory", "Memory"], ["knowledge", "Knowledge"], ["skill", "Skill library"], ["style", "Styles"]] as const) {
+    for (const [kind, label] of [["knowledge", "Knowledge"], ["skill", "Skill library"], ["style", "Styles"]] as const) {
       await nav.getByRole("button", { name: kind === "style" ? "Assets" : label, exact: true }).click();
       if (kind === "style") await page.getByRole("tab", { name: "Styles", exact: true }).click();
       const records = await list(page, kind);
       expect(records.length).toBeGreaterThan(0);
-      if (kind === "memory" || kind === "knowledge") {
-        const record = records.find(record => record.ref.id === (kind === "memory" ? "cleanup.preference" : "cleanup.collection"))!;
-        await expect(page.locator(".library-row-select").filter({ hasText: record.name })).toBeVisible();
+      if (kind === "knowledge") {
+        const record = records.find(record => record.ref.id === "cleanup.collection")!;
+        await expect(page.getByRole("button", { name: `Select ${record.name}`, exact: true })).toBeVisible();
       }
       if (kind === "skill" || kind === "style") {
         const protectedSource = records.find(record => record.system_protected)!;
@@ -78,18 +77,18 @@ test("current shared sources appear on the four existing pages and protected clo
       }
       await page.screenshot({ path: info.outputPath(`current-${kind}-page.png`), fullPage: true });
     }
-    const originalMemory = (await list(page, "memory")).find(record => record.ref.id === "cleanup.preference")!;
-    expect((await settings(page, { kind: "save_memory", id: originalMemory.ref.id, expected_revision: originalMemory.ref.revision, fields: { ...fields, name: "Updated current preference" }, preference_key: "cleanup.concise", content: "Preserve the edited current source precisely." })).kind).toBe("mutation");
-    const memory = (await list(page, "memory")).find(record => record.ref.id === "cleanup.preference")!;
-    expect((await settings(page, { kind: "lifecycle", resource_kind: "memory", id: memory.ref.id, action: "validate", expected_revision: memory.ref.revision, expected_state_revision: memory.state_revision })).kind).toBe("mutation");
-    const ready = (await list(page, "memory")).find(record => record.ref.id === memory.ref.id)!;
+    const originalCollection = (await list(page, "knowledge")).find(record => record.ref.id === "cleanup.collection")!;
+    expect((await settings(page, { kind: "save_collection", id: originalCollection.ref.id, expected_revision: originalCollection.ref.revision, fields: { ...fields, name: "Updated current facts" }, description: "Preserve the edited current source precisely." })).kind).toBe("mutation");
+    const collection = (await list(page, "knowledge")).find(record => record.ref.id === "cleanup.collection")!;
+    expect((await settings(page, { kind: "lifecycle", resource_kind: "knowledge", id: collection.ref.id, action: "validate", expected_revision: collection.ref.revision, expected_state_revision: collection.state_revision })).kind).toBe("mutation");
+    const ready = (await list(page, "knowledge")).find(record => record.ref.id === collection.ref.id)!;
     expect(ready.status.effective_ref).toEqual(ready.ref);
     const readback = await settings(page, { kind: "read", page: { ref: ready.ref, offset: 0, limit: 65536 } });
     expect(readback.kind).toBe("read");
-    if (readback.kind !== "read") throw Error("Actual Memory source readback unavailable");
-    expect(JSON.parse(readback.page.text)).toMatchObject({ content: "Preserve the edited current source precisely." });
-    expect((await settings(page, { kind: "set_default", resource_kind: "memory", expected_revision: null, target: ready.ref })).kind).toBe("mutation");
-    expect(await settings(page, { kind: "get_default", resource_kind: "memory" })).toMatchObject({ kind: "get_default", binding: { target: ready.ref } });
+    if (readback.kind !== "read") throw Error("Actual knowledge source readback unavailable");
+    expect(JSON.parse(readback.page.text)).toMatchObject({ description: "Preserve the edited current source precisely." });
+    expect((await settings(page, { kind: "set_default", resource_kind: "knowledge", expected_revision: null, target: ready.ref })).kind).toBe("mutation");
+    expect(await settings(page, { kind: "get_default", resource_kind: "knowledge" })).toMatchObject({ kind: "get_default", binding: { target: ready.ref } });
     expect(await page.evaluate(() => ["library", "renderStyles"].filter(key => key in window.onePix))).toEqual([]);
     await page.screenshot({ path: info.outputPath("current-resource-pages.png"), fullPage: true });
   } finally {

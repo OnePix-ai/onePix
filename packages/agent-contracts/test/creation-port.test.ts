@@ -11,7 +11,7 @@ describe("applied creation resources", () => {
     const trial = { ...sourcePage("Trial candidate method"), trial_id: "trial_original" };
     expect(contracts.parseCreationAppliedResources([trial])[0]).toEqual(trial);
     expect(contracts.creationAppliedResourceProof(trial)).toMatchObject({ trial_id: "trial_original" });
-    expect(() => contracts.parseCreationAppliedResources([{ ...sourcePage("memory", "memory"), trial_id: "trial_original" }])).toThrow();
+    expect(() => contracts.parseCreationAppliedResources([{ ...sourcePage("guidance", "style"), trial_id: "trial_original" }])).toThrow();
   });
   it("detaches selected content and rejects grants, accessors, duplicate identities and invalid metadata", () => {
     const raw = [{ ...resource }];

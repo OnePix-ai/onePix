@@ -102,7 +102,6 @@ test(`original interactive form ${scenario} across cold restart`,async({},info)=
   if(scenario==="lifecycle"){
    if(!model.lifecycles.size)throw Error("Exact lifecycle kind required");
    for(const [kind,lifecycle] of model.lifecycles){
-   if(kind==="memory"){await page!.locator("#task-session-message").fill(`Remember: ${lifecycle.marker}`);await page!.getByRole("button",{name:"Start",exact:true}).click();await expect(page!.getByText("Original preference message received; resource validation will verify it independently.",{exact:true})).toBeVisible({timeout:90000});}
    if(kind==="skill"&&lifecycle.group==="publication"){
     await page!.locator("#task-session-message").fill("Exercise the complete resource lifecycle for skill, Prepare publication only: discover, create, update and fully read the new Skill source. Reply with the actual content and stop before validation/default publication. Preserve this exact work and review.");await page!.getByRole("button",{name:"Start",exact:true}).click();
     await waitReply(`Prepared skill source. I fully read: ${lifecycle.marker} Validation and publication await your next request; the current work and review are unchanged.`,0);
@@ -112,7 +111,7 @@ test(`original interactive form ${scenario} across cold restart`,async({},info)=
    const reply=`Lifecycle complete. I read and will use this permitted content: ${lifecycle.marker} The confirmed work pins and pending review are unchanged.`;
    await waitReply(reply,0);
    const after=await detail(id);expect(after.creation!.pending_review).toEqual(before.creation!.pending_review);expect(after.creation_document).toEqual(before.creation_document);await save(`lifecycle-${kind}-waiting-maintenance`,{detail:after,observed:lifecycle.observed,ref:lifecycle.ref});await snapshot(`lifecycle-${kind}-waiting-maintenance`);
-   const label=({style:"Assets",knowledge:"Knowledge",memory:"Memory",skill:"Skill library"} as Record<string,string>)[kind]!;
+   const label=({style:"Assets",knowledge:"Knowledge",skill:"Skill library"} as Record<string,string>)[kind]!;
    await page!.getByTestId("configuration-nav").getByRole("button",{name:label,exact:true}).click();if(kind==="style")await page!.getByRole("tab",{name:"Styles",exact:true}).click();await expect(page!.getByText(`Entry ${kind}`,{exact:true}).first()).toBeVisible();await snapshot(`lifecycle-${lifecycle.group}-${kind}`);
    if(kind==="style"&&lifecycle.group==="publication"){const card=page!.locator(".render-style-table tbody tr").filter({has:page!.getByText("Entry style",{exact:true})});await expect(card.getByRole("button",{name:"Use for task",exact:true})).toBeEnabled();await card.getByRole("button",{name:"Use for task",exact:true}).click();await expect(page!.locator(".new-agent-task-composer")).toBeVisible();await snapshot("style-used-in-current-composer");await page!.locator(`.project-task-item[data-task-session-id="${id}"] .project-task-label`).click();}
    await page!.locator(`.project-task-item[data-task-session-id="${id}"] .project-task-label`).click();
@@ -151,20 +150,15 @@ test(`original interactive form ${scenario} across cold restart`,async({},info)=
    for(const imported of model.research.imports){const bytes=await readFile(join(profile,"home/.onepix/data/workspace",imported.workspace.path));expect(bytes.length).toBe(imported.byte_count);expect(createHash("sha256").update(bytes).digest("hex")).toBe(imported.source.content_digest);}
    await save("research-source-and-imports",{observed:model.research.observed,imports:model.research.imports,requests:model.research.requests,detail:after,public_network_or_tls_proven:false});await snapshot("research-maintenance");
   }
-  if(scenario==="resources"){await page!.locator("#task-session-message").fill("Create all four entry resources: a readable style, research collection, concise memory and source-preserving Skill candidate. Read each full source back. Keep this exact script review pending.");await page!.getByRole("button",{name:"Start",exact:true}).click();
-  await expect(page!.getByText("Created and read all four entry resources. The current script review is unchanged.",{exact:true})).toBeVisible({timeout:180000});
+  if(scenario==="resources"){await page!.locator("#task-session-message").fill("Create all three entry resources: a readable style, research collection, and source-preserving Skill candidate. Read each full source back. Keep this exact script review pending.");await page!.getByRole("button",{name:"Start",exact:true}).click();
+  await expect(page!.getByText("Created and read all three entry resources. The current script review is unchanged.",{exact:true})).toBeVisible({timeout:180000});
   const after=await detail(id);expect(after.creation!.pending_review).toEqual(before.creation!.pending_review);expect(after.creation_document).toEqual(before.creation_document);await save("waiting-maintenance",after);
-  expect(model.receipts.size).toBe(4);await snapshot("waiting-resource-maintenance");
-  for(const [kind,label] of [["style","Styles"],["knowledge","Knowledge"],["memory","Memory"],["skill","Skill library"]] as const){
+  expect(model.receipts.size).toBe(3);await snapshot("waiting-resource-maintenance");
+  for(const [kind,label] of [["style","Assets"],["knowledge","Knowledge"],["skill","Skill library"]] as const){
    await page!.getByTestId("configuration-nav").getByRole("button",{name:label,exact:true}).click();if(kind==="style")await page!.getByRole("tab",{name:"Styles",exact:true}).click();await expect(page!.getByText(`Entry ${kind}`,{exact:true}).first()).toBeVisible({timeout:20000});await snapshot(`resource-${kind}`);
   }
   }
   await expect.poll(async()=>{const rows=readJsonl(ipc).trim().split("\n").map(line=>JSON.parse(line));const request=rows.findLast(row=>row.event==="request"&&row.channel==="task-session:send");return rows.find(row=>row.event==="response"&&row.id===request?.id)?.response?.ok??false;},{timeout:90000,intervals:[2000,5000]}).toBe(true);
-  if(process.env.ONEPIX_RESOURCE_NEW_DEFAULT==="memory"){
-   const memory=model.lifecycles.get("memory");if(!memory?.ref)throw Error("Actual published memory missing");await page!.locator(".new-task-button").click();await page!.locator('.new-agent-task-composer select:has(option[value="interactive"])').selectOption("interactive");await page!.locator("#new-agent-task-message").fill("Use my current default memory and acknowledge its actual content without generating media.");await page!.getByRole("button",{name:"Start",exact:true}).click();
-   await expect(page!.getByText(`I received this current default memory in the new task context: ${memory.marker}`,{exact:true})).toBeVisible({timeout:90000});
-   const rows=readJsonl(ipc).trim().split("\n").map(line=>JSON.parse(line)),newId=rows.findLast(row=>row.event==="request"&&row.channel==="task-session:create-agent")?.request.task_session_id;if(!newId||newId===id)throw Error("Actual distinct new task required");await save("new-task-current-memory-context",await detail(newId));await snapshot("new-task-default-memory-context");await page!.locator(`.project-task-item[data-task-session-id="${id}"] .project-task-label`).click();
-  }
   await waitForIdle(id);
   const durableBefore=await originalCreationRecords(profile);await save("durable-before-cold-restart",durableBefore);
   const calls=model.calls.length;await app!.close();app=undefined;await launch();

@@ -3,12 +3,12 @@ import { z } from "zod";
 import {assetVersionRefSchema,assetVersionManifestSchema} from "@onepix/domain";
 import { projectIdSchema, resourceIdSchema, sameResourceRevision, resourceIdentitySchema, resourceRevisionRefSchema, resourceMutableFieldsSchema, resourceCatalogCursorSchema, resourceCatalogPageSchema, resourceDescriptorSchema, resourceChangesCursorSchema, resourceChangesPageSchema, resourceDefaultBindingSchema,   resourceOperationIdSchema, resourceCommitReceiptSchema, taskIdSchema } from "@onepix/domain";
 import { resourceHistoryCursorSchema, resourceHistoryPageSchema } from "@onepix/application";
-import { resourceReadInputSchema, resourceReadPageSchema, resourceTextPageSchema, resourceTextSourcePageSchema, resourceMutationOutcomeSchema, knowledgeResourceBodySchema, memoryResourceBodySchema, skillResourceBodySchema } from "@onepix/library-management";
+import { resourceReadInputSchema, resourceReadPageSchema, resourceTextPageSchema, resourceTextSourcePageSchema, resourceMutationOutcomeSchema, knowledgeResourceBodySchema, skillResourceBodySchema } from "@onepix/library-management";
 import { stylePreviewCaseSchema, styleSourceBodySchema } from "@onepix/domain";
 import { skillBundlePathV2Schema } from "@onepix/skills";
 import { historyMediaDescriptorSchema } from "./history-utility.js";
 import { historyMediaRefSchema } from "./history.js";
-const resourceKind = z.enum(["knowledge", "memory", "skill", "style"]);
+const resourceKind = z.enum(["knowledge", "skill", "style"]);
 const revision = z.number().int().safe().nonnegative();
 const identity = resourceIdentitySchema.extend({
   kind: resourceKind
@@ -86,11 +86,6 @@ export const settingsResourceActionSchema = z.discriminatedUnion("kind", [z.obje
   offset: revision,
   limit: z.number().int().min(4).max(65536)
 }).strict(), z.object({
-  kind: z.literal("save_memory"),
-  ...save,
-  preference_key: memoryResourceBodySchema.shape.preference_key,
-  content: memoryResourceBodySchema.shape.content
-}).strict(), z.object({
   kind: z.literal("save_collection"),
   ...save,
   description: knowledgeResourceBodySchema.options[0].shape.description
@@ -160,7 +155,7 @@ export const settingsResourceValueSchema = z.discriminatedUnion("kind", [z.objec
   skill_trial_issues:z.array(z.string().min(1).max(512)).max(16).optional(),
   descriptor: resourceDescriptorSchema.nullable(),
   body_summary: z.object({
-    subtype: z.enum(["memory", "collection", "document", "skill", "style"]),
+    subtype: z.enum(["collection", "document", "skill", "style"]),
     collection: resourceRevisionRefSchema.optional()
   }).strict().nullable()
 }).strict().superRefine((value,ctx)=>{
@@ -218,5 +213,5 @@ export type SettingsResourceAction = z.infer<typeof settingsResourceActionSchema
 export type SettingsResourceValue = z.infer<typeof settingsResourceValueSchema>;
 export function isSettingsResourceMutation(action: SettingsResourceAction): boolean {
   if(action.kind==="material")return ["create","import","edit","delete","rebind"].includes(action.action.kind);
-  return ["upgrade_style", "prepare_style_preview", "prepare_system", "save_memory", "save_collection", "save_document", "save_skill", "save_style", "lifecycle", "set_enabled", "clone", "restore_version", "set_default"].includes(action.kind);
+  return ["upgrade_style", "prepare_style_preview", "prepare_system", "save_collection", "save_document", "save_skill", "save_style", "lifecycle", "set_enabled", "clone", "restore_version", "set_default"].includes(action.kind);
 }

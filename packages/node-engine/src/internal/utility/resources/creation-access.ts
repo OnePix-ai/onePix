@@ -1,6 +1,6 @@
 import {readCreationResourceDirectory,readCreationManagedResourceDirectory,validateCreationResourceBindings} from "./creation-resource-discovery.js";
 import {ResourceSelectionResolver} from "@onepix/library-management";
-import {creationResourceSelectionIntentSchema,type CreationResourceSelectionIntent} from "@onepix/agent-contracts";
+import {creationResourceSelectionIntentSchema,currentCreationResourceChoices,type CreationResourceSelectionIntent} from "@onepix/agent-contracts";
 import {creationDocumentSchema,currentTaskComposition,taskSessionSchema,styleSelectionReferences,sameResourceRevision,type ResourceRevisionRef} from "@onepix/domain";
 import { creationStyleBindingsFromIntent,loadCreationResources, resolveCreationStylePins, type CreationResourceBoundary } from "../task-session/creation-resources.js";
 import type { TaskSessionV1 } from "@onepix/domain";
@@ -65,11 +65,11 @@ export function createDesktopCreationResourceAccess(options: DesktopCreationReso
       const host=await sources(),scope=task.project_id?{kind:"project" as const,project_id:task.project_id}:{kind:"global" as const};
       const access={actor:"agent" as const,task_scope:scope,allow_global:true};
       const resolver=new ResourceSelectionResolver({catalog:host.catalog,owners:host.repositories});
-      const choices:CreationResourceSelectionIntent["choices"]=[];
-      let rootChoice:CreationResourceSelectionIntent["choices"][number]|undefined;
+      const choices:ReturnType<typeof currentCreationResourceChoices>[number][]=[];
+      let rootChoice:(typeof choices)[number]|undefined;
       const styleSelection=selected.source_selections.style??document?.style_selection;
       const neutral=(await host.inventory.headers()).find(header=>header.metadata.ref.kind==="style"&&header.metadata.ref.id==="onepix-neutral")?.metadata.ref;
-      for(const kind of ["memory","style","skill","knowledge"] as const){
+      for(const kind of ["style","skill","knowledge"] as const){
         const explicitRefs=kind==="knowledge"?selected.source_selections.knowledge:kind==="skill"?selected.source_selections.skills:[];
         const refs=explicitRefs.length?explicitRefs:document?.resource_bindings.filter(binding=>binding.ref.kind===kind).map(binding=>binding.ref)??[];
         const root=requestedStyle??document?.resource_bindings.find(binding=>binding.ref.kind==="style"&&!binding.target_shot_id)?.ref??(styleSelection?.preset===null?neutral:styleSelection?.preset);
@@ -103,8 +103,9 @@ export function createDesktopCreationResourceAccess(options: DesktopCreationReso
       const admitted=await options.preparation.owner(task,signal,boundary.admissionOperationId),host=await sources();
       const context={actor:"agent" as const,task_scope:task.project_id?{kind:"project" as const,project_id:task.project_id}:{kind:"global" as const},allow_global:true},resolver=new ResourceSelectionResolver({catalog:host.catalog,owners:host.repositories});
       await admitted.check();
-      if(!admitted.adopted)for(const choice of admitted.intent?.choices??[])unwrapResource(await resolver.recheck(context,choice.observation));
-      for(const ref of [...(admitted.intent?.choices??[]).flatMap(choice=>choice.observation.selection?[choice.observation.selection.ref]:[]),...(admitted.intent?.rendering_fallback?[admitted.intent.rendering_fallback]:[])]){
+      const choices=currentCreationResourceChoices(admitted.intent);
+      if(!admitted.adopted)for(const choice of choices)unwrapResource(await resolver.recheck(context,choice.observation));
+      for(const ref of [...choices.flatMap(choice=>choice.observation.selection?[choice.observation.selection.ref]:[]),...(admitted.intent?.rendering_fallback?[admitted.intent.rendering_fallback]:[])]){
         if(ref.kind==="style"&&host.inventory.isSystemId(ref.kind,ref.id))await options.preparation.verify({kind:"creator",task_session_id:task.task_session_id,owner:admitted.owner,metadata_digest:digest(task),ref},context,signal,admitted.check);
         else unwrapResource(await resolver.resolve(context,{kind:"exact",ref}));
       }

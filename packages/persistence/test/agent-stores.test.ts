@@ -34,6 +34,7 @@ import {
   AgentStoreError,
   canonicalAgentJson,
   recordFileName,
+  writeAgentRecord,
 } from "../src/agent-record-file.js";
 
 let root: string;
@@ -316,7 +317,7 @@ describe("file-backed Agent stores", () => {
   test("Agent activity journals interrupt all open activities with new sequences", async () => {
     const store = new FileAgentActivityStore(root);
     await store.append(activity("request", 1, "completed"));
-    await store.append(activity("memory", 2, "running"));
+    await store.append(activity("knowledge", 2, "running"));
     await store.append(activity("retrieval", 3, "running"));
 
     await expect(store.interruptOpen(
@@ -326,7 +327,7 @@ describe("file-backed Agent stores", () => {
       activities: [
         activity("request", 1, "completed"),
         {
-          activity_id: "memory",
+          activity_id: "knowledge",
           sequence: 4,
           status: "interrupted",
           timestamp: "2026-08-05T00:02:00.000Z",
@@ -344,6 +345,26 @@ describe("file-backed Agent stores", () => {
       `agt_${"3".repeat(32)}`,
       "2026-08-05T00:02:00.000Z",
     )).resolves.toBeUndefined();
+  });
+
+  test("Agent activity journals retain historical telemetry while interrupting current work", async () => {
+    const store = new FileAgentActivityStore(root);
+    const running = activity("planning", 1, "running");
+    const retired = {
+      ...activity("retired-telemetry", 2, "running"),
+      kind: "memory_loading",
+      detail: { item_count: 0, scopes: [] },
+    };
+    const original = { activities: [running, retired], agent_session_id: sessionId, last_sequence: 2, schema_version: 1 };
+    await writeAgentRecord(root, "agent-activities", sessionId, original);
+    await expect(store.get(sessionId)).resolves.toEqual(original);
+
+    const timestamp = "2026-08-05T00:02:00.000Z";
+    await expect(store.interruptOpen(sessionId, timestamp)).resolves.toEqual({
+      ...original,
+      last_sequence: 3,
+      activities: [retired, { ...running, sequence: 3, status: "interrupted", timestamp }],
+    });
   });
 
   test("Agent activity journals reject forged strict records", async () => {

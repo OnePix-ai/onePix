@@ -1,13 +1,12 @@
 import { createHash } from "node:crypto";
 import { z } from "zod";
 import { canonicalCreationValue, ResourceOwnerError, snapshotResourceOwnerInput, unwrapResource, type ResourceAttachmentStore, type ResourceMutationOutcome, type ResourceOwnedCurrent } from "@onepix/application";
-import { resourceCommitReceiptSchema, sha256Schema, resourceMutableFieldsSchema, resourceScopeSchema, resourceRevisionRefSchema, resourceIdSchema, sameResourceScope, sameResourceRevision, styleSourceBodySchema, taskSessionIdSchema, type ResourceIdentity, type ResourceRevisionRef } from "@onepix/domain";
-import { skillResourceBodySchema, type KnowledgeResourceOwner, type MemoryResourceOwner, type SkillResourceOwner, type StyleResourceOwner } from "@onepix/library-management";
+import { resourceCommitReceiptSchema, sha256Schema, resourceMutableFieldsSchema, resourceScopeSchema, resourceRevisionRefSchema, sameResourceScope, sameResourceRevision, styleSourceBodySchema, type ResourceIdentity, type ResourceRevisionRef } from "@onepix/domain";
+import { skillResourceBodySchema, type KnowledgeResourceOwner, type SkillResourceOwner, type StyleResourceOwner } from "@onepix/library-management";
 import { parseSkillMarkdownV1, skillBundlePathV2Schema, skillBundleManifestV2ContractSchema } from "@onepix/skills";
 import {portableJsonSchemaFromZod} from "@onepix/agent-contracts";
 import { FileResourceManagementStore, FileResourceOwnerRepository, FileResourceIntentAdmissionStore, type ResourceManagementAdmission } from "@onepix/persistence";
 import type { CreationResourceExecution } from "../task-session/creation-runner-factory.js";
-import type { DesktopMemoryEvidence } from "./memory-evidence.js";
 import { CreationManagementIntentError, creationManagementOperation, requireCreationManagementIntent } from "./resource-management-intent.js";
 const hash=(value:unknown)=>createHash("sha256").update(canonicalCreationValue(value)).digest("hex");
 const byteHash=(value:Uint8Array)=>createHash("sha256").update(value).digest("hex");
@@ -17,15 +16,14 @@ const common={schema_version:z.literal(1),fields:resourceMutableFieldsSchema,sco
 const skillShape=skillResourceBodySchema.shape;
 export const resourceAuthorInputSchema=z.discriminatedUnion("kind",[
  z.object({...common,kind:z.literal("knowledge"),source_handle:handle,content:text.optional()}).strict(),
- z.object({...common,kind:z.literal("memory"),preference_key:resourceIdSchema}).strict(),
  z.object({...common,kind:z.literal("skill"),retain_files:z.array(skillBundlePathV2Schema).max(16).describe("Existing bundle paths to retain while updating target. Omit for a new skill; files supplies all new files.").optional(),manifest:skillShape.manifest,markdown:skillShape.markdown.describe('Complete SKILL.md, starting with exactly two frontmatter fields, then the Markdown body: ---\nname: method\ndescription: Reusable method\n---\n# Instructions\nSteps to follow. Do not supply only the body or add other frontmatter fields.'),examples:skillShape.examples,resource_dependencies:skillShape.resource_dependencies,files:z.array(z.object({path:skillBundlePathV2Schema,media_type:z.string().max(128),text:text.optional(),source_handle:handle.optional()}).strict().refine(value=>(value.text===undefined)!==(value.source_handle===undefined))).max(16)}).strict(),
  z.object({...common,kind:z.literal("style"),body:styleSourceBodySchema.optional(),clone_source:resourceRevisionRefSchema.refine(ref=>ref.kind==="style").optional(),references:z.array(z.object({slot:z.enum(["logo","reference_image"]),source_handle:handle,purpose:z.string().max(512)}).strict()).max(4)}).strict().refine(value=>!!value.body||!!value.clone_source||!!value.target).refine(value=>!value.target||!value.clone_source),
 ]);
 // Frozen bundle ingress is intentionally opaque to Zod's input-schema exporter.
 // Describe the same structural contract without replacing dispatch validation.
 export const resourceAuthorInputJsonSchema=portableJsonSchemaFromZod(z.discriminatedUnion("kind",[
- resourceAuthorInputSchema.options[0],resourceAuthorInputSchema.options[1],
- resourceAuthorInputSchema.options[2].extend({manifest:skillBundleManifestV2ContractSchema,resource_dependencies:z.array(resourceRevisionRefSchema.extend({kind:z.literal("skill")})).max(64).describe("Unique exact skill revisions only. Read knowledge, style or memory as reference content instead of declaring them as skill dependencies."),examples:skillShape.examples.describe("Every example must have a distinct id.")}),resourceAuthorInputSchema.options[3],
+ resourceAuthorInputSchema.options[0],
+ resourceAuthorInputSchema.options[1].extend({manifest:skillBundleManifestV2ContractSchema,resource_dependencies:z.array(resourceRevisionRefSchema.extend({kind:z.literal("skill")})).max(64).describe("Unique exact skill revisions only. Read knowledge or style as reference content instead of declaring them as skill dependencies."),examples:skillShape.examples.describe("Every example must have a distinct id.")}),resourceAuthorInputSchema.options[2],
 ]),{reuseDefinitions:true});
 export const resourceAuthorOutputSchema=z.object({schema_version:z.literal(1),receipt:resourceCommitReceiptSchema,settlement:z.enum(["not_required","pending","settled","superseded"]),completion_receipt:resourceCommitReceiptSchema.optional(),structural_proof:z.object({ref:resourceRevisionRefSchema,bundle_digest:sha256Schema}).strict().optional(),structural_diagnostic:z.object({state:z.literal("failed"),code:z.string().max(128),message:z.string().max(512)}).strict().optional(),saved:z.literal(true),readiness:z.object({validation:z.enum(["unverified","passed","pending","failed"]),projection:z.enum(["not_required","ready","pending","failed"]),evaluation:z.literal("not_run")}).strict(),applied:z.literal(false),source_handles:z.array(handle).max(32)}).strict();
 export const resourceAuthorRejectionSchema=z.object({schema_version:z.literal(1),saved:z.literal(false),applied:z.literal(false),rejection:z.object({code:z.enum(["scope_denied","not_found","validation_failed","revision_conflict"]),reason:z.string().max(512)}).strict()}).strict();
@@ -41,7 +39,7 @@ export function resourceAuthorInputPreflight(input:ResourceAuthorInput,recoverin
  if(input.kind!=="skill")return;
  if(input.retain_files?.length&&!input.target)return {code:"resource_authoring_retained_skill_source_required",message:"retain_files requires an existing skill target. Omit retain_files when creating a new skill; put new files in files.",retryable:true};
  if(recovering&&input.target)return;
- if(input.resource_dependencies.some(ref=>ref.kind!=="skill")||new Set(input.resource_dependencies.map(ref=>canonicalCreationValue(ref))).size!==input.resource_dependencies.length)return {code:"resource_authoring_skill_dependencies_invalid",message:"resource_dependencies must contain unique exact skill revisions only. Use an empty array when there are no skill dependencies; knowledge, style and memory are reference content, not skill dependencies.",retryable:true};
+ if(input.resource_dependencies.some(ref=>ref.kind!=="skill")||new Set(input.resource_dependencies.map(ref=>canonicalCreationValue(ref))).size!==input.resource_dependencies.length)return {code:"resource_authoring_skill_dependencies_invalid",message:"resource_dependencies must contain unique exact skill revisions only. Use an empty array when there are no skill dependencies; knowledge and style are reference content, not skill dependencies.",retryable:true};
  if(new Set(input.examples.map(example=>example.id)).size!==input.examples.length)return {code:"resource_authoring_skill_examples_invalid",message:"Every skill example must have a distinct id.",retryable:true};
  try{parseSkillMarkdownV1(input.markdown);}
  catch{return {code:"resource_authoring_skill_markdown_invalid",message:'markdown must be a complete SKILL.md with only name and description frontmatter: ---\nname: method\ndescription: Reusable method\n---\n# Instructions\nSteps to follow.',retryable:true};}
@@ -50,7 +48,7 @@ export type ResourceAuthorOutput=z.infer<typeof resourceAuthorOutputSchema>;
 export type ResourceAuthorSource=ResourceManagementAdmission["sources"][number];
 export interface ResourceAuthoringOptions {
  readonly root:string;
- readonly host:{readonly owners:{knowledge:KnowledgeResourceOwner;memory:MemoryResourceOwner;skill:SkillResourceOwner;style:StyleResourceOwner};readonly files:ResourceAttachmentStore;readonly catalog?:import("@onepix/application").ResourceCatalogPort;readonly memoryEvidence?:Pick<DesktopMemoryEvidence,"describe"|"resolve">};
+ readonly host:{readonly owners:{knowledge:KnowledgeResourceOwner;skill:SkillResourceOwner;style:StyleResourceOwner};readonly files:ResourceAttachmentStore;readonly catalog?:import("@onepix/application").ResourceCatalogPort};
  readonly execution:CreationResourceExecution;
  readonly signal:AbortSignal;
  resolveSources(handles?:readonly string[]):Promise<readonly ResourceAuthorSource[]>;
@@ -65,7 +63,7 @@ function binding(options:ResourceAuthoringOptions,raw:unknown){
 }
 const preflightFailureCodes:Readonly<Record<string,"not_found"|"validation_failed"|"revision_conflict">>={
  resource_authoring_source_unavailable:"not_found",resource_authoring_target_missing:"not_found",resource_authoring_clone_source_missing:"not_found",
- resource_authoring_target_kind_mismatch:"validation_failed",resource_authoring_source_limit:"validation_failed",resource_authoring_journal_limit:"validation_failed",resource_authoring_skill_path_invalid:"validation_failed",resource_authoring_retained_skill_source_required:"validation_failed",resource_authoring_skill_markdown_invalid:"validation_failed",resource_authoring_skill_dependencies_invalid:"validation_failed",resource_authoring_skill_examples_invalid:"validation_failed",resource_authoring_stable_preference_required:"validation_failed",resource_authoring_revision_conflict:"revision_conflict",
+ resource_authoring_target_kind_mismatch:"validation_failed",resource_authoring_source_limit:"validation_failed",resource_authoring_journal_limit:"validation_failed",resource_authoring_skill_path_invalid:"validation_failed",resource_authoring_retained_skill_source_required:"validation_failed",resource_authoring_skill_markdown_invalid:"validation_failed",resource_authoring_skill_dependencies_invalid:"validation_failed",resource_authoring_skill_examples_invalid:"validation_failed",resource_authoring_revision_conflict:"revision_conflict",
 };
 /** Only prove rejection before any original admission; existing/uncertain effects still require recovery. */
 export async function runResourceAuthorCommand(options:ResourceAuthoringOptions,raw:unknown,lookup=false):Promise<z.infer<typeof resourceAuthorCommandOutputSchema>|undefined>{
@@ -172,16 +170,8 @@ export async function authorCreationResource(options:ResourceAuthoringOptions,ra
  if(input.kind==="skill"){
   const paths=input.files.map(file=>file.path.normalize("NFC"));if(new Set(paths).size!==paths.length||paths.some(path=>! /^(assets|references|scripts|templates|tests)\//u.test(path)))throw Error("resource_authoring_skill_path_invalid");
  }
- let memoryEvidence:Awaited<ReturnType<DesktopMemoryEvidence["describe"]>>,memoryContent:string|undefined;
- if(input.kind==="memory"){
-  const projected=`task_session_event_${createHash("sha256").update(JSON.stringify(evidence.event_id)).digest("hex").slice(0,26)}`;
-  memoryEvidence=await options.host.memoryEvidence?.describe(execution.access,taskSessionIdSchema.parse(execution.task_session_id),projected);await check();
-  const resolved=memoryEvidence&&await options.host.memoryEvidence?.resolve(execution.access,memoryEvidence);await check();
-  if(!memoryEvidence||!resolved?.preference)throw Error("resource_authoring_stable_preference_required");
-  memoryContent=resolved.preference.content;
- }
  if(!admission){
-  const requested=input.kind==="knowledge"?[input.source_handle]:input.kind==="skill"?input.files.flatMap(file=>file.source_handle?[file.source_handle]:[]):input.kind==="style"?input.references.map(reference=>reference.source_handle):[];
+  const requested=input.kind==="knowledge"?[input.source_handle]:input.kind==="skill"?input.files.flatMap(file=>file.source_handle?[file.source_handle]:[]):input.references.map(reference=>reference.source_handle);
   const available=await options.resolveSources(requested);await check();
   const sources=[...new Set(requested)].map(id=>{const found=available.find(source=>source.handle===id);if(!found)throw Error("resource_authoring_source_unavailable");return found;});
   if(sources.some(source=>Buffer.from(source.base64,"base64").length>2_097_152)||sources.reduce((sum,source)=>sum+Buffer.from(source.base64,"base64").length,0)>4_194_304)throw Error("resource_authoring_source_limit");
@@ -223,8 +213,6 @@ export async function authorCreationResource(options:ResourceAuthoringOptions,ra
   let quote="";for(const point of literal){if(Buffer.byteLength(quote+point)>4096)break;quote+=point;}
   const inference=original.found.kind!=="user"||input.content!==undefined;
   saved=await create({schema_version:1,subtype:"document",collection:collectionRef,source:{origin:{kind:"authored",description:original.found.provenance},snapshot,captured_at:admission.timestamp,attribution:original.found.provenance,usage:{state:"unknown"}},interpretation:inference?"inference":"source_material",evidence:{authority:{level:"unassessed",rationale:""},inference:inference?{rationale:"Conversation-authored material; no independent factual assessment",sources:[{kind:"source_excerpt",content_digest:snapshot.digest,offset:0,byte_length:Buffer.byteLength(quote),quote}]}:null,assessments:[],human_reviews:[]},sections:[{id:"text",title:input.fields.name,format:"text",content:section}]});
- }else if(input.kind==="memory"){
-  saved=await create({schema_version:1,preference_key:input.preference_key,content:memoryContent!,basis:"explicit",evidence:[memoryEvidence!],merged_sources:[]});projection="not_required";
  }else if(input.kind==="skill"){
   const paths=input.files.map(file=>file.path.normalize("NFC"));if(new Set(paths).size!==paths.length||paths.some(path=>! /^(assets|references|scripts|templates|tests)\//u.test(path)))throw Error("resource_authoring_skill_path_invalid");
   const files:import("@onepix/library-management").SkillResourceBody["files"]=[];
@@ -258,13 +246,13 @@ export async function authorCreationResource(options:ResourceAuthoringOptions,ra
   body=styleSourceBodySchema.parse(body);
   saved=await create(body);
  }
- if(input.kind==="knowledge"||input.kind==="memory"){
+ if(input.kind==="knowledge"){
   const verified=await mutate("validate",{schema_version:1,action:"validate",identity,expected_revision:saved.receipt.resource_ref!.revision,expected_state_revision:saved.receipt.state_revision!,reason:"Check saved source structure and original evidence"});
-  const indexed=input.kind==="knowledge"?await mutate("index",{schema_version:1,action:"rebuild_projection",identity,expected_revision:saved.receipt.resource_ref!.revision,expected_state_revision:(verified.completion_receipt??verified.receipt).state_revision!,reason:"Index exact saved text locally"}):undefined;
-  saved={...saved,settlement:(indexed??verified).settlement,completion_receipt:(indexed??verified).completion_receipt??(indexed??verified).receipt};
+  const indexed=await mutate("index",{schema_version:1,action:"rebuild_projection",identity,expected_revision:saved.receipt.resource_ref!.revision,expected_state_revision:(verified.completion_receipt??verified.receipt).state_revision!,reason:"Index exact saved text locally"});
+  saved={...saved,settlement:indexed.settlement,completion_receipt:indexed.completion_receipt??indexed.receipt};
   const result=saved.completion_receipt!.result;
   validation="validation"in result?result.validation:"pending";
-  projection=input.kind==="memory"?"not_required":"projection"in result?result.projection:"pending";
+  projection="projection"in result?result.projection:"pending";
  }
  const output=resourceAuthorOutputSchema.parse({schema_version:1,...saved,...structural,saved:true,readiness:{validation,projection,evaluation:"not_run"},applied:false,source_handles:admission.sources.map(source=>source.handle)});
  return store.complete(operation,output,resourceAuthorOutputSchema,check);

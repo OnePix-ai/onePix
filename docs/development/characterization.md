@@ -4,7 +4,7 @@
 
 onePix preserves reviewed behavior from the legacy source implementation through repository-owned, SHA-256-indexed JSON fixtures and TypeScript contracts. The legacy source implementation remains read-only outside this repository and is not required by development, test, build, packaging, or release commands.
 
-The deterministic pipeline kernel remains authoritative. Agent planning, memory, retrieval, tools, and skills may propose work, but they cannot bypass provider policy, persistence, media validation, or pipeline execution contracts.
+The deterministic pipeline kernel remains authoritative. Agent planning, retrieval, tools, and skills may propose work, but they cannot bypass provider policy, persistence, media validation, or pipeline execution contracts.
 
 ## Versioned Data
 

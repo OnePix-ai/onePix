@@ -61,13 +61,13 @@ it("retains the original operation when a known collection rejection is retarget
 
 it("retains the original human settings action through unknown completion and requires explicit retry", async () => {
  const f = fixture();
- const action = { kind: "save_memory" as const, id: "memory.concise", expected_revision: null, fields: { name: "Concise", summary: "", applicability: { stages: [], tags: [], languages: [], condition: "" } }, preference_key: "concise", content: "Always be concise" };
+ const action = { kind: "save_collection" as const, id: "knowledge.concise", expected_revision: null, fields: { name: "Concise", summary: "", applicability: { stages: [], tags: [], languages: [], condition: "" } }, description: "Always be concise" };
  const input = { kind: "settings" as const, target, action };
  const first = f.client.invoke(input, new AbortController().signal).catch(error => error);
  const original = await pendingCommand(f);
  f.disposed(); expect(await first).toBeInstanceOf(Error); f.ready();
  expect(await f.client.invoke({ kind: "settings", target, action: { kind: "pending" } }, new AbortController().signal)).toEqual({ kind: "settings", value: { kind: "pending", action, running: false } });
- await expect(f.client.invoke({ ...input, action: { ...action, content: "Changed intent" } }, new AbortController().signal)).rejects.toThrow("operation_conflict");
+ await expect(f.client.invoke({ ...input, action: { ...action, description: "Changed intent" } }, new AbortController().signal)).rejects.toThrow("operation_conflict");
  const retry = f.client.invoke({ kind: "settings", target, action: { kind: "retry" } }, new AbortController().signal);
  const second = await pendingCommand(f, 2);
  expect(second).toMatchObject({ operation_id: (original as any).operation_id, input: (original as any).input, timestamp: original.timestamp });
@@ -181,8 +181,8 @@ it("settles material results on their own durable operation without poisoning ot
  f.event({schema_version:1,type:"task-resources.result",timestamp:command.timestamp,request_id:command.request_id,result:{kind:"settings",value:{kind:"material",value:{kind:"saved",operation_id,version}}}});
  expect(await saving).toEqual({kind:"settings",value:{kind:"material",value:{kind:"saved",operation_id,version}}});
  expect(await f.client.invoke({kind:"settings",target,action:{kind:"pending"}},signal)).toMatchObject({value:{action:null,running:false}});
- const memory=f.client.invoke({kind:"settings",target,action:{kind:"save_memory",id:"memory.after_material",expected_revision:null,fields:{name:"After",summary:"",applicability:{stages:[],tags:[],languages:[],condition:""}},preference_key:"after",content:"Available"}},signal),next=await pendingCommand(f,2);
- f.event({schema_version:1,type:"task-resources.failed",timestamp:next.timestamp,request_id:next.request_id,code:"revision_conflict"});expect(await memory).toMatchObject({kind:"error",code:"revision_conflict"});f.client.dispose();
+ const settings=f.client.invoke({kind:"settings",target,action:{kind:"save_collection",id:"knowledge.after_material",expected_revision:null,fields:{name:"After",summary:"",applicability:{stages:[],tags:[],languages:[],condition:""}},description:"Available"}},signal),next=await pendingCommand(f,2);
+ f.event({schema_version:1,type:"task-resources.failed",timestamp:next.timestamp,request_id:next.request_id,code:"revision_conflict"});expect(await settings).toMatchObject({kind:"error",code:"revision_conflict"});f.client.dispose();
 });
 it("leaves an unknown material operation to material recovery while keeping library mutations independent",async()=>{
  const f=fixture(),operation_id=`material_operation_${"d".repeat(32)}`,action={kind:"material" as const,action:{kind:"create" as const,operation_id,name:"Note",description:"",text:"Source"}},signal=new AbortController().signal;

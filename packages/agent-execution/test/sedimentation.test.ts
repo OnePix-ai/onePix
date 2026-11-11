@@ -34,7 +34,7 @@ function learningContext(scope: "global" | typeof PROJECT_ID = "global") {
   });
 }
 
-function configurationContext(reverse = false, libraryKind: "knowledge" | "memory" | "skill" = "memory") {
+function configurationContext(reverse = false, libraryKind: "knowledge" | "skill" = "skill") {
   const facts = [
     { command: "library.read" as const, library_kind: libraryKind, scope: { kind: "global" as const } },
     { command: "render-style.list" as const },
@@ -60,8 +60,8 @@ function maximumConfigurationContext() {
     configuration_facts: Array.from({ length: 64 }, (_, index) => ({
       command: "library.draft-upsert" as const,
       expected_revision: null,
-      record_id: `memory.bound-${index.toString().padStart(2, "0")}`,
-      record_kind: "memory" as const,
+      record_id: `knowledge.bound-${index.toString().padStart(2, "0")}`,
+      record_kind: "knowledge-document" as const,
       scope: { kind: "global" as const },
     })),
     library_scope: { kind: "global" },
@@ -217,7 +217,6 @@ describe("Agent evidence-driven sedimentation", () => {
 
     await service.recordCompletedRun(completedRun(`run_${"2".repeat(32)}`), signal);
     expect(library.operations).toEqual([
-      "publish:memory",
       "publish:knowledge",
       "publish:skill",
     ]);
@@ -228,14 +227,13 @@ describe("Agent evidence-driven sedimentation", () => {
     ]);
     expect(state?.settled).toBe(true);
     expect(state?.publication_ids).toEqual([
-      `sediment-memory-${state?.fact_digest}`,
       `sediment-knowledge-${state?.fact_digest}`,
       `sediment-skill-${state?.fact_digest}`,
     ]);
     expect(order.lastIndexOf("evidence.record")).toBeLessThan(order.indexOf("library.publish"));
 
     await service.recordCompletedRun(completedRun(`run_${"e".repeat(32)}`), signal);
-    expect(library.operations).toHaveLength(3);
+    expect(library.operations).toHaveLength(2);
     await expect(backing.get([...library.records.values()][0]!.fact_digest)).resolves.toMatchObject({
       source_run_ids: [`run_${"1".repeat(32)}`, `run_${"2".repeat(32)}`],
     });
@@ -262,9 +260,8 @@ describe("Agent evidence-driven sedimentation", () => {
     expect(state).toBeDefined();
     if (state === undefined) throw new Error("expected evidence state");
     const wrongIds = [
-      `sediment-knowledge-${state.fact_digest}`,
-      `sediment-memory-${state.fact_digest}`,
       `sediment-skill-${state.fact_digest}`,
+      `sediment-knowledge-${state.fact_digest}`,
     ];
     expect(() => agentLearningEvidenceStateCodec.parse({
       ...state,
@@ -293,11 +290,11 @@ describe("Agent evidence-driven sedimentation", () => {
 
     expect(library.operations).toEqual(["publish:knowledge", "publish:skill"]);
     const rendered = JSON.stringify([...library.records.values()]);
-    expect(rendered).toContain("library.read(kind=memory,scope=global)");
+    expect(rendered).toContain("library.read(kind=skill,scope=global)");
     expect(rendered).toContain("render-style.list");
     const learnedSkill = [...library.records.values()].find((entry) => entry.kind === "skill");
     const instructions = learnedSkill?.kind === "skill" ? learnedSkill.manifest.instructions : "";
-    expect(instructions.indexOf("library.read(kind=memory,scope=global)"))
+    expect(instructions.indexOf("library.read(kind=skill,scope=global)"))
       .toBeLessThan(instructions.indexOf("render-style.list"));
     expect(instructions.length).toBeLessThanOrEqual(4_096);
     const factDigest = [...library.records.values()][0]!.fact_digest;
@@ -343,7 +340,7 @@ describe("Agent evidence-driven sedimentation", () => {
     await service.recordCompletedRun(completedRun(
       `run_${"5".repeat(32)}`,
       "global",
-      configurationContext(false, "memory"),
+      configurationContext(false, "skill"),
     ), signal);
     await service.recordCompletedRun(completedRun(
       `run_${"6".repeat(32)}`,
@@ -355,15 +352,15 @@ describe("Agent evidence-driven sedimentation", () => {
     await service.recordCompletedRun(completedRun(
       `run_${"7".repeat(32)}`,
       "global",
-      configurationContext(false, "memory"),
+      configurationContext(false, "skill"),
     ), signal);
     expect(library.operations).toEqual(["publish:knowledge", "publish:skill"]);
     const rendered = JSON.stringify([...library.records.values()]);
-    expect(rendered).toContain("library.read(kind=memory,scope=global)");
+    expect(rendered).toContain("library.read(kind=skill,scope=global)");
     expect(rendered).not.toContain("library.read(kind=knowledge,scope=global)");
   });
 
-  it("publishes only active Memory, disabled Knowledge, and draft declarative Skill records", async () => {
+  it("publishes only disabled Knowledge and draft declarative Skill records", async () => {
     const evidence = new InMemoryAgentLearningEvidenceStore();
     const library = new RecordingLibrary();
     const service = new AgentSedimentationService({ evidence, library: library.port });
@@ -373,7 +370,6 @@ describe("Agent evidence-driven sedimentation", () => {
 
     const publications = [...library.records.values()];
     expect(publications.map((entry) => [entry.kind, entry.status])).toEqual([
-      ["memory", "active"],
       ["knowledge", "disabled"],
       ["skill", "draft"],
     ]);
@@ -460,10 +456,10 @@ describe("Agent evidence-driven sedimentation", () => {
     await expect(service.recordCompletedRun(completedRun(`run_${"9".repeat(32)}`), signal)).rejects.toThrow(
       "Agent settlement failed",
     );
-    expect(library.operations).toHaveLength(3);
+    expect(library.operations).toHaveLength(2);
 
     await service.recordCompletedRun(completedRun(`run_${"9".repeat(32)}`), signal);
-    expect(library.operations).toHaveLength(3);
+    expect(library.operations).toHaveLength(2);
   });
 
   it("does not begin a publication after the independent settlement signal aborts during read-back", async () => {
@@ -501,17 +497,18 @@ describe("Agent evidence-driven sedimentation", () => {
       evidence,
       library: Object.freeze({
         async get(recordId: string): Promise<AgentLearningPublicationV1 | undefined> {
-          if (!recordId.startsWith("sediment-memory-")) return undefined;
+          if (!recordId.startsWith("sediment-knowledge-")) return undefined;
           collidedDigest = recordId.slice(-64);
           return {
-            content: "Foreign content at a deterministic record ID.",
+            description: "Foreign content at a deterministic record ID.",
             fact_digest: collidedDigest,
-            kind: "memory",
-            name: "Foreign record",
+            kind: "knowledge",
+            display_name: "Foreign record",
             record_id: recordId,
             schema_version: 1,
             scope: { kind: "global" },
-            status: "active",
+            status: "disabled",
+            version: "1.0.0",
           };
         },
         async publish(publication: AgentLearningPublicationV1) {

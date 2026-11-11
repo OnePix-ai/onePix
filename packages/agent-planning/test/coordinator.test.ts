@@ -360,7 +360,6 @@ describe("AgentPlanningCoordinator", () => {
           retained_count: 2,
           retrieved_count: 3,
         },
-        memory: { item_count: 0, scopes: [] },
         skills: [],
         tools: [],
       },

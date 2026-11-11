@@ -7,8 +7,6 @@ import {resourceManagementMutationSlot} from "../resources/creator-mutation-admi
 import { creationManagementEvidence, creationManagementOperation, hasCreationManagementIntent, type CreationManagementEvidence } from "../resources/resource-management-intent.js";
 import { DesktopAgentPlanningTemplateUnavailable } from "../agent/planning-defaults.js";
 import { creationExecutionInputsSchema } from "@onepix/agent-contracts";
-import {DesktopMemoryEvidence} from "../resources/memory-evidence.js";
-import {CreationConversationReader,projectCreationConversationEvent} from "./creation-conversation.js";
 import {creationSourceViews} from "./creation-source-views.js";
 import {creationDurableActionEvidence} from "./creation-durable-action-evidence.js";
 import { assertSkillTrialCaseInput, type TrialCommandInputValidator } from "../resources/skill-trial-bindings.js";
@@ -377,7 +375,7 @@ export class DesktopCreationRunnerFactory {
         const management_evidence=creationManagementEvidence(id,taskScope,projectedEvents,requestSequence);
         const allow_global_write=!!management_evidence&&hasCreationManagementIntent(management_evidence.message)&&(taskScope.kind==="global"||/全局|global/iu.test(management_evidence.message));
         const access:ResourceAccessContext={actor:"agent",task_scope:taskScope,allow_global:true,allow_global_write};
-        const resource_operation_id=management_evidence&&/^resources\.(knowledge|memory|style|skill)\.mutate$/u.test(owned.request.command.id)?creationManagementOperation(management_evidence,resourceManagementMutationSlot(owned.request.command.id,owned.request.input)):owned.request.idempotency_key===undefined?undefined:`resource_operation_${createHash("sha256").update(JSON.stringify(["resource-agent-operation-v1",owned.request.task_id,owned.request.command,owned.request.idempotency_key])).digest("hex")}`;
+        const resource_operation_id=management_evidence&&/^resources\.(knowledge|style|skill)\.mutate$/u.test(owned.request.command.id)?creationManagementOperation(management_evidence,resourceManagementMutationSlot(owned.request.command.id,owned.request.input)):owned.request.idempotency_key===undefined?undefined:`resource_operation_${createHash("sha256").update(JSON.stringify(["resource-agent-operation-v1",owned.request.task_id,owned.request.command,owned.request.idempotency_key])).digest("hex")}`;
         return Object.freeze({task_session_id:id,phase,source,original:freezeCopy(original),continuation:freezeCopy(start),action:freezeCopy(action),decision:freezeCopy(decision),request:freezeCopy(owned.request),access:freezeCopy(access),...(management_evidence?{management_evidence}:{}),model:model.identity,...(resource_operation_id?{resource_operation_id}:{}),revalidate:async()=>{await resolveExecution!({...owned,signal:executionSignal},phase);}});
       };
       const operations = stages.operations();
@@ -446,19 +444,10 @@ export class DesktopCreationRunnerFactory {
             return {execution_inputs,catalog,applied_resources:resolved?.pages ?? [],diagnostics:resolved?.diagnostics ?? [],source_links:{items:sources.links,truncated:sources.truncated},...(file_references.length?{file_references}:{}),durable_observations};
           }
         };
-      const memoryEvidence=new DesktopMemoryEvidence({sessions:entry.dependencies.metadata,conversations:new CreationConversationReader(entry.journal)});
       const modelFailures=new WeakMap<object,CreationRuntimeModelFailureFacts>();
       const runner = new CreationRunner({
         recordFailure:(error,stage,signals)=>this.recordFailure(error,id,stage??"run",signals,typeof error==="object"&&error!==null?modelFailures.get(error):undefined),
         lookupCancelledAction:(action,decision,signal)=>lookupCancelledResearchAction(entry.dependencies.cancelledResearchLookup,action,decision,signal),
-        messageEvidence:async(current,events)=>{
-          await verifyOwner(current);
-          const projected=events.flatMap(event=>{if(event.payload.type!=="user.message"||event.task_session_id!==id)throw Error("creation_message_evidence_mismatch");const item=projectCreationConversationEvent(event);return item?[item]:[];});
-          const scope:ResourceScope=original.project_id?{kind:"project",project_id:original.project_id}:{kind:"global"};
-          const sources=await memoryEvidence.describeMessages({actor:"agent",task_scope:scope,allow_global:true},current.session.task_session_id,projected);
-          await verifyOwner((await entry.sessions.get(id))!);
-          return new Map(sources.map(source=>[projected.find(event=>event.event_id===source.event_id)!.creation!.event_id,source]));
-        },
         conversationModelDigest:digest(model.identity),
         maxNoProgressRetries:original.budget.max_no_progress_retries??2,
         ...(policy?.schema_version===2?{executionTimePolicy:policy.active_time}:{}),

@@ -296,7 +296,6 @@ export {creationShotNarrationSchema,dialogueCaptionsSchema,type DialogueCaptions
 
 export {NativeRootAcquisitionUnavailable} from "./native-file-identity.js";
 
-export {memoryMessageEvidenceSchema,type MemoryMessageEvidence} from "./memory-message-evidence.js";
 
 export {
   styleAssetBodySchema, styleSourceBodySchema, styleLayoutSpecSchema, styleBrandSpecSchema,

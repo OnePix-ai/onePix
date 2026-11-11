@@ -4,6 +4,7 @@ import { mkdtemp, rm, cp, realpath } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { afterEach, expect, it } from "vitest";
+import { currentCreationResourceChoices } from "@onepix/agent-contracts";
 import { AgentCommandRegistry, type AgentCommandRunContext } from "@onepix/agent-execution";
 import { CreationSessionService, canonicalCreationValue, unwrapResource } from "@onepix/application";
 import { taskSessionSchema } from "@onepix/domain";
@@ -68,7 +69,7 @@ it("observes exact packaged intent before owner publication with a separately pi
  const task=(await app.options.metadata.get(id))!;
  const exact=(await host.inventory.headers()).find(item=>item.metadata.ref.kind==="style"&&item.metadata.ref.id==="onepix-neutral")!.metadata.ref;
  const observation=await app.access.observe({...task,agent_composition:{schema_version:2,source_selections:{knowledge:[],skills:[],styles:[{...exact,kind:"style"}]}}});
- expect(observation.choices.find(choice=>choice.request.kind==="exact")?.observation.selection?.ref).toEqual(exact);
+ expect(currentCreationResourceChoices(observation).find(choice=>choice.request.kind==="exact")?.observation.selection?.ref).toEqual(exact);
  expect(observation.rendering_fallback).toBeNull();expect((await host.inventory.read(exact))?.state.state_revision).toBe(0);
  expect(observation).toMatchObject({style_pins:expect.arrayContaining([exact,expect.objectContaining({id:"onepix-neutral.layout"}),expect.objectContaining({id:"onepix-neutral.brand"})])});
  const {StyleResourceOwner}=await import("@onepix/library-management");

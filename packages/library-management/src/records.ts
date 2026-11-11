@@ -45,14 +45,6 @@ const managedFields = {
   updated_at: isoDateTimeSchema,
 };
 
-export const managedMemoryRecordSchema = z.object({
-  ...managedFields,
-  content: z.string().trim().min(1).max(32_768).superRefine(utf8ByteLimit(32_768)),
-  kind: z.literal("memory"),
-  name: z.string().trim().min(1).max(128).superRefine(utf8ByteLimit(128)),
-  status: z.enum(["active", "disabled"]),
-}).strict();
-
 export const managedKnowledgeCollectionSchema = z.object({
   ...managedFields,
   description: z.string().trim().max(1_024).superRefine(utf8ByteLimit(1_024)),
@@ -92,13 +84,11 @@ export const managedSkillRecordSchema = z.object({
 });
 
 export const managedLibraryRecordSchema = z.discriminatedUnion("kind", [
-  managedMemoryRecordSchema,
   managedKnowledgeCollectionSchema,
   managedKnowledgeDocumentSchema,
   managedSkillRecordSchema,
 ]);
 
-export type ManagedMemoryRecordV1 = z.infer<typeof managedMemoryRecordSchema>;
 export type ManagedKnowledgeCollectionV1 = z.infer<typeof managedKnowledgeCollectionSchema>;
 export type ManagedKnowledgeDocumentV1 = z.infer<typeof managedKnowledgeDocumentSchema>;
 export type ManagedSkillRecordV2 = z.infer<typeof managedSkillRecordSchema>;

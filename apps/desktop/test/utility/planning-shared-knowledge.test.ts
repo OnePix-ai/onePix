@@ -11,9 +11,9 @@ import { AgentPlanningCoordinator, ContextAssembler, PlanValidator, Deterministi
 import { DeterministicTokenRetriever, sha256Utf8 } from "@onepix/retrieval";
 import { DynamicSkillCatalog, SkillRegistry } from "@onepix/skills";
 import { ToolRegistry, type ToolDefinition } from "@onepix/tools";
-import { FileAgentSessionStore, FileDocumentStore, FilePlanningAttachmentStore, FileTaskSessionStore, FileMemoryStore } from "@onepix/persistence";
+import { FileAgentSessionStore, FileDocumentStore, FilePlanningAttachmentStore, FileTaskSessionStore } from "@onepix/persistence";
 import { agentCitationSchema, creationAppliedResourceProof, type AgentContextV2, type AgentPlanRequestV2, type AgentPlanResult, type PlanningWorkerDecisionV1, agentPlanResultSchema } from "@onepix/agent-contracts";
-import { CreationResourceSourceReader, SkillResourceOwner, MemoryResourceOwner } from "@onepix/library-management";
+import { CreationResourceSourceReader, SkillResourceOwner } from "@onepix/library-management";
 import { AgentDocumentGrantReader, AgentDocumentImportService } from "../../src/main/agent-document-import-service.js";
 import { resolvePlanningWorkspace } from "../../src/main/planning-workspace-resolution.js";
 import { AgentUtilityService, DesktopAgentPlanningPreparer } from "../../src/utility/agent/service.js";
@@ -83,21 +83,6 @@ test.each(["text", "public-research", "source-change", "core-research"] as const
     unwrapResource(await methodOwner.mutate({ ...access, operation_id: "resource_operation_method_create" }, { schema_version: 1, action: "create", identity: methodIdentity, fields: { name: methodIdentity.id, summary: "Real source method", applicability: { stages: [], tags: [], languages: [], condition: "" } }, body: methodBody, reason: "Explicit original human method source" }));
     const methodBefore = unwrapResource(await methodOwner.get(access, methodIdentity))!;
     unwrapResource(await methodOwner.mutate({ ...access, operation_id: "resource_operation_method_validate" }, { schema_version: 1, action: "validate", identity: methodIdentity, expected_revision: methodBefore.state.ref.revision, expected_state_revision: methodBefore.state.state_revision, reason: "Existing readiness before this plan" }));
-    const oldMemory = new FileMemoryStore(root);
-    await oldMemory.put({ schema_version: 1, id: "old-materialized-preference", scope: "user:global", value: { text: "Obsolete memory says use a giant title." } });
-    const memoryOwner = new MemoryResourceOwner({ ...host.ownerDependencies.memory,
-      publications: host.repositories.memory,
-      evidence: { resolve: async () => undefined },
-    });
-    const preferenceIdentity = { kind: "memory" as const, id: "current-narration", scope: access.task_scope };
-    unwrapResource(await memoryOwner.mutate({ ...access, operation_id: "resource_operation_preference_create" }, {
-      schema_version: 1, action: "create", identity: preferenceIdentity,
-      fields: { name: "Narration preference", summary: "Current shared preference", applicability: { stages: [], tags: [], languages: [], condition: "" } },
-      body: { schema_version: 1, preference_key: "narration.concise", content: "Use concise narration from the current typed preference.", basis: "explicit", evidence: [{ kind: "user_edit" }], merged_sources: [] }, reason: "Actual user published preference",
-    }));
-    const preference = unwrapResource(await memoryOwner.get(access, preferenceIdentity))!;
-    unwrapResource(await memoryOwner.mutate({ ...access, operation_id: "resource_operation_preference_validate" }, { schema_version: 1, action: "validate", identity: preferenceIdentity, expected_revision: preference.state.ref.revision, expected_state_revision: preference.state.state_revision, reason: "Actual retained user publication" }));
-    unwrapResource(await memoryOwner.mutate({ ...access, operation_id: "resource_operation_preference_default" }, { schema_version: 1, action: "set_default", change: { slot: { scope: access.task_scope, kind: "memory", purpose: "creation" }, expected_revision: null, target: preference.state.ref }, reason: "User selects shared automatic preference" }));
     const catalogQueries: unknown[] = [];
     const actualList = host.catalog.list.bind(host.catalog);
     host.catalog.list = async (context, query) => {
@@ -230,7 +215,7 @@ test.each(["text", "public-research", "source-change", "core-research"] as const
     const preparer = new DesktopAgentPlanningPreparer({
       builtinSkills: skills.list(),
       sourceGuidance: guidance, research, searchConnectors: { available: async () => publicResearch ? ["exa"] : [] },
-      context: new ContextAssembler({ documents, retriever: new DeterministicTokenRetriever(documents), memory: oldMemory, skills, tools }),
+      context: new ContextAssembler({ documents, retriever: new DeterministicTokenRetriever(documents), skills, tools }),
       pipelines: [{ id: "standard", version: "1.0.0" }], promptDigest: base.context.prompt_digest,
       toolMetadata,
       runtime: {
@@ -307,10 +292,7 @@ test.each(["text", "public-research", "source-change", "core-research"] as const
     expect(workspaceCaptures).toHaveLength(1);
     expect(workspaceCaptures[0]).toMatchObject({ workspace: request.workspace });
     expect(Object.isFrozen(workspaceCaptures[0])).toBe(true);
-    expect(captured!.context.source_guidance?.some(page => page.ref.kind === "memory" && page.text.includes("Use concise narration from the current typed preference."))).toBe(true);
-    expect(JSON.stringify(captured!.context)).not.toContain("Obsolete memory");
     expect(JSON.stringify(captured!.context)).not.toContain("Obsolete local Skill override");
-    expect(await oldMemory.get("old-materialized-preference")).toMatchObject({ value: { text: "Obsolete memory says use a giant title." } });
     expect(captured!.context.available_skills.map(item => item.id).sort()).toEqual((mode === "core-research" ? ["script-to-video", "batch"] : [methodIdentity.id, "script-to-video", "batch"]).sort());
     if (mode === "core-research") expect(captured!.context.planning_research_owner).toMatchObject({
       schema_version: 1, evaluated_phase: "original_planning_capture", agent_session_id: captured!.request.agent_session_id,

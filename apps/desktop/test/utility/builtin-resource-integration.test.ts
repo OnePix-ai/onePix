@@ -7,7 +7,7 @@ import {CreationRunner,AgentCommandRegistry,type AgentCommandRunContext} from "@
 import {CreationSessionService,CreationOperationService,unwrapResource,buildResolvedStylePlan,applyResolvedStylePlan} from "@onepix/application";
 import {FileCreationSessionStore,FileCreationJournalStore,FileTaskSessionStore} from "@onepix/persistence";
 import {taskSessionSchema,requireVideoCreationDocument,type CreationDocumentV2,type ResourceRevisionRef} from "@onepix/domain";
-import type {CreationDecisionV2,CreationAppliedResourceV1,CreationTurnV2} from "@onepix/agent-contracts";
+import {currentCreationResourceChoices,type CreationDecisionV2,type CreationAppliedResourceV1,type CreationTurnV2} from "@onepix/agent-contracts";
 import {creationFixture} from "../../../../packages/application/test/creation-fixture.js";
 import {createDesktopCreationResourceAccess} from "../../src/utility/resources/creation-access.js";
 import {rebindCreationStyles} from "../../src/utility/task-session/creation-resources.js";
@@ -96,7 +96,7 @@ it("builtin flow: adopted component overrides survive actual entry and controlle
   expect(admission.resource_selection_intent?.style_selection?.components?.layout).toEqual(layout);
   expect(admission.resource_selection_intent?.style_pins).toEqual(expect.arrayContaining([layout]));
   expect((await f.entry.sessions.get(id))!.operations[0]?.resource_versions).toEqual(document.resource_bindings);
-  expect(admission.resource_selection_intent?.choices.some(choice=>choice.observation.selection?.ref.digest===knowledge.digest)).toBe(true);
+  expect(currentCreationResourceChoices(admission.resource_selection_intent).some(choice=>choice.observation.selection?.ref.digest===knowledge.digest)).toBe(true);
   expect(f.stats()).toMatchObject({calls:1,renders:0});passed=true;
  }finally{await f.close(passed);}
 },90_000);

@@ -249,7 +249,7 @@ export class FileResourceOwnerRepository<T> implements ResourceOwnerRepository<T
   async lookupOperation(rawContext: ResourceAccessContext, rawId: string, rawDigest: string): Promise<ResourceReceiptLookup> {
     const context = resourceAccess(rawContext); const id = resourceSnapshotInput(rawId, resourceOperationIdSchema); const digest = resourceSnapshotInput(rawDigest, sha256Schema);
     const snapshot = await this.#commits.readSnapshot(); const commit = snapshot.commits.find((entry) => entry.receipt.operation_id === id);
-    if (!commit) return { status: "absent" };
+    if (!commit) return { status: snapshot.operationIds.has(id) ? "conflict" : "absent" };
     if (!this.#visible(context, commit) || commit.receipt.command_digest !== digest || commit.actor !== context.actor || !sameResourceScope(commit.task_scope, context.task_scope)) return { status: "conflict" };
     return { status: "committed", receipt: commit.receipt };
   }
@@ -292,7 +292,10 @@ export class FileResourceOwnerRepository<T> implements ResourceOwnerRepository<T
   }
   #replay(snapshot: ResourceSnapshot, context: ResourceCommitContext): ResourceCommitReceipt | undefined {
     const commit = snapshot.commits.find((entry) => entry.receipt.operation_id === context.operation_id);
-    if (!commit) return undefined;
+    if (!commit) {
+      if (snapshot.operationIds.has(context.operation_id)) throw new ResourceStoreFailure("operation_conflict", "Operation ID was already used for a different resource command");
+      return undefined;
+    }
     if (!this.#visible(context, commit) || commit.receipt.command_digest !== context.command_digest || commit.actor !== context.actor || !sameResourceScope(commit.task_scope, context.task_scope)) throw new ResourceStoreFailure("operation_conflict", "Operation ID was already used for a different resource command");
     return commit.receipt;
   }
@@ -414,7 +417,8 @@ export class FileResourceCatalog implements ResourceCatalogPort {
       if(!ref||original.state_revision===undefined||(ref.kind!=="skill"&&ref.kind!=="style")||!(["validate","rebuild_projection"] as string[]).includes(original.action))throw new ResourceStoreFailure("validation_failed","Original effect receipt is invalid");
       requireResourceScope(context,ref.scope);
       const snapshot=await this.#commits.readSnapshot();
-      for(const commit of snapshot.commits.slice(original.catalog_revision)){
+      for(const commit of snapshot.commits){
+        if (commit.catalog_revision <= original.catalog_revision) continue;
         const primary=commit.primary,receipt=commit.receipt;
         if(commit.actor!=="user"||!sameResourceScope(commit.task_scope,context.task_scope)||!primary||!sameResourceRevision(primary.state.ref,ref)||receipt.action!==original.action||receipt.state_revision!==original.state_revision+1||!receipt.operation_id.startsWith("resource_operation_settle_"))continue;
         return receipt;
@@ -428,7 +432,9 @@ export class FileResourceCatalog implements ResourceCatalogPort {
       const context = resourceAccess(rawContext); const query = resourceSnapshotInput(rawQuery, resourceCatalogQuerySchema);
       requireResourceScope(context, query.scope);
       if (query.knowledge_collection) requireResourceScope(context, query.knowledge_collection.scope);
-      const { cursor, ...filter } = query; const queryDigest = resourceHash(filter); const snapshot = await this.#commits.readSnapshot();
+      const { cursor, ...filter } = query; const snapshot = await this.#commits.readSnapshot();
+      // Offsets issued before a retired row was hidden describe a different result set.
+      const queryDigest = resourceHash(snapshot.operationIds.size > snapshot.commits.length ? { filter, resource_kinds: resourceKindSchema.options } : filter);
       const system = await this.#systemInventory(snapshot);
       if (cursor && (!sameResourceScope(cursor.scope, query.scope) || cursor.catalog_revision !== snapshot.revision || cursor.query_digest !== queryDigest || cursor.system_inventory_digest !== system.digest)) throw new ResourceStoreFailure("cursor_invalid", "Catalog snapshot or query changed; restart the query");
       const visible = (scope: ResourceScope) => (scope.kind === "global" || sameResourceScope(scope, query.scope)) && resourceScopeAllowed(context, scope);
@@ -493,8 +499,9 @@ export class FileResourceCatalog implements ResourceCatalogPort {
       const system = await this.#systemInventory(snapshot);
       if (request.after_revision > snapshot.revision || (cursor && (!sameResourceScope(cursor.scope, request.scope) || cursor.after_revision !== request.after_revision || cursor.catalog_revision !== snapshot.revision || cursor.system_inventory_digest !== system.digest))) throw new ResourceStoreFailure("cursor_invalid", "Change cursor does not match the catalog snapshot");
       const items: Array<{ catalog_revision: number; operation_id: string; action: ResourceCommitReceipt["action"]; resource_ref?: ResourceRevisionRef; default_bindings: ResourceDefaultBinding[]; committed_at: string }> = [];
-      let through = request.after_revision;
-      for (const commit of snapshot.commits.slice(request.after_revision)) {
+      let through = snapshot.revision;
+      for (const commit of snapshot.commits) {
+        if (commit.catalog_revision <= request.after_revision) continue;
         const visible = (scope: ResourceScope) => (scope.kind === "global" || sameResourceScope(scope, request.scope)) && resourceScopeAllowed(context, scope);
         const ref = commit.receipt.resource_ref;
         const bindings = commit.default_bindings.filter((value) => visible(value.scope));
@@ -503,12 +510,15 @@ export class FileResourceCatalog implements ResourceCatalogPort {
           const nextItems = [...items, item];
           if (!resourceChangesPageSchema.safeParse(this.#changePage(request.scope, system.digest, request.after_revision, commit.catalog_revision, snapshot.revision, nextItems)).success) {
             if (!items.length) throw new ResourceStoreFailure("validation_failed", "Change entry exceeds the page byte budget");
+            through = commit.catalog_revision - 1;
             break;
           }
           items.push(item);
         }
-        through = commit.catalog_revision;
-        if (items.length === request.limit) break;
+        if (items.length === request.limit) {
+          through = commit.catalog_revision;
+          break;
+        }
       }
       return resourceChangesPageSchema.parse(this.#changePage(request.scope, system.digest, request.after_revision, through, snapshot.revision, items));
     });

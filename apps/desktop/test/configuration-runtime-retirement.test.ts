@@ -46,7 +46,7 @@ test("Utility rejects retired configuration and library commands while admitting
     timestamp: "2026-10-01T00:00:00Z",
     scope: { kind: "global" },
     input: {
-      kind: "list", resource_kind: "memory",
+      kind: "list", resource_kind: "knowledge",
       target: { kind: "workspace" },
     },
   }).success).toBe(true);
@@ -69,7 +69,7 @@ test("discarded configuration and materialization modules cannot be selected as 
     "apps/desktop/src/utility/task-session/context.ts",
   ]) expect(await lstat(path).catch(() => null)).toBeNull();
   const source = await readFile("apps/desktop/src/utility/index.ts", "utf8");
-  expect(source).not.toMatch(/materializeManagedRecords|activateMaterializedRecords|configurationCapabilities|LibraryManagementService|FileMemoryStore/);
+  expect(source).not.toMatch(/materializeManagedRecords|activateMaterializedRecords|configurationCapabilities|LibraryManagementService/);
 });
 
 

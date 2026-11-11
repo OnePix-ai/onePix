@@ -37,7 +37,7 @@ export function projectCreationResourceReceipt(
   const resourceBefore=resourceRevisionRefSchema.safeParse(input?.source ?? object(input?.target)?.ref);
   const assetBefore=assetVersionRefSchema.safeParse(input?.version);
   const before=resourceBefore.success?{previous:{kind:"resource" as const,ref:resourceBefore.data}}:assetBefore.success?{previous:{kind:"asset" as const,ref:assetBefore.data}}:{};
-  if (/^resources\.(knowledge|memory|skill|style)\.mutate$/u.test(command)) {
+  if (/^resources\.(knowledge|skill|style)\.mutate$/u.test(command)) {
     const parsed = resourceToolResultSchema(resourceMutationOutcomeSchema).safeParse(p.output);
     if (!parsed.success || parsed.data.status !== "ok") return;
     const { receipt, completion_receipt: completion } = parsed.data.value, ref = receipt.resource_ref;

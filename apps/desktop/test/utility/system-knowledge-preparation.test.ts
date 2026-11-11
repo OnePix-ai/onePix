@@ -43,7 +43,7 @@ it("routes protected preparation through the real authenticated settings envelop
   const ref=(await sources.inventory.headers()).find(item=>item.metadata.ref.id==="brief.outcome")!.metadata.ref;
   prepare=new preparations.DesktopSystemKnowledgePreparation({root,sources,clock:{now:()=>new Date("2026-09-30T00:00:00Z")}});
   const events:any[]=[];
-  const service=new DesktopTaskResourceService({sources:async()=>sources,resolve:async()=>({kind:"global"}),emit:(event:import("@onepix/contracts").UtilityEvent)=>events.push(event),settingsEvidence:{resolve:async()=>undefined},prepareSystem:async(trigger:any,signal:any,check:any)=>prepare!.prepareSettings(trigger,signal,check)} as any);
+  const service=new DesktopTaskResourceService({sources:async()=>sources,resolve:async()=>({kind:"global"}),emit:(event:import("@onepix/contracts").UtilityEvent)=>events.push(event),prepareSystem:async(trigger:any,signal:any,check:any)=>prepare!.prepareSettings(trigger,signal,check)} as any);
   const envelope={schema_version:1 as const,type:"task-resources.request" as const,request_id:`task_resource_request_${"a".repeat(26)}`,operation_id:"resource_operation_original_knowledge_request",timestamp:"2026-09-30T00:00:00Z",scope:{kind:"global" as const},input:{kind:"settings" as const,target:{kind:"workspace" as const},action:{kind:"prepare_system" as const,ref}}};
   await service.handle(envelope as import("@onepix/contracts").UtilityCommand);
   expect(events.at(-1)).toMatchObject({type:"task-resources.result",result:{kind:"settings",value:{kind:"system_preparation",ref,state:"ready"}}});

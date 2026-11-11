@@ -51,9 +51,6 @@ importers:
       '@onepix/media':
         specifier: workspace:*
         version: link:packages/media
-      '@onepix/memory':
-        specifier: workspace:*
-        version: link:packages/memory
       '@onepix/model-ports':
         specifier: workspace:*
         version: link:packages/model-ports
@@ -195,9 +192,6 @@ importers:
       '@onepix/media':
         specifier: workspace:*
         version: link:../../packages/media
-      '@onepix/memory':
-        specifier: workspace:*
-        version: link:../../packages/memory
       '@onepix/model-ports':
         specifier: workspace:*
         version: link:../../packages/model-ports
@@ -337,9 +331,6 @@ importers:
       '@onepix/domain':
         specifier: workspace:*
         version: link:../domain
-      '@onepix/memory':
-        specifier: workspace:*
-        version: link:../memory
       '@onepix/retrieval':
         specifier: workspace:*
         version: link:../retrieval
@@ -424,9 +415,6 @@ importers:
       '@onepix/domain':
         specifier: workspace:*
         version: link:../domain
-      '@onepix/memory':
-        specifier: workspace:*
-        version: link:../memory
       '@onepix/retrieval':
         specifier: workspace:*
         version: link:../retrieval
@@ -448,18 +436,6 @@ importers:
       pngjs:
         specifier: 7.0.0
         version: 7.0.0
-      zod:
-        specifier: 4.4.3
-        version: 4.4.3
-
-  packages/memory:
-    dependencies:
-      '@onepix/agent-contracts':
-        specifier: workspace:*
-        version: link:../agent-contracts
-      '@onepix/domain':
-        specifier: workspace:*
-        version: link:../domain
       zod:
         specifier: 4.4.3
         version: 4.4.3
@@ -508,9 +484,6 @@ importers:
       '@onepix/media':
         specifier: workspace:*
         version: link:../media
-      '@onepix/memory':
-        specifier: workspace:*
-        version: link:../memory
       '@onepix/model-ports':
         specifier: workspace:*
         version: link:../model-ports
@@ -590,9 +563,6 @@ importers:
       '@onepix/library-management':
         specifier: workspace:*
         version: link:../library-management
-      '@onepix/memory':
-        specifier: workspace:*
-        version: link:../memory
       '@onepix/model-ports':
         specifier: workspace:*
         version: link:../model-ports
@@ -692,9 +662,6 @@ importers:
       '@onepix/domain':
         specifier: workspace:*
         version: link:../domain
-      '@onepix/memory':
-        specifier: workspace:*
-        version: link:../memory
       zod:
         specifier: 4.4.3
         version: 4.4.3

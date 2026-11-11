@@ -59,7 +59,7 @@ function candidate(): AgentConfigurationPlanCandidateV1 {
   return {
     budget,
     catalog_digest: CATALOG_DIGEST,
-    goal: "Create a render style, then store the preference as Memory.",
+    goal: "Create a render style, then save guidance in the knowledge library.",
     schema_version: 1,
     steps: [
       {
@@ -79,12 +79,13 @@ function candidate(): AgentConfigurationPlanCandidateV1 {
         depends_on: [STEP_A],
         input: {
           record: {
+            collection_id: "knowledge.guides",
             content: "Prefer the concise render style.",
-            kind: "memory",
-            name: "Render style preference",
+            kind: "knowledge-document",
+            display_name: "Render style preference",
             scope: "global",
           },
-          record_id: "memory.template-preference",
+          record_id: "knowledge.template-preference",
         },
         step_id: STEP_B,
       },
@@ -99,8 +100,8 @@ function planningRequest(): AgentConfigurationPlanningRequestV1 {
     catalog: {
       catalog_digest: CATALOG_DIGEST,
       library_records: [{
-        id: "memory.existing",
-        kind: "memory",
+        id: "knowledge.existing",
+        kind: "knowledge",
         revision: 3,
         status: "active",
         updated_at: "2026-08-20T00:00:00.000Z",

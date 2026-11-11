@@ -38,6 +38,13 @@ function descriptor() {
 }
 
 describe("resource metadata authority", () => {
+  it("accepts the current resource kinds and rejects retired memory refs", () => {
+    for (const kind of ["style", "knowledge", "skill"]) {
+      expect(resourceRevisionRefSchema.safeParse({ ...ref, kind }).success).toBe(true);
+    }
+    expect(resourceRevisionRefSchema.safeParse({ ...ref, kind: "memory" }).success).toBe(false);
+  });
+
   it("exposes an exact derived manifest only for a ready projection", () => {
     const manifest = { schema_version: 1, task_id: `task_${"a".repeat(26)}`, id: `res_${"a".repeat(26)}`, digest };
     const ready = { ...descriptor(), status: { ...status, projection: { ...status.projection, manifest_ref: manifest } } };

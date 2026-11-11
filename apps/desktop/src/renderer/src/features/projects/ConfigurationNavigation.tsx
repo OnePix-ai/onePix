@@ -1,4 +1,4 @@
-import { BookOpen, Brain, ChevronDown, ChevronUp, MoreHorizontal, Palette, Puzzle, Settings } from "lucide-react";
+import { BookOpen, ChevronDown, ChevronUp, MoreHorizontal, Palette, Puzzle, Settings } from "lucide-react";
 import { useEffect, useId, useRef, useState } from "react";
 
 import { useI18n } from "../../localization/LocaleProvider.js";
@@ -113,11 +113,6 @@ function configurationEntries(
       icon: <Palette aria-hidden="true" size={16} />,
       label: t("materials.heading"),
       section: "styles",
-    },
-    {
-      icon: <Brain aria-hidden="true" size={16} />,
-      label: t("workspace.configuration.memory"),
-      section: "memory",
     },
     {
       icon: <BookOpen aria-hidden="true" size={16} />,

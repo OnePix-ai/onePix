@@ -5,10 +5,8 @@ import { createHash } from "node:crypto";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { afterEach, expect, it } from "vitest";
-import { creationJournalEventSchema } from "@onepix/agent-contracts";
-import { taskSessionSchema } from "@onepix/domain";
 import { unwrapResource } from "@onepix/application";
-import { FileCreationJournalStore, FileTaskSessionStore, FsArtifactStore, FsProjectRepository, FsTaskStore, TaskResourceStore, recoverInterruptedAgentStoreWrites } from "@onepix/persistence";
+import { FsArtifactStore, FsProjectRepository, FsTaskStore, TaskResourceStore, recoverInterruptedAgentStoreWrites } from "@onepix/persistence";
 import { FfmpegRuntimeResolver } from "@onepix/media/node";
 import { renderTextMeasurementsSchema } from "@onepix/media";
 import { ToolRegistry } from "@onepix/tools";
@@ -54,7 +52,7 @@ async function setup(existingRoot?: string) {
   return { root, host, calls, artifacts, resources, tasksRoot, skillState, tools, sources, styleExecution };
 }
 
-it("constructs the four actual owners and toolkit without eagerly evaluating or rendering package resources", async () => {
+it("constructs the three actual owners and toolkit without eagerly evaluating or rendering package resources", async () => {
   const f = await setup();
   expect(f.host.catalog).toBe(f.sources.catalog);
   expect(f.host.files).toBe(f.sources.files);
@@ -62,13 +60,10 @@ it("constructs the four actual owners and toolkit without eagerly evaluating or 
   expect(f.host.owners.knowledge).toBe(f.sources.knowledge);
   const page = unwrapResource(await f.host.catalog.list(access, { scope: access.task_scope, kinds: [], query: "", lifecycle: "live", defaults_only: false, limit: 64 }));
   expect(page.total_count).toBe((await f.sources.inventory.headers()).length); expect(f.calls).toEqual({ renders: 0, evaluation: 0, skills: 0 });
-  for (const kind of ["style", "knowledge", "memory", "skill"] as const) expect(f.host.toolkit.operations.some(operation => operation.id === `resources.${kind}.mutate`)).toBe(true);
+  for (const kind of ["style", "knowledge", "skill"] as const) expect(f.host.toolkit.operations.some(operation => operation.id === `resources.${kind}.mutate`)).toBe(true);
   const ref = page.items.find(value => value.ref.id === "brief.outcome")!.ref;
   unwrapResource(await f.host.availability.ensure(access, ref));
   expect(unwrapResource(await f.host.owners.knowledge.search(access, ref, { query: "briefcraftmarker", limit: 8 })).items[0]!.citation.resource_ref).toEqual(ref);
-  const memory = unwrapResource(await f.host.owners.memory.mutate(mutationContext("memory"), { schema_version: 1, action: "create", identity: { kind: "memory", scope: access.task_scope, id: "memory.preference" }, fields: { name: "偏好候选", summary: "等待稳定证据", applicability: { stages: [], tags: [], languages: [], condition: "" } }, body: { schema_version: 1, preference_key: "tone", content: "简洁", basis: "inferred", evidence: [{ kind: "inference", rationale: "本次对话中的候选偏好" }], merged_sources: [] }, reason: "Save a candidate without claiming a confirmed preference" }));
-  const saved = memory.receipt.resource_ref!;
-  expect(unwrapResource(await f.host.owners.memory.get(access, { id: saved.id, kind: saved.kind, scope: saved.scope }))!.state.status.effective_ref).toBeNull();
   expect(f.calls.renders).toBe(0); expect(f.calls.evaluation).toBe(0);
 });
 
@@ -91,7 +86,7 @@ it("renders a real custom style preview through the assembled renderer and commo
   const manifest = styleRepresentativeManifestSchema.parse(JSON.parse(new TextDecoder().decode((await f.resources.resolve(manifestRef)).bytes)));
   expect(manifest.admission.request.style).toEqual(initial.content.metadata.ref);
   const { executeSettingsResource } = await import("../../src/utility/resources/settings-service.js");
-  const media = await executeSettingsResource({ host: f.sources, memory: f.host.owners.memory,
+  const media = await executeSettingsResource({ host: f.sources,
     context: { ...context("style-preview-media"), actor: "user" },
     action: { kind: "style_preview_media", ref: { ...initial.content.metadata.ref, kind: "style" } },
     previewResources: f.resources, check: async () => {} });
@@ -166,27 +161,6 @@ it("recovers a genuinely abandoned host lease before accepting work and preserve
   expect(await snapshot()).toEqual(original);
 });
 
-it("assembles original creator memory evidence in the actual resource host before a media run", async () => {
-  const f = await setup(); const task = `task_session_${"m".repeat(26)}`, timestamp = clock.now().toISOString();
-  const sessions = new FileTaskSessionStore(f.root), journal = new FileCreationJournalStore(f.root);
-  await sessions.save(taskSessionSchema.parse({ schema_version: 1, task_session_id: task, kind: "agent", display_title: "长期偏好", phase: "draft", revision: 0, created_at: timestamp, updated_at: timestamp, output_policy: "global", agent_session_ids: [], run_task_ids: [] }), null);
-  const originalId = "remember:original", message = "请记住：以后使用简洁的字幕。";
-  await journal.append(creationJournalEventSchema.parse({ schema_version: 2, task_session_id: task, event_id: originalId, sequence: 0, timestamp, document_revision: 1, stage: "brief", payload: { type: "user.message", text: message } }), null);
-  const visibleId = `task_session_event_${createHash("sha256").update(JSON.stringify(originalId)).digest("hex").slice(0, 26)}`;
-  const source = await f.host.memoryEvidence.describe(access, task, visibleId);
-  expect(source).toMatchObject({ task_session_id: task, event_id: visibleId, digest: createHash("sha256").update(message).digest("hex") });
-  const identity = { kind: "memory", scope: access.task_scope, id: "memory.short-subtitles" } as const;
-  const owner = f.host.owners.memory;
-  unwrapResource(await owner.mutate(mutationContext("memory-original-save"), { schema_version: 1, action: "create", identity, fields: { name: "字幕偏好", summary: "简洁字幕", applicability: { stages: [], tags: [], languages: ["zh"], condition: "" } }, body: { schema_version: 1, preference_key: "subtitles.concise", content: "以后使用简洁的字幕。", basis: "explicit", evidence: [source!], merged_sources: [] }, reason: "保存原始用户长期要求" }));
-  const saved = unwrapResource(await owner.get(access, identity))!;
-  unwrapResource(await owner.mutate(mutationContext("memory-original-validate"), { schema_version: 1, action: "validate", identity, expected_revision: 0, expected_state_revision: saved.state.state_revision, reason: "读取原始创作对话核验" }));
-  expect(unwrapResource(await owner.get(access, identity))?.state.status.effective_ref).toEqual(saved.content.metadata.ref);
-  expect((await sessions.get(task))?.run_task_ids).toEqual([]);
-  const restarted = await setup(f.root);
-  expect(await restarted.host.memoryEvidence.resolve(access, source!)).toEqual(await f.host.memoryEvidence.resolve(access, source!));
-  expect(unwrapResource(await restarted.host.owners.memory.get(access, identity))?.state.status.effective_ref).toEqual(saved.content.metadata.ref);
-  expect(f.calls.renders).toBe(0); expect(f.calls.evaluation).toBe(0);
-});
 
 it("assembles the actual same-owner Skill dependency runtime and honors original grant and source revocation", async () => {
   const f = await setup(), owner = f.host.owners.skill;
@@ -239,17 +213,6 @@ it("assembles the actual same-owner Skill dependency runtime and honors original
   expect(f.calls.evaluation).toBe(afterRestore); expect(f.calls.renders).toBe(0);
 });
 
-it("confirms direct user memory through the actual publication repository without synthesizing conversation", async () => {
-  const f = await setup(), owner = f.host.owners.memory;
-  const identity = { id: "memory.direct-edit", kind: "memory", scope: access.task_scope } as const;
-  const saved = unwrapResource(await owner.mutate({ ...context("direct-memory-save"), actor: "user" }, { schema_version: 1, action: "create", identity, fields: { name: "字幕偏好", summary: "用户直接保存", applicability: { stages: [], tags: [], languages: ["zh"], condition: "" } }, body: { schema_version: 1, preference_key: "subtitles.concise", content: "以后使用简洁字幕。", basis: "explicit", evidence: [{ kind: "user_edit" }], merged_sources: [] }, reason: "用户在偏好编辑中直接保存" }));
-  const current = unwrapResource(await owner.get(access, identity))!;
-  const result = unwrapResource(await owner.mutate(mutationContext("direct-memory-validate"), { schema_version: 1, action: "validate", identity, expected_revision: current.state.ref.revision, expected_state_revision: current.state.state_revision, reason: "读取原始内容发布者" }));
-  expect(result.completion_receipt?.result).toMatchObject({ validation: "passed", enabled: true });
-  expect(unwrapResource(await owner.get(access, identity))?.state.status.effective_ref).toEqual(saved.receipt.resource_ref);
-  expect(unwrapResource(await f.host.repositories.memory.readPublication(access, current.state.ref))?.actor).toBe("user");
-  expect(f.calls).toEqual({ renders: 0, evaluation: 0, skills: 0 });
-});
 
 it("honors the original cancelled style execution before creating preview task or rendering", async () => {
   const f = await setup(), owner = f.host.owners.style, original = source();

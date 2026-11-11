@@ -7,7 +7,6 @@ import { agentCapabilityCatalogSchema, agentResolvedModelPolicySchema, agentExec
 import { creationResourceContextIssuesSchema } from "./creation-port.js";
 import {
   templateBundleRefSchema,
-  memoryMessageEvidenceSchema,
   resourceChangesPageSchema, resourceCatalogPageSchema, resourceCatalogCursorSchema, resourceScopeSchema, managedReferenceSchema,
   artifactRefSchema,
   creationArtifactRevisionRefSchema,
@@ -112,7 +111,7 @@ export const creationManagedResourceDirectorySchema = z.object({
     candidate_reason: z.enum(["eligible", "not_ready", "not_current", "explicit_selection", "automatic_context_suppressed", "not_relevant", "stage_not_applicable"]),
   }).strict().refine(item => item.automatic_candidate === (item.ready && item.candidate_reason === "eligible"), "Candidate readiness conflicts")).max(16),
   coverage: z.array(z.object({
-    kind: z.enum(["media", "memory", "style", "skill", "knowledge"]),
+    kind: z.enum(["media", "style", "skill", "knowledge"]),
     query: text(2048), page_size:revision.min(1).max(16), returned_count: revision.max(16),
     total_count: revision.optional(),
     next_cursor: z.union([resourceCatalogCursorSchema, text(2048)]).optional(),
@@ -168,7 +167,6 @@ export const creationTurnSchema = z.object({
   context_checkpoint: creationContextCheckpointSchema.optional(),
   current_user_request:z.object({event_id:text(1024),sequence:revision,text:text(32_768)}).strict().optional(),
   messages: z.array(z.object({
-    source_evidence:memoryMessageEvidenceSchema.optional(),
     role: z.enum(["user", "assistant"]),
     text: text(32_768),
     previews: z.array(artifactRefSchema).max(32),
@@ -192,9 +190,6 @@ export const creationTurnSchema = z.object({
     context.addIssue({ code: "custom", path: ["planning_feedback"], message: "Planning feedback must belong to the current original user request and existing unapproved planning work" });
   }
   if(turn.current_work_ref&&(turn.current_work_ref.id!==turn.document.id||turn.current_work_ref.revision!==turn.document.revision))context.addIssue({code:"custom",path:["current_work_ref"],message:"Work reference must identify the current document"});
-  const evidence=turn.messages.filter(message=>message.source_evidence);
-  if(evidence.length>8)context.addIssue({code:"custom",path:["messages"],message:"At most eight original user evidence locators"});
-  for(const message of evidence)if(message.role!=="user"||message.source_evidence!.task_session_id!==turn.task_session_id||!message.text.includes(message.source_evidence!.excerpt))context.addIssue({code:"custom",path:["messages"],message:"Evidence must name this original user message"});
   const tools = turn.tools.map(({ tool }) => `${tool.id}@${tool.version}`);
   if (new Set(tools).size !== tools.length) {
     context.addIssue({ code: "custom", path: ["tools"], message: "Duplicate tool reference" });

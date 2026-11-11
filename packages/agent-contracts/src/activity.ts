@@ -59,7 +59,6 @@ export const agentActivityKindSchema = z.enum([
   "request_resolution",
   "model_selection",
   "skill_resolution",
-  "memory_loading",
   "knowledge_retrieval",
   "tool_validation",
   "plan_generation",
@@ -108,7 +107,7 @@ const skillResolutionDetailSchema = z.object({
   );
 });
 
-const memoryLoadingDetailSchema = z.object({
+const retainedMemoryActivityDetailSchema = z.object({
   item_count: z.number().int().min(0).max(4_096),
   scopes: z.array(agentContextScopeSchema).max(MAX_AGENT_ACTIVITY_REFERENCES),
 }).strict().superRefine((detail, context) => {
@@ -200,7 +199,7 @@ const commonEventFields = {
 };
 
 function eventVariant<
-  Kind extends z.infer<typeof agentActivityKindSchema>,
+  Kind extends z.infer<typeof agentActivityKindSchema> | "memory_loading",
   Detail extends z.ZodType,
 >(
   kind: Kind,
@@ -217,7 +216,7 @@ const agentActivityEventParsedSchema = z.discriminatedUnion("kind", [
   eventVariant("request_resolution", requestResolutionDetailSchema),
   eventVariant("model_selection", modelSelectionDetailSchema),
   eventVariant("skill_resolution", skillResolutionDetailSchema),
-  eventVariant("memory_loading", memoryLoadingDetailSchema),
+  eventVariant("memory_loading", retainedMemoryActivityDetailSchema),
   eventVariant("knowledge_retrieval", knowledgeRetrievalDetailSchema),
   eventVariant("tool_validation", toolValidationDetailSchema),
   eventVariant("plan_generation", planGenerationDetailSchema),
@@ -291,7 +290,10 @@ const agentActivitySnapshotParsedSchema = z.object({
 });
 
 export const agentActivityEventSchema = safeActivitySnapshot(
-  agentActivityEventParsedSchema,
+  agentActivityEventParsedSchema.refine(
+    (event) => event.kind !== "memory_loading",
+    "Retired activity is only valid in an existing snapshot",
+  ),
   64 * 1_024,
 );
 

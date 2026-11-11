@@ -47,7 +47,7 @@ test("missing recovery roots remain absent after source list and get", async roo
   const missing = join(root, "missing-library-root");
   const library = new FileLibraryRecordRepository(missing);
   expect(await library.list()).toEqual([]);
-  expect(await library.get("memory.preference")).toBeUndefined();
+  expect(await library.get("knowledge.original")).toBeUndefined();
   expect(await lstat(missing).catch(() => null)).toBeNull();
   const missingStyles = join(root, "missing-style-root");
   const styles = new FsRenderStyleRepository(missingStyles);
@@ -59,11 +59,11 @@ test("missing recovery roots remain absent after source list and get", async roo
 test("invalid original library and style bytes are refused without quarantine or rewrite", async root => {
   const directory = join(root, "managed-libraries");
   await mkdir(directory);
-  const name = recordFileName("memory.preference");
+  const name = recordFileName("knowledge.original");
   const bytes = Buffer.from('{"schema_version":1,"digest":"bad","record":{}}\n');
   await writeFile(join(directory, name), bytes);
   const library = new FileLibraryRecordRepository(root);
-  await expect(library.get("memory.preference")).rejects.toThrow();
+  await expect(library.get("knowledge.original")).rejects.toThrow();
   await expect(library.list()).rejects.toThrow();
   expect(await readFile(join(directory, name))).toEqual(bytes);
   expect(await readdir(directory)).toEqual([name]);

@@ -329,7 +329,7 @@ describe("main security policy", () => {
     dispose();
   });
 
-  it.each(["history", "assets", "knowledge", "memory", "skills", "history?task=selected"])(
+  it.each(["history", "assets", "knowledge", "skills", "history?task=selected"])(
     "allows native media fullscreen on the trusted app's #%s route",
     (route) => {
       const session = new FakeSession();

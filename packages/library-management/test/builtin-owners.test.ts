@@ -13,7 +13,6 @@ import { FileResourceIntentAdmissionStore } from "../../persistence/src/resource
 import { FileResourceAttachmentStore } from "../../persistence/src/resource-attachment-store.js";
 import { FileKnowledgeProjectionStore } from "../../persistence/src/knowledge-projection-store.js";
 import { canonicalAgentJson } from "../../persistence/src/agent-record-file.js";
-import { MemoryResourceOwner, memoryResourceBodySchema } from "../src/memory-owner.js";
 import { KnowledgeResourceOwner, knowledgeResourceBodySchema } from "../src/knowledge-owner.js";
 import { SkillResourceOwner, skillResourceBodySchema, type SkillResourceBody } from "../src/skill-owner.js";
 import { systemResource } from "./resource-owner-fixture.js";
@@ -125,24 +124,6 @@ async function check<T>(kind: ResourceKind, codec: z.ZodType<T>, input: T, make:
   expect(system).toEqual(original);
 }
 describe("builtin source isolation for typed library owners", () => {
-  it("clones a builtin memory into a mutable project resource", async () => {
-    await check("memory", memoryResourceBodySchema, {
-      schema_version: 1,
-      preference_key: "narration.pace",
-      content: "Keep the narration concise",
-      basis: "inferred",
-      evidence: [{
-        kind: "inference",
-        rationale: "Packaged guidance"
-      }],
-      merged_sources: []
-    }, dependencies => new MemoryResourceOwner({
-      ...dependencies,
-      evidence: {
-        resolve: async () => undefined
-      }
-    }));
-  });
   it("clones a builtin knowledge collection while preserving the original", async () => {
     await check("knowledge", knowledgeResourceBodySchema, {
       schema_version: 1,

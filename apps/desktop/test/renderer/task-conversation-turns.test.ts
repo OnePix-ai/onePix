@@ -26,13 +26,13 @@ describe("projectTaskConversation", () => {
       event(0, { message: "第一条", type: "user.message" }),
       event(1, {
         item_count: 0,
-        kind: "memory",
+        kind: "knowledge",
         status: "running",
         type: "process.activity",
       }),
       event(2, {
         item_count: 3,
-        kind: "memory",
+        kind: "knowledge",
         status: "completed",
         type: "process.activity",
       }),
@@ -55,7 +55,7 @@ describe("projectTaskConversation", () => {
 
     expect(turns).toMatchObject([
       {
-        activities: [{ itemCount: 3, kind: "memory", status: "completed" }],
+        activities: [{ itemCount: 3, kind: "knowledge", status: "completed" }],
         reply: { message: "第一条回复" },
         user: { message: "第一条" },
       },

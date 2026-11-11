@@ -21,7 +21,8 @@ it("preserves explicit write authority and denies global agent attachment public
  } finally {await rm(root,{recursive:true,force:true});}
 });
 it("enforces global-write independently at owner, admission and direct commit seams",async()=>{
- const {MemoryResourceOwner,memoryResourceBodySchema}=await import("@onepix/library-management");
+ const {KnowledgeResourceOwner,knowledgeResourceBodySchema}=await import("@onepix/library-management");
+ const {FileKnowledgeProjectionStore}=await import("../src/knowledge-projection-store.js");
  const {FileResourceOwnerRepository,resourceOwnerCommandDigest}=await import("../src/resource-owner-store.js");
  const {FileResourceIntentAdmissionStore}=await import("../src/resource-admission-store.js");
  const {unwrapResource,canonicalCreationValue}=await import("@onepix/application");
@@ -29,9 +30,10 @@ it("enforces global-write independently at owner, admission and direct commit se
  const root=await mkdtemp(join(tmpdir(),"resource-write-seams-"));
  try {
   const context={actor:"user" as const,task_scope:{kind:"global" as const},allow_global:true,operation_id:"resource_operation_seed",timestamp:"2026-10-23T00:00:00Z"};
-  const repository=new FileResourceOwnerRepository({root,kind:"memory",body:memoryResourceBodySchema,isSystemId:()=>false}),admissions=new FileResourceIntentAdmissionStore({root,kind:"memory",body:memoryResourceBodySchema,isSystemId:()=>false});
-  const owner=new MemoryResourceOwner({repository,admissions,isSystemId:()=>false,digests:{digest:async value=>createHash("sha256").update(canonicalCreationValue(value)).digest("hex")},evidence:{resolve:async()=>undefined}});
-  const input={schema_version:1,action:"create",identity:{kind:"memory",id:"private",scope:context.task_scope},fields:{name:"Memory",summary:"",applicability:{stages:[],tags:[],languages:[],condition:""}},body:{schema_version:1,preference_key:"preference",content:"Candidate",basis:"inferred",evidence:[{kind:"inference",rationale:"candidate"}],merged_sources:[]},reason:"Save candidate"};
+  const repository=new FileResourceOwnerRepository({root,kind:"knowledge",body:knowledgeResourceBodySchema,isSystemId:()=>false}),admissions=new FileResourceIntentAdmissionStore({root,kind:"knowledge",body:knowledgeResourceBodySchema,isSystemId:()=>false});
+  const files=new FileResourceAttachmentStore({root,isSystemId:()=>false});
+  const owner=new KnowledgeResourceOwner({repository,admissions,isSystemId:()=>false,digests:{digest:async value=>createHash("sha256").update(canonicalCreationValue(value)).digest("hex")},files,projections:new FileKnowledgeProjectionStore({root,files})});
+  const input={schema_version:1,action:"create",identity:{kind:"knowledge",id:"private",scope:context.task_scope},fields:{name:"Guidance",summary:"",applicability:{stages:[],tags:[],languages:[],condition:""}},body:{schema_version:1,subtype:"collection",description:"Reusable guidance"},reason:"Save candidate"};
   unwrapResource(await owner.mutate(context,input));
   const original=unwrapResource(await admissions.readOriginal(context,context.operation_id))!;
   const reader={...context,actor:"agent" as const,operation_id:"resource_operation_denied"};

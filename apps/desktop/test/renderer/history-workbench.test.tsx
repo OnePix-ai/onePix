@@ -81,13 +81,13 @@ function activity(
   count = 1,
 ): AgentActivitySnapshotViewV1 {
   const activities = Array.from({ length: count }, (_, index) => ({
-    activity_id: index === 0 ? "activity_memory_loading" : "activity_plan_generation",
+    activity_id: index === 0 ? "activity_knowledge_retrieval" : "activity_plan_generation",
     agent_session_id: sessionId,
     detail: index === 0
-      ? { item_count: 2, scopes: [] }
+      ? { retrieved_count: 0, retained_count: 0, cited_count: 0, citations: [] }
       : { request_count: 1 },
     duration_ms: 5,
-    kind: index === 0 ? "memory_loading" : "plan_generation",
+    kind: index === 0 ? "knowledge_retrieval" : "plan_generation",
     schema_version: 1,
     sequence: index + 1,
     status: "completed",

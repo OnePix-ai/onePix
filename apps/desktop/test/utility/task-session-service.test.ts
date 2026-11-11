@@ -126,7 +126,7 @@ function harness() {
     context: [{
       content: "品牌风格偏清新",
       content_digest: "d".repeat(64),
-      kind: "memory" as const,
+      kind: "knowledge" as const,
       label: "品牌偏好",
     }],
     skills: [{ id: "video.storyboard", summary: "生成分镜", version: "1.0.0" }],
@@ -293,8 +293,6 @@ describe("UtilityTaskSessionService", () => {
         "process.activity",
         "process.activity",
         "process.activity",
-        "process.activity",
-        "process.activity",
         "assistant.reply",
       ]);
     expect(conversations.values.get(taskSessionId)?.filter(({ payload }) =>
@@ -302,11 +300,9 @@ describe("UtilityTaskSessionService", () => {
     ).map(({ payload }) => payload.type === "process.activity"
       ? [payload.kind, payload.status, payload.item_count]
       : null)).toEqual([
-        ["memory", "running", 0],
         ["knowledge", "running", 0],
         ["skills", "running", 0],
-        ["memory", "completed", 1],
-        ["knowledge", "completed", 0],
+        ["knowledge", "completed", 1],
         ["skills", "completed", 1],
         ["decision", "running", 0],
         ["decision", "completed", 1],
@@ -339,10 +335,8 @@ describe("UtilityTaskSessionService", () => {
         : [];
     });
     expect(transitions).toEqual([
-      "memory:running",
       "knowledge:running",
       "skills:running",
-      "memory:completed",
       "knowledge:completed",
       "skills:completed",
       "decision:running",
@@ -514,7 +508,7 @@ describe("UtilityTaskSessionService", () => {
     });
     await expect(sending).rejects.toMatchObject({ code: "TASK_CANCELLED" });
 
-    expect(failedActivityAppends).toBe(3);
+    expect(failedActivityAppends).toBe(2);
     const latestActivities = new Map(conversations.values.get(taskSessionId)?.flatMap(({ payload }) =>
       payload.type === "process.activity" ? [[payload.kind, payload.status] as const] : []
     ));

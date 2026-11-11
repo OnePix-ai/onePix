@@ -5,20 +5,19 @@ import type {ResourceDescriptor} from "@onepix/domain";
 import type {OnePixApi} from "../../src/preload/api.js";
 import {SkillWorkbench} from "../../src/renderer/src/features/libraries/SkillWorkbench.js";
 import {KnowledgeWorkbench} from "../../src/renderer/src/features/libraries/KnowledgeWorkbench.js";
-import {MemoryWorkbench} from "../../src/renderer/src/features/libraries/MemoryWorkbench.js";
 import {RenderStyleWorkbench} from "../../src/renderer/src/features/render-styles/RenderStyleWorkbench.js";
 import {resourceDescriptor,taskResourceApi} from "../task-resource-fixtures.js";
 import {renderSettings} from "./settings-resource-fixture.js";
 import { mockSettingsScroll } from "./settings-scroll-fixture.js";
 afterEach(() => { cleanup(); vi.unstubAllGlobals(); });
 const project_id=`project_${"a".repeat(26)}`,projects=[{schema_version:1,project_id,display_name:"test1",availability:"available",revision:0}];
-type Kind="skill"|"knowledge"|"memory"|"style";
+type Kind="skill"|"knowledge"|"style";
 function fixture(kind:Kind){
  const builtin={...resourceDescriptor(`${kind}.builtin`,kind,`内置 ${kind}`,0),origin:"system" as const,system_protected:true};
  const human=resourceDescriptor(`${kind}.human`,kind,`人工 ${kind}`,0);
  const agent={...resourceDescriptor(`${kind}.agent`,kind,"波西和皮普",1),origin:"agent" as const,updated_at:new Date().toISOString()};agent.ref={...agent.ref,scope:{kind:"project",project_id}};
  const records:ResourceDescriptor[]=[builtin,human,agent];
- const body=(d:ResourceDescriptor)=>kind==="memory"?{schema_version:1,preference_key:"concise",content:"Keep concise",basis:"inferred",evidence:[{kind:"inference",rationale:"Observed"}],merged_sources:[]}:kind==="knowledge"?{schema_version:1,subtype:"collection",description:"References"}:kind==="style"?{schema_version:2,style_type:"art",description:"Natural",spec:{schema_version:1,medium:"cinematic",palette:"warm",texture:"",lighting:"",details:"",reference_images:[],native_preset:null,policy:{importance:"preferred",mechanisms:["reference-conditioning"]}}}:{schema_version:1,manifest:{schema_version:2,id:d.ref.id,version:"1.0.0",description:"Method",capabilities:["text"],dependencies:{commands:[],skills:[]},permissions:{browser:false,scripts:false,credential_slots:[],network_hosts:[],workspace_prefixes:[]},execution:{worker_role:"editor",max_turns:1,max_retries:0,completion_artifact_kinds:["text"]}},markdown:`---\nname: ${d.ref.id}\ndescription: Method\n---\nKeep source facts.`,files:[],resource_dependencies:[],examples:[{id:"facts",input:"Facts",criteria:[{id:"keep",instruction:"Keep facts"}]}]};
+ const body=(d:ResourceDescriptor)=>kind==="knowledge"?{schema_version:1,subtype:"collection",description:"References"}:kind==="style"?{schema_version:2,style_type:"art",description:"Natural",spec:{schema_version:1,medium:"cinematic",palette:"warm",texture:"",lighting:"",details:"",reference_images:[],native_preset:null,policy:{importance:"preferred",mechanisms:["reference-conditioning"]}}}:{schema_version:1,manifest:{schema_version:2,id:d.ref.id,version:"1.0.0",description:"Method",capabilities:["text"],dependencies:{commands:[],skills:[]},permissions:{browser:false,scripts:false,credential_slots:[],network_hosts:[],workspace_prefixes:[]},execution:{worker_role:"editor",max_turns:1,max_retries:0,completion_artifact_kinds:["text"]}},markdown:`---\nname: ${d.ref.id}\ndescription: Method\n---\nKeep source facts.`,files:[],resource_dependencies:[],examples:[{id:"facts",input:"Facts",criteria:[{id:"keep",instruction:"Keep facts"}]}]};
  const settings=vi.fn<OnePixApi["taskResources"]["settings"]>(async({target,action})=>{
   const scope=target.project_id?{kind:"project" as const,project_id:target.project_id}:{kind:"global" as const};
   if(action.kind==="list"){
@@ -37,8 +36,8 @@ function fixture(kind:Kind){
  });
  return{settings,records,api:{...taskResourceApi(records),settings}};
 }
-const pages={skill:SkillWorkbench,knowledge:KnowledgeWorkbench,memory:MemoryWorkbench,style:(props:any)=><RenderStyleWorkbench {...props} api={{taskResources:props.api} as OnePixApi} active={false} useDisabled={false} onUseStyle={()=>{}}/>};
-it.each(["skill","knowledge","memory","style"] as const)("filters %s origin before pagination and finds an Agent project resource beyond global pages",async kind=>{
+const pages={skill:SkillWorkbench,knowledge:KnowledgeWorkbench,style:(props:any)=><RenderStyleWorkbench {...props} api={{taskResources:props.api} as OnePixApi} active={false} useDisabled={false} onUseStyle={()=>{}}/>};
+it.each(["skill","knowledge","style"] as const)("filters %s origin before pagination and finds an Agent project resource beyond global pages",async kind=>{
  const f=fixture(kind),scroll=mockSettingsScroll();renderSettings(pages[kind],f.api,projects);
  const source=screen.getByRole("combobox",{name:/来源/});
  fireEvent.change(source,{target:{value:"system"}});
@@ -50,7 +49,7 @@ it.each(["skill","knowledge","memory","style"] as const)("filters %s origin befo
  expect(screen.queryByText(`内置 ${kind}`,{selector:kind==="style"?".render-style-name":kind==="knowledge"?".knowledge-collection-name":".library-row-title"})).toBeNull();
  expect(screen.queryByRole("button",{name:"下一页"})).toBeNull();
 });
-it.each(["knowledge","memory"] as const)("passes a stable recent-date cutoff to the %s catalog",async kind=>{
+it.each(["knowledge"] as const)("passes a stable recent-date cutoff to the %s catalog",async kind=>{
  const f=fixture(kind);renderSettings(pages[kind],f.api,projects);
  fireEvent.change(screen.getByRole("combobox",{name:/更新时间/}),{target:{value:"recent"}});
  await screen.findByText("波西和皮普",{selector:kind==="knowledge"?".knowledge-collection-name":".library-row-title"});

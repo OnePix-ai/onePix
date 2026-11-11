@@ -1,7 +1,7 @@
 // @vitest-environment happy-dom
 import { act, cleanup, createEvent, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { knowledgeResourceBodySchema, memoryResourceBodySchema } from "@onepix/library-management";
+import { knowledgeResourceBodySchema } from "@onepix/library-management";
 import { useLayoutEffect, useState } from "react";
 import { afterEach, expect, it, vi } from "vitest";
 
@@ -11,13 +11,11 @@ import { renderSettings, settingsFixture } from "./settings-resource-fixture.js"
 
 afterEach(cleanup);
 
-it.each(["knowledge", "memory"] as const)("preserves an early cleared %s draft before mount hydration finishes", async kind => {
-  const fixture = settingsFixture(kind);
+it("preserves an early cleared collection draft before mount hydration finishes", async () => {
+  const fixture = settingsFixture();
   const record: SettingsRecord = {
     descriptor: fixture.descriptor,
-    body: kind === "knowledge"
-      ? knowledgeResourceBodySchema.parse(fixture.body)
-      : memoryResourceBodySchema.parse(fixture.body),
+    body: knowledgeResourceBodySchema.parse(fixture.body),
   };
   const mutate = vi.fn(async () => false);
   function EarlyEditor({ api, projects }: ResourceSettingsProps) {
@@ -27,26 +25,26 @@ it.each(["knowledge", "memory"] as const)("preserves an early cleared %s draft b
       input.dispatchEvent(createEvent.change(input, { target: { value: "" } }));
     }, []);
     return <ResourceSettingsEditor api={api} projects={projects}
-      kind={kind === "knowledge" ? "collection" : "memory"} record={record}
+      kind="collection" record={record}
       scope={{ kind: "global" }} collections={[]} busy={false}
       mutate={mutate} onSaved={() => undefined} />;
   }
   await act(async () => { renderSettings(EarlyEditor, fixture.api); });
   await waitFor(() => expect(screen.getByRole("button", { name: "校验" }).hasAttribute("disabled")).toBe(true));
-  const field = screen.getByRole("textbox", { name: kind === "knowledge" ? "说明" : "内容" }) as HTMLTextAreaElement;
+  const field = screen.getByRole("textbox", { name: "说明" }) as HTMLTextAreaElement;
   expect(field.value).toBe("");
   const user = userEvent.setup();
   await user.type(field, "新的内容");
-  await user.click(screen.getByRole("button", { name: kind === "knowledge" ? "保存" : "保存记忆" }));
+  await user.click(screen.getByRole("button", { name: "保存" }));
   expect(mutate).toHaveBeenCalledExactlyOnceWith({ kind: "global" }, expect.objectContaining({
-    kind: kind === "knowledge" ? "save_collection" : "save_memory",
+    kind: "save_collection",
     expected_revision: 0,
-    ...(kind === "knowledge" ? { description: "新的内容" } : { content: "新的内容" }),
+    description: "新的内容",
   }));
 });
 
 it.each(["saved", "discarded"] as const)("accepts later resource refreshes after a %s draft", async outcome => {
-  const fixture = settingsFixture("knowledge");
+  const fixture = settingsFixture();
   const original: SettingsRecord = { descriptor: fixture.descriptor, body: knowledgeResourceBodySchema.parse(fixture.body) };
   const fresh = (revision: number, description: string): SettingsRecord => ({
     descriptor: { ...fixture.descriptor, ref: { ...fixture.descriptor.ref, revision, digest: String(revision).repeat(64) } },

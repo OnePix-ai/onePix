@@ -20,7 +20,7 @@ const access: ResourceAccessContext = { actor: "user", task_scope: globalScope, 
 const timestamp = "2026-09-10T00:00:00Z";
 const bytesDigest = { digest: async (bytes: Uint8Array) => createHash("sha256").update(bytes).digest("hex") };
 const fields = { name: "创作资料", summary: "来源", applicability: { stages: [], tags: [], languages: [], condition: "" } };
-const memory = (content = "短句🙂，保留事实。") => ({ schema_version: 1, preference_key: "concise", content, basis: "explicit", evidence: [{ kind: "user_edit" }], merged_sources: [] });
+const notes = (description = "短句🙂，保留事实。") => ({ schema_version: 1, subtype: "collection", description });
 const skill = (files: unknown[]) => ({ schema_version: 1, manifest: { schema_version: 2, id: "skill.custom", version: "1.0.0", description: "Keep facts", capabilities: ["script.edit"], dependencies: { commands: [], skills: [] }, permissions: { browser: false, scripts: false, credential_slots: [], network_hosts: [], workspace_prefixes: [] }, execution: { worker_role: "editor", max_turns: 2, max_retries: 0, completion_artifact_kinds: ["script"] } }, markdown: "---\nname: skill.custom\ndescription: Keep facts\n---\n保留事实。", files, resource_dependencies: [], examples: [{ id: "facts", input: "缩短", criteria: [{ id: "preserve", instruction: "保留事实" }] }] });
 function value<T>(result: ResourceResult<T>): T { expect(result.status, JSON.stringify(result)).toBe("ok"); return unwrapResource(result); }
 async function savedFiles(root: string) {
@@ -34,9 +34,7 @@ async function fixture() {
   const common = <T>(kind: ResourceIdentity["kind"], body: z.ZodType<T>) => ({ repository: new FileResourceOwnerRepository({ root, kind, body, isSystemId }), admissions: new FileResourceIntentAdmissionStore({ root, kind, body, isSystemId }), digests: { digest: async (input: unknown) => bytesDigest.digest(new TextEncoder().encode(canonicalCreationValue(input))) }, isSystemId });
   const runtime = vi.fn(async () => ({ tools: new ToolRegistry(), commands: [], skills: [], capabilities: ["script.edit"], permissions: { browser: false, scripts: false, credential_slots: [], network_hosts: [], workspace_prefixes: [] } }));
   const validation = new StyleSourceValidator({ files, fonts: new StyleFontLoader({ packagedRoot: resolve("resources"), files }) });
-  const memoryDependencies = common("memory", library.memoryResourceBodySchema);
   const owners = {
-    memory: new library.MemoryResourceOwner({ ...memoryDependencies, publications: memoryDependencies.repository, evidence: { resolve: async () => undefined } }),
     knowledge: new library.KnowledgeResourceOwner({ ...common("knowledge", library.knowledgeResourceBodySchema), files, projections: new FileKnowledgeProjectionStore({ root, files }) }),
     skill: new library.SkillResourceOwner({ ...common("skill", library.skillResourceBodySchema), files, bytesDigest, runtime: { snapshot: runtime } }),
     style: new library.StyleResourceOwner({ ...common("style", styleProfileBodySchema), files, bytesDigest, validation }),
@@ -53,30 +51,30 @@ async function fixture() {
 }
 const query = { scope: globalScope, kinds: [], query: "", lifecycle: "live", defaults_only: false, limit: 1 } as const;
 it("reads the exact historical JSON body after a newer disabled head, separately from eligible selection", async () => {
-  const f = await fixture(), ref = await f.save("memory", memory());
+  const f = await fixture(), ref = await f.save("knowledge", notes());
   const identity = { kind: ref.kind, id: ref.id, scope: ref.scope };
-  const current = value(await f.owners.memory.get(access, identity))!;
-  await f.mutate("memory", { schema_version: 1, action: "validate", identity, expected_revision: ref.revision, expected_state_revision: current.state.state_revision, reason: "验证真实偏好" });
+  const current = value(await f.owners.knowledge.get(access, identity))!;
+  await f.mutate("knowledge", { schema_version: 1, action: "validate", identity, expected_revision: ref.revision, expected_state_revision: current.state.state_revision, reason: "验证知识集合" });
   expect(value(await f.reader().select(access, { kind: "exact", ref }))).toEqual({ ref, from: { kind: "exact" } });
-  const slot = { scope: globalScope, kind: "memory", purpose: "video" };
-  const bound = await f.mutate("memory", { schema_version: 1, action: "set_default", change: { slot, expected_revision: null, target: ref }, reason: "选择默认" });
-  expect(value(await f.reader().select(access, { kind: "default", resource_kind: "memory", purpose: "video" }))).toEqual({ ref, from: { kind: "default", binding: bound.receipt.default_bindings[0] } });
-  expect(value(await f.reader().select(access, { kind: "default", resource_kind: "memory", purpose: "missing" }))).toBeNull();
-  await f.save("memory", memory("新内容"));
-  const head = value(await f.owners.memory.get(access, identity))!;
-  await f.mutate("memory", { schema_version: 1, action: "set_enabled", identity, expected_revision: head.state.ref.revision, expected_state_revision: head.state.state_revision, enabled: false, reason: "禁用" });
+  const slot = { scope: globalScope, kind: "knowledge", purpose: "video" };
+  const bound = await f.mutate("knowledge", { schema_version: 1, action: "set_default", change: { slot, expected_revision: null, target: ref }, reason: "选择默认" });
+  expect(value(await f.reader().select(access, { kind: "default", resource_kind: "knowledge", purpose: "video" }))).toEqual({ ref, from: { kind: "default", binding: bound.receipt.default_bindings[0] } });
+  expect(value(await f.reader().select(access, { kind: "default", resource_kind: "knowledge", purpose: "missing" }))).toBeNull();
+  await f.save("knowledge", notes("新内容"));
+  const head = value(await f.owners.knowledge.get(access, identity))!;
+  await f.mutate("knowledge", { schema_version: 1, action: "set_enabled", identity, expected_revision: head.state.ref.revision, expected_state_revision: head.state.state_revision, enabled: false, reason: "禁用" });
   const before = await savedFiles(f.root);
   const page = value(await f.reader().read(access, { ref, source: { kind: "body" }, offset: 0, limit: 65_536 }));
   expect(page).toMatchObject({ schema_version: 1, ref, source: { kind: "body" }, format: "json", completeness: "whole", offset: 0 });
-  expect(JSON.parse(page.text)).toEqual(memory());
+  expect(JSON.parse(page.text)).toEqual(notes());
   expect(page.page_digest).toBe(await bytesDigest.digest(new TextEncoder().encode(page.text)));
   expect(page.page_digest).not.toBe(ref.digest);
   expect(await f.reader().select(access, { kind: "exact", ref })).toMatchObject({ status: "error", error: { code: "revision_conflict" } });
   expect(await savedFiles(f.root)).toEqual(before); expect(f.runtime).not.toHaveBeenCalled();
 });
 it("preserves actual discovery cursors and isolates scoped same-ID reads", async () => {
-  const f = await fixture(), ref = await f.save("memory", memory("全局")), local = await f.save("memory", memory("项目"), ref.id, projectScope);
-  await f.save("memory", memory(), "other");
+  const f = await fixture(), ref = await f.save("knowledge", notes("全局")), local = await f.save("knowledge", notes("项目"), ref.id, projectScope);
+  await f.save("knowledge", notes(), "other");
   const reader = f.reader(), first = value(await reader.discover(access, query));
   expect(first).toEqual(value(await f.catalog.list(access, { ...query, kinds: [] })));
   expect(first.next_cursor).toBeDefined();
@@ -84,7 +82,7 @@ it("preserves actual discovery cursors and isolates scoped same-ID reads", async
   expect(value(await reader.discover(access, continuation))).toEqual(value(await f.catalog.list(access, { ...query, kinds: [], cursor: first.next_cursor! })));
   expect(await reader.read(access, { ref: local, source: { kind: "body" }, offset: 0, limit: 65_536 })).toMatchObject({ status: "error", error: { code: "scope_denied" } });
   const projectAccess = { ...access, task_scope: projectScope, allow_global: false };
-  expect(JSON.parse(value(await reader.read(projectAccess, { ref: local, source: { kind: "body" }, offset: 0, limit: 65_536 })).text)).toEqual(memory("项目"));
+  expect(JSON.parse(value(await reader.read(projectAccess, { ref: local, source: { kind: "body" }, offset: 0, limit: 65_536 })).text)).toEqual(notes("项目"));
   expect(await reader.read(projectAccess, { ref, source: { kind: "body" }, offset: 0, limit: 65_536 })).toMatchObject({ status: "error", error: { code: "scope_denied" } });
 });
 it("returns exact UTF-8 knowledge and Skill attachment pages without concatenation or effects", async () => {
@@ -116,7 +114,7 @@ it("returns exact UTF-8 knowledge and Skill attachment pages without concatenati
   expect(await savedFiles(f.root)).toEqual(before); expect(f.runtime).not.toHaveBeenCalled();
 });
 it("snapshots input and trusted access before awaits and detaches actual source outputs", async () => {
-  const f = await fixture(), ref = await f.save("memory", memory());
+  const f = await fixture(), ref = await f.save("knowledge", notes());
   const original = structuredClone(ref), context = { ...access }, request = { ref, source: { kind: "body" }, offset: 0, limit: 65_536 };
   let actual: unknown;
   const toolkit = { operations: f.toolkit.operations.map(operation => operation.id === "resources.read" ? { ...operation, execute: async (...args: Parameters<typeof operation.execute>) => { await Promise.resolve(); actual = await operation.execute(...args); return actual; } } : operation) };
@@ -126,14 +124,14 @@ it("snapshots input and trusted access before awaits and detaches actual source 
   expect(page.ref).toEqual(original);
   const raw = actual as { value: { ref: { digest: string }; text: string } };
   raw.value.ref.digest = "e".repeat(64); raw.value.text = "changed";
-  expect(page.ref).toEqual(original); expect(JSON.parse(page.text)).toEqual(memory());
+  expect(page.ref).toEqual(original); expect(JSON.parse(page.text)).toEqual(notes());
 });
 it("rejects bounded malformed requests and unsupported selectors before any tool call", async () => {
-  const f = await fixture(), ref = await f.save("memory", memory());
+  const f = await fixture(), ref = await f.save("knowledge", notes());
   const calls = vi.fn();
   const toolkit = { operations: f.toolkit.operations.map(operation => ({ ...operation, execute: async (...args: Parameters<typeof operation.execute>) => { calls(...args); return operation.execute(...args); } })) };
   const reader = f.reader(toolkit), request = { ref, source: { kind: "body" }, offset: 0, limit: 64 };
-  for (const bad of [{ ...request, source: { kind: "unknown" } }, { ...request, source: { kind: "knowledge_section", section_id: "full" } }, { ...request, source: { kind: "skill_file", path: "SKILL.md" } }, { ...request, grants: [] }, { ...request, ref: { ...ref, digest: "bad" } }, ...[-1, 1.5, Number.MAX_SAFE_INTEGER + 1].map(offset => ({ ...request, offset })), ...[0, 3, 65_537, Infinity].map(limit => ({ ...request, limit }))]) expect(await reader.read(access, bad)).toMatchObject({ status: "error", error: { code: "validation_failed" } });
+  for (const bad of [{ ...request, source: { kind: "unknown" } }, { ...request, ref: { ...ref, kind: "style" }, source: { kind: "knowledge_section", section_id: "full" } }, { ...request, source: { kind: "skill_file", path: "SKILL.md" } }, { ...request, grants: [] }, { ...request, ref: { ...ref, digest: "bad" } }, ...[-1, 1.5, Number.MAX_SAFE_INTEGER + 1].map(offset => ({ ...request, offset })), ...[0, 3, 65_537, Infinity].map(limit => ({ ...request, limit }))]) expect(await reader.read(access, bad)).toMatchObject({ status: "error", error: { code: "validation_failed" } });
   expect(await reader.discover(access, { ...query, limit: 65 })).toMatchObject({ status: "error", error: { code: "validation_failed" } });
   expect(await reader.select(access, { kind: "exact", ref, adopted: true })).toMatchObject({ status: "error", error: { code: "validation_failed" } });
   expect(calls).not.toHaveBeenCalled();
@@ -144,7 +142,7 @@ it("rejects bounded malformed requests and unsupported selectors before any tool
   for (const operations of [f.toolkit.operations.filter(item => item !== operation), [...f.toolkit.operations, operation], f.toolkit.operations.map(item => item === operation ? { ...item, effect: "mutation" as const } : item)]) expect(() => f.reader({ operations })).toThrow(/exactly one read operation/u);
 });
 it("validates actual outputs independently of claimed toolkit codecs and rejects forged proofs", async () => {
-  const f = await fixture(), ref = await f.save("memory", memory());
+  const f = await fixture(), ref = await f.save("knowledge", notes());
   const request = { ref, source: { kind: "body" }, offset: 0, limit: 64 };
   const operation = f.toolkit.operations.find(operation => operation.id === "resources.read")!;
   const real = await operation.execute({ ref, offset: 0, limit: 64 }, { access });

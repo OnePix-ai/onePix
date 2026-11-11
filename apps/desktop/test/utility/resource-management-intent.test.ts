@@ -8,9 +8,9 @@ const scope = {kind:"project" as const,project_id:`project_${"b".repeat(26)}`};
 function execution(message:string, write=false) {
  return {task_session_id:"task",access:{actor:"agent",task_scope:scope,allow_global:true,allow_global_write:write}, management_evidence:{task_session_id:"task",event_id:"event",sequence:1,message,digest:createHash("sha256").update(message).digest("hex"),scope}} as unknown as CreationResourceExecution;
 }
-it("admits original direct saves and natural stable preference intent",()=>{
+it("admits original instructions to save reusable guidance as knowledge",()=>{
  expect(requireCreationManagementIntent(execution("把这段总结保存为知识"),{kind:"knowledge",action:"create",scope}).event_id).toBe("event");
- expect(requireCreationManagementIntent(execution("以后都用简短字幕，帮我记下"),{kind:"memory",action:"create",scope}).event_id).toBe("event");
+ expect(requireCreationManagementIntent(execution("把简短字幕的写法保存为知识"),{kind:"knowledge",action:"create",scope}).event_id).toBe("event");
 });
 it("uses a direct globally scoped instruction for the rough-cut resource maintenance fixture",()=>{
  const current=execution(roughCutMaintenanceMessage,true),global={kind:"global" as const};
@@ -47,7 +47,7 @@ it("does not use a passive lifecycle noun or another kind's clause as mutation a
  expect(requireCreationManagementIntent(execution("恢复归档素材 A"),{kind:"asset",action:"restore",scope,target:{id:"asset.a",name:"A"}}).event_id).toBe("event");
  expect(()=>requireCreationManagementIntent(execution("删除知识 A，修改样式 B"),{kind:"style",action:"trash",scope,target:{id:"style.b",name:"B"}})).toThrow(/management/);
  expect(()=>requireCreationManagementIntent(execution("保存知识 A，删除样式 B"),{kind:"style",action:"create",scope})).toThrow(/management/);
- for(const kind of ["memory","knowledge","skill","style"]as const)expect(requireCreationManagementIntent(execution("Save a memory, knowledge collection, skill and style to my resource library."),{kind,action:"create",scope}).event_id).toBe("event");
+ for(const kind of ["knowledge","skill","style"]as const)expect(requireCreationManagementIntent(execution("Save a knowledge collection, skill and style to my resource library."),{kind,action:"create",scope}).event_id).toBe("event");
 });
 it("binds enabled and default direction to the exact original instruction",()=>{
  const target={id:"skill.a",name:"A"};

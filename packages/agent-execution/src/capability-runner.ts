@@ -360,8 +360,8 @@ function configurationLearningContext(
   });
 }
 
-function catalogLibraryKind(recordKind: unknown): "knowledge" | "memory" | "skill" {
-  if (recordKind === "memory" || recordKind === "skill") return recordKind;
+function catalogLibraryKind(recordKind: unknown): "knowledge" | "skill" {
+  if (recordKind === "skill") return recordKind;
   if (recordKind === "knowledge-collection" || recordKind === "knowledge-document") return "knowledge";
   throw catalogMembershipFailure();
 }

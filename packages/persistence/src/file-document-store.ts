@@ -1,12 +1,12 @@
 import { createHash } from "node:crypto";
 
-import type { MemoryScopeV1 } from "@onepix/memory";
 import {
   snapshotDocumentIdInput,
   snapshotDocumentListQueryInput,
   snapshotDocumentScopeInput,
   snapshotRetrievalDocumentInput,
   type DocumentListQueryV1,
+  type DocumentScopeV1,
   type DocumentStore,
   type RetrievalDocumentV1,
 } from "@onepix/retrieval";
@@ -36,7 +36,7 @@ export interface ManagedDocumentProjectionInput {
   readonly documents: readonly RetrievalDocumentV1[];
   readonly record_id: string;
   readonly revision: number;
-  readonly scope: MemoryScopeV1;
+  readonly scope: DocumentScopeV1;
 }
 
 interface ManagedDocumentProjectionRecordV1 {
@@ -44,7 +44,7 @@ interface ManagedDocumentProjectionRecordV1 {
   readonly record_id: string;
   readonly revision: number;
   readonly schema_version: 1;
-  readonly scope: MemoryScopeV1;
+  readonly scope: DocumentScopeV1;
 }
 
 function projectionIdentity(recordId: string, revision: number): string {
@@ -515,7 +515,7 @@ export class FileDocumentStore implements DocumentStore {
     );
   }
 
-  async clearScope(rawScope: MemoryScopeV1): Promise<number> {
+  async clearScope(rawScope: DocumentScopeV1): Promise<number> {
     const scope = invalidBoundary(
       () => snapshotDocumentScopeInput(rawScope),
       "invalid_document_scope",

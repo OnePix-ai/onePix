@@ -22,7 +22,6 @@ export {
   TaskConversationStoreError,
   type TaskConversationStoreErrorCode,
 } from "./task-conversation-store.js";
-export { FileMemoryStore } from "./file-memory-store.js";
 export {
   FileLibraryApprovalStore,
   FileLibraryRecordRepository,

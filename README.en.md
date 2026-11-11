@@ -16,12 +16,12 @@ An interactive creation task example. Task details bring together the creation c
 
 ## Features
 
-- **Agent creation**: describe your goal in natural language and use project files, knowledge, memory and skills to guide planning and production.
+- **Agent creation**: describe your goal in natural language and use project files, knowledge and skills to guide planning and production.
 - **Three execution policies**: direct completion without mandatory reviews; continuous execution after plan approval; and interactive creation with stage previews, reviews and feedback under the selected policy.
 - **Manual and batch creation**: create videos from scripts or existing assets, digital humans, image-to-video jobs, action transfers and batches, while retaining one-click creation.
 - **Short dramas and series**: use the agent to coordinate screenplays, character assets, dialogue, storyboards and finished videos; reuse shared assets and inspect progress and results by episode.
 - **Tasks and artifacts**: inspect status, creation history and run versions; preview images, audio and video; save finished videos, export task archives and resume eligible runs.
-- **Creation resources**: manage styles, assets, knowledge, memory and skills, and reference authorized files and versioned resources in tasks.
+- **Creation resources**: manage styles, assets, knowledge and skills, and reference authorized files and versioned resources in tasks.
 - **Project workspaces**: organize tasks and files by project and select project or global output locations.
 - **Models and providers**: configure text, vision, image, video and speech capabilities, along with search connectors.
 
@@ -92,7 +92,7 @@ React Renderer
 - `apps/desktop`: main process, preload bridge, UI and Utility host.
 - `packages/domain`, `contracts`, `agent-contracts`: domain models and versioned runtime contracts.
 - `packages/application`, `pipelines`, `media`, `model-ports`: use cases, deterministic execution, media processing and model ports.
-- `packages/agent-*`, `tools`, `skills`, `memory`, `retrieval`, `research`: agent orchestration and context capabilities.
+- `packages/agent-*`, `tools`, `skills`, `retrieval`, `research`: agent orchestration and context capabilities.
 - `packages/provider-adapters`, `persistence`, `resources`, `library-management`: service adapters, storage and resource management.
 - `packages/node-engine`: the shared execution host for desktop Utility and CLI.
 - `resources`: built-in styles, templates, skills and media; `tests`: unit, contract, integration and UI checks.

@@ -85,7 +85,6 @@ const BUDGET = {
 } as const;
 const EMPTY_ASSEMBLY_REPORT = {
   knowledge: { citations: [], retained_count: 0, retrieved_count: 0 },
-  memory: { item_count: 0, scopes: [] },
   skills: [],
   tools: [],
 } as const;

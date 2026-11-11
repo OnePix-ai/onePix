@@ -203,8 +203,8 @@ async function plan() {
         command: { id: "library.draft-upsert", version: "1.0.0" },
         depends_on: [],
         input: {
-          record: { content: "First", kind: "memory", name: "First", scope: "global" },
-          record_id: "memory.one",
+          record: { content: "First", kind: "knowledge-document", collection_id: "knowledge.collection", display_name: "First", scope: "global" },
+          record_id: "knowledge.one",
         },
         step_id: FIRST,
       },
@@ -212,8 +212,8 @@ async function plan() {
         command: { id: "library.draft-upsert", version: "1.0.0" },
         depends_on: [FIRST],
         input: {
-          record: { content: "Second", kind: "memory", name: "Second", scope: "global" },
-          record_id: "memory.two",
+          record: { content: "Second", kind: "knowledge-document", collection_id: "knowledge.collection", display_name: "Second", scope: "global" },
+          record_id: "knowledge.two",
         },
         step_id: SECOND,
       },
@@ -281,8 +281,8 @@ describe("AgentCapabilityRunner", () => {
     const renderStyleId = `render_style_${"r".repeat(26)}`;
     const withoutDigest: Omit<AgentConfigurationCatalogSnapshotV1, "catalog_digest"> = {
       library_records: [{
-        id: "memory.review",
-        kind: "memory" as const,
+        id: "knowledge.review",
+        kind: "knowledge" as const,
         revision: 5,
         status: "active" as const,
         updated_at: TIMESTAMP,
@@ -326,12 +326,12 @@ describe("AgentCapabilityRunner", () => {
       "render-style.create": { base_bundle: REVIEW_BUNDLE, ...renderStyleFields },
       "render-style.update": { ...renderStyleFields, expected_revision: 4, render_style_id: renderStyleId },
       "render-style.remove": { expected_revision: 4, render_style_id: renderStyleId },
-      "library.read": { kind: "memory", limit: 10, scope: projectId },
+      "library.read": { kind: "knowledge", limit: 10, scope: projectId },
       "library.draft-upsert": {
-        record: { content: "raw memory content", kind: "memory", name: "Review", scope: projectId },
-        record_id: "memory.new-review",
+        record: { content: "raw knowledge content", kind: "knowledge-document", collection_id: "knowledge.collection", display_name: "Review", scope: projectId },
+        record_id: "knowledge.new-review",
       },
-      "library.change-request": { expected_revision: 5, operation: "disable", record_id: "memory.review" },
+      "library.change-request": { expected_revision: 5, operation: "disable", record_id: "knowledge.review" },
     };
     const schemas = {
       "render-style.list": renderStyleListToolInputSchema,
@@ -349,7 +349,7 @@ describe("AgentCapabilityRunner", () => {
       async execute(input: unknown) {
         effects.push(id);
         if (id === "library.change-request") return { approval_id: "approval.review", status: "approval_required" };
-        if (id === "library.draft-upsert") return { record_id: "memory.new-review", revision: 0, status: "applied" };
+        if (id === "library.draft-upsert") return { record_id: "knowledge.new-review", revision: 0, status: "applied" };
         return { input };
       },
       id,
@@ -405,9 +405,9 @@ describe("AgentCapabilityRunner", () => {
       { base_bundle: REVIEW_BUNDLE, command: "render-style.create" },
       { command: "render-style.update", expected_revision: 4, render_style_id: renderStyleId },
       { command: "render-style.remove", expected_revision: 4, render_style_id: renderStyleId },
-      { command: "library.read", library_kind: "memory", scope: { kind: "project", project_id: projectId } },
-      { command: "library.draft-upsert", expected_revision: null, record_id: "memory.new-review", record_kind: "memory", scope: { kind: "project", project_id: projectId } },
-      { command: "library.change-request", expected_revision: 5, library_kind: "memory", operation: "disable", record_id: "memory.review", scope: { kind: "project", project_id: projectId } },
+      { command: "library.read", library_kind: "knowledge", scope: { kind: "project", project_id: projectId } },
+      { command: "library.draft-upsert", expected_revision: null, record_id: "knowledge.new-review", record_kind: "knowledge-document", scope: { kind: "project", project_id: projectId } },
+      { command: "library.change-request", expected_revision: 5, library_kind: "knowledge", operation: "disable", record_id: "knowledge.review", scope: { kind: "project", project_id: projectId } },
     ]);
     expect(settledRun?.request.learning_context).toMatchObject({
       library_scope: { kind: "project", project_id: projectId },
@@ -416,7 +416,7 @@ describe("AgentCapabilityRunner", () => {
     });
     expect(JSON.stringify(settledRun?.request.learning_context)).not.toContain("raw render style description");
     expect(JSON.stringify(settledRun?.request.learning_context)).not.toContain("private-launch");
-    expect(JSON.stringify(settledRun?.request.learning_context)).not.toContain("raw memory content");
+    expect(JSON.stringify(settledRun?.request.learning_context)).not.toContain("raw knowledge content");
   });
 
   test("registration is inert and exact approval rejects both missing and extra command authority", async () => {
@@ -440,8 +440,8 @@ describe("AgentCapabilityRunner", () => {
     const projectId = `project_${"m".repeat(26)}`;
     const withoutDigest = {
       library_records: [{
-        id: "memory.member",
-        kind: "memory" as const,
+        id: "knowledge.member",
+        kind: "knowledge" as const,
         revision: 2,
         status: "active" as const,
         updated_at: TIMESTAMP,
@@ -516,20 +516,20 @@ describe("AgentCapabilityRunner", () => {
       },
       {
         id: "library.change-request",
-        input: { expected_revision: 1, operation: "disable", record_id: "memory.member" },
+        input: { expected_revision: 1, operation: "disable", record_id: "knowledge.member" },
         schema: libraryChangeRequestToolInputSchema,
       },
       {
         id: "library.change-request",
-        input: { expected_revision: 2, operation: "disable", record_id: "memory.missing" },
+        input: { expected_revision: 2, operation: "disable", record_id: "knowledge.missing" },
         schema: libraryChangeRequestToolInputSchema,
       },
       {
         id: "library.draft-upsert",
         input: {
           expected_revision: 1,
-          record: { content: "Stale", kind: "memory", name: "Stale", scope: projectId },
-          record_id: "memory.member",
+          record: { content: "Stale", kind: "knowledge-document", collection_id: "knowledge.collection", display_name: "Stale", scope: projectId },
+          record_id: "knowledge.member",
         },
         schema: libraryDraftUpsertToolInputSchema,
       },
@@ -537,8 +537,8 @@ describe("AgentCapabilityRunner", () => {
         id: "library.draft-upsert",
         input: {
           expected_revision: 2,
-          record: { content: "Missing", kind: "memory", name: "Missing", scope: projectId },
-          record_id: "memory.missing",
+          record: { content: "Missing", kind: "knowledge-document", collection_id: "knowledge.collection", display_name: "Missing", scope: projectId },
+          record_id: "knowledge.missing",
         },
         schema: libraryDraftUpsertToolInputSchema,
       },
@@ -615,15 +615,15 @@ describe("AgentCapabilityRunner", () => {
     const cases = [
       {
         id: "library.read",
-        input: { kind: "memory", limit: 10, scope: "global" },
+        input: { kind: "knowledge", limit: 10, scope: "global" },
         schema: libraryReadToolInputSchema,
         sideEffect: "none" as const,
       },
       {
         id: "library.draft-upsert",
         input: {
-          record: { content: "Drift", kind: "memory", name: "Drift", scope: "global" },
-          record_id: "memory.drift",
+          record: { content: "Drift", kind: "knowledge-document", collection_id: "knowledge.collection", display_name: "Drift", scope: "global" },
+          record_id: "knowledge.drift",
         },
         schema: libraryDraftUpsertToolInputSchema,
         sideEffect: "local-write" as const,
@@ -638,7 +638,7 @@ describe("AgentCapabilityRunner", () => {
         async execute() {
           effects += 1;
           return entry.id === "library.draft-upsert"
-            ? { record_id: "memory.drift", revision: 0, status: "applied" }
+            ? { record_id: "knowledge.drift", revision: 0, status: "applied" }
             : {};
         },
         id: entry.id,
@@ -700,11 +700,11 @@ describe("AgentCapabilityRunner", () => {
     expect(first.calls.map(({ id, input }) => ({ id, input }))).toEqual([
       {
         id: "library.draft-upsert",
-        input: { record: { content: "First", kind: "memory", name: "First", scope: "global" }, record_id: "memory.one" },
+        input: { record: { content: "First", kind: "knowledge-document", collection_id: "knowledge.collection", display_name: "First", scope: "global" }, record_id: "knowledge.one" },
       },
       {
         id: "library.draft-upsert",
-        input: { record: { content: "Second", kind: "memory", name: "Second", scope: "global" }, record_id: "memory.two" },
+        input: { record: { content: "Second", kind: "knowledge-document", collection_id: "knowledge.collection", display_name: "Second", scope: "global" }, record_id: "knowledge.two" },
       },
     ]);
     expect(first.calls[0]?.key).toMatch(/^[a-f0-9]{64}$/u);
@@ -751,8 +751,8 @@ describe("AgentCapabilityRunner", () => {
           command: { id: "library.draft-upsert", version: "1.0.0" },
           depends_on: [],
           input: {
-            record: { content: "First", kind: "memory", name: "First", scope: "global" },
-            record_id: "memory.one",
+            record: { content: "First", kind: "knowledge-document", collection_id: "knowledge.collection", display_name: "First", scope: "global" },
+            record_id: "knowledge.one",
           },
           step_id: FIRST,
         },
@@ -797,8 +797,8 @@ describe("AgentCapabilityRunner", () => {
   test("accepts a registered library change request as a completed receipt", async () => {
     const catalogValue = {
       library_records: [{
-        id: "memory.one",
-        kind: "memory" as const,
+        id: "knowledge.one",
+        kind: "knowledge" as const,
         revision: 1,
         status: "active" as const,
         updated_at: TIMESTAMP,
@@ -820,7 +820,7 @@ describe("AgentCapabilityRunner", () => {
       steps: [{
         command: { id: "library.change-request", version: "1.0.0" as const },
         depends_on: [],
-        input: { expected_revision: 1, operation: "disable", record_id: "memory.one" },
+        input: { expected_revision: 1, operation: "disable", record_id: "knowledge.one" },
         step_id: FIRST,
       }],
     };

@@ -14,7 +14,7 @@ import { loadPlanningKnowledge } from "./planning-knowledge.js";
 import { loadPlanningMethods } from "./planning-methods.js";
 
 const PLANNING_RESOURCE_BYTES = 128 * 1024;
-/** One envelope charges required method/preference pages and optional Knowledge evidence together. */
+/** One envelope charges required Style and Skill guidance and optional Knowledge evidence together. */
 export function mergePlanningResourceContext<TCitation extends AgentCitationV1>(input: {
   readonly pageGroups: readonly (readonly CreationAppliedResourceV1[])[];
   readonly citations: readonly TCitation[];

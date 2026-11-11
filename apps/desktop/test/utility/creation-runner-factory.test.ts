@@ -20,7 +20,7 @@ import { closeSync, constants as fsConstants, fstatSync, lstatSync, openSync, re
 import { canonicalCreationValue, createStandardInput, unwrapResource } from "@onepix/application";
 import { type ResourceIdentity, resourceOperationSchema, styleProfileBodySchema } from "@onepix/domain";
 import { FileResourceAttachmentStore, FileResourceCatalog, FileResourceIntentAdmissionStore, FileResourceOwnerRepository, FileKnowledgeProjectionStore } from "@onepix/persistence";
-import { describeResource, KnowledgeResourceOwner, MemoryResourceOwner, SkillResourceOwner, StyleResourceOwner, createResourceToolkit, TaskBoundSkillRuntime, knowledgeResourceBodySchema, memoryResourceBodySchema, skillResourceBodySchema } from "@onepix/library-management";
+import { describeResource, KnowledgeResourceOwner, SkillResourceOwner, StyleResourceOwner, createResourceToolkit, TaskBoundSkillRuntime, knowledgeResourceBodySchema, skillResourceBodySchema } from "@onepix/library-management";
 import { createResourceAgentCommands } from "../../src/utility/agent/resource-commands.js";
 import { z } from "zod";
 import { AgentCommandRegistry, type AgentCommandRunContext, createPipelineCommandDefinition } from "@onepix/agent-execution";
@@ -231,9 +231,37 @@ async function localFixture(options: { context?: Pick<import("@onepix/agent-cont
  const run=async(continuation="local-turn",tools=8,models=8,signal=new AbortController().signal,originalText="Maintain my local resources")=>{await entry.controller.send({task_session_id:id,event_id:`message-${continuation}`,text:originalText});return entry.controller.continue({task_session_id:id,continuation_id:continuation,model_call_limit:models,tool_call_limit:tools,signal});};
  return {root,clock,id,entry,metadata,skill,turns,state,model,open,run,close:()=>rm(root,{recursive:true,force:true})};
 }
-const localPolicy=()=>({schema_version:1 as const,resource_mutations:[{id:"resources.memory.mutate" as const,version:"1.0.0" as const}],max_tool_calls:8,max_time_ms:300000});
+const localPolicy=()=>({schema_version:1 as const,resource_mutations:[{id:"resources.knowledge.mutate" as const,version:"1.0.0" as const}],max_tool_calls:8,max_time_ms:300000});
 const reply=()=>({schema_version:2 as const,type:"reply" as const,assistant_message:"Done",rolling_summary:"Done"});
 const command=(id:string,input:import("@onepix/agent-contracts").JsonValue={})=>({schema_version:2 as const,type:"command" as const,tool:{id,version:"1.0.0" as const},input,assistant_message:"Use the local resource"});
+it("continues an existing task with unused retired resource evidence and preserves its original bytes", async () => {
+ const f=await localFixture({policy:localPolicy()});
+ try {
+  const { recordFileName, writeAgentRecord } = await import("../../../../packages/persistence/src/agent-record-file.js");
+  const { readFile } = await import("node:fs/promises");
+  const original=(await f.entry.initializations.get(f.id))!;
+  const {identity_digest:_digest,created_at,schema_version,...input}=original;
+  const scope={kind:"global" as const}, purpose="creation";
+  const retainedInput={
+   ...input,
+   local_tool_policy:{...localPolicy(),resource_mutations:[...localPolicy().resource_mutations,{id:"resources.memory.mutate",version:"1.0.0"}]},
+   resource_selection_intent:{schema_version:1,choices:[{
+    request:{kind:"default",resource_kind:"memory",purpose},
+    observation:{observations:[{slot:{scope,kind:"memory",purpose}}],automatic_context_suppressed:false},
+   }],rendering_fallback:null},
+  };
+  const retained={...retainedInput,created_at,schema_version,identity_digest:createHash("sha256").update(canonicalCreationValue(retainedInput)).digest("hex")};
+  const namespace="creation-initializations-v2";
+  await writeAgentRecord(f.root,namespace,f.id,retained);
+  const path=join(f.root,namespace,recordFileName(f.id));
+  const bytes=await readFile(path);
+  f.state.commands=[{id:"resources.local-read",version:"1.0.0",description:"Read local state",sideEffect:"local-read",approval:"never",idempotency:"safe",inputSchema:z.object({}),outputSchema:z.object({}),execute:async()=>({})}];
+  expect((await f.run()).status).toBe("yielded");
+  expect(f.turns[0]?.tools.map(tool=>tool.tool.id)).toContain("resources.local-read");
+  expect(f.turns[0]?.tools.map(tool=>tool.tool.id)).not.toContain("resources.memory.mutate");
+  expect(await readFile(path)).toEqual(bytes);
+ } finally { await f.close(); }
+}, 90_000);
 const claimTrialCommand=(decision:ReturnType<typeof command>,trial:{trial_id:string;cases:import("@onepix/persistence").SkillEvaluationTrialAdmission["cases"]},example_id:string,check_id:string)=>{
  const expected=trial.cases.find(item=>item.example_id===example_id&&item.check_id===check_id);if(!expected)throw Error("fixture original controlled case missing");
  return {...decision,skill_trial:{schema_version:1 as const,trial_id:trial.trial_id,example_id,check_id,input_digest:expected.input_digest}};
@@ -351,40 +379,40 @@ it("bounds local reads by the original continuation cap instead of resetting on 
  }finally{await f.close();}
 });
 
-async function memoryCommands(f: Awaited<ReturnType<typeof localFixture>>, operationId?: Parameters<typeof createResourceAgentCommands>[0]["operationId"]) {
+async function knowledgeCommands(f: Awaited<ReturnType<typeof localFixture>>, operationId?: Parameters<typeof createResourceAgentCommands>[0]["operationId"]) {
  const isSystemId=()=>false,files=new FileResourceAttachmentStore({root:f.root,isSystemId});
  const common=<T>(kind:ResourceIdentity["kind"],body:z.ZodType<T>)=>({repository:new FileResourceOwnerRepository({root:f.root,kind,body,isSystemId}),admissions:new FileResourceIntentAdmissionStore({root:f.root,kind,body,isSystemId}),isSystemId,digests:{digest:async(value:unknown)=>createHash("sha256").update(canonicalCreationValue(value)).digest("hex")}});
- const memory=common("memory",memoryResourceBodySchema),bytesDigest={digest:async(bytes:Uint8Array)=>createHash("sha256").update(bytes).digest("hex")};
+ const knowledge=common("knowledge",knowledgeResourceBodySchema),bytesDigest={digest:async(bytes:Uint8Array)=>createHash("sha256").update(bytes).digest("hex")};
  const runtime=new TaskBoundSkillRuntime({bytesDigest,resolveGrants:async()=>undefined,sources:{readEffectiveSource:(context,ref):ReturnType<SkillResourceOwner["readEffectiveSource"]>=>owners.skill.readEffectiveSource(context,ref)}});
- const owners={memory:new MemoryResourceOwner({...memory,evidence:{resolve:async()=>undefined},publications:memory.repository}),knowledge:new KnowledgeResourceOwner({...common("knowledge",knowledgeResourceBodySchema),files,projections:new FileKnowledgeProjectionStore({root:f.root,files})}),skill:new SkillResourceOwner({...common("skill",skillResourceBodySchema),files,bytesDigest,runtime}),style:new StyleResourceOwner({...common("style",styleProfileBodySchema),files,bytesDigest,validation:new StyleSourceValidator({files,fonts:new StyleFontLoader({packagedRoot:resolve("resources"),files})})})};
+ const owners={knowledge:new KnowledgeResourceOwner({...knowledge,files,projections:new FileKnowledgeProjectionStore({root:f.root,files})}),skill:new SkillResourceOwner({...common("skill",skillResourceBodySchema),files,bytesDigest,runtime}),style:new StyleResourceOwner({...common("style",styleProfileBodySchema),files,bytesDigest,validation:new StyleSourceValidator({files,fonts:new StyleFontLoader({packagedRoot:resolve("resources"),files})})})};
  const catalog=new FileResourceCatalog({root:f.root,describe:value=>({...value.metadata,state_revision:value.state.state_revision,status:value.state.status,default_bindings:[...value.defaults],system_protected:false,allowed_operations:[...resourceOperationSchema.options],restrictions:[]})});
  const toolkit=createResourceToolkit({owners,catalog,files});
  f.state.commands=[...createResourceAgentCommands({toolkit,...(operationId?{operationId}:{}),access:async context=>{
   expect(context.task.id).toBe(`agtask_${createHash("sha256").update(canonicalCreationValue(f.id)).digest("hex").slice(0,32)}`);
   const session=await f.metadata.get(f.id);if(!session||session.project_id)throw Error("original task scope changed");
   return{task_scope:{kind:"global"},allow_global:true,allow_global_write:true};},now:()=>f.clock.now().toISOString()})];
- const intent={schema_version:1,action:"create",identity:{kind:"memory",id:"creator.saved",scope:{kind:"global"}},fields:{name:"Saved preference",summary:"Concise",applicability:{stages:[],tags:[],languages:[],condition:""}},body:{schema_version:1,preference_key:"concise",content:"Concise subtitles",basis:"inferred",evidence:[{kind:"inference",rationale:"Candidate from draft"}],merged_sources:[]},reason:"Save this reusable candidate"};
- return{owners,repository:memory.repository,intent};
+ const intent={schema_version:1,action:"create",identity:{kind:"knowledge",id:"creator.saved",scope:{kind:"global"}},fields:{name:"Saved preference",summary:"Concise",applicability:{stages:[],tags:[],languages:[],condition:""}},body:{schema_version:1,subtype:"collection",description:"Concise subtitles"},reason:"Save this reusable candidate"};
+ return{owners,repository:knowledge.repository,intent};
 }
 it.each(["direct","plan_review","interactive"] as const)("allows an originally listed real resource mutation in %s without stage confirmation",async mode=>{
  const f=await localFixture({policy:localPolicy(),mode});try{
-  const resources=await memoryCommands(f);f.state.decide=async turn=>turn.observations.length?reply():command("resources.memory.mutate",resources.intent);
+  const resources=await knowledgeCommands(f);f.state.decide=async turn=>turn.observations.length?reply():command("resources.knowledge.mutate",resources.intent);
   expect((await f.run()).status).toBe("yielded");
-  const saved=unwrapResource(await resources.owners.memory.get({actor:"agent",task_scope:{kind:"global"},allow_global:true},{kind:"memory",id:"creator.saved",scope:{kind:"global"}}));
+  const saved=unwrapResource(await resources.owners.knowledge.get({actor:"agent",task_scope:{kind:"global"},allow_global:true},{kind:"knowledge",id:"creator.saved",scope:{kind:"global"}}));
   expect(saved?.content.metadata.origin).toBe("agent");expect(saved?.state.ref.revision).toBe(0);
   expect(f.turns.at(-1)?.resource_catalog.items).toContainEqual(expect.objectContaining({action:"create",resource_ref:saved!.state.ref}));
   expect(f.turns.at(-1)?.resource_catalog.through_revision).toBeGreaterThan(0);
   expect((await f.entry.initializations.get(f.id))?.local_tool_policy).toEqual(localPolicy());
   f.entry.controller.dependencies.runners=f.open();await f.entry.controller.continue({task_session_id:f.id,continuation_id:"local-turn",model_call_limit:99,tool_call_limit:99,signal:new AbortController().signal});
   expect(unwrapResource(await resources.repository.readPublication({actor:"agent",task_scope:{kind:"global"},allow_global:true},saved!.state.ref))?.actor).toBe("agent");
-  expect(unwrapResource(await resources.owners.memory.get({actor:"agent",task_scope:{kind:"global"},allow_global:true},{kind:"memory",id:"creator.saved",scope:{kind:"global"}}))?.state.ref).toEqual(saved!.state.ref);
+  expect(unwrapResource(await resources.owners.knowledge.get({actor:"agent",task_scope:{kind:"global"},allow_global:true},{kind:"knowledge",id:"creator.saved",scope:{kind:"global"}}))?.state.ref).toEqual(saved!.state.ref);
  }finally{await f.close();}
 });
 it.each(["absent","disabled"])("does not grant a resource mutation from Skill permissions when original policy is %s",async variant=>{
  const f=await localFixture(variant==="absent"?{}:{policy:{...localPolicy(),resource_mutations:[]}});try{
-  const resources=await memoryCommands(f);f.state.skill=skillManifestSchema.parse({...f.skill,execution:{...f.skill.execution,allowed_commands:[...f.skill.execution.allowed_commands,{id:"resources.memory.mutate",version:"1.0.0"}]}});
-  f.state.decide=async turn=>turn.observations.length?reply():command("resources.memory.mutate",resources.intent);
-  await f.run();expect(unwrapResource(await resources.owners.memory.get({actor:"agent",task_scope:{kind:"global"},allow_global:true},{kind:"memory",id:"creator.saved",scope:{kind:"global"}}))).toBeUndefined();
+  const resources=await knowledgeCommands(f);f.state.skill=skillManifestSchema.parse({...f.skill,execution:{...f.skill.execution,allowed_commands:[...f.skill.execution.allowed_commands,{id:"resources.knowledge.mutate",version:"1.0.0"}]}});
+  f.state.decide=async turn=>turn.observations.length?reply():command("resources.knowledge.mutate",resources.intent);
+  await f.run();expect(unwrapResource(await resources.owners.knowledge.get({actor:"agent",task_scope:{kind:"global"},allow_global:true},{kind:"knowledge",id:"creator.saved",scope:{kind:"global"}}))).toBeUndefined();
   expect(f.turns.at(-1)?.observations[0]?.status).toBe("failed");
  }finally{await f.close();}
 });
@@ -424,25 +452,25 @@ it("keeps document edits outside the local command cap and still replies after i
 });
 it("recovers the original keyed resource result after an actual lost command reply after expiry without duplicate mutation",async()=>{
  const f=await localFixture({policy:{...localPolicy(),max_tool_calls:1,max_time_ms:30000}});try{
-  const resources=await memoryCommands(f);let submitted=0,reconciled=0,lookups=0;
+  const resources=await knowledgeCommands(f);let submitted=0,reconciled=0,lookups=0;
   // Both the execute reply and its immediate readonly receipt lookup are unavailable.
-  f.state.commands=f.state.commands.map(def=>def.id!=="resources.memory.mutate"?def:{...def,execute:async(input,context)=>{submitted++;await def.execute(input,context);throw Error("lost original reply");},reconcile:async(input,context)=>{reconciled++;return def.reconcile!(input,context);},lookup:async(input,context)=>{lookups++;if(lookups===1)return undefined;return def.lookup!(input,context);}});
-  f.state.decide=async turn=>turn.observations.length?reply():command("resources.memory.mutate",resources.intent);
-  expect((await f.run()).status).toBe("unknown");const before=unwrapResource(await resources.owners.memory.get({actor:"agent",task_scope:{kind:"global"},allow_global:true},{kind:"memory",id:"creator.saved",scope:{kind:"global"}}));expect(before).toBeDefined();
+  f.state.commands=f.state.commands.map(def=>def.id!=="resources.knowledge.mutate"?def:{...def,execute:async(input,context)=>{submitted++;await def.execute(input,context);throw Error("lost original reply");},reconcile:async(input,context)=>{reconciled++;return def.reconcile!(input,context);},lookup:async(input,context)=>{lookups++;if(lookups===1)return undefined;return def.lookup!(input,context);}});
+  f.state.decide=async turn=>turn.observations.length?reply():command("resources.knowledge.mutate",resources.intent);
+  expect((await f.run()).status).toBe("unknown");const before=unwrapResource(await resources.owners.knowledge.get({actor:"agent",task_scope:{kind:"global"},allow_global:true},{kind:"knowledge",id:"creator.saved",scope:{kind:"global"}}));expect(before).toBeDefined();
   f.clock.now=()=>new Date("2026-09-09T04:01:00Z");f.entry.controller.dependencies.runners=f.open();expect((await f.entry.controller.continue({task_session_id:f.id,continuation_id:"local-turn",model_call_limit:99,tool_call_limit:99,signal:new AbortController().signal})).status).toBe("yielded");
-  expect(submitted).toBe(1);expect(reconciled).toBe(0);expect(lookups).toBe(2);expect(unwrapResource(await resources.owners.memory.get({actor:"agent",task_scope:{kind:"global"},allow_global:true},{kind:"memory",id:"creator.saved",scope:{kind:"global"}}))).toEqual(before);
+  expect(submitted).toBe(1);expect(reconciled).toBe(0);expect(lookups).toBe(2);expect(unwrapResource(await resources.owners.knowledge.get({actor:"agent",task_scope:{kind:"global"},allow_global:true},{kind:"knowledge",id:"creator.saved",scope:{kind:"global"}}))).toEqual(before);
  }finally{await f.close();}
 });
 it.each(["project","replacement"])("rejects a changed original %s before an already selected local action executes",async fault=>{
  const f=await localFixture({policy:localPolicy()});try{
-  const resources=await memoryCommands(f);
+  const resources=await knowledgeCommands(f);
   f.state.decide=async turn=>{
    if(turn.observations.length)return reply();
    if(fault==="project"){const metadata=(await f.metadata.get(f.id))!;await f.metadata.save({...metadata,revision:metadata.revision+1,project_id:`project_${"a".repeat(26)}`},metadata.revision);}
    else{const original=(await f.entry.initializations.get(f.id))!;await writeAgentRecord(f.root,"creation-initializations-v2",f.id,{...original,local_tool_policy:{...localPolicy(),max_tool_calls:64}});}
-   return command("resources.memory.mutate",resources.intent);
+   return command("resources.knowledge.mutate",resources.intent);
   };
-  await f.run();expect(unwrapResource(await resources.owners.memory.get({actor:"agent",task_scope:{kind:"global"},allow_global:true},{kind:"memory",id:"creator.saved",scope:{kind:"global"}}))).toBeUndefined();
+  await f.run();expect(unwrapResource(await resources.owners.knowledge.get({actor:"agent",task_scope:{kind:"global"},allow_global:true},{kind:"knowledge",id:"creator.saved",scope:{kind:"global"}}))).toBeUndefined();
   await expect(f.open().open((await f.entry.sessions.get(f.id))!,new AbortController().signal,{continuation_id:"first",model_call_limit:8,tool_call_limit:8})).rejects.toThrow(/creation_local_tool/);
  }finally{await f.close();}
 });
@@ -456,8 +484,8 @@ it("Skill command declarations cannot grant generic writes or external-cost disp
  }finally{await f.close();}
 });
 it("does not authorize an unlisted typed resource family even when the Skill declares it",async()=>{
- const f=await localFixture({policy:localPolicy()});try{
-  const resources=await memoryCommands(f);f.state.skill=skillManifestSchema.parse({...f.skill,execution:{...f.skill.execution,allowed_commands:[{id:"resources.knowledge.mutate",version:"1.0.0"}]}});
+ const f=await localFixture({policy:{...localPolicy(),resource_mutations:[{id:"resources.style.mutate",version:"1.0.0"}]}});try{
+  const resources=await knowledgeCommands(f);f.state.skill=skillManifestSchema.parse({...f.skill,execution:{...f.skill.execution,allowed_commands:[{id:"resources.knowledge.mutate",version:"1.0.0"}]}});
   f.state.decide=async turn=>turn.observations.length?reply():command("resources.knowledge.mutate",{...resources.intent,identity:{kind:"knowledge",id:"creator.saved",scope:{kind:"global"}},body:{schema_version:1,subtype:"collection",description:"Unlisted family"}});
   expect((await f.run()).status).toBe("yielded");expect(unwrapResource(await resources.owners.knowledge.get({actor:"agent",task_scope:{kind:"global"},allow_global:true},{kind:"knowledge",id:"creator.saved",scope:{kind:"global"}}))).toBeUndefined();expect(f.turns.at(-1)?.observations[0]?.status).toBe("failed");
  }finally{await f.close();}
@@ -492,23 +520,23 @@ it.each([
  const policy=kind==="retained five-minute cap"?{...host,max_time_ms:300_000}:
   kind==="shorter original reservation"?{...host,active_time:{...host.active_time,max_dispatch_ms:120_000}}:host;
  const f=await localFixture({policy});try{
-  const resources=await memoryCommands(f);
+  const resources=await knowledgeCommands(f);
   let rejection:unknown;
-  f.state.commands=f.state.commands.map(def=>def.id!=="resources.memory.mutate"?def:{...def,execute:async(input,context)=>{
+  f.state.commands=f.state.commands.map(def=>def.id!=="resources.knowledge.mutate"?def:{...def,execute:async(input,context)=>{
    const started=f.clock.now().getTime();
    f.clock.now=()=>new Date(started+elapsed);
    try{await f.state.binding!.resolve(context,"execute");}catch(error){rejection=error;throw error;}
    return def.execute(input,context);
   }});
-  f.state.decide=async turn=>turn.observations.length?reply():command("resources.memory.mutate",resources.intent);
+  f.state.decide=async turn=>turn.observations.length?reply():command("resources.knowledge.mutate",resources.intent);
   const result=await f.run();
-  const saved=unwrapResource(await resources.owners.memory.get({actor:"agent",task_scope:{kind:"global"},allow_global:true},{kind:"memory",id:"creator.saved",scope:{kind:"global"}}));
-  if(allowed){expect(saved?.content.body.content).toBe("Concise subtitles");expect(result.status).toBe("yielded");}
+  const saved=unwrapResource(await resources.owners.knowledge.get({actor:"agent",task_scope:{kind:"global"},allow_global:true},{kind:"knowledge",id:"creator.saved",scope:{kind:"global"}}));
+  if(allowed){expect(saved?.content.body.subtype==="collection"&&saved.content.body.description).toBe("Concise subtitles");expect(result.status).toBe("yielded");}
   else{expect(saved).toBeUndefined();expect(rejection).toMatchObject({message:"creation_local_tool_budget_exhausted"});}
  }finally{await f.close();}
 });
 it("looks up only the original registered receipt without executing or repairing a missing result",async()=>{
- let executes=0,lookups=0;const ref={id:"resources.memory.mutate",version:"1.0.0" as const};
+ let executes=0,lookups=0;const ref={id:"resources.knowledge.mutate",version:"1.0.0" as const};
  const definition={...ref,description:"Original resource result",sideEffect:"local-write" as const,approval:"conditional" as const,idempotency:"keyed" as const,inputSchema:z.object({}).strict(),outputSchema:z.object({value:z.string()}).strict(),execute:async()=>{executes++;return{value:"executed"};},lookup:async()=>{lookups++;return undefined;}};
  const registry=new AgentCommandRegistry([definition]);expect(registry.snapshot()[0]).toMatchObject({has_read_only_lookup:true});
  const context:AgentCommandRunContext={signal:new AbortController().signal,task:{id:`agtask_${"a".repeat(32)}`,goal:"Read original receipt",skill:{id:"script-to-video",version:"1.0.0"},allowed_commands:[ref],allocated_write_paths:[],depends_on:[],max_retries:0,max_turns:1,required_artifact_kinds:[],worker_role:"creator"},autonomy:{allow_safe_local_reads:true,allow_safe_local_writes:true,max_parallel_workers:1},approval:{approval_id:"original",bundle_digest:"a".repeat(64),approved_commands:[ref],budget:{max_approval_points:0,max_cost_microunits:0,max_time_ms:100,max_tool_calls:1}}};
@@ -540,13 +568,13 @@ it("reuses exact approved admission input without selecting fresh local defaults
 
 it("does not create a missing original owner admission when an expired unknown action has no readonly receipt",async()=>{
  const f=await localFixture({policy:{...localPolicy(),max_time_ms:30000}});try{
-  const resources=await memoryCommands(f);let submits=0,reconciles=0,lookups=0;
-  f.state.commands=f.state.commands.map(def=>def.id!=="resources.memory.mutate"?def:{...def,execute:async()=>{submits++;throw Error("transport ended before owner admission");},lookup:async(input,context)=>{lookups++;return def.lookup!(input,context);},reconcile:async(input,context)=>{reconciles++;return def.reconcile!(input,context);}});
-  f.state.decide=async turn=>turn.observations.length?reply():command("resources.memory.mutate",resources.intent);
+  const resources=await knowledgeCommands(f);let submits=0,reconciles=0,lookups=0;
+  f.state.commands=f.state.commands.map(def=>def.id!=="resources.knowledge.mutate"?def:{...def,execute:async()=>{submits++;throw Error("transport ended before owner admission");},lookup:async(input,context)=>{lookups++;return def.lookup!(input,context);},reconcile:async(input,context)=>{reconciles++;return def.reconcile!(input,context);}});
+  f.state.decide=async turn=>turn.observations.length?reply():command("resources.knowledge.mutate",resources.intent);
   expect((await f.run()).status).toBe("unknown");f.clock.now=()=>new Date("2026-09-09T04:01:00Z");
   const recovered=await f.entry.controller.continue({task_session_id:f.id,continuation_id:"local-turn",model_call_limit:8,tool_call_limit:8,signal:new AbortController().signal});
   expect(recovered.status).toBe("unknown");expect(submits).toBe(1);expect(lookups).toBe(2);expect(reconciles).toBe(0);
-  expect(unwrapResource(await resources.owners.memory.get({actor:"agent",task_scope:{kind:"global"},allow_global:true},{kind:"memory",id:"creator.saved",scope:{kind:"global"}}))).toBeUndefined();
+  expect(unwrapResource(await resources.owners.knowledge.get({actor:"agent",task_scope:{kind:"global"},allow_global:true},{kind:"knowledge",id:"creator.saved",scope:{kind:"global"}}))).toBeUndefined();
  }finally{await f.close();}
 });
 
@@ -623,11 +651,11 @@ it("binds resource execution to the actual original action and rejects altered c
 it("keeps the original mutation action binding during expired readonly receipt recovery",async()=>{
  const f=await localFixture({policy:{...localPolicy(),max_tool_calls:1,max_time_ms:30000}});try{
   const frames:factory.CreationResourceExecution[]=[],errors:unknown[]=[];
-  const resources=await memoryCommands(f,()=>{const operation=frames.at(-1)?.resource_operation_id;if(!operation)throw Error("Original host mutation operation missing");return operation;});
+  const resources=await knowledgeCommands(f,()=>{const operation=frames.at(-1)?.resource_operation_id;if(!operation)throw Error("Original host mutation operation missing");return operation;});
   let submissions=0,lookups=0,reconciles=0,originalOutput:unknown,recoveredOutput:unknown;
   const lost=Error("reply lost after the real owner committed");
   const initialization=(await f.entry.initializations.get(f.id))!;
-  f.state.commands=f.state.commands.map(def=>def.id!=="resources.memory.mutate"?def:{...def,
+  f.state.commands=f.state.commands.map(def=>def.id!=="resources.knowledge.mutate"?def:{...def,
    execute:async(input,context)=>{
     try{
      submissions++;const frame=await f.state.binding!.resolve(context,"execute");frames.push(frame);
@@ -636,7 +664,7 @@ it("keeps the original mutation action binding during expired readonly receipt r
      expect(frame.action.timestamp).toBe(f.clock.now().toISOString());expect(frame.request).toEqual(context.request);
      expect(frame.access).toEqual({actor:"agent",task_scope:{kind:"global"},allow_global:true,allow_global_write:false});
      expect(frame.management_evidence).toMatchObject({task_session_id:f.id,message:"Maintain my local resources",digest:createHash("sha256").update("Maintain my local resources").digest("hex")});
-     expect(frame.resource_operation_id).toBe(`resource_operation_${createHash("sha256").update(JSON.stringify(["creation-management-v1",f.id,frame.management_evidence!.event_id,frame.management_evidence!.digest,["author","memory"]])).digest("hex")}`);
+     expect(frame.resource_operation_id).toBe(`resource_operation_${createHash("sha256").update(JSON.stringify(["creation-management-v1",f.id,frame.management_evidence!.event_id,frame.management_evidence!.digest,["author","knowledge"]])).digest("hex")}`);
      originalOutput=await def.execute(input,context);await frame.revalidate();
     }catch(error){errors.push(error);throw error;}
     throw lost;
@@ -656,15 +684,15 @@ it("keeps the original mutation action binding during expired readonly receipt r
    },
    reconcile:async(input,context)=>{reconciles++;return def.reconcile!(input,context);},
   });
-  f.state.decide=async turn=>turn.observations.length?reply():command("resources.memory.mutate",resources.intent);
+  f.state.decide=async turn=>turn.observations.length?reply():command("resources.knowledge.mutate",resources.intent);
   const first=await f.run();expect(errors).toEqual([]);expect(first.status).toBe("unknown");expect(frames).toHaveLength(1);
-  expect(originalOutput).toMatchObject({status:"ok",value:{receipt:{operation_id:frames[0]!.resource_operation_id,resource_ref:{kind:"memory",id:"creator.saved",revision:0}}}});
-  const before=unwrapResource(await resources.owners.memory.get(frames[0]!.access,{kind:"memory",id:"creator.saved",scope:{kind:"global"}}));expect(before).toBeDefined();
+  expect(originalOutput).toMatchObject({status:"ok",value:{receipt:{operation_id:frames[0]!.resource_operation_id,resource_ref:{kind:"knowledge",id:"creator.saved",revision:0}}}});
+  const before=unwrapResource(await resources.owners.knowledge.get(frames[0]!.access,{kind:"knowledge",id:"creator.saved",scope:{kind:"global"}}));expect(before).toBeDefined();
   f.clock.now=()=>new Date("2026-09-09T04:01:00Z");f.model.changeModel();f.entry.controller.dependencies.runners=f.open();
   const recovered=await f.entry.controller.continue({task_session_id:f.id,continuation_id:"local-turn",model_call_limit:99,tool_call_limit:99,signal:new AbortController().signal});
   expect(errors).toEqual([]);expect(recovered.status).toBe("yielded");expect(frames).toHaveLength(2);
   expect(submissions).toBe(1);expect(lookups).toBe(2);expect(reconciles).toBe(0);expect(recoveredOutput).toEqual(originalOutput);
-  expect(unwrapResource(await resources.owners.memory.get(frames[1]!.access,{kind:"memory",id:"creator.saved",scope:{kind:"global"}}))).toEqual(before);
+  expect(unwrapResource(await resources.owners.knowledge.get(frames[1]!.access,{kind:"knowledge",id:"creator.saved",scope:{kind:"global"}}))).toEqual(before);
   expect(f.turns.at(-1)?.observations[0]?.status).toBe("succeeded");expect(f.model.state.retains).toBe(1);expect(f.model.state.restored).toHaveLength(1);
   const actions:import("@onepix/agent-contracts").CreationJournalEventV2[]=[];
   await f.entry.journal.visit(f.id,event=>{if(event.payload.type==="action.intent")actions.push(event);});
@@ -683,14 +711,14 @@ it("routes the real creator through the production full resource consumer withou
   const {mkdir,realpath}=await import("node:fs/promises");
   const tasksRoot=join(f.root,"tasks"),planes=join(f.root,"planes");await mkdir(planes);
   const sources=await createDesktopCreationResourceSources({now:()=>"2026-10-21T00:00:00Z",signal:new AbortController().signal,root:f.root,resourcesRoot:resolve("resources"),policyKeys:desktopCreationResourcePolicyKeys});
-  const preference = new MemoryResourceOwner({ ...sources.ownerDependencies.memory, publications: sources.repositories.memory, evidence: { resolve: async () => undefined } });
+  const contextOwner = sources.knowledge;
   let contextSequence=0;
   const context=()=>({actor:"user" as const,task_scope:{kind:"global" as const},allow_global:true,operation_id:`resource_operation_context_seed_${++contextSequence}`,timestamp:f.clock.now().toISOString()});
-  const identity={kind:"memory" as const,id:"creator.context",scope:{kind:"global" as const}};
-  unwrapResource(await preference.mutate(context(),{schema_version:1,action:"create",identity,fields:{name:"Context",summary:"Original",applicability:{stages:[],tags:[],languages:[],condition:""}},body:{schema_version:1,preference_key:"concise",content:"Exact creator guidance",basis:"explicit",evidence:[{kind:"user_edit"}],merged_sources:[]},reason:"Save context"}));
-  unwrapResource(await preference.mutate(context(),{schema_version:1,action:"validate",identity,expected_revision:0,expected_state_revision:0,reason:"Validate context"}));
-  const contextRef=unwrapResource(await preference.get(context(),identity))!.state.status.effective_ref!;
-  unwrapResource(await preference.mutate(context(),{schema_version:1,action:"set_default",change:{slot:{scope:identity.scope,kind:"memory",purpose:"creation"},expected_revision:null,target:contextRef},reason:"Set creator context"}));
+  const identity={kind:"knowledge" as const,id:"creator.context",scope:{kind:"global" as const}};
+  unwrapResource(await contextOwner.mutate(context(),{schema_version:1,action:"create",identity,fields:{name:"Context",summary:"Original",applicability:{stages:[],tags:[],languages:[],condition:""}},body:{schema_version:1,subtype:"collection",description:"Exact creator guidance"},reason:"Save context"}));
+  unwrapResource(await contextOwner.mutate(context(),{schema_version:1,action:"validate",identity,expected_revision:0,expected_state_revision:0,reason:"Validate context"}));
+  const contextRef=unwrapResource(await contextOwner.get(context(),identity))!.state.status.effective_ref!;
+  unwrapResource(await contextOwner.mutate(context(),{schema_version:1,action:"set_default",change:{slot:{scope:identity.scope,kind:"knowledge",purpose:"creation"},expected_revision:null,target:contextRef},reason:"Set creator context"}));
   f.entry.dependencies.resources={resolve:(taskSession,boundary)=>loadCreationResources({taskSession,...boundary,sources:async()=>sources,metadata:f.entry.dependencies.metadata})};
   const runtime=await new FfmpegRuntimeResolver().resolve({isPackaged:false,repositoryRoot:resolve(".")});
   let renderCalls=0,id=0;const failures:unknown[]=[];
@@ -705,16 +733,16 @@ it("routes the real creator through the production full resource consumer withou
     const commands=await createCreatorResourceCommands(consumerOptions);
     expect(commands.some(def=>def.id==="resources.skill.trial")).toBe(true);
     consumerOptions.binding={validateInput:()=>{throw Error("Caller replaced validator");},resolve:async()=>{throw Error("Caller replaced binding after construction");},skillGrants:async()=>{throw Error("Caller replaced binding after construction");}};
-    for(const kind of ["memory","knowledge","skill","style"])expect(commands.some(def=>def.id===`resources.${kind}.mutate`)).toBe(true);
+    for(const kind of ["knowledge","skill","style"])expect(commands.some(def=>def.id===`resources.${kind}.mutate`)).toBe(true);
     return commands.map(def=>({...def,execute:async(input,context)=>{try{
-     if(def.id==="resources.memory.mutate")await expect(def.execute(input,{...context,request:{...context.request,input:{...intent,reason:"rebound request"}}})).rejects.toThrow(/creation_resource/);
+     if(def.id==="resources.knowledge.mutate")await expect(def.execute(input,{...context,request:{...context.request,input:{...intent,reason:"rebound request"}}})).rejects.toThrow(/creation_resource/);
      return await def.execute(input,context);
     }catch(error){failures.push(error);throw error;}}}));
    },verifyArtifact:async()=>{throw Error("No artifact verification");}});
   f.entry.controller.dependencies.runners=open();
-  const intent={schema_version:1,action:"create",identity:{kind:"memory",id:"consumer.saved",scope:{kind:"global"}},fields:{name:"Concise",summary:"Candidate",applicability:{stages:[],tags:[],languages:[],condition:""}},body:{schema_version:1,preference_key:"concise",content:"Keep captions concise",basis:"inferred",evidence:[{kind:"inference",rationale:"Current creative draft"}],merged_sources:[]},reason:"Save a reusable candidate"};
+  const intent={schema_version:1,action:"create",identity:{kind:"knowledge",id:"consumer.saved",scope:{kind:"global"}},fields:{name:"Concise",summary:"Candidate",applicability:{stages:[],tags:[],languages:[],condition:""}},body:{schema_version:1,subtype:"collection",description:"Keep captions concise"},reason:"Save a reusable candidate"};
   f.state.decide=async turn=>{
-   if(turn.observations.length===0)return command("resources.memory.mutate",intent);
+   if(turn.observations.length===0)return command("resources.knowledge.mutate",intent);
    if(turn.observations.length===1)return command("resources.get",{identity:intent.identity});
    if(turn.observations.length===2){
     const output=z.object({status:z.literal("ok"),value:z.object({metadata:z.object({ref:z.unknown()})})}).parse(turn.observations[1]!.output);
@@ -722,10 +750,10 @@ it("routes the real creator through the production full resource consumer withou
    }
    return reply();
   };
-  const result=await f.run("full-consumer",8,8,new AbortController().signal,"Save memory consumer.saved in my global resource library.");expect(failures).toEqual([]);expect(result.status,JSON.stringify(result)).toBe("yielded");
+  const result=await f.run("full-consumer",8,8,new AbortController().signal,"Save knowledge consumer.saved in my global resource library.");expect(failures).toEqual([]);expect(result.status,JSON.stringify(result)).toBe("yielded");
   expect(f.turns.at(-1)!.observations.map(value=>value.status)).toEqual(["succeeded","succeeded","succeeded"]);
-  const saved=unwrapResource(await sources.repositories.memory.get({actor:"agent",task_scope:{kind:"global"},allow_global:true},{kind:"memory",id:"consumer.saved",scope:{kind:"global"}}));
-  expect(saved?.content.body.content).toBe("Keep captions concise");
+  const saved=unwrapResource(await sources.repositories.knowledge.get({actor:"agent",task_scope:{kind:"global"},allow_global:true},{kind:"knowledge",id:"consumer.saved",scope:{kind:"global"}}));
+  expect(saved?.content.body.subtype==="collection"&&saved.content.body.description).toBe("Keep captions concise");
   const contextProofs:unknown[]=[];await f.entry.journal.visit(f.id,event=>{if(event.payload.type==="model.request")contextProofs.push(event.payload.applied_resources);});
   expect(contextProofs.length).toBeGreaterThan(0);expect(contextProofs.every(proofs=>Array.isArray(proofs)&&proofs.length===1&&JSON.stringify(proofs[0].ref)===JSON.stringify(contextRef))).toBe(true);
   expect(JSON.stringify(contextProofs)).not.toContain("Exact creator guidance");
@@ -1118,7 +1146,11 @@ it.each(["grant-drift","expired"] as const)("refuses a saved workspace trial whe
    ...await createCreatorResourceCommands({binding,sources,entry:f.entry,agentRuntime:f.model.runtime,root,tasksRoot,resourcesRoot:resolve("resources"),managedPlaneRoot:await realpath(planes),utilityRoot:root,runtime:async()=>{throw Error("No render");},clock:f.clock,artifacts:new FsArtifactStore(tasksRoot,f.clock),resources:new TaskResourceStore(tasksRoot),projects:new FsProjectRepository(join(root,"projects")),publicationSignal:new AbortController().signal,ids:{nextTaskId:()=>`task_${"a".repeat(26)}`,nextRenderRequestId:()=>`render_${"a".repeat(26)}`,nextCorrelationId:()=>`correlation_${"a".repeat(26)}`},bridge:{render:async()=>{throw Error("No render");}}}),
    {id:"workspace.write",version:"1.0.0" as const,description:"Original workspace owner command",sideEffect:"local-write" as const,approval:"conditional" as const,idempotency:"keyed" as const,inputSchema:z.unknown(),outputSchema:z.unknown(),execute:async()=>{workspaceCalls++;throw Error("No trial write was requested");},lookup:async()=>undefined,reconcile:async()=>({status:"unknown" as const,output:null})},
    {id:"workspace.read",version:"1.0.0" as const,description:"Original workspace read command",sideEffect:"local-read" as const,approval:"never" as const,idempotency:"safe" as const,inputSchema:z.unknown(),outputSchema:z.unknown(),execute:async()=>{workspaceCalls++;throw Error("No trial read was requested");}}
-  ].map(def=>({...def,execute:async(input,context)=>{try{if(variant==="expired"&&def.id==="resources.skill.trial"){const output=await def.execute(input,context);expiredAdmission=await new (await import("@onepix/persistence")).FileSkillEvaluationTrialStore(root).read((output as Parameters<typeof claimTrialCommand>[1]).trial_id);f.clock.now=()=>new Date("2026-09-09T04:06:00Z");return output;}return await def.execute(input,context);}catch(error){failures.push(error instanceof Error?error.stack??String(error):String(error));throw error;}}}))});
+  ].map(def=>({...def,execute:async(input,context)=>{try{if(variant==="expired"&&def.id==="resources.skill.trial"){const output=await def.execute(input,context);expiredAdmission=await new (await import("@onepix/persistence")).FileSkillEvaluationTrialStore(root).read((output as Parameters<typeof claimTrialCommand>[1]).trial_id);
+   if(!expiredAdmission)throw Error("fixture original trial missing");
+   const deadline=expiredAdmission.deadline_at;
+   f.clock.now=()=>new Date(deadline);
+   return output;}return await def.execute(input,context);}catch(error){failures.push(error instanceof Error?error.stack??String(error):String(error));throw error;}}}))});
   f.state.decide=async turn=>{
    if(turn.observations.length===0)return command("resources.skill.trial",{schema_version:1,ref});
    if(turn.observations.length===1){trialId=(turn.observations[0]!.output as {trial_id:string}).trial_id;if(variant==="expired"){const prepared=turn.observations[0]!.output as Parameters<typeof claimTrialCommand>[1],expected=prepared.cases.find(item=>item.example_id==="note"&&item.check_id==="note");if(!expected)throw Error("fixture original controlled case missing");return claimTrialCommand(command("workspace.write",expected.input),prepared,"note","note");}grantRevision=1;return command("resources.skill.mutate",{schema_version:1,action:"validate",identity,expected_revision:0,expected_state_revision:0,trial_id:trialId,reason:"Check changed grant"});}
@@ -1556,8 +1588,7 @@ it.each(["normal","raw-recovery","redacted","redacted-recovery"] as const)("prov
   expect(after.content).toEqual(before.content);expect(after.state.status.effective_ref).toEqual(ref);
   const {executeSettingsResource}=await import("../../src/utility/resources/settings-service.js");
   const settingsContext={actor:"user" as const,task_scope:identity.scope,allow_global:true,operation_id:"resource_operation_read_proved_method",timestamp:f.clock.now().toISOString()};
-  const memory=new MemoryResourceOwner({...sources.ownerDependencies.memory,evidence:{resolve:async()=>undefined},publications:sources.repositories.memory});
-  const settings=await executeSettingsResource({host:sources,memory,context:settingsContext,check:async()=>{},action:{kind:"get",identity}});
+  const settings=await executeSettingsResource({host:sources,context:settingsContext,check:async()=>{},action:{kind:"get",identity}});
   expect(settings.kind).toBe("get");if(settings.kind==="get"){expect(settings.descriptor).toMatchObject({ref,status:{validation:{state:"passed"},effective_ref:ref},system_protected:true});expect(settings).toMatchObject({skill_trials:[{trial_id:trialId,candidate_ref:ref,state:"passed",evidence:[{command:"web.search",status:"succeeded"}]}]});}
   const receipt=unwrapResource(await new FileSystemResourceAvailabilityStore(root).get({ref,policy_key:desktopCreationResourcePolicyKeys.skill}));
   expect(receipt?.skill_proof).toMatchObject({trial_id:trialId,task_session_id:f.id,candidate_ref:ref});
@@ -1733,7 +1764,7 @@ it("runs original authorized research through the real creator without local-too
 
 
 it("restores research receipts with the original creator model and resource proof after defaults change",async()=>{
- const originalPage=sourcePage("Original source preference","memory"),originalProof=creationAppliedResourceProof(originalPage);
+ const originalPage=sourcePage("Original source preference","knowledge"),originalProof=creationAppliedResourceProof(originalPage);
  const f=await localFixture({research:true,resources:[originalProof]});try{
   const {CreatorResearchAuthority,researchDigest}=await import("../../src/main/creator-research-authority.js"),{CreatorResearchHost}=await import("../../src/main/creator-research-host.js"),{FileCreationResearchStore}=await import("@onepix/persistence"),{createCreatorResearchCommands}=await import("../../src/utility/task-session/creation-research-commands.js");
   let currentPage=originalPage;f.entry.dependencies.resources={resolve:async()=>({pages:[currentPage],diagnostics:[]})};
@@ -1749,7 +1780,7 @@ it("restores research receipts with the original creator model and resource proo
   expect(frame.resource_digest).toBe(researchDigest([originalProof]));expect(frame.model_digest).toBe(pin.model.model_digest);
   // Simulates a late durable owner receipt, not a new page dispatch.
   await store.finish(frame.grant_id,frame.operation_id,{status:"succeeded",output:{text:"Original completed observation"}});
-  f.model.changeModel();currentPage={...sourcePage("Replacement current preference","memory"),ref:{...originalPage.ref,revision:1,digest:"c".repeat(64)}};
+  f.model.changeModel();currentPage={...sourcePage("Replacement current preference","knowledge"),ref:{...originalPage.ref,revision:1,digest:"c".repeat(64)}};
   f.clock.now=()=>new Date("2026-09-09T04:06:00Z");main=new CreatorResearchHost({...options,authority:new CreatorResearchAuthority(f.root),store:new FileCreationResearchStore(f.root,f.clock)});f.entry.controller.dependencies.runners=f.open();
   expect((await f.entry.controller.continue({task_session_id:f.id,continuation_id:"research-restart",model_call_limit:8,tool_call_limit:8,signal:new AbortController().signal})).status).toBe("yielded");
   expect(performed).toBe(1);expect(frames.at(-1)).toEqual(frame);expect(requests.at(-1)).toEqual(requests[0]);expect(f.model.state.retains).toBe(1);expect(f.model.state.restored).toHaveLength(1);expect(f.model.state.restored[0]).toMatchObject({snapshot:pin.model.provider_snapshot});
@@ -1772,12 +1803,12 @@ it("binds controlled cases with registered defaults while preserving exact raw i
 });
 
 
-it("shows four original creator resource commits through current typed Settings projections", async () => {
+it("shows original creator resource commits through current typed Settings projections", async () => {
   const { installCleanupNativeEvidence, runCleanupOwnerOperation } = await import("../../../../tests/support/configuration-cleanup-native-evidence.js");
-  const evidence = await installCleanupNativeEvidence("creator-four-kind-current-settings");
+  const evidence = await installCleanupNativeEvidence("creator-current-settings");
   let fixture: Awaited<ReturnType<typeof localFixture>> | undefined;
   await runCleanupOwnerOperation(evidence, async signal => {
-    const kinds = ["memory", "knowledge", "skill", "style"] as const;
+    const kinds = ["knowledge", "skill", "style"] as const;
     const policy = {
       schema_version: 1 as const,
       resource_mutations: kinds.map(kind => ({ id: `resources.${kind}.mutate` as const, version: "1.0.0" as const })),
@@ -1816,7 +1847,6 @@ it("shows four original creator resource commits through current typed Settings 
     });
     const fields = { name: "Creator visible candidate", summary: "Original creator commit", applicability: { stages: [], tags: [], languages: [], condition: "" } };
     const bodies = {
-      memory: { schema_version: 1, preference_key: "cleanup.concise", content: "Keep source facts concise", basis: "inferred", evidence: [{ kind: "inference", rationale: "Original controlled creative draft" }], merged_sources: [] },
       knowledge: { schema_version: 1, subtype: "collection", description: "Original creator research collection" },
       skill: { schema_version: 1, manifest: { schema_version: 2, id: "cleanup.creator.skill", version: "1.0.0", description: "Keep source facts concise", capabilities: ["script.edit"], dependencies: { commands: [], skills: [] }, permissions: { browser: false, scripts: false, credential_slots: [], network_hosts: [], workspace_prefixes: [] }, execution: { worker_role: "editor", max_turns: 2, max_retries: 0, completion_artifact_kinds: ["script"] } }, markdown: "---\nname: cleanup.creator.skill\ndescription: Keep source facts concise\n---\nPreserve exact source facts.", files: [], resource_dependencies: [], examples: [{ id: "facts", input: "Shorten one sentence", criteria: [{ id: "preserve", instruction: "Preserve the source facts" }] }] },
       style: source().body,
@@ -1824,43 +1854,42 @@ it("shows four original creator resource commits through current typed Settings 
     const identities = kinds.map(kind => ({ kind, id: `cleanup.creator.${kind}`, scope: { kind: "global" as const } }));
     f.state.decide = async turn => {
       const index = turn.observations.length;
-      if (index === 12) return reply();
+      if (index === kinds.length * 3) return reply();
       const kindIndex = Math.floor(index / 3), kind = kinds[kindIndex]!, identity = identities[kindIndex]!;
       if (index % 3 === 0) return command(`resources.${kind}.mutate`, JSON.parse(JSON.stringify({ schema_version: 1, action: "create", identity, fields, body: bodies[kind], reason: "Save this original creator candidate" })));
       if (index % 3 === 1) return command("resources.get", { identity });
       const output = z.object({ status: z.literal("ok"), value: z.object({ receipt: z.object({ resource_ref: z.unknown() }) }) }).parse(turn.observations[kindIndex * 3]!.output);
       return command("resources.read", { ref: output.value.receipt.resource_ref as import("@onepix/agent-contracts").JsonValue, offset: 0, limit: 65_536 });
     };
-    const result = await f.run("four-kind-original-candidates", 12, 13, signal, "Save a memory, knowledge collection, skill and style to my resource library.");
+    const result = await f.run("supported-original-candidates", 9, 10, signal, "Save a knowledge collection, skill and style to my resource library.");
     expect(result.status, JSON.stringify(result)).toBe("yielded");
-    expect(f.turns).toHaveLength(13);
+    expect(f.turns).toHaveLength(10);
     const observations = f.turns.at(-1)!.observations;
-    expect(observations).toHaveLength(12);
+    expect(observations).toHaveLength(9);
     expect(observations.every(item => item.status === "succeeded")).toBe(true);
-    const memory = new MemoryResourceOwner({ ...sources.ownerDependencies.memory, publications: sources.repositories.memory, evidence: { resolve: async () => undefined } });
     const context = { actor: "user" as const, task_scope: { kind: "global" as const }, allow_global: true, operation_id: "resource_operation_settings_projection_read", timestamp: f.clock.now().toISOString() };
     const settings = [];
     for (const [index, kind] of kinds.entries()) {
       signal.throwIfAborted();
       const receipt = z.object({ status: z.literal("ok"), value: z.object({ receipt: z.object({ resource_ref: z.unknown() }) }) }).parse(observations[index * 3]!.output).value.receipt;
-      const get = await executeSettingsResource({ host: sources, memory, context, action: { kind: "get", identity: identities[index]! }, check: async () => signal.throwIfAborted() });
+      const get = await executeSettingsResource({ host: sources, context, action: { kind: "get", identity: identities[index]! }, check: async () => signal.throwIfAborted() });
       if (get.kind !== "get" || !get.descriptor) throw Error("Original creator Settings descriptor missing");
       expect(get.descriptor.ref).toEqual(receipt.resource_ref);
       expect(get.descriptor.origin).toBe("agent");
-      const list = await executeSettingsResource({ host: sources, memory, context, action: { kind: "list", resource_kind: kind, query: fields.name, lifecycle: "live" }, check: async () => signal.throwIfAborted() });
+      const list = await executeSettingsResource({ host: sources, context, action: { kind: "list", resource_kind: kind, query: fields.name, lifecycle: "live" }, check: async () => signal.throwIfAborted() });
       if (list.kind !== "list") throw Error("Settings list unavailable");
       expect(list.page.items).toEqual(expect.arrayContaining([expect.objectContaining({ ref: receipt.resource_ref, origin: "agent" })]));
-      const read = await executeSettingsResource({ host: sources, memory, context, action: { kind: "read", page: { ref: get.descriptor.ref, offset: 0, limit: 65_536 } }, check: async () => signal.throwIfAborted() });
+      const read = await executeSettingsResource({ host: sources, context, action: { kind: "read", page: { ref: get.descriptor.ref, offset: 0, limit: 65_536 } }, check: async () => signal.throwIfAborted() });
       if (read.kind !== "read") throw Error("Settings source read unavailable");
       expect(JSON.parse(read.page.text)).toEqual(bodies[kind]);
       settings.push({ kind, receipt, get, list, read });
     }
     const events: import("@onepix/agent-contracts").CreationJournalEventV2[] = [];
     await f.entry.journal.visit(f.id, event => events.push(event));
-    expect(events.filter(event => event.payload.type === "action.intent")).toHaveLength(12);
+    expect(events.filter(event => event.payload.type === "action.intent")).toHaveLength(9);
     expect(renderCalls).toBe(0);
     expect(f.model.state.generates).toBe(0);
-    await writeFile(join(evidence.path, "creator-settings-proof.json"), JSON.stringify({ task_session_id: f.id, original_policy: policy, parent_calls: 13, continuation: { model_calls: 13, tool_calls: 12 }, settings, events }, null, 2) + "\n");
+    await writeFile(join(evidence.path, "creator-settings-proof.json"), JSON.stringify({ task_session_id: f.id, original_policy: policy, parent_calls: 13, continuation: { model_calls: 10, tool_calls: 9 }, settings, events }, null, 2) + "\n");
   }, { deadline_ms: 180_000, shutdown: async () => {
     if (fixture) await fixture.entry.controller.cancel({ task_session_id: fixture.id, operation_id: "fixture_original_shutdown" });
     await evidence.record({ event: "producer_quiescence", controller: 0, root: evidence.path });
@@ -1902,22 +1931,22 @@ it.each(["initialization","intent","explicit-without-intent"] as const)("project
 
 it("admits waiting-review maintenance against its own durable conversation and original model pin", async () => {
  const f=await localFixture({policy:localPolicy()});try {
-  const resources=await memoryCommands(f);let requests=0;
+  const resources=await knowledgeCommands(f);let requests=0;
   f.state.commands=f.state.commands.map(def=>({...def,execute:async(input,context)=>{const original=await f.state.binding!.resolve(context,"execute");await original.revalidate();expect(original.action.payload).toMatchObject({type:"action.intent",conversation_id:expect.any(String)});requests++;return def.execute(input,context);}}));
   f.state.decide=async()=>({schema_version:2,type:"submit_review",assistant_message:"Review script",stage:"brief",document_revision:0,artifacts:[],summary:"Pending script"});
   expect((await f.run()).status).toBe("awaiting_review");
   const before=await f.entry.sessions.get(f.id), pin=await new FileCreationModelPinStore({root:f.root,modelSchema:creationModelIdentitySchema}).get({task_session_id:f.id,continuation_id:"local-turn",original_owner_digest:(await f.entry.initializations.get(f.id))!.identity_digest});
-  f.state.decide=async turn=>turn.observations.some(row=>row.tool.id==="resources.memory.mutate")?reply():command("resources.memory.mutate",resources.intent);
-  await f.entry.controller.send({task_session_id:f.id,event_id:"waiting-maintenance",text:"Remember my caption preference without changing the pending script."});
+  f.state.decide=async turn=>turn.observations.some(row=>row.tool.id==="resources.knowledge.mutate")?reply():command("resources.knowledge.mutate",resources.intent);
+  await f.entry.controller.send({task_session_id:f.id,event_id:"waiting-maintenance",text:"Save caption guidance as knowledge without changing the pending script."});
   f.entry.controller.dependencies.runners=f.open();
   const result=await f.entry.controller.continue({task_session_id:f.id,continuation_id:"local-turn",model_call_limit:8,tool_call_limit:8,signal:new AbortController().signal});
   expect(result).toMatchObject({status:"yielded",reason:"reply"});expect(requests).toBe(1);
   const originalCalls=before!.model_calls??[];expect(originalCalls).toHaveLength(1);
   const mainCall=expect.objectContaining({kind:"main",model_digest:originalCalls[0]!.model_digest,estimated_cost:{kind:"unknown"},created_at:f.clock.now().toISOString()});
   const actions:import("@onepix/agent-contracts").CreationJournalEventV2[]=[];await f.entry.journal.visit(f.id,event=>{if(event.payload.type==="action.intent"&&event.payload.conversation_id)actions.push(event);});expect(actions).toHaveLength(1);
-  const toolCall={call_id:`tool_${actions[0]!.event_id}`,request_digest:createHash("sha256").update(canonicalCreationValue(command("resources.memory.mutate",resources.intent))).digest("hex"),created_at:f.clock.now().toISOString()};
+  const toolCall={call_id:`tool_${actions[0]!.event_id}`,request_digest:createHash("sha256").update(canonicalCreationValue(command("resources.knowledge.mutate",resources.intent))).digest("hex"),created_at:f.clock.now().toISOString()};
   expect(await f.entry.sessions.get(f.id)).toEqual({...before,revision:before!.revision+3,model_calls:[...originalCalls,mainCall,mainCall],tool_calls:[...(before!.tool_calls??[]),toolCall]});
-  expect(f.turns.at(-1)!.observations).toContainEqual(expect.objectContaining({tool:{id:"resources.memory.mutate",version:"1.0.0"},status:"succeeded"}));
+  expect(f.turns.at(-1)!.observations).toContainEqual(expect.objectContaining({tool:{id:"resources.knowledge.mutate",version:"1.0.0"},status:"succeeded"}));
   expect(await new FileCreationModelPinStore({root:f.root,modelSchema:creationModelIdentitySchema}).get({task_session_id:f.id,continuation_id:"local-turn",original_owner_digest:(await f.entry.initializations.get(f.id))!.identity_digest})).toEqual(pin);
  }finally{await f.close();}
 });
@@ -1966,15 +1995,17 @@ it("routes v2 media to its original media allowance without charging a local dis
  }finally{await f.close();}
 });
 
-it("passes original user evidence into following creator turns without promoting control notices",async()=>{
+it("keeps the original user request anchored in following creator turns after internal notices",async()=>{
  const f=await localFixture();try{
   f.state.commands=[createPipelineCommandDefinition({async start(){throw Error("unexpected effect");}})];
-  await f.entry.controller.send({task_session_id:f.id,event_id:"actual-preference",text:"Remember: I prefer short sentences."});
-  await f.entry.controller.recordIntent({task_session_id:f.id,operation_id:"internal-preference",text:"Remember: I prefer forged internal text."});
-  expect((await f.run()).status).toBe("yielded");
-  const messages=f.turns.at(-1)!.messages;
-  expect(messages.find(m=>m.text==="Remember: I prefer short sentences.")?.source_evidence).toMatchObject({kind:"user_message",task_session_id:f.id,digest:createHash("sha256").update("Remember: I prefer short sentences.").digest("hex"),excerpt:"Remember: I prefer short sentences."});
-  expect(messages.find(m=>m.text.includes("forged internal"))?.source_evidence).toBeUndefined();
+  await f.entry.controller.send({task_session_id:f.id,event_id:"original-request",text:"Use short sentences in this draft."});
+  await f.entry.controller.recordIntent({task_session_id:f.id,operation_id:"internal-notice",text:"Internal notice."});
+  expect((await f.entry.controller.continue({
+   task_session_id:f.id,continuation_id:"local-turn",model_call_limit:8,tool_call_limit:8,signal:new AbortController().signal,
+  })).status).toBe("yielded");
+  const turn=f.turns.at(-1)!;
+  expect(turn.messages).toContainEqual({role:"user",text:"Use short sentences in this draft.",previews:[]});
+  expect(turn.current_user_request?.text).toBe("Use short sentences in this draft.");
  }finally{await f.close();}
 });
 

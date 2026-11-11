@@ -34,10 +34,10 @@ describe("LibraryWorkbench", () => {
     const onDetailChange = vi.fn();
     render(localized(
       <LibraryWorkbench
-        actions={<button type="button">新建记忆</button>}
-        detail={<form aria-label="记忆详情">detail</form>}
+        actions={<button type="button">新建知识集合</button>}
+        detail={<form aria-label="知识文档详情">detail</form>}
         filters={<select aria-label="范围"><option>全部范围</option></select>}
-        heading="记忆"
+        heading="知识"
         list={<div role="list"><button aria-current="true" role="listitem">偏好</button></div>}
         loading={false}
         onDetailChange={onDetailChange}
@@ -47,13 +47,13 @@ describe("LibraryWorkbench", () => {
     ));
 
     const surface = screen.getByTestId("library-workbench");
-    expect(within(surface).getByRole("heading", { name: "记忆" })).toBeDefined();
-    expect(within(surface).getByRole("button", { name: "新建记忆" })).toBeDefined();
+    expect(within(surface).getByRole("heading", { name: "知识" })).toBeDefined();
+    expect(within(surface).getByRole("button", { name: "新建知识集合" })).toBeDefined();
     expect(within(surface).getByRole("combobox", { name: "范围" })).toBeDefined();
     const row = within(surface).getByRole("listitem");
     expect(row.textContent).toBe("偏好");
     expect(row.getAttribute("aria-current")).toBe("true");
-    const search = within(surface).getByRole("searchbox", { name: "搜索记忆" });
+    const search = within(surface).getByRole("searchbox", { name: "搜索知识" });
     await userEvent.type(search, "语言");
     expect(onSearchChange).toHaveBeenLastCalledWith("言");
     expect(onDetailChange).toHaveBeenCalledWith(
@@ -122,10 +122,10 @@ describe("LibraryWorkbench", () => {
           <button onClick={() => void setPreference("zh-CN")} type="button">中文</button>
           <LibraryWorkbench
             actions={null}
-            detail={<form aria-label={t("memory.details")} />}
-            detailIdentity="memory.language@3"
+            detail={<form aria-label={t("knowledge.documentDetails")} />}
+            detailIdentity="knowledge.sources@3"
             filters={null}
-            heading={t("memory.heading")}
+            heading={t("knowledge.heading")}
             list={null}
             loading={false}
             onDetailChange={onDetailChange}
@@ -145,12 +145,12 @@ describe("LibraryWorkbench", () => {
     );
     await waitFor(() => expect(onDetailChange).toHaveBeenCalled());
     const english = onDetailChange.mock.calls.at(-1)?.[0] as React.ReactElement<{ "aria-label": string }>;
-    expect(english.props["aria-label"]).toBe("Memory details");
+    expect(english.props["aria-label"]).toBe("Knowledge document details");
 
     await userEvent.click(screen.getByRole("button", { name: "中文" }));
     await waitFor(() => expect(onDetailChange.mock.calls.length).toBeGreaterThan(1));
     const chinese = onDetailChange.mock.calls.at(-1)?.[0] as React.ReactElement<{ "aria-label": string }>;
-    expect(chinese.props["aria-label"]).toBe("记忆详情");
+    expect(chinese.props["aria-label"]).toBe("知识文档详情");
   });
 
   it("keeps bottom navigation in the exact order without a Configuration title", async () => {
@@ -162,7 +162,7 @@ describe("LibraryWorkbench", () => {
     render(localized(
       <ProjectSidebar
         api={api}
-        destination={{ kind: "configuration", section: "memory" }}
+        destination={{ kind: "configuration", section: "knowledge" }}
         newTaskDisabled={false}
         onNavigate={() => undefined}
         onNewTask={() => undefined}
@@ -174,7 +174,7 @@ describe("LibraryWorkbench", () => {
 
     const navigation = await screen.findByTestId("configuration-nav");
     expect([...navigation.querySelectorAll("button")].map(({ textContent }) => textContent))
-      .toEqual(["资产", "记忆", "知识", "技能", "设置"]);
+      .toEqual(["资产", "知识", "技能", "设置"]);
     expect(within(navigation).queryByText("配置")).toBeNull();
   });
 });

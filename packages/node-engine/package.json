@@ -20,7 +20,6 @@
     "@onepix/domain": "workspace:*",
     "@onepix/library-management": "workspace:*",
     "@onepix/media": "workspace:*",
-    "@onepix/memory": "workspace:*",
     "@onepix/model-ports": "workspace:*",
     "@onepix/persistence": "workspace:*",
     "@onepix/pipelines": "workspace:*",

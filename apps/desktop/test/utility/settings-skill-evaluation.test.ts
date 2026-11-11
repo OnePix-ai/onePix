@@ -12,7 +12,7 @@ it("validates a human settings Skill through its real admission, auxiliary task 
   const { createSettingsSkillEvaluation } = await import("../../src/utility/resources/settings-skill-evaluation.js");
   const { FileSettingsEffectControl } = await import("../../src/utility/resources/settings-effect-control.js");
   const { skillEvaluationModelIdentitySchema } = await import("../../src/utility/agent/runtime-factory.js");
-  const { SkillResourceOwner, MemoryResourceOwner } = await import("@onepix/library-management");
+  const { SkillResourceOwner } = await import("@onepix/library-management");
   const { executeSettingsResource } = await import("../../src/utility/resources/settings-service.js");
   const { ToolRegistry } = await import("@onepix/tools");
   const { TaskResourceStore, FsTaskStore, FileSkillEvaluationAttemptStore } = await import("@onepix/persistence");
@@ -47,13 +47,12 @@ it("validates a human settings Skill through its real admission, auxiliary task 
     expect({ captures, generated }).toEqual({ captures: 0, generated: 0 });
     expect(await control.read(unsupportedContext.operation_id)).toBeUndefined();
     const lookupContext=context("reopen-unmarked");
-    const memory=new MemoryResourceOwner({...sources.ownerDependencies.memory,evidence:{resolve:async()=>undefined},publications:sources.repositories.memory});
     expect(unwrapResource(await sources.catalog.findLatestSettingsEffect(lookupContext,identity))?.operation_id).toBe(unsupportedContext.operation_id);
-    expect(await executeSettingsResource({host:sources,memory,effectControl:control,context:lookupContext,action:{kind:"effect_for_resource",identity},check:async()=>{}})).toEqual({kind:"effect_absent"});
-    const candidate=await executeSettingsResource({host:sources,memory,effectControl:control,context:lookupContext,action:{kind:"get",identity},check:async()=>{}});
+    expect(await executeSettingsResource({host:sources,effectControl:control,context:lookupContext,action:{kind:"effect_for_resource",identity},check:async()=>{}})).toEqual({kind:"effect_absent"});
+    const candidate=await executeSettingsResource({host:sources,effectControl:control,context:lookupContext,action:{kind:"get",identity},check:async()=>{}});
     expect(candidate).toMatchObject({kind:"get",descriptor:{status:{validation:{state:"pending",issues:["An explicit text execution marker is required for every case."]}}}});
     expect({captures,generated}).toEqual({captures:0,generated:0});
-    const listed=await executeSettingsResource({host:sources,memory,effectControl:control,context:lookupContext,action:{kind:"list",resource_kind:"skill",query:"",lifecycle:"live"},check:async()=>{}});
+    const listed=await executeSettingsResource({host:sources,effectControl:control,context:lookupContext,action:{kind:"list",resource_kind:"skill",query:"",lifecycle:"live"},check:async()=>{}});
     expect(listed).toMatchObject({kind:"list"});
     if(listed.kind!=="list")throw Error("Expected skill catalog");
     expect(listed.page.items.some(item=>item.ref.id===identity.id)).toBe(true);
@@ -61,7 +60,7 @@ it("validates a human settings Skill through its real admission, auxiliary task 
     const {SkillWorkbench}=await import("../../src/renderer/src/features/libraries/SkillWorkbench.js");
     const {screen,cleanup,fireEvent}=await import("@testing-library/react");
     let uiReads=0;
-    const uiApi={settings:async ({action}:{action:import("@onepix/contracts").SettingsResourceAction})=>({kind:"settings" as const,value:action.kind==="pending"?{kind:"pending" as const,action:null,running:false}:await executeSettingsResource({host:sources,memory,effectControl:control,context:context(`ui-${++uiReads}`),action,check:async()=>{}})})} as unknown as import("../../src/preload/api.js").OnePixApi["taskResources"];
+    const uiApi={settings:async ({action}:{action:import("@onepix/contracts").SettingsResourceAction})=>({kind:"settings" as const,value:action.kind==="pending"?{kind:"pending" as const,action:null,running:false}:await executeSettingsResource({host:sources,effectControl:control,context:context(`ui-${++uiReads}`),action,check:async()=>{}})})} as unknown as import("../../src/preload/api.js").OnePixApi["taskResources"];
     renderSettings(SkillWorkbench,uiApi);
     fireEvent.click(await screen.findByRole("button",{name:/Keep facts/}));
     expect((await screen.findAllByDisplayValue("Keep facts")).length).toBeGreaterThan(0);
@@ -72,7 +71,7 @@ it("validates a human settings Skill through its real admission, auxiliary task 
     cleanup();
     const beforeDisable=unwrapResource(await owner(context("read-before-disable")).get(context("read-before-disable"),identity))!;
     unwrapResource(await owner(context("disable-unmarked")).mutate(context("disable-unmarked"),{schema_version:1,action:"set_enabled",identity,enabled:false,expected_revision:0,expected_state_revision:beforeDisable.state.state_revision,reason:"Keep the unsupported candidate disabled"}));
-    expect(await executeSettingsResource({host:sources,memory,effectControl:control,context:lookupContext,action:{kind:"effect_for_resource",identity},check:async()=>{}})).toEqual({kind:"effect_absent"});
+    expect(await executeSettingsResource({host:sources,effectControl:control,context:lookupContext,action:{kind:"effect_for_resource",identity},check:async()=>{}})).toEqual({kind:"effect_absent"});
     const failedIdentity={...identity,id:"skill.runtime-unavailable"};
     const failedBody={...body,manifest:{...body.manifest,id:failedIdentity.id},markdown:body.markdown.replaceAll(identity.id,failedIdentity.id)};
     const preValidationOwner=new SkillResourceOwner({...sources.ownerDependencies.skill,files:sources.files,bytesDigest:sources.bytesDigest,runtime:{snapshot:async()=>{throw Error("No runtime snapshot");}},evaluation:{reconcile:async()=>{throw Error("Pre-validation must not enter evaluation");}}});
@@ -81,7 +80,7 @@ it("validates a human settings Skill through its real admission, auxiliary task 
     const failed=unwrapResource(await preValidationOwner.mutate(failedContext,{schema_version:1,action:"validate",identity:failedIdentity,expected_revision:0,expected_state_revision:0,reason:"Check unavailable runtime"}));
     expect(failed.completion_receipt?.result).toMatchObject({validation:"failed"});
     expect(await control.read(failedContext.operation_id)).toBeUndefined();
-    expect(await executeSettingsResource({host:sources,memory,effectControl:control,context:lookupContext,action:{kind:"effect_for_resource",identity:failedIdentity},check:async()=>{}})).toEqual({kind:"effect_absent"});
+    expect(await executeSettingsResource({host:sources,effectControl:control,context:lookupContext,action:{kind:"effect_for_resource",identity:failedIdentity},check:async()=>{}})).toEqual({kind:"effect_absent"});
     expect({captures,generated}).toEqual({captures:0,generated:0});
     const beforeUpdate = unwrapResource(await owner(context("read")).get(context("read"), identity))!;
     unwrapResource(await owner(context("edit")).mutate(context("edit"), { schema_version: 1, action: "update", identity, expected_revision: beforeUpdate.content.metadata.ref.revision, fields, body, reason: "Mark actual text cases" }));
@@ -117,7 +116,7 @@ it("validates a human settings Skill through its real admission, auxiliary task 
     expect(unwrapResource(await reopenedOwner(unknownContext).mutate(unknownContext,unknownIntent))).toMatchObject({settlement:"pending"});
     expect({captures,generated}).toEqual({captures:2,generated:3});
     expect(restored.at(-1)).toEqual(modelFor(unknownTaskId));
-    expect(await executeSettingsResource({host:reopenedSources,memory,effectControl:reopenedControl,context:context("unknown-status"),action:{kind:"effect_for_resource",identity:unknownIdentity},check:async()=>{}})).toMatchObject({kind:"effect_status",effect_operation_id:unknownContext.operation_id,phase:"model_bound",task_id:unknownTaskId});
+    expect(await executeSettingsResource({host:reopenedSources,effectControl:reopenedControl,context:context("unknown-status"),action:{kind:"effect_for_resource",identity:unknownIdentity},check:async()=>{}})).toMatchObject({kind:"effect_status",effect_operation_id:unknownContext.operation_id,phase:"model_bound",task_id:unknownTaskId});
     const interruptedIdentity={...identity,id:"skill.interrupted-capture"};
     const interruptedBody={...body,manifest:{...body.manifest,id:interruptedIdentity.id},markdown:body.markdown.replaceAll(identity.id,interruptedIdentity.id)};
     unwrapResource(await reopenedOwner(context("interrupted-save")).mutate(context("interrupted-save"),{schema_version:1,action:"create",identity:interruptedIdentity,fields:{...fields,name:"Interrupted method"},body:interruptedBody,reason:"Save capture candidate"}));
@@ -136,9 +135,9 @@ it("validates a human settings Skill through its real admission, auxiliary task 
     expect((await reopenedControl.read(interruptedContext.operation_id))).toMatchObject({phase:"incomplete",skill:{task_id:interruptedTaskId,max_calls:2}});
     expect((await reopenedControl.read(interruptedContext.operation_id))?.skill?.model_identity).toBeUndefined();
     expect({captures,generated}).toEqual({captures:2,generated:3});
-    expect(await executeSettingsResource({host:reopenedSources,memory,effectControl:reopenedControl,context:context("interrupted-status"),action:{kind:"effect_for_resource",identity:interruptedIdentity},check:async()=>{}})).toMatchObject({kind:"effect_status",phase:"incomplete",task_id:interruptedTaskId});
+    expect(await executeSettingsResource({host:reopenedSources,effectControl:reopenedControl,context:context("interrupted-status"),action:{kind:"effect_for_resource",identity:interruptedIdentity},check:async()=>{}})).toMatchObject({kind:"effect_status",phase:"incomplete",task_id:interruptedTaskId});
     let reopenReads=0;
-    const incompleteApi={settings:async ({action}:{action:import("@onepix/contracts").SettingsResourceAction})=>({kind:"settings" as const,value:action.kind==="pending"?{kind:"pending" as const,action:null,running:false}:await executeSettingsResource({host:reopenedSources,memory,effectControl:reopenedControl,context:context(`incomplete-ui-${++reopenReads}`),action,check:async()=>{}})})} as unknown as import("../../src/preload/api.js").OnePixApi["taskResources"];
+    const incompleteApi={settings:async ({action}:{action:import("@onepix/contracts").SettingsResourceAction})=>({kind:"settings" as const,value:action.kind==="pending"?{kind:"pending" as const,action:null,running:false}:await executeSettingsResource({host:reopenedSources,effectControl:reopenedControl,context:context(`incomplete-ui-${++reopenReads}`),action,check:async()=>{}})})} as unknown as import("../../src/preload/api.js").OnePixApi["taskResources"];
     renderSettings(SkillWorkbench,incompleteApi);
     fireEvent.click(await screen.findByRole("button",{name:/Interrupted method/}));
     expect((await screen.findAllByDisplayValue("Interrupted method", {}, { timeout: 10_000 })).length).toBeGreaterThan(0);
@@ -155,10 +154,10 @@ it("validates a human settings Skill through its real admission, auxiliary task 
     expect(await new FileSkillEvaluationAttemptStore(root,()=>failedEffectContext.timestamp).findAdmission(failedEffectContext.operation_id)).toMatchObject({task_id:failedEffectTaskId,max_calls:2});
     expect({captures,generated}).toEqual({captures:3,generated:4});
     await rm(join(root,"settings-resource-effects-v1",recordFileName(failedEffectContext.operation_id)));
-    await expect(executeSettingsResource({host:reopenedSources,memory,effectControl:reopenedControl,context:context("failed-effect-lost-control"),action:{kind:"effect_for_resource",identity:failedEffectIdentity},check:async()=>{}})).rejects.toThrow("Original settings effect control is missing or differs");
+    await expect(executeSettingsResource({host:reopenedSources,effectControl:reopenedControl,context:context("failed-effect-lost-control"),action:{kind:"effect_for_resource",identity:failedEffectIdentity},check:async()=>{}})).rejects.toThrow("Original settings effect control is missing or differs");
     let unsafeMutations=0,unsafeReads=0;
     const failedDetailLookup=Promise.withResolvers<void>();
-    const unsafeApi={settings:async ({action}:{action:import("@onepix/contracts").SettingsResourceAction})=>{if(action.kind==="pending")return {kind:"settings" as const,value:{kind:"pending" as const,action:null,running:false}};if(["save_skill","lifecycle","clone","set_default"].includes(action.kind))unsafeMutations++;try{return {kind:"settings" as const,value:await executeSettingsResource({host:reopenedSources,memory,effectControl:reopenedControl,context:context(`unsafe-ui-${++unsafeReads}`),action,check:async()=>{}})};}finally{if(action.kind==="effect_for_resource"&&action.identity.id===failedEffectIdentity.id)failedDetailLookup.resolve();}}} as unknown as import("../../src/preload/api.js").OnePixApi["taskResources"];
+    const unsafeApi={settings:async ({action}:{action:import("@onepix/contracts").SettingsResourceAction})=>{if(action.kind==="pending")return {kind:"settings" as const,value:{kind:"pending" as const,action:null,running:false}};if(["save_skill","lifecycle","clone","set_default"].includes(action.kind))unsafeMutations++;try{return {kind:"settings" as const,value:await executeSettingsResource({host:reopenedSources,effectControl:reopenedControl,context:context(`unsafe-ui-${++unsafeReads}`),action,check:async()=>{}})};}finally{if(action.kind==="effect_for_resource"&&action.identity.id===failedEffectIdentity.id)failedDetailLookup.resolve();}}} as unknown as import("../../src/preload/api.js").OnePixApi["taskResources"];
     renderSettings(SkillWorkbench,unsafeApi);
     fireEvent.click(await screen.findByRole("button",{name:/Failed evaluation/}));
     // Join this real backend read before starting the unchanged DOM-query clock.
@@ -174,7 +173,7 @@ it("validates a human settings Skill through its real admission, auxiliary task 
     expect({captures,generated}).toEqual({captures:3,generated:4});
     cleanup();
     await rm(join(root,"settings-resource-effects-v1",recordFileName(unknownContext.operation_id)));
-    await expect(executeSettingsResource({host:reopenedSources,memory,effectControl:reopenedControl,context:context("unknown-lost-control"),action:{kind:"effect_for_resource",identity:unknownIdentity},check:async()=>{}})).rejects.toThrow("Original settings effect control is missing or differs");
+    await expect(executeSettingsResource({host:reopenedSources,effectControl:reopenedControl,context:context("unknown-lost-control"),action:{kind:"effect_for_resource",identity:unknownIdentity},check:async()=>{}})).rejects.toThrow("Original settings effect control is missing or differs");
   } finally { await rm(root, { recursive: true, force: true }); }
 }, 60000);
 

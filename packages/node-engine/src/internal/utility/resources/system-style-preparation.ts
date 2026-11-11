@@ -1,4 +1,5 @@
 import { requireVideoCreationDocument } from "@onepix/domain";
+import { currentCreationResourceChoices } from "@onepix/agent-contracts";
 import {DesktopStylePreviewCases} from "./style-preview-cases.js";
 import {CreationResourcePreparationUnavailable} from "./preparation-unavailable.js";
 import { canonicalCreationValue, resolvedStylePlanSchema, buildResolvedStylePlan, readStyleDependencies, pipelineAuthoringSchema, pipelineRunCompositionIdentitySchema, pipelineStyleChoiceSchema, resourceOwnerResult, systemStylePreparationSchema, unwrapResource, type CheckpointStore, type ResourceMutationContext, type SystemStylePreparation, type TaskStore } from "@onepix/application";
@@ -138,9 +139,9 @@ export class DesktopSystemStylePreparation {
     const access = { actor: "system" as const, task_scope: scope, allow_global: true };
     const resolver = new ResourceSelectionResolver({catalog:this.options.sources.catalog,owners:this.options.sources.repositories});
     const namedRoot = explicit ?? creationSelection?.style_root;
-    const candidates = creationSelection?.choices.filter(choice=>namedRoot ? choice.observation.selection && same(choice.observation.selection.ref,namedRoot) : choice.request.kind==="default" ? choice.request.resource_kind==="style" : choice.request.ref.kind==="style" && !creationSelection?.style_selection);
-    if ((candidates?.length ?? 0) > 1) throw Error("pipeline_style_ambiguous_root_selection");
-    const pinnedObservation=candidates?.[0]?.observation;
+    const candidates = currentCreationResourceChoices(creationSelection).filter(choice=>namedRoot ? choice.observation.selection && same(choice.observation.selection.ref,namedRoot) : choice.request.kind==="default" ? choice.request.resource_kind==="style" : choice.request.ref.kind==="style" && !creationSelection?.style_selection);
+    if (candidates.length > 1) throw Error("pipeline_style_ambiguous_root_selection");
+    const pinnedObservation=candidates[0]?.observation;
     const observed = existing||creationSelection ? undefined : unwrapResource(await resolver.observe(access, explicit ? {kind:"exact",ref:explicit} : {kind:"default",resource_kind:"style",purpose:"creation"}));
     const selected = pinnedObservation?.selection??observed?.selection;
     const style = selected?.ref ?? creationSelection?.rendering_fallback ?? (await this.options.sources.inventory.headers()).find(item => item.metadata.ref.kind === "style" && item.metadata.ref.id === "onepix-neutral")?.metadata.ref;

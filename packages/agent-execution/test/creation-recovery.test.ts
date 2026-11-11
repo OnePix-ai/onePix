@@ -166,11 +166,11 @@ it("does not count an unresolved authored save as recovery progress",()=>{
 });
 
 it.each(["scope_denied","protected_resource","operation_conflict"])("stops automatic recovery for the formal resource owner error %s",code=>{
- const f=fixture();f.accept(command("denied","resources.memory.mutate"));f.accept({type:"action.intent",decision_event_id:"event_0",operation_id:"denied"});f.accept({type:"action.observation",operation_id:"denied",status:"failed",output:{status:"error",error:{code,message:"Owner rejected",conflicts:[],default_conflicts:[]}}});
+ const f=fixture();f.accept(command("denied","resources.knowledge.mutate"));f.accept({type:"action.intent",decision_event_id:"event_0",operation_id:"denied"});f.accept({type:"action.observation",operation_id:"denied",status:"failed",output:{status:"error",error:{code,message:"Owner rejected",conflicts:[],default_conflicts:[]}}});
  expect(f.tracker.snapshot("brief",0,2)).toMatchObject({blocked:true,reason:"recovery_not_allowed"});
 });
 it("allows bounded resource revision correction without treating a successful read as repaired work",()=>{
- const f=fixture();f.accept(command("stale","resources.memory.mutate"));f.accept({type:"action.intent",decision_event_id:"event_0",operation_id:"stale"});f.accept({type:"action.observation",operation_id:"stale",status:"failed",output:{status:"error",error:{code:"revision_conflict"}}});
+ const f=fixture();f.accept(command("stale","resources.knowledge.mutate"));f.accept({type:"action.intent",decision_event_id:"event_0",operation_id:"stale"});f.accept({type:"action.observation",operation_id:"stale",status:"failed",output:{status:"error",error:{code:"revision_conflict"}}});
  expect(f.tracker.snapshot("brief",0,2).blocked).toBe(false);
  f.accept({type:"model.request"});f.accept(command("read","resources.get"));f.accept({type:"action.intent",decision_event_id:"event_4",operation_id:"read"});f.accept({type:"action.observation",operation_id:"read",status:"succeeded",output:{status:"ok",value:{revision:1}}});f.accept({type:"model.request"});
  expect(f.tracker.snapshot("brief",0,2)).toMatchObject({blocked:true,reason:"recovery_exhausted"});

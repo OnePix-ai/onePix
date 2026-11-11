@@ -310,8 +310,8 @@ it("rejects same-id/version candidate ambiguity across global and project owners
 it("reports obsolete effect owners and lossy flat permission projections precisely",()=>{
  const method=body("effect-owner-diagnostics").manifest;
  const effects={schema_version:1 as const,research:{network:{kind:"public_only" as const},actions:["web.search" as const]}};
- const legacy={...method,capabilities:["configuration.library"],dependencies:{commands:[{id:"library.memory.list",version:"1.0.0"}],skills:[]},effect_requirements:effects};
- expect(()=>requireSkillRuntimeGrants(legacy,{capabilities:["text"],permissions,commands:[{id:"library.memory.list",version:"1.0.0"}]})).toThrow("unsupported_owner");
+ const legacy={...method,capabilities:["configuration.library"],dependencies:{commands:[{id:"library.knowledge.list",version:"1.0.0"}],skills:[]},effect_requirements:effects};
+ expect(()=>requireSkillRuntimeGrants(legacy,{capabilities:["text"],permissions,commands:[{id:"library.knowledge.list",version:"1.0.0"}]})).toThrow("unsupported_owner");
  const finite={...method,permissions:{...permissions,network_hosts:["news.example"]},effect_requirements:effects};
  expect(()=>requireSkillRuntimeGrants(finite,{capabilities:["text"],permissions,commands:[{id:"web.search",version:"1.0.0"}],effect_availability:{schema_version:1,research:{policy_digest:"a".repeat(64),network_policy:"public_only",allowed_actions:["web.search"]}}})).toThrow("unsupported_permission_projection");
 });

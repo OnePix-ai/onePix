@@ -1,6 +1,6 @@
 import { expect, it } from "vitest";
 import * as contracts from "../src/index.js";
-const policy = () => ({schema_version:1, resource_mutations:[{id:"resources.memory.mutate",version:"1.0.0"}],max_tool_calls:8,max_time_ms:300000});
+const policy = () => ({schema_version:1, resource_mutations:[{id:"resources.knowledge.mutate",version:"1.0.0"}],max_tool_calls:8,max_time_ms:300000});
 it("grants only the typed native caption restore alongside existing source mutations",()=>{
  expect(contracts.defaultCreationLocalToolPolicy.source_mutations).toContainEqual({id:"creation.caption.restore",version:"1.0.0"});
  expect(contracts.creationLocalToolPolicySchema.safeParse({...policy(),source_mutations:[{id:"creation.caption.restore",version:"1.0.0"}]}).success).toBe(true);
@@ -9,12 +9,12 @@ it("grants only the typed native caption restore alongside existing source mutat
 it("parses an explicit narrow creator resource policy without inventing an absent grant", () => {
  expect(contracts.creationLocalToolPolicySchema?.safeParse(policy()).success).toBe(true);
  expect(contracts.creationLocalToolPolicySchema.safeParse(undefined).success).toBe(false);
- expect(contracts.defaultCreationLocalToolPolicy.resource_mutations.map(ref=>ref.id)).toEqual(["resources.style.mutate","resources.knowledge.mutate","resources.memory.mutate","resources.skill.mutate","resources.skill.trial","resources.skill.prove","resources.author"]);
+ expect(contracts.defaultCreationLocalToolPolicy.resource_mutations.map(ref=>ref.id)).toEqual(["resources.style.mutate","resources.knowledge.mutate","resources.skill.mutate","resources.skill.trial","resources.skill.prove","resources.author"]);
 });
 it("rejects unsafe commands, duplicate refs, unsupported versions and unbounded grants", () => {
  for(const value of [
   {...policy(),resource_mutations:[{id:"files.write",version:"1.0.0"}]},
-  {...policy(),resource_mutations:[{id:"resources.memory.mutate",version:"2.0.0"}]},
+  {...policy(),resource_mutations:[{id:"resources.knowledge.mutate",version:"2.0.0"}]},
   {...policy(),resource_mutations:[...policy().resource_mutations,...policy().resource_mutations]},
   {...policy(),max_tool_calls:0},{...policy(),max_tool_calls:65},
   {...policy(),max_time_ms:0},{...policy(),max_time_ms:600001},

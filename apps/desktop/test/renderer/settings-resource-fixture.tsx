@@ -5,15 +5,15 @@ import { LocaleProvider } from "../../src/renderer/src/localization/LocaleProvid
 import { resourceDescriptor, taskResourceApi } from "../task-resource-fixtures.js";
 import type { OnePixApi } from "../../src/preload/api.js";
 import type { ResourceDescriptor } from "@onepix/domain";
-export function settingsFixture(kind: "memory" | "knowledge") {
- const descriptor = resourceDescriptor(`${kind}.first`, kind, kind === "memory" ? "语言偏好" : "资料集合", 0);
- const body = kind === "memory" ? { schema_version: 1, preference_key: "language", content: "默认使用简体中文", basis: "inferred", evidence: [{ kind: "inference", rationale: "Observed" }], merged_sources: [] } : { schema_version: 1, subtype: "collection", description: "原始集合说明" };
+export function settingsFixture() {
+ const descriptor = resourceDescriptor("knowledge.first", "knowledge", "资料集合", 0);
+ const body = { schema_version: 1, subtype: "collection", description: "原始集合说明" };
  const state = { ref: descriptor.ref, state_revision: descriptor.state_revision, status: descriptor.status };
  const records = [descriptor]; let fail = false;
  const settings = vi.fn<OnePixApi["taskResources"]["settings"]>(async ({ action }) => {
-  if(action.kind === "list") { const items=kind==="knowledge"&&action.knowledge_subtype==="document"?[]:records; return { kind:"settings",value:{kind:"list",page:{schema_version:1,scope:{kind:"global"},query_digest:"a".repeat(64),system_inventory_digest:"b".repeat(64),catalog_revision:0,offset:0,total_count:items.length,items}}}; }
+  if(action.kind === "list") { const items=action.knowledge_subtype==="document"?[]:records; return { kind:"settings",value:{kind:"list",page:{schema_version:1,scope:{kind:"global"},query_digest:"a".repeat(64),system_inventory_digest:"b".repeat(64),catalog_revision:0,offset:0,total_count:items.length,items}}}; }
   if(action.kind === "pending") return {kind:"settings",value:{kind:"pending",action:null,running:false}};
-  if(action.kind === "get") return {kind:"settings",value:{kind:"get",descriptor: records.find(item => item.ref.id === action.identity.id) ?? null, body_summary:{subtype:kind==="memory"?"memory":"collection"}}};
+  if(action.kind === "get") return {kind:"settings",value:{kind:"get",descriptor: records.find(item => item.ref.id === action.identity.id) ?? null, body_summary:{subtype:"collection"}}};
   if(action.kind === "read") return {kind:"settings",value:{kind:"read",page:{format:"json",ref:action.page.ref,metadata:descriptor,recorded_state:state,current_state:state,text:JSON.stringify(body),offset:0,total_bytes:new TextEncoder().encode(JSON.stringify(body)).length}}};
   if(action.kind === "history") return {kind:"settings",value:{kind:"history",page:{schema_version:1,identity:action.identity,head_revision:0,offset:0,total_count:1,items:[descriptor.ref]}}};
   if(action.kind === "get_default") return {kind:"settings",value:{kind:"get_default",binding:null}};

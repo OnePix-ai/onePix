@@ -19,7 +19,7 @@ const deferred = <T,>() => {
   };
 };
 it("saves metadata edited while the initial document section is pending with the original text", async () => {
-  const f = settingsFixture("knowledge"),
+  const f = settingsFixture(),
     section = deferred<SettingsResourceValue>(),
     mutate = vi.fn(async () => true);
   f.settings.mockImplementation(async () => ({
@@ -76,14 +76,14 @@ it("saves metadata edited while the initial document section is pending with the
 });
 
 it("cannot clear B after the displayed default A was concurrently replaced", async () => {
-  const f = settingsFixture("memory"),
+  const f = settingsFixture(),
     mutate = vi.fn(async () => true),
     displayed = {
       schema_version: 1 as const,
       scope: {
         kind: "global" as const
       },
-      kind: "memory" as const,
+      kind: "knowledge" as const,
       purpose: "creation",
       revision: 7,
       target: f.descriptor.ref,
@@ -99,12 +99,12 @@ it("cannot clear B after the displayed default A was concurrently replaced", asy
         revision: 8,
         target: {
           ...displayed.target,
-          id: "memory.b"
+          id: "knowledge.b"
         }
       }
     }
   }));
-  renderSettings(() => <ResourceSettingsEditor api={f.api} projects={[]} kind="memory" record={{
+  renderSettings(() => <ResourceSettingsEditor api={f.api} projects={[]} kind="collection" record={{
     descriptor: f.descriptor,
     body: f.body as any
   }} scope={{
@@ -118,9 +118,9 @@ it("cannot clear B after the displayed default A was concurrently replaced", asy
 });
 it("refreshes a selected global detail after paging to B without replacing its dirty draft", async () => {
   const {
-    MemoryWorkbench
-  } = await import("../../src/renderer/src/features/libraries/MemoryWorkbench.js");
-  const f = settingsFixture("memory"),
+    KnowledgeWorkbench
+  } = await import("../../src/renderer/src/features/libraries/KnowledgeWorkbench.js");
+  const f = settingsFixture(),
     original = f.settings.getMockImplementation()!,
     project_id = `project_${"b".repeat(26)}`;
   let updated = false;
@@ -155,15 +155,15 @@ it("refreshes a selected global detail after paging to B without replacing its d
     return value;
   });
   const scroll = mockSettingsScroll();
-  renderSettings(MemoryWorkbench, f.api, [{
+  renderSettings(KnowledgeWorkbench, f.api, [{
     project_id,
     display_name: "B"
   }]);
   const user = userEvent.setup();
-  const content = await screen.findByLabelText("内容");
+  const content = await screen.findByLabelText("说明");
   await user.clear(content);
   await user.type(content, "Retained draft");
-  act(() => scroll.reveal());
+  act(() => scroll.reveal(screen.getByRole("region", { name: "知识集合" })));
   await waitFor(() => expect(f.settings.mock.calls.some(([request]) => request.target.project_id === project_id && request.action.kind === "list")).toBe(true));
   f.records[0] = {
     ...f.descriptor,
@@ -178,6 +178,6 @@ it("refreshes a selected global detail after paging to B without replacing its d
   await screen.findByText("资源已有更新版本，请比较后再保存保留的草稿。", {}, {
     timeout: 4500
   });
-  expect((screen.getByLabelText("内容") as HTMLTextAreaElement).value).toBe("Retained draft");
+  expect((screen.getByLabelText("说明") as HTMLTextAreaElement).value).toBe("Retained draft");
   expect(f.settings.mock.calls.some(([request]) => request.action.kind === "read" && request.action.page.ref.revision === 1)).toBe(true);
 });

@@ -3,7 +3,6 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { afterEach, expect, it } from "vitest";
 import { unwrapResource } from "@onepix/application";
-import { MemoryResourceOwner } from "@onepix/library-management";
 import { createDesktopCreationResourceSources } from "../../src/utility/resources/sources.js";
 import * as discovery from "../../../../packages/node-engine/src/internal/utility/resources/creation-resource-discovery.js";
 
@@ -17,37 +16,38 @@ async function fixture() {
   const host = await createDesktopCreationResourceSources({ root, resourcesRoot: resolve("resources"), now: () => "2026-10-23T00:00:00Z", signal: signal(), policyKeys: { knowledge: "1".repeat(64), style: "2".repeat(64), skill: "3".repeat(64) } });
   let operation = 0;
   const context = () => ({ ...access, actor: "user" as const, operation_id: `resource_operation_discovery_${++operation}`, timestamp: "2026-10-23T00:00:00Z" });
-  const memory = new MemoryResourceOwner({ ...host.ownerDependencies.memory, publications: host.repositories.memory, evidence: { resolve: async () => undefined } });
+  const knowledge = host.knowledge;
   async function save(id: string, name: string, stages: import("@onepix/domain").CreationStage[] = []) {
-    const identity = { kind: "memory" as const, scope, id };
-    const saved = unwrapResource(await memory.mutate(context(), { schema_version: 1, action: "create", identity, fields: { name, summary: "Caption preference", applicability: { stages, tags: [], languages: [], condition: "" } }, body: { schema_version: 1, preference_key: id, content: "Use concise captions", basis: "explicit", evidence: [{ kind: "user_edit" }], merged_sources: [] }, reason: "Save preference" })).receipt.resource_ref!;
-    unwrapResource(await memory.mutate(context(), { schema_version: 1, action: "validate", identity, expected_revision: saved.revision, expected_state_revision: 0, reason: "Validate preference" }));
+    const identity = { kind: "knowledge" as const, scope, id };
+    const saved = unwrapResource(await knowledge.mutate(context(), { schema_version: 1, action: "create", identity, fields: { name, summary: "Caption sources", applicability: { stages, tags: [], languages: [], condition: "" } }, body: { schema_version: 1, subtype: "collection", description: "Use concise captions" }, reason: "Save collection" })).receipt.resource_ref!;
+    unwrapResource(await knowledge.mutate(context(), { schema_version: 1, action: "validate", identity, expected_revision: saved.revision, expected_state_revision: 0, reason: "Validate collection" }));
     return saved;
   }
-  return { root, host, save, memory, context };
+  return { root, host, save, knowledge, context };
 }
-it("includes relevant memory beyond the ordinary first catalog page without reading or applying content", async () => {
+it("finds relevant knowledge beyond the first managed page without reading or applying content", async () => {
   expect(discovery.readCreationManagedResourceDirectory).toBeDefined();
   const f = await fixture();
-  for (let i = 0; i < 4; i++) await f.save(`pref-${String(i).padStart(2, "0")}`, `Unrelated preference ${i}`);
+  for (let i = 0; i < 4; i++) await f.save(`notes-${String(i).padStart(2, "0")}`, `Unrelated notes ${i}`);
   const wanted = await f.save("pref-z-caption", "Concise captions");
   expect(discovery.readCreationManagedResourceDirectory).toBeDefined();
-  expect((await discovery.readCreationResourceDirectory(f.host, access, signal())).items.some(item => item.ref.id === wanted.id)).toBe(false);
+  const first = await discovery.readCreationManagedResourceDirectory(f.host, access, signal());
+  expect(first.items.some(item => item.managed_reference.kind === "resource" && item.managed_reference.ref.id === wanted.id)).toBe(false);
   const directory = await discovery.readCreationManagedResourceDirectory(f.host, access, signal(), { query: "Concise captions" });
   expect(directory.items.length).toBeLessThanOrEqual(16);
   expect(directory.items).toContainEqual(expect.objectContaining({ managed_reference: { kind: "resource", ref: wanted }, status: "discovered", automatic_candidate: true }));
-  expect(directory.coverage).toContainEqual(expect.objectContaining({ kind: "memory", query: "Concise captions", total_count: 1 }));
+  expect(directory.coverage).toContainEqual(expect.objectContaining({ kind: "knowledge", query: "Concise captions", total_count: 1 }));
   expect(directory.items.every(item => item.status === "discovered")).toBe(true);
   const natural = await discovery.readCreationManagedResourceDirectory(f.host, access, signal(), { query: "Please create a film with concise captions" });
   expect(natural.items).toContainEqual(expect.objectContaining({ managed_reference: { kind: "resource", ref: wanted }, automatic_candidate: true }));
   const chinese = await f.save("pref-zz-chinese", "简短字幕");
   const chinesePage = await discovery.readCreationManagedResourceDirectory(f.host, access, signal(), { query: "请制作一个使用简短字幕的视频" });
   expect(chinesePage.items).toContainEqual(expect.objectContaining({ managed_reference: { kind: "resource", ref: chinese }, automatic_candidate: true }));
-  expect(chinesePage.coverage).toContainEqual(expect.objectContaining({ kind: "memory", query: "简短字幕", total_count: 1 }));
+  expect(chinesePage.coverage).toContainEqual(expect.objectContaining({ kind: "knowledge", query: "简短字幕", total_count: 1 }));
   const named = await f.save("pref-zzz-named", "制作一个梦的视频");
   const exactName = await discovery.readCreationManagedResourceDirectory(f.host, access, signal(), { query: "制作一个梦的视频" });
   expect(exactName.items).toContainEqual(expect.objectContaining({ managed_reference: { kind: "resource", ref: named }, automatic_candidate: true }));
-  expect(exactName.coverage).toContainEqual(expect.objectContaining({ kind: "memory", query: "制作一个梦的视频" }));
+  expect(exactName.coverage).toContainEqual(expect.objectContaining({ kind: "knowledge", query: "制作一个梦的视频" }));
 
 
 },90_000);
@@ -55,23 +55,22 @@ it("continues scoped source pages and honors explicit-null defaults, disablement
   expect(discovery.readCreationManagedResourceDirectory).toBeDefined();
   const f = await fixture(), refs: import("@onepix/domain").ResourceRevisionRef[] = [];
   for (let i = 0; i < 5; i++) refs.push(await f.save(`captions-${i}`, `Captions ${i}`));
-  const first = await discovery.readCreationManagedResourceDirectory(f.host, access, signal(), { kinds: ["memory"], query: "Captions", limit: 2 });
+  const first = await discovery.readCreationManagedResourceDirectory(f.host, access, signal(), { kinds: ["knowledge"], query: "Captions", limit: 2 });
   const coverage = first.coverage[0]!;
   expect(coverage.next_cursor).toBeDefined();
-  const second = await discovery.readCreationManagedResourceDirectory(f.host, access, signal(), { kinds: ["memory"], query: "Captions", limit: 2, cursor: coverage.next_cursor! });
+  const second = await discovery.readCreationManagedResourceDirectory(f.host, access, signal(), { kinds: ["knowledge"], query: "Captions", limit: 2, cursor: coverage.next_cursor! });
   expect(second.items.map(item => item.managed_reference)).not.toEqual(first.items.map(item => item.managed_reference));
-  unwrapResource(await f.memory.mutate(f.context(), { schema_version: 1, action: "set_default", change: { slot: { kind: "memory", scope, purpose: "creation" }, expected_revision: null, target: null }, reason: "Disable automatic context" }));
-  const suppressed = await discovery.readCreationManagedResourceDirectory(f.host, access, signal(), { kinds: ["memory"], query: "Captions", limit: 2 });
+  unwrapResource(await f.knowledge.mutate(f.context(), { schema_version: 1, action: "set_default", change: { slot: { kind: "knowledge", scope, purpose: "creation" }, expected_revision: null, target: null }, reason: "Disable automatic context" }));
+  const suppressed = await discovery.readCreationManagedResourceDirectory(f.host, access, signal(), { kinds: ["knowledge"], query: "Captions", limit: 2 });
   expect(suppressed.items.every(item => !item.automatic_candidate && item.candidate_reason === "automatic_context_suppressed")).toBe(true);
-  const state = unwrapResource(await f.memory.get(access, {kind:"memory",id:refs[0]!.id,scope}))!;
-  unwrapResource(await f.memory.mutate(f.context(), { schema_version: 1, action: "set_enabled", identity: {kind:"memory",id:refs[0]!.id,scope}, expected_revision: 0, expected_state_revision: state.state.state_revision, enabled: false, reason: "Disable preference" }));
-  const disabled = await discovery.readCreationManagedResourceDirectory(f.host, access, signal(), { kinds: ["memory"], query: "Captions", limit: 16 });
+  const state = unwrapResource(await f.knowledge.get(access, {kind:"knowledge",id:refs[0]!.id,scope}))!;
+  unwrapResource(await f.knowledge.mutate(f.context(), { schema_version: 1, action: "set_enabled", identity: {kind:"knowledge",id:refs[0]!.id,scope}, expected_revision: 0, expected_state_revision: state.state.state_revision, enabled: false, reason: "Disable collection" }));
+  const disabled = await discovery.readCreationManagedResourceDirectory(f.host, access, signal(), { kinds: ["knowledge"], query: "Captions", limit: 16 });
   expect(disabled.items.find(item => item.managed_reference.kind === "resource" && item.managed_reference.ref.id === refs[0]!.id)).toMatchObject({ ready: false, automatic_candidate: false });
   const selected = await discovery.readCreationManagedResourceDirectory(f.host, access, signal(), { kinds: ["knowledge"], selections: { knowledge: [{ kind: "knowledge", id: "some-explicit-choice", scope, revision: 0, digest: "a".repeat(64) }], skills: [] } });
   expect(selected.items.every(item => !item.automatic_candidate)).toBe(true);
-  unwrapResource(await f.host.knowledge.mutate(f.context(), { schema_version: 1, action: "set_default", change: { slot: { kind: "knowledge", scope, purpose: "creation" }, expected_revision: null, target: null }, reason: "Suppress default" }));
-  const explicitRef = selected.items[0]!.managed_reference;
-  if (explicitRef.kind !== "resource") throw Error("resource expected");
+  const explicitRef = selected.items.find(item => item.ready && item.managed_reference.kind === "resource" && item.managed_reference.ref.id === refs[1]!.id)?.managed_reference;
+  if (explicitRef?.kind !== "resource") throw Error("ready resource expected");
   const explicit = await discovery.readCreationManagedResourceDirectory(f.host, access, signal(), { kinds: ["knowledge"], selections: { knowledge: [{...explicitRef.ref,kind:"knowledge"}], skills: [] } });
   expect(explicit.items.find(item => item.managed_reference.kind === "resource" && item.managed_reference.ref.id === explicitRef.ref.id)).toMatchObject({ automatic_candidate: true });
   const { creationFixture } = await import("../../../../packages/application/test/creation-fixture.js");
@@ -113,11 +112,11 @@ it("uses the bound action stage for actual discovery commands and their continue
   const definitions = createCreatorManagedDiscoveryCommands({ binding, discover: async (_id, request, active, stage) => discovery.readCreationManagedResourceDirectory(f.host, access, active, { query: request.query, limit: request.limit, stage, ...(request.kind ? { kinds: [request.kind] } : {}), ...(request.cursor ? { cursor: request.cursor } : {}) }) });
   const registry = new AgentCommandRegistry(definitions), ref = { id: "resources.discover", version: "1.0.0" as const }, taskId = "agtask_" + "a".repeat(32);
   const context: import("@onepix/agent-execution").AgentCommandRunContext = { signal: signal(), task: { id: taskId, allocated_write_paths: [], allowed_commands: [ref], depends_on: [], goal: "Find brief preferences", max_retries: 0, max_turns: 2, required_artifact_kinds: [], skill: { id: "script-to-video", version: "1.0.0" }, worker_role: "text" }, autonomy: { allow_safe_local_reads: true, allow_safe_local_writes: false, max_parallel_workers: 1 }, approval: { approval_id: "original-read", bundle_digest: "a".repeat(64), approved_commands: [ref], budget: { max_approval_points: 0, max_cost_microunits: 0, max_time_ms: 10000, max_tool_calls: 2 } } };
-  const first = await registry.execute({ schema_version: 1, command: ref, command_id: "cmd_" + "a".repeat(32), task_id: taskId, input: { schema_version: 1, kind: "memory", query: "Brief captions", limit: 1 } }, context) as import("@onepix/agent-contracts").CreationManagedResourceDirectory;
+  const first = await registry.execute({ schema_version: 1, command: ref, command_id: "cmd_" + "a".repeat(32), task_id: taskId, input: { schema_version: 1, kind: "knowledge", query: "Brief captions", limit: 1 } }, context) as import("@onepix/agent-contracts").CreationManagedResourceDirectory;
   expect(first.items[0]).toMatchObject({ automatic_candidate: true, candidate_reason: "eligible" });
   expect(first.coverage[0]!.next_cursor).toBeDefined();
-  const next = await registry.execute({ schema_version: 1, command: ref, command_id: "cmd_" + "b".repeat(32), task_id: taskId, input: { schema_version: 1, kind: "memory", query: "Brief captions", limit: 1, cursor: first.coverage[0]!.next_cursor as import("@onepix/agent-contracts").JsonValue } }, context) as import("@onepix/agent-contracts").CreationManagedResourceDirectory;
+  const next = await registry.execute({ schema_version: 1, command: ref, command_id: "cmd_" + "b".repeat(32), task_id: taskId, input: { schema_version: 1, kind: "knowledge", query: "Brief captions", limit: 1, cursor: first.coverage[0]!.next_cursor as import("@onepix/agent-contracts").JsonValue } }, context) as import("@onepix/agent-contracts").CreationManagedResourceDirectory;
   expect(next.items[0]).toMatchObject({ automatic_candidate: true, candidate_reason: "eligible" });
   expect([first.items[0]!.managed_reference, next.items[0]!.managed_reference]).toEqual(refs.map(ref => ({ kind: "resource", ref })));
-  expect(() => registry.validateInput(ref, { schema_version: 1, kind: "memory", stage: "assets" })).toThrow();
+  expect(() => registry.validateInput(ref, { schema_version: 1, kind: "knowledge", stage: "assets" })).toThrow();
 },90_000);

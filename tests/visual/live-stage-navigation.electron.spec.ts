@@ -34,7 +34,7 @@ test("preserves resource navigation and narrow existing-task editing surfaces", 
       const nav = page.getByRole("navigation",{name:"配置",exact:true});
       await expect(nav).toBeVisible();
       const baseline = await nav.boundingBox();
-      for(const [name,heading] of [["资产","资产"],["记忆","记忆"],["知识","知识"],["技能","技能库"],["设置","服务商"]] as const) {
+      for(const [name,heading] of [["资产","资产"],["知识","知识"],["技能","技能库"],["设置","服务商"]] as const) {
         const button = nav.getByRole("button",{name,exact:true});
         await button.click();
         await expect(button).toHaveAttribute("aria-current","page");
@@ -42,7 +42,7 @@ test("preserves resource navigation and narrow existing-task editing surfaces", 
         await expect(page.locator("main").getByText("加载中",{exact:true})).toHaveCount(0,{timeout:60000});
         await expect(page.locator("main .render-style-state[role=alert], main .library-error")).toHaveCount(0);
         if(name==="资产"){await page.getByRole("tab",{name:"样式",exact:true}).click();await expect(page.locator(".render-style-toolbar")).toBeVisible();}
-        if(["记忆","知识","技能"].includes(name))await expect(page.locator(".library-list-region")).not.toBeEmpty();
+        if(["知识","技能"].includes(name))await expect(page.locator(".library-list-region")).not.toBeEmpty();
         expect(await nav.boundingBox()).toEqual(baseline);
         await page.screenshot({path:info.outputPath(`${size.width}-${name}.png`),fullPage:true});
         results.push({size,name,navigation:await nav.boundingBox(),headings:await page.locator("main h1, main h2").allTextContents()});

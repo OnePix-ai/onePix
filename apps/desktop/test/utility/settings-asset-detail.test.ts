@@ -5,7 +5,7 @@ import {assetAdoptionFixture} from "../../../../packages/application/test/asset-
 it("reads an exact asset manifest through the authenticated settings scope without a mutation",async()=>{
  const f=assetAdoptionFixture(),version=f.publication.version,detail={kind:"read_asset",version,manifest:f.manifest,current_version:version,lifecycle_revision:0,archived:false,files_verified:false};
  const action=settingsResourceActionSchema.parse({kind:"read_asset",version});expect(isSettingsResourceMutation(action)).toBe(false);const readAsset=vi.fn(async()=>detail),check=vi.fn(async()=>{});
- const options={host:{} as never,memory:{} as never,context:{actor:"user" as const,task_scope:version.scope,allow_global:true,operation_id:"resource_operation_detail",timestamp:"2026-10-23T00:00:00Z"},action,check,readAsset};
+ const options={host:{} as never,context:{actor:"user" as const,task_scope:version.scope,allow_global:true,operation_id:"resource_operation_detail",timestamp:"2026-10-23T00:00:00Z"},action,check,readAsset};
  expect(await executeSettingsResource(options as never)).toEqual(detail);expect(readAsset).toHaveBeenCalledWith(version);expect(check).toHaveBeenCalled();
  await expect(executeSettingsResource({...options,context:{...options.context,task_scope:{kind:"project",project_id:`project_${"a".repeat(26)}`}}} as never)).rejects.toThrow();expect(readAsset).toHaveBeenCalledTimes(1);
 });

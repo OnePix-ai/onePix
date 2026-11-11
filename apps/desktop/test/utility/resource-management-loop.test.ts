@@ -45,11 +45,20 @@ it.each(["interactive","direct","plan_review"] as const)("closes the real %s con
   if(mode==="interactive"){
    const before=(await f.entry.sessions.get(f.id))!;
    await f.entry.sessions.submitReview({task_session_id:f.id,operation_id:"resource-loop-original-review",expected_revision:before.revision,stage:before.session.current_stage,document_revision:before.document.revision,artifacts:[],summary:"Keep this original review"});
-   const pending=(await f.entry.sessions.get(f.id))!.session.pending_review!;let memoryStep=0;
+   const pending=(await f.entry.sessions.get(f.id))!.session.pending_review!;let reviewStep=0;
    // The real controller resumes the original review continuation for maintenance.
    const reviewContinuation=(await f.entry.journal.readHead(f.id))!.continuation!.continuation_id;
-   expect(await f.message("以后都用简短字幕，帮我记下",async()=>memoryStep++===0?command("resources.author",{schema_version:1,kind:"memory",fields:{...fields,name:"字幕偏好"},preference_key:"captions.concise"}):reply(),reviewContinuation)).toMatchObject({status:"yielded"});
-   expect(f.turns.at(-1)?.observations.at(-1)).toMatchObject({status:"succeeded",output:{saved:true,readiness:{validation:"passed",projection:"not_required"}}});
+   const reviewResult=await f.message("请保存简短字幕准则到本项目知识库",async turn=>{
+    if(reviewStep++===0)return command("resources.author.sources",{schema_version:1,offset:0,limit:16});
+    if(reviewStep===2){
+     const source=(turn.observations.at(-1)?.output as any)?.items.find((item:any)=>item.kind==="user"&&item.excerpt.includes("简短字幕"));
+     expect(source).toBeDefined();
+     return command("resources.author",{schema_version:1,kind:"knowledge",fields:{...fields,name:"字幕编辑准则"},source_handle:source.handle,content:"使用简短字幕。"});
+    }
+    return reply();
+   },reviewContinuation);
+   expect(reviewResult,JSON.stringify({result:reviewResult,observations:f.turns.at(-1)?.observations})).toMatchObject({status:"yielded"});
+   expect(f.turns.at(-1)?.observations.at(-1)).toMatchObject({status:"succeeded",output:{saved:true,readiness:{validation:"passed",projection:"ready"}}});
    const after=(await f.entry.sessions.get(f.id))!;expect(after.session.pending_review?.id).toBe(pending.id);expect(after.document).toEqual(before.document);expect(after.session.phase).toBe("awaiting_review");
   }
   expect(f.model.state.generates).toBe(0);expect((await f.entry.sessions.get(f.id))!.document.resource_bindings.some(binding=>binding.ref.id===saved!.id)).toBe(false);

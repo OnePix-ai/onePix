@@ -92,7 +92,7 @@ const renderStyleBuiltinSummarySchema = z.object({
 
 const libraryRecordSummarySchema = z.object({
   id: z.string().regex(/^[a-z][a-z0-9._-]{0,127}$/u),
-  kind: z.enum(["knowledge", "memory", "skill"]),
+  kind: z.enum(["knowledge", "skill"]),
   revision: revisionSchema,
   status: z.enum(["active", "disabled", "draft", "invalid"]),
   updated_at: isoDateTimeSchema,

@@ -7,7 +7,7 @@ import type { z } from "zod";
 import type { AgentCommandExecutionContext } from "@onepix/agent-execution";
 import { CreationSessionService, canonicalCreationValue, unwrapResource } from "@onepix/application";
 import { resourceOperationSchema, styleProfileBodySchema, taskSessionSchema, type ResourceIdentity, type ResourceRevisionRef } from "@onepix/domain";
-import { KnowledgeResourceOwner, MemoryResourceOwner, SkillResourceOwner, StyleResourceOwner, createResourceToolkit, knowledgeResourceBodySchema, memoryResourceBodySchema, skillResourceBodySchema } from "@onepix/library-management";
+import { KnowledgeResourceOwner, SkillResourceOwner, StyleResourceOwner, createResourceToolkit, knowledgeResourceBodySchema, skillResourceBodySchema } from "@onepix/library-management";
 import { FileCreationSessionStore, FileTaskSessionStore, FileResourceAttachmentStore, FileResourceCatalog, FileResourceIntentAdmissionStore, FileResourceOwnerRepository, FileKnowledgeProjectionStore } from "@onepix/persistence";
 import { ToolRegistry } from "@onepix/tools";
 import { StyleFontLoader } from "../../../../packages/resources/src/node/style-font-loader.js";
@@ -34,7 +34,6 @@ async function setup(projectId?: string) {
   const common = <T>(kind: ResourceIdentity["kind"], body: z.ZodType<T>) => ({ repository: new FileResourceOwnerRepository({ root, kind, body, isSystemId }), admissions: new FileResourceIntentAdmissionStore({ root, kind, body, isSystemId }), digests: { digest: async (value: unknown) => hash(value) }, isSystemId });
   const bytesDigest = { digest: async (bytes: Uint8Array) => createHash("sha256").update(bytes).digest("hex") };
   const owners = {
-    memory: new MemoryResourceOwner({ ...common("memory", memoryResourceBodySchema), evidence: { resolve: async () => undefined } }),
     knowledge: new KnowledgeResourceOwner({ ...common("knowledge", knowledgeResourceBodySchema), files, projections: new FileKnowledgeProjectionStore({ root, files }) }),
     skill: new SkillResourceOwner({ ...common("skill", skillResourceBodySchema), files, bytesDigest, runtime: { snapshot: async () => ({ tools: new ToolRegistry(), commands: [], skills: [], capabilities: [], permissions: { browser: false, scripts: false, credential_slots: [], network_hosts: [], workspace_prefixes: [] } }) } }),
     style: new StyleResourceOwner({ ...common("style", styleProfileBodySchema), files, bytesDigest, validation: new StyleSourceValidator({ files, fonts: new StyleFontLoader({ packagedRoot: resolve("resources"), files }) }) }),
@@ -43,7 +42,7 @@ async function setup(projectId?: string) {
   const toolkit = createResourceToolkit({ mode: "read", owners, catalog, files });
   const refs: ResourceRevisionRef[] = [];
   for (const scope of [{ kind: "global" } as const, { kind: "project", project_id: project } as const, { kind: "project", project_id: otherProject } as const]) {
-    const result = unwrapResource(await owners.memory.mutate({ actor: "user", task_scope: scope, allow_global: true, operation_id: `resource_operation_seed_${refs.length}`, timestamp: now() }, { schema_version: 1, action: "create", identity: { kind: "memory", id: "memory.read", scope }, fields: { name: "Memory", summary: "Read me", applicability: { stages: [], tags: [], languages: [], condition: "" } }, body: { schema_version: 1, preference_key: "concise", content: "Read the original scope", basis: "inferred", evidence: [{ kind: "inference", rationale: "fixture" }], merged_sources: [] }, reason: "Seed fixture" }));
+    const result = unwrapResource(await owners.knowledge.mutate({ actor: "user", task_scope: scope, allow_global: true, operation_id: `resource_operation_seed_${refs.length}`, timestamp: now() }, { schema_version: 1, action: "create", identity: { kind: "knowledge", id: "knowledge.read", scope }, fields: { name: "Knowledge", summary: "Read me", applicability: { stages: [], tags: [], languages: [], condition: "" } }, body: { schema_version: 1, subtype: "collection", description: "Read the original scope" }, reason: "Seed fixture" }));
     if (!result.receipt.resource_ref) throw new Error("Seed resource ref missing");
     refs.push(result.receipt.resource_ref);
   }

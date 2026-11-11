@@ -110,7 +110,7 @@ export class FileAgentActivityStore {
       if (current === undefined) return undefined;
       let next = current;
       for (const activity of current.activities) {
-        if (activity.status !== "running") continue;
+        if (activity.kind === "memory_loading" || activity.status !== "running") continue;
         next = replaceActivity(next, agentActivityEventSchema.parse({
           ...activity,
           sequence: next.last_sequence + 1,

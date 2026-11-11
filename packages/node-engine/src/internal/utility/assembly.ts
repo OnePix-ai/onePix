@@ -78,7 +78,6 @@ import {createUtilityAssetAnalysisTaskServiceFactory,verifyCreationAnalysis} fro
 import {createCreationProviderAccounting} from "./task-session/creation-provider-accounting.js";
 import {createCreationProviderRecovery} from "./task-session/creation-provider-recovery.js";
 import { createCreatorSourceCommands, resolveCreationWorkspaceArtifact } from "./task-session/creation-source-adoption.js";
-import { NullMemoryStore } from "@onepix/memory";
 import type { BrowserResearchBridgeClient } from "./agent/browser-research-client.js";
 import { resolveCreationResearchArtifact } from "./task-session/creation-research-artifacts.js";
 import { createCreatorResearchCommands } from "./task-session/creation-research-commands.js";
@@ -97,8 +96,6 @@ import { z } from "zod";
 import { createHostWorkspaceCommandDefinitions } from "@onepix/agent-execution";
 import type { WorkspaceBridgeClient } from "./agent/workspace-client.js";
 import { FileCreationJournalStore } from "@onepix/persistence";
-import { DesktopMemoryEvidence } from "./resources/memory-evidence.js";
-import { CreationConversationReader } from "./task-session/creation-conversation.js";
 import { DesktopPlanningGuidance } from "./resources/planning-guidance.js";
 import { DesktopTaskResourceService } from "./resources/task-selection-service.js";
 import { DesktopProducerCheckpointStore } from "./composition/producer-checkpoint-store.js";
@@ -1337,7 +1334,6 @@ const agentSessions = new FileAgentSessionStore(agentRoot);
 agentSessionsForBatchRecovery = agentSessions;
 const agentTraces = new FileAgentTraceStore(agentRoot);
 const agentDocuments = new FileDocumentStore(agentRoot);
-const agentMemory = new NullMemoryStore();
 
 const compiledAgentSkills = await loadCompiledAgentSkills(resourcesRoot);
 const builtinAgentSkills = compiledAgentSkills.manifests;
@@ -1378,7 +1374,6 @@ const agentToolMetadata = await createAgentToolMetadata(agentToolDefinitions);
 const agentContext = new ContextAssembler({
   activities: agentActivityJournal,
   documents: agentDocuments,
-  memory: agentMemory,
   retriever: new DeterministicTokenRetriever(agentDocuments),
   skills: agentSkills,
   tools: agentTools,
@@ -1635,7 +1630,6 @@ const taskResources = new DesktopTaskResourceService({materials:manualMaterials.
 
  previewResources:taskResourceStore,
  effectControl:new FileSettingsEffectControl(agentRoot),
- settingsEvidence:new DesktopMemoryEvidence({sessions:taskSessions,conversations:new CreationConversationReader(new FileCreationJournalStore(agentRoot))}),
  settingsOwners:async (sources,context,signal,check)=>createSettingsResourceOwners({
   sources,context,signal,check,control:new FileSettingsEffectControl(agentRoot),
   root:agentRoot,tasksRoot,resourcesRoot,managedPlaneRoot:renderStylesRoot,

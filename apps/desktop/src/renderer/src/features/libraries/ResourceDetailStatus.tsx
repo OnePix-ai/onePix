@@ -7,8 +7,6 @@ const labels = {
   validation: { unverified: "resourceSettings.validation.unverified", pending: "resourceSettings.validation.pending", passed: "resourceSettings.validation.passed", failed: "resourceSettings.validation.failed" },
   projection: { not_required: "resourceSettings.projection.not_required", pending: "resourceSettings.projection.pending", ready: "resourceSettings.projection.ready", failed: "resourceSettings.projection.failed" },
   origin: { system: "library.origin.packaged", user: "library.origin.human", agent: "library.origin.agentAdded" },
-  basis: { explicit: "resourceSettings.basis.explicit", inferred: "resourceSettings.basis.inferred" },
-  evidence: { user_message: "resourceSettings.evidence.user_message", user_edit: "resourceSettings.evidence.user_edit", inference: "resourceSettings.evidence.inference" },
   knowledgeOrigin: { imported_file: "resourceSettings.source.imported_file", url: "resourceSettings.source.url", file: "resourceSettings.source.file", media: "resourceSettings.source.media", authored: "resourceSettings.source.authored" },
   usage: { unknown: "resourceSettings.usage.unknown", restricted: "resourceSettings.usage.restricted", license_reference: "resourceSettings.usage.license_reference" },
   trial: { admitted: "resourceSettings.trial.admitted", running: "resourceSettings.trial.running", awaiting_evidence: "resourceSettings.trial.awaiting_evidence", passed: "resourceSettings.validation.passed", failed: "resourceSettings.validation.failed", closed: "resourceSettings.trial.closed", superseded: "resourceSettings.trial.superseded" },
@@ -45,13 +43,13 @@ export function ResourceDiagnostics({ issues }: { readonly issues: readonly stri
   })}</>;
 }
 
-export function ResourceDetailStatus({ descriptor: base, originDetails, children }: { readonly descriptor: ResourceDescriptor; readonly originDetails?: string; readonly children?: ReactNode }) {
+export function ResourceDetailStatus({ descriptor: base, children }: { readonly descriptor: ResourceDescriptor; readonly children?: ReactNode }) {
   const { t } = useI18n();
   return <div className="library-detail-state">
     <p>{t("resourceSettings.status", { revision: base.ref.revision, validation: resourceDetailLabel(t, "validation", base.status.validation.state), projection: resourceDetailLabel(t, "projection", base.status.projection.state) })}</p>
     {base.system_protected && base.status.effective_ref ? <p>{t("resourceSettings.builtinAvailable")}</p> : null}
     <p>{base.status.effective_ref ? t("resourceSettings.effective", { revision: base.status.effective_ref.revision }) : t("resourceSettings.candidate")}</p>
-    <p>{t("resourceSettings.origin", { origin: resourceDetailLabel(t, "origin", base.origin) })}{originDetails}</p>
+    <p>{t("resourceSettings.origin", { origin: resourceDetailLabel(t, "origin", base.origin) })}</p>
     {children}
     <ResourceDiagnostics issues={[...base.status.validation.issues, ...base.status.projection.issues]} />
   </div>;

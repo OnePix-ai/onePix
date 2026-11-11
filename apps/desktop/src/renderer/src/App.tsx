@@ -21,7 +21,6 @@ import {
 import { ProjectSidebar } from "./features/projects/ProjectSidebar.js";
 import {MaterialWorkbench} from "./features/libraries/MaterialWorkbench.js";
 import { KnowledgeWorkbench } from "./features/libraries/KnowledgeWorkbench.js";
-import { MemoryWorkbench } from "./features/libraries/MemoryWorkbench.js";
 import { SkillWorkbench } from "./features/libraries/SkillWorkbench.js";
 import { ProjectInformation } from
   "./features/settings/ProjectInformation.js";
@@ -496,17 +495,6 @@ function Workbench(): React.JSX.Element {
         onWorkflowCatalogChanged={workflowCatalogChanged}
       />
     )
-    : workspace.destination.section === "memory"
-    ? (
-      <MemoryWorkbench
-        key={resourceEntry?.kind==="resource"&&resourceEntry.ref.kind==="memory"?JSON.stringify(resourceEntry.ref):"memory"}
-        initialReference={resourceEntry?.kind==="resource"&&resourceEntry.ref.kind==="memory"?resourceEntry.ref:undefined}
-        api={api.taskResources}
-        onDetailChange={setLibraryDetail}
-        projects={projects}
-        utilityReady={health === "ready"}
-      />
-    )
     : workspace.destination.section === "knowledge"
     ? (
       <KnowledgeWorkbench
@@ -663,14 +651,12 @@ function Workbench(): React.JSX.Element {
 }
 
 function configurationLabel(
-  section: "knowledge" | "memory" | "settings" | "skills" | "styles",
+  section: "knowledge" | "settings" | "skills" | "styles",
   t: ReturnType<typeof useI18n>["t"],
 ): string {
   switch (section) {
     case "knowledge":
       return t("workspace.configuration.knowledge");
-    case "memory":
-      return t("workspace.configuration.memory");
     case "settings":
       return t("workspace.configuration.settings");
     case "skills":

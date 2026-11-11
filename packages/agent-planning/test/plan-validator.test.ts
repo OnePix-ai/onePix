@@ -7,7 +7,6 @@ import {
 } from "@onepix/agent-contracts";
 import { createStandardInput } from "@onepix/application";
 import { templateBundleRefSchema } from "@onepix/domain";
-import { InMemoryMemoryStore } from "@onepix/memory";
 import {
   ContextAssembler,
   AgentExecutionModelUnavailableError,
@@ -290,7 +289,6 @@ const plan = {
 async function fixture(catalog: AgentCapabilityCatalogV1 = capabilityCatalog) {
   const tools = new ToolRegistry(definitions);
   const skills = new SkillRegistry(tools, skillManifests);
-  const memory = new InMemoryMemoryStore();
   const documents = new InMemoryDocumentStore();
   const content = "The approved launch brief requires concise language.";
   await documents.put({
@@ -302,7 +300,6 @@ async function fixture(catalog: AgentCapabilityCatalogV1 = capabilityCatalog) {
   });
   const assembled = await new ContextAssembler({
     documents,
-    memory,
     retriever: new DeterministicTokenRetriever(documents),
     skills,
     tools,

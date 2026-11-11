@@ -5,7 +5,7 @@ import {tmpdir} from "node:os";
 import {join} from "node:path";
 import {afterEach,expect,it,vi} from "vitest";
 import {canonicalCreationValue,unwrapResource,ResourceOwnerError} from "@onepix/application";
-import {KnowledgeResourceOwner,knowledgeResourceBodySchema,MemoryResourceOwner,memoryResourceBodySchema,SkillResourceOwner,skillResourceBodySchema,StyleResourceOwner} from "@onepix/library-management";
+import {KnowledgeResourceOwner,knowledgeResourceBodySchema,SkillResourceOwner,skillResourceBodySchema,StyleResourceOwner} from "@onepix/library-management";
 import {styleSourceBodySchema,resourceOperationSchema} from "@onepix/domain";
 import {FileResourceAttachmentStore,FileResourceIntentAdmissionStore,FileResourceOwnerRepository,FileKnowledgeProjectionStore,FileResourceCatalog,FileResourceManagementStore,resourceContentDigest} from "@onepix/persistence";
 import {ToolRegistry} from "@onepix/tools";
@@ -19,9 +19,8 @@ async function setup(message="把这段总结保存为知识",system?:any){
  const root=await mkdtemp(join(tmpdir(),"author-resource-"));roots.push(root);
  const isSystemId=(kind:string,id:string)=>kind==="style"&&id==="style.builtin";
  const files=new FileResourceAttachmentStore({root,isSystemId});
- const common=<T>(kind:"knowledge"|"memory"|"skill"|"style",body:z.ZodType<T>)=>({repository:new FileResourceOwnerRepository({root,kind,body,isSystemId,...(kind==="style"&&system?{readSystem:async()=>system,getSystem:async()=>system}:{})}),admissions:new FileResourceIntentAdmissionStore({root,kind,body,isSystemId}),digests:{digest:async(value:unknown)=>hash(value)},isSystemId});
+ const common=<T>(kind:"knowledge"|"skill"|"style",body:z.ZodType<T>)=>({repository:new FileResourceOwnerRepository({root,kind,body,isSystemId,...(kind==="style"&&system?{readSystem:async()=>system,getSystem:async()=>system}:{})}),admissions:new FileResourceIntentAdmissionStore({root,kind,body,isSystemId}),digests:{digest:async(value:unknown)=>hash(value)},isSystemId});
  const knowledge=new KnowledgeResourceOwner({...common("knowledge",knowledgeResourceBodySchema),files,projections:new FileKnowledgeProjectionStore({root,files})});
- const memory=new MemoryResourceOwner({...common("memory",memoryResourceBodySchema),evidence:{resolve:async()=>undefined}});
  let evaluations=0;
  const skill=new SkillResourceOwner({...common("skill",skillResourceBodySchema),files,bytesDigest:{digest:async bytes=>bytesHash(bytes)},runtime:{snapshot:async()=>({tools:new ToolRegistry(),commands:[],skills:[],capabilities:[],permissions:{browser:false,scripts:false,credential_slots:[],network_hosts:[],workspace_prefixes:[]}})},evaluation:{reconcile:async()=>{evaluations++;throw Error("save must not evaluate");}}});
  const style=new StyleResourceOwner({...common("style",styleSourceBodySchema),files,bytesDigest:{digest:async bytes=>bytesHash(bytes)},validation:{validate:async()=>({state:"passed",issues:[]})} as any});
@@ -29,7 +28,7 @@ async function setup(message="把这段总结保存为知识",system?:any){
  const execution={task_session_id:"task",access:{actor:"agent",task_scope:scope,allow_global:true},management_evidence:evidence,action:{timestamp:"2026-10-23T00:00:00Z"},revalidate:async()=>{}} as any;
  const source={handle:"source_summary",kind:"assistant",digest:bytesHash("Original script summary"),media_type:"text/plain",base64:Buffer.from("Original script summary").toString("base64"),provenance:"assistant event 0"};
  const catalog=new FileResourceCatalog({root,describe:value=>({...value.metadata,state_revision:value.state.state_revision,status:value.state.status,default_bindings:[...value.defaults],system_protected:false,allowed_operations:[...resourceOperationSchema.options],restrictions:[]})});
- const options={root,host:{owners:{knowledge,memory,skill,style},files,catalog},execution,resolveSources:async()=>[source],signal:new AbortController().signal} as any;
+ const options={root,host:{owners:{knowledge,skill,style},files,catalog},execution,resolveSources:async()=>[source],signal:new AbortController().signal} as any;
  return {root,files,knowledge,skill,style,options,source,execution,evaluations:()=>evaluations};
 }
 it("saves owned knowledge source and sections, indexes them, and replays one original save after a fresh action",async()=>{
@@ -223,9 +222,7 @@ it("reports unavailable sources and invalid Skill inventory as known pre-admissi
  const app=await setup();expect(await runResourceAuthorCommand(app.options,{schema_version:1,kind:"knowledge",fields,source_handle:"source_missing"})).toMatchObject({saved:false,rejection:{code:"not_found",reason:"resource_authoring_source_unavailable"}});
  const skill=await setup("save skill"),input=skillInput();input.files=[{path:"SKILL.md",media_type:"text/plain",text:"replacement"}];
  expect(await runResourceAuthorCommand(skill.options,input)).toMatchObject({saved:false,rejection:{code:"validation_failed",reason:"resource_authoring_skill_path_invalid"}});
- const memory=await setup("请记住这次不要大标题"),task=`task_session_${"b".repeat(26)}`;memory.execution.task_session_id=task;memory.execution.management_evidence.task_session_id=task;
- expect(await runResourceAuthorCommand(memory.options,{schema_version:1,kind:"memory",fields,preference_key:"titles"})).toMatchObject({saved:false,rejection:{code:"validation_failed",reason:"resource_authoring_stable_preference_required"}});
- const {readdir}=await import("node:fs/promises");for(const fixture of [app,skill,memory])expect(await readdir(fixture.root)).toEqual([]);
+ const {readdir}=await import("node:fs/promises");for(const fixture of [app,skill])expect(await readdir(fixture.root)).toEqual([]);
 });
 
 it("turns a typed source scope denial into a bounded known rejection before admission",async()=>{

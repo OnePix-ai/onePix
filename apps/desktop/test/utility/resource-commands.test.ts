@@ -7,7 +7,7 @@ import type { z } from "zod";
 import { AgentCommandRegistry, type AgentCommandRunContext } from "@onepix/agent-execution";
 import { unwrapResource, type ResourceAccessContext } from "@onepix/application";
 import { resourceOperationSchema, styleProfileBodySchema, type ResourceIdentity, type ResourceRevisionRef } from "@onepix/domain";
-import { KnowledgeResourceOwner, MemoryResourceOwner, SkillResourceOwner, StyleResourceOwner, createResourceToolkit, knowledgeResourceBodySchema, memoryResourceBodySchema, skillResourceBodySchema } from "@onepix/library-management";
+import { KnowledgeResourceOwner, SkillResourceOwner, StyleResourceOwner, createResourceToolkit, knowledgeResourceBodySchema, skillResourceBodySchema } from "@onepix/library-management";
 import { FileResourceAttachmentStore, FileResourceCatalog, FileResourceIntentAdmissionStore, FileResourceOwnerRepository, FileKnowledgeProjectionStore } from "@onepix/persistence";
 import { ToolRegistry } from "@onepix/tools";
 import { canonicalAgentJson, recordFileName } from "../../../../packages/persistence/src/agent-record-file.js";
@@ -25,7 +25,7 @@ const fields = { name: "创作资源", summary: "可读取及维护", applicabil
 const hash = (value: unknown) => createHash("sha256").update(canonicalAgentJson(value)).digest("hex");
 const identity = (kind: ResourceIdentity["kind"], id = `${kind}.custom`): ResourceIdentity => ({ kind, id, scope });
 const createIntent = (kind: ResourceIdentity["kind"], body: unknown, id?: string) => ({ schema_version: 1, action: "create", identity: identity(kind, id), fields, body, reason: "保存可复用的创作资源" });
-const memory = { schema_version: 1, preference_key: "narration.concise", content: "短句，留白。", basis: "inferred", evidence: [{ kind: "inference", rationale: "从当前草稿提炼，等待明确依据" }], merged_sources: [] };
+const guidance = { schema_version: 1, subtype: "collection", description: "短句，留白。" };
 const skill = (files: unknown[] = []) => ({ schema_version: 1, manifest: { schema_version: 2, id: "skill.custom", version: "1.0.0", description: "Keep facts in concise sentences", capabilities: ["script.edit"], dependencies: { commands: [], skills: [] }, permissions: { browser: false, scripts: false, credential_slots: [], network_hosts: [], workspace_prefixes: [] }, execution: { worker_role: "editor", max_turns: 2, max_retries: 0, completion_artifact_kinds: ["script"] } }, markdown: "---\nname: skill.custom\ndescription: Keep facts in concise sentences\n---\n保留事实，用短句表达。", files, resource_dependencies: [], examples: [{ id: "facts", input: "缩短一句话", criteria: [{ id: "preserve", instruction: "原事实保持完整" }] }] });
 
 async function setup(options: { scope?: ResourceAccessContext["task_scope"]; allowGlobal?: boolean; loseReply?: boolean; interruptCommit?: boolean } = {}) {
@@ -41,7 +41,6 @@ async function setup(options: { scope?: ResourceAccessContext["task_scope"]; all
   const bytesDigest = { digest: async (bytes: Uint8Array) => createHash("sha256").update(bytes).digest("hex") };
   const open = (now = timestamp) => {
     const owners = {
-      memory: new MemoryResourceOwner({ ...common("memory", memoryResourceBodySchema), evidence: { resolve: async () => undefined } }),
       knowledge: new KnowledgeResourceOwner({ ...common("knowledge", knowledgeResourceBodySchema), files, projections: new FileKnowledgeProjectionStore({ root, files }) }),
       skill: new SkillResourceOwner({ ...common("skill", skillResourceBodySchema), files, bytesDigest, runtime: { snapshot: async () => ({ tools: new ToolRegistry(), commands: [], skills: [], capabilities: ["script.edit"], permissions: { browser: false, scripts: false, credential_slots: [], network_hosts: [], workspace_prefixes: [] } }) } }),
       style: new StyleResourceOwner({ ...common("style", styleProfileBodySchema), files, bytesDigest, validation: new StyleSourceValidator({ files, fonts: new StyleFontLoader({ packagedRoot: resolve("resources"), files }) }) }),
@@ -91,10 +90,10 @@ it("keeps a post-commit missing knowledge attachment uncertain without repeating
   expect(await savedResourceFiles(test.root)).toEqual(saved);
 });
 
-it("uses all four concrete owners and exposes typed portable model inputs without authority fields", async () => {
+it("uses all three concrete owners and exposes typed portable model inputs without authority fields", async () => {
   const app = (await setup()).open();
-  const bodies = { memory, knowledge: { schema_version: 1, subtype: "collection", description: "研究资料" }, skill: skill(), style: source().body };
-  for (const kind of ["memory", "knowledge", "skill", "style"] as const) {
+  const bodies = { knowledge: guidance, skill: skill(), style: source().body };
+  for (const kind of ["knowledge", "skill", "style"] as const) {
     const command = `resources.${kind}.mutate`;
     const receipt = ok(await app.call(command, createIntent(kind, bodies[kind]))).receipt;
     expect(receipt.resource_ref).toMatchObject({ kind, revision: 0 });
@@ -104,7 +103,7 @@ it("uses all four concrete owners and exposes typed portable model inputs withou
     expect(JSON.parse(page.text)).toEqual(bodies[kind]);
     const definition = app.commands.find(c => c.id === command)!;
     expect(definition.inputSchema.safeParse({ ...createIntent(kind, bodies[kind]), actor: "system" }).success).toBe(false);
-    expect(definition.inputSchema.safeParse(createIntent(kind === "memory" ? "knowledge" : "memory", bodies[kind])).success).toBe(false);
+    expect(definition.inputSchema.safeParse(createIntent(kind === "knowledge" ? "style" : "knowledge", bodies[kind])).success).toBe(false);
   }
   const descriptors = app.registry.creationDescriptors(app.context.task.allowed_commands);
   const shape = JSON.stringify(descriptors.find(d => d.tool.id === "resources.skill.mutate")!.input_schema);
@@ -114,22 +113,22 @@ it("uses all four concrete owners and exposes typed portable model inputs withou
 
 it("recovers the original durable operation after a lost acknowledgement and service reconstruction", async () => {
   const test = await setup({ loseReply: true }); const first = test.open();
-  const intent = createIntent("memory", memory);
-  expect(ok(await first.call("resources.memory.mutate", intent, "original")).receipt.committed_at).toBe(timestamp);
+  const intent = createIntent("knowledge", guidance);
+  expect(ok(await first.call("resources.knowledge.mutate", intent, "original")).receipt.committed_at).toBe(timestamp);
   const next = test.open("2026-09-09T00:00:00Z");
-  const recovered = ok(await next.call("resources.memory.mutate", intent, "original", true));
+  const recovered = ok(await next.call("resources.knowledge.mutate", intent, "original", true));
   expect(recovered.receipt.resource_ref.revision).toBe(0);
   expect(recovered.receipt.committed_at).toBe(timestamp);
-  const replay = ok(await test.open().call("resources.memory.mutate", intent, "original", true));
+  const replay = ok(await test.open().call("resources.knowledge.mutate", intent, "original", true));
   expect(replay.receipt).toEqual(recovered.receipt);
-  const conflict = await test.open().call("resources.memory.mutate", createIntent("memory", { ...memory, content: "不同内容" }), "original", true);
+  const conflict = await test.open().call("resources.knowledge.mutate", createIntent("knowledge", { ...guidance, description: "不同内容" }), "original", true);
   expect(conflict).toMatchObject({ status: "error", error: { code: "operation_conflict" } });
-  expect(ok(await next.call("resources.history", { identity: identity("memory"), limit: 64 })).items).toHaveLength(1);
+  expect(ok(await next.call("resources.history", { identity: identity("knowledge"), limit: 64 })).items).toHaveLength(1);
 });
 
 it("reads exact historical Unicode body pages without following a new current revision", async () => {
-  const app = (await setup()).open(); const original = ok(await app.call("resources.memory.mutate", createIntent("memory", memory))).receipt.resource_ref;
-  ok(await app.call("resources.memory.mutate", { ...createIntent("memory", { ...memory, content: "新的候选" }), action: "update", expected_revision: 0 }, "edit"));
+  const app = (await setup()).open(); const original = ok(await app.call("resources.knowledge.mutate", createIntent("knowledge", guidance))).receipt.resource_ref;
+  ok(await app.call("resources.knowledge.mutate", { ...createIntent("knowledge", { ...guidance, description: "新的候选" }), action: "update", expected_revision: 0 }, "edit"));
   let text = "", offset = 0;
   for (;;) {
     const page = ok(await app.call("resources.read", { ref: original, offset, limit: 7 }));
@@ -137,8 +136,8 @@ it("reads exact historical Unicode body pages without following a new current re
     expect(new TextEncoder().encode(page.text).byteLength).toBeLessThanOrEqual(7);
     text += page.text; if (page.next_offset === undefined) break; expect(page.next_offset).toBeGreaterThan(offset); offset = page.next_offset;
   }
-  expect(JSON.parse(text)).toEqual(memory);
-  const full = new TextEncoder().encode(JSON.stringify(memory)); const split = full.findIndex(byte => (byte & 0xc0) === 0x80);
+  expect(JSON.parse(text)).toEqual(guidance);
+  const full = new TextEncoder().encode(JSON.stringify(guidance)); const split = full.findIndex(byte => (byte & 0xc0) === 0x80);
   expect(await app.call("resources.read", { ref: original, offset: split, limit: 7 })).toMatchObject({ status: "error", error: { code: "validation_failed" } });
   expect(await app.call("resources.read", { ref: { ...original, digest: "f".repeat(64) }, offset: 0, limit: 64 })).toMatchObject({ status: "error" });
 });
@@ -171,13 +170,13 @@ it("reads knowledge and skill text beyond the first 64 KiB through exact control
 
 it("preserves system protection, trusted project isolation and command grants", async () => {
   const app = (await setup()).open();
-  expect(await app.call("resources.memory.mutate", createIntent("memory", memory, "memory.builtin"))).toMatchObject({ status: "error", error: { code: "protected_resource" } });
+  expect(await app.call("resources.knowledge.mutate", createIntent("knowledge", guidance, "knowledge.builtin"))).toMatchObject({ status: "error", error: { code: "protected_resource" } });
   const other = { kind: "project", project_id: `project_${"b".repeat(26)}` } as const;
-  const foreign = { ...createIntent("memory", memory), identity: { ...identity("memory"), scope: other } };
-  expect(await app.call("resources.memory.mutate", foreign, "foreign")).toMatchObject({ status: "error", error: { code: "scope_denied" } });
+  const foreign = { ...createIntent("knowledge", guidance), identity: { ...identity("knowledge"), scope: other } };
+  expect(await app.call("resources.knowledge.mutate", foreign, "foreign")).toMatchObject({ status: "error", error: { code: "scope_denied" } });
   const privateApp = (await setup({ scope: other, allowGlobal: false })).open();
-  expect(await privateApp.call("resources.memory.mutate", createIntent("memory", memory))).toMatchObject({ status: "error", error: { code: "scope_denied" } });
-  const request = app.request("resources.memory.mutate", createIntent("memory", memory));
+  expect(await privateApp.call("resources.knowledge.mutate", createIntent("knowledge", guidance))).toMatchObject({ status: "error", error: { code: "scope_denied" } });
+  const request = app.request("resources.knowledge.mutate", createIntent("knowledge", guidance));
   await expect(app.registry.executeCreation(request, { ...app.context, approval: { ...app.context.approval, approved_commands: [] } }, false)).rejects.toThrow("approved command grant");
   await expect(app.registry.executeCreation(request, { ...app.context, autonomy: { ...app.context.autonomy, allow_safe_local_writes: false } }, false)).rejects.toThrow("local writes");
   await expect(app.registry.executeCreation(request, { ...app.context, signal: AbortSignal.abort() }, false)).rejects.toThrow();
@@ -248,20 +247,20 @@ it("preserves a real dependency error and never replays an uncommitted deletion 
 
 it("looks up original receipts without executing absent operations or replaying effects", async () => {
   const test = await setup(); const app = test.open();
-  const command = "resources.memory.mutate", intent = createIntent("memory", memory);
+  const command = "resources.knowledge.mutate", intent = createIntent("knowledge", guidance);
   const request = app.request(command, intent, "lookup-original");
   expect(await app.registry.lookupCreation(request, app.context)).toBeUndefined();
-  expect(unwrapResource(await app.owners.memory.get(access, identity("memory")))).toBeUndefined();
+  expect(unwrapResource(await app.owners.knowledge.get(access, identity("knowledge")))).toBeUndefined();
   const original = await app.call(command, intent, "lookup-original");
-  const current = ok(await app.call("resources.get", { identity: identity("memory") }));
-  const validate = { schema_version: 1, action: "validate", identity: identity("memory"), expected_revision: 0, expected_state_revision: current.state.state_revision, reason: "验证" };
+  const current = ok(await app.call("resources.get", { identity: identity("knowledge") }));
+  const validate = { schema_version: 1, action: "validate", identity: identity("knowledge"), expected_revision: 0, expected_state_revision: current.state.state_revision, reason: "验证" };
   const validation = await app.call(command, validate, "lookup-validation");
-  await app.call(command, { ...intent, action: "update", expected_revision: 0, body: { ...memory, content: "后续修改" } }, "later-edit");
+  await app.call(command, { ...intent, action: "update", expected_revision: 0, body: { ...guidance, description: "后续修改" } }, "later-edit");
   const next = test.open("2026-09-09T00:00:00Z");
-  next.owners.memory.mutate = async () => { throw new Error("lookup must never mutate"); };
+  next.owners.knowledge.mutate = async () => { throw new Error("lookup must never mutate"); };
   expect(await next.registry.lookupCreation(request, next.context)).toEqual({ status: "succeeded", output: original });
   expect(await next.registry.lookupCreation(next.request(command, validate, "lookup-validation"), next.context)).toEqual({ status: "succeeded", output: validation });
-  expect(await next.registry.lookupCreation(next.request(command, { ...intent, body: { ...memory, content: "changed original" } }, "lookup-original"), next.context)).toMatchObject({ status: "failed", output: { status: "error", error: { code: "operation_conflict" } } });
+  expect(await next.registry.lookupCreation(next.request(command, { ...intent, body: { ...guidance, description: "changed original" } }, "lookup-original"), next.context)).toMatchObject({ status: "failed", output: { status: "error", error: { code: "operation_conflict" } } });
 });
 
 async function savedResourceFiles(root: string): Promise<Record<string, string>> {
@@ -277,14 +276,14 @@ async function savedResourceFiles(root: string): Promise<Record<string, string>>
 
 it("keeps receipt lookup read-only for lost acknowledgements and unresolved projections", async () => {
   const test = await setup({ loseReply: true }); const app = test.open();
-  const command = "resources.memory.mutate", intent = createIntent("memory", memory);
+  const command = "resources.knowledge.mutate", intent = createIntent("knowledge", guidance);
   expect(await app.call(command, intent, "lost")).toMatchObject({ status: "ok" });
   const next = test.open();
   const before = await savedResourceFiles(test.root);
   const recovered = await next.registry.lookupCreation(next.request(command, intent, "lost"), next.context);
   expect(recovered).toMatchObject({ status: "succeeded", output: { status: "ok", value: { settlement: "not_required", receipt: { committed_at: timestamp } } } });
   expect(await savedResourceFiles(test.root)).toEqual(before);
-  const fresh = createIntent("memory", memory, "memory.unstarted");
+  const fresh = createIntent("knowledge", guidance, "knowledge.unstarted");
   expect(await next.registry.lookupCreation(next.request(command, fresh, "unstarted"), next.context)).toBeUndefined();
   expect(await savedResourceFiles(test.root)).toEqual(before);
   const styleCommand = "resources.style.mutate";
@@ -303,13 +302,13 @@ it("keeps receipt lookup read-only for lost acknowledgements and unresolved proj
 
 it("does not commit an admitted operation while looking up its missing receipt", async () => {
   const test = await setup({ interruptCommit: true }), app = test.open();
-  const command = "resources.memory.mutate", intent = createIntent("memory", memory);
+  const command = "resources.knowledge.mutate", intent = createIntent("knowledge", guidance);
   expect(await app.call(command, intent, "prepared")).toMatchObject({ status: "error" });
   const before = await savedResourceFiles(test.root);
   expect(Object.keys(before).length).toBeGreaterThan(0);
   expect(await app.registry.lookupCreation(app.request(command, intent, "prepared"), app.context)).toBeUndefined();
   expect(await savedResourceFiles(test.root)).toEqual(before);
-  expect(unwrapResource(await app.owners.memory.get(access, identity("memory")))).toBeUndefined();
+  expect(unwrapResource(await app.owners.knowledge.get(access, identity("knowledge")))).toBeUndefined();
 });
 
 it("resolves an eligible exact or default resource through the actual read-only Agent tool", async () => {
@@ -333,14 +332,13 @@ it("resolves an eligible exact or default resource through the actual read-only 
 
 it("constructs only read operations without mutation or evaluation owner ports", async () => {
   const test = await setup(), app = test.open();
-  const original = ok(await app.call("resources.memory.mutate", createIntent("memory", memory), "readonly-source")).receipt.resource_ref;
+  const original = ok(await app.call("resources.knowledge.mutate", createIntent("knowledge", guidance), "readonly-source")).receipt.resource_ref;
   const isSystemId = () => false;
   const repository = <T>(kind: ResourceIdentity["kind"], body: z.ZodType<T>) => new FileResourceOwnerRepository({ root: test.root, kind, body, isSystemId });
   const knowledge = repository("knowledge", knowledgeResourceBodySchema);
   const toolkit = createResourceToolkit({ mode: "read", files: test.files,
     catalog: new FileResourceCatalog({ root: test.root, describe: value => ({ ...value.metadata, state_revision: value.state.state_revision, status: value.state.status, default_bindings: [...value.defaults], system_protected: false, allowed_operations: [...resourceOperationSchema.options], restrictions: [] }) }),
     owners: {
-      memory: repository("memory", memoryResourceBodySchema),
       skill: repository("skill", skillResourceBodySchema),
       style: repository("style", styleProfileBodySchema),
       knowledge: { get: knowledge.get.bind(knowledge), readRevision: knowledge.readRevision.bind(knowledge), readVersion: knowledge.readVersion.bind(knowledge), history: knowledge.history.bind(knowledge), readSection: app.owners.knowledge.readSection.bind(app.owners.knowledge), search: app.owners.knowledge.search.bind(app.owners.knowledge) },
@@ -354,7 +352,7 @@ it("constructs only read operations without mutation or evaluation owner ports",
   const before = await savedResourceFiles(test.root);
   const result = await registry.executeCreation(request, app.context, false);
   expect(result.status).toBe("succeeded");
-  expect(JSON.parse(ok(result.output).text)).toEqual(memory);
+  expect(JSON.parse(ok(result.output).text)).toEqual(guidance);
   expect(await savedResourceFiles(test.root)).toEqual(before);
 });
 
@@ -373,8 +371,8 @@ it("keeps the complete asynchronous resource invocation in its original executio
     now() { const current = storage.getStore(); expect(current).toBeDefined(); stages.push(`${current!.phase}:timestamp`); return timestamp; },
     withinExecution(context, phase, invoke) { expect(storage.getStore()).toBeUndefined(); stages.push(`${phase}:hook`); return storage.run({ context, phase }, invoke); },
   });
-  const command = commands.find(item => item.id === "resources.memory.mutate")!;
-  const input = createIntent("memory", memory), request = app.request(command.id, input, "hook-phases"), context = { ...app.context, request };
+  const command = commands.find(item => item.id === "resources.knowledge.mutate")!;
+  const input = createIntent("knowledge", guidance), request = app.request(command.id, input, "hook-phases"), context = { ...app.context, request };
   const output = await command.execute(input, context);
   expect(await command.lookup!(input, context)).toEqual({ status: "succeeded", output });
   expect(await command.reconcile!(input, context)).toEqual({ status: "succeeded", output });
@@ -402,7 +400,7 @@ it("isolates overlapping resource command contexts through access and owner awai
     now: () => timestamp,
     withinExecution(context, _phase, invoke) { return storage.run(context, invoke); },
   });
-  const command = commands.find(item => item.id === "resources.get")!, input = { identity: identity("memory") };
+  const command = commands.find(item => item.id === "resources.get")!, input = { identity: identity("knowledge") };
   const contexts = ["first", "second"].map(key => ({ ...app.context, request: app.request(command.id, input, key) }));
   await Promise.all(contexts.map(context => command.execute(input, context)));
   expect(observed.sort()).toEqual(contexts.map(context => context.request.command_id).sort());
@@ -423,28 +421,28 @@ it.each(["access", "timestamp", "owner", "lookup"])("cleans up the resource invo
     now() { if (stage === "timestamp") fail(); return timestamp; },
     withinExecution(_context, phase, invoke) { return storage.run(phase, invoke); },
   });
-  const command = commands.find(item => item.id === "resources.memory.mutate")!, input = createIntent("memory", memory), context = { ...app.context, request: app.request(command.id, input) };
+  const command = commands.find(item => item.id === "resources.knowledge.mutate")!, input = createIntent("knowledge", guidance), context = { ...app.context, request: app.request(command.id, input) };
   await expect(stage === "lookup" ? command.lookup!(input, context) : command.execute(input, context)).rejects.toThrow(`failed-${stage}`);
   expect(storage.getStore()).toBeUndefined();
 });
 
-it.each(["memory","knowledge","skill","style"] as const)("reports real %s owner denials as failed creator observations",async kind=>{
- const app=(await setup({allowGlobal:false})).open(),bodies={memory,knowledge:{schema_version:1,subtype:"collection",description:"Research"},skill:skill(),style:source().body};
+it.each(["knowledge","skill","style"] as const)("reports real %s owner denials as failed creator observations",async kind=>{
+ const app=(await setup({allowGlobal:false})).open(),bodies={knowledge:guidance,skill:skill(),style:source().body};
  const result=await app.registry.executeCreation(app.request(`resources.${kind}.mutate`,createIntent(kind,bodies[kind]),`deny-${kind}`),app.context,false);
  expect(result).toMatchObject({status:"failed",output:{status:"error",error:{code:"scope_denied"}}});
 });
 it("reports a real stale resource update as recoverable failure without changing its history",async()=>{
- const app=(await setup()).open(),command="resources.memory.mutate";
- await app.call(command,createIntent("memory",memory),"initial");
- const result=await app.registry.executeCreation(app.request(command,{...createIntent("memory",memory),action:"update",expected_revision:42},"stale"),app.context,false);
+ const app=(await setup()).open(),command="resources.knowledge.mutate";
+ await app.call(command,createIntent("knowledge",guidance),"initial");
+ const result=await app.registry.executeCreation(app.request(command,{...createIntent("knowledge",guidance),action:"update",expected_revision:42},"stale"),app.context,false);
  expect(result).toMatchObject({status:"failed",output:{status:"error",error:{code:"revision_conflict"}}});
- expect(ok(await app.call("resources.history",{identity:identity("memory"),limit:64})).items).toHaveLength(1);
+ expect(ok(await app.call("resources.history",{identity:identity("knowledge"),limit:64})).items).toHaveLength(1);
 });
 
 it("never creates an absent resource while reconciling an original command",async()=>{
- const test=await setup(),app=test.open(),request=app.request("resources.memory.mutate",createIntent("memory",memory),"never-dispatched");
+ const test=await setup(),app=test.open(),request=app.request("resources.knowledge.mutate",createIntent("knowledge",guidance),"never-dispatched");
  const before=await savedResourceFiles(test.root);
  expect(await app.registry.executeCreation(request,app.context,true)).toMatchObject({status:"unknown"});
  expect(await savedResourceFiles(test.root)).toEqual(before);
- expect(unwrapResource(await app.owners.memory.get(access,identity("memory")))).toBeUndefined();
+ expect(unwrapResource(await app.owners.knowledge.get(access,identity("knowledge")))).toBeUndefined();
 });

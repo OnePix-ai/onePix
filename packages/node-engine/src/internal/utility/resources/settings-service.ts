@@ -2,7 +2,7 @@
 import { historyMediaDescriptorSchema, settingsResourceActionSchema, settingsResourceValueSchema, type SettingsResourceAction, type SettingsResourceValue } from "@onepix/contracts";
 import { ResourceOwnerError, requireOwnerScope, unwrapResource, type ResourceMutationContext, type ResourceOwnedCurrent } from "@onepix/application";
 import { sameResourceIdentity, sameResourceRevision, sameResourceScope, type ResourceIdentity } from "@onepix/domain";
-import { upgradeStyleSource,describeResource, readOwnedResourceBytes, styleRepresentativeManifestSchema, type KnowledgeDocumentBody, type MemoryResourceOwner, type MemoryResourceBody, type SkillResourceOwner, type StyleResourceOwner } from "@onepix/library-management";
+import { upgradeStyleSource,describeResource, readOwnedResourceBytes, styleRepresentativeManifestSchema, type KnowledgeDocumentBody, type SkillResourceOwner, type StyleResourceOwner } from "@onepix/library-management";
 import { FileSkillEvaluationAttemptStore, type TaskResourceStore } from "@onepix/persistence";
 import { FileSettingsEffectControl, settingsEffectAdmissionDigest } from "./settings-effect-control.js";
 import { textSkillPreDemandIssues } from "./text-skill-evaluator.js";
@@ -15,7 +15,6 @@ interface Input {
   readonly host: Sources;
   readonly prepareSystem?: (ref: import("@onepix/domain").ResourceRevisionRef) => Promise<void>;
 
-  readonly memory: MemoryResourceOwner;
   readonly owners?: { readonly skill: SkillResourceOwner; readonly style: StyleResourceOwner };
   readonly previewResources?: Pick<TaskResourceStore, "resolve">;
   readonly effectControl?: FileSettingsEffectControl;
@@ -28,7 +27,6 @@ interface Input {
 export async function executeSettingsResource(input: Input): Promise<SettingsResourceValue> {
   const {
     host,
-    memory,
     check
   } = input;
   const context = structuredClone(input.context);
@@ -111,16 +109,14 @@ export async function executeSettingsResource(input: Input): Promise<SettingsRes
           kind: action.identity.kind,
           purpose: "creation"
         }));
-        const body = current.content.body as import("@onepix/library-management").KnowledgeResourceBody | MemoryResourceBody;
+        const body = current.content.body as import("@onepix/library-management").KnowledgeResourceBody;
         const body_summary = action.identity.kind === "skill" || action.identity.kind === "style" ? {
           subtype: action.identity.kind
-        } : "subtype" in body ? {
+        } : {
           subtype: body.subtype,
           ...(body.subtype === "document" ? {
             collection: body.collection
           } : {})
-        } : {
-          subtype: "memory"
         };
         const proof=action.identity.kind==="skill"?await host.skillTrials.read(context,current.state.ref,()=>new Date(context.timestamp)):undefined;
         return result({
@@ -282,8 +278,8 @@ export async function executeSettingsResource(input: Input): Promise<SettingsRes
     case "retry":
       throw new ResourceOwnerError("scope_denied", "Retry correlation is resolved only by the authenticated main host");
   }
-  const resourceKind = action.kind === "save_memory" ? "memory" : action.kind === "save_collection" || action.kind === "save_document" ? "knowledge" : action.kind === "save_skill" ? "skill" : action.kind === "save_style" ? "style" : action.kind === "clone" ? action.source.kind : action.resource_kind;
-  const owner = resourceKind === "memory" ? memory : resourceKind === "knowledge" ? host.knowledge : input.owners?.[resourceKind];
+  const resourceKind = action.kind === "save_collection" || action.kind === "save_document" ? "knowledge" : action.kind === "save_skill" ? "skill" : action.kind === "save_style" ? "style" : action.kind === "clone" ? action.source.kind : action.resource_kind;
+  const owner = resourceKind === "knowledge" ? host.knowledge : input.owners?.[resourceKind];
   if (!owner) throw new ResourceOwnerError("unsupported_capability", `${resourceKind} settings owner is unavailable`);
   const identity: ResourceIdentity | undefined = "id" in action ? {
     kind: resourceKind,
@@ -292,39 +288,10 @@ export async function executeSettingsResource(input: Input): Promise<SettingsRes
   } : undefined;
   let intent: unknown;
   const reason = "Apply explicit user settings action";
-  if (action.kind === "save_memory" || action.kind === "save_collection" || action.kind === "save_document" || action.kind === "save_skill" || action.kind === "save_style") {
+  if (action.kind === "save_collection" || action.kind === "save_document" || action.kind === "save_skill" || action.kind === "save_style") {
     let body: unknown;
     if (action.kind === "save_skill" || action.kind === "save_style") {
       body = action.body;
-    } else if (action.kind === "save_memory") {
-      const admission = unwrapResource(await host.ownerDependencies.memory.admissions.readOriginal(context, context.operation_id));
-      await check();
-      const primary = admission?.command.primary;
-      let previous: MemoryResourceBody | undefined = primary?.kind === "content" ? primary.content.body : undefined;
-      if (!admission && action.expected_revision !== null) {
-        const current = unwrapResource(await memory.get(context, identity!));
-        await check();
-        if (!current || current.content.metadata.ref.revision !== action.expected_revision) throw new ResourceOwnerError("revision_conflict", "Memory changed; compare the current revision with the retained draft");
-        previous = current.content.body;
-        // Bind old direct-user evidence to its actual prior publication; viewing/renaming is not a new confirmation.
-        if (previous.content === action.content && previous.preference_key === action.preference_key) previous = {
-          ...previous,
-          evidence: previous.evidence.map(entry => entry.kind === "user_edit" && !entry.source_ref ? {
-            ...entry,
-            source_ref: current.content.metadata.ref
-          } : entry)
-        };
-      }
-      body = previous?.content === action.content && previous.preference_key === action.preference_key ? previous : {
-        schema_version: 1,
-        preference_key: action.preference_key,
-        content: action.content,
-        basis: "explicit",
-        evidence: [{
-          kind: "user_edit"
-        }],
-        merged_sources: []
-      };
     } else if (action.kind === "save_collection") {
       body = {
         schema_version: 1,

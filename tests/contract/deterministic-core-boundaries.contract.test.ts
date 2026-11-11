@@ -112,10 +112,6 @@ const boundaries: readonly PackageBoundary[] = [
   },
   {
     forbidden: [electron, react, providerOrAgentFramework, fileSystemOrProcess],
-    path: "packages/memory",
-  },
-  {
-    forbidden: [electron, react, providerOrAgentFramework, fileSystemOrProcess],
     path: "packages/retrieval",
   },
 ];

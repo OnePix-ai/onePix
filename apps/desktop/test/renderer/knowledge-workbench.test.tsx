@@ -8,7 +8,7 @@ import { resourceDescriptor } from "../task-resource-fixtures.js";
 import { mockSettingsScroll } from "./settings-scroll-fixture.js";
 afterEach(() => { cleanup(); vi.unstubAllGlobals(); });
 it("finds documents when the keyword or lifecycle filter has no matching collection row", async () => {
- const f = settingsFixture("knowledge"), original = f.settings.getMockImplementation()!;
+ const f = settingsFixture(), original = f.settings.getMockImplementation()!;
  const document = resourceDescriptor("knowledge.document-only", "knowledge", "孤立命中的文档", 0);
  f.records.push(document);
  f.settings.mockImplementation(async request => {
@@ -29,7 +29,7 @@ it("finds documents when the keyword or lifecycle filter has no matching collect
  }
 });
 it("separates collection navigation from documents and retains the selected collection while reading a document", async () => {
- const f = settingsFixture("knowledge"), original = f.settings.getMockImplementation()!;
+ const f = settingsFixture(), original = f.settings.getMockImplementation()!;
  const second = resourceDescriptor("knowledge.second", "knowledge", "角色资料", 0);
  const firstDocument = resourceDescriptor("knowledge.first-document", "knowledge", "拍摄规范", 0);
  const secondDocument = resourceDescriptor("knowledge.second-document", "knowledge", "人物设定", 0);
@@ -72,14 +72,53 @@ it("separates collection navigation from documents and retains the selected coll
  expect(within(collections()).queryByRole("button", { name: "选择拍摄规范" })).toBeNull();
 });
 it("keeps collection and document controls and edits real collection metadata", async () => {
- const f=settingsFixture("knowledge");renderSettings(KnowledgeWorkbench,f.api);const user=userEvent.setup();
+ const f=settingsFixture();renderSettings(KnowledgeWorkbench,f.api);const user=userEvent.setup();
  expect(await screen.findByRole("button",{name:"选择资料集合"})).toBeTruthy();
  expect(screen.getByRole("button",{name:"新建文档"})).toBeTruthy();
  const description=await screen.findByLabelText("说明");await user.clear(description);await user.type(description,"修订后的集合说明");await user.click(screen.getByRole("button",{name:"保存"}));
- await waitFor(()=>expect(f.settings).toHaveBeenCalledWith(expect.objectContaining({action:expect.objectContaining({kind:"save_collection",description:"修订后的集合说明",expected_revision:0})})));
+ await waitFor(()=>expect(f.settings).toHaveBeenCalledWith(expect.objectContaining({action:expect.objectContaining({kind:"save_collection",id:"knowledge.first",description:"修订后的集合说明",expected_revision:0})})));
+ const save = f.settings.mock.calls.find(([request]) => request.action.kind === "save_collection")![0];
+ expect(JSON.stringify(save)).not.toMatch(/evidence|actor|operation_id/);
+});
+it("retains a knowledge collection draft when a save reports a conflict", async () => {
+ const fixture = settingsFixture();
+ fixture.setFailure();
+ renderSettings(KnowledgeWorkbench, fixture.api);
+ const user = userEvent.setup();
+ const description = await screen.findByLabelText("说明") as HTMLTextAreaElement;
+ await user.clear(description);
+ await user.type(description, "保留这份草稿");
+ await user.click(screen.getByRole("button", { name: "保存" }));
+ await screen.findByText("资源已有更新版本，请比较后再保存保留的草稿。");
+ expect(description.value).toBe("保留这份草稿");
+});
+it("clears the displayed creation default with its exact binding revision", async () => {
+ const fixture = settingsFixture();
+ const settings = fixture.settings.getMockImplementation()!;
+ const binding = {
+  schema_version: 1 as const,
+  scope: { kind: "global" as const },
+  kind: "knowledge" as const,
+  purpose: "creation",
+  revision: 7,
+  target: fixture.descriptor.ref,
+  updated_at: "2026-09-12T00:00:00Z",
+ };
+ fixture.descriptor.default_bindings = [binding];
+ fixture.descriptor.status.effective_ref = null;
+ fixture.settings.mockImplementation(async request => request.action.kind === "get_default"
+  ? { kind: "settings", value: { kind: "get_default", binding } }
+  : settings(request));
+ renderSettings(KnowledgeWorkbench, fixture.api);
+ const clear = await screen.findByRole("button", { name: "清除创作默认" });
+ expect(screen.queryByRole("button", { name: "设为创作默认" })).toBeNull();
+ await userEvent.setup().click(clear);
+ await waitFor(() => expect(fixture.settings).toHaveBeenCalledWith(expect.objectContaining({
+  action: { kind: "set_default", resource_kind: "knowledge", expected_revision: 7, target: null },
+ })));
 });
 it("refreshes the collection heading after renaming without replacing the selected import reference", async () => {
- const f = settingsFixture("knowledge"), original = f.settings.getMockImplementation()!;
+ const f = settingsFixture(), original = f.settings.getMockImplementation()!;
  f.settings.mockImplementation(async request => {
   const result = await original(request);
   if (request.action.kind !== "save_collection") return result;
@@ -105,7 +144,7 @@ it("refreshes the collection heading after renaming without replacing the select
  expect(imports[0]).toMatchObject({ collection_ref: f.descriptor.ref });
 });
 it("offers clone instead of editing protected resources and reads history without mutation", async () => {
- const f=settingsFixture("knowledge");f.descriptor.system_protected=true;f.descriptor.allowed_operations=["read","history","clone"];renderSettings(KnowledgeWorkbench,f.api);const user=userEvent.setup();
+ const f=settingsFixture();f.descriptor.system_protected=true;f.descriptor.allowed_operations=["read","history","clone"];renderSettings(KnowledgeWorkbench,f.api);const user=userEvent.setup();
  await screen.findByRole("button",{name:"选择资料集合"});expect(screen.queryByRole("button",{name:"保存"})).toBeNull();
  expect(await screen.findByRole("button",{name:"克隆为自定义"})).toBeTruthy();await user.click(screen.getByRole("button",{name:"版本历史"}));
  await waitFor(()=>expect(f.settings).toHaveBeenCalledWith(expect.objectContaining({action:expect.objectContaining({kind:"history"})})));
@@ -113,7 +152,7 @@ it("offers clone instead of editing protected resources and reads history withou
 });
 it("retains an explicitly selected project collection while appending before import",async()=>{
  const scroll=mockSettingsScroll();
- const f=settingsFixture("knowledge"),original=f.settings.getMockImplementation()!,project_id=`project_${"p".repeat(26)}`;
+ const f=settingsFixture(),original=f.settings.getMockImplementation()!,project_id=`project_${"p".repeat(26)}`;
  f.descriptor.ref.scope={kind:"project",project_id};const second=structuredClone(f.descriptor);second.ref.id="knowledge.second";second.name="其他集合";f.records.push(second);
  f.settings.mockImplementation(async request=>{
   if(request.action.kind==="list") {

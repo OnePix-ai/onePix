@@ -3,7 +3,6 @@ import { act, cleanup, fireEvent, renderHook, screen, waitFor, within } from "@t
 import { afterEach, expect, it, vi } from "vitest";
 import type { ResourceCatalogCursor, ResourceDescriptor, ResourceScope } from "@onepix/domain";
 import type { RendererProjectSummaryV1 } from "@onepix/contracts";
-import { MemoryWorkbench } from "../../src/renderer/src/features/libraries/MemoryWorkbench.js";
 import { KnowledgeWorkbench } from "../../src/renderer/src/features/libraries/KnowledgeWorkbench.js";
 import { useSettingsResources, type SettingsScopeFilter } from "../../src/renderer/src/features/libraries/ResourceSettingsData.js";
 import { resourceDescriptor } from "../task-resource-fixtures.js";
@@ -21,11 +20,11 @@ const projects: readonly RendererProjectSummaryV1[] = [{ schema_version: 1, proj
 const globalScope = { kind: "global" } as const;
 const projectScope = { kind: "project", project_id: projectId } as const;
 
-function pagedSettingsFixture(kind: "memory" | "knowledge" = "memory") {
-  const fixture = settingsFixture(kind);
+function pagedSettingsFixture() {
+  const fixture = settingsFixture();
   const original = fixture.settings.getMockImplementation()!;
-  const second = resourceDescriptor(`${kind}.second`, kind, "Second page", 0);
-  const project = resourceDescriptor(`${kind}.project`, kind, "Project page", 0);
+  const second = resourceDescriptor("knowledge.second", "knowledge", "Second page", 0);
+  const project = resourceDescriptor("knowledge.project", "knowledge", "Project page", 0);
   const projectRecord = { ...project, ref: { ...project.ref, scope: projectScope } };
   fixture.records.push(second, projectRecord);
   const continuation: ResourceCatalogCursor = {
@@ -36,7 +35,7 @@ function pagedSettingsFixture(kind: "memory" | "knowledge" = "memory") {
     if (request.action.kind !== "list") return original(request);
     const scope: ResourceScope = request.target.kind === "workspace" && request.target.project_id
       ? { kind: "project", project_id: request.target.project_id } : globalScope;
-    if (kind === "knowledge" && request.action.knowledge_subtype === "document") return { kind: "settings", value: { kind: "list", page: { schema_version: 1, scope, query_digest: "a".repeat(64), system_inventory_digest: "b".repeat(64), catalog_revision: 0, offset: 0, total_count: 0, items: [] } } };
+    if (request.action.knowledge_subtype === "document") return { kind: "settings", value: { kind: "list", page: { schema_version: 1, scope, query_digest: "a".repeat(64), system_inventory_digest: "b".repeat(64), catalog_revision: 0, offset: 0, total_count: 0, items: [] } } };
     const offset = request.action.cursor?.offset ?? 0;
     return { kind: "settings", value: { kind: "list", page: {
       schema_version: 1, scope, query_digest: "a".repeat(64),
@@ -49,13 +48,13 @@ function pagedSettingsFixture(kind: "memory" | "knowledge" = "memory") {
   return { ...fixture, continuation };
 }
 
-function sparseSettingsFixture(kind: "memory" | "knowledge" = "memory") {
-  const fixture = settingsFixture(kind), original = fixture.settings.getMockImplementation()!;
+function sparseSettingsFixture() {
+  const fixture = settingsFixture(), original = fixture.settings.getMockImplementation()!;
   const sparseProjects: readonly RendererProjectSummaryV1[] = ["a", "b", "c"].map((letter, index) => ({
     schema_version: 1, project_id: `project_${letter.repeat(26)}`, display_name: `Project ${index + 1}`, availability: "available", revision: 0,
   }));
   const middleScope = { kind: "project", project_id: sparseProjects[1]!.project_id } as const;
-  const project = resourceDescriptor(`${kind}.sparse`, kind, "Sparse project", 0);
+  const project = resourceDescriptor("knowledge.sparse", "knowledge", "Sparse project", 0);
   const projectRecord = { ...project, ref: { ...project.ref, scope: middleScope } };
   fixture.records.push(projectRecord);
   // Project catalogs include inherited global resources; those must not become duplicate pages.
@@ -86,39 +85,41 @@ it("keeps rows mounted and makes one request when the bottom remains visible dur
     if (request.action.kind === "list" && request.action.cursor) await new Promise<void>(resolve => { release = resolve; });
     return original(request);
   });
-  renderSettings(MemoryWorkbench, fixture.api);
-  const first = await screen.findByRole("button", { name: "选择语言偏好" });
+  renderSettings(KnowledgeWorkbench, fixture.api);
+  const collections = screen.getByRole("region", { name: "知识集合" });
+  const first = await screen.findByRole("button", { name: "选择资料集合" });
   expect(screen.queryByRole("button", { name: "下一页" })).toBeNull();
   expect(screen.queryByRole("button", { name: "上一页" })).toBeNull();
   expect(release).toBeUndefined();
 
   act(() => {
-    scroll.reveal();
-    scroll.reveal();
+    scroll.reveal(collections);
+    scroll.reveal(collections);
   });
   await waitFor(() => expect(release).toBeDefined());
-  expect(screen.getByRole("button", { name: "选择语言偏好" })).toBe(first);
-  expect(screen.getByRole("status")).toBeDefined();
+  expect(screen.getByRole("button", { name: "选择资料集合" })).toBe(first);
+  expect(within(collections).getByRole("status")).toBeDefined();
   await act(async () => release!());
   await screen.findByRole("button", { name: "选择Second page" });
-  act(() => scroll.reveal());
-  expect(screen.getByRole("button", { name: "选择语言偏好" })).toBe(first);
+  act(() => scroll.reveal(collections));
+  expect(screen.getByRole("button", { name: "选择资料集合" })).toBe(first);
   expect(fixture.settings.mock.calls.filter(([request]) => request.action.kind === "list" && request.action.cursor)).toHaveLength(1);
 });
 
 it("rearms the visible bottom after each immediately available batch", async () => {
   const scroll = mockSettingsScroll();
   const fixture = pagedSettingsFixture();
-  renderSettings(MemoryWorkbench, fixture.api, projects);
-  await screen.findByRole("button", { name: "选择语言偏好" });
+  renderSettings(KnowledgeWorkbench, fixture.api, projects);
+  const collections = screen.getByRole("region", { name: "知识集合" });
+  await screen.findByRole("button", { name: "选择资料集合" });
 
-  await act(async () => scroll.reveal());
+  await act(async () => scroll.reveal(collections));
   await screen.findByRole("button", { name: "选择Second page" });
   expect(screen.queryByRole("button", { name: "选择Project page" })).toBeNull();
 
-  await act(async () => scroll.reveal());
+  await act(async () => scroll.reveal(collections));
   await screen.findByRole("button", { name: "选择Project page" });
-  expect(screen.getByRole("button", { name: "选择语言偏好" })).toBeDefined();
+  expect(screen.getByRole("button", { name: "选择资料集合" })).toBeDefined();
   expect(screen.getByRole("button", { name: "选择Second page" })).toBeDefined();
 });
 
@@ -131,23 +132,24 @@ it("stops automatic loading on an append failure and retains the first page for 
     if (fail && request.action.kind === "list" && request.action.cursor) return { kind: "error", code: "recovery_required" };
     return original(request);
   });
-  renderSettings(MemoryWorkbench, fixture.api);
-  const first = await screen.findByRole("button", { name: "选择语言偏好" });
-  act(() => scroll.reveal());
+  renderSettings(KnowledgeWorkbench, fixture.api);
+  const collections = screen.getByRole("region", { name: "知识集合" });
+  const first = await screen.findByRole("button", { name: "选择资料集合" });
+  act(() => scroll.reveal(collections));
   const retry = await screen.findByRole("button", { name: "重试" });
-  act(() => scroll.reveal());
+  act(() => scroll.reveal(collections));
   expect(fixture.settings.mock.calls.filter(([request]) => request.action.kind === "list" && request.action.cursor)).toHaveLength(1);
-  expect(screen.getByRole("button", { name: "选择语言偏好" })).toBe(first);
+  expect(screen.getByRole("button", { name: "选择资料集合" })).toBe(first);
 
   fail = false;
   fireEvent.click(retry);
   await screen.findByRole("button", { name: "选择Second page" });
-  expect(screen.getByRole("button", { name: "选择语言偏好" })).toBe(first);
+  expect(screen.getByRole("button", { name: "选择资料集合" })).toBe(first);
 });
 
 it("fills short knowledge panes independently and restarts only documents when a collection is selected", async () => {
   const scroll = mockSettingsScroll();
-  const fixture = pagedSettingsFixture("knowledge");
+  const fixture = pagedSettingsFixture();
   const original = fixture.settings.getMockImplementation()!;
   const documentA = resourceDescriptor("knowledge.document-a", "knowledge", "Document A", 0);
   const documentB = resourceDescriptor("knowledge.document-b", "knowledge", "Document B", 0);
@@ -193,12 +195,12 @@ it("fills short knowledge panes independently and restarts only documents when a
 it.each([false, true])("walks inherited-only project pages and empty scopes on demand (visible project resource: %s)", async includeProject => {
   const fixture = sparseSettingsFixture();
   if (includeProject) fixture.catalogs.set(fixture.middleScope.project_id, [fixture.descriptor, fixture.projectRecord]);
-  const { result } = renderHook(() => useSettingsResources({ api: fixture.api, projects: fixture.projects, utilityReady: true, onDetailChange: () => {} }, "memory", "all", "", "live"));
+  const { result } = renderHook(() => useSettingsResources({ api: fixture.api, projects: fixture.projects, utilityReady: true, onDetailChange: () => {} }, "knowledge", "all", "", "live"));
   await waitFor(() => expect(result.current.loadMore).toBeTypeOf("function"));
   expect(fixture.settings.mock.calls.some(([request]) => request.action.kind === "list" && request.target.project_id)).toBe(false);
   act(() => result.current.loadMore!());
   await waitFor(() => expect(result.current.loadingMore).toBe(false));
-  expect(result.current.records.map(row => row.descriptor.ref.id)).toEqual(includeProject ? ["memory.first", "memory.sparse"] : ["memory.first"]);
+  expect(result.current.records.map(row => row.descriptor.ref.id)).toEqual(includeProject ? ["knowledge.first", "knowledge.sparse"] : ["knowledge.first"]);
   if (includeProject) {
     act(() => result.current.loadMore!());
     await waitFor(() => expect(result.current.loadingMore).toBe(false));
@@ -217,7 +219,7 @@ it.each(["offset", "scope", "inventory", "revision"] as const)("rejects a contin
       ...cursor, ...(malformed === "offset" ? { offset: 0 } : malformed === "scope" ? { scope: projectScope } : malformed === "inventory" ? { system_inventory_digest: "c".repeat(64) } : { catalog_revision: 1 }),
     } } } };
   });
-  const { result } = renderHook(() => useSettingsResources({ api: fixture.api, projects: [], utilityReady: true, onDetailChange: () => {} }, "memory", "global", "", "live"));
+  const { result } = renderHook(() => useSettingsResources({ api: fixture.api, projects: [], utilityReady: true, onDetailChange: () => {} }, "knowledge", "global", "", "live"));
   await waitFor(() => expect(result.current.error).toMatch(/cursor_invalid/u));
   expect(result.current.loadMore).toBeUndefined();
 });
@@ -229,20 +231,20 @@ it("keeps previously appended rows when a later scope returns an invalid cursor"
     if (!request.target.project_id || response.kind !== "settings" || response.value.kind !== "list") return response;
     return { ...response, value: { ...response.value, page: { ...response.value.page, next_cursor: { ...fixture.continuation, scope: projectScope, offset: 0 } } } };
   });
-  const { result } = renderHook(() => useSettingsResources({ api: fixture.api, projects, utilityReady: true, onDetailChange: () => {} }, "memory", "all", "", "live"));
+  const { result } = renderHook(() => useSettingsResources({ api: fixture.api, projects, utilityReady: true, onDetailChange: () => {} }, "knowledge", "all", "", "live"));
   await waitFor(() => expect(result.current.loadMore).toBeTypeOf("function"));
   act(() => result.current.loadMore!());
   await waitFor(() => expect(result.current.records).toHaveLength(2));
   act(() => result.current.loadMore!());
   await waitFor(() => expect(result.current.loadMoreError).toContain("cursor_invalid"));
-  expect(result.current.records.map(row => row.descriptor.ref.id)).toEqual(["memory.first", "memory.second"]);
+  expect(result.current.records.map(row => row.descriptor.ref.id)).toEqual(["knowledge.first", "knowledge.second"]);
   expect(result.current.error).toBeUndefined();
 });
 
 it.each(["query", "lifecycle", "scope", "origin", "api"] as const)("discards the appended cursor when %s changes", async changed => {
   const fixture = pagedSettingsFixture(), replacement = pagedSettingsFixture();
   const initialProps = { api: fixture.api, query: "", lifecycle: "live" as "live" | "trashed", scope: "all" as SettingsScopeFilter, origin: "all" };
-  const { result, rerender } = renderHook(({ api, query, lifecycle, scope, origin }) => useSettingsResources({ api, projects, utilityReady: true, onDetailChange: () => {} }, "memory", scope, query, lifecycle, origin === "all" ? {} : { origin: "user" }), { initialProps });
+  const { result, rerender } = renderHook(({ api, query, lifecycle, scope, origin }) => useSettingsResources({ api, projects, utilityReady: true, onDetailChange: () => {} }, "knowledge", scope, query, lifecycle, origin === "all" ? {} : { origin: "user" }), { initialProps });
   await waitFor(() => expect(result.current.loadMore).toBeTypeOf("function"));
   act(() => result.current.loadMore!());
   await waitFor(() => expect(result.current.records).toHaveLength(2));

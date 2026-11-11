@@ -53,7 +53,6 @@ export interface CreationRunnerDependencies {
   /** Trusted observational port; failures cannot alter the original run outcome. */
   recordFailure?(error:unknown,stage?:"model"|"compaction",signals?:{readonly caller_aborted:boolean;readonly dispatch_aborted:boolean}):void;
   lookupCancelledAction?(action:CreationJournalEventV2,decision:CreationJournalEventV2,signal:AbortSignal):Promise<AgentCommandReconciliation|undefined>;
-  messageEvidence?(state:CreationStateV2,events:readonly CreationJournalEventV2[]):Promise<ReadonlyMap<string,NonNullable<CreationTurnV2["messages"][number]["source_evidence"]>>>;
   phaseFeedback?:CreationPhaseFeedbackPort;
   executionTimePolicy?:import("@onepix/agent-contracts").CreationExecutionTimePolicy;
   activeTimeClock?:{now():number};
@@ -762,12 +761,9 @@ export class CreationRunner {
           const catalogScope = state.session.project_id ? {kind:"project" as const,project_id:state.session.project_id} : {kind:"global" as const};
           if (catalog.after_revision !== cursor || !sameResourceScope(catalog.scope,catalogScope)) throw Error("creation_catalog_binding_mismatch");
           applied = parseCreationAppliedResources(resources.applied_resources);
-          const userEvents=events.filter(event=>event.payload.type==="user.message").slice(-8);
-          const sources=await this.#d.messageEvidence?.(state,userEvents)??new Map();
           const messageFor=(event:Event):CreationTurnV2["messages"][number]=>{
             if(event.payload.type!=="user.message"&&event.payload.type!=="control.notice")throw Error("creation_message_projection_mismatch");
-            const source=event.payload.type==="user.message"?sources.get(event.event_id):undefined;
-            return {role:"user",text:event.payload.text,previews:[],...(source?{source_evidence:source}:{})};
+            return {role:"user",text:event.payload.text,previews:[]};
           };
           // A short confirmation can depend on the options in the preceding reply.
           const latestUserSequence = retainedHistory.latestUser?.sequence;

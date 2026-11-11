@@ -1,7 +1,7 @@
 import { expect, it } from "vitest";
 import * as domain from "../src/index.js";
 
-const ref = { kind: "memory", id: "memory.source", scope: { kind: "global" }, revision: 3, digest: "a".repeat(64) } as const;
+const ref = { kind: "style", id: "style.source", scope: { kind: "global" }, revision: 3, digest: "a".repeat(64) } as const;
 const source = { kind: "body" } as const;
 const whole = { schema_version: 1, ref, source, text: "正文🙂", offset: 0, total_bytes: 10, format: "json", page_digest: "b".repeat(64), completeness: "whole" } as const;
 function withoutText(page: domain.CreationResourceSourcePage) {
@@ -65,7 +65,7 @@ it("shares exact kind, format and attachment ownership checks between proof and 
     const proof = withoutText(page);
     expect(domain.creationResourceSourceProofSchema.parse(proof)).toEqual(proof);
     const bad = [
-      { format: "json" }, { ref: { ...selection.ref, kind: "memory" } },
+      { format: "json" }, { ref: { ...selection.ref, kind: "style" } },
       { attachment_ref: attachment({ ...owner, scope: { kind: "global" } }, 10) },
       { attachment_ref: attachment({ ...owner, scope: { kind: "project", project_id: `project_${"q".repeat(26)}` } }, 10) },
       { attachment_ref: attachment({ ...owner, id: "other" }, 10) },

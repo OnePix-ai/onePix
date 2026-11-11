@@ -247,9 +247,9 @@ describe("ProjectSidebar", () => {
 
   it("collapses only the configuration entries and restores the selected entry when expanded", async () => {
     const { api } = harness();
-    renderSidebar(api, { destination: { kind: "configuration", section: "memory" } });
+    renderSidebar(api, { destination: { kind: "configuration", section: "knowledge" } });
     await screen.findByText("春季新品");
-    expect(screen.getByRole("button", { name: "记忆" }).getAttribute("aria-current")).toBe("page");
+    expect(screen.getByRole("button", { name: "知识" }).getAttribute("aria-current")).toBe("page");
     await userEvent.click(screen.getByRole("button", { name: "收起设置区" }));
     expect(screen.queryByRole("navigation", { name: "配置" })).toBeNull();
     expect(screen.getByRole("button", { name: "打开设置区菜单" }).getAttribute("aria-expanded")).toBe("false");
@@ -257,12 +257,12 @@ describe("ProjectSidebar", () => {
     expect(screen.getByRole("button", { name: "新任务" })).toBeDefined();
     await userEvent.click(screen.getByRole("button", { name: "展开设置区" }));
     expect(screen.getByRole("navigation", { name: "配置" })).toBeDefined();
-    expect(screen.getByRole("button", { name: "记忆" }).getAttribute("aria-current")).toBe("page");
+    expect(screen.getByRole("button", { name: "知识" }).getAttribute("aria-current")).toBe("page");
     expect(screen.queryByRole("button", { name: "打开设置区菜单" })).toBeNull();
   });
 
   it.each([
-    ["资产", "styles"], ["记忆", "memory"], ["知识", "knowledge"],
+    ["资产", "styles"], ["知识", "knowledge"],
     ["技能", "skills"], ["设置", "settings"],
   ] as const)("navigates to %s from the compact options-only configuration popup", async (label, section) => {
     const { api } = harness();
@@ -271,8 +271,8 @@ describe("ProjectSidebar", () => {
     const trigger = screen.getByRole("button", { name: "打开设置区菜单" });
     await userEvent.click(trigger);
     const menu = screen.getByRole("menu", { name: "配置" });
-    expect(within(menu).getAllByRole("menuitem").map(item => item.textContent)).toEqual(["资产", "记忆", "知识", "技能", "设置"]);
-    expect(menu.textContent).toBe("资产记忆知识技能设置");
+    expect(within(menu).getAllByRole("menuitem").map(item => item.textContent)).toEqual(["资产", "知识", "技能", "设置"]);
+    expect(menu.textContent).toBe("资产知识技能设置");
     await userEvent.click(within(menu).getByRole("menuitem", { name: label }));
     expect(rendered.onNavigate).toHaveBeenCalledExactlyOnceWith({ kind: "configuration", section });
     expect(screen.queryByRole("menu")).toBeNull();
@@ -316,7 +316,7 @@ describe("ProjectSidebar", () => {
     await userEvent.keyboard("{ArrowUp}");
     expect(document.activeElement).toBe(screen.getByRole("menuitem", { name: "设置" }));
     await userEvent.keyboard("{Home}{ArrowDown}{Enter}");
-    expect(rendered.onNavigate).toHaveBeenCalledExactlyOnceWith({ kind: "configuration", section: "memory" });
+    expect(rendered.onNavigate).toHaveBeenCalledExactlyOnceWith({ kind: "configuration", section: "knowledge" });
     expect(screen.queryByRole("menu")).toBeNull();
   });
 
@@ -461,7 +461,7 @@ describe("ProjectSidebar", () => {
     expect(within(sidebar).getByText("其他")).toBeDefined();
     const configuration = within(sidebar).getByTestId("configuration-nav");
     expect([...configuration.querySelectorAll("button")].map(({ textContent }) => textContent))
-      .toEqual(["资产", "记忆", "知识", "技能", "设置"]);
+      .toEqual(["资产", "知识", "技能", "设置"]);
     expect(within(sidebar).queryByText("配置")).toBeNull();
     expect(sidebar.children[3]?.classList.contains("project-scroll-region")).toBe(true);
     expect(sidebar.children[4]?.contains(configuration)).toBe(true);

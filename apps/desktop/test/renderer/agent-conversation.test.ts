@@ -47,10 +47,10 @@ function activityEvent(
 ): AgentActivityStatusEventV1 {
   return agentActivityStatusEventSchema.parse({
     event: {
-      activity_id: "activity_memory_loading",
+      activity_id: "activity_knowledge_retrieval",
       agent_session_id: sessionId,
-      ...(status === "completed" ? { detail: { item_count: 2, scopes: [] } } : {}),
-      kind: "memory_loading",
+      ...(status === "completed" ? { detail: { retrieved_count: 0, retained_count: 0, cited_count: 0, citations: [] } } : {}),
+      kind: "knowledge_retrieval",
       schema_version: 1,
       sequence,
       status,

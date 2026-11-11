@@ -2,7 +2,7 @@
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
 import type { ResourceDescriptor } from "@onepix/domain";
-import { knowledgeResourceBodySchema, memoryResourceBodySchema, skillResourceBodySchema } from "@onepix/library-management";
+import { knowledgeResourceBodySchema, skillResourceBodySchema } from "@onepix/library-management";
 import { resourceDescriptor, taskResourceApi } from "../task-resource-fixtures.js";
 import { LocaleProvider } from "../../src/renderer/src/localization/LocaleProvider.js";
 import { ResourceSettingsEditor } from "../../src/renderer/src/features/libraries/ResourceSettingsEditor.js";
@@ -19,10 +19,10 @@ const skill = skillResourceBodySchema.parse({ schema_version: 1, manifest: { sch
 const storageIssue = "Template bundle storage verification failed";
 
 function show(locale: "zh-CN" | "en-US", kind: ResourceDescriptor["ref"]["kind"], descriptor: ResourceDescriptor, body?: SettingsRecord["body"], extras?: Pick<SettingsRecord, "skill_trials">, api: OnePixApi["taskResources"] = taskResourceApi()) {
-  const record: SettingsRecord = { descriptor, body: body ?? (kind === "skill" ? skill : kind === "style" ? { schema_version: 2, style_type: "art", description: storageIssue, spec: { schema_version: 1, medium: "watercolor", palette: "", texture: "", lighting: "", details: "", reference_images: [], native_preset: null, policy: { importance: "preferred", mechanisms: ["prompt-guidance"] } } } : kind === "memory" ? memoryResourceBodySchema.parse({ schema_version: 1, preference_key: "language", content: storageIssue, basis: "inferred", evidence: [{ kind: "inference", rationale: "Observed" }], merged_sources: [] }) : knowledgeResourceBodySchema.parse({ schema_version: 1, subtype: "collection", description: storageIssue })), ...extras };
+  const record: SettingsRecord = { descriptor, body: body ?? (kind === "skill" ? skill : kind === "style" ? { schema_version: 2, style_type: "art", description: storageIssue, spec: { schema_version: 1, medium: "watercolor", palette: "", texture: "", lighting: "", details: "", reference_images: [], native_preset: null, policy: { importance: "preferred", mechanisms: ["prompt-guidance"] } } } : knowledgeResourceBodySchema.parse({ schema_version: 1, subtype: "collection", description: storageIssue })), ...extras };
   const common = { api, projects: [], record, scope: descriptor.ref.scope, busy: false, mutate: vi.fn(async () => true), onSaved: vi.fn() };
   return render(<LocaleProvider systemLanguages={[locale]} settings={{ get: async () => ({ ui_language: locale }), update: async value => value }}>
-    {kind === "style" || kind === "skill" ? <TypedResourceEditor {...common} kind={kind} onUseStyle={vi.fn()} /> : <ResourceSettingsEditor {...common} kind={kind === "memory" ? "memory" : body && "subtype" in body && body.subtype === "document" ? "document" : "collection"} collections={[]} />}
+    {kind === "style" || kind === "skill" ? <TypedResourceEditor {...common} kind={kind} onUseStyle={vi.fn()} /> : <ResourceSettingsEditor {...common} kind={body && "subtype" in body && body.subtype === "document" ? "document" : "collection"} collections={[]} />}
   </LocaleProvider>);
 }
 
@@ -32,7 +32,7 @@ it.each([
   ["passed", "ready", "已通过", "已就绪", "Passed", "Ready"],
   ["failed", "failed", "未通过", "未就绪", "Failed", "Failed"],
 ] as const)("translates %s validation and %s projection in every resource detail", async (validation, projection, zhValidation, zhProjection, enValidation, enProjection) => {
-  for (const locale of ["zh-CN", "en-US"] as const) for (const kind of ["memory", "knowledge", "skill", "style"] as const) {
+  for (const locale of ["zh-CN", "en-US"] as const) for (const kind of ["knowledge", "skill", "style"] as const) {
     const base = resourceDescriptor(`${kind}.test`, kind);
     const descriptor = { ...base, origin: "system" as const, system_protected: true, status: { ...base.status, effective_ref: validation === "passed" ? base.ref : null, validation: { ...base.status.validation, state: validation }, projection: { ...base.status.projection, state: projection } } };
     show(locale, kind, descriptor);
@@ -62,10 +62,10 @@ it.each(["zh-CN", "en-US"] as const)("explains a bundle verification failure whi
 
 it.each([
   ["user", "人工添加", "Human added"], ["agent", "Agent 添加", "Agent added"],
-] as const)("translates the %s origin and memory evidence", async (origin, zh, en) => {
+] as const)("translates the %s origin", async (origin, zh, en) => {
   for (const locale of ["zh-CN", "en-US"] as const) {
-    show(locale, "memory", { ...resourceDescriptor("memory.test", "memory"), origin });
-    expect(await screen.findByText(locale === "zh-CN" ? `来源：${zh} · 推断偏好 · 推断依据` : `Origin: ${en} · Inferred preference · Inference`)).toBeDefined();
+    show(locale, "knowledge", { ...resourceDescriptor("knowledge.test", "knowledge"), origin });
+    expect(await screen.findByText(locale === "zh-CN" ? `来源：${zh}` : `Origin: ${en}`)).toBeDefined();
     cleanup();
   }
 });

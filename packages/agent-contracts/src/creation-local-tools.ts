@@ -8,6 +8,8 @@ export type CreationExecutionTimePolicy = z.infer<typeof creationExecutionTimePo
 const legacy = z.object({
   schema_version: z.literal(1),
   resource_mutations: z.array(z.object({
+    // Immutable grants retain the retired identifier for identity verification.
+    // Actual mutation approval also requires a registered command.
     id: z.enum(["resources.style.mutate", "resources.knowledge.mutate", "resources.memory.mutate", "resources.skill.mutate", "resources.skill.trial", "resources.skill.prove", "resources.author"]),
     version: z.literal("1.0.0"),
   }).strict()).max(7),
@@ -38,7 +40,7 @@ const hostPolicy = policy.parse({
   max_model_calls:null,
   // Contain the shared maximum provider request plus settlement for new host requests.
   active_time:{schema_version:1,max_active_ms:null,max_dispatch_ms:MAX_CREATION_DISPATCH_MS},
-  resource_mutations: ["resources.style.mutate", "resources.knowledge.mutate", "resources.memory.mutate", "resources.skill.mutate", "resources.skill.trial", "resources.skill.prove", "resources.author"].map(id => ({ id, version: "1.0.0" })),
+  resource_mutations: ["resources.style.mutate", "resources.knowledge.mutate", "resources.skill.mutate", "resources.skill.trial", "resources.skill.prove", "resources.author"].map(id => ({ id, version: "1.0.0" })),
   workspace_mutations: ["workspace.write", "workspace.patch", "workspace.mkdir", "workspace.copy", "workspace.move", "workspace.trash", "workspace.restore", "workspace.import", "workspace.export"].map(id => ({ id, version: "1.0.0" })),
   source_mutations: [{ id: "creation.source.adopt", version: "1.0.0" },{ id: "creation.source.refresh", version: "1.0.0" },{ id: "creation.screenplay.revise", version: "1.0.0" },{id:"creation.caption.restore",version:"1.0.0"}],
   asset_mutations:["assets.adopt","assets.archive","assets.rebind","assets.export","assets.import","assets.register","assets.promote","assets.copy","assets.edit","assets.restore"].map(id=>({id,version:"1.0.0"})),

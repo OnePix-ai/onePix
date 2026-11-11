@@ -60,19 +60,6 @@ const declarativeManifestSchema = z.object({
 
 export const agentLearningPublicationSchema = z.discriminatedUnion("kind", [
   z.object({
-    content: z.string().min(1).max(32_768),
-    fact_digest: digestSchema,
-    kind: z.literal("memory"),
-    name: z.string().min(1).max(128),
-    record_id: recordIdSchema,
-    scope: z.discriminatedUnion("kind", [
-      z.object({ kind: z.literal("global") }).strict(),
-      z.object({ kind: z.literal("project"), project_id: z.string().regex(/^project_[a-z0-9]{26}$/u) }).strict(),
-    ]),
-    schema_version: z.literal(1),
-    status: z.literal("active"),
-  }).strict(),
-  z.object({
     description: z.string().min(1).max(1_024),
     display_name: z.string().min(1).max(128),
     fact_digest: digestSchema,
@@ -104,7 +91,7 @@ export const agentLearningEvidenceStateSchema = z.object({
   context: agentLearningContextSchema,
   fact_digest: digestSchema,
   outcome: z.literal("completed"),
-  publication_ids: z.array(recordIdSchema).max(3),
+  publication_ids: z.array(recordIdSchema).max(2),
   schema_version: z.literal(1),
   settled: z.boolean(),
   source_run_ids: z.array(runIdSchema).min(1).max(128),
@@ -118,7 +105,7 @@ export const agentLearningEvidenceStateSchema = z.object({
   if (new Set(state.publication_ids).size !== state.publication_ids.length) {
     refinement.addIssue({ code: "custom", message: "Agent learning evidence state contains a duplicate publication" });
   }
-  const expectedPublicationIds = deterministicPublicationIds(state.context, state.fact_digest);
+  const expectedPublicationIds = deterministicPublicationIds(state.fact_digest);
   if (
     state.settled
       ? canonical(state.publication_ids) !== canonical(expectedPublicationIds)
@@ -331,16 +318,6 @@ function publicationsFor(state: AgentLearningEvidenceStateV1): readonly AgentLea
     schema_version: 1 as const,
   };
   const publications: AgentLearningPublicationV1[] = [];
-  if (isMemoryEligible(state.context)) {
-    publications.push(agentLearningPublicationSchema.parse({
-      ...common,
-      content: `Repeated structural preference: ${structuralRecipe(state.context, 16_000)}`,
-      kind: "memory",
-      name: `onePix structural preference ${suffix.slice(0, 8)}`,
-      record_id: `sediment-memory-${suffix}`,
-      status: "active",
-    }));
-  }
   publications.push(agentLearningPublicationSchema.parse({
     ...common,
     description: `Reviewable structural recipe: ${knowledgeRecipe}`,
@@ -379,16 +356,11 @@ function publicationsFor(state: AgentLearningEvidenceStateV1): readonly AgentLea
   return Object.freeze(publications);
 }
 
-function deterministicPublicationIds(context: AgentLearningContextV1, factDigestValue: string): readonly string[] {
+function deterministicPublicationIds(factDigestValue: string): readonly string[] {
   return Object.freeze([
-    ...(isMemoryEligible(context) ? [`sediment-memory-${factDigestValue}`] : []),
     `sediment-knowledge-${factDigestValue}`,
     `sediment-skill-${factDigestValue}`,
   ]);
-}
-
-function isMemoryEligible(context: AgentLearningContextV1): boolean {
-  return context.template_bundles.length > 0 || context.render_styles.length > 0;
 }
 
 function structuralRecipe(context: AgentLearningContextV1, maximumLength: number): string {

@@ -5,7 +5,7 @@ import { createHash } from "node:crypto";
 import { join } from "node:path";
 import { z } from "zod";
 import { sha256Schema, styleSourceBodySchema, type ResourceIdentity, type ResourceRevisionRef } from "@onepix/domain";
-import { KnowledgeResourceOwner, createResourceToolkit, describeResource, knowledgeResourceBodySchema, memoryResourceBodySchema, skillResourceBodySchema } from "@onepix/library-management";
+import { KnowledgeResourceOwner, createResourceToolkit, describeResource, knowledgeResourceBodySchema, skillResourceBodySchema } from "@onepix/library-management";
 import { FileKnowledgeProjectionStore, FileResourceCatalog, FileResourceIntentAdmissionStore, FileResourceOwnerRepository, FileSkillEvaluationTrialStore, FileCreationJournalStore, FileSystemResourceAvailabilityStore } from "@onepix/persistence";
 import type { CreationJournalEventV2 } from "@onepix/agent-contracts";
 import { canonicalAgentJson } from "../../../../../persistence/src/agent-record-file.js";
@@ -43,7 +43,7 @@ export async function createDesktopCreationResourceSources(options: DesktopCreat
     admissions: new FileResourceIntentAdmissionStore({ root: options.root, kind, body, isSystemId: inventory.isSystemId }),
     isSystemId: inventory.isSystemId, digests,
   });
-  const ownerDependencies = Object.freeze({ knowledge: dependencies("knowledge", knowledgeResourceBodySchema), memory: dependencies("memory", memoryResourceBodySchema), skill: dependencies("skill", skillResourceBodySchema), style: dependencies("style", styleSourceBodySchema) });
+  const ownerDependencies = Object.freeze({ knowledge: dependencies("knowledge", knowledgeResourceBodySchema), skill: dependencies("skill", skillResourceBodySchema), style: dependencies("style", styleSourceBodySchema) });
   const index = new FileKnowledgeProjectionStore({ root: join(options.root, `knowledge-index-${policies.knowledge}`), files: inventory.files });
   const knowledge = new KnowledgeResourceOwner({ ...ownerDependencies.knowledge, files: inventory.files, projections: index });
   await readiness.initialize({ ...options, inventory, knowledge, index, styles:ownerDependencies.style.repository, files:inventory.files });
@@ -54,8 +54,8 @@ export async function createDesktopCreationResourceSources(options: DesktopCreat
     if (!content) throw Error("recovery_required");
     return content.body;
   } });
-  const repositories = Object.freeze({ knowledge: ownerDependencies.knowledge.repository, memory: ownerDependencies.memory.repository, skill: ownerDependencies.skill.repository, style: ownerDependencies.style.repository });
-  const toolkit = createResourceToolkit({ mode: "read", owners: { knowledge, memory: repositories.memory, skill: repositories.skill, style: repositories.style }, catalog, files: inventory.files });
+  const repositories = Object.freeze({ knowledge: ownerDependencies.knowledge.repository, skill: ownerDependencies.skill.repository, style: ownerDependencies.style.repository });
+  const toolkit = createResourceToolkit({ mode: "read", owners: { knowledge, skill: repositories.skill, style: repositories.style }, catalog, files: inventory.files });
   const skillTrials=Object.freeze({read:async(access:ResourceAccessContext,ref:ResourceRevisionRef,now:()=>Date):Promise<{trials:SkillTrialStatus[];issues:string[]}>=>{
     let trials;
     try{trials=await new FileSkillEvaluationTrialStore(options.root).listForCandidate(ref,access.task_scope);}

@@ -17,6 +17,14 @@ describe("current first-release runtime boundary", () => {
   it("loads the current provider catalog without migration", () => {
     expect(loadProviderSettingsCatalog({ schema_version: 6, revision: 0, defaults: {}, profiles: [], agent_defaults: {} })).toEqual({ schema_version: 6, revision: 0, defaults: {}, profiles: [], agent_defaults: {} });
   });
+  it("accepts the knowledge library and rejects the removed memory library", () => {
+    const target = { kind: "workspace" };
+    const request = (resource_kind: string) => settingsResourceRequestSchema.safeParse({
+      target, action: { kind: "list", resource_kind, query: "", lifecycle: "live" },
+    });
+    expect(request("knowledge").success).toBe(true);
+    expect(request("memory").success).toBe(false);
+  });
   it.each([
     { kind: "recovery_list", resource_kind: "memory", offset: 0 },
     { kind: "recovery_read", resource_kind: "style", source_id: "old.style", source_revision: 0, source_digest: "a".repeat(64), offset: 0 },

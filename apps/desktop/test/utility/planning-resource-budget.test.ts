@@ -3,7 +3,7 @@ import { expect, test } from "vitest";
 import type { CreationAppliedResourceV1 } from "@onepix/agent-contracts";
 import * as guidance from "../../src/utility/resources/planning-guidance.js";
 function page(text: string): CreationAppliedResourceV1 {
-  return { schema_version: 1, ref: { kind: "memory", id: "captions", scope: { kind: "global" }, revision: 0, digest: "a".repeat(64) }, source: { kind: "body" }, text, format: "json", offset: 0, total_bytes: Buffer.byteLength(text), page_digest: createHash("sha256").update(text).digest("hex"), completeness: "whole" };
+  return { schema_version: 1, ref: { kind: "style", id: "captions", scope: { kind: "global" }, revision: 0, digest: "a".repeat(64) }, source: { kind: "body" }, text, format: "json", offset: 0, total_bytes: Buffer.byteLength(text), page_digest: createHash("sha256").update(text).digest("hex"), completeness: "whole" };
 }
 test("deduplicates identical exact resource pages before charging the shared planning context budget", () => {
   expect(guidance.mergePlanningResourceContext).toBeTypeOf("function");

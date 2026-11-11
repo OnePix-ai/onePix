@@ -30,9 +30,10 @@ function record(overrides: Record<string, unknown> = {}) {
   return {
     content: "Durable preference.",
     created_at: AT,
-    id: "memory.preference",
-    kind: "memory" as const,
-    name: "Preference",
+    id: "knowledge.preference",
+    kind: "knowledge-document" as const,
+    collection_id: "knowledge.guides",
+    display_name: "Preference",
     origin: "human-created" as const,
     revision: 0,
     schema_version: 1 as const,
@@ -159,16 +160,16 @@ describe("FileLibraryRecordRepository", () => {
 
   test("lists decoded source records by kind then ID", async () => {
     const repository = new FileLibraryRecordRepository(root);
-    const memory = record({ id: "memory.zebra" });
+    const document = record({ id: "knowledge.zebra" });
     const collection = {
       created_at: AT, description: "Guidance.", display_name: "Guidance", id: "knowledge.alpha",
       kind: "knowledge-collection" as const, origin: "human-created" as const,
       revision: 0, schema_version: 1 as const, scope: { kind: "global" as const },
       status: "active" as const, updated_at: AT, version: "1.0.0",
     };
-    await seedOriginalLibraryRecord(root, memory);
+    await seedOriginalLibraryRecord(root, document);
     await seedOriginalLibraryRecord(root, collection);
-    await expect(repository.list()).resolves.toEqual([collection, memory]);
+    await expect(repository.list()).resolves.toEqual([collection, document]);
   });
 
   test("refuses malformed original records without quarantining or rewriting", async () => {
@@ -201,7 +202,7 @@ describe("FileLibraryApprovalStore", () => {
       expected_revision: null,
       expires_at: "2099-08-12T11:00:00.000Z",
       operation: "upsert",
-      record_id: "memory.preference",
+      record_id: "knowledge.preference",
       schema_version: 1,
     }]);
     await expect(restarted.list(0)).rejects.toThrow("invalid_limit");
@@ -231,7 +232,7 @@ describe("FileLibraryApprovalStore", () => {
         actor: "agent" as const,
         expected_revision: 0,
         operation: "delete" as const,
-        record_id: "memory.preference",
+        record_id: "knowledge.preference",
         schema_version: 1 as const,
       },
     });
@@ -303,7 +304,7 @@ describe("FileLibraryApprovalStore", () => {
       actor: "agent" as const,
       expected_revision: 0,
       operation: "delete" as const,
-      record_id: "memory.preference",
+      record_id: "knowledge.preference",
       schema_version: 1 as const,
     } });
 

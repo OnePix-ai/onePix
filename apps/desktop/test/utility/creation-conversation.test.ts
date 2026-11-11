@@ -8,13 +8,11 @@ import { taskSessionSchema } from "@onepix/domain";
 import { FileCreationJournalStore, FileTaskSessionStore } from "@onepix/persistence";
 import { taskConversationTiming } from "../../src/renderer/src/features/tasks/task-conversation-timing.js";
 import { projectTaskConversation } from "../../src/renderer/src/features/tasks/task-conversation-turns.js";
-import { DesktopMemoryEvidence } from "../../src/utility/resources/memory-evidence.js";
 import { CreationConversationReader, projectCreationConversationEvent } from "../../src/utility/task-session/creation-conversation.js";
 const roots: string[] = [];
 afterEach(async () => { await Promise.all(roots.splice(0).map(root => rm(root, { recursive: true, force: true }))); });
 const task = `task_session_${"a".repeat(26)}`;
 const timestamp = "2026-09-09T00:00:00Z";
-const access = { actor: "agent" as const, task_scope: { kind: "global" as const }, allow_global: true };
 const event = (sequence: number, payload: unknown, at = timestamp) => creationJournalEventSchema.parse({ schema_version: 2, task_session_id: task, event_id: `original:${sequence}`, sequence, timestamp: at, document_revision: 1, stage: "brief", payload });
 it("projects a planning observation as a compact notice that blocks stale readiness without inventing an assistant failure",()=>{
  const row=projectCreationConversationEvent(event(2,{type:"planning.observation",operation_id:"plan:1",agent_session_id:`agt_${"a".repeat(32)}`,user_message_event_id:"original:0",code:"invalid_model_output",retryable:true,diagnostic:{schema_version:1,stage:"plan_validation",reason:"model_output_schema_mismatch",planning_feedback:{schema_version:1,boundary:"validation",kind:"guard",guard:"candidate_pipeline_mismatch"}}}));
@@ -88,12 +86,9 @@ it("resolves the exact page-visible original creator message before a media run 
  const visible = (await f.reader.page(task)).items[0]!;
  expect(visible).toEqual(projectCreationConversationEvent(original));
  expect(visible.event_id).toBe(`task_session_event_${createHash("sha256").update(JSON.stringify(original.event_id)).digest("hex").slice(0, 26)}`);
- const evidence = new DesktopMemoryEvidence({ sessions: f.sessions, conversations: f.reader });
- const source = await evidence.describe(access, task, visible.event_id);
- expect((await evidence.resolve(access, source!))?.preference).toEqual({ content: "以后使用短句。" });
  expect((await f.sessions.get(task))?.run_task_ids).toEqual([]);
- const restarted = new DesktopMemoryEvidence({ sessions: new FileTaskSessionStore(f.root), conversations: new CreationConversationReader(new FileCreationJournalStore(f.root)) });
- expect(await restarted.resolve(access, source!)).toEqual(await evidence.resolve(access, source!));
+ const restarted = new CreationConversationReader(new FileCreationJournalStore(f.root));
+ expect((await restarted.page(task)).items).toEqual([visible]);
 });
 it("paginates visible messages across internal event gaps with truthful continuation", async () => {
  const f = await setup();
@@ -112,22 +107,18 @@ it("paginates visible messages across internal event gaps with truthful continua
  const last = await f.reader.page(task, { after_sequence: first.next_cursor!, limit: 2 });
  expect(last.items.map(e => e.sequence)).toEqual([4]); expect(last.next_cursor).toBeUndefined();
  expect(await f.reader.page(task, { after_sequence: 5 })).toEqual({ items: [] });
- const evidence = new DesktopMemoryEvidence({ sessions: f.sessions, conversations: f.reader });
- expect(await evidence.describe(access, task, first.items[1]!.event_id)).toBeUndefined();
 });
 it("projects assistant replies as assistant evidence and hides unrelated notices", async () => {
  const projected = projectCreationConversationEvent(event(1, { type: "assistant.response", continuation_id: "run:1", decision_event_id: "decision:1", text: "记住以后采用短句。", verified_previews: [] }));
  expect(projected?.payload).toMatchObject({ type: "assistant.reply", message: "记住以后采用短句。", rolling_summary_revision: 2 });
  expect(projectCreationConversationEvent(event(2, { type: "control.notice", text: "记住以后采用短句。" }))).toBeUndefined();
 });
-it("rejects malformed paging and checks project scope before reading the original journal", async () => {
+it("rejects malformed paging before reading the original journal", async () => {
  const f = await setup(true); let reads = 0;
  const reader = new CreationConversationReader({ visit: async (...args) => { reads++; return f.journal.visit(...args); } });
  await expect(reader.page(task, { limit: 0 })).rejects.toThrow();
  await expect(reader.page(task, { after_sequence: -2 })).rejects.toThrow();
  expect(reads).toBe(0);
- const evidence = new DesktopMemoryEvidence({ sessions: f.sessions, conversations: reader });
- await expect(evidence.describe(access, task, `task_session_event_${"b".repeat(26)}`)).rejects.toThrow(); expect(reads).toBe(0);
 });
 it("rejects wrong-session and nonmonotonic original rows", async () => {
  const row = event(0, { type: "user.message", text: "hello" });

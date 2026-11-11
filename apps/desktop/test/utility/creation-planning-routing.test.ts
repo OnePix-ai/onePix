@@ -3,7 +3,6 @@ import { expect, it } from "vitest";
 import { agentGoalRequestSchema, agentPlanCandidateV2Schema, creationAdmissionIdentity } from "@onepix/agent-contracts";
 import { ContextAssembler, DeterministicAgentExecutionRequestNormalizer, PlanValidator, creationPlanningWorkSnapshot } from "@onepix/agent-planning";
 import { assertContinuityNativeProduction, shortDramaPipelineInputSchema } from "@onepix/application";
-import { InMemoryMemoryStore } from "@onepix/memory";
 import { DeterministicTokenRetriever, InMemoryDocumentStore } from "@onepix/retrieval";
 import { SkillRegistry } from "@onepix/skills";
 import { ToolRegistry } from "@onepix/tools";
@@ -68,7 +67,7 @@ async function nativePlanningFixture(withOriginalReference = false) {
   });
   const preparer = new DesktopAgentPlanningPreparer({
     builtinSkills: inventory.manifests,
-    context: new ContextAssembler({ documents, retriever: new DeterministicTokenRetriever(documents), memory: new InMemoryMemoryStore(), skills, tools }),
+    context: new ContextAssembler({ documents, retriever: new DeterministicTokenRetriever(documents), skills, tools }),
     pipelines: [{ id: "standard", version: "1.0.0" }, { id: "short-drama", version: "1.0.0" }],
     promptDigest: "c".repeat(64), toolMetadata: [],
     runtime: { selection: async () => ({
@@ -128,7 +127,7 @@ it.each(["asset-preparation", "series-production"] as const)("prepares %s with i
   });
   const preparer = new DesktopAgentPlanningPreparer({
     builtinSkills: inventory.manifests,
-    context: new ContextAssembler({ documents, retriever: new DeterministicTokenRetriever(documents), memory: new InMemoryMemoryStore(), skills, tools }),
+    context: new ContextAssembler({ documents, retriever: new DeterministicTokenRetriever(documents), skills, tools }),
     pipelines: [{ id: "standard", version: "1.0.0" }, { id: pipelineId, version: "1.0.0" }],
     promptDigest: "c".repeat(64), toolMetadata: [],
     runtime: { selection: async () => ({

@@ -11,8 +11,8 @@ const body = z.object({ text: z.string() }).strict();
 type Body = z.infer<typeof body>;
 const scope = { kind: "global" } as const, timestamp = "2026-09-09T00:00:00Z";
 const access: ResourceAccessContext = { actor: "agent", task_scope: scope, allow_global: true };
-const identity = { kind: "memory", id: "memory.preference", scope } as const;
-async function setup() { const root = await mkdtemp(join(tmpdir(), "onepix-resource-publication-")); roots.push(root); const options = { root, kind: "memory" as const, body, isSystemId: (_kind: string, id: string) => id === "memory.system" }; return { root, options, owner: new FileResourceOwnerRepository(options) }; }
+const identity = { kind: "style", id: "style.preference", scope } as const;
+async function setup() { const root = await mkdtemp(join(tmpdir(), "onepix-resource-publication-")); roots.push(root); const options = { root, kind: "style" as const, body, isSystemId: (_kind: string, id: string) => id === "style.system" }; return { root, options, owner: new FileResourceOwnerRepository(options) }; }
 function contentCommand(previous?: ResourceOwnerCommit<Body>): ResourceOwnerCommit<Body> {
  const old = previous?.primary;
  const revision = old ? old.state.ref.revision + 1 : 0;
@@ -39,7 +39,7 @@ it("does not turn unpublished original content or a protected builtin into a use
  const interrupted = new FileResourceOwnerRepository({ ...f.options, hooks: { afterBody: async () => { throw Error("before commit"); } } });
  expect((await interrupted.commit(context(command, "interrupted", "user"), command)).status).toBe("error");
  expect(await f.owner.readPublication(access, ref)).toEqual({ status: "ok", value: undefined });
- expect(await f.owner.readPublication(access, { ...ref, id: "memory.system" })).toEqual({ status: "ok", value: undefined });
+ expect(await f.owner.readPublication(access, { ...ref, id: "style.system" })).toEqual({ status: "ok", value: undefined });
 });
 it("rejects inaccessible kinds/scopes and forged exact refs", async () => {
  const f = await setup(), command = contentCommand(); unwrapResource(await f.owner.commit(context(command, "save", "user"), command)); const ref = command.primary!.state.ref;
@@ -50,7 +50,7 @@ it("rejects inaccessible kinds/scopes and forged exact refs", async () => {
 });
 it.each(["missing", "corrupt"])("verifies %s original content rather than returning a journal-only authorship assertion", async failure => {
  const f = await setup(), command = contentCommand(); unwrapResource(await f.owner.commit(context(command, "save", "user"), command)); const ref = command.primary!.state.ref;
- const directory = join(f.root, "resource-memory-revisions-v1"); const files = await readdir(directory); const name = files.find(name => name.endsWith(".json"))!;
+ const directory = join(f.root, "resource-style-revisions-v1"); const files = await readdir(directory); const name = files.find(name => name.endsWith(".json"))!;
  const before = await readFile(join(directory, name)); expect(before.length).toBeGreaterThan(0);
  if (failure === "missing") await rm(join(directory, name)); else await writeFile(join(directory, name), "{broken");
  expect((await f.owner.readPublication(access, ref)).status).toBe("error");

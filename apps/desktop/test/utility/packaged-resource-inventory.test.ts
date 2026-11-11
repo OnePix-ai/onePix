@@ -126,7 +126,7 @@ it("loads the actual packaged source inventory with stable exact identities and 
   expect(headers.filter(item => item.metadata.style_type === "brand")).toHaveLength(37);
   expect(headers.filter(item => item.metadata.style_type === "art")).toHaveLength(3);
   expect(headers.filter(item => item.metadata.style_type === "camera")).toHaveLength(3);
-  expect(headers.filter(item => item.metadata.ref.kind === "memory")).toHaveLength(0);
+  expect(headers.every(item => ["knowledge", "skill", "style"].includes(item.metadata.ref.kind))).toBe(true);
   const shipped = await loadCompiledAgentSkills(resolve("resources"));
   expect(headers.filter(item => item.metadata.ref.kind === "skill").map(item => item.metadata.ref.id).sort()).toEqual(shipped.bundles.map(bundle => bundle.manifest.id).sort());
   for (const bundle of shipped.bundles) {

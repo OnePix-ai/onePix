@@ -19,7 +19,6 @@ import {
   ContextAssembler,
   type AgentExecutionRequestV1,
 } from "@onepix/agent-planning";
-import { InMemoryMemoryStore } from "@onepix/memory";
 import {
   DeterministicTokenRetriever,
   InMemoryDocumentStore,
@@ -292,7 +291,6 @@ async function createCase(
   });
   const assembled = await new ContextAssembler({
     documents,
-    memory: new InMemoryMemoryStore(),
     retriever: new DeterministicTokenRetriever(documents),
     skills,
     tools,

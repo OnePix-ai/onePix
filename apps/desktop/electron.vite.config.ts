@@ -186,7 +186,6 @@ export default defineConfig({
           "@onepix/domain",
           "@onepix/library-management",
           "@onepix/media",
-          "@onepix/memory",
           "@onepix/model-ports",
           "@onepix/node-engine",
           "@onepix/provider-adapters",

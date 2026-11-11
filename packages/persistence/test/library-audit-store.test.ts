@@ -24,7 +24,7 @@ function event(overrides: Record<string, unknown> = {}) {
     actor: "agent" as const,
     event_id: "audit.one",
     previous_digest: null,
-    record_id: "memory.preference",
+    record_id: "knowledge.preference",
     result: "applied" as const,
     resulting_digest: "a".repeat(64),
     schema_version: 1 as const,
@@ -49,12 +49,12 @@ describe("FileLibraryAuditStore", () => {
     const store = new FileLibraryAuditStore(root);
     const earlier = event({ event_id: "audit.earlier", timestamp: "2026-08-12T09:00:00.000Z" });
     const later = event({ event_id: "audit.later", timestamp: "2026-08-12T11:00:00.000Z" });
-    const other = event({ event_id: "audit.other", record_id: "memory.other" });
+    const other = event({ event_id: "audit.other", record_id: "knowledge.other" });
     await store.append(earlier);
     await store.append(other);
     await store.append(later);
 
-    await expect(store.list("memory.preference", 999)).resolves.toEqual([later, earlier]);
+    await expect(store.list("knowledge.preference", 999)).resolves.toEqual([later, earlier]);
   });
 
   test("fails closed and quarantines corrupt audit artifacts", async () => {
