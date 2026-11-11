@@ -53,7 +53,22 @@ export class NativeSeriesHost {
  async authorize(root:CreationAdmissionV2,signal:AbortSignal,purpose:"read"|"dispatch"|"retain"|"cancel"){
   signal.throwIfAborted();const entry=this.options.entry(),original=await entry.originalAdmission(root.task_id),state=await entry.sessions.get(root.task_session_id),operation=state?.operations.find(row=>row.id===root.operation_id),run=await entry.dependencies.tasks.loadRun(root.task_id);if(!same(original??null,root)||root.series_parent||root.document.work_kind!=="series"||root.scope!=="project"||!root.project_id||"kind"in root.request||root.request.pipeline_id!=="series-production"||root.identity_digest!==productionDigest(creationAdmissionIdentity(root))||root.input_digest!==productionDigest(root.request)||!state||!operation||state.document.id!==root.document.id||state.session.scope!==root.scope||state.session.project_id!==root.project_id)throw Error("series_original_root_changed");
   if(purpose==="dispatch"&&(!same(state.document,root.document)||state.session.phase!=="working"||state.session.pending_review||operation.cancel_requested_at||!["running","dispatched"].includes(operation.status)||run?.status!=="running"))throw Error("series_original_root_not_live");
-  if(purpose==="read"&&!same(state.document,root.document)){const ref=state.document.work_kind==="series"?state.document.series.delivery:undefined;if(!ref||ref.task_id!==root.task_id||run?.status!=="completed"||operation.status!=="succeeded")throw Error("series_original_root_changed");const event=(await entry.dependencies.events?.read(root.task_id))?.findLast(row=>row.kind==="pipeline"&&row.event.type==="pipeline.completed");if(event?.kind!=="pipeline"||event.event.type!=="pipeline.completed")throw Error("series_original_delivery_event_missing");const terminal=seriesProductionOutputSchema.parse(event.event.output),output=seriesDeliverySchema.parse(await this.json(ref,signal));if(!same(terminal.delivery_reference,ref)||!same(terminal.delivery,output))throw Error("series_original_root_changed");if(!same(await this.buildDocument(root,output,ref,signal),state.document))throw Error("series_original_root_changed");}
+  if(purpose==="read"&&!same(state.document,root.document)){
+   const ref=state.document.work_kind==="series"?state.document.series.delivery:undefined;
+   if(!ref||ref.task_id!==root.task_id||run?.status!=="completed"||operation.status!=="succeeded")throw Error("series_original_root_changed");
+   const event=(await entry.dependencies.events?.read(root.task_id))?.findLast(row=>row.kind==="pipeline"&&row.event.type==="pipeline.completed");
+   if(event?.kind!=="pipeline"||event.event.type!=="pipeline.completed")throw Error("series_original_delivery_event_missing");
+   const terminal=seriesProductionOutputSchema.parse(event.event.output),output=seriesDeliverySchema.parse(await this.json(ref,signal));
+   if(!same(terminal.delivery_reference,ref)||!same(terminal.delivery,output))throw Error("series_original_root_changed");
+   const adopted=await this.buildDocument(root,output,ref,signal),receiptId=`adopt_${productionDigest(root.operation_id)}`;
+   const receipt=state.receipts.find(row=>row.operation_id===receiptId);
+   if(!receipt||receipt.document_revision!==adopted.revision||state.document.revision<adopted.revision||
+       receipt.revision>state.revision||!same(await entry.sessions.store.getDocument(root.task_session_id,adopted.revision),adopted))throw Error("series_original_root_changed");
+   const command={task_session_id:root.task_session_id,operation_id:receiptId,document:adopted};
+   const identity=root.source.kind==="stage"?{kind:"revise_document",...command}:
+    {kind:"adopt_completed_document",...command,pipeline_operation_id:root.operation_id};
+   if(receipt.command_identity!==productionDigest(identity))throw Error("series_original_root_changed");
+  }
   if(purpose==="read"||purpose==="dispatch"){if(root.workspace_output_owner){const owner=await new FileWorkspaceOwnerStore(this.options.root).get(root.task_session_id);if(!owner||owner.revoked||owner.source_read_revoked||owner.original_sha256!==root.workspace_output_owner.original_sha256)throw Error("series_root_scope_revoked");}if(purpose==="dispatch"){const saved=await this.stages(root).readSnapshot("series_environment",signal);if(saved){const env=environment.parse(saved),project=await this.options.projects.get(root.project_id);if(!project||project.root_identity!==env.root_identity||project.revision!==env.revision)throw Error("series_root_scope_revoked");}}}
  }
  /** Reconcile the stopped original coordinator before any child or checkpoint can advance. */
