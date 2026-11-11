@@ -37,9 +37,11 @@ it("grants only the finite quality repair command without filling absent histori
 });
 
 it("keeps new host conversations unrestricted cumulatively with bounded dispatches and explicit finite authorities",()=>{
- expect(contracts.defaultCreationLocalToolPolicy).toMatchObject({schema_version:2,max_model_calls:null,max_tool_calls:null,max_time_ms:300000,active_time:{schema_version:1,max_active_ms:null,max_dispatch_ms:1830000}});
+ expect(contracts.creationLocalToolPolicySchema.parse({...contracts.defaultCreationLocalToolPolicy,max_time_ms:1_830_000}).max_time_ms).toBe(1_830_000);
+ expect(contracts.defaultCreationLocalToolPolicy).toMatchObject({schema_version:2,max_model_calls:null,max_tool_calls:null,max_time_ms:1_830_000,active_time:{schema_version:1,max_active_ms:null,max_dispatch_ms:1_830_000}});
+ expect(contracts.creationLocalToolPolicySchema.parse({...contracts.defaultCreationLocalToolPolicy,max_time_ms:300_000}).max_time_ms).toBe(300_000);
  expect(contracts.creationLocalToolPolicySchema.parse(policy())).toEqual(policy());
- for(const changed of [{max_model_calls:129},{max_tool_calls:129},{active_time:{schema_version:1,max_active_ms:1830001,max_dispatch_ms:300000}},{active_time:{schema_version:1,max_active_ms:1800000,max_dispatch_ms:1830001}},{active_time:{schema_version:1,max_active_ms:300000,max_dispatch_ms:1830000}}])expect(contracts.creationLocalToolPolicySchema.safeParse({...contracts.defaultCreationLocalToolPolicy,...changed}).success).toBe(false);
+ for(const changed of [{max_model_calls:129},{max_tool_calls:129},{max_time_ms:1_830_001},{active_time:{schema_version:1,max_active_ms:1830001,max_dispatch_ms:300000}},{active_time:{schema_version:1,max_active_ms:1800000,max_dispatch_ms:1830001}},{active_time:{schema_version:1,max_active_ms:300000,max_dispatch_ms:1830000}}])expect(contracts.creationLocalToolPolicySchema.safeParse({...contracts.defaultCreationLocalToolPolicy,...changed}).success).toBe(false);
  expect(contracts.creationLocalToolPolicySchema.parse({...contracts.defaultCreationLocalToolPolicy,active_time:{schema_version:1,max_active_ms:300000,max_dispatch_ms:300000}})).toMatchObject({active_time:{max_active_ms:300000,max_dispatch_ms:300000}});
 });
 

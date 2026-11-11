@@ -23,7 +23,7 @@ const legacy = z.object({
   max_tool_calls: z.number().int().min(1).max(64),
   max_time_ms: z.number().int().min(1).max(600_000),
 }).strict();
-const policy=z.discriminatedUnion("schema_version",[legacy,legacy.extend({schema_version:z.literal(2),max_model_calls:z.number().int().min(1).max(128).nullable(),max_tool_calls:z.number().int().min(1).max(128).nullable(),active_time:creationExecutionTimePolicySchema})]).refine(value => new Set(value.resource_mutations.map(ref => ref.id)).size === value.resource_mutations.length, "Duplicate resource mutation grant");
+const policy=z.discriminatedUnion("schema_version",[legacy,legacy.extend({schema_version:z.literal(2),max_model_calls:z.number().int().min(1).max(128).nullable(),max_tool_calls:z.number().int().min(1).max(128).nullable(),max_time_ms:z.number().int().min(1).max(MAX_CREATION_DISPATCH_MS),active_time:creationExecutionTimePolicySchema})]).refine(value => new Set(value.resource_mutations.map(ref => ref.id)).size === value.resource_mutations.length, "Duplicate resource mutation grant");
 /** Explicit original host authority; parsing never supplies a missing grant. */
 export const creationLocalToolPolicySchema = z.preprocess((value, ctx) => {
   const parsed = preflightJsonValue(value, { maxSerializedBytes: 4096, maxStringBytes: 256, maxDepth: 8, maxNodes: 256, maxObjectKeys: 12, maxArrayItems: 16 });
@@ -46,7 +46,7 @@ const hostPolicy = policy.parse({
   asset_publication:{write_global:false},
   quality_mutations: [{id:"creation.quality.repair",version:"1.0.0"}],
   max_tool_calls: null,
-  max_time_ms: 300_000,
+  max_time_ms: MAX_CREATION_DISPATCH_MS,
 });
 for (const ref of hostPolicy.resource_mutations) Object.freeze(ref);
 Object.freeze(hostPolicy.resource_mutations);

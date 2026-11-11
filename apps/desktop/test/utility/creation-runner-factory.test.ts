@@ -481,6 +481,32 @@ it("rejects a new local dispatch after its original elapsed deadline while allow
   expect((await f.run()).status).toBe("yielded");expect(reads).toBe(0);expect(f.turns.at(-1)?.observations[0]?.output).toMatchObject({reason:"creation_local_tool_budget_exhausted"});
  }finally{await f.close();}
 });
+it.each([
+ ["new host",300_001,true],
+ ["new host",1_830_000,false],
+ ["retained five-minute cap",300_001,false],
+ ["shorter original reservation",120_001,false],
+] as const)("revalidates a %s local mutation after %i ms against its original deadline",async(kind,elapsed,allowed)=>{
+ const host=defaultCreationLocalToolPolicy;
+ if(host.schema_version!==2)throw Error("Expected an active-time host policy");
+ const policy=kind==="retained five-minute cap"?{...host,max_time_ms:300_000}:
+  kind==="shorter original reservation"?{...host,active_time:{...host.active_time,max_dispatch_ms:120_000}}:host;
+ const f=await localFixture({policy});try{
+  const resources=await memoryCommands(f);
+  let rejection:unknown;
+  f.state.commands=f.state.commands.map(def=>def.id!=="resources.memory.mutate"?def:{...def,execute:async(input,context)=>{
+   const started=f.clock.now().getTime();
+   f.clock.now=()=>new Date(started+elapsed);
+   try{await f.state.binding!.resolve(context,"execute");}catch(error){rejection=error;throw error;}
+   return def.execute(input,context);
+  }});
+  f.state.decide=async turn=>turn.observations.length?reply():command("resources.memory.mutate",resources.intent);
+  const result=await f.run();
+  const saved=unwrapResource(await resources.owners.memory.get({actor:"agent",task_scope:{kind:"global"},allow_global:true},{kind:"memory",id:"creator.saved",scope:{kind:"global"}}));
+  if(allowed){expect(saved?.content.body.content).toBe("Concise subtitles");expect(result.status).toBe("yielded");}
+  else{expect(saved).toBeUndefined();expect(rejection).toMatchObject({message:"creation_local_tool_budget_exhausted"});}
+ }finally{await f.close();}
+});
 it("looks up only the original registered receipt without executing or repairing a missing result",async()=>{
  let executes=0,lookups=0;const ref={id:"resources.memory.mutate",version:"1.0.0" as const};
  const definition={...ref,description:"Original resource result",sideEffect:"local-write" as const,approval:"conditional" as const,idempotency:"keyed" as const,inputSchema:z.object({}).strict(),outputSchema:z.object({value:z.string()}).strict(),execute:async()=>{executes++;return{value:"executed"};},lookup:async()=>{lookups++;return undefined;}};
