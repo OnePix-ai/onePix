@@ -499,6 +499,33 @@ describe("native filesystem guard protocol", () => {
   });
 
   it.each([
+    ["publish", "committed", 1],
+    ["probe", "exact-publication-proof", 0],
+    ["reconcile", "committed", 0],
+  ] as const)("waits for slow full-tree verification during %s", async (operation, status, artifactReads) => {
+    const target = await client();
+    const request = { ...publishRequest("slow-publication-terminal"), operation };
+    const read = vi.fn(async () => bytes);
+    const acknowledge = vi.fn(async () => undefined);
+
+    const outcome = { attemptId: request.attemptId, manifestSha256: request.manifestSha256, status };
+    await expect(target.publish(request, artifacts(read), acknowledge)).resolves.toEqual(outcome);
+    expect(read).toHaveBeenCalledTimes(artifactReads);
+    expect(acknowledge).toHaveBeenCalledExactlyOnceWith(outcome);
+  });
+
+  it("keeps the short idle deadline on artifact transport", async () => {
+    const target = await client();
+    const read = vi.fn(async () => bytes);
+    const acknowledge = vi.fn(async () => undefined);
+
+    await expect(target.publish(publishRequest("slow-artifact-ready"), artifacts(read), acknowledge))
+      .rejects.toMatchObject({ code: "NATIVE_FS_GUARD_RETAINED" });
+    expect(read).not.toHaveBeenCalled();
+    expect(acknowledge).not.toHaveBeenCalled();
+  });
+
+  it.each([
     ["publish", "publish-swapped-terminal"],
     ["probe", "probe-swapped-terminal"],
   ] as const)("rejects a success terminal for the wrong %s operation without acknowledgment", async (

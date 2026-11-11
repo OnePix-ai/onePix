@@ -30,6 +30,8 @@ const DEFAULT_PERMIT_LIMIT = 4;
 // consume the short mutation permits required to save accepted job receipts.
 const DEFAULT_EXECUTION_PERMIT_LIMIT = 64;
 const DEFAULT_IDLE_TIMEOUT_MS = 2_000;
+// Terminal publication replies follow full-tree verification and may also require fsync.
+const PUBLICATION_TERMINAL_TIMEOUT_MS = 30_000;
 const DEFAULT_KEEPALIVE_INTERVAL_MS = 500;
 const DEFAULT_TOTAL_TIMEOUT_MS = 10 * 60 * 1_000;
 const DEFAULT_SHUTDOWN_GRACE_MS = 1_000;
@@ -540,7 +542,7 @@ async function streamPublication(
     assertIndexedFrame(verified, "artifact-verified", outputSequence++, specification.index);
   }
   await process.send({ frame_sequence: inputSequence, type: "commit" });
-  const terminal = await process.nextFrame();
+  const terminal = await process.nextFrame(PUBLICATION_TERMINAL_TIMEOUT_MS);
   return parsePublishTerminal(terminal, outputSequence, request);
 }
 
@@ -548,7 +550,7 @@ async function receiveProbeOutcome(
   process: RunningNativeProcess,
   request: NativeFsGuardPublishRequest,
 ): Promise<NativeFsGuardOutcome> {
-  return parsePublishTerminal(await process.nextFrame(), 2, request);
+  return parsePublishTerminal(await process.nextFrame(PUBLICATION_TERMINAL_TIMEOUT_MS), 2, request);
 }
 
 function parsePublishTerminal(
@@ -628,8 +630,8 @@ class RunningNativeProcess {
     }));
   }
 
-  async nextFrame(): Promise<NativeFsGuardOutputFrame> {
-    const line = await this.#bounded(this.#frames.next(this.#settings.idleTimeoutMs));
+  async nextFrame(timeoutMs = this.#settings.idleTimeoutMs): Promise<NativeFsGuardOutputFrame> {
+    const line = await this.#bounded(this.#frames.next(timeoutMs));
     const frame = parseNativeFsGuardOutputFrame(line);
     if (this.#executionLease && frame.type === "lease-alive") {
       // An execution owner has no whole-process lifetime. Bound each acknowledged
@@ -806,13 +808,13 @@ class FrameChannel {
     stderr.once("error", this.#onStderrError);
   }
 
-  next(idleTimeoutMs: number): Promise<string> {
+  next(timeoutMs: number): Promise<string> {
     const line = this.#lines.shift();
     if (line !== undefined) return Promise.resolve(line);
     if (this.#error !== undefined || this.#finished) return Promise.reject(failed());
     return withDeadline(new Promise<string>((resolve, reject) => {
       this.#waiters.push({ reject, resolve });
-    }), idleTimeoutMs);
+    }), timeoutMs);
   }
 
   finished(): Promise<void> {

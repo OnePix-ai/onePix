@@ -50,6 +50,15 @@ function write(frame) {
   process.stdout.write(`${wire(frame)}\n`);
 }
 
+function finishPublication(frame) {
+  const send = () => {
+    write(frame);
+    closeInput();
+  };
+  if (projectId === "slow-publication-terminal") setTimeout(send, 2_250);
+  else send();
+}
+
 function fail() {
   clearLeaseIdleTimer();
   write({ type: "failed", code: "PROTOCOL" });
@@ -129,16 +138,17 @@ lines.on("line", (line) => {
   if (frame.type === "manifest") {
     artifactIndex = frame.artifacts[0]?.index ?? 0;
     if (projectId === "wrong-artifact-index") artifactIndex += 1;
-    write({ type: "artifact-ready", index: artifactIndex });
+    const ready = { type: "artifact-ready", index: artifactIndex };
+    if (projectId === "slow-artifact-ready") setTimeout(() => write(ready), 2_250);
+    else write(ready);
     return;
   }
-  if (frame.type === "probe") {
-    write({
-      type: projectId === "probe-swapped-terminal" ? "committed" : "exact-publication-proof",
+  if (frame.type === "probe" || frame.type === "reconcile") {
+    finishPublication({
+      type: frame.type === "reconcile" || projectId === "probe-swapped-terminal" ? "committed" : "exact-publication-proof",
       attempt_id: attemptId,
       manifest_sha256: manifestSha256,
     });
-    closeInput();
     return;
   }
   if (frame.type === "chunk") {
@@ -177,6 +187,10 @@ lines.on("line", (line) => {
       attempt_id: projectId === "wrong-attempt-binding" ? "wrong-attempt" : attemptId,
       manifest_sha256: manifestSha256,
     };
+    if (projectId === "slow-publication-terminal") {
+      finishPublication(terminal);
+      return;
+    }
     write(terminal);
     if (projectId === "trailing-frame") write({ type: "ready", protocol_version: "2.0" });
     if (projectId === "duplicate-terminal") write(terminal);
