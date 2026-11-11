@@ -3,10 +3,10 @@ import { createOnePixUserDataLayoutFromRoot, onePixPathFlavorForPlatform } from 
 import { installCleanupNativeEvidence, runCleanupOwnerOperation } from "../../../../tests/support/configuration-cleanup-native-evidence.js";
 import { schemaPlanningSelectionFixture } from "../../../../tests/support/configuration-cleanup-planning-fixtures.js";
 import { taskSessionCreateAgentRequestSchema, taskSessionGenerateRequestSchema, type TaskSessionGenerateRequestV1 } from "@onepix/contracts";
-import { assetPreparationDocumentSchema, videoCreationDocumentSchema, artifactRefSchema, resourceRefSchema, assetPreparationPlanSchema, assetViewRecipeSchema, pipelineRequestSchema, previewRefSchema, templateBundleRefSchema, defaultTaskCreationDraft } from "@onepix/domain";
+import { assetPreparationDocumentSchema, seriesCreationDocumentSchema, videoCreationDocumentSchema, artifactRefSchema, resourceRefSchema, assetPreparationPlanSchema, assetViewRecipeSchema, pipelineRequestSchema, previewRefSchema, templateBundleRefSchema, defaultTaskCreationDraft } from "@onepix/domain";
 import { sourcePage } from "../../../../packages/agent-contracts/test/creation-source-fixture.js";
 import { creationFixture } from "../../../../packages/application/test/creation-fixture.js";
-import { creationAppliedResourceProof } from "@onepix/agent-contracts";
+import { creationAdmissionAuthorization, creationAdmissionIdentity, creationAdmissionSchema, creationAppliedResourceProof, creationJournalEventSchema } from "@onepix/agent-contracts";
 import { AgentCommandRegistry, CreationRunner } from "@onepix/agent-execution";
 import { canonicalCreationValue, createAssetBasedInput, createStandardInput, CreationOperationService } from "@onepix/application";
 import { catalogFixture } from "../../../../packages/agent-contracts/test/creation-catalog-fixture.js";
@@ -1427,6 +1427,133 @@ it("keeps sidebar reads passive while an original completed kernel result awaits
   expect((await service.list({schema_version:1,phase:"idle"})).items.map(row=>row.task_session_id)).toEqual([id]);
   expect((await service.list({schema_version:1,phase:"running"})).items).toEqual([]);
   expect(f.starts).toEqual([task_id]);
+});
+it.each(["same revision", "revised work", "unknown provider call"] as const)("settles a completed historical series receipt on detail reopen only with settled calls (%s)", async mode => {
+  const f = await desktopFixture();
+  const id = `task_session_${"s".repeat(26)}`;
+  const project_id = `project_${"p".repeat(26)}`;
+  const earlier = "task_earlier_series", latest = "task_later_series";
+  const hash = (value: unknown) => createHash("sha256").update(canonicalCreationValue(value)).digest("hex");
+  const ref = resourceRefSchema.parse({ schema_version: 1, task_id: earlier, id: `res_${"s".repeat(26)}`, digest: "a".repeat(64) });
+  const oldDocument = seriesCreationDocumentSchema.parse({
+    schema_version: 2, work_kind: "series", id: "series_work", revision: 0,
+    brief: { title: "Earlier series", objective: "Make two short films", language: "en" },
+    resource_bindings: [], artifacts: [], series: {},
+  });
+  const currentDocument = mode === "revised work" ? seriesCreationDocumentSchema.parse({
+    ...oldDocument, revision: 1, brief: { ...oldDocument.brief, title: "Newer series direction" },
+  }) : oldDocument;
+  const { seriesProductionFixture } = await import("../../../../packages/application/test/series-production-fixture.js");
+  const { input } = await seriesProductionFixture(["E1", "E2"]);
+  const request = pipelineRequestSchema.parse({
+    schema_version: 1, pipeline_id: "series-production", pipeline_version: "1.0.0",
+    input: { ...input, work: { id: oldDocument.id, revision: oldDocument.revision, digest: hash(oldDocument) } },
+  });
+  const budget = { max_calls: 8, max_cost_microunits: 0, cost_policy: { kind: "unknown_allowed" } } as const;
+  const continuation = { continuation_id: "old_continuation" };
+  const operation_id = "earlier_series_operation";
+  const payloads = [
+    { type: "continuation.start", ...continuation, model_call_limit: 2, tool_call_limit: 1 },
+    { type: "model.request", ...continuation, resource_catalog: catalogFixture(), applied_resources: [] },
+    { type: "model.decision", ...continuation, request_event_id: "series_event_1",
+      decision: { schema_version: 2, type: "command", assistant_message: "Make the series",
+        tool: { id: "pipeline.execute", version: "1.0.0" }, input: { kind: "series-production", input: request.input } } },
+    { type: "action.intent", ...continuation, decision_event_id: "series_event_2", operation_id },
+  ] as const;
+  const events = payloads.map((payload, sequence) => creationJournalEventSchema.parse({
+    schema_version: 2, task_session_id: id, event_id: `series_event_${sequence}`, sequence,
+    timestamp: f.now, document_revision: oldDocument.revision, stage: "brief", payload,
+  }));
+  for (const row of events) await f.entry.journal.append(row, row.sequence === 0 ? null : row.sequence);
+  const stage = {
+    kind: "stage", ...continuation, action_event_id: events[3]!.event_id, action_digest: hash(events[3]),
+    decision_event_id: events[2]!.event_id, decision_digest: hash(events[2]),
+    command_input_digest: hash(payloads[2].decision.input), model_digest: "d".repeat(64),
+    execution_policy: { schema_version: 1, mode: "direct", submitted_input_revision: 0 },
+    authorization: { kind: "initialization", operation_id: "initialize_series", identity_digest: "e".repeat(64), approved_plan_revision: null },
+  } as const;
+  const admissionBase = creationAdmissionSchema.parse({
+    schema_version: 2, task_id: earlier, task_session_id: id, operation_id,
+    scope: "project", project_id, input_revision: 0, document: oldDocument, resource_catalog_revision: 0,
+    resources: [], models: [], request, budget, estimated_cost: { kind: "unknown" },
+    intent_journal_revision: events.length, input_digest: hash(request), identity_digest: "0".repeat(64), admitted_at: f.now, source: stage,
+  });
+  const admission = await f.entry.admissions.save({ ...admissionBase, identity_digest: hash(creationAdmissionIdentity(admissionBase)) });
+  await f.entry.sessions.create({
+    task_session_id: id, scope: "project", project_id, document: oldDocument, resource_catalog_revision: 0,
+    execution_policy: { schema_version: 1, mode: "direct", submitted_input_revision: 0 },
+  });
+  if (mode === "revised work") {
+    const beforeEdit = (await f.entry.sessions.get(id))!;
+    await f.entry.sessions.reviseDocument({ task_session_id: id, operation_id: "newer_series_edit", expected_revision: beforeEdit.revision, document: currentDocument });
+  }
+  const state = (await f.entry.sessions.get(id))!;
+  const priorOperation = {
+    id: admission.operation_id, stage: "brief", capability: "series-production", document_revision: 0,
+    input_revision: 0, input_digest: admission.input_digest, admission_digest: admission.identity_digest,
+    command_input_digest: stage.command_input_digest, resource_versions: [], estimated_cost: admission.estimated_cost,
+    provider_id: "desktop_pipeline", authorization: creationAdmissionAuthorization(admission),
+    provider_receipt: earlier, status: "unknown", outcome: { status: "unknown", provider_receipt: earlier },
+    created_at: f.now, updated_at: f.now, dispatched_at: f.now,
+  } as const;
+  const newerOperation = {
+    ...priorOperation, id: "later_series_operation", input_revision: currentDocument.revision, document_revision: currentDocument.revision,
+    provider_receipt: latest, status: "failed", outcome: { status: "failed", provider_receipt: latest },
+  } as const;
+  const unknownCall = {
+    id: "unknown_original_text_call", provider_task_id: earlier, capability: "text", request_digest: "b".repeat(64),
+    provider_snapshot_digest: "c".repeat(64), estimated_cost: admission.estimated_cost, status: "unknown",
+    created_at: f.now, updated_at: f.now,
+  } as const;
+  expect(await f.entry.sessions.store.save({
+    ...state, revision: state.revision + 1,
+    operations: [
+      { ...priorOperation, resource_versions: [], ...(mode === "unknown provider call" ? { provider_calls: [unknownCall] } : {}) },
+      { ...newerOperation, resource_versions: [] },
+    ],
+  }, state.revision)).toBe(true);
+  await f.metadata.save({
+    schema_version: 1, task_session_id: id, kind: "agent", phase: "idle", revision: 0,
+    created_at: f.now, updated_at: f.now, display_title: "Series with two runs", output_policy: "project", project_id,
+    agent_session_ids: [], run_task_ids: [earlier, latest],
+  }, null);
+  const originalRun = {
+    schema_version: 1, task_id: earlier, pipeline_id: "series-production", pipeline_version: "1.0.0",
+    provider_invocation_scope: "agent-interactive", status: "completed", created_at: f.now, updated_at: f.now,
+    origin: { kind: "creation", task_session_id: id, operation_id: admission.operation_id },
+  } as const;
+  f.runs.set(earlier, originalRun);
+  f.runs.set(latest, { ...originalRun, task_id: latest, status: "failed", origin: { ...originalRun.origin, operation_id: newerOperation.id } });
+  const service = f.service(), entry = service.dependencies.entry;
+  const lookup = vi.fn(async () => ({ status: "succeeded" as const, provider_receipt: earlier, artifacts: [], results: [ref] }));
+  const adopt = vi.fn(async () => { throw Error("unexpected_historical_adoption"); });
+  entry.controller.dependencies.kernel.lookup = lookup;
+  entry.controller.dependencies.adoption = { resolve: adopt };
+  const pending = (await entry.sessions.get(id))!;
+  const journal = await entry.journal.readHead(id);
+
+  expect((await service.list({ schema_version: 1, project_id })).items).toMatchObject([{ task_session_id: id, phase: "running", run_count: 2 }]);
+  expect(lookup).not.toHaveBeenCalled();
+  expect(await entry.sessions.get(id)).toEqual(pending);
+
+  const detail = await service.get({ schema_version: 1, task_session_id: id });
+  const settled = (await entry.sessions.get(id))!;
+  if (mode === "unknown provider call") {
+    expect(lookup).not.toHaveBeenCalled();
+    expect(settled).toEqual(pending);
+  } else {
+    expect(lookup).toHaveBeenCalledExactlyOnceWith(admission, { provider_receipt: earlier });
+    expect(settled.operations[0]).toMatchObject({ status: "succeeded", outcome: { status: "succeeded", results: [ref] } });
+  }
+  expect(settled.operations[1]).toEqual(pending.operations[1]);
+  expect(settled.document).toEqual(currentDocument);
+  expect(await entry.journal.readHead(id)).toEqual(journal);
+  expect(detail).toMatchObject({ phase: mode === "unknown provider call" ? "running" : "idle", creation_document: currentDocument, runs: [
+    { task_id: earlier, status: "completed", selected: false },
+    { task_id: latest, status: "failed", selected: true },
+  ] });
+  expect(adopt).not.toHaveBeenCalled();
+  expect(f.starts).toEqual([]);
 });
 it("reads a fresh sidebar owner after awaiting dormant approval authority", async()=>{
   const f=await desktopFixture(),service=f.service(),id=`task_session_${"q".repeat(26)}`;

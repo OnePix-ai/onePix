@@ -1480,33 +1480,57 @@ export class CreationTaskSessionService {
     // The live original lifetime owns its completion. Reads only settle an abandoned,
     // already-completed kernel result after acquiring this session's current OS lease.
     if (!state?.operations.some(op => this.completionPending(state, op)) || ownership?.currentSignal()) return false;
-    const taskId = metadata.run_task_ids.at(-1);
-    if (!taskId) return false;
-    let original: Awaited<ReturnType<typeof entry.admissions.get>>;
+    const latestTaskId = metadata.run_task_ids.at(-1);
+    if (!latestTaskId) return false;
+    const historicalSeries = (owner: TaskSessionV1, current: CreationStateV2, op: CreationStateV2["operations"][number], admission: CreationAdmissionV2) =>
+      current.document.work_kind === "series" && admission.document.work_kind === "series" &&
+      current.document.id === admission.document.id && !admission.series_parent &&
+      admission.task_session_id === owner.task_session_id && admission.scope === "project" &&
+      owner.output_policy === "project" && admission.project_id === owner.project_id &&
+      current.session.scope === admission.scope && current.session.project_id === admission.project_id &&
+      owner.run_task_ids.includes(admission.task_id) && owner.run_task_ids.at(-1) !== admission.task_id &&
+      !("kind" in admission.request) && admission.request.pipeline_id === "series-production" &&
+      op.capability === "series-production" && op.provider_id === "desktop_pipeline" &&
+      op.provider_receipt === admission.task_id && op.input_digest === admission.input_digest &&
+      (admission.source.kind !== "stage" || op.admission_digest === admission.identity_digest) &&
+      ["dispatched", "running", "unknown"].includes(op.status) &&
+      !op.provider_calls?.some(call => call.status === "dispatched" || call.status === "unknown");
+    let selected: CreationAdmissionV2 | undefined;
+    const historical: CreationAdmissionV2[] = [];
     for (const op of state.operations) {
       if (!this.completionPending(state, op)) continue;
       const candidate = await entry.admissions.get(op.id);
       if (state.receipts.some(receipt => receipt.operation_id === `adopt_${hash(op.id)}`) && candidate && ("kind" in candidate.request || !["standard", "asset-based", "short-drama", "creation.compose"].includes(candidate.request.pipeline_id))) continue;
-      if (candidate?.task_id === taskId) { original = candidate; break; }
+      if (candidate?.task_id === latestTaskId) selected = candidate;
+      else if (candidate && historicalSeries(metadata, state, op, candidate)) historical.push(candidate);
+    }
+    let original: CreationAdmissionV2 | undefined;
+    for (const candidate of [selected, ...historical.reverse()]) {
+      if (candidate && (await entry.dependencies.tasks.loadRun(candidate.task_id))?.status === "completed") { original = candidate; break; }
     }
     if (!original) return false;
     if (original.task_session_id !== metadata.task_session_id) throw Error("creation_original_origin_mismatch");
-    if ((await entry.dependencies.tasks.loadRun(taskId))?.status !== "completed") return false;
+    const taskId = original.task_id, olderSeries = taskId !== latestTaskId;
     const settle = async (active: AbortSignal) => {
       active.throwIfAborted();
       const latest = await this.required(metadata.task_session_id), current = await entry.sessions.get(metadata.task_session_id);
       const operation = current?.operations.find(op => op.id === original.operation_id);
-      if (latest.run_task_ids.at(-1) !== taskId || !current || !operation || !this.completionPending(current, operation)) return false;
+      if (!current || !operation || !this.completionPending(current, operation) ||
+          (olderSeries ? !historicalSeries(latest, current, operation, original) : latest.run_task_ids.at(-1) !== taskId)) return false;
       const run = await entry.dependencies.tasks.loadRun(taskId);
       if (run?.status !== "completed") return false;
       if (run.origin?.kind !== "creation" || run.origin.operation_id !== original.operation_id || run.origin.task_session_id !== original.task_session_id) throw Error("creation_original_origin_mismatch");
+      if (olderSeries && (run.task_id !== taskId || "kind" in original.request || run.pipeline_id !== original.request.pipeline_id || run.pipeline_version !== original.request.pipeline_version)) throw Error("creation_original_origin_mismatch");
       active.throwIfAborted();
       const owner = entry.recoveryAdmission();
-      await entry.controller.recover(original.task_session_id, original.operation_id, {
+      const admission = {
         signal: owner ? AbortSignal.any([active, owner.signal]) : active,
         verify: async () => { active.throwIfAborted(); await owner?.verify(); active.throwIfAborted(); },
         ...(owner?.assertActive ? { assertActive: owner.assertActive } : {}),
-      });
+      };
+      // An older completion can settle its receipt, but the successor owns the work.
+      if (olderSeries) await entry.controller.reconcileSubmitted(original.task_session_id, original.operation_id, admission);
+      else await entry.controller.recover(original.task_session_id, original.operation_id, admission);
       active.throwIfAborted();
       return true;
     };

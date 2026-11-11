@@ -570,6 +570,14 @@ export class CreationController {
     } = input;
     return this.dependencies.sessions.confirmReview(command);
   }
+  /** Reconcile an already submitted receipt without resuming execution or adopting a document. */
+  async reconcileSubmitted(task_session_id: TaskSessionId, operation_id: string, recovery?: CreationCommitAdmission) {
+    await checkCreationCommitAdmission(recovery);
+    const admission = await this.dependencies.admissions.get(operation_id);
+    if (!admission || admission.task_session_id !== task_session_id) throw Error("admission_owner_mismatch");
+    const state = await this.state(task_session_id);
+    return this.operations(admission, recovery).reconcile({task_session_id, operation_id, expected_revision: state.revision});
+  }
   async recover(task_session_id: TaskSessionId, operation_id: string, recovery?: CreationCommitAdmission) {
     await checkCreationCommitAdmission(recovery);
     const admission = await this.dependencies.admissions.get(operation_id);
