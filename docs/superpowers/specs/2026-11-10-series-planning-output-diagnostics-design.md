@@ -1,6 +1,6 @@
 # Series planning output diagnostics
 
-Status: deferred; not implemented. A later request produced a parseable candidate. Review then found concrete execution-admission defects; see `2026-11-10-series-planning-admission-design.md`. Output truncation remains unproven and is not a reason to increase allowances.
+Status: approved by the user on 2026-11-11; implemented and verified with direct regressions, type checking, and the desktop build. Live series validation is pending. Previously deferred after a later request produced a parseable candidate. Review then found concrete execution-admission defects; see `2026-11-10-series-planning-admission-design.md`. The historical output truncation hypothesis remains unproven and is not a reason to increase allowances.
 
 ## Intent and evidence
 

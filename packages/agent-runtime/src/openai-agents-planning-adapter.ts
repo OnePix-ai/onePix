@@ -26,6 +26,8 @@ import {
 } from "@onepix/agent-contracts";
 import {
   ProviderOperationError,
+  textGenerationOutputDiagnosticV1Schema,
+  type TextGenerationOutputDiagnosticV1,
   type ProviderFailureCode,
   type ManagedToolTraceEntry,
 } from "@onepix/model-ports";
@@ -48,6 +50,7 @@ export interface AgentPlanningRuntimeTraceV1 {
   readonly managed_tool_trace?: readonly ManagedToolTraceEntry[] | undefined;
   readonly model_id: string;
   readonly output_tokens: number;
+  readonly output_diagnostic?: TextGenerationOutputDiagnosticV1 | undefined;
   readonly prompt_version: string;
   readonly requests: number;
   readonly schema_version: 1;
@@ -135,18 +138,44 @@ function traceStatus(error: AgentPlanningFailure): AgentPlanningTraceStatus {
   }
 }
 
+function validatedOutputDiagnostic(value: unknown): TextGenerationOutputDiagnosticV1 | undefined {
+  try {
+    const parsed = textGenerationOutputDiagnosticV1Schema.safeParse(value);
+    if (!parsed.success) return undefined;
+    if (parsed.data.reported_tokens) Object.freeze(parsed.data.reported_tokens);
+    return Object.freeze(parsed.data);
+  } catch { return undefined; }
+}
+
+function outputFailureReason(diagnostic: TextGenerationOutputDiagnosticV1 | undefined): AgentPlanningFailureReason {
+  switch (diagnostic?.classification) {
+    case "truncated": return "model_output_incomplete";
+    case "refused": return "model_output_rejected";
+    case "empty": return "model_output_empty";
+    case "invalid_response": return "model_output_invalid_response";
+    case "schema_rejected": return "model_output_schema_mismatch";
+    default: return "model_output_invalid_json";
+  }
+}
+
+function receivedOutputFailure(error: ProviderOperationError, diagnostic: TextGenerationOutputDiagnosticV1 | undefined, includeFeedback = false): AgentPlanningFailure {
+  return new AgentPlanningFailure({
+    code: "invalid_model_output",
+    diagnostic: {
+      reason: outputFailureReason(diagnostic),
+      schema_version: 1,
+      stage: "model_planning",
+      ...(diagnostic ? { output_diagnostic: diagnostic } : {}),
+      ...(includeFeedback ? { planning_feedback: { schema_version: 1, boundary: "candidate_schema", kind: "validation", issues: [{ code: "custom", path: [] }] } } : {}),
+    },
+    retryable: diagnostic?.classification === "truncated" ? false : error.failure.retryable,
+  });
+}
+
 function providerPlanningFailure(error: unknown): AgentPlanningFailure {
   if (error instanceof ProviderOperationError) {
     if (error.failure.code === "OUTPUT_INVALID" && error.failure.phase === "decode") {
-      return new AgentPlanningFailure({
-        code: "invalid_model_output",
-        diagnostic: {
-          reason: "model_output_invalid_json",
-          schema_version: 1,
-          stage: "model_planning",
-        },
-        retryable: error.failure.retryable,
-      });
+      return receivedOutputFailure(error, validatedOutputDiagnostic(error.failure.output_diagnostic));
     }
     return new AgentPlanningFailure({
       code: "provider_error",
@@ -769,9 +798,8 @@ export class OpenAiAgentsPlanningAdapter implements AgentRuntimePort {
         request,
         this.#config.execution_request_schemas,
       );
-      const model = request.managed_tools === undefined
-        ? this.#config.model_provider.getModel(this.#config.model_id)
-        : this.#config.model_provider.getManagedModel(request.managed_tools);
+      const outputCapture = this.#config.model_provider.captureOutputDiagnostics(request.managed_tools);
+      const model = outputCapture.model;
       const fullOutputType = buildCandidateOutputSchema(executionKind, executionSchema);
       const compactSchema=this.#config.compact_execution_request_schemas?.[executionKind];
       const compactOutputType=compactSchema?buildCandidateOutputSchema(executionKind,compactSchema):undefined;
@@ -786,10 +814,12 @@ export class OpenAiAgentsPlanningAdapter implements AgentRuntimePort {
       let validationIssues: ReturnType<typeof boundedValidationIssues> = [];
       let validationBoundary: "candidate_schema" | "execution_input" = "candidate_schema";
       let receivedOutputInvalid = false;
+      let receivedOutputDiagnostic: TextGenerationOutputDiagnosticV1 | undefined;
       let providerContextRetryInput: string | undefined;
       let useCompactAfterProviderRejection = false;
       for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
         if (options.signal.aborted) throw abortError();
+        outputCapture.consume();
         const retryInstructions = [
           ...(feedback === undefined ? [] : planningObservationInstructions(feedback)),
           ...(options.validation_retry === undefined
@@ -826,6 +856,7 @@ export class OpenAiAgentsPlanningAdapter implements AgentRuntimePort {
           maxTurns: 1,
           signal: options.signal,
         }).catch((error: unknown) => {
+          outputCapture.consume();
           if (options.signal.aborted) throw abortError();
           if (error instanceof ProviderOperationError && error.failure.code === "UPSTREAM_REJECTED" &&
               error.failure.phase === "submit" && error.failure.detail === "context_window_exceeded" &&
@@ -846,18 +877,14 @@ export class OpenAiAgentsPlanningAdapter implements AgentRuntimePort {
           validationBoundary = "candidate_schema";
           validationIssues = [{ code: "custom", path: [] }];
           receivedOutputInvalid = true;
+          const diagnostic = validatedOutputDiagnostic(error.failure.output_diagnostic);
+          if (diagnostic?.classification === "truncated") throw receivedOutputFailure(error, diagnostic);
           if (attempt < maxAttempts) return undefined;
-          throw new AgentPlanningFailure({
-            code: "invalid_model_output",
-            diagnostic: {
-              schema_version: 1, stage: "model_planning", reason: "model_output_invalid_json",
-              planning_feedback: { schema_version: 1, boundary: "candidate_schema", kind: "validation", issues: [{ code: "custom", path: [] }] },
-            },
-            retryable: error.failure.retryable,
-          });
+          throw receivedOutputFailure(error, diagnostic, true);
         });
         if (result === undefined) continue;
         receivedOutputInvalid = false;
+        receivedOutputDiagnostic = outputCapture.consume();
         usage = {
           inputTokens: usage.inputTokens + result.state.usage.inputTokens,
           outputTokens: usage.outputTokens + result.state.usage.outputTokens,
@@ -935,6 +962,7 @@ export class OpenAiAgentsPlanningAdapter implements AgentRuntimePort {
           reason: "model_output_schema_mismatch",
           schema_version: 1,
           stage: "plan_validation",
+          ...(receivedOutputDiagnostic ? { output_diagnostic: { ...receivedOutputDiagnostic, boundary: "schema", classification: "schema_rejected" } } : {}),
           planning_feedback: validationIssues.length > 0
             ? { schema_version: 1, boundary: validationBoundary, kind: "validation", issues: validationIssues.map(issue => ({ ...issue, path: [...issue.path] })) }
             : { schema_version: 1, boundary: validationBoundary, kind: "guard", guard: "model_output_schema_mismatch" },
@@ -961,6 +989,7 @@ export class OpenAiAgentsPlanningAdapter implements AgentRuntimePort {
           managedRequested
             ? this.#config.model_provider.consumeManagedToolTrace()
             : undefined,
+          error.diagnostic.output_diagnostic,
         );
         throw error;
       }
@@ -972,6 +1001,7 @@ export class OpenAiAgentsPlanningAdapter implements AgentRuntimePort {
         managedRequested
           ? this.#config.model_provider.consumeManagedToolTrace()
           : undefined,
+        failure.diagnostic.output_diagnostic,
       );
       throw failure;
     }
@@ -987,8 +1017,10 @@ export class OpenAiAgentsPlanningAdapter implements AgentRuntimePort {
       readonly totalTokens: number;
     },
     managedToolTrace?: readonly ManagedToolTraceEntry[],
+    outputDiagnostic?: TextGenerationOutputDiagnosticV1,
   ): Promise<void> {
     if (this.#config.trace === undefined) return;
+    const diagnostic = validatedOutputDiagnostic(outputDiagnostic);
     const trace = Object.freeze({
       duration_ms: Math.max(0, performance.now() - startedAt),
       input_tokens: usage.inputTokens,
@@ -996,6 +1028,7 @@ export class OpenAiAgentsPlanningAdapter implements AgentRuntimePort {
         ? {}
         : { managed_tool_trace: managedToolTrace }),
       model_id: this.#config.model_id,
+      ...(diagnostic ? { output_diagnostic: diagnostic } : {}),
       output_tokens: usage.outputTokens,
       prompt_version: this.#config.prompt_version,
       requests: usage.requests,

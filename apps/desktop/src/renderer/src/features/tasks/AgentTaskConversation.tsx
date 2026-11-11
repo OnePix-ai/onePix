@@ -37,6 +37,7 @@ import {buildTaskComposition} from "./task-source-composition.js";
 import {appendAgentFileReference} from "./AgentFileReferences.js";
 import type {TaskFileReferenceTarget} from "./task-file-reference.js";
 import { newTaskSessionOperationId } from "./task-session-identities.js";
+import { agentDiagnosticFailureLabel } from "./agent-failure-format.js";
 import { formatTaskConversationFailure } from "./task-failure-format.js";
 import { TaskSettingsStatus } from "./TaskSettingsStatus.js";
 import {
@@ -492,7 +493,7 @@ export function AgentTaskConversation({
       <div className="agent-composer task-session-composer" role="group" aria-label={t("agent.composer.label")}>
         <div className="agent-composer__body">
           <TaskSettingsSummary detail={detail} projectApi={api.project}/>
-          {detail.planning_failure&&!composerBusy?<p className="quiet-text" role="status">{t("taskSession.notice.planning_failed")}</p>:null}
+          {detail.planning_failure&&!composerBusy?<p className="quiet-text" role="status">{(detail.planning_failure.error.diagnostic?.output_diagnostic ? agentDiagnosticFailureLabel(detail.planning_failure.error,t) : undefined) ?? t("taskSession.notice.planning_failed")}</p>:null}
           {(conversationRecovery||pendingRecoveryMessage)&&(!composerBusy||canRecover)?<p className="quiet-text" role="status">{t("taskSession.operationRecovery.conversation")}</p>:null}
           {detail.creation_intent_blocked === "reconciliation_required" ? <p className="quiet-text" role="status">{t("taskSession.intentReconciliationRequired")}</p> : detail.creation_intent_required ? <p className="quiet-text" role="status">{t("taskSession.intentRequired")}</p> : null}
           {detail.phase !== "running" && detail.phase !== "planning" && detail.creation?.recoverable_status.code === "model_result_unknown" ? <p className="quiet-text" role="status">{t(canRetryUnknownModel?"taskSession.modelUnknownRetry":"taskSession.modelUnknown")}</p> : null}

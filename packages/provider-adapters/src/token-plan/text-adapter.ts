@@ -1,4 +1,5 @@
 import { isContextWindowRejection } from "../llm/context-window-rejection.js";
+import {readTextOutputDiagnostic} from "../core/text-output-diagnostic.js";
 import {
   ProviderOperationError,
   type ModelDescriptor,
@@ -415,6 +416,7 @@ export class TokenPlanTextAdapter implements TextGenerationPort {
                 request.correlation_id,
                 request.selection.model_id,
                 tokenPlanChatResponseFailureDetail(error),
+                error,
               );
             }
           },
@@ -535,8 +537,11 @@ export class TokenPlanTextAdapter implements TextGenerationPort {
     correlationId: string,
     modelId: string,
     detail: ReturnType<typeof tokenPlanChatResponseFailureDetail> = "provider_response_contract_invalid",
+    cause?:unknown,
   ): ProviderOperationError {
+    const output_diagnostic=readTextOutputDiagnostic(cause);
     return new ProviderOperationError(createProviderFailure({
+      ...(output_diagnostic?{output_diagnostic}:{}),
       adapter: this.#profile.adapter,
       code: "OUTPUT_INVALID",
       correlation_id: correlationId,

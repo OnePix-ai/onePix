@@ -1,6 +1,15 @@
 import { expect, test } from "vitest";
 import { AgentPlanningFailure, agentPublicDiagnosticV1Schema } from "@onepix/agent-contracts";
 
+test("persists only the finite model-port output diagnostic in public planning failure",()=>{
+ const output_diagnostic={schema_version:1,boundary:"response",classification:"truncated",completion_reason:"length",requested_output_tokens:32768,response_bytes:256,content_bytes:64};
+ const diagnostic={schema_version:1,stage:"model_planning",reason:"model_output_incomplete",output_diagnostic};
+ expect(agentPublicDiagnosticV1Schema.safeParse(diagnostic).success).toBe(true);
+ const failure=new AgentPlanningFailure({code:"invalid_model_output",diagnostic:diagnostic as never,retryable:false});
+ expect(JSON.parse(JSON.stringify(failure.diagnostic))).toEqual(diagnostic);
+ expect(agentPublicDiagnosticV1Schema.safeParse({...diagnostic,output_diagnostic:{...output_diagnostic,response_text:"private"}}).success).toBe(false);
+});
+
 test("persists finite planning observations in public diagnostics without accepting arbitrary fields", () => {
   const diagnostic = {
     schema_version: 1,

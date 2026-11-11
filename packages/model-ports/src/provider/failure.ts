@@ -1,4 +1,5 @@
 import { z } from "zod";
+import {textGenerationOutputDiagnosticV1Schema,type TextGenerationOutputDiagnosticV1} from "../generation/output-diagnostic.js";
 
 import {
   adapterIdentitySchema,
@@ -42,6 +43,7 @@ export const providerFailurePhaseSchema = z.enum([
 export type ProviderFailurePhase = z.infer<typeof providerFailurePhaseSchema>;
 
 export interface ProviderFailure {
+  readonly output_diagnostic?:TextGenerationOutputDiagnosticV1;
   readonly adapter: AdapterIdentity;
   readonly code: ProviderFailureCode;
   readonly correlation_id: string;
@@ -54,6 +56,7 @@ export interface ProviderFailure {
 }
 
 export const providerFailureSchema = z.object({
+  output_diagnostic:textGenerationOutputDiagnosticV1Schema.optional(),
   adapter: adapterIdentitySchema,
   code: providerFailureCodeSchema,
   correlation_id: correlationIdSchema,

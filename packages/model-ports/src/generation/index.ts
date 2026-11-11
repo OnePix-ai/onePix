@@ -1,5 +1,8 @@
 export {imageGenerationConstraintsSchema,imageGenerationSizeSchema,selectImageGenerationSize,type ImageGenerationConstraints,type ImageGenerationSize} from "./image-configuration.js";
 export {
+  textGenerationOutputDiagnosticV1Schema,type TextGenerationOutputDiagnosticV1,
+} from "./output-diagnostic.js";
+export {
   adapterIdentitySchema,
   cloneRendererSafeMetadataValue,
   correlationIdSchema,

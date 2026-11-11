@@ -18,6 +18,7 @@ import { resolveTextReasoning, textReasoningEffective } from "../capabilities/re
 import { canonicalProviderJson } from "../core/canonical-json.js";
 import { parseAssistantJsonText, parseBoundedProviderJson } from "../llm/response.js";
 import { tokenPlanModelBindingForDescriptor } from "./catalog.js";
+import {observeResponsesOutput,outputFailureDiagnostic,completedOutputDiagnostic,markTextOutputError,readTextOutputDiagnostic} from "../core/text-output-diagnostic.js";
 
 const safeCount = z.number().int().safe().nonnegative();
 const responseUsageSchema = z.object({
@@ -138,9 +139,12 @@ export function decodeAlibabaResponsesResponse(
   requestValue: unknown,
   responseValue: unknown,
   elapsedMsValue: unknown,
+  responseBytes?:number,
 ): ManagedTextGenerationResult {
+  let diagnostic:ReturnType<typeof observeResponsesOutput>|undefined;
   try {
     const { model, request } = validateAuthority(modelValue, requestValue);
+    diagnostic=observeResponsesOutput(request,responseBytes,responseValue);
     const elapsedMs = z.number().int().safe().nonnegative().max(300_000)
       .parse(elapsedMsValue);
     const response = responsesBodySchema.parse(responseValue);
@@ -159,20 +163,24 @@ export function decodeAlibabaResponsesResponse(
       throw invalidResponse();
     }
     const text = messages[0]!.content.map(({ text: part }) => part).join("");
-    const result = managedTextGenerationResultSchema.parse({
+    let content:unknown=text;
+    if(request.response_format==="json")try{content=strictJsonValueSchema.parse(parseAssistantJsonText(text));}
+    catch{throw markTextOutputError(invalidResponse(),outputFailureDiagnostic(diagnostic,"json","invalid_json"));}
+    let result:ManagedTextGenerationResult;
+    try{result = managedTextGenerationResultSchema.parse({
+      ...(request.response_format==="json"?{output_diagnostic:completedOutputDiagnostic(diagnostic,"json")} : {}),
       adapter: model.adapter,
       diagnostics: [],
       ...(request.reasoning === undefined ? {} : { reasoning_effective: textReasoningEffective(model, request, "responses") }),
       managed_tool_trace: toolTrace,
-      response: request.response_format === "json"
-        ? strictJsonValueSchema.parse(parseAssistantJsonText(text))
-        : text,
+      response: content,
       response_format: request.response_format,
       ...(response.usage === undefined ? {} : { usage: response.usage }),
-    });
+    });}catch(error){throw markTextOutputError(invalidResponse(),readTextOutputDiagnostic(error)??outputFailureDiagnostic(diagnostic,"schema","schema_rejected"));}
     return deepFreeze(result);
-  } catch {
-    throw invalidResponse();
+  } catch (error) {
+    const fixed=invalidResponse();
+    throw diagnostic?markTextOutputError(fixed,readTextOutputDiagnostic(error)??outputFailureDiagnostic(diagnostic,"response","invalid_response")):fixed;
   }
 }
 

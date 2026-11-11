@@ -20,6 +20,8 @@ import {
   strictJsonValueSchema,
   textGenerationRequestSchema,
   textGenerationResultSchema,
+  textGenerationOutputDiagnosticV1Schema,
+  type TextGenerationOutputDiagnosticV1,
   textGenerationStreamEventSchema,
   type ManagedTextGenerationPort,
   type ManagedToolTraceEntry,
@@ -32,11 +34,35 @@ const MAX_OUTPUT_TOKENS = 32_768;
 const MAX_OUTPUT_BYTES = 1024 * 1024;
 const textEncoder = new TextEncoder();
 
-function invalidOutputFailure(config: ParsedModelBridgeConfig, correlation_id: string): ProviderOperationError {
+function invalidOutputFailure(
+  config: ParsedModelBridgeConfig,
+  correlation_id: string,
+  outputDiagnostic?: TextGenerationOutputDiagnosticV1,
+): ProviderOperationError {
   return new ProviderOperationError({
     adapter: { id: "onepix.agent-model-bridge", version: "1.0.0" },
     code: "OUTPUT_INVALID", correlation_id, detail: "The received model response does not satisfy the expected JSON output contract.",
     phase: "decode", provider_id: config.provider_id, retryable: false,
+    ...(outputDiagnostic ? { output_diagnostic: outputDiagnostic } : {}),
+  });
+}
+
+function copyOutputDiagnostic(value: unknown): TextGenerationOutputDiagnosticV1 | undefined {
+  const parsed = textGenerationOutputDiagnosticV1Schema.safeParse(value);
+  if (!parsed.success) return undefined;
+  if (parsed.data.reported_tokens) Object.freeze(parsed.data.reported_tokens);
+  return Object.freeze(parsed.data);
+}
+
+function rejectedOutputDiagnostic(value: unknown, maxOutputTokens: number): TextGenerationOutputDiagnosticV1 {
+  const observed = copyOutputDiagnostic(value);
+  return textGenerationOutputDiagnosticV1Schema.parse({
+    ...observed,
+    schema_version: 1,
+    boundary: "schema",
+    classification: "schema_rejected",
+    completion_reason: observed?.completion_reason ?? "unknown",
+    requested_output_tokens: maxOutputTokens,
   });
 }
 
@@ -228,19 +254,24 @@ class OnePixTextGenerationModel implements Model {
   private readonly managedTools?: ParsedManagedTools | undefined;
   private readonly recordManagedTrace?: ((trace: readonly ManagedToolTraceEntry[]) => void) | undefined;
 
+  private readonly recordOutputDiagnostic?: ((value: unknown) => void) | undefined;
+
   constructor(
     config: ParsedModelBridgeConfig,
     parseOutputValue: (value: unknown) => StrictJsonValue,
     managedTools?: ParsedManagedTools,
     recordManagedTrace?: (trace: readonly ManagedToolTraceEntry[]) => void,
+    recordOutputDiagnostic?: (value: unknown) => void,
   ) {
     this.config = config;
     this.parseOutputValue = parseOutputValue;
     this.managedTools = managedTools;
     this.recordManagedTrace = recordManagedTrace;
+    this.recordOutputDiagnostic = recordOutputDiagnostic;
   }
 
   async getResponse(request: ModelRequest): Promise<ModelResponse> {
+    this.recordOutputDiagnostic?.(undefined);
     const signal = request.signal ?? new AbortController().signal;
     throwIfAborted(signal);
     assertNoAuthorityBearingRequestFields(request);
@@ -279,7 +310,7 @@ class OnePixTextGenerationModel implements Model {
       );
       throwIfAborted(signal);
       const parsed = textGenerationResultSchema.safeParse(received);
-      if (!parsed.success) throw invalidOutputFailure(this.config, generationRequest.data.correlation_id);
+      if (!parsed.success) throw invalidOutputFailure(this.config, generationRequest.data.correlation_id, rejectedOutputDiagnostic(undefined, maxOutputTokens));
       result = parsed.data;
     } else {
       const generationRequest = managedTextGenerationRequestSchema.safeParse({
@@ -291,11 +322,14 @@ class OnePixTextGenerationModel implements Model {
       result = await this.#generateManaged(generationRequest.data, signal);
     }
     throwIfAborted(signal);
+    this.recordOutputDiagnostic?.(result.output_diagnostic);
     let output: StrictJsonValue;
     try {
       if (result.response_format !== "json") throw new Error("agent_model_output_invalid");
       output = this.parseOutputValue(result.response);
-    } catch { throw invalidOutputFailure(this.config, baseRequest.correlation_id); }
+    } catch {
+      throw invalidOutputFailure(this.config, baseRequest.correlation_id, rejectedOutputDiagnostic(result.output_diagnostic, maxOutputTokens));
+    }
     const usage = result.usage;
     return {
       output: [{
@@ -314,6 +348,7 @@ class OnePixTextGenerationModel implements Model {
   }
 
   async *getStreamedResponse(_request: ModelRequest): AsyncIterable<StreamEvent> {
+    this.recordOutputDiagnostic?.(undefined);
     const request = _request;
     const signal = request.signal ?? new AbortController().signal;
     throwIfAborted(signal);
@@ -379,7 +414,12 @@ class OnePixTextGenerationModel implements Model {
         throw new Error("agent_model_stream_invalid");
       }
       completed = true;
-      const output = this.parseOutputValue(event.result.response);
+      this.recordOutputDiagnostic?.(event.result.output_diagnostic);
+      let output: StrictJsonValue;
+      try { output = this.parseOutputValue(event.result.response); }
+      catch {
+        throw invalidOutputFailure(this.config, generationRequest.data.correlation_id, rejectedOutputDiagnostic(event.result.output_diagnostic, maxOutputTokens));
+      }
       const response: ModelResponse = {
         output: [{
           content: [{ text: JSON.stringify(output), type: "output_text" }],
@@ -403,7 +443,7 @@ class OnePixTextGenerationModel implements Model {
     const received = await port.generateManaged(request, signal);
     throwIfAborted(signal);
     const result = managedTextGenerationResultSchema.safeParse(received);
-    if (!result.success) throw invalidOutputFailure(this.config, request.correlation_id);
+    if (!result.success) throw invalidOutputFailure(this.config, request.correlation_id, rejectedOutputDiagnostic(undefined, request.max_output_tokens));
     this.recordManagedTrace?.(result.data.managed_tool_trace);
     return result.data;
   }
@@ -464,6 +504,10 @@ export class OnePixAgentsModelProvider {
   }
 
   getManagedModel(selectionValue: AgentManagedToolsV1): OnePixTextGenerationModel {
+    return this.#managedModel(selectionValue);
+  }
+
+  #managedModel(selectionValue: AgentManagedToolsV1, recordOutputDiagnostic?: (value: unknown) => void): OnePixTextGenerationModel {
     if (this.#config.managed_text_generation === undefined) {
       throw new Error("agent_managed_tools_unavailable");
     }
@@ -490,7 +534,27 @@ export class OnePixAgentsModelProvider {
         Object.freeze(entries);
         this.#managedToolTrace = entries;
       },
+      recordOutputDiagnostic,
     );
+  }
+
+  /** A planning invocation owns its capture; cached getModel remains stateless. */
+  captureOutputDiagnostics(managedTools?: AgentManagedToolsV1): {
+    model: OnePixTextGenerationModel;
+    consume: () => TextGenerationOutputDiagnosticV1 | undefined;
+  } {
+    let diagnostic: TextGenerationOutputDiagnosticV1 | undefined;
+    const record = (value: unknown) => { diagnostic = copyOutputDiagnostic(value); };
+    const model = managedTools ? this.#managedModel(managedTools, record)
+      : new OnePixTextGenerationModel(this.#config, value => this.parseOutput(value), undefined, undefined, record);
+    return {
+      model,
+      consume: () => {
+        const value = diagnostic;
+        diagnostic = undefined;
+        return value;
+      },
+    };
   }
 
   consumeManagedToolTrace(): readonly ManagedToolTraceEntry[] {

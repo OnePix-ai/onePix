@@ -16,7 +16,7 @@ import {
 import {
   createOnePixAgentsModelProvider,
 } from "@onepix/agent-runtime";
-import { describe, expect, test } from "vitest";
+import { describe, expect, test, vi } from "vitest";
 
 const PROFILE_ID = "provider_profile_01j00000000000000000000000";
 
@@ -494,4 +494,39 @@ test("exposes diagnostic budget facts as an immutable copy of the actual pinned 
  const provider=createOnePixAgentsModelProvider({max_output_tokens:32768,context_window_tokens:8192,model_id:"fixture-model",profile_id:"provider_profile_01j00000000000000000000000",provider_id:"fixture-provider",text_generation:{generate:async()=>{throw Error("No diagnostic provider execution");}}});
  const budget=provider.contextBudget();expect(budget).toMatchObject({context_window_tokens:8192,max_output_tokens:2048});expect(Object.isFrozen(budget)).toBe(true);
  expect(Reflect.set(budget,"context_window_tokens",999999)).toBe(false);expect(provider.contextBudget()).toEqual(budget);expect(provider.contextBudget()).not.toBe(budget);
+});
+
+describe("request-scoped output diagnostics",()=>{
+ const diagnostic=(content_bytes:number)=>({schema_version:1 as const,boundary:"json" as const,classification:"complete" as const,completion_reason:"stop" as const,requested_output_tokens:128,content_bytes});
+ test("isolates captures completed out of order and clears metadata after a network failure",async()=>{
+  const pending=new Map<string,(value:TextGenerationResult)=>void>();
+  let fail=false;
+  const port:TextGenerationPort={generate:async sent=>{
+    if(fail)throw Error("network unavailable");
+    return new Promise(resolve=>pending.set(sent.prompt.includes("first capture")?"first":"second",resolve));
+  }};
+  const provider=createOnePixAgentsModelProvider({max_output_tokens:128,model_id:"fixture",profile_id:PROFILE_ID,provider_id:"fixture",text_generation:port});
+  const first=provider.captureOutputDiagnostics(),second=provider.captureOutputDiagnostics();
+  expect(provider.getModel()).toBe(provider.getModel());
+  const firstRequest=request({input:"first capture"}),secondRequest=request({input:"second capture"});
+  const a=first.model.getResponse(firstRequest),b=second.model.getResponse(secondRequest);
+  await vi.waitFor(()=>expect(pending.size).toBe(2));
+  const result=(n:number):TextGenerationResult=>({adapter:{id:"fixture",version:"1.0.0"},diagnostics:[],response:{answer:"ok"},response_format:"json",output_diagnostic:diagnostic(n)});
+  pending.get("second")!(result(22));await b;pending.get("first")!(result(11));await a;
+  expect(second.consume()?.content_bytes).toBe(22);expect(first.consume()?.content_bytes).toBe(11);
+  expect(first.consume()).toBeUndefined();
+  pending.clear();
+  const repeated=first.model.getResponse(firstRequest);await vi.waitFor(()=>expect(pending.size).toBe(1));
+  pending.get("first")!(result(33));await repeated;
+  fail=true;await expect(first.model.getResponse(firstRequest)).rejects.toThrow("network unavailable");
+  expect(first.consume()).toBeUndefined();expect(second.consume()).toBeUndefined();
+ });
+ test("captures managed and streamed results without sharing metadata",async()=>{
+  const result={adapter:{id:"fixture",version:"1.0.0"},diagnostics:[],response:{answer:"ok"},response_format:"json" as const,output_diagnostic:diagnostic(17)};
+  const provider=createOnePixAgentsModelProvider({max_output_tokens:128,model_id:"fixture",profile_id:PROFILE_ID,provider_id:"fixture",text_generation:new FixtureStreamingTextGenerationPort(result,[]),managed_text_generation:new FixtureManagedTextGenerationPort({...result,managed_tool_trace:[]})});
+  const ordinary=provider.captureOutputDiagnostics(),managed=provider.captureOutputDiagnostics({max_calls:1,tools:["web_search"]});
+  for await(const _event of ordinary.model.getStreamedResponse(request()))void _event;
+  expect(managed.consume()).toBeUndefined();await managed.model.getResponse(request());
+  expect(ordinary.consume()).toEqual(diagnostic(17));expect(managed.consume()).toEqual(diagnostic(17));
+ });
 });

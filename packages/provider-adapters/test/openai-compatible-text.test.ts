@@ -76,6 +76,19 @@ const TEXT_REQUEST: TextGenerationRequest = {
   temperature: 0.2,
 };
 
+it.each([
+ ["length","truncated","response","length"],
+ ["refusal","refused","content","refusal"],
+ ["empty","empty","content","stop"],
+ ["json","invalid_json","json","stop"],
+] as const)("preserves bounded shared decoder observations through provider wrapping (%s)",async(kind,classification,boundary,completion_reason)=>{
+ const content=kind==="empty"?" ":kind==="json"?"木木":"{}",body={model:MODEL.model_id,choices:[{index:0,finish_reason:kind==="length"?"length":"stop",message:{role:"assistant",content,...(kind==="refusal"?{refusal:"private refusal"}:{})}}],...(kind==="length"||kind==="refusal"?{usage:{prompt_tokens:-1,completion_tokens:0,total_tokens:0}}:{})};
+ const {adapter}=adapterFor(new ScriptedHttp(response(body))),error=await expectFailure(adapter.generate({...TEXT_REQUEST,response_format:"json"},new AbortController().signal),"OUTPUT_INVALID",false);
+ expect(error.failure.output_diagnostic).toMatchObject({classification,boundary,completion_reason,requested_output_tokens:128,response_bytes:new TextEncoder().encode(JSON.stringify(body)).byteLength,content_bytes:new TextEncoder().encode(content).byteLength});
+ expect(error.failure.output_diagnostic?.reported_tokens).toBeUndefined();
+ expect(JSON.stringify(error)).not.toContain("private refusal");
+});
+
 type HttpClient = {
   request(input: ProviderHttpRequestInput, signal: AbortSignal): Promise<ProviderHttpResponse>;
 };

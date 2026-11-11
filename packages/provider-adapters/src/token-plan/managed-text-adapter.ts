@@ -1,4 +1,5 @@
 import { isContextWindowRejection } from "../llm/context-window-rejection.js";
+import {observeResponsesOutput,markTextOutputError,readTextOutputDiagnostic} from "../core/text-output-diagnostic.js";
 import { encodeProviderTextBody } from "../http/text-request-body.js";
 import { textJsonExecutionAllowed, rememberVerifiedTextExecution } from "../capabilities/evidence.js";
 import {
@@ -173,7 +174,7 @@ export class TokenPlanManagedTextAdapter implements ManagedTextGenerationPort {
               request.correlation_id,
               request.selection.model_id,
             );
-            let response: ProviderHttpResponse;
+            let response: ProviderHttpResponse|undefined;
             try {
               response = snapshotLlmHttpResponse(transportResponse);
               const elapsedMs = this.#dependencies.clock.now() - startedAt;
@@ -183,13 +184,15 @@ export class TokenPlanManagedTextAdapter implements ManagedTextGenerationPort {
                 request,
                 body,
                 elapsedMs,
+                response.body.byteLength,
               );
               rememberVerifiedTextExecution(this.#profile, this.#model, request, result.response, "responses");
               return result;
-            } catch {
+            } catch (error) {
               throw this.#outputInvalid(
                 request.correlation_id,
                 request.selection.model_id,
+                readTextOutputDiagnostic(error)?error:markTextOutputError(new TypeError("Provider output was invalid"),observeResponsesOutput(request,response?.body.byteLength,undefined)),
               );
             }
           },
@@ -339,8 +342,10 @@ export class TokenPlanManagedTextAdapter implements ManagedTextGenerationPort {
     throw this.#failure("UPSTREAM_REJECTED", correlationId, modelId, "submit", false);
   }
 
-  #outputInvalid(correlationId: string, modelId: string): ProviderOperationError {
+  #outputInvalid(correlationId: string, modelId: string,cause?:unknown): ProviderOperationError {
+    const output_diagnostic=readTextOutputDiagnostic(cause);
     return new ProviderOperationError(createProviderFailure({
+      ...(output_diagnostic?{output_diagnostic}:{}),
       adapter: this.#profile.adapter,
       code: "OUTPUT_INVALID",
       correlation_id: correlationId,

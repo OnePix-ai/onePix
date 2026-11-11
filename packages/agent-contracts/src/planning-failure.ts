@@ -1,4 +1,5 @@
 import { z } from "zod";
+import {textGenerationOutputDiagnosticV1Schema,type TextGenerationOutputDiagnosticV1} from "@onepix/model-ports";
 import { agentPlanningFeedbackV1Schema,type AgentPlanningFeedbackV1 } from "./planning-feedback.js";
 
 export const agentPlanningFailureStageSchema = z.enum([
@@ -14,6 +15,10 @@ export const agentPlanningFailureReasonSchema = z.enum([
   "execution_model_unavailable",
   "invalid_planning_input",
   "model_output_invalid_json",
+  "model_output_incomplete",
+  "model_output_rejected",
+  "model_output_empty",
+  "model_output_invalid_response",
   "model_output_schema_mismatch",
   "prompt_too_large",
   "provider_authentication_failed",
@@ -38,6 +43,7 @@ export const agentPublicErrorCodeSchema = z.enum([
 ]);
 
 export interface AgentPublicDiagnosticV1 {
+  readonly output_diagnostic?:TextGenerationOutputDiagnosticV1|undefined;
   readonly planning_feedback?: AgentPlanningFeedbackV1 | undefined;
   readonly reason: AgentPlanningFailureReason;
   readonly schema_version: 1;
@@ -45,6 +51,7 @@ export interface AgentPublicDiagnosticV1 {
 }
 
 export const agentPublicDiagnosticV1Schema: z.ZodType<AgentPublicDiagnosticV1,AgentPublicDiagnosticV1> = z.object({
+  output_diagnostic:textGenerationOutputDiagnosticV1Schema.optional(),
   planning_feedback: agentPlanningFeedbackV1Schema.optional(),
   reason: agentPlanningFailureReasonSchema,
   schema_version: z.literal(1),

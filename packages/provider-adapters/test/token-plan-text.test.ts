@@ -144,6 +144,35 @@ function openAiCatalog(modelIds: readonly string[]) {
 }
 
 describe("Token Plan Text adapter", () => {
+  it.each([
+    ["length","truncated","response","length"],
+    ["refusal","refused","content","refusal"],
+    ["empty","empty","content","stop"],
+    ["invalid-json","invalid_json","json","stop"],
+    ["invalid-result","schema_rejected","schema","stop"],
+    ["unknown-finish","invalid_response","response","unknown"],
+    ["length-bad-counts","truncated","response","length"],
+    ["refusal-bad-counts","refused","content","refusal"],
+  ] as const)("carries bounded output evidence through the actual decoder failure (%s)",async(kind,classification,boundary,completion_reason)=>{
+    const response=structuredClone(fixture.standard) as Record<string,any>;
+    response.choices[0].message.content=kind==="empty"?"   ":kind==="invalid-json"?"木木":kind==="invalid-result"?'"private-valid-json-string"':"{\"ok\":true}";
+    if(kind.startsWith("length"))response.choices[0].finish_reason="length";
+    if(kind.startsWith("refusal"))response.choices[0].message.refusal="private-refusal-text";
+    if(kind==="unknown-finish")response.choices[0].finish_reason="private-finish-value";
+    if(kind.endsWith("bad-counts"))response.usage={prompt_tokens:-1,completion_tokens:8,total_tokens:7};
+    const {adapter}=adapterFor(response),error=await adapter.generate({...REQUEST,response_format:"json"},new AbortController().signal).catch(error=>error);
+    expect(error).toBeInstanceOf(ProviderOperationError);
+    expect(error.failure.output_diagnostic).toMatchObject({schema_version:1,classification,boundary,completion_reason,requested_output_tokens:REQUEST.max_output_tokens,response_bytes:new TextEncoder().encode(JSON.stringify(response)).byteLength,content_bytes:new TextEncoder().encode(response.choices[0].message.content).byteLength});
+    if(kind.endsWith("bad-counts"))expect(error.failure.output_diagnostic.reported_tokens).toBeUndefined();
+    expect(JSON.stringify(error)).not.toMatch(/private-refusal-text|private-finish-value|private-valid-json-string/);
+  });
+
+  it("retains actual UTF-8 content sizes on a valid JSON result",async()=>{
+    const response=structuredClone(fixture.standard) as Record<string,any>,content=' \n{"ready":"木木"} \n';response.choices[0].message.content=content;
+    const {adapter}=adapterFor(response),result=await adapter.generate({...REQUEST,response_format:"json"},new AbortController().signal);
+    expect(result.response).toEqual({ready:"木木"});
+    expect(result).toMatchObject({output_diagnostic:{boundary:"json",classification:"complete",completion_reason:"stop",content_bytes:new TextEncoder().encode(content).byteLength,response_bytes:new TextEncoder().encode(JSON.stringify(response)).byteLength}});
+  });
   it("tests the credential with the authenticated model catalog instead of generation", async () => {
     const { http, registration } = adapterFor(openAiCatalog(["future-text-model"]));
     if (registration.connection.mode !== "remote-safe") throw new TypeError();
@@ -336,6 +365,7 @@ describe("Token Plan Text adapter", () => {
       .resolves.toEqual({
         adapter: { id: "aliyun-token-plan", version: "1.0.0" }, diagnostics: [], response_format,
         response: response_format === "json" ? { ready: true } : "Token Plan ready.",
+        ...(response_format === "json" ? {output_diagnostic:{schema_version:1,boundary:"json",classification:"complete",completion_reason:"stop",requested_output_tokens:128,content_bytes:14,response_bytes:new TextEncoder().encode(JSON.stringify(response)).byteLength,reported_tokens:{input_tokens:6,output_tokens:4,total_tokens:10}}} : {}),
         usage: { input_tokens: 6, output_tokens: 4, total_tokens: 10 },
       });
   });
@@ -370,7 +400,7 @@ describe("Token Plan Text adapter", () => {
     const { adapter } = adapterFor(response);
     const result = await adapter.generate({ ...REQUEST, response_format: "json" }, new AbortController().signal);
     expect(result.response).toEqual({ ready: true });
-    expect(Object.keys(result).sort()).toEqual((response.usage == null ? ["adapter", "diagnostics", "response", "response_format"] : ["adapter", "diagnostics", "response", "response_format", "usage"]).sort());
+    expect(Object.keys(result).sort()).toEqual((response.usage == null ? ["adapter", "diagnostics", "output_diagnostic", "response", "response_format"] : ["adapter", "diagnostics", "output_diagnostic", "response", "response_format", "usage"]).sort());
   });
 
   it.each([

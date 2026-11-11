@@ -1,4 +1,5 @@
 import { isContextWindowRejection } from "./context-window-rejection.js";
+import {readTextOutputDiagnostic} from "../core/text-output-diagnostic.js";
 import { isUnsupportedModelCatalogId } from "../catalog/unsupported-models.js";
 import { textJsonExecutionAllowed } from "../capabilities/evidence.js";
 import {
@@ -434,8 +435,8 @@ export class LlmTextAdapter implements TextGenerationPort {
     }
     try {
       return parseLlmChatResponse(this.#binding, this.#profile, request, response);
-    } catch {
-      throw this.#outputInvalid(request.correlation_id, request.selection.model_id);
+    } catch (error) {
+      throw this.#outputInvalid(request.correlation_id, request.selection.model_id,error);
     }
   }
 
@@ -521,6 +522,7 @@ export class LlmTextAdapter implements TextGenerationPort {
               headers: transportResponse.headers,
               status: transportResponse.status,
             },
+            null,
           );
         } catch (value) {
           if (value instanceof ProviderOperationError) throw value;
@@ -533,7 +535,7 @@ export class LlmTextAdapter implements TextGenerationPort {
               false,
             );
           }
-          throw this.#outputInvalid(request.correlation_id, request.selection.model_id);
+          throw this.#outputInvalid(request.correlation_id, request.selection.model_id,value);
         }
       },
     );
@@ -739,8 +741,10 @@ export class LlmTextAdapter implements TextGenerationPort {
     throw this.#failure("UPSTREAM_REJECTED", correlationId, modelId, "submit", false);
   }
 
-  #outputInvalid(correlationId: string, modelId: string): ProviderOperationError {
+  #outputInvalid(correlationId: string, modelId: string,cause?:unknown): ProviderOperationError {
+    const output_diagnostic=readTextOutputDiagnostic(cause);
     return new ProviderOperationError(createProviderFailure({
+      ...(output_diagnostic?{output_diagnostic}:{}),
       adapter: this.#profile.adapter,
       code: "OUTPUT_INVALID",
       correlation_id: correlationId,

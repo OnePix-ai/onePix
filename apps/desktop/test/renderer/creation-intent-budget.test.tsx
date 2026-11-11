@@ -539,3 +539,18 @@ it("retains the exact nested planning recovery when recording a recovered Contin
  await start("重试");await waitFor(()=>expect(h.generate).toHaveBeenCalledOnce());await waitFor(()=>expect(h.send).toHaveBeenCalledOnce());
  const original=h.generate.mock.calls[0]![0];await start("重试");await waitFor(()=>expect(h.generate).toHaveBeenCalledTimes(2));expect(h.generate.mock.calls[1]![0]).toEqual(original);expect(h.creationContinue).toHaveBeenCalledTimes(2);expect(h.approve).not.toHaveBeenCalled();
 });
+
+it.each([
+ ["model_output_incomplete","truncated","length","规划模型达到输出长度上限"],
+ ["model_output_rejected","refused","refusal","服务商拒绝返回规划内容"],
+ ["model_output_empty","empty","stop","规划模型未返回内容"],
+ ["model_output_invalid_response","invalid_response","unknown","规划服务商返回了无法识别的响应"],
+] as const)("shows the finite planning output reason in the existing status (%s)",async(reason,classification,completion_reason,label)=>{
+ const current=planningFailureDetail(),planning=current.planning_failure!;
+ current.planning_failure={...planning,error:{code:"invalid_model_output",retryable:false,diagnostic:{schema_version:1,stage:"model_planning",reason,output_diagnostic:{schema_version:1,boundary:"response",classification,completion_reason,requested_output_tokens:4096,content_bytes:256}}}};
+ const h=mount(current),composer=within(screen.getByRole("group",{name:"Agent 创作区"}));
+ expect((await composer.findByText(new RegExp(label))).getAttribute("role")).toBe("status");
+ expect(within(screen.getByRole("log")).queryByText(new RegExp(label))).toBeNull();
+ expect(composer.queryByText(/4096|256/)).toBeNull();
+ expect(h.generate).not.toHaveBeenCalled();expect(h.creationNewIntent).not.toHaveBeenCalled();
+});

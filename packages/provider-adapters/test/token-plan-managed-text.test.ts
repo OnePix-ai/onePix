@@ -267,3 +267,12 @@ it("classifies an explicit Token Plan Responses context-window rejection", async
   await expect(adapter.generateManaged(REQUEST, new AbortController().signal)).rejects.toMatchObject({ failure: { code: "UPSTREAM_REJECTED", detail: "context_window_exceeded", retryable: false } });
   expect(http.requests).toHaveLength(1);
 });
+
+
+it("retains exact wire bytes and explicit output limit through managed adapter decoding",async()=>{
+  const wire=jsonResponse({object:"response",model:MODEL.model_id,status:"incomplete",incomplete_details:{reason:"max_output_tokens"},output:[{type:"reasoning",summary:"private thought"}]});
+  const http=new Http(wire),{adapter}=adapterFor(http);
+  const failure=await adapter.generateManaged(REQUEST,new AbortController().signal).catch(error=>error);
+  expect(failure).toMatchObject({failure:{code:"OUTPUT_INVALID",phase:"decode",output_diagnostic:{schema_version:1,boundary:"response",classification:"truncated",completion_reason:"max_output_tokens",requested_output_tokens:256,response_bytes:wire.body.byteLength}}});
+  expect(JSON.stringify(failure)).not.toContain("private thought");expect(http.requests).toHaveLength(1);
+});

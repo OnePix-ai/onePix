@@ -144,6 +144,7 @@ async function fixture() {
     profile_id: "provider_profile_01j00000000000000000000000",
     provider_id: "fixture-provider",
     text_generation: networkProbe,
+    managed_text_generation: { generate: () => networkProbe.generate(), generateManaged: () => networkProbe.generate() },
   });
   const traces: AgentPlanningRuntimeTraceV1[] = [];
   const executionSchemas = executionRequestSchemas();
@@ -382,7 +383,7 @@ describe("OpenAiAgentsPlanningAdapter", () => {
       text_generation: new NetworkProbe(),
     });
     const getModel = vi.spyOn(modelProvider, "getModel");
-    const getManagedModel = vi.spyOn(modelProvider, "getManagedModel");
+    const captureOutputDiagnostics = vi.spyOn(modelProvider, "captureOutputDiagnostics");
     const managedAdapter = new OpenAiAgentsPlanningAdapter({
       execution_request_schemas: executionRequestSchemas(),
       model_id: "fixture-model",
@@ -398,7 +399,7 @@ describe("OpenAiAgentsPlanningAdapter", () => {
       signal: new AbortController().signal,
     });
 
-    expect(getManagedModel).toHaveBeenCalledWith(managedRequest.managed_tools);
+    expect(captureOutputDiagnostics).toHaveBeenCalledWith(managedRequest.managed_tools);
     expect(getModel).toHaveBeenCalledTimes(1);
     const agent = sdk.agentConfigs[0] as {
       instructions: string;
@@ -412,8 +413,6 @@ describe("OpenAiAgentsPlanningAdapter", () => {
   test("reports managed Tool activity only for actual bounded trace entries", async () => {
     const { adapter, modelProvider, reviewed, traces } = await fixture();
     sdk.finalOutput = reviewed.candidate;
-    vi.spyOn(modelProvider, "getManagedModel")
-      .mockImplementation(() => modelProvider.getModel());
     const consume = vi.spyOn(modelProvider, "consumeManagedToolTrace")
       .mockReturnValueOnce([{
         citations: [{
@@ -681,9 +680,8 @@ describe("OpenAiAgentsPlanningAdapter", () => {
   });
 
   test("persists safe managed validation feedback without replaying provider-managed tools", async () => {
-    const { adapter, modelProvider, reviewed } = await fixture();
+    const { adapter, reviewed } = await fixture();
     sdk.finalOutput = { schema_version: 2, private_field: "sk-private-rejected-output" };
-    vi.spyOn(modelProvider, "getManagedModel").mockImplementation(() => modelProvider.getModel());
     const failure = await adapter.plan({ ...reviewed.request, managed_tools: { max_calls: 1, tools: ["web_search"] } }, reviewed.context, { signal: new AbortController().signal }).catch(error => error);
     expect(failure).toMatchObject({
       diagnostic: { planning_feedback: { schema_version: 1, boundary: "candidate_schema", kind: "validation" } },
@@ -929,8 +927,7 @@ describe("OpenAiAgentsPlanningAdapter", () => {
   });
 
   test("never replays managed tools to repair received malformed JSON", async () => {
-    const { adapter, modelProvider, reviewed } = await fixture();
-    vi.spyOn(modelProvider, "getManagedModel").mockImplementation(() => modelProvider.getModel());
+    const { adapter, reviewed } = await fixture();
     sdk.error = new ProviderOperationError({ adapter: { id: "fixture", version: "1.0.0" }, code: "OUTPUT_INVALID", correlation_id: `correlation_${"a".repeat(26)}`, detail: "Malformed JSON", phase: "decode", provider_id: "fixture-provider", retryable: false });
     await expect(adapter.plan({ ...reviewed.request, managed_tools: { max_calls: 1, tools: ["web_search"] } }, reviewed.context, { signal: new AbortController().signal })).rejects.toMatchObject({ diagnostic: { reason: "model_output_invalid_json" } });
     expect(sdk.runCalls).toHaveLength(1);
@@ -1080,8 +1077,9 @@ test.each([
   expect(sdk.runCalls[2]!.input).not.toContain("private-invalid-envelope");
   const agents = sdk.agentConfigs as { model: unknown; outputType: unknown; tools: unknown[]; modelSettings: { toolChoice: string } }[];
   expect(agents[2]!.outputType).toBe(agents[1]!.outputType);
+  expect(agents[0]!.model).not.toBe(modelProvider.getModel("fixture-model"));
   for (const agent of agents) {
-    expect(agent.model).toBe(modelProvider.getModel("fixture-model"));
+    expect(agent.model).toBe(agents[0]!.model);
     expect(agent.tools).toEqual([]);
     expect(agent.modelSettings.toolChoice).toBe("none");
   }
@@ -1107,7 +1105,6 @@ test.each(["network", "submit", "poll", "cancel", "managed"] as const)("does not
   const controller = new AbortController();
   sdk.errors.push(rejection, uncertain);
   if (kind === "cancel") sdk.onRun = () => { if (sdk.runCalls.length === 2) controller.abort(); };
-  if (kind === "managed") vi.spyOn(modelProvider, "getManagedModel").mockImplementation(() => modelProvider.getModel());
 
   await expect(adapter.plan({ ...reviewed.request, ...(kind === "managed" ? { managed_tools: { max_calls: 1, tools: ["web_search" as const] } } : {}) }, reviewed.context, { signal: controller.signal }))
     .rejects.toMatchObject(kind === "cancel" ? { name: "AbortError" } : { code: "provider_error", diagnostic: {
@@ -1134,4 +1131,32 @@ test("fails closed before SDK or provider calls when the formal prompt still can
  const adapter=new OpenAiAgentsPlanningAdapter({model_id:"fixture-model",model_provider:provider,prompt_version:"1.0.0",execution_request_schemas:{...executionSchemas,standard:schema},compact_execution_request_schemas:{standard:schema},recordContextMetrics:record=>records.push(record)});
  await expect(adapter.plan(reviewed.request,reviewed.context,{signal:new AbortController().signal})).rejects.toMatchObject({code:"invalid_request",diagnostic:{reason:"prompt_too_large"},retryable:false});
  expect(sdk.runCalls).toHaveLength(0);expect(sdk.agentConfigs).toHaveLength(0);expect(networkProbe.calls).toBe(0);expect(records[0]).toMatchObject({full:{fits:false},compact:{fits:false}});
+});
+
+describe("bounded planning output diagnostics",()=>{
+ test.each([
+  ["truncated","length","model_output_incomplete",1],
+  ["refused","refusal","model_output_rejected",3],
+  ["empty","stop","model_output_empty",3],
+  ["invalid_json","stop","model_output_invalid_json",3],
+  ["invalid_response","unknown","model_output_invalid_response",3],
+ ] as const)("retains %s evidence and bounds attempts",async(classification,completion_reason,reason,attempts)=>{
+  const {adapter,reviewed,traces}=await fixture();
+  const output_diagnostic={schema_version:1 as const,boundary:"response" as const,classification,completion_reason,requested_output_tokens:4096,content_bytes:15};
+  sdk.error=new ProviderOperationError({adapter:{id:"fixture",version:"1.0.0"},code:"OUTPUT_INVALID",correlation_id:`correlation_${"a".repeat(26)}`,detail:"private output",phase:"decode",provider_id:"fixture-provider",retryable:false,output_diagnostic});
+  const failure=await adapter.plan(reviewed.request,reviewed.context,{signal:new AbortController().signal}).catch(error=>error);
+  expect(failure).toMatchObject({code:"invalid_model_output",diagnostic:{reason,output_diagnostic},retryable:false});
+  expect(sdk.runCalls).toHaveLength(attempts);expect(traces.at(-1)).toMatchObject({output_diagnostic,requests:attempts});
+  expect(JSON.stringify({failure,traces})).not.toContain("private output");
+ });
+ test("marks received candidate schema rejection without inferring a token-limit stop",async()=>{
+  const {adapter,modelProvider,reviewed,traces}=await fixture();
+  const output_diagnostic={schema_version:1 as const,boundary:"json" as const,classification:"complete" as const,completion_reason:"stop" as const,requested_output_tokens:4096,reported_tokens:{input_tokens:5,output_tokens:4096,total_tokens:4101}};
+  const original=modelProvider.captureOutputDiagnostics.bind(modelProvider);
+  vi.spyOn(modelProvider,"captureOutputDiagnostics").mockImplementation(()=>({...original(),consume:()=>output_diagnostic}));
+  sdk.finalOutput={};
+  const failure=await adapter.plan(reviewed.request,reviewed.context,{signal:new AbortController().signal}).catch(error=>error);
+  expect(failure).toMatchObject({diagnostic:{reason:"model_output_schema_mismatch",output_diagnostic:{...output_diagnostic,boundary:"schema",classification:"schema_rejected"}}});
+  expect(sdk.runCalls).toHaveLength(3);expect(traces.at(-1)?.output_diagnostic?.classification).toBe("schema_rejected");
+ });
 });

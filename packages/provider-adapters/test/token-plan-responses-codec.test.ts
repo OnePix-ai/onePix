@@ -8,6 +8,7 @@ import {
   listTokenPlanReviewedModelDescriptors,
 } from "@onepix/provider-adapters";
 import { describe, expect, it } from "vitest";
+import {readTextOutputDiagnostic} from "../src/core/text-output-diagnostic.js";
 
 const PROFILE_ID = "provider_profile_01j00000000000000000000000";
 const TASK_ID = "task_token_plan_managed_text";
@@ -37,6 +38,20 @@ function request(modelId = "qwen3.8-max") {
 }
 
 describe("Alibaba Token Plan Responses codec", () => {
+  it.each([
+    ["limit","truncated","response","max_output_tokens"],
+    ["refusal","refused","content","refusal"],
+    ["empty","empty","content","completed"],
+    ["json","invalid_json","json","completed"],
+  ] as const)("keeps finite Responses termination evidence (%s)",(kind,classification,boundary,completion_reason)=>{
+    const text=kind==="empty"?" ":kind==="json"?"木木":"{}",wire={model:"qwen3.8-max",object:"response",status:kind==="limit"?"incomplete":"completed",...(kind==="limit"?{incomplete_details:{reason:"max_output_tokens"}}:{}),output:[{type:"message",role:"assistant",status:"completed",content:kind==="refusal"?[{type:"refusal",refusal:"private refusal"}]:[{type:"output_text",text}]}],...(kind==="limit"||kind==="refusal"?{usage:{input_tokens:-1,output_tokens:8,total_tokens:7}}:{})};
+    let error:unknown;try{decodeAlibabaResponsesResponse(model(),request(),wire,37);}catch(value){error=value;}
+    expect(error).toBeInstanceOf(TypeError);
+    expect(readTextOutputDiagnostic(error)).toMatchObject({classification,boundary,completion_reason,requested_output_tokens:512});
+    expect(readTextOutputDiagnostic(error)?.response_bytes).toBeUndefined();
+    expect(readTextOutputDiagnostic(error)?.reported_tokens).toBeUndefined();
+    expect(String(error)).not.toContain("private refusal");
+  });
   it("encodes only the reviewed stateless Responses request fields", () => {
     const encoded = encodeAlibabaResponsesRequest(model(), request());
     expect(encoded).toEqual({
@@ -135,6 +150,7 @@ describe("Alibaba Token Plan Responses codec", () => {
     expect(result).toEqual({
       adapter: { id: "aliyun-token-plan", version: "1.0.0" },
       diagnostics: [],
+      output_diagnostic: {schema_version:1,boundary:"json",classification:"complete",completion_reason:"completed",requested_output_tokens:512,content_bytes:21,reported_tokens:{input_tokens:21,output_tokens:9,total_tokens:30}},
       managed_tool_trace: [
         {
           citations: [{

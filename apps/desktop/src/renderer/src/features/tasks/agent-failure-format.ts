@@ -46,6 +46,10 @@ function agentFailureReasonKey(reason: unknown): MessageKey | undefined {
     case "execution_model_unavailable": return "agent.failure.reason.executionModelUnavailable";
     case "invalid_planning_input": return "agent.failure.reason.invalidPlanningInput";
     case "model_output_invalid_json": return "agent.failure.reason.modelOutputInvalidJson";
+    case "model_output_incomplete": return "agent.failure.reason.modelOutputIncomplete";
+    case "model_output_rejected": return "agent.failure.reason.modelOutputRejected";
+    case "model_output_empty": return "agent.failure.reason.modelOutputEmpty";
+    case "model_output_invalid_response": return "agent.failure.reason.modelOutputInvalidResponse";
     case "model_output_schema_mismatch": return "agent.failure.reason.modelOutputSchemaMismatch";
     case "prompt_too_large": return "agent.failure.reason.promptTooLarge";
     case "provider_authentication_failed": return "agent.failure.reason.providerAuthenticationFailed";
@@ -78,6 +82,10 @@ function agentFailureActionKey(
       return "agent.failure.action.checkSettings";
     case "provider_quota_exceeded": return "agent.failure.action.checkQuota";
     case "provider_rate_limited": return "agent.failure.action.retry";
+    case "model_output_incomplete":
+    case "model_output_rejected":
+    case "model_output_empty":
+    case "model_output_invalid_response":
     case "provider_request_rejected": return "agent.failure.action.changeModel";
     case "provider_network_unavailable":
     case "provider_request_failed":

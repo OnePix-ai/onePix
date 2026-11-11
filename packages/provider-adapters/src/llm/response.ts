@@ -14,6 +14,7 @@ import { parseAssistantJsonText, parseBoundedProviderJson } from "../core/provid
 import type { ProviderHttpResponse } from "../http/contracts.js";
 import type { LlmProtocolBinding } from "./binding.js";
 import { validateLlmRequestAuthority } from "./request.js";
+import {observeChatOutput,outputFailureDiagnostic,completedOutputDiagnostic,markTextOutputError,readTextOutputDiagnostic} from "../core/text-output-diagnostic.js";
 
 const MAX_PROVIDER_JSON_BYTES = 1024 * 1024;
 const typedArrayByteLengthGetter = Object.getOwnPropertyDescriptor(
@@ -120,32 +121,40 @@ export function parseLlmChatResponse(
   profile: SafeProviderProfileV4,
   request: TextGenerationRequest,
   response: ProviderHttpResponse,
+  responseBytes?:number|null,
 ): TextGenerationResult {
+  let diagnostic:ReturnType<typeof observeChatOutput>|undefined;
   try {
     const authority = validateLlmRequestAuthority(binding, profile, request);
+    diagnostic=observeChatOutput(authority.request,undefined,undefined);
     const snapshot = snapshotLlmHttpResponse(response);
+    const wireBytes=responseBytes===null?undefined:responseBytes??snapshot.body.byteLength;
+    diagnostic=observeChatOutput(authority.request,wireBytes,undefined);
     if (snapshot.status < 200 || snapshot.status >= 300) throw invalidResponse();
-    const parsed = decodeChatCompletionWire(
-      parseBoundedProviderJson(snapshot.body),
-    );
+    const wire=parseBoundedProviderJson(snapshot.body);
+    diagnostic=observeChatOutput(authority.request,wireBytes,wire);
+    const parsed = decodeChatCompletionWire(wire);
     const choice = parsed.choices[0]!;
+    let content:unknown=choice.message.content;
+    if(authority.request.response_format==="json")try{content=strictJsonValueSchema.parse(parseAssistantJsonText(choice.message.content));}
+    catch{throw markTextOutputError(invalidResponse(),outputFailureDiagnostic(diagnostic,"json","invalid_json"));}
     const result = {
+      ...(authority.request.response_format==="json"?{output_diagnostic:completedOutputDiagnostic(diagnostic,"json")} : {}),
       adapter: authority.profile.adapter,
       diagnostics: [],
       ...(authority.request.reasoning === undefined ? {} : { reasoning_effective: textReasoningEffective(authority.model, authority.request) }),
-      response: authority.request.response_format === "json"
-        ? strictJsonValueSchema.parse(parseAssistantJsonText(
-          choice.message.content,
-        ))
-        : choice.message.content,
+      response: content,
       response_format: authority.request.response_format,
       ...(parsed.usage === undefined ? {} : { usage: parsed.usage }),
     };
-    const validated = textGenerationResultSchema.parse(result);
+    let validated:TextGenerationResult;
+    try{validated=textGenerationResultSchema.parse(result);}
+    catch{throw markTextOutputError(invalidResponse(),outputFailureDiagnostic(diagnostic,"schema","schema_rejected"));}
     rememberVerifiedTextExecution(authority.profile, authority.model, authority.request, validated.response);
     return validated;
-  } catch {
-    throw invalidResponse();
+  } catch (error) {
+    const failure=invalidResponse();
+    throw diagnostic?markTextOutputError(failure,readTextOutputDiagnostic(error)??outputFailureDiagnostic(diagnostic,"response","invalid_response")):failure;
   }
 }
 

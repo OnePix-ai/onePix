@@ -11,6 +11,7 @@ import { z } from "zod";
 import type { ProviderHttpResponse } from "../http/contracts.js";
 import { parseAssistantJsonText, parseBoundedProviderJson } from "../llm/response.js";
 import type { TokenPlanTextAuthority } from "./chat-request.js";
+import {observeChatOutput,outputFailureDiagnostic,completedOutputDiagnostic,markTextOutputError,readTextOutputDiagnostic} from "../core/text-output-diagnostic.js";
 
 type TokenPlanChatResponseFailureDetail =
   | "provider_output_incomplete"
@@ -101,14 +102,20 @@ export function parseTokenPlanChatResponse(
   authority: TokenPlanTextAuthority,
   response: ProviderHttpResponse,
 ): TextGenerationResult {
+  let diagnostic:ReturnType<typeof observeChatOutput>|undefined;
   try {
+    diagnostic=observeChatOutput(authority.request,undefined,undefined);
     if (response.status < 200 || response.status >= 300) throw invalidResponse();
+    diagnostic=observeChatOutput(authority.request,response.body.byteLength,undefined);
     const wire = parseBoundedProviderJson(response.body);
+    diagnostic=observeChatOutput(authority.request,response.body.byteLength,wire);
     let parsed: z.output<typeof tokenPlanChatCompletionSchema>;
     try {
       parsed = tokenPlanChatCompletionSchema.parse(wire);
     } catch (error) {
       if (error instanceof TokenPlanChatResponseError) throw error;
+      if(diagnostic.classification==="refused")throw invalidResponse("provider_output_rejected");
+      if(diagnostic.classification==="truncated")throw invalidResponse("provider_output_incomplete");
       const termination = terminationWireSchema.safeParse(wire);
       if (termination.success) {
         const choice = termination.data.choices[0]!;
@@ -127,21 +134,26 @@ export function parseTokenPlanChatResponse(
       try {
         content = strictJsonValueSchema.parse(parseAssistantJsonText(parsed.choices[0]!.message.content));
       } catch {
-        throw invalidResponse("provider_json_content_invalid");
+        throw markTextOutputError(invalidResponse("provider_json_content_invalid"),outputFailureDiagnostic(diagnostic,"json","invalid_json"));
       }
     }
-    const result = textGenerationResultSchema.parse({
+    let result: TextGenerationResult;
+    try { result = textGenerationResultSchema.parse({
+      ...(authority.request.response_format==="json"?{output_diagnostic:completedOutputDiagnostic(diagnostic,"json")} : {}),
       adapter: authority.profile.adapter,
       diagnostics: [],
       ...(authority.request.reasoning === undefined ? {} : { reasoning_effective: textReasoningEffective(authority.model, authority.request) }),
       response: content,
       response_format: authority.request.response_format,
       ...(parsed.usage === undefined ? {} : { usage: parsed.usage }),
-    });
+    }); } catch {
+      throw markTextOutputError(invalidResponse(), outputFailureDiagnostic(diagnostic, "schema", "schema_rejected"));
+    }
     rememberVerifiedTextExecution(authority.profile, authority.model, authority.request, result.response);
     return result;
   } catch (error) {
-    throw invalidResponse(tokenPlanChatResponseFailureDetail(error));
+    const fixed=invalidResponse(tokenPlanChatResponseFailureDetail(error));
+    throw diagnostic?markTextOutputError(fixed,readTextOutputDiagnostic(error)??outputFailureDiagnostic(diagnostic,"response","invalid_response")):fixed;
   }
 }
 

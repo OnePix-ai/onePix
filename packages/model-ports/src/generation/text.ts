@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { textReasoningRequestV1Schema, textReasoningEffectiveV1Schema } from "./reasoning.js";
+import {textGenerationOutputDiagnosticV1Schema} from "./output-diagnostic.js";
 
 import {
   adapterIdentitySchema,
@@ -55,6 +56,7 @@ export const textGenerationRequestSchema = z.object({
 export type TextGenerationRequest = z.infer<typeof textGenerationRequestSchema>;
 
 const textGenerationResultShape = {
+  output_diagnostic:textGenerationOutputDiagnosticV1Schema.optional(),
   adapter: adapterIdentitySchema,
   diagnostics: z.array(generationDiagnosticSchema),
   usage: textTokenUsageSchema.optional(),
