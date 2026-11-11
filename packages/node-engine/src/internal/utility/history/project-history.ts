@@ -306,7 +306,8 @@ function projectKnownOutput(bundle: HistoryStoredBundle): KnownOutputFacts {
       const { final_video: final, inventory, media_summary: probe } = parsed.data;
       const publication = inventory.find(item =>
         item.operation === "final" && item.artifact.id === final.id &&
-        item.artifact.digest === final.digest && item.path === `media/${final.id}.mp4`
+        item.artifact.digest === final.digest &&
+        (item.path === `media/${final.id}.mp4` || item.path === `production/media/${final.digest}.mp4`)
       );
       const artifact = publication && bundle.artifacts.find(candidate =>
         candidate.task_id === final.task_id && candidate.kind === "video" &&

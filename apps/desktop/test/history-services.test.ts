@@ -1078,11 +1078,11 @@ it("projects the exact completed creation output into history playback and refus
   }
 });
 
-it("uses the published short-drama final for playback and save after a recovered failure", async () => {
+it.each(["artifact-ID", "retained export"] as const)("uses the published short-drama %s final for playback and save after a recovered failure", async (publicationKind) => {
   const taskId = "task_short_drama_history" as TaskId;
   const taskRun = run(taskId, "short-drama", "2026-08-04T08:00:00.000Z");
   const finalId = `art_${"a".repeat(26)}`;
-  const finalPath = `media/${finalId}.mp4`;
+  const finalPath = publicationKind === "retained export" ? `production/media/${"c".repeat(64)}.mp4` : `media/${finalId}.mp4`;
   const final = artifact(taskId, finalPath, "video", "c".repeat(64));
   const finalRef = { schema_version: 1, task_id: taskId, id: finalId, digest: final.sha256, kind: "video" };
   const output = {
@@ -1105,7 +1105,7 @@ it("uses the published short-drama final for playback and save after a recovered
       operation: "final",
       path: finalPath,
       size_bytes: final.size,
-      generation_receipt: resource(taskId, "receipt"),
+      generation_receipt: resource(taskId, publicationKind === "retained export" ? "publication" : "receipt"),
     }],
   };
   const base = bundle(taskRun, metadata(taskId, {}));
@@ -1139,8 +1139,22 @@ it("uses the published short-drama final for playback and save after a recovered
     { ...final, task_id: "task_other_owner" },
     { ...final, sha256: "f".repeat(64) },
     { ...final, size: final.size + 1 },
+    { ...final, kind: "image" },
   ]) {
     const substituted = { ...stored, artifacts: [...base.artifacts, replacement] };
+    addBundle(repository, substituted);
+    expect((await service.get(taskId, SIGNAL)).final_media).toBeUndefined();
+    expect(resolveHistoryFinalVideoArtifact(substituted)).toBeUndefined();
+  }
+
+  for (const path of [`production/media/${"f".repeat(64)}.mp4`, `production/media/${final.sha256}.mov`]) {
+    const substituted = {
+      ...stored,
+      artifacts: [...base.artifacts, { ...final, path }],
+      events: [failed, { ...completed, event: { ...completed.event, output: { ...output,
+        inventory: output.inventory.map(item => ({ ...item, path })),
+      } } }],
+    };
     addBundle(repository, substituted);
     expect((await service.get(taskId, SIGNAL)).final_media).toBeUndefined();
     expect(resolveHistoryFinalVideoArtifact(substituted)).toBeUndefined();
