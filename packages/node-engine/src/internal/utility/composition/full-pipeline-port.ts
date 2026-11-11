@@ -320,7 +320,9 @@ export class DesktopPipelineRunCompositionPort implements FullPipelineCompositio
       snapshots: { provider: { id: trace.provider_snapshot_id, digest: trace.provider_snapshot_sha256 }, resources, models, ...(creation ? { creation } : {}) },
       checkpoint, checkpoint_digest: compositionDigest(checkpoint), sources, document, document_digest: compositionDigest(document),
       variant: { id: "final", revision: 0, purpose: "export", policy_version: "composition-v1" }, styles: document.resource_bindings.filter(binding => binding.ref.kind === "style").map(binding => binding.ref),
-      budget: { schema_version: 1, id: `pipeline_media_${compositionDigest(id)}`, parent: { id, digest: parentDigest }, policy_version: "pipeline-composition-v1", composition: { max_attempts: 1, max_input_bytes: 256 * 1024 * 1024, max_output_bytes: 512 * 1024 * 1024, max_duration_ms: 600000 }, thumbnail: { max_attempts: 1, max_input_bytes: 512 * 1024 * 1024, max_output_bytes: 24 * 1024 * 1024, max_duration_ms: 30000 } },
+      // Export thumbnails include a full decode-count of the final video and
+      // verification of its original publication, in addition to extraction.
+      budget: { schema_version: 1, id: `pipeline_media_${compositionDigest(id)}`, parent: { id, digest: parentDigest }, policy_version: "pipeline-composition-v1", composition: { max_attempts: 1, max_input_bytes: 256 * 1024 * 1024, max_output_bytes: 512 * 1024 * 1024, max_duration_ms: 600_000 }, thumbnail: { max_attempts: 1, max_input_bytes: 512 * 1024 * 1024, max_output_bytes: 24 * 1024 * 1024, max_duration_ms: 600_000 } },
     });
     await this.#owners.admit(owner);
     return { owner, run };

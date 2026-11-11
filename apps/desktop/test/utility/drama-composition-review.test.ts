@@ -48,8 +48,17 @@ async function publishedReviewFixture(){
  }catch(error){await f.close();throw error;}
 }
 it("publishes the original final movie before completion and resumes only its confirmed review",async()=>{
- const {f,full,reviews,final,output,publication}=await publishedReviewFixture();
+ const reserve=vi.spyOn(FileCompositionExecutionStore.prototype,"reserve");
+ let fixture:Awaited<ReturnType<typeof publishedReviewFixture>>;
+ let thumbnailReservations:typeof reserve.mock.calls;
  try{
+  fixture=await publishedReviewFixture();
+  thumbnailReservations=reserve.mock.calls.filter(([,stage])=>stage==="thumbnail");
+ }finally{reserve.mockRestore();}
+ const {f,full,reviews,final,output,publication}=fixture;
+ try{
+  expect(thumbnailReservations).toHaveLength(1);
+  expect(thumbnailReservations[0]![0].budget.thumbnail).toMatchObject({max_attempts:1,max_duration_ms:600_000});
   await f.checkpoints.save(final);
   const effects=[vi.spyOn(f.artifacts,"put"),vi.spyOn(f.resources,"putJson"),vi.spyOn(FfmpegMediaExecutor.prototype,"execute"),
    ...(["admit","reserve","claimDispatch","capture","complete"] as const).map(method=>vi.spyOn(FileCompositionExecutionStore.prototype,method))];
