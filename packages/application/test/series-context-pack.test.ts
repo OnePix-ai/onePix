@@ -14,3 +14,20 @@ it("rejects required content that exceeds the real body byte budget instead of t
 it("does not append unselected global premise text to the actual episode body",async()=>{
  const f=await seriesContextFixture(),pack=await compileEpisodeContext({...f.input,bible:{...f.input.bible,premise:"ROOT_TRANSCRIPT_SENTINEL：未来终点是车站东门。"}});expect(pack.body).not.toContain("ROOT_TRANSCRIPT_SENTINEL");expect(pack.body).not.toContain("车站东门");
 });
+
+it("advertises strict authored evidence and asks the model to dramatize expected changes", async () => {
+  const fixture = await seriesContextFixture();
+  const pack = await compileEpisodeContext(fixture.input);
+  const { output_schema, request } = JSON.parse(pack.body);
+  const advertisedSchema = JSON.stringify(output_schema);
+  expect(output_schema.additionalProperties).toBe(false);
+  expect(output_schema.properties.screenplay.additionalProperties).toBe(false);
+  for (const field of ["source_map", "start", "end"]) {
+    expect(advertisedSchema).not.toContain(`"${field}":`);
+  }
+  expect(advertisedSchema).toContain('"quote":');
+  expect(advertisedSchema).toContain('"utterance_id":');
+  expect(request).toContain("Write the screenplay first");
+  expect(request).toContain("Dramatize each expected state change explicitly");
+  expect(request).toContain("verbatim quote that occurs exactly once");
+});

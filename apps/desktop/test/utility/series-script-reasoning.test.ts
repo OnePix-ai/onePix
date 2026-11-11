@@ -1,13 +1,13 @@
 import {expect,it,vi} from "vitest";
 import {seriesCreationDocumentSchema,pipelineRequestSchema} from "@onepix/domain";
-import {creationAdmissionIdentity} from "@onepix/agent-contracts";
+import {creationAdmissionAuthorization,creationAdmissionIdentity} from "@onepix/agent-contracts";
 import {createProviderConfigSnapshot} from "@onepix/provider-adapters/snapshot";
 import {createProfileFromTemplate,listTokenPlanReviewedModelDescriptors,ProviderConcurrencyRegistry,TokenPlanTextAdapter,type ProviderSemaphoreClock} from "@onepix/provider-adapters";
 import {safeProviderProfileV4Schema,type ProviderRegistryLease,type TextGenerationRequest} from "@onepix/model-ports";
 import type {ProviderHttpTransport} from "../../../../packages/provider-adapters/src/node/http-transport.js";
 import {withJsonObjectEvidence} from "../../../../packages/provider-adapters/test/fixtures/capability-evidence.js";
 import {BoundedSeriesScriptAdapter} from "@onepix/agent-runtime";
-import {compileEpisodeContext} from "@onepix/application";
+import {compileEpisodeContext,creationOperationSchema} from "@onepix/application";
 import type {SeriesProductionContextV1} from "@onepix/pipelines";
 import {NativeSeriesHost} from "../../../../packages/node-engine/src/internal/utility/series/host.js";
 import {productionDigest} from "../../../../packages/node-engine/src/internal/utility/short-drama/files.js";
@@ -15,7 +15,14 @@ import {seriesProductionFixture} from "../../../../packages/application/test/ser
 import {assetHostFixture} from "./asset-preparation-host-fixture.js";
 import {seriesContextFixture} from "../../../../packages/application/test/series-context-fixture.js";
 
-it.each([undefined,"fast","deep"] as const)("passes retained snapshot reasoning into the native series script request (%s)",async reasoning_mode=>{
+it.each([
+ [undefined, "empty", true],
+ ["fast", "succeeded", true],
+ ["deep", "child-unknown", true],
+ ["fast", "unknown", false],
+ ["fast", "dispatched", false],
+ ["fast", "failed", false],
+] as const)("checks original script call history before native dispatch (mode %s, history %s)",async (reasoning_mode,history,canDispatch)=>{
  const seed=await assetHostFixture(),f=await seriesProductionFixture(["E1"]),{snapshot_id:_snapshot,...body}=seed.f.snapshot;
  const snapshot=createProviderConfigSnapshot({...body,agent_defaults:{...body.agent_defaults,...(reasoning_mode?{reasoning_mode}:{})}}),root=structuredClone(seed.f.admission);
  root.document=seriesCreationDocumentSchema.parse({schema_version:2,work_kind:"series",id:"series_work",revision:0,brief:{title:"Original series",objective:"Prepare original scripts",language:"zh"},artifacts:[],resource_bindings:[],series:{}});
@@ -23,13 +30,42 @@ it.each([undefined,"fast","deep"] as const)("passes retained snapshot reasoning 
  root.scope="project";root.project_id=f.input.manifest.project_id;root.request=pipelineRequestSchema.parse({schema_version:1,pipeline_id:"series-production",pipeline_version:"1.0.0",input:f.input});root.provider_snapshot={id:snapshot.snapshot_id,digest:productionDigest(snapshot)};root.input_digest=productionDigest(root.request);root.identity_digest=productionDigest(creationAdmissionIdentity(root));
  const requests:TextGenerationRequest[]=[],stop=Error("Stopped at the controlled text port before media or persistence");
  const lease={snapshot,snapshot_id:snapshot.snapshot_id,resolveText:()=>({generate:async(request:TextGenerationRequest)=>{requests.push(request);throw stop;}})} as unknown as ProviderRegistryLease;
- const host=new NativeSeriesHost({root:"/controlled-series-script-test",entry:()=>({originalAdmission:async()=>root} as never),...seed.nativeOptions,projects:{get:async()=>undefined},packages:{} as never,intents:{} as never,publisher:{} as never,retained:{} as never,acceptance:{assertCurrent:async()=>{}},publish:async()=>{throw Error("No publication");}});
+ const prior={
+  id:`provider_${"a".repeat(48)}`,
+  capability:"text",
+  provider_task_id:history==="child-unknown"?`task_${"c".repeat(26)}`:root.task_id,
+  request_digest:"d".repeat(64),
+  provider_snapshot_digest:root.provider_snapshot.digest,
+  estimated_cost:{kind:"unknown"},
+  status:history==="child-unknown"?"unknown":history,
+  created_at:root.admitted_at,
+  updated_at:root.admitted_at,
+  ...(history==="succeeded"?{result_ref:{schema_version:1,task_id:root.task_id,id:`res_${"r".repeat(26)}`,digest:"e".repeat(64)}}:{}),
+ };
+ const operation=creationOperationSchema.parse({
+  ...seed.f.state.operations[0]!,
+  id:root.operation_id,
+  created_at:root.admitted_at,
+  updated_at:root.admitted_at,
+  capability:"series-production",
+  input_digest:root.input_digest,
+  authorization:creationAdmissionAuthorization(root),
+  provider_calls:history==="empty"?undefined:[prior],
+ });
+ const host=new NativeSeriesHost({root:"/controlled-series-script-test",entry:()=>({originalAdmission:async()=>root,sessions:{get:async()=>({operations:[operation]})}} as never),...seed.nativeOptions,projects:{get:async()=>undefined},packages:{} as never,intents:{} as never,publisher:{} as never,retained:{} as never,acceptance:{assertCurrent:async()=>{}},publish:async()=>{throw Error("No publication");}});
  // Configuration handoff is isolated here; original admission/recovery authority has separate native regressions.
  const authorize=vi.spyOn(host,"authorize").mockResolvedValue();
  try{
   const services=host.factory.create(lease).services;
-  await expect(services.series.prepareScripts({task_id:root.task_id,input:f.input} as unknown as SeriesProductionContextV1,new AbortController().signal,{taskId:root.task_id,emitProgress:async()=>{},externalTaskRef:()=>undefined,registerExternalTaskRef:async()=>{throw Error("No external submission");}})).rejects.toBe(stop);
-  expect(requests).toHaveLength(1);expect(requests[0]).toMatchObject({task_id:root.task_id,max_output_tokens:8192,response_format:"json",reasoning:{schema_version:1,mode:reasoning_mode??"auto",effort:"high"}});
+  const prepare=services.series.prepareScripts({task_id:root.task_id,input:f.input} as unknown as SeriesProductionContextV1,new AbortController().signal,{taskId:root.task_id,emitProgress:async()=>{},externalTaskRef:()=>undefined,registerExternalTaskRef:async()=>{throw Error("No external submission");}});
+  if(canDispatch){
+   await expect(prepare).rejects.toBe(stop);
+   expect(requests).toHaveLength(1);
+   expect(requests[0]).toMatchObject({task_id:root.task_id,max_output_tokens:8192,response_format:"json",reasoning:{schema_version:1,mode:reasoning_mode??"auto",effort:"high"}});
+  }else{
+   await expect(prepare).rejects.toThrow("creation_provider_outcome_unknown");
+   expect(requests).toHaveLength(0);
+  }
  }finally{authorize.mockRestore();}
 });
 

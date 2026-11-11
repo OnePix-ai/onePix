@@ -42,7 +42,30 @@ export type EpisodeContextPackV1=z.infer<typeof episodeContextPackSchema>;
 export const episodeInputSnapshotSchema=z.object({schema_version:z.literal(1),series_id:id,episode_id:id,context:resourceRefSchema,context_digest:sha256Schema,screenplay:productionRevisionRefSchema,screenplay_reference:resourceRefSchema,state_commit:resourceRefSchema,state_commit_digest:sha256Schema,input_state_digest:sha256Schema,output_state_digest:sha256Schema,entity_bindings:z.array(z.object({entity_id:id,instance_id:id,role_id:id.optional()}).strict()).max(128),assets:z.array(z.object({entity_id:id,version:assetVersionRefSchema,adoption:resourceRefSchema}).strict()).max(128),voices:z.array(z.object({role_id:id,voice:productionVoiceSchema}).strict()).max(64),styles:z.array(resourceRevisionRefSchema).max(32),provider_snapshot_digest:sha256Schema,digest:sha256Schema}).strict().refine(value=>unique(value.entity_bindings.map(row=>row.entity_id))&&unique(value.entity_bindings.map(row=>row.instance_id))&&unique(value.entity_bindings.flatMap(row=>row.role_id?[row.role_id]:[]))&&unique(value.assets.map(row=>row.entity_id))&&unique(value.voices.map(row=>row.role_id)),"series_episode_duplicate_binding");
 export type EpisodeInputSnapshotV1=z.infer<typeof episodeInputSnapshotSchema>;
 
-export const seriesScriptProposalSchema=z.object({screenplay:screenplaySchema,requires:z.array(storyRequirementSchema).max(128),changes:z.array(storyChangeSchema).max(256)}).strict();
+const maxScriptChanges = 256;
+export const seriesScriptProposalSchema=z.object({screenplay:screenplaySchema,requires:z.array(storyRequirementSchema).max(128),changes:z.array(storyChangeSchema).max(maxScriptChanges)}).strict();
+
+const { source_map: _sourceMap, ...generatedScreenplayFields } = screenplaySchema.shape;
+const [utteranceEvidence, actionEvidence] = storyEvidenceSchema.options;
+const generatedStoryEvidence = z.discriminatedUnion("kind", [
+  utteranceEvidence.omit({ start: true, end: true }),
+  actionEvidence.omit({ start: true, end: true }),
+]);
+const [factChange, knowledgeChange, audienceChange, entityChange, timeChange] = storyChangeSchema.options;
+const evidenceField = { evidence: generatedStoryEvidence };
+const generatedStoryChange = z.discriminatedUnion("kind", [
+  factChange.extend(evidenceField),
+  knowledgeChange.extend(evidenceField),
+  audienceChange.extend(evidenceField),
+  entityChange.extend(evidenceField),
+  timeChange.extend(evidenceField),
+]);
+
+/** The model authors text and quotes. The script adapter seals canonical evidence offsets. */
+export const generatedSeriesScriptProposalSchema = seriesScriptProposalSchema.extend({
+  screenplay: z.strictObject(generatedScreenplayFields),
+  changes: z.array(generatedStoryChange).max(maxScriptChanges),
+});
 export const seriesExecutionPlanSchema=z.object({schema_version:z.literal(1),id,series_id:id,project_id:projectIdSchema,phase:z.enum(["preparation","production"]),root:z.object({task_id:taskIdSchema,operation_id:id,identity_digest:sha256Schema,admission_digest:sha256Schema,provider_snapshot_digest:sha256Schema,allowance_owner_id:sha256Schema}).strict(),requested_episode_ids:z.array(id).min(1).max(12),max_input_bytes:z.number().int().min(1024).max(65536),repair_limits:z.object({local:z.literal(2),paid_rounds:z.union([z.literal(0),z.literal(1)]),media_nodes:z.literal(3)}).strict(),nodes:z.array(z.object({id,pipeline_id:z.enum(["asset-preparation","short-drama"]),episode_id:id.optional(),request:resourceRefSchema,document:resourceRefSchema,input_snapshot:resourceRefSchema.optional()}).strict()).min(1).max(13),edges:z.array(z.object({from:id,to:id,kind:z.enum(["story","asset","media","quality"])}).strict()).max(256),digest:sha256Schema}).strict().superRefine((value,ctx)=>{
  if(!unique(value.requested_episode_ids)||!unique(value.nodes.map(row=>row.id))||value.nodes.some(row=>row.request.task_id!==value.root.task_id||row.document.task_id!==value.root.task_id||row.input_snapshot&&row.input_snapshot.task_id!==value.root.task_id||row.pipeline_id==="short-drama"&&(!row.episode_id||!value.requested_episode_ids.includes(row.episode_id)||!row.input_snapshot)||row.pipeline_id==="asset-preparation"&&Boolean(row.episode_id))||value.phase==="preparation"&&value.nodes.some(row=>row.pipeline_id!=="asset-preparation")||value.phase==="production"&&value.requested_episode_ids.some(id=>value.nodes.filter(row=>row.episode_id===id).length!==1)||value.edges.some(row=>row.from===row.to||!value.nodes.some(node=>node.id===row.from)||!value.nodes.some(node=>node.id===row.to)))ctx.addIssue({code:"custom",message:"series_execution_plan_scope"});
 });
