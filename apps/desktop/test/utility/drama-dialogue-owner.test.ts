@@ -1,12 +1,66 @@
 import {dramaMediaHostFixture} from "./drama-media-host-fixture.js";
 import {expect,it} from "vitest";
-import {artifactRefSchema} from "@onepix/domain";
+import {artifactRefSchema,dialogueAudioBindingSchema} from "@onepix/domain";
+import {shortDramaPipelineInputSchema,type DialogueProductionInputV1} from "@onepix/application";
 import {creationAdmissionIdentity} from "@onepix/agent-contracts";
 import {encodeDialogueWav} from "@onepix/media/node";
-import {productionDigest} from "../../../../packages/node-engine/src/internal/utility/short-drama/files.js";
+import {NativeProductionFiles,productionDigest} from "../../../../packages/node-engine/src/internal/utility/short-drama/files.js";
 import {NativeDramaDialogueOwner} from "../../../../packages/node-engine/src/internal/utility/short-drama/dialogue-owner.js";
+import {resolveNativeDramaCapabilities} from "../../../../packages/node-engine/src/internal/utility/short-drama/capabilities.js";
 const signal=new AbortController().signal;
 const setup=dramaMediaHostFixture;
+
+it.each(["verified", "no-authority", "wrong-measurement"] as const)("uses only the admitted paid speech cue during episode recovery (%s)",async mode=>{
+ const f=await setup(),admission=f.f.f.f.admission;
+ if("kind" in admission.request)throw Error("pipeline");
+ const input=shortDramaPipelineInputSchema.parse(admission.request.input);
+ if(input.screenplay.kind!=="inline")throw Error("script");
+ const screenplay=input.screenplay.value,lines=screenplay.scenes[0]!.utterances;
+ lines.unshift({...lines[0]!,utterance_id:"line_retained"});
+ input.shots[0]!.dialogue_cues=[{utterance_id:"line_retained",delivery:"off_screen"}];
+ Object.assign(input.shots[2]!,{duration_policy:"explicit",duration_frames:126});
+ input.video.dialogue_route="voiceover";
+ input.video.route_id="first-frame";
+ const original_task_id=`task_${"o".repeat(26)}`;
+ const dialogue_recovery={schema_version:1,original_task_id,decisions:[
+  {utterance_id:"line_retained",kind:"reuse"},{utterance_id:"line_A",kind:"synthesize"},
+  {utterance_id:"line_B",kind:"subtitle_only"}],padding:[]};
+ const request=shortDramaPipelineInputSchema.parse({...input,dialogue_recovery});
+ admission.request.input=JSON.parse(JSON.stringify(request));
+ admission.series_parent={task_id:original_task_id,operation_id:"recovery_root",identity_digest:"a".repeat(64),
+  plan:await f.options.resources.putJson(original_task_id,{root:"approved fixture"},signal),node_id:"episode_fixture"};
+ admission.input_digest=productionDigest(admission.request);
+ admission.identity_digest=productionDigest(creationAdmissionIdentity(admission));
+ const files=new NativeProductionFiles({...f.options,task_id:admission.task_id,admit:async()=>{}});
+ const events:string[]=[];
+ const dialogueRecovery={
+  assertCurrent:async()=>{events.push("approved");},
+  reuse:async(_admission:typeof admission,value:DialogueProductionInputV1)=>{
+   events.push(value.utterance.utterance_id);
+   const canonical_audio=(await files.putArtifact(encodeDialogueWav(new Int16Array(48000),48000),"audio","wav",signal)).artifact;
+   const generation_receipt=await files.putJson({kind:"drama-speech-reuse",original_task_id},signal);
+   return dialogueAudioBindingSchema.parse({schema_version:1,utterance_id:value.utterance.utterance_id,
+    utterance_digest:productionDigest(value.utterance),character_binding_digest:productionDigest(value.character),
+    voice:value.character.voice,canonical_audio,generation_receipt,
+    measurement:{sample_rate:48000,channels:1,samples:mode==="wrong-measurement"?48001:48000}});
+  },
+  verify:async()=>{events.push("verified");},
+ };
+ const owner=new NativeDramaDialogueOwner({...f.options,...(mode==="no-authority"?{}:{dialogueRecovery})});
+ if(mode!=="verified"){
+  await expect(owner.produce(admission,signal)).rejects.toThrow(mode==="no-authority"?"drama_dialogue_recovery_authority":"drama_dialogue_reuse_binding");
+  expect(f.requests).toEqual([]);
+  return;
+ }
+ const plan=resolveNativeDramaCapabilities(request,f.options.lease,screenplay);
+ expect(plan.nodes.filter(row=>row.requirement.purpose==="speech").map(row=>row.requirement.id)).toEqual(["speech_line_A"]);
+ const result=await owner.produce(admission,signal);
+ expect(events).toEqual(["approved","line_retained","verified"]);
+ expect(f.requests).toEqual([expect.objectContaining({text:"你终于来了。",voice:"A"})]);
+ expect(result.bindings.map(row=>[row.utterance_id,row.measurement.samples])).toEqual([["line_retained",48000],["line_A",115200]]);
+ expect(result.clock.shots[2]).toMatchObject({subtitle_only_utterance_id:"line_B",duration_frames:126,driving_samples:0});
+ expect(result.clock.placements.map(row=>row.utterance_id)).toEqual(["line_retained","line_A"]);
+});
 
 it("synthesizes two original voices and measures the exact canonical dialogue clock without rewriting text",async()=>{
  const f=await setup(),first=await f.owner.produce(f.f.f.f.admission,signal);expect(first.bindings.map(row=>row.voice.voice_id)).toEqual(["A","B"]);expect(first.bindings.map(row=>row.measurement.samples)).toEqual([115200,172800]);expect(first.clock.shots.map(row=>row.duration_frames)).toEqual([60,90,126]);expect(first.clock.output.duration_frames).toBe(276);expect(f.requests).toEqual([expect.objectContaining({text:"你终于来了。",voice:"A"}),expect.objectContaining({text:"我一直在这里。",voice:"B"})]);expect(await new NativeDramaDialogueOwner(f.options).produce(f.f.f.f.admission,signal)).toEqual(first);expect(f.requests).toHaveLength(2);

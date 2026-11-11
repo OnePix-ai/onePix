@@ -299,6 +299,7 @@ export function TaskRunPanel({
               src={detail.final_media.url}
             />
           )}
+          {detail.summary.series_recovery_available ? <p className="history-media-unavailable">{t("taskSession.runs.seriesRecoveryScope")}</p> : null}
           <div className="task-run-actions">
             {detail.summary.resumable || detail.terminal_diagnostic?.retryable === true || detail.summary.status === "running" || detail.summary.status === "pending" ? (
               <button
@@ -308,7 +309,8 @@ export function TaskRunPanel({
                 type="button"
               >
                 <RefreshCw aria-hidden="true" size={16} />
-                {t(detail.summary.status === "running" || detail.summary.status === "pending" ? "tasks.activity.checkRecovery" : "tasks.activity.resume")}
+                {t(detail.summary.series_recovery_available ? "taskSession.runs.seriesRecovery" :
+                  detail.summary.status === "running" || detail.summary.status === "pending" ? "tasks.activity.checkRecovery" : "tasks.activity.resume")}
               </button>
             ) : null}
             <button

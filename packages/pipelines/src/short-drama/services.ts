@@ -13,4 +13,9 @@ export interface ShortDramaPipelineServices {readonly drama:{
  finalize(context:ShortDramaContextV2,signal:AbortSignal,runtime:PipelineStepRuntime):Promise<ShortDramaPipelineOutputV1>;
  verify(context:ShortDramaContextV2,output:ShortDramaPipelineOutputV1,signal:AbortSignal,runtime:PipelineStepRuntime):Promise<void>;
  afterCheckpoint?(checkpoint:PipelineCheckpointV1,signal:AbortSignal):Promise<PipelineReviewV1|undefined>;
+ retainedExport?:{
+  preflight(context:ShortDramaContextV2,signal:AbortSignal):Promise<void>;
+  produce(context:ShortDramaContextV2,signal:AbortSignal):Promise<ResourceRef>;
+  finalize(context:ShortDramaContextV2,signal:AbortSignal):Promise<ShortDramaPipelineOutputV1>;
+ };
 };}

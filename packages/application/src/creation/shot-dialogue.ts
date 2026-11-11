@@ -51,12 +51,15 @@ export async function resolveMeasuredShotDialogue(
  for(const binding of bindings)dialogueAudioBindingSchema.parse(binding);
  if(!unique(bindings.map(binding=>binding.utterance_id))||!unique(resolved.map(row=>row.cue.utterance_id)))throw Error("shot_dialogue_measured_identity_conflict");
  const shot=clock.shots.find(shot=>shot.shot_id===shotId),placements=clock.placements.filter(placement=>placement.shot_id===shotId);
- if(!shot||!same(shot.utterance_ids,resolved.map(row=>row.cue.utterance_id))||placements.length!==resolved.length)throw Error("shot_dialogue_measured_shot_mismatch");
+ const spoken=resolved.filter(row=>row.cue.utterance_id!==shot?.subtitle_only_utterance_id);
+ if(!shot||!same(shot.utterance_ids,resolved.map(row=>row.cue.utterance_id))||placements.length!==spoken.length)throw Error("shot_dialogue_measured_shot_mismatch");
  // Reuse the deterministic clock policy to check every absolute/local sample boundary,
  // frame projection, lead/tail interval, order, canonical reference and total length.
- const expected=deriveDialogueClock({schema_version:1,output:clock.output,lead_frames:clock.lead_frames,tail_frames:clock.tail_frames,shots:clock.shots.map(shot=>({shot_id:shot.shot_id,duration_policy:"locked",duration_frames:shot.duration_frames,utterance_ids:shot.utterance_ids})),dialogue:bindings});
+ const expected=deriveDialogueClock({schema_version:1,output:clock.output,lead_frames:clock.lead_frames,tail_frames:clock.tail_frames,
+  shots:clock.shots.map(shot=>({shot_id:shot.shot_id,duration_policy:"locked",duration_frames:shot.duration_frames,
+   utterance_ids:shot.utterance_ids,padding:shot.padding,subtitle_only_utterance_id:shot.subtitle_only_utterance_id})),dialogue:bindings});
  if(!same(expected,clock))throw Error("shot_dialogue_measured_clock_mismatch");
- return Promise.all(resolved.map(async(row,index)=>{
+ return Promise.all(spoken.map(async(row,index)=>{
   const binding=bindings.find(binding=>binding.utterance_id===row.cue.utterance_id),placement=placements[index];
   if(!binding||!placement||placement.utterance_id!==row.cue.utterance_id||row.utterance.utterance_id!==row.cue.utterance_id||row.utterance.role_id!==row.character.role_id||binding.utterance_digest!==await productionValueDigest(row.utterance)||binding.character_binding_digest!==await productionValueDigest(row.character)||!same(binding.voice,row.character.voice)||!same(binding.canonical_audio,placement.canonical_audio)||binding.measurement.sample_rate!==48000||binding.measurement.channels!==1||binding.measurement.samples!==placement.duration_samples)throw Error("shot_dialogue_measured_binding_mismatch");
   return {...row,binding,placement};

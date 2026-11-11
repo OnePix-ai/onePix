@@ -30,3 +30,15 @@ it("accepts a complete shared recipe without changing authored inputs",async()=>
  expect(shortDramaPipelineInputSchema.safeParse({...f.input.episodes[0]!.recipe,work:f.input.work,screenplay:{kind:"inline",value:f.screenplay},asset_preparation:f.input.shared_assets}).success).toBe(true);
  expect(f.input).toEqual(before);
 });
+it("accepts only strict root recovery locators and excludes child-only modes from recipes",async()=>{
+ const {input}=await seriesProductionFixture(["E1"]),original_task_id=`task_${"a".repeat(26)}`;
+ const approval={schema_version:1,task_id:original_task_id,id:`res_${"a".repeat(26)}`,digest:"a".repeat(64)};
+ const recovery={schema_version:1,original_task_id,approval};
+ expect(seriesProductionInputSchema.parse({...input,recovery}).recovery).toEqual(recovery);
+ expect(seriesProductionInputSchema.safeParse({...input,recovery:{...recovery,claimed_approval:true}}).success).toBe(false);
+ for(const field of ["dialogue_recovery","retained_export"]){
+  const changed=structuredClone(input);
+  Object.assign(changed.episodes[0]!.recipe,{[field]:{schema_version:1,original_task_id,decisions:[],padding:[]}});
+  expect(seriesProductionInputSchema.safeParse(changed).success).toBe(false);
+ }
+});

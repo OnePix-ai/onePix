@@ -106,6 +106,11 @@ export function projectHistoryBundle(
   const duration = output.duration_seconds ?? storyboardDuration(bundle.storyboard);
   const frameCount = output.frame_count ?? bundle.storyboard?.frames.length ?? 0;
   const isTerminal = TERMINAL_STATUSES.has(bundle.run.status);
+  const failedSeries = hasFailedSeriesCheckpoint(bundle);
+  const seriesInput = failedSeries ? seriesProductionInputSchema.safeParse(bundle.metadata?.input) : undefined;
+  const seriesRecoveryAvailable = seriesInput?.success && !seriesInput.data.recovery &&
+    bundle.events.some(row => row.kind === "pipeline" && row.task_id === bundle.run.task_id &&
+      row.event.type === "stage.completed" && row.event.stage === "assess_series");
   const summary = historyTaskSummarySchema.parse({
     completed_at: normalizedCompletedAt(bundle),
     created_at: bundle.run.created_at,
@@ -117,7 +122,8 @@ export function projectHistoryBundle(
     persistence_warning: persistenceWarning,
     pipeline_id: bundle.run.pipeline_id,
     ...(context.project_id === undefined ? {} : { project_id: context.project_id }),
-    resumable: bundle.run.status === "interrupted" || hasFailedSeriesCheckpoint(bundle),
+    resumable: bundle.run.status === "interrupted" || failedSeries,
+    ...(seriesRecoveryAvailable ? { series_recovery_available: true } : {}),
     schema_version: 1,
     similar_task_available: creationPreset !== undefined,
     status: bundle.run.status,

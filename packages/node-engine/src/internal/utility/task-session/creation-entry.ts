@@ -37,6 +37,7 @@ export interface DesktopCreationEntryDependencies {
   ownership?:Pick<NativeExecutionOwnership,"withTask"|"withSession"|"withTaskControl"|"withSessionControl"|"untilAccepted"|"retain"|"admission">;
   root: string;
   cancelledResearchLookup?:import("./cancelled-research-recovery.js").CancelledResearchLookup;
+  seriesRecovery?: Pick<import("../series/recovery-owner.js").NativeSeriesRecovery, "prepare">;
   series?:{resumeRoot?(root:CreationAdmissionV2,signal:AbortSignal):Promise<void>;prepare(rootTaskId:string,plan:ResourceRef,nodeId:string,signal:AbortSignal):Promise<{root:CreationAdmissionV2;input:import("@onepix/agent-contracts").CreationDirectInput;policy:import("@onepix/domain").ExecutionPolicyV1;initialize():Promise<void>}>;verify(admission:CreationAdmissionV2,signal:AbortSignal):Promise<CreationAdmissionV2>};
   analysis?: {
     source?(taskSessionId:string,artifact:import("@onepix/domain").ArtifactRef,signal:AbortSignal):Promise<import("@onepix/application").CreationProductionAnalysisSource|undefined>;
@@ -171,7 +172,11 @@ export class DesktopCreationEntry {
             return record!==undefined&&record.size<=admission.analysis_scope!.limits.max_source_bytes;
           }catch{return false;}
         },
-        published:async admission=>{await d.quality?.completed(admission,d.resources?.signal??new AbortController().signal);},
+        published:async admission=>{
+          if (!("kind" in admission.request) && admission.request.pipeline_id === "short-drama" &&
+              shortDramaPipelineInputSchema.parse(admission.request.input).retained_export) return;
+          await d.quality?.completed(admission,d.resources?.signal??new AbortController().signal);
+        },
         isFinalOutput: async admission => (await this.completedComposition(admission))?.variant.purpose === "export",
         verifyPhase: async (admission, operation, state) => {
           if (!d.productionPhase || operation.id !== admission.operation_id) throw Error("creation_terminal_phase_authority_unavailable");
@@ -771,6 +776,56 @@ export class DesktopCreationEntry {
     finally{this.#ownedPins.delete(input.task_id);await retained.release({preserveSnapshots:true});}
     };if(d.ownership)await d.ownership.withTask(input.task_id,signal,operate);else await operate();
   }
+  private async startSeriesRecovery(
+    recovery: NonNullable<Awaited<ReturnType<NonNullable<DesktopCreationEntryDependencies["seriesRecovery"]>["prepare"]>>>,
+    signal: AbortSignal,
+  ): Promise<void> {
+    const d = this.dependencies;
+    const { input, provider } = recovery;
+    const start = async () => {
+      await recovery.assertCurrent();
+      const run = await d.tasks.loadRun(input.task_id);
+      if (run) {
+        const admitted = await this.originalAdmission(input.task_id);
+        if (!admitted || admitted.operation_id !== input.operation_id || admitted.task_session_id !== input.task_session_id ||
+            originalDigest(admitted.request) !== originalDigest(input.request)) throw Error("series_recovery_successor_conflict");
+        if (run.status === "pending" || run.status === "running" || run.status === "interrupted" ||
+            (run.status === "failed" && run.error?.retryable)) {
+          await this.resumeOwned(input.task_id, input.task_session_id);
+        } else if (run.status === "completed") {
+          await this.controller.recover(input.task_session_id, input.operation_id, this.recoveryAdmission());
+        }
+        return;
+      }
+      let workspace = await d.workspaces.load(input.task_id);
+      if (!workspace) {
+        if (!d.workspaces.create || !input.project_id) throw Error("series_recovery_workspace_unavailable");
+        const now = d.clock.now().toISOString();
+        workspace = {
+          schema_version: 1, task_id: input.task_id, display_title: input.document.brief.title,
+          output_policy: "project", project_id: input.project_id, created_at: now, updated_at: now,
+        };
+        await d.workspaces.create(workspace);
+      }
+      if (workspace.task_id !== input.task_id || workspace.project_id !== input.project_id ||
+          workspace.output_policy !== "project") throw Error("series_recovery_workspace_conflict");
+      await this.bind(input.task_id, workspace, input.task_session_id);
+      const retained = await d.snapshots.retainForTasks([input.task_id], "direct", { recoverySnapshot: provider });
+      try {
+        await retained.activate();
+        this.#ownedPins.add(input.task_id);
+        await recovery.assertCurrent();
+        await this.controller.startDirect(input, this.recoveryAdmission());
+        await this.#completion.get(input.task_id);
+        await this.controller.recover(input.task_session_id, input.operation_id, this.recoveryAdmission());
+      } finally {
+        this.#ownedPins.delete(input.task_id);
+        await retained.release({ preserveSnapshots: true });
+      }
+    };
+    if (d.ownership) await d.ownership.withTask(input.task_id, signal, start);
+    else await start();
+  }
   private callAccountingService(taskSessionId:string,original:import("@onepix/agent-contracts").CreationInitializationV2|import("@onepix/agent-contracts").CreationIntentGrantV2|CreationAdmissionV2,budget=original.budget):CreationOperationService {
     const owner_id="original_owner" in original?original.original_owner.identity_digest:original.identity_digest;
     return new CreationOperationService({store:this.sessions.store,clock:this.dependencies.clock,
@@ -923,6 +978,14 @@ export class DesktopCreationEntry {
       if (!stopped || !["failed", "interrupted"].includes(stopped.status)) throw error;
     }
     const waiting=await this.dependencies.tasks.loadRun(taskId);
+    if (waiting?.status === "failed" && this.dependencies.seriesRecovery) {
+      const signal = new AbortController().signal;
+      const recovery = await this.dependencies.seriesRecovery.prepare(admission, signal);
+      if (recovery) {
+        await this.startSeriesRecovery(recovery, signal);
+        return;
+      }
+    }
     if(waiting?.status==="awaiting_review"){
       const state=await this.sessions.get(admission.task_session_id),phase=state?.production_phase,proof=phase?.proof;
       const operation=state?.operations.find(value=>value.id===admission.operation_id),review=waiting.review;

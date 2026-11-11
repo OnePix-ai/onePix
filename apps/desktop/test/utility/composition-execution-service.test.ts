@@ -140,6 +140,66 @@ it("preserves completed video when thumbnail publication is interrupted",async()
  expect(await new CompositionExecutionService({...f.options,artifacts:f.artifacts}).reconcile(f.intent,signal())).toMatchObject({status:"pending",stage:"thumbnail",reason:"publication"});
  expect(videos).toBe(1);expect(thumbnails).toBe(1);
 },30000);
+it("recovers one expired export thumbnail while preserving the authenticated original video",async()=>{
+ const f=await setup(),owner={kind:"pipeline-run" as const,id:"original_pipeline",digest:"b".repeat(64)};
+ const intent={execution_id:"original_pipeline_execution",owner:{kind:"pipeline-run" as const,admission_id:owner.id,task_id:taskId,run_created_at:"2026-09-08T00:00:00Z",request_digest:"e".repeat(64)}};
+ const authorized={...f.auth,owner,variant:{...f.auth.variant,purpose:"export" as const}};
+ const options={...f.options,authority:{resolve:async()=>authorized}};
+ const supervisor=vi.spyOn(MediaProcessSupervisor.prototype,"run");
+ const claim=f.store.claimDispatch.bind(f.store);
+ const interrupt=vi.spyOn(f.store,"claimDispatch").mockImplementation(async(binding,stage,correlation)=>{
+  const dispatched=await claim(binding,stage,correlation);
+  if(stage==="thumbnail")throw Error("Interrupted after original dispatch");
+  return dispatched;
+ });
+ await expect(new CompositionExecutionService(options).reconcile(intent,signal())).rejects.toThrow("Interrupted after original dispatch");
+ interrupt.mockRestore();
+ const original=(await f.store.lookup(intent))!;
+ expect(original.attempts.composition?.terminal_ref).toBeDefined();
+ expect(original.attempts.thumbnail).toMatchObject({dispatch:"dispatched"});
+ expect(original.attempts.thumbnail?.capture_ref).toBeUndefined();
+ const path=join(f.tasksRoot,taskId,original.binding.output_path),videoBefore=await readFile(path);
+ const authority=vi.fn(async(active:AbortSignal)=>active.throwIfAborted());
+ const request={original:original.binding,recovery_id:"series-episode-recovery-1",verifyAuthority:authority};
+ const denied=async():Promise<never>=>{throw Error("Recovery resolved a producer");};
+ const recoveryOptions={...options,authority:{resolve:denied}};
+ const service=new CompositionExecutionService(recoveryOptions);
+ expect(typeof service.recoverRetainedExport).toBe("function");
+ await expect(service.recoverRetainedExport(request,signal())).rejects.toThrow(/expired/);
+ const realNow=Date.now;vi.spyOn(Date,"now").mockImplementation(()=>realNow()+31_000);
+ await readonlyService(f).preflightRetainedExport(request,signal());
+ const attempts=await Promise.all([
+  service.recoverRetainedExport(request,signal()),
+  new CompositionExecutionService(recoveryOptions).recoverRetainedExport(request,signal()),
+ ]);
+ const ready=attempts.find(attempt=>attempt.status==="ready");if(!ready||ready.status!=="ready")throw Error("Expected recovered thumbnail");
+ expect(ready.video.artifact.digest).toBe(digest(videoBefore));
+ expect(ready.video.receipt_ref).toEqual(original.attempts.composition?.terminal_ref);
+ expect(ready.video.evidence.video.frames).toBe(30);
+ expect(ready.thumbnail.image).toMatchObject({width:90,height:160});
+ expect(ready.thumbnail.artifact.id).not.toBe(original.binding.thumbnail.output.id);
+ expect(await readFile(path)).toEqual(videoBefore);
+ expect(await f.store.lookup(intent)).toEqual(original);
+ const recoveredJournal=await f.store.lookup(ready.binding.intent);
+ expect(recoveredJournal?.attempts.composition).toBeUndefined();
+ expect(recoveredJournal?.attempts.thumbnail?.terminal_ref).toEqual(ready.receipt_ref);
+ await expect(f.store.reserve(ready.binding,"composition")).rejects.toThrow(/only reserve a thumbnail/);
+ const ffmpeg=supervisor.mock.calls.map(([command])=>command).filter(command=>command.executable==="ffmpeg");
+ expect(ffmpeg.filter(command=>command.argv.includes("libx264"))).toHaveLength(1);
+ expect(ffmpeg.filter(command=>command.argv.includes("png")&&command.argv.includes("-update"))).toHaveLength(1);
+ const restarted=new CompositionExecutionService(recoveryOptions);
+ const calls=supervisor.mock.calls.length,before=await persistedBytes(f.h.root);
+ expect(await readonlyService(f).verifyRetainedExport({...request,receipt_ref:ready.receipt_ref},signal())).toEqual(ready);
+ expect(await restarted.recoverRetainedExport(request,signal())).toEqual(ready);
+ expect(await persistedBytes(f.h.root)).toEqual(before);
+ expect(supervisor.mock.calls).toHaveLength(calls);
+ await expect(restarted.recoverRetainedExport({...request,recovery_id:"other-recovery"},signal())).rejects.toThrow();
+ await expect(restarted.verifyRetainedExport({...request,receipt_ref:original.attempts.composition!.terminal_ref!},signal())).rejects.toThrow(/recovery receipt differs/);
+ await expect(restarted.verifyRetainedExport({...request,receipt_ref:ready.receipt_ref,verifyAuthority:async()=>{throw Error("authority changed");}},signal())).rejects.toThrow("authority changed");
+ await writeFile(path,new Uint8Array(videoBefore.length));
+ await expect(restarted.recoverRetainedExport(request,signal())).rejects.toThrow();
+ expect(supervisor.mock.calls).toHaveLength(calls);
+},30000);
 it("caller cancellation consumes only the reserved stage and never dispatches on replay",async()=>{
  const f=await setup(),controller=new AbortController();
  f.auth.resolveBytes=async()=>{controller.abort(Error("original caller cancelled"));return undefined;};

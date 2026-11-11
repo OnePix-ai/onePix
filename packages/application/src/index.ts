@@ -387,7 +387,7 @@ export {sealDialogueOutputObservation,type DialogueOutputObservationPorts} from 
 
 export {creationGeneratedAnalysisSourceSchema,creationAdoptedAssetAnalysisSourceSchema,creationProductionAnalysisSourceSchema,creationMaterializationBaseProofSchema,type CreationProductionAnalysisSource} from "./creation/asset-analysis.js";
 
-export {productionRouteSelectionSchema,productionAuthoringLayoutSchema,assetPreparationPipelineInputSchema,shortDramaPipelineInputSchema,validateShortDramaScreenplay,type AssetPreparationPipelineInputV1,type ShortDramaPipelineInputV2,type ProductionRouteSelection} from "./creation/production-input.js";
+export {productionRouteSelectionSchema,productionAuthoringLayoutSchema,assetPreparationPipelineInputSchema,shortDramaPipelineInputSchema,validateShortDramaScreenplay,deriveShortDramaDialogueClock,type AssetPreparationPipelineInputV1,type ShortDramaPipelineInputV2,type ProductionRouteSelection} from "./creation/production-input.js";
 
 export {resolveProductionAuthoringBindings,productionPackageRecordSchema,type ProductionPackageRecordV1} from "./creation/production-authoring.js";
 

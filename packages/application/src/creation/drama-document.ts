@@ -1,7 +1,7 @@
 import {z} from "zod";
 import {videoCreationDocumentSchema,screenplaySchema,shotPerformanceSchema,dialogueAudioBindingSchema,productionSnapshotSchema,type VideoCreationDocumentV2} from "@onepix/domain";
-import {shortDramaPipelineInputSchema,validateShortDramaScreenplay} from "./production-input.js";
-import {dialogueClockSchema,deriveDialogueClock} from "./dialogue-clock.js";
+import {shortDramaPipelineInputSchema,validateShortDramaScreenplay,deriveShortDramaDialogueClock} from "./production-input.js";
+import {dialogueClockSchema} from "./dialogue-clock.js";
 import {canonicalCreationValue} from "./canonical-value.js";
 import {productionValueDigest} from "./production-references.js";
 import {resolveShotDialogue,resolveMeasuredShotDialogue} from "./shot-dialogue.js";
@@ -14,14 +14,14 @@ const same=(a:unknown,b:unknown)=>canonicalCreationValue(a)===canonicalCreationV
 export async function buildDramaStoryboardDocument(raw:Input):Promise<VideoCreationDocumentV2>{
  const {original,input,screenplay,clock,performances,dialogue,storyboards}=schema.parse({original:raw.original,input:raw.input,screenplay:raw.screenplay,clock:raw.clock,performances:raw.performances,dialogue:raw.dialogue,storyboards:raw.storyboards});
  if(input.work.id!==original.id||input.work.revision!==original.revision||input.work.digest!==await productionValueDigest(original))throw Error("drama_document_original_work");validateShortDramaScreenplay(input,screenplay.value);
- const measured=deriveDialogueClock({schema_version:1,output:input.output,lead_frames:input.lead_frames,tail_frames:input.tail_frames,shots:input.shots.map(row=>({shot_id:row.shot_id,duration_policy:row.duration_policy,...(row.duration_frames===undefined?{}:{duration_frames:row.duration_frames}),utterance_ids:row.dialogue_cues.map(cue=>cue.utterance_id)})),dialogue});
+ const measured=deriveShortDramaDialogueClock(input,dialogue);
  if(!same(measured,clock)||performances.length!==input.shots.length||storyboards.length!==input.shots.length||performances.some((row,index)=>row.shot_id!==input.shots[index]?.shot_id||!same(row.dialogue_cues,input.shots[index]?.dialogue_cues)))throw Error("drama_document_original_clock");
  const artifacts:VideoCreationDocumentV2["artifacts"]=[],shots:VideoCreationDocumentV2["shots"]=[],clips:VideoCreationDocumentV2["timeline"]["clips"]=[],audio:VideoCreationDocumentV2["audio_tracks"]=[],lines=screenplay.value.scenes.flatMap(scene=>scene.utterances);
  for(const [index,performance]of performances.entries()){
   const board=storyboards[index]!,timing=clock.shots[index]!;if(board.shot_id!==performance.shot_id)throw Error("drama_document_original_storyboard");const logical={id:`board_${index}`,revision:0};
   artifacts.push({...logical,kind:"image",content:board.media,digest:board.media.digest,dependencies:[]});
   const resolved=resolveShotDialogue(performance,screenplay.value,input.characters,input.video.dialogue_route),measuredDialogue=await resolveMeasuredShotDialogue(resolved,performance.shot_id,clock,dialogue),frames=captionFramesForShot(timing,measuredDialogue.map(row=>row.placement));
-  shots.push({id:performance.shot_id,intent:performance.action,performance,dialogue_captions:{schema_version:1,cues:measuredDialogue.map((row,index)=>({...frames[index]!,text:row.utterance.text,text_source:"screenplay" as const,timing_source:"clock" as const}))},duration_frames:timing.duration_frames,candidates:[logical],selected_visual:logical,visual_motion:{kind:"still"},locked:{visual:false,duration:input.shots[index]!.duration_policy==="locked",caption:false}});
+  shots.push({id:performance.shot_id,intent:performance.action,performance,dialogue_captions:{schema_version:1,cues:resolved.map((row,index)=>({...frames[index]!,text:row.utterance.text,text_source:"screenplay" as const,timing_source:"clock" as const}))},duration_frames:timing.duration_frames,candidates:[logical],selected_visual:logical,visual_motion:{kind:"still"},locked:{visual:false,duration:input.shots[index]!.duration_policy==="locked",caption:false}});
   clips.push({id:`clip_${index}`,shot_id:performance.shot_id,artifact:logical,start_frame:timing.start_frame,duration_frames:timing.duration_frames,source_in_frame:0});
  }
  for(const placement of clock.placements){

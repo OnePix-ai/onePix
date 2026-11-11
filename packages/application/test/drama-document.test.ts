@@ -2,10 +2,28 @@ import {expect,it} from "vitest";
 import {videoCreationDocumentSchema,creationShotRecipeSchema} from "@onepix/domain";
 import {shortDramaPipelineInputSchema} from "../src/creation/production-input.js";
 import {buildDramaStoryboardDocument} from "../src/creation/drama-document.js";
-import {productionFixture,digest} from "./production-snapshot-fixture.js";
+import {deriveDialogueClock} from "../src/creation/dialogue-clock.js";
+import {sealProductionSnapshot} from "../src/creation/production-snapshot.js";
+import {productionFixture,snapshotFixture,digest,json} from "./production-snapshot-fixture.js";
 import {productionAuthoringFixture} from "./production-authoring-fixture.js";
 function fixture(){const f=productionFixture(),original=structuredClone(f.document);original.shots=[];original.timeline.clips=[];original.artifacts=[];original.audio_tracks=[];const input=shortDramaPipelineInputSchema.parse(productionAuthoringFixture());input.work={id:original.id,revision:original.revision,digest:digest(original)};return{...f,original,input};}
 function authoredDraft(){const f=fixture();f.original.shots=f.document.shots.map(shot=>{const{selected_visual:_selected,...draft}=structuredClone(shot);return{...draft,candidates:[]};});return f;}
+
+it("seals the original subtitle and spoken cue in the storyboard and composition inputs",async()=>{
+ const f=fixture(),input={...f.input,dialogue_recovery:{schema_version:1,original_task_id:`task_${"r".repeat(26)}`,
+  decisions:[{utterance_id:"line_A",kind:"reuse"},{utterance_id:"line_B",kind:"subtitle_only"}],padding:[]}};
+ Object.assign(input.shots[2]!,{duration_policy:"explicit",duration_frames:126});
+ const dialogue=[f.dialogue[0]!],clock=deriveDialogueClock({schema_version:1,output:f.input.output,lead_frames:9,tail_frames:9,
+  shots:f.clock.value.shots.map(shot=>({shot_id:shot.shot_id,duration_frames:shot.duration_frames,
+   utterance_ids:shot.utterance_ids,duration_policy:"explicit",...(shot.shot_id==="S3"?{subtitle_only_utterance_id:"line_B"}:{})})),dialogue});
+ const document=await buildDramaStoryboardDocument({...f,input:shortDramaPipelineInputSchema.parse(input),dialogue,clock});
+ expect(document.shots[2]!.dialogue_captions?.cues).toEqual([{utterance_id:"line_B",text:"我一直在这里。",text_source:"screenplay",
+  timing_source:"clock",start_frame:0,duration_frames:126}]);
+ expect(document.audio_tracks.flatMap(track=>track.clips.map(clip=>clip.dialogue_binding?.utterance_id))).toEqual(["line_A"]);
+ const frozen=await sealProductionSnapshot({...await snapshotFixture(),document,dialogue,clock:{value:clock,reference:json(clock)}});
+ expect(frozen.dialogue).toEqual(dialogue);
+ expect(frozen.dependencies.some(dependency=>dependency.consumer==="speech_line_B")).toBe(false);
+});
 it.each([
  {caption:"闪身步！",source_duration:126,timing:{start_frame:40,duration_frames:55},expected:{start_frame:40,duration_frames:55}},
  {caption:"Authored text remains distinct from canonical dialogue",source_duration:100,timing:undefined,expected:{start_frame:0,duration_frames:100}},

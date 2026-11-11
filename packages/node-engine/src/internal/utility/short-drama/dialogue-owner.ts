@@ -1,6 +1,6 @@
 import {z} from "zod";
 import {artifactRefSchema,resourceRefSchema,capabilitySelectionSchema,dialogueAudioBindingSchema,type DialogueAudioBindingV1,type ResourceRef} from "@onepix/domain";
-import {DialogueProductionService,dialogueProductionInputSchema,shortDramaPipelineInputSchema,deriveDialogueClock,dialogueClockSchema,canonicalCreationValue,type DialogueProductionInputV1} from "@onepix/application";
+import {DialogueProductionService,dialogueProductionInputSchema,shortDramaPipelineInputSchema,deriveShortDramaDialogueClock,dialogueClockSchema,canonicalCreationValue,type DialogueProductionInputV1} from "@onepix/application";
 import {parseSpeechRequest,type ProviderRegistryLease} from "@onepix/model-ports";
 import {inspectDialogueWav,type DialogueDrivingAudioProcessor} from "@onepix/media/node";
 import type {CreationAdmissionV2} from "@onepix/agent-contracts";
@@ -11,10 +11,16 @@ import {NativeProductionStageStore} from "./records.js";
 import {NativeProductionFiles,productionDigest} from "./files.js";
 import {resolveNativeDramaCapabilities} from "./capabilities.js";
 import type {NativeProductionRequestOwner} from "./request-owner.js";
+export interface NativeDramaDialogueRecovery {
+ assertCurrent(admission:CreationAdmissionV2,signal:AbortSignal):Promise<void>;
+ reuse(admission:CreationAdmissionV2,input:DialogueProductionInputV1,signal:AbortSignal):Promise<DialogueAudioBindingV1>;
+ verify(admission:CreationAdmissionV2,binding:DialogueAudioBindingV1,signal:AbortSignal):Promise<void>;
+}
 export interface NativeDramaDialogueOptions extends NativeDramaScreenplayOptions {
  lease:ProviderRegistryLease;requests:NativeProductionRequestOwner;assets:Pick<StandardAssetPort,"synthesizeSpeech">;
  audio:{canonicalize(input:{task_id:string;correlation_id:string;bytes:Uint8Array;source_digest:string},signal:AbortSignal):ReturnType<DialogueDrivingAudioProcessor["canonicalize"]>};
  generationMedia?:Pick<UtilityGenerationMediaStore,"resolve">;
+ dialogueRecovery?:NativeDramaDialogueRecovery;
 }
 const manifestSchema=z.object({schema_version:z.literal(1),kind:z.literal("drama-dialogue"),bindings:z.array(dialogueAudioBindingSchema).max(1024),clock:dialogueClockSchema}).strict();
 const same=(a:unknown,b:unknown)=>canonicalCreationValue(a)===canonicalCreationValue(b);
@@ -24,7 +30,14 @@ export class NativeDramaDialogueOwner {
  private readonly options:NativeDramaDialogueOptions;
  constructor(options:NativeDramaDialogueOptions){this.options=options;}
  async produce(admission:CreationAdmissionV2,signal:AbortSignal){
-  const options=this.options;if("kind"in admission.request||admission.request.pipeline_id!=="short-drama")throw Error("drama_dialogue_original_owner");const input=shortDramaPipelineInputSchema.parse(admission.request.input),screenplay=await new NativeDramaScreenplayOwner(options).resolve(admission,signal),plan=resolveNativeDramaCapabilities(input,options.lease,screenplay.value),stages=new NativeProductionStageStore({...options,admission});
+  const options=this.options;if("kind"in admission.request||admission.request.pipeline_id!=="short-drama")throw Error("drama_dialogue_original_owner");
+  const input=shortDramaPipelineInputSchema.parse(admission.request.input),recovery=options.dialogueRecovery;
+  if(input.dialogue_recovery){
+   if(!admission.series_parent||!recovery)throw Error("drama_dialogue_recovery_authority");
+   await recovery.assertCurrent(admission,signal);
+  }
+  const decisions=new Map(input.dialogue_recovery?.decisions.map(row=>[row.utterance_id,row.kind]));
+  const screenplay=await new NativeDramaScreenplayOwner(options).resolve(admission,signal),plan=resolveNativeDramaCapabilities(input,options.lease,screenplay.value),stages=new NativeProductionStageStore({...options,admission});
   const original=async(active:AbortSignal)=>{active.throwIfAborted();const owner=await options.authority.resolveProducerOwner(admission.operation_id,active);if(!same(owner.parent,admission)||options.lease.snapshot.snapshot_id!==admission.provider_snapshot?.id)throw Error("drama_dialogue_original_owner");};
   const files=new NativeProductionFiles({...options,task_id:admission.task_id,admit:async()=>{if(!same(await options.originalAdmission(admission.task_id),admission))throw Error("drama_dialogue_original_owner");}}),lines=screenplay.value.scenes.flatMap(scene=>scene.utterances),retained=await stages.read("dialogue",signal);
   const previous=retained===undefined?undefined:manifestSchema.parse(await files.readJson(resourceReference(retained),signal));
@@ -51,8 +64,29 @@ export class NativeDramaDialogueOwner {
    },
   });
   const bindings:DialogueAudioBindingV1[]=[];
-  for(const utterance of lines){const character=input.characters.find(row=>row.role_id===utterance.role_id);if(!character)throw Error("drama_dialogue_role_missing");const binding=await service.synthesize({schema_version:1,task_id:admission.task_id,operation_id:admission.operation_id,work:input.work,utterance,character},signal);await verifyBinding(binding,utterance,signal);bindings.push(binding);}
-  const clock=deriveDialogueClock({schema_version:1,output:input.output,lead_frames:input.lead_frames,tail_frames:input.tail_frames,shots:input.shots.map(row=>({shot_id:row.shot_id,duration_policy:row.duration_policy,...(row.duration_frames===undefined?{}:{duration_frames:row.duration_frames}),utterance_ids:row.dialogue_cues.map(cue=>cue.utterance_id)})),dialogue:bindings}),manifest=manifestSchema.parse({schema_version:1,kind:"drama-dialogue",bindings,clock});if(previous&&!same(previous,manifest))throw Error("drama_dialogue_retained_manifest_changed");await original(signal);const reference=await files.putJson(manifest,signal);await stages.retain("dialogue",reference,signal);return{reference,bindings,clock};
+  for(const utterance of lines){
+   const decision=decisions.get(utterance.utterance_id);
+   if(decision==="subtitle_only")continue;
+   const character=input.characters.find(row=>row.role_id===utterance.role_id);
+   if(!character)throw Error("drama_dialogue_role_missing");
+   const value={schema_version:1 as const,task_id:admission.task_id,operation_id:admission.operation_id,work:input.work,utterance,character};
+   if(decision==="reuse"){
+    if(!recovery)throw Error("drama_dialogue_recovery_authority");
+    await original(signal);
+    const binding=dialogueAudioBindingSchema.parse(await recovery.reuse(admission,value,signal));
+    if(binding.utterance_id!==utterance.utterance_id||binding.utterance_digest!==productionDigest(utterance)||
+     binding.character_binding_digest!==productionDigest(character)||!same(binding.voice,character.voice)||
+     binding.canonical_audio.task_id!==admission.task_id||binding.generation_receipt.task_id!==admission.task_id||
+     !same(binding.measurement,await measure(binding.canonical_audio,signal)))throw Error("drama_dialogue_reuse_binding");
+    await recovery.verify(admission,binding,signal);
+    bindings.push(binding);
+    continue;
+   }
+   const binding=await service.synthesize(value,signal);
+   await verifyBinding(binding,utterance,signal);
+   bindings.push(binding);
+  }
+  const clock=deriveShortDramaDialogueClock(input,bindings),manifest=manifestSchema.parse({schema_version:1,kind:"drama-dialogue",bindings,clock});if(previous&&!same(previous,manifest))throw Error("drama_dialogue_retained_manifest_changed");await original(signal);const reference=await files.putJson(manifest,signal);await stages.retain("dialogue",reference,signal);return{reference,bindings,clock};
  }
 }
 const resourceReference=(value:unknown)=>resourceRefSchema.parse(value);

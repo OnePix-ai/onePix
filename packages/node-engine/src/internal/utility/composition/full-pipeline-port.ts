@@ -29,7 +29,7 @@ import {
   pipelineRunCompositionRecordSchema, selectedCompositionArtifacts,
   type CheckpointStore, type PipelineRunCompositionRecord, type TaskStore,
 } from "@onepix/application";
-import { videoCreationDocumentSchema, historyJsonValueSchema, pipelineRequestSchema, type ResourceRef, type ArtifactRef, type TaskSessionId } from "@onepix/domain";
+import { videoCreationDocumentSchema, historyJsonValueSchema, pipelineRequestSchema, type ResourceRef, type ArtifactRef, type TaskId, type TaskSessionId } from "@onepix/domain";
 import { compositionSceneSchema, compositionSourceEvidenceSchema, planComposition, type CompositionScene } from "@onepix/media";
 import { FfmpegMediaExecutor } from "@onepix/media/node";
 import { FileStyleRenderAttemptStore, FileCompositionExecutionStore, FilePipelineRunCompositionStore, type TaskWorkspaceStore } from "@onepix/persistence";
@@ -94,6 +94,13 @@ const intentOf = (owner: PipelineRunCompositionRecord) => ({
   execution_id: owner.execution_id,
   owner: { kind: "pipeline-run" as const, admission_id: owner.id, task_id: owner.run.task_id, run_created_at: owner.run.created_at, request_digest: owner.request_digest },
 });
+export interface RetainedDramaExportRequest {
+  readonly task_id: TaskId;
+  readonly recovery_id: string;
+  /** The native series owner verifies the parent, episode, current work and recovery authority. */
+  verifyAuthority(signal: AbortSignal): Promise<void>;
+}
+type CompleteCompositionPublication = FullPipelineCompositionPublication & Required<Pick<FullPipelineCompositionPublication,"thumbnail">>;
 /** Trusted original-run adapter below scheduling and above the shared deterministic compiler. */
 export class DesktopPipelineRunCompositionPort implements FullPipelineCompositionPort {
   readonly #owners: FilePipelineRunCompositionStore;
@@ -103,6 +110,48 @@ export class DesktopPipelineRunCompositionPort implements FullPipelineCompositio
     this.#owners = new FilePipelineRunCompositionStore(options.root);
     this.#executions = new FileCompositionExecutionStore(options.root);
     this.#repairs=new FileLocalCompositionRepairStore(options.root);
+  }
+  async #retainedDramaExport(input:RetainedDramaExportRequest,signal:AbortSignal){
+    signal.throwIfAborted();
+    await input.verifyAuthority(signal);
+    const run=await this.options.tasks.loadRun(input.task_id);
+    if(!run||run.task_id!==input.task_id||run.pipeline_id!=="short-drama"||run.origin?.kind!=="creation"||run.status!=="failed")throw Error("retained_export_original_run");
+    const identity=pipelineRunCompositionIdentitySchema.parse({task_id:run.task_id,created_at:run.created_at,pipeline_id:run.pipeline_id,pipeline_version:run.pipeline_version,provider_invocation_scope:run.provider_invocation_scope,origin:run.origin});
+    const owner=await this.#owners.get(`pipeline_${compositionDigest(identity)}`);
+    if(!owner||owner.phase.kind!=="final"||owner.scope.kind!=="project"||!same(owner.run,identity)||
+        owner.request_digest!==compositionDigest(owner.request)||owner.checkpoint_digest!==compositionDigest(owner.checkpoint)||owner.document_digest!==compositionDigest(owner.document))throw Error("retained_export_original_owner");
+    const producer=await this.options.creationAuthority?.resolveProducerOwner(run.origin.operation_id,signal,true);
+    if(!producer?.parent.series_parent||!same(producer.run,run)||producer.parent.project_id!==owner.scope.project_id||
+        producer.parent.task_id!==input.task_id||!same(producer.parent.request,owner.request)||owner.snapshots.creation?.admission_digest!==compositionDigest(producer.parent))throw Error("retained_export_original_series_child");
+    const original=(await this.#executions.lookup(intentOf(owner)))?.binding;
+    if(!original||original.owner_digest!==compositionDigest(owner)||original.task_id!==run.task_id||!same(original.scope,owner.scope)||
+        !same(original.document,owner.document)||original.document_digest!==owner.document_digest||!same(original.variant,owner.variant)||
+        !same(original.budget,owner.budget)||!same(original.styles,owner.styles)||
+        !same(original.sources,owner.sources.map(source=>({original:source.original,artifact:source.artifact,evidence:compositionSourceEvidenceSchema.parse(source.evidence)})))||
+        original.output.id!==`art_${compositionDigest([owner.id,"final"]).slice(0,26)}`)throw Error("retained_export_original_execution");
+    const request={task_id:run.task_id,pipeline_id:"short-drama" as const,context:owner.checkpoint.context,document:owner.document};
+    const verifyAuthority=async(active:AbortSignal)=>{
+      active.throwIfAborted();
+      await input.verifyAuthority(active);
+      const current=await this.#original(request,active,true,true);
+      if(!same(current.owner,owner)||!same(current.run,run)||!same(await this.options.checkpoints.load(run.task_id),owner.checkpoint)||
+          await this.#owners.getPublication(owner.id))throw Error("retained_export_original_proof_changed");
+      active.throwIfAborted();
+    };
+    const service=new CompositionExecutionService({...this.options,styleRenderAttempts:new FileStyleRenderAttemptStore(this.options.root),store:this.#executions,authority:{resolve:async()=>{throw Error("retained_export_producer_forbidden");}}});
+    return {owner,service,request:{original,recovery_id:input.recovery_id,verifyAuthority}};
+  }
+  async preflightRetainedExport(input:RetainedDramaExportRequest,signal:AbortSignal):Promise<void>{
+    const {service,request}=await this.#retainedDramaExport(input,signal);
+    await service.preflightRetainedExport(request,signal);
+  }
+  async recoverRetainedExport(input:RetainedDramaExportRequest,signal:AbortSignal):Promise<{readonly status:"ready";readonly publication:CompleteCompositionPublication}|{readonly status:"pending";readonly reason:"unknown"|"publication"}>{
+    const {owner,service,request}=await this.#retainedDramaExport(input,signal),result=await service.recoverRetainedExport(request,signal);
+    return result.status==="ready"?{status:"ready",publication:await this.#publication(owner,result,signal)}:{status:"pending",reason:result.reason};
+  }
+  async verifyRetainedExport(input:RetainedDramaExportRequest&{readonly receipt_ref:ResourceRef},signal:AbortSignal):Promise<CompleteCompositionPublication>{
+    const {owner,service,request}=await this.#retainedDramaExport(input,signal);
+    return this.#publication(owner,await service.verifyRetainedExport({...request,receipt_ref:input.receipt_ref},signal),signal);
   }
   resolveFinalTiming(request:Parameters<NonNullable<FullPipelineCompositionPort["resolveFinalTiming"]>>[0],signal:AbortSignal){return resolveFinalProductionTiming(this.options,request,signal);}
   async verifyCompletedProduction(taskId:string,signal:AbortSignal){
@@ -376,7 +425,7 @@ export class DesktopPipelineRunCompositionPort implements FullPipelineCompositio
       resolveBytes: async (ref, active) => { const source = owner.sources.find(source => same(source.artifact, ref)); return source ? verifiedCompositionBytes(this.options.artifacts, source.artifact, source.record, active) : preparedScenes?.resolveBytes(ref, active); },
     };
   }
-  async #publication(owner: PipelineRunCompositionRecord, result: VerifiedCompositionPublication,signal:AbortSignal): Promise<FullPipelineCompositionPublication> {
+  async #publication(owner: PipelineRunCompositionRecord, result: VerifiedCompositionPublication,signal:AbortSignal): Promise<CompleteCompositionPublication> {
     const plan=owner.phase.kind==="final"&&owner.checkpoint.context.resolved_style_plan?resolvedStylePlanSchema.parse(owner.checkpoint.context.resolved_style_plan):undefined;
     const report=plan?localStyleExecutionReport(plan,owner.document,result):undefined;
     if(report&&plan){

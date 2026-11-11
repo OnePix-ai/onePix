@@ -3,6 +3,24 @@ import {resolveProductionAuthoringBindings} from "../src/creation/production-aut
 import {productionAuthoringFixture} from "./production-authoring-fixture.js";
 import {productionFixture,digest,json} from "./production-snapshot-fixture.js";
 import {shortDramaPipelineInputSchema} from "../src/creation/production-input.js";
+
+it("admits only exact fixed-shot dialogue recovery decisions on a short-drama child",()=>{
+ const input=productionAuthoringFixture(),original_task_id=`task_${"a".repeat(26)}`;
+ Object.assign(input.shots[2]!,{duration_policy:"explicit",duration_frames:126});
+ const decisions=[{utterance_id:"line_A",kind:"reuse"},{utterance_id:"line_B",kind:"subtitle_only"}];
+ const dialogue_recovery={schema_version:1,original_task_id,decisions,padding:[]};
+ expect(shortDramaPipelineInputSchema.parse({...input,dialogue_recovery})).toMatchObject({dialogue_recovery});
+ for(const invalid of [{...dialogue_recovery,decisions:decisions.slice(0,1)},
+  {...dialogue_recovery,decisions:[decisions[0],decisions[0]]},
+  {...dialogue_recovery,decisions:decisions.slice().reverse()},
+  {...dialogue_recovery,padding:[{shot_id:"foreign",lead_frames:8,tail_frames:8}]},
+  {...dialogue_recovery,padding:[{shot_id:"S3",lead_frames:8,tail_frames:8}]}]){
+  expect(shortDramaPipelineInputSchema.safeParse({...input,dialogue_recovery:invalid}).success).toBe(false);
+ }
+ const retained_export={schema_version:1,original_task_id};
+ expect(shortDramaPipelineInputSchema.parse({...input,retained_export})).toMatchObject({retained_export});
+ expect(()=>shortDramaPipelineInputSchema.parse({...input,dialogue_recovery,retained_export})).toThrow("drama_recovery_mode_conflict");
+});
 it.each(["views","initial","chain","variant","held","axis"] as const)("rejects authored %s conflicts before any production starts and identifies the exact field",defect=>{
  const input=shortDramaPipelineInputSchema.parse(productionAuthoringFixture());let path:(string|number)[];
  if(defect==="views"){input.shots[1]!.views=[];path=["shots",1,"views"];}

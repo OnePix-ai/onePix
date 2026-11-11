@@ -2,6 +2,22 @@ import {expect,it} from "vitest";
 import {deriveDialogueClock} from "../src/creation/dialogue-clock.js";
 import {samplesToFramesCeil} from "@onepix/domain";
 import {clockInput,binding} from "./dialogue-fixture.js";
+
+it("fits the original 398686 samples into shot two with only its approved 8-frame padding",()=>{
+ const input=clockInput();
+ input.output={...input.output,fps:{numerator:24,denominator:1},duration_frames:1080};
+ input.dialogue=[binding("A",398686),binding("B",115200)];
+ const originalShots=Array.from({length:5},(_,index)=>({shot_id:`S${index+1}`,duration_policy:"explicit",duration_frames:216,
+  utterance_ids:index===1?["line_A"]:index===3?["line_B"]:[]}));
+ expect(()=>deriveDialogueClock({...input,shots:originalShots})).toThrow("dialogue_clock_duration_conflict");
+ const shots=originalShots.map((shot,index)=>index===1?{...shot,padding:{lead_frames:8,tail_frames:8}}:shot);
+ const clock=deriveDialogueClock({...input,shots});
+ expect(clock.output.duration_frames).toBe(1080);
+ expect(clock.shots.map(shot=>shot.duration_frames)).toEqual([216,216,216,216,216]);
+ expect(clock.shots[1]).toMatchObject({padding:{lead_frames:8,tail_frames:8},leading_samples:16000,driving_samples:432000});
+ expect(clock.shots[3]).not.toHaveProperty("padding");
+ expect(clock.placements.map(line=>[line.offset_samples,line.duration_samples])).toEqual([[16000,398686],[18000,115200]]);
+});
 it("places_canonical_and_driving_speech_at_same_offset",()=>{
  const clock=deriveDialogueClock(clockInput());expect(clock.shots.map(shot=>shot.duration_frames)).toEqual([60,90,126]);expect(clock.output.duration_frames).toBe(276);
  expect(clock.placements.map(line=>line.start_frame)).toEqual([69,159]);expect(clock.placements.map(line=>line.duration_frames)).toEqual([72,108]);

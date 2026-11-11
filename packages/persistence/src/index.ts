@@ -181,6 +181,7 @@ export {FileAssetCatalogStore} from "./asset-catalog-store.js";
 export {FileCreationAllowanceStore} from "./creation-allowance-store.js";
 
 export {FileSeriesRunStore} from "./series-run-store.js";
+export {FileSeriesRecoveryStore} from "./series-recovery-store.js";
 
 export { FileResourceManagementStore, type ResourceManagementAdmission } from "./resource-management-store.js";
 

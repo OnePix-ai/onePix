@@ -32,3 +32,27 @@ it.each(["success","foreign-snapshot","invalid-original","foreign-output"] as co
  if(variant==="success"){expect(await run).toMatchObject({status:"completed",output});expect(calls).toEqual(["preflight","screenplay","assets","dialogue","storyboards","barrier","videos","composition","finalize","verify"]);expect(events).toContain("pipeline.completed");}
  else{await expect(run).rejects.toBeDefined();expect(events).not.toContain("pipeline.completed");if(variant!=="foreign-output")expect(calls).not.toContain("videos");else expect(calls).not.toContain("verify");expect(checkpoint).toBeDefined();}
 });
+
+it("finishes an admitted retained export without calling ordinary production or review services",async()=>{
+ const taskId="task_recovered_episode",calls:string[]=[];
+ const input=shortDramaPipelineInputSchema.parse({...productionAuthoringFixture(),retained_export:{schema_version:1,original_task_id:"task_stopped_episode"}});
+ const ref=(label:string)=>resourceRefSchema.parse({...json({label}),task_id:taskId});
+ const artifact=(kind:"video"|"image",id:string)=>artifactRefSchema.parse({schema_version:1,task_id:taskId,id:`art_${id.repeat(26)}`,kind,digest:digest(kind)});
+ const video=artifact("video","v"),thumbnail=artifact("image","i"),composition=ref("retained-export-proof"),publication=ref("successor-publication");
+ const probe={format:{duration:45,format_name:"mov,mp4"},streams:[{codec_type:"video" as const,codec_name:"h264",width:1080,height:1920}]};
+ const output={schema_version:1 as const,task_id:taskId,pipeline:{id:"short-drama" as const,version:"1.0.0" as const},final_video:video,thumbnail,snapshot:ref("snapshot"),publication,work:ref("work"),assessment:ref("assessment"),media_summary:probe,inventory:[{artifact:video,frame_index:null,operation:"final" as const,path:"production/media/video.mp4",size_bytes:100,generation_receipt:publication,probe},{artifact:thumbnail,frame_index:null,operation:"thumbnail" as const,path:"production/media/thumb.png",size_bytes:20,generation_receipt:publication}]};
+ const denied=async():Promise<never>=>{throw Error("Unexpected ordinary short-drama service");};
+ const services:ShortDramaPipelineServices={drama:{
+  preflight:denied,resolveScreenplay:denied,prepareAssets:denied,synthesizeDialogue:denied,planStoryboards:denied,
+  prepareProduction:denied,produceAssets:denied,postProduction:denied,finalize:denied,verify:denied,afterCheckpoint:denied,
+  retainedExport:{
+   preflight:async()=>{calls.push("verify original export");},
+   produce:async()=>{calls.push("recover and copy original export");return composition;},
+   finalize:async state=>{expect(state.composition).toEqual(composition);calls.push("verify successor publication");return output;},
+  },
+ }};
+ let checkpoint:PipelineCheckpointV1|undefined;
+ const runner=new PipelineRunner({clock:{now:()=>new Date("2026-10-21T00:00:00Z")},checkpointStore:{load:async()=>checkpoint,save:async value=>{checkpoint=value;},remove:async()=>{checkpoint=undefined;}},pipelineEventSink:{emit:async()=>{}},traceSink:{emit:async()=>{}},requestHasher:{hash:async value=>digest(value)},sleeper:{sleep:denied}});
+ await expect(runner.run({taskId,input,definition:createShortDramaDefinition(),services,signal:new AbortController().signal})).resolves.toMatchObject({status:"completed",output});
+ expect(calls).toEqual(["verify original export","recover and copy original export","verify successor publication"]);
+});

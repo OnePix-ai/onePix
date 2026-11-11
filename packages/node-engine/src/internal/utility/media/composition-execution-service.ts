@@ -98,7 +98,13 @@ export interface VerifiedCompositionVideo {readonly artifact:ArtifactRef;readonl
 export interface VerifiedCompositionThumbnail {readonly artifact:ArtifactRef;readonly record:ArtifactRecord;readonly image:{readonly width:number;readonly height:number;readonly hasAlpha:boolean};readonly capture_ref:ResourceRef;readonly receipt_ref:ResourceRef;}
 export interface VerifiedCompositionPublication {readonly status:"ready";readonly binding:CompositionExecutionBinding;readonly receipt_ref:ResourceRef;readonly video:VerifiedCompositionVideo;readonly thumbnail:VerifiedCompositionThumbnail;}
 export type CompositionExecutionResult=VerifiedCompositionPublication|{readonly status:"pending";readonly stage:CompositionExecutionStage;readonly reason:"unknown"|"publication";readonly binding:CompositionExecutionBinding};
+export interface RetainedExportExecutionRequest {
+ readonly original:CompositionExecutionBinding;
+ readonly recovery_id:string;
+ verifyAuthority(signal:AbortSignal):Promise<void>;
+}
 interface Prepared {authorized:AuthorizedCompositionExecution;binding:CompositionExecutionBinding;job:CompositionJob;}
+interface RetainedPreparation {binding:CompositionExecutionBinding;job:CompositionJob;verifyRetained(signal:AbortSignal):Promise<void>;}
 interface Committed {capture:VerifiedMediaOutput;terminal:Terminal;receipt_ref:ResourceRef;}
 /** Shared deterministic host primitive. Scheduling and current-work adoption remain with original owners. */
 export class CompositionExecutionService{
@@ -159,6 +165,19 @@ export class CompositionExecutionService{
   if(!same(journal.binding,binding))throw Error("Composition execution binding conflict");
   const compositionAttempt=journal.attempts.composition,thumbnailAttempt=journal.attempts.thumbnail;
   if(!compositionAttempt?.terminal_ref||!thumbnailAttempt?.terminal_ref)throw Error("Composition publication is pending");
+  const {job,producing}=await this.#publishedJob(binding,signal,originalPolicy);
+  const composition=await this.#recover(binding,"composition",job,compositionAttempt,signal,undefined,true);
+  if(!composition)throw Error("Composition publication is pending");
+  const thumbnailJob=this.#job({binding,job},"thumbnail",composition);
+  const thumbnail=await this.#recover(binding,"thumbnail",thumbnailJob,thumbnailAttempt,signal,composition,true);
+  if(!thumbnail)throw Error("Composition publication is pending");
+  const expected={schema_version:1,execution_id:binding.intent.execution_id,binding_digest:digest(binding),video_receipt:composition.receipt_ref,thumbnail_receipt:thumbnail.receipt_ref};
+  if(!same(await this.#json(ref,signal),expected))throw Error("Composition publication receipt differs");
+  signal.throwIfAborted();const publication=this.#publication(binding,ref,composition,thumbnail);
+  if(producing?.historicalTitleFallback)verifiedTitlePolicies.set(publication,{digest:digest(publication),policy:Object.freeze({historicalTitleFallback:true})});
+  return publication;
+ }
+ async #publishedJob(binding:CompositionExecutionBinding,signal:AbortSignal,originalPolicy?:PublishedTitleProof){
   if(originalPolicy&&"record"in originalPolicy){
    const parent=compositionExecutionJournalSchema.parse(await this.#options.store.get(originalPolicy.binding));
    if(!same(parent.binding,originalPolicy.binding)||digest(parent)!==originalPolicy.record.parent_journal_digest)throw Error("Original repair protected parent differs");
@@ -175,16 +194,61 @@ export class CompositionExecutionService{
   if(binding.document_digest!==digest(job.document)||!same(await this.#json(binding.work_ref,signal),job.document))throw Error("Composition immutable work differs");
   if(binding.job_digest!==digest(job)||!same(await this.#json(binding.job_ref,signal),job))throw Error("Composition numeric job differs");
   for(const receipt of binding.source_receipts)await this.#json(receipt,signal);
-  const composition=await this.#recover(binding,"composition",job,compositionAttempt,signal,undefined,true);
-  if(!composition)throw Error("Composition publication is pending");
-  const thumbnailJob=this.#job({binding,job},"thumbnail",composition);
-  const thumbnail=await this.#recover(binding,"thumbnail",thumbnailJob,thumbnailAttempt,signal,composition,true);
-  if(!thumbnail)throw Error("Composition publication is pending");
-  const expected={schema_version:1,execution_id:binding.intent.execution_id,binding_digest:digest(binding),video_receipt:composition.receipt_ref,thumbnail_receipt:thumbnail.receipt_ref};
-  if(!same(await this.#json(ref,signal),expected))throw Error("Composition publication receipt differs");
-  signal.throwIfAborted();const publication=this.#publication(binding,ref,composition,thumbnail);
-  if(producing?.historicalTitleFallback)verifiedTitlePolicies.set(publication,{digest:digest(publication),policy:Object.freeze({historicalTitleFallback:true})});
-  return publication;
+  return {job,producing};
+ }
+ /** The original export and its exhausted attempt stay in their original journal. */
+ async #retainedExport(request:RetainedExportExecutionRequest,signal:AbortSignal){
+  signal.throwIfAborted();
+  await request.verifyAuthority(signal);
+  const original=compositionExecutionBindingSchema.parse(request.original);
+  if(original.retained_export||original.intent.owner.kind!=="pipeline-run"||original.variant.purpose!=="export")throw Error("Retained export requires an original pipeline export");
+  const journal=compositionExecutionJournalSchema.parse(await this.#options.store.get(original));
+  if(!same(journal.binding,original))throw Error("Retained export original binding differs");
+  const compositionAttempt=journal.attempts.composition,thumbnailAttempt=journal.attempts.thumbnail;
+  if(!compositionAttempt?.capture_ref||!compositionAttempt.terminal_ref||thumbnailAttempt?.dispatch!=="dispatched"||thumbnailAttempt.capture_ref||thumbnailAttempt.terminal_ref||Date.now()<thumbnailAttempt.deadline_at)throw Error("Retained export requires a committed video and expired thumbnail without capture");
+  const {job}=await this.#publishedJob(original,signal);
+  const composition=await this.#recover(original,"composition",job,compositionAttempt,signal,undefined,true);
+  if(!composition)throw Error("Retained export original video is missing");
+  const policy="retained-export-thumbnail-v1";
+  const execution_id=`retained_export_${digest([policy,original.intent.execution_id])}`;
+  const thumbnailId=`art_${digest([execution_id,"thumbnail"]).slice(0,26)}`;
+  const journalDigest=digest(journal);
+  const binding=compositionExecutionBindingSchema.parse({...original,
+   intent:{...original.intent,execution_id},
+   thumbnail_path:`media/${thumbnailId}.png`,
+   thumbnail:{...original.thumbnail,output:{...original.thumbnail.output,id:thumbnailId}},
+   budget:{...original.budget,id:`${execution_id}_budget`,parent:{id:original.budget.id,digest:digest(original.budget)},policy_version:policy,
+    thumbnail:{...original.budget.thumbnail,max_duration_ms:600_000}},
+   retained_export:{recovery_id:request.recovery_id,original_execution_id:original.intent.execution_id,original_journal_digest:journalDigest,video_receipt:composition.receipt_ref},
+  });
+  const prepared:RetainedPreparation={binding,job,verifyRetained:async active=>{
+   active.throwIfAborted();
+   await request.verifyAuthority(active);
+   if(digest(await this.#options.store.get(original))!==journalDigest||!same(await this.#recover(original,"composition",job,compositionAttempt,active,undefined,true),composition))throw Error("Retained export original evidence changed");
+   active.throwIfAborted();
+  }};
+  return {prepared,composition};
+ }
+ async preflightRetainedExport(request:RetainedExportExecutionRequest,signal:AbortSignal):Promise<void>{
+  const {prepared}=await this.#retainedExport(request,signal);
+  await prepared.verifyRetained(signal);
+ }
+ async recoverRetainedExport(request:RetainedExportExecutionRequest,signal:AbortSignal):Promise<CompositionExecutionResult>{
+  const {prepared,composition}=await this.#retainedExport(request,signal),{binding}=prepared;
+  await prepared.verifyRetained(signal);
+  await this.#options.store.admit(binding);
+  const thumbnail=await this.#stage(prepared,"thumbnail",signal,composition);
+  if(!thumbnail)return this.#pending(binding,"thumbnail");
+  return this.#publication(binding,thumbnail.receipt_ref,composition,thumbnail);
+ }
+ async verifyRetainedExport(request:RetainedExportExecutionRequest&{readonly receipt_ref:ResourceRef},signal:AbortSignal):Promise<VerifiedCompositionPublication>{
+  const {prepared,composition}=await this.#retainedExport(request,signal),{binding}=prepared;
+  const {thumbnail:attempt}=(await this.#options.store.get(binding)).attempts;
+  if(!attempt?.terminal_ref||!same(attempt.terminal_ref,resourceRefSchema.parse(request.receipt_ref)))throw Error("Retained export recovery receipt differs");
+  const thumbnail=await this.#recover(binding,"thumbnail",this.#job(prepared,"thumbnail",composition),attempt,signal,composition,true);
+  if(!thumbnail)throw Error("Retained export recovery publication is pending");
+  await prepared.verifyRetained(signal);
+  return this.#publication(binding,thumbnail.receipt_ref,composition,thumbnail);
  }
  #publication(binding:CompositionExecutionBinding,receipt_ref:ResourceRef,composition:Committed,thumbnail:Committed):VerifiedCompositionPublication{
   if(composition.capture.kind!=="composition"||thumbnail.capture.kind!=="thumbnail")throw Error("Composition stage evidence differs");
@@ -212,21 +276,28 @@ export class CompositionExecutionService{
   signal.throwIfAborted();
   return prepared;
  }
- async #stage(prepared:Prepared,stage:CompositionExecutionStage,signal:AbortSignal,parent?:Committed):Promise<Committed|undefined>{
+ async #stage(prepared:Prepared|RetainedPreparation,stage:CompositionExecutionStage,signal:AbortSignal,parent?:Committed):Promise<Committed|undefined>{
+  const retained="verifyRetained" in prepared?prepared:undefined;
+  if(retained&&stage!=="thumbnail")throw Error("Retained export authorizes only a thumbnail");
   const {binding}=prepared,job=this.#job(prepared,stage,parent),reserved=await this.#options.store.reserve(binding,stage);
-  if(reserved.attempt.dispatch!=="prepared")return this.#recover(binding,stage,job,reserved.attempt,signal,parent);
+  const recover=(attempt:CompositionExecutionAttempt,active:AbortSignal)=>this.#recover(binding,stage,job,attempt,active,parent,false,retained?.verifyRetained);
+  if(reserved.attempt.dispatch!=="prepared")return recover(reserved.attempt,signal);
+  const revalidate=async(active:AbortSignal)=>{
+   if("verifyRetained" in prepared){await prepared.verifyRetained(active);return undefined;}
+   return this.#revalidate(prepared,stage,active,parent);
+  };
   const controller=new AbortController();const abort=()=>controller.abort(signal.reason??Error("Composition cancelled"));signal.addEventListener("abort",abort,{once:true});
   const remaining=reserved.attempt.deadline_at-Date.now(),timer=setTimeout(()=>controller.abort(Error("Composition execution elapsed budget exceeded")),Math.max(0,remaining));
   if(signal.aborted)abort();if(remaining<=0)controller.abort(Error("Composition execution elapsed budget exceeded"));
   const active=controller.signal;
   try{
    // Re-resolve authority under the reserved deadline immediately before dispatch.
-   const fresh=await this.#revalidate(prepared,stage,active,parent);
+   const fresh=await revalidate(active);
    const allowed=stage==="composition"?binding.inputs:[parent!.terminal.artifact],cache=new Map<string,Uint8Array>();let total=0;
    const inputBytes={resolve:async(ref:ArtifactRef|ResourceRef):Promise<Uint8Array|undefined>=>{
     active.throwIfAborted();const key=canonical(ref);if(!allowed.some(pin=>same(pin,ref)))throw Error("Composition input was not granted by original owner");
     const old=cache.get(key);if(old)return new Uint8Array(old);
-    const raw=stage==="composition"?await fresh.authorized.resolveBytes(ref,active):await this.#options.artifacts.get(binding.task_id,parent!.terminal.record.path);
+    const raw=stage==="composition"?await fresh?.authorized.resolveBytes(ref,active):await this.#options.artifacts.get(binding.task_id,parent!.terminal.record.path);
     active.throwIfAborted();if(!(raw instanceof Uint8Array)||raw.buffer instanceof SharedArrayBuffer)throw Error("Composition exact input bytes are missing");
     if(raw.byteLength>binding.budget[stage].max_input_bytes-total)throw Error("Composition aggregate input byte budget exceeded");
     const bytes=new Uint8Array(raw);total+=bytes.length;
@@ -239,17 +310,17 @@ export class CompositionExecutionService{
    }};
    const executor=new FfmpegMediaExecutor({runtime:this.#options.runtime,utilityRoot:this.#options.utilityRoot,inputBytes,artifactStore:artifacts,verifiedOutput:async(capture,captureSignal)=>{
     this.#checkCapture(binding,stage,job,reserved.attempt,capture);
-    await this.#revalidate(prepared,stage,captureSignal,parent);
+    await revalidate(captureSignal);
     captureSignal.throwIfAborted();const capture_ref=await this.#options.resources.putJson(binding.task_id,capture,captureSignal);
-    await this.#options.store.capture(binding,stage,capture_ref);captureSignal.throwIfAborted();
+    captureSignal.throwIfAborted();await this.#options.store.capture(binding,stage,capture_ref);captureSignal.throwIfAborted();
    }});
    active.throwIfAborted();
-   if(!await this.#options.store.claimDispatch(binding,stage,reserved.attempt.correlation_id))return this.#recover(binding,stage,job,(await this.#options.store.get(binding)).attempts[stage]!,active,parent);
+   if(!await this.#options.store.claimDispatch(binding,stage,reserved.attempt.correlation_id))return recover((await this.#options.store.get(binding)).attempts[stage]!,active);
    active.throwIfAborted();
-   const presentation=representativeCompositionPresentation(prepared.authorized,prepared.authorized.representative_admission);
+   const presentation="authorized" in prepared?representativeCompositionPresentation(prepared.authorized,prepared.authorized.representative_admission):undefined;
    await executor.execute(job,{taskId:binding.task_id,correlationId:reserved.attempt.correlation_id,signal:active,...(job.kind==="composition"&&presentation?.explicitPresentationTitles?{compositionPresentationTitles:presentation.explicitPresentationTitles}:{})});active.throwIfAborted();
-   if(stage==="thumbnail"&&this.#options.authority.verifyDerivative)await this.#revalidate(prepared,stage,active,parent);
-   return await this.#recover(binding,stage,job,(await this.#options.store.get(binding)).attempts[stage]!,active,parent);
+   if(stage==="thumbnail"&&this.#options.authority.verifyDerivative&&!retained)await revalidate(active);
+   return await recover((await this.#options.store.get(binding)).attempts[stage]!,active);
   }finally{clearTimeout(timer);signal.removeEventListener("abort",abort);}
  }
  #checkCapture(binding:CompositionExecutionBinding,stage:CompositionExecutionStage,job:MediaJob,attempt:CompositionExecutionAttempt,capture:VerifiedMediaOutput){
@@ -257,7 +328,7 @@ export class CompositionExecutionService{
   const {digest:_digest,...intended}=capture.output;
   if(capture.kind!==stage||!same(capture.job,job)||capture.task_id!==binding.task_id||capture.correlation_id!==attempt.correlation_id||!same(intended,output)||capture.path!==path||capture.size>binding.budget[stage].max_output_bytes)throw Error("Original kernel capture differs from reserved execution");
  }
- async #recover(binding:CompositionExecutionBinding,stage:CompositionExecutionStage,job:MediaJob,attempt:CompositionExecutionAttempt,signal:AbortSignal,parent?:Committed,requireTerminal=false):Promise<Committed|undefined>{
+ async #recover(binding:CompositionExecutionBinding,stage:CompositionExecutionStage,job:MediaJob,attempt:CompositionExecutionAttempt,signal:AbortSignal,parent?:Committed,requireTerminal=false,verifyCommit?:(signal:AbortSignal)=>Promise<void>):Promise<Committed|undefined>{
   signal.throwIfAborted();if(requireTerminal&&(!attempt.capture_ref||!attempt.terminal_ref))throw Error("Composition publication is pending");if(!attempt.capture_ref)return undefined;
   const capture=verifiedMediaOutputSchema.parse(await this.#json(attempt.capture_ref,signal));this.#checkCapture(binding,stage,job,attempt,capture);
   if(attempt.terminal_ref&&this.#options.artifacts.getVerified){
@@ -279,6 +350,7 @@ export class CompositionExecutionService{
   if(!bytes||bytes.length!==capture.size||byteDigest(bytes)!==capture.output.digest)throw Error("Published composition bytes differ from original capture");
   const terminal=terminalSchema.parse({schema_version:1,execution_id:binding.intent.execution_id,binding_digest:digest(binding),stage,capture_ref:attempt.capture_ref,artifact:capture.output,record,...(parent?{parent_receipt:parent.receipt_ref}:{})});
   if(attempt.terminal_ref){if(!same(await this.#json(attempt.terminal_ref,signal),terminal))throw Error("Composition terminal receipt differs");return{capture,terminal,receipt_ref:attempt.terminal_ref};}
-  const receipt_ref=await this.#options.resources.putJson(binding.task_id,terminal,signal);await this.#options.store.complete(binding,stage,receipt_ref);return{capture,terminal,receipt_ref};
+  await verifyCommit?.(signal);signal.throwIfAborted();
+  const receipt_ref=await this.#options.resources.putJson(binding.task_id,terminal,signal);signal.throwIfAborted();await this.#options.store.complete(binding,stage,receipt_ref);return{capture,terminal,receipt_ref};
  }
 }

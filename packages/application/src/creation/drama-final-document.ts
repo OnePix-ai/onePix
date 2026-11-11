@@ -5,16 +5,30 @@ import {productionValueDigest} from "./production-references.js";
 import {deriveProductionDocument} from "./production-document.js";
 import {resolveShotDialogue} from "./shot-dialogue.js";
 import {canonicalCreationValue} from "./canonical-value.js";
-const schema=z.object({task_id:taskIdSchema,intent:z.object({document:videoCreationDocumentSchema,work:productionRevisionRefSchema}).strict(),prepared:videoCreationDocumentSchema,screenplay:screenplaySchema,snapshot:z.object({reference:resourceRefSchema,value:productionSnapshotSchema}).strict(),receipts:z.array(dramaVideoReceiptSchema).min(1).max(128)}).strict();
+import {dialogueClockSchema} from "./dialogue-clock.js";
+import {captionFramesForShot} from "./dialogue-caption.js";
+const schema=z.object({task_id:taskIdSchema,intent:z.object({document:videoCreationDocumentSchema,work:productionRevisionRefSchema}).strict(),prepared:videoCreationDocumentSchema,screenplay:screenplaySchema,clock:dialogueClockSchema,snapshot:z.object({reference:resourceRefSchema,value:productionSnapshotSchema}).strict(),receipts:z.array(dramaVideoReceiptSchema).min(1).max(128)}).strict();
 const same=(a:unknown,b:unknown)=>canonicalCreationValue(a)===canonicalCreationValue(b);
 /** The shared kernel receives native videos and canonical dialogue tracks. Provider audio is never added as an implicit source track. */
 export async function buildDramaFinalDocument(raw:z.input<typeof schema>){
- const input=schema.parse(raw),{prepared,snapshot,receipts}=input;
+ const input=schema.parse(raw),{prepared,snapshot,receipts,clock}=input;
  if(input.intent.document.id!==prepared.id||!same(input.intent.work,{id:input.intent.document.id,revision:input.intent.document.revision,digest:await productionValueDigest(input.intent.document)}))throw Error("drama_final_original_intent");
  if(snapshot.reference.task_id!==input.task_id||snapshot.reference.digest!==await productionValueDigest(snapshot.value,true)||!same(snapshot.value.work,{id:prepared.id,revision:prepared.revision,digest:await productionValueDigest(prepared)}))throw Error("drama_final_original_work");
  if(receipts.length!==prepared.shots.length||new Set(receipts.map(row=>row.shot_id)).size!==receipts.length||snapshot.value.performances.length!==prepared.shots.length)throw Error("drama_final_clip_mismatch");
  if(snapshot.value.screenplay.digest!==await productionValueDigest(input.screenplay,true)||snapshot.value.screenplay.task_id!==input.task_id)throw Error("drama_final_original_screenplay");
- const resolved=snapshot.value.performances.flatMap(performance=>resolveShotDialogue(performance,input.screenplay,snapshot.value.characters,snapshot.value.dialogue_mode==="voiceover"?"voiceover":"native").map(row=>({...row,shot_id:performance.shot_id})));
+ if(snapshot.value.clock.task_id!==input.task_id||snapshot.value.clock.digest!==await productionValueDigest(clock,true)||
+  !same(clock.output,prepared.brief.output)||clock.shots.length!==prepared.shots.length)throw Error("drama_final_original_clock");
+ const resolved=snapshot.value.performances.flatMap((performance,index)=>{
+  const timing=clock.shots[index],shot_id=performance.shot_id;
+  const rows=resolveShotDialogue(performance,input.screenplay,snapshot.value.characters,snapshot.value.dialogue_mode==="voiceover"?"voiceover":"native");
+  if(timing?.shot_id!==shot_id||timing.duration_frames!==prepared.shots[index]?.duration_frames||
+   !same(timing.utterance_ids,rows.map(row=>row.cue.utterance_id)))throw Error("drama_final_original_clock");
+  if(timing.subtitle_only_utterance_id){
+   captionFramesForShot(timing,clock.placements.filter(row=>row.shot_id===shot_id));
+   return [];
+  }
+  return rows.map(row=>({...row,shot_id}));
+ });
  for(const track of prepared.audio_tracks)for(const clip of track.clips){
   if(track.role!=="dialogue"||!clip.dialogue_binding)throw Error("drama_final_canonical_dialogue_changed");
   const row=resolved.find(row=>row.cue.utterance_id===clip.dialogue_binding?.utterance_id),binding=snapshot.value.dialogue.find(binding=>binding.utterance_id===row?.cue.utterance_id),artifact=prepared.artifacts.find(artifact=>artifact.id===clip.artifact.id&&artifact.revision===clip.artifact.revision);

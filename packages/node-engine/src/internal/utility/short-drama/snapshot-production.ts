@@ -8,9 +8,10 @@ import type {CreationAdmissionV2} from "@onepix/agent-contracts";
 import {NativeAssetViewNodeStore} from "../assets/preparation-owner.js";
 import {DramaStoryboardBarrierOwner} from "./storyboard-owner.js";
 import type {NativeDramaStoryboardOwner,NativeDramaStoryboardOptions} from "./storyboard-production.js";
+import type {NativeDramaDialogueRecovery} from "./dialogue-owner.js";
 import {NativeProductionFiles,productionDigest} from "./files.js";
 import {NativeProductionStageStore} from "./records.js";
-interface Options extends NativeDramaStoryboardOptions {storyboards:Pick<NativeDramaStoryboardOwner,"produce">;plans?:{read(admission:CreationAdmissionV2,signal:AbortSignal):Promise<ProductionPlan>};}
+interface Options extends NativeDramaStoryboardOptions {storyboards:Pick<NativeDramaStoryboardOwner,"produce">;plans?:{read(admission:CreationAdmissionV2,signal:AbortSignal):Promise<ProductionPlan>};dialogueRecovery?:NativeDramaDialogueRecovery;}
 const metadataSchema=productionSnapshotInputSchema.omit({packages:true}).extend({packages:z.array(productionPackageRecordSchema).max(64)});
 const styleSchema=productionStyleInputSchema.omit({purpose:true,technical_view:true});
 const object=z.record(z.string(),z.json());
@@ -87,7 +88,15 @@ export class NativeDramaSnapshotOwner {
    }
   }}
   for(const row of input.references){const retained=object.parse(await stages.read(`board_${productionDigest([admission.identity_digest,row.value])}`,signal)),request=imageGenerationRequestSchema.parse(retained.request),board=input.storyboards.find(board=>board.shot_id===row.value.shot_id);if(!same(retained.board,board)||!same(retained.projection,row.reference)||request.prompt!==row.value.prompt||!same(request.selection,row.value.selection)||request.inputs.length!==row.value.inputs.length||request.inputs.some((ref,index)=>ref.resource.digest!==row.value.inputs[index]!.digest)||!same(await this.options.requests.originalRequest(admission,{capability:"image",snapshot:this.options.lease.snapshot,request},signal),request)||!board||!same(await files.readJson(board.generation_receipt,signal),retained.receipt))throw Error("drama_snapshot_original_storyboard");}
-  for(const binding of input.dialogue){const receipt=object.parse(await files.readJson(binding.generation_receipt,signal)),full=object.parse(receipt.request),{selection,...body}=full,request=parseSpeechRequest(body),measured=inspectDialogueWav((await files.readArtifact(binding.canonical_audio,signal)).bytes);if(receipt.operation_id!==admission.operation_id||receipt.utterance_id!==binding.utterance_id||!same(receipt.canonical,binding.canonical_audio)||!same(receipt.measurement,binding.measurement)||request.voice!==binding.voice.voice_id||request.speed!==binding.voice.speed||!same(selection,binding.voice.selection)||request.text!==input.screenplay.value.scenes.flatMap(scene=>scene.utterances).find(line=>line.utterance_id===binding.utterance_id)?.text||measured.samples!==binding.measurement.samples||measured.sample_rate!==binding.measurement.sample_rate||!same(await this.options.requests.originalRequest(admission,{capability:"speech",snapshot:this.options.lease.snapshot,request:full},signal),full))throw Error("drama_snapshot_original_dialogue");}
+  const reused=new Set(original.dialogue_recovery?.decisions.filter(row=>row.kind==="reuse").map(row=>row.utterance_id));
+  for(const binding of input.dialogue){
+   if(reused.has(binding.utterance_id)){
+    if(!admission.series_parent||!this.options.dialogueRecovery)throw Error("drama_dialogue_recovery_authority");
+    await this.options.dialogueRecovery.verify(admission,binding,signal);
+    continue;
+   }
+   const receipt=object.parse(await files.readJson(binding.generation_receipt,signal)),full=object.parse(receipt.request),{selection,...body}=full,request=parseSpeechRequest(body),measured=inspectDialogueWav((await files.readArtifact(binding.canonical_audio,signal)).bytes);if(receipt.operation_id!==admission.operation_id||receipt.utterance_id!==binding.utterance_id||!same(receipt.canonical,binding.canonical_audio)||!same(receipt.measurement,binding.measurement)||request.voice!==binding.voice.voice_id||request.speed!==binding.voice.speed||!same(selection,binding.voice.selection)||request.text!==input.screenplay.value.scenes.flatMap(scene=>scene.utterances).find(line=>line.utterance_id===binding.utterance_id)?.text||measured.samples!==binding.measurement.samples||measured.sample_rate!==binding.measurement.sample_rate||!same(await this.options.requests.originalRequest(admission,{capability:"speech",snapshot:this.options.lease.snapshot,request:full},signal),full))throw Error("drama_snapshot_original_dialogue");
+  }
   const expected=await buildDramaStoryboardDocument({original:admission.document,input:original,screenplay:input.screenplay,clock:input.clock.value,performances:input.performances,dialogue:input.dialogue,storyboards:input.storyboards});expected.production=originalMetadata.document.production;if(!same(await this.presentation(admission,expected,signal),originalMetadata.document))throw Error("drama_snapshot_original_document");
   return conditioned;
  }
