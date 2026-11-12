@@ -12,6 +12,7 @@ import { NativeProductionFiles, productionBytesDigest, productionDigest } from "
 import { NativeProductionStageStore } from "../short-drama/records.js";
 import type { BoundDramaVideoSlot, NativeDramaVideoSupplement, SupplementedDramaVideo } from "../short-drama/video-production.js";
 import type { StandardArtifactManifestRegistry } from "../standard/media-service.js";
+import { assertCreationAdmissionNotCancelled } from "../task-session/creation-cancellation.js";
 import type { NativeSeriesEpisodeSupplementAuthority, SeriesEpisodeSupplementProof } from "./episode-supplement-authority.js";
 import { publishFictionalSeriesReference } from "./episode-supplement-material.js";
 import { arkSupplementSelections, runSupplementCall, supplementImageRequest, supplementStageKey, supplementVideoRequest } from "./episode-supplement-provider.js";
@@ -129,12 +130,13 @@ export class NativeSeriesEpisodeSupplement implements NativeDramaVideoSupplement
         const snapshot = await this.snapshot(child);
         grant = grantSchema.parse({ schema_version: 1, proof, created_at: entry.dependencies.clock.now().toISOString(),
           snapshot_digest: productionDigest(snapshot), selection: arkSupplementSelections(snapshot) });
-        await this.check(grant, current);
+        await this.guard(grant, current);
         await this.stages(child).retain(grantKey, grant, current);
       }
       const currentGrant = grant;
       await this.active.run(productionDigest(grant), async () => {
-        await this.check(currentGrant, current);
+        await this.options.authority.assertOriginal(currentGrant.proof as SeriesEpisodeSupplementProof, current);
+        await this.guard(currentGrant, current);
         if (run?.status !== "completed") {
           await this.prepareReference(currentGrant, current);
           if (run?.status === "failed") await this.options.authority.reopen(currentGrant.proof as SeriesEpisodeSupplementProof, current);
@@ -151,11 +153,16 @@ export class NativeSeriesEpisodeSupplement implements NativeDramaVideoSupplement
     return true;
   }
 
-  private async check(grant: Grant, signal: AbortSignal) {
+  private async guard(grant: Grant, signal: AbortSignal) {
     signal.throwIfAborted();
-    await checkCreationCommitAdmission(this.entry.recoveryAdmission());
-    await this.options.authority.assertOriginal(grant.proof as SeriesEpisodeSupplementProof, signal);
+    const ownership = this.entry.recoveryAdmission();
+    if (!ownership) throw Error("series_supplement_owner_required");
+    await checkCreationCommitAdmission(ownership);
+    const { root, child } = grant.proof;
+    const journal = this.entry.journal;
+    await Promise.all([assertCreationAdmissionNotCancelled(root, journal), assertCreationAdmissionNotCancelled(child, journal)]);
     signal.throwIfAborted();
+    ownership.assertActive?.();
   }
 
   private async snapshot(child: CreationAdmissionV2) {
@@ -187,7 +194,7 @@ export class NativeSeriesEpisodeSupplement implements NativeDramaVideoSupplement
     const { child } = grant.proof, stages = this.stages(child), saved = await stages.read(referenceKey, signal);
     if (saved !== undefined) return this.verifyReference(grant, saved, signal);
     const request = this.imageRequest(grant);
-    const check = () => this.check(grant, signal);
+    const check = () => this.guard(grant, signal);
     const files = this.files(child, signal, true);
     const image = await runSupplementCall({
       key: "reference-image", request, snapshotDigest: grant.snapshot_digest, check,
@@ -255,7 +262,7 @@ export class NativeSeriesEpisodeSupplement implements NativeDramaVideoSupplement
     const grantDigest = productionDigest(grant), stages = this.stages(child);
     if (this.active.getStore() !== grantDigest) throw Error("series_supplement_owner_required");
     const source = await this.verifyReference(grant, await stages.read(referenceKey, signal), signal);
-    const request = this.request(slot, grant, source), check = () => this.check(grant, signal);
+    const request = this.request(slot, grant, source), check = () => this.guard(grant, signal);
     const files = this.files(child, signal, true);
     await runtime.emitProgress((slot.shot_index + 0.25) / 5, JSON.stringify({ kind: "production-node", shot_id: slot.input.shot_id, operation: "video" }));
     const output = await runSupplementCall({

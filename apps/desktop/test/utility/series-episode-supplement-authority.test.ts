@@ -1,13 +1,18 @@
 import { expect, it, vi } from "vitest";
-import { creationAdmissionAuthorization, creationAdmissionIdentity, type CreationAdmissionV2 } from "@onepix/agent-contracts";
+import { creationAdmissionAuthorization, creationAdmissionIdentity, type CreationAdmissionV2, type CreationJournalEventV2 } from "@onepix/agent-contracts";
 import { deriveSeriesDelivery, shortDramaPipelineInputSchema, type CreationOperationV1, type CreationStateV2 } from "@onepix/application";
-import { pipelineCheckpointSchema, pipelineRequestSchema, seriesCreationDocumentSchema, type TaskEventRecordV1, type TaskRunV1 } from "@onepix/domain";
+import { assetVersionRefSchema, pipelineCheckpointSchema, pipelineRequestSchema, seriesCreationDocumentSchema, type TaskEventRecordV1, type TaskRunV1 } from "@onepix/domain";
+import type { ImageGenerationRequest } from "@onepix/model-ports";
+import { createProfileFromTemplate, createProviderConfigSnapshot } from "@onepix/provider-adapters";
 import { productionAuthoringFixture } from "../../../../packages/application/test/production-authoring-fixture.js";
 import { productionFixture } from "../../../../packages/application/test/production-snapshot-fixture.js";
 import { seriesCoordinatorFixture } from "../../../../packages/application/test/series-coordinator-fixture.js";
 import { seriesProductionFixture } from "../../../../packages/application/test/series-production-fixture.js";
 import { creationFixture } from "../../../../packages/domain/test/creation-fixture.js";
 import { NativeSeriesEpisodeSupplementAuthority } from "../../../../packages/node-engine/src/internal/utility/series/episode-supplement-authority.js";
+import { NativeSeriesEpisodeSupplement } from "../../../../packages/node-engine/src/internal/utility/series/episode-supplement.js";
+import * as fictionalMaterial from "../../../../packages/node-engine/src/internal/utility/series/episode-supplement-material.js";
+import { arkSupplementSelections, supplementStageKey } from "../../../../packages/node-engine/src/internal/utility/series/episode-supplement-provider.js";
 import { NativeProductionFiles, productionDigest } from "../../../../packages/node-engine/src/internal/utility/short-drama/files.js";
 import { NativeProductionStageStore } from "../../../../packages/node-engine/src/internal/utility/short-drama/records.js";
 import { NativeDramaVideoStore } from "../../../../packages/node-engine/src/internal/utility/short-drama/video-owner.js";
@@ -23,8 +28,13 @@ const pin = (value: CreationAdmissionV2) => {
   return value;
 };
 
-async function fixture() {
+async function fixture(ark = false) {
   const [seed, coordinator, series] = await Promise.all([assetHostFixture(), seriesCoordinatorFixture(), seriesProductionFixture()]);
+  const providerSnapshot = ark ? createProviderConfigSnapshot({ schema_version: 6, revision: 1, agent_defaults: {}, defaults: {}, profiles: [
+    ...seed.f.snapshot.profiles,
+    { ...createProfileFromTemplate({ template_id: "volcengine-agent-plan", alias: "Ark fixture", profile_id: `provider_profile_${"v".repeat(26)}` }),
+      enabled: true, credential_ref: `credential_${"v".repeat(26)}` },
+  ] }) : seed.f.snapshot;
   coordinator.fail("E1");
   await coordinator.create().run({ id: "fixture_run", plan: coordinator.reference }, signal);
   const journal = coordinator.read(), node = journal.nodes.find(row => row.id === "E1")!;
@@ -33,6 +43,7 @@ async function fixture() {
     brief: { title: "Series", objective: "Episodes", language: "en" }, artifacts: [], resource_bindings: [], series: {} });
   const root = pin({ ...seed.f.admission, task_id: journal.root.task_id, task_session_id: `task_session_${"r".repeat(26)}`,
     operation_id: journal.root.operation_id, scope: "project", project_id, document: rootDocument,
+    provider_snapshot: { id: providerSnapshot.snapshot_id, digest: productionDigest(providerSnapshot) },
     request: pipelineRequestSchema.parse({ schema_version: 1, pipeline_id: "series-production", pipeline_version: "1.0.0",
       input: { ...series.input, recovery: { schema_version: 1, original_task_id: seed.f.admission.task_id, approval: journal.plan } } }) });
   journal.id = `series_run_${root.identity_digest.slice(0, 40)}`;
@@ -141,7 +152,7 @@ async function fixture() {
   const rootRuns = ["task_1", "task_2", "task_3", root.task_id];
   const entry = { originalAdmission, sessions: { get: load, store: { get: load, getDocument: async (id: string) => id === root.task_session_id ? root.document : child.document, save } },
     recoveryAdmission: () => ({ signal, assertActive: () => {}, verify: async () => {} }), journal: { visit: async () => {} },
-    dependencies: { clock: { now: () => new Date(now) }, productionPhase: { verify: phase }, savedSnapshots: { loadForTask: async () => seed.f.snapshot },
+    dependencies: { clock: { now: () => new Date(now) }, productionPhase: { verify: phase }, savedSnapshots: { loadForTask: async () => providerSnapshot },
       tasks: { loadRun: async (id: string) => id === root.task_id ? rootRun : id === child.task_id ? childRun : { status: "completed" },
         loadMetadata: async (id: string) => ({ task_id: id, created_at: now, input: id === child.task_id ? recipe : root.request.input }) },
       metadata: { get: async (id: string) => ({ task_session_id: id, project_id, output_policy: "project", run_task_ids: id === root.task_session_id ? rootRuns : [child.task_id] }) },
@@ -154,6 +165,7 @@ async function fixture() {
     verify: async () => adopted };
   const authority = new NativeSeriesEpisodeSupplementAuthority({ host: host as never, checkpoints: { load: async () => currentCheckpoint } });
   return { authority, root, child, rootState, childRun, childEvents, delegated, rootRuns, checkpoint, snapshot, shotIds, save, phase, video,
+    host, entry, files, providerSnapshot, artifacts, resources, manifest, originalAdmission,
     failAgain: () => {
       const error: NonNullable<TaskRunV1["error"]> = { ...childRun.error!, code: "PROVIDER_TRANSIENT" };
       childRun.error = error;
@@ -200,4 +212,61 @@ it.each(["unknown submission", "later root version", "missing original failure",
   if (reason === "unexpected third video") f.delegated.push({ ...f.delegated[0]!, id: "unexpected_third" });
   await expect(f.authority.inspect(f.root, signal)).rejects.toThrow();
   expect(f.save).not.toHaveBeenCalled();
+});
+
+it.each(["none", "root", "child"] as const)("rechecks the active lease during material writes after one full proof (cancelled: %s)", async cancelled => {
+  const f = await fixture(true);
+  const proof = await f.authority.inspect(f.root, signal);
+  const stages = new NativeProductionStageStore({ artifacts: f.artifacts, admission: f.child, originalAdmission: f.originalAdmission });
+  await stages.retain(supplementStageKey("series-episode-supplement-grant"), {
+    schema_version: 1, proof, created_at: now, snapshot_digest: productionDigest(f.providerSnapshot),
+    selection: arkSupplementSelections(f.providerSnapshot),
+  }, signal);
+  const assertOriginal = vi.spyOn(f.authority, "assertOriginal");
+  let cancelledSession: string | undefined;
+  const verify = vi.fn(async () => {});
+  const withLease = <T>(_id: string, active: AbortSignal, run: (current: AbortSignal) => Promise<T>) => run(active);
+  const nativeResume = vi.fn(async () => { f.advanced(); });
+  const entry = { ...f.entry, recoveryAdmission: () => ({ signal, verify }), controller: { recover: async () => {} },
+    journal: { visit: async (id: string, visit: (event: CreationJournalEventV2) => void) => {
+      if (id === cancelledSession) visit({ sequence: 1, payload: { type: "control.notice", text: "The user cancelled future progression." } } as CreationJournalEventV2);
+    } },
+    dependencies: { ...f.entry.dependencies, ownership: { withSession: withLease, withTask: withLease }, kernel: { resume: nativeResume } },
+  };
+  const generate = vi.fn(async (request: ImageGenerationRequest) => ({
+    adapter: { id: "volcengine-agent-plan", version: "1.0.0" }, diagnostics: [], task_id: f.child.task_id,
+    width: request.width, height: request.height, mime_type: "image/png",
+    artifact: (await f.files.putArtifact(new Uint8Array([7, 4, 9]), "image", "png", signal)).artifact,
+  }));
+  const record = vi.fn(async () => {});
+  const supplement = new NativeSeriesEpisodeSupplement({
+    host: { ...f.host, options: { ...f.host.options, entry: () => entry } }, authority: f.authority,
+    providers: { restore: async () => ({ resolveImage: () => ({ generate }), release: () => {} }) },
+    result: { read: async () => undefined, record },
+    materials: {}, artifacts: f.artifacts, resources: f.resources, manifest: f.manifest,
+  } as unknown as ConstructorParameters<typeof NativeSeriesEpisodeSupplement>[0]);
+  const publish = vi.spyOn(fictionalMaterial, "publishFictionalSeriesReference").mockImplementation(async request => {
+    const leaseChecks = verify.mock.calls.length;
+    await request.check();
+    expect(verify.mock.calls.length).toBeGreaterThan(leaseChecks);
+    if (cancelled !== "none") cancelledSession = (cancelled === "root" ? f.root : f.child).task_session_id;
+    await request.check();
+    return assetVersionRefSchema.parse({ scope: { kind: "global" }, asset_id: "fictional", revision: 1, digest: "a".repeat(64) });
+  });
+  try {
+    if (cancelled === "none") {
+      await expect(supplement.resume(f.root, signal)).resolves.toBe(true);
+      expect(nativeResume).toHaveBeenCalledOnce();
+      expect(record).toHaveBeenCalledOnce();
+    } else {
+      await expect(supplement.resume(f.root, signal)).rejects.toThrow("creation_original_cancelled");
+      expect(nativeResume).not.toHaveBeenCalled();
+      expect(record).not.toHaveBeenCalled();
+    }
+    expect(generate).toHaveBeenCalledOnce();
+    expect(publish).toHaveBeenCalledOnce();
+    expect(assertOriginal).toHaveBeenCalledOnce();
+  } finally {
+    publish.mockRestore();
+  }
 });
