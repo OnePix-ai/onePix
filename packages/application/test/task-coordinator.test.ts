@@ -191,6 +191,7 @@ class FakeExecution implements PipelineExecutionPort {
 }
 
 function createHarness(options: {
+  readonly journal?: TaskEventRecordV1[];
   readonly beforeAppend?: (payload: TaskEventPayloadV1) => Promise<void>;
   readonly beforeSaveRun?: (run: TaskRunV1) => Promise<void>;
   readonly completion?: TaskCompletionPort;
@@ -202,14 +203,16 @@ function createHarness(options: {
   const execution = new FakeExecution(effects);
   const published: TaskEventRecordV1[] = [];
   const publishedRunStatuses: Array<TaskRunV1["status"] | undefined> = [];
-  let nextSequence = 0;
+  let nextSequence = options.journal?.length ?? 0;
   const eventJournal: EventJournalPort = {
     append: async (taskId, payload) => {
       await options.beforeAppend?.(payload);
       effects.push(`append:${payload.kind}`);
-      return persisted(taskId, payload, nextSequence++);
+      const record = persisted(taskId, payload, nextSequence++);
+      options.journal?.push(record);
+      return record;
     },
-    read: async () => [],
+    read: async () => options.journal ?? [],
   };
   const publisher: TaskEventPublisherPort = {
     publish: async (record) => {
@@ -239,6 +242,34 @@ function createHarness(options: {
 }
 
 describe("DefaultTaskCoordinator", () => {
+  test("completes the original retained publication once after a lost run write without executing a pipeline", async () => {
+    const failure = pipelinePayload("pipeline.failed");
+    if (failure.kind !== "pipeline" || failure.event.type !== "pipeline.failed") throw Error("failure fixture");
+    const stopped: TaskRunV1 = { schema_version: 1, task_id: TASK_ID, pipeline_id: "short-drama", pipeline_version: "1.0.0",
+      provider_invocation_scope: "direct", origin: { kind: "creation", operation_id: "original", task_session_id: "task_session_original" },
+      status: "failed", error: failure.event.error, created_at: NOW, updated_at: NOW };
+    const previous = persisted(TASK_ID, failure, 0), journal = [previous];
+    let loseWrite = true;
+    const h = createHarness({ journal, beforeSaveRun: async () => {
+      if (loseWrite) { loseWrite = false; throw Error("lost_run_write"); }
+    }, completion: { complete: async () => { throw Error("regular publication is forbidden"); } } });
+    h.taskStore.runs.set(TASK_ID, stopped);
+    const output = { final: "retained_video" };
+    await expect(h.coordinator.completeRetainedPublication(stopped, output, async () => {})).rejects.toThrow("lost_run_write");
+    expect(h.taskStore.runs.get(TASK_ID)).toEqual(stopped);
+    expect(journal.map(row => row.kind === "pipeline" ? row.event.type : row.event.name)).toEqual(["pipeline.failed", "pipeline.completed"]);
+    expect(h.published).toHaveLength(0);
+    await h.coordinator.completeRetainedPublication(stopped, output, async () => {});
+    expect(journal[0]).toEqual(previous);
+    expect(journal).toHaveLength(2);
+    expect(journal[1]?.event).toMatchObject({ type: "pipeline.completed", output, sequence: 2 });
+    expect(h.published).toEqual([journal[1]]);
+    expect(h.publishedRunStatuses).toEqual(["completed"]);
+    expect(h.taskStore.runs.get(TASK_ID)?.error).toBeUndefined();
+    expect(h.execution.resumes).toHaveLength(0);
+    expect(h.execution.starts).toHaveLength(0);
+  });
+
   test("targeted interruption before initialization dispatch preserves the original and unrelated runs", async () => {
     const entered = deferred<void>(), release = deferred<void>();
     const h = createHarness({ initialization: { prepare: async () => { entered.resolve(); await release.promise; return REQUEST; } } });

@@ -315,6 +315,50 @@ export class DefaultTaskCoordinator implements TaskCoordinator {
     return Object.freeze(active);
   }
 
+  /** Host-only terminal projection after the original project publication has been verified. */
+  async completeRetainedPublication(expected: TaskRunV1, rawOutput: JsonValue, revalidate: () => Promise<void>): Promise<void> {
+    const original = parseRun(expected), taskId = original.task_id, output = structuredClone(rawOutput);
+    if (original.pipeline_id !== "short-drama" || original.origin?.kind !== "creation" ||
+        !["failed", "completed"].includes(original.status) || this.#active.has(taskId)) throw inputError;
+    this.#active.add(taskId);
+    const check = async () => {
+      await revalidate();
+      const stopped = this.#halted.get(taskId);
+      if (stopped) throw stopped;
+      if (canonicalCreationValue((await this.#taskStore.loadRun(taskId)) ?? null) !== canonicalCreationValue(original)) throw executionError;
+    };
+    try {
+      const completion = await this.#writeRuns(async () => {
+        await check();
+        const records = (await this.#eventJournal.read(taskId)).filter(
+          (record): record is Extract<TaskEventRecordV1, { kind: "pipeline" }> => record.kind === "pipeline" && record.task_id === taskId,
+        );
+        const last = records.at(-1), committed = last?.event.type === "pipeline.completed" ? last : undefined;
+        const failure = committed ? records.at(-2) : last;
+        if (failure?.event.type !== "pipeline.failed" || failure.event.error.code !== "WORKFLOW_FAILED" || failure.event.error.retryable ||
+            original.status === "failed" && canonicalCreationValue(original.error ?? null) !== canonicalCreationValue(failure.event.error) ||
+            original.status === "completed" && !committed ||
+            committed && (committed.event.type !== "pipeline.completed" || canonicalCreationValue(committed.event.output) !== canonicalCreationValue(output))) throw executionError;
+        await check();
+        const record = committed ?? await this.#eventJournal.append(taskId, { kind: "pipeline", event: {
+          schema_version: 1, sequence: records.reduce((next,row)=>Math.max(next,row.event.sequence+1),0),
+          timestamp: this.#clock.now().toISOString(), type: "pipeline.completed", output,
+        } });
+        if (original.status !== "completed") {
+          // Durable event first. An interrupted run write can use the exact event on retry.
+          await check();
+          const { error: _failure, ...run } = original;
+          await this.#taskStore.saveRun(parseRun({ ...run, status: "completed", updated_at: record.event.timestamp }));
+        }
+        return record;
+      });
+      await this.#publisher.publish(completion);
+    } finally {
+      this.#active.delete(taskId);
+      this.#halted.delete(taskId);
+    }
+  }
+
   // Keep recovery writes ordered with cancellation, terminal saves and shutdown snapshots.
   // The initializer itself runs outside this queue, so cancellation never waits for it.
   #writeRuns<T>(write: () => Promise<T>): Promise<T> {

@@ -582,6 +582,7 @@ fn run_publish(
             let _ = emit_action(&mut stdout, frame, &mut machine, &mut executor);
             return 1;
         }
+        let acquired_publication_lease = matches!(&action, Action::AcquireLease { .. });
         if let Err(error) = emit_action(&mut stdout, Ok(action), &mut machine, &mut executor) {
             if machine.is_terminal() || executor.is_completed() {
                 return 1;
@@ -593,6 +594,9 @@ fn run_publish(
                 error.code,
                 error.retained,
             );
+        }
+        if acquired_publication_lease {
+            reader.reader_mut().mark_publication_lease_acquired();
         }
         if machine.is_terminal() {
             return if executor.is_completed() { 0 } else { 1 };

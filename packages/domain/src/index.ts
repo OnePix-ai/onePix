@@ -354,7 +354,7 @@ export {episodeInputSnapshotSchema,type EpisodeInputSnapshotV1} from "./series.j
 
 export {generatedSeriesScriptProposalSchema,seriesScriptProposalSchema} from "./series.js";
 export {seriesExecutionPlanSchema,type SeriesExecutionPlanV1} from "./series.js";
-export {seriesRunNodeSchema,seriesRunJournalSchema,type SeriesRunNodeV1,type SeriesRunJournalV1} from "./series.js";
+export {seriesRunNodeSchema,seriesRunJournalSchema,seriesNodeCheckpointRecoverySchema,type SeriesRunNodeV1,type SeriesRunJournalV1,type SeriesNodeCheckpointRecoveryV1} from "./series.js";
 
 export {seriesProductionPipelineStages} from "./pipeline.js";
 

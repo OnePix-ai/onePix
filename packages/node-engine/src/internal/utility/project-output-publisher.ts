@@ -44,7 +44,10 @@ export interface ProjectOutputPublisherDependencies {
   readonly artifacts: ArtifactStore;
   readonly globalWorkspaceRoot: string;
   readonly globalRootIdentity:()=>Promise<string>;
-  readonly outputOwner: { resolve(taskId: TaskId): Promise<WorkspacePublicationOwner> };
+  readonly outputOwner: {
+    resolve(taskId: TaskId): Promise<WorkspacePublicationOwner>;
+    resolveReconciliation?(taskId: TaskId): Promise<WorkspacePublicationOwner>;
+  };
   readonly intents: ProjectOutputIntentStore;
   readonly nativeClient: Pick<NativeFsGuardClient, "publish">;
   readonly projects: ProjectRepository;
@@ -80,15 +83,25 @@ export class ProjectOutputPublisher implements TaskCompletionPort {
   }
 
   complete(rawTaskId: TaskId, revalidate?: () => Promise<void>): Promise<void> {
+    return this.#enqueue(() => this.#complete(rawTaskId, revalidate));
+  }
+
+  /** Never prepares or copies a new publication for a recovery caller. */
+  reconcileOriginal(expected: ProjectOutputIntentRecordV1, revalidate: () => Promise<void>): Promise<void> {
+    const original = Object.freeze({ ...bindingOf(expected), prepared_at: expected.prepared_at });
+    return this.#enqueue(() => this.#complete(original.task_id, revalidate, original));
+  }
+
+  #enqueue(execute: () => Promise<void>): Promise<void> {
     // A single desktop publisher can target the same native root from several
     // concurrent runs. Queue before preparing an intent or acquiring its lease;
     // every queued publication still revalidates its original owner and bytes.
-    const publication = this.#publicationLane.then(() => this.#complete(rawTaskId, revalidate));
+    const publication = this.#publicationLane.then(execute);
     this.#publicationLane = publication.catch(() => undefined);
     return publication;
   }
 
-  async #complete(rawTaskId: TaskId, revalidate?: () => Promise<void>): Promise<void> {
+  async #complete(rawTaskId: TaskId, revalidate?: () => Promise<void>, expected?: ProjectOutputIntentPreparation & { prepared_at: string }): Promise<void> {
     let taskId: TaskId | undefined;
     let prepared: ProjectOutputIntentPreparation | undefined;
     let observation:import("@onepix/persistence").OriginalPublicationObservation|undefined;
@@ -97,11 +110,14 @@ export class ProjectOutputPublisher implements TaskCompletionPort {
     try {
       taskId = taskIdSchema.parse(rawTaskId);
       await revalidate?.();
+      const outputOwner = this.#dependencies.outputOwner;
+      const resolveOwner = expected ? outputOwner.resolveReconciliation?.bind(outputOwner) : outputOwner.resolve.bind(outputOwner);
+      if (!resolveOwner) throw failure();
       const workspace = taskWorkspaceRecordSchema.parse(
         await this.#dependencies.workspaces.load(taskId),
       );
       if (workspace.task_id !== taskId) throw failure();
-      const owner = await this.#dependencies.outputOwner.resolve(taskId);
+      const owner = await resolveOwner(taskId);
       const outputOwnerTaskId = taskIdSchema.parse(owner.output_owner_task_id);
       const ownerWorkspace = taskWorkspaceRecordSchema.parse(owner.workspace);
       if (ownerWorkspace.task_id !== outputOwnerTaskId || ownerWorkspace.output_policy !== workspace.output_policy ||
@@ -115,6 +131,7 @@ export class ProjectOutputPublisher implements TaskCompletionPort {
       if (owner.expected_root_identity !== undefined && owner.expected_root_identity !== rootIdentity) throw failure();
       const publication = await loadPublicationManifest(this.#dependencies.artifacts, taskId);
       const currentIntent = await this.#dependencies.intents.load(taskId);
+      if (expected) assertOriginalIntent(currentIntent, expected);
       let operation: NativeFsGuardPublishRequest["operation"];
       if (currentIntent === undefined) {
         operation = "publish";
@@ -134,12 +151,12 @@ export class ProjectOutputPublisher implements TaskCompletionPort {
         }));
       } else {
         assertCurrentIntent(currentIntent, project, publication, taskId, outputOwnerTaskId, rootIdentity);
-        operation = "reconcile";
+        operation = expected && currentIntent.state === "committed" ? "probe" : "reconcile";
         prepared = bindingOf(currentIntent);
       }
 
       // Durably reserve uncertainty and completion capacity before any native dispatch.
-      observation = await this.#dependencies.intents.beginObservation(prepared);
+      if (operation !== "probe") observation = await this.#dependencies.intents.beginObservation(prepared);
       const expectedProject = project;
       const request: NativeFsGuardPublishRequest = Object.freeze({
         afterLeaseAcquired: async () => {
@@ -148,7 +165,7 @@ export class ProjectOutputPublisher implements TaskCompletionPort {
             : await this.#dependencies.projects.get(expectedProject.project_id);
           assertSameProject(leasedProject, expectedProject);
           if (nativeFileIdentitySchema.parse(leasedProject?.root_identity) !== rootIdentity) throw failure();
-          const leasedOwner = await this.#dependencies.outputOwner.resolve(taskId!);
+          const leasedOwner = await resolveOwner(taskId!);
           if (leasedOwner.output_owner_task_id !== outputOwnerTaskId ||
               leasedOwner.workspace.task_id !== outputOwnerTaskId ||
               leasedOwner.workspace.output_policy !== ownerWorkspace.output_policy ||
@@ -158,6 +175,7 @@ export class ProjectOutputPublisher implements TaskCompletionPort {
           const leasedRunWorkspace = taskWorkspaceRecordSchema.parse(await this.#dependencies.workspaces.load(taskId!));
           if (leasedRunWorkspace.task_id !== taskId || leasedRunWorkspace.output_policy !== workspace.output_policy ||
               leasedRunWorkspace.project_id !== workspace.project_id) throw failure();
+          if (expected) assertOriginalIntent(await this.#dependencies.intents.load(taskId!), expected);
           await revalidate?.();
         },
         attemptId: prepared.attempt_id,
@@ -175,13 +193,14 @@ export class ProjectOutputPublisher implements TaskCompletionPort {
         if (callbackStarted) throw failure();
         callbackStarted = true;
         if (isExactSuccess(outcome, request)) {
+          if (expected) await revalidate?.();
           if(operation==="publish")await this.#dependencies.intents.markCommitted(prepared!,observation);
           else if(operation==="reconcile")await this.#dependencies.intents.markReconciled(prepared!,observation);
           callbackCompleted = true;
           return;
         }
         if (outcome.status === "failed" || outcome.status === "retained") {
-          await this.#dependencies.intents.markRetained(prepared!);
+          if (observation) await this.#dependencies.intents.markRetained(prepared!);
           callbackCompleted = true;
           return;
         }
@@ -331,6 +350,12 @@ function bindingOf(record: ProjectOutputIntentRecordV1): ProjectOutputIntentPrep
     task_id: record.task_id,
     total_bytes: record.total_bytes,
   });
+}
+
+function assertOriginalIntent(current: ProjectOutputIntentRecordV1 | undefined, expected: ProjectOutputIntentPreparation & { prepared_at: string }): void {
+  if (!current || current.prepared_at !== expected.prepared_at) throw failure();
+  const binding = bindingOf(current);
+  if ((Object.keys(binding) as (keyof ProjectOutputIntentPreparation)[]).some(key => binding[key] !== expected[key])) throw failure();
 }
 
 function isExactSuccess(

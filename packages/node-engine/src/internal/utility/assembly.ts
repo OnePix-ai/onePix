@@ -23,6 +23,8 @@ import {NativeSeriesStageReviews} from "./series/stage-reviews.js";
 import {NativeSeriesWorkView} from "./series/work-view.js";
 import {NativeProductionAssessments} from "./short-drama/assessments.js";
 import {NativeSeriesHost} from "./series/host.js";
+import {NativeSeriesEpisodeCheckpointRecovery} from "./series/episode-checkpoint-recovery.js";
+import {NativeSeriesPublicationRecovery} from "./series/publication-recovery.js";
 import {NativeSeriesRecovery} from "./series/recovery-owner.js";
 import {NativeSeriesRecoverySpeech} from "./short-drama/recovery-speech.js";
 import {NativeRetainedExportSuccessor} from "./short-drama/retained-export-successor.js";
@@ -100,7 +102,7 @@ import { DesktopPlanningGuidance } from "./resources/planning-guidance.js";
 import { DesktopTaskResourceService } from "./resources/task-selection-service.js";
 import { DesktopProducerCheckpointStore } from "./composition/producer-checkpoint-store.js";
 import { DesktopCreationCompositionAuthority } from "./media/creation-composition-authority.js";
-import { FileProducerCheckpointStore, FileCreationAdmissionStore, FileCreationSessionStore } from "@onepix/persistence";
+import { FileProducerCheckpointStore, FileSeriesRunStore, FileCreationAdmissionStore, FileCreationSessionStore } from "@onepix/persistence";
 import { createCreationCompositionLocalFactory } from "./composition/pipeline.js";
 import { DesktopCreationTaskInitializer } from "./task-session/creation-task-initializer.js";
 import type { CreationCompositionPipelinePort } from "@onepix/pipelines/creation-composition";
@@ -932,7 +934,7 @@ const manualMaterialCleanup=new NativeMaterialFileCleanup({tasksRoot,artifacts:a
 const manualMaterialLifecycle=new NativeMaterialLifecycle({root:agentRoot,store:manualMaterials.options.store,packages:assetPackages,workspaces:taskWorkspaceStore,rootBinding:scope=>manualMaterials.options.rootBinding(scope),cleanup:manualMaterialCleanup});
 const productionCanvas=new ProductionCanvasNormalizer({resolveRuntime:resolveFfmpegRuntime,utilityRoot:mediaRoot});
 const productionAssessments=new NativeProductionAssessments({entry:()=>creationEntry});
-const seriesHost: NativeSeriesHost=new NativeSeriesHost({recovery:()=>seriesRecovery,afterCheckpoint:(checkpoint,signal)=>seriesStageReviews.reconcile(checkpoint,signal),root:agentRoot,entry:()=>creationEntry,artifacts:artifactStore,resources:taskResourceStore,manifest:artifactManifest,projects:projectRepository,packages:assetPackages,intents:projectOutputIntentStore,publisher:projectOutputPublisher,inspectImage:inspectAssetImage,retained:{adopt:(...args)=>retainedScreenplays.adopt(...args)},publish:publishOwnedOutput,acceptance:{assertCurrent:async(root,signal)=>{if(!creationEntry.dependencies.production?.singleAcceptance)throw Error("series_single_episode_acceptance_required");await creationEntry.dependencies.production.singleAcceptance(root,signal);}}});
+const seriesHost: NativeSeriesHost=new NativeSeriesHost({recovery:()=>seriesRecovery,checkpointRecovery:()=>seriesCheckpointRecovery,publicationRecovery:()=>seriesPublicationRecovery,afterCheckpoint:(checkpoint,signal)=>seriesStageReviews.reconcile(checkpoint,signal),root:agentRoot,entry:()=>creationEntry,artifacts:artifactStore,resources:taskResourceStore,manifest:artifactManifest,projects:projectRepository,packages:assetPackages,intents:projectOutputIntentStore,publisher:projectOutputPublisher,inspectImage:inspectAssetImage,retained:{adopt:(...args)=>retainedScreenplays.adopt(...args)},publish:publishOwnedOutput,acceptance:{assertCurrent:async(root,signal)=>{if(!creationEntry.dependencies.production?.singleAcceptance)throw Error("series_single_episode_acceptance_required");await creationEntry.dependencies.production.singleAcceptance(root,signal);}}});
 const seriesRecoverySpeech: NativeSeriesRecoverySpeech = new NativeSeriesRecoverySpeech({
  artifacts:artifactStore,resources:taskResourceStore,manifest:artifactManifest,requests:productionRequests,
  originalAdmission:taskId=>creationEntry.originalAdmission(taskId),
@@ -957,6 +959,9 @@ const retainedExport = new NativeRetainedExportSuccessor({
 const shortDramaOptions={retainedExport,dialogueRecovery:seriesRecoverySpeech,readPrimaryOutcome:(...args:Parameters<NativeDramaGenerationAuthority["readPrimaryOutcome"]>)=>dramaGenerationAuthority.readPrimaryOutcome(...args),authenticateGeneration:(...args:Parameters<NativeDramaGenerationAuthority["authenticateGeneration"]>)=>dramaGenerationAuthority.authenticateGeneration(...args),workflowCollections:{store:new FilePipelineSourceStore(agentRoot),context:async(admission:import("@onepix/agent-contracts").CreationAdmissionV2,signal:AbortSignal)=>{const sealed=await readSealedProductionPlan(creationCompositionHost.fullPipeline.options,admission.task_id,signal);return{run:sealed.owner.run,checkpoint:sealed.checkpoint};},submission:(...args:Parameters<NativeDramaGenerationAuthority["workflowSubmission"]>)=>dramaGenerationAuthority.workflowSubmission(...args)},reuse:{recover:(...args:Parameters<NativeVoiceRevisions["recover"]>)=>voiceRevisions.recover(...args),prepare:(...args:Parameters<NativeVoiceRevisions["prepare"]>)=>voiceRevisions.prepare(...args),resolve:(...args:Parameters<NativeVoiceRevisions["resolve"]>)=>voiceRevisions.resolve(...args),verify:(...args:Parameters<NativeVoiceRevisions["verify"]>)=>voiceRevisions.verify(...args)},sources:adoptedAssetSources,retained:retainedScreenplays,publication:preparedAssetPublications,stageReview:{reconcile:(checkpoint:import("@onepix/domain").PipelineCheckpointV1,signal:AbortSignal)=>producerStageReviews.reconcile(checkpoint,signal)},styles:{resolve:(...args:Parameters<NativeProductionStyleOwner["resolve"]>)=>productionStyles.resolve(...args)},entry:()=>creationEntry,artifacts:artifactStore,resources:taskResourceStore,manifest:artifactManifest,requests:productionRequests,standardTaskServices:standard.taskServices,canvas:productionCanvas,transformer:new AssetImageTransformer({resolveRuntime:resolveFfmpegRuntime,utilityRoot:mediaRoot}),composition:()=>creationCompositionHost,audio:new DialogueDrivingAudioProcessor({resolveRuntime:resolveFfmpegRuntime,utilityRoot:mediaRoot})};
 const shortDramaTaskServices=createUtilityShortDramaTaskServiceFactory(shortDramaOptions);
 const dramaEvidence=new NativeDramaEvidenceReaders(shortDramaOptions);
+const seriesCheckpointRecovery = new NativeSeriesEpisodeCheckpointRecovery({
+  host: seriesHost, checkpoints: checkpointStore, preparation: dramaEvidence.preparation, runs: new FileSeriesRunStore(agentRoot),
+});
 const seriesImpact=new NativeSeriesImpactOwner({reader:new NativeSeriesImpactReader({entry:()=>creationEntry,host:seriesHost,drama:dramaEvidence}),entry:()=>creationEntry,authorize:(root,signal)=>seriesHost.authorize(root,signal,"read")});
 const wordingRevisions=new NativeWordingRevisions({original:(source,signal)=>voiceRevisions.original(source,signal),root:agentRoot,entry:()=>creationEntry,resources:taskResourceStore,artifacts:artifactStore,evidence:dramaEvidence,series:seriesHost});
 const captionRestores=new NativeDialogueCaptionRestores({root:agentRoot,entry:()=>creationEntry,artifacts:artifactStore,evidence:dramaEvidence});
@@ -1188,6 +1193,18 @@ const coreCoordinator = new DefaultTaskCoordinator({
     async markUnfinishedInterrupted(){throw Error("global_interruption_unavailable");},
   },
 });
+const seriesPublicationRecovery: NativeSeriesPublicationRecovery = new NativeSeriesPublicationRecovery({
+  entry: () => creationEntry,
+  assertReserved: (child, signal) => seriesHost.episodeResume.assertPublicationReservation(child, signal),
+  captures: producerCheckpointCaptures,
+  artifacts: artifactStore,
+  resources: taskResourceStore,
+  manifest: artifactManifest,
+  composition: () => creationCompositionHost.fullPipeline,
+  intents: projectOutputIntentStore,
+  publisher: projectOutputPublisher,
+  complete: (run, output, verify) => coreCoordinator.completeRetainedPublication(run, output, verify),
+});
 const coordinator=new OwnedTaskCoordinator({ownership:executionOwnership,coordinator:coreCoordinator,tasks:taskStore,clock});
 const taskSessions = new FileTaskSessionStore(agentRoot);
 const workspaceAssetAnalysis=new NativeWorkspaceAssetAnalysisSources({root:agentRoot,entry:()=>creationEntry,resources:taskResourceStore,artifacts:artifactStore});
@@ -1195,7 +1212,7 @@ const seriesAssessments=new NativeSeriesAssessments({entry:()=>creationEntry,cur
 const creationEntry = new DesktopCreationEntry({
   checkpoints: checkpointStore,
   ...(executionMode==="development"?{recordFailure:createBoundedDevelopmentDiagnosticWriter<CreationRuntimeFailureDiagnostic>(join(layout.cacheRoot,"creation-runtime-failures.jsonl"))}:{}),
-  fileReferences:{materialize:async(session_id,reference,signal)=>{if(!creatorWorkspace.fileReference)throw Error("file_reference_native_owner_unavailable");return creationFileContextSchema.parse(await creatorWorkspace.fileReference({session_id,reference},signal));}},cancelledResearchLookup:(request,signal)=>browserResearch.creator(request,"lookup",signal),seriesAssessments,seriesRecovery,ownership:executionOwnership,series:{resumeRoot:(...args)=>seriesHost.resumeRoot(...args),prepare:(...args)=>seriesHost.children.prepare(...args),verify:(...args)=>seriesHost.children.verify(...args)},assessments:productionAssessments,production:{singleAcceptance:(root,signal)=>productionAssessments.assertSingleAccepted(root,signal),verifySeries:(...args)=>seriesHost.verify(...args),verifyDrama:(admission,output,signal)=>!("kind" in admission.request)&&shortDramaPipelineInputSchema.parse(admission.request.input).retained_export
+  fileReferences:{materialize:async(session_id,reference,signal)=>{if(!creatorWorkspace.fileReference)throw Error("file_reference_native_owner_unavailable");return creationFileContextSchema.parse(await creatorWorkspace.fileReference({session_id,reference},signal));}},cancelledResearchLookup:(request,signal)=>browserResearch.creator(request,"lookup",signal),seriesAssessments,seriesRecovery,ownership:executionOwnership,series:{resumeEpisodes:(...args)=>seriesHost.episodeResume.run(...args),resumeRoot:(...args)=>seriesHost.resumeRoot(...args),prepare:(...args)=>seriesHost.children.prepare(...args),verify:(...args)=>seriesHost.children.verify(...args)},assessments:productionAssessments,production:{singleAcceptance:(root,signal)=>productionAssessments.assertSingleAccepted(root,signal),verifySeries:(...args)=>seriesHost.verify(...args),verifyDrama:(admission,output,signal)=>!("kind" in admission.request)&&shortDramaPipelineInputSchema.parse(admission.request.input).retained_export
   ? retainedExport.verify(admission,output,signal)
   : dramaDelivery.verify(admission,output,signal),verifyAsset:(admission,output,signal)=>assetDelivery.verify(admission,output,signal)},analysis:{source:async(id,artifact,signal)=>await productionWorkView.analysisSource(id,artifact,signal)??workspaceAssetAnalysis.source(id,artifact,signal),verifySource:async(admission,source,signal,mode)=>await workspaceAssetAnalysis.source(admission.task_session_id,source.artifact,signal)?workspaceAssetAnalysis.verify(admission,source,signal,mode):productionWorkView.verifyAnalysisSource(admission,source,signal,mode),verify:(admission,output)=>verifyCreationAnalysis({entry:()=>creationEntry,resources:taskResourceStore},admission,output)},
   analysisSnapshot:async()=>{const lease=providerHost.retainCurrent();try{return lease.snapshot;}finally{lease.release();}},root:agentRoot,sourceTasksRoot:tasksRoot,clock,metadata:taskSessions,workspaces:taskWorkspaceStore,tasks:taskStore,artifacts:artifactStore,events:eventJournal,inputs:{async verify(ref){await taskResourceResolver.resolve(ref,new AbortController().signal);},resolve:(ref,signal)=>taskResourceResolver.resolve(ref,signal)},savedSnapshots:providerSnapshotStore,resources:{managedDirectory:(task,signal,request)=>creationResourceAccess.managedDirectory(task,signal,request),directory:(scope,signal)=>creationResourceAccess.directory(scope,signal),validateBindings:(...args)=>creationResourceAccess.validateBindings(...args),get signal(){return creatorResourcePublication.signal;},observe(taskSession,signal,style,document){return creationResourceAccess.observe(taskSession,signal,style,document);},resolve(taskSession,boundary){return creationResourceAccess.resolve(taskSession,boundary);},recheck(taskSession,boundary){return creationResourceAccess.recheck(taskSession,boundary);}},kernel:coordinator,snapshots:execution});

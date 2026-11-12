@@ -15,6 +15,23 @@ import {createUtilityShortDramaTaskServiceFactory} from "../../../../packages/no
 import {dramaCreationFlowFixture} from "./drama-creation-flow-fixture.js";
 
 const signal=new AbortController().signal;
+it("reads the exact sealed native final after a project publication failure without any media effects",async()=>{
+ const {f,full,final,output,publication}=await publishedReviewFixture();
+ try{
+  await f.checkpoints.save(final);
+  await f.checkpoints.remove(f.run.task_id);
+  const failed={...f.run,status:"failed" as const,error:{code:"WORKFLOW_FAILED" as const,message:"Task execution failed",retryable:false}};
+  await f.tasks.saveRun(failed);
+  const effects=[vi.spyOn(f.artifacts,"put"),vi.spyOn(f.resources,"putJson"),vi.spyOn(FfmpegMediaExecutor.prototype,"execute")];
+  await expect(full.readQualityPublication(publication.owner_id,signal)).rejects.toThrow("quality_original_publication_unavailable");
+  const original=await full.readProjectReconciliationPublication(f.admission,failed,publication.owner_id,signal);
+  expect(original.publication.video.artifact).toEqual(output.final_video);
+  expect(original.publication.thumbnail.artifact).toEqual(output.thumbnail);
+  await expect(full.readProjectReconciliationPublication(f.admission,failed,"other_owner",signal)).rejects.toThrow();
+  for(const effect of effects)expect(effect).not.toHaveBeenCalled();
+ }finally{vi.restoreAllMocks();await f.close();}
+},30000);
+
 async function publishedReviewFixture(){
  const f=await dramaCreationFlowFixture({schema_version:1,mode:"interactive"});
  try{

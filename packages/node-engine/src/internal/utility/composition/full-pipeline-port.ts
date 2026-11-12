@@ -10,6 +10,7 @@ import {FileLocalCompositionRepairStore} from "@onepix/persistence";
 import {deriveLocalCompositionRepair,type LocalCompositionRepairV1,type CompositionExecutionJournal,type PipelineRunCompositionPublication} from "@onepix/application";
 import {resolveFinalProductionTiming,verifyFinalProductionTiming,verifyCompletedProduction} from "./final-production-timing.js";
 import {z} from "zod";
+import type { CreationAdmissionV2 } from "@onepix/agent-contracts";
 import {artifactRefSchema,resourceRefSchema} from "@onepix/domain";
 import {localStyleExecutionReport} from "./style-local-effects.js";
 import {finalProductionTimingSchema,finalProductionTimingContext,resolvedStylePlanSchema} from "@onepix/application";
@@ -30,7 +31,7 @@ import {
   shortDramaFinalCompositionInputBytes, shortDramaFinalCompositionBudgetPolicy,
   type CheckpointStore, type PipelineRunCompositionRecord, type TaskStore,
 } from "@onepix/application";
-import { videoCreationDocumentSchema, historyJsonValueSchema, pipelineRequestSchema, type ResourceRef, type ArtifactRef, type TaskId, type TaskSessionId } from "@onepix/domain";
+import { videoCreationDocumentSchema, historyJsonValueSchema, pipelineRequestSchema, type ResourceRef, type ArtifactRef, type TaskId, type TaskRunV1, type TaskSessionId } from "@onepix/domain";
 import { compositionSceneSchema, compositionSourceEvidenceSchema, planComposition, type CompositionScene } from "@onepix/media";
 import { FfmpegMediaExecutor } from "@onepix/media/node";
 import { FileStyleRenderAttemptStore, FileCompositionExecutionStore, FilePipelineRunCompositionStore, type TaskWorkspaceStore } from "@onepix/persistence";
@@ -563,6 +564,27 @@ export class DesktopPipelineRunCompositionPort implements FullPipelineCompositio
     const original=await this.#original({...(owner.phase.kind==="storyboard"?{phase:"storyboard" as const,...(owner.phase.feedback_derivation?{feedback_derivation:owner.phase.feedback_derivation}:{})}:{}),task_id:owner.run.task_id,pipeline_id:owner.run.pipeline_id,context:owner.checkpoint.context,document:owner.document},signal,true,true);
     if(!same(original.owner,owner)||(owner.phase.kind==="storyboard"?!["running","awaiting_review","completed"].includes(original.run.status):original.run.status!=="completed"))throw Error("quality_original_publication_unavailable");
     return this.#readVerifiedPublication(owner,terminal,signal);
+  }
+  /** Already sealed output proof for the project publication owner, with no renderer or kernel authority. */
+  async readProjectReconciliationPublication(admission: CreationAdmissionV2, run: TaskRunV1, ownerId: string, signal: AbortSignal) {
+    if ("kind" in admission.request || admission.request.pipeline_id !== "short-drama" ||
+        run.task_id !== admission.task_id || run.pipeline_id !== admission.request.pipeline_id ||
+        run.pipeline_version !== admission.request.pipeline_version || run.origin?.kind !== "creation" ||
+        run.origin.operation_id !== admission.operation_id || run.origin.task_session_id !== admission.task_session_id ||
+        (run.status !== "completed" && (run.status !== "failed" || run.error?.code !== "WORKFLOW_FAILED" || run.error.retryable))) {
+      throw Error("drama_project_reconciliation_original_run");
+    }
+    const identity = pipelineRunCompositionIdentitySchema.parse({ task_id: run.task_id, created_at: run.created_at,
+      pipeline_id: run.pipeline_id, pipeline_version: run.pipeline_version, provider_invocation_scope: run.provider_invocation_scope, origin: run.origin });
+    if (ownerId !== `pipeline_${compositionDigest(identity)}`) throw Error("drama_project_reconciliation_original_owner");
+    const owner = await this.#owners.get(ownerId), terminal = owner && await this.#owners.getPublication(ownerId);
+    if (!owner || !terminal || owner.phase.kind !== "final" || !same(owner.run, identity) ||
+        owner.snapshots.creation?.admission_digest !== compositionDigest(admission) || !same(owner.request, admission.request) ||
+        owner.request_digest !== admission.input_digest) throw Error("drama_project_reconciliation_original_owner");
+    const original = await this.#original({ task_id: run.task_id, pipeline_id: "short-drama", context: owner.checkpoint.context,
+      document: owner.document }, signal, true, true);
+    if (!same(original.owner, owner) || !same(original.run, run)) throw Error("drama_project_reconciliation_original_owner");
+    return this.#readVerifiedPublication(owner, terminal, signal);
   }
   async #readVerifiedPublication(owner:PipelineRunCompositionRecord,terminal:PipelineRunCompositionPublication,signal:AbortSignal){
     const execution=await this.#publicationExecution(owner,terminal,signal);

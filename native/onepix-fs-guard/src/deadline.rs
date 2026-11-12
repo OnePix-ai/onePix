@@ -6,6 +6,7 @@ use std::time::{Duration, Instant};
 
 pub const MAX_TOTAL_RUNTIME: Duration = Duration::from_secs(10 * 60);
 pub const MAX_IDLE_FRAME_INTERVAL: Duration = Duration::from_secs(2);
+const MAX_PUBLICATION_MANIFEST_INTERVAL: Duration = Duration::from_secs(30);
 const READ_BUFFER_BYTES: usize = 8 * 1024;
 
 /// Ownership has no operation payload: only a live, ordered owner may retain
@@ -119,6 +120,13 @@ impl DeadlineReader {
     }
 
     pub fn mark_frame(&mut self) {
+        self.window.idle = MAX_IDLE_FRAME_INTERVAL;
+        self.window.mark_frame(self.started.elapsed());
+    }
+
+    /// Let the publisher revalidate the owner after receiving the acquired lease.
+    pub fn mark_publication_lease_acquired(&mut self) {
+        self.window.idle = MAX_PUBLICATION_MANIFEST_INTERVAL;
         self.window.mark_frame(self.started.elapsed());
     }
 
@@ -354,6 +362,17 @@ mod buffered_input_tests {
             }
             assert_eq!(lines.next_line(), Err(GuardError::Timeout));
         }
+    }
+
+    #[test]
+    fn publication_manifest_wait_expires_and_respects_the_absolute_deadline() {
+        let (_socket, mut reader) = input(b"manifest\n");
+        reader.mark_publication_lease_acquired();
+        let started = reader.window.last_frame;
+        assert_eq!(reader.window.remaining(started), Some(Duration::from_secs(30)));
+        assert_eq!(reader.window.remaining(started + Duration::from_secs(30)), None);
+        reader.total_deadline = Some(TotalDeadline::after(Duration::ZERO));
+        assert_eq!(reader.read(&mut [0]).unwrap_err().kind(), io::ErrorKind::TimedOut);
     }
 
     #[test]

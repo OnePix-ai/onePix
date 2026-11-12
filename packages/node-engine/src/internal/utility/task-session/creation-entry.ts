@@ -38,7 +38,7 @@ export interface DesktopCreationEntryDependencies {
   root: string;
   cancelledResearchLookup?:import("./cancelled-research-recovery.js").CancelledResearchLookup;
   seriesRecovery?: Pick<import("../series/recovery-owner.js").NativeSeriesRecovery, "prepare">;
-  series?:{resumeRoot?(root:CreationAdmissionV2,signal:AbortSignal):Promise<void>;prepare(rootTaskId:string,plan:ResourceRef,nodeId:string,signal:AbortSignal):Promise<{root:CreationAdmissionV2;input:import("@onepix/agent-contracts").CreationDirectInput;policy:import("@onepix/domain").ExecutionPolicyV1;initialize():Promise<void>}>;verify(admission:CreationAdmissionV2,signal:AbortSignal):Promise<CreationAdmissionV2>};
+  series?:{resumeEpisodes?(root:CreationAdmissionV2,signal:AbortSignal,resume:()=>Promise<void>):Promise<void>;resumeRoot?(root:CreationAdmissionV2,signal:AbortSignal):Promise<void>;prepare(rootTaskId:string,plan:ResourceRef,nodeId:string,signal:AbortSignal):Promise<{root:CreationAdmissionV2;input:import("@onepix/agent-contracts").CreationDirectInput;policy:import("@onepix/domain").ExecutionPolicyV1;initialize():Promise<void>}>;verify(admission:CreationAdmissionV2,signal:AbortSignal):Promise<CreationAdmissionV2>};
   analysis?: {
     source?(taskSessionId:string,artifact:import("@onepix/domain").ArtifactRef,signal:AbortSignal):Promise<import("@onepix/application").CreationProductionAnalysisSource|undefined>;
     verifySource?(admission:CreationAdmissionV2,source:import("@onepix/application").CreationProductionAnalysisSource,signal:AbortSignal,mode:"current"|"historical"):Promise<{source:import("@onepix/application").CreationProductionAnalysisSource;bytes:Uint8Array;mediaType:string}>;
@@ -767,12 +767,16 @@ export class DesktopCreationEntry {
     return true;
   }
   /** Native-only derivation; callers cannot submit a model-authored child admission or replacement allowance. */
-  async startSeriesChild(rootTaskId:string,plan:ResourceRef,nodeId:string,signal:AbortSignal):Promise<void>{
+  async startSeriesChild(rootTaskId:string,plan:ResourceRef,nodeId:string,signal:AbortSignal,recoveringCheckpoint=false):Promise<void>{
     const d=this.dependencies;if(!d.series)throw Error("series_child_native_authority_required");const prepared=await d.series.prepare(rootTaskId,plan,nodeId,signal),{input,root,policy}=prepared,snapshot=await d.savedSnapshots?.loadForTask(root.task_id);
     if(!snapshot||!root.provider_snapshot||snapshot.snapshot_id!==root.provider_snapshot.id||originalDigest(snapshot)!==root.provider_snapshot.digest)throw Error("series_root_snapshot_unavailable");
     const operate=async()=>{await prepared.initialize();
     const retained=await d.snapshots.retainForTasks([input.task_id],"direct",{recoverySnapshot:snapshot});
-    try{await retained.activate();this.#ownedPins.add(input.task_id);const run=await d.tasks.loadRun(input.task_id),previous=await this.originalAdmission(input.task_id);if(run&&previous&&["interrupted","failed","awaiting_review"].includes(run.status)){await d.series!.verify(previous,signal);await this.resume(input.task_id,input.task_session_id);}else await this.controller.startDirect(input,this.recoveryAdmission(),undefined,policy);await this.#completion.get(input.task_id);await this.controller.recover(input.task_session_id,input.operation_id,this.recoveryAdmission());}
+    try{await retained.activate();this.#ownedPins.add(input.task_id);const run=await d.tasks.loadRun(input.task_id),previous=await this.originalAdmission(input.task_id);
+    const resumable=run&&previous&&(["interrupted","failed","awaiting_review"].includes(run.status)||
+      recoveringCheckpoint&&["pending","running"].includes(run.status));
+    if(recoveringCheckpoint&&!resumable)throw Error("series_checkpoint_recovery_original_run_required");
+    if(resumable){await d.series!.verify(previous,signal);await this.resume(input.task_id,input.task_session_id);}else await this.controller.startDirect(input,this.recoveryAdmission(),undefined,policy);await this.#completion.get(input.task_id);await this.controller.recover(input.task_session_id,input.operation_id,this.recoveryAdmission());}
     finally{this.#ownedPins.delete(input.task_id);await retained.release({preserveSnapshots:true});}
     };if(d.ownership)await d.ownership.withTask(input.task_id,signal,operate);else await operate();
   }
@@ -962,9 +966,9 @@ export class DesktopCreationEntry {
   async resume(taskId:TaskId,expectedSessionId?:string):Promise<void>{
     const owner=this.dependencies.ownership;if(!owner)return this.resumeOwned(taskId,expectedSessionId);
     const admission=await this.originalAdmission(taskId);if(!admission)throw Error("creation_original_operation_unavailable");
-    return owner.withSession(admission.task_session_id,new AbortController().signal,signal=>owner.withTask(taskId,signal,()=>this.resumeOwned(taskId,expectedSessionId)));
+    return owner.withSession(admission.task_session_id,new AbortController().signal,signal=>owner.withTask(taskId,signal,active=>this.resumeOwned(taskId,expectedSessionId,active)));
   }
-  private async resumeOwned(taskId: TaskId, expectedSessionId?: string): Promise<void> {
+  private async resumeOwned(taskId: TaskId, expectedSessionId?: string, signal = new AbortController().signal): Promise<void> {
     const admission = await this.originalAdmission(taskId);
     if (!admission) throw Error("creation_original_operation_unavailable");
     if (expectedSessionId !== undefined && admission.task_session_id !== expectedSessionId) throw Error("admission_owner_mismatch");
@@ -1055,8 +1059,13 @@ export class DesktopCreationEntry {
       // Approved work is resumed below only after revalidating its original
       // approval and pinned snapshot; this generic route cannot dispatch it.
       if (admission.source.kind !== "approved_plan" && (["running", "dispatched"].includes(original.status) || original.status === "unknown" && stopped) && run && ["running", "pending", "failed", "interrupted"].includes(run.status)) {
-        if (!this.dependencies.kernel.resume) throw Error("creation_local_resume_unavailable");
-        await this.dependencies.kernel.resume(taskId);
+        const kernel = this.dependencies.kernel;
+        if (!kernel.resume) throw Error("creation_local_resume_unavailable");
+        const resume = () => kernel.resume!(taskId);
+        const episodes = this.dependencies.series?.resumeEpisodes;
+        if (episodes && !("kind" in admission.request) && admission.request.pipeline_id === "series-production") {
+          await episodes(admission, signal, resume);
+        } else await resume();
       }
     }
     if(admission.source.kind==="approved_plan"&&!this.isLocal(admission)){

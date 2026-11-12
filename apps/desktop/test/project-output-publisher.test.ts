@@ -32,7 +32,7 @@ import {
   type ProjectOutputIntentStore,
   type ProjectRepository,
 } from "@onepix/persistence";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import {
   NativeFsGuardClientError,
@@ -296,6 +296,46 @@ describe("ProjectOutputPublisher", () => {
     temporaryRoot = await realpath(await mkdtemp(join(tmpdir(), "onepix-publisher-intent-")));
     PROJECT_ROOT = temporaryRoot;
 
+  });
+
+  it("reconciles only the same retained intent and probes an already committed original", async () => {
+    const artifacts = artifactStore([artifact("media/original.mp4", "original")]);
+    const original = preparedIntent(await artifacts.list(TASK_ID), "retained");
+    const intents = new MemoryIntentStore(), requests: string[] = [];
+    const resolve = vi.fn(async () => { throw Error("ordinary owner cannot resolve the failed run"); });
+    const resolveReconciliation = vi.fn(async (_taskId: TaskId) => ({ output_owner_task_id: TASK_ID, workspace: workspace() }));
+    const publisher = createPublisher({ artifacts, intents, outputOwner: { resolve, resolveReconciliation }, nativeClient: nativeClient(async (request, _artifacts, ack) => {
+      requests.push(request.operation);
+      expect(request.attemptId).toBe(original.attempt_id);
+      await request.afterLeaseAcquired?.();
+      return committed(request, ack, request.operation === "probe" ? "exact-publication-proof" : "committed");
+    }) });
+    await expect(publisher.reconcileOriginal(original, async () => {})).rejects.toMatchObject({ code: "PROJECT_OUTPUT_FAILED" });
+    intents.record = { ...original, attempt_id: "foreign" };
+    await expect(publisher.reconcileOriginal(original, async () => {})).rejects.toMatchObject({ code: "PROJECT_OUTPUT_FAILED" });
+    expect(requests).toEqual([]);
+    intents.record = original;
+    await publisher.reconcileOriginal(original, async () => {});
+    expect(intents.record?.state).toBe("committed");
+    await publisher.reconcileOriginal(original, async () => {});
+    expect(requests).toEqual(["reconcile", "probe"]);
+    expect(resolve).not.toHaveBeenCalled();
+    expect(resolveReconciliation.mock.calls).toEqual(Array.from({ length: 6 }, () => [TASK_ID]));
+    expect(intents.events.filter(event => event === "intent-started")).toHaveLength(1);
+    expect(intents.events).not.toContain("intent-prepare");
+    expect(artifacts.getCounts.size).toBe(0);
+  });
+
+  it("requires a dedicated owner for retained original reconciliation", async () => {
+    const artifacts = artifactStore([artifact("media/original.mp4", "original")]);
+    const original = preparedIntent(await artifacts.list(TASK_ID), "retained");
+    const intents = new MemoryIntentStore();
+    intents.record = original;
+    const dispatch = vi.fn(async () => { throw Error("unexpected native dispatch"); });
+    const publisher = createPublisher({ artifacts, intents, nativeClient: nativeClient(dispatch) });
+    await expect(publisher.reconcileOriginal(original, async () => {})).rejects.toMatchObject({ code: "PROJECT_OUTPUT_FAILED" });
+    expect(dispatch).not.toHaveBeenCalled();
+    expect(intents.events).toEqual([]);
   });
 
   afterEach(async () => {

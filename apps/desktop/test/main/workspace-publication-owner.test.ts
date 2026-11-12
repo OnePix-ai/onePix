@@ -1,5 +1,62 @@
 import { expect, it, vi } from "vitest";
 import { resolveWorkspacePublicationOwner } from "../../src/utility/task-session/workspace-publication-owner.js";
+import { createHash } from "node:crypto";
+import { canonicalCreationValue } from "@onepix/application";
+import { creationAdmissionAuthorization, creationAdmissionIdentity, creationAdmissionSchema } from "@onepix/agent-contracts";
+import { creationFixture } from "../../../../packages/domain/test/creation-fixture.js";
+
+it("resolves the exact failed series child only for retained reconciliation", async () => {
+  const timestamp = "2026-11-12T09:00:00.000Z";
+  const task_id = `task_${"e".repeat(26)}`, parentTask = `task_${"r".repeat(26)}`;
+  const task_session_id = `task_session_${"s".repeat(26)}`, project_id = `project_${"p".repeat(26)}`;
+  const operation_id = "episode_original", document = creationFixture();
+  const request = { schema_version: 1, pipeline_id: "short-drama", pipeline_version: "1.0.0", input: {} };
+  const hash = (value: unknown) => createHash("sha256").update(canonicalCreationValue(value)).digest("hex");
+  const admission = creationAdmissionSchema.parse({ schema_version: 2, operation_id, task_id, task_session_id, scope: "project", project_id,
+    document, request, input_revision: 0, resource_catalog_revision: 0, resources: [], models: [],
+    budget: { max_calls: 1, max_cost_microunits: 0 }, estimated_cost: { kind: "known", microunits: 0 },
+    provider_snapshot: { id: "retained_snapshot", digest: "a".repeat(64) }, input_digest: hash(request), identity_digest: "b".repeat(64),
+    admitted_at: timestamp, intent_journal_revision: null, source: { kind: "series_child", execution_policy: { schema_version: 1, mode: "direct", submitted_input_revision: 0 } },
+    series_parent: { task_id: parentTask, operation_id: "series_original", identity_digest: "c".repeat(64), node_id: "episode_2",
+      plan: { schema_version: 1, task_id: parentTask, id: `res_${"d".repeat(26)}`, digest: "d".repeat(64) } },
+  });
+  admission.identity_digest = hash(creationAdmissionIdentity(admission));
+  const error = { code: "WORKFLOW_FAILED", message: "Task execution failed", retryable: false };
+  const run = { schema_version: 1, task_id, created_at: timestamp, updated_at: timestamp, pipeline_id: request.pipeline_id, pipeline_version: request.pipeline_version,
+    provider_invocation_scope: "direct", status: "failed", error };
+  let origin: { kind: "creation"; task_session_id: string; operation_id: string } | { kind: "standalone" } = { kind: "creation", task_session_id, operation_id };
+  const workspace = { schema_version: 1, task_id, project_id, output_policy: "project", created_at: timestamp, updated_at: timestamp, display_title: "Episode" };
+  const operation = { id: operation_id, dispatched_at: timestamp, provider_id: "desktop_pipeline", provider_receipt: task_id, status: "failed",
+    capability: request.pipeline_id, input_digest: admission.input_digest,
+    document_revision: document.revision, input_revision: admission.input_revision, resource_versions: document.resource_bindings, authorization: creationAdmissionAuthorization(admission) };
+  const expected = { output_owner_task_id: task_id, workspace, expected_root_revision: 3 };
+  const series = vi.fn(async (): Promise<typeof expected | undefined> => expected);
+  const assets = vi.fn(async () => undefined);
+  const dependencies = { tasks: { loadRun: async () => ({ ...run, origin }) }, workspaces: { load: async () => workspace },
+    admissions: { get: async () => admission }, metadata: { get: async () => ({ task_session_id, project_id, output_policy: "project" }) },
+    sessions: { get: async () => ({ session: { scope: "project", project_id }, operations: [operation] }), getDocument: async () => document },
+    series: { resolve: series }, assets: { resolve: assets }, journal: { visit: async () => {} },
+  } as never;
+  const reconcile = () => resolveWorkspacePublicationOwner(task_id, dependencies, "reconcile");
+  await expect(reconcile()).resolves.toEqual(expected);
+  expect(series).toHaveBeenCalledWith(admission, workspace);
+  expect(assets).not.toHaveBeenCalled();
+  await expect(resolveWorkspacePublicationOwner(task_id, dependencies)).rejects.toThrow("workspace_publication_run_invalid");
+  operation.provider_receipt = parentTask;
+  await expect(reconcile()).rejects.toThrow("workspace_publication_operation_invalid");
+  operation.provider_receipt = task_id;
+  error.retryable = true;
+  await expect(reconcile()).rejects.toThrow("workspace_publication_run_invalid");
+  error.retryable = false;
+  series.mockResolvedValueOnce(undefined);
+  await expect(reconcile()).rejects.toThrow("workspace_publication_owner_invalid");
+  run.status = "completed";
+  await expect(reconcile()).rejects.toThrow("workspace_publication_operation_invalid");
+  operation.status = "succeeded";
+  await expect(reconcile()).resolves.toEqual(expected);
+  origin = { kind: "standalone" };
+  await expect(reconcile()).rejects.toThrow("workspace_publication_admission_invalid");
+});
 
 it("requires explicit original run provenance and never guesses missing creator admission as standalone", async () => {
   const run = { task_id: "task_original", schema_version: 1, pipeline_id: "test", pipeline_version: "1.0.0", provider_invocation_scope: "direct", created_at: "2026-09-12T09:00:00.000Z", updated_at: "2026-09-12T09:00:00.000Z", status: "running" };
