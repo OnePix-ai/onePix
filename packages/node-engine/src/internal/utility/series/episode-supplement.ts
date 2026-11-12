@@ -105,8 +105,9 @@ export class NativeSeriesEpisodeSupplement implements NativeDramaVideoSupplement
   }
 
   async available(root: CreationAdmissionV2, signal: AbortSignal) {
+    if (await this.options.result.hasRetained(root.task_id, signal)) return false;
     const child = await this.candidate(root, signal);
-    if (!child || await this.options.result.read(root, signal)) return false;
+    if (!child) return false;
     const run = await this.entry.dependencies.tasks.loadRun(child.task_id);
     return run?.status === "failed" && run.error?.code === "PROVIDER_RATE_LIMITED" ||
       Boolean(await this.grant(child, signal));

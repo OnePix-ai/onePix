@@ -1,13 +1,13 @@
 import { z } from "zod";
 import { checkCreationCommitAdmission, seriesEpisodeDeliverySchema, seriesProductionInputSchema, type SeriesDeliveryV1 } from "@onepix/application";
-import type { CreationAdmissionV2 } from "@onepix/agent-contracts";
+import { creationAdmissionAuthorization, type CreationAdmissionV2 } from "@onepix/agent-contracts";
 import { resourceRefSchema, seriesRunJournalSchema, sha256Schema, taskIdSchema, type ResourceRef, type SeriesRunNodeV1 } from "@onepix/domain";
 import { FileSeriesSupplementStore } from "@onepix/persistence";
 import { seriesProductionOutputSchema, shortDramaPipelineOutputSchema } from "@onepix/pipelines";
 import { productionDigest } from "../short-drama/files.js";
 import { assertCreationAdmissionNotCancelled } from "../task-session/creation-cancellation.js";
 import type { NativeSeriesHost } from "./host.js";
-import { readSeriesNativePublication, retainSeriesNativePublication } from "./native-publication.js";
+import { matchesSeriesNativePublication, readSeriesNativePublication, retainSeriesNativePublication, verifySeriesNativePublication } from "./native-publication.js";
 
 const resultSchema = z.object({
   schema_version: z.literal(1),
@@ -19,6 +19,11 @@ const resultSchema = z.object({
   child_result: resourceRefSchema,
   episodes: z.array(seriesEpisodeDeliverySchema).length(3),
 }).strict();
+const childResultSchema = z.object({
+  schema_version: z.literal(1), kind: z.literal("series-child-result"), node_id: z.string(), plan: resourceRefSchema,
+  admission_digest: sha256Schema, output: shortDramaPipelineOutputSchema, project_publication: resourceRefSchema,
+}).strict();
+const childPublicationIdentity = z.object({ task_id: taskIdSchema, output_owner_task_id: taskIdSchema, project_id: z.string() });
 const same = (a: unknown, b: unknown) => productionDigest(a) === productionDigest(b);
 const changed = (): never => { throw Error("series_supplement_result_changed"); };
 
@@ -39,7 +44,7 @@ export class NativeSeriesEpisodeSupplementResult {
     this.store = new FileSeriesSupplementStore(options.host.options.root);
   }
 
-  private async original(root: CreationAdmissionV2, signal: AbortSignal) {
+  private async original(root: CreationAdmissionV2, signal: AbortSignal, full = true) {
     const host = this.options.host, entry = host.options.entry();
     signal.throwIfAborted();
     if ("kind" in root.request || root.request.pipeline_id !== "series-production" || root.document.work_kind !== "series") return changed();
@@ -65,7 +70,7 @@ export class NativeSeriesEpisodeSupplementResult {
     const episodes = delivery.episodes;
     const [failed, ...siblings] = input.requested_episode_ids.map(id => episodes.find(row => row.episode_id === id));
     if (!failed || failed.status !== "failed" || failed.output || siblings.some(row => row?.status !== "succeeded" || !row.output?.project_publication)) return changed();
-    if (!same(await host.verify(root, output, signal), state.document)) return changed();
+    if (full && !same(await host.verify(root, output, signal), state.document)) return changed();
     const journal = seriesRunJournalSchema.parse(await host.json(delivery.journal, signal));
     const node = journal.nodes.find(row => row.id === failed.node_id);
     if (journal.root.task_id !== root.task_id || journal.root.identity_digest !== root.identity_digest ||
@@ -92,11 +97,16 @@ export class NativeSeriesEpisodeSupplementResult {
     const host = this.options.host, completed = await host.children.readCompleted(childResult, signal);
     if (!same(completed.admission, child) || !completed.project_publication) return changed();
     const output = shortDramaPipelineOutputSchema.parse(completed.output);
+    return this.project(root, original, child, childResult, output, completed.project_publication);
+  }
+
+  private project(root: CreationAdmissionV2, original: Awaited<ReturnType<NativeSeriesEpisodeSupplementResult["original"]>>,
+    child: CreationAdmissionV2, childResult: ResourceRef, output: z.infer<typeof shortDramaPipelineOutputSchema>, projectPublication: ResourceRef) {
     if (output.task_id !== child.task_id || childResult.task_id !== child.task_id) return changed();
     const episode = seriesEpisodeDeliverySchema.parse({
       episode_id: original.failed.episode_id, node_id: original.node.id, task_id: child.task_id, status: "succeeded",
       output: { final_video: output.final_video, thumbnail: output.thumbnail, publication: output.publication,
-        assessment: output.assessment, project_publication: completed.project_publication },
+        assessment: output.assessment, project_publication: projectPublication },
     });
     const result = resultSchema.parse({
       schema_version: 1, kind: "series-episode-supplement", root_task_id: root.task_id,
@@ -105,6 +115,67 @@ export class NativeSeriesEpisodeSupplementResult {
       episodes: original.delivery.episodes.map(row => row.episode_id === episode.episode_id ? episode : row),
     });
     return { result, episode };
+  }
+
+  /** A protected pointer suppresses redundant execution controls without reading media. */
+  async hasRetained(taskId: string, signal: AbortSignal): Promise<boolean> {
+    signal.throwIfAborted();
+    const saved = await this.store.load(taskId);
+    signal.throwIfAborted();
+    return saved !== undefined;
+  }
+
+  /** Render the committed projection from immutable JSON and native manifest records. */
+  async readProjection(root: CreationAdmissionV2, signal: AbortSignal): Promise<SupplementProjection | undefined> {
+    signal.throwIfAborted();
+    const saved = await this.store.load(root.task_id);
+    if (!saved) return undefined;
+    const host = this.options.host, entry = host.options.entry();
+    const [original, result] = await Promise.all([
+      this.original(root, signal, false), host.json(saved.result, signal).then(value => resultSchema.parse(value)),
+    ]);
+    const { delivery } = original;
+    if (result.root_task_id !== root.task_id || result.root_admission_digest !== productionDigest(root) ||
+        result.original_terminal_digest !== productionDigest(original.terminal) || !same(result.original_delivery, original.reference) ||
+        original.document.revision !== root.document.revision + 1 || delivery.manifest.task_id !== root.task_id ||
+        delivery.root_publication.status !== "published") return changed();
+    const [manifest, child] = await Promise.all([host.json(delivery.manifest, signal), this.child(root, original.node, signal)]);
+    const expectedManifest = { schema_version: 1, kind: "series-delivery-manifest", series_id: delivery.series_id,
+      requested_episode_ids: delivery.requested_episode_ids, journal: delivery.journal, episodes: delivery.episodes,
+      shared_assets: delivery.shared_assets, product_acceptance: delivery.product_acceptance };
+    const { digest, ...originalBody } = delivery;
+    if (digest !== productionDigest(originalBody) || !same(manifest, expectedManifest) || result.child_result.task_id !== child.task_id ||
+        "kind" in child.request || child.request.pipeline_id !== "short-drama") return changed();
+    const [rawChildResult, run, state, records] = await Promise.all([
+      host.json(result.child_result, signal), entry.dependencies.tasks.loadRun(child.task_id), entry.sessions.get(child.task_session_id),
+      entry.dependencies.events?.read(child.task_id),
+      verifySeriesNativePublication({ ...host.options, task_id: root.task_id }, delivery.root_publication.receipt, signal),
+    ]);
+    const retained = childResultSchema.parse(rawChildResult);
+    const terminal = records?.findLast(row => row.task_id === child.task_id && row.kind === "pipeline");
+    const operation = state?.operations.find(row => row.id === child.operation_id);
+    if (run?.status !== "completed" || run.task_id !== child.task_id || run.pipeline_id !== child.request.pipeline_id ||
+        run.pipeline_version !== child.request.pipeline_version || run.origin?.kind !== "creation" ||
+        run.origin.operation_id !== child.operation_id || run.origin.task_session_id !== child.task_session_id ||
+        !state || state.session.task_session_id !== child.task_session_id || state.session.scope !== child.scope ||
+        state.session.project_id !== child.project_id || state.document.id !== child.document.id ||
+        !operation?.dispatched_at || operation.status !== "succeeded" || operation.provider_id !== "desktop_pipeline" || operation.cancel_requested_at ||
+        operation.provider_receipt !== child.task_id || operation.capability !== child.request.pipeline_id || operation.input_digest !== child.input_digest ||
+        operation.input_revision !== child.input_revision || operation.document_revision !== child.document.revision ||
+        !same(operation.resource_versions, child.document.resource_bindings) || !same(operation.authorization, creationAdmissionAuthorization(child)) ||
+        operation.outcome?.status !== "succeeded" || operation.outcome.provider_receipt !== child.task_id ||
+        !operation.outcome.artifacts.some(row => same(row, retained.output.final_video)) ||
+        terminal?.kind !== "pipeline" || terminal.event.type !== "pipeline.completed" || !same(terminal.event.output, retained.output) ||
+        retained.node_id !== original.node.id || !same(retained.plan, original.node.plan) || retained.admission_digest !== productionDigest(child) ||
+        retained.project_publication.task_id !== child.task_id) return changed();
+    const native = await host.json(retained.project_publication, signal);
+    const identity = childPublicationIdentity.parse(native);
+    if (identity.task_id !== child.task_id || identity.output_owner_task_id !== child.task_id || identity.project_id !== child.project_id ||
+        !await matchesSeriesNativePublication({ ...host.options, task_id: child.task_id }, native)) return changed();
+    const current = this.project(root, original, child, result.child_result, retained.output, retained.project_publication);
+    if (!same(current.result, result)) return changed();
+    signal.throwIfAborted();
+    return { reference: saved.result, episode: current.episode, episodes: result.episodes, delivery_status: "complete" };
   }
 
   async read(root: CreationAdmissionV2, signal: AbortSignal): Promise<SupplementProjection | undefined> {
