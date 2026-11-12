@@ -97,6 +97,7 @@ export interface DesktopHistoryProjectionReaders {
   readonly projects?: HistoryProjectReader;
   readonly resourceUsage?: HistoryResourceUsageReader;
   readonly workspaces?: HistoryWorkspaceReader;
+  readonly seriesSupplement?: (taskId: TaskId, signal: AbortSignal) => Promise<boolean>;
 }
 
 export function createDesktopHistoryService(
@@ -153,7 +154,10 @@ export function createDesktopHistoryService(
       try {
         const context = await resolveProjectionContext(taskId, readers, true);
         signal.throwIfAborted();
-        return projectHistoryBundle(value, context);
+        const supplement = value.run.pipeline_id === "series-production" && value.run.status === "completed" &&
+          await safeRead(() => readers.seriesSupplement?.(taskId, signal));
+        signal.throwIfAborted();
+        return projectHistoryBundle(value, { ...context, ...(supplement ? { series_supplement_available: true } : {}) });
       } catch {
         throw {
           code: "STORAGE_FAILED",

@@ -90,6 +90,8 @@ export type AsyncDirectMediaFailureObservation = Extract<
 export interface AsyncDirectMediaRequest<Result> {
   /** Observation of an accepted job never remotely cancels or detaches its receipt. */
   readonly local_cancel_only?: true;
+  /** A scoped new submission leaves its accepted job and receipt intact on local interruption. */
+  readonly preserve_accepted_on_interrupt?: true;
   /** Keep accepted identity on failed observation/download; explicit remote terminal results still settle. */
   readonly preserve_accepted_observation_failures?: true;
   readonly execution: AsyncDirectMediaExecution;

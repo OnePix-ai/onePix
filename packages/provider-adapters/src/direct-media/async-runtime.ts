@@ -306,7 +306,7 @@ async function cancelOrDetach<Result>(
   recovery: DirectMediaTaskRecovery,
   status: "queued" | "running",
 ): Promise<never> {
-  if (request.local_cancel_only) throw failure(request, "CANCELLED", "cancel", false);
+  if (request.local_cancel_only || request.preserve_accepted_on_interrupt) throw failure(request, "CANCELLED", "cancel", false);
   if (status === "queued") return cancelOwnedOrDetach(request, recovery);
   return detachAndThrow(request, recovery, "CANCEL_UNSAFE");
 }
@@ -315,7 +315,7 @@ async function cancelOwnedOrDetach<Result>(
   request: AsyncDirectMediaRequest<Result>,
   recovery: DirectMediaTaskRecovery,
 ): Promise<never> {
-  if (request.local_cancel_only) throw failure(request, "CANCELLED", "cancel", false);
+  if (request.local_cancel_only || request.preserve_accepted_on_interrupt) throw failure(request, "CANCELLED", "cancel", false);
   if (
     recovery.protocol.supports_cancel &&
     request.protocol.cancel !== undefined
@@ -353,7 +353,7 @@ async function detachAndThrow<Result>(
   recovery: DirectMediaTaskRecovery,
   code: "CANCELLED" | "CANCEL_UNSAFE",
 ): Promise<never> {
-  if (!request.local_cancel_only) await detach(request, recovery);
+  if (!request.local_cancel_only && !request.preserve_accepted_on_interrupt) await detach(request, recovery);
   throw failure(request, code, "cancel", false);
 }
 

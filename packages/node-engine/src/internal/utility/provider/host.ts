@@ -143,6 +143,7 @@ export interface UtilityDirectMediaRegistrationInput {
   readonly profile: SafeProviderProfileV4;
   readonly recovery?: DirectMediaTaskRecovery;
   readonly recovery_cancel_mode?: "local-only";
+  readonly recoverable_fresh_submission?: true;
   readonly snapshot: ProviderConfigSnapshot;
   readonly speech?: {
     readonly finalizer: DirectSpeechAudioFinalizerPort;
@@ -637,6 +638,30 @@ export class UtilityProviderHost implements ProviderUtilityControl {
     }
   }
 
+  /** Submit the approved Ark reference-video request with a restartable accepted receipt. */
+  async generateRecoverableArkVideo(input: { snapshot: ProviderConfigSnapshot; request: unknown }, signal: AbortSignal): Promise<VideoGenerationResult> {
+    this.#assertAvailable();
+    signal.throwIfAborted();
+    const snapshot = verifyProviderConfigSnapshot(input.snapshot), request = videoGenerationRequestSchema.parse(input.request);
+    const { selection } = request;
+    const profile = snapshot.profiles.find(row => row.profile_id === selection.profile_id);
+    const model = profile?.models.find(row => row.model_id === selection.model_id);
+    if (!profile?.enabled || !profile.credential_ref || profile.endpoint.kind !== "https" || profile.template_id !== "volcengine-agent-plan" ||
+        profile.provider_id !== "volcengine-agent-plan" || profile.adapter.id !== profile.provider_id || profile.adapter.version !== "1.0.0" ||
+        selection.provider_id !== profile.provider_id || selection.workflow_id || selection.model_id !== "doubao-seedance-2.0" ||
+        !model?.verified || !model.capabilities.includes("video") || model.provider_id !== profile.provider_id ||
+        model.adapter.id !== profile.adapter.id || model.adapter.version !== profile.adapter.version ||
+        request.inputs.length !== 1 || request.inputs[0]?.kind !== "reference_image") {
+      throw new UtilityProviderHostError("CONFIG_INVALID");
+    }
+    const candidate = buildRegistry(snapshot, this.#dependencies, Object.freeze([]), undefined, false, profile.profile_id);
+    const lease = this.#trackLease(this.#manager.restore(candidate.registry));
+    try {
+      signal.throwIfAborted();
+      return videoGenerationResultSchema.parse(await lease.resolveVideo(selection).generate(request, signal));
+    } finally { lease.release(); }
+  }
+
   /** A required original binding is never replaced by a new/current registry. */
   async prepareAcceptedVideoRecovery(input: { snapshot: ProviderConfigSnapshot; request: VideoGenerationRequest; scope: ProviderInvocationScope }, signal: AbortSignal): Promise<AcceptedVideoRecovery> {
     this.#assertAvailable(); signal.throwIfAborted();
@@ -832,6 +857,7 @@ function buildRegistry(
     dependencies.workflows?.catalog.runningHubMappings ?? Object.freeze([]),
   directRecovery?: DirectMediaTaskRecovery,
   recoveryLocalOnly = false,
+  recoverableArkProfileId?: string,
 ): RegistryBundle {
   const snapshot = verifyProviderConfigSnapshot(snapshotValue);
   const concurrency = new ProviderConcurrencyRegistry(dependencies.clock);
@@ -1029,6 +1055,7 @@ function buildRegistry(
         profile,
         ...(directRecovery === undefined ? {} : { recovery: directRecovery }),
         ...(recoveryLocalOnly ? { recovery_cancel_mode: "local-only" as const } : {}),
+        ...(arkPlan && profile.profile_id === recoverableArkProfileId ? { recoverable_fresh_submission: true as const } : {}),
         snapshot,
         ...(directSpeech === undefined ? {} : { speech: directSpeech }),
       });

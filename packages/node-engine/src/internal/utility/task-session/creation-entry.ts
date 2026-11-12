@@ -38,7 +38,7 @@ export interface DesktopCreationEntryDependencies {
   root: string;
   cancelledResearchLookup?:import("./cancelled-research-recovery.js").CancelledResearchLookup;
   seriesRecovery?: Pick<import("../series/recovery-owner.js").NativeSeriesRecovery, "prepare">;
-  series?:{resumeEpisodes?(root:CreationAdmissionV2,signal:AbortSignal,resume:()=>Promise<void>):Promise<void>;resumeRoot?(root:CreationAdmissionV2,signal:AbortSignal):Promise<void>;prepare(rootTaskId:string,plan:ResourceRef,nodeId:string,signal:AbortSignal):Promise<{root:CreationAdmissionV2;input:import("@onepix/agent-contracts").CreationDirectInput;policy:import("@onepix/domain").ExecutionPolicyV1;initialize():Promise<void>}>;verify(admission:CreationAdmissionV2,signal:AbortSignal):Promise<CreationAdmissionV2>};
+  series?:{resumeSupplement?(root:CreationAdmissionV2,signal:AbortSignal):Promise<boolean>;resumeEpisodes?(root:CreationAdmissionV2,signal:AbortSignal,resume:()=>Promise<void>):Promise<void>;resumeRoot?(root:CreationAdmissionV2,signal:AbortSignal):Promise<void>;prepare(rootTaskId:string,plan:ResourceRef,nodeId:string,signal:AbortSignal):Promise<{root:CreationAdmissionV2;input:import("@onepix/agent-contracts").CreationDirectInput;policy:import("@onepix/domain").ExecutionPolicyV1;initialize():Promise<void>}>;verify(admission:CreationAdmissionV2,signal:AbortSignal):Promise<CreationAdmissionV2>};
   analysis?: {
     source?(taskSessionId:string,artifact:import("@onepix/domain").ArtifactRef,signal:AbortSignal):Promise<import("@onepix/application").CreationProductionAnalysisSource|undefined>;
     verifySource?(admission:CreationAdmissionV2,source:import("@onepix/application").CreationProductionAnalysisSource,signal:AbortSignal,mode:"current"|"historical"):Promise<{source:import("@onepix/application").CreationProductionAnalysisSource;bytes:Uint8Array;mediaType:string}>;
@@ -982,6 +982,7 @@ export class DesktopCreationEntry {
       if (!stopped || !["failed", "interrupted"].includes(stopped.status)) throw error;
     }
     const waiting=await this.dependencies.tasks.loadRun(taskId);
+    if (waiting?.status === "completed" && await this.dependencies.series?.resumeSupplement?.(admission, signal)) return;
     if (waiting?.status === "failed" && this.dependencies.seriesRecovery) {
       const signal = new AbortController().signal;
       const recovery = await this.dependencies.seriesRecovery.prepare(admission, signal);

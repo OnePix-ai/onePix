@@ -189,7 +189,7 @@ function succeeded(url = "https://result-01.tos-cn-beijing.volces.com/video.mp4?
     status: "succeeded", updated_at: 2, usage: { completion_tokens: 1000, total_tokens: 1000 } });
 }
 
-function adapterFor(http: Http, options: { recovery_cancel_mode?: "local-only"; clock?: Clock; materializer?: Materializer; recovery?: DirectMediaTaskRecovery;
+function adapterFor(http: Http, options: { recovery_cancel_mode?: "local-only"; recoverable_fresh_submission?: true; clock?: Clock; materializer?: Materializer; recovery?: DirectMediaTaskRecovery;
   model?: ModelDescriptor; profile?: SafeProviderProfileV4; resolver?: DirectMediaResourceResolver; selectedBinding?: ReturnType<typeof binding>; store?: Store } = {}) {
   const clock = options.clock ?? new Clock();
   const model = options.model ?? MODEL;
@@ -203,6 +203,7 @@ function adapterFor(http: Http, options: { recovery_cancel_mode?: "local-only"; 
     clock, concurrency: new ProviderConcurrencyRegistry(clock), materializer, media: http,
     observe_failure: observeFailure, poll_interval_ms: 1,
     ...(options.recovery_cancel_mode === undefined ? {} : {recovery_cancel_mode:options.recovery_cancel_mode}),
+    ...(options.recoverable_fresh_submission === undefined ? {} : {recoverable_fresh_submission:options.recoverable_fresh_submission}),
     ...(options.recovery === undefined ? {} : { recovery: options.recovery }),
     resources: options.resolver ?? resources, snapshot: snapshot(profile),
     sleeper: { sleep: async (ms: number) => { clock.nowMs += ms; } }, store,
@@ -287,6 +288,27 @@ describe("Agent Plan video", () => {
     const http = new Http([accepted(), async () => {controller.abort(); return state("queued");},response({})]);
     await fails(adapterFor(http).adapter.generate(request(),controller.signal),"CANCELLED");
     expect(http.requests.at(-1)).toMatchObject({method:"DELETE",path:"/api/plan/v3/contents/generations/tasks/cgt-1"});
+  });
+  it.each(["interrupted", "observation failed"] as const)("keeps a newly accepted supplement when %s", async cause => {
+    const modelId = "doubao-seedance-2.0";
+    const model = { ...MODEL, model_id: modelId, parameter_schema: agentPlanVideoParameterValidator(modelId).parameter_schema };
+    const requestValue = request({ selection: { ...request().selection, model_id: modelId }, inputs: [{ ...firstFrame(), kind: "reference_image" }] });
+    const controller = new AbortController();
+    const http = new Http([accepted(), async () => {
+      if (cause === "observation failed") return response({}, 403);
+      controller.abort();
+      return response({ id: "cgt-1", model: modelId, status: "queued" });
+    }, response({}, 204)]);
+    const first = adapterFor(http, { model, recoverable_fresh_submission: true });
+    await expect(first.adapter.generate(requestValue, controller.signal)).rejects.toBeInstanceOf(ProviderOperationError);
+    expect(http.requests.map(row => row.method)).toEqual(["POST", "GET"]);
+    expect(first.store.current?.state).toBe("polling");
+    expect(first.store.current?.protocol.supports_cancel).toBe(true);
+    expect(first.store.completions).toHaveLength(0);
+    const lookup = new Http([succeeded(undefined, modelId)]);
+    await expect(adapterFor(lookup, { model, recovery: first.store.current!, store: first.store, recovery_cancel_mode: "local-only" })
+      .adapter.generate(requestValue, new AbortController().signal)).resolves.toMatchObject({ task_id: TASK_ID, mime_type: "video/mp4" });
+    expect(lookup.requests.map(row => row.method)).toEqual(["GET"]);
   });
   it("cancels recovery locally without deleting or detaching the original task", async () => {
     const recovery = createDirectMediaTaskRecovery({request_digest:createHash("sha256").update(canonicalProviderJson(request())).digest("hex"),credential_ref:CREDENTIAL_REF,external_task_ref:"cgt-1",model:MODEL,profile:PROFILE,protocol:binding().protocol,snapshot:snapshot(),task_id:TASK_ID});

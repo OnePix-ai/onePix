@@ -1,6 +1,6 @@
 import {z} from "zod";
-import {artifactRefSchema,resourceRefSchema,exactMediaTimingSchema,type ArtifactRef,type ResourceRef,type PipelineCheckpointV1,type ProductionCapabilityV1} from "@onepix/domain";
-import {dramaVideoNodeId,dramaVideoDirectRequest,type DramaVideoRequestV1,type DramaVideoInputV2,type DramaVideoPrimaryOutcome,shortDramaPipelineInputSchema,pipelineProducedInputEvidenceSchema,pipelineWorkflowCollectionSchema,type PipelineWorkflowCollection,type PipelineProducedInputEvidence,type PipelineRunCompositionIdentity,productionPlanSchema,compileProductionVideoStyle,dramaVideoBundleSchema,dramaVideoPreparedInputsSchema,dramaVideoReceiptSchema,canonicalCreationValue,resolveShotDialogue,resolveMeasuredShotDialogue,type PipelineStepRuntime,type ProductionPlan,type DramaVideoPorts,type PerformanceDrivingAudioPort} from "@onepix/application";
+import {artifactRefSchema,resourceRefSchema,exactMediaTimingSchema,exactSourceRangeFits,type ArtifactRef,type ResourceRef,type PipelineCheckpointV1,type ProductionCapabilityV1,type VideoCreationDocumentV2} from "@onepix/domain";
+import {dramaVideoNodeId,dramaVideoDirectRequest,type DramaVideoRequestV1,type DramaVideoInputV2,type DramaVideoPrimaryOutcome,shortDramaPipelineInputSchema,pipelineProducedInputEvidenceSchema,pipelineWorkflowCollectionSchema,type PipelineWorkflowCollection,type PipelineProducedInputEvidence,type PipelineRunCompositionIdentity,productionPlanSchema,compileProductionVideoStyle,dramaVideoBundleSchema,dramaVideoPreparedInputsSchema,dramaVideoReceiptSchema,canonicalCreationValue,resolveShotDialogue,resolveMeasuredShotDialogue,type PipelineStepRuntime,type ProductionPlan,type DramaVideoPorts,type DramaVideoReceiptV2,type PerformanceDrivingAudioPort} from "@onepix/application";
 import {videoGenerationRequestSchema,workflowSubmitRequestSchema,type ProviderRegistryLease} from "@onepix/model-ports";
 import {parseStandardCapabilityResolveRequest,parseStandardCapabilityResolution} from "@onepix/pipelines";
 import {videoCoverage,compositionSourceEvidenceSchema,compositionLimits,mediaLimits} from "@onepix/media";
@@ -25,7 +25,30 @@ export interface DramaVideoWorkflowCollections {
  context(admission:CreationAdmissionV2,signal:AbortSignal):Promise<{run:PipelineRunCompositionIdentity;checkpoint:PipelineCheckpointV1}>;
  submission(admission:CreationAdmissionV2,request:unknown,external_task_ref:string,adapter:{id:string;version:string},signal:AbortSignal):Promise<PipelineWorkflowCollection["submit"]>;
 }
+export interface BoundDramaVideoSlot {
+ readonly admission:CreationAdmissionV2;
+ readonly input:DramaVideoInputV2;
+ readonly shot_index:number;
+ readonly storyboard:ArtifactRef;
+ readonly output:VideoCreationDocumentV2["brief"]["output"];
+ readonly range:DramaVideoReceiptV2["range"];
+ readonly plan_digest:string;
+}
+const supplementedVideoSchema=z.object({
+ proof:resourceRefSchema,
+ output:dramaVideoReceiptSchema.shape.output,
+ request:dramaVideoReceiptSchema.shape.requests.element.extend({kind:z.literal("direct")}),
+ requested_native_duration_seconds:dramaVideoReceiptSchema.shape.requested_native_duration_seconds,
+}).strict();
+export type SupplementedDramaVideo=z.infer<typeof supplementedVideoSchema>;
+export interface NativeDramaVideoSupplement {
+ /** Undefined means the native approval does not cover this slot. An authorized failure must throw. */
+ produce(slot:BoundDramaVideoSlot,signal:AbortSignal,runtime:PipelineStepRuntime):Promise<SupplementedDramaVideo|undefined>;
+ /** Read the exact protected per-slot result, including its original approval and accounted request. */
+ verify(slot:BoundDramaVideoSlot,proof:ResourceRef,signal:AbortSignal):Promise<SupplementedDramaVideo>;
+}
 export interface NativeDramaVideoOptions extends NativeDramaScreenplayOptions {
+ supplement?:NativeDramaVideoSupplement;
  readPrimaryOutcome?(admission:CreationAdmissionV2,primary:DramaVideoRequestV1&{readonly shot_id:string},signal:AbortSignal):Promise<DramaVideoPrimaryOutcome>;
  authenticateGeneration(input:DramaVideoGenerationAuthorityInput,signal:AbortSignal):Promise<PipelineProducedInputEvidence["proof"]>;workflowCollections?:DramaVideoWorkflowCollections;
  lease:ProviderRegistryLease;requests:NativeProductionRequestOwner;snapshots:Pick<NativeDramaSnapshotOwner,"verify"|"readInputs">;
@@ -66,6 +89,9 @@ export class NativeDramaVideoHost {
   if(frozen.dialogue_mode!==(input.video.dialogue_route==="voiceover"?"voiceover":undefined))throw Error("drama_video_original_dialogue_mode");
   if(!same(plan.document,frozen.document)||!same(plan.work,{id:frozen.document.id,revision:frozen.document.revision,digest:productionDigest(frozen.document)})||plan.effective.pipeline_id!=="short-drama"||plan.request_digest!==admission.input_digest||!sameNativeDramaRoutes(frozen.capability_plan.value,resolveNativeDramaCapabilities(input,options.lease,frozen.screenplay.value,frozen.capability_plan.value)))throw Error("drama_video_exact_plan_required");
   const files=new NativeProductionFiles({...options,task_id:admission.task_id,admit:async()=>{if(!same(await options.originalAdmission(admission.task_id),admission))throw Error("drama_video_original_owner");}}),nativeStore=new NativeDramaVideoStore({task_id:admission.task_id,artifacts:options.artifacts,admitRetention:async()=>{if(!same(await options.originalAdmission(admission.task_id),admission))throw Error("drama_video_original_owner");}}),store:DramaVideoNodeStore=readOnly?{read:(...args)=>nativeStore.read(...args),retain:async()=>{throw Error("drama_video_readonly_cache_required");}}:nativeStore,standard=readOnly?undefined:options.standardTaskServices.create(options.lease).services,receipts=[];
+  const stages=new NativeProductionStageStore({...options,admission}),planDigest=productionDigest(plan);
+  const retained=readOnly?manifestSchema.parse(await files.readJson(readOnly,signal)):undefined;
+  if(retained&&(!same(await stages.read("videos",signal),readOnly)||!same(retained.snapshot,reference)||retained.plan_digest!==planDigest))throw Error("drama_video_original_manifest_changed");
   const probe:DramaVideoPorts["probe"]=async(artifact,active)=>{
    const record=await files.resolveRecord(artifact,active,compositionLimits.maxSourceBytes),executor=new FfmpegMediaExecutor({artifactStore:options.artifacts,runtime:options.runtime,utilityRoot:options.utilityRoot,inputBytes:{resolve:async ref=>same(ref,artifact)?(await files.readArtifact(artifact,active,compositionLimits.maxSourceBytes)).bytes:undefined}}),result=await executor.execute({kind:"probe",operation:"collect_stable_probe",inspection:"composition",media:artifact},{taskId:admission.task_id,correlationId:`correlation_${productionDigest([artifact,"drama-video-coverage"]).slice(0,26)}`,signal:active});
    if(result.kind!=="composition-source")throw Error("drama_video_actual_probe_required");const evidence=compositionSourceEvidenceSchema.parse(result.evidence);if(evidence.kind!=="video")throw Error("drama_video_actual_probe_required");if(evidence.width*evidence.height>mediaLimits.maxCanvasPixels)throw Error("drama_video_native_source_limit");return exactMediaTimingSchema.parse({schema_version:1,stream_index:0,...videoCoverage({artifact,original:{id:artifact.id,revision:0,digest:record.sha256},evidence})});
@@ -74,6 +100,49 @@ export class NativeDramaVideoHost {
    const shot=frozen.clock.value.shots.find(row=>row.shot_id===performance.shot_id)!,style=compileProductionVideoStyle({schema_version:1,performance,layout:frozen.layouts.find(row=>row.id===performance.layout.id),instances:frozen.instances,characters:frozen.characters,packages:frozen.packages.map(({media:_media,...row})=>row),style:frozen.shot_styles?.find(row=>row.shot_id===performance.shot_id)?.value??frozen.style.value}),bundle=dramaVideoBundleSchema.parse({snapshot:(await options.snapshots.verify(admission,reference,signal)).snapshot,screenplay:frozen.screenplay.value,clock:frozen.clock.value,capability_plan:frozen.capability_plan.value,style});
    const current=async(active:AbortSignal)=>{await original(active);const actual=productionPlanSchema.parse(await options.plans.read(admission,active,Boolean(readOnly)));if(!same(actual,plan))throw Error("drama_video_exact_plan_required");};
    const rows=await resolveMeasuredShotDialogue(resolveShotDialogue(performance,bundle.screenplay,bundle.snapshot.characters,input.video.dialogue_route),shot.shot_id,bundle.clock,bundle.snapshot.dialogue),onScreen=rows.filter(row=>row.cue.delivery==="on_screen"),route=!rows.length?"silent":input.video.dialogue_route==="voiceover"||!onScreen.length?"voiceover":input.video.dialogue_route,videoInput:DramaVideoInputV2={schema_version:2,task_id:admission.task_id,operation_id:admission.operation_id,snapshot:reference,shot_id:shot.shot_id,route},baseKey=`drama_${productionDigest(["drama-video-v2",videoInput])}`;
+   const proof=retained?.receipts.find(row=>row.shot_id===shot.shot_id)?.supplement;
+   const supplement=options.supplement;
+   if(proof&&!supplement)throw Error("drama_video_supplement_authority_required");
+   const maySupplement=Boolean(proof)||!readOnly&&runtime!==undefined&&(route==="voiceover"||route==="silent");
+   const hasOriginal=supplement&&maySupplement&&(await store.read(baseKey,"result",signal)!==undefined||
+    await store.read(`drama_${productionDigest([baseKey,"base"])}`,"raw-result",signal)!==undefined);
+   if(proof&&hasOriginal)throw Error("drama_video_supplement_original_result_exists");
+   if(supplement&&maySupplement&&!hasOriginal){
+    const storyboard=bundle.snapshot.storyboards.find(row=>row.shot_id===shot.shot_id)?.media;
+    if(!storyboard||storyboard.task_id!==admission.task_id||(route!=="voiceover"&&route!=="silent")||
+       rows.some(row=>row.binding.canonical_audio.task_id!==admission.task_id||row.binding.generation_receipt.task_id!==admission.task_id))throw Error("drama_video_supplement_scope");
+    const range={source_in_frame:0 as const,duration_frames:shot.duration_frames,fps:bundle.clock.output.fps};
+    const slot:BoundDramaVideoSlot={admission,input:videoInput,shot_index:performanceIndex,storyboard,output:bundle.clock.output,range,plan_digest:planDigest};
+    await current(signal);
+    const live=proof?undefined:await supplement.produce(slot,signal,runtime!);
+    if(proof||live){
+     const selected=proof??resourceRefSchema.parse(live!.proof);
+     if(selected.task_id!==admission.task_id)throw Error("drama_video_supplement_scope");
+     const replacement=supplementedVideoSchema.parse(await supplement.verify(slot,selected,signal));
+     if(!same(replacement.proof,selected)||live&&!same(replacement,supplementedVideoSchema.parse(live))||
+        replacement.output.task_id!==admission.task_id||replacement.request.receipt.task_id!==admission.task_id||
+        ["base","fallback","lip-sync"].some(role=>replacement.request.key===`drama_${productionDigest([baseKey,role])}`)||
+        BigInt(replacement.requested_native_duration_seconds)*BigInt(range.fps.numerator)<BigInt(range.duration_frames)*BigInt(range.fps.denominator))throw Error("drama_video_supplement_binding");
+     await files.readJson(selected,signal);
+     if(!same(selected,replacement.request.receipt))await files.readJson(replacement.request.receipt,signal);
+     if(!readOnly)await files.retainArtifact(replacement.output,signal);
+     const timing=await probe(replacement.output,signal);
+     if(!exactSourceRangeFits(timing,range))throw Error("drama_video_source_too_short");
+     const receipt=dramaVideoReceiptSchema.parse({
+      schema_version:2,id:`drama_${productionDigest(["drama-video-supplement",videoInput,selected])}`,task_id:admission.task_id,
+      operation_id:admission.operation_id,snapshot:reference,shot_id:shot.shot_id,route,storyboard,driving:{kind:"none"},
+      requested_native_duration_seconds:replacement.requested_native_duration_seconds,output:replacement.output,timing,range,
+      requests:[replacement.request],canonical_dialogue:rows.map(row=>({utterance_id:row.cue.utterance_id,canonical_audio:row.binding.canonical_audio})),
+      provider_audio:"discard",visual_assessment:"not-assessed",supplement:selected,
+     });
+     await current(signal);
+     const saved=await store.read(receipt.id,"result",signal);
+     if(saved!==undefined||readOnly){if(!same(saved,receipt))throw Error("drama_video_supplement_result_changed");}
+     else await store.retain(receipt.id,"result",receipt);
+     receipts.push(receipt);
+     continue;
+    }
+   }
    const workflowDescriptor=(request:Record<string,unknown>,descriptor:unknown)=>{
     const parsed=standardCapabilityDescriptorSchema.parse(descriptor),node=bundle.capability_plan.nodes.find(row=>row.requirement.id===dramaVideoNodeId(shot.shot_id,"lip-sync")),binding=node?.descriptor.workflow_binding;
     if(parsed.execution!=="workflow"||parsed.media_kind!=="video"||!node||!binding||!same(parsed.selection,request.selection)||!same(parsed.adapter,node.descriptor.adapter)||parsed.registry_identity!==binding.workflow_id||parsed.reference_inputs?.workflow_digest!==binding.workflow_digest||binding.inputs.some(port=>!parsed.reference_inputs?.inputs.some(input=>input.parameter===port.parameter&&input.source===port.source&&input.required))||parsed.reference_inputs.inputs.some(input=>input.required&&!binding.inputs.some(port=>port.parameter===input.parameter&&port.source===input.source)))throw Error("drama_video_original_workflow_required");return parsed;
@@ -159,6 +228,6 @@ export class NativeDramaVideoHost {
    }
    await current(signal);receipts.push(receipt);
   }
-  const stages=new NativeProductionStageStore({...options,admission}),manifest=manifestSchema.parse({schema_version:2,kind:"drama-videos",snapshot:reference,plan_digest:productionDigest(plan),receipts}),publication=readOnly??await files.putJson(manifest,signal);if(readOnly){if(!same(await stages.read("videos",signal),readOnly)||!same(manifestSchema.parse(await files.readJson(readOnly,signal)),manifest))throw Error("drama_video_original_manifest_changed");}else await stages.retain("videos",publication,signal);return{reference:publication,receipts};
+  const manifest=manifestSchema.parse({schema_version:2,kind:"drama-videos",snapshot:reference,plan_digest:planDigest,receipts}),publication=readOnly??await files.putJson(manifest,signal);if(readOnly){if(!same(await stages.read("videos",signal),readOnly)||!same(manifestSchema.parse(await files.readJson(readOnly,signal)),manifest))throw Error("drama_video_original_manifest_changed");}else await stages.retain("videos",publication,signal);return{reference:publication,receipts};
  }
 }

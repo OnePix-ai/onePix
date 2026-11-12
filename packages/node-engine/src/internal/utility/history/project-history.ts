@@ -71,6 +71,7 @@ export interface HistoryProjectionContext {
   readonly project_available?: boolean;
   readonly project_id?: ProjectId;
   readonly resource_usage?: TaskResourceUsageV1;
+  readonly series_supplement_available?: true;
   readonly workspace_available?: boolean;
 }
 
@@ -124,6 +125,7 @@ export function projectHistoryBundle(
     ...(context.project_id === undefined ? {} : { project_id: context.project_id }),
     resumable: bundle.run.status === "interrupted" || failedSeries,
     ...(seriesRecoveryAvailable ? { series_recovery_available: true } : {}),
+    ...(context.series_supplement_available ? { series_supplement_available: true } : {}),
     schema_version: 1,
     similar_task_available: creationPreset !== undefined,
     status: bundle.run.status,

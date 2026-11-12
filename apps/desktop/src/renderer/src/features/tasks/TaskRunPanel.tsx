@@ -300,8 +300,9 @@ export function TaskRunPanel({
             />
           )}
           {detail.summary.series_recovery_available ? <p className="history-media-unavailable">{t("taskSession.runs.seriesRecoveryScope")}</p> : null}
+          {detail.summary.series_supplement_available ? <p className="history-media-unavailable">{t("taskSession.runs.seriesSupplementScope")}</p> : null}
           <div className="task-run-actions">
-            {detail.summary.resumable || detail.terminal_diagnostic?.retryable === true || detail.summary.status === "running" || detail.summary.status === "pending" ? (
+            {detail.summary.series_supplement_available || detail.summary.resumable || detail.terminal_diagnostic?.retryable === true || detail.summary.status === "running" || detail.summary.status === "pending" ? (
               <button
                 className="secondary-button"
                 disabled={busy !== undefined}
@@ -309,7 +310,8 @@ export function TaskRunPanel({
                 type="button"
               >
                 <RefreshCw aria-hidden="true" size={16} />
-                {t(detail.summary.series_recovery_available ? "taskSession.runs.seriesRecovery" :
+                {t(detail.summary.series_supplement_available ? "taskSession.runs.seriesSupplement" :
+                  detail.summary.series_recovery_available ? "taskSession.runs.seriesRecovery" :
                   detail.summary.status === "running" || detail.summary.status === "pending" ? "tasks.activity.checkRecovery" : "tasks.activity.resume")}
               </button>
             ) : null}

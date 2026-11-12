@@ -5,7 +5,7 @@ import {NativeSeriesDependencies} from "./dependencies.js";
 import {verifySeriesSourceTexts} from "./source-texts.js";
 import {z} from "zod";
 import {seriesCreationDocumentSchema,episodeInputSnapshotSchema,screenplaySchema,seriesRunJournalSchema,resourceRefSchema,type ResourceRef} from "@onepix/domain";
-import {CreationOperationService,seriesProductionInputSchema,seriesDeliverySchema,seriesAssessmentSchema,assessSeriesDelivery,seriesEpisodeSelectionDigest,shortDramaPipelineInputSchema,type ArtifactStore,type SeriesDeliveryV1} from "@onepix/application";
+import {CreationOperationService,deriveSeriesDelivery,seriesProductionInputSchema,seriesDeliverySchema,seriesAssessmentSchema,assessSeriesDelivery,seriesEpisodeSelectionDigest,shortDramaPipelineInputSchema,type ArtifactStore,type SeriesDeliveryV1} from "@onepix/application";
 import {creationAdmissionAuthorization,creationAdmissionIdentity,type CreationAdmissionV2} from "@onepix/agent-contracts";
 import {BoundedSeriesScriptAdapter} from "@onepix/agent-runtime";
 import {FileSeriesRunStore,FileWorkspaceOwnerStore,type TaskResourceStore,type ProjectOutputIntentStore,type ProjectRepository} from "@onepix/persistence";
@@ -36,6 +36,8 @@ import { NativeSeriesEpisodeResume } from "./episode-resume.js";
 import type { NativeSeriesEpisodeCheckpointRecovery } from "./episode-checkpoint-recovery.js";
 import type { NativeSeriesPublicationRecovery } from "./publication-recovery.js";
 
+import type { NativeSeriesEpisodeSupplementResult } from "./episode-supplement-result.js";
+
 interface Options {
  root:string;entry():DesktopCreationEntry;resources:TaskResourceStore;artifacts:ArtifactStore;manifest:StandardArtifactManifestRegistry;projects:Pick<ProjectRepository,"get">;packages:NativeAssetPackageReader;intents:Pick<ProjectOutputIntentStore,"load">;publisher:Pick<ProjectOutputPublisher,"complete">;
  retained:Pick<NativeRetainedScreenplayReader,"adopt">;
@@ -45,6 +47,7 @@ interface Options {
  acceptance:{assertCurrent(root:CreationAdmissionV2,signal:AbortSignal):Promise<void>};
  afterCheckpoint?:NonNullable<SeriesProductionServices["series"]["afterCheckpoint"]>;
  recovery?: () => NativeSeriesRecovery;
+ episodeSupplementResult?: () => NativeSeriesEpisodeSupplementResult;
  checkpointRecovery?: () => NativeSeriesEpisodeCheckpointRecovery;
  publicationRecovery?: () => NativeSeriesPublicationRecovery;
 }
@@ -143,7 +146,10 @@ export class NativeSeriesHost {
  }
  private async episodeOutput(root:CreationAdmissionV2,node:import("@onepix/domain").SeriesRunNodeV1,signal:AbortSignal){if(!node.result)throw Error("series_child_original_result");const completed=await this.children.readCompleted(node.result,signal),output=shortDramaPipelineOutputSchema.parse(completed.output);if(completed.admission.series_parent?.task_id!==root.task_id)throw Error("series_child_original_root");const project_publication=completed.project_publication;if(!project_publication)throw Error("series_child_original_publication_missing");
   return{final_video:output.final_video,thumbnail:output.thumbnail,publication:output.publication,assessment:output.assessment,...(project_publication?{project_publication}:{})};}
- async currentAssessment(id:string,signal:AbortSignal){const entry=this.options.entry(),state=await entry.sessions.get(id);if(!state||state.document.work_kind!=="series"||!state.document.series.delivery)return undefined;const ref=state.document.series.delivery,root=await entry.originalAdmission(ref.task_id);if(!root||root.task_session_id!==id||root.document.id!==state.document.id)throw Error("series_assessment_original_root");await this.authorize(root,signal,"read");const delivery=seriesDeliverySchema.parse(await this.json(ref,signal)),assessment=await this.assessment(root,delivery,signal);return{current:assessment.episodes.every(row=>row.current),assessment};}
+ async currentAssessment(id:string,signal:AbortSignal){const entry=this.options.entry(),state=await entry.sessions.get(id);if(!state||state.document.work_kind!=="series"||!state.document.series.delivery)return undefined;const ref=state.document.series.delivery,root=await entry.originalAdmission(ref.task_id);if(!root||root.task_session_id!==id||root.document.id!==state.document.id)throw Error("series_assessment_original_root");await this.authorize(root,signal,"read");const original=seriesDeliverySchema.parse(await this.json(ref,signal)),supplement=await this.options.episodeSupplementResult?.().read(root,signal);
+  const {status:_status,digest:_digest,...body}=original;
+  const delivery=supplement?await deriveSeriesDelivery({...body,episodes:supplement.episodes}):original;
+  const assessment=await this.assessment(root,delivery,signal);return{current:assessment.episodes.every(row=>row.current),assessment};}
  private async assessment(root:CreationAdmissionV2,delivery:SeriesDeliveryV1,signal:AbortSignal){const journal=seriesRunJournalSchema.parse(await this.json(delivery.journal,signal)),episodes=[];for(const episode of delivery.episodes){const node=journal.nodes.find(row=>row.episode_id===episode.episode_id);if(!node?.input_snapshot){const missing=delivery.episodes.map(row=>({episode_id:row.episode_id,selection_digest:productionDigest([row.episode_id,root.input_digest,null]),current:false,deterministic:"not-assessed" as const,perceptual:"not-assessed" as const})),value={schema_version:1 as const,series_id:delivery.series_id,target_digest:productionDigest(missing),media:delivery.status,story:"intent-only" as const,deterministic:"not-assessed" as const,perceptual:"not-assessed" as const,human:{status:"not-assessed" as const},episodes:missing};return seriesAssessmentSchema.parse({...value,digest:productionDigest(value)});}
   const input=episodeInputSnapshotSchema.parse(await this.json(node.input_snapshot,signal));
   let evidence;

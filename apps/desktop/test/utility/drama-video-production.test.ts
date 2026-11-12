@@ -8,7 +8,7 @@ import {artifactRefSchema,pipelineCheckpointSchema} from "@onepix/domain";
 import {buildProductionPlan,productionPhaseTargets} from "@onepix/application";
 import {DialogueDrivingAudioProcessor,inspectDialogueWav} from "@onepix/media/node";
 import {NativeDramaSnapshotOwner} from "../../../../packages/node-engine/src/internal/utility/short-drama/snapshot-production.js";
-import {NativeDramaVideoHost} from "../../../../packages/node-engine/src/internal/utility/short-drama/video-production.js";
+import {NativeDramaVideoHost,type NativeDramaVideoOptions} from "../../../../packages/node-engine/src/internal/utility/short-drama/video-production.js";
 import {productionDigest} from "../../../../packages/node-engine/src/internal/utility/short-drama/files.js";
 import {dramaStoryboardHostFixture} from "./drama-storyboard-host-fixture.js";
 import {configureVoiceoverFixture} from "./drama-voiceover-fixture.js";
@@ -49,3 +49,110 @@ it.each([false,true])("generates owned clips from the original frozen dialogue m
   await expect(host.verify(admission,prepared.reference,result.reference,signal)).rejects.toThrow("drama_video_readonly_cache_required");expect(effects).toEqual({dsp:0,artifact:0,resource:0});expect(requests).toHaveLength(3);
  }finally{await rm(h.root,{recursive:true,force:true});}
 },90_000);
+
+it("keeps the original first video and independently verifies supplemental voiceover slots", async () => {
+ const h = await harness();
+ try {
+  const { f, options, owner: storyboards } = await dramaStoryboardHostFixture();
+  const snapshots = new NativeDramaSnapshotOwner({ ...options, storyboards });
+  const admission = f.f.f.f.admission;
+  configureVoiceoverFixture(admission, { threeLines: true });
+  const prepared = await snapshots.prepare(admission, signal), document = prepared.document;
+  const policy = f.f.input.production_phase;
+  const plan = buildProductionPlan({
+   phase_id: "controlled_media_plan", request_digest: admission.input_digest, checkpoint_digest: productionDigest("checkpoint"),
+   canonical: { schema_version: 1, task_id: admission.task_id, pipeline_id: "short-drama", context: {},
+    title: document.brief.title, objective: document.brief.objective, output: document.brief.output, narration_requested: false,
+    shots: document.shots.map(shot => ({ id: shot.id, text: shot.intent, duration_frames: shot.duration_frames })) },
+   prepared: document, current: document, policy, target_seal: { schema_version: 1, selector: policy.automatic_repair.target_selector,
+    request_digest: admission.input_digest, policy_digest: productionDigest(policy), draft_digest: productionDigest(document), targets: productionPhaseTargets(document) },
+   parent_allowance_digest: productionDigest("controlled-plan-port"), feedback_event_ids: [],
+  }, productionDigest);
+  const { bytes } = await h.run(["-f", "lavfi", "-i", "color=c=blue:s=160x90:r=30:d=6",
+   "-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p"], "mp4");
+  const retainVideo = async (id: string) => {
+   const record = await options.artifacts.put({ task_id: admission.task_id, path: `provider/${id}.mp4`, kind: "video", bytes });
+   const artifact = artifactRefSchema.parse({ schema_version: 1, task_id: admission.task_id, kind: "video",
+    id: `art_${productionDigest(id).slice(0, 26)}`, digest: record.sha256 });
+   options.manifest.bind(artifact, record);
+   return { artifact, path: record.path, size: record.size, probe: { format: { duration: 6, format_name: "mp4" },
+    streams: [{ codec_type: "video", codec_name: "h264", width: 160, height: 90 }] } };
+  };
+  const originalOutput = await retainVideo("original");
+  let originalCalls = 0, alternateCalls = 0, reads = 0, originalRequest: unknown, originalRetained = false;
+  const originalResult = await options.resources.putJson(admission.task_id, originalOutput);
+  const supplemental = new Map<number, Awaited<ReturnType<NonNullable<NativeDramaVideoOptions["supplement"]>["verify"]>>>();
+  const supplement: NonNullable<NativeDramaVideoOptions["supplement"]> = {
+   produce: async slot => {
+    if (slot.shot_index === 0) {
+     if (originalRetained) throw Error("retained original slot must never be offered to the supplement port");
+     return undefined;
+    }
+    expect(slot.input.snapshot).toEqual(prepared.reference);
+    expect(slot.input.shot_id).toBe(document.shots[slot.shot_index]!.id);
+    expect(slot.range.duration_frames).toBe(document.shots[slot.shot_index]!.duration_frames);
+    const cached = supplemental.get(slot.shot_index);
+    if (cached) return cached;
+    alternateCalls++;
+    const { artifact: output } = await retainVideo(`supplement-${slot.shot_index}`);
+    const request_digest = productionDigest(["controlled alternate provider", slot.input.shot_id]);
+    const proof = await options.resources.putJson(admission.task_id, { request_digest, output, original: slot.input });
+    const result = { proof, output, request: { key: `drama_${request_digest}`, kind: "direct" as const, request_digest, receipt: proof },
+     requested_native_duration_seconds: 6 };
+    supplemental.set(slot.shot_index, result);
+    return result;
+   },
+   verify: async (slot, proof) => {
+    reads++;
+    const original = supplemental.get(slot.shot_index);
+    if (!original || original.proof.digest !== proof.digest) throw Error("original supplemental result unavailable");
+    return original;
+   },
+  };
+  const baseOptions: NativeDramaVideoOptions = { ...options, snapshots, plans: { read: async () => plan },
+   audio: new DialogueDrivingAudioProcessor({ resolveRuntime: async () => h.runtime, utilityRoot: h.root }),
+   runtime: h.runtime, utilityRoot: h.root,
+   standardTaskServices: { create: () => ({ services: { assets: { generateVideo: async (request: unknown) => {
+    originalCalls++;
+    if (originalCalls > 1) throw Error("original suffix was submitted");
+    originalRequest = request;
+    return originalOutput;
+   } } } } as never) },
+   authenticateGeneration: async ({ request, artifact }) => {
+    expect(request).toEqual(originalRequest);
+    expect(artifact).toEqual(originalOutput.artifact);
+    return { kind: "provider-result", call_id: `provider_${productionDigest({ task_id: request.task_id,
+     capability: "video", correlation_id: request.correlation_id }).slice(0, 48)}`, result_ref: originalResult,
+     request: JSON.parse(JSON.stringify(request)), request_digest: productionDigest(request), provider_snapshot_digest: admission.provider_snapshot!.digest };
+   },
+  };
+  const host = new NativeDramaVideoHost({ ...baseOptions, supplement });
+  const runtime = { emitProgress: async () => {}, externalTaskRef: () => undefined, registerExternalTaskRef: async () => {} } as never;
+  const result = await host.produce(admission, prepared.reference, signal, runtime);
+  expect(result.receipts.map(row => row.range.duration_frames)).toEqual([90, 126, 90]);
+  expect(result.receipts.map(row => row.route)).toEqual(["voiceover", "voiceover", "voiceover"]);
+  expect(result.receipts[0]!.output).toEqual(originalOutput.artifact);
+  expect(result.receipts.map(row => row.supplement)).toEqual([undefined, supplemental.get(1)!.proof, supplemental.get(2)!.proof]);
+  expect(result.receipts.every(row => row.snapshot.digest === prepared.reference.digest && row.driving.kind === "none" && row.provider_audio === "discard")).toBe(true);
+  originalRetained = true;
+  expect(await host.produce(admission, prepared.reference, signal, runtime)).toEqual(result);
+  const before = reads;
+  expect(await host.verify(admission, prepared.reference, result.reference, signal)).toEqual(result);
+  expect(reads - before).toBe(2);
+  const finalSources = new NativeDramaFinalSources({ ...options, snapshots, videos: host, plans: { read: async () => plan } });
+  const final = await finalSources.prepare(admission, prepared.reference, result.reference, signal);
+  expect(final.document.audio_tracks).toEqual(document.audio_tracks);
+  expect(final.inventory.filter(row => row.artifact.kind === "video").map(row => row.generation_receipt))
+   .toEqual(result.receipts.map(row => row.requests[0]!.receipt));
+  expect([originalCalls, alternateCalls]).toEqual([1, 2]);
+  await expect(new NativeDramaVideoHost(baseOptions).verify(admission, prepared.reference, result.reference, signal)).rejects.toThrow("drama_video_supplement_authority_required");
+  const known = supplemental.get(1)!;
+  supplemental.set(1, { ...known, requested_native_duration_seconds: 7 });
+  await expect(host.verify(admission, prepared.reference, result.reference, signal)).rejects.toThrow("drama_video_supplement_result_changed");
+  supplemental.delete(1);
+  await expect(host.verify(admission, prepared.reference, result.reference, signal)).rejects.toThrow("original supplemental result unavailable");
+  expect([originalCalls, alternateCalls]).toEqual([1, 2]);
+ } finally {
+  await rm(h.root, { recursive: true, force: true });
+ }
+}, 90_000);

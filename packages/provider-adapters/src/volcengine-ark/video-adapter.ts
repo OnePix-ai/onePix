@@ -91,6 +91,7 @@ export interface SeedanceVideoAdapterDependencies {
   readonly poll_interval_ms: number;
   readonly recovery?: DirectMediaTaskRecovery;
   readonly recovery_cancel_mode?: "local-only";
+  readonly recoverable_fresh_submission?: true;
   readonly resources: DirectMediaResourceResolver;
   readonly sleeper: AsyncDirectMediaRetry["sleeper"];
   readonly snapshot: ProviderConfigSnapshot;
@@ -160,6 +161,11 @@ export class SeedanceVideoAdapter implements VideoGenerationPort {
     deadlineAtMs: number,
   ): Promise<VideoGenerationResult> {
     const recovery = this.#dependencies.recovery;
+    const recoverableFresh = this.#dependencies.recoverable_fresh_submission === true;
+    if (recoverableFresh && (!this.#plan || this.#model.model_id !== "doubao-seedance-2.0" || recovery !== undefined ||
+        request.inputs.length !== 1 || request.inputs[0]?.kind !== "reference_image")) {
+      throw this.#failure("CONFIG_INVALID", request.correlation_id, "configure", false);
+    }
     const unknownPolls = {
       count: 0,
       limit: recovery === undefined ? this.#profile.limits.max_attempts : 1,
@@ -197,6 +203,7 @@ export class SeedanceVideoAdapter implements VideoGenerationPort {
         recovery,
       },
       ...(this.#dependencies.recovery_cancel_mode === "local-only" ? { local_cancel_only: true as const } : {}),
+      ...(recoverableFresh ? { preserve_accepted_on_interrupt: true as const, preserve_accepted_observation_failures: true as const } : {}),
       failure_context: {
         adapter: this.#model.adapter,
         correlation_id: request.correlation_id,

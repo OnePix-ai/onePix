@@ -66,6 +66,7 @@ export const historyTaskSummarySchema = z.object({
   project_id: projectIdSchema.optional(),
   resumable: z.boolean(),
   series_recovery_available: z.literal(true).optional(),
+  series_supplement_available: z.literal(true).optional(),
   similar_task_available: z.boolean().optional(),
   schema_version: z.literal(1),
   status: taskStatusSchema,

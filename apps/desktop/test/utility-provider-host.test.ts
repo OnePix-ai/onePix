@@ -501,6 +501,38 @@ function directHostHarness() {
 }
 
 describe("UtilityProviderHost", () => {
+  it("scopes recoverable fresh video to the original Ark Agent Plan Seedance reference request", async () => {
+    const created = createProfileFromTemplate({ alias: "Plan", profile_id: PROFILE_ID, template_id: "volcengine-agent-plan" });
+    const profile = { ...created, enabled: true, credential_ref: "credential_01j00000000000000000000000",
+      models: created.models.filter(row => row.model_id === "doubao-seedance-2.0" || row.model_id === "doubao-seedance-2.5") };
+    const original = createProviderConfigSnapshot({ schema_version: 6, revision: 120, profiles: [profile], defaults: {}, agent_defaults: {} });
+    const task_id = "task_01j00000000000000000000000", adapter = { id: "volcengine-agent-plan", version: "1.0.0" };
+    const request = { task_id, selection: { profile_id: PROFILE_ID, provider_id: "volcengine-agent-plan", model_id: "doubao-seedance-2.0" },
+      width: 1080, height: 1920, correlation_id: "correlation_01j00000000000000000000000", prompt: "Fictional reference", parameters: { duration: 9 },
+      inputs: [{ kind: "reference_image", resource: { task_id, schema_version: 1, id: "res_01j00000000000000000000000", digest: "a".repeat(64) } }] };
+    const output = { task_id, adapter, diagnostics: [], width: 1080, height: 1920, duration_seconds: 9, mime_type: "video/mp4",
+      artifact: { task_id, schema_version: 1, id: "art_01j00000000000000000000000", digest: "b".repeat(64), kind: "video" } };
+    const generate = vi.fn(async () => output as never), scoped: unknown[] = [];
+    const recover = vi.fn(async () => undefined);
+    const { host, http } = hostHarness({ directMedia: { recover, validate() {}, createRegistration(input) {
+      scoped.push(input.recoverable_fresh_submission);
+      const registration = createArkAgentPlanRegistration(input.profile, createArkAgentPlanBindings(input.profile), {
+        clock: new ManualClock(), concurrency: input.concurrency, http: input.http, snapshot_id: input.snapshot.snapshot_id,
+      });
+      return { ...registration, createVideo: () => ({ generate }) };
+    } } });
+    try {
+      const signal = new AbortController().signal;
+      await expect(host.generateRecoverableArkVideo({ snapshot: original, request }, signal)).resolves.toEqual(output);
+      await expect(host.generateRecoverableArkVideo({ snapshot: original, request: { ...request, selection: { ...request.selection, model_id: "doubao-seedance-2.5" } } }, signal)).rejects.toMatchObject({ code: "CONFIG_INVALID" });
+      await expect(host.generateRecoverableArkVideo({ snapshot: original, request: { ...request, inputs: [] } }, signal)).rejects.toMatchObject({ code: "CONFIG_INVALID" });
+      expect(scoped).toEqual([true]);
+      expect(generate).toHaveBeenCalledOnce();
+      expect(recover).not.toHaveBeenCalled();
+      expect(http.requests).toEqual([]);
+    } finally { host.dispose(); }
+  });
+
   it("restores an exact Creator snapshot without filling catalog defaults into its runtime identity", async () => {
     const created = createProfileFromTemplate({ alias: "Captured Plan", profile_id: PROFILE_ID, template_id: "volcengine-agent-plan" });
     const { model_catalog_edition: _edition, ...config } = created.config;

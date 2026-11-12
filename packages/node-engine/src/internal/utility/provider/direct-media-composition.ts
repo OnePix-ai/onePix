@@ -150,6 +150,7 @@ function createRegistration(
       image: { materializer, media: dependencies.media, resources: dependencies.resources },
       video: {
         materializer, media: dependencies.media, resources: dependencies.resources,
+        ...(input.recoverable_fresh_submission ? { recoverable_fresh_submission: true as const } : {}),
         ...(input.recovery_cancel_mode === undefined ? {} : { recovery_cancel_mode: input.recovery_cancel_mode }),
         observe_failure: value => dependencies.observations.observeFailure(value), poll_interval_ms: dependencies.poll_interval_ms,
         ...(recovery === undefined ? {} : { recovery }), sleeper: dependencies.sleeper, snapshot, store: dependencies.bindings,
