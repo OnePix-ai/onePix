@@ -1,4 +1,4 @@
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { afterEach, expect, test } from "vitest";
@@ -99,6 +99,43 @@ test("searches only explicitly selected exact documents and collection members",
       expect(new Set(result.citations.flatMap(item => item.proof.kind === "indexed_excerpt" ? [item.proof.chunk_digest] : [])).size).toBe(result.citations.length);
     }
   }
+}, 90_000);
+
+test("finds bilingual catalog titles, recalls English guidance and reads the full packaged document", async () => {
+  const { host, query } = await fixture();
+  const titles = [
+    ["创作简报", "creative-briefing"], ["Creative Briefing", "creative-briefing"],
+    ["声音设计模板", "template.sound-design"], ["Sound Design Template", "template.sound-design"],
+  ] as const;
+  for (const [text, id] of titles) {
+    const page = unwrapResource(await host.catalog.list(access, {
+      scope, kinds: ["knowledge"], query: text, lifecycle: "live", defaults_only: false, limit: 16,
+    }));
+    expect(page.items.some(item => item.ref.id === id), text).toBe(true);
+  }
+  const result = await loadPlanningKnowledge({ ...query, goal: "Sound Design Template" });
+  const citation = result.citations[0];
+  expect(citation).toMatchObject({
+    supplied_text: expect.stringContaining("carry appropriate room tone through edits"),
+    proof: { kind: "indexed_excerpt", resource_ref: { id: "template.sound-design" } },
+    metadata: { origin: { kind: "file", relative_path: "knowledge/production-templates.v1.json" } },
+  });
+  if (citation?.proof.kind !== "indexed_excerpt") throw Error("indexed document required");
+  const { resource_ref: ref, section_id } = citation.proof;
+  const packaged = JSON.parse(await readFile(resolve("resources/knowledge/production-templates.v1.json"), "utf8")) as {
+    documents: Array<{ document_id: string; content: string }>;
+  };
+  const page = unwrapResource(await host.knowledge.readSection(access, ref, section_id, { offset: 0, limit: 65_536 }));
+  expect(page.text).toBe(packaged.documents.find(document => document.document_id === ref.id)!.content);
+  expect(page.next_offset).toBeUndefined();
+
+  const interview = await loadPlanningKnowledge({
+    ...query, goal: "How can I preserve the wording and qualifiers when cutting an on-location interview with B-roll?",
+  });
+  expect(interview.citations.slice(0, 5)).toContainEqual(expect.objectContaining({
+    supplied_text: expect.stringContaining("retaining attribution, qualifiers, and the speaker's voice"),
+    proof: expect.objectContaining({ kind: "indexed_excerpt", resource_ref: expect.objectContaining({ id: "assembly.interview" }) }),
+  }));
 }, 90_000);
 test("respects intentional null automatic Knowledge context and rechecks the original default", async () => {
   const f = await fixture();

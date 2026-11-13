@@ -26,6 +26,15 @@ describe("packaged creation boot resources", () => {
         "creative-briefing", "video-storytelling", "production-common-sense", "production-repair",
         "source-material-editing", "production-templates",
       ]);
+      for (const source of knowledge) {
+        expect(source.body.display_name).toMatch(/^\p{Script=Han}.* · [A-Za-z]/u);
+        for (const document of source.body.documents) {
+          expect(document.display_name).toMatch(/^\p{Script=Han}.* · [A-Za-z]/u);
+          expect(document.display_name).not.toMatch(/\.md$/iu);
+          expect(document.content).toMatch(/^# [^\n]+\n[A-Za-z][^\n]+\n\n[\s\S]+/u);
+          expect(document.content.startsWith(`# ${document.display_name}\n`)).toBe(true);
+        }
+      }
       const examples = await loadPackagedResourceExamples(root);
       expect(Object.keys(examples.body.skills).length).toBeGreaterThan(0);
     } finally {

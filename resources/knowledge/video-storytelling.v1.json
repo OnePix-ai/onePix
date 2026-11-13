@@ -1,82 +1,82 @@
 {
   "collection_id": "video-storytelling",
   "description": "短视频脚本、分镜、视频提示词、画面风格、运镜、声音、剪辑和字幕的制作指导。Short-form video storytelling and production.",
-  "display_name": "视频叙事与制作",
+  "display_name": "视频叙事与制作 · Video Storytelling and Production",
   "documents": [
     {
-      "content": "用可见的变化组织短视频脚本。让观众看懂开始状态、眼前问题、关键行动和结果。开场可以给出与主题相关的动作、悬念或证据，结尾用一项看得见的变化兑现。例「桌上漏水的咖啡滤杯 → 调整滤纸 → 同一机位看杯底停止漏水」。检查每个段落是否推进了理解、情绪或证据。\n\nBuild the story around a visible change. Establish the starting condition, introduce the pressure or question, show the decisive action, and land on a concrete result. For short videos, earn attention with relevant motion or information rather than an unrelated hook. Make every beat advance meaning, emotion, or evidence.",
-      "display_name": "短视频叙事弧与可见变化.md",
+      "content": "# 短视频叙事弧与可见变化 · Story Arcs and Visible Change in Short Videos\nBuild a short video around visible change: establish the starting state, show the pressure or question, present the decisive action, and finish on evidence of the outcome. Check that each beat adds understanding, emotion, or evidence.\n\n用可见的变化组织短视频脚本。让观众看懂开始状态、眼前问题、关键行动和结果。开场可以给出与主题相关的动作、悬念或证据，结尾用一项看得见的变化兑现。例「桌上漏水的咖啡滤杯 → 调整滤纸 → 同一机位看杯底停止漏水」。检查每个段落是否推进了理解、情绪或证据。\n\nBuild the story around a visible change. Establish the starting condition, introduce the pressure or question, show the decisive action, and land on a concrete result. For short videos, earn attention with relevant motion or information rather than an unrelated hook. Make every beat advance meaning, emotion, or evidence.",
+      "display_name": "短视频叙事弧与可见变化 · Story Arcs and Visible Change in Short Videos",
       "document_id": "story.arc"
     },
     {
-      "content": "分镜按功能安排景别和时长。全景交代位置，近景展示动作或证据，反应镜头交代后果。连续剪接时核对运动方向、人物位置和道具状态。关键动作给足可读时间。例「先看见修理台和维修员，再切到拧紧最后一颗螺丝，保持同一只手和工具方向」。\n\nPlan shots by function: orientation, evidence, action, reaction, transition, or payoff. Vary scale and angle only when the change helps comprehension. Preserve screen direction and subject continuity across cuts. Reserve the clearest composition and longest readable hold for the key claim or final action.",
-      "display_name": "镜头功能与跨镜连续性.md",
+      "content": "# 镜头功能与跨镜连续性 · Shot Purpose and Continuity Across Cuts\nAssign every shot a job, such as orienting viewers, showing action or evidence, or revealing a reaction. Give important actions time to register and match movement, positions, and prop state at the cut.\n\n分镜按功能安排景别和时长。全景交代位置，近景展示动作或证据，反应镜头交代后果。连续剪接时核对运动方向、人物位置和道具状态。关键动作给足可读时间。例「先看见修理台和维修员，再切到拧紧最后一颗螺丝，保持同一只手和工具方向」。\n\nPlan shots by function: orientation, evidence, action, reaction, transition, or payoff. Vary scale and angle only when the change helps comprehension. Preserve screen direction and subject continuity across cuts. Reserve the clearest composition and longest readable hold for the key claim or final action.",
+      "display_name": "镜头功能与跨镜连续性 · Shot Purpose and Continuity Across Cuts",
       "document_id": "story.shots"
     },
     {
-      "content": "旁白、背景音乐、音效、字幕和画面各自承担清楚的任务。画面先提供可见证据，旁白解释原因，字幕保留需要精确读出的信息。给字幕足够停留并检查安全区。静音看一遍，再只听音轨检查关键信息。需要强调时可先用停顿或减少声画信息密度。\n\nTreat voice, music, effects, captions, and image as cooperating layers. Do not make every layer repeat the same information. Leave enough time for captions to be read, keep important text inside safe areas, and check the result without sound. Use silence or reduced density to create emphasis before adding more effects.",
-      "display_name": "成片节奏、声画分工与可读性.md",
+      "content": "# 成片节奏、声画分工与可读性 · Editing Rhythm, Sound and Picture, and Readability\nLet the picture show the evidence, the voice explain it, and captions preserve exact information at a readable pace. Review once with the sound off and once by listening for the information each track must carry.\n\n旁白、背景音乐、音效、字幕和画面各自承担清楚的任务。画面先提供可见证据，旁白解释原因，字幕保留需要精确读出的信息。给字幕足够停留并检查安全区。静音看一遍，再只听音轨检查关键信息。需要强调时可先用停顿或减少声画信息密度。\n\nTreat voice, music, effects, captions, and image as cooperating layers. Do not make every layer repeat the same information. Leave enough time for captions to be read, keep important text inside safe areas, and check the result without sound. Use silence or reduced density to create emphasis before adding more effects.",
+      "display_name": "成片节奏、声画分工与可读性 · Editing Rhythm, Sound and Picture, and Readability",
       "document_id": "story.rhythm"
     },
     {
       "document_id": "story.opening-promise",
-      "display_name": "开场承诺、情节与结尾.md",
-      "content": "短视频开场、封面承诺与结尾兑现\n为有标题或封面的短视频、教程和产品演示写开场时，选一句观众点开时期待的内容，把它落实为开场可见的结果、具体问题或一项能验证的变化，并为结尾留出兑现它的镜头。提示词片段「标题是『如何给照片去掉电线』，首屏给出同一张照片的前后对比，再演示操作，结尾回到同一位置放大看边缘。」\n\n用人物选择串起剧情节拍\n写人物短片、故事化广告和有连续行动的情节时，给人物一个具体目标，让事件打破原本的状态。每个节拍写清触发原因、人物选择和随之出现的结果，结尾用可见动作呈现变化。试着去掉某一节，看看后面的选择是否还会发生。比如摊主发现一把伞漏水，试着换布仍然漏，顺着水痕找到断裂的伞骨，最后把修好的伞撑进雨里。"
+      "display_name": "开场承诺、情节与结尾 · Opening Promise, Plot, and Ending",
+      "content": "# 开场承诺、情节与结尾 · Opening Promise, Plot, and Ending\nMatch the opening question or visible result to the promise made by the title or thumbnail. Build the middle from choices and consequences, then show evidence of the promised change at the end.\n\n短视频开场、封面承诺与结尾兑现\n为有标题或封面的短视频、教程和产品演示写开场时，选一句观众点开时期待的内容，把它落实为开场可见的结果、具体问题或一项能验证的变化，并为结尾留出兑现它的镜头。提示词片段「标题是『如何给照片去掉电线』，首屏给出同一张照片的前后对比，再演示操作，结尾回到同一位置放大看边缘。」\n\n用人物选择串起剧情节拍\n写人物短片、故事化广告和有连续行动的情节时，给人物一个具体目标，让事件打破原本的状态。每个节拍写清触发原因、人物选择和随之出现的结果，结尾用可见动作呈现变化。试着去掉某一节，看看后面的选择是否还会发生。比如摊主发现一把伞漏水，试着换布仍然漏，顺着水痕找到断裂的伞骨，最后把修好的伞撑进雨里。"
     },
     {
       "document_id": "story.spoken-draft",
-      "display_name": "口播、声画脚本与访谈剪辑.md",
-      "content": "中文口播写法与试读\n写配音、真人口播和旁白初稿时，让听众先听到主语和动作，每句推进一个意思。把抽象名词改成听得懂的动作，数字和缩写用预期念法试读。按成片语气通读计时，给换气、画面展示和信息消化留出时间。改写示例「完成参数配置后执行导出操作」可写成「选好尺寸，再点『导出』。」\n\n声画对照脚本与分镜素材\n把大纲或口播改写成有画面证据的分镜脚本时，逐段写画面展示的动作或证据、声音解释的原因、屏幕保留的精确信息。标出可用素材和待拍画面。比如做冷泡茶，画面给冷水倒入与过滤动作，旁白解释冷藏的用途，屏幕写明配方的浸泡时长。检查画面能否交代动作的先后关系，以及口播是否需要等观众看完这一动作。\n\n采访剪辑与补充镜头 B-roll\n粗剪访谈和纪实视频时，先找出需要留在人物脸上的停顿、表情和关键句，再让补充镜头交代地点、手上动作或所说对象的细节。比如修表师谈到齿轮卡住，切到镊子拨动齿轮，听到他回忆失手时回到正脸。试听切点有没有截断语意或情绪，确认补充镜头与该段话有明确关系。"
+      "display_name": "口播、声画脚本与访谈剪辑 · Voiceover, Audio-Visual Scripts, and Interview Editing",
+      "content": "# 口播、声画脚本与访谈剪辑 · Voiceover, Audio-Visual Scripts, and Interview Editing\nWrite short, speakable lines and time a read-through, then align each line with what the picture shows and what viewers need to read. Preserve speaker meaning and important qualifications when condensing interview excerpts.\n\n中文口播写法与试读\n写配音、真人口播和旁白初稿时，让听众先听到主语和动作，每句推进一个意思。把抽象名词改成听得懂的动作，数字和缩写用预期念法试读。按成片语气通读计时，给换气、画面展示和信息消化留出时间。改写示例「完成参数配置后执行导出操作」可写成「选好尺寸，再点『导出』。」\n\n声画对照脚本与分镜素材\n把大纲或口播改写成有画面证据的分镜脚本时，逐段写画面展示的动作或证据、声音解释的原因、屏幕保留的精确信息。标出可用素材和待拍画面。比如做冷泡茶，画面给冷水倒入与过滤动作，旁白解释冷藏的用途，屏幕写明配方的浸泡时长。检查画面能否交代动作的先后关系，以及口播是否需要等观众看完这一动作。\n\n采访剪辑与补充镜头 B-roll\n粗剪访谈和纪实视频时，先找出需要留在人物脸上的停顿、表情和关键句，再让补充镜头交代地点、手上动作或所说对象的细节。比如修表师谈到齿轮卡住，切到镊子拨动齿轮，听到他回忆失手时回到正脸。试听切点有没有截断语意或情绪，确认补充镜头与该段话有明确关系。"
     },
     {
       "document_id": "story.accessible-captions",
-      "display_name": "中文字幕与音视频无障碍.md",
-      "content": "无障碍字幕、说话人和关键声音\n有对白、旁白或关键音效时，为理解剧情所需的声音配同步文字，必要时标出说话人。用原声逐段校对自动字幕，尤其核对姓名、数字和否定词。提示词片段「字幕在听到警报时写『[警报响起]』。切到画外说话时，若画面无法辨认说话人，就标出姓名。」静音回看确认观众能看懂人物为何采取行动。\n\n中文字幕断句与译文可读性\n制作简体中文字幕或翻译字幕时，先保住原意，再按汉语语意和语音停顿拆分。让姓名、数字与单位、否定词和所修饰的动词留在同一语块。示例「冷藏 12 小时」作为完整一块，后接「取出后再过滤」。在目标画幅用实际播放速度预览，若读不完，优先压缩冗余措辞或按语意重排停留时间。\n\n把关键画面信息写进口播\n为录屏教程、图表解说和含重要画面文字的视频写脚本时，标出仅靠画面才能获知的关键信息，在动作、图表结论或界面文字出现时，用旁白自然补足信息。示例「看这里」改成「在『导出』菜单里选择『保存为图片』」。只听音轨，检查观众能否理解关键操作和结果。需要独立音频描述时，在脚本里为描述留出空档。"
+      "display_name": "中文字幕与音视频无障碍 · Chinese Captions and Audio-Visual Accessibility",
+      "content": "# 中文字幕与音视频无障碍 · Chinese Captions and Audio-Visual Accessibility\nCheck captions against the source audio, identify unclear speakers, and include sounds that explain what happens. Keep Chinese names, numbers with units, and negation together in readable phrases, then review at playback speed with the sound off.\n\n无障碍字幕、说话人和关键声音\n有对白、旁白或关键音效时，为理解剧情所需的声音配同步文字，必要时标出说话人。用原声逐段校对自动字幕，尤其核对姓名、数字和否定词。提示词片段「字幕在听到警报时写『[警报响起]』。切到画外说话时，若画面无法辨认说话人，就标出姓名。」静音回看确认观众能看懂人物为何采取行动。\n\n中文字幕断句与译文可读性\n制作简体中文字幕或翻译字幕时，先保住原意，再按汉语语意和语音停顿拆分。让姓名、数字与单位、否定词和所修饰的动词留在同一语块。示例「冷藏 12 小时」作为完整一块，后接「取出后再过滤」。在目标画幅用实际播放速度预览，若读不完，优先压缩冗余措辞或按语意重排停留时间。\n\n把关键画面信息写进口播\n为录屏教程、图表解说和含重要画面文字的视频写脚本时，标出仅靠画面才能获知的关键信息，在动作、图表结论或界面文字出现时，用旁白自然补足信息。示例「看这里」改成「在『导出』菜单里选择『保存为图片』」。只听音轨，检查观众能否理解关键操作和结果。需要独立音频描述时，在脚本里为描述留出空档。"
     },
     {
       "document_id": "story.frame-hierarchy",
-      "display_name": "构图、景别、机位与轴线.md",
-      "content": "构图、留白与视觉焦点\n当画面信息多、主体容易被淹没时，先决定观众第一眼要看到什么。用主体大小、明暗反差和清楚的轮廓建立主次，沿视线或动作方向安排构图留白。前景只保留能交代距离或引导视线的物件，背景降低对比或细节。按实际交付比例看缩略图，确认重点没被边缘裁掉或被背景抢走。\n提示词片段「竖屏构图，醒目的红色救生圈挂在画面左侧，右侧是低对比的雾面海水，前景栏杆虚化成细线，右上方留出标题空间。」\n\n景别、机位、焦距与景深\n写镜头或生成静帧时，分别说明取景范围、机位高度与距离、对焦位置。交代空间可用宽视角全景，同时保留地点标志。看细节可用近景或特写，明确对焦在手、脸或道具。相机到主体的距离影响前后物体的相对大小，焦距和画幅决定视角。生成时把想要的空间关系直接写进提示词。\n提示词片段「柜台高度的斜侧近景，手和搪瓷杯占画面下半部，焦点落在杯沿裂纹，后方柜架柔和虚化。」\n\n180 度轴线、视线与正反打\n对话、追逐或相邻镜头里，先用双人镜头或全景交代位置，再标注画面左右、视线和运动方向。正反打的近景通常从轴线同一侧安排。确需换边时，用看得见的连续移位或新的全景重建位置，随后沿新方向接镜。拼起分镜检查观众能否立刻辨认谁在看谁、人物往哪走。\n分镜片段「双人中景，店员在画左朝右，顾客在画右朝左。接店员近景仍向画右看，再接顾客近景朝画左回望。」"
+      "display_name": "构图、景别、机位与轴线 · Composition, Shot Size, Camera Position, and the 180-Degree Rule",
+      "content": "# 构图、景别、机位与轴线 · Composition, Shot Size, Camera Position, and the 180-Degree Rule\nBuild a clear focal point and choose shot size, camera position, and focus for what viewers need to see. Establish the action axis and verify screen direction, eyelines, and framing across cuts at the delivery aspect ratio.\n\n构图、留白与视觉焦点\n当画面信息多、主体容易被淹没时，先决定观众第一眼要看到什么。用主体大小、明暗反差和清楚的轮廓建立主次，沿视线或动作方向安排构图留白。前景只保留能交代距离或引导视线的物件，背景降低对比或细节。按实际交付比例看缩略图，确认重点没被边缘裁掉或被背景抢走。\n提示词片段「竖屏构图，醒目的红色救生圈挂在画面左侧，右侧是低对比的雾面海水，前景栏杆虚化成细线，右上方留出标题空间。」\n\n景别、机位、焦距与景深\n写镜头或生成静帧时，分别说明取景范围、机位高度与距离、对焦位置。交代空间可用宽视角全景，同时保留地点标志。看细节可用近景或特写，明确对焦在手、脸或道具。相机到主体的距离影响前后物体的相对大小，焦距和画幅决定视角。生成时把想要的空间关系直接写进提示词。\n提示词片段「柜台高度的斜侧近景，手和搪瓷杯占画面下半部，焦点落在杯沿裂纹，后方柜架柔和虚化。」\n\n180 度轴线、视线与正反打\n对话、追逐或相邻镜头里，先用双人镜头或全景交代位置，再标注画面左右、视线和运动方向。正反打的近景通常从轴线同一侧安排。确需换边时，用看得见的连续移位或新的全景重建位置，随后沿新方向接镜。拼起分镜检查观众能否立刻辨认谁在看谁、人物往哪走。\n分镜片段「双人中景，店员在画左朝右，顾客在画右朝左。接店员近景仍向画右看，再接顾客近景朝画左回望。」"
     },
     {
       "document_id": "story.state-continuity",
-      "display_name": "场记、跨镜连续性与动态分镜.md",
-      "content": "服化道与动作接点的跨镜连续性\n跨镜续接同一动作时，给关键角色、服装和道具记录可见状态。逐镜核对上一镜结束与下一镜开始的手别、拿握位置、道具开合、服装变化和动作进度。用确认过的静帧复核细节。叙事确有变化时，安排观众能看见的原因或清楚的时间跳转。\n分镜片段「前镜结束时，右手捏着半开的蓝色信封，封口朝上。后镜特写从相同手势接起，左手进入画面抽出信纸。」\n\n低成本动态分镜与镜头时长\n镜头较多或转折不好读时，用粗略分镜图、预计时长和临时旁白拼一版动态分镜（animatic）。逐镜标出观众需要读到的信息和切点，按实际播放速度检查。关键动作被切掉就延长，信息重复就缩短或删镜，定下顺序和时长再精修。\n分镜片段「先看修表师停手，再切秒针开始走动，等观众看清后切回他的反应。」可对比先切秒针与先切反应两版，检查观众何时明白表已修好。"
+      "display_name": "场记、跨镜连续性与动态分镜 · Continuity Notes, Matching Across Shots, and Animatics",
+      "content": "# 场记、跨镜连续性与动态分镜 · Continuity Notes, Matching Across Shots, and Animatics\nRecord hand positions, wardrobe, props, and the progress of each action at shot boundaries. Make an animatic with rough frames and temporary audio to test where to cut and how long key actions need to remain visible.\n\n服化道与动作接点的跨镜连续性\n跨镜续接同一动作时，给关键角色、服装和道具记录可见状态。逐镜核对上一镜结束与下一镜开始的手别、拿握位置、道具开合、服装变化和动作进度。用确认过的静帧复核细节。叙事确有变化时，安排观众能看见的原因或清楚的时间跳转。\n分镜片段「前镜结束时，右手捏着半开的蓝色信封，封口朝上。后镜特写从相同手势接起，左手进入画面抽出信纸。」\n\n低成本动态分镜与镜头时长\n镜头较多或转折不好读时，用粗略分镜图、预计时长和临时旁白拼一版动态分镜（animatic）。逐镜标出观众需要读到的信息和切点，按实际播放速度检查。关键动作被切掉就延长，信息重复就缩短或删镜，定下顺序和时长再精修。\n分镜片段「先看修表师停手，再切秒针开始走动，等观众看清后切回他的反应。」可对比先切秒针与先切反应两版，检查观众何时明白表已修好。"
     },
     {
       "document_id": "story.color-script",
-      "display_name": "画面风格、光源与文生图.md",
-      "content": "美术风格、色彩脚本与光源\n需要统一美术风格时，先用几张代表帧建立色彩脚本。为场景指定主色、辅助色、强调色分别落在哪些物件上，补足材质、线条、光源和明暗边缘。让色彩变化对应故事转折。同一场景在分镜里用同一物理光源定位，例如柜台上方的灯，随反打机位重算它在画面里的方向。\n提示词片段「丝网印刷插画，旧书店以灰蓝墙面和米白纸张为主，暗红集中在书脊。柜台上方的暖灯落在摊开的书页上，阴影边缘清楚。」\n\n静帧文生图提示词\n文生图用于封面、镜头关键帧或分镜图时，把最重要的主体、数量和可见姿态写在前面，再写位置关系、环境、媒介、光线与所需景别。静帧选一个可见瞬间。多主体时逐一绑定颜色、动作和位置，生成后检查属性有没有串到另一个主体。\n提示词片段「两把雨伞搁在店门边，左侧闭合的墨绿长柄伞倚着门框，右侧打开的鹅黄折叠伞放在门垫上。傍晚潮湿的石板路，玻璃门内透出暖光，平视中景，纪实摄影。」"
+      "display_name": "画面风格、光源与文生图 · Visual Style, Light Sources, and Text-to-Image",
+      "content": "# 画面风格、光源与文生图 · Visual Style, Light Sources, and Text-to-Image\nUse representative frames to assign a palette, materials, and a physical light source to each scene. In a text-to-image prompt, state the main subject, count, pose, and spatial relationships before the medium and styling.\n\n美术风格、色彩脚本与光源\n需要统一美术风格时，先用几张代表帧建立色彩脚本。为场景指定主色、辅助色、强调色分别落在哪些物件上，补足材质、线条、光源和明暗边缘。让色彩变化对应故事转折。同一场景在分镜里用同一物理光源定位，例如柜台上方的灯，随反打机位重算它在画面里的方向。\n提示词片段「丝网印刷插画，旧书店以灰蓝墙面和米白纸张为主，暗红集中在书脊。柜台上方的暖灯落在摊开的书页上，阴影边缘清楚。」\n\n静帧文生图提示词\n文生图用于封面、镜头关键帧或分镜图时，把最重要的主体、数量和可见姿态写在前面，再写位置关系、环境、媒介、光线与所需景别。静帧选一个可见瞬间。多主体时逐一绑定颜色、动作和位置，生成后检查属性有没有串到另一个主体。\n提示词片段「两把雨伞搁在店门边，左侧闭合的墨绿长柄伞倚着门框，右侧打开的鹅黄折叠伞放在门垫上。傍晚潮湿的石板路，玻璃门内透出暖光，平视中景，纪实摄影。」"
     },
     {
       "document_id": "story.structure-guide",
-      "display_name": "参考图、结构控制与局部重绘.md",
-      "content": "深度、边缘与姿态控制\n文字反复改仍对不齐构图时，模型支持 ControlNet 等结构控制的话，按问题选输入。空间前后关系用深度图，产品外形用边缘图，人体关节用姿态骨架。按所用控制模型准备对应格式，先试一项，再逐项加入或调整。检查结构是否改善、是否把参考图里多余的背景带进来。只有文本时，可明确遮挡关系和位置。\n提示词片段「人物双脚都在画内，前景左边的矮墙只挡住长椅一角，拱门在人物身后两步，远处台阶仍可见。」\n\n多参考图的角色、构图与风格分工\n模型支持多参考图时，在提示词中为每张图写明只需借用的要素，例如人物身份、产品外形、构图或色调。先用最少的参考图，再按需要补充。遇到脸、道具或背景串图时，先把对应参考图单独试一遍，再检查引用角色与生成结果。\n提示词片段「图一提供短发、圆框眼镜和藏蓝风衣。图二提供楼梯的构图与人物在画面右侧的站位。图三只参考暖灰色调和细颗粒质感。」\n\n静帧局部重绘与保留项\n构图已合适、只有局部出错时，若模型支持图像编辑，先点名要修的区域、目标状态与关键保留项。支持蒙版时圈定缺陷，给需要衔接的边缘留适量上下文。把改前改后并排查看，检查边缘接缝、光影和保留项。\n提示词片段「只把桌面左下的破损信封改成封口完整的牛皮纸信封，保留手的位置、信封的角度和右侧窗光。」"
+      "display_name": "参考图、结构控制与局部重绘 · Reference Images, Structural Controls, and Inpainting",
+      "content": "# 参考图、结构控制与局部重绘 · Reference Images, Structural Controls, and Inpainting\nWhen the model supports it, pick depth, edge, or pose guidance for the specific structure you need, and give each reference image a distinct job. For inpainting, mask the affected area and inspect both the repair and the surrounding details.\n\n深度、边缘与姿态控制\n文字反复改仍对不齐构图时，模型支持 ControlNet 等结构控制的话，按问题选输入。空间前后关系用深度图，产品外形用边缘图，人体关节用姿态骨架。按所用控制模型准备对应格式，先试一项，再逐项加入或调整。检查结构是否改善、是否把参考图里多余的背景带进来。只有文本时，可明确遮挡关系和位置。\n提示词片段「人物双脚都在画内，前景左边的矮墙只挡住长椅一角，拱门在人物身后两步，远处台阶仍可见。」\n\n多参考图的角色、构图与风格分工\n模型支持多参考图时，在提示词中为每张图写明只需借用的要素，例如人物身份、产品外形、构图或色调。先用最少的参考图，再按需要补充。遇到脸、道具或背景串图时，先把对应参考图单独试一遍，再检查引用角色与生成结果。\n提示词片段「图一提供短发、圆框眼镜和藏蓝风衣。图二提供楼梯的构图与人物在画面右侧的站位。图三只参考暖灰色调和细颗粒质感。」\n\n静帧局部重绘与保留项\n构图已合适、只有局部出错时，若模型支持图像编辑，先点名要修的区域、目标状态与关键保留项。支持蒙版时圈定缺陷，给需要衔接的边缘留适量上下文。把改前改后并排查看，检查边缘接缝、光影和保留项。\n提示词片段「只把桌面左下的破损信封改成封口完整的牛皮纸信封，保留手的位置、信封的角度和右侧窗光。」"
     },
     {
       "document_id": "story.image-motion",
-      "display_name": "图生视频、文生视频与动作顺序.md",
-      "content": "图生视频、静态首帧与主体运动\n图生视频已有静态首帧时，先检查原图的姿态、动势和背景能否承接动作。提示词集中写哪些东西动、向哪里动、动多快，以及哪些位置要保持稳定。示例「桌上的白杯保持原位，只有热气向上缓慢飘散。背景构图与机位保持稳定，连续单镜头。」需要沿用原图造型时，用简短称呼定位主体。回看首尾与中段，确认杯子、热气、背景各自符合预期。\n\n文生视频的单镜头提示词\n文生视频从一个可拍的时刻起笔。写清主体和主要动作，再给出发生地点、画面关系、机位、光线与必要风格。把抽象情绪变成可见表演。需要换地点、跳时间或切视角时，可拆成分镜后剪接。提示词示例「傍晚的空车站，穿黄色雨衣的乘客捏紧车票，转头望向亮起的进站灯。平视中近景缓慢靠近，站台冷光，玻璃上有细雨。」回看片段能否读出一个完整动作。\n\n视频动作的起势、过程和收势\n需要生成连贯动作时，用起势、接触或转折、收势描述同一镜头内的时间顺序。把动作数量和速度控制在所选片段时长能看清的范围内。示例「桌上的信纸被风掀起一角，手掌随后压住纸边，纸面逐渐平复，最后停在手掌压住纸的状态。」回看中间是否有可辨认的接触和变化，尾部是否留出剪接所需的停留。"
+      "display_name": "图生视频、文生视频与动作顺序 · Image-to-Video, Text-to-Video, and Action Sequence",
+      "content": "# 图生视频、文生视频与动作顺序 · Image-to-Video, Text-to-Video, and Action Sequence\nStart with one shootable moment, describe who or what moves and in which direction, and list what should stay still. For complex action, set visible stages or divide it into shots, then inspect the middle as well as the first and last frames.\n\n图生视频、静态首帧与主体运动\n图生视频已有静态首帧时，先检查原图的姿态、动势和背景能否承接动作。提示词集中写哪些东西动、向哪里动、动多快，以及哪些位置要保持稳定。示例「桌上的白杯保持原位，只有热气向上缓慢飘散。背景构图与机位保持稳定，连续单镜头。」需要沿用原图造型时，用简短称呼定位主体。回看首尾与中段，确认杯子、热气、背景各自符合预期。\n\n文生视频的单镜头提示词\n文生视频从一个可拍的时刻起笔。写清主体和主要动作，再给出发生地点、画面关系、机位、光线与必要风格。把抽象情绪变成可见表演。需要换地点、跳时间或切视角时，可拆成分镜后剪接。提示词示例「傍晚的空车站，穿黄色雨衣的乘客捏紧车票，转头望向亮起的进站灯。平视中近景缓慢靠近，站台冷光，玻璃上有细雨。」回看片段能否读出一个完整动作。\n\n视频动作的起势、过程和收势\n需要生成连贯动作时，用起势、接触或转折、收势描述同一镜头内的时间顺序。把动作数量和速度控制在所选片段时长能看清的范围内。示例「桌上的信纸被风掀起一角，手掌随后压住纸边，纸面逐渐平复，最后停在手掌压住纸的状态。」回看中间是否有可辨认的接触和变化，尾部是否留出剪接所需的停留。"
     },
     {
       "document_id": "story.camera-motion",
-      "display_name": "运镜、首尾帧与提示词调优.md",
-      "content": "推镜、跟拍与固定机位的提示词\n为每镜写清机位如何变、跟着谁、起止构图是什么。推镜是相机向主体靠近，变焦改变视角，平摇是相机转向，横移是机位平行移动。固定镜头可写三脚架机位和允许的画内运动。示例「从半身中景缓慢向前推到手上的木刻纹理，焦点落在刻线，主体与桌面保持原位。」若画面意外漂移，先用背景垂直边缘检查机位，再检查首帧动势与模型控制。图生视频即使写明固定机位，生成后也要检查画面是否漂移。\n\n首尾帧参考与中间动作\n当片段必须从明确的首帧到指定尾帧时，在当前模型或工作流确认支持首尾帧输入后使用两张参考。尽量统一主体、画幅和光线，并说明中间变化及方向。示例「首帧盒盖闭合，尾帧盒盖打开。手指抓住盖沿，盒盖绕后部铰链缓慢抬起，盒体始终压在桌面。」逐段检查变化有无跳跃、变形或中途切镜。只有首帧输入时，可用目标状态指导片段，并把接点留给剪辑核对。\n\n生成失败后的提示词对照试验\n镜头跑偏、动作失真或风格漂移时，先定位画面哪个可见条件失败。保留同一输入、模型与可固定的设置，每次只调整一个变量，例如动作速度、机位或参考帧。优先把目标写成可见状态，例如「镜头固定，白布的边缘轻轻摆动」。负面提示字段及写法依所选模型能力，记录实际试用结果。相同设置有随机波动时，多次抽看后再判断效果。"
+      "display_name": "运镜、首尾帧与提示词调优 · Camera Movement, First and Last Frames, and Prompt Refinement",
+      "content": "# 运镜、首尾帧与提示词调优 · Camera Movement, First and Last Frames, and Prompt Refinement\nState the camera move, its subject, and the framing at both ends. When first and last frame inputs are supported, match subject, lighting, and aspect ratio and describe the intermediate action, then check the shot for drift or jumps.\n\n推镜、跟拍与固定机位的提示词\n为每镜写清机位如何变、跟着谁、起止构图是什么。推镜是相机向主体靠近，变焦改变视角，平摇是相机转向，横移是机位平行移动。固定镜头可写三脚架机位和允许的画内运动。示例「从半身中景缓慢向前推到手上的木刻纹理，焦点落在刻线，主体与桌面保持原位。」若画面意外漂移，先用背景垂直边缘检查机位，再检查首帧动势与模型控制。图生视频即使写明固定机位，生成后也要检查画面是否漂移。\n\n首尾帧参考与中间动作\n当片段必须从明确的首帧到指定尾帧时，在当前模型或工作流确认支持首尾帧输入后使用两张参考。尽量统一主体、画幅和光线，并说明中间变化及方向。示例「首帧盒盖闭合，尾帧盒盖打开。手指抓住盖沿，盒盖绕后部铰链缓慢抬起，盒体始终压在桌面。」逐段检查变化有无跳跃、变形或中途切镜。只有首帧输入时，可用目标状态指导片段，并把接点留给剪辑核对。\n\n生成失败后的提示词对照试验\n镜头跑偏、动作失真或风格漂移时，先定位画面哪个可见条件失败。保留同一输入、模型与可固定的设置，每次只调整一个变量，例如动作速度、机位或参考帧。优先把目标写成可见状态，例如「镜头固定，白布的边缘轻轻摆动」。负面提示字段及写法依所选模型能力，记录实际试用结果。相同设置有随机波动时，多次抽看后再判断效果。"
     },
     {
       "document_id": "story.tts-pronunciation",
-      "display_name": "中文配音、声音表演与对白口型.md",
-      "content": "中文配音的数字、专名和多音字\n中文旁白、口播或台词送进 TTS 前，按语义改写数字、日期、单位和缩写的口播读法。试读人名、地名、品牌和多音字，保留画面字幕需要的写法。给改稿的提示可写「把 18% 读作百分之十八，把编号 0307 逐位读作零三零七，字幕保留原样」。发现误读时按短句重试，核对读法和原意。\n\n旁白音色、语气与停连\n旁白要自然、有情绪或少一点播报腔时，先写清说话对象、此刻的意图和应强调的信息，再用口语句式、标点和分句表达停连。试音比较实际音色和语速，同一人物沿用试听确认的音色。支持参考音频时可试用已获授权、干净且语气相符的单人样本。给改稿的提示可写「像压低声音提醒同伴。先说『门还开着。』留一拍，再说『别回头。』」合成文本只保留要朗读的内容。\n\n角色对白、抢话与口型时序\n双人对白或短剧先按说话人拆出台词，每轮写清说话动作和对方的反应，生成后用实测语音时长安排接话、犹豫和停顿。例「甲追问『钥匙呢？』乙看一眼空钩，才答『我没拿。』」接话太齐时留反应空拍，台词塞不进镜头时先压缩措辞或给镜头留时长。画面看得见嘴时随画试听，对齐开口、收口和重要动作，避免吞掉词头词尾。"
+      "display_name": "中文配音、声音表演与对白口型 · Chinese Voiceover, Vocal Performance, and Dialogue Lip Sync",
+      "content": "# 中文配音、声音表演与对白口型 · Chinese Voiceover, Vocal Performance, and Dialogue Lip Sync\nWrite the spoken form of Chinese numbers, units, names, and ambiguous characters, and audition punctuation, emphasis, and pacing on the chosen voice. Check lip sync at visible speech cues and preserve the precise written form where viewers need it on screen.\n\n中文配音的数字、专名和多音字\n中文旁白、口播或台词送进 TTS 前，按语义改写数字、日期、单位和缩写的口播读法。试读人名、地名、品牌和多音字，保留画面字幕需要的写法。给改稿的提示可写「把 18% 读作百分之十八，把编号 0307 逐位读作零三零七，字幕保留原样」。发现误读时按短句重试，核对读法和原意。\n\n旁白音色、语气与停连\n旁白要自然、有情绪或少一点播报腔时，先写清说话对象、此刻的意图和应强调的信息，再用口语句式、标点和分句表达停连。试音比较实际音色和语速，同一人物沿用试听确认的音色。支持参考音频时可试用已获授权、干净且语气相符的单人样本。给改稿的提示可写「像压低声音提醒同伴。先说『门还开着。』留一拍，再说『别回头。』」合成文本只保留要朗读的内容。\n\n角色对白、抢话与口型时序\n双人对白或短剧先按说话人拆出台词，每轮写清说话动作和对方的反应，生成后用实测语音时长安排接话、犹豫和停顿。例「甲追问『钥匙呢？』乙看一眼空钩，才答『我没拿。』」接话太齐时留反应空拍，台词塞不进镜头时先压缩措辞或给镜头留时长。画面看得见嘴时随画试听，对齐开口、收口和重要动作，避免吞掉词头词尾。"
     },
     {
       "document_id": "story.music-cues",
-      "display_name": "背景音乐、拟音与环境声.md",
-      "content": "背景音乐的选曲、入点与留白\n选背景音乐（BGM）前，先为每段标记叙事作用、入点、收点和留白。给素材检索的描述可写「解释段选无歌词、节拍稳定、配器稀疏的轻打击乐。实验证据出现时先撤音乐，结果揭晓后再进」。需要贴合时长时优先找合适的乐句起止点，试听剪接处的节拍、尾音和配乐转场。拿掉配乐再对比一次，确认音乐确实推动情绪或帮助段落衔接。\n\n拟音、动作音效与画面同步\n为脚步、布料、按钮、开门等动作挑音效（SFX）时，先标出画面触发点，再描述声源、材质、动作力度、远近和尾音。给素材检索的描述可写「近景木门插销，金属短促一扣，尾音短」，让瞬态对准插销扣住的画格。密集动作先保留影响叙事的声音，试听音效与对白是否争抢同一瞬间，接缝出现啪声时再修剪或加短淡入或淡出。\n\n环境声与剪辑接缝的底噪\n同一场景切近景、反打或剪掉一段对白时，优先用同场同录音位置的安静底声（room tone）补齐接缝，再按叙事需要铺环境声（ambience）。例如厨房切到人物反应时，保持轻微的冰箱底声连续，水壶烧开只在它应被注意的段落出现。闭眼回听切点，确认底噪没有突然消失，循环没有明显重复，环境声没有盖住字。"
+      "display_name": "背景音乐、拟音与环境声 · Background Music, Foley, and Ambient Sound",
+      "content": "# 背景音乐、拟音与环境声 · Background Music, Foley, and Ambient Sound\nPlace music cues and intentional silence where they serve the story, and align Foley to the visible event that produces it. Use matching room tone to smooth cuts and listen for effects that compete with speech.\n\n背景音乐的选曲、入点与留白\n选背景音乐（BGM）前，先为每段标记叙事作用、入点、收点和留白。给素材检索的描述可写「解释段选无歌词、节拍稳定、配器稀疏的轻打击乐。实验证据出现时先撤音乐，结果揭晓后再进」。需要贴合时长时优先找合适的乐句起止点，试听剪接处的节拍、尾音和配乐转场。拿掉配乐再对比一次，确认音乐确实推动情绪或帮助段落衔接。\n\n拟音、动作音效与画面同步\n为脚步、布料、按钮、开门等动作挑音效（SFX）时，先标出画面触发点，再描述声源、材质、动作力度、远近和尾音。给素材检索的描述可写「近景木门插销，金属短促一扣，尾音短」，让瞬态对准插销扣住的画格。密集动作先保留影响叙事的声音，试听音效与对白是否争抢同一瞬间，接缝出现啪声时再修剪或加短淡入或淡出。\n\n环境声与剪辑接缝的底噪\n同一场景切近景、反打或剪掉一段对白时，优先用同场同录音位置的安静底声（room tone）补齐接缝，再按叙事需要铺环境声（ambience）。例如厨房切到人物反应时，保持轻微的冰箱底声连续，水壶烧开只在它应被注意的段落出现。闭眼回听切点，确认底噪没有突然消失，循环没有明显重复，环境声没有盖住字。"
     },
     {
       "document_id": "story.voice-music",
-      "display_name": "人声与配乐混音、成片试听.md",
-      "content": "人声听不清时压低配乐\n旁白或对白听不清时，先平衡各句人声音量，再按实测的旁白或对白区间做配乐闪避（ducking）。让背景音乐在人声进入前平滑压低，在一段话真正结束后回升，短句间的停顿可维持低位，避免音量忽上忽下。给混音的提示可写「问题和回答之间保持配乐低位，答案说完后再恢复，开头和句尾都要听清」。增益和淡变按实际试听调整。\n\n成片试听、削波与声画同步\n混音后回放导出成片，先关字幕用手机外放听一遍，判断人声、数字和关键信息能否听清。再用耳机查剪辑接缝、突发爆音、配乐回升、音画同步和句尾截断。最响的一段同时检查输出电平和削波，单轨正常时也要检查叠加后的峰值。记录时间点和症状，例如「开门落锁时盖住了句尾」，修正后复听该段和相邻转场。"
+      "display_name": "人声与配乐混音、成片试听 · Mixing Voice and Music and Reviewing the Final Audio",
+      "content": "# 人声与配乐混音、成片试听 · Mixing Voice and Music and Reviewing the Final Audio\nBalance speech first, then lower music smoothly across measured dialogue ranges and bring it back after the thought ends. Review the export on a speaker and headphones for intelligibility, clipping, transitions, and sync.\n\n人声听不清时压低配乐\n旁白或对白听不清时，先平衡各句人声音量，再按实测的旁白或对白区间做配乐闪避（ducking）。让背景音乐在人声进入前平滑压低，在一段话真正结束后回升，短句间的停顿可维持低位，避免音量忽上忽下。给混音的提示可写「问题和回答之间保持配乐低位，答案说完后再恢复，开头和句尾都要听清」。增益和淡变按实际试听调整。\n\n成片试听、削波与声画同步\n混音后回放导出成片，先关字幕用手机外放听一遍，判断人声、数字和关键信息能否听清。再用耳机查剪辑接缝、突发爆音、配乐回升、音画同步和句尾截断。最响的一段同时检查输出电平和削波，单轨正常时也要检查叠加后的峰值。记录时间点和症状，例如「开门落锁时盖住了句尾」，修正后复听该段和相邻转场。"
     }
   ],
   "schema_version": 1,
