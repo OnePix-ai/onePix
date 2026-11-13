@@ -22,7 +22,10 @@ describe("packaged creation boot resources", () => {
         await cp(resolve(repositoryRoot, "apps/desktop", resource.from), join(root, resource.to), { recursive: true });
       }
       const knowledge = await loadPackagedKnowledgeSources(root);
-      expect(knowledge.map(source => source.body.collection_id)).toEqual(["creative-briefing", "video-storytelling"]);
+      expect(knowledge.map(source => source.body.collection_id)).toEqual([
+        "creative-briefing", "video-storytelling", "production-common-sense", "production-repair",
+        "source-material-editing", "production-templates",
+      ]);
       const examples = await loadPackagedResourceExamples(root);
       expect(Object.keys(examples.body.skills).length).toBeGreaterThan(0);
     } finally {

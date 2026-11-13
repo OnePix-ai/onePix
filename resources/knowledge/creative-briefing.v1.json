@@ -1,24 +1,34 @@
 {
   "collection_id": "creative-briefing",
-  "description": "Practical guidance for turning an idea into a reviewable creative brief.",
-  "display_name": "Creative briefing",
+  "description": "视频任务的受众、创作目标、交付条件、语气和事实来源。Creative briefing for audience, outcomes, constraints, and evidence.",
+  "display_name": "创作简报",
   "documents": [
     {
-      "content": "Use the briefcraftmarker method: state the audience, the change the work should create, and the single promise the audience should remember. Separate evidence from aspiration. Write one sentence for the desired outcome, then list observable signals that would show the outcome was achieved. Keep assumptions explicit so a reviewer can challenge them without rewriting the whole brief.",
-      "display_name": "Outcome and audience.md",
+      "content": "创作简报先写清视频面向哪类观众、他们现在知道什么、看完希望记住哪一个要点或完成什么动作。把目标写成一句可观察的变化，再列出成片能展示的证据。例「面向第一次手冲咖啡的观众，先看懂磨豆粗细如何影响萃取，再能对比同一配方下两杯的流速。」将已经掌握的证据与尚待验证的假设分别写清。\n\nState the audience, the change the work should create, and the single promise the audience should remember. Separate evidence from aspiration. Write one sentence for the desired outcome, then list observable signals that would show the outcome was achieved. Keep assumptions explicit so a reviewer can challenge them without rewriting the whole brief.",
+      "display_name": "目标受众与观众记忆点.md",
       "document_id": "brief.outcome"
     },
     {
-      "content": "Record deliverables, channels, aspect ratios, duration targets, language, accessibility needs, review owners, and the final decision date. Distinguish fixed constraints from preferences. Add a short out-of-scope list to prevent accidental expansion. When inputs conflict, surface the conflict and ask for a decision instead of silently choosing one.",
-      "display_name": "Constraints and deliverables.md",
+      "content": "在创作简报记录交付渠道、画幅、时长、语言、无障碍要求和已确认的限制。把固定条件、偏好和可由 Agent 决定的选项写清。例「30 秒竖屏、中文字幕是交付约束。浅色背景是偏好。镜头数量由素材和节奏决定。」在生成前标出影响成片的冲突和假设。\n\nRecord deliverables, channels, aspect ratios, duration targets, language, accessibility needs, review owners, and the final decision date. Distinguish fixed constraints from preferences. Add a short out-of-scope list to prevent accidental expansion. When inputs conflict, surface the conflict and ask for a decision instead of silently choosing one.",
+      "display_name": "交付条件、时长与画幅.md",
       "document_id": "brief.constraints"
     },
     {
-      "content": "Translate tone words into observable choices. For example, define calm through pacing, shot duration, spacing, and restrained transitions rather than relying on the adjective alone. Include two positive references and one anti-reference, explaining the specific quality to borrow or avoid. Confirm that all referenced assets are approved for the intended use.",
-      "display_name": "Tone and references.md",
+      "content": "把“平静”“紧张”“高级”等形容词变成看得见、听得出的选择。例「平静」可体现为相对稳定的机位、较舒缓的句间停顿和较少的转场。给参考图或参考片标注要借鉴的具体部分，核对参考的使用范围。审片时按光线、构图、镜头节奏和声音逐项检查。\n\nTranslate tone words into observable choices. For example, define calm through pacing, shot duration, spacing, and restrained transitions rather than relying on the adjective alone. Include two positive references and one anti-reference, explaining the specific quality to borrow or avoid. Confirm that all referenced assets are approved for the intended use.",
+      "display_name": "语气、风格参考与可见特征.md",
       "document_id": "brief.tone"
+    },
+    {
+      "document_id": "brief.viewer-baseline",
+      "display_name": "受众现状与教程目标.md",
+      "content": "需求只有主题，或要为不同熟练度的观众制作教程、科普时，先写观众已有的知识、眼前要完成的任务和会卡住的那一步。用可观察的动作定义交付结果，据此决定哪些背景解释要进脚本。提示词片段「观众会用表格，但第一次做预算。看完能用实际支出减去计划支出，并说出正数代表什么。按这个起点安排演示步骤。」"
+    },
+    {
+      "document_id": "brief.claim-evidence",
+      "display_name": "事实主张、引用与画面证据.md",
+      "content": "为数据科普、产品演示、采访和纪实视频写稿时，逐条对应事实主张、原始出处与成片证据，保留数字的时间、范围与单位，记录引用的说话人和原意。原始素材缺失时，在脚本中标明待核实。示意或情景重现要明确标注。例如一段单次操作录屏能展示本次结果，文案也保留「本次演示」的范围。"
     }
   ],
   "schema_version": 1,
-  "version": "1.0.0"
+  "version": "1.1.0"
 }
