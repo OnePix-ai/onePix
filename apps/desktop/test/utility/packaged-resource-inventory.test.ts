@@ -10,7 +10,7 @@ import { type ResourceCatalogCursor, type ResourceIdentity } from "@onepix/domai
 import { loadCompiledAgentSkills } from "../../../../packages/node-engine/src/internal/utility/agent/compiled-skills.js";
 import { loadPackagedCreationResources } from "../../../../packages/node-engine/src/internal/utility/resources/packaged-inventory.js";
 import { canonicalAgentJson } from "../../../../packages/persistence/src/agent-record-file.js";
-import { prepareStyleScene, StyleFontLoader } from "@onepix/resources/node";
+import { loadPackagedKnowledgeSources, prepareStyleScene, StyleFontLoader } from "@onepix/resources/node";
 import { styleProfileBodySchema, styleSourceBodySchema, styleAssetDependencies, materializeStyleSource } from "@onepix/domain";
 
 let fixtureRoot: string | undefined;
@@ -119,7 +119,9 @@ it("joins skill content and provenance before rejecting without publishing later
 
 it("loads the actual packaged source inventory with stable exact identities and honest readiness", async () => {
   const { root, inventory } = await setup(); const headers = await inventory.headers();
-  expect(headers.filter(item => item.metadata.ref.kind === "knowledge")).toHaveLength(8);
+  const knowledge = await loadPackagedKnowledgeSources(resolve("resources"));
+  const knowledgeIds = knowledge.flatMap(({ body }) => [body.collection_id, ...body.documents.map(document => document.document_id)]);
+  expect(headers.filter(item => item.metadata.ref.kind === "knowledge").map(item => item.metadata.ref.id).sort()).toEqual(knowledgeIds.sort());
   expect(headers.filter(item => item.metadata.ref.kind === "skill")).toHaveLength(18);
   expect(headers.filter(item => item.metadata.ref.kind === "style" && item.metadata.style_type === "preset")).toHaveLength(37);
   expect(headers.filter(item => item.metadata.style_type === "layout")).toHaveLength(37);
@@ -170,7 +172,7 @@ it("keeps packaged knowledge readable and cloneable without permitting builtin w
   if (current.content.body.subtype !== "document") throw new Error("expected actual packaged document");
   const section = current.content.body.sections[0]!;
   const full = unwrapResource(await knowledge.readSection(access, document.metadata.ref, section.id, { offset: 0, limit: 65_536 }));
-  expect(full.text).toContain("briefcraftmarker"); expect(full.next_offset).toBeUndefined();
+  expect(full.text).toContain("第一次手冲咖啡"); expect(full.next_offset).toBeUndefined();
   expect(current.content.body.source.usage).toEqual({ state: "unknown" });
   expect(current.content.body.evidence.authority.level).toBe("unassessed");
   expect(unwrapResource(await repository.history(access, identity, { limit: 64 })).items).toEqual([document.metadata.ref]);

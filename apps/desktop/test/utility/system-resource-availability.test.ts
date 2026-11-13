@@ -63,7 +63,8 @@ it("makes actual packaged knowledge usable through original validation, indexing
   expect(after.catalog_revision).toBe(before.catalog_revision);
   expect(after.system_inventory_digest).not.toBe(before.system_inventory_digest);
   expect(after.items.find(value => value.ref.id === f.ref.id)!.status).toEqual(owned.state.status);
-  const search = unwrapResource(await f.knowledge.search(access, f.ref, { query: "briefcraftmarker", limit: 8 }));
+  const searchInput = { query: "第一次手冲咖啡", limit: 8 };
+  const search = unwrapResource(await f.knowledge.search(access, f.ref, searchInput));
   expect(search.indexed).toBe(true); expect(search.items).toHaveLength(1);
   expect(search.items[0]!.citation).toMatchObject({ resource_ref: f.ref, section_id: "content", interpretation: "source_material", usage: { state: "unknown" } });
   const slot = { scope, kind: "knowledge", purpose: "research" } as const;
@@ -75,7 +76,7 @@ it("makes actual packaged knowledge usable through original validation, indexing
   expect(unwrapResource(await restart.availability.ensure(access, f.ref))).toEqual(receipt);
   expect(rebuild).not.toHaveBeenCalled();
   expect((await restart.inventory.read(f.ref))!.state).toEqual(owned.state);
-  expect(unwrapResource(await restart.knowledge.search(access, f.ref, { query: "briefcraftmarker", limit: 8 }))).toEqual(search);
+  expect(unwrapResource(await restart.knowledge.search(access, f.ref, searchInput))).toEqual(search);
 });
 
 it("keeps concurrent requests on one original admission and exposes pending progress without read-triggered effects", async () => {
@@ -185,7 +186,7 @@ it("keeps failed actual indexing unavailable and uses distinct derived evidence 
   const failed = unwrapResource(await f.availability.ensure(access, f.ref));
   expect(failed.validation?.validation.state).toBe("passed"); expect(failed.projection?.state).toBe("failed");
   expect((await f.inventory.read(f.ref))!.state.status.effective_ref).toBeNull();
-  expect(unwrapResource(await f.knowledge.search(access, f.ref, { query: "briefcraftmarker", limit: 8 })).indexed).toBe(false);
+  expect(unwrapResource(await f.knowledge.search(access, f.ref, { query: "第一次手冲咖啡", limit: 8 })).indexed).toBe(false);
   const newPolicy = hash({ owner: "knowledge", parser: 1, indexer: 2 });
   const next = await setup(f.root, { policyKey: newPolicy });
   expect(await next.availability.read(f.ref)).toBeUndefined();

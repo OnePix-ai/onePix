@@ -63,7 +63,7 @@ it("constructs the three actual owners and toolkit without eagerly evaluating or
   for (const kind of ["style", "knowledge", "skill"] as const) expect(f.host.toolkit.operations.some(operation => operation.id === `resources.${kind}.mutate`)).toBe(true);
   const ref = page.items.find(value => value.ref.id === "brief.outcome")!.ref;
   unwrapResource(await f.host.availability.ensure(access, ref));
-  expect(unwrapResource(await f.host.owners.knowledge.search(access, ref, { query: "briefcraftmarker", limit: 8 })).items[0]!.citation.resource_ref).toEqual(ref);
+  expect(unwrapResource(await f.host.owners.knowledge.search(access, ref, { query: "第一次手冲咖啡", limit: 8 })).items[0]!.citation.resource_ref).toEqual(ref);
   expect(f.calls.renders).toBe(0); expect(f.calls.evaluation).toBe(0);
 });
 

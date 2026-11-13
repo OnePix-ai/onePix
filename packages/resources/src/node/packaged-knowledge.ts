@@ -18,7 +18,7 @@ async function read(root: string, segments: string[]) {
 /** Fixed package paths only; this does not expose an arbitrary model file reader. */
 export async function loadPackagedKnowledgeSources(resourcesRoot: string) {
   const root = pinResourcesRoot(resourcesRoot), collections = [];
-  for (const name of ["creative-briefing", "video-storytelling"]) {
+  for (const name of ["creative-briefing", "video-storytelling", "production-common-sense", "production-repair", "source-material-editing", "production-templates"]) {
     const source = await read(root, ["knowledge", `${name}.v1.json`]);
     const body = collection.parse(source.value);
     if (body.collection_id !== name || new Set(body.documents.map(doc => doc.document_id)).size !== body.documents.length) throw new TypeError("Packaged knowledge inventory is inconsistent");

@@ -4834,8 +4834,14 @@ function expectWorkflowBootstrap(steps: readonly WorkflowStep[]): void {
 
 
 describe("local production package integration", () => {
-  it("seals only the reviewed template catalog resource build input",async()=>{
-    const manifest=JSON.parse(await buildInputManifest([],["resources/template-sources/catalog.ts"]));
+  it("seals reviewed template and built-in knowledge build inputs",async()=>{
+    const manifest=JSON.parse(await buildInputManifest([], [
+      "resources/template-sources/catalog.ts",
+      "resources/knowledge/production-common-sense.v1.json",
+      "resources/knowledge/production-repair.v1.json",
+      "resources/knowledge/source-material-editing.v1.json",
+      "resources/knowledge/production-templates.v1.json",
+    ]));
     expect(()=>validateProviderCoreBuildInputManifest(Buffer.from(JSON.stringify(manifest)),"fixture")).not.toThrow();
     const unknown={...manifest,inputs:manifest.inputs.map((input:{path:string;sha256:string})=>input.path==="resources/template-sources/catalog.ts"?{...input,path:"resources/template-sources/unreviewed.ts"}:input)};
     expect(()=>validateProviderCoreBuildInputManifest(Buffer.from(JSON.stringify(unknown)),"fixture")).toThrow(/build-input manifest is invalid/iu);

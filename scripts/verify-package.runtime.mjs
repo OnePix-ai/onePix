@@ -108,6 +108,10 @@ const ALLOWED_MAIN_BUILD_RESOURCE_PATHS = new Set([
   "resources/template-sources/catalog.ts",
   "resources/knowledge/creative-briefing.v1.json",
   "resources/knowledge/video-storytelling.v1.json",
+  "resources/knowledge/production-common-sense.v1.json",
+  "resources/knowledge/production-repair.v1.json",
+  "resources/knowledge/source-material-editing.v1.json",
+  "resources/knowledge/production-templates.v1.json",
 ]);
 const SENSITIVE_RAW_PROPERTY = new Set([
   "rawbody",
