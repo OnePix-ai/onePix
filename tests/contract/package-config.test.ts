@@ -1075,16 +1075,30 @@ describe("desktop package configuration", () => {
   });
 
   it.each([
+    "packages/provider-adapters/src/ark-agent-plan/asr-adapter.ts",
+    "packages/provider-adapters/src/ark-agent-plan/asr-codec.ts",
+    "packages/provider-adapters/src/ark-agent-plan/asr-contracts.ts",
     "packages/provider-adapters/src/ark-agent-plan/catalog.ts",
     "packages/provider-adapters/src/ark-agent-plan/image-contracts.ts",
     "packages/provider-adapters/src/ark-agent-plan/index.ts",
+    "packages/provider-adapters/src/ark-agent-plan/model-catalog.ts",
+    "packages/provider-adapters/src/ark-agent-plan/production-capability.ts",
     "packages/provider-adapters/src/ark-agent-plan/registration.ts",
+    "packages/provider-adapters/src/ark-agent-plan/speech-adapter.ts",
+    "packages/provider-adapters/src/ark-agent-plan/speech-contracts.ts",
     "packages/provider-adapters/src/ark-agent-plan/video-contracts.ts",
     "packages/provider-adapters/src/capabilities/evidence.ts",
     "packages/provider-adapters/src/capabilities/index.ts",
     "packages/provider-adapters/src/capabilities/probe.ts",
     "packages/provider-adapters/src/capabilities/probe-contract.ts",
-  ])("seals the model capability source %s in the Main build-input manifest", async (path) => {
+    "packages/provider-adapters/src/catalog/unsupported-models.ts",
+    "packages/provider-adapters/src/core/base64.ts",
+    "packages/provider-adapters/src/core/text-output-diagnostic.ts",
+    "packages/provider-adapters/src/http/text-request-body.ts",
+    "packages/provider-adapters/src/node/ark-agent-plan-asr-codec.ts",
+    "packages/provider-adapters/src/node/volcengine-signature.ts",
+    "packages/provider-adapters/src/token-plan/text-settings.ts",
+  ])("seals the reviewed provider source %s in the Main build-input manifest", async (path) => {
     const sourcePaths = governedProviderSourcePaths.includes(path) ? [] : [path];
     const manifest = await buildInputManifest([], sourcePaths);
     expect(() => validateProviderCoreBuildInputManifest(Buffer.from(manifest), "fixture"))

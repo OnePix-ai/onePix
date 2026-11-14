@@ -5,10 +5,17 @@ const MAX_VALUES = 32;
 const MAX_DEPTH = 128;
 const MAX_STRING_LENGTH = 4_096;
 export const PROVIDER_CORE_PROVIDER_SOURCE_ALLOWLIST = Object.freeze([
+  "packages/provider-adapters/src/ark-agent-plan/asr-adapter.ts",
+  "packages/provider-adapters/src/ark-agent-plan/asr-codec.ts",
+  "packages/provider-adapters/src/ark-agent-plan/asr-contracts.ts",
   "packages/provider-adapters/src/ark-agent-plan/catalog.ts",
   "packages/provider-adapters/src/ark-agent-plan/image-contracts.ts",
   "packages/provider-adapters/src/ark-agent-plan/index.ts",
+  "packages/provider-adapters/src/ark-agent-plan/model-catalog.ts",
+  "packages/provider-adapters/src/ark-agent-plan/production-capability.ts",
   "packages/provider-adapters/src/ark-agent-plan/registration.ts",
+  "packages/provider-adapters/src/ark-agent-plan/speech-adapter.ts",
+  "packages/provider-adapters/src/ark-agent-plan/speech-contracts.ts",
   "packages/provider-adapters/src/ark-agent-plan/video-contracts.ts",
 
   "packages/provider-adapters/src/capabilities/evidence.ts",
@@ -19,6 +26,8 @@ export const PROVIDER_CORE_PROVIDER_SOURCE_ALLOWLIST = Object.freeze([
   "packages/provider-adapters/src/catalog/index.ts",
   "packages/provider-adapters/src/catalog/profile-template.ts",
   "packages/provider-adapters/src/catalog/provider-templates.ts",
+  "packages/provider-adapters/src/catalog/unsupported-models.ts",
+  "packages/provider-adapters/src/core/base64.ts",
   "packages/provider-adapters/src/core/canonical-json.ts",
   "packages/provider-adapters/src/core/failure.ts",
   "packages/provider-adapters/src/core/index.ts",
@@ -28,10 +37,12 @@ export const PROVIDER_CORE_PROVIDER_SOURCE_ALLOWLIST = Object.freeze([
   "packages/provider-adapters/src/core/semaphore.ts",
   "packages/provider-adapters/src/core/snapshot.ts",
   "packages/provider-adapters/src/core/style-execution.ts",
+  "packages/provider-adapters/src/core/text-output-diagnostic.ts",
   "packages/provider-adapters/src/http/contracts.ts",
   "packages/provider-adapters/src/http/endpoint-policy.ts",
   "packages/provider-adapters/src/http/index.ts",
   "packages/provider-adapters/src/http/request-target.ts",
+  "packages/provider-adapters/src/http/text-request-body.ts",
   "packages/provider-adapters/src/internal/provider-local-http-authority.ts",
   "packages/provider-adapters/src/index.ts",
   "packages/provider-adapters/src/internal/provider-http-redirect.ts",
@@ -54,8 +65,10 @@ export const PROVIDER_CORE_PROVIDER_SOURCE_ALLOWLIST = Object.freeze([
   "packages/provider-adapters/src/llm/response.ts",
   "packages/provider-adapters/src/llm/runtime-snapshot.ts",
   "packages/provider-adapters/src/llm/sse.ts",
+  "packages/provider-adapters/src/node/ark-agent-plan-asr-codec.ts",
   "packages/provider-adapters/src/node/http-transport.ts",
   "packages/provider-adapters/src/node/index.ts",
+  "packages/provider-adapters/src/node/volcengine-signature.ts",
   "packages/provider-adapters/src/openai-compatible/binding.ts",
   "packages/provider-adapters/src/openai-compatible/index.ts",
   "packages/provider-adapters/src/openai-compatible/registration.ts",
@@ -67,6 +80,7 @@ export const PROVIDER_CORE_PROVIDER_SOURCE_ALLOWLIST = Object.freeze([
   "packages/provider-adapters/src/research/managed-web-search-adapter.ts",
   "packages/provider-adapters/src/research/search-dispatcher.ts",
   "packages/provider-adapters/src/research/tavily-search-adapter.ts",
+  "packages/provider-adapters/src/token-plan/text-settings.ts",
 ]);
 const sensitiveProperties = new Set([
   "authorization",

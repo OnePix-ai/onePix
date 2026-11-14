@@ -601,7 +601,7 @@ function snapshotLegacyProviderHttpRequest(
   const textBody = input.body !== undefined && isProviderTextBody(input.body);
   if (textBody && (input.method !== "POST" || input.operation !== "non-idempotent-submit" ||
       !/\/(?:chat\/completions|responses)$/u.test(input.path) ||
-      !headerEntries.some(([name, value]) => name.toLowerCase() === "content-type" && value === "application/json"))) {
+      !Object.entries(headers).some(([name, value]) => name.toLowerCase() === "content-type" && value === "application/json"))) {
     throw configInvalid();
   }
   if (input.body !== undefined && input.body.byteLength > (textBody ? MAX_TEXT_GENERATION_BODY_BYTES : MAX_PROVIDER_REQUEST_BODY_BYTES)) {
