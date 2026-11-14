@@ -297,10 +297,12 @@ export async function checkCreationCommitAdmission(admission?: CreationCommitAdm
 export type CreationSessionErrorCode = "NOT_FOUND" | "REVISION_CONFLICT" | "OPERATION_ID_REUSED" | "REVIEW_CONFLICT" | "ACTIVE_OPERATION" | "INVALID_STATE" | "AUTHORIZATION_DENIED" | "BUDGET_EXCEEDED";
 type CreationProposalConflict = "locked_continuity_scope" | "locked_shot_identity" | "locked_shot_visual" | "locked_shot_duration" | "locked_shot_caption" | "locked_asset_source" | "locked_asset_invariant";
 export class CreationSessionError extends Error {
+  readonly proposal_conflict?: CreationProposalConflict | undefined;
   readonly code: CreationSessionErrorCode;
   readonly affected_ids: readonly string[];
-  constructor(code: CreationSessionErrorCode, affectedIds: readonly string[] = [], readonly proposal_conflict?: CreationProposalConflict) {
+  constructor(code: CreationSessionErrorCode, affectedIds: readonly string[] = [], proposal_conflict?: CreationProposalConflict) {
     super(code);
+    this.proposal_conflict = proposal_conflict;
     this.name = "CreationSessionError";
     this.code = code;
     this.affected_ids = affectedIds;

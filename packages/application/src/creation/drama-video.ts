@@ -43,7 +43,12 @@ export interface DramaVideoPorts {
 }
 const same=(a:unknown,b:unknown)=>canonicalCreationValue(a)===canonicalCreationValue(b);
 export class DramaVideoService implements DramaVideoPort {
- constructor(private readonly ports:DramaVideoPorts){}
+ private readonly ports: DramaVideoPorts;
+
+ constructor(ports: DramaVideoPorts) {
+  this.ports = ports;
+ }
+
  async produce(raw:unknown,signal:AbortSignal):Promise<DramaVideoReceiptV2>{
   const input=dramaVideoInputSchema.parse(raw);signal.throwIfAborted();
   const bundle=dramaVideoBundleSchema.parse(await this.ports.load(input,signal)),{snapshot,screenplay,clock,capability_plan:plan}=bundle;
