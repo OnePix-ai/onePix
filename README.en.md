@@ -27,18 +27,39 @@ In Quick Create, describe your video and choose a creation mode, or turn on Manu
 
 ## Getting started
 
-The [onePix User Guide](docs/user-guide/onePix-User-Guide-EN.md) covers model setup, creation parameters, and a step-by-step short drama tutorial.
+### All-in-one installers
 
-### Requirements
+**onePix is ready to use after installation.** The all-in-one installers bundle Electron, FFmpeg, and the required native components. Choose from three builds across macOS and Windows, then install and open the workspace.
+
+| Platform | Build target | How to install |
+| --- | --- | --- |
+| macOS Apple Silicon (ARM64) | `darwin-arm64` | Open the DMG and drag onePix to Applications, or extract the ZIP and move the app to Applications |
+| macOS Intel (x64) | `darwin-x64` | Open the DMG and drag onePix to Applications, or extract the ZIP and move the app to Applications |
+| Windows x64 | `win32-x64` | Run the EXE setup wizard |
+
+Unsigned test builds are available now. Open a successful build and download the package for your platform under **Artifacts**. [GitHub Actions installers](https://github.com/OnePix-ai/onePix/actions/workflows/rc-test-installers.yml)
+
+### Create your first video
+
+1. Add the required providers in settings, choose models and configure credentials.
+2. Create a task and choose agent or manual creation. Attach a project and source assets as needed.
+3. Describe your goal or fill in the form. Agent tasks offer direct completion, plan approval or interactive creation. Manual tasks can start production immediately.
+4. Follow progress in task details, then preview and save the finished video or export a task archive from the right sidebar.
+
+For model setup, creation parameters, and a step-by-step short drama tutorial, see the [onePix User Guide](docs/user-guide/onePix-User-Guide-EN.md).
+
+## Development
+
+### Requirements for building from source
+
+Use these tools to build and run onePix from source.
 
 - Node.js `>=24 <26`.
 - pnpm `11.x`; the repository pins `pnpm@11.7.0`.
 - Rust / Cargo `1.85.1`, installed through rustup, to compile the native filesystem guard.
 - An FFmpeg runtime for your target platform, provisioned with the command below.
 
-The runtime provisioning scripts currently support macOS Apple Silicon, macOS Intel and Windows x64.
-
-### Install and run
+### Run from source
 
 From the repository root:
 
@@ -50,16 +71,9 @@ pnpm ffmpeg:provision -- --target darwin-arm64
 pnpm dev
 ```
 
-Use `darwin-arm64` for Apple Silicon, `darwin-x64` for Intel Macs, or `win32-x64` for Windows x64. Install the Electron binary explicitly. The `pnpm dev` pre-start hook also builds the filesystem guard for the current host.
+The example uses `darwin-arm64` for Apple Silicon. On other platforms, set `--target` to the matching build target in the table above. The `pnpm dev` pre-start hook also builds the filesystem guard for the current host.
 
-### Create your first video
-
-1. Add the required providers in settings, choose models and configure credentials.
-2. Create a task and choose agent or manual creation. Attach a project and source assets as needed.
-3. Describe your goal or fill in the form. Agent tasks offer direct completion, plan approval or interactive creation; manual tasks can start production immediately.
-4. Follow progress in task details, then preview and save the finished video or export a task archive from the right sidebar.
-
-## Development
+### Common commands
 
 The repository uses pnpm workspaces and strict TypeScript. Common commands:
 

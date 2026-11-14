@@ -27,18 +27,39 @@ onePix 是基于 Electron、React 和 TypeScript 的桌面视频创作应用。�
 
 ## 快速开始
 
-阅读 [onePix 中文使用手册](docs/user-guide/onePix-User-Guide-ZH.md)，了解模型配置、创作参数和短剧制作步骤。
+### 一体化安装包
 
-### 环境要求
+**onePix 提供开箱即用的一体化安装包。** 安装包内置 Electron、FFmpeg 和所需的原生组件，安装后即可打开工作台。macOS 和 Windows 共提供三种构建，按设备选择即可。
+
+| 平台 | 构建目标 | 安装方式 |
+| --- | --- | --- |
+| macOS Apple Silicon（ARM64） | `darwin-arm64` | 打开 DMG 并将 onePix 拖入「应用程序」，或解压 ZIP 后移入「应用程序」 |
+| macOS Intel（x64） | `darwin-x64` | 打开 DMG 并将 onePix 拖入「应用程序」，或解压 ZIP 后移入「应用程序」 |
+| Windows x64 | `win32-x64` | 运行 EXE 安装向导 |
+
+目前提供未签名测试包。在成功的构建记录中，从 **Artifacts** 下载对应平台的压缩包。[GitHub Actions 安装包](https://github.com/OnePix-ai/onePix/actions/workflows/rc-test-installers.yml)
+
+### 创建第一个视频
+
+1. 在设置中添加所需的服务提供方，选择模型并配置凭据。
+2. 新建任务，选择智能体创作或手动创作，按需关联项目和素材。
+3. 输入创作目标或填写表单。智能体任务可选择直接完成、计划审批或交互创作，手动任务可直接开始制作。
+4. 在任务详情中查看进度，在右栏预览和保存成片，或导出任务归档。
+
+模型配置、创作参数和短剧制作步骤见 [onePix 中文使用手册](docs/user-guide/onePix-User-Guide-ZH.md)。
+
+## 开发
+
+### 源码开发环境
+
+以下工具用于从源码构建和运行 onePix。
 
 - Node.js `>=24 <26`。
 - pnpm `11.x`；仓库固定使用 `pnpm@11.7.0`。
 - Rust / Cargo `1.85.1`，通过 rustup 安装，用于编译原生文件系统保护模块。
 - 对应目标平台的 FFmpeg 运行时，通过下方命令准备。
 
-当前运行时准备脚本支持 macOS Apple Silicon、macOS Intel 和 Windows x64。
-
-### 安装并启动
+### 从源码启动
 
 在仓库根目录运行：
 
@@ -50,16 +71,9 @@ pnpm ffmpeg:provision -- --target darwin-arm64
 pnpm dev
 ```
 
-`darwin-arm64` 适用于 Apple Silicon；Intel Mac 改用 `darwin-x64`，Windows x64 改用 `win32-x64`。Electron 二进制需要显式安装；`pnpm dev` 启动前也会自动构建当前平台的文件系统保护模块。
+上例使用 Apple Silicon 的 `darwin-arm64`。在其他平台上，将 `--target` 改为上表中对应的构建目标。`pnpm dev` 启动前也会自动构建当前平台的文件系统保护模块。
 
-### 创建第一个视频
-
-1. 在设置中添加所需的服务提供方，选择模型并配置凭据。
-2. 新建任务，选择智能体创作或手动创作；按需关联项目和素材。
-3. 输入创作目标或填写表单。智能体任务可选择直接完成、计划审批或交互创作；手动任务可直接开始制作。
-4. 在任务详情中查看进度，在右栏预览和保存成片，或导出任务归档。
-
-## 开发
+### 常用命令
 
 项目采用 pnpm workspaces 和严格 TypeScript。常用命令：
 
