@@ -747,7 +747,7 @@ Generated deterministically from the frozen pnpm lockfile and reviewed onePix re
 
 - License: Apache-2.0
 - Identity: pkg:generic/onepix-fs-guard@0.1.0
-- SHA-256: f5ed4241864040734888d8103ef0c2669cc25338cd22313d2910581d108c92cf
+- SHA-256: 350b253bbdc3c5192d0cc7bdef7d1e7b345cb25b45ba5815f7440b0fb86d5b9f
 
 ## @hono/node-server 2.0.12
 
