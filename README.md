@@ -10,9 +10,9 @@ onePix 是基于 Electron、React 和 TypeScript 的桌面视频创作应用。�
 
 ## 界面预览
 
-![onePix 任务详情与右栏产物：左侧任务导航，中间创作对话，右侧文件上下文与成片预览](docs/images/onepix-task-workspace.png)
+![onePix 新任务工作台，左侧为项目和任务，中间为快速创作，右侧为全局文件](docs/user-guide/images/zh/workspace.png)
 
-交互创作任务示例。任务详情集中展示创作对话和执行状态；右栏提供文件上下文、运行版本、视频预览及成片保存与归档导出入口。
+在快速创作中描述视频需求、选择创作方式，或打开「手动参数」填写表单。
 
 ## 主要功能
 
@@ -26,6 +26,8 @@ onePix 是基于 Electron、React 和 TypeScript 的桌面视频创作应用。�
 - **模型与服务配置**：配置文本、视觉、图像、视频和语音等能力的服务提供方，以及搜索连接器。
 
 ## 快速开始
+
+阅读 [onePix 中文使用手册](docs/user-guide/onePix-User-Guide-ZH.md)，了解模型配置、创作参数和短剧制作步骤。
 
 ### 环境要求
 

@@ -10,9 +10,9 @@ The project is under active development and has not been publicly released. Some
 
 ## Workspace preview
 
-![onePix task details and artifact sidebar: task navigation on the left, creation conversation in the center, file context and video preview on the right](docs/images/onepix-task-workspace.png)
+![onePix New task workspace with projects and tasks on the left, Quick Create in the center, and Global files on the right](docs/user-guide/images/en/workspace.png)
 
-An interactive creation task example. Task details bring together the creation conversation and execution status. The right sidebar provides file context, run versions, video previews, and controls to save videos and export task archives.
+In Quick Create, describe your video and choose a creation mode, or turn on Manual parameters to fill out a form.
 
 ## Features
 
@@ -26,6 +26,8 @@ An interactive creation task example. Task details bring together the creation c
 - **Models and providers**: configure text, vision, image, video and speech capabilities, along with search connectors.
 
 ## Getting started
+
+The [onePix User Guide](docs/user-guide/onePix-User-Guide-EN.md) covers model setup, creation parameters, and a step-by-step short drama tutorial.
 
 ### Requirements
 
