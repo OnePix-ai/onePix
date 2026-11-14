@@ -1,14 +1,14 @@
-# Frozen Compatibility Baselines
+# Frozen Regression Baselines
 
 ## Purpose
 
-onePix preserves reviewed behavior from the legacy source implementation through repository-owned, SHA-256-indexed JSON fixtures and TypeScript contracts. The legacy source implementation remains read-only outside this repository and is not required by development, test, build, packaging, or release commands.
+onePix uses repository-owned, SHA-256-indexed JSON fixtures and TypeScript contracts to detect regressions in reviewed scenarios.
 
 The deterministic pipeline kernel remains authoritative. Agent planning, retrieval, tools, and skills may propose work, but they cannot bypass provider policy, persistence, media validation, or pipeline execution contracts.
 
 ## Versioned Data
 
-The frozen compatibility root is `tests/fixtures/compatibility/`. Its manifest verifies every indexed JSON artifact before parsing. The coverage map records the removed legacy artifact inventory and the TypeScript replacement tests and fixtures that now own each behavior.
+The frozen fixture root is `tests/fixtures/compatibility/`. Its manifest verifies every indexed JSON artifact before parsing. The coverage map identifies the tests and fixtures that cover each behavior.
 
 Stable scenario IDs cover representative pipelines, resource resolution, persistence, cancellation, batch continuation, media modes, and template rendering. Renaming a scenario or changing a fixture digest requires an explicit compatibility review.
 
@@ -47,14 +47,10 @@ pnpm image-to-video-pipeline:gate
 pnpm action-transfer-pipeline:gate
 ```
 
-The characterization commands execute the TypeScript implementation twice under isolated temporary roots, compare normalized output to frozen baselines, and verify repeat hashes. They do not execute the legacy source implementation.
+The characterization commands execute the TypeScript implementation twice under isolated temporary roots, compare normalized output to frozen baselines, and verify repeat hashes.
 
 ## Reviewing Fixture Changes
 
 Frozen fixture changes are intentional review events, not automatic test updates. Verify the changed bytes independently, update the sorted manifest digest, run the focused consumer contracts, and inspect every JSON diff before committing. A new comparator allowlist entry requires a named compatibility reason, an exact JSON Pointer, and a regression proving unrelated paths still fail.
 
 For media, compare normalized probes and behavior rather than container bytes. The verified FFmpeg runtime is provisioned with `pnpm ffmpeg:provision` and checked with `pnpm ffmpeg:verify`; target-specific release gates remain the authority for packaged media behavior.
-
-## Completion State
-
-The live characterization infrastructure has been retired. Frozen JSON baselines, strict schemas, semantic comparators, provider contracts, pipeline contracts, network denial, production scans, and package policies now provide the self-contained compatibility boundary. The final migration completion audit remains in progress until the whole-branch gates and trusted target evidence are reviewed.

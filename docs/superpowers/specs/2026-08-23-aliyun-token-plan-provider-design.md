@@ -5,8 +5,6 @@
 **Product:** onePix (`一素`)
 **Parent designs:**
 
-- `docs/superpowers/specs/2026-07-28-m5-provider-adapters-design.md`
-- `docs/superpowers/specs/2026-08-02-m5c-direct-media-providers-design.md`
 - `docs/superpowers/specs/2026-08-14-provider-instances-llm-tts-design.md`
 
 ## 1. Purpose

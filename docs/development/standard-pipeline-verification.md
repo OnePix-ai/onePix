@@ -7,12 +7,10 @@ Standard and Batch boundaries, generation and IPC contracts, the production
 Standard pipeline and Utility services, real media, task activity projection,
 playback and resource import, and the production Quick Create Electron path.
 
-The released onePix application and its Standard pipeline gate do not invoke legacy source implementation or a
-sibling checkout. Compatibility is bound to
-`tests/fixtures/compatibility/golden/manifest.json`: its exact SHA-256,
-`schema_version`, and scenario count are recorded with each canonical run. The
-repository's top compatibility manifest hash-seals those Golden manifest bytes
-and every indexed scenario before the identity is accepted.
+Each canonical run records the exact SHA-256, `schema_version`, and scenario
+count of `tests/fixtures/compatibility/golden/manifest.json`. The repository's
+top-level fixture manifest verifies the Golden manifest and every indexed
+scenario before the run accepts that identity.
 
 ## Commands
 
@@ -102,8 +100,7 @@ Canonical JSON records the exact candidate, platform and architecture,
 Node/pnpm versions, and compatibility identity (`manifestSha256`,
 `schemaVersion`, and `scenarioCount`), plus command start/end times, exit
 statuses, and SHA-256 hashes for command logs. The canonical and repeat-attempt
-record shape changed, so they use schema version 2 and reject stale version 1
-Python-shaped historical evidence. Each canonical execution stores logs in
+records use schema version 2. Each canonical execution stores logs in
 `runs/<run-id>/`, then rechecks candidate identity and clean tracked state
 immediately before atomically publishing the final JSON. A new invocation
 invalidates any prior same-candidate final record before it starts. Repeat

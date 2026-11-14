@@ -2,10 +2,6 @@
 
 **Date:** 2026-08-14
 **Status:** Approved design, written specification pending user review
-**Parent designs:**
-
-- `docs/superpowers/specs/2026-07-28-m5-provider-adapters-design.md`
-- `docs/superpowers/specs/2026-08-03-m5d-speech-runtime-integration-design.md`
 
 ## 1. Purpose
 
