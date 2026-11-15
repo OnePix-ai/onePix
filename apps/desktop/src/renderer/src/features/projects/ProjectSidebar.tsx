@@ -20,7 +20,7 @@ import type {
 } from "../workspace/workspace-state.js";
 import { ConfigurationNavigation } from "./ConfigurationNavigation.js";
 import { CreateProjectDialog } from "./CreateProjectDialog.js";
-import { ProjectTree, SidebarTaskActivityIcon, SidebarTaskTypeIcon } from "./ProjectTree.js";
+import { ProjectTree, SidebarTaskActivityIcon, SidebarTaskIcon } from "./ProjectTree.js";
 import { sidebarTaskRows, type SidebarTaskRow } from "./sidebar-task-rows.js";
 import type { useSidebarTaskActivity } from "./useSidebarTaskActivity.js";
 
@@ -235,7 +235,6 @@ export function ProjectSidebar({
     projects ?? [],
     t("workspace.project.other"),
   );
-  const searchParentIds = new Set(searchRows.map(({ task }) => task.parent_task_session_id));
 
   return (
     <section className="project-sidebar" data-testid="project-sidebar">
@@ -301,7 +300,7 @@ export function ProjectSidebar({
                           })}
                           type="button"
                         >
-                          <SidebarTaskTypeIcon type={task.series_child?.kind === "episode" ? "episode" : searchParentIds.has(task.task_session_id) ? "parent" : "ordinary"} />
+                          <SidebarTaskIcon />
                           <span className="task-search-task__title">{task.display_title}</span>
                           <SidebarTaskActivityIcon activity={activityForTask?.(task)} />
                         </button>

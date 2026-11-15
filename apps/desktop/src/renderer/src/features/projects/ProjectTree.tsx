@@ -9,13 +9,11 @@ import type { ProjectId,  TaskSessionId } from "@onepix/domain";
 import {
   ChevronDown,
   ChevronRight,
-  Clapperboard,
   FileText,
   FileVideo,
   Folder,
   FolderArchive,
   FolderOpen,
-  Layers2,
   LoaderCircle,
   MessageCircleMore,
   MessageCircleWarning,
@@ -36,26 +34,17 @@ import { sidebarTaskRows, type SidebarTaskRow } from "./sidebar-task-rows.js";
 
 export type SidebarTaskActivity = "running" | "unread" | "unread-error";
 
-const taskTypes = {
-  parent: { icon: Layers2, label: "workspace.task.type.parent" },
-  episode: { icon: Clapperboard, label: "workspace.task.type.episode" },
-  ordinary: { icon: FileText, label: "workspace.task.type.ordinary" },
-} as const;
-
-export type SidebarTaskType = keyof typeof taskTypes;
-
 const taskActivities = {
   running: { icon: LoaderCircle, label: "workspace.task.activity.running" },
   unread: { icon: MessageCircleMore, label: "workspace.task.activity.unread" },
   "unread-error": { icon: MessageCircleWarning, label: "workspace.task.activity.unreadError" },
 } as const;
 
-export function SidebarTaskTypeIcon({ type }: { readonly type: SidebarTaskType }): React.JSX.Element {
+export function SidebarTaskIcon(): React.JSX.Element {
   const { t } = useI18n();
-  const { icon: Icon, label } = taskTypes[type];
   return (
-    <span aria-hidden="true" className="project-row-icon" title={t(label)}>
-      <Icon size={15} />
+    <span aria-hidden="true" className="project-row-icon" title={t("workspace.task.icon")}>
+      <FileText size={15} />
     </span>
   );
 }
@@ -602,8 +591,6 @@ function TaskSessionRow({
   const menuTrigger = useRef<HTMLButtonElement>(null);
   const active = ["planning", "running"].includes(task.phase);
   const episode = task.series_child?.kind === "episode";
-  const type = episode ? "episode" : childTasks ? "parent" : "ordinary";
-  const typeLabel = t(taskTypes[type].label);
   const activity = activityForTask?.(task);
   const activityLabel = activity ? t(taskActivities[activity].label) : undefined;
   const deleteLabel = t(episode ? "workspace.task.deleteEpisodeVersion" : "workspace.task.delete");
@@ -666,7 +653,7 @@ function TaskSessionRow({
           />
         ) : (
           <button
-            aria-description={activityLabel ? `${typeLabel} · ${activityLabel}` : typeLabel}
+            aria-description={activityLabel}
             className="project-task-label"
             onClick={() => onNavigate({
               kind: "task-session",
@@ -674,7 +661,7 @@ function TaskSessionRow({
             })}
             type="button"
           >
-            <SidebarTaskTypeIcon type={type} />
+            <SidebarTaskIcon />
             <span className="project-row-label-text">{task.display_title}</span>
           </button>
         )}

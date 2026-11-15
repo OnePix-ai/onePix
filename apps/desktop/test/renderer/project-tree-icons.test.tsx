@@ -79,16 +79,16 @@ function tree(rowActivity: ReadonlyMap<string, SidebarTaskActivity> = new Map())
   );
 }
 
-it("shows a type icon on each group and distinguishes parent, episode and ordinary task icons", async () => {
+it("uses the same document icon for parent, episode and ordinary tasks while distinguishing groups", async () => {
   render(tree());
 
-  expect(screen.getByTitle("项目").querySelector("svg")).not.toBeNull();
-  expect(screen.getByTitle("其他任务分组").querySelector("svg")).not.toBeNull();
+  expect(screen.getByTitle("项目").querySelector("svg.lucide-folder")).not.toBeNull();
+  expect(screen.getByTitle("其他任务分组").querySelector("svg.lucide-folder-archive")).not.toBeNull();
   await userEvent.click(screen.getByRole("button", { name: "展开木木" }));
 
-  for (const [name, type] of [["分集交付", "父任务"], ["光影谜题", "分集子任务"], ["人物素材", "普通任务"]] as const) {
+  for (const name of ["分集交付", "光影谜题", "人物素材"]) {
     const button = await screen.findByRole("button", { name });
-    expect(within(button).getByTitle(type).querySelector("svg")).not.toBeNull();
+    expect(within(button).getByTitle("任务").querySelector("svg.lucide-file-text")).not.toBeNull();
   }
 });
 

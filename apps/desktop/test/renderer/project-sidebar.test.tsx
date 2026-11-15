@@ -709,6 +709,7 @@ describe("ProjectSidebar", () => {
     const results = within(screen.getByRole("region", { name: "任务搜索结果" }));
     const result = await results.findByRole("button", { name: "光影谜题" });
     expect(result.getAttribute("aria-current")).toBe("page");
+    expect(within(result).getByTitle("任务").querySelector("svg.lucide-file-text")).not.toBeNull();
     expect(results.queryByRole("button", { name: shared.display_title })).toBeNull();
   });
 
