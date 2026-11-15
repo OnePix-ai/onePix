@@ -114,7 +114,7 @@ export {compileProductionVideoStyle} from "./production-references.js";
 
 export {buildDramaFinalDocument} from "./drama-final-document.js";
 
-export {resolveCaptionRecipeOverrides} from "./caption-recipe-style.js";
+export {resolveCaptionRecipeOverrides,resolveStyleScenePresentation} from "./caption-recipe-style.js";
 
 export {CreationPipelineStageReviewService} from "./pipeline-stage-review.js";
 export {creationPipelineStageReviewSchema,type CreationPipelineStageReview} from "./pipeline-stage-review-contracts.js";

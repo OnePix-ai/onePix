@@ -4,6 +4,7 @@ import {
   resourceIdentitySchema,
   sameResourceIdentity,
   styleFontReferenceSchema,
+  type PackagedStyleFontId,
   type ResourceAttachmentRef,
   type ResourceIdentity,
   type StyleFontReference,
@@ -29,7 +30,31 @@ const packagedFonts = {
     file: "noto-sans-sc-variable.woff2", family: "onePix Sans SC",
     digest: "a5822f9d6ef83d113dd94741221c16ba7a321f63033a02bd164968188995d547",
   },
-} as const;
+  "smiley-sans": {
+    file: "smiley-sans.woff2", family: "Smiley Sans",
+    digest: "731f22973349404b15a88a99ef3b5dd4104c0965c23b7e485c1f11e84fea99e2",
+  },
+  "zcool-kuaile": {
+    file: "zcool-kuaile.woff2", family: "ZCOOL KuaiLe",
+    digest: "6ab9163b6c004a636f56502a4916e5eab8941a6bb2e0036f03a34ff3c01383ae",
+  },
+  "lxgw-marker-gothic": {
+    file: "lxgw-marker-gothic.woff2", family: "LXGW Marker Gothic",
+    digest: "47869970f544116d958e5676b3c57eddbff1b00e96c08094485865006c5bbc54",
+  },
+  "zhuque-fangsong": {
+    file: "zhuque-fangsong.woff2", family: "Zhuque Fangsong",
+    digest: "523214d6c0617313d100b47548c471674dd4ebd42a5e5ca47f7442bcd146f101",
+  },
+  "ma-shan-zheng": {
+    file: "ma-shan-zheng.woff2", family: "Ma Shan Zheng",
+    digest: "98567ac9b8e28dd941e6fdd3a3115888fa7b6e4c718b3fb4e485d54a472e84cf",
+  },
+} as const satisfies Record<PackagedStyleFontId, { file: string; family: string; digest: string }>;
+
+export function getPackagedStyleFont(id: PackagedStyleFontId): Extract<StyleFontReference, { kind: "packaged" }> {
+  return { kind: "packaged", id, digest: packagedFonts[id].digest };
+}
 
 export interface LoadedStyleFont {
   readonly family: string;

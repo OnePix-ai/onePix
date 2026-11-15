@@ -29,6 +29,92 @@
         "version": "4.59.2"
       },
       "license": "OFL-1.1"
+    },
+    {
+      "file": "smiley-sans.woff2",
+      "package": "atelier-anchor/smiley-sans",
+      "version": "v2.0.1",
+      "source": "https://github.com/atelier-anchor/smiley-sans/releases/download/v2.0.1/smiley-sans-v2.0.1.zip",
+      "sourceSha256": "299c0be6c960ae37361762eca76f7d0cd516615435bb96c0d4b98a1e70178a07",
+      "sourceMember": "SmileySans-Oblique.ttf.woff2",
+      "sha256": "731f22973349404b15a88a99ef3b5dd4104c0965c23b7e485c1f11e84fea99e2",
+      "unicodeCoverage": "9,440 Unicode cmap entries. Original upstream TrueType-based WOFF2.",
+      "license": "OFL-1.1",
+      "licenseFile": "smiley-sans-OFL.txt",
+      "licenseSource": "https://raw.githubusercontent.com/atelier-anchor/smiley-sans/v2.0.1/LICENSE"
+    },
+    {
+      "file": "zcool-kuaile.woff2",
+      "package": "google/fonts",
+      "version": "a606d6f3181c62b792c8c1463d309c6a8abb8a12",
+      "source": "https://raw.githubusercontent.com/google/fonts/a606d6f3181c62b792c8c1463d309c6a8abb8a12/ofl/zcoolkuaile/ZCOOLKuaiLe-Regular.ttf",
+      "sourceSha256": "812a6fc1fe54b6d73a419245c32dfeba8aa33104d5be90d1cf6af082007cb71d",
+      "sha256": "6ab9163b6c004a636f56502a4916e5eab8941a6bb2e0036f03a34ff3c01383ae",
+      "unicodeCoverage": "7,053 Unicode cmap entries. Internal version 2.001.",
+      "conversion": {
+        "tool": "fonttools ttLib.woff2 compress --no-glyf-transform",
+        "version": "4.59.2",
+        "brotliVersion": "1.1.0"
+      },
+      "license": "OFL-1.1",
+      "licenseFile": "zcool-kuaile-OFL.txt",
+      "licenseSource": "https://raw.githubusercontent.com/google/fonts/1874af3a79a181749dc5b1279b753dc2f2531a86/ofl/zcoolkuaile/OFL.txt"
+    },
+    {
+      "file": "lxgw-marker-gothic.woff2",
+      "package": "lxgw/LxgwMarkerGothic",
+      "version": "v1.012",
+      "source": "https://github.com/lxgw/LxgwMarkerGothic/releases/download/v1.012/LxgwMarkerGothic-v1.012.zip",
+      "sourceSha256": "a1cdbc3471db7390f2358ce18db173aa21906f67652434bf9beae61911201da1",
+      "sourceMember": "LxgwMarkerGothic-v1.012/fonts/ttf/LXGWMarkerGothic-Regular.ttf",
+      "sourceMemberSha256": "4b1ba8f340df5d511f55ca7ba6b377de0b5e875110525de926c14849daf49416",
+      "sha256": "47869970f544116d958e5676b3c57eddbff1b00e96c08094485865006c5bbc54",
+      "unicodeCoverage": "18,145 Unicode cmap entries.",
+      "conversion": {
+        "tool": "fonttools ttLib.woff2 compress --no-glyf-transform",
+        "version": "4.59.2",
+        "brotliVersion": "1.1.0"
+      },
+      "license": "OFL-1.1",
+      "licenseFile": "lxgw-marker-gothic-OFL.txt",
+      "licenseSource": "LxgwMarkerGothic-v1.012/OFL.txt"
+    },
+    {
+      "file": "zhuque-fangsong.woff2",
+      "package": "TrionesType/zhuque",
+      "version": "v0.212",
+      "source": "https://github.com/TrionesType/zhuque/releases/download/v0.212/ZhuqueFangsong-v0.212.zip",
+      "sourceSha256": "bb8b661a7643d2296a72d9d10530a00949419c4e527fb61783f73c2ba1a8c062",
+      "sourceMember": "ZhuqueFangsong-Regular.ttf",
+      "sourceMemberSha256": "558c62730844fe54ba220146ed62f859d4e2880188d92d985f8921c6e3743bc4",
+      "sha256": "523214d6c0617313d100b47548c471674dd4ebd42a5e5ca47f7442bcd146f101",
+      "unicodeCoverage": "12,882 Unicode cmap entries. Upstream technical preview.",
+      "conversion": {
+        "tool": "fonttools ttLib.woff2 compress --no-glyf-transform",
+        "version": "4.59.2",
+        "brotliVersion": "1.1.0",
+        "note": "WOFF2 omits the source TTF signature (DSIG). Glyph and name data are preserved."
+      },
+      "license": "OFL-1.1",
+      "licenseFile": "zhuque-fangsong-OFL.txt",
+      "licenseSource": "https://raw.githubusercontent.com/TrionesType/zhuque/v0.212/LICENSE.txt"
+    },
+    {
+      "file": "ma-shan-zheng.woff2",
+      "package": "google/fonts",
+      "version": "406197b91ff39a93061c2c2eeaee67ddf2ae1f0d",
+      "source": "https://raw.githubusercontent.com/google/fonts/406197b91ff39a93061c2c2eeaee67ddf2ae1f0d/ofl/mashanzheng/MaShanZheng-Regular.ttf",
+      "sourceSha256": "6d2546bb189c732a8ca29af9e22457b152387d158aa459e4ac2ce1e51788b7fb",
+      "sha256": "98567ac9b8e28dd941e6fdd3a3115888fa7b6e4c718b3fb4e485d54a472e84cf",
+      "unicodeCoverage": "7,015 Unicode cmap entries. Internal version 2.003.",
+      "conversion": {
+        "tool": "fonttools ttLib.woff2 compress --no-glyf-transform",
+        "version": "4.59.2",
+        "brotliVersion": "1.1.0"
+      },
+      "license": "OFL-1.1",
+      "licenseFile": "ma-shan-zheng-OFL.txt",
+      "licenseSource": "https://raw.githubusercontent.com/google/fonts/c09952432d5f03e750f15af768a0c1ab6eaac35e/ofl/mashanzheng/OFL.txt"
     }
   ]
 }

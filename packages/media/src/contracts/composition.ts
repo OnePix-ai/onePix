@@ -12,7 +12,7 @@ const measuredRect = z.object({ x: z.number().finite(), y: z.number().finite(), 
 const compositionTextMeasurementFields = {
   id, revision: integer, renderer_id: id, renderer_version: id,
   work: z.object({ id, revision: integer }).strict(), shot_id: id,
-  role: z.enum(["title", "caption"]), content: z.string().min(1).max(20_000),
+  content: z.string().min(1).max(20_000),
   style: resourceRevisionRefSchema.refine(ref => ref.kind === "style"),
   font_digests: z.array(sha256Schema).min(1).max(4),
   width: positive, height: positive, bounds: z.array(measuredRect).min(1).max(256),
@@ -20,8 +20,12 @@ const compositionTextMeasurementFields = {
 };
 const nonemptyTextBounds = (value: {bounds: {width: number; height: number}[]}) => value.bounds.some(bound => bound.width > 0 && bound.height > 0);
 /** Immutable archived evidence only; new host captures use V2. */
-export const historicalCompositionTextMeasurementV1Schema = z.object({schema_version: z.literal(1), ...compositionTextMeasurementFields}).strict().refine(nonemptyTextBounds, "Measured text requires at least one nonempty layout fragment");
-export const compositionTextMeasurementSchema = z.object({schema_version: z.literal(2), ...compositionTextMeasurementFields, utterance_id: z.string().min(1).max(128).optional()}).strict().refine(value => value.utterance_id === undefined || value.role === "caption", "Only captions carry utterance identity").refine(nonemptyTextBounds, "Measured text requires at least one nonempty layout fragment");
+export const historicalCompositionTextMeasurementV1Schema = z.object({schema_version: z.literal(1), ...compositionTextMeasurementFields, role: z.enum(["title", "caption"])}).strict().refine(nonemptyTextBounds, "Measured text requires at least one nonempty layout fragment");
+export const compositionTextRoleSchema = z.enum(["title", "caption", "opening", "ending", "character"]);
+export const compositionTextMeasurementSchema = z.object({schema_version: z.literal(2), ...compositionTextMeasurementFields, role: compositionTextRoleSchema, utterance_id: z.string().min(1).max(128).optional(), overlay_id: z.string().min(1).max(160).regex(/^[a-zA-Z0-9_-]+$/u).optional()}).strict().refine(value => value.utterance_id === undefined || value.role === "caption", "Only captions carry utterance identity").refine(value => (value.overlay_id !== undefined) === (value.role !== "title" && value.role !== "caption"), "Presentation text requires exact overlay identity").refine(nonemptyTextBounds, "Measured text requires at least one nonempty layout fragment");
+export function compositionTextIdentity(cue: { readonly role: string; readonly utterance_id?: string | undefined; readonly overlay_id?: string | undefined; readonly overlay?: { readonly id: string } | undefined }): string {
+  return JSON.stringify([cue.role, cue.utterance_id ?? null, cue.overlay_id ?? cue.overlay?.id ?? null]);
+}
 export const compositionTextEvidenceSchema = z.union([compositionTextMeasurementSchema, historicalCompositionTextMeasurementV1Schema]);
 export type CompositionTextMeasurement = z.infer<typeof compositionTextMeasurementSchema>;
 export const compositionRasterPlaneSchema = z.object({

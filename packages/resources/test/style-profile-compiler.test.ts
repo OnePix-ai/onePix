@@ -5,7 +5,7 @@ import { afterEach, describe, expect, it } from "vitest";
 
 import { FileResourceAttachmentStore } from "../../persistence/src/resource-attachment-store.js";
 import { validateTemplateParameters } from "../src/template-bundle/parameters.js";
-import { StyleFontLoader } from "../src/node/style-font-loader.js";
+import { getPackagedStyleFont, StyleFontLoader } from "../src/node/style-font-loader.js";
 import { prepareStyleScene } from "../src/node/style-profile-compiler.js";
 import { StylePlanePublisher } from "../src/node/style-plane-publisher.js";
 import { ImmutableTemplateBundleLoader } from "../src/node/bundle-loader.js";
@@ -20,6 +20,39 @@ async function fonts() {
   const root = await realpath(await mkdtemp(join(tmpdir(), "onepix-style-prepare-"))); roots.push(root);
   return new StyleFontLoader({ packagedRoot: resolve("resources"), files: new FileResourceAttachmentStore({ root, isSystemId: () => false }) });
 }
+
+it("prefers a manual title font and keeps the shared dialogue font stack", async () => {
+  const original = source();
+  const body = { schema_version: 2 as const, style_type: "layout" as const, description: "Manual typography",
+    spec: { ...defaultStyleLayout, title_font: "smiley-sans" as const } };
+  const profile = { metadata: { ...original.metadata, ref: {
+    ...original.metadata.ref, digest: resourceContentDigest({ metadata: original.metadata, body }),
+  } }, body };
+  const input = { ...scene(), title_font: "lxgw-marker-gothic", title: "会长大的宝藏", caption: "找到线索了。" };
+  const loader = await fonts();
+  const prepared = await prepareStyleScene(context, profile, input, loader);
+  const caption = prepared.text_planes.find(plane => plane.role === "caption")!;
+  const title = prepared.text_planes.find(plane => plane.role === "title")!;
+  expect(caption.font_digests).toContain(scDigest);
+  expect(title.font_digests).not.toEqual(caption.font_digests);
+  expect(title.font_digests[0]).toBe(getPackagedStyleFont("smiley-sans").digest);
+  expect(title.font_digests[1]).toBe(scDigest);
+  const overlay = { kind: "opening" as const, id: "opening", series_title: input.title, start_frame: 0, duration_frames: 24 };
+  const opening = await prepareStyleScene(context, profile, input, loader, undefined, { overlay, content: input.title });
+  expect(opening.text_planes.find(plane => plane.role === "opening")?.font_digests).toEqual(title.font_digests);
+  const neutralBody = { ...body, spec: defaultStyleLayout };
+  const neutral = { metadata: { ...original.metadata, ref: {
+    ...original.metadata.ref, digest: resourceContentDigest({ metadata: original.metadata, body: neutralBody }),
+  } }, body: neutralBody };
+  const automatic = await prepareStyleScene(context, neutral, input, loader);
+  const autoTitle = automatic.text_planes.find(plane => plane.role === "title")!;
+  expect(autoTitle.font_digests[0]).toBe(getPackagedStyleFont("lxgw-marker-gothic").digest);
+  expect(autoTitle.font_digests[1]).toBe(scDigest);
+  const character = { kind: "character" as const, id: "intro", name: "木木", role_id: "mumu", placement: "right" as const, start_frame: 0, duration_frames: 24 };
+  const characterScene = await prepareStyleScene(context, profile, input, loader, undefined, { overlay: character, content: character.name });
+  expect(characterScene.text_planes.find(plane => plane.role === "character")?.font_digests).toEqual(caption.font_digests);
+  await expect(prepareStyleScene(context, neutral, { ...input, title_font: "../fonts/untrusted" }, loader)).rejects.toThrow();
+});
 
 it("keeps an explicitly authored recipe title when the automatic layout hides titles",async()=>{
  const original=source(),body:StyleSourceBody={schema_version:2,style_type:"layout",description:"Automatic drama layout without a heading",spec:{...defaultStyleLayout,title_visible:false}};
@@ -74,14 +107,15 @@ it.each([
 
 it("renders an exact task brand override without changing the pinned preset source", async () => {
   const owned = (id: string, body: StyleSourceBody) => { const metadata = { ...source().metadata, ref: { ...source().metadata.ref, id } }; metadata.ref.digest = resourceContentDigest({ metadata, body }); return { metadata, body }; };
-  const layout = owned("layout", { schema_version: 2, style_type: "layout", description: "", spec: { ...defaultStyleLayout, decorations: [{ id: "rule", kind: "rect", region: { x: 0.1, y: 0.1, width: 0.2, height: 0.01 }, color: "accent", opacity: 1, border_color: "accent", border_width_px: 0, corner_radius_px: 0, placement: "above-media" }] } });
+  const layout = owned("layout", { schema_version: 2, style_type: "layout", description: "", spec: { ...defaultStyleLayout, title_font: "zcool-kuaile", decorations: [{ id: "rule", kind: "rect", region: { x: 0.1, y: 0.1, width: 0.2, height: 0.01 }, color: "accent", opacity: 1, border_color: "accent", border_width_px: 0, corner_radius_px: 0, placement: "above-media" }] } });
   const oldBrand = owned("brand", { schema_version: 2, style_type: "brand", description: "", spec: defaultStyleBrand });
   const newBrand = owned("blue-brand", { schema_version: 2, style_type: "brand", description: "", spec: { ...defaultStyleBrand, colors: { ...defaultStyleBrand.colors, accent: "#163CFF" } } });
-  const preset = owned("preset", { schema_version: 2, style_type: "preset", description: "", spec: { schema_version: 1, layout: { ...layout.metadata.ref, kind: "style" }, brand: { ...oldBrand.metadata.ref, kind: "style" }, art: null, camera: null } });
+  const preset = owned("preset", { schema_version: 2, style_type: "preset", description: "", spec: { schema_version: 1, layout: { ...layout.metadata.ref, kind: "style" }, brand: { ...oldBrand.metadata.ref, kind: "style" }, art: null, camera: null, title_font: "zhuque-fangsong" } });
   const before = structuredClone(preset);
-  const output = await prepareStyleScene(context, preset, { ...scene(), style_sources: [layout, oldBrand, newBrand], components: { brand: newBrand.metadata.ref } }, await fonts());
+  const output = await prepareStyleScene(context, preset, { ...scene(), title_font: "lxgw-marker-gothic", style_sources: [layout, oldBrand, newBrand], components: { brand: newBrand.metadata.ref } }, await fonts());
   expect(output.layers.find(layer => layer.kind === "shape")).toMatchObject({ color: "#163CFF" });
   expect(output.profile).toEqual(preset.metadata.ref);
+  expect(output.text_planes.find(plane => plane.role === "title")?.font_digests).toEqual([getPackagedStyleFont("zhuque-fangsong").digest, scDigest]);
   expect(preset).toEqual(before);
 });
 
@@ -216,6 +250,7 @@ it("publishes deterministic controlled planes whose parameters bind the complete
     expect(await publisher.publish(repeated.text_planes[index]!)).toEqual(bundle);
     const loaded = await bundles.load(bundle.id, bundle.version, bundle.digest);
     expect(loaded.manifest).toEqual(plane.manifest);
+    if (plane.role !== "title" && plane.role !== "caption") throw Error("Unexpected presentation plane");
     expect(validateTemplateParameters(loaded.manifest.parameters, { [plane.role]: plane.content })).toEqual({ [plane.role]: scene()[plane.role] });
     expect(() => validateTemplateParameters(loaded.manifest.parameters, { [plane.role]: "truncated" })).toThrow();
     expect(loaded.manifest.fonts.map(font => font.path)).toEqual([`fonts/${scDigest}.woff2`]);

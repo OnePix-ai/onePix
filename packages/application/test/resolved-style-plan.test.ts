@@ -73,10 +73,11 @@ it("retains guidance when a content prompt includes only the style marker",()=>{
 
 it("can resolve a retained V1 selection again without inventing new component overrides",async()=>{
  const {source}=await import("../../resources/test/style-profile-fixture.js"),{pinnedStyleSelection}=await import("../src/creation/resolved-style-plan.js");
- const legacy=source(),original=fixture(),input={...original,root:legacy.metadata.ref,neutral:legacy.metadata.ref,sources:[legacy],selection:{schema_version:1 as const,preset:{...legacy.metadata.ref,kind:"style" as const}}};
+ const legacy=source(),original=fixture(),input={...original,root:legacy.metadata.ref,neutral:legacy.metadata.ref,sources:[legacy],selection:{schema_version:1 as const,preset:{...legacy.metadata.ref,kind:"style" as const},title_font:"smiley-sans" as const}};
  const plan=buildResolvedStylePlan(input,digest),retained=pinnedStyleSelection(plan);
  expect(()=>buildResolvedStylePlan({...input,selection:retained},digest)).not.toThrow();
  expect(retained.components).toBeUndefined();expect(retained.shots).toBeUndefined();
+ expect(retained.title_font).toBe("smiley-sans");
 });
 
 it("recompiles a pinned V1 source when the shared editor submits an empty component selection",async()=>{

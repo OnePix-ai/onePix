@@ -117,6 +117,7 @@ interface FontLicenseManifest {
     };
     readonly file: string;
     readonly license: "OFL-1.1";
+    readonly licenseFile?: string;
     readonly package: string;
     readonly sha256: string;
     readonly source: string;
@@ -265,7 +266,7 @@ describe("onePix production templates", () => {
     }
   });
 
-  it("vendors exactly two reviewed variable fonts with package, hash, coverage, and OFL records", async () => {
+  it("vendors the reviewed body and title fonts with matching hashes, coverage and OFL notices", async () => {
     const manifest = await readJson<FontLicenseManifest>(
       join(resourcesRoot, "fonts", "LICENSE.json"),
     );
@@ -285,6 +286,11 @@ describe("onePix production templates", () => {
           sourceSha256: "d68bafcb48a2707749396aa12bbbd833cb70401f3a9a689fd2902c7e0d295964",
           version: "f8d157532fbfaeda587e826d4cd5b21a49186f7c",
         },
+        { file: "smiley-sans.woff2", package: "atelier-anchor/smiley-sans", licenseFile: "smiley-sans-OFL.txt", version: "v2.0.1" },
+        { file: "zcool-kuaile.woff2", package: "google/fonts", licenseFile: "zcool-kuaile-OFL.txt", version: "a606d6f3181c62b792c8c1463d309c6a8abb8a12" },
+        { file: "lxgw-marker-gothic.woff2", package: "lxgw/LxgwMarkerGothic", licenseFile: "lxgw-marker-gothic-OFL.txt", version: "v1.012" },
+        { file: "zhuque-fangsong.woff2", package: "TrionesType/zhuque", licenseFile: "zhuque-fangsong-OFL.txt", version: "v0.212" },
+        { file: "ma-shan-zheng.woff2", package: "google/fonts", licenseFile: "ma-shan-zheng-OFL.txt", version: "406197b91ff39a93061c2c2eeaee67ddf2ae1f0d" },
       ],
       reviewedPackageMismatch: {
         package: "@fontsource-variable/noto-sans-sc",
@@ -296,8 +302,18 @@ describe("onePix production templates", () => {
     expect((await readdir(join(resourcesRoot, "fonts"))).sort(compareUtf8)).toEqual([
       "LICENSE.json",
       "OFL.txt",
+      "lxgw-marker-gothic-OFL.txt",
+      "lxgw-marker-gothic.woff2",
+      "ma-shan-zheng-OFL.txt",
+      "ma-shan-zheng.woff2",
       "noto-sans-sc-variable.woff2",
       "noto-sans-variable.woff2",
+      "smiley-sans-OFL.txt",
+      "smiley-sans.woff2",
+      "zcool-kuaile-OFL.txt",
+      "zcool-kuaile.woff2",
+      "zhuque-fangsong-OFL.txt",
+      "zhuque-fangsong.woff2",
     ]);
     expect(await readFile(join(resourcesRoot, "fonts", "OFL.txt"), "utf8")).toMatch(
       /SIL OPEN FONT LICENSE Version 1\.1/u,
@@ -308,6 +324,12 @@ describe("onePix production templates", () => {
       expect(sha256(bytes)).toBe(font.sha256);
       expect(font.source.length).toBeGreaterThan(20);
       expect(font.unicodeCoverage.length).toBeGreaterThan(10);
+      if (font.licenseFile) {
+        expect(font.license).toBe("OFL-1.1");
+        const notice = await readFile(join(resourcesRoot, "fonts", font.licenseFile), "utf8");
+        expect(notice).toMatch(/copyright/iu);
+        expect(notice).toMatch(/SIL OPEN FONT LICENSE Version 1\.1/u);
+      }
     }
     expect(manifest.fonts[0]?.source).toContain(
       "node_modules/.pnpm/@fontsource-variable+noto-sans@5.2.8/",

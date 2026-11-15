@@ -69,6 +69,43 @@ describe("creation edits", () => {
     expect(locked.shots[0]!.locked.caption).toBe(true);
     expect(applyCreationEdit(locked, { type: "set_lock", expected_revision: 2, shot_id: "shot_1", field: "caption", locked: true }).revision).toBe(2);
   });
+  it("edits the authorized short-drama shot overlays independently of its caption and timeline", () => {
+    const work = creationFixture();
+    work.production = { schema_version: 1, recipe: { id: "short-drama", version: "1.0.0" } };
+    work.shots[0]!.caption = "Original caption";
+    work.shots[0]!.locked.caption = true;
+    const before = structuredClone(work);
+    const overlays = [{ id: "opening", kind: "opening" as const, series_title: "Silent film", episode_number: 2, start_frame: 0, duration_frames: 60 }];
+    const next = applyCreationEdit(work, { type: "set_short_drama_overlays", expected_revision: 0, shot_id: "shot_1", overlays });
+    expect(next.shots[0]).toEqual({ ...before.shots[0], overlays });
+    expect(next.shots.slice(1)).toEqual(before.shots.slice(1));
+    expect(next.timeline).toEqual(before.timeline);
+    expect(next.audio_tracks).toEqual(before.audio_tracks);
+    expect(next.revision).toBe(1);
+    expect(work).toEqual(before);
+    expect(applyCreationEdit(next, { type: "set_short_drama_overlays", expected_revision: 1, shot_id: "shot_1", overlays: [] }).shots[0]).toEqual(before.shots[0]);
+  });
+  it("rejects an overlay edit on work without an admitted short-drama recipe", () => {
+    const overlays = [{ id: "opening", kind: "opening" as const, series_title: "Silent film", start_frame: 0, duration_frames: 60 }];
+    expect(() => applyCreationEdit(creationFixture(), { type: "set_short_drama_overlays", expected_revision: 0, shot_id: "shot_1", overlays })).toThrow(expect.objectContaining({ code: "INVALID_EDIT" }));
+  });
+  it("keeps episode titles anchored to the timeline when shots are reordered", () => {
+    const work = creationFixture();
+    work.production = { schema_version: 1, recipe: { id: "short-drama", version: "1.0.0" } };
+    work.shots[0]!.overlays = [{ id: "opening", kind: "opening", series_title: "Drama", start_frame: 0, duration_frames: 60 }];
+    work.shots[2]!.overlays = [{ id: "ending", kind: "ending", series_title: "Drama", start_frame: 140, duration_frames: 60 }];
+    const reordered = applyCreationEdit(work, { type: "reorder_shots", expected_revision: 0, shot_ids: ["shot_2", "shot_3", "shot_1"] });
+    expect(reordered.shots[0]!.overlays).toEqual(work.shots[0]!.overlays);
+    expect(reordered.shots[1]!.overlays).toBeUndefined();
+    expect(reordered.shots[2]!.overlays).toEqual(work.shots[2]!.overlays);
+  });
+  it("retimes the ending with the last shot while retaining its display duration", () => {
+    const work = creationFixture();
+    work.production = { schema_version: 1, recipe: { id: "short-drama", version: "1.0.0" } };
+    work.shots[2]!.overlays = [{ id: "ending", kind: "ending", series_title: "Drama", start_frame: 140, duration_frames: 60 }];
+    const trimmed = applyCreationEdit(work, { type: "set_duration", expected_revision: 0, shot_id: "shot_3", duration_frames: 150 });
+    expect(trimmed.shots[2]!.overlays).toEqual([{ ...work.shots[2]!.overlays[0]!, start_frame: 90 }]);
+  });
   it.each<[CreationEdit, string]>([
     [{ type: "reorder_shots", expected_revision: 2, shot_ids: [] }, "STALE_REVISION"],
     [{ type: "reorder_shots", expected_revision: 0, shot_ids: ["shot_1", "shot_1", "shot_3"] }, "INVALID_PERMUTATION"],

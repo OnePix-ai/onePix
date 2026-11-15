@@ -117,7 +117,11 @@ export function assertCreationProposal(before: CreationDocumentV2, after: Creati
     if(!next||next.kind!==requirement.kind)throw new CreationSessionError("INVALID_STATE",[requirement.id]);
     if(scoped&&canonicalCreationValue([...requirement.shot_ids].sort())!==canonicalCreationValue([...next.shot_ids].sort()))throw new CreationSessionError("INVALID_STATE",[requirement.id],"locked_continuity_scope");
     if(nativeRealized&&canonicalCreationValue(requirement.preparation)!==canonicalCreationValue(next.preparation??null)||realized.some(input=>!next.visual_inputs.some(value=>canonicalCreationValue(value)===canonicalCreationValue(input))))throw new CreationSessionError("INVALID_STATE",[requirement.id]);
-    if(requirement.kind==="style"&&before.style_selection&&canonicalCreationValue(before.style_selection)!==canonicalCreationValue(after.style_selection??null))throw new CreationSessionError("INVALID_STATE",[requirement.id]);
+    if(requirement.kind==="style"&&before.style_selection){
+      const {title_font:_previousFont,...previousPins}=before.style_selection;
+      const {title_font:_currentFont,...currentPins}=after.style_selection??{schema_version:1};
+      if(canonicalCreationValue(previousPins)!==canonicalCreationValue(currentPins))throw new CreationSessionError("INVALID_STATE",[requirement.id]);
+    }
     for(const shotId of scoped?requirement.shot_ids:[]){
       const previous=before.shots.find(shot=>shot.id===shotId),current=after.shots.find(shot=>shot.id===shotId);
       if(previous&&!current)throw new CreationSessionError("INVALID_STATE",[requirement.id,shotId],"locked_continuity_scope");

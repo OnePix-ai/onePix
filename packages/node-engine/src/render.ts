@@ -45,7 +45,7 @@ export class StandaloneRenderHost {
    this.options.lifecycle?.({kind:"render_started",request_id:request.request_id});
    signal.throwIfAborted();assertRenderGrantMatchesRequest(this.#registry,grant,request);
    if(!await this.available())throw Error("render_host_unavailable");
-   this.#browser??=chromium.launch({executablePath:this.options.executablePath,headless:true,timeout:15000,chromiumSandbox:true});
+   this.#browser??=chromium.launch({executablePath:this.options.executablePath,headless:true,timeout:request.timeout_ms,chromiumSandbox:true});
    const browser=await this.#browser;signal.throwIfAborted();
    context=await browser.newContext({viewport:request.expected_canvas,deviceScaleFactor:1,serviceWorkers:"block",acceptDownloads:false,permissions:[]});this.#contexts.add(context);
    signal.addEventListener("abort",abort,{once:true});if(signal.aborted)abort();

@@ -5,8 +5,8 @@ import {
   sameResourceIdentity, styleLayoutRecipeSchema, styleSourceRevisionSchema,
   assertStyleComponentLocks,defaultStyleBrand,styleBrandColor,materializeStyleSource, styleAssetDependencies, sameResourceRevision, findStyleComponent, defaultStyleLayout,
   styleSlotsSchema, styleAssetBodySchema,
-  styleRuleOverridesSchema, resolveStyleRules, taskIdSchema,
-  type ResourceAttachmentRef, type ArtifactRef, type ResourceRevisionRef, type StyleLayoutRecipe,
+  styleRuleOverridesSchema, resolveStyleRules, isShortDramaCaptionStyle, taskIdSchema,
+  shotOverlaySchema, titleFontIdSchema, type ShotOverlay, type ResourceAttachmentRef, type ArtifactRef, type ResourceRevisionRef, type StyleLayoutRecipe,
   type StyleProfileBody, type StyleSourceBody, type StyleRules, type StyleLayoutSpecV1,
 } from "@onepix/domain";
 import {
@@ -16,7 +16,7 @@ import {
 import { canonicalJson, computeTemplateBundleDigest } from "../template-bundle/digest.js";
 import { parseLogicalPath } from "../resource-policy/path.js";
 import { parseTemplateManifest, type TemplateBundleManifestV1, type TemplateFileRecord } from "../template-bundle/schema.js";
-import type { LoadedStyleFont, StyleFontLoader } from "./style-font-loader.js";
+import { getPackagedStyleFont, type LoadedStyleFont, type StyleFontLoader } from "./style-font-loader.js";
 
 const text = z.string().min(1).max(20_000).nullable();
 const dimension = z.number().int().min(16).max(4096).multipleOf(2);
@@ -29,8 +29,10 @@ export const styleSceneInputSchema = z.object({
   media: artifactRefSchema.refine(value => value.kind === "image" || value.kind === "video"),
   title: text,
   caption: text,
+  title_font: titleFontIdSchema.optional(),
   layout: z.discriminatedUnion("kind", [
     z.object({ kind: z.literal("automatic") }).strict(),
+    z.object({ kind: z.literal("short-drama") }).strict(),
     z.object({ kind: z.literal("recipe"), id: resourceIdSchema }).strict(),
     z.object({ kind: z.literal("regions"), recipe: styleLayoutRecipeSchema }).strict(),
   ]),
@@ -39,9 +41,11 @@ export const styleSceneInputSchema = z.object({
   components: styleSlotsSchema.optional(),
 }).strict().refine(value => value.media.task_id === value.task_id, "Scene media must belong to the render task");
 export type StyleSceneInput = z.infer<typeof styleSceneInputSchema>;
+
 export interface StylePixelRect { readonly x: number; readonly y: number; readonly width: number; readonly height: number }
 export interface PreparedStyleTextPlane {
-  readonly role: "title" | "caption";
+  readonly role: "title" | "caption" | ShotOverlay["kind"];
+  readonly writing_mode?: "vertical";
   readonly content: string;
   readonly region: StylePixelRect;
   readonly safe_area: StylePixelRect;
@@ -73,6 +77,7 @@ export async function prepareStyleScene(
   rawScene: unknown,
   fonts: StyleFontLoader,
   signal?: AbortSignal,
+  presentation?: { readonly overlay: ShotOverlay; readonly content: string },
 ): Promise<PreparedStyleScene> {
   signal?.throwIfAborted();
   const context = snapshotResourceAccessContext(rawContext);
@@ -104,7 +109,17 @@ export async function prepareStyleScene(
   if (profile.body.guidance.reference_images.some(image => !sameResourceIdentity(image.file.owner, ref))) {
     throw new TypeError("Style reference images must belong to this source owner");
   }
-  const designRules = resolveStyleRules(profile.body, scene.overrides);
+  const selectedRules = resolveStyleRules(profile.body, scene.overrides);
+  const selectedLayoutRef = effectiveBody.schema_version === 2 && effectiveBody.style_type === "preset" ? effectiveBody.spec.layout : original.metadata.ref;
+  const stockShortDramaLayout = scene.layout.kind === "short-drama" && selectedLayoutRef.scope.kind === "global" && isShortDramaCaptionStyle(selectedLayoutRef.id);
+  // The generic companion brand is used when a stock layout has no selected brand.
+  const hasBrand = effectiveBody.schema_version === 2 && effectiveBody.style_type === "preset" && effectiveBody.spec.brand !== null;
+  const textColor = effectiveBody.schema_version === 2 && !hasBrand ? "#FFFFFF" : selectedRules.caption.text_color;
+  const designRules: StyleRules = stockShortDramaLayout ? {
+    ...selectedRules,
+    composition: { ...selectedRules.composition, text_align: "center" },
+    caption: { ...selectedRules.caption, max_lines: 2, background: null, text_color: textColor, outline: { color: "#000000", width_px: 4 } },
+  } : selectedRules;
   const v2 = original.body.schema_version === 2;
   let layout: StyleLayoutSpecV1 | undefined;
   if (effectiveBody.schema_version === 2) {
@@ -123,12 +138,22 @@ export async function prepareStyleScene(
   if (scene.caption !== null && !contains(safeArea, regions.regions.caption!)) {
     throw new TypeError("Caption layout must fit the style's safe area");
   }
-  const loadedFonts: LoadedStyleFont[] = [];
-  for (const font of rules.fonts) {
-    const owner = font.kind === "attachment" ? font.file.owner : { id: ref.id, kind: ref.kind, scope: ref.scope };
+  const pinnedOwner = { id: ref.id, kind: ref.kind, scope: ref.scope };
+  const loadFont = async (font: StyleRules["fonts"][number]) => {
+    const owner = font.kind === "attachment" ? font.file.owner : pinnedOwner;
     if (font.kind === "attachment" && ![original, ...sources].some(source => sameResourceIdentity(source.metadata.ref, owner))) throw new TypeError("Style font is outside its exact sources");
-    loadedFonts.push(await fonts.load(context, owner, font, signal));
-  }
+    return fonts.load(context, owner, font, signal);
+  };
+  const presetFont = effectiveBody.schema_version === 2 && effectiveBody.style_type === "preset"
+    ? effectiveBody.spec.title_font : undefined;
+  const titleFont = presetFont ?? layout?.title_font ?? (profile.body.locked_rules.includes("fonts") ? undefined : scene.title_font);
+  const titlePlane = presentation ? presentation.overlay.kind !== "character" : renderScene.title !== null;
+  const sharedNeeded = !titleFont || (presentation ? !titlePlane : renderScene.caption !== null);
+  const sharedFonts = sharedNeeded ? await Promise.all(rules.fonts.map(loadFont)) : [];
+  const titleFonts = titleFont && titlePlane ? await Promise.all(
+    (titleFont === "noto-sans-sc" ? [titleFont] : [titleFont, "noto-sans-sc"] as const)
+      .map(id => loadFont(getPackagedStyleFont(id))),
+  ) : sharedFonts;
   const planes: PreparedStyleTextPlane[] = [];
   const layers: Array<{ kind: "media" } | { kind: "text"; role: "title" | "caption" } | PreparedStyleShape | PreparedStyleLogo> = [];
   const decorations = (placement: "below-media" | "above-media" | "above-text") => {
@@ -146,12 +171,20 @@ export async function prepareStyleScene(
       layers.push({ kind: "media" });
       decorations("above-media");
     } else if (renderScene[role] !== null) {
-      const textRules = role === "title" && layout ? { ...rules, colors: { ...rules.colors, ink: color(layout.title_color) } } : rules;
-      planes.push(await prepareTextPlane(profile, renderScene, textRules, loadedFonts, role, regions.regions[role]!, safeArea, layout ? layout.title_background === null ? "transparent" : color(layout.title_background) : undefined, layout?.typography_scale === "short-edge" ? scale : undefined));
+      if (!presentation) {
+        const textRules = role === "title" && layout ? { ...rules, colors: { ...rules.colors, ink: color(layout.title_color) } } : rules;
+        planes.push(await prepareTextPlane(profile, renderScene, textRules, role === "title" ? titleFonts : sharedFonts, role, regions.regions[role]!, safeArea, layout ? layout.title_background === null ? "transparent" : color(layout.title_background) : undefined, layout?.typography_scale === "short-edge" ? scale : undefined));
+      }
       layers.push({ kind: "text", role });
     }
   }
   decorations("above-text");
+  if (presentation) {
+    const overlay = shotOverlaySchema.parse(presentation.overlay);
+    const content = text.unwrap().parse(presentation.content);
+    const region = presentationRegion(scene, overlay);
+    planes.push(await prepareTextPlane(profile, renderScene, rules, overlay.kind === "character" ? sharedFonts : titleFonts, overlay.kind, region, region, undefined, Math.min(scene.output.width, scene.output.height) / 1080, { overlay, content }));
+  }
 
   if(brand?.logo&&layout?.logo!==null){
     const file=brand.logo;
@@ -188,7 +221,8 @@ function layoutRegions(profile: StyleProfileBody, scene: StyleSceneInput, rules:
     const padding = { compact: 0.04, balanced: 0.06, spacious: 0.08 }[rules.composition.density];
     const marginX = Math.ceil(width * padding), marginY = Math.ceil(height * padding);
     const safe = captionSafeArea(scene, rules);
-    const captionHeight = Math.min(safe.height, Math.ceil(rules.typography.body_size_px * rules.typography.body_line_height * rules.caption.max_lines) + 2 * textInset(rules.typography.body_size_px));
+    const size = rules.typography.body_size_px;
+    const captionHeight = Math.min(safe.height, Math.ceil(size * rules.typography.body_line_height * rules.caption.max_lines) + 2 * textInset(size));
     const caption = { ...safe, y: safe.y + safe.height - captionHeight, height: captionHeight };
     const titleHeight = Math.max(1, Math.min(Math.floor(height * 0.3), (scene.caption === null ? height - marginY : caption.y) - marginY));
     return {
@@ -230,37 +264,77 @@ function captionSafeArea(scene: StyleSceneInput, rules: StyleRules): StylePixelR
   return rect;
 }
 
+function presentationRegion(scene: StyleSceneInput, overlay: ShotOverlay): StylePixelRect {
+  const vertical = overlay.kind === "character";
+  const rect = vertical
+    ? { x: overlay.placement === "left" ? 0.055 : 0.755, y: 0.14, width: 0.19, height: 0.52 }
+    : { x: 0.255, y: overlay.kind === "opening" ? 0.25 : 0.33, width: 0.49, height: 0.29 };
+  const { width, height } = scene.output;
+  return { x: Math.ceil(rect.x * width), y: Math.ceil(rect.y * height), width: Math.floor(rect.width * width), height: Math.floor(rect.height * height) };
+}
+
+function presentationFontSize(content: string, region: StylePixelRect, vertical: boolean, scale: number): number {
+  const defaultSize = Math.max(1, Math.round((vertical ? 37 : 68) * scale));
+  const minSize = Math.max(1, Math.round((vertical ? 24 : 32) * scale));
+  const lineExtent = vertical ? region.height : region.width;
+  const blockExtent = vertical ? region.width : region.height;
+  const lengths = content.split("\n").map(line => [...line].length);
+  // Allow one full em per character for CJK copy. The native host still
+  // checks the actual glyph bounds, wrapping and font readiness.
+  for (let size = defaultSize; size > minSize; size--) {
+    const columns = Math.max(1, Math.floor((lineExtent - size / 2) / (size * 1.08)));
+    const lines = lengths.reduce((count, length) => count + Math.max(1, Math.ceil(length / columns)), 0);
+    if (lines <= 6 && lines * size * 1.42 + size / 2 <= blockExtent) return size;
+  }
+  return minSize;
+}
+
 async function prepareTextPlane(
   profile: ResourceOwnedRevision<StyleProfileBody>, scene: StyleSceneInput, rules: StyleRules,
-  fonts: readonly LoadedStyleFont[], role: "title" | "caption", region: StylePixelRect, safeArea: StylePixelRect,
+  fonts: readonly LoadedStyleFont[], role: PreparedStyleTextPlane["role"], region: StylePixelRect, safeArea: StylePixelRect,
   titleBackground?: string,
   textScale = scene.output.width / 1080,
+  presentation?: { readonly overlay: ShotOverlay; readonly content: string },
 ): Promise<PreparedStyleTextPlane> {
-  const content = scene[role]!;
+  const content = presentation?.content ?? (role === "title" || role === "caption" ? scene[role] : null);
+  if (content === null) throw new TypeError("Text plane has no authored content");
   const { width, height } = scene.output;
-  const weight = role === "title" ? rules.typography.title_weight : 400;
-  const size = role === "title" ? rules.typography.title_size_px : rules.typography.body_size_px;
+  const vertical = presentation?.overlay.kind === "character";
+  const weight = role === "title" || presentation ? rules.typography.title_weight : 400;
+  const size = presentation ? presentationFontSize(content, region, vertical, textScale)
+    : role === "title" ? rules.typography.title_size_px : rules.typography.body_size_px;
   const captionFit = role === "caption" && !profile.body.locked_rules.includes("typography") ? {
     policy: "caption-font-1",
     basis: textScale === scene.output.width / 1080 ? "width" : "short-edge",
     min_size_px: Math.min(size, Math.max(Math.ceil(size / 2), Math.ceil(24 * textScale))),
     max_lines: rules.caption.max_lines,
   } : undefined;
-  const inset = textInset(size);
-  const panel = rules.typography.panel;
+  const outline = presentation ? { width_px: vertical ? 3 : 5, color: "#000000" }
+    : role === "caption" ? rules.caption.outline : undefined;
+  const stroke = outline ? Math.max(1, Math.round(outline.width_px * textScale)) : 0;
+  const strokeInset = Math.ceil(stroke / 2);
+  const outlineCss = outline ? `-webkit-text-stroke:${stroke}px ${outline.color};paint-order:stroke fill;` : "";
+  const inset = Math.max(textInset(size), strokeInset);
+  const panel = presentation ? undefined : rules.typography.panel;
+  const bottomCaption = role === "caption" && scene.layout.kind === "short-drama" && outline !== undefined;
+  const bottomCss = `top:auto;bottom:${height - region.y - region.height}px;`;
   const panelCss = panel === undefined ? "" :
-    `padding:${Math.ceil(size * panel.vertical_padding_em)}px ${Math.ceil(size * panel.horizontal_padding_em)}px;height:auto;max-height:${region.height}px;` +
-    (role === "title" ? `top:auto;bottom:${height - region.y - region.height}px;` : "");
-  const lineHeight = role === "title" ? rules.typography.title_line_height : rules.typography.body_line_height;
-  const background = role === "title" ? titleBackground ?? rules.colors.surface : rules.caption.background ?? "transparent";
-  const color = role === "title" ? rules.colors.ink : rules.caption.text_color;
+    `padding:${Math.max(Math.ceil(size * panel.vertical_padding_em), strokeInset)}px ${Math.max(Math.ceil(size * panel.horizontal_padding_em), strokeInset)}px;height:auto;max-height:${region.height}px;` +
+    (role === "title" || bottomCaption ? bottomCss : "");
+  const anchorCss = bottomCaption && panel === undefined ? `height:auto;max-height:${region.height}px;${bottomCss}` : "";
+  const lineHeight = presentation ? 1.42 : role === "title" ? rules.typography.title_line_height : rules.typography.body_line_height;
+  const background = presentation ? "transparent" : role === "title" ? titleBackground ?? rules.colors.surface : rules.caption.background ?? "transparent";
+  const color = presentation ? "#FFFFFF" : role === "title" ? rules.colors.ink : rules.caption.text_color;
+  const presentationCss = !presentation ? "" : vertical
+    ? "writing-mode:vertical-rl;text-orientation:mixed;text-align:start;letter-spacing:0.06em;"
+    : "text-align:center;letter-spacing:0.04em;";
   const fontDescriptors = fonts.map((font, index) => ({
     family: `onePixStyle${index}`, path: parseLogicalPath(`fonts/${font.digest}.${font.media_type === "font/woff2" ? "woff2" : "woff"}`), style: "normal" as const, weight,
   }));
   const css = [
     ...fontDescriptors.map(font => `@font-face{font-family:"${font.family}";src:url("../${font.path}");font-style:normal;font-weight:${weight};font-display:block;}`),
     `html,body{margin:0;width:${width}px;height:${height}px;background:transparent;overflow:hidden;font-synthesis:none;}`,
-    `.text{box-sizing:border-box;position:absolute;left:${region.x}px;top:${region.y}px;width:${region.width}px;height:${region.height}px;margin:0;padding:${inset}px 0;overflow:hidden;white-space:pre-wrap;overflow-wrap:anywhere;font-family:${fontDescriptors.map(font => `"${font.family}"`).join(",")};font-size:${size}px;font-weight:${weight};line-height:${lineHeight};letter-spacing:${rules.typography.letter_spacing_em}em;text-align:${rules.composition.text_align};color:${color};background:${background};${panelCss}}`,
+    `.text{box-sizing:border-box;position:absolute;left:${region.x}px;top:${region.y}px;width:${region.width}px;height:${region.height}px;margin:0;padding:${inset}px ${strokeInset}px;overflow:hidden;white-space:pre-wrap;overflow-wrap:anywhere;font-family:${fontDescriptors.map(font => `"${font.family}"`).join(",")};font-size:${size}px;font-weight:${weight};line-height:${lineHeight};letter-spacing:${rules.typography.letter_spacing_em}em;text-align:${rules.composition.text_align};color:${color};background:${background};${outlineCss}${panelCss}${anchorCss}${presentationCss}}`,
   ].join("\n");
   const files: Array<{ record: TemplateFileRecord; bytes: Uint8Array }> = [];
   const add = (path: string, bytes: Uint8Array, mediaType: TemplateFileRecord["mediaType"], license = "Apache-2.0") => {
@@ -273,7 +347,7 @@ async function prepareTextPlane(
     const path = fontDescriptors[index]!.path;
     if (!files.some(file => file.record.path === path)) add(path, font.bytes, font.media_type, font.license);
   }
-  const identity = hash(canonicalJson({ profile: profile.metadata.ref, scene, rules, role, region, fonts: fonts.map(font => font.digest), ...(captionFit === undefined ? {} : { caption_fit: captionFit }) }));
+  const identity = hash(canonicalJson({ profile: profile.metadata.ref, scene, rules, role, region, fonts: fonts.map(font => font.digest), ...(captionFit === undefined ? {} : { caption_fit: captionFit }), ...(presentation === undefined ? {} : { overlay: presentation.overlay, content }) }));
   const descriptor = {
     schemaVersion: 1, id: `onepix.${width}x${height}.style-${identity}`, version: "1.0.0",
     digest: "0".repeat(64), displayName: `${profile.metadata.name}: ${role}`, hidden: true,
@@ -286,8 +360,9 @@ async function prepareTextPlane(
   const manifest = parseTemplateManifest({ ...descriptor, digest: await computeTemplateBundleDigest(descriptor) });
   return {
     role, content, region,
-    safe_area: role === "caption" ? safeArea : { x: 0, y: 0, width, height },
-    max_lines: role === "caption" ? rules.caption.max_lines : 256,
+    safe_area: presentation || role === "caption" ? safeArea : { x: 0, y: 0, width, height },
+    max_lines: role === "caption" ? rules.caption.max_lines : presentation ? 6 : 256,
+    ...(vertical ? { writing_mode: "vertical" as const } : {}),
     font_digests: fonts.map(font => font.digest), manifest, files,
   };
 }

@@ -52,7 +52,7 @@ export const renderRequestSchema = z
     resource_grants: z.record(z.string(), renderGrantReferenceSchema),
     schema_version: z.literal(1),
     task_id: taskIdSchema,
-    timeout_ms: z.number().int().positive().max(mediaLimits.renderTimeoutMs),
+    timeout_ms: z.number().int().positive().max(mediaLimits.maxRenderTimeoutMs),
   })
   .strict()
   .superRefine((request, context) => {

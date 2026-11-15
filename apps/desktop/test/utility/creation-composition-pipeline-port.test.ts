@@ -1,4 +1,5 @@
-import { requireVideoCreationDocument } from "@onepix/domain";
+import { applyCreationEdit, requireVideoCreationDocument } from "@onepix/domain";
+import { compositionEvidenceSchema, compositionSceneSchema } from "@onepix/media";
 import { mkdtemp, rm, readFile, writeFile, mkdir, realpath } from "node:fs/promises";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
@@ -9,18 +10,19 @@ import { DesktopCompositionPreparation } from "../../src/utility/composition/pre
 import { compositionDigest } from "../../src/utility/media/creation-composition-authority.js";
 import { creationCompositionExecutionIntent } from "../../src/utility/media/creation-composition-execution.js";
 import { imagePlan, imageBytes } from "../../../../packages/media/test/composition-fixture.js";
+import { nativeStyleRenderBridge } from "./native-style-render-bridge.js";
 
 const roots: string[] = [];
 const signal = () => new AbortController().signal;
 const clock = { now: () => new Date("2026-09-08T00:00:00.000Z") };
 afterEach(async () => { vi.restoreAllMocks(); for (const root of roots.splice(0)) await rm(root, { recursive: true, force: true }); });
-async function preparationFixture() {
+async function preparationFixture(purpose: "preview" | "export" = "preview") {
   const root = await mkdtemp(join(tmpdir(), "onepix-standalone-preparation-")); roots.push(root);
   const document = imagePlan([imageBytes([80, 20, 130], 192, 96, true)]).document;
   document.resource_bindings = [];
   const task_id = `task_${"t".repeat(26)}`, task_session_id = `task_session_${"t".repeat(26)}`;
   const request = { schema_version: 1 as const, id: "standalone_child", task_id, task_session_id, operation_id: `direct_${compositionDigest(task_id).slice(0, 40)}`, scope: { kind: "global" as const }, document,
-    variant: { id: "authored", revision: 0, kind: "authored" as const, purpose: "preview" as const, policy_version: "composition-v1" as const, title_policy: "first_visual_shot" as const }, styles: [],
+    variant: { id: "authored", revision: 0, kind: "authored" as const, purpose, policy_version: "composition-v1" as const, title_policy: "first_visual_shot" as const }, styles: [],
     origins: [{ artifact: { id: "image_a", revision: 0 }, producer_operation_id: "original_producer", checkpoint_digest: "a".repeat(64) }] };
   const store = new FileCompositionPreparationStore(root), create = () => new DesktopCompositionPreparation(new FileCompositionPreparationStore(root));
   return { root, request, store, create };
@@ -54,21 +56,29 @@ import { createDesktopCompositionHost, type DesktopCompositionHostOptions } from
 import { DesktopCreationTaskInitializer } from "../../src/utility/task-session/creation-task-initializer.js";
 import { FfmpegRuntimeResolver } from "@onepix/media/node";
 
-async function integrationFixture(approved = false, styled = false, unstyledRecipe = false, reusedVisual = false, dialogue = false) {
-  const f = await preparationFixture(), tasksRoot = join(f.root, "tasks"), tasks = new FsTaskStore(tasksRoot), workspaces = new FsTaskWorkspaceStore(tasksRoot), artifacts = new FsArtifactStore(tasksRoot, clock), checkpoints = new FsCheckpointStore(tasksRoot);
+async function integrationFixture(approved = false, styled = false, unstyledRecipe = false, reusedVisual = false, dialogue = false, editedDrama = false) {
+  const f = await preparationFixture(editedDrama ? "export" : "preview"), tasksRoot = join(f.root, "tasks"), tasks = new FsTaskStore(tasksRoot), workspaces = new FsTaskWorkspaceStore(tasksRoot), artifacts = new FsArtifactStore(tasksRoot, clock), checkpoints = new FsCheckpointStore(tasksRoot);
   const sessions = new FileCreationSessionStore(f.root), admissions = new FileCreationAdmissionStore(f.root), resources = new TaskResourceStore(tasksRoot);
   const bytes = imageBytes([80, 20, 130], 192, 96, true), media = imagePlan([bytes]); media.document.resource_bindings = [];
-  async function owner(task_id: string, task_session_id: string, document: typeof media.document, request: { schema_version: 1; pipeline_id: string; pipeline_version: string; input: unknown }, plan = false) {
+  async function owner(task_id: string, task_session_id: string, document: typeof media.document, request: { schema_version: 1; pipeline_id: string; pipeline_version: string; input: unknown }, plan = false, originalDocument?: typeof media.document) {
     const operation_id = `${plan ? "plan" : "direct"}_${compositionDigest(task_id).slice(0, 40)}`;
     const budget = { max_calls: 1, max_cost_microunits: 0 };
     const source = plan ? { kind: "approved_plan", plan_revision: 2, approval_id: "approval1", approved_at: clock.now().toISOString(), bundle: agentPlanBundleSchema.parse({ schema_version: 1, agent_session_id: `agt_${"a".repeat(32)}`, plan_id: `pln_${"f".repeat(32)}`, bundle_digest: compositionDigest(request), citations: [], context_digest: "a".repeat(64), execution_request: request, model_digest: "b".repeat(64), prompt_digest: "c".repeat(64), registry_digest: "d".repeat(64), skill_set_digest: "e".repeat(64), skill: { id: "script-to-video", version: "1.0.0" }, status: "awaiting_approval", plan: { schema_version: 1, approval_points: [], budget: { max_approval_points: 1, max_cost_microunits: 0, max_time_ms: 120000, max_tool_calls: 1 }, capability_requirements: [], constraints: {}, estimates: { approval_points: 0, cost_microunits: 0, time_ms: 100, tool_calls: 1 }, max_steps: 1, pipeline: { id: request.pipeline_id, version: request.pipeline_version }, steps: [{ id: "compose", description: "Compose admitted work", stage: "post_production", tools: [{ id: "composition.execute", version: "1.0.0" }], version: "1.0.0" }], target_artifacts: [{ kind: "video", path: "media/final.mp4" }] } }) } : { kind: "direct" };
     const input = { operation_id, task_id, task_session_id, scope: "global" as const, input_revision: document.revision, document, resource_catalog_revision: 0, request, resources: [], models: [], budget, estimated_cost: { kind: "known" as const, microunits: 0 } };
     const admission = creationAdmissionSchema.parse({ ...input, schema_version: 2, source, identity_digest: compositionDigest(plan ? { ...input, source } : { kind: "direct", ...input }), input_digest: compositionDigest(request), intent_journal_revision: null, admitted_at: clock.now().toISOString() });
     await admissions.save(admission);
-    await new CreationSessionService({ store: sessions, clock }).create({ task_session_id, scope: "global", document, resource_catalog_revision: 0, execution_policy: plan ? { schema_version: 1, mode: "plan_review", approved_plan_revision: 2 } : { schema_version: 1, mode: "direct", submitted_input_revision: document.revision } });
+    const sessionService = new CreationSessionService({ store: sessions, clock });
+    await sessionService.create({ task_session_id, scope: "global", document: originalDocument ?? document, resource_catalog_revision: 0, execution_policy: plan ? { schema_version: 1, mode: "plan_review", approved_plan_revision: 2 } : { schema_version: 1, mode: "direct", submitted_input_revision: document.revision } });
+    if (originalDocument) {
+      await sessionService.edit({ task_session_id, expected_revision: 0, operation_id: "edit_short_drama_overlays", edit: {
+        type: "set_short_drama_overlays", expected_revision: originalDocument.revision,
+        shot_id: document.shots[0]!.id, overlays: document.shots[0]!.overlays!,
+      } });
+    }
+    const revision = originalDocument ? 1 : 0;
     const operations = new CreationOperationService({ store: sessions, clock, authorization: { resolve: async () => ({ scope: "global", capabilities: [request.pipeline_id], ...creationAdmissionAuthorization(admission) }) }, port: { id: "desktop_pipeline", supports_idempotency_lookup: false, submit: async () => { throw Error("No provider calls"); }, lookup: async () => undefined } });
-    await operations.prepare({ task_session_id, expected_revision: 0, operation_id, stage: "brief", document_revision: document.revision, input_revision: document.revision, input_digest: admission.input_digest, capability: request.pipeline_id, resource_versions: document.resource_bindings, estimated_cost: { kind: "known", microunits: 0 } });
-    await operations.markDispatched({ task_session_id, operation_id, expected_revision: 1 });
+    await operations.prepare({ task_session_id, expected_revision: revision, operation_id, stage: "brief", document_revision: document.revision, input_revision: document.revision, input_digest: admission.input_digest, capability: request.pipeline_id, resource_versions: document.resource_bindings, estimated_cost: { kind: "known", microunits: 0 } });
+    await operations.markDispatched({ task_session_id, operation_id, expected_revision: revision + 1 });
     await workspaces.create({ schema_version: 1, task_id, display_title: "Actual standalone owner", output_policy: "global", created_at: clock.now().toISOString(), updated_at: clock.now().toISOString() });
     await tasks.saveRun({ schema_version: 1, origin:{kind:"creation",operation_id,task_session_id}, task_id, pipeline_id: request.pipeline_id, pipeline_version: request.pipeline_version, provider_invocation_scope: plan ? "agent-interactive" : "direct", status: "running", created_at: clock.now().toISOString(), updated_at: clock.now().toISOString() });
     return { admission, operations };
@@ -133,8 +143,23 @@ async function integrationFixture(approved = false, styled = false, unstyledReci
     const caption=shot.caption!;delete shot.caption;
     shot.dialogue_captions={schema_version:1,cues:["A1","B2","A3"].map((utterance_id,index)=>({utterance_id,text:caption,start_frame:index*10,duration_frames:10,text_source:"screenplay",timing_source:"clock"}))};
   }
+  let originalDrama: typeof media.document | undefined;
+  if (editedDrama) {
+    const document = f.request.document;
+    document.production = { schema_version: 1, recipe: { id: "short-drama", version: "1.0.0" } };
+    document.style_selection = { schema_version: 1, title_font: "smiley-sans" };
+    originalDrama = document;
+    f.request.document = applyCreationEdit(document, {
+      type: "set_short_drama_overlays", expected_revision: document.revision, shot_id: document.shots[0]!.id,
+      overlays: [
+        { id: "opening", kind: "opening", series_title: "窗边故事", episode_number: 3, start_frame: 0, duration_frames: 8 },
+        { id: "ending", kind: "ending", series_title: "窗边故事", episode_number: 3, start_frame: 22, duration_frames: 8 },
+        { id: "character_lin", kind: "character", role_id: "lin", name: "林清", identity: "记者", background: "回到故乡", placement: "left", start_frame: 8, duration_frames: 12 },
+      ],
+    });
+  }
   const prepared = await host().preparation.prepare(f.request), request = { schema_version: 1 as const, pipeline_id: "creation.compose", pipeline_version: "1.0.0", input: prepared.input };
-  const admitParent = () => owner(f.request.task_id, f.request.task_session_id, f.request.document, request, approved);
+  const admitParent = () => owner(f.request.task_id, f.request.task_session_id, f.request.document, request, approved, originalDrama);
   const store = new FileCreationCompositionStore(f.root);
   const initializer = () => new DesktopCreationTaskInitializer({ root: f.root, tasksRoot });
   const build = (overrides?: Partial<DesktopCompositionHostOptions>) => host(overrides).pipeline;
@@ -269,6 +294,49 @@ it("composes a private Chinese caption without an implicit brief title and verif
   await expect(f.build(r.options).finalize({ ...request, receipt_ref: ready.receipt_ref }, signal())).rejects.toThrow();
   expect(r.renders()).toBe(1); expect(f.observations).toMatchObject({ probes: 1, videos: 1, thumbnails: 1 });
 }, 60000);
+
+it.skipIf(!process.env.ONEPIX_STANDARD_CHROMIUM_EXECUTABLE || !process.env.ONEPIX_STANDARD_RENDER_ASSETS_ROOT)(
+  "exports locally edited short-drama overlays through the native authoring composition", async () => {
+    const f = await integrationFixture(false, true, false, false, false, true);
+    const native = await nativeStyleRenderBridge({ managedPlaneRoot: f.options.managedPlaneRoot, resources: f.resources, artifacts: f.artifacts });
+    try {
+      await f.admitParent();
+      await f.initializer().prepare({ run: (await f.tasks.loadRun(f.request.task_id))! });
+      const request = { task_id: f.request.task_id, input: f.prepared.input };
+      const port = f.build({ bridge: native.bridge });
+      await port.admit(request, signal());
+      const ready = await port.reconcile(request, signal());
+      if (ready.status !== "ready") throw Error("Edited short-drama composition remains pending");
+      const output = await port.finalize({ ...request, receipt_ref: ready.receipt_ref }, signal());
+      expect(output.work).toEqual({ id: f.request.document.id, revision: f.request.document.revision, digest: compositionDigest(f.request.document) });
+      expect(compositionEvidenceSchema.parse(output.evidence).video).toMatchObject({ width: 1080, height: 1920, frames: 30 });
+      expect(output.final_video.task_id).toBe(f.request.task_id);
+      expect(native.captures()).toBe(4);
+      const video = (await f.artifacts.list(f.request.task_id)).find(record => record.sha256 === output.final_video.digest);
+      if (!video) throw Error("Edited short-drama export has no published video record");
+      const bytes = await f.artifacts.get(f.request.task_id, video.path);
+      expect(bytes?.length).toBe(video.size);
+      expect(new TextDecoder().decode(bytes?.slice(4, 8))).toBe("ftyp");
+      expect(await port.finalize({ ...request, receipt_ref: ready.receipt_ref }, signal())).toEqual(output);
+      expect(native.captures()).toBe(4);
+      expect((await f.artifacts.list(f.producer.admission.task_id)).some(record => record.path === "original/source.png")).toBe(true);
+      const index = await f.create().store.getScenes(f.request.id);
+      const scene = JSON.parse(new TextDecoder().decode((await f.resources.resolve(index!.manifests[0]!.ref)).bytes));
+      const rasters = compositionSceneSchema.parse(scene.scene).layers.filter(layer => layer.kind === "raster");
+      const { getPackagedStyleFont } = await import("../../../../packages/resources/src/node/style-font-loader.js");
+      const artistic = getPackagedStyleFont("smiley-sans").digest;
+      const cjk = getPackagedStyleFont("noto-sans-sc").digest;
+      expect(rasters).toEqual(expect.arrayContaining([
+        expect.objectContaining({ start_frame: 0, duration_frames: 8, text: expect.objectContaining({ measurement: expect.objectContaining({ role: "opening", content: "窗边故事\n第 3 集" }) }) }),
+        expect.objectContaining({ start_frame: 22, duration_frames: 8, text: expect.objectContaining({ measurement: expect.objectContaining({ role: "ending", content: "窗边故事\n第 3 集" }) }) }),
+        expect.objectContaining({ start_frame: 8, duration_frames: 12, text: expect.objectContaining({ measurement: expect.objectContaining({ role: "character", content: "林清\n记者\n回到故乡" }) }) }),
+      ]));
+      expect(rasters.map(layer => [layer.text?.measurement.role, layer.text?.measurement.font_digests])).toEqual([
+        ["caption", [cjk]], ["opening", [artistic, cjk]], ["ending", [artistic, cjk]], ["character", [cjk]],
+      ]);
+    } finally { await native.close(); }
+  }, 120_000,
+);
 
 it.each(["foreign-task", "changed-parent", "changed-work", "cancelled-run"])("rejects %s on original child recovery before source probing", async fault => {
   const f = await integrationFixture(), parent = await f.admitParent();

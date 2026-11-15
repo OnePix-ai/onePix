@@ -133,6 +133,7 @@ it("keeps an authenticated capture pending if its PNG never reached publication"
 
 it.each(["pending", "refused", "pending-then-refused", "cancelled"] as const)("settles both independent scene text planes before %s without publishing a scene", async outcome => {
   const test = await setup();
+  test.value.budget.parent.kind = "creation";
   test.value.scene.caption = fixture.renders.find((value: { file: string }) => value.file === "caption-640x360.png").resolved_scene.input.caption;
   const authority = { resolve: async () => {
     const value = await test.options.authority.resolve();
@@ -167,6 +168,22 @@ it.each(["pending", "refused", "pending-then-refused", "cancelled"] as const)("s
     releases.forEach(release => release()); await result;
     plane.mockRestore(); publish.mockRestore();
   }
+});
+
+it("does not queue another representative text render behind an uncertain capture", async () => {
+  const test = await setup();
+  test.value.scene.caption = "Illustrative dialogue";
+  const authority = { resolve: async () => {
+    const value = await test.options.authority.resolve();
+    return { ...value, timings: { title: value.timing, caption: value.timing } };
+  } };
+  const stopped = { status: "pending" as const, reason: "renderer_outcome_unknown" as const, request_id: "render_pending" };
+  const plane = vi.spyOn(StylePlaneRenderService.prototype, "reconcile").mockResolvedValue(stopped);
+  try {
+    const render = new StyleSceneRenderService({ ...test.options, authority });
+    await expect(render.reconcile({ budget_id: test.value.budget.id, shot_id: test.value.scene.shot_id }, signal())).resolves.toEqual(stopped);
+    expect(plane).toHaveBeenCalledTimes(1);
+  } finally { plane.mockRestore(); }
 });
 
 it.each(["revoked", "changed"] as const)("refuses a scene whose original authority is %s after its plane settles", async refusal => {

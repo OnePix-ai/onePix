@@ -6,7 +6,7 @@ import type { FileStylePreviewTaskOwner, TaskResourceStore } from "@onepix/persi
 import type { VerifiedFfmpegRuntime } from "@onepix/media/node";
 import { CompositionExecutionService, type CompositionExecutionServiceOptions } from "./composition-execution-service.js";
 import { StyleRepresentativeCompositionAuthority, representativeCompositionIntent } from "./style-representative-composition.js";
-import type { StyleRepresentativeSceneOwner } from "./style-representative-owner.js";
+import { representativeSceneInput, type StyleRepresentativeSceneOwner } from "./style-representative-owner.js";
 import { StyleSceneRenderService, type StyleSceneRenderServiceOptions } from "./style-scene-render-service.js";
 
 const same = (a:unknown,b:unknown)=>canonicalCreationValue(a)===canonicalCreationValue(b);
@@ -54,8 +54,7 @@ export class StyleRepresentativeProjectionService implements StyleRepresentative
     const scene=new StyleSceneRenderService({...options.scene,artifacts:options.artifacts,resources:readonlyResources,authority:{resolve:async(sceneIntent,readSignal)=>{
       readSignal.throwIfAborted();
       if(sceneIntent.budget_id!==prepared.budget.id||sceneIntent.shot_id!==prepared.scene.shot_id)throw Error("style_original_scene_identity_mismatch");
-      const timing={start_frame:0,duration_frames:prepared.document.brief.output.duration_frames};
-      return {budget:prepared.budget,context,profile:prepared.profile,scene:prepared.scene,work:{id:prepared.document.id,revision:prepared.document.revision,digest:prepared.document_ref.digest},timings:{title:timing,caption:timing}};
+      return representativeSceneInput(prepared, context);
     }}});
     const runtime=typeof options.execution.runtime==="function"?await options.execution.runtime():options.execution.runtime;
     const service=new CompositionExecutionService({...options.execution,runtime,artifacts:options.artifacts,resources:readonlyResources,authority:new StyleRepresentativeCompositionAuthority({owner:{ensure:async()=>prepared},context,style:source.metadata.ref,scene,scene_manifest:manifest.scene_manifest,artifacts:options.artifacts,resources:readonlyResources})});

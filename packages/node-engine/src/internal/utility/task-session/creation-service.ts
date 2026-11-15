@@ -1287,7 +1287,22 @@ export class CreationTaskSessionService {
   }
   private async creationEditOwned(raw: ipc.TaskSessionCreationEditRequestV1, signal?:AbortSignal) {
     const {schema_version: _schema, document_revision: _document, ...command} = ipc.taskSessionCreationEditRequestSchema.parse(raw);
-    signal?.throwIfAborted(); await this.creationDocumentCommand(raw);
+    const active = signal ?? new AbortController().signal;
+    active.throwIfAborted();
+    const state = await this.creationDocumentCommand(raw);
+    if (command.edit.type === "set_short_drama_overlays" && !state.receipts.some(receipt => receipt.operation_id === command.operation_id)) {
+      const edit = command.edit;
+      const shot = state.document.work_kind === "video" && state.document.shots.find(row => row.id === edit.shot_id);
+      const introductions = edit.overlays.filter(cue => cue.kind === "character");
+      if (introductions.length && shot) {
+        const production = await this.dependencies.entry.dependencies.productionView?.read(command.task_session_id, active);
+        const visible = shot.performance?.visible_instance_ids ?? [];
+        if (introductions.some(cue => !production?.roles.some(role => role.id === cue.role_id && visible.includes(role.instance_id)))) {
+          throw Object.assign(Error("short_drama_overlay_character_not_visible"), { code: "INVALID_STATE" });
+        }
+      }
+    }
+    active.throwIfAborted();
     await this.dependencies.entry.controller.edit(command);
     return this.publish(command.task_session_id);
   }

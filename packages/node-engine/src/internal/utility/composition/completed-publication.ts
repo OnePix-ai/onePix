@@ -1,6 +1,7 @@
 import {resolveCreationFileArtifact} from "../task-session/creation-file-references.js";
 import {resolveCreationAdoptedImage} from "../assets/adopted-image-sources.js";
 import {shortDramaSourceInventoryItemSchema} from "@onepix/pipelines/composition-sources";
+import { compositionTextIdentity } from "@onepix/media";
 import { authoredSceneText, requireVideoCreationDocument, type AuthoredSceneText } from "@onepix/domain";
 import { resolveCreationWorkspaceArtifact } from "../task-session/creation-source-adoption.js";
 import { historicalScenePolicy } from "./historical-scene-policy.js";
@@ -197,20 +198,20 @@ export class DesktopCompletedCompositionPublication {
         await verifiedCompositionBytes(new FsArtifactStore(this.#options.tasksRoot,{now:()=>new Date()}),image.artifact,proof.record,signal);
       }
       const rasters = scene.layers.filter(layer => layer.kind === "raster");
-      const authored:AuthoredSceneText[] = producing.authored ? authoredSceneText(shot) : text.roles.map(role=>({role,content:text[role]!,start_frame:role==="caption"?shot.caption_timing?.start_frame??0:0,duration_frames:role==="caption"?shot.caption_timing?.duration_frames??shot.duration_frames:shot.duration_frames}));
-      const identity=(value:{role:string;utterance_id?:string|undefined})=>canonicalCreationValue({role:value.role,utterance_id:value.utterance_id??null});
+      const authored:AuthoredSceneText[] = producing.authored ? authoredSceneText(shot) : text.roles.flatMap(role=>role!=="title"&&role!=="caption"?[]:[{role,content:text[role]!,start_frame:role==="caption"?shot.caption_timing?.start_frame??0:0,duration_frames:role==="caption"?shot.caption_timing?.duration_frames??shot.duration_frames:shot.duration_frames}]);
       const seen=new Set<string>();
       if (manifest.planes.length !== rasters.length || rasters.length !== authored.length) throw Error("Completed composition original text planes differ");
       for (const plane of rasters) {
         if (!plane.text) throw Error("Completed composition text proof missing");
         const measured = compositionTextEvidenceSchema.parse(await this.#json(plane.text.measurement_ref, child.task_id, signal));
         requireSame(measured, plane.text.measurement, "original measurement");
-        const key=identity(measured),cue=authored.find(cue=>identity(cue)===key);
+        const key=compositionTextIdentity(measured),cue=authored.find(cue=>compositionTextIdentity(cue)===key);
         if(!cue || seen.has(key) || shot.performance && (measured.schema_version!==2||manifest.schema_version!==2))throw Error("Completed composition original text identity differs");
         seen.add(key);
         const role = measured.role, content = cue.content;
         requireSame([measured.work, measured.shot_id, measured.style, measured.content, measured.width, measured.height, measured.raster_digest], [{ id: child.document.id, revision: child.document.revision }, shot.id, pin.ref, content, child.output.width, child.output.height, plane.artifact.digest], "text work/style/content");
         requireSame([plane.start_frame, plane.duration_frames], [cue.start_frame, cue.duration_frames], "text timing");
+        if (cue.overlay && plane.coordinate_space !== "scene") throw Error("Completed composition presentation cue has a foreign clock");
         const record = manifest.planes.find(value => value.id === plane.id); if (!record) throw Error("Completed composition original render record missing");
         const capture = captureSchema.parse(await this.#json(record.host_receipt_ref, child.task_id, signal)), request = renderRequestSchema.parse(await this.#json(record.request_ref, child.task_id, signal));
         requireSame([measured.id, measured.revision, measured.renderer_id, measured.renderer_version], [`style_measurement_${capture.binding_digest}`, 0, capture.host.renderer_id, capture.host.renderer_version], "original measurement host identity");

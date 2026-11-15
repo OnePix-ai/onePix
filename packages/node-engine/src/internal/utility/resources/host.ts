@@ -64,9 +64,16 @@ export type DesktopCreationResourceHost = Awaited<ReturnType<typeof createDeskto
 export type DesktopStyleResourceOwnerOptions = Omit<DesktopCreationResourceHostOptions, "resolveSkillGrants" | "skillEvaluation"> & {
   readonly taskOwner?: Pick<FileStylePreviewTaskOwner, "ensure" | "complete">;
 };
+type DesktopStyleSources = DesktopStyleResourceOwnerOptions["sources"];
+type DesktopStyleResourceServiceOptions = Omit<DesktopStyleResourceOwnerOptions,"sources"> & {
+  readonly sources: Pick<DesktopStyleSources,"bytesDigest"> & {
+    readonly inventory: Pick<DesktopStyleSources["inventory"],"files">;
+    readonly ownerDependencies: Pick<DesktopStyleSources["ownerDependencies"],"style">;
+  };
+};
 /** Shared concrete style owner assembly for creator operations and admitted system preparation. */
 export function createDesktopStyleResourceOwner(options: DesktopStyleResourceOwnerOptions) { return createDesktopStyleResourceServices(options).owner; }
-export function createDesktopStyleResourceServices(options: DesktopStyleResourceOwnerOptions) {
+export function createDesktopStyleResourceServices(options: DesktopStyleResourceServiceOptions) {
   const { inventory, bytesDigest } = options.sources;
   const { style } = options.sources.ownerDependencies;
   const resolveStyleExecution = options.resolveStyleExecution.bind(options);

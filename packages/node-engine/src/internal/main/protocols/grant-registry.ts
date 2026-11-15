@@ -82,7 +82,7 @@ export class RenderGrantRegistry {
     if (
       !Number.isSafeInteger(ttlMs) ||
       ttlMs <= 0 ||
-      ttlMs > mediaLimits.renderTimeoutMs
+      ttlMs > mediaLimits.maxRenderTimeoutMs
     ) {
       throw invalidGrant();
     }

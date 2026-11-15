@@ -5,6 +5,7 @@ import { z } from "zod";
 import { styleSelectionSchema } from "./style-assets.js";
 import { styleLayoutRecipeSchema, styleRuleOverridesSchema } from "./style-profile.js";
 import { templateBundleRefSchema } from "./media-ref.js";
+import { shotOverlaysSchema } from "./shot-overlay.js";
 
 import {
   creationVisualRequirementSchema, creationVisualMotionSchema, creationCaptionTimingSchema,
@@ -107,6 +108,7 @@ const shotSchema = z.object({
   narration: creationShotNarrationSchema.optional(),
   continuity: creationShotContinuitySchema.optional(),
   recipe: creationShotRecipeSchema.optional(),
+  overlays: shotOverlaysSchema.optional(),
   id: identity,
   intent: z.string(),
   duration_frames: positiveFrame,
@@ -143,6 +145,7 @@ export const creationDocumentConstraintSchema = z.enum([
   "required_motion_requires_moving_strategy",
   "image_pan_zoom_requires_two_frames",
   "caption_timing_requires_caption_within_shot",
+  "overlay_timing_outside_shot",
   "shot_id_duplicate", "artifact_revision_duplicate", "visual_clip_id_duplicate", "audio_track_id_duplicate", "audio_clip_id_duplicate",
   "artifact_reference_unresolved", "artifact_reference_media_kind_mismatch", "artifact_content_mismatch", "artifact_dependency_cycle",
   "continuity_visual_pin_id_duplicate", "continuity_voice_pin_id_duplicate", "shot_continuity_input_duplicate", "shot_continuity_role_duplicate",
@@ -240,6 +243,11 @@ export const videoCreationDocumentSchema = documentShape.superRefine((doc, ctx) 
   }
   for (const [shotIndex, shot] of doc.shots.entries()) {
     unique(shot.candidates.map(refKey), "candidate", "candidate_duplicate", i => ["shots", shotIndex, "candidates", i]);
+    for (const [overlayIndex, cue] of (shot.overlays ?? []).entries()) {
+      if (cue.start_frame > shot.duration_frames - cue.duration_frames) {
+        issue(`Overlay timing outside shot: ${shot.id}`, ["shots", shotIndex, "overlays", overlayIndex], "overlay_timing_outside_shot");
+      }
+    }
     if (shot.caption_timing && (shot.caption === undefined ||
         !Number.isSafeInteger(shot.caption_timing.start_frame + shot.caption_timing.duration_frames) ||
         shot.caption_timing.start_frame + shot.caption_timing.duration_frames > shot.duration_frames)) {

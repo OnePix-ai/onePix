@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
 import { FileResourceAttachmentStore } from "../../persistence/src/resource-attachment-store.js";
-import { StyleFontLoader } from "../src/node/style-font-loader.js";
+import { getPackagedStyleFont, StyleFontLoader } from "../src/node/style-font-loader.js";
 import * as pinnedFiles from "../src/node/blob-store.js";
 
 const roots: string[] = [];
@@ -26,6 +26,23 @@ it("loads the actual pinned packaged Chinese font and rejects a substituted dige
   expect(loaded).toMatchObject({ family: "onePix Sans SC", digest: scDigest, media_type: "font/woff2", license: "OFL-1.1" });
   expect(new TextDecoder().decode(loaded.bytes.subarray(0, 4))).toBe("wOF2");
   await expect(loader.load(context, identity, { kind: "packaged", id: "noto-sans-sc", digest: "a".repeat(64) })).rejects.toThrow("Packaged font digest");
+});
+
+it.each([
+  ["smiley-sans", "Smiley Sans", "smiley-sans.woff2"],
+  ["zcool-kuaile", "ZCOOL KuaiLe", "zcool-kuaile.woff2"],
+  ["lxgw-marker-gothic", "LXGW Marker Gothic", "lxgw-marker-gothic.woff2"],
+  ["zhuque-fangsong", "Zhuque Fangsong", "zhuque-fangsong.woff2"],
+  ["ma-shan-zheng", "Ma Shan Zheng", "ma-shan-zheng.woff2"],
+] as const)("loads the exact approved title font %s", async (id, family, file) => {
+  const { loader } = await setup();
+  const source = await readFile(resolve("resources/fonts", file));
+  const font = getPackagedStyleFont(id);
+  expect(font).toEqual({ kind: "packaged", id, digest: createHash("sha256").update(source).digest("hex") });
+  const loaded = await loader.load(context, identity, font);
+  expect(loaded).toMatchObject({ family, digest: font.digest, license: "OFL-1.1", media_type: "font/woff2" });
+  expect(source.equals(loaded.bytes)).toBe(true);
+  await expect(loader.load(context, identity, { ...font, digest: "a".repeat(64) })).rejects.toThrow("Packaged font digest");
 });
 
 it("reads all owned custom font bytes while refusing another style's attachment", async () => {

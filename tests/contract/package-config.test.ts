@@ -28,6 +28,10 @@ import { build as buildBundle } from "esbuild";
 import { parse } from "yaml";
 import { describe, expect, it } from "vitest";
 
+const TITLE_FONT_FILES = ["lxgw-marker-gothic", "ma-shan-zheng", "smiley-sans", "zcool-kuaile", "zhuque-fangsong"];
+const FONT_FILES = ["noto-sans-variable.woff2", "noto-sans-sc-variable.woff2", ...TITLE_FONT_FILES.map(id => `${id}.woff2`)];
+const FONT_LICENSE_FILES = ["LICENSE.json", "OFL.txt", ...TITLE_FONT_FILES.map(id => `${id}-OFL.txt`)];
+
 import { productionTemplateCatalog } from "../../resources/template-sources/catalog.js";
 import { createOnePixApi } from "../../apps/desktop/src/preload/api.js";
 // @ts-expect-error Executable package policy intentionally has no declaration file.
@@ -631,7 +635,7 @@ async function installPackagedResources(packageRoot: string): Promise<void> {
     join(repositoryRoot, "resources", "fonts"),
     join(packagedRoot, "licenses", "fonts"),
     {
-      filter: (source) => ["fonts", "LICENSE.json", "OFL.txt"].includes(basename(source)),
+      filter: (source) => ["fonts", ...FONT_LICENSE_FILES].includes(basename(source)),
       recursive: true,
     },
   );
@@ -639,7 +643,7 @@ async function installPackagedResources(packageRoot: string): Promise<void> {
     join(repositoryRoot, "resources", "fonts"),
     join(packagedRoot, "fonts"),
     {
-      filter: source => ["fonts", "noto-sans-variable.woff2", "noto-sans-sc-variable.woff2"].includes(basename(source)),
+      filter: source => ["fonts", ...FONT_FILES].includes(basename(source)),
       recursive: true,
     },
   );
@@ -1453,12 +1457,12 @@ describe("desktop package configuration", () => {
         to: "licenses",
       },
       {
-        filter: ["LICENSE.json", "OFL.txt"],
+        filter: FONT_LICENSE_FILES,
         from: "../../resources/fonts",
         to: "licenses/fonts",
       },
       {
-        filter: ["noto-sans-variable.woff2", "noto-sans-sc-variable.woff2"],
+        filter: FONT_FILES,
         from: "../../resources/fonts",
         to: "fonts",
       },
@@ -4520,7 +4524,7 @@ ${cleanupScript}
     }
   }, 60_000);
 
-  it.each(["noto-sans-variable.woff2", "noto-sans-sc-variable.woff2"])(
+  it.each(["noto-sans-variable.woff2", "noto-sans-sc-variable.woff2", "smiley-sans.woff2", "ma-shan-zheng.woff2"])(
     "rejects a missing or changed runtime font %s",
     async name => {
       const fixture = await createArchiveFixture();
@@ -4576,7 +4580,7 @@ ${cleanupScript}
     60_000,
   );
 
-  it.each(["LICENSE.json", "OFL.txt"])("requires exact font license bytes for %s", async name => {
+  it.each(["LICENSE.json", "OFL.txt", "smiley-sans-OFL.txt", "ma-shan-zheng-OFL.txt"])("requires exact font license bytes for %s", async name => {
     const fixture = await createArchiveFixture();
     try {
       await installPackagedResources(fixture.fixtureRoot);

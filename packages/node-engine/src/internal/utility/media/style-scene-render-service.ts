@@ -1,9 +1,9 @@
 import { createHash } from "node:crypto";
 import { z } from "zod";
 import { canonicalCreationValue, snapshotResourceAccessContext, snapshotResourceOwnerInput } from "@onepix/application";
-import { artifactRecordSchema, artifactRefSchema, resourceRefSchema, resourceRevisionMetadataSchema, resourceRevisionRefSchema, sha256Schema, styleSourceBodySchema, resourceAttachmentRefSchema, type VideoCreationDocumentV2, type ResourceRef } from "@onepix/domain";
+import { artifactRecordSchema, artifactRefSchema, resourceRefSchema, resourceRevisionMetadataSchema, resourceRevisionRefSchema, sha256Schema, shotOverlaySchema, styleSourceBodySchema, resourceAttachmentRefSchema, type VideoCreationDocumentV2, type ResourceRef } from "@onepix/domain";
 import { styleRenderBudgetSchema, type StyleRenderBudget } from "@onepix/library-management";
-import { compositionLimits, compositionSceneSchema, compositionTextEvidenceSchema, renderRequestSchema, type CompositionScene } from "@onepix/media";
+import { compositionLimits, compositionSceneSchema, compositionTextEvidenceSchema, compositionTextIdentity, compositionTextRoleSchema, renderRequestSchema, type CompositionScene } from "@onepix/media";
 import { type StyleImageLoader, prepareStyleScene, styleSceneInputSchema } from "@onepix/resources/node";
 import { stylePlaneCaptureSchema, StylePlaneRenderService, type AuthorizedStylePlane, type StylePlaneRenderServiceOptions, type StylePlaneRenderResult } from "./style-render-service.js";
 
@@ -11,7 +11,16 @@ const intentSchema = z.object({ budget_id: z.string().regex(/^[A-Za-z0-9_.:-]{1,
 const workSchema = z.object({ id: z.string().min(1).max(128), revision: z.number().int().nonnegative(), digest: sha256Schema }).strict();
 const timingSchema = z.object({ start_frame: z.number().int().nonnegative(), duration_frames: z.number().int().min(1).max(3600) }).strict();
 const timingsSchema = z.object({ title: timingSchema.optional(), caption: timingSchema.optional() }).strict();
-const textSchema = timingSchema.extend({role:z.enum(["title","caption"]),utterance_id:z.string().min(1).max(128).optional(),content:z.string().min(1).max(20_000)}).strict();
+const textSchema = timingSchema.extend({
+  role: compositionTextRoleSchema,
+  utterance_id: z.string().min(1).max(128).optional(),
+  content: z.string().min(1).max(20_000),
+  overlay: shotOverlaySchema.optional(),
+}).strict().refine(cue => cue.role === "title" || cue.role === "caption"
+  ? cue.overlay === undefined && (cue.utterance_id === undefined || cue.role === "caption")
+  : cue.overlay?.kind === cue.role && cue.utterance_id === undefined &&
+    cue.start_frame === cue.overlay.start_frame && cue.duration_frames === cue.overlay.duration_frames,
+"Style scene text does not bind its authored cue");
 const manifestFields = {
   companion_policy:z.literal("brand-layout-companion-1").optional(), budget_id: intentSchema.shape.budget_id, work: workSchema, style: resourceRevisionRefSchema,
   media_source: artifactRefSchema, output: z.object({ width: z.number().int().positive(), height: z.number().int().positive() }).strict(),
@@ -24,7 +33,7 @@ const manifestSchema = z.object({schema_version:z.literal(2),...manifestFields})
 export const styleSceneEvidenceManifestSchema = z.union([manifestSchema,historicalStyleSceneManifestV1Schema]);
 export {manifestSchema as styleSceneManifestSchema};
 export type StyleSceneIntent = z.infer<typeof intentSchema>;
-export interface AuthorizedStyleScene extends Omit<AuthorizedStylePlane, "role" | "timing"> { readonly timings?: z.infer<typeof timingsSchema>; readonly text?: readonly z.infer<typeof textSchema>[] }
+export interface AuthorizedStyleScene extends Omit<AuthorizedStylePlane, "role" | "timing" | "presentation"> { readonly timings?: z.infer<typeof timingsSchema>; readonly text?: readonly z.infer<typeof textSchema>[] }
 export interface StyleSceneRenderServiceOptions extends Omit<StylePlaneRenderServiceOptions, "authority"> {
   readonly images?:StyleImageLoader;
   readonly authority: { resolve(intent: StyleSceneIntent, signal: AbortSignal): Promise<AuthorizedStyleScene> };
@@ -55,8 +64,8 @@ export class StyleSceneRenderService {
     };
     if (value.budget.id !== intent.budget_id || value.scene.shot_id !== intent.shot_id || value.scene.task_id !== value.budget.task_id) throw new Error("Style scene authority belongs to another operation");
     if (!value.text) for (const role of ["title", "caption"] as const) if ((value.scene[role] !== null) !== (value.timings?.[role] !== undefined)) throw new Error("Every scene text plane requires explicit visibility timing");
-    const text = this.#text(value), identities = text.map(cue => canonicalCreationValue({role:cue.role,utterance_id:cue.utterance_id??null}));
-    if(new Set(identities).size!==identities.length || text.filter(cue=>cue.role==="title").length>1 || text.some(cue=>cue.utterance_id!==undefined&&cue.role!=="caption"))throw Error("Style scene text identity differs");
+    const text = this.#text(value), identities = text.map(compositionTextIdentity);
+    if(new Set(identities).size!==identities.length)throw Error("Style scene text identity differs");
     for(const role of ["title","caption"] as const) if(value.scene[role] !== (text.filter(cue=>cue.role===role).at(0)?.content??null))throw Error("Style scene prototype differs from its authored text");
     signal.throwIfAborted();
     return value;
@@ -67,15 +76,21 @@ export class StyleSceneRenderService {
   async #layout(intent:StyleSceneIntent,signal:AbortSignal){
     const value = await this.#resolve(intent, signal);
     const prepared = await prepareStyleScene(value.context, value.profile, value.scene, this.#options.fonts, signal);
-    const texts=this.#text(value);
+    // Automatic layouts may deliberately hide the supplied title. Recipe titles
+    // and dialogue captions still require their authorized text templates.
+    const showsTitle=prepared.text_planes.some(plane=>plane.role==="title");
+    const texts=this.#text(value).filter(cue=>cue.role!=="title"||value.scene.layout.kind!=="automatic"||showsTitle);
     const preparedTexts=await Promise.all(texts.map(async cue=>{
-      const input={...value.scene,[cue.role]:cue.content};
-      const current=value.scene[cue.role]===cue.content ? prepared : await prepareStyleScene(value.context,value.profile,input,this.#options.fonts,signal);
+      if (cue.overlay) return { cue, input: value.scene, presentation: { overlay: cue.overlay, content: cue.content } };
+      if (cue.role !== "title" && cue.role !== "caption") throw Error("Style presentation cue is missing");
+      const input = { ...value.scene, [cue.role]: cue.content };
+      const current = value.scene[cue.role] === cue.content ? prepared
+        : await prepareStyleScene(value.context, value.profile, input, this.#options.fonts, signal);
       const shared=(scene:typeof prepared)=>({background:scene.background,media:scene.media,layers:scene.layers,geometry:scene.text_planes.map(plane=>({role:plane.role,region:plane.region,safe_area:plane.safe_area,max_lines:plane.max_lines,font_digests:plane.font_digests}))});
       if(!same(shared(current),shared(prepared)))throw Error("Style cue templates disagree on shared scene geometry");
       const matching=current.text_planes.filter(plane=>plane.role===cue.role);
       if(matching.length!==1)throw Error("Style authored cue has no exact text template");
-      return {cue,input,plane:matching[0]!};
+      return { cue, input, presentation: undefined };
     }));
     if(prepared.layers.filter(layer=>layer.kind!=="text").length+preparedTexts.length>16 || preparedTexts.length>value.budget.max_attempts)throw Error("Style scene exceeds finite layer or render budget capacity");
     return {value,prepared,preparedTexts};
@@ -123,37 +138,52 @@ export class StyleSceneRenderService {
       imageLayers.set(layer.id,{...geometry,kind:"image",artifact:{schema_version:1,id:`art_${layer.file.digest.slice(0,26)}`,task_id:value.budget.task_id,kind:"image",digest:layer.file.digest}});
     }
     const rendered = new Map<string, Extract<StylePlaneRenderResult, { status: "ready" }>>();
-    const planes = preparedTexts.map(({cue,input,plane}) => {
-      const id = `style_plane_${createHash("sha256").update(canonicalCreationValue({ intent, role: cue.role, utterance_id: cue.utterance_id??null })).digest("hex")}`;
+    const planes = preparedTexts.map(({cue,input,presentation}) => {
+      const id = `style_plane_${createHash("sha256").update(canonicalCreationValue({ intent, role: cue.role, utterance_id: cue.utterance_id??null, ...(presentation ? { overlay_id: presentation.overlay.id } : {}) })).digest("hex")}`;
       const claimedPlane = claimed?.planes.find(candidate => candidate.id === id);
       if (claimed && !claimedPlane) throw new Error("Style scene manifest omits an original plane receipt");
       const originalPlane = claimed?.scene.layers.find(layer => layer.kind === "raster" && layer.id === id);
       if (claimed && originalPlane?.kind !== "raster") throw Error("Style scene manifest omits its original measured plane");
-      return { cue,input,plane, id, claimedPlane, originalPlane: originalPlane?.kind === "raster" ? originalPlane : undefined };
+      return { cue,input,presentation, id, claimedPlane, originalPlane: originalPlane?.kind === "raster" ? originalPlane : undefined };
     });
-    // All independently admitted cues settle before publication; identity never depends on their text.
-    const results = await Promise.allSettled(planes.map(async ({ cue,input, id, claimedPlane, originalPlane }) => {
+    const renderPlane = async ({ cue,input,presentation,id,claimedPlane,originalPlane }: (typeof planes)[number]) => {
       const renderer = new StylePlaneRenderService({ ...this.#options, authority: { resolve: async (planeIntent, planeSignal) => {
         if (planeIntent.budget_id !== intent.budget_id || planeIntent.plane_id !== id) throw new Error("Style plane belongs to another scene");
         const current = await this.#resolve(intent, planeSignal);
         if (!same(current, value)) throw new Error("Style scene authority changed while rendering");
-        return { ...current, scene:input, role:cue.role, ...(cue.utterance_id===undefined?{}:{utterance_id:cue.utterance_id}), timing:{start_frame:cue.start_frame,duration_frames:cue.duration_frames} };
+        return { ...current, scene:input, role:cue.role, ...(cue.utterance_id===undefined?{}:{utterance_id:cue.utterance_id}), ...(presentation ? { presentation } : {}), timing:{start_frame:cue.start_frame,duration_frames:cue.duration_frames} };
       } } });
       const planeIntent = { budget_id: intent.budget_id, plane_id: id };
       return claimedPlane ? renderer.verify(planeIntent, claimedPlane.host_receipt_ref, signal, originalPlane) : renderer.reconcile(planeIntent, signal);
-    }));
-    signal.throwIfAborted();
-    for (const result of results) if (result.status === "rejected") throw result.reason;
-    for (const [index, result] of results.entries()) {
-      if (result.status !== "fulfilled") throw new Error("Style plane settlement is missing");
-      if (result.value.status !== "ready") return result.value;
-      rendered.set(planes[index]!.id, result.value);
+    };
+    if (!claimed && value.budget.parent.kind === "representative") {
+      // The local host counts queue wait against each capture's deadline.
+      // Previews dispatch only when the previous plane has settled.
+      for (const plane of planes) {
+        const result = await renderPlane(plane);
+        signal.throwIfAborted();
+        if (result.status !== "ready") return result;
+        rendered.set(plane.id, result);
+      }
+    } else {
+      // Independently admitted work cues all settle before scene publication.
+      const results = await Promise.allSettled(planes.map(renderPlane));
+      signal.throwIfAborted();
+      for (const result of results) if (result.status === "rejected") throw result.reason;
+      for (const [index, result] of results.entries()) {
+        if (result.status !== "fulfilled") throw new Error("Style plane settlement is missing");
+        if (result.value.status !== "ready") return result.value;
+        rendered.set(planes[index]!.id, result.value);
+      }
     }
     if (!same(await this.#resolve(intent, signal), value)) throw new Error("Style scene authority changed while rendering");
     const scene = compositionSceneSchema.parse({
       shot_id: value.scene.shot_id, background: prepared.background,
       media: { rect: prepared.media.rect, fit: prepared.media.fit, position: prepared.media.position, corner_radius_px: prepared.media.corner_radius_px },
-      layers: prepared.layers.flatMap(layer => layer.kind === "text" ? planes.filter(plane=>plane.cue.role===layer.role).map(plane=>rendered.get(plane.id)!.plane) : [layer.kind==="logo"?imageLayers.get(layer.id):layer]),
+      layers: [
+        ...prepared.layers.flatMap(layer => layer.kind === "text" ? planes.filter(plane=>plane.cue.role===layer.role).map(plane=>rendered.get(plane.id)!.plane) : [layer.kind==="logo"?imageLayers.get(layer.id):layer]),
+        ...planes.filter(plane => plane.presentation !== undefined).map(plane => rendered.get(plane.id)!.plane),
+      ],
     });
     const manifest = manifestSchema.parse({
       schema_version: 2, budget_id: intent.budget_id, work: value.work, style: value.profile.metadata.ref, media_source: value.scene.media, output: value.scene.output, scene,...(prepared.companion_policy?{companion_policy:prepared.companion_policy}:{}),...(imageProofs.length?{images:imageProofs}:{}),

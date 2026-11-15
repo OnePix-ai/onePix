@@ -2,10 +2,13 @@ import { z } from "zod";
 import { defaultRenderStyleSpec } from "./render-style.js";
 import { resourceAttachmentRefSchema } from "./resource-attachment.js";
 import { resourceRevisionRefSchema, resourceRevisionMetadataSchema, sameResourceRevision, type ResourceRevisionRef } from "./resources.js";
-import { styleCaptionRulesSchema, styleLayoutRecipeSchema, styleProfileBodySchema, styleRegionSchema, styleRulesSchema, type StyleProfileBody } from "./style-profile.js";
+import { styleCaptionRulesSchema, styleLayoutRecipeSchema, styleProfileBodySchema, styleRegionSchema, styleRulesSchema, titleFontIdSchema, type StyleProfileBody } from "./style-profile.js";
 
-export const stylePreviewCaseSchema=z.object({schema_version:z.literal(1),id:z.enum(["human-short","scene-long-zh","english-numeric"]),aspect:z.enum(["9:16","16:9","1:1"])}).strict();
+export const stylePreviewCaseSchema=z.object({schema_version:z.literal(1),id:z.enum(["short-drama-presentation","human-short","scene-long-zh","english-numeric"]),aspect:z.enum(["9:16","16:9","1:1"])}).strict();
 export type StylePreviewCase=z.infer<typeof stylePreviewCaseSchema>;
+export function isShortDramaCaptionStyle(id: string): boolean {
+  return /^(?:onepix-neutral|onepix\.short-drama\.(?:portrait|landscape))(?:\.layout)?$/u.test(id);
+}
 const text = (max: number) => z.string().max(max).refine(value => new TextEncoder().encode(value).byteLength <= max);
 export const styleComponentTypes = ["layout", "brand", "art", "camera"] as const;
 export type StyleComponentType = typeof styleComponentTypes[number];
@@ -30,6 +33,7 @@ export const styleLayoutSpecSchema = z.object({
   composition: styleRulesSchema.shape.composition, media: styleRulesSchema.shape.media, typography: styleRulesSchema.shape.typography,
   caption: styleCaptionRulesSchema.omit({ background: true, text_color: true }).extend({ background: styleColorRoleSchema.nullable(), text_color: styleColorRoleSchema }).strict(),
   title_color: styleColorRoleSchema, title_background: styleColorRoleSchema.nullable(),
+  title_font: titleFontIdSchema.optional(),
   title_visible: z.boolean().optional(),
   typography_scale: z.enum(["width", "short-edge"]).optional(),
   layout_recipes: z.array(styleLayoutRecipeSchema).max(16),
@@ -66,7 +70,7 @@ export const styleCameraSpecSchema = z.object({
   pacing: z.enum(["slow", "balanced", "fast", "unspecified"]), transition: z.enum(["cut", "crossfade", "unspecified"]),
   applies_to: z.array(z.enum(["image", "video", "existing"])).min(1).max(3).refine(values => new Set(values).size === values.length), policy: styleEffectPolicySchema,
 }).strict();
-export const stylePresetSpecSchema = z.object({ schema_version: z.literal(1), layout: styleRevisionRefSchema, brand: styleRevisionRefSchema.nullable(), art: styleRevisionRefSchema.nullable(), camera: styleRevisionRefSchema.nullable() }).strict();
+export const stylePresetSpecSchema = z.object({ schema_version: z.literal(1), layout: styleRevisionRefSchema, brand: styleRevisionRefSchema.nullable(), art: styleRevisionRefSchema.nullable(), camera: styleRevisionRefSchema.nullable(), title_font: titleFontIdSchema.optional() }).strict();
 const asset = <const K extends string, T extends z.ZodType>(kind: K, spec: T) => z.object({ schema_version: z.literal(2), style_type: z.literal(kind), description: text(8192), spec }).strict();
 export const styleAssetBodySchema = z.discriminatedUnion("style_type", [
   asset("layout", styleLayoutSpecSchema), asset("brand", styleBrandSpecSchema), asset("art", styleArtSpecSchema), asset("camera", styleCameraSpecSchema), asset("preset", stylePresetSpecSchema),
@@ -80,7 +84,9 @@ export const styleSourceRevisionSchema = z.object({ metadata: resourceRevisionMe
 export type StyleSourceRevision = z.infer<typeof styleSourceRevisionSchema>;
 export interface StyleSourceSnapshot { readonly ref: ResourceRevisionRef; readonly body: StyleSourceBody }
 export const styleSlotsSchema = z.object({ layout: styleRevisionRefSchema.nullable().optional(), brand: styleRevisionRefSchema.nullable().optional(), art: styleRevisionRefSchema.nullable().optional(), camera: styleRevisionRefSchema.nullable().optional() }).strict();
-export const styleSelectionSchema = z.object({ schema_version: z.literal(1), preset: styleRevisionRefSchema.nullable().optional(), components: styleSlotsSchema.optional(), shots: z.array(z.object({ shot_id: z.string().min(1).max(128), components: styleSlotsSchema }).strict()).max(64).optional() }).strict().superRefine((value, ctx) => {
+export const styleSelectionSchema = z.object({ schema_version: z.literal(1), preset: styleRevisionRefSchema.nullable().optional(), components: styleSlotsSchema.optional(),
+  title_font: titleFontIdSchema.optional().describe("Local display font for the main title and opening/ending cards. Omit to inherit. A font explicitly set on the template takes precedence."),
+  shots: z.array(z.object({ shot_id: z.string().min(1).max(128), components: styleSlotsSchema }).strict()).max(64).optional() }).strict().superRefine((value, ctx) => {
   if (new Set(value.shots?.map(shot => shot.shot_id)).size !== (value.shots?.length ?? 0)) ctx.addIssue({ code: "custom", path: ["shots"], message: "Style shot identities must be unique" });
   if (new Set(styleSelectionReferences(value).map(ref => JSON.stringify(ref))).size > 64) ctx.addIssue({ code: "custom", message: "A work may reference at most 64 unique style revisions" });
 });
@@ -209,7 +215,10 @@ export function styleParameterEffects(layout:StyleLayoutSpecV1):StyleParameterEf
   ...Object.keys(layout.typography).filter(key=>key!=="panel").map(key=>local(`layout.typography.${key}`,key.endsWith("px")?"1080-width design px":key.endsWith("em")?"em":"ratio/weight","Bounded by the typed typography schema","text-planes")),
   ...Object.keys(layout.typography.panel??{}).filter(key=>key!=="schema_version").map(key=>local(`layout.typography.panel.${key}`,key.endsWith("em")?"em":"enum","Bounded panel geometry","text-planes")),
   ...["safe_area","max_lines","background","text_color"].map(key=>local(`layout.caption.${key}`,key==="safe_area"?"normalized region":key==="max_lines"?"lines":"color role",key==="max_lines"?"1–8":"Bounded caption schema","text-planes")),
+  local("layout.caption.outline.color","sRGB hex","#000000–#FFFFFF","text-planes",layout.caption.outline!==undefined),
+  local("layout.caption.outline.width_px","design px","1–8","text-planes",layout.caption.outline!==undefined),
   ...["title_color","title_background"].map(key=>local(`layout.${key}`,"color role","surface/ink/muted/accent or clear","text-planes")),
+  local("layout.title_font","font ID","Bundled title fonts","text-planes",layout.title_font!==undefined),
   local("layout.title_visible","boolean","visible unless explicitly false","text-planes"),
   local("layout.typography_scale","enum","1080-width or 1080-short-edge design px","text-planes"),
   local("layout.layout_recipes","normalized regions and ordered roles","0–16; fixed uses the explicit first recipe","composition",layout.mode==="fixed","Explicit geometry; flow uses automatic regions"),

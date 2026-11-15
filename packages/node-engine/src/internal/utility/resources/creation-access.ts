@@ -67,7 +67,10 @@ export function createDesktopCreationResourceAccess(options: DesktopCreationReso
       const resolver=new ResourceSelectionResolver({catalog:host.catalog,owners:host.repositories});
       const choices:ReturnType<typeof currentCreationResourceChoices>[number][]=[];
       let rootChoice:(typeof choices)[number]|undefined;
-      const styleSelection=selected.source_selections.style??document?.style_selection;
+      const manualStyle=selected.source_selections.style, workStyle=document?.style_selection;
+      const font=manualStyle?.title_font??workStyle?.title_font;
+      const selection=manualStyle??workStyle;
+      const styleSelection=selection&&font?{...selection,title_font:font}:selection;
       const neutral=(await host.inventory.headers()).find(header=>header.metadata.ref.kind==="style"&&header.metadata.ref.id==="onepix-neutral")?.metadata.ref;
       for(const kind of ["style","skill","knowledge"] as const){
         const explicitRefs=kind==="knowledge"?selected.source_selections.knowledge:kind==="skill"?selected.source_selections.skills:[];

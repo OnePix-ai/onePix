@@ -36,11 +36,21 @@ extraResources:
     filter:
       - LICENSE.json
       - OFL.txt
+      - lxgw-marker-gothic-OFL.txt
+      - ma-shan-zheng-OFL.txt
+      - smiley-sans-OFL.txt
+      - zcool-kuaile-OFL.txt
+      - zhuque-fangsong-OFL.txt
   - from: ../../resources/fonts
     to: fonts
     filter:
       - noto-sans-variable.woff2
       - noto-sans-sc-variable.woff2
+      - lxgw-marker-gothic.woff2
+      - ma-shan-zheng.woff2
+      - smiley-sans.woff2
+      - zcool-kuaile.woff2
+      - zhuque-fangsong.woff2
   - from: ../../resources/workflows
     to: workflows
     filter:

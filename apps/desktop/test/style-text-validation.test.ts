@@ -28,6 +28,20 @@ describe("actual style plane measurement acceptance", () => {
     expect(() => validateStyleTextMeasurement({ ...plane, max_lines: 1 }, measured)).toThrow(/line/i);
   });
 
+  it("counts vertical character columns independently of glyph fragments within a column", () => {
+    const intro = {
+      ...measured, field: "character", content: "林雨\n夜班站务员",
+      bounds: [
+        { x: 212, y: 58, width: 22, height: 40 },
+        { x: 212, y: 98, width: 22, height: 24 },
+        { x: 180, y: 58, width: 22, height: 106 },
+      ],
+    };
+    const layout = { ...plane, role: "character" as const, content: intro.content, writing_mode: "vertical" as const };
+    expect(validateStyleTextMeasurement(layout, intro).line_count).toBe(2);
+    expect(() => validateStyleTextMeasurement({ ...layout, max_lines: 1 }, intro)).toThrow(/line/i);
+  });
+
   it("rejects substituted, invisible, unready, clipped or out-of-safe-area text", () => {
     for (const patch of [
       { field: "title" }, { content: "another scene" }, { visible: false }, { overflow: true },

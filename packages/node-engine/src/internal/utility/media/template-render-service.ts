@@ -446,10 +446,10 @@ function parseRenderBudget(
     budget.max_bytes > mediaLimits.maxPngBytes ||
     !Number.isSafeInteger(budget.max_duration_ms) ||
     budget.max_duration_ms <= 0 ||
-    budget.max_duration_ms > mediaLimits.renderTimeoutMs ||
+    budget.max_duration_ms > mediaLimits.maxRenderTimeoutMs ||
     !Number.isSafeInteger(budget.timeout_ms) ||
     budget.timeout_ms <= 0 ||
-    budget.timeout_ms > mediaLimits.renderTimeoutMs
+    budget.timeout_ms > mediaLimits.maxRenderTimeoutMs
   ) {
     throw new TypeError("Preview budget is invalid");
   }

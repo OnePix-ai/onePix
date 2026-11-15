@@ -1,11 +1,12 @@
 import {ConversationDetails} from "./ConversationDetails.js";
 import {ProductionAssessmentDetails} from "./ProductionAssessmentDetails.js";
 import {ProductionWorkDetails} from "./ProductionWorkDetails.js";
+import {ShortDramaTitles,ShotCharacterIntroductions} from "./ShortDramaOverlayControls.js";
 import type {Translate} from "../../localization/core.js";
 import {useI18n} from "../../localization/LocaleProvider.js";
 import { useEffect, useState } from "react";
 import type { TaskSessionDetailViewV1 } from "@onepix/contracts";
-import { previewMediaExtensions, type ArtifactRef, type PreviewRef, type CreationEdit, type CreationQualityTargetV2, type CreationQualityFindingV2 } from "@onepix/domain";
+import { previewMediaExtensions, type ArtifactRef, type PreviewRef, type CreationEdit, type CreationQualityTargetV2, type CreationQualityFindingV2, type ShotOverlay } from "@onepix/domain";
 import type {OnePixApi} from "../../../../preload/api.js";
 import type { TaskSessionApi } from "../../../../preload/task-session-api.js";
 import { newTaskSessionOperationId } from "./task-session-identities.js";
@@ -172,6 +173,7 @@ export function CreationWork({
   // Source adoption can need recovery before it adds anything to the document.
   // Keep the existing work controls available throughout that preparation.
   if (!work || !doc) return null;
+  const plannedTitleFont = doc.style_selection?.title_font;
   const base = () => ({
     schema_version: 1 as const,
     task_session_id: detail.task_session_id,
@@ -185,6 +187,11 @@ export function CreationWork({
       edit: value
     };
     apply(() => api.creationEdit(request), request.operation_id);
+  };
+  const showDramaOverlayControls = doc.production?.recipe.id === "short-drama";
+  const overlaysDisabled = busy || detail.phase === "running";
+  const saveDramaOverlays = (shot_id: string, overlays: ShotOverlay[]) => {
+    edit({ type: "set_short_drama_overlays", expected_revision: doc.revision, shot_id, overlays });
   };
   const history = (kind: "creationUndo" | "creationRedo" | "creationContinue") => {
     if(kind==="creationContinue"&&onContinue){onContinue();return;}
@@ -215,7 +222,9 @@ export function CreationWork({
   return <ConversationDetails actions={<>{historyActions}{reviewAction}</>} ownerKey={detail.task_session_id} title={t("creation.work.summary",{revision:doc.revision,stage:work.current_stage})} summary={work.pending_review ? t("creation.work.stageReview") : undefined}>{close=><section className="creation-work">
  {work.orchestration_budget&&(work.orchestration_budget.remaining_model_calls!==null||work.orchestration_budget.remaining_tool_calls!==null||work.orchestration_budget.remaining_active_ms!=null)?<p className="creation-work-status">{t("creation.remainingCalls",{models:work.orchestration_budget.remaining_model_calls??t("settings.task.unlimited"),tools:work.orchestration_budget.remaining_tool_calls??t("settings.task.unlimited")})}{work.orchestration_budget.remaining_active_ms==null?null:<> · {t("creation.remainingTime",{seconds:Math.ceil(work.orchestration_budget.remaining_active_ms/1000)})}</>}</p>:null}
     {detail.creation_style_provenance?<p className="creation-work-status">{detail.creation_style_provenance.source==="product_fallback"?t("creation.work.styleFallback"):detail.creation_style_provenance.source==="explicit"?t("creation.work.styleExplicit"):t("creation.work.styleDefault")} · {detail.creation_style_provenance.ref.id}{detail.creation_style_provenance.automatic_context_suppressed?t("creation.work.styleSuppressed"):""}</p>:null}
+ {plannedTitleFont && <p className="creation-work-status">{t("creation.work.plannedTitleFont", { font: t(`styleAssets.titleFont.${plannedTitleFont}`) })}</p>}
  <ProductionWorkDetails api={api} detail={detail} onOpenTaskSession={onOpenTaskSession}/>
+ {showDramaOverlayControls && <ShortDramaTitles document={doc} displayTitle={detail.display_title} episodePresentation={detail.creation_production?.episode_presentation} disabled={overlaysDisabled} save={saveDramaOverlays} />}
  {detail.creation_source_links?.length?<section aria-label={t("creation.source.title")}><h4>{t("creation.source.title")}</h4><p>{t("creation.source.notice")}</p>{detail.creation_source_links.map(source=><details key={source.adoption_id}><summary>{source.path} · {staleSources.has(source.adoption_id)?t("creation.source.stale"):t(`creation.source.${source.status}`)}</summary>{source.checked_at?<p>{t("creation.source.checked",{time:source.checked_at})}</p>:null}<p>{t("creation.source.affected",{shots:source.affected_shots.length?source.affected_shots.map(id=>doc.shots.findIndex(shot=>shot.id===id)+1).join(t("creation.source.separator")):t("creation.source.none")})}</p>{source.snapshot_status==="retained"&&source.artifact?<CreationPreview api={api} detail={detail} artifact={source.artifact}/>:<p role="alert">{t("creation.source.repair")}</p>}<button disabled={reviewBusy||source.snapshot_status!=="retained"} onClick={()=>{close();onFeedback(t("creation.source.request",{path:source.path,id:source.adoption_id,revision:source.refresh_revision}));}}>{t("creation.source.refresh")}</button></details>)}{detail.creation_source_links_truncated?<p>{t("creation.source.truncated")}</p>:null}</section>:null}
  <label>{t("creation.work.policy")}<select disabled={busy} value={work.current_mode} onChange={event => {
         const mode = event.target.value as "direct" | "plan_review" | "interactive";
@@ -308,6 +317,7 @@ export function CreationWork({
             field,
             locked: event.target.checked
           })} />{field === "visual" ? t("creation.work.lock.visual") : field === "caption" ? t("creation.work.lock.caption") : t("creation.work.lock.duration")}</label>)}
+ {showDramaOverlayControls && detail.creation_production && <ShotCharacterIntroductions shot={shot} roles={detail.creation_production.roles} output={doc.brief.output} disabled={overlaysDisabled} save={saveDramaOverlays} />}
  </li>)}</ol>
  {doc.audio_tracks.map(track => <label key={track.id}><input type="checkbox" checked={track.locked} disabled={busy} onChange={event => edit({
         type: "set_audio_lock",

@@ -259,6 +259,7 @@ export {
 } from "./resource-attachment.js";
 export {
   styleFontReferenceSchema,
+  titleFontIdSchema, packagedStyleFontIdSchema, type TitleFontId, type PackagedStyleFontId,
   styleRegionSchema,
   styleLayoutRecipeSchema,
   styleCaptionRulesSchema,
@@ -300,7 +301,7 @@ export {NativeRootAcquisitionUnavailable} from "./native-file-identity.js";
 export {
   styleAssetBodySchema, styleSourceBodySchema, styleLayoutSpecSchema, styleBrandSpecSchema,
   styleSourceRevisionSchema, type StyleSourceRevision, type StyleRevisionRef,
-  styleExecutionSummarySchema,type StyleExecutionSummaryV1,styleBrandColor,stylePreviewCaseSchema, type StylePreviewCase, type StyleParameterEffect, styleArtSpecSchema, styleCameraSpecSchema, stylePresetSpecSchema, styleDecorationSchema,
+  styleExecutionSummarySchema,type StyleExecutionSummaryV1,styleBrandColor,stylePreviewCaseSchema, isShortDramaCaptionStyle, type StylePreviewCase, type StyleParameterEffect, styleArtSpecSchema, styleCameraSpecSchema, stylePresetSpecSchema, styleDecorationSchema,
   styleSelectionSchema, styleSlotsSchema, styleRevisionRefSchema, styleEffectPolicySchema,
   styleMechanismSchema, styleComponentTypes, defaultStyleLayout, defaultStyleBrand,
   styleAssetDependencies, styleSelectionReferences, assertStyleDependencyScope,
@@ -365,3 +366,4 @@ export {creationProcessSummarySchema,type CreationProcessSummary} from "./creati
 
 export { creationManagementDirectText, hasCreationManagementIntent, isCreationResourceMaintenance, resourceManagementKindPatterns, resourceManagementActionPatterns } from "./resource-management-language.js";
 export {authoredSceneText,type AuthoredSceneText} from './creation-scene-text.js';
+export { shotOverlaySchema, shotOverlaysSchema, shotOverlayCopyLimits, fitInheritedOverlayCopy, maxShotOverlays, overlayTitleSchema, overlayEpisodeNumberSchema, overlayTimingFields, overlayCharacterFields, overlappingCharacterOverlays, type ShotOverlay } from "./shot-overlay.js";

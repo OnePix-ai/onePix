@@ -2538,6 +2538,30 @@ async function workingIntentFixture(unchangedComposition = false, project = fals
   return { f, service, id, authored, original, request };
 }
 
+it("authorizes character introductions only on their verified visible shot", async () => {
+  const { f, service, id } = await workingIntentFixture(), state = (await f.entry.sessions.get(id))!;
+  const work = requireVideoCreationDocument(state.document);
+  work.production = { schema_version: 1, recipe: { id: "short-drama", version: "1.0.0" } };
+  const shot = work.shots[0]!, instance = { instance_id: "lin_instance", position: { x: 0, y: 0, z: 0 }, pose: "", held_instance_ids: [] };
+  shot.performance = { schema_version: 2, shot_id: shot.id, layout: { id: "room", revision: 0, digest: "a".repeat(64) }, visible_instance_ids: [instance.instance_id], dialogue_cues: [], speaker_targets: [], views: [], start_states: [instance], end_states: [instance], action: "", gaze: "", axis_id: "axis" };
+  shot.dialogue_captions = { schema_version: 1, cues: [] };
+  work.revision++;
+  const updated = await f.entry.sessions.reviseDocument({ task_session_id: id, expected_revision: state.revision, operation_id: "original_drama", document: work });
+  const production = { schema_version: 1 as const, assets: [], dialogue: [], boards: [], assessment: "not-assessed" as const,
+    roles: [{ id: "lin", name: "林清", instance_id: instance.instance_id }, { id: "an", name: "安然", instance_id: "an_instance" }] };
+  f.entry.dependencies.productionView = { read: async () => production, verifyPreview: async () => false };
+  const request = { schema_version: 1 as const, task_session_id: id, expected_revision: updated.revision, document_revision: work.revision,
+    operation_id: `task_session_operation_${"p".repeat(26)}` };
+  const edit = { type: "set_short_drama_overlays" as const, expected_revision: work.revision, shot_id: shot.id };
+  const cue = { id: "character", kind: "character" as const, name: "林清", placement: "left" as const, start_frame: 0, duration_frames: 30 };
+  await expect(service.creationEdit({ ...request, edit: { ...edit, overlays: [{ ...cue, role_id: "an" }] } })).rejects.toMatchObject({ code: "INVALID_STATE" });
+  expect((await f.entry.sessions.get(id))!.revision).toBe(updated.revision);
+  const original = { ...request, edit: { ...edit, overlays: [{ ...cue, role_id: "lin" }] } };
+  const detail = await service.creationEdit(original);
+  expect(requireVideoCreationDocument(detail.creation_document!).shots[0]!.overlays).toEqual(original.edit.overlays);
+  await expect(service.creationEdit(original)).resolves.toMatchObject({ creation_document: { revision: work.revision + 1 } });
+});
+
 it.each(["保存当前角色资产到全局素材中","把当前流程保存为技能"])("keeps the original yielded continuation for a fresh maintenance request: %s",async message=>{
  const {f,service,id,authored}=await workingIntentFixture(true),entry=service.dependencies.entry;
  const turns:import("@onepix/agent-contracts").CreationTurnV2[]=[];

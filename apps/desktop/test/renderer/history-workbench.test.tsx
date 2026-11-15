@@ -8,7 +8,7 @@ import {
   type AgentActivitySnapshotViewV1,
   type HistoryDetailV1,
 } from "@onepix/contracts";
-import { cleanup, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
@@ -200,14 +200,16 @@ describe("History Agent process", () => {
     expect(screen.queryByRole("alert")).toBeNull();
   });
 
-  it("shows bounded unavailable copy when lookup fails without breaking detail", async () => {
-    renderHistory(FIRST_TASK, vi.fn(async () => {
-      throw new Error("Authorization: Bearer private-token");
-    }));
+  it.each(["missing", "unavailable", "lookup failure"] as const)("omits the Agent section for %s without breaking detail", async (kind) => {
+    const lookup = deferred<AgentActivitySnapshotViewV1 | null>();
+    renderHistory(FIRST_TASK, vi.fn(() => lookup.promise));
 
     expect(await screen.findByRole("heading", { name: "First Agent task" })).toBeDefined();
-    expect(await screen.findByRole("button", { name: "Process details unavailable" }))
-      .toBeDefined();
+    await act(async () => {
+      if (kind === "lookup failure") lookup.reject(new Error("Authorization: Bearer private-token"));
+      else lookup.resolve({ agent_session_id: FIRST_SESSION, record_status: kind });
+    });
+    expect(screen.queryByRole("heading", { name: "Agent process" })).toBeNull();
     expect(document.body.textContent).not.toContain("private-token");
   });
 
@@ -235,7 +237,7 @@ describe("History Agent process", () => {
 
     await userEvent.click(screen.getByRole("button", { name: /Process complete · 1 step/u }));
     expect(screen.getByRole("region", { name: "Agent process details" })).toBeDefined();
-    first.resolve(activity(FIRST_SESSION, 2));
+    await act(async () => first.resolve(activity(FIRST_SESSION, 2)));
 
     await waitFor(() => expect(
       screen.queryByRole("button", { name: /Process complete · 2 steps/u }),

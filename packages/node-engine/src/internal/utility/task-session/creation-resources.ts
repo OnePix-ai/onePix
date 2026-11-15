@@ -74,7 +74,9 @@ export function rebindCreationStyles(document:CreationDocumentV2, ready:Creation
   const unchanged=previous.length===1&&bindings.length===1&&sameResourceRevision(previous[0]!.ref,bindings[0]!.ref);
   const {style_selection:oldSelection,...rest}=document;
   const selection=ready.styleSelection??(unchanged?oldSelection:undefined);
-  return {...rest,resource_bindings:[...document.resource_bindings.filter(binding=>binding.ref.kind!=="style"||binding.target_shot_id),...bindings],...(selection?{style_selection:selection}:{})};
+  const font=selection?.title_font??oldSelection?.title_font;
+  const styleSelection=font?{...(selection??{schema_version:1 as const}),title_font:font}:selection;
+  return {...rest,resource_bindings:[...document.resource_bindings.filter(binding=>binding.ref.kind!=="style"||binding.target_shot_id),...bindings],...(styleSelection?{style_selection:styleSelection}:{})};
 }
 export function retainedCreationStyleRoot(previous:TaskSessionV1,next:TaskSessionV1,document:CreationDocumentV2,original?:CreationResourceSelectionIntent):ResourceRevisionRef|undefined {
   const before=currentTaskComposition(previous.agent_composition)?.source_selections.style;
@@ -235,7 +237,10 @@ export async function loadCreationResourceGuidance(input: {
   }
   const adopted=input.boundResources??[];
   const adoptedStyle=!explicit.style?adopted.find(binding=>binding.ref.kind==="style"&&!binding.target_shot_id):undefined;
-  const selectedStyle=explicit.style??(adoptedStyle?input.boundStyleSelection??{schema_version:1 as const,preset:{...adoptedStyle.ref,kind:"style" as const}}:undefined);
+  const boundStyle=input.boundStyleSelection;
+  const font=explicit.style?.title_font??boundStyle?.title_font;
+  const selection=explicit.style??boundStyle??(adoptedStyle?{schema_version:1 as const,preset:{...adoptedStyle.ref,kind:"style" as const}}:undefined);
+  const selectedStyle=selection&&font?{...selection,title_font:font}:selection;
   const neutralStyle=selectedStyle?.preset===null?(await host.inventory.headers()).find(header=>header.metadata.ref.id==="onepix-neutral")?.metadata.ref:undefined;
   const requests = (["style", "skill", "knowledge"] as const).flatMap<import("@onepix/library-management").ResourceSelectionRequest>(kind => {
     const explicitRefs=kind==="knowledge"?explicit.knowledge:kind==="skill"?explicit.skills:[];

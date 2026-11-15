@@ -22,8 +22,12 @@ export function assertContinuityAuthoring(document: CreationDocumentV2, authorin
     if (visualRequired && !shot.locked.visual && (planned.visual_kind === "graphic" || planned.source || planned.source_work || planned.source_artifact || planned.animation)) throw Error("creation_continuity_authoring:source_strategy_conflict");
   }
   if (requirements.some(value => value.kind === "style") && document.style_selection) {
-    const proposed=authoring?.style?{schema_version:1,preset:authoring.style}:authoring?.style_selection;
-    if (proposed && canonicalCreationValue(proposed) !== canonicalCreationValue(document.style_selection)) throw Error("creation_continuity_authoring:style_selection_changed");
+    const proposed=authoring?.style?{schema_version:1,preset:authoring.style,title_font:undefined}:authoring?.style_selection;
+    if(proposed){
+      const {title_font:_requestedFont,...requestedPins}=proposed;
+      const {title_font:_workFont,...workPins}=document.style_selection;
+      if(canonicalCreationValue(requestedPins)!==canonicalCreationValue(workPins))throw Error("creation_continuity_authoring:style_selection_changed");
+    }
   }
 }
 

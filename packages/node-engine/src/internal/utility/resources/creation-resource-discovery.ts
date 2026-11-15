@@ -84,9 +84,18 @@ export async function readCreationManagedResourceDirectory(sources:Sources,rawAc
 export async function validateCreationResourceBindings(host:Sources,task:TaskSessionV1,from:CreationDocumentV2,raw:CreationDocumentV2,signal:AbortSignal){
  from=creationDocumentSchema.parse(from);
  const proposed=creationDocumentSchema.parse(raw),explicit=currentTaskComposition(task.agent_composition)!.source_selections;
+ signal.throwIfAborted();
+ const protectedTitleFont = explicit.style?.title_font;
+ if (protectedTitleFont !== undefined && proposed.style_selection?.title_font !== protectedTitleFont) throw Error("creation_resource_explicit_title_font");
+ const selectionPins = (doc: CreationDocumentV2) => {
+  const { schema_version: _version, title_font: _font, ...pins } = doc.style_selection ?? { schema_version: 1 };
+  return pins;
+ };
+ const sameSelectionPins = canonicalCreationValue(selectionPins(from)) === canonicalCreationValue(selectionPins(proposed));
+ if (sameSelectionPins && canonicalCreationValue(from.resource_bindings) === canonicalCreationValue(proposed.resource_bindings)) return;
  const access={actor:"agent" as const,task_scope:task.project_id?{kind:"project" as const,project_id:task.project_id}:{kind:"global" as const},allow_global:true};
  const resolver=new ResourceSelectionResolver({catalog:host.catalog,owners:host.repositories});
- const style=(doc:CreationDocumentV2)=>({bindings:doc.resource_bindings.filter(b=>b.ref.kind==="style"),selection:doc.style_selection??null});
+ const style=(doc:CreationDocumentV2)=>({bindings:doc.resource_bindings.filter(b=>b.ref.kind==="style"),selection:selectionPins(doc)});
  if(explicit.style&&canonicalCreationValue(style(from))!==canonicalCreationValue(style(proposed)))throw Error("creation_resource_explicit_selection");
  if(canonicalCreationValue(style(from))!==canonicalCreationValue(style(proposed))){
   const roots=proposed.resource_bindings.filter(binding=>binding.ref.kind==="style"&&!binding.target_shot_id),preset=proposed.style_selection?.preset;
@@ -96,7 +105,7 @@ export async function validateCreationResourceBindings(host:Sources,task:TaskSes
  const checks: (()=>Promise<unknown>)[]=[];
  for(const binding of proposed.resource_bindings){
   signal.throwIfAborted();
-  if(from.resource_bindings.some(old=>canonicalCreationValue(old)===canonicalCreationValue(binding))&&(binding.ref.kind!=="style"||canonicalCreationValue(from.style_selection??null)===canonicalCreationValue(proposed.style_selection??null)))continue;
+  if(from.resource_bindings.some(old=>canonicalCreationValue(old)===canonicalCreationValue(binding))&&(binding.ref.kind!=="style"||sameSelectionPins))continue;
   const selected=binding.ref.kind==="knowledge"?explicit.knowledge:binding.ref.kind==="skill"?explicit.skills:[];
   if(selected.length&&!selected.some(ref=>sameResourceRevision(ref,binding.ref)))throw Error("creation_resource_explicit_selection");
   if(!selected.length&&!(binding.ref.kind==="style"&&explicit.style)){

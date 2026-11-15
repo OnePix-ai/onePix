@@ -83,11 +83,10 @@ export function HistoryWorkbench({
   const [detail, setDetail] = useState<HistoryDetailV1 | undefined>(undefined);
   const [detailLoading, setDetailLoading] = useState(false);
   const [detailError, setDetailError] = useState<MessageKey | undefined>(undefined);
-  const [agentActivity, setAgentActivity] = useState<
-    AgentActivitySnapshotViewV1 | null | undefined
-  >(undefined);
-  const [agentActivityTaskId, setAgentActivityTaskId] = useState<TaskId>();
-  const [agentActivityUnavailable, setAgentActivityUnavailable] = useState(false);
+  const [agentActivity, setAgentActivity] = useState<{
+    taskId: TaskId;
+    activity: Extract<AgentActivitySnapshotViewV1, { record_status: "available" }>;
+  }>();
   const [mutation, setMutation] = useState<HistoryMutation | undefined>(undefined);
   const [notice, setNotice] = useState<HistoryNotice | undefined>(undefined);
   const mounted = useRef(false);
@@ -161,25 +160,16 @@ export function HistoryWorkbench({
   }, [api, onDetailChange, onDetailStateChange, utilityReady]);
 
   const loadAgentActivity = useCallback(async (taskId: TaskId) => {
-    if (!utilityReady || agentApi === undefined) return;
     const generation = activityRequests.current.begin();
-    if (mounted.current) {
-      setAgentActivity(undefined);
-      setAgentActivityTaskId(undefined);
-      setAgentActivityUnavailable(false);
-    }
+    if (mounted.current) setAgentActivity(undefined);
+    if (!utilityReady || agentApi === undefined) return;
     try {
       const nextActivity = await agentApi.activityForTask(taskId);
-      if (mounted.current && activityRequests.current.isCurrent(generation)) {
-        setAgentActivity(nextActivity);
-        setAgentActivityTaskId(taskId);
+      if (nextActivity?.record_status === "available" && mounted.current && activityRequests.current.isCurrent(generation)) {
+        setAgentActivity({ taskId, activity: nextActivity });
       }
     } catch {
-      if (mounted.current && activityRequests.current.isCurrent(generation)) {
-        setAgentActivity(undefined);
-        setAgentActivityTaskId(taskId);
-        setAgentActivityUnavailable(true);
-      }
+      // Task details are independent of the optional Agent record lookup.
     }
   }, [agentApi, utilityReady]);
 
@@ -200,8 +190,6 @@ export function HistoryWorkbench({
       setListLoading(false);
       setDetailLoading(false);
       setAgentActivity(undefined);
-      setAgentActivityTaskId(undefined);
-      setAgentActivityUnavailable(false);
       return;
     }
     if (presentation === "task") {
@@ -218,8 +206,6 @@ export function HistoryWorkbench({
       activityRequests.current.invalidate();
       setDetail(undefined);
       setAgentActivity(undefined);
-      setAgentActivityTaskId(undefined);
-      setAgentActivityUnavailable(false);
       onDetailChange(undefined);
       onDetailStateChange?.(undefined, "empty");
       setDetailError(undefined);
@@ -229,13 +215,7 @@ export function HistoryWorkbench({
     }
     if (utilityReady) {
       void loadDetail(selectedTaskId);
-      if (agentApi === undefined) {
-        setAgentActivity(null);
-        setAgentActivityTaskId(selectedTaskId);
-        setAgentActivityUnavailable(false);
-      } else {
-        void loadAgentActivity(selectedTaskId);
-      }
+      void loadAgentActivity(selectedTaskId);
     }
   }, [
     agentApi,
@@ -294,8 +274,6 @@ export function HistoryWorkbench({
     detailRequests.current.invalidate();
     activityRequests.current.invalidate();
     setAgentActivity(undefined);
-    setAgentActivityTaskId(undefined);
-    setAgentActivityUnavailable(false);
     onTaskSelected(undefined);
   };
 
@@ -397,8 +375,7 @@ export function HistoryWorkbench({
   const showDetail = presentation === "task" || !compact || selectedTaskId !== undefined;
   const controlsDisabled = !utilityReady || mutation !== undefined;
   const activityMatchesDetail =
-    selectedTaskId !== undefined &&
-    agentActivityTaskId === selectedTaskId &&
+    agentActivity?.taskId === selectedTaskId &&
     detail?.summary.task_id === selectedTaskId;
 
   return (
@@ -463,8 +440,7 @@ export function HistoryWorkbench({
               compact={compact}
               {...(!activityMatchesDetail || agentActivity === undefined
                 ? {}
-                : { agentActivity })}
-              agentActivityUnavailable={activityMatchesDetail && agentActivityUnavailable}
+                : { agentActivity: agentActivity.activity })}
               detail={detail}
               error={detailError === undefined ? undefined : t(detailError)}
               loading={detailLoading}

@@ -12,6 +12,7 @@ import {
   creationVisualRequirementSchema, creationVisualMotionSchema, creationCaptionTimingSchema,
   creationTransitionSchema, creationAudioLockConflicts, creationVisualLockConflicts, type CreationTransition,
 } from "./creation-composition.js";
+import { shotOverlaysSchema } from "./shot-overlay.js";
 
 const transitionEdits = z.array(z.discriminatedUnion("type", [
   z.object({ type: z.literal("upsert"), transition: creationTransitionSchema }).strict(),
@@ -23,6 +24,7 @@ const expected_revision = z.number().int().min(0).max(Number.MAX_SAFE_INTEGER);
 const target = { expected_revision, shot_id: z.string().min(1) };
 
 export const creationEditSchema = z.discriminatedUnion("type", [
+  z.object({ type: z.literal("set_short_drama_overlays"), ...target, overlays: shotOverlaysSchema }).strict(),
   z.object({type:z.literal("set_dialogue_caption"),...target,utterance_id:z.string().min(1).max(128),text:z.string().max(20000).optional(),timing:creationCaptionTimingSchema.optional()}).strict().refine(edit=>edit.text!==undefined||edit.timing!==undefined,{message:"Dialogue caption edit requires text or timing"}),
   z.object({ type: z.literal("set_visual_treatment"), ...target, visual_requirement: creationVisualRequirementSchema.nullable(), visual_motion: creationVisualMotionSchema.nullable() }).strict(),
   z.object({ type: z.literal("set_caption_timing"), ...target, timing: creationCaptionTimingSchema.nullable() }).strict(),
@@ -116,6 +118,21 @@ function retime(document: VideoCreationDocumentV2): void {
   document.timeline.clips = clips;
 }
 
+function anchorEpisodeTitles(document: VideoCreationDocumentV2): void {
+  const episodeTitles = document.shots.flatMap(shot => (shot.overlays ?? []).filter(cue => cue.kind !== "character"));
+  if (!episodeTitles.length) return;
+  for (const shot of document.shots) {
+    const retained = shot.overlays?.filter(cue => cue.kind === "character") ?? [];
+    if (retained.length) shot.overlays = retained;
+    else delete shot.overlays;
+  }
+  for (const cue of episodeTitles) {
+    const shot = cue.kind === "opening" ? document.shots[0]! : document.shots.at(-1)!;
+    const start_frame = cue.kind === "opening" ? 0 : shot.duration_frames - cue.duration_frames;
+    shot.overlays = [...(shot.overlays ?? []), { ...cue, start_frame }];
+  }
+}
+
 function transitionId(edit: z.infer<typeof transitionEdits>[number]): string {
   return edit.type === "upsert" ? edit.transition.id : edit.transition_id;
 }
@@ -160,6 +177,14 @@ function setTiming(shot: VideoCreationDocumentV2["shots"][number], timing: z.inf
   else shot.caption_timing = timing;
 }
 
+function setShotDuration(shot: VideoCreationDocumentV2["shots"][number], frames: number): void {
+  const ending = shot.overlays?.find(cue => cue.kind === "ending");
+  if (ending && ending.start_frame + ending.duration_frames === shot.duration_frames && frames >= ending.duration_frames) {
+    ending.start_frame = frames - ending.duration_frames;
+  }
+  shot.duration_frames = frames;
+}
+
 export function applyCreationEdit(
   document: CreationDocumentV2,
   edit: CreationEdit,
@@ -192,12 +217,12 @@ export function applyCreationEdit(
       next.timeline.clips.splice(index, 1);
       const remaining = next.timeline.clips.filter(value => value.shot_id === shot.id).reduce((sum, value) => sum + value.duration_frames, 0);
       // With no materialized clips the shot retains its authored duration and caption for later selection.
-      if (remaining) shot.duration_frames = remaining;
+      if (remaining) setShotDuration(shot, remaining);
     } else {
       const delta = edit.duration_frames - clip.duration_frames;
       clip.source_in_frame = edit.source_in_frame;
       clip.duration_frames = edit.duration_frames;
-      shot.duration_frames += delta;
+      setShotDuration(shot, shot.duration_frames + delta);
       const affected = next.timeline.clips.slice(index + 1)
         .filter(later => later.start_frame < clip.start_frame + clip.duration_frames)
         .map(later => later.id);
@@ -241,13 +266,26 @@ export function applyCreationEdit(
     if (!edit.shot_ids.every((id, i) => next.shots[i]?.id === id)) {
       next.shots = edit.shot_ids.map((id) => shots.get(id)!);
       retime(next);
+      anchorEpisodeTitles(next);
     }
   } else {
     const shot = next.shots.find((shot) => shot.id === edit.shot_id);
     if (!shot) {
       throw new CreationEditError("SHOT_NOT_FOUND", "Shot does not exist");
     }
-    if (edit.type === "set_lock") {
+    if (edit.type === "set_short_drama_overlays") {
+      if (next.production?.recipe.id !== "short-drama") {
+        throw new CreationEditError("INVALID_EDIT", "Shot overlays require a short-drama work");
+      }
+      for (const cue of edit.overlays) {
+        if ((cue.kind === "opening" && (shot !== next.shots[0] || cue.start_frame !== 0)) ||
+          (cue.kind === "ending" && (shot !== next.shots.at(-1) || cue.start_frame + cue.duration_frames !== shot.duration_frames))) {
+          throw new CreationEditError("INVALID_EDIT", "The opening and ending must align with the work boundaries", [shot.id]);
+        }
+      }
+      if (edit.overlays.length) shot.overlays = edit.overlays;
+      else delete shot.overlays;
+    } else if (edit.type === "set_lock") {
       shot.locked[edit.field] = edit.locked;
     } else {
       const field = edit.type === "select_visual" || edit.type === "set_visual_treatment"
@@ -307,7 +345,7 @@ export function applyCreationEdit(
               clip.start_frame += delta;
             }
           }
-          shot.duration_frames = edit.duration_frames;
+          setShotDuration(shot, edit.duration_frames);
         }
       }
     }

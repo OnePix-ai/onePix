@@ -274,16 +274,24 @@ it("ships clean short-drama presets and the same adaptive system fallback for bo
     const source = (await inventory.read(header!.metadata.ref))!.content, body = styleSourceBodySchema.parse(source.body);
     const components = await Promise.all(styleAssetDependencies(body).map(async ref => (await inventory.read(ref))!.content));
     for (const output of [{ width: 720, height: 1280 }, { width: 1280, height: 720 }]) {
-      const prepared = await prepareStyleScene(access, { metadata: source.metadata, body }, { schema_version: 1, task_id: media.task_id, shot_id: "dialogue", output, media, title: "不应常驻的标题", caption: "你终于来了。", layout: { kind: "automatic" }, style_sources: components }, fonts);
+      const input = { schema_version: 1, task_id: media.task_id, shot_id: "dialogue", output, media, title: null, caption: "你终于来了。", layout: { kind: "short-drama" }, style_sources: components };
+      const prepared = await prepareStyleScene(access, { metadata: source.metadata, body }, input, fonts);
       expect(prepared.layers, id).toEqual([{ kind: "media" }, { kind: "text", role: "caption" }]);
       expect(prepared.media.rect).toEqual({ x: 0, y: 0, ...output });
       const caption = prepared.text_planes[0]!;
       const css = new TextDecoder().decode(caption.files.find(file => file.record.path === "styles/text.css")!.bytes);
       expect(css).toContain("color:#FFFFFF");
-      expect(css).toContain("background:#171717");
+      expect(css).toContain("background:transparent");
+      expect(css).toContain("-webkit-text-stroke:3px #000000");
+      expect(css).toContain("paint-order:stroke fill");
       expect(css).toContain("height:auto");
       expect(css).toContain("text-align:center");
       expect(caption.max_lines).toBe(2);
+      const automatic = await prepareStyleScene(access, { metadata: source.metadata, body }, { ...input, title: "不应常驻的标题", layout: { kind: "automatic" } }, fonts);
+      expect(automatic.layers, id).toEqual([{ kind: "media" }, { kind: "text", role: "caption" }]);
+      const originalCss = new TextDecoder().decode(automatic.text_planes[0]!.files.find(file => file.record.path === "styles/text.css")!.bytes);
+      expect(originalCss).toContain("background:#171717");
+      expect(originalCss).not.toContain("-webkit-text-stroke");
     }
   }
 });

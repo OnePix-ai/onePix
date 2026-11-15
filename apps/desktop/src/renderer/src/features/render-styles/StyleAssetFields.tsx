@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { styleParameterEffects,sameResourceRevision, defaultStyleBrand, defaultStyleLayout, type StyleAssetBodyV2, type StyleComponentType, type ResourceDescriptor, type ResourceRevisionRef, type ResourceCatalogCursor, type ResourceScope } from "@onepix/domain";
+import { styleParameterEffects,sameResourceRevision, defaultStyleBrand, defaultStyleLayout, titleFontIdSchema, type StyleAssetBodyV2, type StyleComponentType, type ResourceDescriptor, type ResourceRevisionRef, type ResourceCatalogCursor, type ResourceScope } from "@onepix/domain";
 import { useI18n } from "../../localization/LocaleProvider.js";
 import { settingsCall, type ResourceSettingsProps } from "../libraries/ResourceSettingsData.js";
 
@@ -31,6 +31,26 @@ export function StyleAssetFields({ body, disabled, api, scope, onChange }: Props
   const select = (label: string, value: string, values: readonly string[], change: (value: string) => void, inactive = false) => field(label, <select className="library-control" value={value} disabled={disabled || inactive} onChange={event => change(event.target.value)}>{values.map(value => <option key={value} value={value}>{value}</option>)}</select>);
   const number = (label: string, value: number, min: number, max: number, step: number, change: (value: number) => void) => field(label, <input className="library-control" type="number" value={value} min={min} max={max} step={step} disabled={disabled} onChange={event => change(Number(event.target.value))} />);
   const text = (label: string, value: string, change: (value: string) => void) => field(label, <input className="library-control" value={value} maxLength={2048} disabled={disabled} onChange={event => change(event.target.value)} />);
+  const titleFont = (style: Extract<StyleAssetBodyV2, { style_type: "layout" | "preset" }>) => field(t("styleAssets.titleFont"),
+    <select className="library-control" value={style.spec.title_font ?? ""} disabled={disabled} onChange={event => {
+      const value = event.currentTarget.value;
+      const parsed = titleFontIdSchema.safeParse(value);
+      if (value && !parsed.success) return;
+      const updateTitleFont = <S extends typeof style.spec>(current: S): S => {
+        const next = { ...current };
+        if (parsed.success) next.title_font = parsed.data;
+        else delete next.title_font;
+        return next;
+      };
+      if (style.style_type === "layout") {
+        onChange({ ...style, spec: updateTitleFont(style.spec) });
+      } else {
+        onChange({ ...style, spec: updateTitleFont(style.spec) });
+      }
+    }}>
+      <option value="">{t(style.style_type === "layout" ? "styleAssets.titleFontInheritBrand" : "styleAssets.titleFontInheritLayout")}</option>
+      {titleFontIdSchema.options.map(id => <option key={id} value={id}>{t(`styleAssets.titleFont.${id}`)}</option>)}
+    </select>);
   const policy = body.style_type === "art" || body.style_type === "camera" ? body.spec.policy : undefined;
   const setPolicy = (next: NonNullable<typeof policy>) => {
     if (body.style_type === "art") onChange({ ...body, spec: { ...body.spec, policy: next } });
@@ -48,12 +68,14 @@ export function StyleAssetFields({ body, disabled, api, scope, onChange }: Props
           {options.map(option => <option key={identity(option.ref)} value={identity(option.ref)}>{option.name} @{option.ref.revision}</option>)}
         </select>);
       })}
+      {titleFont(body)}
     </> : null}
     {body.style_type === "layout" ? <>
       {select(t("styleAssets.density"), body.spec.composition.density, ["compact", "balanced", "spacious"], value => onChange({ ...body, spec: { ...body.spec, composition: { ...body.spec.composition, density: value as typeof body.spec.composition.density } } }), body.spec.mode === "fixed")}
       {body.spec.mode === "fixed" ? <p className="library-detail-state">{t("styleAssets.fixedDensity")}</p> : null}
       {select(t("styleAssets.align"), body.spec.composition.text_align, ["left", "center", "right"], value => onChange({ ...body, spec: { ...body.spec, composition: { ...body.spec.composition, text_align: value as typeof body.spec.composition.text_align } } }))}
       {number(t("styleAssets.titleSize"), body.spec.typography.title_size_px, 24, 160, 1, value => onChange({ ...body, spec: { ...body.spec, typography: { ...body.spec.typography, title_size_px: value } } }))}
+      {titleFont(body)}
       {number(t("styleAssets.bodySize"), body.spec.typography.body_size_px, 18, 48, 1, value => onChange({ ...body, spec: { ...body.spec, typography: { ...body.spec.typography, body_size_px: value } } }))}
       {number(t("styleAssets.radius"), body.spec.media.corner_radius_px, 0, 64, 1, value => onChange({ ...body, spec: { ...body.spec, media: { ...body.spec.media, corner_radius_px: value } } }))}
       {select(t("styleAssets.fit"), body.spec.media.fit, ["cover", "contain"], value => onChange({ ...body, spec: { ...body.spec, media: { ...body.spec.media, fit: value as "cover" | "contain" } } }))}

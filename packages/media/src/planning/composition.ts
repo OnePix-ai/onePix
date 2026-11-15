@@ -1,3 +1,4 @@
+import {compositionTextIdentity} from "../contracts/composition.js";
 import {authoredSceneText,creationVisibleTitle} from "@onepix/domain";
 import { z } from "zod";
 import { sameResourceRevision, creationClipHandles, videoCreationDocumentSchema, creationTransitionWindow } from "@onepix/domain";
@@ -117,7 +118,6 @@ export function planComposition(raw: unknown, options?:{readonly historicalTitle
     const requestedTitle=options?.historicalTitleFallback ? shot!.recipe?.title ?? (firstShot?.id===shot!.id ? document.brief.title : "") : visibleTitle(shot!);
     if(requestedTitle && !text.some(cue=>cue.role==="title"))text.unshift({role:"title",content:requestedTitle,start_frame:0,duration_frames:shot!.duration_frames});
     const seenText=new Set<string>();
-    const textKey=(cue:{role:string;utterance_id?:string})=>JSON.stringify([cue.role,cue.utterance_id??null]);
     for (const plane of scene.layers) {
       if (plane.kind === "media") continue;
       if (plane.kind === "shape" || plane.kind === "image") {
@@ -134,16 +134,15 @@ export function planComposition(raw: unknown, options?:{readonly historicalTitle
       if (plane.artifact.task_id !== output.task_id || plane.start_frame + plane.duration_frames > (plane.coordinate_space === "scene" ? shot!.duration_frames : duration_frames)) fail("INVALID", [plane.id], "Raster ownership or visibility is invalid");
       if (!plane.text) continue;
       const { measurement: m, measurement_ref } = plane.text;
-      const utterance_id=m.schema_version===2 ? m.utterance_id : undefined;
-      const identity=textKey({role:m.role,...(utterance_id===undefined?{}:{utterance_id})});
-      const cue=text.find(cue=>textKey(cue)===identity);
+      const identity=compositionTextIdentity(m);
+      const cue=text.find(cue=>compositionTextIdentity(cue)===identity);
       if(!cue || seenText.has(identity) || shot!.performance && m.schema_version!==2)fail("TEXT_EVIDENCE",[plane.id],"Measured text identity differs from the exact authored cue set");
       seenText.add(identity);
       const expected=cue!.content;
       const safe = m.safe_area;
       if (!document.resource_bindings.some(binding => sameResourceRevision(binding.ref, m.style) && (binding.target_shot_id === undefined || binding.target_shot_id === shot!.id))) fail("TEXT_EVIDENCE", [plane.id], "Measured text style differs from the authored shot resource binding");
       if (measurement_ref.task_id !== output.task_id || m.raster_digest !== plane.artifact.digest || m.work.id !== document.id || m.work.revision !== document.revision || m.shot_id !== shot!.id || m.content !== expected || m.width !== width || m.height !== height || safe.x + safe.width > width || safe.y + safe.height > height || m.bounds.some(bound => bound.x < safe.x || bound.y < safe.y || bound.x + bound.width > safe.x + safe.width || bound.y + bound.height > safe.y + safe.height)) fail("TEXT_EVIDENCE", [plane.id], "Text measurement does not match current work, raster or safe area");
-      if ((m.role === "caption" || shot!.performance) && (plane.coordinate_space !== "scene" || plane.start_frame !== cue!.start_frame || plane.duration_frames !== cue!.duration_frames)) fail("TEXT_EVIDENCE", [plane.id], "Caption visibility must match the exact authored cue clock");
+      if ((m.role !== "title" || shot!.performance) && (plane.coordinate_space !== "scene" || plane.start_frame !== cue!.start_frame || plane.duration_frames !== cue!.duration_frames)) fail("TEXT_EVIDENCE", [plane.id], "Text visibility must match the exact authored cue clock");
       if(m.role==="title")titleMeasured=true;
     }
     if (seenText.size!==text.length) fail("TEXT_EVIDENCE", [shot!.id], "Every authored cue needs one exact measured raster");

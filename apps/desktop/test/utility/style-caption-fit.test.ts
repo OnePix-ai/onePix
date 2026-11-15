@@ -2,7 +2,8 @@ import { mkdir, mkdtemp, realpath, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { afterAll, beforeAll, expect, it } from "vitest";
-import { defaultStyleLayout, styleProfileBodySchema, type StyleSourceBody } from "@onepix/domain";
+import { PNG } from "pngjs";
+import { authoredSceneText, defaultStyleLayout, styleProfileBodySchema, titleFontIdSchema, type StyleSourceBody } from "@onepix/domain";
 import { mediaLimits } from "@onepix/media";
 import { FileResourceAttachmentStore, FsArtifactStore, TaskResourceStore, resourceContentDigest } from "@onepix/persistence";
 import { ImmutableTemplateBundleLoader, prepareStyleScene, StyleFontLoader, StylePlanePublisher } from "@onepix/resources/node";
@@ -10,6 +11,9 @@ import { context, scene, source } from "../../../../packages/resources/test/styl
 import { TemplateRenderService } from "../../src/utility/media/template-render-service.js";
 import { validateStyleTextMeasurement } from "../../src/utility/media/style-text-validation.js";
 import { nativeStyleRenderBridge } from "./native-style-render-bridge.js";
+import { shortDramaStyle } from "../../../../packages/node-engine/src/internal/utility/resources/short-drama-style.js";
+import { stylePreviewSourcePolicy } from "../../src/utility/media/style-representative-owner.js";
+import { creationFixture } from "../../../../packages/domain/test/creation-fixture.js";
 
 const originalCaption = "一只活泼的小兔子在翠绿的草地上欢快地蹦蹦跳跳，它竖起长长的耳朵，时而低头嗅着青草，时而高高跃起，显得十分快乐。";
 let root: string, native: Awaited<ReturnType<typeof nativeStyleRenderBridge>>, fonts: StyleFontLoader, publisher: StylePlanePublisher, render: TemplateRenderService;
@@ -99,3 +103,94 @@ it("scales V2 caption fitting and its readable bound with the 540px canvas", asy
   expect(unfit.measured.font.size_px).toBe(12);
   expect(() => validateStyleTextMeasurement(unfit.plane, unfit.measured)).toThrow(/clipped/u);
 }, 60_000);
+
+it("renders white glyphs with a black outline on transparent pixels and anchors both line counts at the bottom", async () => {
+  const original = source(), body = shortDramaStyle("portrait").layout;
+  const layout = { ...original.metadata, origin: "system" as const, ref: { ...original.metadata.ref, id: "onepix.short-drama.portrait.layout" } };
+  const profile = { metadata: { ...layout, ref: { ...layout.ref, digest: resourceContentDigest({ metadata: layout, body }) } }, body };
+  const output = { width: 720, height: 1280 };
+  const bottoms: number[] = [];
+  for (const [index, caption] of ["画面中的字幕", "第一行\n画面中的字幕"].entries()) {
+    const input = { ...scene(), output, title: null, caption, layout: { kind: "short-drama" } };
+    const prepared = await prepareStyleScene(context, profile, input, fonts);
+    const plane = prepared.text_planes[0]!;
+    const result = await render.execute({
+      budget: { max_bytes: mediaLimits.maxPngBytes, max_duration_ms: mediaLimits.renderTimeoutMs, timeout_ms: mediaLimits.renderTimeoutMs },
+      bundle: await publisher.publish(plane), expected_canvas: output, parameters: { caption }, measure_text: ["caption"], purpose: "frame", resource_grants: {}, task_id: input.task_id,
+    }, new AbortController().signal);
+    expect(validateStyleTextMeasurement(plane, result.text_measurements![0]).line_count).toBe(index + 1);
+    const image = PNG.sync.read(Buffer.from(result.bytes));
+    let white = 0, black = 0, bottom = 0;
+    for (let y = plane.region.y; y < plane.region.y + plane.region.height; y++) {
+      const side = (y * image.width + plane.region.x + 5) * 4;
+      expect(image.data[side + 3]).toBe(0);
+      for (let x = plane.region.x; x < plane.region.x + plane.region.width; x++) {
+        const offset = (y * image.width + x) * 4;
+        if (image.data[offset + 3]! < 240) continue;
+        if (image.data[offset]! > 245 && image.data[offset + 1]! > 245 && image.data[offset + 2]! > 245) white++;
+        if (image.data[offset]! < 10 && image.data[offset + 1]! < 10 && image.data[offset + 2]! < 10) black++;
+        bottom = y;
+      }
+    }
+    expect(white).toBeGreaterThan(100);
+    expect(black).toBeGreaterThan(100);
+    expect(bottom).toBeGreaterThan(plane.safe_area.y + plane.safe_area.height - 35);
+    bottoms.push(bottom);
+  }
+  expect(Math.abs(bottoms[1]! - bottoms[0]!)).toBeLessThanOrEqual(2);
+}, 60_000);
+
+it("captures all three short-drama sample overlays as bounded transparent native rasters", async () => {
+  const original = source(), body = shortDramaStyle("portrait").layout;
+  const metadata = { ...original.metadata, origin: "system" as const, ref: { ...original.metadata.ref, id: "onepix.short-drama.portrait.layout" } };
+  const profile = { metadata: { ...metadata, ref: { ...metadata.ref, digest: resourceContentDigest({ metadata, body }) } }, body };
+  const policy = stylePreviewSourcePolicy({ schema_version: 1, id: "short-drama-presentation", aspect: "9:16" });
+  if (!("overlays" in policy)) throw Error("The fixed short-drama sample has no overlays");
+  const shot = { ...creationFixture().shots[0]!, duration_frames: 180, overlays: policy.overlays };
+  const input = { ...scene(), output: { width: 720, height: 1280 }, title: null, caption: policy.caption, layout: { kind: "short-drama" } };
+  const signal = new AbortController().signal;
+  const overlays = authoredSceneText(shot).flatMap(cue => cue.overlay ? [{ role: cue.role, overlay: cue.overlay, content: cue.content }] : []);
+  expect(overlays.map(cue => cue.role)).toEqual(["opening", "character", "ending"]);
+  for (const cue of overlays) {
+    const prepared = await prepareStyleScene(context, profile, input, fonts, signal, cue);
+    const plane = prepared.text_planes.find(item => item.role === cue.role)!;
+    const result = await render.execute({
+      budget: { max_bytes: mediaLimits.maxPngBytes, max_duration_ms: mediaLimits.maxRenderTimeoutMs, timeout_ms: mediaLimits.maxRenderTimeoutMs },
+      bundle: await publisher.publish(plane), expected_canvas: input.output,
+      parameters: { [cue.role]: cue.content }, measure_text: [cue.role], purpose: "frame", resource_grants: {}, task_id: input.task_id,
+    }, signal).catch(cause => { throw new Error(`Could not capture native ${cue.role} overlay`, { cause }); });
+    const measured = result.text_measurements![0]!;
+    expect(measured.content).toBe(cue.content);
+    expect(measured.overflow).toBe(false);
+    expect(validateStyleTextMeasurement(plane, measured).line_count).toBeGreaterThan(0);
+    expect(plane.writing_mode).toBe(cue.role === "character" ? "vertical" : undefined);
+    const png = PNG.sync.read(Buffer.from(result.bytes));
+    expect(png.data[3]).toBe(0);
+    expect(png.data.some((value, offset) => offset % 4 === 3 && value === 255)).toBe(true);
+  }
+}, 180_000);
+
+it("renders distinct Chinese title glyphs from each bundled artistic font", async () => {
+  const original = source();
+  const body = shortDramaStyle("portrait").layout;
+  const profile = { metadata: { ...original.metadata, ref: {
+    ...original.metadata.ref, digest: resourceContentDigest({ metadata: original.metadata, body }),
+  } }, body };
+  const content = "会长大的宝藏\n第 3 集";
+  const overlay = { id: "opening", kind: "opening" as const, series_title: "会长大的宝藏", episode_number: 3, start_frame: 0, duration_frames: 30 };
+  const signal = new AbortController().signal;
+  const hashes = new Set<string>();
+  for (const title_font of titleFontIdSchema.options) {
+    const input = { ...scene(), output: { width: 720, height: 1280 }, title: null, caption: null, title_font };
+    const prepared = await prepareStyleScene(context, profile, input, fonts, signal, { overlay, content });
+    const plane = prepared.text_planes.find(item => item.role === "opening")!;
+    const result = await render.execute({
+      budget: { max_bytes: mediaLimits.maxPngBytes, max_duration_ms: mediaLimits.maxRenderTimeoutMs, timeout_ms: mediaLimits.maxRenderTimeoutMs },
+      bundle: await publisher.publish(plane), expected_canvas: input.output,
+      parameters: { opening: content }, measure_text: ["opening"], purpose: "frame", resource_grants: {}, task_id: input.task_id,
+    }, signal);
+    expect(validateStyleTextMeasurement(plane, result.text_measurements![0]).line_count, title_font).toBe(2);
+    hashes.add(result.render_receipt!.png_sha256);
+  }
+  expect(hashes.size).toBe(titleFontIdSchema.options.length);
+}, 180_000);

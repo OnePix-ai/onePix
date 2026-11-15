@@ -5995,6 +5995,12 @@ h4 {
 .creation-work button { background: var(--color-surface); border: 1px solid var(--color-border); border-radius: 6px; color: var(--color-text); padding: 6px 10px; min-height: 34px; cursor: pointer; }
 .creation-work button:disabled { opacity: 0.5; cursor: default; }
 .creation-work fieldset { border: 1px solid var(--color-border); border-radius: 6px; padding: 10px; min-width: 0; }
+.creation-work .creation-overlay-panel { margin: 8px 0; }
+.creation-work .creation-overlay-toggle { display: flex; align-items: center; gap: 6px; margin: 2px 0; }
+.creation-overlay-toggle input { flex: 0 0 auto; }
+.creation-overlay-fields { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 130px), 1fr)); gap: 6px 12px; margin: 6px 0; }
+.creation-work .creation-overlay-fields label { margin: 0; font-size: 13px; }
+.creation-overlay-fields input[type="text"] { background: var(--color-surface); border: 1px solid var(--color-border); border-radius: 6px; color: var(--color-text); min-height: 38px; min-width: 0; padding: 8px 10px; width: 100%; }
 .creation-work summary, .creation-preview-disclosure summary { cursor: pointer; }
 .creation-preview-disclosure { margin: 6px 0; font-size: 13px; }
 

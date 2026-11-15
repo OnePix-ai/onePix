@@ -750,6 +750,22 @@ it("sends canonical style exclusivity and inheritance semantics in the real pipe
   expect(instructions).toContain("authoring.style and authoring.style_selection are mutually exclusive");
   expect(instructions).toContain("omit both to inherit the current work's complete style selection");
 });
+it.each([
+  [undefined, "得意黑", "smiley-sans"],
+  ["zhuque-fangsong", "马善政毛笔楷体", "ma-shan-zheng"],
+] as const)("persists a scoped title-font proposal with the existing pinned style (previous font: %s)", async (previousFont, fontName, fontId) => {
+  const current = turn();
+  const preset = { kind: "style" as const, id: "style_demo", scope: { kind: "global" as const }, revision: 2, digest: "a".repeat(64) };
+  current.messages = [{ role: "user", text: `把片头字体改成${fontName}`, previews: [] }];
+  current.document.style_selection = { schema_version: 1, preset, components: { brand: null, camera: null }, ...(previousFont ? { title_font: previousFont } : {}) };
+  const port = new CountingPort([{ schema_version: 2, type: "revise_document", assistant_message: `使用${fontName}。`, document: { style_selection: { title_font: fontId } } }]);
+  const decision = await adapter(port).decide(current, options());
+  expect(decision).toMatchObject({ type: "revise_document", document: { style_selection: { schema_version: 1, preset, components: { brand: null, camera: null }, title_font: fontId } } });
+  const instructions = port.calls[0]!.prompt.split("[USER]\n")[0]!;
+  for (const id of ["smiley-sans", "zcool-kuaile", "lxgw-marker-gothic", "zhuque-fangsong", "noto-sans-sc"]) expect(instructions).toContain(id);
+  if (fontId === "ma-shan-zheng") expect(instructions).toContain("ma-shan-zheng 马善政毛笔楷体 (brush calligraphy for folklore, period titles, and old maps)");
+  expect(instructions).toContain("Persist the title font with revise_document before requesting a plan or calling pipeline.execute");
+});
 it("explains exact workflow identities in real model-visible selections and creation instructions", async () => {
  const noDispatch=async():Promise<never>=>{throw Error("Contract inspection cannot execute");};
  const registry=new AgentCommandRegistry([createPipelineCommandDefinition({start:noDispatch})]);
@@ -937,7 +953,8 @@ it("keeps overflow measurement identical when the optional metrics observer thro
 
 it("measures a deferred-tool diagnostic copy while preserving the exact actual tool contract",async()=>{
  const port=new CountingPort(),records:runtime.CreationContextMetrics[]=[];
- const provider=runtime.createOnePixAgentsModelProvider({max_output_tokens:1024,context_window_tokens:40960,model_id:"fixture-model",profile_id:"provider_profile_01j00000000000000000000000",provider_id:"fixture-provider",text_generation:port});
+ // The budget fits the live work schema plus compact descriptors, but excludes the large exact tool schema below.
+ const provider=runtime.createOnePixAgentsModelProvider({max_output_tokens:1024,context_window_tokens:43008,model_id:"fixture-model",profile_id:"provider_profile_01j00000000000000000000000",provider_id:"fixture-provider",text_generation:port});
  const creator=new runtime.OpenAiAgentsCreationAdapter({model_id:"fixture-model",model_provider:provider,recordContextMetrics:record=>records.push(record)});
  const self={...turn().tools[0]!,tool:{id:"creation.tools.describe",version:"1.0.0"},input_schema:{type:"object",description:"Exact describe selector",properties:{tool_id:{type:"string"}}}};
  const current=parseCreationTurn({...turn(),tools:[self,{...turn().tools[0]!,input_schema:{type:"object",description:"original exact contract ".repeat(2400)}}]});

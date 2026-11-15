@@ -1,5 +1,5 @@
 import {expect,it} from "vitest";
-import {videoCreationDocumentSchema,creationShotRecipeSchema} from "@onepix/domain";
+import {authoredSceneText,videoCreationDocumentSchema,creationShotRecipeSchema} from "@onepix/domain";
 import {shortDramaPipelineInputSchema} from "../src/creation/production-input.js";
 import {buildDramaStoryboardDocument} from "../src/creation/drama-document.js";
 import {deriveDialogueClock} from "../src/creation/dialogue-clock.js";
@@ -8,6 +8,107 @@ import {productionFixture,snapshotFixture,digest,json} from "./production-snapsh
 import {productionAuthoringFixture} from "./production-authoring-fixture.js";
 function fixture(){const f=productionFixture(),original=structuredClone(f.document);original.shots=[];original.timeline.clips=[];original.artifacts=[];original.audio_tracks=[];const input=shortDramaPipelineInputSchema.parse(productionAuthoringFixture());input.work={id:original.id,revision:original.revision,digest:digest(original)};return{...f,original,input};}
 function authoredDraft(){const f=fixture();f.original.shots=f.document.shots.map(shot=>{const{selected_visual:_selected,...draft}=structuredClone(shot);return{...draft,candidates:[]};});return f;}
+
+it("projects opening, ending and character copy into measured shot frame ranges independently of captions", async () => {
+  const f = fixture();
+  f.original.brief.title = "末班车来信";
+  f.input.work.digest = digest(f.original);
+  const input = shortDramaPipelineInputSchema.parse({
+    ...f.input,
+    presentation: {
+      episode_number: 7,
+      opening: { duration_frames: 45 },
+      ending: { duration_frames: 36 },
+      characters: [{ shot_id: "S2", role_id: "A", identity: "站务员", background: "守着最后一趟车", placement: "left", start_frame: 9, duration_frames: 60 }],
+    },
+  });
+  const document = await buildDramaStoryboardDocument({ ...f, input, clock: f.clock.value });
+  expect(authoredSceneText(document.shots[0]!)).toEqual([{
+    role: "opening", content: "末班车来信\n第 7 集", start_frame: 0, duration_frames: 45,
+    overlay: { id: "opening", kind: "opening", series_title: "末班车来信", episode_number: 7, start_frame: 0, duration_frames: 45 },
+  }]);
+  expect(authoredSceneText(document.shots[1]!)).toMatchObject([
+    { role: "caption", utterance_id: "line_A", content: "你终于来了。", start_frame: 9, duration_frames: 72 },
+    { role: "character", content: "A\n站务员\n守着最后一趟车", start_frame: 9, duration_frames: 60, overlay: { kind: "character", role_id: "A", placement: "left" } },
+  ]);
+  expect(authoredSceneText(document.shots[2]!).find(cue => cue.role === "ending")).toMatchObject({
+    content: "末班车来信\n第 7 集", start_frame: 90, duration_frames: 36,
+  });
+  expect(document.brief.output).toEqual(f.clock.value.output);
+});
+
+it("clips an opening to its actual shot and accepts a standalone title without an episode number", async () => {
+  const f = fixture();
+  const input = shortDramaPipelineInputSchema.parse({
+    ...f.input, presentation: { series_title: " 雨夜 ", opening: { duration_frames: 120 } },
+  });
+  const document = await buildDramaStoryboardDocument({ ...f, input, clock: f.clock.value });
+  expect(authoredSceneText(document.shots[0]!)[0]).toMatchObject({
+    role: "opening", content: "雨夜", start_frame: 0, duration_frames: 60,
+  });
+});
+
+it("fits inherited titles and screenplay names into a single display line", async () => {
+  const f = fixture();
+  f.original.brief.title = ` 长夜\n${"雨".repeat(70)} `;
+  f.input.work.digest = digest(f.original);
+  const screenplay = structuredClone(f.screenplay);
+  screenplay.value.roles[0]!.name = " 林雨\n站务员 ";
+  const input = shortDramaPipelineInputSchema.parse({
+    ...f.input,
+    screenplay: { kind: "inline", value: screenplay.value },
+    presentation: {
+      opening: { duration_frames: 45 },
+      characters: [{ shot_id: "S2", role_id: "A", placement: "left", start_frame: 9, duration_frames: 30 }],
+    },
+  });
+  const document = await buildDramaStoryboardDocument({ ...f, input, screenplay, clock: f.clock.value });
+  expect(authoredSceneText(document.shots[0]!)[0]?.content).toBe(`长夜 ${"雨".repeat(60)}…`);
+  expect(authoredSceneText(document.shots[1]!).find(cue => cue.role === "character")?.content).toBe("林雨 站务员");
+});
+
+it("rejects an introduction attached to a shot that does not show the named character", () => {
+  const f = fixture();
+  const result = shortDramaPipelineInputSchema.safeParse({
+    ...f.input,
+    presentation: { characters: [{ shot_id: "S2", role_id: "B", placement: "right", start_frame: 0, duration_frames: 24 }] },
+  });
+  expect(result.success).toBe(false);
+  if (!result.success) expect(result.error.issues[0]).toMatchObject({ path: ["presentation", "characters", 0, "role_id"] });
+});
+
+it("rejects a character cue that extends beyond the measured auto-duration shot", async () => {
+  const f = fixture();
+  const input = shortDramaPipelineInputSchema.parse({
+    ...f.input,
+    presentation: { characters: [{ shot_id: "S2", role_id: "A", placement: "right", start_frame: 70, duration_frames: 30 }] },
+  });
+  await expect(buildDramaStoryboardDocument({ ...f, input, clock: f.clock.value })).rejects.toThrow("drama_character_overlay_timing");
+});
+
+it("retains edited and removed overlays when a completed drama reuses the original presentation request", async () => {
+  const f = authoredDraft();
+  f.original.production = { schema_version: 1, recipe: { id: "short-drama", version: "1.0.0" }, snapshot: json("completed") };
+  f.original.shots[0]!.overlays = [{ id: "opening", kind: "opening", series_title: "雨夜修订版", start_frame: 0, duration_frames: 30 }];
+  f.input.work.digest = digest(f.original);
+  const input = shortDramaPipelineInputSchema.parse({
+    ...f.input, presentation: { series_title: "原剧名", opening: { duration_frames: 45 }, ending: { duration_frames: 36 } },
+  });
+  const document = await buildDramaStoryboardDocument({ ...f, input, clock: f.clock.value });
+  expect(authoredSceneText(document.shots[0]!)[0]).toMatchObject({ role: "opening", content: "雨夜修订版", duration_frames: 30 });
+  expect(document.shots[2]!.overlays).toBeUndefined();
+});
+
+it("rejects episode title overlays occupying the same frames", async () => {
+  const f = fixture();
+  const document = await buildDramaStoryboardDocument({ ...f, clock: f.clock.value });
+  const episode = { series_title: "雨夜", episode_number: 2, duration_frames: 35 };
+  document.shots[0]!.overlays = [
+    { id: "opening", kind: "opening", ...episode, start_frame: 0 },
+    { id: "ending", kind: "ending", ...episode, start_frame: 25 },
+  ];
+  expect(videoCreationDocumentSchema.safeParse(document).success).toBe(false);
+});
 
 it("seals the original subtitle and spoken cue in the storyboard and composition inputs",async()=>{
  const f=fixture(),input={...f.input,dialogue_recovery:{schema_version:1,original_task_id:`task_${"r".repeat(26)}`,

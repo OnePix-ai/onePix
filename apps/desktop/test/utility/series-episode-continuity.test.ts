@@ -13,7 +13,7 @@ import {NativeProductionFiles,productionDigest} from "../../../../packages/node-
 import {NativeProductionStageStore} from "../../../../packages/node-engine/src/internal/utility/short-drama/records.js";
 
 const signal=new AbortController().signal;
-type Mutation="none"|"wrong_role"|"wrong_category"|"wrong_version"|"pinned"|"missing_binding"|"description"|"locked";
+type Mutation="none"|"wrong_role"|"wrong_category"|"wrong_version"|"pinned"|"missing_binding"|"description"|"locked"|"presentation";
 async function fixture(mutation:Mutation="none"){
  const seed=await assetHostFixture(),source=productionFixture(),series=await seriesProductionFixture(["E1"]),root=structuredClone(seed.f.admission);
  root.scope="project";root.project_id=series.input.manifest.project_id;
@@ -26,6 +26,11 @@ async function fixture(mutation:Mutation="none"){
   const shot=series.input.episodes[0]!.recipe.shots[1]!;
   shot.duration_policy="locked";
   shot.duration_frames=48;
+ }
+ if(mutation==="presentation"){
+  root.document.style_selection={schema_version:1,components:{brand:null},title_font:"zhuque-fangsong"};
+  series.input.manifest.episodes[0]!.display_number=8;
+  Object.assign(series.input.episodes[0]!.recipe,{presentation:{series_title:"Ignored fallback",episode_number:1,opening:{duration_frames:45},ending:{duration_frames:35}}});
  }
  series.input.work={id:root.document.id,revision:0,digest:productionDigest(root.document)};
  const files=new NativeProductionFiles({...seed.nativeOptions,task_id:root.task_id,admit:async()=>{}}),packages=[];
@@ -83,4 +88,16 @@ it("preserves an admitted locked shot duration in the pending child document",as
  const f=await fixture("locked"),plan=await f.plans.readOriginal(await f.materialize(),signal),node=plan.value.nodes.find(row=>row.pipeline_id==="short-drama")!,document=videoCreationDocumentSchema.parse(await f.files.readJson(node.document,signal));
  expect(document.shots[1]).toMatchObject({id:"S2",duration_frames:48,candidates:[],locked:{visual:false,duration:true,caption:false}});
  expect(f.root).toEqual(f.original);
+});
+
+it("sources enabled episode overlays from the original series manifest", async () => {
+  const f = await fixture("presentation");
+  const plan = await f.plans.readOriginal(await f.materialize(), signal);
+  const node = plan.value.nodes.find(row => row.pipeline_id === "short-drama")!;
+  const request = pipelineRequestSchema.parse(await f.files.readJson(node.request, signal));
+  const input = shortDramaPipelineInputSchema.parse(request.input);
+ const document = videoCreationDocumentSchema.parse(await f.files.readJson(node.document, signal));
+  expect(input.presentation).toEqual({ series_title: "约定", episode_number: 8, opening: { duration_frames: 45 }, ending: { duration_frames: 35 } });
+ expect(document.style_selection).toEqual({schema_version:1,components:{brand:null},title_font:"zhuque-fangsong"});
+  expect(f.root).toEqual(f.original);
 });

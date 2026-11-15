@@ -10,7 +10,7 @@ const same=(a:unknown,b:unknown)=>compositionDigest(a)===compositionDigest(b);
 export class DesktopStylePreviewCases {
  readonly #store:FileStylePreviewCaseStore;
  readonly #pending=new Map<string,Promise<{state:"ready"|"pending";issues:readonly string[]}>>();
- constructor(readonly options:{root:string;sources:Awaited<ReturnType<typeof createDesktopCreationResourceSources>>;taskOwner:Pick<FileStylePreviewTaskOwner,"ensure"|"verify"|"complete">;projections:Pick<StyleRepresentativeProjectionService,"forCase">;resources:Pick<TaskResourceStore,"resolve">}){this.#store=new FileStylePreviewCaseStore(options.root);}
+ constructor(readonly options:{root:string;sources:{repositories:Pick<Awaited<ReturnType<typeof createDesktopCreationResourceSources>>["repositories"],"style">};taskOwner:Pick<FileStylePreviewTaskOwner,"ensure"|"verify"|"complete">;projections:Pick<StyleRepresentativeProjectionService,"forCase">;resources:Pick<TaskResourceStore,"resolve">}){this.#store=new FileStylePreviewCaseStore(options.root);}
  async #source(context:ResourceMutationContext,ref:ResourceRevisionRef,sample:StylePreviewCase,check:()=>Promise<void>){
   const selected=stylePreviewCaseSchema.parse(sample);requireOwnerScope(context,ref.scope);await check();
   const current=unwrapResource(await this.options.sources.repositories.style.get(context,{kind:"style",id:ref.id,scope:ref.scope}));

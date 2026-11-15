@@ -9,7 +9,8 @@ const inputSchema=z.object({ref:resourceRevisionRefSchema.refine(ref=>ref.kind==
 const recordSchema=z.object({schema_version:z.literal(1),id:sha256Schema,input:inputSchema,context:contextSchema,task:z.object({id:taskIdSchema,directory_digest:sha256Schema}).strict().optional(),manifest_ref:resourceRefSchema.optional()}).strict();
 export type StylePreviewCaseCacheRecord=z.infer<typeof recordSchema>;
 type Input=z.input<typeof inputSchema>;
-const identity=(value:Input)=>createHash("sha256").update(canonicalAgentJson({policy:"style-preview-case-cache-1",compiler:"style-scene-2-image-1-companion-1",fonts:"controlled-fonts-2",source:"style-case-1",mapping:"style-mechanisms-1",...inputSchema.parse(value),components:[...value.components].sort((a,b)=>canonicalAgentJson(a).localeCompare(canonicalAgentJson(b)))})).digest("hex");
+// Scene manifest v2 binds text planes to timed cues, so older derived cases need fresh admissions.
+const identity=(value:Input)=>createHash("sha256").update(canonicalAgentJson({policy:"style-preview-case-cache-1",compiler:"style-scene-manifest-2-timed-cues-image-1-companion-1",render:"sequential-local-30000",fonts:"controlled-fonts-2",source:"style-case-1",mapping:"style-mechanisms-1",...inputSchema.parse(value),components:[...value.components].sort((a,b)=>canonicalAgentJson(a).localeCompare(canonicalAgentJson(b)))})).digest("hex");
 const key=(record:StylePreviewCaseCacheRecord)=>`case-cache:${record.id}`;
 /** Derived cache only; original task/render/media journals retain authority and finite budgets. */
 export class FileStylePreviewCaseStore {

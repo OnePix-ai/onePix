@@ -24,6 +24,33 @@ function input() {
 }
 
 describe("composition planning", () => {
+  it("requires the exact measured, timed character introduction alongside a shot", () => {
+    const raw = input();
+    const shot = raw.document.shots[0]!;
+    const overlay = { id: "intro-lin", kind: "character", role_id: "lin", name: "林雨", identity: "向导", placement: "right", start_frame: 2, duration_frames: 12 };
+    Object.assign(shot, { overlays: [overlay] });
+    const style = { kind: "style", id: "drama", revision: 1, scope: { kind: "global" }, digest: "3".repeat(64) } as const;
+    raw.document.resource_bindings.push({ ref: style });
+    const raster = { kind: "raster", id: "character_intro", revision: 0, start_frame: 2, duration_frames: 12, coordinate_space: "scene",
+      artifact: { schema_version: 1, id: `art_${"r".repeat(26)}`, task_id: raw.output.task_id, kind: "image", digest: "4".repeat(64) },
+      text: { measurement_ref: { schema_version: 1, id: `res_${"r".repeat(26)}`, task_id: raw.output.task_id, digest: "5".repeat(64) }, measurement: {
+        schema_version: 2, id: "measured-intro-lin", revision: 0, renderer_id: "renderer", renderer_version: "1",
+        work: { id: raw.document.id, revision: raw.document.revision }, shot_id: shot.id, role: "character", overlay_id: overlay.id,
+        content: "林雨\n向导", style, font_digests: ["6".repeat(64)], width: 160, height: 90,
+        bounds: [{ x: 130, y: 18, width: 12, height: 30 }], safe_area: { x: 108, y: 8, width: 48, height: 57 }, raster_digest: "4".repeat(64),
+      } },
+    };
+    const scenes = raw.document.shots.map(value => ({ shot_id: value.id, background: "#000000", media: { rect: { x: 0, y: 0, width: 160, height: 90 }, fit: "contain", position: "center", corner_radius_px: 0 }, layers: [{ kind: "media" }, ...(value.id === shot.id ? [raster] : [])] }));
+    expect(media.planComposition({ ...raw, scenes }).scenes[0]?.layers[1]).toMatchObject({ id: "character_intro", start_frame: 2, duration_frames: 12 });
+    raster.text.measurement.overlay_id = "another-cue";
+    expect(() => media.planComposition({ ...raw, scenes })).toThrow(expect.objectContaining({ code: "TEXT_EVIDENCE" }));
+    raster.text.measurement.overlay_id = overlay.id;
+    raster.start_frame++;
+    expect(() => media.planComposition({ ...raw, scenes })).toThrow(expect.objectContaining({ code: "TEXT_EVIDENCE" }));
+    scenes[0]!.layers.pop();
+    expect(() => media.planComposition({ ...raw, scenes })).toThrow(expect.objectContaining({ code: "TEXT_EVIDENCE" }));
+  });
+
   it("compiles an immutable exact-frame silent job without changing source identities", () => {
     const raw = input(); const before = structuredClone(raw);
     const job = media.planComposition(raw);

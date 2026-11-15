@@ -1,40 +1,87 @@
 import {tmpdir} from "node:os";
-import {randomUUID} from "node:crypto";
+import {createHash,randomUUID} from "node:crypto";
 import { cp, mkdtemp, mkdir, realpath, rm } from "node:fs/promises";
 import { resolve, join } from "node:path";
 import { expect, it, vi } from "vitest";
-import { createStandardInput } from "@onepix/application";
-import { templateBundleRefSchema, pipelineCheckpointSchema } from "@onepix/domain";
-import { FsTaskStore, FsTaskWorkspaceStore, FsCheckpointStore, FsArtifactStore, TaskResourceStore } from "@onepix/persistence";
+import { canonicalCreationValue, createStandardInput } from "@onepix/application";
+import { templateBundleRefSchema, pipelineCheckpointSchema, styleSourceBodySchema } from "@onepix/domain";
+import { compositionSceneSchema } from "@onepix/media";
+import { FileResourceIntentAdmissionStore, FileResourceOwnerRepository, FileStylePreviewTaskOwner, FsTaskStore, FsTaskWorkspaceStore, FsCheckpointStore, FsArtifactStore, TaskResourceStore } from "@onepix/persistence";
 import { harness, taskId } from "../../../../packages/media/test/composition-fixture.js";
 import { createDesktopCreationResourceSources } from "../../src/utility/resources/sources.js";
 import { compositionDigest } from "../../src/utility/media/creation-composition-authority.js";
 import * as preparation from "../../src/utility/resources/system-style-preparation.js";
 import { nativeStyleRenderBridge } from "./native-style-render-bridge.js";
-it("renders one explicit local case through native Chromium, reads its cache after restart and leaves resource availability unchanged",async()=>{
- const h=await harness();let native:Awaited<ReturnType<typeof nativeStyleRenderBridge>>|undefined,host:preparation.DesktopSystemStylePreparation|undefined,passed=false;
- const controller=new AbortController(),deadline=setTimeout(()=>controller.abort(Error("case_preview_deadline")),120000);
+import { createDesktopStyleResourceServices } from "../../../../packages/node-engine/src/internal/utility/resources/host.js";
+import { loadPackagedCreationResources } from "../../../../packages/node-engine/src/internal/utility/resources/packaged-inventory.js";
+import { DesktopStylePreviewCases } from "../../../../packages/node-engine/src/internal/utility/resources/style-preview-cases.js";
+
+// Use the real packaged source revisions and repositories. Unrelated knowledge
+// indexing and skill startup do not participate in explicit style previews.
+async function previewSources(root: string, resourcesRoot: string) {
+ const inventory = await loadPackagedCreationResources({root,resourcesRoot});
+ const isSystemId = inventory.isSystemId;
+ const repository = new FileResourceOwnerRepository({root,kind:"style",body:styleSourceBodySchema,...inventory.repositoryOptions("style",styleSourceBodySchema)});
+ const digest = (value: string | Uint8Array) => createHash("sha256").update(value).digest("hex");
+ return {
+  inventory,
+  repositories: {style:repository},
+  bytesDigest: {digest: async (bytes: Uint8Array) => digest(bytes)},
+  ownerDependencies: {style:{repository,isSystemId,
+   admissions:new FileResourceIntentAdmissionStore({root,kind:"style",body:styleSourceBodySchema,isSystemId}),
+   digests:{digest:async (value:unknown)=>digest(canonicalCreationValue(value))},
+  }},
+ };
+}
+
+it.each(["human-short", "scene-long-zh", "short-drama-presentation"] as const)("renders the %s local case through native Chromium and verifies its cache after restart",async(id)=>{
+ let h:Awaited<ReturnType<typeof harness>>|undefined,native:Awaited<ReturnType<typeof nativeStyleRenderBridge>>|undefined,passed=false;
+ let stage = "initialize FFmpeg fixture";
+ const controller=new AbortController(),deadline=setTimeout(()=>controller.abort(Error("case_preview_deadline")),330000);
  try{
+  h=await harness();stage="load packaged style sources";
   const root=join(h.root,"owners"),tasksRoot=join(h.root,"tasks"),clock={now:()=>new Date("2026-10-16T00:00:00Z")},resources=new TaskResourceStore(tasksRoot),artifacts=new FsArtifactStore(tasksRoot,clock);
-  const sources=await createDesktopCreationResourceSources({now:()=>"2026-10-21T00:00:00Z",signal:new AbortController().signal,root,resourcesRoot:resolve("resources"),policyKeys:{knowledge:"a".repeat(64),style:"b".repeat(64),skill:"c".repeat(64)}});
+  const sources=await previewSources(root,resolve("resources"));
+  stage="initialize Chromium renderer";
   await mkdir(join(h.root,"case-planes"));const managedPlaneRoot=await realpath(join(h.root,"case-planes"));native=await nativeStyleRenderBridge({managedPlaneRoot,artifacts,resources});
   let taskIds=0,renders=0;
-  const options={root,tasksRoot,sources,tasks:new FsTaskStore(tasksRoot),workspaces:new FsTaskWorkspaceStore(tasksRoot),checkpoints:new FsCheckpointStore(tasksRoot),resourcesRoot:resolve("resources"),managedPlaneRoot,resources,artifacts,projects:{get:async()=>undefined},runtime:h.runtime,utilityRoot:h.root,clock,ids:{nextTaskId:()=>`task_${String(++taskIds).padStart(26,"c")}`,nextRenderRequestId:()=>`render_${String(++renders).padStart(26,"0")}`,nextCorrelationId:()=>`correlation_${String(renders).padStart(26,"0")}`},bridge:native.bridge};
-  host=new preparation.DesktopSystemStylePreparation(options);
+  const options={root,tasksRoot,sources,resourcesRoot:resolve("resources"),managedPlaneRoot,resources,artifacts,projects:{get:async()=>undefined},runtime:h.runtime,utilityRoot:h.root,clock,ids:{nextTaskId:()=>`task_${String(++taskIds).padStart(26,"c")}`,nextRenderRequestId:()=>`render_${String(++renders).padStart(26,"0")}`,nextCorrelationId:()=>`correlation_${String(renders).padStart(26,"0")}`},bridge:native.bridge,resolveStyleExecution:async()=>({signal:controller.signal})};
+  const openPreviews = (ids:typeof options.ids) => {
+   const taskOwner=new FileStylePreviewTaskOwner({...options,ids});
+   const {projections}=createDesktopStyleResourceServices({...options,ids,taskOwner});
+   return new DesktopStylePreviewCases({root,sources,taskOwner,projections,resources});
+  };
+  const previews=openPreviews(options.ids);
   const ref=(await sources.inventory.headers()).find(value=>value.metadata.ref.id==="onepix-neutral")!.metadata.ref;
-  const context={actor:"user" as const,task_scope:{kind:"global" as const},allow_global:true,operation_id:"resource_operation_case_native",timestamp:clock.now().toISOString()},sample={schema_version:1 as const,id:"human-short" as const,aspect:"9:16" as const};
+  const context={actor:"user" as const,task_scope:{kind:"global" as const},allow_global:true,operation_id:"resource_operation_case_native",timestamp:clock.now().toISOString()},sample={schema_version:1 as const,id,aspect:"9:16" as const};
   const before=await sources.inventory.read(ref),check=async()=>controller.signal.throwIfAborted();
-  expect(await host.previewCases.read(context,ref,sample,controller.signal,check)).toBeUndefined();expect(renders).toBe(0);expect(taskIds).toBe(0);
-  expect(await host.previewCases.prepare(context,ref,sample,controller.signal,check)).toEqual({state:"ready",issues:[]});const count=renders;expect(count).toBeGreaterThan(0);
-  const media=await host.previewCases.read(context,ref,sample,controller.signal,check);expect(media?.admission.request.sample).toEqual(sample);
-  await host.close();host=new preparation.DesktopSystemStylePreparation({...options,ids:{...options.ids,nextTaskId:()=>{throw Error("Cached browsing cannot create another task");}}});
-  expect(await host.previewCases.prepare({...context,operation_id:"resource_operation_case_native_reopen"},ref,sample,controller.signal,check)).toEqual({state:"ready",issues:[]});expect(renders).toBe(count);expect(taskIds).toBe(1);expect(await sources.inventory.read(ref)).toEqual(before);passed=true;
+  expect(await previews.read(context,ref,sample,controller.signal,check)).toBeUndefined();expect(renders).toBe(0);expect(taskIds).toBe(0);
+  stage="render and publish preview";
+  expect(await previews.prepare(context,ref,sample,controller.signal,check)).toEqual({state:"ready",issues:[]});const count=renders;expect(count).toBeGreaterThan(0);
+  const media=await previews.read(context,ref,sample,controller.signal,check);expect(media?.admission.request.sample).toEqual(sample);
+  if (id === "short-drama-presentation") {
+   const original = await resources.resolve(media!.scene_manifest, controller.signal);
+   const scene = compositionSceneSchema.parse(JSON.parse(new TextDecoder().decode(original.bytes)).scene);
+   expect(scene.layers.flatMap(plane => plane.kind === "raster" && plane.text ? [{ role: plane.text.measurement.role, start: plane.start_frame, frames: plane.duration_frames }] : [])).toEqual([
+    { role: "caption", start: 0, frames: 180 },
+    { role: "opening", start: 0, frames: 50 },
+    { role: "character", start: 56, frames: 60 },
+    { role: "ending", start: 126, frames: 54 },
+   ]);
+  }
+  stage="verify the persisted preview after restart";
+  const reopened=openPreviews({...options.ids,nextTaskId:()=>{throw Error("Cached browsing cannot create another task");}});
+  expect(await reopened.prepare({...context,operation_id:"resource_operation_case_native_reopen"},ref,sample,controller.signal,check)).toEqual({state:"ready",issues:[]});expect(renders).toBe(count);expect(taskIds).toBe(1);expect(await sources.inventory.read(ref)).toEqual(before);passed=true;
+ }catch(cause){
+  throw new Error(`Could not ${stage} for ${id}`,{cause});
  }finally{
-  clearTimeout(deadline);controller.abort();await host?.close();await native?.close();
-  if(!passed){const destination=resolve("test-results/native-evidence",`style-case-failed-${randomUUID()}`);await mkdir(destination,{recursive:true});await cp(h.root,destination,{recursive:true});console.log(`Preserved local style case evidence: ${destination}`);}
-  await rm(h.root,{recursive:true,force:true});
+  clearTimeout(deadline);controller.abort();await native?.close();
+  if(h){
+   if(!passed){const destination=resolve("test-results/native-evidence",`style-case-failed-${randomUUID()}`);await mkdir(destination,{recursive:true});await cp(h.root,destination,{recursive:true});console.log(`Preserved local style case evidence: ${destination}`);}
+   await rm(h.root,{recursive:true,force:true});
+  }
  }
-},150000);
+},360000);
 
 it("builtin style: effective source does not require a preview",async()=>{
  const h={root:await mkdtemp(join(tmpdir(),"onepix-style-source-"))};let owner:preparation.DesktopSystemStylePreparation|undefined;

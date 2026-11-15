@@ -1,10 +1,28 @@
 import { expect, it } from "vitest";
 import { creationFixture } from "../../../../packages/application/test/creation-fixture.js";
-import { creationStyleBindingsCoverIntent, rebindCreationStyles, retainedCreationStyleRoot, resolveCreationStylePins } from "../../src/utility/task-session/creation-resources.js";
+import { unwrapResource } from "@onepix/application";
+import { creationStyleBindings, creationStyleBindingsCoverIntent, rebindCreationStyles, retainedCreationStyleRoot, resolveCreationStylePins } from "../../src/utility/task-session/creation-resources.js";
+import { readCreationManagedResourceDirectory, validateCreationResourceBindings } from "../../../../packages/node-engine/src/internal/utility/resources/creation-resource-discovery.js";
 import type { StyleSelection, TaskSessionV1 } from "@onepix/domain";
 const ref=(id:string)=>({kind:"style" as const,id,scope:{kind:"global" as const},revision:0,digest:"a".repeat(64)});
 const previous:StyleSelection={schema_version:1,preset:ref("old"),components:{layout:ref("old.layout"),brand:ref("old.brand"),art:null,camera:null}};
 const metadata={agent_composition:{schema_version:3,source_selections:{knowledge:[],skills:[]}}} as unknown as TaskSessionV1;
+
+it("admits a local title-font suggestion without changing an explicitly selected preset or resolving resources again", async () => {
+ const from={...creationFixture(),resource_bindings:[{ref:ref("old")}],style_selection:previous};
+ const task={...metadata,agent_composition:{schema_version:3 as const,source_selections:{knowledge:[],skills:[],style:previous}}};
+ const proposed={...from,revision:from.revision+1,style_selection:{...previous,title_font:"smiley-sans" as const}};
+ await expect(validateCreationResourceBindings({} as never,task,from,proposed,new AbortController().signal)).resolves.toBeUndefined();
+});
+
+it("preserves a manually selected title font while allowing a requested change to an earlier Agent choice", async () => {
+ const style={...previous,title_font:"noto-sans-sc" as const};
+ const from={...creationFixture(),resource_bindings:[{ref:ref("old")}],style_selection:style};
+ const proposed={...from,revision:from.revision+1,style_selection:{...previous,title_font:"smiley-sans" as const}};
+ const task={...metadata,agent_composition:{schema_version:3 as const,source_selections:{knowledge:[],skills:[],style}}};
+ await expect(validateCreationResourceBindings({} as never,task,from,proposed,new AbortController().signal)).rejects.toThrow("creation_resource_explicit_title_font");
+ await expect(validateCreationResourceBindings({} as never,metadata,from,proposed,new AbortController().signal)).resolves.toBeUndefined();
+});
 it("checks global style intent independently of retained non-style bindings",()=>{
  const style=ref("preset"),dependency=ref("preset.layout");
  const intent={schema_version:1 as const,choices:[],rendering_fallback:null,style_root:style,style_pins:[style,dependency]};
@@ -64,18 +82,33 @@ it("re-observes the neutral fallback of an explicit clear while preserving exact
  expect(retainedCreationStyleRoot(exact,exact,document,original)).toEqual(root);
 });
 
-it("pins exact preset components before work creation and retains explicit clear",async()=>{
+it("pins exact preset components and admits a discovered replacement only when style is delegated",async()=>{
  const { createDesktopCreationResourceSources }=await import("../../src/utility/resources/sources.js");
  const { mkdtemp,rm }=await import("node:fs/promises"),{tmpdir}=await import("node:os"),{join,resolve}=await import("node:path");
  const root=await mkdtemp(join(tmpdir(),"onepix-style-pin-"));
  try{
-  const host=await createDesktopCreationResourceSources({now:()=>"2026-10-21T00:00:00Z",signal:new AbortController().signal,root,resourcesRoot:resolve("resources"),policyKeys:{knowledge:"1".repeat(64),style:"2".repeat(64),skill:"3".repeat(64)}});
-  const preset=(await host.inventory.headers()).find(item=>item.metadata.ref.id==="onepix.1080x1920.image-default")!.metadata.ref;
-  const pinned=await resolveCreationStylePins(host,{actor:"agent",task_scope:{kind:"global"},allow_global:true},preset,{schema_version:1,components:{brand:null}});
+  const signal=new AbortController().signal;
+  const host=await createDesktopCreationResourceSources({now:()=>"2026-10-21T00:00:00Z",signal,root,resourcesRoot:resolve("resources"),policyKeys:{knowledge:"1".repeat(64),style:"2".repeat(64),skill:"3".repeat(64)}});
+  const headers=await host.inventory.headers();
+  const preset=headers.find(item=>item.metadata.ref.id==="onepix.1080x1920.image-default")!.metadata.ref;
+  const access={actor:"agent",task_scope:{kind:"global"},allow_global:true} as const;
+  const pinned=await resolveCreationStylePins(host,access,preset,{schema_version:1,components:{brand:null}});
   expect(pinned.styleSelection.preset).toEqual(preset);
   expect(pinned.styleSelection.components?.brand).toBeNull();
   expect(pinned.styleSelection.components?.layout?.id).toBe(`${preset.id}.layout`);
   expect(pinned.stylePins.map(value=>value.id)).toContain(`${preset.id}.brand`);
+
+  const alternate=headers.find(item=>item.metadata.ref.id==="onepix.000.stacked")!.metadata;
+  const catalog=await readCreationManagedResourceDirectory(host,access,signal,{kinds:["style"],query:alternate.name});
+  expect(catalog.items).toContainEqual(expect.objectContaining({managed_reference:{kind:"resource",ref:alternate.ref},ready:true,automatic_candidate:true}));
+  expect(unwrapResource(await host.repositories.style.readRevision(access,alternate.ref))?.metadata.ref).toEqual(alternate.ref);
+  const chosen=await resolveCreationStylePins(host,access,alternate.ref,{schema_version:1,title_font:"smiley-sans"});
+  const from={...creationFixture(),resource_bindings:creationStyleBindings([],pinned.stylePins,preset),style_selection:pinned.styleSelection};
+  const proposed={...from,revision:from.revision+1,resource_bindings:creationStyleBindings([],chosen.stylePins,alternate.ref),style_selection:chosen.styleSelection};
+  expect(proposed.style_selection).toMatchObject({preset:alternate.ref,title_font:"smiley-sans"});
+  await expect(validateCreationResourceBindings(host,metadata,from,proposed,signal)).resolves.toBeUndefined();
+  const manual={...metadata,agent_composition:{schema_version:3 as const,source_selections:{knowledge:[],skills:[],style:{schema_version:1 as const,preset:{...preset,kind:"style" as const}}}}};
+  await expect(validateCreationResourceBindings(host,manual,from,proposed,signal)).rejects.toThrow("creation_resource_explicit_selection");
  }finally{await rm(root,{recursive:true,force:true});}
 });
 

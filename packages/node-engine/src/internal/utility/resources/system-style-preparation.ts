@@ -180,7 +180,11 @@ export class DesktopSystemStylePreparation {
     const scope = workspace.project_id ? { kind: "project" as const, project_id: workspace.project_id } : { kind: "global" as const }, access = { actor: "system" as const, task_scope: scope, allow_global: true };
     const authoring = request.input.authoring ? pipelineAuthoringSchema.parse(request.input.authoring) : undefined;
     const parent = run.origin.kind === "creation" ? await this.options.creationAuthority?.resolveProducerOwner(run.origin.operation_id, signal) : undefined;
-    const selection = authoring?.style_selection ?? parent?.parent.document.style_selection ?? parent?.parent.resource_selection_intent?.style_selection ?? { schema_version: 1 as const, preset: { ...root, kind: "style" as const } };
+    const workStyle = parent?.parent.document.style_selection;
+    const admittedStyle = parent?.parent.resource_selection_intent?.style_selection;
+    const selected = authoring?.style_selection ?? workStyle ?? admittedStyle ?? { schema_version: 1 as const, preset: { ...root, kind: "style" as const } };
+    const titleFont = workStyle?.title_font ?? admittedStyle?.title_font;
+    const selection = titleFont ? { ...selected, title_font: titleFont } : selected;
     const sources: StyleSourceRevision[] = [];
     const read = async (ref: ResourceRevisionRef) => {
       const prior = sources.find(source => same(source.metadata.ref, ref)); if (prior) return prior;

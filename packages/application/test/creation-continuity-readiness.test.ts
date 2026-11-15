@@ -120,6 +120,8 @@ it("preserves a required exact art selection across generic Agent revisions", ()
   before.style_selection = { schema_version: 1, components: { art: style } };
   const after = structuredClone(before); after.revision++; after.style_selection!.components!.art = { ...style, revision: 1 };
   expect(() => assertCreationProposal(before, after)).toThrow();
+  const titles = { ...before, revision: before.revision + 1, style_selection: { ...before.style_selection, title_font: "zhuque-fangsong" as const } };
+  expect(() => assertCreationProposal(before, titles)).not.toThrow();
 });
 
 it("allows authoring to name the same simple preset while retaining its required style", () => {

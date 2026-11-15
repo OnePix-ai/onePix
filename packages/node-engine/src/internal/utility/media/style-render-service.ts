@@ -1,9 +1,9 @@
 import { createHash } from "node:crypto";
 import { z } from "zod";
 import { requireOwnerScope, snapshotResourceAccessContext, snapshotResourceOwnerInput, type ArtifactStore, type ResourceAccessContext, type ResourceOwnedRevision } from "@onepix/application";
-import { artifactRefSchema, relativeArtifactPathSchema, resourceRefSchema, resourceRevisionMetadataSchema, sha256Schema, styleSourceBodySchema, templateBundleRefSchema, type ArtifactRecord, type ResourceRef, type StyleSourceBody } from "@onepix/domain";
+import { artifactRefSchema, relativeArtifactPathSchema, resourceRefSchema, resourceRevisionMetadataSchema, sha256Schema, shotOverlaySchema, styleSourceBodySchema, templateBundleRefSchema, type ArtifactRecord, type ResourceRef, type StyleSourceBody } from "@onepix/domain";
 import { styleRenderAttemptAdmissionSchema, styleRenderBudgetSchema, type StyleRenderAttempt, type StyleRenderBudget } from "@onepix/library-management";
-import { compositionRasterPlaneSchema, compositionTextMeasurementSchema, mediaLimits, renderRequestSchema, renderTextMeasurementsSchema, type CompositionRasterPlane, type RenderRequest } from "@onepix/media";
+import { compositionRasterPlaneSchema, compositionTextMeasurementSchema, compositionTextRoleSchema, mediaLimits, renderRequestSchema, renderTextMeasurementsSchema, type CompositionRasterPlane, type RenderRequest } from "@onepix/media";
 import { inspectPng } from "@onepix/media/node";
 import type { FileStyleRenderAttemptStore, TaskResourceStore } from "@onepix/persistence";
 import { prepareStyleScene, styleSceneInputSchema, type PreparedStyleTextPlane, type StyleFontLoader, type StylePlanePublisher, type StyleSceneInput } from "@onepix/resources/node";
@@ -13,6 +13,7 @@ import { validateStyleTextMeasurement } from "./style-text-validation.js";
 const intentSchema = z.object({ budget_id: z.string().regex(/^[A-Za-z0-9_.:-]{1,128}$/u), plane_id: z.string().regex(/^[A-Za-z0-9_.:-]{1,128}$/u) }).strict();
 const workSchema = z.object({ id: z.string().min(1).max(128), revision: z.number().int().nonnegative(), digest: sha256Schema }).strict();
 const timingSchema = z.object({ start_frame: z.number().int().nonnegative(), duration_frames: z.number().int().positive().max(3600) }).strict();
+const presentationSchema = z.object({ overlay: shotOverlaySchema, content: z.string().min(1).max(20_000) }).strict();
 const profileSchema = z.object({ metadata: resourceRevisionMetadataSchema, body: styleSourceBodySchema }).strict();
 const hostReceiptSchema = z.object({
   request_id: z.string(), correlation_id: z.string(), task_id: z.string(), bundle: templateBundleRefSchema,
@@ -34,8 +35,9 @@ export interface AuthorizedStylePlane {
   readonly profile: ResourceOwnedRevision<StyleSourceBody>;
   readonly scene: StyleSceneInput;
   readonly work: z.infer<typeof workSchema>;
-  readonly role: "title" | "caption";
+  readonly role: PreparedStyleTextPlane["role"];
   readonly utterance_id?: string;
+  readonly presentation?: z.infer<typeof presentationSchema>;
   readonly timing: z.infer<typeof timingSchema>;
 }
 export interface StylePlaneRenderServiceOptions {
@@ -68,10 +70,13 @@ export class StylePlaneRenderService {
     const previous = await this.#options.attempts.lookup(authority.budget, intent.plane_id, binding);
     if (previous) return this.#restore(prepared, previous, signal);
     const bundle = await this.#options.publisher.publish(plane, signal);
+    const timeoutMs = authority.budget.parent.kind === "representative"
+      ? Math.min(mediaLimits.maxRenderTimeoutMs, Math.floor(authority.budget.max_duration_ms / authority.budget.max_attempts))
+      : mediaLimits.renderTimeoutMs;
     let original: z.infer<typeof styleRenderAttemptAdmissionSchema> | undefined;
     try {
       await this.#options.render.execute({
-        budget: { max_bytes: mediaLimits.maxPngBytes, max_duration_ms: mediaLimits.renderTimeoutMs, timeout_ms: mediaLimits.renderTimeoutMs },
+        budget: { max_bytes: mediaLimits.maxPngBytes, max_duration_ms: timeoutMs, timeout_ms: timeoutMs },
         bundle, expected_canvas: authority.scene.output, parameters: { [plane.role]: plane.content }, measure_text: [plane.role],
         purpose: "frame", resource_grants: {}, task_id: authority.budget.task_id,
       }, signal, false, {
@@ -125,14 +130,20 @@ export class StylePlaneRenderService {
       budget: snapshotResourceOwnerInput(resolved.budget, styleRenderBudgetSchema), context: snapshotResourceAccessContext(resolved.context),
       profile: snapshotResourceOwnerInput(resolved.profile, profileSchema), scene: snapshotResourceOwnerInput(resolved.scene, styleSceneInputSchema),
       ...(resolved.utterance_id === undefined ? {} : {utterance_id: z.string().min(1).max(128).parse(resolved.utterance_id)}),
-      work: snapshotResourceOwnerInput(resolved.work, workSchema), role: z.enum(["title", "caption"]).parse(resolved.role), timing: snapshotResourceOwnerInput(resolved.timing, timingSchema),
+      ...(resolved.presentation === undefined ? {} : { presentation: snapshotResourceOwnerInput(resolved.presentation, presentationSchema) }),
+      work: snapshotResourceOwnerInput(resolved.work, workSchema), role: compositionTextRoleSchema.parse(resolved.role), timing: snapshotResourceOwnerInput(resolved.timing, timingSchema),
     };
     requireOwnerScope(authority.context, authority.budget.scope);
     if (authority.budget.id !== intent.budget_id || authority.scene.task_id !== authority.budget.task_id) throw new Error("Style renderer authority belongs to another task or budget");
-    const scene = await prepareStyleScene(authority.context, authority.profile, authority.scene, this.#options.fonts, signal);
+    const overlay = authority.presentation?.overlay;
+    if (overlay && (overlay.kind !== authority.role || overlay.start_frame !== authority.timing.start_frame ||
+        overlay.duration_frames !== authority.timing.duration_frames || authority.utterance_id !== undefined)) {
+      throw new Error("Style plane does not match its presentation cue");
+    }
+    const scene = await prepareStyleScene(authority.context, authority.profile, authority.scene, this.#options.fonts, signal, authority.presentation);
     const plane = scene.text_planes.filter(value => value.role === authority.role).at(0);
     if (!plane) throw new Error("The authorized scene does not contain the requested text plane");
-    const binding = hash(JSON.stringify({ schema_version: 1, intent, budget: authority.budget, work: authority.work, profile: scene.profile, scene: scene.input, role: plane.role, ...(authority.utterance_id === undefined ? {} : {utterance_id: authority.utterance_id}), timing: authority.timing, bundle: { id: plane.manifest.id, version: plane.manifest.version, digest: plane.manifest.digest } }));
+    const binding = hash(JSON.stringify({ schema_version: 1, intent, budget: authority.budget, work: authority.work, profile: scene.profile, scene: scene.input, role: plane.role, ...(authority.utterance_id === undefined ? {} : {utterance_id: authority.utterance_id}), ...(overlay === undefined ? {} : { overlay_id: overlay.id }), timing: authority.timing, bundle: { id: plane.manifest.id, version: plane.manifest.version, digest: plane.manifest.digest } }));
     signal.throwIfAborted();
     return { intent, authority, plane, binding };
   }
@@ -177,7 +188,7 @@ export class StylePlaneRenderService {
     const measurement = compositionTextMeasurementSchema.parse({
       schema_version: 2, id: `style_measurement_${prepared.binding}`, revision: 0, renderer_id: capture.host.renderer_id, renderer_version: capture.host.renderer_version,
       work: { id: prepared.authority.work.id, revision: prepared.authority.work.revision }, shot_id: prepared.authority.scene.shot_id,
-      ...(prepared.authority.utterance_id === undefined ? {} : {utterance_id: prepared.authority.utterance_id}), role: prepared.plane.role, content: prepared.plane.content, style: prepared.authority.profile.metadata.ref, font_digests: prepared.plane.font_digests,
+      ...(prepared.authority.utterance_id === undefined ? {} : {utterance_id: prepared.authority.utterance_id}), ...(prepared.authority.presentation === undefined ? {} : { overlay_id: prepared.authority.presentation.overlay.id }), role: prepared.plane.role, content: prepared.plane.content, style: prepared.authority.profile.metadata.ref, font_digests: prepared.plane.font_digests,
       width: capture.width, height: capture.height, bounds: layout.bounds, safe_area: prepared.plane.safe_area, raster_digest: capture.raster.digest,
     });
     let measurementRef: ResourceRef;

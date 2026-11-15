@@ -1,7 +1,7 @@
 import { PinnedResourcePreview } from "../libraries/PinnedResourcePreview.js";
 import { Plus, RefreshCw } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
-import type { ResourceDescriptor, ResourceScope } from "@onepix/domain";
+import { isShortDramaCaptionStyle, type ResourceDescriptor, type ResourceScope } from "@onepix/domain";
 import type { SettingsResourceAction } from "@onepix/contracts";
 import type { OnePixApi } from "../../../../preload/api.js";
 import { useI18n } from "../../localization/LocaleProvider.js";
@@ -72,8 +72,9 @@ export function RenderStyleWorkbench({ initialReference,embedded=false,scopeFilt
         const select=()=>{setCreating(false);data.select(identity);};
         const scope=scopeLabel(descriptor.ref.scope,projects,t("library.scope.global"));
         const status=t(descriptor.status.effective_ref?(descriptor.system_protected?"resourceSettings.builtinAvailable":"resourceSettings.available"):"resourceSettings.candidate");
+        const summary=descriptor.system_protected&&isShortDramaCaptionStyle(descriptor.ref.id)?t("styleAssets.shortDramaSummary"):descriptor.summary;
         return <tr key={identity} tabIndex={0} data-selected={selected} onClick={select} onKeyDown={event=>{if(event.target===event.currentTarget&&["Enter"," "].includes(event.key)){event.preventDefault();select();}}}>
-          <td><button className="render-style-name" aria-label={t("renderStyles.selectNamed",{name:descriptor.name})} aria-pressed={selected} tabIndex={-1} type="button" title={descriptor.name}>{descriptor.name}</button>{descriptor.summary?<small title={descriptor.summary}>{descriptor.summary}</small>:null}</td>
+          <td><button className="render-style-name" aria-label={t("renderStyles.selectNamed",{name:descriptor.name})} aria-pressed={selected} tabIndex={-1} type="button" title={descriptor.name}>{descriptor.name}</button>{summary?<small title={summary}>{summary}</small>:null}</td>
           <td>{t(`styleAssets.type.${descriptor.style_type??"preset"}`)}</td>
           <td>{t(descriptor.origin==="system"?"renderStyles.source.system":descriptor.origin==="agent"?"library.origin.agentAdded":"library.origin.human")}</td>
           <td title={scope}>{scope}</td><td>@{descriptor.ref.revision}</td><td title={status}>{status}</td>

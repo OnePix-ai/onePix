@@ -2,6 +2,20 @@
 
 Generated deterministically from the frozen pnpm lockfile and reviewed onePix resource manifests.
 
+## lxgw-marker-gothic.woff2 v1.012
+
+- License: OFL-1.1
+- Identity: file:font/lxgw-marker-gothic.woff2@47869970f544116d958e5676b3c57eddbff1b00e96c08094485865006c5bbc54
+- Source: https://github.com/lxgw/LxgwMarkerGothic/releases/download/v1.012/LxgwMarkerGothic-v1.012.zip
+- SHA-256: 47869970f544116d958e5676b3c57eddbff1b00e96c08094485865006c5bbc54
+
+## ma-shan-zheng.woff2 406197b91ff39a93061c2c2eeaee67ddf2ae1f0d
+
+- License: OFL-1.1
+- Identity: file:font/ma-shan-zheng.woff2@98567ac9b8e28dd941e6fdd3a3115888fa7b6e4c718b3fb4e485d54a472e84cf
+- Source: https://raw.githubusercontent.com/google/fonts/406197b91ff39a93061c2c2eeaee67ddf2ae1f0d/ofl/mashanzheng/MaShanZheng-Regular.ttf
+- SHA-256: 98567ac9b8e28dd941e6fdd3a3115888fa7b6e4c718b3fb4e485d54a472e84cf
+
 ## noto-sans-sc-variable.woff2 f8d157532fbfaeda587e826d4cd5b21a49186f7c
 
 - License: OFL-1.1
@@ -15,6 +29,27 @@ Generated deterministically from the frozen pnpm lockfile and reviewed onePix re
 - Identity: file:font/noto-sans-variable.woff2@086bfcad0e112af1c9ac0cdea1744dfb11dfdda61906ceee1b32439437096add
 - Source: https://registry.npmjs.org/@fontsource-variable/noto-sans/-/noto-sans-5.2.8.tgz
 - SHA-256: 086bfcad0e112af1c9ac0cdea1744dfb11dfdda61906ceee1b32439437096add
+
+## smiley-sans.woff2 v2.0.1
+
+- License: OFL-1.1
+- Identity: file:font/smiley-sans.woff2@731f22973349404b15a88a99ef3b5dd4104c0965c23b7e485c1f11e84fea99e2
+- Source: https://github.com/atelier-anchor/smiley-sans/releases/download/v2.0.1/smiley-sans-v2.0.1.zip
+- SHA-256: 731f22973349404b15a88a99ef3b5dd4104c0965c23b7e485c1f11e84fea99e2
+
+## zcool-kuaile.woff2 a606d6f3181c62b792c8c1463d309c6a8abb8a12
+
+- License: OFL-1.1
+- Identity: file:font/zcool-kuaile.woff2@6ab9163b6c004a636f56502a4916e5eab8941a6bb2e0036f03a34ff3c01383ae
+- Source: https://raw.githubusercontent.com/google/fonts/a606d6f3181c62b792c8c1463d309c6a8abb8a12/ofl/zcoolkuaile/ZCOOLKuaiLe-Regular.ttf
+- SHA-256: 6ab9163b6c004a636f56502a4916e5eab8941a6bb2e0036f03a34ff3c01383ae
+
+## zhuque-fangsong.woff2 v0.212
+
+- License: OFL-1.1
+- Identity: file:font/zhuque-fangsong.woff2@523214d6c0617313d100b47548c471674dd4ebd42a5e5ca47f7442bcd146f101
+- Source: https://github.com/TrionesType/zhuque/releases/download/v0.212/ZhuqueFangsong-v0.212.zip
+- SHA-256: 523214d6c0617313d100b47548c471674dd4ebd42a5e5ca47f7442bcd146f101
 
 ## botanical-close-up-4x5.webp 1
 

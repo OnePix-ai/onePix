@@ -151,7 +151,7 @@ export function applyResolvedStylePlan(document: VideoCreationDocumentV2, plan: 
   return videoCreationDocumentSchema.parse({ ...document,timeline:{...document.timeline,...(transitions.length?{transitions}:{})}, style_selection: pinnedStyleSelection(plan), resource_bindings: resolvedStyleResourceBindings(document.resource_bindings, plan) });
 }
 export function pinnedStyleSelection(plan: ResolvedStylePlanV1): StyleSelection {
-  if(plan.sources.find(source=>sameResourceRevision(source.metadata.ref,plan.root))?.body.schema_version===1)return {schema_version:1,preset:{...plan.root,kind:"style"}};
+  if(plan.sources.find(source=>sameResourceRevision(source.metadata.ref,plan.root))?.body.schema_version===1)return {schema_version:1,preset:{...plan.root,kind:"style"},...(plan.selection.title_font?{title_font:plan.selection.title_font}:{})};
   const pins = Object.fromEntries(Object.entries(plan.task_slots).map(([key, value]) => [key, value.ref ? { ...value.ref, kind: "style" } : null]));
   return styleSelectionSchema.parse({ ...plan.selection, components: pins, shots: plan.shots.map(shot => ({ shot_id: shot.shot_id, components: stylePlanComponents(plan, shot.shot_id) })) });
 }

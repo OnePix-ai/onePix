@@ -27,8 +27,7 @@ import {
 const INITIAL_FRAME_LIMIT = 24;
 
 export interface HistoryDetailProps {
-  readonly agentActivity?: AgentActivitySnapshotViewV1 | null;
-  readonly agentActivityUnavailable?: boolean;
+  readonly agentActivity?: Extract<AgentActivitySnapshotViewV1, { record_status: "available" }>;
   readonly compact: boolean;
   readonly detail: HistoryDetailV1 | undefined;
   readonly error: string | undefined;
@@ -45,7 +44,6 @@ export interface HistoryDetailProps {
 
 export function HistoryDetail({
   agentActivity,
-  agentActivityUnavailable = false,
   compact,
   detail,
   error,
@@ -183,9 +181,7 @@ export function HistoryDetail({
         </dl>
       </header>
 
-      {agentActivity === null || (
-        agentActivity === undefined && !agentActivityUnavailable
-      ) ? null : (
+      {agentActivity?.record_status === "available" && (
         <section
           aria-labelledby="history-agent-process-heading"
           className="history-detail-section history-agent-process"
@@ -194,7 +190,7 @@ export function HistoryDetail({
           <AgentProcessDisclosure
             autoExpandFailure={false}
             key={detail.summary.task_id}
-            {...(agentActivity === undefined ? {} : { snapshot: agentActivity })}
+            snapshot={agentActivity}
           />
         </section>
       )}

@@ -1,7 +1,8 @@
+import { maxShotOverlays, overlappingCharacterOverlays } from "@onepix/domain";
 import type {ShortDramaPipelineInputV2} from "./production-input.js";
 import {validateProductionAuthoringStates} from "./production-authoring-state.js";
 
-type Authoring=Pick<ShortDramaPipelineInputV2,"instances"|"characters"|"layouts"|"shots"|"video">;
+type Authoring=Pick<ShortDramaPipelineInputV2,"instances"|"characters"|"layouts"|"shots"|"video"|"presentation">;
 type Assets=ShortDramaPipelineInputV2["asset_preparation"]["plan"]["assets"];
 type Fail=(message:string,path:(string|number)[])=>void;
 
@@ -32,4 +33,23 @@ export function validateProductionAuthoring(value:Authoring,assets:Assets,publis
   }
  }
  if(value.video.dialogue_route==="postprocess"&&!value.video.postprocess)fail("drama_postprocess_route_missing",["video","postprocess"]);
+ const presentation = value.presentation;
+ if (!presentation) return;
+ const characters = presentation.characters ?? [];
+ for (const [index, cue] of characters.entries()) {
+  const path = ["presentation", "characters", index];
+  const shot = value.shots.find(row => row.shot_id === cue.shot_id);
+  const role = value.characters.find(row => row.role_id === cue.role_id);
+  if (!shot) fail("drama_character_overlay_shot_missing", [...path, "shot_id"]);
+  else if (!role || !shot.visible_instance_ids.includes(role.instance_id)) fail("drama_character_overlay_role_missing", [...path, "role_id"]);
+  if (shot && shot.duration_policy !== "auto" && shot.duration_frames !== undefined &&
+      cue.start_frame + cue.duration_frames > shot.duration_frames) fail("drama_character_overlay_timing", [...path, "duration_frames"]);
+  if (characters.slice(0, index).some(other => other.shot_id === cue.shot_id &&
+      (other.role_id === cue.role_id || overlappingCharacterOverlays(cue, other)))) fail("drama_character_overlay_placement_conflict", path);
+ }
+ for (const [index, shot] of value.shots.entries()) {
+  const count = characters.filter(cue => cue.shot_id === shot.shot_id).length +
+    Number(index === 0 && Boolean(presentation.opening)) + Number(index === value.shots.length - 1 && Boolean(presentation.ending));
+  if (count > maxShotOverlays) fail("drama_shot_overlay_limit", ["presentation"]);
+ }
 }

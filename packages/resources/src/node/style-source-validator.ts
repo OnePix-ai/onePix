@@ -6,7 +6,7 @@ import {
 } from "@onepix/application";
 import { canonicalJson } from "../template-bundle/digest.js";
 import { validateStyleSourceBinary } from "./bundle-loader.js";
-import { readStyleAttachment, type StyleFontLoader } from "./style-font-loader.js";
+import { getPackagedStyleFont, readStyleAttachment, type StyleFontLoader } from "./style-font-loader.js";
 
 /** Read-only exact source validation, distinct from actual scene rendering. */
 export class StyleSourceValidator {
@@ -34,7 +34,10 @@ export class StyleSourceValidator {
       }
       const owner = { id: ownerRef.id, kind: ownerRef.kind, scope: ownerRef.scope };
       const body = source.body;
-      const fonts = body.schema_version === 1 ? body.rules.fonts : body.style_type === "brand" ? body.spec.fonts : [];
+      const fonts = body.schema_version === 1 ? body.rules.fonts
+        : body.style_type === "brand" ? body.spec.fonts
+        : (body.style_type === "layout" || body.style_type === "preset") && body.spec.title_font
+          ? [getPackagedStyleFont(body.spec.title_font)] : [];
       const images = body.schema_version === 1 ? body.guidance.reference_images.map(value => value.file) : body.style_type === "art" ? body.spec.reference_images.map(value => value.file) : body.style_type === "brand" && body.spec.logo ? [body.spec.logo] : [];
       for (const reference of fonts) {
         const font = await this.#fonts.load(context, owner, reference);

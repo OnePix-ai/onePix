@@ -166,6 +166,31 @@ const REQUIRED_RUNTIME_FONTS = Object.freeze([
     bytes: 7_779_480,
     sha256: "a5822f9d6ef83d113dd94741221c16ba7a321f63033a02bd164968188995d547",
   },
+  {
+    file: "lxgw-marker-gothic.woff2",
+    bytes: 1_514_620,
+    sha256: "47869970f544116d958e5676b3c57eddbff1b00e96c08094485865006c5bbc54",
+  },
+  {
+    file: "ma-shan-zheng.woff2",
+    bytes: 3_382_196,
+    sha256: "98567ac9b8e28dd941e6fdd3a3115888fa7b6e4c718b3fb4e485d54a472e84cf",
+  },
+  {
+    file: "smiley-sans.woff2",
+    bytes: 1_150_924,
+    sha256: "731f22973349404b15a88a99ef3b5dd4104c0965c23b7e485c1f11e84fea99e2",
+  },
+  {
+    file: "zcool-kuaile.woff2",
+    bytes: 1_008_956,
+    sha256: "6ab9163b6c004a636f56502a4916e5eab8941a6bb2e0036f03a34ff3c01383ae",
+  },
+  {
+    file: "zhuque-fangsong.woff2",
+    bytes: 5_285_564,
+    sha256: "523214d6c0617313d100b47548c471674dd4ebd42a5e5ca47f7442bcd146f101",
+  },
 ]);
 const MAC_FRAMEWORK_LINKS = new Map([
   ["Electron Framework.framework/Electron Framework",
@@ -5620,7 +5645,15 @@ async function verifyPackagedTask16Resources(packagedResourcesRoot) {
   const actualNames = entries
     .map((entry) => normalizeArchiveEntry(relative(packagedFontLicenses, entry.path)))
     .sort(compareUtf8);
-  const expectedNames = ["LICENSE.json", "OFL.txt"];
+  const expectedNames = [
+    "LICENSE.json",
+    "OFL.txt",
+    "lxgw-marker-gothic-OFL.txt",
+    "ma-shan-zheng-OFL.txt",
+    "smiley-sans-OFL.txt",
+    "zcool-kuaile-OFL.txt",
+    "zhuque-fangsong-OFL.txt",
+  ];
   if (
     entries.some((entry) => entry.type !== "file") ||
     JSON.stringify(actualNames) !== JSON.stringify(expectedNames)

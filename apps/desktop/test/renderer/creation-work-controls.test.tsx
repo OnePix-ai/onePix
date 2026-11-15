@@ -150,6 +150,47 @@ it("edits one dialogue caption in place using its utterance identity and the exi
  expect((screen.getByLabelText("镜头 1 字幕 · 1") as HTMLTextAreaElement).disabled).toBe(true);
 });
 
+it("edits optional short-drama titles and character introductions through creation edits", async () => {
+  let document = creationFixture();
+  document.production = { schema_version: 1, recipe: { id: "short-drama", version: "1.0.0" } };
+  const shot = document.shots[0]!;
+  const state = { instance_id: "lin_instance", position: { x: 0, y: 0, z: 0 }, pose: "", held_instance_ids: [] };
+  shot.performance = { schema_version: 2, shot_id: shot.id, layout: { id: "room", revision: 0, digest: "a".repeat(64) }, visible_instance_ids: [state.instance_id], dialogue_cues: [], speaker_targets: [], views: [], start_states: [state], end_states: [state], action: "", gaze: "", axis_id: "axis" };
+  shot.dialogue_captions = { schema_version: 1, cues: [] };
+  const detail = (): TaskSessionDetailViewV1 => ({ ...completedPolicyDetail(), creation_document: document, creation_production: {
+    schema_version: 1, assets: [], dialogue: [], boards: [], assessment: "not-assessed" as const,
+    episode_presentation: { series_title: "窗边故事", episode_number: 3 },
+    roles: [{ id: "lin", name: "林清", instance_id: state.instance_id }, { id: "an", name: "安然", instance_id: "an_instance" }],
+  } });
+  const creationEdit = vi.fn(async (request: Parameters<TaskSessionApi["creationEdit"]>[0]) => {
+    expect(request.document_revision).toBe(document.revision);
+    document = applyCreationEdit(document, request.edit);
+    return detail();
+  });
+  const props = { api: { creationEdit } as unknown as TaskSessionApi, busy: false, onFeedback: vi.fn(), apply: async (action: () => Promise<TaskSessionDetailViewV1>) => {
+    view.rerender(<ChineseWork {...props} detail={await action()} />);
+  } };
+  const view = render(<ChineseWork {...props} detail={detail()} />); openCreationDetails();
+  expect((screen.getByLabelText("显示片头") as HTMLInputElement).checked).toBe(false);
+  expect((screen.getByLabelText("显示片尾") as HTMLInputElement).checked).toBe(false);
+  fireEvent.click(screen.getByLabelText("显示片头"));
+  await waitFor(() => expect(document.shots[0]!.overlays).toEqual([{ id: "opening", kind: "opening", series_title: "窗边故事", episode_number: 3, start_frame: 0, duration_frames: 60 }]));
+  fireEvent.blur(screen.getByLabelText("片头剧名"), { target: { value: "光与房间" } });
+  await waitFor(() => expect(document.shots[0]!.overlays?.[0]).toMatchObject({ series_title: "光与房间" }));
+  fireEvent.click(screen.getByLabelText("显示片尾"));
+  await waitFor(() => expect(document.shots.at(-1)!.overlays?.[0]).toMatchObject({ kind: "ending", start_frame: 140, duration_frames: 60 }));
+
+  const first = () => within(globalThis.document.querySelector(".creation-shots > li")! as HTMLElement);
+  expect(first().queryByLabelText("介绍角色 安然")).toBeNull();
+  fireEvent.click(first().getByLabelText("介绍角色 林清"));
+  await waitFor(() => expect(document.shots[0]!.overlays?.[1]).toMatchObject({ kind: "character", role_id: "lin", name: "林清", placement: "left" }));
+  fireEvent.blur(first().getByLabelText("身份"), { target: { value: "记者" } });
+  await waitFor(() => expect(document.shots[0]!.overlays?.[1]).toMatchObject({ identity: "记者" }));
+  fireEvent.blur(first().getByLabelText("出现时间（秒）"), { target: { value: "1.5" } });
+  await waitFor(() => expect(document.shots[0]!.overlays?.[1]).toMatchObject({ start_frame: 45 }));
+  expect(creationEdit.mock.calls.at(-1)?.[0]).toMatchObject({ expected_revision: 17, document_revision: 5, edit: { type: "set_short_drama_overlays", expected_revision: 5, shot_id: shot.id } });
+});
+
 it("shows admitted neutral fallback and suppression separately from explicitly selected neutral",()=>{
  const document=creationFixture(),ref={id:"onepix-neutral",kind:"style" as const,scope:{kind:"global" as const},revision:1,digest:"a".repeat(64)};
  const detail={task_session_id:`task_session_${"f".repeat(26)}`,creation:{aggregate_revision:0,current_stage:"script",current_mode:"interactive"},creation_document:document,creation_style_provenance:{ref,source:"product_fallback",automatic_context_suppressed:true}} as TaskSessionDetailViewV1;
@@ -160,6 +201,19 @@ it("shows admitted neutral fallback and suppression separately from explicitly s
  expect(screen.queryByText(/此运行已停止，阶段预览与质量报告当前不可用/)).toBeNull();
  view.rerender(<ChineseWork {...props} detail={{...detail,runs:[{task_id:"task_original",ordinal:1,selected:true,status:"failed",artifact_available:false,updated_at:"2026-10-05T00:00:00Z"}]}}/>);
  expect(screen.getByText(/此运行已停止，阶段预览与质量报告当前不可用/)).toBeDefined();
+});
+
+it("labels the document's font as a planned choice without claiming it is the effective template font", () => {
+  const document = creationFixture();
+  document.style_selection = { schema_version: 1, title_font: "ma-shan-zheng" };
+  const detail = { ...completedPolicyDetail(), creation_document: document };
+  const props = { api: {} as TaskSessionApi, busy: false, apply: vi.fn(), onFeedback: vi.fn() };
+  const view = render(<ChineseWork {...props} detail={detail} />);
+  openCreationDetails();
+  expect(screen.getByText("方案标题字体：马善政毛笔楷体")).toBeDefined();
+
+  view.rerender(<ChineseWork {...props} detail={{ ...detail, creation_document: creationFixture() }} />);
+  expect(screen.queryByText(/方案标题字体/)).toBeNull();
 });
 
 it.each(["en-US","zh-CN"])("shows localized %s source status after 32 checks and fences old scoped events",async locale=>{

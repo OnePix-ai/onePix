@@ -62,6 +62,23 @@ export class NativeSeriesHost {
  private files(root:CreationAdmissionV2){return new NativeProductionFiles({...this.options,task_id:root.task_id,admit:()=>this.authorize(root,new AbortController().signal,"retain")});}
  async json(reference:ResourceRef,signal:AbortSignal){const data=await this.options.resources.resolve(reference,signal);if(data.mediaType!=="application/json"||data.bytes.length>1_000_000||productionBytesDigest(data.bytes)!==reference.digest)throw Error("series_original_resource_changed");return JSON.parse(new TextDecoder("utf-8",{fatal:true}).decode(data.bytes)) as unknown;}
  plans(root:CreationAdmissionV2){return new NativeSeriesPlanStore({task_id:root.task_id,resources:this.options.resources,stages:this.stages(root),authorize:signal=>this.authorize(root,signal,"retain")});}
+ async episodePresentation(child:CreationAdmissionV2,signal:AbortSignal){
+  const proof=child.series_parent;
+  if(!proof||"kind"in child.request||child.request.pipeline_id!=="short-drama")return undefined;
+  signal.throwIfAborted();
+  const entry=this.options.entry();
+  try{
+   const [original,root]=await Promise.all([entry.originalAdmission(child.task_id),entry.originalAdmission(proof.task_id)]);
+   if(!original||!same(original,child)||!root||root.identity_digest!==proof.identity_digest||root.operation_id!==proof.operation_id||
+      root.scope!==child.scope||root.project_id!==child.project_id||"kind"in root.request||root.request.pipeline_id!=="series-production")return undefined;
+   const plan=await this.plans(root).readOriginal(proof.plan,signal),node=plan.value.nodes.find(row=>row.id===proof.node_id);
+   if(!node?.episode_id||node.pipeline_id!=="short-drama"||!same(await this.json(node.request,signal),child.request))return undefined;
+   const manifest=seriesProductionInputSchema.shape.manifest.parse((root.request.input as {manifest?:unknown}).manifest);
+   const episode=manifest.episodes.find(row=>row.episode_id===node.episode_id);
+   signal.throwIfAborted();
+   return episode&&{series_title:manifest.title,episode_number:episode.display_number};
+  }catch{signal.throwIfAborted();return undefined;}
+ }
  async authorize(root:CreationAdmissionV2,signal:AbortSignal,purpose:"read"|"dispatch"|"retain"|"cancel"){
   signal.throwIfAborted();const entry=this.options.entry(),original=await entry.originalAdmission(root.task_id),state=await entry.sessions.get(root.task_session_id),operation=state?.operations.find(row=>row.id===root.operation_id),run=await entry.dependencies.tasks.loadRun(root.task_id);if(!same(original??null,root)||root.series_parent||root.document.work_kind!=="series"||root.scope!=="project"||!root.project_id||"kind"in root.request||root.request.pipeline_id!=="series-production"||root.identity_digest!==productionDigest(creationAdmissionIdentity(root))||root.input_digest!==productionDigest(root.request)||!state||!operation||state.document.id!==root.document.id||state.session.scope!==root.scope||state.session.project_id!==root.project_id)throw Error("series_original_root_changed");
   if(purpose==="dispatch"&&(!same(state.document,root.document)||state.session.phase!=="working"||state.session.pending_review||operation.cancel_requested_at||!["running","dispatched"].includes(operation.status)||run?.status!=="running"))throw Error("series_original_root_not_live");

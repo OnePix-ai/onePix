@@ -10,8 +10,13 @@ const normalized = z.number().finite().min(0).max(1);
 const color = z.string().regex(/^#[0-9A-F]{6}$/u);
 const styleFile = resourceAttachmentRefSchema.refine(ref => ref.owner.kind === "style", "Style reference files must belong to the style owner");
 
+export const titleFontIdSchema = z.enum(["noto-sans-sc", "smiley-sans", "zcool-kuaile", "lxgw-marker-gothic", "zhuque-fangsong", "ma-shan-zheng"]);
+export type TitleFontId = z.infer<typeof titleFontIdSchema>;
+export const packagedStyleFontIdSchema = z.enum(["noto-sans", ...titleFontIdSchema.options]);
+export type PackagedStyleFontId = z.infer<typeof packagedStyleFontIdSchema>;
+
 export const styleFontReferenceSchema = z.discriminatedUnion("kind", [
-  z.object({ kind: z.literal("packaged"), id: z.enum(["noto-sans", "noto-sans-sc"]), digest: sha256Schema }).strict(),
+  z.object({ kind: z.literal("packaged"), id: packagedStyleFontIdSchema, digest: sha256Schema }).strict(),
   z.object({
     kind: z.literal("attachment"),
     family: text(128, 1).refine(value => !/[\u0000-\u001f\u007f]/u.test(value)),
@@ -43,7 +48,8 @@ export const styleCaptionRulesSchema = z.object({
     .refine(area => area.left + area.right < 1 && area.top + area.bottom < 1, "Caption safe area must leave visible space"),
   max_lines: z.number().int().min(1).max(8),
   background: color.nullable(),
-  text_color: color
+  text_color: color,
+  outline: z.object({ color, width_px: z.number().int().min(1).max(8) }).strict().optional(),
 }).strict();
 export const styleRulesSchema = renderStyleSpecSchema.extend({
   typography: renderStyleSpecSchema.shape.typography.extend({

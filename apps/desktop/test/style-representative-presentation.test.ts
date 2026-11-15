@@ -1,7 +1,7 @@
 import {createHash} from "node:crypto";
 import {expect,it} from "vitest";
 import {canonicalCreationValue,compositionExecutionBudgetSchema} from "@onepix/application";
-import {defaultStyleBrand,defaultStyleLayout,styleSourceBodySchema,styleSourceRevisionSchema,videoCreationDocumentSchema,type ResourceRevisionRef,type ResourceScope,type StyleSourceBody} from "@onepix/domain";
+import {defaultStyleBrand,defaultStyleLayout,styleSourceBodySchema,styleSourceRevisionSchema,videoCreationDocumentSchema,type ResourceRevisionRef,type ResourceScope,type StylePreviewCase,type StyleSourceBody} from "@onepix/domain";
 import {stylePreviewTaskAdmissionSchema} from "@onepix/library-management";
 import {compositionRasterPlaneSchema,compositionSceneSchema,planComposition} from "@onepix/media";
 import {resourceContentDigest} from "../../../packages/persistence/src/resource-owner-store.js";
@@ -14,14 +14,14 @@ function owned(id:string,body:StyleSourceBody,dependencies:ResourceRevisionRef[]
  const value=styleSourceRevisionSchema.parse({metadata:{...metadata,ref:{...metadata.ref,id,scope,digest:"0".repeat(64)},dependencies},body});
  value.metadata.ref.digest=resourceContentDigest(value);return value;
 }
-function fixture(titleVisible:boolean|undefined,layoutScope:ResourceScope={kind:"global"},rootKind:"preset"|"layout"="preset"){
+function fixture(titleVisible:boolean|undefined,layoutScope:ResourceScope={kind:"global"},rootKind:"preset"|"layout"="preset",sampleId:StylePreviewCase["id"]="scene-long-zh"){
  const layout=owned("preview.layout",styleSourceBodySchema.parse({schema_version:2,style_type:"layout",description:"Exact local layout",spec:{...defaultStyleLayout,...(titleVisible===undefined?{}:{title_visible:titleVisible})}}),[],layoutScope);
  const brand=owned("preview.brand",styleSourceBodySchema.parse({schema_version:2,style_type:"brand",description:"Exact local brand",spec:defaultStyleBrand}));
  const source=rootKind==="layout"?layout:owned("preview.preset",{schema_version:2,style_type:"preset",description:"Exact preset",spec:{schema_version:1,layout:{...layout.metadata.ref,kind:"style"},brand:{...brand.metadata.ref,kind:"style"},art:null,camera:null}},[layout.metadata.ref,brand.metadata.ref]);
- const sample={schema_version:1 as const,id:"scene-long-zh" as const,aspect:"9:16" as const},policy=stylePreviewSourcePolicy(sample),task_id=`task_${"a".repeat(26)}`;
+ const sample={schema_version:1 as const,id:sampleId,aspect:"9:16" as const},policy=stylePreviewSourcePolicy(sample),task_id=`task_${"a".repeat(26)}`;
  const media={schema_version:1 as const,id:`art_${"s".repeat(26)}`,task_id,kind:"image" as const,digest:policy.source.digest};
  const selected={id:"representative_source",revision:0};
- const document=videoCreationDocumentSchema.parse({schema_version:2,work_kind:"video",id:`style_preview_${task_id}`,revision:0,brief:{title:policy.title,objective:"Local fixed-sample preview",language:"zh-CN",output:{schema_version:1,width:1080,height:1920,fps:{numerator:30,denominator:1},duration_frames:180,duration_tolerance_frames:0}},shots:[{id:"representative",intent:"Fixed sample",duration_frames:180,caption:policy.caption,candidates:[selected],selected_visual:selected,locked:{visual:false,duration:false,caption:false}}],artifacts:[{...selected,kind:"image",digest:media.digest,dependencies:[],content:media}],timeline:{clips:[{id:"representative_clip",shot_id:"representative",artifact:selected,start_frame:0,duration_frames:180,source_in_frame:0}]},audio_tracks:[],resource_bindings:[{ref:source.metadata.ref,target_shot_id:"representative"}]});
+ const document=videoCreationDocumentSchema.parse({schema_version:2,work_kind:"video",id:`style_preview_${task_id}`,revision:0,brief:{title:policy.title,objective:"Local fixed-sample preview",language:"zh-CN",output:{schema_version:1,width:1080,height:1920,fps:{numerator:30,denominator:1},duration_frames:180,duration_tolerance_frames:0}},shots:[{id:"representative",intent:"Fixed sample",duration_frames:180,caption:policy.caption,...("overlays" in policy?{overlays:policy.overlays}:{}),candidates:[selected],selected_visual:selected,locked:{visual:false,duration:false,caption:false}}],artifacts:[{...selected,kind:"image",digest:media.digest,dependencies:[],content:media}],timeline:{clips:[{id:"representative_clip",shot_id:"representative",artifact:selected,start_frame:0,duration_frames:180,source_in_frame:0}]},audio_tracks:[],resource_bindings:[{ref:source.metadata.ref,target_shot_id:"representative"}]});
  const admission=stylePreviewTaskAdmissionSchema.parse({schema_version:1,actor:"user",operation_id:"resource_operation_presentation",task_id,scope:{kind:"global"},created_at:"2026-11-02T00:00:00Z",request:{schema_version:1,purpose:"representative",style:source.metadata.ref,sample,scene_digest:hash({policy,style:source.metadata.ref}),budget:{max_render_attempts:4,max_duration_ms:60000},media_budget:{policy_version:1,composition:{max_attempts:1,max_input_bytes:268435456,max_output_bytes:536870912,max_duration_ms:120000},thumbnail:{max_attempts:1,max_input_bytes:536870912,max_output_bytes:25165824,max_duration_ms:30000}}}});
  const budget=admission.request.media_budget;
  const owner={owner:{kind:"representative" as const,id:admission.operation_id,digest:hash(admission)},task_id,scope:admission.scope,document,document_digest:hash(document),variant:{id:"representative",revision:0,purpose:"preview" as const,policy_version:policy.id},budget:compositionExecutionBudgetSchema.parse({schema_version:1,id:`style_media_${hash(admission)}`,parent:{id:admission.operation_id,digest:hash(admission)},policy_version:`${policy.id}:media-${budget.policy_version}`,composition:budget.composition,thumbnail:budget.thumbnail}),representative_style:{source,components:rootKind==="layout"?[]:[layout,brand]}};
@@ -36,12 +36,12 @@ it.each(["preset","layout"] as const)("composes an exact hidden-title %s with it
  const f=fixture(false,{kind:"global"},kind),presentation=representativeCompositionPresentation(f.owner,f.admission);
  expect(presentation).toEqual({});expect(planComposition(f.input,presentation).kind).toBe("composition");
  f.input.scenes[0]!.layers=[{kind:"media"}];
- expect(()=>planComposition(f.input,presentation)).toThrow("Caption needs an actual measured raster");
+ expect(()=>planComposition(f.input,presentation)).toThrow("Every authored cue needs one exact measured raster");
 });
 it.each(["preset","layout"] as const)("requires the fixed sample title raster when its exact %s explicitly shows titles",kind=>{
  const f=fixture(true,{kind:"global"},kind),presentation=representativeCompositionPresentation(f.owner,f.admission);
  expect(presentation).toEqual({explicitPresentationTitles:[{shot_id:"representative",title:"桌边的一个决定"}]});
- expect(()=>planComposition(f.input,presentation)).toThrow("Shot recipe title needs an actual measured raster");
+ expect(()=>planComposition(f.input,presentation)).toThrow("Every authored cue needs one exact measured raster");
  f.input.scenes[0]!.layers.push(f.raster("title"));expect(planComposition(f.input,presentation).kind).toBe("composition");
 });
 it.each(["absent","V1","default"] as const)("keeps the measured title requirement for %s source proof",kind=>{
@@ -69,4 +69,17 @@ it.each(["root body","layout body","foreign root","missing layout","wrong layout
 it("rejects an exactly hashed component outside its preset's scope",()=>{
  const f=fixture(false,{kind:"project",project_id:`project_${"p".repeat(26)}`});
  expect(()=>representativeCompositionPresentation(f.owner,f.admission)).toThrow();
+});
+
+it("uses authored presentation cues instead of an ordinary title for the fixed short-drama sample", () => {
+ const f = fixture(true, {kind:"global"}, "preset", "short-drama-presentation");
+ expect(representativeCompositionPresentation(f.owner, f.admission)).toEqual({});
+ expect(f.owner.document.shots[0]!.overlays?.map(({ kind, start_frame, duration_frames }) => ({ kind, start_frame, duration_frames }))).toEqual([
+  { kind: "opening", start_frame: 0, duration_frames: 50 },
+  { kind: "character", start_frame: 56, duration_frames: 60 },
+  { kind: "ending", start_frame: 126, duration_frames: 54 },
+ ]);
+ f.owner.document.shots[0]!.overlays![0]!.duration_frames--;
+ f.owner.document_digest = hash(f.owner.document);
+ expect(() => representativeCompositionPresentation(f.owner, f.admission)).toThrow("Representative explicit presentation differs from its fixed source policy");
 });

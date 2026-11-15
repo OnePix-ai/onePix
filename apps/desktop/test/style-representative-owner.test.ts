@@ -200,16 +200,20 @@ it("keeps both interrupted preview planes pending and unavailable as a default w
   expect(dispatched).toEqual(originalDispatches);
 }, 30_000);
 
-it("pins all three fixed content cases and three aspects into separate immutable local preview tasks",async()=>{
+it("pins fixed content cases at all three aspects into separate immutable local preview tasks",async()=>{
  const test=await setup();let index=0;
- for(const id of ["human-short","scene-long-zh","english-numeric"] as const)for(const aspect of ["9:16","16:9","1:1"] as const){
+ for(const id of ["human-short","scene-long-zh","english-numeric","short-drama-presentation"] as const)for(const aspect of ["9:16","16:9","1:1"] as const){
   const sample={schema_version:1 as const,id,aspect},owner=new StyleRepresentativeSceneOwner(test.options).forCase(sample,test.options.taskOwner);
   const prepared=await owner.ensure(context(`matrix${++index}`),test.ref,new AbortController().signal);
   expect(prepared.admission.request.sample).toEqual(sample);expect(prepared.source_policy.id).toContain(id);
   expect(prepared.scene.output).toEqual(aspect==="9:16"?{width:1080,height:1920}:aspect==="16:9"?{width:1920,height:1080}:{width:1080,height:1080});
   expect(prepared.document.brief.output.duration_frames).toBe(180);
+  if (id === "short-drama-presentation") {
+   expect(prepared.scene).toMatchObject({ title: null, layout: { kind: "short-drama" } });
+   expect(prepared.document.shots[0]!.overlays?.map(cue => cue.kind)).toEqual(["opening", "character", "ending"]);
+  }
   const original=await owner.readOriginal(context(`matrix${index}`),test.ref,prepared.admission,prepared.source_record,prepared.document_ref,new AbortController().signal);
   expect(original.document_ref).toEqual(prepared.document_ref);
  }
- expect(test.ids()).toBe(9);
+ expect(test.ids()).toBe(12);
 });

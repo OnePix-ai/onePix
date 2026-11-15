@@ -1,6 +1,6 @@
 import {createHash} from "node:crypto";
 import {creationVisibleTitle} from "@onepix/domain";
-import {resolveCaptionRecipeOverrides} from "@onepix/application";
+import {resolveStyleScenePresentation} from "@onepix/application";
 import { creationSceneBudget, creationSceneText } from "./creation-scene-policy.js";
 import type { PipelineRecipeOwner } from "../composition/pipeline-recipe-owner.js";
 import { z } from "zod";
@@ -91,13 +91,16 @@ export class CreationStyleSceneOwner {
       const publication = clip && prepared.sources.find(source => same(source.publication.source, clip.artifact))?.publication;
       if (!publication || !["image", "video"].includes(publication.artifact.kind)) throw new Error("Creation scene has no original selected visual publication");
       const { title, caption, text } = creationSceneText(admission.document, shot);
+      const titleFont = admission.document.style_selection?.title_font;
       const slots = profile.body.schema_version === 2 ? admission.document.style_selection?.shots?.find(value => value.shot_id === shot.id)?.components ?? admission.document.style_selection?.components : undefined;
       const components = await readStyleSceneSources(context, profile, slots, this.#options.styles);
+      const pipelineId = admission.document.production?.recipe.id === "short-drama" ? "short-drama" : admission.parent.pipeline_id;
+      const presentation = resolveStyleScenePresentation(pipelineId, shot.recipe, profile.body, components.map(source => ({ ref: source.metadata.ref, body: source.body })));
       const scene = styleSceneInputSchema.parse({
         schema_version: 1, task_id: admission.task_id, shot_id: shot.id,
         output: { width: admission.output.width, height: admission.output.height }, media: publication.artifact,
-        title, caption, layout: shot.recipe ? { kind: "regions", recipe: shot.recipe.layout } : { kind: "automatic" },
-        ...(shot.recipe ? { overrides: resolveCaptionRecipeOverrides(shot.recipe,profile.body,components.map(source=>({ref:source.metadata.ref,body:source.body}))) } : {}),
+        title, caption, ...presentation,
+        ...(titleFont ? { title_font: titleFont } : {}),
         ...(components.length ? { style_sources: components } : {}),
         ...(slots ? { components: slots } : {}),
       });
