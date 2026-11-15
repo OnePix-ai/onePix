@@ -961,6 +961,30 @@ button:disabled {
   flex: 0 0 auto;
 }
 
+.series-episode-adoption--parent {
+  max-height: min(28dvh, 240px);
+  overflow: auto;
+}
+
+.series-episode-adoption :is(h3, p, ul) {
+  margin: 0 0 6px;
+}
+
+.series-episode-adoption ul {
+  display: grid;
+  gap: 6px;
+  list-style: none;
+  padding: 0;
+}
+
+.series-episode-adoption__row {
+  align-items: center;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  overflow-wrap: anywhere;
+}
+
 .task-session-route--agent .task-session-conversation > .task-session-plan {
   flex: 0 1 auto;
   max-height: min(26dvh, 220px);
@@ -1362,12 +1386,19 @@ button:disabled {
   background: var(--color-surface-subtle);
 }
 
-.project-task-list {
+.project-task-list,
+.project-child-task-list {
   display: grid;
   gap: 2px;
   list-style: none;
   margin: 0 0 4px;
   padding: 0 0 0 24px;
+}
+
+.project-child-task-list {
+  border-inline-start: 1px solid var(--color-border);
+  margin: 2px 0 2px 14px;
+  padding-inline-start: 25px;
 }
 
 .project-task-item {
@@ -1376,6 +1407,10 @@ button:disabled {
 
 .project-task-row {
   grid-template-columns: minmax(0, 1fr) auto;
+}
+
+.project-task-row--parent {
+  grid-template-columns: 30px minmax(0, 1fr) auto;
 }
 
 .project-task-state,
@@ -1529,7 +1564,8 @@ button:disabled {
   min-width: 0;
 }
 
-.inline-rename--project {
+.inline-rename--project,
+.project-task-row--parent .inline-rename {
   grid-column: 2 / -1;
   max-width: 100%;
 }

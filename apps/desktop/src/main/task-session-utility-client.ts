@@ -11,6 +11,7 @@ import {
   type TaskSessionCreationRedoRequestV1,
   type TaskSessionCreationConfirmReviewRequestV1,
   type TaskSessionCreationAssessmentRequestV1,
+  type TaskSessionCreationSeriesAdoptionRequestV1,
 
   type TaskSessionCancelRequestV1,
   type TaskSessionCreateAgentRequestV1,
@@ -133,6 +134,9 @@ export class TaskSessionUtilityClient {
   }
 
   creationAssessment(request:TaskSessionCreationAssessmentRequestV1,signal?:AbortSignal){return this.#detail("task-session.creation-assessment",request,signal);}
+  creationSeriesAdoption(request: TaskSessionCreationSeriesAdoptionRequestV1, signal?: AbortSignal) {
+    return this.#detail("task-session.creation-series-adoption", request, signal);
+  }
   creationConfirmReview(request: TaskSessionCreationConfirmReviewRequestV1, signal?: AbortSignal) {
     return this.#detail("task-session.creation-confirm-review", request, signal);
   }

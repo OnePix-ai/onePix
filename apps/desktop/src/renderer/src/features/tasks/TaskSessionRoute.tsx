@@ -1,7 +1,7 @@
 import {ProductionWorkDetails} from "./ProductionWorkDetails.js";
 import {ProductionAssessmentDetails} from "./ProductionAssessmentDetails.js";
 import type { TaskCreationPresetV1, TaskSessionDetailViewV1 } from "@onepix/contracts";
-import type { ManagedReference, TaskSessionId } from "@onepix/domain";
+import type { ManagedReference, ProjectId, TaskId, TaskSessionId } from "@onepix/domain";
 import { AlertCircle, RefreshCw } from "lucide-react";
 import { useEffect, useState } from "react";
 
@@ -10,6 +10,7 @@ import { useTaskSession } from "../../hooks/useTaskSession.js";
 import { useI18n } from "../../localization/LocaleProvider.js";
 import { AgentTaskConversation } from "./AgentTaskConversation.js";
 import { ManualTaskEditor } from "./ManualTaskEditor.js";
+import { SeriesEpisodeAdoption } from "./SeriesEpisodeAdoption.js";
 import type {TaskFileReferenceTarget} from "./task-file-reference.js";
 
 export function TaskSessionRoute({
@@ -18,7 +19,7 @@ export function TaskSessionRoute({
   onDetailChange,
   onEditManual,
   taskSessionId,
-  utilityReady,onOpenTaskSession,onOpenResource,
+  utilityReady,onOpenEpisodeOutput,onOpenTaskSession,onOpenResource,
   onFileReferenceTargetChange,
 }: {
   readonly api: OnePixApi;
@@ -34,6 +35,7 @@ export function TaskSessionRoute({
   ) => void;
   readonly taskSessionId: TaskSessionId;
   readonly utilityReady: boolean;
+  readonly onOpenEpisodeOutput?: (taskId: TaskId, projectId: ProjectId) => void;
   readonly onOpenTaskSession?:((id:string)=>void)|undefined;
   readonly onOpenResource?:((reference:ManagedReference)=>void)|undefined;
   readonly onFileReferenceTargetChange?:((target:TaskFileReferenceTarget|undefined)=>void)|undefined;
@@ -73,7 +75,10 @@ export function TaskSessionRoute({
     );
   }
   const detail = visibleDetail;
-  const showConversation = detail.kind === "agent" || manualConversationOwner === detail.task_session_id;
+  const episodeVersions = detail.series_episode_versions ?? [];
+  const editableEpisode = episodeVersions.length > 0 && detail.creation_document?.work_kind === "video" &&
+    detail.creation !== undefined && detail.creation_history === undefined;
+  const showConversation = detail.kind === "agent" || editableEpisode || manualConversationOwner === detail.task_session_id;
   const editManual = async (current: TaskSessionDetailViewV1, surface: "agent" | "direct") => {
     let preset: TaskCreationPresetV1 | undefined;
     for (const linked of [...current.runs].reverse()) {
@@ -99,6 +104,21 @@ export function TaskSessionRoute({
           <p className="section-kicker">{t(detail.kind === "agent" ? "taskSession.kind.agent" : "taskSession.kind.manual")}</p>
           <h2 tabIndex={-1}>{detail.display_title}</h2>
         </div>
+        {onOpenTaskSession && episodeVersions.length > 1 ? (
+          <label className="field-label">
+            <span>{t("taskSession.seriesEpisodeVersion")}</span>
+            <select
+              onChange={event => onOpenTaskSession(event.currentTarget.value)}
+              value={detail.task_session_id}
+            >
+              {episodeVersions.map(({ task_session_id }, index) => (
+                <option key={task_session_id} value={task_session_id}>
+                  {t("taskSession.runs.version", { ordinal: index + 1 })}
+                </option>
+              )).reverse()}
+            </select>
+          </label>
+        ) : null}
         <span className={`task-session-phase task-session-phase--${detail.phase}`}>
           {t(`taskSession.phase.${detail.phase}`)}
         </span>
@@ -117,6 +137,15 @@ export function TaskSessionRoute({
       {detail.persistence_warning ? (
         <p className="inline-error" role="alert">{t("taskSession.persistenceWarning")}</p>
       ) : null}
+      <SeriesEpisodeAdoption
+        key={detail.task_session_id}
+        api={api.taskSession}
+        detail={detail}
+        disabled={!publishedDetail || !utilityReady || state.operation !== undefined || detail.phase === "running" || detail.phase === "planning"}
+        onOpenEpisodeOutput={onOpenEpisodeOutput}
+        onOpenTaskSession={onOpenTaskSession}
+        run={state.run}
+      />
       {showConversation ? (
         <AgentTaskConversation
           onOpenResource={onOpenResource}

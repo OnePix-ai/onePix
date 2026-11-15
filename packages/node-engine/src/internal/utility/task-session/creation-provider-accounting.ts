@@ -115,6 +115,18 @@ export function createCreationProviderAccounting(options:CreationProviderAccount
   }
   if(admission.series_parent)owner=await options.series!.resolve(admission,signal);
   const revision=["image","speech","video"].includes(input.capability)?await options.revisions?.resolve(admission,{capability:input.capability as "image"|"speech"|"video",request:input.request},signal):undefined;if(revision)owner=revision.owner;
+  // A new run in the episode session omits the derivation proof carried by its original run.
+  if (admission.project_id && !admission.series_parent && ["image", "speech", "video", "workflow"].includes(input.capability)) {
+   const destination = await entry.dependencies.metadata.get(admission.task_session_id);
+   const firstRun = destination?.run_task_ids?.[0];
+   const initial = firstRun && firstRun !== admission.task_id ? await entry.originalAdmission(firstRun) : undefined;
+   const proof = initial?.series_parent;
+   if (proof && initial.task_session_id === admission.task_session_id && initial.project_id === admission.project_id &&
+       (!revision || revision.owner.task_id !== proof.task_id || revision.owner.operation_id !== proof.operation_id ||
+        revision.owner.identity_digest !== proof.identity_digest)) {
+    throw Error("creation_provider_episode_revision_required");
+   }
+  }
   const identity={provider_task_id:run.task_id,capability:input.capability,request_digest:hash(input.request),provider_snapshot_digest:snapshotDigest,estimated_cost:{kind:"unknown" as const}};
   const callId=`provider_${hash({task_id:run.task_id,capability:input.capability,correlation_id:request.correlation_id}).slice(0,48)}`;
   const validateCurrentAuthority=async(owner:CreationAdmissionV2,live:boolean)=>{

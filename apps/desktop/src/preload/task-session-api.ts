@@ -13,6 +13,7 @@ import {
   type TaskSessionCreationRedoRequestV1,
   type TaskSessionCreationConfirmReviewRequestV1,
   type TaskSessionCreationAssessmentRequestV1,
+  type TaskSessionCreationSeriesAdoptionRequestV1,
 
   type TaskSessionCancelRequestV1,
   type TaskSessionCreateAgentRequestV1,
@@ -44,6 +45,7 @@ export interface TaskSessionApi {
   creationUndo(request: TaskSessionCreationUndoRequestV1): Promise<TaskSessionDetailViewV1>;
   creationRedo(request: TaskSessionCreationRedoRequestV1): Promise<TaskSessionDetailViewV1>;
   creationAssessment(request:TaskSessionCreationAssessmentRequestV1):Promise<TaskSessionDetailViewV1>;
+  creationSeriesAdoption(request: TaskSessionCreationSeriesAdoptionRequestV1): Promise<TaskSessionDetailViewV1>;
   creationConfirmReview(request: TaskSessionCreationConfirmReviewRequestV1): Promise<TaskSessionDetailViewV1>;
 
   approve(request: TaskSessionApproveRequestV1): Promise<TaskSessionDetailViewV1>;
@@ -120,6 +122,7 @@ export function createTaskSessionApi(port: IpcRendererPort): TaskSessionApi {
     creationUndo: detail<TaskSessionCreationUndoRequestV1>(taskSessionIpcChannels.creationUndo),
     creationRedo: detail<TaskSessionCreationRedoRequestV1>(taskSessionIpcChannels.creationRedo),
     creationAssessment:detail<TaskSessionCreationAssessmentRequestV1>(taskSessionIpcChannels.creationAssessment),
+    creationSeriesAdoption: detail<TaskSessionCreationSeriesAdoptionRequestV1>(taskSessionIpcChannels.creationSeriesAdoption),
     creationConfirmReview: detail<TaskSessionCreationConfirmReviewRequestV1>(taskSessionIpcChannels.creationConfirmReview),
 
     approve: detail<TaskSessionApproveRequestV1>(taskSessionIpcChannels.approve),

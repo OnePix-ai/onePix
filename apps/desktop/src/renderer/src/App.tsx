@@ -297,12 +297,16 @@ function Workbench(): React.JSX.Element {
     setHistoryRefreshRevision((revision) => revision + 1);
   }, []);
 
+  const selectedEpisodeVersions = workspace.destination.kind === "task-session" &&
+    taskSessionDetailState?.taskSessionId === workspace.destination.task_session_id
+    ? taskSessionDetailState.detail?.series_episode_versions : undefined;
   const navigation = (
     <ProjectSidebar
       api={api}
       destination={workspace.destination}
       historyRefreshRevision={historyRefreshRevision}
       newTaskDisabled={workflowActive}
+      {...(selectedEpisodeVersions ? { selectedEpisodeVersionIds: selectedEpisodeVersions.map(version => version.task_session_id) } : {})}
       onCreateSimilar={createSimilarTask}
       onNavigate={navigate}
       onNewTask={resetNewTask}
@@ -460,6 +464,7 @@ function Workbench(): React.JSX.Element {
         onFileReferenceTargetChange={setFileReferenceTarget}
         onOpenResource={reference=>{setResourceEntry(reference);navigate({kind:"configuration",section:reference.kind==="asset"||reference.ref.kind==="style"?"styles":reference.ref.kind==="skill"?"skills":reference.ref.kind});}}
         onOpenTaskSession={taskSessionId=>navigate({kind:"task-session",task_session_id:taskSessionId})}
+        onOpenEpisodeOutput={(taskId, projectId) => navigate({kind:"task",task_id:taskId,group:{kind:"project",project_id:projectId}})}
         api={api}
         onChanged={taskSessionChanged}
         onDetailChange={taskSessionDetailChanged}

@@ -172,6 +172,8 @@ export {
   type TaskSessionCreationNewIntentRequestV1,
   taskSessionCreationConfirmReviewRequestSchema,
   taskSessionCreationAssessmentRequestSchema,
+  taskSessionCreationSeriesAdoptionRequestSchema,
+  type TaskSessionCreationSeriesAdoptionRequestV1,
   taskSessionCreationContinueRequestSchema,
   taskSessionCreationEditRequestSchema,
   taskSessionCreationPolicyRequestSchema,

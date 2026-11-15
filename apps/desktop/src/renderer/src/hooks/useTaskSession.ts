@@ -74,18 +74,27 @@ export function useTaskSession(
   const accept = useCallback((next: TaskSessionDetailViewV1): void => {
     if (next.task_session_id !== taskSessionId) return;
     const current = detailRef.current;
-    if (current !== undefined && next.revision < current.revision) return;
-    if (current?.creation && next.creation && next.creation.aggregate_revision < current.creation.aggregate_revision) return;
-    if (
-      current !== undefined &&
-      next.revision === current.revision &&
-      lastConversationSequence(next) < lastConversationSequence(current)
-    ) return;
+    if (current !== undefined && (
+      next.revision < current.revision ||
+      current.creation && next.creation && next.creation.aggregate_revision < current.creation.aggregate_revision ||
+      next.revision === current.revision && lastConversationSequence(next) < lastConversationSequence(current)
+    )) {
+      // The first detail read can arrive after a newer publication without version history.
+      if (current.series_episode_versions === undefined && next.series_episode_versions !== undefined) {
+        const enriched = { ...current, series_episode_versions: next.series_episode_versions };
+        detailRef.current = enriched;
+        setDetail(enriched);
+      }
+      return;
+    }
+    const accepted = next.series_episode_versions === undefined && current?.series_episode_versions !== undefined
+      ? { ...next, series_episode_versions: current.series_episode_versions }
+      : next;
     refreshRequiredRef.current = false;
     setRefreshRequired(false);
-    detailRef.current = next;
+    detailRef.current = accepted;
     setLoadingDetail(undefined);
-    setDetail(next);
+    setDetail(accepted);
     setError(undefined);
     const live = streamingReplyRef.current;
     if (live !== undefined) {

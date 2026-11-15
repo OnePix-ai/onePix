@@ -149,3 +149,21 @@ it("forwards exact creation review identity through the closed bridge", async ()
   await expect(api.creationConfirmReview({...request, local_path: "/tmp/private"} as never))
     .rejects.toMatchObject({code: "invalid_request"});
 });
+
+it("submits an exact episode result and confirms a proposal from the parent through the closed bridge", async () => {
+  const port = new FakePort();
+  const api = createTaskSessionApi(port);
+  const base = {
+    schema_version: 1 as const, task_session_id: taskSessionId,
+    operation_id: `task_session_operation_${"s".repeat(26)}` as const,
+    expected_revision: 5, document_revision: 2,
+  };
+  const request = { ...base, action: "request" as const, candidate_task_id: "task_episode_output", subject_digest: "a".repeat(64) };
+  await expect(api.creationSeriesAdoption(request)).resolves.toEqual(detail);
+  const confirmation = { ...base, action: "confirm" as const, proposal_id: "series_adoption_candidate" };
+  await expect(api.creationSeriesAdoption(confirmation)).resolves.toEqual(detail);
+  expect(port.invocations).toEqual([request, confirmation].map(request => ({ channel: "task-session:creation-series-adoption", request })));
+  await expect(api.creationSeriesAdoption({ ...confirmation, candidate_task_id: request.candidate_task_id } as never))
+    .rejects.toMatchObject({ code: "invalid_request" });
+  expect(port.invocations).toHaveLength(2);
+});

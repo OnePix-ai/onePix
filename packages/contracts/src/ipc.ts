@@ -113,6 +113,7 @@ import {
   taskSessionCreationRedoRequestSchema,
   taskSessionCreationConfirmReviewRequestSchema,
   taskSessionCreationAssessmentRequestSchema,
+  taskSessionCreationSeriesAdoptionRequestSchema,
 
   taskSessionCancelRequestSchema,
   taskSessionCreateAgentRequestSchema,
@@ -227,6 +228,7 @@ export const ipcChannels = {
   taskSessionCreationRedo: taskSessionIpcChannels.creationRedo,
   taskSessionCreationConfirmReview: taskSessionIpcChannels.creationConfirmReview,
   taskSessionCreationAssessment: taskSessionIpcChannels.creationAssessment,
+  taskSessionCreationSeriesAdoption: taskSessionIpcChannels.creationSeriesAdoption,
 
   taskSessionCancel: taskSessionIpcChannels.cancel,
   taskSessionCreateAgent: taskSessionIpcChannels.createAgent,
@@ -1002,6 +1004,7 @@ const taskSessionContract = {
     response: taskSessionDetailResponseSchema,
   },
   [ipcChannels.taskSessionCreationAssessment]: {request:taskSessionCreationAssessmentRequestSchema,response:taskSessionDetailResponseSchema},
+  [ipcChannels.taskSessionCreationSeriesAdoption]: {request:taskSessionCreationSeriesAdoptionRequestSchema,response:taskSessionDetailResponseSchema},
   [ipcChannels.taskSessionCreationConfirmReview]: {
     request: taskSessionCreationConfirmReviewRequestSchema,
     response: taskSessionDetailResponseSchema,

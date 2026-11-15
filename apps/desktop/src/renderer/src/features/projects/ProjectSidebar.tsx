@@ -4,7 +4,7 @@ import type {
   TaskCreationPresetV1,
   TaskSessionSummaryViewV1,
 } from "@onepix/contracts";
-import type { ProjectId } from "@onepix/domain";
+import type { ProjectId, TaskSessionId } from "@onepix/domain";
 import {
   FolderPlus,
   Plus,
@@ -21,12 +21,14 @@ import type {
 import { ConfigurationNavigation } from "./ConfigurationNavigation.js";
 import { CreateProjectDialog } from "./CreateProjectDialog.js";
 import { ProjectTree } from "./ProjectTree.js";
+import { sidebarTaskRows, type SidebarTaskRow } from "./sidebar-task-rows.js";
 
 interface ProjectSidebarProps {
   readonly api: Pick<OnePixApi, "history" | "project" | "taskSession">;
   readonly destination: WorkspaceDestination;
   readonly historyRefreshRevision?: number;
   readonly newTaskDisabled: boolean;
+  readonly selectedEpisodeVersionIds?: readonly TaskSessionId[];
   readonly onNavigate: (destination: WorkspaceDestination) => void;
   readonly onNewTask: () => void;
   readonly onNewTaskForProject: (projectId: ProjectId) => void;
@@ -42,6 +44,7 @@ export function ProjectSidebar({
   destination,
   historyRefreshRevision = 0,
   newTaskDisabled,
+  selectedEpisodeVersionIds,
   onNavigate,
   onCreateSimilar,
   onNewTask,
@@ -211,8 +214,13 @@ export function ProjectSidebar({
     setProjectHistoryRevision((revision) => revision + 1);
     onProjectRemoved(projectId);
   };
-  const searchGroups = groupTaskSearchResults(
+  const searchRows = sidebarTaskRows(
     searchResults ?? [],
+    destination.kind === "task-session" ? destination.task_session_id : undefined,
+    selectedEpisodeVersionIds,
+  );
+  const searchGroups = groupTaskSearchResults(
+    searchRows,
     projects ?? [],
     t("workspace.project.other"),
   );
@@ -262,18 +270,17 @@ export function ProjectSidebar({
               <p role="alert">{t("workspace.project.tasksFailed")}</p>
             ) : searchResults === undefined ? (
               <p role="status">{t("workspace.project.tasksLoading")}</p>
-            ) : searchResults.length === 0 ? (
+            ) : searchRows.length === 0 && !searchNext ? (
               <p>{t("workspace.task.searchEmpty")}</p>
             ) : (
               searchGroups.map((group) => (
                 <section className="task-search-group" key={group.key}>
                   <h3>{group.label}</h3>
                   <ul>
-                    {group.tasks.map((task) => (
-                      <li key={task.task_session_id}>
+                    {group.tasks.map(({ key, selected, task }) => (
+                      <li key={key}>
                         <button
-                          aria-current={destination.kind === "task-session" &&
-                            destination.task_session_id === task.task_session_id ? "page" : undefined}
+                          aria-current={selected ? "page" : undefined}
                           onClick={() => onNavigate({
                             kind: "task-session",
                             task_session_id: task.task_session_id,
@@ -323,6 +330,7 @@ export function ProjectSidebar({
           onProjectRemoved={removeProject}
           onProjectUpdated={updateProject}
           projects={projects ?? []}
+          {...(selectedEpisodeVersionIds ? { selectedEpisodeVersionIds } : {})}
         />
         </div>
       </div>
@@ -348,24 +356,25 @@ export function ProjectSidebar({
 }
 
 function groupTaskSearchResults(
-  tasks: readonly TaskSessionSummaryViewV1[],
+  tasks: readonly SidebarTaskRow[],
   projects: readonly RendererProjectSummaryV1[],
   otherLabel: string,
 ): readonly {
   readonly key: string;
   readonly label: string;
-  readonly tasks: readonly TaskSessionSummaryViewV1[];
+  readonly tasks: readonly SidebarTaskRow[];
 }[] {
-  const byProject = new Map<string, TaskSessionSummaryViewV1[]>();
+  const byProject = new Map<string, SidebarTaskRow[]>();
   const knownProjectIds = new Set(projects.map(({ project_id }) => project_id));
-  const other: TaskSessionSummaryViewV1[] = [];
-  for (const task of tasks) {
+  const other: SidebarTaskRow[] = [];
+  for (const row of tasks) {
+    const { task } = row;
     if (task.project_id === undefined || !knownProjectIds.has(task.project_id)) {
-      other.push(task);
+      other.push(row);
       continue;
     }
     const grouped = byProject.get(task.project_id) ?? [];
-    grouped.push(task);
+    grouped.push(row);
     byProject.set(task.project_id, grouped);
   }
   return Object.freeze([

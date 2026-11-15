@@ -182,6 +182,7 @@ export {FileCreationAllowanceStore} from "./creation-allowance-store.js";
 export {FileSeriesRunStore} from "./series-run-store.js";
 export {FileSeriesRecoveryStore} from "./series-recovery-store.js";
 export {FileSeriesSupplementStore} from "./series-supplement-store.js";
+export {FileSeriesEpisodeAdoptionStore, type SeriesEpisodeAdoptionProposal, type SeriesEpisodeAdoptionRecord} from "./series-episode-adoption-store.js";
 
 export { FileResourceManagementStore, type ResourceManagementAdmission } from "./resource-management-store.js";
 

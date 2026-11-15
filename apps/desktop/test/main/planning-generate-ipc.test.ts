@@ -77,6 +77,7 @@ test("actual Main generate seals the original task trigger and empty receipt sel
       creationBudgetExpand: async () => { throw Error("Unrelated explicit budget control"); },
       creationNewIntent: unexpected, creationPolicy: unexpected, creationContinue: unexpected,
       creationEdit: unexpected, creationUndo: unexpected, creationRedo: unexpected, creationAssessment:vi.fn(),creationConfirmReview: unexpected,
+      creationSeriesAdoption: unexpected,
       approve: unexpected, cancel: unexpected, createAgent: unexpected, createManual: unexpected,
       delete: unexpected, list: unexpected, reject: unexpected, send: unexpected, update: unexpected,
       subscribe: () => () => undefined,

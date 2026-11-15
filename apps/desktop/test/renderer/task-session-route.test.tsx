@@ -5,10 +5,13 @@ import {taskResourceApi,resourceDescriptor} from "../task-resource-fixtures.js";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import type {
+  TaskSessionCreationSeriesAdoptionRequestV1,
   TaskSessionDetailViewV1,
   TaskSessionSubscriptionEventV1,
 } from "@onepix/contracts";
+import { seriesCreationDocumentSchema } from "@onepix/domain";
 import {agentPlanSummarySchema} from "@onepix/contracts/agent";
+import { useState } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import type { OnePixApi } from "../../src/preload/api.js";
@@ -129,6 +132,153 @@ afterEach(() => {
 });
 
 describe("TaskSessionRoute", () => {
+  it("opens the original detail selected from the episode versions", async () => {
+    const episode = {
+      ...detail(),
+      conversation: [],
+      kind: "manual" as const,
+      series_episode_versions: [{ task_session_id: NEXT_ID }, { task_session_id: ID }],
+    };
+    const get = vi.fn<OnePixApi["taskSession"]["get"]>(async ({ task_session_id }) => ({
+      ...episode, task_session_id, display_title: task_session_id === ID ? "分集当前详情" : "分集历史详情",
+    }));
+    const api = {
+      agent: availableAgentApi(), taskResources: taskResourceApi(),
+      taskSession: { get, subscribe: vi.fn(() => () => undefined) },
+    } as unknown as OnePixApi;
+    function EpisodeRoute() {
+      const [id, open] = useState<string>(ID);
+      return <TaskSessionRoute api={api} taskSessionId={id} utilityReady onOpenTaskSession={open} />;
+    }
+    render(
+      <LocaleProvider settings={{ get: async () => ({ ui_language: "zh-CN" }), update: async value => value }} systemLanguages={["zh-CN"]}>
+        <EpisodeRoute />
+      </LocaleProvider>,
+    );
+    const versions = await screen.findByRole<HTMLSelectElement>("combobox", { name: "分集版本" });
+    expect(versions.value).toBe(ID);
+    expect(within(versions).getAllByRole("option").map(option => option.textContent)).toEqual(["版本 2", "版本 1"]);
+    await userEvent.selectOptions(versions, NEXT_ID);
+    await screen.findByRole("heading", { name: "分集历史详情" });
+    const historical = screen.getByRole<HTMLSelectElement>("combobox", { name: "分集版本" });
+    expect(historical.value).toBe(NEXT_ID);
+    await userEvent.selectOptions(historical, ID);
+    await screen.findByRole("heading", { name: "分集当前详情" });
+  });
+
+  it("opens an editable one-version episode directly in its own conversation", async () => {
+    const { creationFixture } = await import("../../../../packages/domain/test/creation-fixture.js");
+    const original = roughCutWaiting();
+    original.kind = "manual";
+    original.phase = "idle";
+    original.creation_document = creationFixture();
+    original.creation_capabilities = ["short-drama"];
+    original.creation = {
+      ...original.creation!, document_revision: 0, current_stage: "final", current_mode: "direct",
+      phase: "completed", pending_review: undefined, recoverable_status: { code: "completed", label: "Creation completed" },
+    };
+    original.runs = [{ ...original.runs[0]!, status: "completed", artifact_available: true }];
+    original.series_episode_versions = [{ task_session_id: ID }];
+    const route = renderRoute(vi.fn(), original);
+
+    const composer = await screen.findByRole("textbox", { name: "对话消息" });
+    expect(within(screen.getByRole("log")).getByText("做一条兔子视频")).toBeDefined();
+    expect(screen.queryByRole("button", { name: "继续编辑" })).toBeNull();
+    expect(screen.queryByText("此任务可在右侧预览或保存生成结果。")).toBeNull();
+    expect(route.creationNewIntent).not.toHaveBeenCalled();
+
+    await userEvent.type(composer, "调整本集字幕");
+    await userEvent.click(screen.getByRole("button", { name: "开始" }));
+    await waitFor(() => expect(route.creationNewIntent).toHaveBeenCalledWith(expect.objectContaining({
+      task_session_id: ID, message: "调整本集字幕",
+    })));
+  });
+
+  it("submits the exact accepted episode output and retries an uncertain response with the original operation", async () => {
+    const { creationFixture } = await import("../../../../packages/domain/test/creation-fixture.js");
+    const candidate = {
+      task_id: "task_episode_candidate",
+      episode_id: "episode_one",
+      episode_title: "兔子短片",
+      parent_task_session_id: NEXT_ID,
+      subject_digest: "b".repeat(64),
+      status: "available" as const,
+    };
+    const original: TaskSessionDetailViewV1 = {
+      ...roughCutWaiting(), kind: "manual", phase: "idle", creation_document: creationFixture(),
+      creation: { ...roughCutWaiting().creation!, document_revision: 0, current_stage: "final", phase: "completed", pending_review: undefined },
+      runs: [{ ...roughCutWaiting().runs[0]!, task_id: candidate.task_id, ordinal: 2, status: "completed", artifact_available: true }],
+      series_episode_versions: [{ task_session_id: ID }],
+      series_episode_adoption: { kind: "episode", candidate },
+    };
+    const submit = vi.fn<(request: TaskSessionCreationSeriesAdoptionRequestV1) => Promise<TaskSessionDetailViewV1>>()
+      .mockRejectedValueOnce({ code: "unavailable", retryable: true })
+      .mockResolvedValue({ ...original, series_episode_adoption: { kind: "episode", candidate: { ...candidate, status: "pending", proposal_id: "episode_proposal" } } });
+    const open = vi.fn();
+    renderAdoptionRoute(original, submit, open);
+
+    const button = await screen.findByRole("button", { name: "采用此分集版本" });
+    expect(screen.getByText("第 2 次生成")).toBeDefined();
+    expect(submit).not.toHaveBeenCalled();
+    expect(screen.queryByRole("button", { name: "确认采用" })).toBeNull();
+    await userEvent.click(button);
+    await userEvent.click(await screen.findByRole("button", { name: "重试采用操作" }));
+
+    const [originalRequest, retryRequest] = submit.mock.calls.map(([request]) => request);
+    expect(originalRequest).toMatchObject({ schema_version: 1, action: "request", task_session_id: ID,
+      expected_revision: 7, document_revision: 0, candidate_task_id: candidate.task_id, subject_digest: candidate.subject_digest });
+    expect(retryRequest).toEqual(originalRequest);
+    expect(await screen.findByText("待父任务确认")).toBeDefined();
+    await userEvent.click(screen.getByRole("button", { name: "打开父任务" }));
+    expect(open).toHaveBeenCalledWith(NEXT_ID);
+  });
+
+  it("lets the parent inspect an exact pending output and confirm only the selected proposal", async () => {
+    const projectId = `project_${"p".repeat(26)}` as const;
+    const candidate = {
+      proposal_id: "first_proposal", episode_id: "episode_one", episode_title: "第一集",
+      task_id: "task_first_candidate", child_task_session_id: NEXT_ID, submitted_at: "2026-09-02T00:00:00.000Z", output_ordinal: 2,
+    };
+    const sibling = { ...candidate, proposal_id: "second_proposal", episode_id: "episode_two", episode_title: "第二集", task_id: "task_second_candidate" };
+    const original: TaskSessionDetailViewV1 = {
+      ...roughCutWaiting(), phase: "idle", project_id: projectId, output_policy: "project",
+      creation: { ...roughCutWaiting().creation!, document_revision: 0, current_stage: "final", phase: "completed", pending_review: undefined },
+      creation_document: seriesCreationDocumentSchema.parse({ schema_version: 2, work_kind: "series", id: "series_work", revision: 0,
+        brief: { title: "兔子剧集", objective: "两集", language: "zh" }, artifacts: [], resource_bindings: [], series: {} }),
+      series_episode_adoption: { kind: "series", pending: [candidate, sibling] },
+    };
+    const submit = vi.fn<(request: TaskSessionCreationSeriesAdoptionRequestV1) => Promise<TaskSessionDetailViewV1>>()
+      .mockResolvedValue({ ...original, series_episode_adoption: { kind: "series", pending: [sibling] } });
+    const openOutput = vi.fn();
+    renderAdoptionRoute(original, submit, vi.fn(), openOutput);
+
+    const proposal = await screen.findByRole("group", { name: "第一集" });
+    expect(within(proposal).getByText("第 2 次生成")).toBeDefined();
+    await userEvent.click(within(proposal).getByRole("button", { name: "查看候选产物" }));
+    expect(openOutput).toHaveBeenCalledWith(candidate.task_id, projectId);
+    expect(submit).not.toHaveBeenCalled();
+    await userEvent.click(within(proposal).getByRole("button", { name: "确认采用" }));
+    expect(submit).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ schema_version: 1, action: "confirm",
+      task_session_id: ID, expected_revision: 7, document_revision: 0, proposal_id: candidate.proposal_id }));
+    await waitFor(() => expect(screen.queryByRole("group", { name: "第一集" })).toBeNull());
+    expect(screen.getByRole("group", { name: "第二集" })).toBeDefined();
+  });
+
+  function renderAdoptionRoute(
+    original: TaskSessionDetailViewV1,
+    submit: (request: TaskSessionCreationSeriesAdoptionRequestV1) => Promise<TaskSessionDetailViewV1>,
+    onOpenTaskSession: NonNullable<React.ComponentProps<typeof TaskSessionRoute>["onOpenTaskSession"]>,
+    onOpenEpisodeOutput?: (taskId: string, projectId: string) => void,
+  ) {
+    const api = { agent: availableAgentApi(), project: { list: async () => [] }, taskResources: taskResourceApi(), taskSession: {
+      get: async () => original, subscribe: () => () => undefined, creationSeriesAdoption: submit,
+    } } as unknown as OnePixApi;
+    render(<LocaleProvider settings={{ get: async () => ({ ui_language: "zh-CN" }), update: async value => value }} systemLanguages={["zh-CN"]}>
+      <TaskSessionRoute api={api} taskSessionId={ID} utilityReady onOpenTaskSession={onOpenTaskSession}
+        {...(onOpenEpisodeOutput ? { onOpenEpisodeOutput } : {})} />
+    </LocaleProvider>);
+  }
+
   it("shows persisted user send times above messages and a frozen reply duration without avatar space", async () => {
     vi.useFakeTimers({toFake:["Date","setInterval","clearInterval"]});
     vi.setSystemTime(new Date("2026-09-02T00:01:00.000Z"));

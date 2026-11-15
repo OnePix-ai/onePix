@@ -17,12 +17,13 @@ import {
   Trash2,
   X,
 } from "lucide-react";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 
 import type { OnePixApi } from "../../../../preload/api.js";
 import { useI18n } from "../../localization/LocaleProvider.js";
 import type { WorkspaceDestination } from "../workspace/workspace-state.js";
 import { RowActionMenu } from "./RowActionMenu.js";
+import { sidebarTaskRows, type SidebarTaskRow } from "./sidebar-task-rows.js";
 
 
 interface ProjectTreeProps {
@@ -39,6 +40,7 @@ interface ProjectTreeProps {
     project: RendererProjectSummaryV1,
   ) => void;
   readonly projects: readonly RendererProjectSummaryV1[];
+  readonly selectedEpisodeVersionIds?: readonly TaskSessionId[] | undefined;
 }
 
 export function ProjectTree({
@@ -52,6 +54,7 @@ export function ProjectTree({
   onProjectRemoved,
   onProjectUpdated,
   projects,
+  selectedEpisodeVersionIds,
 }: ProjectTreeProps): React.JSX.Element {
   return (
     <div className="project-tree">
@@ -68,6 +71,7 @@ export function ProjectTree({
           onProjectRemoved={onProjectRemoved}
           onProjectUpdated={onProjectUpdated}
           project={project}
+          selectedEpisodeVersionIds={selectedEpisodeVersionIds}
         />
       ))}
       <OtherGroup
@@ -77,6 +81,7 @@ export function ProjectTree({
         onNavigate={onNavigate}
         {...(onCreateSimilar === undefined ? {} : { onCreateSimilar })}
         newTaskDisabled={newTaskDisabled}
+        selectedEpisodeVersionIds={selectedEpisodeVersionIds}
       />
     </div>
   );
@@ -93,6 +98,7 @@ function ProjectGroup({
   onProjectRemoved,
   onProjectUpdated,
   project,
+  selectedEpisodeVersionIds,
 }: Omit<ProjectTreeProps, "projects"> & {
   readonly project: RendererProjectSummaryV1;
 }): React.JSX.Element {
@@ -251,6 +257,7 @@ function ProjectGroup({
           onNavigate={onNavigate}
           {...(onCreateSimilar === undefined ? {} : { onCreateSimilar })}
           similarDisabled={newTaskDisabled || unavailable}
+          selectedEpisodeVersionIds={selectedEpisodeVersionIds}
         />
       ) : null}
       {removing ? (
@@ -277,10 +284,11 @@ function OtherGroup({
   onNavigate,
   onCreateSimilar,
   newTaskDisabled,
+  selectedEpisodeVersionIds,
 }: Pick<
   ProjectTreeProps,
   "api" | "destination" | "historyRefreshKey" | "newTaskDisabled" |
-    "onCreateSimilar" | "onNavigate"
+    "onCreateSimilar" | "onNavigate" | "selectedEpisodeVersionIds"
 >): React.JSX.Element {
   const { t } = useI18n();
   const [expanded, setExpanded] = useState(true);
@@ -316,6 +324,7 @@ function OtherGroup({
           onNavigate={onNavigate}
           {...(onCreateSimilar === undefined ? {} : { onCreateSimilar })}
           similarDisabled={newTaskDisabled}
+          selectedEpisodeVersionIds={selectedEpisodeVersionIds}
         />
       ) : null}
     </section>
@@ -323,35 +332,18 @@ function OtherGroup({
 }
 
 function GroupTasks({
-  api,
+  api: { taskSession: api },
   destination,
   group,
   historyRefreshKey,
   onNavigate,
+  selectedEpisodeVersionIds,
 }: Pick<
   ProjectTreeProps,
-  "api" | "destination" | "historyRefreshKey" | "onCreateSimilar" |
-    "onNavigate"
+  "api" | "destination" | "historyRefreshKey" | "onCreateSimilar" | "onNavigate" | "selectedEpisodeVersionIds"
 > & {
   readonly group: NonNullable<HistoryListQueryV1["group"]>;
   readonly similarDisabled: boolean;
-}): React.JSX.Element {
-  return <TaskSessionGroupTasks api={api.taskSession} destination={destination} group={group} historyRefreshKey={historyRefreshKey} onNavigate={onNavigate} />;
-}
-
-
-function TaskSessionGroupTasks({
-  api,
-  destination,
-  group,
-  historyRefreshKey,
-  onNavigate,
-}: {
-  readonly api: OnePixApi["taskSession"];
-  readonly destination: WorkspaceDestination;
-  readonly group: NonNullable<HistoryListQueryV1["group"]>;
-  readonly historyRefreshKey: string;
-  readonly onNavigate: (destination: WorkspaceDestination) => void;
 }): React.JSX.Element {
   const { t } = useI18n();
   const [tasks, setTasks] = useState<readonly TaskSessionSummaryViewV1[]>();
@@ -361,6 +353,7 @@ function TaskSessionGroupTasks({
   const [nextCursor, setNextCursor] = useState<string>();
   const [loadingPage, setLoadingPage] = useState(false);
   const generation = useRef(0);
+  const loadedPageCount = useRef(0);
   const pending = useRef<{ request: number; refresh: boolean; discard: boolean } | undefined>(undefined);
   const load = (cursor?: string, invalidate = false): void => {
     // Progress publications may arrive faster than a full list snapshot. Keep
@@ -387,29 +380,48 @@ function TaskSessionGroupTasks({
       if (!retain) { tasksRef.current = undefined; setTasks(undefined); }
       setRetainTasks(retain); setFailed(true);
     };
-    let succeeded = false;
-    void api.list({
-      ...(cursor ? { cursor } : {}),
-      page_size: 100,
-      project_id: group.kind === "project" ? group.project_id : null,
-      schema_version: 1,
-    }).then(
-      (page) => {
-        if (!stillCurrent() || current.discard) return;
-        if (cursor && page.next_cursor === cursor) { fail(undefined); return; }
-        const next = cursor ? [...tasksRef.current ?? [], ...page.items] : page.items;
-        tasksRef.current = next; setTasks(next); setNextCursor(page.next_cursor);
+    void (async () => {
+      let succeeded = false;
+      try {
+        // Refresh the pages the user opened so a parent on a later page stays in the tree.
+        const pageLimit = cursor ? 1 : Math.max(1, loadedPageCount.current);
+        const items = cursor ? [...tasksRef.current ?? []] : [];
+        const seenCursors = new Set<string>();
+        let next = cursor;
+        let pagesRead = 0;
+        do {
+          if (next) seenCursors.add(next);
+          const page = await api.list({
+            ...(next ? { cursor: next } : {}),
+            page_size: 100,
+            project_id: group.kind === "project" ? group.project_id : null,
+            schema_version: 1,
+          });
+          if (!stillCurrent() || current.discard) return;
+          next = page.next_cursor;
+          if (next && seenCursors.has(next)) throw new Error("task_session_cursor_cycle");
+          items.push(...page.items);
+          pagesRead += 1;
+        } while (next && pagesRead < pageLimit);
+        loadedPageCount.current = cursor ? loadedPageCount.current + pagesRead : pagesRead;
+        tasksRef.current = items;
+        setTasks(items);
+        setNextCursor(next);
         succeeded = true;
-      }, fail,
-    ).finally(() => {
-      if (!stillCurrent()) return;
-      pending.current = undefined; setLoadingPage(false);
-      // A failure retains the existing explicit retry; never turn it into an
-      // unconditional retry loop. New successful snapshots can trail progress.
-      if ((succeeded || current.discard) && current.refresh) load();
-    });
+      } catch (error) {
+        fail(error);
+      } finally {
+        if (stillCurrent()) {
+          pending.current = undefined;
+          setLoadingPage(false);
+          // Failed snapshots wait for explicit retry. Progress can queue one trailing read.
+          if ((succeeded || current.discard) && current.refresh) load();
+        }
+      }
+    })();
   };
   useEffect(() => {
+    loadedPageCount.current = 0;
     tasksRef.current = undefined; setTasks(undefined); setFailed(false); setRetainTasks(false);
     return () => { generation.current += 1; pending.current = undefined; };
   }, [api, group.kind, group.kind === "project" ? group.project_id : "other"]);
@@ -429,63 +441,116 @@ function TaskSessionGroupTasks({
   if (tasks === undefined) {
     return <div className="project-task-state" role="status">{t("workspace.project.tasksLoading")}</div>;
   }
-  if (tasks.length === 0) {
+  const selectedId = destination.kind === "task-session" ? destination.task_session_id : undefined;
+  const rows = sidebarTaskRows(tasks, selectedId, selectedEpisodeVersionIds);
+  if (rows.length === 0 && !nextCursor) {
     return <>{failed ? failure() : null}<div className="project-task-state">{t("workspace.project.tasksEmpty")}</div></>;
   }
+
+  const tasksById = new Map(rows.map(({ task }) => [task.task_session_id, task]));
+  const childrenByParent = new Map<TaskSessionId, SidebarTaskRow[]>();
+  const rootTasks: SidebarTaskRow[] = [];
+  for (const row of rows) {
+    const { task } = row;
+    const parent = task.parent_task_session_id && tasksById.get(task.parent_task_session_id);
+    // A parent may be outside the loaded page. Keep the child navigable until it loads.
+    if (!parent || parent.parent_task_session_id || parent.project_id !== task.project_id) {
+      rootTasks.push(row);
+      continue;
+    }
+    const siblings = childrenByParent.get(parent.task_session_id);
+    if (siblings) siblings.push(row);
+    else childrenByParent.set(parent.task_session_id, [row]);
+  }
+
+  const onDeleted = (id: TaskSessionId): void => {
+    tasksRef.current = tasksRef.current?.flatMap(({ latest_episode, ...item }) => {
+      if (item.task_session_id === id) return [];
+      return [{ ...item, ...(latest_episode && latest_episode.task_session_id !== id ? { latest_episode } : {}) }];
+    });
+    setTasks(tasksRef.current);
+    load(undefined, true);
+    if (selectedId === id || selectedEpisodeVersionIds?.includes(id)) onNavigate({ kind: "new-task" });
+  };
+
   return (
     <>
-    {failed ? failure() : null}
-    <ul className="project-task-list">
-      {tasks.map((task) => (
-        <TaskSessionRow
-          api={api}
-          key={task.task_session_id}
-          onDeleted={(id) => {
-            tasksRef.current = tasksRef.current?.filter((item) => item.task_session_id !== id);
-            setTasks(tasksRef.current);
-            load(undefined, true);
-            if (destination.kind === "task-session" && destination.task_session_id === id) {
-              onNavigate({ kind: "new-task" });
-            }
-          }}
-          onNavigate={onNavigate}
-          onRenamed={() => load(undefined, true)}
-          selected={destination.kind === "task-session" &&
-            destination.task_session_id === task.task_session_id}
-          task={task}
-        />
-      ))}
-    </ul>
-    {nextCursor ? <button type="button" className="secondary-button library-control" disabled={loadingPage} onClick={() => load(nextCursor)}>{t("workspace.task.loadMore")}</button> : null}
+      {failed ? failure() : null}
+      <ul className="project-task-list">
+        {rootTasks.map((row) => (
+          <TaskSessionRow
+            api={api}
+            childTasks={childrenByParent.get(row.task.task_session_id)}
+            key={row.task.task_session_id}
+            onDeleted={onDeleted}
+            onNavigate={onNavigate}
+            onRenamed={() => load(undefined, true)}
+            selectedId={selectedId}
+            row={row}
+          />
+        ))}
+      </ul>
+      {nextCursor ? <button type="button" className="secondary-button library-control" disabled={loadingPage} onClick={() => load(nextCursor)}>{t("workspace.task.loadMore")}</button> : null}
     </>
   );
 }
 
 function TaskSessionRow({
   api,
+  childTasks,
   onDeleted,
   onNavigate,
   onRenamed,
-  selected,
-  task,
+  selectedId,
+  row: { task, selected },
 }: {
   readonly api: OnePixApi["taskSession"];
+  readonly childTasks?: readonly SidebarTaskRow[] | undefined;
   readonly onDeleted: (taskSessionId: TaskSessionId) => void;
   readonly onNavigate: (destination: WorkspaceDestination) => void;
   readonly onRenamed: (taskSessionId: TaskSessionId, title: string, revision: number) => void;
-  readonly selected: boolean;
-  readonly task: TaskSessionSummaryViewV1;
+  readonly selectedId: TaskSessionId | undefined;
+  readonly row: SidebarTaskRow;
 }): React.JSX.Element {
   const { t } = useI18n();
   const [renaming, setRenaming] = useState(false);
   const [deleting, setDeleting] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string>();
+  const [expanded, setExpanded] = useState(true);
+  const childrenId = useId();
   const menuTrigger = useRef<HTMLButtonElement>(null);
   const active = ["planning", "running"].includes(task.phase);
+  const episode = task.series_child?.kind === "episode";
+  const deleteLabel = t(episode ? "workspace.task.deleteEpisodeVersion" : "workspace.task.delete");
+  const selectedChildId = childTasks?.some(child => child.selected) ? selectedId : undefined;
+  useEffect(() => {
+    if (selectedChildId) setExpanded(true);
+  }, [selectedChildId]);
+  const disclosureLabel = childTasks && t(expanded ? "workspace.project.collapse" : "workspace.project.expand", {
+    name: task.display_title,
+  });
   return (
     <li className="project-task-item" data-task-session-id={task.task_session_id}>
-      <div aria-current={selected ? "page" : undefined} className="project-task-row">
+      <div
+        aria-current={selected ? "page" : undefined}
+        className={`project-task-row${childTasks ? " project-task-row--parent" : ""}`}
+      >
+        {childTasks ? (
+          <button
+            aria-controls={expanded ? childrenId : undefined}
+            aria-expanded={expanded}
+            aria-label={disclosureLabel}
+            className="icon-button project-expand-button"
+            onClick={() => setExpanded(current => !current)}
+            title={disclosureLabel}
+            type="button"
+          >
+            {expanded
+              ? <ChevronDown aria-hidden="true" size={15} />
+              : <ChevronRight aria-hidden="true" size={15} />}
+          </button>
+        ) : null}
         {renaming ? (
           <InlineRename
             cancelLabel={t("workspace.task.cancelRename")}
@@ -552,7 +617,7 @@ function TaskSessionRow({
                 danger: true,
                 disabled: active,
                 icon: <Trash2 aria-hidden="true" size={14} />,
-                label: t("workspace.task.delete"),
+                label: deleteLabel,
                 run: () => setDeleting(true),
               },
             ]}
@@ -566,8 +631,8 @@ function TaskSessionRow({
       {deleting ? (
         <ConfirmationDialog
           busy={busy}
-          confirmLabel={t("workspace.task.delete")}
-          copy={t("workspace.task.deleteCopy")}
+          confirmLabel={deleteLabel}
+          copy={t(episode ? "workspace.task.deleteEpisodeVersionCopy" : "workspace.task.deleteCopy")}
           onCancel={() => { setDeleting(false); menuTrigger.current?.focus(); }}
           onConfirm={() => {
             setBusy(true);
@@ -579,8 +644,23 @@ function TaskSessionRow({
               setError(t("workspace.task.operationFailed"));
             }).finally(() => setBusy(false));
           }}
-          title={t("workspace.task.deleteTitle", { name: task.display_title })}
+          title={episode ? deleteLabel : t("workspace.task.deleteTitle", { name: task.display_title })}
         />
+      ) : null}
+      {expanded && childTasks ? (
+        <ul className="project-child-task-list" id={childrenId}>
+          {childTasks.map(child => (
+            <TaskSessionRow
+              api={api}
+              key={child.task.task_session_id}
+              onDeleted={onDeleted}
+              onNavigate={onNavigate}
+              onRenamed={onRenamed}
+              selectedId={selectedId}
+              row={child}
+            />
+          ))}
+        </ul>
       ) : null}
     </li>
   );

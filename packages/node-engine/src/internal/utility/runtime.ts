@@ -2020,6 +2020,8 @@ export function createUtilityRuntime(
       case "task-session.creation-undo":
       case "task-session.creation-redo":
       case "task-session.creation-confirm-review":
+      case "task-session.creation-assessment":
+      case "task-session.creation-series-adoption":
       case "task-session.creation-budget-expand":
       case "task-session.creation-new-intent":
       case "task-session.approve":

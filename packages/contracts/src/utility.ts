@@ -97,6 +97,7 @@ import {
   taskSessionCreationRedoRequestSchema,
   taskSessionCreationConfirmReviewRequestSchema,
   taskSessionCreationAssessmentRequestSchema,
+  taskSessionCreationSeriesAdoptionRequestSchema,
 
   taskSessionCancelRequestSchema,
   taskSessionCreateAgentRequestSchema,
@@ -410,6 +411,7 @@ export const utilityCommandSchema = z.discriminatedUnion("type", [
     type: z.literal("task-session.creation-redo"),
   }).strict(),
   z.object({...utilityEnvelope,request:taskSessionCreationAssessmentRequestSchema,type:z.literal("task-session.creation-assessment")}).strict(),
+  z.object({...utilityEnvelope,request:taskSessionCreationSeriesAdoptionRequestSchema,type:z.literal("task-session.creation-series-adoption")}).strict(),
   z.object({
     ...utilityEnvelope,
     request: taskSessionCreationConfirmReviewRequestSchema,

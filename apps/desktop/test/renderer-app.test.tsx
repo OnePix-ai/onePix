@@ -1063,7 +1063,7 @@ it("binds the existing zero-run session file panel to its exact grant owner", as
   const summary = (taskId:string,title:string)=>taskSessionSummaryViewSchema.parse({run_count:0,schema_version:1,task_session_id:taskId,kind:detail.kind,phase:detail.phase,display_title:title,output_policy:detail.output_policy,revision:detail.revision,created_at:detail.created_at,updated_at:detail.updated_at});
   const stale=deferred<typeof detail>();
   harness.api.taskSession = {
-    creationBudgetExpand:vi.fn(),creationNewIntent:vi.fn(),creationPolicy:vi.fn(),creationContinue:vi.fn(),creationEdit:vi.fn(),creationUndo:vi.fn(),creationRedo:vi.fn(),creationAssessment:vi.fn(),creationConfirmReview:vi.fn(),
+    creationBudgetExpand:vi.fn(),creationNewIntent:vi.fn(),creationPolicy:vi.fn(),creationContinue:vi.fn(),creationEdit:vi.fn(),creationUndo:vi.fn(),creationRedo:vi.fn(),creationAssessment:vi.fn(),creationConfirmReview:vi.fn(),creationSeriesAdoption:vi.fn(),
     approve:vi.fn(),cancel:vi.fn(),createAgent:vi.fn(),createManual:vi.fn(),delete:vi.fn(),generate:vi.fn(),reject:vi.fn(),send:vi.fn(),update:vi.fn(),
     get:vi.fn<OnePixApi["taskSession"]["get"]>(async request=>request.task_session_id===id?detail:stale.promise),list:vi.fn<OnePixApi["taskSession"]["list"]>(async request=>({schema_version:1,items:request.project_id?[]:[summary(id,"Pending script source"),summary(otherId,"Other pending script")]})),subscribe:()=>()=>undefined,
   };
@@ -1118,7 +1118,7 @@ it("edits a manual work through the shared editor and conversation surface witho
   const creationNewIntent = vi.fn<OnePixApi["taskSession"]["creationNewIntent"]>(async () => { current = {...current, kind: "agent", phase: "conversing", revision: current.revision + 1}; return current; });
   harness.api.taskSession = {
     approve: vi.fn(), cancel: vi.fn(), createAgent: vi.fn(), createManual: vi.fn(), delete: vi.fn(), generate: vi.fn(), reject: vi.fn(), send: vi.fn(), update: vi.fn(),
-    creationBudgetExpand: vi.fn(), creationNewIntent, creationPolicy: vi.fn(), creationContinue: vi.fn(), creationEdit: vi.fn(), creationUndo: vi.fn(), creationRedo: vi.fn(), creationAssessment:vi.fn(),creationConfirmReview: vi.fn(),
+    creationBudgetExpand: vi.fn(), creationNewIntent, creationPolicy: vi.fn(), creationContinue: vi.fn(), creationEdit: vi.fn(), creationUndo: vi.fn(), creationRedo: vi.fn(), creationAssessment:vi.fn(),creationConfirmReview: vi.fn(), creationSeriesAdoption: vi.fn(),
     get: vi.fn(async () => current),
     list: vi.fn(async () => ({schema_version: 1 as const, items: [taskSessionSummaryViewSchema.parse({schema_version: 1, task_session_id: id, kind: current.kind, phase: current.phase, display_title: current.display_title, output_policy: current.output_policy, revision: current.revision, created_at: current.created_at, updated_at: current.updated_at, run_count: 1})]})),
     subscribe: (_sessionId, listener) => { listeners.add(listener); return () => {listeners.delete(listener);}; },
@@ -1794,7 +1794,7 @@ describe("Standard Quick Create", () => {
     const approve = vi.fn<OnePixApi["taskSession"]["approve"]>(unexpected);
     const creationConfirmReview = vi.fn<OnePixApi["taskSession"]["creationConfirmReview"]>(unexpected);
     harness.api.taskSession = {
-      createAgent, send, generate, approve, creationConfirmReview, creationAssessment:vi.fn(unexpected),
+      createAgent, send, generate, approve, creationConfirmReview, creationAssessment:vi.fn(unexpected), creationSeriesAdoption: vi.fn(unexpected),
       createManual: vi.fn(unexpected), cancel: vi.fn(unexpected), delete: vi.fn(unexpected),
       reject: vi.fn(unexpected), update: vi.fn(unexpected),
       creationBudgetExpand: vi.fn(unexpected), creationNewIntent: vi.fn(unexpected),

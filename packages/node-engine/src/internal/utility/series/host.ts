@@ -37,6 +37,7 @@ import type { NativeSeriesEpisodeCheckpointRecovery } from "./episode-checkpoint
 import type { NativeSeriesPublicationRecovery } from "./publication-recovery.js";
 
 import type { NativeSeriesEpisodeSupplementResult } from "./episode-supplement-result.js";
+import { adoptedEpisodeAssessment, type NativeSeriesEpisodeAdoption } from "./episode-adoption.js";
 
 interface Options {
  root:string;entry():DesktopCreationEntry;resources:TaskResourceStore;artifacts:ArtifactStore;manifest:StandardArtifactManifestRegistry;projects:Pick<ProjectRepository,"get">;packages:NativeAssetPackageReader;intents:Pick<ProjectOutputIntentStore,"load">;publisher:Pick<ProjectOutputPublisher,"complete">;
@@ -48,6 +49,7 @@ interface Options {
  afterCheckpoint?:NonNullable<SeriesProductionServices["series"]["afterCheckpoint"]>;
  recovery?: () => NativeSeriesRecovery;
  episodeSupplementResult?: () => NativeSeriesEpisodeSupplementResult;
+ episodeAdoption?: () => Pick<NativeSeriesEpisodeAdoption, "readProjection">;
  checkpointRecovery?: () => NativeSeriesEpisodeCheckpointRecovery;
  publicationRecovery?: () => NativeSeriesPublicationRecovery;
 }
@@ -165,14 +167,15 @@ export class NativeSeriesHost {
   return{final_video:output.final_video,thumbnail:output.thumbnail,publication:output.publication,assessment:output.assessment,...(project_publication?{project_publication}:{})};}
  async currentAssessment(id:string,signal:AbortSignal){const entry=this.options.entry(),state=await entry.sessions.get(id);if(!state||state.document.work_kind!=="series"||!state.document.series.delivery)return undefined;const ref=state.document.series.delivery,root=await entry.originalAdmission(ref.task_id);if(!root||root.task_session_id!==id||root.document.id!==state.document.id)throw Error("series_assessment_original_root");await this.authorize(root,signal,"read");const original=seriesDeliverySchema.parse(await this.json(ref,signal)),supplement=await this.options.episodeSupplementResult?.().readProjection(root,signal);
   const {status:_status,digest:_digest,...body}=original;
-  const delivery=supplement?await deriveSeriesDelivery({...body,episodes:supplement.episodes}):original;
-  const assessment=await this.assessment(root,delivery,signal);return{current:assessment.episodes.every(row=>row.current),assessment};}
- private async assessment(root:CreationAdmissionV2,delivery:SeriesDeliveryV1,signal:AbortSignal){const journal=seriesRunJournalSchema.parse(await this.json(delivery.journal,signal)),episodes=[];for(const episode of delivery.episodes){const node=journal.nodes.find(row=>row.episode_id===episode.episode_id);if(!node?.input_snapshot){const missing=delivery.episodes.map(row=>({episode_id:row.episode_id,selection_digest:productionDigest([row.episode_id,root.input_digest,null]),current:false,deterministic:"not-assessed" as const,perceptual:"not-assessed" as const})),value={schema_version:1 as const,series_id:delivery.series_id,target_digest:productionDigest(missing),media:delivery.status,story:"intent-only" as const,deterministic:"not-assessed" as const,perceptual:"not-assessed" as const,human:{status:"not-assessed" as const},episodes:missing};return seriesAssessmentSchema.parse({...value,digest:productionDigest(value)});}
+  const adoption=await this.options.episodeAdoption?.().readProjection(root,signal);
+  const delivery=adoption?.delivery??(supplement?await deriveSeriesDelivery({...body,episodes:supplement.episodes}):original);
+  const assessment=await this.assessment(root,delivery,signal,adoption?.selected);return{current:assessment.episodes.every(row=>row.current),assessment};}
+ private async assessment(root:CreationAdmissionV2,delivery:SeriesDeliveryV1,signal:AbortSignal,adopted?:ReadonlyMap<string,unknown>){const journal=seriesRunJournalSchema.parse(await this.json(delivery.journal,signal)),episodes=[];for(const episode of delivery.episodes){const node=journal.nodes.find(row=>row.episode_id===episode.episode_id);if(!node?.input_snapshot){const missing=delivery.episodes.map(row=>({episode_id:row.episode_id,selection_digest:productionDigest([row.episode_id,root.input_digest,null]),current:false,deterministic:"not-assessed" as const,perceptual:"not-assessed" as const})),value={schema_version:1 as const,series_id:delivery.series_id,target_digest:productionDigest(missing),media:delivery.status,story:"intent-only" as const,deterministic:"not-assessed" as const,perceptual:"not-assessed" as const,human:{status:"not-assessed" as const},episodes:missing};return seriesAssessmentSchema.parse({...value,digest:productionDigest(value)});}
   const input=episodeInputSnapshotSchema.parse(await this.json(node.input_snapshot,signal));
   let evidence;
   if(episode.status==="succeeded"&&episode.output){
-   const current=await this.options.entry().dependencies.quality?.current(node.task_session_id,signal);
-   const assessment=assessNativeSeriesEpisode(current,episode.output.final_video,node.task_session_id);
+   const assessment=adopted?.has(episode.episode_id)?await adoptedEpisodeAssessment(this,episode,signal):
+    assessNativeSeriesEpisode(await this.options.entry().dependencies.quality?.current(node.task_session_id,signal),episode.output.final_video,node.task_session_id);
    if(assessment)evidence={assessment,selection_digest:await seriesEpisodeSelectionDigest(input,episode.output.final_video)};
   }
   episodes.push({episode_id:episode.episode_id,input,...(evidence?{evidence}:{})});

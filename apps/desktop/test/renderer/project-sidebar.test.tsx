@@ -14,6 +14,7 @@ import {
   type HistoryTaskSummaryV1,
   type RendererProjectSummaryV1,
   type TaskCreationPresetV1,
+  type TaskSessionSummaryViewV1,
 } from "@onepix/contracts";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
@@ -230,6 +231,20 @@ function renderSidebar(
       next: Partial<React.ComponentProps<typeof ProjectSidebar>>,
     ) => rendered.rerender(localized({ ...props, ...next })),
   };
+}
+
+function projectTask(
+  taskSessionId: TaskSessionSummaryViewV1["task_session_id"],
+  title: string,
+  parentTaskSessionId?: TaskSessionSummaryViewV1["task_session_id"],
+) {
+  return taskSessionSummaryViewSchema.parse({
+    schema_version: 1, task_session_id: taskSessionId, display_title: title,
+    kind: "manual", phase: "idle", revision: 1, output_policy: "project",
+    project_id: PROJECT_A, run_count: 1,
+    created_at: "2026-10-13T00:00:00Z", updated_at: "2026-10-13T00:01:00Z",
+    ...(parentTaskSessionId ? { parent_task_session_id: parentTaskSessionId } : {}),
+  });
 }
 
 afterEach(() => cleanup());
@@ -509,6 +524,177 @@ describe("ProjectSidebar", () => {
     });
   });
 
+  it("nests episodes under the owning task and preserves disclosure and navigation", async () => {
+    const { api } = harness();
+    const parent = projectTask(`task_session_${"p".repeat(26)}`, "分集交付");
+    const other = projectTask(`task_session_${"o".repeat(26)}`, "另一部短剧");
+    const first = projectTask(`task_session_${"a".repeat(26)}`, "光影谜题", parent.task_session_id);
+    const second = projectTask(`task_session_${"b".repeat(26)}`, "星光地图", parent.task_session_id);
+    const third = projectTask(`task_session_${"c".repeat(26)}`, "会长大的宝藏", parent.task_session_id);
+    const otherEpisode = projectTask(`task_session_${"d".repeat(26)}`, "光影谜题", other.task_session_id);
+    vi.mocked(api.taskSession.list).mockImplementation(async query => ({
+      schema_version: 1,
+      items: query.project_id === PROJECT_A ? [first, other, second, otherEpisode, third, parent] : [],
+    }));
+    const mounted = renderSidebar(api);
+    const user = userEvent.setup();
+
+    await user.click(await screen.findByRole("button", { name: "展开春季新品" }));
+    const parentButton = await screen.findByRole("button", { name: "分集交付" });
+    const branch = parentButton.closest("li")!;
+    const sibling = screen.getByRole("button", { name: "另一部短剧" }).closest("li")!;
+    expect(within(branch).getByRole("list").parentElement).toBe(branch);
+    expect(within(branch).getAllByRole("listitem").map(item => item.textContent))
+      .toEqual(["光影谜题", "星光地图", "会长大的宝藏"]);
+    expect(within(sibling).getByRole("button", { name: "光影谜题" })).toBeDefined();
+
+    const toggle = within(branch).getByRole("button", { name: "收起分集交付" });
+    expect(toggle.getAttribute("aria-expanded")).toBe("true");
+    await user.click(toggle);
+    expect(within(branch).queryByRole("list")).toBeNull();
+    expect(toggle.getAttribute("aria-expanded")).toBe("false");
+    expect(mounted.onNavigate).not.toHaveBeenCalled();
+    await user.click(parentButton);
+    expect(mounted.onNavigate).toHaveBeenLastCalledWith({ kind: "task-session", task_session_id: parent.task_session_id });
+
+    mounted.rerenderSidebar({ destination: { kind: "task-session", task_session_id: second.task_session_id } });
+    expect(toggle.getAttribute("aria-expanded")).toBe("true");
+    const episode = within(branch).getByRole("button", { name: "星光地图" });
+    expect(episode.closest("[aria-current=page]")).not.toBeNull();
+    await user.click(episode);
+    expect(mounted.onNavigate).toHaveBeenLastCalledWith({ kind: "task-session", task_session_id: second.task_session_id });
+  });
+
+  it("keeps an episode reachable across pages and nests it once its parent arrives", async () => {
+    const { api } = harness();
+    const parent = projectTask(`task_session_${"p".repeat(26)}`, "较早的父任务");
+    const child = projectTask(`task_session_${"c".repeat(26)}`, "最近更新的分集", parent.task_session_id);
+    let currentParent = parent;
+    vi.mocked(api.taskSession.list).mockImplementation(async query => ({
+      schema_version: 1,
+      items: query.project_id === PROJECT_A ? (query.cursor ? [currentParent] : [child]) : [],
+      ...(query.project_id === PROJECT_A && !query.cursor ? { next_cursor: child.task_session_id } : {}),
+    }));
+    const mounted = renderSidebar(api);
+    const user = userEvent.setup();
+
+    await user.click(await screen.findByRole("button", { name: "展开春季新品" }));
+    expect(await screen.findByRole("button", { name: child.display_title })).toBeDefined();
+    await user.click(screen.getByRole("button", { name: "加载更多" }));
+    const branch = (await screen.findByRole("button", { name: parent.display_title })).closest("li")!;
+    expect(within(branch).getByRole("button", { name: child.display_title })).toBeDefined();
+    expect(screen.getAllByRole("button", { name: child.display_title })).toHaveLength(1);
+
+    // Opening a task refreshes the sidebar once its detail is loaded.
+    await user.click(within(branch).getByRole("button", { name: child.display_title }));
+    currentParent = { ...parent, display_title: "刷新后的父任务" };
+    mounted.rerenderSidebar({
+      destination: { kind: "task-session", task_session_id: child.task_session_id },
+      historyRefreshRevision: 1,
+    });
+    const refreshedBranch = (await screen.findByRole("button", { name: currentParent.display_title })).closest("li")!;
+    expect(within(refreshedBranch).getByRole("button", { name: child.display_title }).closest("[aria-current=page]")).not.toBeNull();
+  });
+
+  it("shows one row per episode across history and search, hiding shared preparation", async () => {
+    const { api } = harness();
+    const parent = projectTask(`task_session_${"p".repeat(26)}`, "短剧交付");
+    const otherParent = projectTask(`task_session_${"q".repeat(26)}`, "另一部短剧");
+    const old = {
+      ...projectTask(`task_session_${"a".repeat(26)}`, "光影谜题", parent.task_session_id),
+      series_child: { kind: "episode", series_id: "show", node_id: "episode_one", parent_run_ordinal: 2 } as const,
+    };
+    const latest = { ...old, task_session_id: `task_session_${"b".repeat(26)}` as const,
+      series_child: { ...old.series_child, parent_run_ordinal: 3 } };
+    const distinctEpisode = { ...old, task_session_id: `task_session_${"c".repeat(26)}` as const,
+      series_child: { ...old.series_child, node_id: "episode_two" } };
+    const distinctSeries = { ...old, task_session_id: `task_session_${"d".repeat(26)}` as const,
+      display_title: "另一系列的光影谜题", series_child: { ...old.series_child, series_id: "another_show" } };
+    const distinctParent = { ...old, task_session_id: `task_session_${"e".repeat(26)}` as const,
+      parent_task_session_id: otherParent.task_session_id };
+    const shared = { ...projectTask(`task_session_${"f".repeat(26)}`, "光影谜题素材", parent.task_session_id),
+      series_child: { kind: "shared-assets" } as const };
+    vi.mocked(api.taskSession.list).mockImplementation(async query => ({
+      schema_version: 1,
+      items: query.search ? [old, latest, shared] : query.project_id === PROJECT_A
+        ? [old, shared, distinctEpisode, latest, distinctSeries, parent, distinctParent, otherParent]
+        : [],
+    }));
+    const mounted = renderSidebar(api, { destination: { kind: "task-session", task_session_id: old.task_session_id } });
+    const user = userEvent.setup();
+    await user.click(await screen.findByRole("button", { name: "展开春季新品" }));
+
+    const branch = (await screen.findByRole("button", { name: parent.display_title })).closest("li")!;
+    const visible = within(branch).getAllByRole("button", { name: "光影谜题" });
+    expect(visible).toHaveLength(2);
+    expect(within(branch).getByRole("button", { name: distinctSeries.display_title })).toBeDefined();
+    expect(within(screen.getByRole("button", { name: otherParent.display_title }).closest("li")!)
+      .getByRole("button", { name: "光影谜题" })).toBeDefined();
+    expect(screen.queryByRole("button", { name: shared.display_title })).toBeNull();
+    const activeEpisode = visible.find(button => button.closest("[aria-current=page]"))!;
+    expect(activeEpisode).toBeDefined();
+    await user.click(activeEpisode);
+    expect(mounted.onNavigate).toHaveBeenLastCalledWith({ kind: "task-session", task_session_id: latest.task_session_id });
+
+    await user.type(screen.getByRole("searchbox", { name: "搜索任务" }), "光影谜题");
+    const results = within(screen.getByRole("region", { name: "任务搜索结果" }));
+    const result = await results.findByRole("button", { name: "光影谜题" });
+    expect(result.getAttribute("aria-current")).toBe("page");
+    expect(results.queryByRole("button", { name: shared.display_title })).toBeNull();
+  });
+
+  it("opens the current episode when only an older version matches the query", async () => {
+    const { api } = harness();
+    const parentId = `task_session_${"p".repeat(26)}` as const;
+    const latest = {
+      ...projectTask(`task_session_${"a".repeat(26)}`, "光影谜题终版", parentId),
+      series_child: { kind: "episode", series_id: "show", node_id: "episode_one", parent_run_ordinal: 3 } as const,
+    };
+    const match = {
+      ...projectTask(`task_session_${"b".repeat(26)}`, "原分集标题", parentId),
+      series_child: { ...latest.series_child, parent_run_ordinal: 2 }, latest_episode: latest,
+    };
+    vi.mocked(api.taskSession.list).mockImplementation(async query => ({
+      schema_version: 1, items: query.search === match.display_title ? [match] : [],
+    }));
+    const mounted = renderSidebar(api, { destination: { kind: "task-session", task_session_id: match.task_session_id } });
+    const user = userEvent.setup();
+    await user.type(screen.getByRole("searchbox"), match.display_title);
+    const result = await screen.findByRole("button", { name: latest.display_title });
+    expect(result.getAttribute("aria-current")).toBe("page");
+    await user.click(result);
+    expect(mounted.onNavigate).toHaveBeenLastCalledWith({ kind: "task-session", task_session_id: latest.task_session_id });
+  });
+
+  it("removes a deleted episode version even while its earlier version awaits refresh", async () => {
+    const { api } = harness();
+    const parent = projectTask(`task_session_${"p".repeat(26)}`, "短剧交付");
+    const latest = {
+      ...projectTask(`task_session_${"a".repeat(26)}`, "光影谜题终版", parent.task_session_id),
+      series_child: { kind: "episode", series_id: "show", node_id: "episode_one", parent_run_ordinal: 3 } as const,
+    };
+    const old = {
+      ...projectTask(`task_session_${"b".repeat(26)}`, "光影谜题旧版", parent.task_session_id),
+      series_child: { ...latest.series_child, parent_run_ordinal: 2 }, latest_episode: latest,
+    };
+    const nextPage = deferred<Awaited<ReturnType<OnePixApi["taskSession"]["list"]>>>();
+    let deleted = false;
+    vi.mocked(api.taskSession.list).mockImplementation(async query => query.project_id === PROJECT_A && deleted
+      ? nextPage.promise : { schema_version: 1, items: query.project_id === PROJECT_A ? [parent, old, latest] : [] });
+    api.taskSession.delete = vi.fn<OnePixApi["taskSession"]["delete"]>(async request => {
+      deleted = true;
+      return { removed: true, task_session_id: request.task_session_id };
+    });
+    renderSidebar(api);
+    const user = userEvent.setup();
+    await user.click(await screen.findByRole("button", { name: "展开春季新品" }));
+    await user.click(await screen.findByRole("button", { name: `${latest.display_title}更多操作` }));
+    await user.click(screen.getByRole("menuitem", { name: "删除此分集版本" }));
+    await user.click(within(screen.getByRole("dialog")).getByRole("button", { name: "删除此分集版本" }));
+    expect(await screen.findByRole("button", { name: old.display_title })).toBeDefined();
+    expect(screen.queryByRole("button", { name: latest.display_title })).toBeNull();
+    expect(api.taskSession.delete).toHaveBeenCalledWith(expect.objectContaining({ task_session_id: latest.task_session_id }));
+  });
 
   it("creates a folder project only after confirmation and opens a new task for it", async () => {
     const { api } = harness();

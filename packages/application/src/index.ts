@@ -414,6 +414,7 @@ export {seriesScriptInputSchema,seriesPreparedScriptsSchema,type SeriesScriptInp
 export {seriesProductionInputSchema,type SeriesProductionInputV1} from "./series/production-input.js";
 export {bindSeriesScriptContext} from "./series/script-slots.js";
 export {seriesEpisodeDeliverySchema,seriesDeliveryInputSchema,seriesDeliverySchema,deriveSeriesDelivery,type SeriesDeliveryV1} from "./series/delivery.js";
+export {adoptSeriesEpisodeDelivery} from "./series/episode-adoption.js";
 
 export {seriesConsumptionSchema,deriveSeriesImpact,type SeriesImpactInputV1,type SeriesImpactReportV1} from "./series/impact-service.js";
 export {seriesAssessmentSchema,assessSeriesDelivery,seriesEpisodeSelectionDigest,type SeriesAssessmentInputV1,type SeriesAssessmentV1,type SeriesAssessmentPorts} from "./series/assessment-service.js";

@@ -21,7 +21,7 @@ export interface UtilityTaskSessionHostDependencies {
   readonly recordReadFailure?:(record:TaskSessionReadFailureDiagnostic)=>void;
   readonly clock: { now(): Date };
   readonly post: (event: UtilityEvent) => void;
-  readonly service: Pick<UtilityTaskSessionService,"creationPolicy"|"creationContinue"|"creationEdit"|"creationUndo"|"creationRedo"|"creationConfirmReview"|"creationAssessment"|"creationBudgetExpand"|"creationNewIntent"|"initialize"|"subscribe"|"observeBatchActivity"|"observeRunOutcome"|"approve"|"cancel"|"createAgent"|"createManual"|"delete"|"generate"|"get"|"list"|"reject"|"send"|"update">;
+  readonly service: Pick<UtilityTaskSessionService,"creationPolicy"|"creationContinue"|"creationEdit"|"creationUndo"|"creationRedo"|"creationConfirmReview"|"creationAssessment"|"creationSeriesAdoption"|"creationBudgetExpand"|"creationNewIntent"|"initialize"|"subscribe"|"observeBatchActivity"|"observeRunOutcome"|"approve"|"cancel"|"createAgent"|"createManual"|"delete"|"generate"|"get"|"list"|"reject"|"send"|"update">;
 }
 
 export class UtilityTaskSessionHost {
@@ -94,7 +94,10 @@ export class UtilityTaskSessionHost {
           return;
         case "task-session.creation-assessment":
           this.#postDetail(command,await this.#dependencies.service.creationAssessment(command.request));
-          break;
+          return;
+        case "task-session.creation-series-adoption":
+          this.#postDetail(command, await this.#dependencies.service.creationSeriesAdoption(command.request));
+          return;
         case "task-session.creation-confirm-review":
           this.#postDetail(command, await this.#dependencies.service.creationConfirmReview(command.request));
           return;

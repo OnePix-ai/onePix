@@ -34,6 +34,39 @@ function partial(value: TaskSessionDetailViewV1) {
  return { ...value, conversation: value.conversation.slice(0, 50), conversation_next_cursor: 49 };
 }
 
+it("retains episode versions when newer updates omit them and clears them on replacement or navigation", async () => {
+ const first = deferred<TaskSessionDetailViewV1>();
+ const oldId = `task_session_${"p".repeat(26)}`;
+ const otherId = `task_session_${"b".repeat(26)}`;
+ const versions = [{ task_session_id: oldId }, { task_session_id: ID }];
+ let receive!: (event: TaskSessionSubscriptionEventV1) => void;
+ const get = vi.fn<TaskSessionApi["get"]>().mockImplementationOnce(() => first.promise)
+  .mockResolvedValueOnce({ ...detail(3), revision: 3, series_episode_versions: [] })
+  .mockResolvedValue({ ...detail(), task_session_id: otherId });
+ const api = { get, subscribe: (_id: string, callback: typeof receive) => { receive = callback; return () => undefined; } } as unknown as TaskSessionApi;
+ const { result, rerender } = renderHook(({ id }) => useTaskSession(api, id, true), { initialProps: { id: ID } });
+ const update = (next: TaskSessionDetailViewV1) => receive({
+  schema_version: 1, task_session_id: ID, detail: next, sequence: next.revision, timestamp: next.updated_at,
+ });
+ await act(async () => update({ ...detail(2), revision: 2 }));
+ const firstWithVersions = { ...detail(), series_episode_versions: versions };
+ await act(async () => first.resolve(firstWithVersions));
+ expect(result.current.detail?.revision).toBe(2);
+ expect(result.current.detail?.creation?.aggregate_revision).toBe(2);
+ expect(result.current.detail?.series_episode_versions).toEqual(versions);
+
+ await act(async () => { await result.current.run("updating", async () => ({ ...detail(3), revision: 3 })); });
+ expect(result.current.detail?.series_episode_versions).toEqual(versions);
+ await act(async () => result.current.refresh());
+ expect(result.current.detail?.series_episode_versions).toEqual([]);
+ await act(async () => update({ ...detail(4), revision: 4, series_episode_versions: versions }));
+ expect(result.current.detail?.series_episode_versions).toEqual(versions);
+
+ rerender({ id: otherId });
+ await waitFor(() => expect(result.current.detail?.task_session_id).toBe(otherId));
+ expect(result.current.detail?.series_episode_versions).toBeUndefined();
+});
+
 it("shows the first page while retaining mutation authority until all pages are complete", async () => {
  const tail = deferred<TaskSessionDetailViewV1>();
  const first = partial(detail());

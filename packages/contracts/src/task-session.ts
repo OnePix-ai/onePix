@@ -1,7 +1,7 @@
 import {seriesAssessmentSchema} from "@onepix/application";
 import {productionAssessmentSchema} from "@onepix/domain";
 import {productionWorkViewSchema} from "./production-work.js";
-import { creationParentAllowanceSchema, resourceRevisionRefSchema } from "@onepix/domain";
+import { creationParentAllowanceSchema, resourceRefSchema, resourceRevisionRefSchema } from "@onepix/domain";
 import { creationResearchAuthorizationSchema, creationAuthorizationSchema } from "@onepix/domain";
 import {
   agentConversationDecisionSchema, agentPublicErrorSchema,
@@ -17,6 +17,7 @@ import {
   currentTaskAgentCompositionSchema,
   creationStageSchema,
   manualTaskCreationDraftSchema,
+  productionIdSchema,
   projectIdSchema,
   taskAgentCompositionSchema,
   taskConversationEventSchema,
@@ -63,6 +64,7 @@ export const taskSessionIpcChannels = {
   creationRedo: "task-session:creation-redo",
   creationConfirmReview: "task-session:creation-confirm-review",
   creationAssessment: "task-session:creation-assessment",
+  creationSeriesAdoption: "task-session:creation-series-adoption",
 
   approve: "task-session:approve",
   cancel: "task-session:cancel",
@@ -196,6 +198,51 @@ const taskSessionCreationDocumentRequestFields = {
 export const taskSessionCreationAssessmentRequestSchema=z.object({...taskSessionCreationDocumentRequestFields,report_id:creationIdentifierSchema,subject_digest:z.string().regex(/^[a-f0-9]{64}$/u),verdict:z.enum(["pass","fail"])}).strict();
 export type TaskSessionCreationAssessmentRequestV1=z.infer<typeof taskSessionCreationAssessmentRequestSchema>;
 
+const assessmentSubjectDigestSchema = z.string().regex(/^[a-f0-9]{64}$/u);
+export const taskSessionCreationSeriesAdoptionRequestSchema = z.discriminatedUnion("action", [
+  z.object({
+    ...taskSessionCreationDocumentRequestFields,
+    action: z.literal("request"),
+    candidate_task_id: taskIdSchema,
+    subject_digest: assessmentSubjectDigestSchema,
+  }).strict(),
+  z.object({
+    ...taskSessionCreationDocumentRequestFields,
+    action: z.literal("confirm"),
+    proposal_id: productionIdSchema,
+  }).strict(),
+]);
+export type TaskSessionCreationSeriesAdoptionRequestV1 = z.infer<typeof taskSessionCreationSeriesAdoptionRequestSchema>;
+
+const seriesEpisodeAdoptionViewSchema = z.discriminatedUnion("kind", [
+  z.object({
+    kind: z.literal("episode"),
+    parent_task_session_id: taskSessionIdSchema.optional(),
+    candidate: z.object({
+      task_id: taskIdSchema,
+      episode_id: productionIdSchema,
+      episode_title: taskDisplayTitleSchema,
+      parent_task_session_id: taskSessionIdSchema,
+      subject_digest: assessmentSubjectDigestSchema,
+      status: z.enum(["available", "pending", "adopted"]),
+      proposal_id: productionIdSchema.optional(),
+    }).strict().optional(),
+  }).strict(),
+  z.object({
+    kind: z.literal("series"),
+    selection: resourceRefSchema.optional(),
+    pending: z.array(z.object({
+      proposal_id: productionIdSchema,
+      episode_id: productionIdSchema,
+      episode_title: taskDisplayTitleSchema,
+      task_id: taskIdSchema,
+      child_task_session_id: taskSessionIdSchema,
+      submitted_at: isoDateTimeSchema,
+      output_ordinal: z.number().int().safe().positive().optional(),
+    }).strict()).max(256),
+  }).strict(),
+]);
+
 const requestedCreationPolicySchema = z.discriminatedUnion("mode", [
   z.object({ mode: z.literal("direct") }).strict(),
   z.object({ mode: z.literal("plan_review") }).strict(),
@@ -305,22 +352,47 @@ export const taskSessionRunSummarySchema = z.object({
   updated_at: isoDateTimeSchema,
 }).strict();
 
-export const taskSessionSummaryViewSchema = z.object({
+const taskSessionSummaryFields = z.object({
   created_at: isoDateTimeSchema,
   display_title: taskDisplayTitleSchema,
   kind: z.enum(["agent", "manual"]),
   last_outcome: taskSessionOutcomeSchema.optional(),
   latest_run: taskSessionRunSummarySchema.optional(),
   output_policy: taskOutputPolicySchema,
+  parent_task_session_id: taskSessionIdSchema.optional(),
   persistence_warning: z.boolean().optional(),
   phase: taskSessionPhaseSchema,
   project_id: projectIdSchema.optional(),
   revision: expectedRevisionSchema,
   run_count: z.number().int().safe().nonnegative(),
   schema_version: z.literal(1),
+  series_child: z.discriminatedUnion("kind", [
+    z.object({
+      kind: z.literal("episode"),
+      series_id: productionIdSchema,
+      node_id: productionIdSchema,
+      parent_run_ordinal: z.number().int().min(1).max(256),
+    }).strict(),
+    z.object({kind: z.literal("shared-assets")}).strict(),
+  ]).optional(),
   task_session_id: taskSessionIdSchema,
   updated_at: isoDateTimeSchema,
 }).strict();
+
+export const taskSessionSummaryViewSchema = taskSessionSummaryFields.extend({
+  latest_episode: taskSessionSummaryFields.optional(),
+}).superRefine((summary, context) => {
+  const latest = summary.latest_episode;
+  if (!latest) return;
+  const original = summary.series_child;
+  const current = latest.series_child;
+  if (original?.kind !== "episode" || current?.kind !== "episode" || !summary.parent_task_session_id || !summary.project_id ||
+      latest.parent_task_session_id !== summary.parent_task_session_id || latest.project_id !== summary.project_id ||
+      latest.task_session_id === summary.task_session_id || current.series_id !== original.series_id || current.node_id !== original.node_id ||
+      current.parent_run_ordinal <= original.parent_run_ordinal) {
+    context.addIssue({code: "custom", message: "Latest episode ownership mismatch", path: ["latest_episode"]});
+  }
+});
 
 export const taskSessionDetailViewSchema = z.object({
   agent_attempt_ids: z.array(taskSessionAgentAttemptIdSchema).max(128),
@@ -367,12 +439,20 @@ export const taskSessionDetailViewSchema = z.object({
   revision: expectedRevisionSchema,
   runs: z.array(taskSessionRunSummarySchema).max(256),
   schema_version: z.literal(1),
+  series_episode_adoption: seriesEpisodeAdoptionViewSchema.optional(),
+  series_episode_versions: z.array(z.object({task_session_id: taskSessionIdSchema}).strict()).max(256).optional(),
   task_session_id: taskSessionIdSchema,
   updated_at: isoDateTimeSchema,
 }).strict().superRefine((detail, context) => {
   if(detail.planning_request&&(detail.planning_request.task_session_id!==detail.task_session_id||detail.phase!=="planning"))context.addIssue({code:"custom",message:"Planning claim ownership mismatch",path:["planning_request"]});
   if(detail.planning_status&&!detail.planning_request)context.addIssue({code:"custom",message:"Planning status requires original claim",path:["planning_status"]});
   if(detail.planning_failure&&(detail.planning_failure.original_request.task_session_id!==detail.task_session_id||!detail.agent_attempt_ids.includes(detail.planning_failure.agent_session_id)))context.addIssue({code:"custom",message:"Planning failure ownership mismatch",path:["planning_failure"]});
+  if (detail.series_episode_versions?.length) {
+    const versions = new Set(detail.series_episode_versions.map(version => version.task_session_id));
+    if (versions.size !== detail.series_episode_versions.length || !versions.has(detail.task_session_id)) {
+      context.addIssue({code:"custom", message:"Series episode version ownership mismatch", path:["series_episode_versions"]});
+    }
+  }
   if (
     detail.creation !== undefined &&
     detail.creation.task_session_id !== detail.task_session_id

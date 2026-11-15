@@ -8,13 +8,16 @@ import {tmpdir} from "node:os";
 import {join} from "node:path";
 import {FsTaskStore,FsTaskWorkspaceStore,FileTaskSessionStore,FsArtifactStore,TaskResourceStore,FileTaskMetadataInitializer} from "@onepix/persistence";
 import {DesktopCreationEntry} from "../../../../packages/node-engine/src/internal/utility/task-session/creation-entry.js";
+import {CreationTaskSessionService} from "../../../../packages/node-engine/src/internal/utility/task-session/creation-service.js";
 import {NativeSeriesPlanStore} from "../../../../packages/node-engine/src/internal/utility/series/plan-store.js";
 import {NativeSeriesChildAuthority} from "../../../../packages/node-engine/src/internal/utility/task-session/creation-series-proof.js";
 import {NativeProductionStageStore} from "../../../../packages/node-engine/src/internal/utility/short-drama/records.js";
 import {assetHostFixture} from "./asset-preparation-host-fixture.js";
-import {seriesCreationDocumentSchema,pipelineRequestSchema,seriesRunNodeSchema} from "@onepix/domain";
-import {productionValueDigest,deriveSeriesChildRequest} from "@onepix/application";
-import {creationAdmissionAuthorization} from "@onepix/agent-contracts";
+import {seriesCreationDocumentSchema,pipelineRequestSchema,seriesRunNodeSchema,type TaskRunV1} from "@onepix/domain";
+import {productionValueDigest,deriveSeriesChildRequest,seriesChildIdentity} from "@onepix/application";
+import {creationAdmissionAuthorization,creationAdmissionIdentity,creationAdmissionSchema} from "@onepix/agent-contracts";
+import {taskSessionPageViewSchema, taskSessionSummaryViewSchema} from "@onepix/contracts";
+import {creationFixture} from "../../../../packages/domain/test/creation-fixture.js";
 import {seriesChildFixture} from "../../../../packages/application/test/series-child-fixture.js";
 it("uses the actual Controller, pinned snapshot and immutable native child identity without resubmitting a running child",async()=>{
  const root=await realpath(await mkdtemp(join(tmpdir(),"onepix-series-entry-"))),signal=new AbortController().signal;
@@ -25,8 +28,150 @@ it("uses the actual Controller, pinned snapshot and immutable native child ident
  const original=(await entry.originalAdmission(rootTask))!,fixture=await seriesChildFixture({task_id:rootTask,operation_id:original.operation_id,identity_digest:original.identity_digest,admission_digest:await productionValueDigest(original),provider_snapshot_digest:original.provider_snapshot!.digest,allowance_owner_id:creationAdmissionAuthorization(original).parent_allowance.owner_id}),stage=new NativeProductionStageStore({artifacts,admission:original,originalAdmission:id=>entry.originalAdmission(id)}),plans=new NativeSeriesPlanStore({task_id:rootTask,resources,stages:stage,authorize:async()=>{}});for(const [ref,value]of [[fixture.execution.nodes[0]!.request,fixture.request],[fixture.execution.nodes[0]!.document,fixture.document]] as const){const actual=await resources.putJson(rootTask,value,signal);Object.assign(ref,actual);}const {digest:_old,...body}=fixture.execution;const {sealSeriesExecutionPlan}=await import("@onepix/application"),plan=await plans.retain(await sealSeriesExecutionPlan(body),signal),authority=new NativeSeriesChildAuthority({originalAdmission:id=>entry.originalAdmission(id),readPlan:(_root,_id,active,reference)=>plans.readOriginal(reference!,active),readJson:(ref,active)=>plans.readJson(ref,active)});
  let active=true;children=new NativeSeriesChildEntry({entry:()=>entry,resources,plans:()=>plans,authority,authorizeRoot:async()=>{if(!active)throw Error("Original root stopped");}});const derived=await deriveSeriesChildRequest({plan:plan.value,node_id:"shared_assets",request:fixture.request,document:fixture.document}),node=seriesRunNodeSchema.parse({...plan.value.nodes[0]!,task_id:derived.task_id,task_session_id:derived.task_session_id,operation_id:derived.operation_id,work_id:derived.work_id,request:plan.value.nodes[0]!.request,document:plan.value.nodes[0]!.document,plan:plan.reference,status:"dispatched",cancel_requested:false});
  expect((await children.dispatch(original,node,derived,signal)).status).toBe("running");expect(starts).toBe(2);expect((await entry.originalAdmission(node.task_id))!.source.kind).toBe("series_child");expect((await entry.sessions.get(node.task_session_id))!.document.work_kind).toBe("asset_preparation");expect((await children.recover(original,node,derived,signal)).status).toBe("running");expect(starts).toBe(2);active=false;await expect(children.recover(original,node,derived,signal)).rejects.toThrow("Original root stopped");expect(starts).toBe(2);
+
+ const unexpected = async () => { throw Error("Task list must not invoke planning"); };
+ const service = new CreationTaskSessionService({
+  entry, metadata, clock,
+  planner: { approve: unexpected, cancel: unexpected, get: unexpected, plan: unexpected, recoverGenerate: unexpected, reject: unexpected },
+ });
+ const listProject = () => service.list({ schema_version: 1, project_id: f.input.manifest.project_id });
+ const nextRootRun = `task_${"n".repeat(26)}`;
+ await entry.bind(nextRootRun, { ...(await workspaces.load(rootTask))!, task_id: nextRootRun }, rootSession);
+ const rootMetadata = (await metadata.get(rootSession))!;
+ const childMetadata = (await metadata.get(node.task_session_id))!;
+ const unrelatedSession = `task_session_${"u".repeat(26)}`;
+ expect(await metadata.save({ ...childMetadata, task_session_id: unrelatedSession, revision: 0, run_task_ids: [] }, null)).toBe(true);
+
+ const { items } = await listProject();
+ expect(items.find(item => item.task_session_id === rootSession)).toMatchObject({ latest_run: { task_id: nextRootRun } });
+ expect(items.find(item => item.task_session_id === node.task_session_id)).toMatchObject({
+  parent_task_session_id: rootSession, series_child: {kind:"shared-assets"},
+ });
+ expect(items.filter(item => item.parent_task_session_id !== undefined).map(item => item.task_session_id)).toEqual([node.task_session_id]);
+
+ // Continuing a child in the editor changes the session kind and appends new runs.
+ const nextChildRun = `task_${"m".repeat(26)}`;
+ expect(await metadata.save({
+  ...childMetadata, kind: "agent", phase: "conversing", revision: childMetadata.revision + 1,
+  run_task_ids: [...childMetadata.run_task_ids, nextChildRun],
+ }, childMetadata.revision)).toBe(true);
+ const promoted = (await listProject()).items.find(item => item.task_session_id === node.task_session_id);
+ expect(promoted).toMatchObject({ kind: "agent", latest_run: { task_id: nextChildRun }, parent_task_session_id: rootSession });
+
+ expect(await metadata.remove(rootSession, rootMetadata.revision)).toBe(true);
+ const orphan = (await listProject()).items.find(item => item.task_session_id === node.task_session_id);
+ expect(orphan).toBeDefined();
+ expect(orphan?.series_child).toEqual({kind: "shared-assets"});
+ expect(orphan).not.toHaveProperty("parent_task_session_id");
+ expect(starts).toBe(2);
  }finally{await rm(root,{recursive:true,force:true});}
 },120000);
+
+it("projects retained versions of just the same episode under the same series task", async () => {
+  const root = await realpath(await mkdtemp(join(tmpdir(), "onepix-series-versions-")));
+  try {
+    const project_id = `project_${"p".repeat(26)}`;
+    const parentSessionId = `task_session_${"r".repeat(26)}`;
+    const otherParentSessionId = `task_session_${"o".repeat(26)}`;
+    const at = "2026-10-21T00:00:00Z";
+    const clock = {now: () => new Date(at)};
+    const metadata = new FileTaskSessionStore(root);
+    const runs = new Map<string, TaskRunV1>();
+    const unexpected = async () => { throw Error("Display reads must not start work"); };
+    const entry = new DesktopCreationEntry({
+      root, clock, metadata,
+      tasks: {loadRun: async id => runs.get(id), loadMetadata: async () => undefined},
+      workspaces: {load: unexpected},
+      artifacts: {list: unexpected, get: unexpected},
+      snapshots: {retainForTasks: unexpected},
+      kernel: {cancel: unexpected, startWithAcceptance: () => { throw Error("Unexpected dispatch"); }},
+    });
+    const record = {schema_version: 1 as const, kind: "manual" as const, phase: "idle" as const,
+      revision: 0, display_title: "同名", output_policy: "project" as const, project_id,
+      created_at: at, updated_at: at, agent_session_ids: []};
+    const series = async (key: string, task_session_id: string, series_id: string) => {
+      const task_id = `task_${key.repeat(26)}`;
+      const operation_id = `series_${key}`;
+      const document = seriesCreationDocumentSchema.parse({schema_version: 2, work_kind: "series", id: "series_work", revision: 0,
+        brief: {title: "约定", objective: "分集", language: "zh"}, artifacts: [], resource_bindings: [], series: {}});
+      const request = pipelineRequestSchema.parse({schema_version: 1, pipeline_id: "series-production", pipeline_version: "1.0.0",
+        input: {series_id, requested_episode_ids: ["E1", "E2"]}});
+      const original = creationAdmissionSchema.parse({schema_version: 2, task_id, task_session_id, operation_id, scope: "project",
+        project_id, document, input_revision: 0, resource_catalog_revision: 0, resources: [], models: [], request,
+        source: {kind: "direct"}, budget: {max_calls: null, max_cost_microunits: 0}, estimated_cost: {kind: "unknown"},
+        intent_journal_revision: null, admitted_at: at, input_digest: await productionValueDigest(request), identity_digest: "0".repeat(64)});
+      const admitted = await entry.admissions.save({...original, identity_digest: await productionValueDigest(creationAdmissionIdentity(original))});
+      runs.set(task_id, {schema_version: 1, task_id, pipeline_id: "series-production", pipeline_version: "1.0.0", status: "completed",
+        origin: {kind: "creation", task_session_id, operation_id}, provider_invocation_scope: "direct", created_at: at, updated_at: at});
+      return admitted;
+    };
+    const episode = async (parent: Awaited<ReturnType<typeof series>>, episodeId: string, display_title = record.display_title) => {
+      const node_id = `episode_${(await productionValueDigest(episodeId)).slice(0,40)}`;
+      const {work_id, ...identity} = await seriesChildIdentity(parent.identity_digest, node_id);
+      const document = {...creationFixture(), id: work_id};
+      const request = pipelineRequestSchema.parse({schema_version: 1, pipeline_id: "short-drama", pipeline_version: "1.0.0", input: {}});
+      const original = creationAdmissionSchema.parse({ ...parent, ...identity, document, request,
+        source: {kind: "series_child", execution_policy: {schema_version: 1, mode: "direct", submitted_input_revision: 0}},
+        series_parent: {task_id: parent.task_id, operation_id: parent.operation_id, identity_digest: parent.identity_digest, node_id,
+          plan: {schema_version: 1, task_id: parent.task_id, id: `res_${"p".repeat(26)}`, digest: "a".repeat(64)}},
+        input_digest: await productionValueDigest(request), identity_digest: "0".repeat(64),
+      });
+      await entry.admissions.save({...original, identity_digest: await productionValueDigest(creationAdmissionIdentity(original))});
+      expect(await metadata.save({...record, display_title, task_session_id: identity.task_session_id, run_task_ids: [identity.task_id]}, null)).toBe(true);
+      return {...identity, node_id};
+    };
+    const firstRoot = await series("a", parentSessionId, "series_A");
+    const secondRoot = await series("b", parentSessionId, "series_A");
+    const otherSeries = await series("c", parentSessionId, "series_B");
+    const otherParent = await series("d", otherParentSessionId, "series_A");
+    expect(await metadata.save({...record, task_session_id: parentSessionId,
+      run_task_ids: [firstRoot.task_id, secondRoot.task_id, otherSeries.task_id]}, null)).toBe(true);
+    expect(await metadata.save({...record, task_session_id: otherParentSessionId, run_task_ids: [otherParent.task_id]}, null)).toBe(true);
+    const first = await episode(firstRoot, "E1", "只匹配早期标题");
+    const second = await episode(secondRoot, "E1", "最新分集标题");
+    await episode(otherSeries, "E1");
+    await episode(otherParent, "E1");
+    await episode(secondRoot, "E2");
+    const service = new CreationTaskSessionService({entry, metadata, clock,
+      planner: {approve: unexpected, cancel: unexpected, get: unexpected, plan: unexpected, recoverGenerate: unexpected, reject: unexpected},
+    });
+
+    const {items} = taskSessionPageViewSchema.parse(await service.list({schema_version: 1, project_id}));
+    expect(items.find(item => item.task_session_id === first.task_session_id)).toMatchObject({
+      parent_task_session_id: parentSessionId,
+      series_child: {kind: "episode", series_id: "series_A", node_id: first.node_id, parent_run_ordinal: 1},
+      latest_episode: {task_session_id: second.task_session_id, display_title: "最新分集标题",
+        series_child: {kind: "episode", parent_run_ordinal: 2}},
+    });
+    expect(items.find(item => item.task_session_id === second.task_session_id)).toMatchObject({
+      series_child: {kind: "episode", series_id: "series_A", node_id: first.node_id, parent_run_ordinal: 2},
+    });
+    expect(items.find(item => item.task_session_id === second.task_session_id)).not.toHaveProperty("latest_episode");
+    const oldest = items.find(item => item.task_session_id === first.task_session_id)!;
+    expect(taskSessionSummaryViewSchema.safeParse({...oldest,
+      latest_episode: {...oldest.latest_episode, parent_task_session_id: otherParentSessionId},
+    }).success).toBe(false);
+    const search = await service.list({schema_version: 1, project_id, search: "只匹配早期标题"});
+    expect(search.items.map(item => [item.task_session_id, item.latest_episode?.task_session_id]))
+      .toEqual([[first.task_session_id, second.task_session_id]]);
+    const page = await service.list({schema_version: 1, project_id, page_size: 1});
+    expect(page.next_cursor).toBe(page.items[0]!.task_session_id);
+    const read = (task_session_id: string) => service.get({schema_version: 1, task_session_id});
+    for (const current of [first, second]) {
+      expect(await read(current.task_session_id)).toMatchObject({
+        series_episode_versions: [{task_session_id: first.task_session_id}, {task_session_id: second.task_session_id}],
+        runs: [{task_id: current.task_id, ordinal: 1, selected: true}],
+      });
+    }
+    expect(await metadata.remove(first.task_session_id, 0)).toBe(true);
+    expect(await read(second.task_session_id)).toMatchObject({series_episode_versions: [{task_session_id: second.task_session_id}]});
+    expect(await metadata.remove(parentSessionId, 0)).toBe(true);
+    expect(await read(second.task_session_id)).toMatchObject({series_episode_versions: []});
+  } finally {
+    await rm(root, {recursive: true, force: true});
+  }
+}, 120000);
+
 it.each([
  {source:{kind:"direct"},expected:{mode:"direct",submitted_input_revision:2}},
  {source:{kind:"approved_plan"},expected:{mode:"direct",submitted_input_revision:2}},
