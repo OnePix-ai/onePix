@@ -19,6 +19,7 @@ import {
   type HistoryDetailState,
 } from "./features/history/HistoryWorkbench.js";
 import { ProjectSidebar } from "./features/projects/ProjectSidebar.js";
+import { useSidebarTaskActivity } from "./features/projects/useSidebarTaskActivity.js";
 import {MaterialWorkbench} from "./features/libraries/MaterialWorkbench.js";
 import { KnowledgeWorkbench } from "./features/libraries/KnowledgeWorkbench.js";
 import { SkillWorkbench } from "./features/libraries/SkillWorkbench.js";
@@ -297,9 +298,17 @@ function Workbench(): React.JSX.Element {
     setHistoryRefreshRevision((revision) => revision + 1);
   }, []);
 
-  const selectedEpisodeVersions = workspace.destination.kind === "task-session" &&
+  const currentTaskSession = workspace.destination.kind === "task-session" &&
     taskSessionDetailState?.taskSessionId === workspace.destination.task_session_id
-    ? taskSessionDetailState.detail?.series_episode_versions : undefined;
+    ? taskSessionDetailState.detail : undefined;
+  const selectedEpisodeVersions = currentTaskSession?.series_episode_versions;
+  const viewedOutput = workspace.destination.kind === "task" && historyDetail?.summary.task_id === workspace.destination.task_id
+    ? historyDetail.summary : undefined;
+  const taskActivity = useSidebarTaskActivity(
+    api.taskSession,
+    editingManualSession?.task_session_id === currentTaskSession?.task_session_id ? undefined : currentTaskSession,
+    viewedOutput,
+  );
   const navigation = (
     <ProjectSidebar
       api={api}
@@ -316,6 +325,7 @@ function Workbench(): React.JSX.Element {
         type: "project.removed",
       })}
       onProjectsChanged={setProjects}
+      taskActivity={taskActivity}
     />
   );
   const historyGroup = useMemo<HistoryProjectGroupV1>(() => {

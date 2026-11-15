@@ -196,6 +196,8 @@ export {
   taskSessionSendRequestSchema,
   taskSessionSubscribeRequestSchema,
   taskSessionSubscriptionEventSchema,
+  taskSessionActivityEventSchema,
+  projectTaskSessionActivity,
   taskSessionSummaryViewSchema,
   taskSessionUpdateRequestSchema,
   type TaskSessionApproveRequestV1,
@@ -225,6 +227,7 @@ export {
   type TaskSessionSendRequestV1,
   type TaskSessionSubscribeRequestV1,
   type TaskSessionSubscriptionEventV1,
+  type TaskSessionActivityEventV1,
   type TaskSessionSummaryViewV1,
   type TaskSessionUpdateRequestV1,
 } from "./task-session.js";

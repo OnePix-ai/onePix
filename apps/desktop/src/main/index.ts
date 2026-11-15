@@ -186,6 +186,7 @@ import { ProviderUtilityClient } from "./provider-utility-client.js";
 import { HistoryUtilityClient } from "./history-utility-client.js";
 import { AgentUtilityClient } from "./agent-utility-client.js";
 import { TaskSessionUtilityClient } from "./task-session-utility-client.js";
+import { broadcastTaskSessionActivity, createTaskSessionActivityProjection } from "./task-session-activity.js";
 import {
   AgentDocumentGrantReader,
   AgentDocumentImportService,
@@ -302,6 +303,7 @@ interface DesktopOwnership {
   nativeSource: NativeSourceClient | undefined;
   agentUtility: AgentUtilityClient | undefined;
   taskSessionUtility: TaskSessionUtilityClient | undefined;
+  taskSessionActivitySubscription: (() => void) | undefined;
   workspaceBridgeDisposedSubscription: (() => void) | undefined;
   workspaceBridgeReadySubscription: (() => void) | undefined;
   workspaceBridgeHost: WorkspaceBridgeHost | undefined;
@@ -338,6 +340,7 @@ const ownership: DesktopOwnership = {
   nativeSource: undefined,
   agentUtility: undefined,
   taskSessionUtility: undefined,
+  taskSessionActivitySubscription: undefined,
   workspaceBridgeDisposedSubscription: undefined,
   workspaceBridgeReadySubscription: undefined,
   workspaceBridgeHost: undefined,
@@ -1050,6 +1053,11 @@ async function bootstrap(): Promise<void> {
     },
   });
   ownership.taskSessionUtility = taskSessionUtility;
+  const projectActivity = createTaskSessionActivityProjection();
+  ownership.taskSessionActivitySubscription = supervisor.subscribe(event => {
+    const activity = projectActivity(event);
+    if (activity) broadcastTaskSessionActivity(BrowserWindow.getAllWindows(), activity);
+  });
   const planningTaskMetadata = new FileTaskSessionStore(layout.agentRoot);
   const agentDocumentImport = new AgentDocumentImportService({
     documents: agentDocuments,
@@ -1585,6 +1593,13 @@ async function shutdownDesktop(): Promise<void> {
 
   const taskSessionUtility = ownership.taskSessionUtility;
   ownership.taskSessionUtility = undefined;
+  const taskSessionActivitySubscription = ownership.taskSessionActivitySubscription;
+  ownership.taskSessionActivitySubscription = undefined;
+  try {
+    taskSessionActivitySubscription?.();
+  } catch {
+    logger.error("task_session.activity_cleanup_failed");
+  }
   try {
     taskSessionUtility?.dispose();
   } catch {

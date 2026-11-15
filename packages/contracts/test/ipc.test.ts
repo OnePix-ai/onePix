@@ -627,6 +627,7 @@ describe("ipcContract", () => {
       taskResourceUsage: "task:resource-usage",
       taskRename: "task:rename",
       taskResume: "task:resume",
+      taskSessionActivity: "task-session:activity",
       taskSessionApprove: "task-session:approve",
       taskSessionCancel: "task-session:cancel",
       taskSessionCreateAgent: "task-session:create-agent",

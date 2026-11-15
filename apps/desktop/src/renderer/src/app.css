@@ -915,6 +915,19 @@ button:disabled {
   background: var(--color-surface-subtle);
 }
 
+.task-search-task {
+  align-items: center;
+  display: flex;
+  gap: 7px;
+}
+
+.task-search-task__title {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
 .task-session-route {
   display: grid;
   gap: 18px;
@@ -1374,10 +1387,17 @@ button:disabled {
   cursor: pointer;
 }
 
-.project-row-label span,
-.project-task-label {
+.project-row-label-text {
+  min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
+}
+
+.project-row-icon {
+  align-items: center;
+  color: var(--color-text-muted);
+  display: inline-flex;
+  flex: 0 0 auto;
 }
 
 .project-task-label:hover,
@@ -1406,11 +1426,28 @@ button:disabled {
 }
 
 .project-task-row {
-  grid-template-columns: minmax(0, 1fr) auto;
+  grid-template-columns: minmax(0, 1fr) auto auto;
 }
 
 .project-task-row--parent {
-  grid-template-columns: 30px minmax(0, 1fr) auto;
+  grid-template-columns: 30px minmax(0, 1fr) auto auto;
+}
+
+.project-task-activity {
+  color: var(--color-accent);
+  display: grid;
+  place-items: center;
+  width: 24px;
+}
+
+.project-task-activity[data-task-activity="unread-error"] {
+  color: var(--color-danger);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .project-task-activity .spin {
+    animation: none;
+  }
 }
 
 .project-task-state,

@@ -1,7 +1,10 @@
 import {
+  ipcChannels,
   ipcContract,
   taskSessionIpcChannels,
+  taskSessionActivityEventSchema,
   taskSessionSubscriptionEventSchema,
+  type TaskSessionActivityEventV1,
   type TaskSessionApproveRequestV1,
   type TaskSessionCreationBudgetExpandRequestV1,
   type TaskSessionCreationNewIntentRequestV1,
@@ -56,6 +59,7 @@ export interface TaskSessionApi {
   generate(request: TaskSessionGenerateRequestV1): Promise<TaskSessionDetailViewV1>;
   get(request: TaskSessionGetRequestV1): Promise<TaskSessionDetailViewV1>;
   list(request: TaskSessionListRequestV1): Promise<TaskSessionPageViewV1>;
+  onActivity?(listener: (event: TaskSessionActivityEventV1) => void): () => void;
   reject(request: TaskSessionRejectRequestV1): Promise<TaskSessionDetailViewV1>;
   send(request: TaskSessionSendRequestV1): Promise<TaskSessionDetailViewV1>;
   subscribe(
@@ -135,6 +139,25 @@ export function createTaskSessionApi(port: IpcRendererPort): TaskSessionApi {
     get: detail<TaskSessionGetRequestV1>(taskSessionIpcChannels.get),
     list: (request: TaskSessionListRequestV1) =>
       invoke(taskSessionIpcChannels.list, request) as Promise<TaskSessionPageViewV1>,
+    onActivity: (listener: (event: TaskSessionActivityEventV1) => void) => {
+      if (typeof listener !== "function") throw new TaskSessionApiError("invalid_request", false);
+      let active = true;
+      const dispose = port.subscribe(ipcChannels.taskSessionActivity, value => {
+        if (!active) return;
+        const event = taskSessionActivityEventSchema.safeParse(value);
+        if (!event.success) return;
+        try {
+          Promise.resolve(listener(event.data)).catch(() => undefined);
+        } catch {
+          // Renderer listeners cannot interrupt the bridge.
+        }
+      });
+      return () => {
+        if (!active) return;
+        active = false;
+        safeDispose(dispose);
+      };
+    },
     reject: detail<TaskSessionRejectRequestV1>(taskSessionIpcChannels.reject),
     send: detail<TaskSessionSendRequestV1>(taskSessionIpcChannels.send),
     subscribe: (

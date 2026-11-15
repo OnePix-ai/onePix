@@ -131,6 +131,7 @@ import {
   taskSessionSendRequestSchema,
   taskSessionSubscribeRequestSchema,
   taskSessionSubscriptionEventSchema,
+  taskSessionActivityEventSchema,
   taskSessionUpdateRequestSchema,
 } from "./task-session.js";
 
@@ -217,6 +218,7 @@ export const ipcChannels = {
   taskResume: "task:resume",
   taskStart: "task:start",
   taskSubscribe: "task:subscribe",
+  taskSessionActivity: "task-session:activity",
   taskSessionApprove: taskSessionIpcChannels.approve,
   taskSessionCreationBudgetExpand: taskSessionIpcChannels.creationBudgetExpand,
   taskSessionCreationNewIntent: taskSessionIpcChannels.creationNewIntent,
@@ -1175,6 +1177,7 @@ const coreIpcContract = {
   [ipcChannels.workspaceGrantGet]: { request: workspaceGrantGetSchema, response: responseSchema(workspaceGrantViewSchema) },
   [ipcChannels.workspaceGrantUpdate]: { request: workspaceGrantUpdateSchema, response: responseSchema(workspaceGrantViewSchema) },
   [ipcChannels.workspaceFilesChanged]: { request: emptyRequestSchema, response: responseSchema(emptyValueSchema), event: workspaceFilesChangedSchema },
+  [ipcChannels.taskSessionActivity]: { request: emptyRequestSchema, response: responseSchema(emptyValueSchema), event: taskSessionActivityEventSchema },
   [ipcChannels.projectFilesList]: {
     request: projectFileListRequestSchema,
     response: responseSchema(projectFilePageSchema),

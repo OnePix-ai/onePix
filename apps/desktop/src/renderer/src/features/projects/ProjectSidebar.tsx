@@ -20,8 +20,9 @@ import type {
 } from "../workspace/workspace-state.js";
 import { ConfigurationNavigation } from "./ConfigurationNavigation.js";
 import { CreateProjectDialog } from "./CreateProjectDialog.js";
-import { ProjectTree } from "./ProjectTree.js";
+import { ProjectTree, SidebarTaskActivityIcon, SidebarTaskTypeIcon } from "./ProjectTree.js";
 import { sidebarTaskRows, type SidebarTaskRow } from "./sidebar-task-rows.js";
+import type { useSidebarTaskActivity } from "./useSidebarTaskActivity.js";
 
 interface ProjectSidebarProps {
   readonly api: Pick<OnePixApi, "history" | "project" | "taskSession">;
@@ -29,6 +30,7 @@ interface ProjectSidebarProps {
   readonly historyRefreshRevision?: number;
   readonly newTaskDisabled: boolean;
   readonly selectedEpisodeVersionIds?: readonly TaskSessionId[];
+  readonly taskActivity?: ReturnType<typeof useSidebarTaskActivity>;
   readonly onNavigate: (destination: WorkspaceDestination) => void;
   readonly onNewTask: () => void;
   readonly onNewTaskForProject: (projectId: ProjectId) => void;
@@ -45,6 +47,7 @@ export function ProjectSidebar({
   historyRefreshRevision = 0,
   newTaskDisabled,
   selectedEpisodeVersionIds,
+  taskActivity,
   onNavigate,
   onCreateSimilar,
   onNewTask,
@@ -53,6 +56,7 @@ export function ProjectSidebar({
   onProjectsChanged,
 }: ProjectSidebarProps): React.JSX.Element {
   const { t } = useI18n();
+  const { activityForTask, observeSummaries, refreshRevision = 0 } = taskActivity ?? {};
   const [projects, setProjects] = useState<readonly RendererProjectSummaryV1[]>();
   const [loadFailed, setLoadFailed] = useState(false);
   const [selection, setSelection] = useState<ProjectFolderSelectionV1>();
@@ -85,13 +89,18 @@ export function ProjectSidebar({
       return;
     }
     const timer = setTimeout(() => {
+      const startedAt = Date.now();
       void api.taskSession.list({
         page_size: 100,
         schema_version: 1,
         search: query,
       }).then(
         (page) => {
-          if (searchGeneration.current === generation) { setSearchResults(page.items); setSearchNext(page.next_cursor); }
+          if (searchGeneration.current === generation) {
+            observeSummaries?.(page.items, startedAt);
+            setSearchResults(page.items);
+            setSearchNext(page.next_cursor);
+          }
         },
         () => {
           if (searchGeneration.current === generation) setSearchFailed(true);
@@ -102,7 +111,7 @@ export function ProjectSidebar({
       clearTimeout(timer);
       if (searchGeneration.current === generation) searchGeneration.current += 1;
     };
-  }, [api.taskSession, historyRefreshRevision, search]);
+  }, [api.taskSession, historyRefreshRevision, observeSummaries, search]);
 
   const loadMoreSearch = async (): Promise<void> => {
     if (!searchNext || searchPageBusy) return;
@@ -111,9 +120,11 @@ export function ProjectSidebar({
     setSearchPageBusy(true);
     setSearchFailed(false);
     try {
+      const startedAt = Date.now();
       const page = await api.taskSession.list({ schema_version: 1, page_size: 100, search: search.trim(), cursor });
       if (searchGeneration.current !== generation) return;
       if (page.next_cursor === cursor) throw new Error("task_session_cursor_cycle");
+      observeSummaries?.(page.items, startedAt);
       setSearchResults(current => [...current ?? [], ...page.items]);
       setSearchNext(page.next_cursor);
     } catch { if (searchGeneration.current === generation) setSearchFailed(true); }
@@ -224,6 +235,7 @@ export function ProjectSidebar({
     projects ?? [],
     t("workspace.project.other"),
   );
+  const searchParentIds = new Set(searchRows.map(({ task }) => task.parent_task_session_id));
 
   return (
     <section className="project-sidebar" data-testid="project-sidebar">
@@ -281,13 +293,17 @@ export function ProjectSidebar({
                       <li key={key}>
                         <button
                           aria-current={selected ? "page" : undefined}
+                          aria-label={task.display_title}
+                          className="task-search-task"
                           onClick={() => onNavigate({
                             kind: "task-session",
                             task_session_id: task.task_session_id,
                           })}
                           type="button"
                         >
-                          {task.display_title}
+                          <SidebarTaskTypeIcon type={task.series_child?.kind === "episode" ? "episode" : searchParentIds.has(task.task_session_id) ? "parent" : "ordinary"} />
+                          <span className="task-search-task__title">{task.display_title}</span>
+                          <SidebarTaskActivityIcon activity={activityForTask?.(task)} />
                         </button>
                       </li>
                     ))}
@@ -320,14 +336,16 @@ export function ProjectSidebar({
           <p className="project-empty-copy">{t("workspace.project.empty")}</p>
         ) : null}
         <ProjectTree
+          activityForTask={activityForTask}
           api={api}
           destination={destination}
-          historyRefreshKey={`${historyRefreshRevision}:${projectHistoryRevision}`}
+          historyRefreshKey={`${historyRefreshRevision}:${projectHistoryRevision}:${refreshRevision}`}
           newTaskDisabled={newTaskDisabled}
           onNavigate={onNavigate}
           {...(onCreateSimilar === undefined ? {} : { onCreateSimilar })}
           onNewTaskForProject={onNewTaskForProject}
           onProjectRemoved={removeProject}
+          onTaskSummaries={observeSummaries}
           onProjectUpdated={updateProject}
           projects={projects ?? []}
           {...(selectedEpisodeVersionIds ? { selectedEpisodeVersionIds } : {})}

@@ -6,6 +6,7 @@ export type IpcEventChannel =
   | typeof ipcChannels.workspaceFilesChanged
   | typeof ipcChannels.agentSubscribe
   | typeof ipcChannels.batchSubscribe
+  | typeof ipcChannels.taskSessionActivity
   | typeof ipcChannels.taskSessionSubscribe
   | typeof ipcChannels.taskSubscribe
   | typeof ipcChannels.updatesStatus;

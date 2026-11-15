@@ -509,6 +509,44 @@ export const taskSessionSubscriptionEventSchema = z.union([
   taskSessionReplyDeltaSubscriptionEventSchema,
 ]);
 
+export const taskSessionActivityEventSchema = z.object({
+  schema_version: z.literal(1),
+  task_session_id: taskSessionIdSchema,
+  project_id: projectIdSchema.optional(),
+  phase: taskSessionPhaseSchema,
+  latest_run: taskSessionRunSummarySchema.pick({ task_id: true, status: true }).optional(),
+  last_outcome: taskSessionOutcomeSchema.optional(),
+  revision: expectedRevisionSchema,
+  updated_at: isoDateTimeSchema,
+  timestamp: isoDateTimeSchema,
+  abnormal: z.literal(true).optional(),
+}).strict();
+
+/** Project only the status evidence shared by the task view and workspace sidebar. */
+export function projectTaskSessionActivity(detail: TaskSessionDetailViewV1, timestamp: string): TaskSessionActivityEventV1 {
+  const { task_session_id, project_id, updated_at, revision, last_outcome } = detail;
+  const latest = detail.runs.at(-1);
+  const recoverable = detail.creation?.recoverable_status.code;
+  const phase = detail.phase !== "planning" && recoverable === "working" ? "running" : detail.phase;
+  const active = phase === "running" || phase === "planning";
+  const finalMessage = detail.conversation_next_cursor === undefined ? detail.conversation.at(-1)?.payload : undefined;
+  const abnormal = detail.planning_status === "recovery_required" ||
+    recoverable === "execution_result_unknown" ||
+    recoverable === "model_result_unknown" && (!active || detail.creation_model_unknown_stopped === true) ||
+    (!active && (
+      last_outcome === "failed" || latest?.status === "failed" || detail.planning_failure !== undefined ||
+      (finalMessage?.type === "assistant.failure" && finalMessage.stage !== "cancellation")
+    ));
+
+  return {
+    schema_version: 1, task_session_id, timestamp, revision, updated_at, phase,
+    ...(project_id ? { project_id } : {}),
+    ...(latest ? { latest_run: { task_id: latest.task_id, status: latest.status } } : {}),
+    ...(last_outcome ? { last_outcome } : {}),
+    ...(abnormal ? { abnormal: true } : {}),
+  };
+}
+
 export const taskSessionDesktopErrorSchema = z.object({
   code: z.enum([
     "cancelled",
@@ -569,6 +607,7 @@ export type TaskSessionDeleteResultV1 = z.infer<typeof taskSessionDeleteResultSc
 export type TaskSessionSubscriptionEventV1 = z.infer<
   typeof taskSessionSubscriptionEventSchema
 >;
+export type TaskSessionActivityEventV1 = z.infer<typeof taskSessionActivityEventSchema>;
 export type TaskSessionReplyDeltaSubscriptionEventV1 = z.infer<
   typeof taskSessionReplyDeltaSubscriptionEventSchema
 >;

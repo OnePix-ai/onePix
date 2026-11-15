@@ -9,7 +9,16 @@ import type { ProjectId,  TaskSessionId } from "@onepix/domain";
 import {
   ChevronDown,
   ChevronRight,
+  Clapperboard,
+  FileText,
   FileVideo,
+  Folder,
+  FolderArchive,
+  FolderOpen,
+  Layers2,
+  LoaderCircle,
+  MessageCircleMore,
+  MessageCircleWarning,
   Pencil,
   Plus,
   RotateCcw,
@@ -25,6 +34,45 @@ import type { WorkspaceDestination } from "../workspace/workspace-state.js";
 import { RowActionMenu } from "./RowActionMenu.js";
 import { sidebarTaskRows, type SidebarTaskRow } from "./sidebar-task-rows.js";
 
+export type SidebarTaskActivity = "running" | "unread" | "unread-error";
+
+const taskTypes = {
+  parent: { icon: Layers2, label: "workspace.task.type.parent" },
+  episode: { icon: Clapperboard, label: "workspace.task.type.episode" },
+  ordinary: { icon: FileText, label: "workspace.task.type.ordinary" },
+} as const;
+
+export type SidebarTaskType = keyof typeof taskTypes;
+
+const taskActivities = {
+  running: { icon: LoaderCircle, label: "workspace.task.activity.running" },
+  unread: { icon: MessageCircleMore, label: "workspace.task.activity.unread" },
+  "unread-error": { icon: MessageCircleWarning, label: "workspace.task.activity.unreadError" },
+} as const;
+
+export function SidebarTaskTypeIcon({ type }: { readonly type: SidebarTaskType }): React.JSX.Element {
+  const { t } = useI18n();
+  const { icon: Icon, label } = taskTypes[type];
+  return (
+    <span aria-hidden="true" className="project-row-icon" title={t(label)}>
+      <Icon size={15} />
+    </span>
+  );
+}
+
+export function SidebarTaskActivityIcon({ activity }: {
+  readonly activity: SidebarTaskActivity | undefined;
+}): React.JSX.Element | null {
+  const { t } = useI18n();
+  if (!activity) return null;
+  const { icon: Icon, label } = taskActivities[activity];
+  const title = t(label);
+  return (
+    <span aria-label={title} className="project-task-activity" data-task-activity={activity} role="img" title={title}>
+      <Icon aria-hidden="true" className={activity === "running" ? "spin" : undefined} size={15} />
+    </span>
+  );
+}
 
 interface ProjectTreeProps {
   readonly api: Pick<OnePixApi, "history" | "project" | "taskSession">;
@@ -40,10 +88,13 @@ interface ProjectTreeProps {
     project: RendererProjectSummaryV1,
   ) => void;
   readonly projects: readonly RendererProjectSummaryV1[];
+  readonly activityForTask?: ((task: TaskSessionSummaryViewV1) => SidebarTaskActivity | undefined) | undefined;
+  readonly onTaskSummaries?: ((tasks: readonly TaskSessionSummaryViewV1[], startedAt: number) => void) | undefined;
   readonly selectedEpisodeVersionIds?: readonly TaskSessionId[] | undefined;
 }
 
 export function ProjectTree({
+  activityForTask,
   api,
   destination,
   historyRefreshKey,
@@ -53,6 +104,7 @@ export function ProjectTree({
   onNewTaskForProject,
   onProjectRemoved,
   onProjectUpdated,
+  onTaskSummaries,
   projects,
   selectedEpisodeVersionIds,
 }: ProjectTreeProps): React.JSX.Element {
@@ -60,6 +112,7 @@ export function ProjectTree({
     <div className="project-tree">
       {projects.map((project) => (
         <ProjectGroup
+          activityForTask={activityForTask}
           api={api}
           destination={destination}
           historyRefreshKey={historyRefreshKey}
@@ -70,15 +123,18 @@ export function ProjectTree({
           onNewTaskForProject={onNewTaskForProject}
           onProjectRemoved={onProjectRemoved}
           onProjectUpdated={onProjectUpdated}
+          onTaskSummaries={onTaskSummaries}
           project={project}
           selectedEpisodeVersionIds={selectedEpisodeVersionIds}
         />
       ))}
       <OtherGroup
+        activityForTask={activityForTask}
         api={api}
         destination={destination}
         historyRefreshKey={historyRefreshKey}
         onNavigate={onNavigate}
+        onTaskSummaries={onTaskSummaries}
         {...(onCreateSimilar === undefined ? {} : { onCreateSimilar })}
         newTaskDisabled={newTaskDisabled}
         selectedEpisodeVersionIds={selectedEpisodeVersionIds}
@@ -88,6 +144,7 @@ export function ProjectTree({
 }
 
 function ProjectGroup({
+  activityForTask,
   api,
   destination,
   historyRefreshKey,
@@ -97,6 +154,7 @@ function ProjectGroup({
   onNewTaskForProject,
   onProjectRemoved,
   onProjectUpdated,
+  onTaskSummaries,
   project,
   selectedEpisodeVersionIds,
 }: Omit<ProjectTreeProps, "projects"> & {
@@ -110,6 +168,7 @@ function ProjectGroup({
   const [error, setError] = useState<string>();
   const menuTrigger = useRef<HTMLButtonElement>(null);
   const unavailable = project.availability !== "available";
+  const ProjectIcon = expanded ? FolderOpen : Folder;
 
   const replace = (next: RendererProjectSummaryV1): void => {
     onProjectUpdated(project.revision, next);
@@ -194,7 +253,10 @@ function ProjectGroup({
           />
         ) : (
           <span className="project-row-label">
-            <span>{project.display_name}</span>
+            <span aria-hidden="true" className="project-row-icon" title={t("workspace.project.type.project")}>
+              <ProjectIcon size={15} />
+            </span>
+            <span className="project-row-label-text">{project.display_name}</span>
           </span>
         )}
         {renaming ? null : (
@@ -250,11 +312,13 @@ function ProjectGroup({
       {error === undefined ? null : <p className="inline-error" role="alert">{error}</p>}
       {expanded ? (
         <GroupTasks
+          activityForTask={activityForTask}
           api={api}
           destination={destination}
           group={{ kind: "project", project_id: project.project_id }}
           historyRefreshKey={historyRefreshKey}
           onNavigate={onNavigate}
+          onTaskSummaries={onTaskSummaries}
           {...(onCreateSimilar === undefined ? {} : { onCreateSimilar })}
           similarDisabled={newTaskDisabled || unavailable}
           selectedEpisodeVersionIds={selectedEpisodeVersionIds}
@@ -278,17 +342,19 @@ function ProjectGroup({
 }
 
 function OtherGroup({
+  activityForTask,
   api,
   destination,
   historyRefreshKey,
   onNavigate,
+  onTaskSummaries,
   onCreateSimilar,
   newTaskDisabled,
   selectedEpisodeVersionIds,
 }: Pick<
   ProjectTreeProps,
-  "api" | "destination" | "historyRefreshKey" | "newTaskDisabled" |
-    "onCreateSimilar" | "onNavigate" | "selectedEpisodeVersionIds"
+  "activityForTask" | "api" | "destination" | "historyRefreshKey" | "newTaskDisabled" |
+    "onCreateSimilar" | "onNavigate" | "onTaskSummaries" | "selectedEpisodeVersionIds"
 >): React.JSX.Element {
   const { t } = useI18n();
   const [expanded, setExpanded] = useState(true);
@@ -312,16 +378,21 @@ function OtherGroup({
             : <ChevronRight aria-hidden="true" size={15} />}
         </button>
         <span className="project-row-label">
-          <span>{name}</span>
+          <span aria-hidden="true" className="project-row-icon" title={t("workspace.project.type.other")}>
+            <FolderArchive size={15} />
+          </span>
+          <span className="project-row-label-text">{name}</span>
         </span>
       </div>
       {expanded ? (
         <GroupTasks
+          activityForTask={activityForTask}
           api={api}
           destination={destination}
           group={{ kind: "other" }}
           historyRefreshKey={historyRefreshKey}
           onNavigate={onNavigate}
+          onTaskSummaries={onTaskSummaries}
           {...(onCreateSimilar === undefined ? {} : { onCreateSimilar })}
           similarDisabled={newTaskDisabled}
           selectedEpisodeVersionIds={selectedEpisodeVersionIds}
@@ -332,15 +403,18 @@ function OtherGroup({
 }
 
 function GroupTasks({
+  activityForTask,
   api: { taskSession: api },
   destination,
   group,
   historyRefreshKey,
   onNavigate,
+  onTaskSummaries,
   selectedEpisodeVersionIds,
 }: Pick<
   ProjectTreeProps,
-  "api" | "destination" | "historyRefreshKey" | "onCreateSimilar" | "onNavigate" | "selectedEpisodeVersionIds"
+  "activityForTask" | "api" | "destination" | "historyRefreshKey" | "onCreateSimilar" |
+    "onNavigate" | "onTaskSummaries" | "selectedEpisodeVersionIds"
 > & {
   readonly group: NonNullable<HistoryListQueryV1["group"]>;
   readonly similarDisabled: boolean;
@@ -380,12 +454,14 @@ function GroupTasks({
       if (!retain) { tasksRef.current = undefined; setTasks(undefined); }
       setRetainTasks(retain); setFailed(true);
     };
+    const startedAt = Date.now();
     void (async () => {
       let succeeded = false;
       try {
         // Refresh the pages the user opened so a parent on a later page stays in the tree.
         const pageLimit = cursor ? 1 : Math.max(1, loadedPageCount.current);
         const items = cursor ? [...tasksRef.current ?? []] : [];
+        const previousItemCount = items.length;
         const seenCursors = new Set<string>();
         let next = cursor;
         let pagesRead = 0;
@@ -407,6 +483,7 @@ function GroupTasks({
         tasksRef.current = items;
         setTasks(items);
         setNextCursor(next);
+        onTaskSummaries?.(items.slice(previousItemCount), startedAt);
         succeeded = true;
       } catch (error) {
         fail(error);
@@ -479,6 +556,7 @@ function GroupTasks({
       <ul className="project-task-list">
         {rootTasks.map((row) => (
           <TaskSessionRow
+            activityForTask={activityForTask}
             api={api}
             childTasks={childrenByParent.get(row.task.task_session_id)}
             key={row.task.task_session_id}
@@ -496,6 +574,7 @@ function GroupTasks({
 }
 
 function TaskSessionRow({
+  activityForTask,
   api,
   childTasks,
   onDeleted,
@@ -504,6 +583,7 @@ function TaskSessionRow({
   selectedId,
   row: { task, selected },
 }: {
+  readonly activityForTask: ProjectTreeProps["activityForTask"];
   readonly api: OnePixApi["taskSession"];
   readonly childTasks?: readonly SidebarTaskRow[] | undefined;
   readonly onDeleted: (taskSessionId: TaskSessionId) => void;
@@ -522,6 +602,10 @@ function TaskSessionRow({
   const menuTrigger = useRef<HTMLButtonElement>(null);
   const active = ["planning", "running"].includes(task.phase);
   const episode = task.series_child?.kind === "episode";
+  const type = episode ? "episode" : childTasks ? "parent" : "ordinary";
+  const typeLabel = t(taskTypes[type].label);
+  const activity = activityForTask?.(task);
+  const activityLabel = activity ? t(taskActivities[activity].label) : undefined;
   const deleteLabel = t(episode ? "workspace.task.deleteEpisodeVersion" : "workspace.task.delete");
   const selectedChildId = childTasks?.some(child => child.selected) ? selectedId : undefined;
   useEffect(() => {
@@ -582,6 +666,7 @@ function TaskSessionRow({
           />
         ) : (
           <button
+            aria-description={activityLabel ? `${typeLabel} · ${activityLabel}` : typeLabel}
             className="project-task-label"
             onClick={() => onNavigate({
               kind: "task-session",
@@ -589,9 +674,11 @@ function TaskSessionRow({
             })}
             type="button"
           >
-            {task.display_title}
+            <SidebarTaskTypeIcon type={type} />
+            <span className="project-row-label-text">{task.display_title}</span>
           </button>
         )}
+        {renaming ? null : <SidebarTaskActivityIcon activity={activity} />}
         {renaming ? null : (
           <RowActionMenu
             actions={[
@@ -651,6 +738,7 @@ function TaskSessionRow({
         <ul className="project-child-task-list" id={childrenId}>
           {childTasks.map(child => (
             <TaskSessionRow
+              activityForTask={activityForTask}
               api={api}
               key={child.task.task_session_id}
               onDeleted={onDeleted}

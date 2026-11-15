@@ -97,6 +97,10 @@ export function isTrustedNavigationUrl(value: string): boolean {
   );
 }
 
+export function isTrustedAppDocumentUrl(value: string): boolean {
+  return value.split("#", 1)[0] === trustedAppUrl;
+}
+
 function withContentSecurityPolicy(responseHeaders: Record<string, string[]>): Record<string, string[]> {
   const headers: Record<string, string[]> = {};
   for (const [name, value] of Object.entries(responseHeaders)) {
@@ -126,11 +130,10 @@ function isTrustedFullscreenRequest(
 ): boolean {
   // Hash routes share the same trusted document, including the product history
   // page. Navigation policy remains separate from fullscreen permission.
-  const requestingDocument = details?.requestingUrl?.split("#", 1)[0];
   return permission === "fullscreen" &&
     requestingOrigin === trustedAppOrigin &&
     details?.isMainFrame === true &&
-    requestingDocument === trustedAppUrl;
+    isTrustedAppDocumentUrl(details.requestingUrl ?? "");
 }
 
 export function installSessionPolicy(session: SessionPolicyAdapter): Dispose {

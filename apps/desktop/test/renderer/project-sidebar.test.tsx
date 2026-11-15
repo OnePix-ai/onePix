@@ -10,16 +10,19 @@ import {
   historyPageSchema,
   historyTaskSummarySchema,
   taskSessionSummaryViewSchema,
+  taskSessionDetailViewSchema,
   type HistoryProjectGroupV1,
   type HistoryTaskSummaryV1,
   type RendererProjectSummaryV1,
   type TaskCreationPresetV1,
+  type TaskSessionDetailViewV1,
   type TaskSessionSummaryViewV1,
 } from "@onepix/contracts";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import type { OnePixApi } from "../../src/preload/api.js";
 import { ProjectSidebar } from "../../src/renderer/src/features/projects/ProjectSidebar.js";
+import { useSidebarTaskActivity } from "../../src/renderer/src/features/projects/useSidebarTaskActivity.js";
 import { LocaleProvider } from "../../src/renderer/src/localization/LocaleProvider.js";
 
 const testDirectory = dirname(fileURLToPath(import.meta.url));
@@ -196,11 +199,20 @@ function harness(options: {
   return { api, taskByGroup };
 }
 
+type SidebarFixtureProps = React.ComponentProps<typeof ProjectSidebar> & {
+  readonly viewedTaskSession?: TaskSessionDetailViewV1 | undefined;
+};
+
+function SidebarFixture({ viewedTaskSession, ...props }: SidebarFixtureProps) {
+  const taskActivity = useSidebarTaskActivity(props.api.taskSession, viewedTaskSession, undefined);
+  return <ProjectSidebar {...props} taskActivity={taskActivity} />;
+}
+
 function renderSidebar(
   api: ReturnType<typeof harness>["api"],
-  overrides: Partial<React.ComponentProps<typeof ProjectSidebar>> = {},
+  overrides: Partial<SidebarFixtureProps> = {},
 ) {
-  const props: React.ComponentProps<typeof ProjectSidebar> = {
+  const props: SidebarFixtureProps = {
     api,
     destination: { kind: "new-task" },
     newTaskDisabled: false,
@@ -212,7 +224,7 @@ function renderSidebar(
     ...overrides,
   };
   const localized = (
-    nextProps: React.ComponentProps<typeof ProjectSidebar>,
+    nextProps: SidebarFixtureProps,
   ): React.JSX.Element => (
     <LocaleProvider
       settings={{
@@ -221,14 +233,14 @@ function renderSidebar(
       }}
       systemLanguages={["zh-CN"]}
     >
-      <ProjectSidebar {...nextProps} />
+      <SidebarFixture {...nextProps} />
     </LocaleProvider>
   );
   const rendered = render(localized(props));
   return {
     ...props,
     rerenderSidebar: (
-      next: Partial<React.ComponentProps<typeof ProjectSidebar>>,
+      next: Partial<SidebarFixtureProps>,
     ) => rendered.rerender(localized({ ...props, ...next })),
   };
 }
@@ -250,6 +262,63 @@ function projectTask(
 afterEach(() => cleanup());
 
 describe("ProjectSidebar", () => {
+  it("shows background run activity and keeps an unread result until that exact run is viewed", async () => {
+    const stored = new Map<string, string>();
+    vi.stubGlobal("localStorage", {
+      getItem: (key: string) => stored.get(key) ?? null,
+      setItem: (key: string, value: string) => stored.set(key, value),
+    });
+    const { api } = harness({ projects: [] });
+    const taskSessionId = `task_session_${"r".repeat(26)}`;
+    const original = { ...projectTask(taskSessionId, "后台分集"), project_id: undefined, output_policy: "global" as const };
+    const run = (taskId: string, status: "running" | "completed" | "failed") => ({
+      task_id: taskId, status, selected: true, ordinal: 1, artifact_available: status === "completed", updated_at: original.updated_at,
+    });
+    const oldRun = run("task_previous_output", "completed");
+    const currentRun = run("task_current_output", "completed");
+    let summary: TaskSessionSummaryViewV1 = { ...original, latest_run: oldRun, last_outcome: "completed" };
+    vi.mocked(api.taskSession.list).mockImplementation(async () => ({ schema_version: 1, items: [summary] }));
+    const subscribe = vi.fn((_listener: (event: unknown) => void) => () => {});
+    Object.assign(api.taskSession, { onActivity: subscribe });
+    const activity = () => screen.getByRole("button", { name: original.display_title })
+      .closest(".project-task-row")?.querySelector("[data-task-activity]")?.getAttribute("data-task-activity");
+    const publish = (next: TaskSessionSummaryViewV1) => {
+      summary = next;
+      const listener = subscribe.mock.lastCall?.[0];
+      act(() => listener?.({ schema_version: 1, task_session_id: taskSessionId, phase: next.phase,
+        latest_run: next.latest_run, last_outcome: next.last_outcome, revision: next.revision,
+        updated_at: next.updated_at, timestamp: new Date().toISOString() }));
+    };
+    const viewed = (selected: typeof oldRun) => {
+      const { run_count: _count, ...fields } = original;
+      return taskSessionDetailViewSchema.parse({ ...fields, agent_attempt_ids: [], conversation: [], runs: [selected], revision: 2, last_outcome: "completed" });
+    };
+    try {
+      renderSidebar(api);
+      await screen.findByRole("button", { name: original.display_title });
+      expect(activity()).toBeUndefined();
+      publish({ ...original, revision: 2, phase: "running", latest_run: run(currentRun.task_id, "running") });
+      await waitFor(() => expect(activity()).toBe("running"));
+      publish({ ...original, revision: 2, latest_run: currentRun, last_outcome: "cancelled" });
+      await waitFor(() => expect(activity()).toBe("unread"));
+
+      const target = { kind: "task-session" as const, task_session_id: taskSessionId };
+      cleanup();
+      const reopened = renderSidebar(api, { destination: target, viewedTaskSession: viewed(oldRun) });
+      await screen.findByRole("button", { name: original.display_title });
+      expect(activity()).toBe("unread");
+      reopened.rerenderSidebar({ viewedTaskSession: viewed(currentRun) });
+      await waitFor(() => expect(activity()).toBeUndefined());
+
+      reopened.rerenderSidebar({ destination: { kind: "new-task" }, viewedTaskSession: undefined });
+      publish({ ...original, revision: 3, last_outcome: "failed", latest_run: run("task_failed_output", "failed") });
+      await waitFor(() => expect(activity()).toBe("unread-error"));
+    } finally {
+      cleanup();
+      vi.unstubAllGlobals();
+    }
+  });
+
   it("uses the conversation skill puzzle icon in expanded and compact configuration navigation", async () => {
     const { api } = harness();
     renderSidebar(api);

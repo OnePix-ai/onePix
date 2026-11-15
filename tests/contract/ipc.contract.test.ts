@@ -93,7 +93,7 @@ describe("desktop IPC contract exports", () => {
     expectTypeOf<keyof OnePixApi["taskSession"]>().toEqualTypeOf<
       "creationBudgetExpand" | "creationNewIntent" | "creationPolicy" | "creationContinue" | "creationEdit" | "creationUndo" | "creationRedo" | "creationConfirmReview" | "creationAssessment" | "creationSeriesAdoption" |
       "approve" | "cancel" | "createAgent" | "createManual" | "delete" | "generate" |
-        "get" | "list" | "reject" | "send" | "subscribe" | "update"
+        "get" | "list" | "onActivity" | "reject" | "send" | "subscribe" | "update"
     >();
     expectTypeOf<keyof OnePixApi["batch"]>().toEqualTypeOf<
       "cancel" | "start" | "subscribe"

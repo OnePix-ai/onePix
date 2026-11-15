@@ -1,4 +1,5 @@
 import {
+  ipcChannels,
   taskSessionDetailViewSchema,
   taskSessionIpcChannels,
   taskSessionSubscriptionEventSchema,
@@ -134,6 +135,28 @@ describe("closed task session Preload API", () => {
       text: "正在生成",
       type: "reply.delta",
     })]);
+  });
+
+  it("observes background activity without replacing the open task subscription or exposing details", () => {
+    const port = new FakePort();
+    const api = createTaskSessionApi(port);
+    const received: unknown[] = [];
+    api.subscribe(taskSessionId, () => undefined);
+    const backgroundId = `task_session_${"c".repeat(26)}`;
+    const activity = {schema_version: 1, task_session_id: backgroundId, phase: "idle", revision: 3,
+      timestamp: "2026-09-02T00:00:02.000Z", updated_at: "2026-09-02T00:00:01.000Z",
+      latest_run: {task_id: "task_background_run", status: "failed"}, abnormal: true};
+    const dispose = api.onActivity!(event => received.push(event));
+    const listener = port.listeners.get(ipcChannels.taskSessionActivity)!;
+    listener({...activity, detail});
+    listener({...activity, latest_run: {...activity.latest_run, paths: ["/private/result"]}});
+    listener(activity);
+    expect(received).toEqual([activity]);
+    expect(port.invocations.map(call => call.channel)).toEqual([taskSessionIpcChannels.subscribe]);
+    dispose();
+    listener(activity);
+    expect(received).toEqual([activity]);
+    expect(port.listeners.has(taskSessionIpcChannels.subscribe)).toBe(true);
   });
 });
 

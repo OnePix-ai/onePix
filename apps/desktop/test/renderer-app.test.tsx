@@ -18,6 +18,7 @@ import {
   historyPageSchema,
 
 
+  taskSessionActivityEventSchema,
   taskSessionDetailViewSchema,
   taskSessionSummaryViewSchema,
   workspaceGrantViewSchema,
@@ -1104,6 +1105,38 @@ it("lists current task sessions in the existing sidebar without reading prior hi
   expect(harness.historyList).not.toHaveBeenCalled();
   expect(harness.historyGet).not.toHaveBeenCalled();
   workbench.unmount();
+});
+
+it("retains an unread background failure while the compact project drawer is closed", async () => {
+  const harness = createApiHarness();
+  const task_session_id = `task_session_${"f".repeat(26)}`;
+  const updated_at = new Date().toISOString();
+  const latest_run = { task_id: "task_failed_in_background", status: "failed" as const,
+    selected: true, ordinal: 1, artifact_available: false, updated_at };
+  const activity = taskSessionActivityEventSchema.parse({ schema_version: 1, task_session_id, timestamp: updated_at,
+    updated_at, phase: "idle", revision: 3, last_outcome: "failed", abnormal: true,
+    latest_run: { task_id: latest_run.task_id, status: latest_run.status } });
+  vi.mocked(harness.api.taskSession.list).mockResolvedValue({ schema_version: 1, items: [taskSessionSummaryViewSchema.parse({
+    schema_version: 1, task_session_id, updated_at, created_at: updated_at, kind: "manual", display_title: "Background result",
+    output_policy: "global", phase: "idle", revision: 3, last_outcome: "failed", run_count: 1, latest_run,
+  })] });
+  const onActivity = vi.fn<NonNullable<OnePixApi["taskSession"]["onActivity"]>>(() => () => {});
+  Object.assign(harness.api.taskSession, { onActivity });
+  Object.defineProperty(window, "innerWidth", { configurable: true, value: 390 });
+
+  const workbench = renderWorkbench(harness);
+  try {
+    const openProjects = await screen.findByRole("button", { name: "Open projects" });
+    expect(screen.queryByTestId("project-sidebar")).toBeNull();
+    await waitFor(() => expect(onActivity).toHaveBeenCalled());
+    act(() => onActivity.mock.lastCall?.[0](activity));
+
+    await userEvent.click(openProjects);
+    const task = await screen.findByRole("button", { name: "Background result" });
+    expect(task.closest(".project-task-row")?.querySelector('[data-task-activity="unread-error"]')).not.toBeNull();
+  } finally {
+    workbench.unmount();
+  }
 });
 
 it("edits a manual work through the shared editor and conversation surface without creating another task", async () => {
