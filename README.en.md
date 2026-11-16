@@ -1,3 +1,5 @@
+<img align="right" src="resources/brand/onepix-icon-1024.png" alt="onePix app icon" width="96" height="96">
+
 # onePix / 一素
 
 > 沧海一粟，万象一素。
