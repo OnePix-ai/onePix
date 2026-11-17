@@ -852,6 +852,7 @@ export function ProviderProfileCard({
                     updateValue("proxy", event.currentTarget.value);
                     if (proxyError) setStatus(undefined);
                   }}
+                  placeholder="http://127.0.0.1:10808"
                   type="url"
                   value={proxyValue}
                 />

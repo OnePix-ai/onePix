@@ -22,6 +22,7 @@ import {
   providerSnapshotIdSchema,
   ProviderOperationError,
   providerTemplateSchema,
+  resultOriginsSchema,
   safeProviderProfileSchema,
   safeProviderProfileV4Schema,
   safeProviderProfileV5Schema,
@@ -483,6 +484,16 @@ describe("provider contracts", () => {
     expect(root.providerProfileIdSchema).toBe(domain.providerProfileIdSchema);
   });
 
+
+  it("accepts a configured HTTP proxy independently of provider and result origins", () => {
+    const proxy = { origin: "http://127.0.0.1:10808" };
+    const endpoint = { kind: "https", origin: "https://provider.example", proxy };
+
+    expect(providerEndpointSchema.parse(endpoint)).toEqual(endpoint);
+    expect(providerEndpointSchema.safeParse({ ...endpoint, origin: proxy.origin }).success).toBe(false);
+    expect(resultOriginsSchema.safeParse([proxy.origin]).success).toBe(false);
+    expect(providerEndpointSchema.safeParse({ kind: "local-http", origin: "http://127.0.0.1:11434", proxy }).success).toBe(false);
+  });
 
   it("accepts only exact loopback local HTTP endpoints", () => {
     expect(providerEndpointSchema.parse({

@@ -135,7 +135,42 @@ describe("provider endpoint policy", () => {
     });
   });
 
-  it("limits the test grant to one exact loopback HTTP origin and never applies it to a proxy", async () => {
+  it.each([
+    ["http://proxy.example:8080", [{ address: "93.184.216.34", family: 4 }]],
+    ["http://127.0.0.1:10808", [{ address: "127.0.0.1", family: 4 }]],
+    ["http://[::1]:10808", [{ address: "::1", family: 6 }]],
+    ["http://localhost:10808", [
+      { address: "::1", family: 6 },
+      { address: "127.0.0.1", family: 4 },
+    ]],
+    ["https://localhost:10808", [{ address: "127.0.0.1", family: 4 }]],
+  ] as const)("pins addresses for the explicit proxy %s", async (origin, addresses) => {
+    const policy = policyWithAnswers(addresses);
+
+    await expect(policy.authorizeProxy(origin, signal)).resolves.toEqual({
+      origin,
+      addresses,
+    });
+    await expect(policy.authorize(origin, signal)).rejects.toMatchObject({
+      failure: { code: "CONFIG_INVALID" },
+    });
+  });
+
+  it.each([
+    ["http://localhost:10808", [
+      { address: "127.0.0.1", family: 4 },
+      { address: "93.184.216.34", family: 4 },
+    ]],
+    ["https://127.0.0.1:10808", [{ address: "::1", family: 6 }]],
+    ["http://proxy.example:8080", [{ address: "127.0.0.1", family: 4 }]],
+    ["http://127.1:10808", [{ address: "127.0.0.1", family: 4 }]],
+    ["http://localhost:0", [{ address: "127.0.0.1", family: 4 }]],
+  ] as const)("rejects unsafe proxy addresses or aliases for %s", async (origin, addresses) => {
+    await expect(policyWithAnswers(addresses).authorizeProxy(origin, signal))
+      .rejects.toMatchObject({ failure: { code: "CONFIG_INVALID" } });
+  });
+
+  it("limits the test grant to one exact loopback HTTP target", async () => {
     const origin = "http://127.0.0.1:43123";
     const policy = new ProviderEndpointPolicy({
       lookup: async () => [{ address: "127.0.0.1", family: 4 }],
@@ -154,8 +189,8 @@ describe("provider endpoint policy", () => {
     ).rejects.toMatchObject({
       failure: { code: "CONFIG_INVALID" },
     });
-    await expect(policy.authorizeProxy(origin, signal)).rejects.toMatchObject({
-      failure: { code: "CONFIG_INVALID" },
+    await expect(policy.authorizeProxy("http://127.0.0.1:43124", signal)).resolves.toMatchObject({
+      origin: "http://127.0.0.1:43124",
     });
     await expect(forged.authorize(origin, signal)).rejects.toMatchObject({
       failure: { code: "CONFIG_INVALID" },

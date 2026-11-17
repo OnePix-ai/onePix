@@ -1,4 +1,7 @@
-import { ProviderOperationError } from "@onepix/model-ports";
+import {
+  ProviderOperationError,
+  safeProviderProxySchema,
+} from "@onepix/model-ports";
 import { classifyDownloadTarget } from "@onepix/resources";
 
 import { createProviderFailure } from "../core/failure.js";
@@ -37,25 +40,28 @@ export class ProviderEndpointPolicy {
   }
 
   authorize(origin: string, signal: AbortSignal): Promise<AuthorizedOrigin> {
-    return this.#authorize(origin, signal, true);
+    return this.#authorize(origin, signal, "target");
   }
 
   authorizeProxy(origin: string, signal: AbortSignal): Promise<AuthorizedOrigin> {
-    return this.#authorize(origin, signal, false);
+    return this.#authorize(origin, signal, "proxy");
   }
 
   async #authorize(
     origin: string,
     signal: AbortSignal,
-    allowTestGrant: boolean,
+    role: "target" | "proxy",
   ): Promise<AuthorizedOrigin> {
     throwIfCancelled(signal);
+    if (role === "proxy" && !safeProviderProxySchema.safeParse({ origin }).success) {
+      throw configInvalid();
+    }
     const url = parseExactOrigin(origin);
     const testAuthorized =
-      allowTestGrant &&
+      role === "target" &&
       isAuthenticTestOnlyProviderHttpGrant(this.#testGrant, url.origin);
 
-    if (!testAuthorized && url.protocol !== "https:") {
+    if (role === "target" && !testAuthorized && url.protocol !== "https:") {
       throw configInvalid();
     }
 
@@ -68,7 +74,12 @@ export class ProviderEndpointPolicy {
     }
     throwIfCancelled(signal);
 
-    const addresses = validateAnswers(url, answers, testAuthorized);
+    const loopbackHost = testAuthorized
+      ? "127.0.0.1"
+      : role === "proxy"
+        ? loopbackProxyHost(url.hostname)
+        : undefined;
+    const addresses = validateAnswers(url, answers, loopbackHost);
     return Object.freeze({
       addresses: Object.freeze(addresses),
       origin: url.origin,
@@ -95,10 +106,18 @@ function parseExactOrigin(origin: string): URL {
   return url;
 }
 
+type LoopbackHost = "localhost" | "127.0.0.1" | "[::1]";
+
+function loopbackProxyHost(hostname: string): LoopbackHost | undefined {
+  return hostname === "localhost" || hostname === "127.0.0.1" || hostname === "[::1]"
+    ? hostname
+    : undefined;
+}
+
 function validateAnswers(
   url: URL,
   answers: readonly ProviderLookupAddress[],
-  testAuthorized: boolean,
+  loopbackHost: LoopbackHost | undefined,
 ): ProviderLookupAddress[] {
   if (!Array.isArray(answers) || answers.length === 0 || answers.length > 16) {
     throw configInvalid();
@@ -117,12 +136,11 @@ function validateAnswers(
     return Object.freeze({ address, family });
   });
 
-  if (testAuthorized) {
-    if (
-      snapshot.some((answer) =>
-        answer.address !== "127.0.0.1" || answer.family !== 4
-      )
-    ) {
+  if (loopbackHost !== undefined) {
+    const allowed = loopbackHost === "localhost"
+      ? ["127.0.0.1", "::1"]
+      : [unbracket(loopbackHost)];
+    if (snapshot.some(({ address }) => !allowed.includes(address))) {
       throw configInvalid();
     }
     return snapshot;

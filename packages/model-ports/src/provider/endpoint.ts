@@ -30,10 +30,10 @@ export const providerBasePathSchema = z.string().transform((value, context) => {
   return normalized;
 });
 
-function isExactHttpsOrigin(value: string): boolean {
+function parseExactOrigin(value: string, protocols: readonly string[]): URL | undefined {
   try {
     const url = new URL(value);
-    return url.protocol === "https:" &&
+    const exact = protocols.includes(url.protocol) &&
       !url.hostname.includes("*") &&
       url.username === "" &&
       url.password === "" &&
@@ -41,13 +41,14 @@ function isExactHttpsOrigin(value: string): boolean {
       url.search === "" &&
       url.hash === "" &&
       value === url.origin;
+    return exact ? url : undefined;
   } catch {
-    return false;
+    return undefined;
   }
 }
 
 const exactHttpsOriginSchema = z.string().refine(
-  isExactHttpsOrigin,
+  (value) => parseExactOrigin(value, ["https:"]) !== undefined,
   "Expected an exact HTTPS origin",
 );
 
@@ -112,7 +113,10 @@ export interface SafeProviderProxy {
 }
 
 export const safeProviderProxySchema = z.object({
-  origin: exactHttpsOriginSchema,
+  origin: z.string().refine((value) => {
+    const url = parseExactOrigin(value, ["http:", "https:"]);
+    return url !== undefined && url.port !== "0";
+  }, "Expected an exact HTTP or HTTPS proxy origin"),
 }).strict();
 
 export type ProviderEndpoint =

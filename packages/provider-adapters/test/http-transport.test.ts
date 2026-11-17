@@ -1,5 +1,8 @@
+import { createPrivateKey } from "node:crypto";
 import { createServer as createHttpServer, type IncomingMessage, type ServerResponse } from "node:http";
-import { createServer as createTcpServer, type Socket } from "node:net";
+import { createServer as createHttpsServer } from "node:https";
+import { connect as connectTcp, createServer as createTcpServer, type Server as TcpServer, type Socket } from "node:net";
+import { getCACertificates, setDefaultCACertificates } from "node:tls";
 
 import {
   afterEach,
@@ -700,7 +703,7 @@ describe("provider HTTP transport", () => {
 
   it.each([
     "http://proxy.example",
-    "https://127.0.0.1",
+    "https://10.0.0.1",
     "https://proxy.example/path",
   ])("rejects an unsafe explicit proxy %s before sending", async (proxyOrigin) => {
     let requests = 0;
@@ -744,6 +747,74 @@ describe("provider HTTP transport", () => {
     ).rejects.toMatchObject({
       failure: { code: "CONFIG_INVALID" },
     });
+  });
+
+  it("tunnels through an explicit loopback HTTP proxy and verifies the provider TLS certificate", async () => {
+    const providerAuthorizations: Array<string | undefined> = [];
+    const providerPort = await listenConnectFixture(createHttpsServer({
+      cert: CONNECT_TEST_CERTIFICATE,
+      key: CONNECT_TEST_KEY,
+    }, (request, response) => {
+      providerAuthorizations.push(request.headers.authorization);
+      response.end("secure tunnel");
+    }));
+    const connectRequests: Array<{ target: string | undefined; authorization: string | undefined }> = [];
+    const proxy = createHttpServer((_request, response) => response.writeHead(405).end());
+    proxy.on("connect", (request, client, head) => {
+      connectRequests.push({
+        target: request.url,
+        authorization: request.headers.authorization,
+      });
+      const upstream = connectTcp(providerPort, "127.0.0.1", () => {
+        client.write("HTTP/1.1 200 Connection Established\r\n\r\n");
+        if (head.length > 0) upstream.write(head);
+        client.pipe(upstream).pipe(client);
+      });
+      client.on("error", () => upstream.destroy());
+      client.on("close", () => upstream.destroy());
+      upstream.on("error", () => client.destroy());
+      upstream.on("close", () => client.destroy());
+    });
+    const proxyPort = await listenConnectFixture(proxy);
+    const origin = `https://provider.example:${providerPort}`;
+    const transport = new ProviderHttpTransport({
+      credentialResolver: { resolve: async () => observingLease("tunnel-token") },
+      endpointPolicy: new ProviderEndpointPolicy({
+        lookup: async (hostname) => hostname === "127.0.0.1"
+          ? [{ address: "127.0.0.1", family: 4 }]
+          : [{ address: "93.184.216.34", family: 4 }],
+      }),
+    });
+    const input = {
+      ...requestFor(origin),
+      limits: {
+        connect_timeout_ms: 1_000,
+        first_byte_timeout_ms: 1_000,
+        idle_timeout_ms: 1_000,
+        total_timeout_ms: 2_000,
+      },
+      credential: bearerCredential(),
+      proxy: { origin: `http://127.0.0.1:${proxyPort}` },
+    };
+    const signal = new AbortController().signal;
+    const originalCAs = getCACertificates("default");
+    try {
+      setDefaultCACertificates([...originalCAs, CONNECT_TEST_CERTIFICATE]);
+      const result = await transport.request(input, signal);
+      expect(result.status).toBe(200);
+      expect(new TextDecoder().decode(result.body)).toBe("secure tunnel");
+    } finally {
+      setDefaultCACertificates(originalCAs);
+    }
+
+    await expect(transport.request(input, signal)).rejects.toMatchObject({
+      failure: { code: "NETWORK_UNAVAILABLE" },
+    });
+    expect(connectRequests).toEqual(Array.from({ length: 2 }, () => ({
+      authorization: undefined,
+      target: `provider.example:${providerPort}`,
+    })));
+    expect(providerAuthorizations).toEqual(["Bearer tunnel-token"]);
   });
 
   it("selects an explicit authorized HTTPS proxy without direct fallback", async () => {
@@ -1931,6 +2002,51 @@ async function startTcpServer(
   openServers.push(fixture);
   return fixture;
 }
+
+async function listenConnectFixture(server: TcpServer): Promise<number> {
+  const sockets = new Set<Socket>();
+  server.on("connection", (socket) => {
+    sockets.add(socket);
+    socket.once("close", () => sockets.delete(socket));
+  });
+  await listen(server);
+  const address = server.address();
+  if (address === null || typeof address === "string") {
+    throw new Error("CONNECT fixture did not expose an address");
+  }
+  openServers.push({
+    async close() {
+      for (const socket of sockets) socket.destroy();
+      await new Promise<void>((resolve, reject) => {
+        server.close((error) => error === undefined ? resolve() : reject(error));
+      });
+    },
+  });
+  return address.port;
+}
+
+// Self-signed for provider.example. This key is public test fixture data.
+const CONNECT_TEST_CERTIFICATE = `-----BEGIN CERTIFICATE-----
+MIIBmzCCAUGgAwIBAgIBATAKBggqhkjOPQQDAjAbMRkwFwYDVQQDDBBwcm92aWRl
+ci5leGFtcGxlMCAXDTIwMDEwMTAwMDAwMFoYDzIxMjAwMTAxMDAwMDAwWjAbMRkw
+FwYDVQQDDBBwcm92aWRlci5leGFtcGxlMFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcD
+QgAEhTu3U6suqB/UJOCGVJmrsmvWOJZ8GZoWMRRT2tyO1A1ZBvhvJov+cBnjixvp
+tgSivv8+lsdBOo8eXoB1Y4Y9SKN0MHIwGwYDVR0RBBQwEoIQcHJvdmlkZXIuZXhh
+bXBsZTAPBgNVHRMBAf8EBTADAQH/MA4GA1UdDwEB/wQEAwIChDATBgNVHSUEDDAK
+BggrBgEFBQcDATAdBgNVHQ4EFgQUeQbqGnJi8t8qiKjTA5ajml98e0MwCgYIKoZI
+zj0EAwIDSAAwRQIgKcDoAcQ0+DjCZLoMFU1gAeIr2qZC/f4E3YGltsyWOCcCIQDi
+3cBeGwgTL0+QoT/H8WY2KyAIml+MQHIfFngJU3a9jA==
+-----END CERTIFICATE-----`;
+const CONNECT_TEST_KEY = createPrivateKey({
+  format: "der",
+  type: "pkcs8",
+  key: Buffer.from(
+    "MIGHAgEAMBMGByqGSM49AgEGCCqGSM49AwEHBG0wawIBAQQgsx0cTGXsA13tj29W" +
+    "5YbYEUELlw4Z9DdMHaAoSSj9iPChRANCAASFO7dTqy6oH9Qk4IZUmauya9Y4lnw" +
+    "ZmhYxFFPa3I7UDVkG+G8mi/5wGeOLG+m2BKK+/z6Wx0E6jx5egHVjhj1I",
+    "base64",
+  ),
+}).export({ format: "pem", type: "pkcs8" });
 
 async function listen(server: { listen(...args: unknown[]): unknown }): Promise<void> {
   await new Promise<void>((resolve, reject) => {

@@ -1134,24 +1134,35 @@ describe("ipcContract", () => {
     }
   });
 
-  it("accepts only a canonical HTTPS proxy origin or an explicit clear in provider mutations", () => {
-    const proxy = { origin: "https://proxy.example:8443" };
+  it("accepts only canonical HTTP and HTTPS proxy origins or an explicit clear in provider mutations", () => {
+    const proxies = [
+      { origin: "https://proxy.example:8443" },
+      { origin: "http://proxy.example:8080" },
+      { origin: "http://127.0.0.1:10808" },
+      { origin: "http://localhost:7890" },
+      { origin: "http://[::1]:7890" },
+    ];
     const mutations = [
       { request: ipcContract[ipcChannels.providerCreate].request, identity: { template_id: "openai-compatible" } },
       { request: ipcContract[ipcChannels.providerUpdate].request, identity: { profile_id: providerProfile.profile_id } },
     ];
     for (const { request, identity } of mutations) {
-      expect(request.parse({ ...identity, endpoint: { proxy } })).toEqual({ ...identity, endpoint: { proxy } });
+      for (const proxy of proxies) {
+        expect(request.parse({ ...identity, endpoint: { proxy } })).toEqual({ ...identity, endpoint: { proxy } });
+      }
       expect(request.parse({ ...identity, endpoint: { proxy: null } })).toEqual({ ...identity, endpoint: { proxy: null } });
       expect(request.safeParse({ ...identity, endpoint: {} }).success).toBe(false);
       for (const invalid of [
-        proxy.origin,
-        { origin: "http://proxy.example:8443" },
+        "https://proxy.example:8443",
+        { origin: "socks5://127.0.0.1:10808" },
+        { origin: "http://localhost:0" },
+        { origin: "http://user:password@127.0.0.1:10808" },
+        { origin: "http://127.0.0.1:10808/path" },
         { origin: "https://name:secret@proxy.example" },
         { origin: "https://proxy.example/path" },
         { origin: "https://proxy.example?option=1" },
         { origin: "https://proxy.example#banner" },
-        { ...proxy, credential_ref: "credential_01j00000000000000000000000" },
+        { origin: "https://proxy.example:8443", credential_ref: "credential_01j00000000000000000000000" },
       ]) {
         expect(request.safeParse({ ...identity, endpoint: { proxy: invalid } }).success).toBe(false);
       }

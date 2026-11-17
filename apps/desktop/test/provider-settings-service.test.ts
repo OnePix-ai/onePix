@@ -949,9 +949,12 @@ describe("PersistentProviderSettingsService", () => {
     })).rejects.toMatchObject({ code: "PROVIDER_PROFILE_CREATE_INVALID" });
   });
 
-  it("saves, reopens, preserves and clears an HTTPS proxy without widening result origins", async () => {
+  it.each([
+    ["https://proxy.example:8443", "https://replacement-proxy.example"],
+    ["http://127.0.0.1:10808", "http://127.0.0.1:10809"],
+  ])("saves, reopens, preserves and clears proxy %s without widening result origins", async (proxyOrigin, replacementOrigin) => {
     const service = await createService();
-    const proxy = { origin: "https://proxy.example:8443" };
+    const proxy = { origin: proxyOrigin };
     const created = await service.prepareCreate({
       endpoint: { origin: "https://production.example", proxy },
       model_ids: ["production-model"],
@@ -974,7 +977,7 @@ describe("PersistentProviderSettingsService", () => {
     });
     await reopened.commitPrepared(changedOrigin.prepared_settings_id);
 
-    const replacement = { origin: "https://replacement-proxy.example" };
+    const replacement = { origin: replacementOrigin };
     const changedProxy = await reopened.prepareUpdate({ endpoint: { proxy: replacement }, profile_id: PROFILE_ID });
     expect(changedProxy.profile).toMatchObject({
       endpoint: { kind: "https", origin: "https://replacement.example", proxy: replacement },
@@ -982,8 +985,10 @@ describe("PersistentProviderSettingsService", () => {
     });
     await reopened.commitPrepared(changedProxy.prepared_settings_id);
 
-    const cleared = await reopened.prepareUpdate({ endpoint: { proxy: null }, profile_id: PROFILE_ID });
-    await reopened.commitPrepared(cleared.prepared_settings_id);
+    const reopenedAfterUpdate = await createService();
+    expect(reopenedAfterUpdate.current().profiles[0]?.endpoint.proxy).toEqual(replacement);
+    const cleared = await reopenedAfterUpdate.prepareUpdate({ endpoint: { proxy: null }, profile_id: PROFILE_ID });
+    await reopenedAfterUpdate.commitPrepared(cleared.prepared_settings_id);
     expect((await createService()).current().profiles[0]).toMatchObject({
       endpoint: { kind: "https", origin: "https://replacement.example", proxy: null },
       result_origins: ["https://replacement.example"],
@@ -991,10 +996,10 @@ describe("PersistentProviderSettingsService", () => {
   });
 
   it.each(["comfyui-local", "edge-speech", "ollama", "volcengine-agent-plan", "aliyun-token-plan-personal"])(
-    "rejects HTTPS proxy mutations for %s when its requests do not support proxies",
+    "rejects proxy mutations for %s when its requests do not support proxies",
     async template_id => {
       const service = await createService();
-      const endpoint = { proxy: { origin: "https://proxy.example" } };
+      const endpoint = { proxy: { origin: "http://127.0.0.1:10808" } };
       await expect(service.prepareCreate({ endpoint, template_id })).rejects.toMatchObject({
         code: "PROVIDER_PROFILE_CREATE_INVALID",
       });
@@ -1009,7 +1014,7 @@ describe("PersistentProviderSettingsService", () => {
 
   it("requires clearing a saved proxy when changing a self-hosted HTTPS endpoint to loopback", async () => {
     const service = await createService();
-    const proxy = { origin: "https://proxy.example" };
+    const proxy = { origin: "http://127.0.0.1:10808" };
     const created = await service.prepareCreate({
       endpoint: { origin: "https://gateway.example", proxy },
       model_ids: ["gateway-model"],

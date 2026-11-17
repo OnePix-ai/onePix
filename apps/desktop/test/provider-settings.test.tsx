@@ -2241,7 +2241,7 @@ describe("ProviderSettings aliased profiles", () => {
     expect(fixture.update).not.toHaveBeenCalled();
   });
 
-  it("saves and clears an optional HTTPS proxy while leaving the official endpoint fixed", async () => {
+  it.each(["https://proxy.example:8443", "http://127.0.0.1:10808"])("saves and clears optional proxy %s while leaving the official endpoint fixed", async (proxyOrigin) => {
     const template = providerTemplateById("openai") as RendererProviderTemplate;
     const fixed = profile({
       ...rendererTemplateDefaults(template),
@@ -2257,22 +2257,23 @@ describe("ProviderSettings aliased profiles", () => {
     const proxy = screen.getByLabelText("Proxy URL (optional)");
     expect(screen.getByLabelText("Base URL")).toHaveProperty("readOnly", true);
     expect(proxy).toHaveProperty("readOnly", false);
-    fireEvent.change(proxy, { target: { value: "https://proxy.example/path" } });
+    fireEvent.change(proxy, { target: { value: `${proxyOrigin}/path` } });
     await userEvent.click(screen.getByRole("button", { name: "Save Provider" }));
-    expect((await screen.findByRole("alert")).textContent).toBe("Enter an exact HTTPS proxy origin.");
+    expect(await screen.findByRole("alert")).toBeDefined();
+    expect(proxy.getAttribute("aria-invalid")).toBe("true");
     expect(fixture.update).not.toHaveBeenCalled();
 
-    fireEvent.change(proxy, { target: { value: "https://proxy.example:8443" } });
+    fireEvent.change(proxy, { target: { value: proxyOrigin } });
     await userEvent.click(screen.getByRole("button", { name: "Save Provider" }));
     await screen.findByText("Provider saved");
     expect(fixture.update).toHaveBeenLastCalledWith(expect.objectContaining({
       alias: fixed.alias,
-      endpoint: { proxy: { origin: "https://proxy.example:8443" } },
+      endpoint: { proxy: { origin: proxyOrigin } },
       profile_id: fixed.profile_id,
     }));
     await userEvent.click(screen.getByRole("button", { name: "OpenAI" }));
     await userEvent.click(screen.getByRole("button", { name: "OpenAI" }));
-    expect(screen.getByLabelText("Proxy URL (optional)")).toHaveProperty("value", "https://proxy.example:8443");
+    expect(screen.getByLabelText("Proxy URL (optional)")).toHaveProperty("value", proxyOrigin);
     fireEvent.change(screen.getByLabelText("Proxy URL (optional)"), { target: { value: "" } });
     await userEvent.click(screen.getByRole("button", { name: "Save Provider" }));
     expect(fixture.update).toHaveBeenLastCalledWith(expect.objectContaining({ endpoint: { proxy: null } }));
