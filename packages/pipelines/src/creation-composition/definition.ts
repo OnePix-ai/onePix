@@ -6,11 +6,17 @@ type Context=z.infer<typeof creationCompositionContextSchema>&JsonObject;
 type Output=CreationCompositionPipelineOutput&JsonObject;
 export interface CreationCompositionPipelineServices { readonly composition:CreationCompositionPipelinePort; }
 const context=(value:unknown)=>creationCompositionContextSchema.parse(value) as Context;
+
+export function compositionCompletionOutput(output: CreationCompositionPipelineOutput): Output {
+  return { ...output, evidence: { receipt_digest: output.receipt_ref.digest } };
+}
+
 export function createCreationCompositionDefinition():PipelineDefinition<CreationCompositionPipelineInput,Context,Output,CreationCompositionPipelineServices>{
  const retryPolicy={decide:()=>({retry:false as const})};
  return{id:"creation.compose",version:"1.0.0",inputSchema:creationCompositionInputSchema,contextSchema:{parse:context},outputSchema:{parse:v=>creationCompositionOutputSchema.parse(v) as Output},
  createContext:async(input,runtime)=>context({schema_version:1,task_id:runtime.taskId,input,admitted:false,receipt_ref:null,output:null}),
- buildResult:async value=>creationCompositionOutputSchema.parse(value.output) as Output,
+ // Full frame evidence remains in the finalized checkpoint and verified publication.
+ buildResult:async value=>compositionCompletionOutput(creationCompositionOutputSchema.parse(value.output)),
  steps:[
  {id:"setup_environment",version:"1.0.0",retryPolicy,execute:async(value,services,signal)=>{await services.composition.admit({task_id:value.task_id,input:value.input},signal);return context({...value,admitted:true});}},
  {id:"post_production",version:"1.0.0",retryPolicy,execute:async(value,services,signal)=>{

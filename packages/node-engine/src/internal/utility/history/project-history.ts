@@ -1,4 +1,5 @@
 import {
+  canonicalCreationValue,
   styleLocalEffectsReportSchema,summarizeStyleExecution,actionTransferInputSchema,
   assetBasedInputSchema,
   digitalHumanInputSchema,
@@ -35,7 +36,12 @@ import {
   standardOutputSchema,
 } from "@onepix/pipelines";
 import { shortDramaPipelineOutputSchema } from "@onepix/pipelines/composition-sources";
-import { creationCompositionOutputSchema } from "@onepix/pipelines/creation-composition";
+import {
+  compositionCompletionOutput,
+  creationCompositionInputSchema,
+  creationCompositionOutputSchema,
+  type CreationCompositionPipelineOutput,
+} from "@onepix/pipelines/creation-composition";
 import { compositionEvidenceSchema, normalizedProbeSchema } from "@onepix/media";
 import type { HistoryStoredBundle } from "@onepix/persistence";
 
@@ -91,6 +97,43 @@ function hasFailedSeriesCheckpoint(bundle:HistoryStoredBundle):boolean {
   return checkpoint;
 }
 
+function capturedComposition(bundle: HistoryStoredBundle): CreationCompositionPipelineOutput | undefined {
+  const { run, metadata } = bundle;
+  if (!metadata || metadata.status !== "completed" || metadata.task_id !== run.task_id ||
+      metadata.created_at !== run.created_at || !creationCompositionInputSchema.safeParse(metadata.input).success) return;
+  const result = creationCompositionOutputSchema.safeParse(metadata.result);
+  if (result.success && result.data.task_id === run.task_id && result.data.pipeline.version === run.pipeline_version) return result.data;
+}
+
+function compositionArtifact(bundle: HistoryStoredBundle, output: CreationCompositionPipelineOutput): ArtifactRecord | undefined {
+  const final = output.final_video;
+  return bundle.artifacts.find(candidate => candidate.task_id === final.task_id && candidate.kind === "video" &&
+    candidate.path === `media/${final.id}.mp4` && candidate.sha256 === final.digest);
+}
+
+/** This read only exposes the original resume action. The native worker revalidates the checkpoint. */
+function hasFailedCompositionCheckpoint(bundle: HistoryStoredBundle): boolean {
+  const { run } = bundle;
+  if (run.status !== "failed" || run.pipeline_id !== "creation.compose" || run.origin?.kind !== "creation" ||
+      run.error?.code !== "WORKFLOW_FAILED" || run.error.retryable) return false;
+  const events = bundle.events.flatMap(record => record.kind === "pipeline" && record.task_id === run.task_id ? [record.event] : []);
+  const failure = events.at(-1);
+  if (failure?.type !== "pipeline.failed" || canonicalCreationValue(failure.error) !== canonicalCreationValue(run.error)) return false;
+  let matchingPipeline = false;
+  let finalized = false;
+  for (const event of events) {
+    if (event.type === "pipeline.completed" || event.type === "pipeline.cancelled") return false;
+    if (event.type === "pipeline.started" || event.type === "pipeline.resumed") {
+      matchingPipeline = event.pipeline_id === run.pipeline_id && event.pipeline_version === run.pipeline_version;
+      if (!matchingPipeline || event.type === "pipeline.started") finalized = false;
+    } else if (matchingPipeline && event.type === "stage.completed" && event.stage === "finalize") {
+      finalized = true;
+    }
+  }
+  const captured = finalized ? capturedComposition(bundle) : undefined;
+  return captured !== undefined && compositionArtifact(bundle, captured) !== undefined;
+}
+
 export function projectHistoryBundle(
   bundle: HistoryStoredBundle,
   context: HistoryProjectionContext = {},
@@ -123,7 +166,7 @@ export function projectHistoryBundle(
     persistence_warning: persistenceWarning,
     pipeline_id: bundle.run.pipeline_id,
     ...(context.project_id === undefined ? {} : { project_id: context.project_id }),
-    resumable: bundle.run.status === "interrupted" || failedSeries,
+    resumable: bundle.run.status === "interrupted" || failedSeries || hasFailedCompositionCheckpoint(bundle),
     ...(seriesRecoveryAvailable ? { series_recovery_available: true } : {}),
     ...(context.series_supplement_available ? { series_supplement_available: true } : {}),
     schema_version: 1,
@@ -285,17 +328,17 @@ function projectKnownOutput(bundle: HistoryStoredBundle): KnownOutputFacts {
       if (!parsed.success || parsed.data.task_id !== bundle.run.task_id ||
         bundle.run.pipeline_version !== parsed.data.pipeline.version || bundle.run.status !== "completed") return emptyOutputFacts();
       const probe = normalizedProbeSchema.safeParse(parsed.data.probe);
-      const evidence = compositionEvidenceSchema.safeParse(parsed.data.evidence);
+      let evidence = compositionEvidenceSchema.safeParse(parsed.data.evidence);
+      if (!evidence.success) {
+        const captured = capturedComposition(bundle);
+        if (!captured || canonicalCreationValue(compositionCompletionOutput(captured)) !== canonicalCreationValue(parsed.data)) return emptyOutputFacts();
+        evidence = compositionEvidenceSchema.safeParse(captured.evidence);
+      }
       if (!probe.success || !evidence.success || evidence.data.work.id !== parsed.data.work.id ||
         evidence.data.work.revision !== parsed.data.work.revision) return emptyOutputFacts();
-      const final = parsed.data.final_video;
-      const artifact = bundle.artifacts.find(candidate =>
-        candidate.task_id === final.task_id && candidate.kind === "video" &&
-        candidate.path === `media/${final.id}.mp4` && candidate.sha256 === final.digest
-      );
       return {
         duration_seconds: probe.data.format.duration,
-        final_artifact: artifact,
+        final_artifact: compositionArtifact(bundle, parsed.data),
         // History frame_count describes storyboard shots, not decoded media frames.
         frame_count: null,
         persistence_warning: false,

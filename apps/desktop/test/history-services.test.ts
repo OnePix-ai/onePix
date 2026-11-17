@@ -1042,7 +1042,7 @@ describe("desktop history projection", () => {
   });
 });
 
-it("projects the exact completed creation output into history playback and refuses substituted refs", async () => {
+function compositionHistoryFixture() {
   const taskId = "task_creation_composition" as TaskId;
   const finalId = `art_${"v".repeat(26)}`;
   const finalPath = `media/${finalId}.mp4`;
@@ -1058,12 +1058,21 @@ it("projects the exact completed creation output into history playback and refus
     probe: { format: { duration: 3, format_name: "mp4" }, streams: [{ codec_type: "video", codec_name: "h264", width: 1080, height: 1920, pixel_format: "yuv420p", r_frame_rate: "30/1" }] },
     evidence: { schema_version: 1, work: { id: "authored", revision: 17 }, video: { width: 1080, height: 1920, frames: 90, fps: { numerator: 30, denominator: 1 } }, audio: null, motion: [], sources: [], rasters: [] },
   };
-  const base = bundle(run(taskId, "creation.compose", "2026-08-04T08:00:00.000Z"), undefined);
+  const captured = { ...metadata(taskId, {
+    schema_version: 1, intent: { execution_id: "history_execution", owner: { kind: "creation", admission_id: "composition_history" } },
+    expected_owner_digest: "a".repeat(64),
+  }), result: output };
+  const base = bundle(run(taskId, "creation.compose", captured.created_at), captured);
   const event = { journal_sequence: 0, schema_version: 1 as const, task_id: taskId, kind: "pipeline" as const,
     event: { schema_version: 1 as const, sequence: 0, timestamp: "2026-08-04T08:00:01.000Z", type: "pipeline.completed" as const, output } };
-  const stored = { ...base, artifacts: [...base.artifacts, artifact(taskId, finalPath, "video", "c".repeat(64))], events: [event] };
+  const stored = { ...base, metadata: captured, artifacts: [...base.artifacts, artifact(taskId, finalPath, "video", "c".repeat(64))], events: [event] };
+  return { taskId, finalPath, output, event, stored };
+}
+
+it("projects the exact completed creation output into history playback and refuses substituted refs", async () => {
+  const { taskId, finalPath, output, event, stored } = compositionHistoryFixture();
   const repository = new FakeHistoryRepository();
-  addBundle(repository, stored);
+  addBundle(repository, { ...stored, metadata: undefined });
   const service = createDesktopHistoryService(repository);
   const projected = await service.get(taskId, SIGNAL);
   expect(projected.final_media).toMatchObject({ task_id: taskId, digest: "c".repeat(64), path: finalPath });
@@ -1076,6 +1085,45 @@ it("projects the exact completed creation output into history playback and refus
     addBundle(repository, { ...stored, events: [{ ...event, event: { ...event.event, output: altered } }] });
     expect((await service.get(taskId, SIGNAL)).final_media).toBeUndefined();
   }
+});
+
+it("offers exact finalized composition resume without declaring a failed run complete", () => {
+  const { taskId, event, stored } = compositionHistoryFixture();
+  const failure = { code: "WORKFLOW_FAILED", message: "Pipeline execution failed", retryable: false } as const;
+  const original = { ...stored.run, status: "failed" as const, error: failure, updated_at: "2026-08-04T08:00:12.000Z",
+    origin: { kind: "creation" as const, operation_id: "history_compose", task_session_id: `task_session_${"r".repeat(26)}` as const } };
+  const events: readonly TaskEventRecordV1[] = [
+    { ...event, event: { schema_version: 1, sequence: 0, timestamp: event.event.timestamp, type: "pipeline.started", pipeline_id: "creation.compose", pipeline_version: "1.0.0" } },
+    { ...event, journal_sequence: 1, event: { schema_version: 1, sequence: 1, timestamp: "2026-08-04T08:00:11.000Z", type: "stage.completed", stage: "finalize" } },
+    { ...event, journal_sequence: 2, event: { schema_version: 1, sequence: 2, timestamp: original.updated_at, type: "pipeline.failed", error: failure } },
+  ];
+  const failed: HistoryStoredBundle = { ...stored, run: original, events };
+  const detail = projectHistoryBundle(failed);
+  expect(detail.summary).toMatchObject({ task_id: taskId, status: "failed", resumable: true, has_final_video: false });
+  expect(detail.terminal_diagnostic).toEqual(failure);
+  expect(detail.final_media).toBeUndefined();
+
+  for (const altered of [
+    { ...failed, run: { ...original, pipeline_id: "standard" } },
+    { ...failed, run: { ...original, origin: { kind: "standalone" as const } } },
+    { ...failed, metadata: undefined },
+    { ...failed, metadata: { ...stored.metadata, task_id: "task_other" } },
+    { ...failed, artifacts: stored.artifacts.slice(0, -1) },
+    { ...failed, events: [events[0]!, events[2]!] },
+    { ...failed, events: [events[0]!, { ...events[1]!, task_id: "task_other" }, events[2]!] },
+    { ...failed, events: [...events, event] },
+  ]) expect(projectHistoryBundle(altered).summary.resumable).toBe(false);
+});
+
+it("projects compact composition completion only with the matching original terminal capture", () => {
+  const { taskId, finalPath, output, event, stored } = compositionHistoryFixture();
+  const compact = { ...output, evidence: { receipt_digest: output.receipt_ref.digest } };
+  const completed = { ...stored, events: [{ ...event, event: { ...event.event, output: compact } }] };
+  expect(projectHistoryBundle(completed).final_media).toMatchObject({ task_id: taskId, path: finalPath, digest: output.final_video.digest });
+  expect(projectHistoryBundle({ ...completed, metadata: undefined }).final_media).toBeUndefined();
+  expect(projectHistoryBundle({ ...completed, metadata: {
+    ...stored.metadata, result: { ...output, work: { ...output.work, revision: output.work.revision + 1 } },
+  } }).final_media).toBeUndefined();
 });
 
 it.each(["artifact-ID", "retained export"] as const)("uses the published short-drama %s final for playback and save after a recovered failure", async (publicationKind) => {

@@ -12,7 +12,7 @@ import { creationAdmissionSchema, type CreationAdmissionV2 } from "@onepix/agent
 import { artifactRefSchema, resourceRefSchema, sha256Schema, templateBundleRefSchema, type ResourceRef } from "@onepix/domain";
 import { compositionSceneSchema, compositionSourceEvidenceSchema, compositionTextEvidenceSchema, renderRequestSchema, renderTextMeasurementsSchema } from "@onepix/media";
 import { FsArtifactStore, FileCreationSessionStore, FileCreationResearchStore, FileCompositionExecutionStore, FileCompositionPreparationStore, FileCreationCompositionStore, FileStyleRenderAttemptStore, FsTaskStore, type TaskResourceStore } from "@onepix/persistence";
-import { creationCompositionInputSchema, creationCompositionOutputSchema } from "@onepix/pipelines/creation-composition";
+import { compositionCompletionOutput, creationCompositionInputSchema, creationCompositionOutputSchema } from "@onepix/pipelines/creation-composition";
 import { standardArtifactInventoryItemSchema, assetBasedArtifactInventoryItemSchema } from "@onepix/pipelines/composition-sources";
 import { verifiedCompositionBytes, assertInventoryArtifactIdentity, compositionDigest } from "../media/creation-composition-authority.js";
 import type { CompositionExecutionService } from "../media/composition-execution-service.js";
@@ -106,14 +106,15 @@ export class DesktopCompletedCompositionPublication {
     requireSame(binding.inputs, [...new Map(inputs.map(ref => [canonicalCreationValue(ref), ref])).values()], "original granted refs");
     const metadata = await this.#tasks.loadMetadata(parent.task_id);
     if (!metadata || metadata.status !== "completed" || metadata.task_id !== parent.task_id || metadata.created_at !== original.run.created_at) throw Error("Completed composition original metadata missing");
-    requireSame(metadata.input, original.request.input, "metadata input"); requireSame(metadata.result, output, "metadata terminal");
+    requireSame(metadata.input, original.request.input, "metadata input");
     const verified = await this.#options.common.verifyPublished(binding, output.receipt_ref, signal);
     const expected = creationCompositionOutputSchema.parse({ schema_version: 1, task_id: binding.task_id, pipeline: { id: "creation.compose", version: "1.0.0" }, final_video: verified.video.artifact, thumbnail: verified.thumbnail.artifact, receipt_ref: verified.receipt_ref,
       work: { id: binding.document.id, revision: binding.document.revision, digest: binding.document_digest }, variant: binding.variant, probe: verified.video.probe, evidence: verified.video.evidence });
-    requireSame(output, expected, "terminal publication");
+    requireSame(metadata.result, expected, "metadata terminal");
+    if (!same(output, expected)) requireSame(output, compositionCompletionOutput(expected), "terminal publication");
     requireSame(await this.#owner(parent, signal), original, "terminal owner after verification");
     requireSame(await this.#tasks.loadMetadata(parent.task_id), metadata, "metadata after verification");
-    signal.throwIfAborted(); return {owner:child,publication:verified,output:expected};
+    signal.throwIfAborted(); return {owner:child,publication:verified,output};
   }
   async verify(parent:CreationAdmissionV2,output:unknown,signal:AbortSignal){return (await this.readVerified(parent,output,signal)).output;}
   /** Report data is read from the same fully checked historical publication, never fresh preparation. */
