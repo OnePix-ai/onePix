@@ -313,7 +313,7 @@ export {
 export {assertStyleComponentLocks,styleRequiresLocalProjection} from "./style-assets.js";
 
 export { assetLibraryMetadataSchema, assetIdentitySchema, assetVersionRefSchema, assetEntryPathSchema, assetEntrySchema,
-  assetVersionManifestSchema, assetRootBindingSchema, assetPublicationSchema, assetAdoptionReceiptSchema,
+  assetVersionManifestSchema, assetRootBindingSchema, assetPublicationSchema, assetAdoptionReceiptSchema, MANAGED_ASSET_ROOT_ID,
   assetReferenceEdgeSchema, assetReferenceGraphSchema, assetTransferManifestSchema,
   type AssetVersionRefV1, type AssetVersionManifestV1, type AssetVersionEntryV1, type AssetPublicationV1,
   type AssetAdoptionReceiptV1, type AssetReferenceEdgeV1, type AssetReferenceGraphV1, type AssetTransferManifestV1,

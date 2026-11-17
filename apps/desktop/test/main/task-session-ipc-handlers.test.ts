@@ -46,13 +46,14 @@ class Frame implements ResolvedFrame {
   isDestroyed(): boolean { return false; }
 }
 
-function harness() {
+function harness(onTitleSaved = vi.fn()) {
   const frame = new Frame();
   const rawFrame = Object.freeze({ frame: "task-session" });
   const sender: IpcSender = { send: vi.fn() };
   const client = {
     get: vi.fn(async (_request: TaskSessionGetRequestV1) => detail),
     subscribe: vi.fn(() => () => undefined),
+    update: vi.fn(async () => ({ ...detail, display_title: "更新后的任务名", revision: 1 })),
   } as unknown as TaskSessionIpcClient;
   const lifecycle: SenderLifecycleAdapter = {
     isDestroyed: () => false,
@@ -66,6 +67,7 @@ function harness() {
     appOrigin: "onepix://app",
     client,
     frameResolver,
+    onTitleSaved,
     senderLifecycle: lifecycle,
   });
   handlers.activate();
@@ -91,5 +93,28 @@ describe("task session Main IPC handlers", () => {
       error: { code: "untrusted_sender" },
       ok: false,
     });
+  });
+
+  it("invalidates file labels only after a task title update succeeds", async () => {
+    const onTitleSaved = vi.fn();
+    const { client, handlers, rawFrame, sender } = harness(onTitleSaved);
+    const route = handlers.routes.get(taskSessionIpcChannels.update)!;
+    const request = {
+      schema_version: 1, task_session_id: taskSessionId, expected_revision: 0,
+      idempotency_key: `task_session_operation_${"a".repeat(26)}`,
+    };
+    await expect(route({ sender, senderFrame: rawFrame }, { ...request, run_task_id: "task_rabbit" }))
+      .resolves.toMatchObject({ ok: true });
+    expect(onTitleSaved).not.toHaveBeenCalled();
+    vi.mocked(client.update).mockRejectedValueOnce(new Error("conflict"));
+    await expect(route({ sender, senderFrame: rawFrame }, { ...request, display_title: "更新后的任务名" }))
+      .resolves.toMatchObject({ ok: false });
+    expect(onTitleSaved).not.toHaveBeenCalled();
+    await expect(route({ sender, senderFrame: rawFrame }, { ...request, display_title: "更新后的任务名" }))
+      .resolves.toMatchObject({ ok: true });
+    expect(onTitleSaved).toHaveBeenCalledOnce();
+    expect(onTitleSaved).toHaveBeenCalledWith(expect.objectContaining({
+      task_session_id: taskSessionId, display_title: "更新后的任务名",
+    }));
   });
 });

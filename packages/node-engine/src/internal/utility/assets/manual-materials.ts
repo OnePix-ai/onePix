@@ -1,14 +1,13 @@
-import {assetEntrySchema,assetVersionManifestSchema,artifactRefSchema,sameResourceScope,type ResourceScope,type AssetPublicationV1,type AssetVersionRefV1,type AssetVersionEntryV1,type AssetVersionManifestV1} from "@onepix/domain";
+import {assetEntrySchema,assetVersionManifestSchema,artifactRefSchema,MANAGED_ASSET_ROOT_ID,sameResourceScope,type ResourceScope,type AssetPublicationV1,type AssetVersionRefV1,type AssetVersionEntryV1,type AssetVersionManifestV1} from "@onepix/domain";
 import {AssetLocationService,AssetPublicationService,assetPublicationIntentSchema,compileMediaAssetManifest,compileMaterialText,compileMaterialMetadataRevision,selectMaterialPage,materialActionSchema,materialValueSchema,type MaterialManagementPort,type MaterialRowV1,type ArtifactStore,type AssetPublicationIntentV1} from "@onepix/application";
-import {FileMaterialManagementStore,FileAssetPublicationStore,FileAssetCatalogStore,FileAssetReferenceStore,materialSourceOwnerId,type TaskWorkspaceStore,type ProjectOutputIntentStore,type ManualMaterialOperationV1} from "@onepix/persistence";
+import {FileMaterialManagementStore,FileAssetPublicationStore,FileAssetCatalogStore,FileAssetReferenceStore,materialSourceOwnerId,type TaskWorkspaceStore,type ManualMaterialOperationV1} from "@onepix/persistence";
 import {productionDigest} from "../short-drama/files.js";
-import {NativeAssetPublicationPayload,NativeAssetPublicationOutput,nativeAssetPayloadDigest} from "./publication-owner.js";
+import {assertManagedAssetBinding,NativeAssetPublicationPayload,ManagedAssetPublicationOutput,nativeAssetPayloadDigest} from "./publication-owner.js";
 import type {NativeAssetPackageReader} from "./package-reader.js";
-import type {ProjectOutputPublisher} from "../project-output-publisher.js";
 import {AssetLocationOwner} from "./location-owner.js";
 const same=(a:unknown,b:unknown)=>productionDigest(a)===productionDigest(b);
 const publicationId=(id:string)=>id.replace("material_operation_","material_publication_");
-interface Options {recoverPending?:(scope:ResourceScope,signal:AbortSignal,check:()=>Promise<void>)=>Promise<number>;deletion?:MaterialManagementPort;root:string;store:FileMaterialManagementStore;artifacts:ArtifactStore;workspaces:Pick<TaskWorkspaceStore,"load"|"create">;clock:{now():Date};publisher:Pick<ProjectOutputPublisher,"complete">;intents:Pick<ProjectOutputIntentStore,"load">;packages:NativeAssetPackageReader;rootBinding(scope:ResourceScope):Promise<AssetPublicationV1["root_binding"]>;inspect(artifact:import("@onepix/domain").ArtifactRef,record:import("@onepix/domain").ArtifactRecord,signal:AbortSignal):Promise<AssetVersionEntryV1["metadata"]>;}
+interface Options {recoverPending?:(scope:ResourceScope,signal:AbortSignal,check:()=>Promise<void>)=>Promise<number>;deletion?:MaterialManagementPort;root:string;store:FileMaterialManagementStore;artifacts:ArtifactStore;workspaces:Pick<TaskWorkspaceStore,"load"|"create">;clock:{now():Date};verifyStaged(intent:AssetPublicationIntentV1,signal:AbortSignal):Promise<void>;packages:NativeAssetPackageReader;rootBinding(scope:ResourceScope):Promise<AssetPublicationV1["root_binding"]>;inspect(artifact:import("@onepix/domain").ArtifactRef,record:import("@onepix/domain").ArtifactRecord,signal:AbortSignal):Promise<AssetVersionEntryV1["metadata"]>;}
 /** Explicit user admissions; publication storage owners are not Agent tasks or sessions. */
 export class NativeManualMaterialService {
  readonly publications:FileAssetPublicationStore;readonly catalog:FileAssetCatalogStore;readonly references:FileAssetReferenceStore;
@@ -66,7 +65,7 @@ export class NativeManualMaterialService {
   if("version"in action&&!sameResourceScope(action.version.scope,scope))throw Error("material_scope_denied");
   if(action.kind==="operation"){const row=await this.options.store.status(action.operation_id);if(row&&!sameResourceScope(row.scope,scope))throw Error("material_scope_denied");return row?.result??{kind:row?"pending":"missing",operation_id:action.operation_id};}
   if(action.kind==="delete_impact"||action.kind==="delete"){if(!this.options.deletion)throw Error("material_deletion_unavailable");return this.options.deletion(action,context,signal,check);}
-  const locations=new AssetLocationService(new AssetLocationOwner({publications:this.publications,reader:this.options.packages,authorize:async version=>{await check();return this.options.rootBinding(version.scope);}}));
+  const locations=new AssetLocationService(new AssetLocationOwner({publications:this.publications,reader:this.options.packages,authorize:async version=>{await check();return action.kind==="rebind"?this.options.rootBinding(version.scope):(await this.publications.loadLocation(version)).binding;}}));
   if(action.kind==="rebind"){
    const location=await this.publications.loadLocation(action.version),current=await this.options.rootBinding(scope);
    // A settled response can be lost. Recheck the exact closure without allocating a new revision on replay.
@@ -90,13 +89,24 @@ export class NativeManualMaterialService {
   const previous=await this.options.store.operation(action.operation_id);
   if(previous&&(!same(previous.action,action)||!same(previous.scope,scope)))throw Error("material_operation_conflict");if(previous?.result)return previous.result;
   if(!previous&&action.kind==="edit"&&!catalog.entries.some(r=>r.selected&&same(r.version,action.version)))return{kind:"rejected",reason:"revision_conflict",applied:false};
-  const original=await this.options.store.reserve({id:action.operation_id,scope,root_binding:await this.options.rootBinding(scope),action,user_operation_id:context.operation_id,created_at:context.timestamp},check),compiled=await this.compiled(original,signal);
+  if(previous&&previous.root_binding.root_id!==MANAGED_ASSET_ROOT_ID){
+   const committed=await this.publications.load(publicationId(previous.id));
+   const receipt=committed?.receipt;
+   if(receipt&&same(previous.intent,committed.intent)&&catalog.entries.some(row=>row.selected&&same(row.version,receipt.version))){
+    return this.options.store.complete(previous.id,{kind:"saved",operation_id:previous.id,version:receipt.version},check);
+   }
+   throw Error("asset_publication_requires_new_operation");
+  }
+  const binding=await this.options.rootBinding(scope);assertManagedAssetBinding(binding);
+  const original=await this.options.store.reserve({id:action.operation_id,scope,root_binding:binding,action,user_operation_id:context.operation_id,created_at:context.timestamp},check);
+  assertManagedAssetBinding(original.root_binding);
+  const compiled=await this.compiled(original,signal);
   const request={schema_version:1 as const,operation_id:publicationId(original.id),source_task_id:materialSourceOwnerId(original.id),source_work:{id:original.id,revision:0,digest:original.request_digest},manifest:compiled.manifest,target_scope:scope,expected_catalog_revision:original.intent?.expected_catalog_revision??catalog.revision};
   const intent=assetPublicationIntentSchema.parse({schema_version:1,operation_id:request.operation_id,source_task_id:request.source_task_id,source_work:request.source_work,manifest:request.manifest,expected_catalog_revision:request.expected_catalog_revision,version:{...compiled.manifest.asset,digest:productionDigest(compiled.manifest)},publication_task_id:`task_${productionDigest(["manual-publication",original.id]).slice(0,26)}`,root_binding:original.root_binding,request_digest:productionDigest(request),payload_digest:nativeAssetPayloadDigest(compiled.manifest),source_authorization_digest:original.request_digest,target_admission_digest:productionDigest(original.root_binding)});
   // request has target_scope, which belongs to the admission request rather than its retained intent.
   await this.options.store.retainIntent(original.id,intent,check);
   const authority={admit:async()=>{await check();return intent;},revalidate:async(value:AssetPublicationIntentV1,active:AbortSignal)=>{await check();await this.verifyIntent(value,active);}};
-  const publication=await new AssetPublicationService({store:this.publications,authority,payload:new NativeAssetPublicationPayload({artifacts:this.options.artifacts,workspaces:this.options.workspaces,clock:this.options.clock,source:{read:(_i,e,a)=>compiled.read(e,a),withStream:(_i,e,c,a)=>compiled.withStream(e,c,a)},revalidate:authority.revalidate}),output:new NativeAssetPublicationOutput({store:this.publications,publisher:this.options.publisher,intents:this.options.intents}),catalog:{select:(value,expected,active)=>this.catalog.select(value,compiled.manifest,expected,active,action.kind==="edit"?action.version:undefined)}}).publish(request,signal);
+  const publication=await new AssetPublicationService({store:this.publications,authority,payload:new NativeAssetPublicationPayload({artifacts:this.options.artifacts,workspaces:this.options.workspaces,clock:this.options.clock,source:{read:(_i,e,a)=>compiled.read(e,a),withStream:(_i,e,c,a)=>compiled.withStream(e,c,a)},revalidate:authority.revalidate}),output:new ManagedAssetPublicationOutput({store:this.publications,artifacts:this.options.artifacts,verifyStaged:this.options.verifyStaged}),catalog:{select:(value,expected,active)=>this.catalog.select(value,compiled.manifest,expected,active,action.kind==="edit"?action.version:undefined)}}).publish(request,signal);
   return this.options.store.complete(original.id,{kind:"saved",operation_id:original.id,version:publication.version},check);
  };
 }

@@ -49,13 +49,16 @@ async function fixture(source: "admission" | "initialization" = "admission", out
 it.each([true, false])("gives %s existing-owner state the same output directory defaults while retaining saved denials", async createOwner => {
   const f = await fixture("admission", "global", createOwner);
   const grant = await f.authority.skillGrant(sessionId);
-  for (const path of ["onepix-output", "onepix-output/task_previous/media/video.mp4"]) {
+  for (const path of ["onepix-output", "onepix-output/task_previous/notes.txt"]) {
     expect(workspacePathAllows(grant, path, "read")).toBe(true);
     expect(workspacePathAllows(grant, path, "write")).toBe(true);
   }
+  expect(workspacePathAllows(grant, "onepix-output/task_previous/media/video.mp4", "read")).toBe(true);
+  expect(workspacePathAllows(grant, "onepix-output/task_previous/media/video.mp4", "write")).toBe(false);
   expect(workspacePathAllows(grant, "source.txt", "write")).toBe(false);
-  await f.owners.updateGrant(sessionId, 0, { writable_prefixes: [], revoked: false, path_permissions: [
+  await f.owners.updateGrant(sessionId, 0, { writable_prefixes: [""], revoked: false, path_permissions: [
     { schema_version: 1, path: "onepix-output", write: false },
+    { schema_version: 1, path: "onepix-output/task_previous/media/video.mp4", write: true },
     { schema_version: 1, path: "onepix-output/task_previous/notes.txt", write: true },
   ] });
   const reopened = new WorkspaceAuthority({ root: f.root, tasksRoot: f.tasksRoot, files: f.files as never, now: () => Date.parse(time) });
@@ -64,6 +67,7 @@ it.each([true, false])("gives %s existing-owner state the same output directory 
   expect(workspacePathAllows(updated, "onepix-output/task_previous/notes.txt", "write")).toBe(true);
   expect((await reopened.viewGrant(sessionId)).path_permissions).toEqual([
     { schema_version: 1, path: "onepix-output", write: false },
+    { schema_version: 1, path: "onepix-output/task_previous/media/video.mp4", write: true },
     { schema_version: 1, path: "onepix-output/task_previous/notes.txt", write: true },
   ]);
 });

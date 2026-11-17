@@ -378,6 +378,8 @@ function failure(): ProjectOutputPublicationError {
   return new ProjectOutputPublicationError();
 }
 
+export const GLOBAL_OUTPUT_PROJECT_ID: ProjectId = "project_00000000000000000000000000";
+
 function globalProject(rootPath: string, identity: string): PublicationRoot {
-  return { project_id: "project_00000000000000000000000000" as ProjectId, revision: 0, root_path: rootPath, root_identity:nativeFileIdentitySchema.parse(identity) };
+  return { project_id: GLOBAL_OUTPUT_PROJECT_ID, revision: 0, root_path: rootPath, root_identity:nativeFileIdentitySchema.parse(identity) };
 }

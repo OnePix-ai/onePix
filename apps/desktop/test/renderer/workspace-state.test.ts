@@ -125,7 +125,7 @@ describe("workspace state", () => {
     });
   });
 
-  test("resets a draft and selected project when that project is removed", () => {
+  test("clears the removed project while retaining the draft", () => {
     const selected = reduceWorkspaceState(initialWorkspaceState(), {
       project_id: PROJECT_A,
       type: "new-task.project-selected",
@@ -140,16 +140,11 @@ describe("workspace state", () => {
     });
     expect(removed.destination).toEqual({ kind: "other" });
     expect(removed.newTask).toMatchObject({
-      output_policy: "global",
+      display_title: selected.newTask.display_title,
+      draftRevision: selected.newTask.draftRevision,
+      locked: false,
       project_id: undefined,
-      reconfirmOutput: true,
     });
-
-    const reconfirmed = reduceWorkspaceState(removed, {
-      output_policy: "global",
-      type: "new-task.output-selected",
-    });
-    expect(reconfirmed.newTask.reconfirmOutput).toBe(false);
   });
 
   test("does not reset an unrelated selected draft when another project is removed", () => {
@@ -162,9 +157,7 @@ describe("workspace state", () => {
       type: "project.removed",
     });
     expect(removed.newTask).toMatchObject({
-      output_policy: "project",
       project_id: PROJECT_A,
-      reconfirmOutput: false,
     });
   });
 
@@ -189,7 +182,7 @@ describe("workspace state", () => {
     });
   });
 
-  test("locks project and output mutations until a new-task reset", () => {
+  test("locks project changes until a new-task reset", () => {
     const selected = reduceWorkspaceState(initialWorkspaceState(), {
       project_id: PROJECT_A,
       type: "new-task.project-selected",
@@ -199,24 +192,17 @@ describe("workspace state", () => {
       project_id: PROJECT_B,
       type: "new-task.project-selected",
     });
-    const ignoredOutput = reduceWorkspaceState(ignoredProject, {
-      output_policy: "global",
-      type: "new-task.output-selected",
-    });
-    expect(ignoredOutput.newTask).toMatchObject({
+    expect(ignoredProject.newTask).toMatchObject({
       locked: true,
-      output_policy: "project",
       project_id: PROJECT_A,
     });
 
-    const reset = reduceWorkspaceState(ignoredOutput, { type: "new-task.reset" });
+    const reset = reduceWorkspaceState(ignoredProject, { type: "new-task.reset" });
     expect(reset.newTask).toMatchObject({
       draftRevision: 1,
       display_title: "新任务",
       locked: false,
-      output_policy: "global",
       project_id: undefined,
-      reconfirmOutput: false,
     });
   });
 
@@ -241,9 +227,7 @@ describe("workspace state", () => {
       display_title: "春季新品任务",
       draftRevision: 1,
       locked: false,
-      output_policy: "project",
       project_id: PROJECT_A,
-      reconfirmOutput: false,
     });
   });
 
@@ -258,7 +242,6 @@ describe("workspace state", () => {
       display_title: "春季发布 · 新任务",
       draftRevision: 1,
       locked: false,
-      output_policy: "project",
       project_id: PROJECT_A,
     });
 
@@ -268,7 +251,6 @@ describe("workspace state", () => {
     });
     expect(global.newTask).toMatchObject({
       display_title: "未归属 · 新任务",
-      output_policy: "global",
       project_id: undefined,
     });
   });
@@ -284,7 +266,6 @@ describe("workspace state", () => {
     );
     const editing = reduceWorkspaceState(selected, {
       display_title: "手动兔子短片",
-      output_policy: "project",
       project_id: PROJECT_A,
       type: "manual-task.edit-started",
     });
@@ -297,7 +278,6 @@ describe("workspace state", () => {
       display_title: "手动兔子短片",
       draftRevision: 1,
       locked: false,
-      output_policy: "project",
       project_id: PROJECT_A,
     });
   });

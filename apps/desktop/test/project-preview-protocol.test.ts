@@ -92,6 +92,40 @@ describe("ProjectPreviewProtocol", () => {
     return { current, reference };
   }
 
+  it("resolves managed material previews independently of the project folder and rechecks their publication", async () => {
+    const managedRoot = join(temporaryRoot, "tasks");
+    await mkdir(join(managedRoot,"publication"), { recursive: true });
+    const entry = "publication/reference.png";
+    const path = join(managedRoot,entry);
+    await writeFile(path, PNG);
+    await rm(projectRoot, { recursive: true });
+    const managedIdentity = await nativeSource.root(managedRoot);
+    let available = true;
+    const current = protocol();
+    const material = await open(path, "r");
+    try {
+      const metadata = await material.stat();
+      const preview = await current.grantMaterial({
+        digest: DIGEST,
+        identity: metadata,
+        native_identity: await nativeSource.inspect({root:managedRoot,rootIdentity:managedIdentity,relativePath:entry,kind:"file",original:material}),
+        media_type: "image/png",
+        node_id: "project_node_01k00000000000000000000000",
+        scope: {kind:"project",project_id:PROJECT_ID},
+        size: PNG.length,
+      }, async () => {
+        if (!available) throw Error("asset_publication_missing");
+        return {path:managedRoot,identity:managedIdentity,revision:0,relativePath:entry};
+      });
+      current.invalidateScope({kind:"project",project_id:PROJECT_ID});
+      expect(await current.handle({url:preview.url}).then(response=>response.status)).toBe(200);
+      available = false;
+      expect(await current.handle({url:preview.url}).then(response=>response.status)).toBe(404);
+    } finally {
+      await material.close();
+    }
+  });
+
   it("serves bounded audio material grants with exact MIME and byte ranges",async()=>{
     const bytes=Buffer.from("RIFF0000WAVEfmt "+"x".repeat(64));const audio=join(projectRoot,"sound.wav");await writeFile(audio,bytes);const file=await open(audio,"r");
     try{const identity=await nativeSource.inspect({root:projectRoot,rootIdentity,relativePath:"sound.wav",kind:"file",original:file}),metadata=await file.stat(),current=protocol();

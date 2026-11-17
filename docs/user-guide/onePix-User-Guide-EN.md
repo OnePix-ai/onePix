@@ -37,7 +37,7 @@ Use onePix to plan and produce videos in conversation or create them in one clic
 | Call and cost limits | Off by default under Task configuration. Turning them on starts at 8 model calls, 30 tool calls, and 1 accounting unit, respectively. Creation rounds share the limits. |
 | Automatic recovery | Defaults to 2 additional no-progress attempts. Set 1–10 when enabled. Recovery uses the original task permissions and limits. |
 
-**Projects.** In the sidebar, use **Create folder project**, select a local folder, name the project, and click **Create and open**. A task can save to **Global space** or **Project folder / Generated results**. Use the project menu to relocate a moved folder. To switch interface languages, open **Settings → Language**.
+**Projects.** In the sidebar, use **Create folder project**, select a local folder, name the project, and click **Create and open**. A new task saves its results to its project, or to the global workspace if it has no project. Search for an output folder by task name or ID in the file tree. You can copy the ID from under the task title. Use the project menu to relocate a moved folder. To switch interface languages, open **Settings → Language**.
 
 ## Create video in conversation
 

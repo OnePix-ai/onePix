@@ -39,7 +39,6 @@ import type {TaskFileReferenceTarget} from "./task-file-reference.js";
 import { newTaskSessionOperationId } from "./task-session-identities.js";
 import { agentDiagnosticFailureLabel } from "./agent-failure-format.js";
 import { formatTaskConversationFailure } from "./task-failure-format.js";
-import { TaskSettingsStatus } from "./TaskSettingsStatus.js";
 import {
   projectTaskConversation,
   type TaskConversationActivity,
@@ -492,7 +491,6 @@ export function AgentTaskConversation({
       )}
       <div className="agent-composer task-session-composer" role="group" aria-label={t("agent.composer.label")}>
         <div className="agent-composer__body">
-          <TaskSettingsSummary detail={detail} projectApi={api.project}/>
           {detail.planning_failure&&!composerBusy?<p className="quiet-text" role="status">{(detail.planning_failure.error.diagnostic?.output_diagnostic ? agentDiagnosticFailureLabel(detail.planning_failure.error,t) : undefined) ?? t("taskSession.notice.planning_failed")}</p>:null}
           {(conversationRecovery||pendingRecoveryMessage)&&(!composerBusy||canRecover)?<p className="quiet-text" role="status">{t("taskSession.operationRecovery.conversation")}</p>:null}
           {detail.creation_intent_blocked === "reconciliation_required" ? <p className="quiet-text" role="status">{t("taskSession.intentReconciliationRequired")}</p> : detail.creation_intent_required ? <p className="quiet-text" role="status">{t("taskSession.intentRequired")}</p> : null}
@@ -594,50 +592,6 @@ function TurnFailure({ failure }: { readonly failure: TaskConversationFailure })
       <p>{label.reason}</p>
       <p>{label.action}</p>
     </div>
-  );
-}
-
-function TaskSettingsSummary({
-  detail,
-  projectApi,
-  children,
-}: {
-  readonly detail: TaskSessionDetailViewV1;
-  readonly projectApi: Pick<OnePixApi["project"], "list">;
-  readonly children?: React.ReactNode;
-}): React.JSX.Element {
-  const { t } = useI18n();
-  const projectId = detail.project_id;
-  const [resolvedProject, setResolvedProject] = useState<{
-    readonly displayName: string;
-    readonly projectId: string;
-  }>();
-  useEffect(() => {
-    if (projectId === undefined) return;
-    let active = true;
-    void projectApi.list().then(
-      (projects) => {
-        if (!active) return;
-        const project = projects.find(({ project_id }) => project_id === projectId);
-        if (project !== undefined) {
-          setResolvedProject({ displayName: project.display_name, projectId });
-        }
-      },
-      () => undefined,
-    );
-    return () => {
-      active = false;
-    };
-  }, [projectApi, projectId]);
-  const projectLabel = projectId === undefined
-    ? t("workspace.newTask.summaryNoProject")
-    : resolvedProject?.projectId === projectId ? resolvedProject.displayName : projectId;
-  return (
-    <TaskSettingsStatus
-      displayTitle={detail.display_title}
-      outputPolicy={detail.output_policy}
-      projectLabel={projectLabel}
-    >{children}</TaskSettingsStatus>
   );
 }
 

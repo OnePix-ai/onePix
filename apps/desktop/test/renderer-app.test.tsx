@@ -1107,6 +1107,72 @@ it("lists current task sessions in the existing sidebar without reading prior hi
   workbench.unmount();
 });
 
+it.each([
+  { width: 1280, outputScope: "global" },
+  { width: 900, outputScope: "project" },
+] as const)("locates an output folder in the $outputScope file panel at $width px", async ({ width, outputScope }) => {
+  Object.defineProperty(window, "innerWidth", { configurable: true, value: width });
+  const harness = createApiHarness();
+  const sessionId = `task_session_${"r".repeat(26)}`;
+  const taskId = "task_located_output";
+  const title = "Locate this output";
+  const at = "2026-10-05T00:00:00Z";
+  const metadata = {
+    schema_version: 1, task_session_id: sessionId, kind: "manual", phase: "idle",
+    display_title: title, project_id: PROJECT_WORKSPACE_ID, output_policy: outputScope,
+    revision: 1, created_at: at, updated_at: at,
+  };
+  const runs = outputScope === "global" ? [{
+    artifact_available: true, ordinal: 1, selected: true, status: "completed",
+    task_id: taskId, updated_at: at,
+  }] : [];
+  const detail = taskSessionDetailViewSchema.parse({ ...metadata,
+    output_owner_task_id: taskId, output_owner_scope: outputScope,
+    agent_attempt_ids: [], conversation: [], runs,
+  });
+  const summary = taskSessionSummaryViewSchema.parse({ ...metadata, run_count: runs.length });
+  harness.api.taskSession.get = vi.fn(async () => detail);
+  harness.api.taskSession.subscribe = vi.fn(() => () => undefined);
+  vi.mocked(harness.api.taskSession.list).mockImplementation(async request => ({
+    schema_version: 1, items: request.project_id === PROJECT_WORKSPACE_ID ? [summary] : [],
+  }));
+  const directory = (key: string, label: string, relative_path: string) => ({
+    schema_version: 1 as const, node_id: `project_node_${key.repeat(26)}`, kind: "directory" as const,
+    expandable: true, label, relative_path,
+  });
+  const results = directory("o", "onepix-output", "onepix-output");
+  const target = directory("t", taskId, `onepix-output/${taskId}`);
+  vi.mocked(harness.api.project.listFiles).mockImplementation(async (scope, parent) => ({
+    schema_version: 1, cursor: null, scope, scope_revision: scope.kind === "global" ? 0 : 1,
+    items: scope.kind !== outputScope ? [] : parent === null ? [results] : parent === results.node_id ? [target] : [],
+  }));
+
+  const workbench = renderWorkbench(harness);
+  try {
+    await userEvent.click(await screen.findByRole("button", { name: "Expand Spring launch" }));
+    await userEvent.click(await screen.findByRole("button", { name: title }));
+    await screen.findByRole("heading", { name: title });
+    if (width === 1280) await userEvent.click(await screen.findByRole("button", { name: "Collapse file panel" }));
+    expect(screen.queryByRole("button", { name: taskId })).toBeNull();
+
+    await userEvent.click(screen.getByRole("button", { name: "Locate" }));
+    const folder = await screen.findByRole("button", { name: taskId });
+    await waitFor(() => expect(folder.getAttribute("aria-current")).toBe("true"));
+    expect(folder.getAttribute("aria-expanded")).toBe("true");
+    const panelName = outputScope === "global" ? "Global files" : "Project files";
+    expect(screen.getByRole("region", { name: panelName }).contains(folder)).toBe(true);
+    if (width === 900) expect(screen.getByRole("dialog", { name: panelName }).contains(folder)).toBe(true);
+    await userEvent.click(screen.getByRole("button", { name: "Collapse file panel" }));
+    expect(screen.queryByRole("button", { name: taskId })).toBeNull();
+    if (outputScope === "global") {
+      await userEvent.click(screen.getByRole("button", { name: "Expand context panel" }));
+      expect(await screen.findByRole("region", { name: "Project files" })).toBeDefined();
+    }
+  } finally {
+    workbench.unmount();
+  }
+});
+
 it("retains an unread background failure while the compact project drawer is closed", async () => {
   const harness = createApiHarness();
   const task_session_id = `task_session_${"f".repeat(26)}`;

@@ -15,6 +15,7 @@ import { useEffect, useRef, useState } from "react";
 
 import { useI18n } from "../../localization/LocaleProvider.js";
 import { AgentProcessDisclosure } from "../tasks/AgentProcessDisclosure.js";
+import { CopyableTaskId } from "../tasks/CopyableTaskId.js";
 import { nextFrameLimit } from "./history-controller.js";
 import {
   formatHistoryDuration,
@@ -123,8 +124,8 @@ export function HistoryDetail({
             {historyStatusLabel(detail.summary.status, t)}
           </span>
           <h3 id="history-detail-heading" tabIndex={-1}>{detail.summary.title}</h3>
+          <CopyableTaskId key={detail.summary.task_id} taskId={detail.summary.task_id} />
           <p>{historyPipelineLabel(detail.summary.pipeline_id, t)}</p>
-          <code>{detail.summary.task_id}</code>
         </div>
         <div className="history-detail-actions">
           <button

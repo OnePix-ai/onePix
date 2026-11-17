@@ -7,7 +7,7 @@ import {agentSessionSchema,agentPlanBundleSchema,agentApprovalDecisionV1Schema,c
 import {createStandardInput,creationStateSchema} from "@onepix/application";
 import {artifactRefSchema,artifactRecordSchema,pipelineRequestSchema,taskEventRecordSchema,taskRunSchema,taskSessionSchema,templateBundleRefSchema,type TaskRunV1} from "@onepix/domain";
 import {standardOutputSchema} from "@onepix/pipelines/composition-sources";
-import {FileAgentSessionStore,FileCreationIntentStore,FileTaskSessionStore} from "@onepix/persistence";
+import {FileAgentSessionStore,FileCreationIntentStore,FileTaskSessionStore,FileWorkspaceOwnerStore,type ProjectOutputIntentRecordV1} from "@onepix/persistence";
 import {createProviderConfigSnapshot} from "@onepix/provider-adapters/snapshot";
 import {deleteAgentRecord,recordFileName} from "../../../../packages/persistence/src/agent-record-file.js";
 import {DesktopCreationEntry,type DesktopCreationEntryDependencies} from "../../src/utility/task-session/creation-entry.js";
@@ -69,6 +69,83 @@ it.each([false,true])("renews a completed standalone approval independently of o
   expect(await readFile(admissionPath)).toEqual(original);expect((await f.entry.sessions.get(f.id))!.receipts).toEqual(expect.arrayContaining(receipts));
   expect(await f.entry.planning.getBinding(f.decision.agent_session_id)).toBeUndefined();
  }finally{await f.close();}
+});
+
+function committedOutputReceipt(taskId: string): ProjectOutputIntentRecordV1 {
+  return {
+    schema_version: 1, state: "committed", protocol_version: "2.0", task_id: taskId,
+    output_owner_task_id: "task_published_owner", project_id: "project_00000000000000000000000000",
+    expected_project_revision: 0, expected_root_identity: "nfi1:windows:0000000000000001:00000000000000000000000000000002",
+    manifest_sha256: "a".repeat(64), slot: 0, attempt_id: "original", artifact_count: 1, total_bytes: 10,
+    prepared_at: now, updated_at: now,
+  };
+}
+
+it("returns a committed output folder for the linked run in the task's file scope", async () => {
+  const f = await fixture();
+  try {
+    let receipt = committedOutputReceipt(f.taskId);
+    const service = new CreationTaskSessionService({ ...f.service.dependencies,
+      outputIntents: { load: async taskId => taskId === f.taskId ? receipt : undefined },
+    });
+    const request = { schema_version: 1 as const, task_session_id: f.id };
+    expect((await service.get(request)).output_owner_task_id).toBe("task_published_owner");
+
+    receipt = { ...receipt, state: "prepared" };
+    expect((await service.get(request)).output_owner_task_id).toBeUndefined();
+    receipt = { ...receipt, state: "committed", project_id: `project_${"p".repeat(26)}` };
+    expect((await service.get(request)).output_owner_task_id).toBeUndefined();
+    receipt = { ...receipt, project_id: "project_00000000000000000000000000", task_id: "task_other_run" };
+    expect((await service.get(request)).output_owner_task_id).toBeUndefined();
+  } finally { await f.close(); }
+});
+
+it("finds the committed global output of an older project task without a project workspace owner", async () => {
+  const f = await fixture({ project: true });
+  try {
+    const receipt = committedOutputReceipt(f.taskId);
+    const service = new CreationTaskSessionService({ ...f.service.dependencies,
+      outputIntents: { load: async taskId => taskId === f.taskId ? receipt : undefined },
+    });
+    const request = { schema_version: 1 as const, task_session_id: f.id };
+    expect(await service.get(request)).toMatchObject({
+      project_id: `project_${"p".repeat(26)}`, output_policy: "global",
+      output_owner_task_id: "task_published_owner", output_owner_scope: "global",
+    });
+
+    const store = new FileWorkspaceOwnerStore(f.root);
+    await store.create({
+      schema_version: 2, session_id: f.id, original_sha256: f.admission.identity_digest, source: "admission",
+      source_operation_id: f.admission.operation_id, task_id: f.taskId,
+      root_id: `root_${f.admission.project_id}`, root_identity: receipt.expected_root_identity, root_revision: 0,
+      scope: { kind: "project", project_id: f.admission.project_id }, created_at: now,
+      writable_prefixes: [], revision: 0, revoked: false,
+    });
+    expect(await service.get(request)).toMatchObject({ output_owner_task_id: f.taskId, output_owner_scope: "project" });
+  } finally { await f.close(); }
+});
+
+it("reads an existing task workspace folder without creating a workspace owner", async () => {
+  const f = await fixture();
+  try {
+    const id = `task_session_${"w".repeat(26)}`;
+    const request = { schema_version: 1 as const, task_session_id: id };
+    await f.service.createAgent({ ...request, idempotency_key: `task_session_operation_${"w".repeat(26)}`,
+      display_title: "Task workspace folder", output_policy: "global",
+    });
+    const store = new FileWorkspaceOwnerStore(f.root);
+    expect((await f.service.get(request)).output_owner_task_id).toBeUndefined();
+    expect(await store.get(id)).toBeUndefined();
+
+    const original = (await f.entry.initializations.get(id))!;
+    await store.create({
+      schema_version: 2, session_id: id, original_sha256: original.identity_digest, source: "initialization",
+      source_operation_id: original.operation_id, task_id: "task_existing_workspace", root_id: "root_global",
+      root_identity: "nfi1:windows:0000000000000001:00000000000000000000000000000002", root_revision: 0,
+      scope: { kind: "global" }, created_at: now, writable_prefixes: [], revision: 0, revoked: false,
+    });
+    expect((await f.service.get(request)).output_owner_task_id).toBe("task_existing_workspace");
+  } finally { await f.close(); }
 });
 
 it.each([false,true])("records the trusted %s task-bound origin in the immutable approval",async taskBound=>{

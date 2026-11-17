@@ -11,14 +11,35 @@ const projectId=`project_${"a".repeat(26)}`,style={scope:{kind:"global"},id:"sam
 vi.mock("../../src/renderer/src/features/render-styles/RenderStyleWorkbench.js",()=>({RenderStyleWorkbench:(props:any)=><div data-testid="styles-category"><span>{props.scopeFilter}</span><button onClick={()=>props.onUseStyle(style)}>Use selected style</button></div>}));
 afterEach(()=>{cleanup();vi.unstubAllGlobals();});
 async function fixture(){const {manifest}=await compileMaterialText({scope:{kind:"global"},asset_id:"guide",name:"Guide",description:"Original description",text:"Original text"}),version={...manifest.asset,digest:"a".repeat(64)},row={version,name:manifest.name,description:"Original description",kind:"document" as const,source:"manual" as const,reference_count:0,updated_at:null};return{version,manifest,row};}
-function harness(run:(action:MaterialActionV1)=>Promise<MaterialValueV1>,options:{initialAsset?:any;initialReference?:any;file?:any}={}){
+function harness(run:(action:MaterialActionV1)=>Promise<MaterialValueV1>,options:{initialAsset?:any;initialReference?:any;file?:any;missing?:boolean;materialScopes?:()=>Promise<readonly string[]>}={}){
  const settings=vi.fn(async(request:any)=>{
   try{return{kind:"settings",value:{kind:"material",value:await run(request.action.action)}};}
   catch(error){if(error instanceof ResourceOwnerError)return{kind:"error",code:error.failure.code};throw error;}
- }),file=options.file??vi.fn(async()=>({kind:"none"})),use=vi.fn(),api={taskResources:{settings},project:{materialFiles:file,listFiles:vi.fn(),openFolder:vi.fn()}} as never;
- function Harness(){const[detail,setDetail]=useState<React.ReactNode>();return <><main><MaterialWorkbench active={false} api={api} projects={[{schema_version:1,project_id:projectId,display_name:"剧集项目",availability:"available",revision:0}] as never} {...options} onDetailChange={setDetail} onUseStyle={use} useDisabled={false} utilityReady/></main><aside aria-label="素材详情">{detail}</aside></>;}
+ }),file=options.file??vi.fn(async()=>({kind:"none"})),use=vi.fn(),api={taskResources:{settings},project:{materialFiles:file,materialScopes:options.materialScopes,listFiles:vi.fn(),openFolder:vi.fn()}} as never;
+ function Harness(){const[detail,setDetail]=useState<React.ReactNode>();return <><main><MaterialWorkbench active={false} api={api} projects={[{schema_version:1,project_id:projectId,display_name:"剧集项目",availability:options.missing?"missing":"available",revision:0}] as never} {...options} onDetailChange={setDetail} onUseStyle={use} useDisabled={false} utilityReady/></main><aside aria-label="素材详情">{detail}</aside></>;}
  render(<LocaleProvider settings={{get:async()=>({ui_language:"zh-CN"}),update:async value=>value}} systemLanguages={["zh-CN"]}><Harness/></LocaleProvider>);return{settings,file,use,api};
 }
+it("retains missing and removed project scopes in the material library",async()=>{
+ const removed=`project_${"r".repeat(26)}`;
+ let selectedProjectId:string|undefined;
+ const h=harness(async()=>({kind:"page",scope:selectedProjectId?{kind:"project",project_id:selectedProjectId}:{kind:"global"},catalog_revision:0,offset:0,items:[],total_count:0}),{
+  missing:true,materialScopes:async()=>[projectId,removed],
+ });
+ const option=await screen.findByRole("option",{name:new RegExp(removed)});
+ const scope=option.closest("select")!;
+ selectedProjectId=projectId;
+ fireEvent.change(scope,{target:{value:`project:${projectId}`}});
+ await screen.findByText("暂无已登记素材，可以新建或导入。");
+ expect(screen.getByRole("button",{name:"新建素材"})).toHaveProperty("disabled",false);
+ expect(h.settings).toHaveBeenCalledWith(expect.objectContaining({target:{kind:"workspace",project_id:projectId}}));
+ selectedProjectId=removed;
+ fireEvent.change(scope,{target:{value:`project:${removed}`}});
+ await screen.findByText("暂无已登记素材，可以新建或导入。");
+ expect(screen.getByRole("button",{name:"导入素材"})).toHaveProperty("disabled",false);
+ expect(h.settings).toHaveBeenCalledWith(expect.objectContaining({target:{kind:"workspace",project_id:removed}}));
+ fireEvent.click(screen.getByRole("tab",{name:"样式"}));
+ expect(within(scope).queryByRole("option",{name:new RegExp(removed)})).toBeNull();
+});
 it("defaults to the scoped compact material table, keeps open controls in the right pane and preserves styles",async()=>{
  const f=await fixture(),run=vi.fn(async(action:MaterialActionV1):Promise<MaterialValueV1>=>action.kind==="list"?{kind:"page",scope:{kind:"global"},catalog_revision:1,offset:0,items:[f.row],total_count:1}:{kind:"detail",files_status:"available",location_revision:0,row:f.row,manifest:f.manifest,current_version:f.version,versions:[f.version],text:"Original text"});const h=harness(run);
  await screen.findByRole("table");expect(screen.getByRole("tab",{name:"素材"}).getAttribute("aria-selected")).toBe("true");expect(within(screen.getByRole("main")).queryByRole("button",{name:"打开文件夹"})).toBeNull();

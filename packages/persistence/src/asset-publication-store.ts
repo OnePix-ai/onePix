@@ -1,8 +1,9 @@
-import {readOnlyAssetRecord} from "./asset-evidence-read.js";
+import {readOnlyAssetRecord,recoverAssetRecord} from "./asset-evidence-read.js";
 import { createHash } from "node:crypto";
 import { z } from "zod";
-import { assetPublicationSchema, taskIdSchema, type AssetPublicationV1 } from "@onepix/domain";
-import {assetCatalogEntrySchema, assetLocationBindingSchema, type AssetLocationBindingV1, assetPublicationIntentSchema, type AssetPublicationIntentV1, type AssetPublicationStore } from "@onepix/application";
+import { assetPublicationSchema, MANAGED_ASSET_ROOT_ID, taskIdSchema, type AssetPublicationV1 } from "@onepix/domain";
+import {assetLocationBindingSchema, type AssetLocationBindingV1, assetPublicationIntentSchema, type AssetPublicationIntentV1, type AssetPublicationStore } from "@onepix/application";
+import { assetCatalogStateSchema } from "./asset-catalog-store.js";
 import { canonicalAgentJson, listAgentRecords, withAgentRecordLease, writeAgentRecord } from "./agent-record-file.js";
 import { FileAssetReferenceStore } from "./asset-reference-store.js";
 import type { ProjectOutputIntentRecordV1 } from "./project-output-intent-store.js";
@@ -15,14 +16,34 @@ const stateSchema = z.object({ schema_version: z.literal(1), id: assetPublicatio
 const taskIndexSchema = z.object({ schema_version: z.literal(1), id: z.string().min(1).max(256), task_id: taskIdSchema, operation_id: assetPublicationIntentSchema.shape.operation_id }).strict();
 const taskIndexId = (taskId: string) => `task-index:${taskIdSchema.parse(taskId)}`;
 const nativeEvidenceSchema = z.object({ schema_version: z.literal(1), id: z.string().min(1).max(128), operation_id: assetPublicationIntentSchema.shape.operation_id, proof: z.object({ schema_version: z.literal(1), state: z.literal("committed"), task_id: assetPublicationSchema.shape.publication_task_id, output_owner_task_id: assetPublicationSchema.shape.publication_task_id, manifest_sha256: assetPublicationSchema.shape.payload_digest, expected_root_identity: assetPublicationSchema.shape.root_binding.shape.identity, expected_project_revision: z.number().int().safe().nonnegative(), project_id: z.string().min(1).max(128), artifact_count: z.number().int().positive(), total_bytes: z.number().int().safe().nonnegative(), attempt_id: z.string().min(1).max(128), protocol_version: z.literal("2.0"), slot: z.number().int().min(0).max(31), prepared_at: z.iso.datetime(), updated_at: z.iso.datetime() }).strict() }).strict();
+const managedEvidenceSchema = z.object({
+ schema_version: z.literal(1),
+ id: z.string().regex(/^managed_[a-f0-9]{64}$/u),
+ kind: z.literal("managed-asset-commit"),
+ operation_id: assetPublicationIntentSchema.shape.operation_id,
+ publication_task_id: taskIdSchema,
+ root_binding: assetPublicationSchema.shape.root_binding,
+ intent_digest: assetPublicationSchema.shape.payload_digest,
+ manifest_digest: assetPublicationSchema.shape.payload_digest,
+}).strict();
+function managedEvidence(intent: AssetPublicationIntentV1) {
+ if (intent.root_binding.root_id !== MANAGED_ASSET_ROOT_ID || intent.root_binding.revision !== 0) throw Error("asset_publication_custody_mismatch");
+ const intent_digest = hash(intent);
+ return managedEvidenceSchema.parse({
+  schema_version: 1, kind: "managed-asset-commit", id: `managed_${intent_digest}`, intent_digest,
+  operation_id: intent.operation_id, publication_task_id: intent.publication_task_id,
+  root_binding: intent.root_binding, manifest_digest: intent.payload_digest,
+ });
+}
 function assertIntent(value: AssetPublicationIntentV1): void {
  if (hash(value.manifest) !== value.version.digest) throw Error("asset_publication_manifest_changed");
 }
 function assertProof(intent: AssetPublicationIntentV1, proof: z.infer<typeof nativeEvidenceSchema>["proof"]): void {
+ if (intent.root_binding.root_id === MANAGED_ASSET_ROOT_ID) throw Error("asset_publication_custody_mismatch");
  const projectId = intent.root_binding.scope.kind === "project" ? intent.root_binding.scope.project_id : "project_00000000000000000000000000";
  if (proof.task_id !== intent.publication_task_id || proof.output_owner_task_id !== intent.publication_task_id || proof.manifest_sha256 !== intent.payload_digest || proof.expected_root_identity !== intent.root_binding.identity || proof.expected_project_revision !== intent.root_binding.revision || proof.project_id !== projectId) throw Error("asset_publication_native_mismatch");
 }
-/** Durable owner records and native evidence are outside deletable task histories. */
+/** Durable owner records and commit evidence are outside deletable task histories. */
 export class FileAssetPublicationStore implements AssetPublicationStore {
  readonly root:string;
  constructor(root:string){this.root=root;}
@@ -35,9 +56,8 @@ export class FileAssetPublicationStore implements AssetPublicationStore {
   const raw=await this.commandEvidence(hash(["unpublished-asset-command-v1",intent.operation_id]));if(raw===undefined)return undefined;
   const value=unpublishedRejectionSchema.parse(raw);if(hash(value.intent)!==hash(intent))throw Error("asset_publication_identity_conflict");return value;
  }
- /** The same namespace lease surrounds preparation and native dispatch. A
-  * reserved intent additionally requires a trusted native output-absence guard;
-  * committed receipts and uncertain native outputs cannot be sealed here. */
+ /** The publication lease fences commit evidence. A legacy reserved intent
+  * additionally requires a native output-absence guard. */
  async rejectUnpublished(raw:AssetPublicationIntentV1,admit:()=>Promise<void>,withReservedOutputAbsent?:(seal:(boundary?:{verify():Promise<void>;assertActive():void})=>Promise<z.infer<typeof unpublishedRejectionSchema>>)=>Promise<z.infer<typeof unpublishedRejectionSchema>|undefined>){
   const intent=assetPublicationIntentSchema.parse(raw);assertIntent(intent);if(!intent.operation_id.startsWith("asset_command_"))throw Error("asset_publication_command_required");
   return withAgentRecordLease(this.root,namespace,intent.operation_id,async()=>{
@@ -45,24 +65,45 @@ export class FileAssetPublicationStore implements AssetPublicationStore {
    if(prior&&hash(prior.intent)!==hash(intent))throw Error("asset_publication_identity_conflict");
    const value=unpublishedRejectionSchema.parse({schema_version:1,kind:"unpublished-asset-command",intent});
    const seal=async(boundary?:{verify():Promise<void>;assertActive():void})=>{await this.retainCommandEvidence(hash(["unpublished-asset-command-v1",intent.operation_id]),value,async()=>{await admit();await boundary?.verify();},()=>boundary?.assertActive());return value;};
-   return prior?withReservedOutputAbsent?.(seal):seal();
+   if(!prior)return seal();
+   if(intent.root_binding.root_id===MANAGED_ASSET_ROOT_ID)return await this.hasManagedEvidence(intent)?undefined:seal();
+   return withReservedOutputAbsent?.(seal);
   });
  }
- async listOriginals(scope:AssetPublicationV1["version"]["scope"]) {
-  const records=await listAgentRecords(this.root,namespace,(raw)=>{
+ private scanRecords(){
+  return listAgentRecords(this.root,namespace,(raw)=>{
    const id=z.object({id:z.string()}).passthrough().parse(raw).id;
-   if(id.startsWith("catalog:")){z.object({schema_version:z.literal(1),id:z.string(),revision:z.number().int().safe().nonnegative(),entries:z.array(assetCatalogEntrySchema).max(2048)}).strict().parse(raw);return{id};}
+   if(id.startsWith("catalog:"))return{id,catalog:assetCatalogStateSchema.parse(raw)};
    if(id.startsWith("location:")){z.object({id:z.string(),location:assetLocationBindingSchema}).strict().parse(raw);return{id};}
    if(id.startsWith("task-index:")){taskIndexSchema.parse(raw);return{id};}
    const state=stateSchema.parse(raw);assertIntent(state.intent);return{id,state};
   },record=>record.id,undefined,undefined,8192);
-  if(records.length>8192)throw Error("asset_catalog_capacity");
+ }
+ async listCatalogProjectIds(){
+  const ids=new Set<string>();
+  for(const record of await this.scanRecords()){
+   const catalog=record.catalog;
+   if(!catalog||(!catalog.revision&&!catalog.entries.length))continue;
+   const scope=catalog.scope??catalog.entries[0]?.version.scope;
+   if(scope?.kind==="project")ids.add(scope.project_id);
+  }
+  return [...ids].sort();
+ }
+ async listOriginals(scope:AssetPublicationV1["version"]["scope"]) {
+  const records=await this.scanRecords();
   const result=[];
   for(const record of records){if(!("state"in record)||!record.state||canonicalAgentJson(record.state.intent.version.scope)!==canonicalAgentJson(scope))continue;
    const state=await this.load(record.id);if(state)result.push(state);
   }return result;
  }
  async listRetained(scope:AssetPublicationV1["version"]["scope"]){return(await this.listOriginals(scope)).flatMap(state=>state.receipt?[{publication:state.receipt,manifest:state.intent.manifest}]:[]);}
+ /** Unselected versions and versions whose catalog projection has not settled are also migration candidates. */
+ async listLegacyPublications():Promise<AssetPublicationV1[]> {
+  return (await this.scanRecords()).flatMap(record => {
+   const receipt = record.state?.receipt;
+   return receipt && receipt.root_binding.root_id !== MANAGED_ASSET_ROOT_ID ? [receipt] : [];
+  });
+ }
  async withPublication<T>(request:import("@onepix/application").AssetPublishRequestV1,operation:()=>Promise<T>):Promise<T>{return withAgentRecordLease(this.root,namespace,request.operation_id,operation);}
  async findPublication(version: AssetPublicationV1["version"]): Promise<AssetPublicationV1> {
   await new FileAssetReferenceStore(this.root).assertAvailable(version);
@@ -77,6 +118,10 @@ export class FileAssetPublicationStore implements AssetPublicationStore {
   const stored = await readOnlyAssetRecord(this.root, namespace, id, value => z.object({id:z.string(),location:assetLocationBindingSchema}).strict().parse(value), value => value.id);
   if(stored && canonicalAgentJson(stored.location.version)!==canonicalAgentJson(version))throw Error("asset_location_identity_conflict");
   return stored?.location ?? {schema_version:1,version:publication.version,revision:0,binding:publication.root_binding};
+ }
+ /** Use the same publication lease as deletion before inspecting or restoring an older closure. */
+ async withLocationMigration<T>(version: AssetPublicationV1["version"], operation: () => Promise<T>): Promise<T> {
+  return withAgentRecordLease(this.root, namespace, `location:${hash(version)}`, operation);
  }
  async commitLocation(version: AssetPublicationV1["version"], expectedRevision:number, binding:AssetPublicationV1["root_binding"], admit:()=>Promise<void>):Promise<void> {
   const id=`location:${hash(version)}`;
@@ -131,9 +176,35 @@ export class FileAssetPublicationStore implements AssetPublicationStore {
    return { record_id: record.id, digest: hash(record) };
   });
  }
+ async hasManagedEvidence(intent: AssetPublicationIntentV1): Promise<boolean> {
+  const expected = managedEvidence(intent);
+  const proof = await readOnlyAssetRecord(this.root, evidenceNamespace, expected.id, value => managedEvidenceSchema.parse(value), value => value.id);
+  if (proof && hash(proof) !== hash(expected)) throw Error("asset_publication_identity_conflict");
+  return proof !== undefined;
+ }
+ async retainManagedEvidence(raw: AssetPublicationIntentV1, verifyStaged: () => Promise<void>, admit: () => Promise<void>, assertActive: () => void) {
+  const intent = assetPublicationIntentSchema.parse(raw), proof = managedEvidence(intent);
+  return withAgentRecordLease(this.root, namespace, intent.operation_id, async () => {
+   const state = await this.loadByTask(intent.publication_task_id);
+   if (!state || hash(state.intent) !== proof.intent_digest) throw Error("asset_publication_original_intent");
+   if (await this.unpublishedRejection(intent)) throw Error("asset_publication_not_started");
+   await verifyStaged();
+   const check = async () => { await admit(); assertActive(); };
+   const prior = await recoverAssetRecord(this.root, evidenceNamespace, proof.id, value => managedEvidenceSchema.parse(value), value => value.id, check);
+   if (prior && hash(prior) !== hash(proof)) throw Error("asset_publication_identity_conflict");
+   if (!prior) await writeAgentRecord(this.root, evidenceNamespace, proof.id, proof, {check, assertActive}, {createOnly: true});
+   return { record_id: proof.id, digest: hash(proof) };
+  });
+ }
  private async assertReceipt(intent: AssetPublicationIntentV1, publication: AssetPublicationV1) {
   for (const key of ["operation_id", "publication_task_id", "source_task_id", "source_work", "version", "root_binding", "payload_digest"] as const) if (canonicalAgentJson(publication[key]) !== canonicalAgentJson(intent[key])) throw Error("asset_publication_identity_conflict");
   const ref = publication.receipt.retained_evidence;
+  if ("managed_manifest_digest" in publication.receipt) {
+   const expected = managedEvidence(intent);
+   if (ref.record_id !== expected.id || ref.digest !== hash(expected) || !await this.hasManagedEvidence(intent)) throw Error("asset_publication_evidence_missing");
+   if (publication.receipt.managed_manifest_digest !== expected.manifest_digest) throw Error("asset_publication_managed_mismatch");
+   return;
+  }
   const evidence = await readOnlyAssetRecord(this.root, evidenceNamespace, ref.record_id, value => nativeEvidenceSchema.parse(value), value => value.id);
   if (!evidence || evidence.operation_id !== intent.operation_id || hash(evidence) !== ref.digest) throw Error("asset_publication_evidence_missing");
   assertProof(intent, evidence.proof);

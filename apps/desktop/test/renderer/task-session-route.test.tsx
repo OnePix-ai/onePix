@@ -132,6 +132,122 @@ afterEach(() => {
 });
 
 describe("TaskSessionRoute", () => {
+  it("copies the workspace folder ID from the task header before a run exists", async () => {
+    const user = userEvent.setup();
+    const api = {
+      agent: availableAgentApi(), taskResources: taskResourceApi(),
+      taskSession: { get: async () => ({ ...detail(), output_owner_task_id: "task_workspace_owner" }), subscribe: () => () => undefined },
+    } as unknown as OnePixApi;
+    renderTaskRoute(api);
+
+    const heading = await screen.findByRole("heading", { name: "兔子短片" });
+    const header = within(heading.closest("header")!);
+    await header.findByText("task_workspace_owner");
+    expect(header.queryByText(ID)).toBeNull();
+    await user.click(header.getByRole("button", { name: "复制任务 ID" }));
+    expect(await navigator.clipboard.readText()).toBe("task_workspace_owner");
+    await header.findByText("已复制任务 ID");
+  });
+
+  it("leaves the header without folder actions when a run has no proven output owner", async () => {
+    const locate = vi.fn();
+    const api = {
+      agent: availableAgentApi(), taskResources: taskResourceApi(),
+      project: { getWorkspaceGrant: vi.fn(async () => { throw Error("No grant was assigned"); }) },
+      taskSession: { get: async () => ({
+        ...detail(),
+        runs: [{ task_id: "task_prior_run", ordinal: 1, status: "completed", selected: true, artifact_available: true, updated_at: detail().updated_at }],
+      }), subscribe: () => () => undefined },
+    } as unknown as OnePixApi;
+    renderTaskRoute(api, locate);
+
+    const heading = await screen.findByRole("heading", { name: "兔子短片" });
+    const header = within(heading.closest("header")!);
+    expect(header.queryByRole("button", { name: "复制任务 ID" })).toBeNull();
+    expect(header.queryByRole("button", { name: "定位" })).toBeNull();
+    expect(api.project.getWorkspaceGrant).not.toHaveBeenCalled();
+  });
+
+  it("locates the output in global space when the project task reports a global folder", async () => {
+    const locate = vi.fn();
+    const api = {
+      agent: availableAgentApi(), taskResources: taskResourceApi(),
+      taskSession: { get: async () => ({
+        ...detail(), project_id: `project_${"p".repeat(26)}`, output_policy: "project", output_owner_scope: "global",
+        output_owner_task_id: "task_published_owner",
+      }), subscribe: () => () => undefined },
+    } as unknown as OnePixApi;
+    renderTaskRoute(api, locate);
+
+    const folder = await screen.findByText("task_published_owner");
+    expect(folder.title).toBe("全局空间 / onepix-output/task_published_owner");
+    const header = within(folder.closest("header")!);
+    await userEvent.click(header.getByRole("button", { name: "定位" }));
+    expect(locate).toHaveBeenCalledExactlyOnceWith("task_published_owner", { kind: "global" });
+  });
+
+  it.each(["project", undefined] as const)("locates the task's project folder with owner scope %s", async output_owner_scope => {
+    const locate = vi.fn();
+    const projectId = `project_${"p".repeat(26)}` as const;
+    const outputDetail: TaskSessionDetailViewV1 = {
+      ...detail(), project_id: projectId, output_owner_scope, output_owner_task_id: "task_project_owner",
+    };
+    const api = {
+      agent: availableAgentApi(), taskResources: taskResourceApi(),
+      taskSession: { get: async () => outputDetail, subscribe: () => () => undefined },
+    } as unknown as OnePixApi;
+    renderTaskRoute(api, locate);
+
+    const folder = await screen.findByText("task_project_owner");
+    const header = within(folder.closest("header")!);
+    await userEvent.click(header.getByRole("button", { name: "定位" }));
+    expect(locate).toHaveBeenCalledExactlyOnceWith("task_project_owner", { kind: "project", project_id: projectId });
+  });
+
+  it("selects the folder ID when clipboard writes are unavailable", async () => {
+    const user = userEvent.setup();
+    vi.spyOn(navigator.clipboard, "writeText").mockRejectedValue(Error("Clipboard unavailable"));
+    const originalCopy = Object.getOwnPropertyDescriptor(document, "execCommand");
+    Object.defineProperty(document, "execCommand", { configurable: true, value: () => { throw Error("Copy unavailable"); } });
+    try {
+      const api = {
+        agent: availableAgentApi(), taskResources: taskResourceApi(),
+        taskSession: { get: async () => ({ ...detail(), output_owner_task_id: "task_workspace_owner" }), subscribe: () => () => undefined },
+      } as unknown as OnePixApi;
+      renderTaskRoute(api);
+
+      await user.click(await screen.findByRole("button", { name: "复制任务 ID" }));
+      expect(window.getSelection()?.toString()).toBe("task_workspace_owner");
+      await screen.findByText("无法复制任务 ID");
+    } finally {
+      if (originalCopy) Object.defineProperty(document, "execCommand", originalCopy);
+      else Reflect.deleteProperty(document, "execCommand");
+    }
+  });
+
+  it("ignores a folder ID that arrives after navigating to another task", async () => {
+    const previous = deferred<TaskSessionDetailViewV1>();
+    const get = vi.fn<OnePixApi["taskSession"]["get"]>(async ({ task_session_id }) => task_session_id === ID
+      ? previous.promise
+      : { ...detail(), conversation: [], task_session_id, display_title: "下一项任务", output_owner_task_id: "task_next_workspace" });
+    const api = {
+      agent: availableAgentApi(), taskResources: taskResourceApi(),
+      taskSession: { get, subscribe: () => () => undefined },
+    } as unknown as OnePixApi;
+    const route = (id: typeof ID | typeof NEXT_ID) => (
+      <LocaleProvider settings={{ get: async () => ({ ui_language: "zh-CN" }), update: async value => value }} systemLanguages={["zh-CN"]}>
+        <TaskSessionRoute api={api} taskSessionId={id} utilityReady />
+      </LocaleProvider>
+    );
+    const view = render(route(ID));
+    await waitFor(() => expect(get).toHaveBeenCalledWith(expect.objectContaining({ task_session_id: ID })));
+    view.rerender(route(NEXT_ID));
+    await screen.findByText("task_next_workspace");
+    await act(async () => { previous.resolve({ ...detail(), output_owner_task_id: "task_previous_workspace" }); });
+    expect(screen.queryByText("task_previous_workspace")).toBeNull();
+    expect(screen.getByText("task_next_workspace")).toBeDefined();
+  });
+
   it("opens the original detail selected from the episode versions", async () => {
     const episode = {
       ...detail(),
@@ -156,6 +272,7 @@ describe("TaskSessionRoute", () => {
       </LocaleProvider>,
     );
     const versions = await screen.findByRole<HTMLSelectElement>("combobox", { name: "分集版本" });
+    expect(screen.queryByText("分集版本")).toBeNull();
     expect(versions.value).toBe(ID);
     expect(within(versions).getAllByRole("option").map(option => option.textContent)).toEqual(["版本 2", "版本 1"]);
     await userEvent.selectOptions(versions, NEXT_ID);
@@ -279,7 +396,7 @@ describe("TaskSessionRoute", () => {
     </LocaleProvider>);
   }
 
-  it("shows persisted user send times above messages and a frozen reply duration without avatar space", async () => {
+  it("shows persisted user send times below messages and a frozen reply duration without avatar space", async () => {
     vi.useFakeTimers({toFake:["Date","setInterval","clearInterval"]});
     vi.setSystemTime(new Date("2026-09-02T00:01:00.000Z"));
     renderRoute();
@@ -288,7 +405,7 @@ describe("TaskSessionRoute", () => {
     const sentAt=user.querySelector("time");
     expect(sentAt?.dateTime).toBe("2026-09-02T00:00:00.000Z");
     expect(sentAt?.textContent).toContain("今天");
-    expect(user.querySelector(".agent-message-bubble")?.previousElementSibling).toBe(sentAt);
+    expect(user.querySelector(".agent-message-bubble")?.nextElementSibling).toBe(sentAt);
     expect(reply.closest("article")?.textContent).toContain("用时 2s");
     expect(log.querySelector(".agent-message-avatar")).toBeNull();
     act(()=>vi.advanceTimersByTime(60_000));
@@ -969,48 +1086,16 @@ describe("TaskSessionRoute", () => {
     expect(screen.queryByRole("heading", { name: "2 of 2 complete" })).toBeNull();
   });
 
-  it("renders conversation task settings as one read-only status row", async () => {
-    renderRoute();
+  it.each(["agent", "manual"] as const)("omits the saved %s metadata row from the composer", async kind => {
+    const original = kind === "manual"
+      ? { ...roughCutWaiting(), kind, phase: "idle" as const, conversation: [] }
+      : detail();
+    renderRoute(vi.fn(), original);
+    if (kind === "manual") await userEvent.click(await screen.findByRole("button", { name: "对话编辑" }));
 
-    const settings = await screen.findByRole("group", { name: "任务设置" });
-    for (const name of ["名称", "项目", "产出"]) expect(within(settings).getByText(name)).toBeDefined();
-    expect(within(settings).getByText("兔子短片")).toBeDefined();
-    expect(within(settings).getByText("未选择项目")).toBeDefined();
-    expect(within(settings).getByText("全局空间")).toBeDefined();
-    expect(within(settings).queryByRole("button")).toBeNull();
-    expect(settings.querySelector("[aria-expanded]")).toBeNull();
-    expect(settings.querySelector(".collapsible-settings__panel")).toBeNull();
-  });
-
-  it("renders the selected project name instead of its internal id", async () => {
-    const projectId = `project_${"p".repeat(26)}` as const;
-    const projectDetail: TaskSessionDetailViewV1 = {
-      ...detail(),
-      output_policy: "project",
-      project_id: projectId,
-    };
-    const api = {
-      agent: availableAgentApi(),
-      taskResources: taskResourceApi(),
-      project: {
-        list: vi.fn(async () => [{
-          availability: "available" as const,
-          display_name: "一素",
-          project_id: projectId,
-          revision: 1,
-          schema_version: 1 as const,
-        }]),
-      },
-      taskSession: {
-        get: vi.fn(async () => projectDetail),
-        subscribe: vi.fn(() => () => undefined),
-      },
-    } as unknown as OnePixApi;
-    renderTaskRoute(api);
-
-    const settings = await screen.findByRole("group", { name: "任务设置" });
-    expect(await within(settings).findByText("一素")).toBeDefined();
-    expect(within(settings).queryByText(projectId)).toBeNull();
+    const composer = await screen.findByRole("group", { name: "Agent 创作区" });
+    expect(within(composer).getByRole("textbox", { name: "对话消息" })).toBeDefined();
+    expect(within(composer).queryByRole("group", { name: "任务设置" })).toBeNull();
   });
 
   it("restores persisted turns, folds process details in the reply, and uses one Start control", async () => {
@@ -1580,7 +1665,7 @@ function deferred<T>() {
   return { promise, resolve };
 }
 
-function renderTaskRoute(api: OnePixApi): void {
+function renderTaskRoute(api: OnePixApi, onLocateOutput?: NonNullable<React.ComponentProps<typeof TaskSessionRoute>["onLocateOutput"]>): void {
   render(
     <LocaleProvider
       settings={{
@@ -1589,7 +1674,7 @@ function renderTaskRoute(api: OnePixApi): void {
       }}
       systemLanguages={["zh-CN"]}
     >
-      <TaskSessionRoute api={api} taskSessionId={ID} utilityReady />
+      <TaskSessionRoute api={api} taskSessionId={ID} utilityReady onLocateOutput={onLocateOutput} />
     </LocaleProvider>,
   );
 }

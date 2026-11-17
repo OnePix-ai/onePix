@@ -13,7 +13,7 @@ export class DesktopTaskResourceService {
  // Bounded recent replay window; completed traffic does not impose a lifetime quota.
  readonly #recent = new Set<string>();
  #disposed = false;
- constructor(readonly dependencies:{materials?:import("@onepix/application").MaterialManagementPort;readAsset?:(version:import("@onepix/domain").AssetVersionRefV1,signal:AbortSignal,check:()=>Promise<void>)=>Promise<Extract<import("@onepix/contracts").SettingsResourceValue,{kind:"read_asset"}>>;previewCases?:import("./style-preview-cases.js").DesktopStylePreviewCases;prepareSystem?:(trigger:Extract<import("@onepix/application").SystemStylePreparation["first_trigger"],{kind:"settings"}>,signal:AbortSignal,check:()=>Promise<void>)=>Promise<void>;settingsOwners?:(sources:Awaited<ReturnType<typeof createDesktopCreationResourceSources>>,context:import("@onepix/application").ResourceMutationContext,signal:AbortSignal,check:()=>Promise<void>)=>Promise<{skill:SkillResourceOwner;style:StyleResourceOwner}>;previewResources?:Pick<TaskResourceStore,"resolve">;effectControl?:FileSettingsEffectControl;sources:()=>ReturnType<typeof createDesktopCreationResourceSources>;resolve:(target:TaskResourceTarget)=>Promise<ResourceScope>;emit:(event:UtilityEvent)=>void}){}
+ constructor(readonly dependencies:{materials?:import("@onepix/application").MaterialManagementPort;readAsset?:(version:import("@onepix/domain").AssetVersionRefV1,signal:AbortSignal,check:()=>Promise<void>)=>Promise<Extract<import("@onepix/contracts").SettingsResourceValue,{kind:"read_asset"}>>;previewCases?:import("./style-preview-cases.js").DesktopStylePreviewCases;prepareSystem?:(trigger:Extract<import("@onepix/application").SystemStylePreparation["first_trigger"],{kind:"settings"}>,signal:AbortSignal,check:()=>Promise<void>)=>Promise<void>;settingsOwners?:(sources:Awaited<ReturnType<typeof createDesktopCreationResourceSources>>,context:import("@onepix/application").ResourceMutationContext,signal:AbortSignal,check:()=>Promise<void>)=>Promise<{skill:SkillResourceOwner;style:StyleResourceOwner}>;previewResources?:Pick<TaskResourceStore,"resolve">;effectControl?:FileSettingsEffectControl;sources:()=>ReturnType<typeof createDesktopCreationResourceSources>;resolve:(target:TaskResourceTarget)=>Promise<ResourceScope>;resolveMaterial?:(target:TaskResourceTarget)=>Promise<ResourceScope>;emit:(event:UtilityEvent)=>void}){}
  dispose(){this.#disposed=true;for(const controller of this.#active.values())controller.abort();this.#active.clear();}
  async handle(raw:UtilityCommand){
   const command=taskResourceUtilityCommandSchema.parse(raw);
@@ -25,7 +25,10 @@ export class DesktopTaskResourceService {
   this.#active.set(command.request_id, controller);
   this.#recent.add(command.request_id);
   if (this.#recent.size > 4096) this.#recent.delete(this.#recent.values().next().value!);
-  const check=async()=>{controller.signal.throwIfAborted();if(!sameResourceScope(await this.dependencies.resolve(command.input.target),command.scope))throw new ResourceOwnerError("scope_denied","Task workspace changed");controller.signal.throwIfAborted();};
+  const input = command.input;
+  const resolveScope = input.kind === "settings" && (input.action.kind === "material" || input.action.kind === "read_asset")
+   ? this.dependencies.resolveMaterial ?? this.dependencies.resolve : this.dependencies.resolve;
+  const check=async()=>{controller.signal.throwIfAborted();if(!sameResourceScope(await resolveScope(input.target),command.scope))throw new ResourceOwnerError("scope_denied","Task workspace changed");controller.signal.throwIfAborted();};
   try {
    await check();
    if(command.input.kind==="settings"&&command.input.action.kind==="material"){
@@ -35,7 +38,7 @@ export class DesktopTaskResourceService {
    }
    const host=await this.dependencies.sources();await check();
    const context={actor:"user" as const,task_scope:command.scope,allow_global:true as const,operation_id:command.operation_id,timestamp:command.timestamp};
-   const input=command.input;let result:TaskResourceResult;
+   let result:TaskResourceResult;
    if(input.kind==="settings") {
     const effectBearing=input.action.kind==="lifecycle"&&(input.action.resource_kind==="skill"&&input.action.action==="validate"||input.action.resource_kind==="style"&&input.action.action==="rebuild_projection");
     if(effectBearing)this.#activeEffects.set(command.operation_id,controller);

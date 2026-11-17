@@ -95,7 +95,8 @@ export class WorkspaceHost {
     if (phase !== "lookup" && !workspaceGrantAllows(grant, command, this.dependencies.now())) throw Error("workspace_not_authorized");
     const root = await this.dependencies.files.workspaceRoot(original.scope);
     if (grant.root_identity !== root.root_identity || grant.root_revision !== root.revision) throw Error("workspace_root_changed");
-    if (phase !== "lookup" && (grant.path_permissions?.length || grant.protected_prefixes?.length) && !["list", "stat", "search", "read", "import"].includes(command.operation)) {
+    // Check on-disk spelling even for default grants so a filesystem alias cannot bypass protected paths.
+    if (phase !== "lookup" && !["list", "stat", "search", "read", "import"].includes(command.operation)) {
       await this.dependencies.files.assertPermissionPathSpelling(original.scope, command.path, signal);
       if ("destination" in command) await this.dependencies.files.assertPermissionPathSpelling(original.scope, command.destination, signal);
     }
@@ -275,8 +276,9 @@ export class WorkspaceHost {
     const target = "destination" in command ? command.destination : command.path;
     if (!target.startsWith(`${prefix}/`)) return;
     for (const path of ["onepix-output", prefix]) {
-      try { const stat = await this.dependencies.files.statRelative({ scope: owner.scope, relative_path: path }); if (stat.node.kind !== "directory") throw Error("workspace_output_conflict"); continue; }
-      catch (error) { if (error instanceof Error && error.message === "workspace_output_conflict") throw error; }
+      const kind = await this.dependencies.files.workspacePathKind(owner.scope, path, signal);
+      if (kind === "directory") continue;
+      if (kind !== "missing") throw Error("workspace_output_conflict");
       const operation_id = hash({ operation_id: binding.operation_id, infrastructure_directory: path });
       const binding_sha256 = hash({ original_binding: binding.binding_sha256, infrastructure_directory: path });
       const input = { ...binding, operation_id, binding_sha256, operation: "mkdir" as const, source_kind: "directory" as const, path, expected_sha256: null, max_bytes: 0 };
@@ -284,8 +286,7 @@ export class WorkspaceHost {
       if (receipt.status !== "committed" && receipt.status !== "conflict") throw Error("workspace_output_unavailable");
       this.dependencies.files.invalidatePaths(owner.scope, [path]);
       this.dependencies.changed?.(owner.scope, [path]);
-      const stat = await this.dependencies.files.statRelative({ scope: owner.scope, relative_path: path });
-      if (stat.node.kind !== "directory") throw Error("workspace_output_conflict");
+      if (await this.dependencies.files.workspacePathKind(owner.scope, path, signal) !== "directory") throw Error("workspace_output_conflict");
     }
   }
   async #complete(value:NativeWorkspaceCompletion,native:NativeWorkspaceBinding,command:WorkspaceCommandV1,admit:()=>Promise<void>,setup?:NativeWorkspaceSetupDescriptor) {

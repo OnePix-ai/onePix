@@ -76,8 +76,9 @@ ipcMain.handle(taskResourceFixtureChannel, (_event, { operation, request }) => {
     case "list": value = { kind: "list", page: listPage(action.resource_kind) }; break;
     case "pending": value = { kind: "pending", action: null, running: false }; break;
     case "get": {
-      const descriptor = layoutResources.find(item => matches(item.descriptor.ref, action.identity))?.descriptor ?? null;
-      value = { kind: "get", descriptor, body_summary: descriptor ? { subtype: descriptor.ref.kind } : null };
+      const record = layoutResources.find(item => matches(item.descriptor.ref, action.identity));
+      value = { kind: "get", descriptor: record?.descriptor ?? null, body_summary: record
+        ? { subtype: record.body.subtype ?? record.descriptor.ref.kind } : null };
       break;
     }
     case "read": value = { kind: "read", page: readPage(action.page) }; break;

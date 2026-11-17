@@ -9,13 +9,14 @@ import {DualScopeAssetAdoptionAuthority,NativeAssetAdoptionMaterializer} from ".
 import {assetFixtureHash} from "../../application/test/asset-adoption-fixture.js";
 import {publishedAssetFixture} from "./asset-publication-fixture.js";
 const at="2026-10-20T00:00:00.000Z";
-it("published asset survives both generation and publication history deletion and adopts fresh task references", async()=>{
+it("deletes generation history but protects the managed publication owner and adopts fresh references", async()=>{
  const test = await publishedAssetFixture(), signal = new AbortController().signal;
- const deletion = new FsHistoryDeletion(test.tasksRoot,{retention:test.retention,index:{removeFromIndex:async()=>undefined}});
+ const retention = new AssetRetentionOwner({references:test.references,publications:test.publications,closure:test.managedStorage.packages});
+ const deletion = new FsHistoryDeletion(test.tasksRoot,{retention,index:{removeFromIndex:async()=>undefined}});
  await deletion.delete(test.publication.source_task_id,signal);
- await deletion.delete(test.publication.publication_task_id,signal);
+ await expect(deletion.delete(test.publication.publication_task_id,signal)).rejects.toMatchObject({cause:{message:"asset_retention_managed_owner"}});
  await expect(access(join(test.tasksRoot,test.publication.source_task_id))).rejects.toMatchObject({code:"ENOENT"});
- await expect(access(join(test.tasksRoot,test.publication.publication_task_id))).rejects.toMatchObject({code:"ENOENT"});
+ await expect(access(join(test.tasksRoot,test.publication.publication_task_id))).resolves.toBeUndefined();
  const manifest = await test.reader.open(test.publication,signal);
  expect(assetFixtureHash(manifest)).toBe(test.publication.version.digest);
  const request = {...test.fixture.request,target_scope:{kind:"global" as const}};

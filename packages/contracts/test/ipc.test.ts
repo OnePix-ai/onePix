@@ -685,13 +685,17 @@ describe("ipcContract", () => {
         ...creationReference, ...extra,
       }).success).toBe(false);
     }
-    const openFolder = { kind: "open_folder", scope };
+    const openFolder = { kind: "open_folder", scope, version: { scope, asset_id: "material", revision: 0, digest: "a".repeat(64) } };
     expect(ipcContract[ipcChannels.materialFiles].request.safeParse(openFolder).success)
       .toBe(true);
     expect(ipcContract[ipcChannels.materialFiles].request.safeParse({
       ...openFolder, path: "/private/source.md",
     }).success).toBe(false);
-    expect(ipcContract[ipcChannels.materialFiles].request.safeParse({ kind: "open_folder" }).success)
+    expect(ipcContract[ipcChannels.materialFiles].request.safeParse({ kind: "open_folder", scope }).success)
+      .toBe(false);
+    expect(ipcContract[ipcChannels.materialFiles].request.safeParse({ kind: "list_scopes" }).success)
+      .toBe(true);
+    expect(ipcContract[ipcChannels.materialFiles].request.safeParse({ kind: "list_scopes", scope }).success)
       .toBe(false);
   });
 

@@ -11,7 +11,7 @@ import { useEffect, useRef, useState } from "react";
 import type { OnePixApi } from "../../../../preload/api.js";
 import { ProjectFilePreview } from "../projects/ProjectFilePreview.js";
 import { useProjectFileActions,workspaceRootFileSelection } from "../projects/useProjectFileActions.js";
-import { ProjectFileTree } from "../projects/ProjectFileTree.js";
+import { ProjectFileTree, type ProjectFileTreeProps } from "../projects/ProjectFileTree.js";
 import type { TaskFileReferenceTarget } from
   "../tasks/task-file-reference.js";
 import { useI18n } from "../../localization/LocaleProvider.js";
@@ -33,6 +33,7 @@ export interface WorkspaceFileContextPanelProps {
   readonly onCollapse: () => void;
   readonly refreshKey?: string | number | undefined;
   readonly referenceTarget?: TaskFileReferenceTarget | undefined;
+  readonly reveal?: ProjectFileTreeProps["reveal"];
   readonly scope: WorkspaceFileScopeV1;
   readonly scopeRevision?: number | undefined;
 }
@@ -84,6 +85,7 @@ function FileContextPanel({
   initialSelection,
   onCollapse,
   referenceTarget,
+  reveal,
   refreshKey,
   scope,
   scopeRevision,
@@ -213,6 +215,7 @@ function FileContextPanel({
             onSelectRoot={referenceTarget?.kind==="creation"?()=>setSelected(workspaceRootFileSelection(rootLabel??t(scope.kind==="project"?"workspace.files.projectRoot":"workspace.files.globalRoot"))):undefined}
             onInvalidate={() => setSelected(undefined)}
             refreshKey={refreshKey}
+            reveal={reveal}
             scope={scope}
             scopeRevision={scopeRevision}
             selectedNodeId={selected?.node_id}

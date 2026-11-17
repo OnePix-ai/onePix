@@ -38,11 +38,15 @@ export function WorkspaceTaskContextPanel({
   initialSelection,
   onCollapse,
   referenceTarget,
+  reveal,
   scope,
   scopeRevision,
   rootLabel,
 }: WorkspaceTaskContextPanelProps): React.JSX.Element {
   const { t } = useI18n();
+  const sharesTaskWorkspace = scope.kind === "project"
+    ? scope.project_id === detail.project_id
+    : detail.project_id === undefined;
   const [filesRatio, setFilesRatio] = useState(DEFAULT_FILES_RATIO);
   const panelRef = useRef<HTMLDivElement>(null);
   const dragRef = useRef<DragState | undefined>(undefined);
@@ -94,8 +98,8 @@ export function WorkspaceTaskContextPanel({
           {...(initialSelection === undefined ? {} : { initialSelection })}
           onCollapse={onCollapse}
           refreshKey={detail.revision}
-          taskSessionId={detail.task_session_id}
-          {...(referenceTarget === undefined ? {} : { referenceTarget })}
+          reveal={reveal}
+          {...(sharesTaskWorkspace ? { taskSessionId: detail.task_session_id, referenceTarget } : {})}
           scope={scope}
           rootLabel={rootLabel}
           {...(scopeRevision === undefined ? {} : { scopeRevision })}

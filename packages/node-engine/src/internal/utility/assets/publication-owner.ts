@@ -1,39 +1,8 @@
 import { createHash } from "node:crypto";
-import { assetVersionManifestSchema, taskWorkspaceRecordSchema, type AssetPublicationV1, type AssetVersionEntryV1, type AssetVersionManifestV1 } from "@onepix/domain";
+import { assetVersionManifestSchema, MANAGED_ASSET_ROOT_ID, taskWorkspaceRecordSchema, type AssetPublicationV1, type AssetVersionEntryV1, type AssetVersionManifestV1 } from "@onepix/domain";
 import { canonicalCreationValue, type AssetPublicationIntentV1, type ArtifactStore, type Clock } from "@onepix/application";
-import type { FileAssetPublicationStore, ProjectOutputIntentStore, TaskWorkspaceStore } from "@onepix/persistence";
+import type { FileAssetPublicationStore, TaskWorkspaceStore } from "@onepix/persistence";
 import { canonicalNativeManifestSha256, NATIVE_FS_GUARD_MAX_PUBLICATION_BYTES } from "../../native-fs-guard/protocol.js";
-import type { WorkspacePublicationOwner } from "../task-session/workspace-publication-owner.js";
-import type { ProjectOutputPublisher } from "../project-output-publisher.js";
-
-/** The native publication owner remains the sole filesystem publisher. */
-export class NativeAssetPublicationOutput {
- constructor(private readonly options: {
-  store: FileAssetPublicationStore;
-  publisher: Pick<ProjectOutputPublisher, "complete">;
-  intents: Pick<ProjectOutputIntentStore, "load">;
-  /** Original command lifetime guard. The workspace owner verifies the full
-   * stored intent and fresh main-host action on both native owner lookups. */
-  revalidateCommandCaller?: () => Promise<void>;
- }) {}
- async publish(intent: AssetPublicationIntentV1, signal: AbortSignal, revalidate: () => Promise<void>): Promise<AssetPublicationV1["receipt"]> {
-  signal.throwIfAborted();
-  const checkCaller = this.options.revalidateCommandCaller;
-  const check = checkCaller ? async () => {
-   signal.throwIfAborted();
-   const indexed = await this.options.store.loadByTask(intent.publication_task_id);
-   if (!intent.operation_id.startsWith("asset_command_") || !indexed || canonicalCreationValue(indexed.intent) !== canonicalCreationValue(intent)) throw Error("asset_publication_original_intent");
-   await checkCaller();
-   signal.throwIfAborted();
-  } : revalidate;
-  await this.options.publisher.complete(intent.publication_task_id, check);
-  const proof = await this.options.intents.load(intent.publication_task_id);
-  if (!proof || proof.state !== "committed") throw Error("asset_publication_native_receipt_missing");
-  // Preserve a genuine committed outcome even if cancellation arrives after the native effect.
-  const retained_evidence = await this.options.store.retainNativeEvidence(intent.operation_id, proof);
-  return { native_manifest_digest: proof.manifest_sha256, outcome: "committed", retained_evidence };
- }
-}
 
 const manifestBytes = (manifest: AssetVersionManifestV1) => new TextEncoder().encode(`${canonicalCreationValue(manifest)}\n`);
 const byteDigest = (bytes: Uint8Array) => createHash("sha256").update(bytes).digest("hex");
@@ -45,7 +14,53 @@ export function nativeAssetPayloadSpecifications(raw: AssetVersionManifestV1) {
 export function nativeAssetPayloadDigest(manifest: AssetVersionManifestV1): string {
  return canonicalNativeManifestSha256(nativeAssetPayloadSpecifications(manifest));
 }
-/** Prepare a new native output identity from admitted original bytes, never append to the source. */
+
+export function assertManagedAssetBinding(binding: AssetPublicationV1["root_binding"]): void {
+ if (binding.root_id !== MANAGED_ASSET_ROOT_ID || binding.revision !== 0) throw Error("asset_publication_requires_new_operation");
+}
+
+const taskMetadataPaths = new Set([
+ "artifacts.json", "artifact-pending.json", "asset-manifest.v1.json", "asset-transfer.v1.json", "config.snapshot.json", "metadata.json",
+ "resource-usage.json", "run.json", "storyboard.json", "task-resources.json", "workspace.json",
+]);
+
+export function assertManagedPayloadPaths(manifest: AssetVersionManifestV1): void {
+ for (const entry of manifest.entries) {
+  const first = entry.path.split("/", 1)[0]!.toLowerCase();
+  if (taskMetadataPaths.has(first) || first.startsWith("project-output-intent.")) throw Error("asset_publication_reserved_path");
+ }
+}
+
+export class ManagedAssetPublicationOutput {
+ constructor(private readonly options: {
+  store: FileAssetPublicationStore;
+  artifacts: Pick<ArtifactStore, "list">;
+  verifyStaged(intent: AssetPublicationIntentV1, signal: AbortSignal): Promise<void>;
+ }) {}
+ async publish(intent: AssetPublicationIntentV1, signal: AbortSignal, revalidate: () => Promise<void>): Promise<AssetPublicationV1["receipt"]> {
+  signal.throwIfAborted();
+  assertManagedAssetBinding(intent.root_binding);
+  assertManagedPayloadPaths(intent.manifest);
+  const verifyStaged = async () => {
+   const expected = nativeAssetPayloadSpecifications(intent.manifest);
+   const actual = await stagedAssetSpecifications(this.options.artifacts, intent.publication_task_id);
+   if (canonicalCreationValue(actual) !== canonicalCreationValue(expected) || canonicalNativeManifestSha256(actual) !== intent.payload_digest) throw Error("asset_publication_payload_changed");
+   await this.options.verifyStaged(intent, signal);
+   signal.throwIfAborted();
+  };
+  const retained_evidence = await this.options.store.retainManagedEvidence(intent, verifyStaged, revalidate, () => signal.throwIfAborted());
+  return { managed_manifest_digest: intent.payload_digest, outcome: "committed", retained_evidence };
+ }
+}
+
+async function stagedAssetSpecifications(artifacts: Pick<ArtifactStore, "list">, taskId: string) {
+ return (await artifacts.list(taskId))
+  .map(record => ({ relative_path: record.path, sha256: record.sha256, byte_count: record.size }))
+  .sort((a, b) => a.relative_path < b.relative_path ? -1 : a.relative_path > b.relative_path ? 1 : 0)
+  .map((entry, index) => ({ ...entry, index }));
+}
+
+/** Copy admitted original bytes into their immutable publication task. */
 export class NativeAssetPublicationPayload {
  constructor(private readonly options: {
   artifacts: ArtifactStore; workspaces: Pick<TaskWorkspaceStore, "load" | "create">; clock: Pick<Clock, "now">;
@@ -53,6 +68,7 @@ export class NativeAssetPublicationPayload {
   revalidate(intent: AssetPublicationIntentV1, signal: AbortSignal): Promise<void>;
  }) {}
  async prepare(intent: AssetPublicationIntentV1, signal: AbortSignal) {
+  if (intent.root_binding.root_id === MANAGED_ASSET_ROOT_ID) assertManagedPayloadPaths(intent.manifest);
   const specs = nativeAssetPayloadSpecifications(intent.manifest);
   if (specs.reduce((sum, item) => sum + item.byte_count, 0) > NATIVE_FS_GUARD_MAX_PUBLICATION_BYTES || nativeAssetPayloadDigest(intent.manifest) !== intent.payload_digest) throw Error("asset_publication_payload_changed");
   const admit = async () => { signal.throwIfAborted(); await this.options.revalidate(intent, signal); signal.throwIfAborted(); };
@@ -82,20 +98,8 @@ export class NativeAssetPublicationPayload {
    observations.push({ id: entry.id, path: entry.path, digest: entry.digest, byte_count: entry.byte_count, media_type: entry.media_type });
   }
   await this.options.artifacts.put({ task_id: intent.publication_task_id, path: "asset-manifest.v1.json", kind: "manifest", bytes: manifestBytes(intent.manifest), admit });
-  const actual = (await this.options.artifacts.list(intent.publication_task_id)).map(record => ({ relative_path: record.path, sha256: record.sha256, byte_count: record.size })).sort((a, b) => a.relative_path < b.relative_path ? -1 : a.relative_path > b.relative_path ? 1 : 0).map((entry, index) => ({ ...entry, index }));
+  const actual = await stagedAssetSpecifications(this.options.artifacts, intent.publication_task_id);
   if (canonicalCreationValue(actual) !== canonicalCreationValue(specs)) throw Error("asset_publication_payload_changed");
   await admit(); return { digest: canonicalNativeManifestSha256(actual), entries: observations };
- }
-}
-
-/** New publication tasks are owned by their immutable asset intent plus current host admission. */
-export class AssetPublicationWorkspaceOwner {
- constructor(private readonly options: { store: FileAssetPublicationStore; workspaces: Pick<TaskWorkspaceStore, "load">; verify(intent: AssetPublicationIntentV1): Promise<void> }) {}
- async resolve(taskId: string): Promise<WorkspacePublicationOwner | undefined> {
-  const state = await this.options.store.loadByTask(taskId); if (!state) return undefined;
-  await this.options.verify(state.intent);
-  const workspace = taskWorkspaceRecordSchema.parse(await this.options.workspaces.load(taskId)), binding = state.intent.root_binding;
-  if (workspace.task_id !== taskId || workspace.output_policy !== binding.scope.kind || workspace.project_id !== (binding.scope.kind === "project" ? binding.scope.project_id : undefined)) throw Error("asset_publication_workspace_mismatch");
-  return { output_owner_task_id: taskId, workspace, expected_root_identity: binding.identity, expected_root_revision: binding.revision };
  }
 }

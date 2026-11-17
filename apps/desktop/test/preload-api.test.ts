@@ -453,6 +453,8 @@ function responseFor(channel: IpcChannel, request: unknown): unknown {
           scope_revision: 0,
         },
       };
+    case ipcChannels.materialFiles:
+      return { ok: true, value: { kind: "scopes", project_ids: [PROJECT_ID] } };
     case ipcChannels.projectFilePreview:
       return {
         ok: true,
@@ -729,6 +731,8 @@ describe("createOnePixApi", () => {
     });
     await api.project.rename(PROJECT_ID, "新品", 0);
     await api.project.listFiles(scope, null, null);
+    await expect(api.project.materialScopes?.()).resolves.toEqual([PROJECT_ID]);
+    expect(port.invocations).toContainEqual({channel:ipcChannels.materialFiles,request:{kind:"list_scopes"}});
     await api.project.previewFile(scope, PROJECT_NODE_ID);
     await api.project.referenceFile(scope, PROJECT_NODE_ID, "task_1");
     await api.project.referenceFileForAgent(scope, PROJECT_NODE_ID, {
@@ -888,6 +892,7 @@ describe("createOnePixApi", () => {
       "rename",
       "listFiles",
       "materialFiles",
+      "materialScopes",
       "previewFile",
       "referenceFile",
       "referenceFileForAgent",

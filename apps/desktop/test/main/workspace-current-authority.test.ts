@@ -27,7 +27,7 @@ async function fixture(phase:"working"|"awaiting_review"|"completed"="working",i
  if(phase==="awaiting_review")await sessions.submitReview({task_session_id:id,operation_id:"review",expected_revision:0,stage:"brief",document_revision:0,artifacts:[],summary:"Review"});else{state!.session.phase=phase;if(phase==="completed")state!.session.current_stage="final";}
  const metadata=taskSessionSchema.parse({schema_version:1,task_session_id:id,kind:"agent",phase:"conversing",revision:0,created_at:initialTime,updated_at:initialTime,display_title:"Authority control",output_policy:"global",agent_session_ids:[],run_task_ids:[]});
  const {active_time:_active,max_model_calls:_models,...legacyPolicy}=defaultCreationLocalToolPolicy.schema_version===2?defaultCreationLocalToolPolicy:{...defaultCreationLocalToolPolicy,active_time:undefined,max_model_calls:undefined};
- const basePolicy=legacy?{...legacyPolicy,schema_version:1 as const,max_tool_calls:64}:defaultCreationLocalToolPolicy;
+ const basePolicy=legacy?{...legacyPolicy,schema_version:1 as const,max_time_ms:300_000,max_tool_calls:64}:defaultCreationLocalToolPolicy;
  const local_tool_policy=assetProject?{...basePolicy,asset_access:{...basePolicy.asset_access,read_projects:[assetProject]}}:basePolicy;
  const initialInput={operation_id:"initial_owner",task_session_id:id,kind:"agent",scope:"global",display_title:metadata.display_title,output_policy:"global",document:state!.document,execution_policy:state!.session.execution_policy,resource_catalog_revision:0,resources:[],models:[],budget:{max_calls:32,max_cost_microunits:0},local_tool_policy};
  const original=creationInitializationSchema.parse({...initialInput,schema_version:2,identity_digest:hash(initialInput),created_at:initialTime});
@@ -73,18 +73,39 @@ async function fixture(phase:"working"|"awaiting_review"|"completed"="working",i
   append({type:"conversation.start",continuation_id:"current",conversation_id,binding:{message_event_id:message.event_id,message_sequence:message.sequence,message_digest:hash(message),state_revision:state!.revision,work_digest:hash(state!.document),scope_digest:hash({scope:"global",project_id:null}),review_digest:hash(state!.session.pending_review??null),policy_digest:hash(state!.session.execution_policy),model_digest:hash(lease.identity),phase}});
  }
  const files={workspaceRoot:vi.fn(async(_scope:import("@onepix/contracts").WorkspaceFileScopeV1)=>rootDescriptor),sourceStatus:vi.fn(async()=>({status:"present",sha256:"d".repeat(64),byte_count:4,identity:{kind:"native-file-id",identity:owner.root_identity}}))};
- const authority=()=>new WorkspaceAuthority({root,tasksRoot:join(root,"tasks"),files:files as never,now:()=>now});
+ const authority=(assetStorage?:ConstructorParameters<typeof WorkspaceAuthority>[0]["assetStorage"])=>new WorkspaceAuthority({root,tasksRoot:join(root,"tasks"),files:files as never,now:()=>now,...(assetStorage?{assetStorage}:{})});
  return{root,original,execution,owner,metadata,state:state!,events,append,commandAction,authority,files,trial,conversation_id,head:()=>head!,setNow:(value:number)=>{now=value;},now:()=>now};
 }
-it("authorizes workspace writes throughout the output directory while enforcing explicit child denials",async()=>{
- const f=await fixture("working",false,false,true),command={schema_version:1 as const,root_id:f.owner.root_id,operation:"write" as const,path:"onepix-output/task_previous/media/notes.txt",text:"updated output",expected_sha256:null};
+it("authorizes ordinary output writes while protecting media and enforcing explicit child denials",async()=>{
+ const f=await fixture("working",false,false,true),command={schema_version:1 as const,root_id:f.owner.root_id,operation:"write" as const,path:"onepix-output/task_previous/notes.txt",text:"updated output",expected_sha256:null};
  const action=f.commandAction("workspace.write",command),authority=f.authority(),signal=new AbortController().signal;
  const binding=await authority.authenticate({session_id:id,action_id:action.event_id,command},"execute",signal);
  expect(workspaceGrantAllows(binding.grant,command,f.now())).toBe(true);
+ expect(workspaceGrantAllows(binding.grant,{...command,path:"onepix-output/task_previous/media/notes.txt"},f.now())).toBe(false);
  expect(workspaceGrantAllows(binding.grant,{...command,path:"source.txt"},f.now())).toBe(false);
- f.owner.path_permissions=[{schema_version:1,path:"onepix-output/task_previous/media",write:false}];
+ f.owner.path_permissions=[{schema_version:1,path:command.path,write:false}];
  const denied=await authority.authenticate({session_id:id,action_id:action.event_id,command},"commit",signal);
  expect(workspaceGrantAllows(denied.grant,command,f.now())).toBe(false);
+});
+
+it("admits the exact centrally managed project asset without looking up its old workspace",async()=>{
+ const project_id=`project_${"p".repeat(26)}`,f=await fixture("working",false,false,false,project_id);
+ const sample=assetAdoptionFixture().publication,scope={kind:"project" as const,project_id};
+ const version={...sample.version,scope};
+ const publication={...sample,version,root_binding:{...sample.root_binding,scope}};
+ const binding={...publication.root_binding,root_id:"root_managed_assets",revision:0};
+ vi.spyOn(FileAssetPublicationStore.prototype,"findPublication").mockResolvedValue(publication);
+ vi.spyOn(FileAssetPublicationStore.prototype,"loadLocation").mockResolvedValue({schema_version:1,version,revision:0,binding:publication.root_binding});
+ f.files.workspaceRoot.mockRejectedValue(new ProjectFileServiceError("PROJECT_FILE_UNAVAILABLE"));
+ const managedBinding=vi.fn(async()=>binding);
+ const authority=f.authority({binding:managedBinding}),signal=new AbortController().signal;
+ await expect(authority.assetDirectoryAdmission({session_id:id,read_version:version},signal)).resolves.toMatchObject({source_root:binding,source_scopes:[{kind:"global"},scope]});
+ expect(f.files.workspaceRoot).not.toHaveBeenCalled();
+ expect(managedBinding).toHaveBeenCalledOnce();
+ await expect(authority.assetDirectoryAdmission({session_id:id,read_version:{...version,scope:{kind:"project",project_id:`project_${"x".repeat(26)}`}}},signal)).rejects.toThrow("asset_source_scope_denied");
+ expect(managedBinding).toHaveBeenCalledOnce();
+ f.owner.source_read_revoked=true;
+ await expect(authority.assetDirectoryAdmission({session_id:id,read_version:version},signal)).rejects.toThrow("asset_source_scope_denied");
 });
 
 it("keeps an authorized unavailable asset root distinct from revoked access and storage failure",async()=>{

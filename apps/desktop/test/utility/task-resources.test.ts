@@ -101,3 +101,36 @@ it("routes manual materials through the authenticated user scope without startin
  await service.handle({schema_version:1,type:"task-resources.request",request_id:`task_resource_request_${"m".repeat(26)}`,operation_id:"resource_operation_materials_list",timestamp:"2026-10-28T00:00:00.000Z",scope:{kind:"global"},input:{kind:"settings",target:{kind:"workspace"},action:{kind:"material",action:{kind:"list",filter:{query:"",kind:"all",source:"all",page_size:20}}}}} as never);
  expect(events).toEqual([expect.objectContaining({type:"task-resources.result",result:{kind:"settings",value:{kind:"material",value:expect.objectContaining({kind:"page",total_count:0})}}})]);
 });
+
+it("admits detached project assets without granting access to the project's other resource owners", async () => {
+ const { DesktopTaskResourceService } = await import("../../src/utility/resources/task-selection-service.js");
+ const scope = { kind: "project" as const, project_id: `project_${"p".repeat(26)}` };
+ const emitted: contracts.UtilityEvent[] = [];
+ const service = new DesktopTaskResourceService({
+  resolve: async () => ({ kind: "global" }),
+  resolveMaterial: async () => scope,
+  sources: async () => { throw Error("ordinary resource owners must remain untouched"); },
+  materials: async (_action, context, _signal, check) => {
+   expect(context.task_scope).toEqual(scope);
+   await check();
+   return { kind: "page", scope, catalog_revision: 1, offset: 0, total_count: 0, items: [] };
+  },
+  emit: event => emitted.push(event),
+ });
+ const target = { kind: "workspace" as const, project_id: scope.project_id };
+ const request = {
+  type: "task-resources.request" as const, schema_version: 1 as const, scope,
+  request_id: `task_resource_request_${"a".repeat(26)}`, operation_id: "resource_operation_detached_catalog",
+  timestamp: "2026-11-17T00:00:00.000Z",
+ };
+ await service.handle({ ...request, input: { kind: "settings", target, action: {
+  kind: "material", action: { kind: "list", filter: { query: "", kind: "all", source: "all", page_size: 20 } },
+ } } });
+ expect(emitted.at(-1)).toMatchObject({ type: "task-resources.result", result: {
+  kind: "settings", value: { kind: "material", value: { kind: "page", scope } },
+ } });
+ await service.handle({ ...request, request_id: `task_resource_request_${"b".repeat(26)}`,
+  input: { kind: "list", target, resource_kind: "knowledge" } });
+ expect(emitted.at(-1)).toMatchObject({ type: "task-resources.failed", code: "scope_denied" });
+ service.dispose();
+});

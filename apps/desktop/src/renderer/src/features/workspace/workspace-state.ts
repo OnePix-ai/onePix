@@ -34,11 +34,12 @@ export interface WorkspacePanelWidths {
   readonly sidebar: number;
 }
 
-interface NewTaskState extends TaskWorkspaceSelectionV1 {
+type NewTaskSelection = Pick<TaskWorkspaceSelectionV1, "display_title" | "project_id">;
+
+interface NewTaskState extends NewTaskSelection {
   readonly filePermissions?: Readonly<Record<string, readonly WorkspacePathPermissionV1[]>>;
   readonly draftRevision: number;
   readonly locked: boolean;
-  readonly reconfirmOutput: boolean;
 }
 
 export interface WorkspaceState {
@@ -63,13 +64,11 @@ export type WorkspaceAction =
   | { readonly type: "draft.locked" }
   | { readonly type: "drawer.close" }
   | { readonly type: "drawer.open"; readonly drawer: WorkspaceDrawer }
-  | { readonly type: "new-task.output-selected"; readonly output_policy: "global" | "project" }
   | { readonly type: "new-task.project-cleared" }
   | { readonly type: "new-task.project-selected"; readonly project_id: ProjectId }
   | { readonly type: "new-task.reset" }
   | {
     readonly display_title: string;
-    readonly output_policy: "global" | "project";
     readonly project_id?: ProjectId;
     readonly type: "manual-task.edit-started";
   }
@@ -221,15 +220,13 @@ export function workspacePanelRange(
 
 function freshNewTask(
   draftRevision: number,
-  overrides: Partial<TaskWorkspaceSelectionV1> = {},
+  overrides: Partial<NewTaskSelection> = {},
 ): NewTaskState {
   return {
     display_title: "新任务",
     draftRevision,
     locked: false,
-    output_policy: "global",
     project_id: undefined,
-    reconfirmOutput: false,
     filePermissions: {},
     ...overrides,
   };
@@ -295,20 +292,6 @@ export function reduceWorkspaceState(
       return drawerAllowed(state.viewport, action.drawer)
         ? { ...state, drawer: action.drawer }
         : state;
-    case "new-task.output-selected": {
-      if (state.newTask.locked) return state;
-      if (action.output_policy === "project" && state.newTask.project_id === undefined) {
-        return state;
-      }
-      return {
-        ...state,
-        newTask: {
-          ...state.newTask,
-          output_policy: action.output_policy,
-          reconfirmOutput: false,
-        },
-      };
-    }
     case "new-task.project-cleared":
       return state.newTask.locked
         ? state
@@ -316,9 +299,7 @@ export function reduceWorkspaceState(
           ...state,
           newTask: {
             ...state.newTask,
-            output_policy: "global",
             project_id: undefined,
-            reconfirmOutput: false,
           },
         };
     case "new-task.project-selected":
@@ -328,9 +309,7 @@ export function reduceWorkspaceState(
           ...state,
           newTask: {
             ...state.newTask,
-            output_policy: "project",
             project_id: action.project_id,
-            reconfirmOutput: false,
           },
         };
     case "new-task.reset":
@@ -346,7 +325,6 @@ export function reduceWorkspaceState(
         drawer: undefined,
         newTask: freshNewTask(state.newTask.draftRevision + 1, {
           display_title: action.display_title,
-          output_policy: action.output_policy,
           ...(action.project_id === undefined ? {} : { project_id: action.project_id }),
         }),
       };
@@ -359,7 +337,6 @@ export function reduceWorkspaceState(
           drawer: undefined,
           newTask: freshNewTask(state.newTask.draftRevision + 1, {
             display_title: action.display_title,
-            output_policy: "project",
             project_id: action.project_id,
           }),
         };
@@ -372,7 +349,6 @@ export function reduceWorkspaceState(
           drawer: undefined,
           newTask: freshNewTask(state.newTask.draftRevision + 1, {
             display_title: action.display_title,
-            output_policy: action.project_id === undefined ? "global" : "project",
             ...(action.project_id === undefined ? {} : { project_id: action.project_id }),
           }),
         };
@@ -446,9 +422,7 @@ export function reduceWorkspaceState(
         destination,
         newTask: {
           ...state.newTask,
-          output_policy: "global",
           project_id: undefined,
-          reconfirmOutput: true,
         },
       };
     }

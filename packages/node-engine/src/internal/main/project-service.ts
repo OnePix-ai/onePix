@@ -1,11 +1,13 @@
 import { nativeFileIdentitySchema, type NativeFileIdentity } from "@onepix/domain";
 import { lstat, realpath } from "node:fs/promises";
 import { basename, isAbsolute, normalize } from "node:path";
+import type { TaskSessionStore, TaskStore } from "@onepix/application";
 
 import {
   projectFolderSelectionSchema,
   rendererProjectSummarySchema,
   taskWorkspaceSelectionSchema,
+  type ProjectFileNodeV1,
   type ProjectFilePageV1,
   type ProjectFilePreviewV1,
   type ProjectFolderSelectionV1,
@@ -15,8 +17,11 @@ import {
 } from "@onepix/contracts";
 import {
   projectIdSchema,
+  sameResourceScope,
   taskDisplayTitleSchema,
   taskIdSchema,
+  taskOwnershipScope,
+  taskSessionIdSchema,
   taskWorkspaceRecordSchema,
   type ProjectId,
   type ResourceRef,
@@ -25,6 +30,7 @@ import {
 } from "@onepix/domain";
 import {
   TaskWorkspaceRetryableDeleteError,
+  type FileWorkspaceOwnerStore,
   type ProjectRepository,
   type StoredProjectV1,
   type TaskWorkspaceOwnership,
@@ -131,6 +137,11 @@ interface ProjectServiceDependencies {
   };
   readonly projects: ProjectRepository;
   readonly workspaces: TaskWorkspaceStore;
+  readonly sessionTitles?: {
+    readonly owners: Pick<FileWorkspaceOwnerStore, "get">;
+    readonly sessions: Pick<TaskSessionStore, "get">;
+    readonly tasks: Pick<TaskStore, "loadMetadata" | "loadRun">;
+  };
 }
 
 export class ProjectService {
@@ -146,6 +157,7 @@ export class ProjectService {
   readonly #selectionQuarantine = new Map<string, SelectionQuarantine>();
   readonly #workspaceReceipts = new WeakMap<object, TaskWorkspaceCreationReceiptState>();
   readonly #workspaces: TaskWorkspaceStore;
+  readonly #sessionTitles: ProjectServiceDependencies["sessionTitles"];
 
   constructor(dependencies: ProjectServiceDependencies) {
     this.#clock = dependencies.clock;
@@ -156,6 +168,7 @@ export class ProjectService {
     this.#picker = dependencies.picker;
     this.#projects = dependencies.projects;
     this.#workspaces = dependencies.workspaces;
+    this.#sessionTitles = dependencies.sessionTitles;
   }
 
   async pickFolder(): Promise<ProjectFolderSelectionV1 | undefined> {
@@ -327,12 +340,51 @@ export class ProjectService {
     }
   }
 
-  listFiles(
+  async listFiles(
     scope: WorkspaceFileScopeV1,
     parentNodeId: string | null,
     cursor: string | null,
   ): Promise<ProjectFilePageV1> {
-    return this.#files.list({ cursor, parent_node_id: parentNodeId, scope });
+    const page = await this.#files.list({ cursor, parent_node_id: parentNodeId, scope });
+    const items = await Promise.all(page.items.map(node => this.#withTaskTitle(node, page.scope)));
+    return { ...page, items };
+  }
+
+  async #withTaskTitle(node: ProjectFileNodeV1, scope: WorkspaceFileScopeV1): Promise<ProjectFileNodeV1> {
+    if (node.kind !== "directory") return node;
+    const taskId = taskIdSchema.safeParse(/^onepix-output\/([^/]+)$/u.exec(node.relative_path)?.[1]);
+    if (!taskId.success) return node;
+    const workspace = await this.#workspaces.load(taskId.data).catch(() => undefined);
+    if (workspace?.task_id !== taskId.data) return node;
+    if (scope.kind === "project" && workspace.project_id !== scope.project_id) return node;
+    const session = await this.#sessionForOutputFolder(workspace).catch(() => undefined);
+    if (scope.kind === "global" && workspace.output_policy !== "global" && session?.output_policy !== "global") {
+      return node;
+    }
+    return { ...node, task_title: session?.display_title ?? workspace.display_title };
+  }
+
+  async #sessionForOutputFolder(workspace: TaskWorkspaceRecordV1) {
+    if (!this.#sessionTitles) return undefined;
+    const { owners, sessions, tasks } = this.#sessionTitles;
+    const input = (await tasks.loadMetadata(workspace.task_id))?.input;
+    if (input?.kind === "creation-workspace") {
+      const sessionId = taskSessionIdSchema.safeParse(input.task_session_id);
+      if (!sessionId.success) return undefined;
+      const owner = await owners.get(sessionId.data);
+      if (owner?.task_id !== workspace.task_id || owner.original_sha256 !== input.original_sha256 ||
+          !sameResourceScope(owner.scope, taskOwnershipScope(workspace))) return undefined;
+      const session = await sessions.get(sessionId.data);
+      return session?.project_id === workspace.project_id ? session : undefined;
+    }
+
+    const origin = (await tasks.loadRun(workspace.task_id))?.origin;
+    if (origin?.kind !== "creation") return undefined;
+    const sessionId = taskSessionIdSchema.safeParse(origin.task_session_id);
+    if (!sessionId.success) return undefined;
+    const session = await sessions.get(sessionId.data);
+    return session?.project_id === workspace.project_id && session?.run_task_ids.includes(workspace.task_id)
+      ? session : undefined;
   }
 
   previewFile(

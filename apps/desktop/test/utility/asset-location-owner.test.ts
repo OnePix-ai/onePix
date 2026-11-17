@@ -3,6 +3,7 @@ import { cp, mkdir, rename, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { publishedAssetFixture } from "../../../../packages/persistence/test/asset-publication-fixture.js";
 import { AssetLocationService,AssetAdoptionService } from "@onepix/application";
+import type {AssetPublicationV1} from "@onepix/domain";
 import { AssetLocationOwner } from "../../../../packages/node-engine/src/internal/utility/assets/location-owner.js";
 import {FileAssetAdoptionStore,TaskResourceStore} from "@onepix/persistence";
 import {DualScopeAssetAdoptionAuthority,NativeAssetAdoptionMaterializer} from "../../../../packages/node-engine/src/internal/utility/assets/adoption-owner.js";
@@ -12,7 +13,7 @@ it("moves keep logical identity only after trusted rebind and never search anoth
  await mkdir(moved); await cp(join(test.scopeRoot,"onepix-output"), join(moved,"onepix-output"), {recursive:true});
  const identity = await test.native.nativeSource.root(moved);
  let current = {path:test.scopeRoot, identity:test.publication.root_binding.identity, revision:0};
- const locate = vi.fn(async () => current), modelSubmit = vi.fn();
+ const locate = vi.fn(async (_publication:AssetPublicationV1) => current), modelSubmit = vi.fn();
  const reader = new NativeAssetPackageReader({source:test.native.nativeSource,locate});
  let allowed = true;
  const owner = new AssetLocationOwner({publications:test.publications,reader,authorize:async () => { if (!allowed) throw Error("root_grant_denied"); return {...test.publication.root_binding,identity:current.identity,revision:current.revision}; }});
@@ -42,6 +43,6 @@ it("moves keep logical identity only after trusted rebind and never search anoth
  expect((await service.verify(test.publication.version,signal)).status).toBe("changed");
  await rename(file,`${file}.renamed`);
  expect((await service.verify(test.publication.version,signal)).status).toBe("missing");
- expect(locate.mock.calls.every(call=>call.length <= 1)).toBe(true);
+ for (const [publication] of locate.mock.calls) expect(publication).toEqual(test.publication);
  expect(modelSubmit).not.toHaveBeenCalled();
 });

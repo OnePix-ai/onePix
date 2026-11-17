@@ -548,11 +548,16 @@ button:disabled {
   background: color-mix(in srgb, var(--color-surface) 86%, var(--color-accent) 14%);
 }
 
-.project-file-row span {
+.project-file-row span,
+.project-file-row__task-title {
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+.project-file-row__task-title {
+  max-inline-size: 50%;
 }
 
 .project-file-more {
@@ -1004,7 +1009,7 @@ button:disabled {
   min-height: 0;
 }
 
-.task-session-header,
+.task-session-header__title-row,
 .task-session-section-heading {
   align-items: center;
   display: flex;
@@ -1012,9 +1017,74 @@ button:disabled {
   justify-content: space-between;
 }
 
-.task-session-header h2,
+.task-session-header__title-row h2 {
+  margin: 0;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
 .task-session-section-heading h3 {
   margin: 0;
+}
+
+.task-session-header__actions {
+  align-items: center;
+  display: flex;
+  flex: 0 0 auto;
+  gap: 8px;
+}
+
+.task-session-header__episode-version {
+  background: var(--color-surface);
+  border: 1px solid var(--color-border);
+  border-radius: 6px;
+  color: var(--color-text);
+  font-size: 12px;
+  height: 28px;
+  padding: 0 6px;
+}
+
+.copyable-task-id {
+  align-items: center;
+  color: var(--color-text-muted);
+  display: flex;
+  font-size: 12px;
+  gap: 4px;
+  max-width: 100%;
+  width: fit-content;
+}
+
+.copyable-task-id code {
+  min-width: 0;
+  overflow-wrap: anywhere;
+  user-select: text;
+}
+
+.copyable-task-id .icon-button {
+  color: inherit;
+  flex: 0 0 auto;
+  height: 24px;
+  padding: 0;
+  width: 24px;
+}
+
+.copyable-task-id__locate {
+  align-items: center;
+  background: transparent;
+  border: 1px solid var(--color-border);
+  border-radius: 5px;
+  color: inherit;
+  display: inline-flex;
+  flex: 0 0 auto;
+  font: inherit;
+  gap: 4px;
+  min-height: 24px;
+  padding: 0 6px;
+}
+
+.copyable-task-id__locate:hover {
+  background: var(--color-surface-subtle);
+  color: var(--color-text);
 }
 
 .task-session-phase {
@@ -1728,21 +1798,6 @@ button:disabled {
   white-space: nowrap;
 }
 
-.task-settings-row__value {
-  background: var(--color-surface);
-  border: 1px solid var(--color-border);
-  border-radius: 6px;
-  color: var(--color-text-muted);
-  font-size: 12px;
-  height: 32px;
-  line-height: 30px;
-  min-width: 0;
-  overflow: hidden;
-  padding: 0 8px;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
 .collapsible-settings__heading,
 .collapsible-settings__chips {
   align-items: center;
@@ -1801,7 +1856,7 @@ button:disabled {
   align-items: center;
   display: grid;
   gap: 12px;
-  grid-template-columns: minmax(0, 0.9fr) minmax(0, 0.9fr) minmax(0, 1.4fr);
+  grid-template-columns: minmax(0, 1.2fr) minmax(0, 1fr);
   padding: 7px 10px;
 }
 
@@ -1814,38 +1869,6 @@ button:disabled {
   min-width: 0;
   padding: 0 8px;
   width: 100%;
-}
-
-.task-settings-row .new-task-output-control {
-  grid-template-columns: minmax(0, 1.6fr) minmax(0, 1fr);
-  height: 32px;
-  min-height: 32px;
-  min-width: 0;
-}
-
-.task-settings-row .new-task-output-control:has(> :only-child) {
-  grid-template-columns: minmax(0, 1fr);
-}
-
-.task-settings-row .new-task-output-control button {
-  display: flex;
-  font-size: 12px;
-  gap: 4px;
-  height: 30px;
-  min-height: 30px;
-  min-width: 0;
-  padding: 0 6px;
-  white-space: nowrap;
-}
-
-.new-task-output-control button svg {
-  flex: 0 0 auto;
-}
-
-.new-task-output-control button span {
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
 }
 
 .new-task-context-warning {
@@ -4049,8 +4072,7 @@ h4 {
   margin-top: 8px;
 }
 
-.history-detail-header p,
-.history-detail-header code {
+.history-detail-header p {
   color: var(--color-text-muted);
   font-size: 12px;
   line-height: 1.45;
@@ -5685,17 +5707,13 @@ h4 {
 
   .new-task-context-controls {
     gap: 8px;
-    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) minmax(0, 1.25fr);
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
     padding: 7px 8px;
   }
 
   .task-settings-row__field {
     gap: 4px;
     grid-template-columns: minmax(0, 1fr);
-  }
-
-  .task-settings-row .new-task-output-control button svg {
-    display: none;
   }
 
   .system-content {

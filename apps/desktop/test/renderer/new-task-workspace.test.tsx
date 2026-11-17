@@ -15,7 +15,6 @@ import type {
   RendererProjectSummaryV1,
   TaskCreationPresetV1,
   TaskSessionDetailViewV1,
-  TaskWorkspaceSelectionV1,
 } from "@onepix/contracts";
 import {
   defaultTaskCreationDraft,
@@ -29,9 +28,13 @@ import {
   NewTaskWorkspace,
   scopedOnePixApi,
 } from "../../src/renderer/src/features/tasks/NewTaskWorkspace.js";
-import { LocaleProvider } from "../../src/renderer/src/localization/LocaleProvider.js";
 import type { TaskFileReferenceTarget } from
   "../../src/renderer/src/features/tasks/task-file-reference.js";
+import {
+  initialWorkspaceState,
+  reduceWorkspaceState,
+} from "../../src/renderer/src/features/workspace/workspace-state.js";
+import { LocaleProvider } from "../../src/renderer/src/localization/LocaleProvider.js";
 
 const PROJECT_A = `project_${"a".repeat(26)}`;
 const PROJECT_B = `project_${"b".repeat(26)}`;
@@ -207,10 +210,8 @@ function apiHarness() {
 }
 
 function renderWorkspace(
-  selection: TaskWorkspaceSelectionV1 & {
+  selection: Omit<React.ComponentProps<typeof NewTaskWorkspace>["selection"], "draftRevision"> & {
     readonly draftRevision?: number;
-    readonly locked: boolean;
-    readonly reconfirmOutput: boolean;
   },
   overrides: Partial<React.ComponentProps<typeof NewTaskWorkspace>> = {},
 ) {
@@ -219,7 +220,6 @@ function renderWorkspace(
   const props: React.ComponentProps<typeof NewTaskWorkspace> = {
     api: harness.api,
     onActiveChange: vi.fn(),
-    onOutputSelected: vi.fn(),
     onProjectCleared: vi.fn(),
     onProjectSelected: vi.fn(),
     onTitleChanged: vi.fn(),
@@ -276,7 +276,7 @@ describe("NewTaskWorkspace", () => {
     const harness=apiHarness();
     Object.assign(harness.api,{project:{captureFileForCreation:vi.fn()}});
     let target:TaskFileReferenceTarget|undefined;
-    renderWorkspace({display_title:"新任务",output_policy:"global",locked:false,reconfirmOutput:false},{api:harness.api,onTaskSessionCreated:vi.fn(),onFileReferenceTargetChange:next=>{target=next;}});
+    renderWorkspace({display_title:"新任务",locked:false},{api:harness.api,onTaskSessionCreated:vi.fn(),onFileReferenceTargetChange:next=>{target=next;}});
     await waitFor(()=>expect(target?.kind).toBe("creation"));
     if(target?.kind!=="creation")throw Error("Missing visible receiver");
     const receiver=target;
@@ -285,7 +285,7 @@ describe("NewTaskWorkspace", () => {
   });
   it("does not offer the legacy Agent reference receiver when the durable conversation owns the composer", async () => {
     const onFileReferenceTargetChange=vi.fn();
-    renderWorkspace({display_title:"新任务",output_policy:"global",locked:false,reconfirmOutput:false},{onTaskSessionCreated:vi.fn(),onFileReferenceTargetChange});
+    renderWorkspace({display_title:"新任务",locked:false},{onTaskSessionCreated:vi.fn(),onFileReferenceTargetChange});
     await screen.findByRole("textbox",{name:"描述你想创作的内容"});
     await waitFor(()=>expect(onFileReferenceTargetChange).toHaveBeenCalled());
     expect(onFileReferenceTargetChange.mock.calls.at(-1)?.[0]).toBeUndefined();
@@ -326,8 +326,6 @@ describe("NewTaskWorkspace", () => {
     renderWorkspace({
       display_title: existing.display_title,
       locked: false,
-      output_policy: "global",
-      reconfirmOutput: false,
     }, {
       creationPreset: preset,
       existingManualSession: existing,
@@ -338,14 +336,7 @@ describe("NewTaskWorkspace", () => {
       .getAttribute("aria-pressed")).toBe("true");
     expect((screen.getByRole("textbox", { name: "动作提示词" }) as HTMLTextAreaElement).value)
       .toBe("持久化草稿");
-    const settings = screen.getByRole("group", { name: "任务设置" });
-    for (const name of ["名称", "项目", "产出"]) expect(within(settings).getByText(name)).toBeDefined();
-    expect(within(settings).getByText("手动兔子短片")).toBeDefined();
-    expect(within(settings).getByText("未选择项目")).toBeDefined();
-    expect(within(settings).getByText("全局空间")).toBeDefined();
-    expect(within(settings).queryByRole("button")).toBeNull();
-    expect(settings.querySelector("[aria-expanded]")).toBeNull();
-    expect(settings.querySelector(".collapsible-settings__panel")).toBeNull();
+    expect(screen.queryByRole("group", { name: "任务设置" })).toBeNull();
     expect(screen.queryByRole("textbox", { name: "名称" })).toBeNull();
     expect(screen.queryByRole("combobox", { name: "项目" })).toBeNull();
     expect(screen.queryByRole("radiogroup", { name: "产出" })).toBeNull();
@@ -373,9 +364,7 @@ describe("NewTaskWorkspace", () => {
     renderWorkspace({
       display_title: "历史图生视频 · 新任务",
       locked: false,
-      output_policy: "project",
       project_id: PROJECT_A,
-      reconfirmOutput: false,
     }, { creationPreset: preset });
 
     expect((await screen.findByRole("button", { name: "图生视频" }))
@@ -396,8 +385,6 @@ describe("NewTaskWorkspace", () => {
     const { harness } = renderWorkspace({
       display_title: "新任务",
       locked: false,
-      output_policy: "global",
-      reconfirmOutput: false,
     }, { onFileReferenceTargetChange });
 
     await waitFor(() => expect(target?.kind).toBe("agent"));
@@ -457,8 +444,6 @@ describe("NewTaskWorkspace", () => {
     renderWorkspace({
       display_title: "新任务",
       locked: false,
-      output_policy: "global",
-      reconfirmOutput: false,
     }, {
       api: harness.api,
       onFileReferenceTargetChange: (next) => {
@@ -493,9 +478,7 @@ describe("NewTaskWorkspace", () => {
     renderWorkspace({
       display_title: "新任务",
       locked: false,
-      output_policy: "global",
       project_id: PROJECT_A,
-      reconfirmOutput: false,
     }, {
       api: harness.api,
       onFileReferenceTargetChange: (next) => {
@@ -527,6 +510,7 @@ describe("NewTaskWorkspace", () => {
     await user.click(screen.getByRole("button", { name: "开始" }));
     await waitFor(() => expect(harness.agentPlan).toHaveBeenCalledWith(
       expect.objectContaining({
+        workspace: expect.objectContaining({ output_policy: "project", project_id: PROJECT_A }),
         request: expect.objectContaining({
           context_scopes: [
             { id: "global", kind: "user" },
@@ -542,8 +526,6 @@ describe("NewTaskWorkspace", () => {
     renderWorkspace({
       display_title: "新任务",
       locked: false,
-      output_policy: "global",
-      reconfirmOutput: false,
     }, {
       onFileReferenceTargetChange: (next) => {
         target = next;
@@ -579,8 +561,6 @@ describe("NewTaskWorkspace", () => {
     renderWorkspace({
       display_title: "新任务",
       locked: false,
-      output_policy: "global",
-      reconfirmOutput: false,
     });
 
     const composer = screen.getByRole("group", { name: "Agent 创作区" });
@@ -593,25 +573,22 @@ describe("NewTaskWorkspace", () => {
     expect(within(composer).getByRole("textbox", { name: "描述你想创作的内容" })).toBeDefined();
   });
 
-  it.each(["agent", "manual"] as const)("exposes name, project and output immediately in the new %s task", async surface => {
+  it.each(["agent", "manual"] as const)("exposes name and project immediately in the new %s task", async surface => {
     renderWorkspace({
       display_title: "春季短片",
       locked: false,
-      output_policy: "project",
       project_id: PROJECT_A,
-      reconfirmOutput: false,
     });
     if (surface === "manual") await switchToManualParameters();
     const settings = screen.getByRole("group", { name: "任务设置" });
-    for (const name of ["名称", "项目", "产出"]) expect(within(settings).getByText(name)).toBeDefined();
+    for (const name of ["名称", "项目"]) expect(within(settings).getByText(name)).toBeDefined();
     expect(within(settings).getByRole("textbox", { name: "名称" })).toHaveProperty("value", "春季短片");
     expect(within(settings).getByRole("textbox", { name: "名称" })).toHaveProperty("disabled", false);
     await userEvent.click(within(settings).getByText("名称"));
     expect(document.activeElement).toBe(within(settings).getByRole("textbox", { name: "名称" }));
     expect(within(settings).getByRole("combobox", { name: "项目" })).toHaveProperty("value", PROJECT_A);
     expect(within(settings).getByRole("combobox", { name: "项目" })).toHaveProperty("disabled", false);
-    expect(within(settings).getByRole("radiogroup", { name: "产出" })).toBeDefined();
-    expect(within(settings).getByRole("radio", { name: "项目目录 / 生成结果" }).getAttribute("aria-checked")).toBe("true");
+    expect(within(settings).queryByText("产出")).toBeNull();
     expect(settings.querySelector("[aria-expanded], details, [hidden]")).toBeNull();
   });
 
@@ -619,8 +596,6 @@ describe("NewTaskWorkspace", () => {
     renderWorkspace({
       display_title: "新任务",
       locked: false,
-      output_policy: "global",
-      reconfirmOutput: false,
     });
 
     const goal = await screen.findByRole("textbox", { name: "描述你想创作的内容" });
@@ -644,8 +619,6 @@ describe("NewTaskWorkspace", () => {
       display_title: "新任务",
       draftRevision: 1,
       locked: false,
-      output_policy: "global",
-      reconfirmOutput: false,
     }, { api: harness.api });
 
     await waitFor(() => expect((screen.getByRole("switch", {
@@ -680,8 +653,6 @@ describe("NewTaskWorkspace", () => {
       display_title: "新任务",
       draftRevision: 1,
       locked: false,
-      output_policy: "global",
-      reconfirmOutput: false,
     }, { api: harness.api });
     const user = userEvent.setup();
 
@@ -717,8 +688,6 @@ describe("NewTaskWorkspace", () => {
     const rendered = renderWorkspace({
       display_title: "新任务",
       locked: false,
-      output_policy: "global",
-      reconfirmOutput: false,
     }, {
       api: harness.api,
       onWorkspaceLocked,
@@ -752,8 +721,6 @@ describe("NewTaskWorkspace", () => {
     const initial = {
       display_title: "新任务",
       locked: false,
-      output_policy: "global" as const,
-      reconfirmOutput: false,
     };
     const rendered = renderWorkspace(initial);
     await switchToManualParameters();
@@ -763,15 +730,15 @@ describe("NewTaskWorkspace", () => {
     rendered.rerenderSelection({
       ...initial,
       display_title: "春季新品短片",
-      output_policy: "project",
       project_id: PROJECT_A,
     });
 
     await waitFor(() => expect(rendered.harness.api.task.prepare).toHaveBeenCalledTimes(1));
   });
 
-  it("blocks creation after project removal until global output is explicitly reconfirmed", async () => {
+  it("starts a drafted task with global output after removing its project", async () => {
     const harness = apiHarness();
+    harness.agentPlan.mockResolvedValue(AWAITING_NEW_TASK);
     vi.mocked(harness.api.agent.current).mockImplementation(async () => harness.currentValue({
       availability: {
         available: true,
@@ -781,30 +748,31 @@ describe("NewTaskWorkspace", () => {
       },
       session: null,
     }));
-    const rendered = renderWorkspace({
+    const selected = reduceWorkspaceState(initialWorkspaceState(), {
       display_title: "项目已移除任务",
-      locked: false,
-      output_policy: "global",
-      reconfirmOutput: true,
-    }, { api: harness.api });
+      project_id: PROJECT_A,
+      type: "new-task.started-for-project",
+    });
+    const removed = reduceWorkspaceState(selected, { project_id: PROJECT_A, type: "project.removed" });
+    const projects = PROJECTS.filter(({ project_id }) => project_id !== PROJECT_A);
+    renderWorkspace(removed.newTask, { api: harness.api, projects });
     const user = userEvent.setup();
     await user.type(
       await screen.findByRole("textbox", { name: "描述你想创作的内容" }),
       "继续创作已移除项目中的任务",
     );
     const plan = screen.getByRole("button", { name: "开始" });
-    await waitFor(() => expect((plan as HTMLButtonElement).disabled).toBe(true));
-
-    await user.click(screen.getByRole("radio", { name: "全局空间" }));
-    expect(rendered.props.onOutputSelected).toHaveBeenCalledWith("global");
+    await waitFor(() => expect(plan).toHaveProperty("disabled", false));
+    await user.click(plan);
+    await waitFor(() => expect(harness.agentPlan).toHaveBeenCalledWith(expect.objectContaining({
+      workspace: { display_title: "项目已移除任务", output_policy: "global" },
+    })));
   });
 
-  it("selects an available project with recommended project output and clearing immediately forces global", async () => {
+  it("lets a new task join and leave a project", async () => {
     const { props } = renderWorkspace({
       display_title: "春季新品短片",
       locked: false,
-      output_policy: "global",
-      reconfirmOutput: false,
     });
     const user = userEvent.setup();
     const project = await screen.findByRole("combobox", { name: "项目" });
@@ -815,13 +783,8 @@ describe("NewTaskWorkspace", () => {
     const selected = renderWorkspace({
       display_title: "春季新品短片",
       locked: false,
-      output_policy: "project",
       project_id: PROJECT_A,
-      reconfirmOutput: false,
     });
-    expect((await screen.findByRole("radio", { name: "项目目录 / 生成结果" }))
-      .getAttribute("aria-checked")).toBe("true");
-    expect(screen.getByRole("radio", { name: "全局空间" })).toBeDefined();
     await userEvent.setup().selectOptions(
       screen.getByRole("combobox", { name: "项目" }),
       "",
@@ -829,46 +792,57 @@ describe("NewTaskWorkspace", () => {
     expect(selected.props.onProjectCleared).toHaveBeenCalledTimes(1);
   });
 
-  it("keeps a missing project visible while project output is disabled and reports relocation/removal requirement", async () => {
-    renderWorkspace({
+  it("resumes creation with project output when the unavailable directory is restored", async () => {
+    const harness = apiHarness();
+    harness.agentPlan.mockResolvedValue(AWAITING_NEW_TASK);
+    vi.mocked(harness.api.agent.current).mockImplementation(async () => harness.currentValue({
+      availability: {
+        available: true,
+        capability_defaults: {},
+        capability_catalog: AGENT_CAPABILITY_CATALOG,
+        planning_default: AGENT_PLANNING_DEFAULT,
+      },
+      session: null,
+    }));
+    const rendered = renderWorkspace({
       display_title: "失联项目任务",
       locked: false,
-      output_policy: "global",
       project_id: PROJECT_B,
-      reconfirmOutput: false,
-    });
-    const projectOutput = await screen.findByRole("radio", {
-      name: "项目目录 / 生成结果",
-    });
-    expect((projectOutput as HTMLButtonElement).disabled).toBe(true);
-    const warning = screen.getAllByRole("status").find(({ textContent }) =>
-      textContent?.includes("目录不可用")
-    );
-    expect(warning?.textContent).toContain("目录不可用");
-    expect(warning?.textContent).toContain("重新定位或移除项目");
+    }, { api: harness.api });
+    const user = userEvent.setup();
+    await user.type(screen.getByRole("textbox", { name: "描述你想创作的内容" }), "恢复项目后继续创作");
+    const plan = screen.getByRole("button", { name: "开始" });
+    expect(plan).toHaveProperty("disabled", true);
+    expect(screen.getByRole("combobox", { name: "项目" })).toHaveProperty("value", PROJECT_B);
+    expect(screen.getByText(/目录不可用.*重新定位或移除项目/)).toBeDefined();
+
+    rendered.rerenderWorkspace({ projects: [PROJECTS[0], { ...PROJECTS[1], availability: "available" }] });
+    await waitFor(() => expect(plan).toHaveProperty("disabled", false));
+    await user.click(plan);
+    await waitFor(() => expect(harness.agentPlan).toHaveBeenCalledWith(expect.objectContaining({
+      workspace: {
+        display_title: "失联项目任务",
+        output_policy: "project",
+        project_id: PROJECT_B,
+      },
+    })));
   });
 
-  it("locks title/project/output without losing all six manual creation entries", async () => {
+  it("locks title and project without losing all six manual creation entries", async () => {
     renderWorkspace({
       display_title: "锁定任务",
       locked: true,
-      output_policy: "project",
       project_id: PROJECT_A,
-      reconfirmOutput: false,
     });
     expect((await screen.findByRole("textbox", { name: "名称" }) as HTMLInputElement).disabled)
       .toBe(true);
     expect((screen.getByRole("combobox", { name: "项目" }) as HTMLSelectElement).disabled)
-      .toBe(true);
-    expect((screen.getByRole("radio", { name: "全局空间" }) as HTMLButtonElement).disabled)
       .toBe(true);
 
     cleanup();
     renderWorkspace({
       display_title: "新任务",
       locked: false,
-      output_policy: "global",
-      reconfirmOutput: false,
     });
     await switchToManualParameters();
     for (const name of ["文案", "素材", "数字人", "图生视频", "动作迁移", "批量"]) {
@@ -892,9 +866,7 @@ describe("NewTaskWorkspace", () => {
     renderWorkspace({
       display_title: "春季新品短片",
       locked: false,
-      output_policy: "project",
       project_id: PROJECT_A,
-      reconfirmOutput: false,
     }, {
       api: harness.api,
       onWorkspaceLocked,
@@ -939,8 +911,6 @@ describe("NewTaskWorkspace", () => {
     const view = renderWorkspace({
       display_title: "新任务",
       locked: false,
-      output_policy: "global",
-      reconfirmOutput: false,
     }, { api: harness.api });
     const user = userEvent.setup();
 
@@ -961,8 +931,6 @@ describe("NewTaskWorkspace", () => {
       display_title: "新任务",
       draftRevision: 1,
       locked: false,
-      output_policy: "global",
-      reconfirmOutput: false,
     });
 
     await user.click(await screen.findByRole("button", { name: "模型设置" }));

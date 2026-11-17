@@ -9,7 +9,8 @@ import { recordFileName } from "../../../../packages/persistence/src/agent-recor
 import { WorkspacePublicationOwnerResolver } from "../../../../packages/node-engine/src/internal/utility/task-session/workspace-publication-owner.js";
 import { FsArtifactStore, FsTaskWorkspaceStore } from "@onepix/persistence";
 import { FileAssetPublicationStore } from "../../../../packages/persistence/src/asset-publication-store.js";
-import { NativeAssetPublicationOutput, NativeAssetPublicationPayload, nativeAssetPayloadDigest, AssetPublicationWorkspaceOwner } from "../../../../packages/node-engine/src/internal/utility/assets/publication-owner.js";
+import { NativeAssetPublicationPayload, nativeAssetPayloadDigest } from "../../../../packages/node-engine/src/internal/utility/assets/publication-owner.js";
+import { NativeAssetPublicationOutput, AssetPublicationWorkspaceOwner } from "../../../../packages/persistence/test/asset-publication-fixture.js";
 const hash = (value: unknown) => createHash("sha256").update(canonicalCreationValue(value)).digest("hex");
 const rootIdentity = `nfi1:darwin:${"1".repeat(16)}:${"2".repeat(16)}:${"3".repeat(32)}`;
 

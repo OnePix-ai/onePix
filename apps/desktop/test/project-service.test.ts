@@ -14,7 +14,10 @@ import {
 } from "@onepix/contracts";
 import { resourceRefSchema } from "@onepix/domain";
 import {
+  FileTaskSessionStore,
+  FileWorkspaceOwnerStore,
   FsProjectRepository,
+  FsTaskStore,
   FsTaskWorkspaceStore,
   TaskWorkspaceRetryableDeleteError,
   type TaskWorkspaceOwnership,
@@ -130,7 +133,7 @@ describe("ProjectService", () => {
     };
   }
 
-  function service(files = filePort()) {
+  function service(files = filePort(), sessionTitles?: ConstructorParameters<typeof ProjectService>[0]["sessionTitles"]) {
     return new ProjectService({
       clock: { now: () => new Date(now) },
       files,
@@ -140,8 +143,87 @@ describe("ProjectService", () => {
       picker: { showOpenDialog: picker },
       projects: new FsProjectRepository(projectsRoot),
       workspaces: new FsTaskWorkspaceStore(tasksRoot),
+      ...(sessionTitles ? { sessionTitles } : {}),
     });
   }
+
+  it("labels managed output folders with their task titles in the matching space", async () => {
+    const scope = { kind: "project", project_id: PROJECT_ID } as const;
+    const workspaces = new FsTaskWorkspaceStore(tasksRoot);
+    const at = new Date(now).toISOString();
+    await workspaces.create({
+      schema_version: 1, task_id: "task_rabbit", display_title: "小兔子跳闪身步",
+      project_id: PROJECT_ID, output_policy: "project", created_at: at, updated_at: at,
+    });
+    await workspaces.create({
+      schema_version: 1, task_id: "task_private", display_title: "Other project title",
+      project_id: SECOND_PROJECT_ID, output_policy: "project", created_at: at, updated_at: at,
+    });
+    const directory = (id: string, label: string, relative_path: string) => ({
+      schema_version: 1 as const, node_id: `project_node_${id.repeat(26)}`, kind: "directory" as const,
+      expandable: true, label, relative_path,
+    });
+    const rabbit = directory("a", "task_rabbit", "onepix-output/task_rabbit");
+    const unknown = directory("b", "task_unknown", "onepix-output/task_unknown");
+    const privateTask = directory("c", "task_private", "onepix-output/task_private");
+    const ordinary = directory("d", "task_rabbit", "references/task_rabbit");
+    const target = service({ ...filePort(), list: async () => ({
+      schema_version: 1, cursor: null, scope, scope_revision: 0,
+      items: [rabbit, unknown, privateTask, ordinary],
+    }) });
+
+    expect((await target.listFiles(scope, null, null)).items).toEqual([
+      { ...rabbit, task_title: "小兔子跳闪身步" }, unknown, privateTask, ordinary,
+    ]);
+    await target.renameTask("task_rabbit", "更新后的任务名");
+    expect((await target.listFiles(scope, null, null)).items[0]).toEqual({
+      ...rabbit, task_title: "更新后的任务名",
+    });
+  });
+
+  it("uses the renamed session title for its existing workspace and legacy global output folder", async () => {
+    const agentRoot = join(root, "agent");
+    const tasks = new FsTaskStore(tasksRoot);
+    const owners = new FileWorkspaceOwnerStore(agentRoot);
+    const sessions = new FileTaskSessionStore(agentRoot);
+    const taskId = "task_rabbit_session";
+    const sessionId = `task_session_${"r".repeat(26)}`;
+    const at = new Date(now).toISOString();
+    const digest = "e".repeat(64);
+    const project = { kind: "project", project_id: PROJECT_ID } as const;
+    await new FsTaskWorkspaceStore(tasksRoot).create({
+      schema_version: 1, task_id: taskId, display_title: "原任务名", project_id: PROJECT_ID,
+      output_policy: "project", created_at: at, updated_at: at,
+    });
+    await tasks.saveMetadata(taskId, {
+      task_id: taskId, status: "pending", created_at: at,
+      input: { schema_version: 1, kind: "creation-workspace", task_session_id: sessionId, original_sha256: digest },
+    });
+    await owners.create({
+      schema_version: 2, session_id: sessionId, task_id: taskId, original_sha256: digest,
+      source: "initialization", source_operation_id: "init_rabbit", scope: project,
+      root_id: `root_${PROJECT_ID}`, root_identity: `nfi1:darwin:${"0".repeat(16)}:${"0".repeat(16)}:${"0".repeat(32)}`, root_revision: 0,
+      created_at: at, writable_prefixes: [], revision: 0, revoked: false,
+    });
+    const session = {
+      schema_version: 1, task_session_id: sessionId, kind: "agent", phase: "conversing", revision: 0,
+      display_title: "原任务名", project_id: PROJECT_ID, output_policy: "global", agent_session_ids: [],
+      run_task_ids: [], created_at: at, updated_at: at,
+    } as const;
+    await sessions.save({ ...session, agent_session_ids: [], run_task_ids: [] }, null);
+    await sessions.save({ ...session, agent_session_ids: [], run_task_ids: [], revision: 1, display_title: "重命名后的任务" }, 0);
+    const item = {
+      schema_version: 1 as const, node_id: `project_node_${"a".repeat(26)}`, kind: "directory" as const,
+      expandable: true, label: taskId, relative_path: `onepix-output/${taskId}`,
+    };
+    const target = service({ ...filePort(), list: async ({ scope }) => ({
+      schema_version: 1, cursor: null, scope, scope_revision: 0, items: [item],
+    }) }, { tasks, owners, sessions });
+
+    for (const scope of [project, { kind: "global" }] as const) {
+      expect((await target.listFiles(scope, null, null)).items).toEqual([{ ...item, task_title: "重命名后的任务" }]);
+    }
+  });
 
   it("returns one five-minute opaque folder selection and no path", async () => {
     pickerResults.push({ canceled: false, filePaths: [selectedRoot] });

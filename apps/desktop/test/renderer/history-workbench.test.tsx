@@ -177,6 +177,14 @@ function deferred<T>() {
 afterEach(() => cleanup());
 
 describe("History Agent process", () => {
+  it("copies the displayed historical run ID from the detail header", async () => {
+    const user = userEvent.setup();
+    renderHistory(FIRST_TASK, vi.fn(async () => null));
+    await screen.findByRole("heading", { name: "First Agent task" });
+    await user.click(screen.getByRole("button", { name: "Copy run ID" }));
+    expect(await navigator.clipboard.readText()).toBe(FIRST_TASK);
+  });
+
   it("restores an Agent-created task as a collapsed read-only process", async () => {
     renderHistory(FIRST_TASK, vi.fn(async () => activity(FIRST_SESSION, 2)));
 

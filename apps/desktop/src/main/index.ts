@@ -1,3 +1,4 @@
+import {ManagedAssetStorage} from "../../../../packages/node-engine/src/internal/shared/managed-asset-storage.js";
 import {MaterialFileHost} from "../../../../packages/node-engine/src/internal/main/material-files.js";
 import {NativeCreationFileReferences} from "../../../../packages/node-engine/src/internal/main/creation-file-references.js";
 import {createProductEntryAssemblyDiagnostic} from "../../../../packages/node-engine/src/internal/utility/product-entry-assembly-diagnostic.js";
@@ -44,10 +45,13 @@ import {
   utilityCommandSchema,
   type HistoryMediaDescriptorV1,
   type HistoryMediaRefV1,
+  type TaskResourceTarget,
   type UtilityCommand,
   type UtilityEvent,
+  type WorkspaceFileScopeV1,
 } from "@onepix/contracts";
 import {
+  type ResourceScope,
   type ArtifactRef,
   type PlaybackRef,
   type PreviewRef,
@@ -76,9 +80,12 @@ import {
   FileDocumentStore,
   FilePlanningAttachmentStore,
   FileTaskSessionStore,
+  FileWorkspaceOwnerStore,
+  FileAssetCatalogStore,
   FsArtifactStore,
   FsProjectRepository,
   FsTaskResourceUsageStore,
+  FsTaskStore,
   FsTaskWorkspaceStore,
   TaskResourceStore,
   type DocumentCreationReceipt,
@@ -191,7 +198,7 @@ import {
   AgentDocumentGrantReader,
   AgentDocumentImportService,
 } from "./agent-document-import-service.js";
-import { ProjectFileService } from "./project-file-service.js";
+import { ProjectFileService, ProjectFileServiceError } from "./project-file-service.js";
 import { ProjectPreviewProtocol } from "./project-preview-protocol.js";
 import { createRenderContentReader } from "./render-content-reader.js";
 import { ProjectService } from "./project-service.js";
@@ -491,6 +498,7 @@ async function bootstrap(): Promise<void> {
   });
   const taskResourceUsage = new FsTaskResourceUsageStore(tasksRoot);
   const taskWorkspaces = new FsTaskWorkspaceStore(tasksRoot);
+  const taskSessionRecords = new FileTaskSessionStore(layout.agentRoot);
   const projects = new FsProjectRepository(layout.projectsRoot);
   const agentDocuments = new FileDocumentStore(layout.agentRoot);
   const nativeSource = new NativeSourceClient(new NativeFsGuardResolver({
@@ -516,6 +524,7 @@ async function bootstrap(): Promise<void> {
       ingest: (input) => ingestProjectAgentDocument(agentDocuments, input),
     },
     globalWorkspaceRoot,
+    privateAppRoot: layout.root,
     previewProtocol: projectPreviewProtocol,
     projects,
     resources: taskResourceStore,
@@ -523,17 +532,51 @@ async function bootstrap(): Promise<void> {
       openPath: (path) => shell.openPath(path),
     },
   });
-  const workspaceAuthority = new WorkspaceAuthority({ root: layout.agentRoot, tasksRoot, files: projectFiles, now: () => Date.now(), observeOriginalMutations:(requests,trash,signal)=>workspaceHost.observeOriginalMutations(requests,trash,signal),observeOriginalTrialSetup:(request,signal)=>workspaceHost.observeOriginalTrialSetup(request,signal),readOriginalTrialSetup:(request,signal)=>workspaceHost.readOriginalTrialSetup(request,signal),lookupOriginalMutation:(request,signal)=>workspaceHost.lookup(request,signal), readOriginalMutationBinding:(request,signal)=>workspaceHost.readOriginalMutationBinding(request,signal) });
+  const assetCatalog = new FileAssetCatalogStore(layout.agentRoot);
+  const authorizeMaterialScope = async (scope: ResourceScope) => {
+    if (scope.kind === "project" && !await projects.get(scope.project_id) && !await assetCatalog.hasRecordedScope(scope)) {
+      throw Error("scope_denied");
+    }
+  };
+  const assetArtifacts = new FsArtifactStore(tasksRoot, { now: () => new Date() });
+  const assetStorage = new ManagedAssetStorage({
+    root: layout.agentRoot, tasksRoot, source: nativeSource, artifacts: assetArtifacts,
+    async locateLegacy(publication) {
+      try {
+        const { canonical, root_identity, revision } = await projectFiles.workspaceRoot(publication.version.scope);
+        return { path: canonical, identity: root_identity, revision };
+      } catch (error) {
+        if (error instanceof ProjectFileServiceError) throw Error("asset_root_unbound", { cause: error });
+        throw error;
+      }
+    },
+  });
+  try {
+    const unavailableCount = await assetStorage.migrateRetained(new AbortController().signal);
+    if (unavailableCount) logger.warn("assets.migration_incomplete", { unavailable_count: unavailableCount });
+  } catch (error) {
+    logger.warn("assets.migration_scan_failed", error);
+  }
+  const workspaceAuthority = new WorkspaceAuthority({ root: layout.agentRoot, tasksRoot, files: projectFiles, assetStorage, now: () => Date.now(), observeOriginalMutations:(requests,trash,signal)=>workspaceHost.observeOriginalMutations(requests,trash,signal),observeOriginalTrialSetup:(request,signal)=>workspaceHost.observeOriginalTrialSetup(request,signal),readOriginalTrialSetup:(request,signal)=>workspaceHost.readOriginalTrialSetup(request,signal),lookupOriginalMutation:(request,signal)=>workspaceHost.lookup(request,signal), readOriginalMutationBinding:(request,signal)=>workspaceHost.readOriginalMutationBinding(request,signal) });
   const creationFiles=new NativeCreationFileReferences({root:layout.agentRoot,tasksRoot,files:projectFiles,authority:workspaceAuthority,resources:taskResourceStore,artifacts:new FsArtifactStore(tasksRoot,{now:()=>new Date()})});
   const nativeWorkspace = new NativeWorkspaceClient({ leaseRoot: projectLeaseRoot, resolver: new NativeFsGuardResolver({
       executionMode: app.isPackaged ? "packaged" : "development", platform: process.platform,
       resourcesRoot: nativeFsGuardResourcesRoot, target: nativeFsGuardRuntimeTarget,
     }) });
+  const notifyWorkspaceFiles = (scope: WorkspaceFileScopeV1, paths?: readonly string[]) => {
+    for (const window of BrowserWindow.getAllWindows()) {
+      if (window.webContents.getURL() === trustedAppUrl) {
+        window.webContents.send(ipcChannels.workspaceFilesChanged, {
+          schema_version: 1, scope, ...(paths ? { paths } : {}),
+        });
+      }
+    }
+  };
   const workspaceHost: WorkspaceHost = new WorkspaceHost({
     authenticate: (request, phase, signal) => workspaceAuthority.authenticate(request, phase, signal),
     evidence: new FileWorkspaceOperationStore(layout.agentRoot), files: projectFiles, now: () => Date.now(),
     resources: taskResourceStore,
-    changed: (scope, paths) => { for (const window of BrowserWindow.getAllWindows()) if (window.webContents.getURL() === trustedAppUrl) window.webContents.send(ipcChannels.workspaceFilesChanged, { schema_version: 1, scope, paths }); },
+    changed: notifyWorkspaceFiles,
     native: nativeWorkspace,
   });
   const projectMutationLease = new NativeProjectMutationLease(
@@ -562,6 +605,11 @@ async function bootstrap(): Promise<void> {
     },
     projects,
     workspaces: taskWorkspaces,
+    sessionTitles: {
+      owners: new FileWorkspaceOwnerStore(layout.agentRoot),
+      sessions: taskSessionRecords,
+      tasks: new FsTaskStore(tasksRoot),
+    },
   });
   const projectInformation = new ProjectInformationService({
     openExternal: (url) => shell.openExternal(url),
@@ -1058,7 +1106,7 @@ async function bootstrap(): Promise<void> {
     const activity = projectActivity(event);
     if (activity) broadcastTaskSessionActivity(BrowserWindow.getAllWindows(), activity);
   });
-  const planningTaskMetadata = new FileTaskSessionStore(layout.agentRoot);
+  const planningTaskMetadata = taskSessionRecords;
   const agentDocumentImport = new AgentDocumentImportService({
     documents: agentDocuments,
     attachments: new FilePlanningAttachmentStore(layout.agentRoot),
@@ -1088,17 +1136,32 @@ async function bootstrap(): Promise<void> {
       now: () => Date.now(),
     }),
   });
+  const resolveTaskResourceScope = async (target: TaskResourceTarget, signal: AbortSignal): Promise<ResourceScope> => {
+    signal.throwIfAborted();
+    const task = target.kind === "task"
+      ? await taskSessionUtility.get({ schema_version: 1, task_session_id: target.task_session_id }, signal)
+      : undefined;
+    const projectId = target.kind === "workspace" ? target.project_id : task?.project_id;
+    return projectId ? { kind: "project", project_id: projectId } : { kind: "global" };
+  };
   const taskResourceUtility = new TaskResourceUtilityClient({
     supervisor,
     nextId:()=>randomUUID().replaceAll("-", "").slice(0,26), now:()=>new Date().toISOString(),
     reader:new AgentDocumentGrantReader({dialog:{async showOpenDialog(){const result=await dialog.showOpenDialog({filters:[{extensions:["txt","md","srt","vtt"],name:"Text and subtitles"}],properties:["openFile"]});return {canceled:result.canceled,filePaths:[...result.filePaths]};}},nextGrantId:()=>`agent_grant_${randomUUID().replaceAll("-", "")}`,now:()=>Date.now()}),
-    async resolve(target,signal){
+    async resolve(target, signal) {
+      const scope = await resolveTaskResourceScope(target, signal);
+      if (scope.kind === "project" && !(await projectService.list()).some(project => project.project_id === scope.project_id)) {
+        throw Error("scope_denied");
+      }
       signal.throwIfAborted();
-      const task=target.kind==="task"?await taskSessionUtility.get({schema_version:1,task_session_id:target.task_session_id},signal):undefined;
-      const projectId=target.kind==="workspace"?target.project_id:task?.project_id;
-      if(projectId && !(await projectService.list()).some(project=>project.project_id===projectId))throw Error("scope_denied");
-      signal.throwIfAborted();return projectId?{kind:"project",project_id:projectId}:{kind:"global"};
-    }
+      return scope;
+    },
+    async resolveMaterial(target, signal) {
+      const scope = await resolveTaskResourceScope(target, signal);
+      await authorizeMaterialScope(scope);
+      signal.throwIfAborted();
+      return scope;
+    },
   });
   ownership.taskResourceUtility=taskResourceUtility;
   supervisor.start();
@@ -1209,7 +1272,14 @@ async function bootstrap(): Promise<void> {
       client: agentUtility,
       documentImport: agentDocumentImport,
     },
-    taskSession: { client: taskSessionUtility, documentImport: agentDocumentImport },
+    taskSession: {
+      client: taskSessionUtility,
+      documentImport: agentDocumentImport,
+      onTitleSaved: detail => {
+        if (detail.project_id) notifyWorkspaceFiles({ kind: "project", project_id: detail.project_id });
+        if (detail.output_policy === "global") notifyWorkspaceFiles({ kind: "global" });
+      },
+    },
     appOrigin: trustedAppOrigin,
     cacheService,
     clock: { now: () => new Date() },
@@ -1318,7 +1388,7 @@ async function bootstrap(): Promise<void> {
     nextTaskId,
     playbackAccess,
     previewAccess,
-    materialFiles:new MaterialFileHost({root:layout.agentRoot,artifacts:new FsArtifactStore(tasksRoot,{now:()=>new Date()}),native:nativeSource,files:projectFiles,picker:dialog,clock:{now:()=>new Date()},preview:projectPreviewProtocol,shell}),
+    materialFiles:new MaterialFileHost({root:layout.agentRoot,artifacts:assetArtifacts,native:nativeSource,storage:assetStorage,authorizeScope:authorizeMaterialScope,picker:dialog,clock:{now:()=>new Date()},preview:projectPreviewProtocol,shell}),
     project: projectService,
     creationFiles,
     workspace: workspaceAuthority,

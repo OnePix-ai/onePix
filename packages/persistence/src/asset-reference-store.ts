@@ -111,6 +111,8 @@ export class FileAssetReferenceStore implements AssetReferenceStore {
  }
  async withHistoryProtection<T>(taskId: string, signal: AbortSignal, operation: () => Promise<T>): Promise<T> {
   taskIdSchema.parse(taskId); signal.throwIfAborted();
-  return withAgentRecordLease(this.root, namespace, "history-retention", async () => { signal.throwIfAborted(); return operation(); });
+  // Retention can migrate an older publication before releasing its source.
+  return withAgentRecordLease(this.root, "asset-publications-v1", "history-retention", () =>
+   withAgentRecordLease(this.root, namespace, "history-retention", async () => { signal.throwIfAborted(); return operation(); }));
  }
 }

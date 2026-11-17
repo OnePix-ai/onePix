@@ -22,7 +22,7 @@ import { ONE_CLICK_PROVIDER_CALL_LIMIT } from "./creation-one-click-budget.js";
 import { currentCreationIntent, intentDigest, intentNotice } from "./creation-intent.js";
 import { resolveActivatedCreationIntent } from "../../creation-intent-authority.js";
 import {canRetireStandaloneApproval} from "./creation-standalone-approval.js";
-import { AgentStoreError, FileWorkspaceOwnerStore, FileCreationIntentStore, FileCreationModelPinStore } from "@onepix/persistence";
+import { AgentStoreError, FileWorkspaceOwnerStore, FileCreationIntentStore, FileCreationModelPinStore, type ProjectOutputIntentStore } from "@onepix/persistence";
 import { creationIntentGrantSchema } from "@onepix/agent-contracts";
 import {currentTaskComposition,isCreationResourceMaintenance} from "@onepix/domain";
 import { creationStyleBindingsCoverIntent, creationStyleBindingsFromIntent, creationStyleBindings, rebindCreationStyles, retainedCreationStyleRoot, requireResolvedCreationSelections } from "./creation-resources.js";
@@ -39,6 +39,7 @@ import type { PlanningGenerateOrigin } from "../resources/planning-guidance.js";
 import type { DesktopCreationEntry } from "./creation-entry.js";
 import type { TaskSessionPlannerPort } from "./service.js";
 import { CreationConversationReader } from "./creation-conversation.js";
+import { GLOBAL_OUTPUT_PROJECT_ID } from "../project-output-publisher.js";
 const hash = (value: unknown) => createHash("sha256").update(JSON.stringify(value)).digest("hex");
 const completedPublication = (detail: ipc.TaskSessionDetailViewV1) => {
   const run = detail.runs.find(row => row.selected && row.status === "completed" && row.artifact_available);
@@ -163,6 +164,7 @@ export interface CreationTaskSessionServiceDependencies {
   histories?: {
     delete(taskId: TaskId, signal: AbortSignal): Promise<void>;
   };
+  outputIntents?: Pick<ProjectOutputIntentStore, "load">;
   batches?: { load(taskId: TaskId): Promise<BatchCreateOutputV1 | undefined> };
   seriesAdoption?: {
     request(request: Extract<ipc.TaskSessionCreationSeriesAdoptionRequestV1, {action: "request"}>, signal: AbortSignal): Promise<unknown>;
@@ -1922,6 +1924,14 @@ export class CreationTaskSessionService {
     const pendingPlanning=!historical&&metadata.phase==="planning"&&metadata.current_planning_operation_id?await this.dependencies.entry.planning.getAttempt(metadata.current_planning_operation_id):undefined;
     const planning_failure=!historical&&!plan?await this.planningFailure(metadata,signal):undefined;
     const runs = await Promise.all(metadata.run_task_ids.map((_task_id, index) => this.readRunSummary(metadata, index)));
+    const latestCompleted = runs.findLast(run => run.status === "completed" && run.artifact_available);
+    const outputReceipt = latestCompleted && await this.dependencies.outputIntents?.load(latestCompleted.task_id).catch(() => undefined);
+    const outputScope = metadata.output_policy;
+    const outputProjectId = outputScope === "global" ? GLOBAL_OUTPUT_PROJECT_ID : metadata.project_id;
+    const committedOutputOwner = outputReceipt?.state === "committed" && outputReceipt.task_id === latestCompleted?.task_id &&
+      outputReceipt.project_id === outputProjectId ? outputReceipt.output_owner_task_id : undefined;
+    const fileScope = taskOwnershipScope(metadata);
+    let workspaceOutputOwner = outputScope === fileScope.kind ? committedOutputOwner : undefined;
     const {
       creation_intent_activation: _activation,
       agent_session_ids: _agents,
@@ -1932,6 +1942,19 @@ export class CreationTaskSessionService {
     } = metadata;
     const { phase, terminalOutcome } = projectTaskSessionPhase(metadata, state, runs.at(-1), this.#activeContinuations.has(request.task_session_id)||this.#resuming.has(request.task_session_id), showPlan);
     const initialization=await this.dependencies.entry.initializations.get(request.task_session_id);
+    if (workspaceOutputOwner === undefined && state) {
+      const owner = await new FileWorkspaceOwnerStore(this.dependencies.entry.dependencies.root).get(metadata.task_session_id).catch(() => undefined);
+      if (owner && sameResourceScope(owner.scope, fileScope)) {
+        const original = owner.source === "initialization" ? initialization
+          : await this.dependencies.entry.admissions.get(owner.source_operation_id).catch(() => undefined);
+        if (original?.task_session_id === metadata.task_session_id && original.operation_id === owner.source_operation_id &&
+            original.identity_digest === owner.original_sha256 && original.document.id === state.document.id &&
+            original.scope === state.session.scope && original.project_id === metadata.project_id &&
+            (!("task_id" in original) || original.task_id === owner.task_id)) workspaceOutputOwner = owner.task_id;
+      }
+    }
+    const outputOwner = workspaceOutputOwner ?? committedOutputOwner;
+    const outputOwnerScope = workspaceOutputOwner === undefined ? outputScope : fileScope.kind;
     const originalBudget=state?.parent_allowance ?? activeIntent?.grant.budget ?? initialization?.budget ?? (state?.operations.at(-1) ? (await this.dependencies.entry.admissions.get(state.operations.at(-1)!.id))?.budget : undefined);
     let originalCapabilities=activeIntent?.grant.creation_authorization.capabilities??initialization?.creation_authorization?.capabilities;
     let originalAnalysis=(activeIntent?.grant??initialization)?.analysis_scope;
@@ -2020,6 +2043,7 @@ export class CreationTaskSessionService {
         conversation_next_cursor: conversationPage.next_cursor
       } : {}),
       runs,
+      ...(outputOwner === undefined ? {} : { output_owner_task_id: outputOwner, output_owner_scope: outputOwnerScope }),
       ...(phase==="planning"&&pendingPlanning?{planning_request:{schema_version:1,task_session_id:pendingPlanning.task_session_id,expected_revision:pendingPlanning.metadata_revision,idempotency_key:pendingPlanning.operation_id},planning_status:this.#planningRuns.get(request.task_session_id)?.operation_id===pendingPlanning.operation_id?"running":"recovery_required"}:{}),
       ...(planning_failure?{planning_failure}:{}),
       ...(plan ? {

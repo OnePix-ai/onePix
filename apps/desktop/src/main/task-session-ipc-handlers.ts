@@ -118,6 +118,7 @@ export interface TaskSessionIpcHandlerDependencies {
   readonly appOrigin: string;
   readonly client: TaskSessionIpcClient;
   readonly frameResolver: CurrentFrameResolver;
+  readonly onTitleSaved?: (detail: TaskSessionDetailViewV1) => void;
   readonly senderLifecycle: SenderLifecycleAdapter;
 }
 
@@ -296,8 +297,14 @@ export class TaskSessionIpcHandlers {
         return this.#dependencies.client.reject(request as TaskSessionRejectRequestV1, signal);
       case taskSessionIpcChannels.send:
         return this.#dependencies.client.send(request as TaskSessionSendRequestV1, signal);
-      case taskSessionIpcChannels.update:
-        return this.#dependencies.client.update(request as TaskSessionUpdateRequestV1, signal);
+      case taskSessionIpcChannels.update: {
+        const update = request as TaskSessionUpdateRequestV1;
+        const detail = await this.#dependencies.client.update(update, signal);
+        if (update.display_title !== undefined && detail.display_title === update.display_title) {
+          try { this.#dependencies.onTitleSaved?.(detail); } catch { /* The title is already saved. */ }
+        }
+        return detail;
+      }
       case taskSessionIpcChannels.subscribe: {
         const subscription = request as TaskSessionSubscribeRequestV1;
         this.#replaceSubscription(sender, frame, subscription.task_session_id);

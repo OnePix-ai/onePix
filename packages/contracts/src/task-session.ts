@@ -425,6 +425,9 @@ export const taskSessionDetailViewSchema = z.object({
   kind: z.enum(["agent", "manual"]),
   last_outcome: taskSessionOutcomeSchema.optional(),
   manual_draft: manualTaskCreationDraftSchema.optional(),
+  /** Workspace containing the output folder when the owner is known. */
+  output_owner_scope: taskOutputPolicySchema.optional(),
+  output_owner_task_id: taskIdSchema.optional(),
   output_policy: taskOutputPolicySchema,
   persistence_warning: z.boolean().optional(),
   phase: taskSessionPhaseSchema,

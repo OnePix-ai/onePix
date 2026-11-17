@@ -20,7 +20,15 @@ export function MaterialDetail({api,scope,selection,onSelect,onSaved,onDeleted}:
   if(!selection)return;if(pending){void submit(pending);return;}const operation_id=replacement?.operation_id??(selection.mode==="existing"?nextMaterialOperation():selection.operation_id);
   const action:MaterialActionV1=selection.mode==="create"?{kind:"create",operation_id,name,description,text}:selection.mode==="import"?{kind:"import",operation_id,handle:selection.picked.handle,name,description}:{kind:"edit",operation_id,version:detail?.row.version??selection.version,name,description,...(replacement?{replacement_import:replacement.picked.handle}:detail?.text!==null&&text!==detail?.text?{text}:{})};void submit(action);
  };
- const open=async(kind:"open_folder"|"open_file")=>{setOpenFailed(false);try{if(!api.project.materialFiles)throw Error("material_files_unavailable");await api.project.materialFiles({kind,scope,...(selection?.mode==="existing"?{version:detail?.row.version??selection.version}:{}),...(kind==="open_file"&&entryId?{entry_id:entryId}:{})} as Parameters<NonNullable<OnePixApi["project"]["materialFiles"]>>[0]);}catch{if(active.current)setOpenFailed(true);}};
+ const open=async(kind:"open_folder"|"open_file")=>{
+  if(!detail)return;
+  setOpenFailed(false);
+  try{
+   if(!api.project.materialFiles)throw Error("material_files_unavailable");
+   const version=detail.row.version;
+   await api.project.materialFiles(kind==="open_folder"?{kind,scope,version}:{kind,scope,version,entry_id:entryId});
+  }catch{if(active.current)setOpenFailed(true);}
+ };
  const reloadCurrent=async()=>{
   if(!detail)return;setBusy(true);setFailed(false);try{
    const original=await requestMaterial(api.taskResources,scope,{kind:"read",version:detail.row.version});if(original.kind!=="detail"||!original.current_version)throw Error("material_current_missing");
@@ -51,7 +59,10 @@ export function MaterialDetail({api,scope,selection,onSelect,onSaved,onDeleted}:
    {pending?<p role="status">{t("materialLibrary.pending")}</p>:null}
   </>}
   {failed&&!(selection?.mode==="existing"&&!detail)?<p role="alert">{t("materialLibrary.saveFailed")}</p>:null}
-  <div className="material-detail-actions">{selection?.mode==="existing"?<button className="secondary-button" disabled={!detail||!filesAvailable} onClick={()=>void open("open_file")}>{t("materialLibrary.openFile")}</button>:null}<button className="secondary-button" onClick={()=>void open("open_folder")}>{t("materials.openFolder")}</button></div>
+  {selection?.mode==="existing"?<div className="material-detail-actions">
+   <button className="secondary-button" disabled={!detail||!filesAvailable} onClick={()=>void open("open_file")}>{t("materialLibrary.openFile")}</button>
+   <button className="secondary-button" disabled={!detail||!filesAvailable} onClick={()=>void open("open_folder")}>{t("materials.openFolder")}</button>
+  </div>:null}
   {openFailed?<p role="alert">{t("workspace.files.openFailed")}</p>:null}
   {impact?<div className="material-delete-confirm" role="dialog" aria-label={t("materialLibrary.delete")}><strong>{t(impact.deletable?"materialLibrary.confirmDelete":"materialLibrary.cannotDelete")}</strong><p>{t(impact.blocking_task_count?"materialLibrary.blocked":impact.pending_publication_count?"materialLibrary.pendingPublication":impact.dependency_count?"materialLibrary.dependent":"materialLibrary.deleteWarning",{count:impact.blocking_task_count})}</p>{impact.tasks.length?<ul>{impact.tasks.map(task=><li key={task.task_id}>{task.display_title}</li>)}</ul>:null}{impact.restricted_count?<p>{t("materialLibrary.restricted",{count:impact.restricted_count})}</p>:null}<div className="material-detail-actions"><button className="secondary-button" disabled={busy} onClick={()=>setImpact(undefined)}>{t("common.cancel")}</button>{impact.deletable&&detail?<button className="secondary-button material-delete-button" disabled={busy||!!pending} onClick={()=>void submit({kind:"delete",operation_id:nextMaterialOperation(),version:detail.row.version})}>{t("materialLibrary.confirmDelete")}</button>:null}</div></div>:null}
  </section>;

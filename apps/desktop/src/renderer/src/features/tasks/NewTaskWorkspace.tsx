@@ -8,7 +8,6 @@ import type {
 import {useTaskConfiguration} from "../../settings/useTaskConfiguration.js";
 import {creationBudgetExpansion} from "./creation-budget.js";
 import type {CreationAuthorizationV1, ManualTaskCreationDraftV1, TaskSessionId } from "@onepix/domain";
-import { Folder, Globe2 } from "lucide-react";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 
 import type { OnePixApi } from "../../../../preload/api.js";
@@ -38,7 +37,6 @@ interface NewTaskWorkspaceProps {
     target: TaskFileReferenceTarget | undefined,
   ) => void) | undefined;
   readonly onTaskSessionCreated?: (taskSessionId: TaskSessionId) => void;
-  readonly onOutputSelected: (output: "global" | "project") => void;
   readonly onProjectCleared: () => void;
   readonly onProjectSelected: (projectId: RendererProjectSummaryV1["project_id"]) => void;
   readonly onTitleChanged: (title: string) => void;
@@ -60,7 +58,6 @@ export function NewTaskWorkspace({
   onActiveChange,
   onFileReferenceTargetChange,
   onTaskSessionCreated,
-  onOutputSelected,
   onProjectCleared,
   onProjectSelected,
   onTitleChanged,
@@ -82,16 +79,20 @@ export function NewTaskWorkspace({
     () => createAgentSessionRecoveryScope(),
     [selection.draftRevision],
   );
-  const selectedProject = selection.project_id === undefined
+  const projectId = existingManualSession === undefined
+    ? selection.project_id
+    : existingManualSession.project_id;
+  const outputPolicy = existingManualSession?.output_policy ?? (projectId === undefined ? "global" : "project");
+  const selectedProject = projectId === undefined
     ? undefined
-    : projects.find(({ project_id }) => project_id === selection.project_id);
-  const projectUnavailable = selection.project_id !== undefined &&
+    : projects.find(({ project_id }) => project_id === projectId);
+  const projectUnavailable = projectId !== undefined &&
     selectedProject?.availability !== "available";
   const workspace = useMemo<TaskWorkspaceSelectionV1>(() => ({
     display_title: selection.display_title,
-    output_policy: selection.output_policy,
-    ...(selection.project_id === undefined ? {} : { project_id: selection.project_id }),
-  }), [selection.display_title, selection.output_policy, selection.project_id]);
+    output_policy: outputPolicy,
+    ...(projectId === undefined ? {} : { project_id: projectId }),
+  }), [selection.display_title, outputPolicy, projectId]);
   const workspaceRef = useRef(workspace);
   const workspacePermissionsRef = useRef(workspacePermissions);
   useLayoutEffect(()=>{workspacePermissionsRef.current=workspacePermissions;},[workspacePermissions]);
@@ -125,8 +126,7 @@ export function NewTaskWorkspace({
     ),
     [api, durableTasksEnabled, existingManualSession],
   );
-  const creationReady = utilityReady && !projectUnavailable &&
-    !selection.reconfirmOutput && selection.display_title.trim().length > 0;
+  const creationReady = utilityReady && !projectUnavailable && selection.display_title.trim().length > 0;
   const openPersistedManualTask = (): void => {
     const taskSessionId = pendingManualSessionRef.current;
     if (taskSessionId === undefined) return;
@@ -134,11 +134,13 @@ export function NewTaskWorkspace({
     onTaskSessionCreated?.(taskSessionId);
   };
 
-  const editableContextControls = (
+  const projectWarning = projectUnavailable ? (
+    <p className={existingManualSession ? "inline-error" : "new-task-context-warning"} role="status">
+      {t("workspace.newTask.projectUnavailable")}
+    </p>
+  ) : null;
+  const contextControls = existingManualSession ? undefined : (
     <TaskSettingsStatus
-      displayTitle={selection.display_title.trim() || t("workspace.newTask.untitled")}
-      outputPolicy={selection.output_policy}
-      projectLabel={selectedProject?.display_name ?? t("workspace.newTask.summaryNoProject")}
       titleControl={(
         <input
           aria-label={t("workspace.newTask.title")}
@@ -159,8 +161,6 @@ export function NewTaskWorkspace({
               return;
             }
             onProjectSelected(projectId as RendererProjectSummaryV1["project_id"]);
-            const next = projects.find(({ project_id }) => project_id === projectId);
-            if (next?.availability !== "available") onOutputSelected("global");
           }}
           value={selection.project_id ?? ""}
         >
@@ -175,64 +175,14 @@ export function NewTaskWorkspace({
           ))}
         </select>
       )}
-      outputControl={(
-        <div
-          aria-label={t("workspace.newTask.output")}
-          className="segmented-control new-task-output-control"
-          role="radiogroup"
-        >
-          {selection.project_id === undefined ? null : (
-            <button
-              aria-checked={selection.output_policy === "project"}
-              disabled={selection.locked || projectUnavailable}
-              onClick={() => onOutputSelected("project")}
-              role="radio"
-              title={t("workspace.newTask.outputProject")}
-              type="button"
-            >
-              <Folder aria-hidden="true" size={15} />
-              <span>{t("workspace.newTask.outputProject")}</span>
-            </button>
-          )}
-          <button
-            aria-checked={selection.output_policy === "global"}
-            disabled={selection.locked}
-            onClick={() => onOutputSelected("global")}
-            role="radio"
-            title={t("workspace.newTask.outputGlobal")}
-            type="button"
-          >
-            <Globe2 aria-hidden="true" size={15} />
-            <span>{t("workspace.newTask.outputGlobal")}</span>
-          </button>
-        </div>
-      )}
     >
-      {projectUnavailable ? (
-        <p className="new-task-context-warning" role="status">
-          {t("workspace.newTask.projectUnavailable")}
-        </p>
-      ) : selection.reconfirmOutput ? (
-        <p className="new-task-context-warning" role="status">
-          {t("workspace.newTask.reconfirm")}
-        </p>
-      ) : creationPreset === undefined ? null : (
+      {projectWarning ?? (creationPreset === undefined ? null : (
         <p className="new-task-context-warning" role="status">
           {t("workspace.newTask.similarNotice")}
         </p>
-      )}
+      ))}
     </TaskSettingsStatus>
   );
-  const contextControls = existingManualSession === undefined
-    ? editableContextControls
-    : (
-      <TaskSettingsStatus
-        displayTitle={selection.display_title.trim() || t("workspace.newTask.untitled")}
-        outputPolicy={selection.output_policy}
-        projectLabel={selectedProject?.display_name ??
-          existingManualSession.project_id ?? t("workspace.newTask.summaryNoProject")}
-      />
-    );
 
   return (
     <section
@@ -240,6 +190,7 @@ export function NewTaskWorkspace({
       className="new-task-workspace"
       id="tasks"
     >
+      {existingManualSession ? projectWarning : null}
       <TaskWorkspace
         agentWorkspace={workspace}
         agentSessionRecoveryScope={agentSessionRecoveryScope}
@@ -283,7 +234,7 @@ export function NewTaskWorkspace({
         onPlanningDraftChange={(draft) => {
           manualDraftRef.current = draft;
         }}
-        {...(selection.project_id === undefined ? {} : { projectId: selection.project_id })}
+        {...(projectId === undefined ? {} : { projectId })}
         recoverAgentSession={selection.draftRevision === 0}
         {...(templateEntry === undefined ? {} : { templateEntry })}
         key={`${selection.draftRevision}:${creationPreset?.source_task_id ?? "fresh"}`}

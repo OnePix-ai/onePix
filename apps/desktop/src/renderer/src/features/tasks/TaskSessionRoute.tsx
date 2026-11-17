@@ -1,6 +1,6 @@
 import {ProductionWorkDetails} from "./ProductionWorkDetails.js";
 import {ProductionAssessmentDetails} from "./ProductionAssessmentDetails.js";
-import type { TaskCreationPresetV1, TaskSessionDetailViewV1 } from "@onepix/contracts";
+import type { TaskCreationPresetV1, TaskSessionDetailViewV1, WorkspaceFileScopeV1 } from "@onepix/contracts";
 import type { ManagedReference, ProjectId, TaskId, TaskSessionId } from "@onepix/domain";
 import { AlertCircle, RefreshCw } from "lucide-react";
 import { useEffect, useState } from "react";
@@ -9,6 +9,7 @@ import type { OnePixApi } from "../../../../preload/api.js";
 import { useTaskSession } from "../../hooks/useTaskSession.js";
 import { useI18n } from "../../localization/LocaleProvider.js";
 import { AgentTaskConversation } from "./AgentTaskConversation.js";
+import { CopyableTaskId } from "./CopyableTaskId.js";
 import { ManualTaskEditor } from "./ManualTaskEditor.js";
 import { SeriesEpisodeAdoption } from "./SeriesEpisodeAdoption.js";
 import type {TaskFileReferenceTarget} from "./task-file-reference.js";
@@ -18,6 +19,7 @@ export function TaskSessionRoute({
   onChanged,
   onDetailChange,
   onEditManual,
+  onLocateOutput,
   taskSessionId,
   utilityReady,onOpenEpisodeOutput,onOpenTaskSession,onOpenResource,
   onFileReferenceTargetChange,
@@ -33,6 +35,7 @@ export function TaskSessionRoute({
     preset: TaskCreationPresetV1 | undefined,
     surface?: "agent" | "direct",
   ) => void;
+  readonly onLocateOutput?: ((taskId: TaskId, scope: WorkspaceFileScopeV1) => void) | undefined;
   readonly taskSessionId: TaskSessionId;
   readonly utilityReady: boolean;
   readonly onOpenEpisodeOutput?: (taskId: TaskId, projectId: ProjectId) => void;
@@ -75,6 +78,14 @@ export function TaskSessionRoute({
     );
   }
   const detail = visibleDetail;
+  const outputTaskId = publishedDetail?.output_owner_task_id;
+  const outputProjectId = publishedDetail?.project_id;
+  const outputOwnerKind = publishedDetail?.output_owner_scope ?? (outputProjectId === undefined ? "global" : "project");
+  const outputScope: WorkspaceFileScopeV1 | undefined = outputOwnerKind === "global"
+    ? { kind: "global" }
+    : outputProjectId === undefined ? undefined : { kind: "project", project_id: outputProjectId };
+  const outputRoot = outputProjectId !== undefined && outputOwnerKind === "global"
+    ? `${t("workspace.files.globalRoot")} / ` : "";
   const episodeVersions = detail.series_episode_versions ?? [];
   const editableEpisode = episodeVersions.length > 0 && detail.creation_document?.work_kind === "video" &&
     detail.creation !== undefined && detail.creation_history === undefined;
@@ -103,28 +114,33 @@ export function TaskSessionRoute({
       data-task-session-id={taskSessionId}
     >
       <header className="task-session-header">
-        <div>
-          <p className="section-kicker">{t(detail.kind === "agent" ? "taskSession.kind.agent" : "taskSession.kind.manual")}</p>
+        <p className="section-kicker">{t(detail.kind === "agent" ? "taskSession.kind.agent" : "taskSession.kind.manual")}</p>
+        <div className="task-session-header__title-row">
           <h2 tabIndex={-1}>{detail.display_title}</h2>
+          <div className="task-session-header__actions">
+            <span className={`task-session-phase task-session-phase--${detail.phase}`}>
+              {t(`taskSession.phase.${detail.phase}`)}
+            </span>
+            {onOpenTaskSession && episodeVersions.length > 1 ? (
+              <select
+                aria-label={t("taskSession.seriesEpisodeVersion")}
+                className="task-session-header__episode-version"
+                onChange={event => onOpenTaskSession(event.currentTarget.value)}
+                value={detail.task_session_id}
+              >
+                {episodeVersions.map(({ task_session_id }, index) => (
+                  <option key={task_session_id} value={task_session_id}>
+                    {t("taskSession.runs.version", { ordinal: index + 1 })}
+                  </option>
+                )).reverse()}
+              </select>
+            ) : null}
+          </div>
         </div>
-        {onOpenTaskSession && episodeVersions.length > 1 ? (
-          <label className="field-label">
-            <span>{t("taskSession.seriesEpisodeVersion")}</span>
-            <select
-              onChange={event => onOpenTaskSession(event.currentTarget.value)}
-              value={detail.task_session_id}
-            >
-              {episodeVersions.map(({ task_session_id }, index) => (
-                <option key={task_session_id} value={task_session_id}>
-                  {t("taskSession.runs.version", { ordinal: index + 1 })}
-                </option>
-              )).reverse()}
-            </select>
-          </label>
-        ) : null}
-        <span className={`task-session-phase task-session-phase--${detail.phase}`}>
-          {t(`taskSession.phase.${detail.phase}`)}
-        </span>
+        {outputTaskId === undefined ? null : <CopyableTaskId
+          key={outputTaskId} taskId={outputTaskId} outputFolder={`${outputRoot}onepix-output/${outputTaskId}`}
+          onLocate={onLocateOutput && outputScope ? () => onLocateOutput(outputTaskId, outputScope) : undefined}
+        />}
       </header>
       {state.loadingDetail !== undefined ? <p role="status">{t("taskSession.loading")}</p> : null}
       {state.error?.code === "refresh_required" ? (

@@ -1,10 +1,10 @@
 import { expect, it } from "vitest";
-import { mkdtemp, realpath, readdir } from "node:fs/promises";
+import { mkdtemp, realpath, readdir, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createHash } from "node:crypto";
 import { canonicalCreationValue, assetPublicationIntentSchema } from "@onepix/application";
-import { assetVersionManifestSchema } from "@onepix/domain";
+import { assetPublicationSchema, assetVersionManifestSchema } from "@onepix/domain";
 import {FileAssetCatalogStore} from "../src/asset-catalog-store.js";
 import {FileAssetReferenceStore} from "../src/asset-reference-store.js";
 import { FileAssetPublicationStore } from "../src/asset-publication-store.js";
@@ -55,4 +55,33 @@ it("missing publication, catalog and lifecycle lookups create no evidence direct
  expect(await new FileAssetCatalogStore(root).list(intent.version.scope)).toEqual({revision:0,entries:[]});
  expect(await new FileAssetReferenceStore(root).lifecycle(intent.version)).toEqual({revision:0,archived:false});
  expect(await readdir(root)).toEqual(before);
+});
+
+it("discovers an asset project scope after its last published asset is deleted", async () => {
+ const root = await realpath(await mkdtemp(join(tmpdir(), "onepix-asset-scope-")));
+ try {
+  const original = publicationIntent();
+  const scope = {kind:"project" as const,project_id:`project_${"r".repeat(26)}`};
+  const manifest = {...original.manifest,asset:{...original.manifest.asset,scope}};
+  const version = {...manifest.asset,digest:hash(manifest)};
+  const publication = assetPublicationSchema.parse({
+   schema_version:1,operation_id:original.operation_id,publication_task_id:original.publication_task_id,
+   source_task_id:original.source_task_id,source_work:original.source_work,version,payload_digest:original.payload_digest,
+   root_binding:{...original.root_binding,scope},receipt:{
+    outcome:"committed",native_manifest_digest:original.payload_digest,retained_evidence:{record_id:"receipt",digest:"a".repeat(64)}
+   },
+  });
+  const signal = new AbortController().signal;
+  const catalog = new FileAssetCatalogStore(root);
+  const publications = new FileAssetPublicationStore(root);
+  expect(await publications.listCatalogProjectIds()).toEqual([]);
+  await catalog.select(publication,manifest,0,signal);
+  expect(await publications.listCatalogProjectIds()).toEqual([scope.project_id]);
+  await new FileAssetReferenceStore(root).beginDeletion(version,"remove_last_asset",async()=>undefined);
+  await catalog.removeAsset(version,signal);
+  expect(await catalog.list(scope)).toMatchObject({revision:2,entries:[]});
+  expect(await new FileAssetPublicationStore(root).listCatalogProjectIds()).toEqual([scope.project_id]);
+ } finally {
+  await rm(root,{recursive:true,force:true});
+ }
 });

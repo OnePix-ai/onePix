@@ -16,6 +16,50 @@ const command = { schema_version: 1, root_id: "root_global", operation: "write",
 const request = { session_id: "creation_abc", action_id: "action_abc", command };
 
 describe("WorkspaceHost trusted admission", () => {
+  it("rejects ordinary mutations of managed output and its directories before native dispatch", async () => {
+    const owner = original();
+    owner.grant.writable_prefixes = [""];
+    const parent = "onepix-output/task_other", media = `${parent}/media/video.mp4`, notes = `${parent}/notes.txt`;
+    owner.grant.path_permissions = [{ schema_version: 1, path: parent, write: true }, { schema_version: 1, path: media, write: true }];
+    owner.grant.operations.push("patch", "mkdir", "copy", "move", "trash", "restore", "export");
+    const digest = "b".repeat(64), source = { schema_version: 1, root_id: "root_global", path: media, expected_sha256: digest };
+    const directory = { ...source, source_kind: "directory", path: parent };
+    let nativeCalls = 0;
+    const deny = async () => { nativeCalls++; throw Error("unexpected_native_dispatch"); };
+    const host = new WorkspaceHost({ evidence: evidence(), authenticate: async () => owner, now: () => Date.parse("2026-09-12T09:00:00Z"),
+      files: { workspaceRoot: async () => ({ canonical: "/actual/global", root_identity: owner.grant.root_identity, revision: 0 }), assertPermissionPathSpelling: async () => undefined } as never,
+      native: { lookup: deny, mutate: deny, reconcile: deny, digest: deny } });
+    for (const command of [
+      { ...source, operation: "write", text: "edited" },
+      { ...source, operation: "patch", edits: [{ start: 0, end: 0, text: "edited" }] },
+      { schema_version: 1, root_id: "root_global", operation: "mkdir", path: `${parent}/media/new` },
+      { ...source, operation: "copy", path: notes, destination: media },
+      { ...source, operation: "move", destination: notes },
+      { ...source, operation: "trash" },
+      { ...source, operation: "restore", trash_operation_id: digest },
+      { ...directory, operation: "move", destination: "archive" },
+      { ...directory, operation: "copy", path: "archive", destination: parent },
+      { ...directory, operation: "trash", path: "onepix-output" },
+      { ...directory, operation: "restore", trash_operation_id: digest },
+      { schema_version: 1, root_id: "root_global", operation: "export", path: media, resource: { schema_version: 1, task_id: owner.grant.task_id, id: `res_${"a".repeat(26)}`, digest } },
+    ]) {
+      await expect(host.execute({ ...request, command }, new AbortController().signal), command.operation).rejects.toThrow("workspace_not_authorized");
+    }
+    expect(nativeCalls).toBe(0);
+  });
+  it("checks exact mutation destination spelling without requiring a saved path rule", async () => {
+    const owner = original();
+    owner.grant.writable_prefixes = [""];
+    owner.grant.operations.push("copy");
+    const alias = "ONEPIX~1/TASK_OTHER/media/copied.txt";
+    let mutations = 0;
+    const host = new WorkspaceHost({ evidence: evidence(), authenticate: async () => owner, now: () => Date.parse("2026-09-12T09:00:00Z"),
+      files: { workspaceRoot: async () => ({ canonical: "/actual/global", root_identity: owner.grant.root_identity, revision: 0 }),
+        assertPermissionPathSpelling: async (_scope: unknown, path: string) => { if (path === alias) throw Error("workspace_path_spelling_mismatch"); } } as never,
+      native: { lookup: async (input: import("../../src/main/workspace-host.js").NativeWorkspaceBinding) => missing(input), mutate: async () => { mutations++; throw Error("unexpected mutation"); } } as never });
+    await expect(host.execute({ ...request, command: { schema_version: 1, root_id: "root_global", operation: "copy", path: "notes.txt", destination: alias, expected_sha256: "a".repeat(64) } }, new AbortController().signal)).rejects.toThrow("workspace_path_spelling_mismatch");
+    expect(mutations).toBe(0);
+  });
   it.each(["patch", "move", "trash", "restore"] as const)("refuses unreadable write-only %s sources before content reads or native dispatch", async operation => {
     const owner = original(); owner.grant.operations.push(operation); owner.grant.path_permissions = [{ schema_version: 1, path: "secret.txt", read: false, write: true }];
     const base = { schema_version: 1, root_id: "root_global", path: "secret.txt", expected_sha256: "a".repeat(64) };
@@ -42,7 +86,7 @@ describe("WorkspaceHost trusted admission", () => {
   it("rechecks a path-specific denial immediately before commit", async () => {
     let current = original(), commits = 0;
     const host = new WorkspaceHost({ evidence: evidence(), authenticate: async () => current, now: () => Date.parse("2026-09-12T09:00:00Z"),
-      files: { workspaceRoot: async () => ({ canonical: "/actual/global", root_identity: current.grant.root_identity, revision: 0 }) } as never,
+      files: { workspaceRoot: async () => ({ canonical: "/actual/global", root_identity: current.grant.root_identity, revision: 0 }), assertPermissionPathSpelling: async () => undefined } as never,
       native: { lookup: async (input: import("../../src/main/workspace-host.js").NativeWorkspaceBinding) => missing(input), mutate: async (_input: unknown, admit: () => Promise<void>) => {
         current = { ...current, grant: { ...current.grant, revision: 2, path_permissions: [{ schema_version: 1, path: command.path, write: false }] } };
         await admit(); commits++; throw Error("unexpected commit");
@@ -64,7 +108,7 @@ describe("WorkspaceHost trusted admission", () => {
     const host = new WorkspaceHost({ evidence: evidence(),
       authenticate: async () => current,
       now: () => Date.parse("2026-09-12T09:00:00.000Z"),
-      files: { workspaceRoot: async () => ({ canonical: "/actual/global", root_identity: original().grant.root_identity, revision: 0 }) } as never,
+      files: { workspaceRoot: async () => ({ canonical: "/actual/global", root_identity: original().grant.root_identity, revision: 0 }), assertPermissionPathSpelling: async () => undefined } as never,
       native: { lookup: async (input: import("../../src/main/workspace-host.js").NativeWorkspaceBinding) => missing(input), mutate: async (_input: import("../../src/main/workspace-host.js").NativeWorkspaceMutation, admit: () => Promise<void>) => { current = { ...current, grant: { ...current.grant, revision: 2, writable_prefixes: [] } }; await admit(); commits++; throw Error("unexpected commit"); } } as never,
     });
     await expect(host.execute(request, new AbortController().signal)).rejects.toThrow("workspace_authority_changed");
@@ -86,7 +130,7 @@ describe("WorkspaceHost trusted admission", () => {
     let mutations = 0;
     let saved: unknown;
     const host = new WorkspaceHost({ evidence: evidence(), authenticate: async () => original(), now: () => Date.parse("2026-09-12T09:00:00.000Z"),
-      files: { workspaceRoot: async () => ({ canonical: "/actual/global", root_identity: original().grant.root_identity, revision: 0 }), invalidatePaths: (_scope: unknown, paths: string[]) => { expect(paths).toEqual([command.path]); invalidations++; } } as never,
+      files: { workspaceRoot: async () => ({ canonical: "/actual/global", root_identity: original().grant.root_identity, revision: 0 }), assertPermissionPathSpelling: async () => undefined, invalidatePaths: (_scope: unknown, paths: string[]) => { expect(paths).toEqual([command.path]); invalidations++; } } as never,
       native: { mutate: async (input: import("../../src/main/workspace-host.js").NativeWorkspaceMutation, admit: () => Promise<void>) => { await admit(); mutations++; saved = { schema_version: 1, operation_id: input.operation_id, binding_sha256: input.binding_sha256, status: "committed", sha256: "b".repeat(64), byte_count: 5 }; return saved; }, lookup: async (input: import("../../src/main/workspace-host.js").NativeWorkspaceBinding) => saved ?? missing(input) } as never });
     const receipt = await host.execute(request, new AbortController().signal);
     expect(invalidations).toBe(1);
@@ -98,7 +142,7 @@ describe("WorkspaceHost trusted admission", () => {
 it("exports owned resource bytes as a native stream with the grant byte budget", async () => {
   const owner = original(); owner.grant.operations.push("export");
   const host = new WorkspaceHost({ evidence: evidence(), authenticate: async () => owner, now: () => Date.parse("2026-09-12T09:00:00.000Z"),
-    files: { workspaceRoot: async () => ({ canonical: "/actual/global", root_identity: original().grant.root_identity, revision: 0 }), invalidatePaths() {} } as never,
+    files: { workspaceRoot: async () => ({ canonical: "/actual/global", root_identity: original().grant.root_identity, revision: 0 }), assertPermissionPathSpelling: async () => undefined, invalidatePaths() {} } as never,
     resources: { withStream: async (_ref: unknown, consume: (source: unknown) => Promise<unknown>) => consume({ size: 5, sha256: "b".repeat(64), chunks: (async function* () { yield Buffer.from("hello"); })() }) } as never,
     native: { lookup: async (input: import("../../src/main/workspace-host.js").NativeWorkspaceBinding) => ({ schema_version: 1, operation_id: input.operation_id, binding_sha256: input.binding_sha256, status: "missing", sha256: null, byte_count: 0 }), mutate: async (input: import("../../src/main/workspace-host.js").NativeWorkspaceMutation, admit: () => Promise<void>) => {
       expect(input.text).toBeUndefined(); expect(input.max_bytes).toBe(owner.grant.max_bytes);
@@ -113,7 +157,7 @@ it("looks up immutable original operation binding after grant revocation and rej
   let owner = original(); let saved: unknown; let effects = 0;
   const records = evidence();
   const host = new WorkspaceHost({ evidence: records, authenticate: async () => owner, now: () => Date.parse("2026-09-12T09:00:00.000Z"),
-    files: { workspaceRoot: async () => ({ canonical: "/actual/global", root_identity: original().grant.root_identity, revision: 0 }), invalidatePaths() {} } as never,
+    files: { workspaceRoot: async () => ({ canonical: "/actual/global", root_identity: original().grant.root_identity, revision: 0 }), assertPermissionPathSpelling: async () => undefined, invalidatePaths() {} } as never,
     native: { mutate: async (input: import("../../src/main/workspace-host.js").NativeWorkspaceMutation, admit: () => Promise<void>) => { await admit(); effects++; saved = { schema_version: 1, operation_id: input.operation_id, binding_sha256: input.binding_sha256, status: "committed", sha256: "b".repeat(64), byte_count: 5 }; return saved; }, lookup: async (input: import("../../src/main/workspace-host.js").NativeWorkspaceBinding) => { if (!saved) return missing(input); expect(input.binding_sha256).toBe((saved as { binding_sha256: string }).binding_sha256); return saved; } } as never });
   const result = await host.execute(request, new AbortController().signal);
   owner = { ...owner, grant: { ...owner.grant, revision: 4, writable_prefixes: [], expires_at: "2026-09-12T08:00:00.000Z" } };
@@ -162,7 +206,7 @@ it("passes original import digest and budget into the owned handle admission bou
 it.each(["committed", "retained"] as const)("returns original %s export evidence on execute replay without opening unused streams", async status => {
   const owner = original(); owner.grant.operations.push("export"); let streams = 0, invalidations = 0;
   const host = new WorkspaceHost({ evidence: evidence(), authenticate: async () => owner, now: () => Date.parse("2026-09-12T09:00:00.000Z"),
-    files: { workspaceRoot: async () => ({ canonical: "/actual/global", root_identity: original().grant.root_identity, revision: 0 }), invalidatePaths: () => { invalidations++; } } as never,
+    files: { workspaceRoot: async () => ({ canonical: "/actual/global", root_identity: original().grant.root_identity, revision: 0 }), assertPermissionPathSpelling: async () => undefined, invalidatePaths: () => { invalidations++; } } as never,
     resources: { withStream: async () => { streams++; throw Error("unused stream cannot complete"); } } as never,
     native: { lookup: async (input: import("../../src/main/workspace-host.js").NativeWorkspaceBinding) => ({ schema_version: 1, operation_id: input.operation_id, binding_sha256: input.binding_sha256, status: status === "committed" ? "exact-effect-proof" : status, sha256: "b".repeat(64), byte_count: 5 }), reconcile: async (input: import("../../src/main/workspace-host.js").NativeWorkspaceBinding, admit: () => Promise<void>) => { await admit(); return {schema_version:1,operation_id:input.operation_id,binding_sha256:input.binding_sha256,status,sha256:"b".repeat(64),byte_count:5}; } } as never });
   const input = { ...request, command: { schema_version: 1, root_id: "root_global", operation: "export", path: "onepix-output/task_123/voice.wav", resource: { schema_version: 1, task_id: owner.grant.task_id, id: `res_${"a".repeat(26)}`, digest: "b".repeat(64) } } };
@@ -190,7 +234,7 @@ it("replays an export backed by the real owned resource stream without consuming
     const ref = await resources.import(owner.grant.task_id, { handle, displayName: "voice.wav", mediaType: "audio/wav", assertIdentity: async () => { expect((await handle.stat()).isFile()).toBe(true); } }).finally(() => handle.close());
     let streams = 0, result: import("@onepix/agent-contracts").WorkspaceMutationReceiptV1 | undefined;
     const host = new WorkspaceHost({ evidence: evidence(), authenticate: async () => owner, now: () => Date.parse("2026-09-12T09:00:00.000Z"),
-      files: { workspaceRoot: async () => ({ canonical: "/actual/global", root_identity: original().grant.root_identity, revision: 0 }), invalidatePaths() {} } as never,
+      files: { workspaceRoot: async () => ({ canonical: "/actual/global", root_identity: original().grant.root_identity, revision: 0 }), assertPermissionPathSpelling: async () => undefined, invalidatePaths() {} } as never,
       resources: { withStream: async (...args: Parameters<TaskResourceStoreType["withStream"]>) => { streams++; return resources.withStream(...args); } } as Pick<TaskResourceStoreType, "withStream">,
       native: {
         reconcile: async (_input: import("../../src/main/workspace-host.js").NativeWorkspaceBinding, admit: () => Promise<void>) => { await admit(); if(!result) throw Error("original_native_receipt_missing"); return result; },
@@ -208,7 +252,7 @@ it("replays an export backed by the real owned resource stream without consuming
 
 it("reads the original mutation binding at commit without entering the native lease",async()=>{
  const phases:string[]=[];let nativeLookups=0;
- const host=new WorkspaceHost({evidence:evidence(),authenticate:async(_request,phase)=>{phases.push(phase);return original();},now:()=>Date.parse("2026-09-12T09:00:00.000Z"),files:{workspaceRoot:async()=>({canonical:"/actual/global",root_identity:original().grant.root_identity,revision:0}),invalidatePaths:()=>{}} as never,native:{mutate:async(input:import("../../src/main/workspace-host.js").NativeWorkspaceMutation,admit:()=>Promise<void>)=>{await admit();return {schema_version:1,operation_id:input.operation_id,binding_sha256:input.binding_sha256,status:"committed",sha256:"b".repeat(64),byte_count:5};},lookup:async(input:import("../../src/main/workspace-host.js").NativeWorkspaceBinding)=>{nativeLookups++;return missing(input);}} as never});
+ const host=new WorkspaceHost({evidence:evidence(),authenticate:async(_request,phase)=>{phases.push(phase);return original();},now:()=>Date.parse("2026-09-12T09:00:00.000Z"),files:{workspaceRoot:async()=>({canonical:"/actual/global",root_identity:original().grant.root_identity,revision:0}),assertPermissionPathSpelling:async()=>undefined,invalidatePaths:()=>{}} as never,native:{mutate:async(input:import("../../src/main/workspace-host.js").NativeWorkspaceMutation,admit:()=>Promise<void>)=>{await admit();return {schema_version:1,operation_id:input.operation_id,binding_sha256:input.binding_sha256,status:"committed",sha256:"b".repeat(64),byte_count:5};},lookup:async(input:import("../../src/main/workspace-host.js").NativeWorkspaceBinding)=>{nativeLookups++;return missing(input);}} as never});
  const receipt=await host.execute(request,new AbortController().signal) as {operation_id:string;binding_sha256:string};
  const binding=await host.readOriginalMutationBinding(request,new AbortController().signal);
  expect(binding).toEqual({operation_id:receipt.operation_id,binding_sha256:receipt.binding_sha256});expect(nativeLookups).toBe(1);expect(phases.at(-1)).toBe("lookup");
@@ -243,7 +287,7 @@ it.each(["matching","missing-completion","missing-witness","wrong-native-owner",
 });
 it("never accepts a committed file transition without original native custody",async()=>{
  const owner=original();owner.grant.operations.push("move");owner.grant.writable_prefixes=[""];let completed=0;
- const records=evidence(),host=new WorkspaceHost({evidence:{...records,finishCompletion:async()=>{completed++;}},authenticate:async()=>owner,now:()=>Date.parse("2026-09-12T09:00:00.000Z"),files:{workspaceRoot:async()=>({canonical:"/actual/global",root_identity:owner.grant.root_identity,revision:0})} as never,native:{lookup:async input=>missing(input),mutate:async(input,admit)=>{await admit();return {schema_version:1,operation_id:input.operation_id,binding_sha256:input.binding_sha256,status:"committed",sha256:"c".repeat(64),byte_count:8};},reconcile:async()=>{throw Error("no replay");},digest:async()=>{throw Error("no digest");}}});
+ const records=evidence(),host=new WorkspaceHost({evidence:{...records,finishCompletion:async()=>{completed++;}},authenticate:async()=>owner,now:()=>Date.parse("2026-09-12T09:00:00.000Z"),files:{workspaceRoot:async()=>({canonical:"/actual/global",root_identity:owner.grant.root_identity,revision:0}),assertPermissionPathSpelling:async()=>undefined} as never,native:{lookup:async input=>missing(input),mutate:async(input,admit)=>{await admit();return {schema_version:1,operation_id:input.operation_id,binding_sha256:input.binding_sha256,status:"committed",sha256:"c".repeat(64),byte_count:8};},reconcile:async()=>{throw Error("no replay");},digest:async()=>{throw Error("no digest");}}});
  await expect(host.execute({session_id:owner.grant.session_id,action_id:"move_original",command:{schema_version:1,root_id:"root_global",operation:"move",source_kind:"file",path:"a.txt",destination:"b.txt",expected_sha256:"c".repeat(64)}},new AbortController().signal)).rejects.toThrow("workspace_native_outcome_unknown");expect(completed).toBe(0);
 });
 

@@ -95,9 +95,9 @@ export function matchingFileBranches(branches: ReadonlyMap<string, FileBranchSta
     const branch = branches.get(key);
     const items = (branch?.items ?? []).filter(node => {
       const children = node.kind === "directory" ? visit(node.node_id) : [];
-      const path = node.relative_path.normalize("NFKC").toLowerCase();
+      const searchable = `${node.relative_path}\n${node.task_title ?? ""}`.normalize("NFKC").toLowerCase();
       if (children.length) expanded.add(node.node_id);
-      return children.length > 0 || terms.every(term => path.includes(term));
+      return children.length > 0 || terms.every(term => searchable.includes(term));
     });
     matches.set(key, {cursor: null, items, loading: false});
     return items;

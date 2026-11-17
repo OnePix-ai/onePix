@@ -91,12 +91,23 @@ export type AssetVersionManifestV1 = z.infer<typeof assetVersionManifestSchema>;
 export const assetRootBindingSchema = z.object({
   scope: resourceScopeSchema, root_id: id, identity: nativeFileIdentitySchema, revision: count,
 }).strict();
+export const MANAGED_ASSET_ROOT_ID = "root_managed_assets";
+const legacyPublicationReceipt = z.object({
+  native_manifest_digest: sha256Schema, outcome: z.literal("committed"), retained_evidence: retainedEvidence,
+}).strict();
+const managedPublicationReceipt = z.object({
+  managed_manifest_digest: sha256Schema, outcome: z.literal("committed"), retained_evidence: retainedEvidence,
+}).strict();
 export const assetPublicationSchema = z.object({
   schema_version: z.literal(1), version: assetVersionRefSchema, operation_id: id,
   publication_task_id: taskIdSchema, source_task_id: taskIdSchema, source_work: workRef,
   root_binding: assetRootBindingSchema, payload_digest: sha256Schema,
-  receipt: z.object({ native_manifest_digest: sha256Schema, outcome: z.literal("committed"), retained_evidence: retainedEvidence }).strict(),
-}).strict().refine(value => sameResourceScope(value.version.scope, value.root_binding.scope), "asset_publication_scope_mismatch");
+  receipt: z.union([legacyPublicationReceipt, managedPublicationReceipt]),
+}).strict()
+  .refine(value => sameResourceScope(value.version.scope, value.root_binding.scope), "asset_publication_scope_mismatch")
+  .refine(value => value.root_binding.root_id === MANAGED_ASSET_ROOT_ID
+    ? value.root_binding.revision === 0 && "managed_manifest_digest" in value.receipt
+    : "native_manifest_digest" in value.receipt, "asset_publication_custody_mismatch");
 export type AssetPublicationV1 = z.infer<typeof assetPublicationSchema>;
 
 export const assetAdoptionReceiptSchema = z.object({

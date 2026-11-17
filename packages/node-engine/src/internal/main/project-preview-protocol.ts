@@ -57,6 +57,13 @@ export interface ProjectPreviewGrantInput {
   readonly size: number;
 }
 
+interface ManagedPreviewLocation {
+  readonly path: string;
+  readonly identity: NativeFileIdentity;
+  readonly revision: number;
+  readonly relativePath: string;
+}
+
 interface ProjectPreviewProtocolDependencies {
   readonly nativeSource:Pick<NativeSourceClient,"root"|"openFile">;
   readonly globalRootIdentity:NativeFileIdentity|undefined;
@@ -91,8 +98,10 @@ interface PreviewRecord {
   readonly mediaType: ProjectPreviewMediaType;
   readonly nodeId: string;
   readonly relativePath: string;
+  readonly resolveRoot: () => Promise<ScopeRoot>;
   readonly root: ScopeRoot;
   readonly scope: WorkspaceFileScopeV1;
+  readonly source: "workspace" | "material";
   readonly size: number;
 }
 
@@ -156,20 +165,49 @@ export class ProjectPreviewProtocol {
 
   readonly handle: ProtocolHandler = (request) => this.#respond(request);
 
-  async grant(input: ProjectPreviewGrantInput): Promise<Extract<
-    ProjectFilePreviewV1,
-    { readonly kind: "media" }
-  >> {
+  async grant(input: ProjectPreviewGrantInput) {
     try {
       const snapshot = snapshotGrant(input);
-      const root = await this.#resolveRoot(snapshot.scope);
+      return await this.#grant(snapshot, () => this.#resolveRoot(snapshot.scope), "workspace");
+    } catch {
+      throw unavailable();
+    }
+  }
+
+  /** Main supplies a resolver bound to an exact admitted publication and entry. */
+  async grantMaterial(
+    input: Omit<ProjectPreviewGrantInput, "relative_path" | "scope_revision">,
+    locate: () => Promise<ManagedPreviewLocation>,
+  ) {
+    try {
+      const location = await locate();
+      const snapshot = snapshotGrant({
+        ...input, relative_path: location.relativePath, scope_revision: location.revision,
+      });
+      return await this.#grant(snapshot, async () => {
+        const fresh = await locate();
+        if (fresh.relativePath !== snapshot.relative_path) throw unavailable();
+        return this.#validateRoot(fresh.path, fresh.identity, fresh.revision);
+      }, "material");
+    } catch {
+      throw unavailable();
+    }
+  }
+
+  async #grant(
+    snapshot: ProjectPreviewGrantInput,
+    resolveRoot: () => Promise<ScopeRoot>,
+    source: PreviewRecord["source"],
+  ): Promise<Extract<ProjectFilePreviewV1, { readonly kind: "media" }>> {
+    try {
+      const root = await resolveRoot();
       if (root.revision !== snapshot.scope_revision) throw unavailable();
       this.#sweepExpired();
       this.#assertCapacity(snapshot.scope);
       const id = this.#nextId();
       this.#pending.set(id, scopeKey(snapshot.scope));
       try {
-        const verified = await this.#verify(snapshot, root);
+        const verified = await this.#verify(snapshot, root, resolveRoot);
         const now = this.#now();
         const expiresAt = now + GRANT_TTL_MS;
         if (!Number.isSafeInteger(expiresAt)) throw unavailable();
@@ -184,8 +222,10 @@ export class ProjectPreviewProtocol {
           mediaType: snapshot.media_type,
           nodeId: snapshot.node_id,
           relativePath: snapshot.relative_path,
+          resolveRoot,
           root: verified.root,
           scope: snapshot.scope,
+          source,
           size: snapshot.size,
         });
         if (this.#records.has(id)) throw unavailable();
@@ -214,7 +254,7 @@ export class ProjectPreviewProtocol {
   invalidateScope(scope: WorkspaceFileScopeV1): void {
     const key = scopeKey(scope);
     for (const [id, record] of this.#records) {
-      if (scopeKey(record.scope) === key) this.#removeRecord(id);
+      if (record.source === "workspace" && scopeKey(record.scope) === key) this.#removeRecord(id);
     }
   }
 
@@ -233,7 +273,7 @@ export class ProjectPreviewProtocol {
       ) {
         return protocolResponse(404);
       }
-      const root = await this.#resolveRoot(record.scope);
+      const root = await record.resolveRoot();
       if (root.revision !== record.root.revision || !sameDirectory(root, record.root)) {
         return protocolResponse(404);
       }
@@ -258,9 +298,10 @@ export class ProjectPreviewProtocol {
           size: record.size,
         },
         root,
+        record.resolveRoot,
         prepared.includeBody ? prepared.range : undefined,
       );
-      const finalRoot = await this.#resolveRoot(record.scope);
+      const finalRoot = await record.resolveRoot();
       if (
         this.#activeRecord(record.id) !== record ||
         finalRoot.revision !== record.root.revision ||
@@ -377,6 +418,11 @@ export class ProjectPreviewProtocol {
       rootPath = validatedRootInput(record.root_path);nativeIdentity=nativeFileIdentitySchema.parse(record.root_identity);
       revision = record.revision;
     }
+    return this.#validateRoot(rootPath, nativeIdentity, revision);
+  }
+
+  async #validateRoot(path: string, nativeIdentity: NativeFileIdentity, revision: number): Promise<ScopeRoot> {
+    const rootPath = validatedRootInput(path);
     if (!Number.isSafeInteger(revision) || revision < 0) throw unavailable();
     const metadata = await lstat(rootPath);
     if (metadata.isSymbolicLink() || !metadata.isDirectory()) throw unavailable();
@@ -393,6 +439,7 @@ export class ProjectPreviewProtocol {
   async #verify(
     input: ProjectPreviewGrantInput,
     root: ScopeRoot,
+    resolveRoot: () => Promise<ScopeRoot>,
     bodyRange?: { readonly end: number; readonly start: number },
   ): Promise<VerifiedRead> {
     const target = confinedTarget(root.canonical, input.relative_path);
@@ -414,7 +461,7 @@ export class ProjectPreviewProtocol {
       const body = await verifyBytes(native, input, bodyRange);await native.verify();
       const afterOpened = openedFile(await handle.stat(), opened, maxBytesFor(input.media_type));
       const afterPath = await regularFile(target, maxBytesFor(input.media_type));
-      const finalRoot = await this.#resolveRoot(input.scope);
+      const finalRoot = await resolveRoot();
       if (
         finalRoot.revision !== input.scope_revision ||
         !sameDirectory(finalRoot, root) ||
@@ -437,7 +484,7 @@ export class ProjectPreviewProtocol {
 
   async #isCurrentRecordFile(record: PreviewRecord, root: ScopeRoot): Promise<boolean> {
     try {
-      await this.#verify({digest:record.digest,identity:record.file,native_identity:record.nativeIdentity,media_type:record.mediaType,node_id:record.nodeId,relative_path:record.relativePath,scope:record.scope,scope_revision:record.root.revision,size:record.size},root);
+      await this.#verify({digest:record.digest,identity:record.file,native_identity:record.nativeIdentity,media_type:record.mediaType,node_id:record.nodeId,relative_path:record.relativePath,scope:record.scope,scope_revision:record.root.revision,size:record.size},root,record.resolveRoot);
       return true;
     } catch {
       return false;

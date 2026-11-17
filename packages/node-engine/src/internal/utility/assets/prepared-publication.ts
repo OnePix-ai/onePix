@@ -1,20 +1,20 @@
 import {z} from "zod";
-import {assetPackageSchema,assetDefinitionSchema,assetVersionRefSchema,type AssetPackageV1} from "@onepix/domain";
+import {assetPackageSchema,assetDefinitionSchema,assetVersionRefSchema,MANAGED_ASSET_ROOT_ID,type AssetPackageV1} from "@onepix/domain";
 import {AssetPublicationService,assetPublicationIntentSchema,assetPreparationPipelineInputSchema,shortDramaPipelineInputSchema,compileAssetPackagePublication,type AssetPublicationIntentV1} from "@onepix/application";
 import {creationAdmissionIdentity,creationAdmissionAuthorization,type CreationAdmissionV2} from "@onepix/agent-contracts";
 import {assertCreationAdmissionNotCancelled} from "../task-session/creation-cancellation.js";
-import type {FileAssetPublicationStore,FileAssetCatalogStore,TaskWorkspaceStore,ProjectOutputIntentStore} from "@onepix/persistence";
+import type {FileAssetPublicationStore,FileAssetCatalogStore,TaskWorkspaceStore} from "@onepix/persistence";
 import {inspectPng} from "@onepix/media/node";
-import {NativeAssetPublicationPayload,NativeAssetPublicationOutput,nativeAssetPayloadDigest} from "./publication-owner.js";
+import {assertManagedAssetBinding,NativeAssetPublicationPayload,ManagedAssetPublicationOutput,nativeAssetPayloadDigest} from "./publication-owner.js";
 import {NativeAssetViewNodeStore} from "./preparation-owner.js";
 import {NativeProductionStageStore} from "../short-drama/records.js";
 import {NativeProductionFiles,productionDigest} from "../short-drama/files.js";
 import type {NativeAssetPreparationOptions} from "./preparation-services.js";
 import type {NativeAssetPackageReader} from "./package-reader.js";
-import type {ProjectOutputPublisher} from "../project-output-publisher.js";
 interface Options extends Pick<NativeAssetPreparationOptions,"entry"|"artifacts"|"resources"|"manifest"> {
  sources:Required<Pick<NonNullable<NativeAssetPreparationOptions["sources"]>,"verify"|"reusableVersion">>;
- publications:FileAssetPublicationStore;catalog:FileAssetCatalogStore;workspaces:Pick<TaskWorkspaceStore,"load"|"create">;clock:{now():Date};publisher:Pick<ProjectOutputPublisher,"complete">;intents:Pick<ProjectOutputIntentStore,"load">;packages:Pick<NativeAssetPackageReader,"verifyPublication">;
+ publications:FileAssetPublicationStore;catalog:FileAssetCatalogStore;workspaces:Pick<TaskWorkspaceStore,"load"|"create">;clock:{now():Date};packages:Pick<NativeAssetPackageReader,"verifyPublication">;
+ verifyStaged(intent:AssetPublicationIntentV1,signal:AbortSignal):Promise<void>;
  binding(admission:CreationAdmissionV2,signal:AbortSignal):Promise<AssetPublicationIntentV1["root_binding"]>;
 }
 const reuseSchema=z.object({kind:z.literal("asset-readonly-version"),package:assetPackageSchema,version:assetVersionRefSchema}).strict();
@@ -46,7 +46,21 @@ export class NativePreparedAssetPublication {
    const value=await this.options.resources.resolve(ref,active);if(value.mediaType!=="application/json")throw Error("asset_publication_json_proof");return{bytes:value.bytes,media_type:"application/json",metadata:{kind:"json"}};
   }},signal);
  }
- async preflight(admission:CreationAdmissionV2,signal:AbortSignal){await this.grant(admission,signal);const binding=await this.options.binding(admission,signal);if(binding.scope.kind!==admission.scope||binding.scope.kind==="project"&&binding.scope.project_id!==admission.project_id)throw Error("asset_publication_scope");}
+ async preflight(admission:CreationAdmissionV2,signal:AbortSignal){
+  await this.grant(admission,signal);
+  const binding=await this.options.binding(admission,signal);
+  if(binding.scope.kind!==admission.scope||binding.scope.kind==="project"&&binding.scope.project_id!==admission.project_id)throw Error("asset_publication_scope");
+  const stages=this.stages(admission);
+  for(const row of await this.options.artifacts.list(admission.task_id)){
+   const key=/^production\/stages\/(publication_[a-f0-9]{64})\.json$/u.exec(row.path)?.[1];
+   if(!key)continue;
+   const proof=z.union([proofSchema,reuseSchema]).parse(await stages.read(key,signal));
+   if("intent"in proof&&proof.intent.root_binding.root_id!==MANAGED_ASSET_ROOT_ID){
+    const prior=await this.options.publications.load(proof.intent.operation_id);
+    if(!prior?.receipt||!same(prior.intent,proof.intent))throw Error("asset_publication_requires_new_operation");
+   }
+  }
+ }
  private reuseKey(pkg:AssetPackageV1){return this.key(productionDigest(["read-only-version",pkg.id,pkg.revision]));}
  async publish(admission:CreationAdmissionV2,raw:AssetPackageV1,signal:AbortSignal){
   const input=await this.grant(admission,signal),pkg=assetPackageSchema.parse(raw);
@@ -54,10 +68,20 @@ export class NativePreparedAssetPublication {
   if(reusable){
    if(pkg.task_id!==admission.task_id||!same(pkg.scope,reusable.scope)||pkg.asset_id!==reusable.asset_id||!same(assetDefinitionSchema.parse(await this.files(admission).readJson(pkg.definition,signal)),selectedAsset!.definition))throw Error("asset_readonly_publication_scope");for(const source of pkg.sources)await this.options.sources.verify(admission,source,signal);const versions=pkg.sources.map(row=>row.origin.kind==="asset-version"?row.origin.version:undefined);if(!versions.length||versions.some(row=>!same(row,reusable)))throw Error("asset_readonly_publication_scope");await this.stages(admission).retain(this.reuseKey(pkg),reuseSchema.parse({kind:"asset-readonly-version",package:pkg,version:reusable}),signal);return assetPackageSchema.parse({...pkg,derived_from:reusable,publication:reusable});
   }
-  const operation=`asset_publish_${productionDigest([admission.operation_id,pkg.asset_id,pkg.id,pkg.revision]).slice(0,40)}`,prior=await this.options.publications.load(operation),catalog=await this.options.catalog.list(pkg.scope),revision=prior?.intent.version.revision??Math.max(0,...catalog.entries.filter(row=>row.version.asset_id===pkg.asset_id).map(row=>row.version.revision))+1,compiled=await this.compile(admission,pkg,revision,signal),binding=await this.options.binding(admission,signal);
-  if(!same(binding.scope,pkg.scope))throw Error("asset_publication_scope");const request={schema_version:1 as const,operation_id:operation,source_task_id:admission.task_id,source_work:{id:admission.document.id,revision:admission.document.revision,digest:productionDigest(admission.document)},manifest:compiled.manifest,target_scope:pkg.scope,expected_catalog_revision:prior?.intent.expected_catalog_revision??catalog.revision},intent=assetPublicationIntentSchema.parse({schema_version:1,operation_id:operation,publication_task_id:`task_${productionDigest(["asset-publication",operation]).slice(0,26)}`,source_task_id:admission.task_id,source_work:request.source_work,version:{...compiled.manifest.asset,digest:productionDigest(compiled.manifest)},manifest:compiled.manifest,root_binding:binding,request_digest:productionDigest(request),payload_digest:nativeAssetPayloadDigest(compiled.manifest),source_authorization_digest:admission.identity_digest,target_admission_digest:productionDigest(binding),expected_catalog_revision:request.expected_catalog_revision});
+  const operation=`asset_publish_${productionDigest([admission.operation_id,pkg.asset_id,pkg.id,pkg.revision]).slice(0,40)}`;
+  const prior=await this.options.publications.load(operation),rawProof=await this.stages(admission).read(this.key(operation),signal),proof=rawProof===undefined?undefined:proofSchema.parse(rawProof);
+  const originalIntent=proof?.intent??prior?.intent;
+  if(originalIntent&&originalIntent.root_binding.root_id!==MANAGED_ASSET_ROOT_ID){
+   if(!prior?.receipt||!proof||!same(proof.intent,prior.intent)||!same(proof.package,pkg))throw Error("asset_publication_requires_new_operation");
+   await this.options.packages.verifyPublication(prior.receipt,signal);
+   return assetPackageSchema.parse({...pkg,publication:prior.receipt.version});
+  }
+  const binding=await this.options.binding(admission,signal);
+  assertManagedAssetBinding(binding);
+  const catalog=await this.options.catalog.list(pkg.scope),revision=originalIntent?.version.revision??Math.max(0,...catalog.entries.filter(row=>row.version.asset_id===pkg.asset_id).map(row=>row.version.revision))+1,compiled=await this.compile(admission,pkg,revision,signal);
+  if(!same(binding.scope,pkg.scope))throw Error("asset_publication_scope");const request={schema_version:1 as const,operation_id:operation,source_task_id:admission.task_id,source_work:{id:admission.document.id,revision:admission.document.revision,digest:productionDigest(admission.document)},manifest:compiled.manifest,target_scope:pkg.scope,expected_catalog_revision:originalIntent?.expected_catalog_revision??catalog.revision},intent=assetPublicationIntentSchema.parse({schema_version:1,operation_id:operation,publication_task_id:`task_${productionDigest(["asset-publication",operation]).slice(0,26)}`,source_task_id:admission.task_id,source_work:request.source_work,version:{...compiled.manifest.asset,digest:productionDigest(compiled.manifest)},manifest:compiled.manifest,root_binding:binding,request_digest:productionDigest(request),payload_digest:nativeAssetPayloadDigest(compiled.manifest),source_authorization_digest:admission.identity_digest,target_admission_digest:productionDigest(binding),expected_catalog_revision:request.expected_catalog_revision});
   await this.stages(admission).retain(this.key(operation),{package:pkg,intent},signal);
-  const service=new AssetPublicationService({store:this.options.publications,authority:{admit:async value=>{if(!same(value,request))throw Error("asset_publication_request_changed");await this.verifyIntent(intent,signal);return intent;},revalidate:(value,active)=>this.verifyIntent(value,active)},payload:new NativeAssetPublicationPayload({artifacts:this.options.artifacts,workspaces:this.options.workspaces,clock:this.options.clock,source:{read:async(_intent,entry)=>{const bytes=compiled.payloads.get(entry.id);if(!bytes)throw Error("asset_publication_payload_missing");return new Uint8Array(bytes);}},revalidate:(value,active)=>this.verifyIntent(value,active)}),output:new NativeAssetPublicationOutput({store:this.options.publications,publisher:this.options.publisher,intents:this.options.intents}),catalog:{select:(publication,expected,active)=>this.options.catalog.select(publication,compiled.manifest,expected,active)}});
+  const service=new AssetPublicationService({store:this.options.publications,authority:{admit:async value=>{if(!same(value,request))throw Error("asset_publication_request_changed");await this.verifyIntent(intent,signal);return intent;},revalidate:(value,active)=>this.verifyIntent(value,active)},payload:new NativeAssetPublicationPayload({artifacts:this.options.artifacts,workspaces:this.options.workspaces,clock:this.options.clock,source:{read:async(_intent,entry)=>{const bytes=compiled.payloads.get(entry.id);if(!bytes)throw Error("asset_publication_payload_missing");return new Uint8Array(bytes);}},revalidate:(value,active)=>this.verifyIntent(value,active)}),output:new ManagedAssetPublicationOutput({store:this.options.publications,artifacts:this.options.artifacts,verifyStaged:this.options.verifyStaged}),catalog:{select:(publication,expected,active)=>this.options.catalog.select(publication,compiled.manifest,expected,active)}});
   const publication=await service.publish(request,signal);return assetPackageSchema.parse({...pkg,publication:publication.version});
  }
  async verifyIntent(raw:AssetPublicationIntentV1,signal:AbortSignal=new AbortController().signal){

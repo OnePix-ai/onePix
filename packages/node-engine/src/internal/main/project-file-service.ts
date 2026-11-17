@@ -12,7 +12,7 @@ import {
   realpath,
   type FileHandle,
 } from "node:fs/promises";
-import { basename, extname, isAbsolute, join, normalize, relative } from "node:path";
+import { basename, extname, isAbsolute, join, normalize, relative, sep } from "node:path";
 
 import {
   agentDocumentViewSchema,
@@ -125,6 +125,7 @@ interface ProjectFileServiceDependencies {
   readonly directoryScanLimiter?: ProjectDirectoryScanLimiter;
   readonly enumerateDirectory?: (path: string) => Promise<BoundDirectoryEnumeration>;
   readonly globalWorkspaceRoot: string;
+  readonly privateAppRoot?: string;
   readonly nextCursorId?: () => string;
   readonly nextNodeId?: () => string;
   readonly previewProtocol: ProjectPreviewProtocol;
@@ -225,6 +226,7 @@ export class ProjectFileService {
   readonly #directoryScanLimiter: ProjectDirectoryScanLimiter;
   readonly #enumerateDirectory: (path: string) => Promise<BoundDirectoryEnumeration>;
   readonly #globalWorkspaceRoot: string;
+  readonly #privateAppRoot: string | undefined;
   readonly #nextCursorId: () => string;
   readonly #nextNodeId: () => string;
   readonly #indexedNodeCounts = new Map<string, number>();
@@ -246,6 +248,7 @@ export class ProjectFileService {
     this.#directoryScanLimiter = dependencies.directoryScanLimiter ?? processDirectoryScanLimiter;
     this.#enumerateDirectory = dependencies.enumerateDirectory ?? enumerateBoundDirectory;
     this.#globalWorkspaceRoot = validateRootInput(dependencies.globalWorkspaceRoot);
+    this.#privateAppRoot = dependencies.privateAppRoot && validateRootInput(dependencies.privateAppRoot);
     this.#nextCursorId = dependencies.nextCursorId ?? (() => opaqueId("project_cursor"));
     this.#nextNodeId = dependencies.nextNodeId ?? (() => opaqueId("project_node"));
     this.#previewProtocol = dependencies.previewProtocol;
@@ -254,8 +257,21 @@ export class ProjectFileService {
     this.#shell = dependencies.shell;
   }
 
-  async registerRoot(path:string):Promise<NativeFileIdentity> { return this.#nativeSource.root(path); }
-  async verifyRoot(path:string,identity:NativeFileIdentity):Promise<void> { await this.#nativeSource.root(path,identity); }
+  #assertProjectRoot(path: string) {
+    if (this.#privateAppRoot && containsPath(this.#privateAppRoot, path) && !containsPath(this.#globalWorkspaceRoot, path)) {
+      throw unavailable();
+    }
+  }
+
+  async registerRoot(path: string): Promise<NativeFileIdentity> {
+    this.#assertProjectRoot(await realpath(path));
+    return this.#nativeSource.root(path);
+  }
+
+  async verifyRoot(path: string, identity: NativeFileIdentity): Promise<void> {
+    this.#assertProjectRoot(await realpath(path));
+    await this.#nativeSource.root(path, identity);
+  }
 
   async deleteAgentReferenceIfOwned(ownership: AgentDocumentOwnership): Promise<void> {
     try {
@@ -316,19 +332,41 @@ export class ProjectFileService {
     } catch (error) { throw closed(error); }
   }
 
-  /** Relative discovery shares the panel's root, directory and opaque-node grants. */
+  /** Verify exact spelling without issuing panel node grants. */
   async assertPermissionPathSpelling(scope: WorkspaceFileScopeV1, path: string, signal?: AbortSignal): Promise<void> {
+    await this.workspacePathKind(scope, path, signal);
+  }
+
+  /** Main-only metadata for mutations and default output provisioning. */
+  async workspacePathKind(scope: WorkspaceFileScopeV1, path: string, signal?: AbortSignal): Promise<"file" | "directory" | "missing"> {
+    const release = this.#directoryScanLimiter.reserve();
     try {
       signal?.throwIfAborted();
-      // Exact scanned names distinguish a new path from an existing case/Unicode alias.
-      // This resolves metadata only; write authority never grants a source-content read.
-      await this.#relativeNode(scope, path, true);
-      signal?.throwIfAborted();
+      const segments = workspaceRelativePathSchema.parse(path).split("/");
+      const root = await this.#resolveRoot(workspaceFileScopeSchema.parse(scope));
+      let parent: DirectoryGrant = { identity: root.identity, nativeIdentity: root.nativeIdentity, relativePath: null };
+      for (const [index, name] of segments.entries()) {
+        signal?.throwIfAborted();
+        const target = confinedTarget(root.canonical, segments.slice(0, index + 1).join("/"));
+        try { await lstat(target); }
+        catch (error) {
+          if (!error || typeof error !== "object" || !("code" in error) || error.code !== "ENOENT") throw error;
+          await this.#assertDirectoryGrant(parent, root);
+          signal?.throwIfAborted();
+          return "missing";
+        }
+        const [entry] = await this.#scan(root, parent, { name, signal });
+        signal?.throwIfAborted();
+        if (!entry) throw unavailable();
+        if (index === segments.length - 1) return entry.kind;
+        if (entry.kind !== "directory") throw unavailable();
+        parent = { identity: entry.identity, nativeIdentity: entry.nativeIdentity, relativePath: entry.relativePath };
+      }
+      throw invalidNode();
     } catch (error) {
       signal?.throwIfAborted();
-      if (error instanceof SourcePathMissing) return;
       throw closed(error);
-    }
+    } finally { release(); }
   }
 
   /** Relative discovery shares the panel's root, directory and opaque-node grants. */
@@ -851,6 +889,7 @@ export class ProjectFileService {
     if (metadata.isSymbolicLink() || !metadata.isDirectory()) throw unavailable();
     const canonical = await realpath(rootPath);
     if (canonical !== rootPath) throw unavailable();
+    if (scope.kind === "project") this.#assertProjectRoot(canonical);
     if(verifyNative)await this.#nativeSource.root(canonical,nativeIdentity);
     return Object.freeze({
       nativeIdentity,
@@ -897,7 +936,7 @@ export class ProjectFileService {
     this.#scopeRevisions.delete(key);
   }
 
-  async #scan(root: RootGrant, parent: DirectoryGrant): Promise<readonly ScannedEntry[]> {
+  async #scan(root: RootGrant, parent: DirectoryGrant, lookup?: { readonly name: string; readonly signal: AbortSignal | undefined }): Promise<readonly ScannedEntry[]> {
     let directory: OpenedDirectory | undefined;
     try {
       const directoryPath = parent.relativePath === null
@@ -906,7 +945,9 @@ export class ProjectFileService {
       directory = await this.#openDirectory(directoryPath, parent, root);
       const scanned: ScannedEntry[] = [];
       await this.#beforeDirectoryEnumeration?.(directory.handle);
-      const enumerated = await this.#enumerateDirectory(directoryPath);
+      const enumerated = lookup === undefined
+        ? await this.#enumerateDirectory(directoryPath)
+        : await enumerateBoundDirectory(directoryPath, lookup.name, lookup.signal);
       if (!sameDirectory(parent.identity, enumerated.identity)) throw unavailable();
       const candidates: string[] = [];
       let prospectiveDistinct = this.#indexedNodeCount(root);
@@ -915,7 +956,7 @@ export class ProjectFileService {
         const relativePath = parent.relativePath === null
           ? name
           : `${parent.relativePath}/${name}`;
-        if (!this.#nodeIdsByPath.has(nodePathKey(root, relativePath))) {
+        if (lookup === undefined && !this.#nodeIdsByPath.has(nodePathKey(root, relativePath))) {
           prospectiveDistinct += 1;
           if (prospectiveDistinct > MAX_INDEXED_NODES_PER_PROJECT) throw scanLimit();
         }
@@ -1513,6 +1554,11 @@ function assertConfined(root: string, candidate: string): void {
   if (confined === "" || confined.startsWith("..") || isAbsolute(confined)) throw unavailable();
 }
 
+function containsPath(root: string, path: string): boolean {
+  const child = relative(root, path);
+  return child !== ".." && !child.startsWith(`..${sep}`) && !isAbsolute(child);
+}
+
 function validateRootInput(value: string): string {
   if (
     typeof value !== "string" ||
@@ -1598,13 +1644,15 @@ function boundedDirectoryScanLimit(candidate: number): number {
   return candidate;
 }
 
-async function enumerateBoundDirectory(path: string): Promise<BoundDirectoryEnumeration> {
+async function enumerateBoundDirectory(path: string, exactName?: string, signal?: AbortSignal): Promise<BoundDirectoryEnumeration> {
   const script = [
     "const fs=require('node:fs');",
+    "const exact=process.argv[1];",
     "const first=fs.statSync('.');",
     "fs.writeSync(1,JSON.stringify({dev:String(first.dev),ino:String(first.ino)})+'\\n');",
     "const directory=fs.opendirSync('.');let count=0;let entry;",
     "while((entry=directory.readSync())!==null){",
+    "if(exact!==undefined){if(entry.name===exact){fs.writeSync(1,JSON.stringify(entry.name)+'\\n');break;}continue;}",
     "if(++count>5000){directory.closeSync();process.exit(76);}",
     "fs.writeSync(1,JSON.stringify(entry.name)+'\\n');}",
     "directory.closeSync();",
@@ -1614,13 +1662,14 @@ async function enumerateBoundDirectory(path: string): Promise<BoundDirectoryEnum
   const output = await new Promise<string>((resolve, reject) => {
     execFile(
       process.execPath,
-      ["-e", script],
+      ["-e", script, ...(exactName === undefined ? [] : ["--", exactName])],
       {
         cwd: path,
         encoding: "utf8",
         env: { ...process.env, ELECTRON_RUN_AS_NODE: "1" },
         maxBuffer: 2 * 1_024 * 1_024,
         timeout: 30_000,
+        ...(signal === undefined ? {} : { signal }),
       },
       (error, stdout) => {
         if (error === null) resolve(stdout);
@@ -1646,7 +1695,7 @@ async function enumerateBoundDirectory(path: string): Promise<BoundDirectoryEnum
   if (
     !Number.isSafeInteger(dev) ||
     !Number.isSafeInteger(ino) ||
-    names.length > MAX_INDEXED_NODES_PER_PROJECT ||
+    (exactName === undefined ? names.length > MAX_INDEXED_NODES_PER_PROJECT : names.length > 1 || names.some(name => name !== exactName)) ||
     !names.every((name) => typeof name === "string")
   ) {
     throw unavailable();

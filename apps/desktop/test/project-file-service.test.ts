@@ -232,6 +232,21 @@ describe("ProjectFileService", () => {
     return { previewProtocol, service };
   }
 
+  it("keeps private onePix storage outside both new and previously registered project grants", async () => {
+    const appRoot = join(temporaryRoot, ".onepix");
+    const dataRoot = join(appRoot, "data");
+    const packageRoot = join(dataRoot, "tasks", TASK_ID);
+    const workspace = join(dataRoot, "workspace");
+    await Promise.all([mkdir(packageRoot, { recursive: true }), mkdir(workspace, { recursive: true })]);
+    const { service } = harness({ privateAppRoot: appRoot, globalWorkspaceRoot: workspace });
+    await expect(service.registerRoot(projectRoot)).resolves.toBe(originalProjectIdentity);
+    await expect(service.registerRoot(workspace)).resolves.toBe(await nativeSource.root(workspace));
+    await expect(service.registerRoot(dataRoot)).rejects.toMatchObject({code:"PROJECT_FILE_UNAVAILABLE"});
+    await expect(service.registerRoot(packageRoot)).rejects.toMatchObject({code:"PROJECT_FILE_UNAVAILABLE"});
+    currentProject = { ...currentProject, root_path: packageRoot, root_identity: await nativeSource.root(packageRoot) };
+    await expect(service.workspaceRoot({kind:"project",project_id:PROJECT_ID})).rejects.toMatchObject({code:"PROJECT_FILE_UNAVAILABLE"});
+  });
+
   async function list(
     service: ProjectFileService,
     scope: WorkspaceFileScopeV1 = { kind: "project", project_id: PROJECT_ID },
@@ -535,6 +550,19 @@ describe("ProjectFileService", () => {
       code: "PROJECT_FILE_SCAN_LIMIT",
     });
   }, 60_000);
+
+  it("checks exact mutation paths in a directory above the panel listing limit", async () => {
+    const { service } = harness();
+    const scope = { kind: "project" as const, project_id: PROJECT_ID };
+    await writeNumberedFiles(projectRoot, 5_001);
+    await mkdir(join(projectRoot, "onepix-output", TASK_ID), { recursive: true });
+    const output = `onepix-output/${TASK_ID}`;
+    await writeFile(join(projectRoot, output, "existing.txt"), "ordinary text");
+    await expect(list(service)).rejects.toMatchObject({ code: "PROJECT_FILE_SCAN_LIMIT" });
+    await expect(service.workspacePathKind(scope, output)).resolves.toBe("directory");
+    await expect(service.assertPermissionPathSpelling(scope, `${output}/existing.txt`)).resolves.toBeUndefined();
+    await expect(service.assertPermissionPathSpelling(scope, `${output}/future/notes.txt`)).resolves.toBeUndefined();
+  });
 
   it("counts distinct indexed nodes instead of exhausting the cap on repeated listings", async () => {
     await rm(projectRoot, { recursive: true });

@@ -1,7 +1,7 @@
 import {expect,it} from "vitest";
 import {z} from "zod";
 import {mkdir,rm} from "node:fs/promises";
-import {join,resolve} from "node:path";
+import {join} from "node:path";
 import {PNG} from "pngjs";
 import {harness} from "../../../../packages/media/test/composition-fixture.js";
 import {publishedAssetFixture} from "../../../../packages/persistence/test/asset-publication-fixture.js";
@@ -20,13 +20,8 @@ import {DesktopCreationRunnerFactory,type CreationResourceExecution} from "../..
 import {creationModelFixture} from "./creation-model-fixture.js";
 import {createCreatorAssetCommands} from "../../../../packages/node-engine/src/internal/utility/assets/commands.js";
 import {NativeAssetCommandFlows} from "../../../../packages/node-engine/src/internal/utility/assets/command-flows.js";
-import {AssetPublicationWorkspaceOwner} from "../../../../packages/node-engine/src/internal/utility/assets/publication-owner.js";
-import {NativeAssetPackageReader} from "../../../../packages/node-engine/src/internal/utility/assets/package-reader.js";
 import {AssetRetentionOwner} from "../../../../packages/node-engine/src/internal/utility/assets/retention-owner.js";
 import {createNativeAssetMediaInspector} from "../../../../packages/node-engine/src/internal/utility/assets/media-inspector.js";
-import {ProjectOutputPublisher} from "../../../../packages/node-engine/src/internal/utility/project-output-publisher.js";
-import {NativeFsGuardClient} from "../../../../packages/node-engine/src/internal/native-fs-guard/client.js";
-import {nativeFsGuardTarget} from "../../../../packages/node-engine/src/internal/native-fs-guard/startup.js";
 const forbidden=():never=>{throw Error("unrelated paid effect");};
 const png=(size:number)=>{const image=new PNG({width:size,height:size});image.data.fill(255);return PNG.sync.write(image);};
 it("maintains immutable assets through creator/native authority and retains exact results after source history deletion",async()=>{
@@ -35,12 +30,10 @@ it("maintains immutable assets through creator/native authority and retains exac
   const clock={now:()=>new Date("2026-10-20T00:00:00Z")},resources=new TaskResourceStore(t.tasksRoot),projects=new FsProjectRepository(join(t.root,"projects")),metadata=new FileTaskSessionStore(t.root),projectId=`project_${"a".repeat(26)}`,projectPath=join(t.root,"project");
   await mkdir(projectPath);const projectNative=await productEntryNativeFixture(projectPath);await projects.create({schema_version:1,project_id:projectId,display_name:"Project",root_path:projectPath,root_identity:projectNative.globalRootIdentity,created_at:clock.now().toISOString(),updated_at:clock.now().toISOString()});
   await new FileAssetCatalogStore(t.root).select(t.publication,t.fixture.manifest,0,signal);
-  const files=new ProjectFileService({...t.native,globalWorkspaceRoot:t.scopeRoot,projects,resources,previewProtocol:new ProjectPreviewProtocol({...t.native,globalWorkspaceRoot:t.scopeRoot,projects}),agentDocuments:{ingest:forbidden,deleteIfOwned:async()=>false},shell:{openPath:async()=>""}}),authority=new WorkspaceAuthority({root:t.root,tasksRoot:t.tasksRoot,files,now:()=>clock.now().getTime()});
+  const files=new ProjectFileService({...t.native,globalWorkspaceRoot:t.scopeRoot,projects,resources,previewProtocol:new ProjectPreviewProtocol({...t.native,globalWorkspaceRoot:t.scopeRoot,projects}),agentDocuments:{ingest:forbidden,deleteIfOwned:async()=>false},shell:{openPath:async()=>""}}),authority=new WorkspaceAuthority({root:t.root,tasksRoot:t.tasksRoot,files,assetStorage:t.managedStorage,now:()=>clock.now().getTime()});
   const entry=new DesktopCreationEntry({root:t.root,sourceTasksRoot:t.tasksRoot,clock,metadata,tasks:t.tasks,workspaces:t.workspaces,artifacts:t.artifacts,kernel:{cancel:async()=>{},startWithAcceptance:forbidden},snapshots:{retainForTasks:forbidden}}),service=new CreationTaskSessionService({entry,clock,metadata,planner:{approve:forbidden,cancel:forbidden,get:forbidden,plan:forbidden,recoverGenerate:forbidden,reject:forbidden}}),intents=new FsProjectOutputIntentStore(t.tasksRoot,clock);
-  const reader=new NativeAssetPackageReader({source:t.native.nativeSource,locate:async publication=>publication.version.scope.kind==="global"?{path:t.scopeRoot,identity:t.native.globalRootIdentity,revision:0}:{path:projectPath,identity:projectNative.globalRootIdentity,revision:0}});
-  let flows:NativeAssetCommandFlows;const owner=new AssetPublicationWorkspaceOwner({store:t.publications,workspaces:t.workspaces,verify:intent=>flows.verifyIntent(intent)}),leaseRoot=join(t.root,"maintenance-leases");await mkdir(leaseRoot);
-  const publisher=new ProjectOutputPublisher({artifacts:t.artifacts,workspaces:t.workspaces,projects,intents,globalWorkspaceRoot:t.scopeRoot,globalRootIdentity:async()=>t.native.globalRootIdentity,outputOwner:{resolve:async task=>{const value=await owner.resolve(task);if(!value)throw Error("missing_asset_owner");return value;}},nativeClient:new NativeFsGuardClient({executionMode:"development",leaseRoot,resourcesRoot:resolve(".cache/native-fs-guard",nativeFsGuardTarget(process.platform,process.arch)),target:nativeFsGuardTarget(process.platform,process.arch)})});
-  let inspections=0;flows=new NativeAssetCommandFlows({root:t.root,resources,artifacts:t.artifacts,packages:reader,workspaces:t.workspaces,clock,publisher,intents,admit:(request,active)=>authority.assetAdmission(request,active),inspect:async(...args)=>{inspections++;return createNativeAssetMediaInspector({artifacts:t.artifacts,runtime:async()=>media.runtime,utilityRoot:media.root})(...args);}});
+  const reader=t.managedStorage.packages;
+  let inspections=0;const flows=new NativeAssetCommandFlows({root:t.root,resources,artifacts:t.artifacts,packages:reader,workspaces:t.workspaces,clock,verifyStaged:t.managedStorage.verifyStaged.bind(t.managedStorage),intents,admit:(request,active)=>authority.assetAdmission(request,active),inspect:async(...args)=>{inspections++;return createNativeAssetMediaInspector({artifacts:t.artifacts,runtime:async()=>media.runtime,utilityRoot:media.root})(...args);}});
   const id=`task_session_${"m".repeat(26)}`;await service.createAgent({schema_version:1,task_session_id:id,idempotency_key:`task_session_operation_${"m".repeat(26)}`,display_title:"Maintain assets",output_policy:"project",project_id:projectId,creation_authorization:{schema_version:1,execution_policy:{mode:"direct"},capabilities:["creation.compose"],budget:{max_calls:30,cost_policy:{kind:"unknown_allowed"}}}});
   let step=0,copied:AssetVersionRefV1|undefined,edited:AssetVersionRefV1|undefined,logo:AssetVersionRefV1|undefined,replaced:AssetVersionRefV1|undefined,foreign:AssetVersionRefV1|undefined,replacement:ResourceRef|undefined,execution:CreationResourceExecution|undefined,taskId="";
   const command=(operation:string,input:unknown)=>({schema_version:2 as const,type:"command" as const,tool:{id:`assets.${operation}`,version:"1.0.0" as const},input:z.json().parse(input),assistant_message:operation});

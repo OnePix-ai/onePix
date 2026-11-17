@@ -1,16 +1,30 @@
 import {it,expect,vi} from "vitest";
 import type {UtilityCommand,UtilityEvent} from "@onepix/contracts";
 import {TaskResourceUtilityClient} from "../../src/main/task-resource-utility-client.js";
-function fixture(){
+function fixture(resolveMaterial?:ConstructorParameters<typeof TaskResourceUtilityClient>[0]["resolveMaterial"]){
  let ready=()=>{},disposed=()=>{},event=(_value:UtilityEvent)=>{};let sequence=0;
  const commands:UtilityCommand[]=[];
  const reader={select:vi.fn(async()=>({grant_id:"agent_grant_"+"a".repeat(32)})),read:vi.fn(async()=>({display_name:"brief.txt",bytes:new TextEncoder().encode("facts")})),revoke:vi.fn(async()=>{})};
  const resolve=vi.fn(async()=>({kind:"global" as const}));
- const client=new TaskResourceUtilityClient({reader,resolve,nextId:()=>String(++sequence).padStart(26,"a"),now:()=>"2026-09-12T00:00:00Z",supervisor:{request:command=>commands.push(command),subscribe:listener=>{event=listener;return()=>{};},onGenerationReady:listener=>{ready=listener;return()=>{};},onGenerationDisposed:listener=>{disposed=listener;return()=>{};}}});
+ const client=new TaskResourceUtilityClient({reader,resolve,...(resolveMaterial?{resolveMaterial}:{}),nextId:()=>String(++sequence).padStart(26,"a"),now:()=>"2026-09-12T00:00:00Z",supervisor:{request:command=>commands.push(command),subscribe:listener=>{event=listener;return()=>{};},onGenerationReady:listener=>{ready=listener;return()=>{};},onGenerationDisposed:listener=>{disposed=listener;return()=>{};}}});
  ready();return {client,reader,resolve,commands,ready,disposed,event:(value:UtilityEvent)=>event(value)};
 }
 const target={kind:"workspace" as const};
 const pendingCommand=async(f:ReturnType<typeof fixture>,count=1)=>{await vi.waitFor(()=>expect(f.commands).toHaveLength(count));return f.commands[count-1]!;};
+it("uses asset catalogue scope for asset management even when ordinary project access is unavailable",async()=>{
+ const scope={kind:"project" as const,project_id:`project_${"a".repeat(26)}`};
+ const f=fixture(async()=>scope);f.resolve.mockRejectedValue(Error("scope_denied"));
+ const target={kind:"workspace" as const,project_id:scope.project_id};
+ const signal=new AbortController().signal;
+ const pending=f.client.invoke({kind:"settings",target,action:{kind:"material",action:{kind:"list",filter:{query:"",kind:"all",source:"all",page_size:20}}}},signal).catch(error=>error);
+ try {
+  const command=await pendingCommand(f);
+  expect(command).toMatchObject({scope,input:{target,action:{kind:"material"}}});
+  f.event({schema_version:1,type:"task-resources.failed",timestamp:command.timestamp,request_id:command.request_id,code:"not_found"});
+  expect(await pending).toEqual({kind:"error",code:"not_found"});
+  await expect(f.client.invoke({kind:"list",resource_kind:"knowledge",target},signal)).rejects.toThrow("scope_denied");
+ } finally {f.client.dispose();}
+});
 it("retains the original import bytes/operation across utility restart and rejects late events",async()=>{
  const f=fixture(),controller=new AbortController();const first=f.client.invoke({kind:"import",target},controller.signal);const outcome=first.catch(error=>error);
  const original=await pendingCommand(f);expect(original).toMatchObject({type:"task-resources.request",input:{kind:"import",source:{display_name:"brief.txt",base64:"ZmFjdHM="}},scope:{kind:"global"}});

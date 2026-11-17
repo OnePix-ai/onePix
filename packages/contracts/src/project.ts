@@ -4,6 +4,7 @@ import {
   projectIdSchema,
   planningWorkspaceSelectionSchema,
   resourceRefSchema,
+  taskDisplayTitleSchema,
 } from "@onepix/domain";
 
 const displayNameSchema = z.string().trim().min(1).max(128)
@@ -51,6 +52,7 @@ export const projectFileNodeSchema = z.object({
   relative_path: relativeProjectPathSchema,
   schema_version: z.literal(1),
   size: z.number().int().safe().nonnegative().optional(),
+  task_title: taskDisplayTitleSchema.optional(),
 }).strict();
 
 export const projectFilePageSchema = z.object({

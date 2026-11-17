@@ -1,5 +1,5 @@
 import { observeWorkspaceViewport } from "./features/workspace/observe-workspace-viewport.js";
-import type { ManagedReference } from "@onepix/domain";
+import type { ManagedReference, TaskId, TaskSessionId } from "@onepix/domain";
 import type {
   HistoryDetailV1,
   HistoryProjectGroupV1,
@@ -83,6 +83,13 @@ function Workbench(): React.JSX.Element {
   const [projects, setProjects] = useState<readonly RendererProjectSummaryV1[]>([]);
   const [fileReferenceTarget, setFileReferenceTarget] =
     useState<TaskFileReferenceTarget>();
+  const [outputReveal, setOutputReveal] = useState<{
+    readonly path: string;
+    readonly requestId: number;
+    readonly scope: WorkspaceFileScopeV1;
+    readonly taskSessionId: TaskSessionId;
+  }>();
+  const outputRevealSequence = useRef(0);
   const [historyDetail, setHistoryDetail] = useState<HistoryDetailV1>();
   const [historyDetailState, setHistoryDetailState] = useState<{
     readonly state: HistoryDetailState;
@@ -199,6 +206,7 @@ function Workbench(): React.JSX.Element {
 
   const navigate = useCallback((destination: WorkspaceDestination) => {
     setEditingManualSession(undefined);
+    setOutputReveal(undefined);
     dispatchWorkspace({ destination, type: "destination.navigate" });
     switch (destination.kind) {
       case "new-task":
@@ -279,7 +287,6 @@ function Workbench(): React.JSX.Element {
     setEditingCreationSurface(surface);
     dispatchWorkspace({
       display_title: detail.display_title,
-      output_policy: detail.output_policy,
       ...(detail.project_id === undefined ? {} : { project_id: detail.project_id }),
       type: "manual-task.edit-started",
     });
@@ -385,20 +392,24 @@ function Workbench(): React.JSX.Element {
       taskSessionDetailState?.taskSessionId === workspace.destination.task_session_id
     ? taskSessionDetailState.detail
     : undefined;
-  const fileProjectId = workspace.destination.kind === "project"
+  const defaultFileProjectId = workspace.destination.kind === "project"
     ? workspace.destination.project_id
-    : workspace.destination.kind === "new-task" || (
-      workspace.destination.kind === "task-session" &&
-      editingManualSession?.task_session_id === workspace.destination.task_session_id
-    )
+    : workspace.destination.kind === "new-task"
     ? workspace.newTask.project_id
+    : workspace.destination.kind === "task-session" &&
+      editingManualSession?.task_session_id === workspace.destination.task_session_id
+    ? editingManualSession.project_id
     : activeTaskSessionDetail?.project_id;
+  const activeOutputReveal = outputReveal?.taskSessionId === activeTaskSessionDetail?.task_session_id
+    ? outputReveal : undefined;
+  const fileScope: WorkspaceFileScopeV1 = activeOutputReveal?.scope ?? (defaultFileProjectId === undefined
+    ? { kind: "global" }
+    : { kind: "project", project_id: defaultFileProjectId });
+  const fileProjectId = fileScope.kind === "project" ? fileScope.project_id : undefined;
+  const otherOutputScope = fileProjectId !== defaultFileProjectId;
   const fileProject = fileProjectId === undefined
     ? undefined
     : projects.find(({ project_id }) => project_id === fileProjectId);
-  const fileScope: WorkspaceFileScopeV1 = fileProjectId === undefined
-    ? { kind: "global" }
-    : { kind: "project", project_id: fileProjectId };
   const fileScopeKey=fileScope.kind==="global"?"global":`project:${fileScope.project_id}`;
   const draftFileRules=workspace.newTask.filePermissions?.[fileScopeKey]??[];
   const fileRootLabel=fileProject?.display_name??t(fileScope.kind==="global"?"workspace.files.globalRoot":"workspace.files.projectRoot");
@@ -406,6 +417,21 @@ function Workbench(): React.JSX.Element {
   const taskProject = historyGroup.kind === "project"
     ? projects.find(({ project_id }) => project_id === historyGroup.project_id)
     : undefined;
+
+  const locateOutputFolder = (taskId: TaskId, scope: WorkspaceFileScopeV1): void => {
+    if (workspace.destination.kind !== "task-session") return;
+    setOutputReveal({
+      path: `onepix-output/${taskId}`,
+      requestId: ++outputRevealSequence.current,
+      scope,
+      taskSessionId: workspace.destination.task_session_id,
+    });
+    if (workspace.viewport !== "wide") {
+      dispatchWorkspace({ type: "drawer.open", drawer: "files" });
+    } else if (workspace.contextCollapsed) {
+      dispatchWorkspace({ type: "context.expand", viewport_width: viewportWidth });
+    }
+  };
 
   const newTaskSurface = (
     <NewTaskWorkspace
@@ -424,10 +450,6 @@ function Workbench(): React.JSX.Element {
           navigate({ kind: "task-session", task_session_id: taskSessionId });
         },
       } : {})}
-      onOutputSelected={(outputPolicy) => dispatchWorkspace({
-        output_policy: outputPolicy,
-        type: "new-task.output-selected",
-      })}
       onProjectCleared={() => dispatchWorkspace({ type: "new-task.project-cleared" })}
       onProjectSelected={(projectId) => dispatchWorkspace({
         project_id: projectId,
@@ -479,6 +501,7 @@ function Workbench(): React.JSX.Element {
         onChanged={taskSessionChanged}
         onDetailChange={taskSessionDetailChanged}
         onEditManual={editManualTask}
+        onLocateOutput={locateOutputFolder}
         taskSessionId={workspace.destination.task_session_id}
         utilityReady={health === "ready"}
       />
@@ -539,12 +562,13 @@ function Workbench(): React.JSX.Element {
       {currentSurface}
     </>
   );
-  const closeContext = (): void => dispatchWorkspace(
-    workspace.viewport === "wide"
+  const closeContext = (): void => {
+    setOutputReveal(undefined);
+    dispatchWorkspace(workspace.viewport === "wide"
       ? { type: "context.collapse" }
-      : { type: "drawer.close" },
-  );
-  const activeFileReferenceTarget=workspace.destination.kind==="new-task"?fileReferenceTarget
+      : { type: "drawer.close" });
+  };
+  const activeFileReferenceTarget=otherOutputScope?undefined:workspace.destination.kind==="new-task"?fileReferenceTarget
     : workspace.destination.kind==="task-session"&&editingManualSession?.task_session_id===workspace.destination.task_session_id?fileReferenceTarget
     : workspace.destination.kind==="task-session"&&fileReferenceTarget?.kind==="creation"&&fileReferenceTarget.taskSessionId===workspace.destination.task_session_id?fileReferenceTarget:undefined;
   const fileContext = (
@@ -553,11 +577,12 @@ function Workbench(): React.JSX.Element {
       available={fileAvailable}
       onCollapse={closeContext}
       referenceTarget={activeFileReferenceTarget}
+      reveal={activeOutputReveal}
       scope={fileScope}
       rootLabel={fileRootLabel}
       {...(workspace.destination.kind==="new-task"&&!editingManualSession?{draftPermissions:{rules:draftFileRules,disabled:workflowActive||workspace.newTask.locked,onChange:rules=>dispatchWorkspace({type:"new-task.file-permissions-changed",scope:fileScopeKey,rules})}}:{})}
       scopeRevision={fileProject?.revision}
-      {...(activeTaskSessionDetail ? {taskSessionId:activeTaskSessionDetail.task_session_id}
+      {...(otherOutputScope ? {} : activeTaskSessionDetail ? {taskSessionId:activeTaskSessionDetail.task_session_id}
         : workspace.destination.kind==="task-session"&&editingManualSession?.task_session_id===workspace.destination.task_session_id
         ? {taskSessionId:editingManualSession.task_session_id} : {})}
     />
@@ -601,6 +626,7 @@ function Workbench(): React.JSX.Element {
         available={fileAvailable}
         detail={activeTaskSessionDetail}
         referenceTarget={activeFileReferenceTarget}
+        reveal={activeOutputReveal}
         onCollapse={closeContext}
         scope={fileScope}
         rootLabel={fileRootLabel}
@@ -623,7 +649,7 @@ function Workbench(): React.JSX.Element {
     ? workspace.destination.section === "settings"
       ? t("system.heading")
       : configurationLabel(workspace.destination.section, t)
-    : fileProject === undefined
+    : fileScope.kind === "global"
     ? t("workspace.files.globalTitle")
     : t("workspace.files.projectTitle");
   const contextOpenLabel = workspace.destination.kind === "task" ||
@@ -644,7 +670,7 @@ function Workbench(): React.JSX.Element {
         type: "context.expand",
         viewport_width: viewportWidth,
       })}
-      onDrawerClose={() => dispatchWorkspace({ type: "drawer.close" })}
+      onDrawerClose={closeContext}
       onOpenContext={() => dispatchWorkspace({ drawer: "files", type: "drawer.open" })}
       onOpenProjects={() => dispatchWorkspace({ drawer: "projects", type: "drawer.open" })}
       onPanelReset={resetPanelWidths}

@@ -710,7 +710,7 @@ describe("onePix renderer Electron layout fixture", () => {
     { surface: "new manual", width: 390 },
     { surface: "existing Agent", width: 390 },
     { surface: "existing manual", width: 390 },
-  ] as const)("keeps task metadata in one persistent row for $surface at $width px", async ({surface, width}) => {
+  ] as const)("shows task metadata only during creation for $surface at $width px", async ({surface, width}) => {
     let runtime: LayoutRuntime | undefined;
     try {
       const existing = surface.startsWith("existing");
@@ -736,16 +736,17 @@ describe("onePix renderer Electron layout fixture", () => {
       }
       await page.setViewportSize({width, height: 800});
       const settings = page.getByRole("group", {exact: true, name: "Task settings"});
+      if (existing) {
+        if (!manual) await page.locator(".task-session-route--agent .task-session-composer").waitFor();
+        expect(await settings.count()).toBe(0);
+        return;
+      }
       await settings.waitFor();
       expect(await settings.locator("[aria-expanded], details, [hidden]").count()).toBe(0);
       expect(await settings.getByRole("button", {exact: true, name: "Task settings"}).count()).toBe(0);
-      if (existing) expect(await settings.locator("input, select, button").count()).toBe(0);
-      else {
-        expect(await settings.getByRole("textbox", {exact: true, name: "Name"}).isEditable()).toBe(true);
-        expect(await settings.getByRole("combobox", {exact: true, name: "Project"}).isEnabled()).toBe(true);
-        expect(await settings.getByRole("radiogroup", {exact: true, name: "Output"}).isVisible()).toBe(true);
-        expect(await settings.getByRole("radio").count()).toBe(2);
-      }
+      expect(await settings.getByRole("textbox", {exact: true, name: "Name"}).isEditable()).toBe(true);
+      expect(await settings.getByRole("combobox", {exact: true, name: "Project"}).isEnabled()).toBe(true);
+      expect(await settings.getByText("Output", {exact: true}).count()).toBe(0);
       const geometry = await settings.evaluate(element => {
         const bounds = element.getBoundingClientRect();
         const fields = [...element.querySelectorAll<HTMLElement>(".task-settings-row__field")].map(field => {
@@ -756,7 +757,7 @@ describe("onePix renderer Electron layout fixture", () => {
           overflow: element.scrollWidth > element.clientWidth,
           documentOverflow: document.documentElement.scrollWidth > document.documentElement.clientWidth};
       });
-      expect(geometry.fields).toHaveLength(3);
+      expect(geometry.fields).toHaveLength(2);
       expect(new Set(geometry.fields.map(field => Math.round(field.top))).size).toBe(1);
       expect(geometry.height).toBeLessThanOrEqual(width === 390 ? 82 : 60);
       for (let i = 0; i < geometry.fields.length; i++) {

@@ -50,16 +50,48 @@ it("validates the exact persisted output owner reference used by kernel admissio
 
 describe("default output directory permissions", () => {
   const owner = { output_prefix: "onepix-output/task_current", writable_prefixes: [] };
-  it("grants read and write throughout onepix-output without making other workspace paths writable", () => {
+  it("grants ordinary output writes and keeps managed media readable", () => {
     const policy = workspace.workspaceGrantPathPolicy(owner);
-    for (const path of ["onepix-output", "onepix-output/task_current", "onepix-output/task_previous/notes.txt", "onepix-output/task_current/media/video.mp4"]) {
+    for (const path of ["onepix-output", "onepix-output/task_current", "onepix-output/task_previous/notes.txt", "onepix-output/task_current/media-copy/video.mp4", "onepix-output/task_current/notes/media/document.txt"]) {
       expect(workspace.workspacePathAllows(policy, path, "read"), path).toBe(true);
       expect(workspace.workspacePathAllows(policy, path, "write"), path).toBe(true);
+    }
+    for (const path of ["onepix-output/task_current/media", "onepix-output/task_previous/media/video.mp4", "onepix-output/20261004_120000_abc/media/asset-manifest.v1.json"]) {
+      expect(workspace.workspacePathAllows(policy, path, "read"), path).toBe(true);
+      expect(workspace.workspacePathAllows(policy, path, "write"), path).toBe(false);
     }
     for (const path of ["", "sources", "sources/notes.txt", "onepix-output-old/notes.txt"]) {
       expect(workspace.workspacePathAllows(policy, path, "read"), path).toBe(true);
       expect(workspace.workspacePathAllows(policy, path, "write"), path).toBe(false);
     }
+  });
+  it("keeps protected media read-only even with an explicit filesystem root, parent and file write grant", () => {
+    const path = "ONEPIX-OUTPUT/TASK_PREVIOUS/MeDiA/manifest.json";
+    const policy = workspace.workspaceGrantPathPolicy({ ...owner, writable_prefixes: ["", path], path_permissions: [
+      { schema_version: 1, path: "onepix-output", write: true },
+      { schema_version: 1, path, write: true },
+    ] });
+    expect(workspace.workspacePathAllows(policy, path, "read")).toBe(true);
+    expect(workspace.workspacePathAllows(policy, path, "write")).toBe(false);
+    for (const parent of ["", "onepix-output", "onepix-output/task_previous", "ONEPIX-OUTPUT/TASK_PREVIOUS"]) {
+      expect(workspace.workspaceSubtreeAllows(policy, parent, "read"), parent).toBe(true);
+      expect(workspace.workspaceSubtreeAllows(policy, parent, "write"), parent).toBe(false);
+    }
+    expect(workspace.workspaceSubtreeAllows(policy, "onepix-output/task_previous/notes", "write")).toBe(true);
+  });
+  it("reserves managed names through Unicode case aliases", () => {
+    const policy = workspace.workspaceGrantPathPolicy({ ...owner, writable_prefixes: [""] });
+    expect(workspace.workspacePathAllows(policy, "onepix-output/task_previous/medıa/video.mp4", "write")).toBe(false);
+  });
+  it("allows referencing managed media and copying media out to ordinary output", () => {
+    const grant = workspace.workspaceDirectoryGrantSchema.parse({ schema_version: 1, grant_id: "grant_copy", root_id: "root_global", root_revision: 0,
+      root_identity: "nfi1:windows:0000000000000001:00000000000000000000000000000002", task_id: "task_current", session_id: "creation_copy",
+      ...workspace.workspaceGrantPathPolicy(owner), operations: ["import", "copy"], expires_at: "2026-09-12T10:00:00.000Z", revision: 0, max_operations: 8, max_bytes: 1024 });
+    const source = { schema_version: 1 as const, root_id: "root_global", path: "onepix-output/task_previous/media/video.mp4", expected_sha256: "a".repeat(64) };
+    const now = Date.parse("2026-09-12T09:00:00.000Z");
+    expect(workspace.workspaceGrantAllows(grant, { ...source, operation: "import" }, now)).toBe(true);
+    expect(workspace.workspaceGrantAllows(grant, { ...source, operation: "copy", source_kind: "file", destination: "onepix-output/task_current/preview.mp4" }, now)).toBe(true);
+    expect(workspace.workspaceGrantAllows(grant, { ...source, operation: "copy", source_kind: "directory", path: "onepix-output/task_previous/media", destination: "onepix-output/task_current/media-copy" }, now)).toBe(true);
   });
   it("preserves explicit parent opt-outs and more specific child choices for both dimensions", () => {
     const policy = workspace.workspaceGrantPathPolicy({ ...owner, path_permissions: [
@@ -96,11 +128,11 @@ describe("inherited workspace path permissions", () => {
     expect(workspace.workspaceGrantAllows(owner, { ...write, path: "sources/public/final.txt" }, now)).toBe(false);
     expect(workspace.workspaceGrantAllows(owner, { ...write, path: "sources-old/private.txt" }, now)).toBe(false);
   });
-  it("rejects directory aggregation across denied descendants and permits an explicit media file override", () => {
+  it("rejects directory aggregation and explicit write overrides across protected paths", () => {
     const owner = grant([{ schema_version: 1, path: "output/private", read: false, write: false }, { schema_version: 1, path: "output/media/video.mp4", write: true }]);
     expect(workspace.workspaceGrantAllows(owner, { schema_version: 1, root_id: "root_global", operation: "trash", path: "output", source_kind: "directory", expected_sha256: "a".repeat(64) }, now)).toBe(false);
     expect(workspace.workspaceGrantAllows(owner, { schema_version: 1, root_id: "root_global", operation: "copy", path: "output", destination: "output/copy", source_kind: "directory", expected_sha256: "a".repeat(64) }, now)).toBe(false);
-    expect(workspace.workspaceGrantAllows(owner, { schema_version: 1, root_id: "root_global", operation: "write", path: "output/media/video.mp4", expected_sha256: null, text: "edited" }, now)).toBe(true);
+    expect(workspace.workspaceGrantAllows(owner, { schema_version: 1, root_id: "root_global", operation: "write", path: "output/media/video.mp4", expected_sha256: null, text: "edited" }, now)).toBe(false);
     expect(workspace.workspaceGrantAllows(owner, { schema_version: 1, root_id: "root_global", operation: "write", path: "output/media/other.mp4", expected_sha256: null, text: "edited" }, now)).toBe(false);
   });
   it.each(["patch", "move", "trash", "restore"] as const)("requires source read and write for %s while preserving write-only replacement operations", operation => {

@@ -38,7 +38,9 @@ import {NativeRetainedScreenplayReader} from "./short-drama/retained-screenplay.
 import {NativePreparedAssetPublication} from "./assets/prepared-publication.js";
 import {NativeAssetCommandFlows} from "./assets/command-flows.js";
 import {createNativeAssetMediaInspector} from "./assets/media-inspector.js";
-import {AssetPublicationWorkspaceOwner} from "./assets/publication-owner.js";
+import {ManagedAssetStorage} from "../shared/managed-asset-storage.js";
+import type {ResourceScope} from "@onepix/domain";
+import type {TaskResourceTarget} from "@onepix/contracts";
 import {FileAssetAdoptionStore,FileAssetCatalogStore} from "@onepix/persistence";
 import {NativeProductionWorkView} from "./short-drama/work-view.js";
 import {NativeDramaDeliveryOwner} from "./short-drama/delivery.js";
@@ -67,7 +69,6 @@ import {createProductEntryAssemblyDiagnostic} from "./product-entry-assembly-dia
 import {FileAssetReferenceStore, FileAssetPublicationStore} from "@onepix/persistence";
 import {NativeSourceClient} from "../native-fs-guard/source-client.js";
 import {readAssetSettingsDetail} from "./assets/settings-detail.js";
-import {NativeAssetPackageReader} from "./assets/package-reader.js";
 import {AssetRetentionOwner} from "./assets/retention-owner.js";
 import {readNativeWorkspaceRegistration} from "@onepix/persistence";
 import {NativeProviderBindingCommitLease} from "./provider/binding-commit-lease.js";
@@ -442,16 +443,23 @@ const assetSource = new NativeSourceClient(new NativeFsGuardResolver({
   executionMode, platform: process.platform, resourcesRoot: nativeFsGuardResourcesRoot,
   target: nativeFsGuardTarget(process.platform, process.arch),
 }));
-const assetPackages = new NativeAssetPackageReader({ source: assetSource, locate: async publication => {
-  if (publication.version.scope.kind === "project") {
-    const project = await projectRepository.get(publication.version.scope.project_id);
+const legacyAssetRoot = async (scope: ResourceScope) => {
+  if (scope.kind === "project") {
+    const project = await projectRepository.get(scope.project_id);
     if (!project?.root_identity) throw Error("asset_root_unbound");
-    return { path: project.root_path, identity: project.root_identity, revision: project.revision, binding: (await assetPublications.loadLocation(publication.version)).binding };
+    return { path: project.root_path, identity: project.root_identity, revision: project.revision };
   }
   const registration = await readNativeWorkspaceRegistration(agentRoot);
   if (!registration || registration.root_path !== layout.workspaceRoot) throw Error("asset_root_unbound");
-  return { path: registration.root_path, identity: registration.root_identity, revision: 0, binding: (await assetPublications.loadLocation(publication.version)).binding };
-} });
+  return { path: registration.root_path, identity: registration.root_identity, revision: 0 };
+};
+const assetStorage = new ManagedAssetStorage({
+  root: agentRoot, tasksRoot, source: assetSource, artifacts: artifactStore,
+  locateLegacy: publication => legacyAssetRoot(publication.version.scope),
+});
+const assetPackages = assetStorage.packages;
+const assetCatalog = new FileAssetCatalogStore(agentRoot);
+const verifyStagedAsset = assetStorage.verifyStaged.bind(assetStorage);
 const assetRetention = new AssetRetentionOwner({canRetireHistoryTask:async task=>{const sessions=new FileTaskSessionStore(agentRoot);let cursor:import("@onepix/domain").TaskSessionId|undefined;do{const page=await sessions.list({limit:100,...(cursor?{cursor}:{})});if(page.items.some(row=>row.run_task_ids.includes(task)))return false;cursor=page.next_cursor;}while(cursor);return true;}, references: assetReferences, publications: assetPublications, closure: assetPackages });
 const historyService = createDesktopHistoryService(
   historyRepository,
@@ -495,7 +503,7 @@ const nativeFsGuardClient = new NativeFsGuardClient({
 const projectOutputPublisher:ProjectOutputPublisher = new ProjectOutputPublisher({
   globalRootIdentity:async()=>{const registration=await readNativeWorkspaceRegistration(agentRoot);if(!registration||registration.root_path!==layout.workspaceRoot)throw Error("workspace_registration_unavailable");return registration.root_identity;},
   globalWorkspaceRoot: layout.workspaceRoot,
-  outputOwner: new WorkspacePublicationOwnerResolver({ root: agentRoot, tasksRoot,series:{resolve:(admission,workspace)=>seriesHost.publicationOwner(admission,workspace)},assets:new AssetPublicationWorkspaceOwner({store:assetPublications,workspaces:taskWorkspaceStore,verify:intent=>intent.operation_id.startsWith("material_publication_") ? manualMaterials.verifyIntent(intent) : intent.operation_id.startsWith("asset_command_")?assetCommandFlows.verifyIntent(intent):preparedAssetPublications.verifyIntent(intent)}) }),
+  outputOwner: new WorkspacePublicationOwnerResolver({ root: agentRoot, tasksRoot,series:{resolve:(admission,workspace)=>seriesHost.publicationOwner(admission,workspace)} }),
   artifacts: artifactStore,
   intents: projectOutputIntentStore,
   nativeClient: nativeFsGuardClient,
@@ -947,9 +955,34 @@ const actionTransferTaskServices = createUtilityActionTransferTaskServiceFactory
   workflows: workflowCatalog,
 });
 const inspectAssetImage=createNativeAssetImageInspector({artifacts:artifactStore,runtime:resolveFfmpegRuntime,utilityRoot:mediaRoot});
-const assetCommandFlows=new NativeAssetCommandFlows({unpublished:new NativeUnpublishedAssetCommand({source:assetSource,native:new NativeFsGuardClient({executionMode,leaseRoot:projectLeaseRoot,resourcesRoot:nativeFsGuardResourcesRoot,target:nativeFsGuardTarget(process.platform,process.arch)}),locate:async scope=>{const binding=await manualMaterials.options.rootBinding(scope);if(scope.kind==="project"){const project=await projectRepository.get(scope.project_id);if(!project)throw Error("asset_root_unbound");return{path:project.root_path,identity:binding.identity,revision:binding.revision};}return{path:layout.workspaceRoot,identity:binding.identity,revision:0};}}),root:agentRoot,artifacts:artifactStore,resources:taskResourceStore,packages:assetPackages,workspaces:taskWorkspaceStore,clock,publisher:projectOutputPublisher,intents:projectOutputIntentStore,admit:(request,signal)=>{if(!creatorWorkspace.assetAdmission)throw Error("asset_admission_unavailable");return creatorWorkspace.assetAdmission(request,signal);},inspect:createNativeAssetMediaInspector({artifacts:artifactStore,runtime:resolveFfmpegRuntime,utilityRoot:mediaRoot})});
-const manualMaterials=new NativeManualMaterialService({recoverPending:(scope,signal,check)=>manualMaterialLifecycle.recoverPending(scope,signal,check),deletion:(...args)=>manualMaterialLifecycle.execute(...args),root:agentRoot,store:new FileMaterialManagementStore(agentRoot),artifacts:artifactStore,packages:assetPackages,workspaces:taskWorkspaceStore,clock,publisher:projectOutputPublisher,intents:projectOutputIntentStore,inspect:createNativeAssetMediaInspector({artifacts:artifactStore,runtime:resolveFfmpegRuntime,utilityRoot:mediaRoot}),rootBinding:async scope=>{if(scope.kind==="project"){const project=await projectRepository.get(scope.project_id);if(!project?.root_identity)throw Error("material_root_unbound");return{scope,root_id:`root_${scope.project_id}`,identity:project.root_identity,revision:project.revision};}const registration=await readNativeWorkspaceRegistration(agentRoot);if(!registration||registration.root_path!==layout.workspaceRoot)throw Error("material_root_unbound");return{scope,root_id:"root_global",identity:registration.root_identity,revision:0};}});
-const manualMaterialCleanup=new NativeMaterialFileCleanup({tasksRoot,artifacts:artifactStore,store:manualMaterials.options.store,source:assetSource,binding:async version=>(await assetPublications.loadLocation(version)).binding,native:new NativeWorkspaceClient({leaseRoot:projectLeaseRoot,resolver:new NativeFsGuardResolver({executionMode,platform:process.platform,resourcesRoot:nativeFsGuardResourcesRoot,target:nativeFsGuardTarget(process.platform,process.arch)})}),locate:async scope=>{const binding=await manualMaterials.options.rootBinding(scope);if(scope.kind==="project"){const project=await projectRepository.get(scope.project_id);if(!project)throw Error("material_root_unbound");return{path:project.root_path,identity:binding.identity,revision:binding.revision};}return{path:layout.workspaceRoot,identity:binding.identity,revision:0};}});
+const inspectAssetMedia = createNativeAssetMediaInspector({artifacts:artifactStore,runtime:resolveFfmpegRuntime,utilityRoot:mediaRoot});
+const assetCommandFlows = new NativeAssetCommandFlows({
+  unpublished: new NativeUnpublishedAssetCommand({
+    source: assetSource, locate: legacyAssetRoot,
+    native: new NativeFsGuardClient({executionMode,leaseRoot:projectLeaseRoot,resourcesRoot:nativeFsGuardResourcesRoot,target:nativeFsGuardTarget(process.platform,process.arch)}),
+  }),
+  root: agentRoot, artifacts: artifactStore, resources: taskResourceStore, packages: assetPackages,
+  workspaces: taskWorkspaceStore, clock, verifyStaged: verifyStagedAsset, intents: projectOutputIntentStore,
+  admit: (request, signal) => {
+    if (!creatorWorkspace.assetAdmission) throw Error("asset_admission_unavailable");
+    return creatorWorkspace.assetAdmission(request, signal);
+  },
+  inspect: inspectAssetMedia,
+});
+const manualMaterials = new NativeManualMaterialService({
+  recoverPending: (scope,signal,check) => manualMaterialLifecycle.recoverPending(scope,signal,check),
+  deletion: (...args) => manualMaterialLifecycle.execute(...args),
+  root: agentRoot, store: new FileMaterialManagementStore(agentRoot), artifacts: artifactStore,
+  packages: assetPackages, workspaces: taskWorkspaceStore, clock, verifyStaged: verifyStagedAsset,
+  inspect: inspectAssetMedia, rootBinding: scope => assetStorage.binding(scope),
+});
+const manualMaterialCleanup = new NativeMaterialFileCleanup({
+  tasksRoot, artifacts: artifactStore, store: manualMaterials.options.store, source: assetSource,
+  native: new NativeWorkspaceClient({
+    leaseRoot: projectLeaseRoot,
+    resolver: new NativeFsGuardResolver({executionMode,platform:process.platform,resourcesRoot:nativeFsGuardResourcesRoot,target:nativeFsGuardTarget(process.platform,process.arch)}),
+  }),
+});
 const manualMaterialLifecycle=new NativeMaterialLifecycle({root:agentRoot,store:manualMaterials.options.store,packages:assetPackages,workspaces:taskWorkspaceStore,rootBinding:scope=>manualMaterials.options.rootBinding(scope),cleanup:manualMaterialCleanup});
 const productionCanvas=new ProductionCanvasNormalizer({resolveRuntime:resolveFfmpegRuntime,utilityRoot:mediaRoot});
 const productionAssessments=new NativeProductionAssessments({entry:()=>creationEntry});
@@ -965,7 +998,14 @@ const seriesRecovery: NativeSeriesRecovery = new NativeSeriesRecovery({
 });
 const workspaceAssetSources=createNativeWorkspaceAssetSources({root:agentRoot,entry:()=>creationEntry,resources:taskResourceStore,artifacts:artifactStore,inspectImage:inspectAssetImage,series:seriesHost.authority});
 const adoptedAssetSources=new NativeAdoptedAssetSources({reuse:{authorizeTask:(...args)=>voiceRevisions.authorizeTask(...args),authorizeReceipt:(...args)=>voiceRevisions.authorizeReceipt(...args)},workspace:workspaceAssetSources,series:seriesHost.sources,root:agentRoot,entry:()=>creationEntry,resources:taskResourceStore,artifacts:artifactStore,inspectImage:inspectAssetImage,manifest:async(version,signal)=>{signal.throwIfAborted();const publication=await assetPublications.findPublication(version),state=await assetPublications.load(publication.operation_id);if(!state?.receipt)throw Error("asset_source_publication_missing");return state.intent.manifest;}});
-const preparedAssetPublications:NativePreparedAssetPublication=new NativePreparedAssetPublication({entry:()=>creationEntry,artifacts:artifactStore,resources:taskResourceStore,manifest:artifactManifest,sources:adoptedAssetSources,publications:assetPublications,catalog:new FileAssetCatalogStore(agentRoot),workspaces:taskWorkspaceStore,clock,publisher:projectOutputPublisher,intents:projectOutputIntentStore,packages:assetPackages,binding:async(admission,signal)=>{signal.throwIfAborted();if(admission.scope==="project"){const project=await projectRepository.get(admission.project_id!);if(!project?.root_identity)throw Error("asset_root_unbound");return{scope:{kind:"project",project_id:admission.project_id!},root_id:`root_${admission.project_id}`,identity:project.root_identity,revision:project.revision};}const registration=await readNativeWorkspaceRegistration(agentRoot);if(!registration||registration.root_path!==layout.workspaceRoot)throw Error("asset_root_unbound");return{scope:{kind:"global"},root_id:"root_global",identity:registration.root_identity,revision:0};}});
+const preparedAssetPublications = new NativePreparedAssetPublication({
+  entry: () => creationEntry, artifacts: artifactStore, resources: taskResourceStore, manifest: artifactManifest,
+  sources: adoptedAssetSources, publications: assetPublications, catalog: assetCatalog, workspaces: taskWorkspaceStore,
+  clock, packages: assetPackages, verifyStaged: verifyStagedAsset,
+  binding: (admission, signal) => assetStorage.binding(
+    admission.scope === "project" ? {kind:"project",project_id:admission.project_id!} : {kind:"global"}, signal,
+  ),
+});
 const assetPreparationTaskServices=createUtilityAssetPreparationTaskServiceFactory({sources:adoptedAssetSources,publication:preparedAssetPublications,afterCheckpoint:(checkpoint,signal)=>producerStageReviews.reconcile(checkpoint,signal),styles:{resolve:(admission,style,signal,shot,purpose)=>productionStyles.resolve(admission,style,signal,shot,purpose)},entry:()=>creationEntry,artifacts:artifactStore,resources:taskResourceStore,manifest:artifactManifest,requests:productionRequests,standardTaskServices:standard.taskServices,canvas:productionCanvas,transformer:new AssetImageTransformer({resolveRuntime:resolveFfmpegRuntime,utilityRoot:mediaRoot})});
 const retainedScreenplays=new NativeRetainedScreenplayReader({reuse:{authorizeTask:(...args)=>voiceRevisions.authorizeTask(...args)},series:seriesHost.sources,root:agentRoot,entry:()=>creationEntry,resources:taskResourceStore,authority:()=>creationCompositionHost.sourceAuthority});
 const dramaGenerationAuthority=new NativeDramaGenerationAuthority({requests:productionRequests,entry:()=>creationEntry,artifacts:artifactStore,resources:taskResourceStore,manifest:artifactManifest,authority:()=>creationCompositionHost.sourceAuthority,revisions:()=>voiceRevisions,series:()=>seriesHost});
@@ -1624,7 +1664,7 @@ creationEntry.controller.dependencies.runners = new DesktopCreationRunnerFactory
         const owned = await binding.resolve(context, "lookup");
         return creatorWorkspace.lookup({ session_id: owned.task_session_id, action_id: owned.action.event_id, command: input }, context.signal);
       },
-    }).map(command => ({ ...command, description: `${command.description} Root ID: ${workspaceInfo.root_id}. Default output directory: ${workspaceInfo.output_prefix}/. The media/ subtree belongs to completed video publication.` }));
+    }).map(command => ({ ...command, description: `${command.description} Root ID: ${workspaceInfo.root_id}. Default output directory: ${workspaceInfo.output_prefix}/. Published videos and assets under onepix-output/<task-id>/media/ are read-only to workspace commands.` }));
     const resourceCommands = await assemblyStage("resources.host",async()=>createCreatorResourceCommands({
       binding, sources: await creationResourceAccess.sources(), entry: creationEntry, agentRuntime,
       root: agentRoot, tasksRoot, resourcesRoot, managedPlaneRoot: renderStylesRoot,
@@ -1664,6 +1704,7 @@ const taskSessionService = new CreationTaskSessionService({
     if(!await creationEntry.dependencies.productionView?.verifyPreview(id,revision??(await creationEntry.sessions.get(id))!.document.revision,ref,new AbortController().signal))await verifyCreationPreviewArtifact(id,ref,revision);
   }},ref);},
   histories: {async delete(taskId,signal){await historyService.deleteTask(taskId,signal);}},
+  outputIntents: projectOutputIntentStore,
   planner: {
     async approve(agentSessionId,signal){signal?.throwIfAborted();return assemblyStage("planner.approve",()=>agentService.approveForTask(agentSessionId));},
     async cancel(agentSessionId,signal){signal?.throwIfAborted();return agentService.cancelForTask(agentSessionId);},
@@ -1674,7 +1715,13 @@ const taskSessionService = new CreationTaskSessionService({
   },
 });
 taskSessionServiceRef = taskSessionService;
-const taskResources = new DesktopTaskResourceService({materials:manualMaterials.execute,readAsset:(version,signal,check)=>readAssetSettingsDetail({publications:assetPublications,packages:assetPackages,catalog:new FileAssetCatalogStore(agentRoot),references:assetReferences},version,signal,check),previewCases:systemStylePreparation.previewCases,
+const resolveTaskResourceScope = async (target: TaskResourceTarget): Promise<ResourceScope> => {
+  const task = target.kind === "task" ? await taskSessions.get(target.task_session_id) : undefined;
+  if (target.kind === "task" && !task) throw Error("task_resource_owner_missing");
+  const projectId = target.kind === "workspace" ? target.project_id : task?.project_id;
+  return projectId ? { kind: "project", project_id: projectId } : { kind: "global" };
+};
+const taskResources = new DesktopTaskResourceService({materials:manualMaterials.execute,readAsset:(version,signal,check)=>readAssetSettingsDetail({publications:assetPublications,packages:assetPackages,catalog:assetCatalog,references:assetReferences},version,signal,check),previewCases:systemStylePreparation.previewCases,
  prepareSystem:(trigger,signal,check)=>trigger.action.ref.kind==="style"?systemStylePreparation.prepareSettings(trigger,signal,check):systemKnowledgePreparation.prepareSettings(trigger,signal,check),
 
  previewResources:taskResourceStore,
@@ -1689,13 +1736,18 @@ const taskResources = new DesktopTaskResourceService({materials:manualMaterials.
  }),
  sources:()=>creationResourceAccess.sources(),
  emit:event=>utilityPort.postMessage(utilityEventSchema.parse(event)),
- async resolve(target){
-  const task=target.kind==="task"?await taskSessions.get(target.task_session_id):undefined;
-  if(target.kind==="task"&&!task)throw Error("task_resource_owner_missing");
-  const projectId=target.kind==="workspace"?target.project_id:task?.project_id;
-  if(projectId && !await projectRepository.get(projectId))throw Error("task_resource_project_missing");
-  return projectId?{kind:"project",project_id:projectId}:{kind:"global"};
- }
+ async resolve(target) {
+  const scope = await resolveTaskResourceScope(target);
+  if (scope.kind === "project" && !await projectRepository.get(scope.project_id)) throw Error("task_resource_project_missing");
+  return scope;
+ },
+ async resolveMaterial(target) {
+  const scope = await resolveTaskResourceScope(target);
+  if (scope.kind === "project" && !await projectRepository.get(scope.project_id) && !await assetCatalog.hasRecordedScope(scope)) {
+    throw Error("scope_denied");
+  }
+  return scope;
+ },
 });
 return {
   layout, clock, taskStore, artifactStore, taskWorkspaceStore, projectRepository, taskResourceStore,projectOutputIntentStore,

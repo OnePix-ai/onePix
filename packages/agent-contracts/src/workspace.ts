@@ -59,17 +59,36 @@ export type WorkspaceDirectoryGrantV1 = z.infer<typeof workspaceDirectoryGrantSc
 export function workspacePrefixContains(prefix: string, path: string): boolean {
   return prefix === "" || path === prefix || path.startsWith(`${prefix}/`);
 }
-/** The output directory is writable by default; explicit path rules retain precedence. */
+const workspaceOutputDirectory = "onepix-output";
+
+function workspacePublicationPathKey(path: string): string {
+  // Case-insensitive filesystems may match either uppercase or lowercase equivalents.
+  return path.toUpperCase().toLowerCase();
+}
+
+/** Media publication paths are reserved for every task owner, including older outputs. */
+export function isWorkspaceManagedMediaPath(path: string): boolean {
+  const [directory, owner, subdirectory] = workspacePublicationPathKey(path).split("/", 3);
+  return directory === workspaceOutputDirectory && subdirectory === "media" && taskIdSchema.safeParse(owner).success;
+}
+
+function isWorkspaceManagedMediaAncestor(path: string): boolean {
+  const [directory, owner, subdirectory] = workspacePublicationPathKey(path).split("/", 3);
+  return path === "" || (directory === workspaceOutputDirectory && subdirectory === undefined &&
+    (owner === undefined || taskIdSchema.safeParse(owner).success));
+}
+
+/** Ordinary output paths are writable by default and can have explicit path rules. */
 export function workspaceGrantPathPolicy(owner: { readonly output_prefix: string; readonly writable_prefixes: readonly string[]; readonly source_read_revoked?: boolean | undefined; readonly path_permissions?: readonly WorkspacePathPermissionV1[] | undefined }) {
-  return { readable_prefixes: owner.source_read_revoked ? [] : [""], writable_prefixes: [...new Set(["onepix-output", owner.output_prefix, ...owner.writable_prefixes])],
+  return { readable_prefixes: owner.source_read_revoked ? [] : [""], writable_prefixes: [...new Set([workspaceOutputDirectory, owner.output_prefix, ...owner.writable_prefixes])],
     protected_prefixes: [],
     ...(owner.path_permissions ? { path_permissions: owner.path_permissions.map(rule => ({ ...rule })) } : {}) };
 }
 /** A rule overrides defaults and ancestors only for the dimension it declares. */
 export function workspacePathAllows(policy: WorkspacePathPolicy, path: string, dimension: "read" | "write"): boolean {
+  if (dimension === "write" && (isWorkspaceManagedMediaPath(path) || policy.protected_prefixes?.some(prefix => workspacePrefixContains(prefix, path)))) return false;
   const prefixes = dimension === "read" ? policy.readable_prefixes : policy.writable_prefixes;
   let allowed = prefixes.some(prefix => workspacePrefixContains(prefix, path));
-  if (dimension === "write" && policy.protected_prefixes?.some(prefix => workspacePrefixContains(prefix, path))) allowed = false;
   let specificity = -1;
   for (const rule of policy.path_permissions ?? []) {
     const value = rule[dimension];
@@ -87,6 +106,7 @@ export function workspacePathCanTraverse(policy: WorkspacePathPolicy, path: stri
 }
 /** Directory operations may not aggregate a descendant denied by a more specific rule. */
 export function workspaceSubtreeAllows(policy: WorkspacePathPolicy, path: string, dimension: "read" | "write"): boolean {
+  if (dimension === "write" && isWorkspaceManagedMediaAncestor(path)) return false;
   if (!workspacePathAllows(policy, path, dimension)) return false;
   const boundaries = [
     ...(policy.path_permissions ?? []).filter(rule => rule[dimension] !== undefined).map(rule => rule.path),

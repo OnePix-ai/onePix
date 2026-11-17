@@ -109,6 +109,7 @@ export interface OnePixApi {
   };
   project: {
     materialFiles?(request:IpcRequest<typeof ipcChannels.materialFiles>):Promise<IpcSuccessValue<typeof ipcChannels.materialFiles>>;
+    materialScopes?():Promise<readonly ProjectId[]>;
     getWorkspaceGrant?(taskSessionId: string): Promise<WorkspaceGrantViewV1>;
     updateWorkspaceGrant?(taskSessionId: string, expectedRevision: number, writablePrefixes: string[], revoked: boolean, sourceReadRevoked?: boolean, pathPermissions?: WorkspaceGrantViewV1["path_permissions"]): Promise<WorkspaceGrantViewV1>;
     onFilesChanged?(scope: WorkspaceFileScopeV1, listener: (paths?: readonly string[]) => void): () => void;
@@ -808,6 +809,11 @@ export function createOnePixApi(port: IpcRendererPort): OnePixApi {
         scope,
       }),
       materialFiles: (request:IpcRequest<typeof ipcChannels.materialFiles>)=>invoke(ipcChannels.materialFiles,request),
+      materialScopes: async () => {
+        const value = await invoke(ipcChannels.materialFiles, { kind: "list_scopes" });
+        if (value.kind !== "scopes") throw Error("material_scopes_invalid");
+        return value.project_ids;
+      },
       previewFile: (scope: WorkspaceFileScopeV1, nodeId: string) =>
         invoke(ipcChannels.projectFilePreview, { node_id: nodeId, scope }),
       referenceFile: (

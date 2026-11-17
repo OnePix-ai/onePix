@@ -7,6 +7,7 @@ import type {
   ProjectFilePageV1,
   WorkspaceFileScopeV1,
 } from "@onepix/contracts";
+import { useState } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import type { OnePixApi } from "../../src/preload/api.js";
@@ -80,6 +81,49 @@ function localized(element: React.ReactNode): React.JSX.Element {
 
 afterEach(() => cleanup());
 
+it("finds a collapsed output folder by task title or ID and shows its title beside the ID", async () => {
+  const output = node("a", "onepix-output", "directory");
+  const task = { ...node("b", "task_rabbit", "directory", "onepix-output/"), task_title: "小兔子跳闪身步" };
+  const listFiles: OnePixApi["project"]["listFiles"] = async (_scope, parent) =>
+    page(PROJECT_SCOPE, parent === output.node_id ? [task] : parent === null ? [output] : []);
+  const onSelect = vi.fn();
+  render(localized(<ProjectFileTree api={{ listFiles }} scope={PROJECT_SCOPE} onSelect={onSelect} />));
+
+  const outputButton = await screen.findByRole("button", { name: "onepix-output" });
+  expect(outputButton.getAttribute("aria-expanded")).toBe("false");
+  const search = screen.getByRole("searchbox");
+  fireEvent.change(search, { target: { value: "小兔子跳闪身步" } });
+  const folder = await screen.findByRole("button", { name: "task_rabbit 小兔子跳闪身步" });
+  expect(screen.getByText("task_rabbit").nextElementSibling).toBe(folder.querySelector("small"));
+  expect(folder.querySelector("small")?.textContent).toBe("小兔子跳闪身步");
+  await userEvent.click(folder);
+  expect(onSelect).toHaveBeenLastCalledWith(task);
+  await userEvent.click(screen.getByRole("button", { name: "清除搜索" }));
+  fireEvent.change(search, { target: { value: "task_rabbit" } });
+  await screen.findByRole("button", { name: "task_rabbit 小兔子跳闪身步" });
+});
+
+it("keeps managed media readable and disables its write checkbox", async () => {
+  const output = node("a", "onepix-output", "directory");
+  const task = node("b", "task_rabbit", "directory", "onepix-output/");
+  const media = node("c", "media", "directory", "onepix-output/task_rabbit/");
+  const listFiles: OnePixApi["project"]["listFiles"] = async (_scope, parent) =>
+    page(PROJECT_SCOPE, parent === null ? [output] : parent === output.node_id ? [task] : [media]);
+  const onChange = vi.fn();
+  render(localized(<ProjectFileTree api={{ listFiles }} scope={PROJECT_SCOPE} onSelect={() => {}} permissions={{
+    policy: { readable_prefixes: [""], writable_prefixes: ["onepix-output"] }, busy: false, onChange,
+  }} />));
+  await userEvent.click(await screen.findByRole("button", { name: "onepix-output" }));
+  await userEvent.click(await screen.findByRole("button", { name: "task_rabbit" }));
+
+  const write = await screen.findByRole("checkbox", { name: "写入 onepix-output/task_rabbit/media" });
+  expect(write).toHaveProperty("disabled", true);
+  expect(write).toHaveProperty("checked", false);
+  expect(screen.getByRole("checkbox", { name: "读取 onepix-output/task_rabbit/media" })).toHaveProperty("checked", true);
+  await userEvent.click(write);
+  expect(onChange).not.toHaveBeenCalled();
+});
+
 it("searches unopened paginated directories by name or path and restores the lazy tree on clear",async()=>{
  const folder=node("a","Winter","directory"),first=node("b","notes.txt","file","Winter/"),last=node("c","波西.png","file","Winter/"),noise=node("d","summer.mp4","file");
  const listFiles=vi.fn<OnePixApi["project"]["listFiles"]>(async(_scope,parent,cursor)=>cursor?page(PROJECT_SCOPE,[last]):parent?page(PROJECT_SCOPE,[first],"next"):page(PROJECT_SCOPE,[folder,noise]));
@@ -148,6 +192,95 @@ it("does not reuse search node grants when the API is replaced for the same scop
 });
 
 describe("ProjectFileTree", () => {
+  it("reveals an exact nested directory beyond paginated entries and keeps browsing afterward", async () => {
+    const unrelated = node("a", "archive", "directory");
+    const output = node("b", "onepix-output", "directory");
+    const decoy = node("c", "task_rabbit_old", "directory", "onepix-output/");
+    const target = { ...node("d", "task_rabbit", "directory", "onepix-output/"), task_title: "小兔子" };
+    const video = node("e", "video.mp4", "file", "onepix-output/task_rabbit/");
+    const listFiles = vi.fn<OnePixApi["project"]["listFiles"]>(async (_scope, parent, cursor) => {
+      if (cursor === "next_root" && parent === null) return page(PROJECT_SCOPE, [output]);
+      if (cursor === "next_task" && parent === null) return page(PROJECT_SCOPE, [target]);
+      if (parent === output.node_id) return page(PROJECT_SCOPE, [decoy], "next_task");
+      if (parent === target.node_id) return page(PROJECT_SCOPE, [video]);
+      if (parent === null && cursor === null) return page(PROJECT_SCOPE, [unrelated], "next_root");
+      throw Error("Unexpected directory listing");
+    });
+    const api = { listFiles };
+    const reveal = { path: "onepix-output/task_rabbit", requestId: 1 };
+    function Tree({ locate, refreshKey }: { locate?: typeof reveal; refreshKey?: number }) {
+      const [selected, setSelected] = useState<ProjectFileNodeV1>();
+      return <ProjectFileTree api={api} scope={PROJECT_SCOPE} scopeRevision={4} onSelect={setSelected}
+        selectedNodeId={selected?.node_id} reveal={locate} refreshKey={refreshKey} />;
+    }
+    const view = render(localized(<Tree />));
+    await screen.findByRole("button", { name: "archive" });
+    const root = screen.getByRole("button", { name: "项目目录" });
+    fireEvent.click(root);
+    const search = screen.getByRole("searchbox");
+    fireEvent.change(search, { target: { value: "unrelated search" } });
+
+    view.rerender(localized(<Tree locate={reveal} />));
+    const task = await screen.findByRole("button", { name: "task_rabbit 小兔子" });
+    expect(search).toHaveProperty("value", "");
+    expect(root.getAttribute("aria-expanded")).toBe("true");
+    expect(screen.getByRole("button", { name: "onepix-output" }).getAttribute("aria-expanded")).toBe("true");
+    expect(task.getAttribute("aria-expanded")).toBe("true");
+    expect(task.getAttribute("aria-current")).toBe("true");
+    expect(listFiles).not.toHaveBeenCalledWith(PROJECT_SCOPE, unrelated.node_id, null);
+    expect(listFiles).not.toHaveBeenCalledWith(PROJECT_SCOPE, decoy.node_id, null);
+    const videoButton = await screen.findByRole("button", { name: "video.mp4" });
+    await userEvent.click(videoButton);
+    expect(videoButton.getAttribute("aria-current")).toBe("true");
+    expect(task.getAttribute("aria-current")).toBeNull();
+
+    view.rerender(localized(<Tree locate={reveal} refreshKey={2} />));
+    await screen.findByRole("button", { name: "archive" });
+    expect(screen.queryByRole("button", { name: "task_rabbit 小兔子" })).toBeNull();
+  });
+
+  it("ignores unfinished Locate requests when a newer request or scope takes over", async () => {
+    const oldBranch = node("a", "older", "directory");
+    const oldTarget = node("b", "old-task", "directory", "older/");
+    const nextTarget = node("c", "next-task", "directory");
+    const otherScope = { kind: "project" as const, project_id: PROJECT_B };
+    const otherRoot = node("d", "other-file.txt", "file");
+    const oldResult = deferred<ProjectFilePageV1>();
+    const staleResult = deferred<ProjectFilePageV1>();
+    let branchResult = oldResult;
+    const listFiles = vi.fn<OnePixApi["project"]["listFiles"]>(async (scope, parent) => {
+      if (scope.kind === "project" && scope.project_id === PROJECT_B) return page(otherScope, [otherRoot]);
+      if (parent === oldBranch.node_id) return branchResult.promise;
+      return page(PROJECT_SCOPE, parent === null ? [oldBranch, nextTarget] : []);
+    });
+    const api = { listFiles };
+    const onSelect = vi.fn();
+    const old = { path: "older/old-task", requestId: 1 };
+    const next = { path: "next-task", requestId: 2 };
+    const tree = (scope: WorkspaceFileScopeV1, reveal: typeof old) =>
+      localized(<ProjectFileTree api={api} scope={scope} onSelect={onSelect} reveal={reveal} />);
+    const view = render(tree(PROJECT_SCOPE, old));
+    await waitFor(() => expect(listFiles).toHaveBeenCalledWith(PROJECT_SCOPE, oldBranch.node_id, null));
+
+    view.rerender(tree(PROJECT_SCOPE, next));
+    await waitFor(() => expect(onSelect).toHaveBeenLastCalledWith(nextTarget));
+    await act(async () => oldResult.resolve(page(PROJECT_SCOPE, [oldTarget])));
+    expect(onSelect).toHaveBeenCalledTimes(1);
+
+    view.rerender(tree(otherScope, { ...old, requestId: 3 }));
+    await screen.findByRole("button", { name: "other-file.txt" });
+    branchResult = staleResult;
+    listFiles.mockClear();
+    view.rerender(tree(PROJECT_SCOPE, { ...old, requestId: 4 }));
+    await waitFor(() => expect(listFiles).toHaveBeenCalledWith(PROJECT_SCOPE, oldBranch.node_id, null));
+    view.rerender(tree(otherScope, { ...old, requestId: 4 }));
+    await screen.findByRole("button", { name: "other-file.txt" });
+    await act(async () => staleResult.resolve(page(PROJECT_SCOPE, [oldTarget])));
+    expect(onSelect).toHaveBeenCalledTimes(1);
+    expect(screen.queryByRole("button", { name: "old-task" })).toBeNull();
+    expect(listFiles).not.toHaveBeenCalledWith(otherScope, oldBranch.node_id, null);
+  });
+
   it("loads root, nested directory, and next pages only with opaque node IDs and cursors", async () => {
     const directory = node("a", "素材", "directory");
     const first = node("b", "片头.png", "file", "素材/", "image/png");

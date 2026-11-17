@@ -6,10 +6,14 @@ import { ChevronDown, ChevronRight, File, Folder, RotateCcw, Search, X } from "l
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 import type { OnePixApi } from "../../../../preload/api.js";
-import { workspacePathAllows, type WorkspacePathPolicy } from "@onepix/agent-contracts";
+import { isWorkspaceManagedMediaPath, workspacePathAllows, type WorkspacePathPolicy } from "@onepix/agent-contracts";
 import { useI18n } from "../../localization/LocaleProvider.js";
-import {FILE_TREE_ROOT as ROOT,matchingFileBranches,useProjectFileSearch,type FileBranchState as BranchState} from "./useProjectFileSearch.js";
+import { FILE_TREE_ROOT as ROOT, matchingFileBranches, useProjectFileSearch, type FileBranchState as BranchState } from "./useProjectFileSearch.js";
 
+export interface ProjectFileRevealRequest {
+  readonly path: string;
+  readonly requestId: number;
+}
 
 export interface ProjectFileTreeProps {
   readonly api: Pick<OnePixApi["project"], "listFiles" | "onFilesChanged">;
@@ -17,6 +21,7 @@ export interface ProjectFileTreeProps {
   readonly onSelect: (node: ProjectFileNodeV1) => void;
   readonly onSelectRoot?:(()=>void)|undefined;
   readonly refreshKey?: string | number | undefined;
+  readonly reveal?: ProjectFileRevealRequest | undefined;
   readonly scope: WorkspaceFileScopeV1;
   readonly scopeRevision?: number | undefined;
   readonly selectedNodeId?: string | undefined;
@@ -34,6 +39,7 @@ export function ProjectFileTree({
   onSelectRoot,
   onInvalidate,
   refreshKey,
+  reveal,
   scope,
   scopeRevision,
   selectedNodeId,
@@ -44,11 +50,16 @@ export function ProjectFileTree({
   const [branches, setBranches] = useState<ReadonlyMap<string, BranchState>>(
     () => new Map(),
   );
+  const currentBranches = useRef(branches);
+  const storeBranches = useCallback((next: ReadonlyMap<string, BranchState>) => {
+    currentBranches.current = next;
+    setBranches(next);
+  }, []);
   const [expanded, setExpanded] = useState<ReadonlySet<string>>(() => new Set());
   const [rootExpanded, setRootExpanded] = useState(true);
   const mounted = useRef(false);
   const scopeGeneration = useRef(0);
-  const requestGeneration = useRef(new Map<string, number>());
+  const pendingLoads = useRef(new Map<string, Promise<BranchState | undefined>>());
   const revision = useRef<number | undefined>(scopeRevision);
   const scopeIdentity = scopeKey(scope);
   const treeKey = JSON.stringify([scopeIdentity,scopeRevision,refreshKey]);
@@ -59,6 +70,18 @@ export function ProjectFileTree({
   const [searchVersion,setSearchVersion] = useState(0);
   const [searchCollapsed,setSearchCollapsed] = useState<ReadonlySet<string>>(()=>new Set());
   const [searchRootExpanded,setSearchRootExpanded] = useState(true);
+  const [locateStatus, setLocateStatus] = useState<"locating" | "locateMissing" | "locateFailed">();
+  const [scrollTarget, setScrollTarget] = useState<{ nodeId: string }>();
+  const treeElement = useRef<HTMLDivElement>(null);
+  const activeReveal = useRef<{ readonly generation: number } | undefined>(undefined);
+  const lastReveal = useRef<number | undefined>(undefined);
+  const selectNode = useRef(onSelect);
+  selectNode.current = onSelect;
+  const cancelReveal = useCallback(() => {
+    activeReveal.current = undefined;
+    setLocateStatus(undefined);
+    setScrollTarget(undefined);
+  }, []);
   useEffect(()=>{setQuery("");setSearchQuery("");},[api,scopeIdentity]);
   useEffect(()=>{const timer=setTimeout(()=>setSearchQuery(query.trim()),180);return()=>clearTimeout(timer);},[query]);
   useEffect(()=>{setSearchCollapsed(new Set());setSearchRootExpanded(true);},[searchQuery]);
@@ -72,100 +95,164 @@ export function ProjectFileTree({
   const load = useCallback((parentNodeId: string | null, cursor: string | null) => {
     const parentKey = parentNodeId ?? ROOT;
     const currentScopeGeneration = scopeGeneration.current;
-    const request = (requestGeneration.current.get(parentKey) ?? 0) + 1;
-    requestGeneration.current.set(parentKey, request);
-    setBranches((current) => updateBranch(current, parentKey, (branch) => ({
-      cursor: branch?.cursor ?? null,
-      items: branch?.items ?? [],
+    const previous = currentBranches.current.get(parentKey);
+    // A cursor is single-use; a concurrent click must share the page Locate is loading.
+    if (cursor !== null) {
+      const pending = pendingLoads.current.get(parentKey);
+      if (pending) return pending;
+      if (previous?.cursor !== cursor) return Promise.resolve(previous);
+    }
+    const publish = (branch: BranchState): BranchState => {
+      const next = new Map(currentBranches.current);
+      next.set(parentKey, branch);
+      storeBranches(next);
+      return branch;
+    };
+    publish({
+      cursor: previous?.cursor ?? null,
+      items: previous?.items ?? [],
       loading: true,
-    })));
-    void api.listFiles(scope, cursor === null ? parentNodeId : null, cursor).then(
+    });
+    const isCurrent = (): boolean =>
+      mounted.current && currentScopeGeneration === scopeGeneration.current && pendingLoads.current.get(parentKey) === request;
+    const request = api.listFiles(scope, cursor === null ? parentNodeId : null, cursor).then(
       (page) => {
-        if (
-          !mounted.current ||
-          currentScopeGeneration !== scopeGeneration.current ||
-          requestGeneration.current.get(parentKey) !== request ||
-          !sameScope(page.scope, scope)
-        ) return;
-        if (revision.current === undefined) {
-          revision.current = page.scope_revision;
-        } else if (page.scope_revision !== revision.current) {
+        if (!isCurrent()) return;
+        if (!sameScope(page.scope, scope) || (revision.current !== undefined && page.scope_revision !== revision.current)) {
           scopeGeneration.current += 1;
-          requestGeneration.current.clear();
-          setBranches((current) => updateBranch(current, parentKey, (branch) => ({
+          pendingLoads.current.clear();
+          return publish({
             cursor: null,
             error: "stale",
-            items: branch?.items ?? [],
+            items: previous?.items ?? [],
             loading: false,
-          })));
-          return;
+          });
         }
-        setBranches((current) => updateBranch(current, parentKey, (branch) => ({
+        revision.current ??= page.scope_revision;
+        return publish({
           cursor: page.cursor,
           items: cursor === null
             ? page.items
-            : appendUnique(branch?.items ?? [], page.items),
+            : appendUnique(previous?.items ?? [], page.items),
           loading: false,
-        })));
+        });
       },
       () => {
-        if (
-          mounted.current &&
-          currentScopeGeneration === scopeGeneration.current &&
-          requestGeneration.current.get(parentKey) === request
-        ) {
-          setBranches((current) => updateBranch(current, parentKey, (branch) => ({
-            cursor: branch?.cursor ?? null,
+        if (isCurrent()) {
+          return publish({
+            cursor: previous?.cursor ?? null,
             error: "load",
-            items: branch?.items ?? [],
+            items: previous?.items ?? [],
             loading: false,
-          })));
+          });
         }
       },
-    );
-  }, [api, scopeIdentity]);
+    ).finally(() => {
+      if (pendingLoads.current.get(parentKey) === request) pendingLoads.current.delete(parentKey);
+    });
+    pendingLoads.current.set(parentKey, request);
+    return request;
+  }, [api, scopeIdentity, storeBranches]);
 
   useEffect(() => {
     branchIdentity.current = {api,key:treeKey};
     mounted.current = true;
     scopeGeneration.current += 1;
-    requestGeneration.current.clear();
+    pendingLoads.current.clear();
     revision.current = refreshKey === undefined ? scopeRevision : undefined;
-    setBranches(new Map());
+    storeBranches(new Map());
     setExpanded(new Set());
     setRootExpanded(true);
-    load(null, null);
+    void load(null, null);
     return () => {
       mounted.current = false;
       scopeGeneration.current += 1;
-      requestGeneration.current.clear();
+      pendingLoads.current.clear();
     };
-  }, [load, refreshKey, scopeIdentity, scopeRevision]);
+  }, [load, refreshKey, scopeIdentity, scopeRevision, storeBranches]);
+
+  const revealId = reveal?.requestId;
+  const revealPath = reveal?.path;
+  useEffect(() => {
+    cancelReveal();
+    if (revealId === undefined || revealPath === undefined || lastReveal.current === revealId) return;
+    const request = { generation: scopeGeneration.current };
+    activeReveal.current = request;
+    setLocateStatus("locating");
+    setQuery("");
+    setSearchQuery("");
+
+    const isCurrent = () => mounted.current && activeReveal.current === request && request.generation === scopeGeneration.current;
+    void (async () => {
+      // Let effect cleanup run before consuming a request during Strict Mode's initial mount.
+      await Promise.resolve();
+      if (!isCurrent()) return;
+      lastReveal.current = revealId;
+      const result = await findDirectoryPath(revealPath, async (parent, cursor) => {
+        if (!isCurrent()) return;
+        const key = parent ?? ROOT;
+        const pending = pendingLoads.current.get(key);
+        const cached = currentBranches.current.get(key);
+        if (pending) return pending;
+        if (cursor === null && cached && !cached.loading && !cached.error) return cached;
+        return load(parent, cursor);
+      });
+      if (activeReveal.current !== request) return;
+      if (!isCurrent() || result === "failed") {
+        setLocateStatus("locateFailed");
+        return;
+      }
+      if (result === "missing") {
+        setLocateStatus("locateMissing");
+        return;
+      }
+      setRootExpanded(true);
+      setExpanded((current) => new Set([...current, ...result.ancestors, result.node.node_id]));
+      setLocateStatus(undefined);
+      selectNode.current(result.node);
+      setScrollTarget({ nodeId: result.node.node_id });
+      if (!currentBranches.current.has(result.node.node_id)) void load(result.node.node_id, null);
+    })();
+    return () => {
+      if (activeReveal.current === request) activeReveal.current = undefined;
+    };
+  }, [cancelReveal, load, revealId, revealPath, treeKey]);
+
+  useEffect(() => {
+    if (scrollTarget) {
+      // The node ID is constrained to ASCII letters and digits plus the project_node_ prefix.
+      treeElement.current?.querySelector(`[data-node-id="${scrollTarget.nodeId}"]`)?.scrollIntoView?.({ block: "nearest" });
+    }
+  }, [scrollTarget]);
 
   const invalidateSelection = useRef(onInvalidate);
   invalidateSelection.current = onInvalidate;
-  const currentBranches = useRef(branches);
-  currentBranches.current = branches;
   useEffect(() => api.onFilesChanged?.(scope, paths => {
+    cancelReveal();
     setSearchVersion(value=>value+1);
     invalidateSelection.current?.();
     if (!paths) {
-      scopeGeneration.current += 1; requestGeneration.current.clear(); revision.current = undefined;
-      setBranches(new Map()); setExpanded(new Set()); load(null, null); return;
+      scopeGeneration.current += 1; pendingLoads.current.clear(); revision.current = undefined;
+      storeBranches(new Map()); setExpanded(new Set()); void load(null, null); return;
     }
     const parents = new Set(paths.map(path => path.includes("/") ? path.slice(0, path.lastIndexOf("/")) : ""));
-    if (parents.has("")) load(null, null);
+    if (parents.has("")) void load(null, null);
     const candidates = new Map<string, ProjectFileNodeV1>();
     for (const branch of currentBranches.current.values()) for (const node of branch.items) {
       if (node.kind === "directory" && parents.has(node.relative_path) && currentBranches.current.has(node.node_id)) candidates.set(node.node_id, node);
     }
-    for (const node of candidates.values()) load(node.node_id, null);
+    for (const node of candidates.values()) void load(node.node_id, null);
     // New paths can have an as-yet undiscovered parent; one bounded root page converges discovery.
-    if (!parents.has("") && candidates.size === 0) load(null, null);
-  }), [api, load, scopeIdentity]);
+    if (!parents.has("") && candidates.size === 0) void load(null, null);
+  }), [api, cancelReveal, load, scopeIdentity, storeBranches]);
+
+  const select = (node: ProjectFileNodeV1): void => {
+    cancelReveal();
+    onSelect(node);
+  };
 
   const toggle = (node: ProjectFileNodeV1): void => {
-    onSelect(node);
+    select(node);
     if(searching){
       setSearchCollapsed(current=>{const next=new Set(current);if(visibleExpanded.has(node.node_id))next.add(node.node_id);else next.delete(node.node_id);return next;});
       return;
@@ -177,7 +264,7 @@ export function ProjectFileTree({
       else next.delete(node.node_id);
       return next;
     });
-    if (opening && !branches.has(node.node_id)) load(node.node_id, null);
+    if (opening && !currentBranches.current.has(node.node_id)) void load(node.node_id, null);
   };
 
   const root = visibleBranches.get(ROOT);
@@ -187,14 +274,15 @@ export function ProjectFileTree({
     <label className="project-file-search">
       <Search aria-hidden="true" size={14}/>
       <input type="search" aria-label={t("workspace.files.search")} placeholder={t("workspace.files.search")} maxLength={256} value={query}
-        onChange={event=>{setQuery(event.target.value);if(!event.target.value.trim())setSearchQuery("");onInvalidate?.();}}/>
+        onChange={event=>{cancelReveal();setQuery(event.target.value);if(!event.target.value.trim())setSearchQuery("");onInvalidate?.();}}/>
       {query?<button type="button" className="icon-button" aria-label={t("workspace.files.clearSearch")} title={t("workspace.files.clearSearch")}
-        onClick={()=>{setQuery("");setSearchQuery("");onInvalidate?.();}}><X aria-hidden="true" size={14}/></button>:null}
+        onClick={()=>{cancelReveal();setQuery("");setSearchQuery("");onInvalidate?.();}}><X aria-hidden="true" size={14}/></button>:null}
     </label>
-    <div className="project-file-tree" aria-busy={searching ? search.loading : root?.loading === true}>
+    {locateStatus ? <p className="file-panel-state" role="status">{t(`workspace.files.${locateStatus}`)}</p> : null}
+    <div className="project-file-tree" ref={treeElement} aria-busy={searching ? search.loading : root?.loading === true}>
       <div className="workspace-file-permission-row">
         <button className="project-file-row" type="button" aria-expanded={visibleRootExpanded} title={label}
-          onClick={() => { if(searching)setSearchRootExpanded(value=>!value);else setRootExpanded(value => !value); if(onSelectRoot)onSelectRoot();else onInvalidate?.(); }}>
+          onClick={() => { cancelReveal();if(searching)setSearchRootExpanded(value=>!value);else setRootExpanded(value => !value); if(onSelectRoot)onSelectRoot();else onInvalidate?.(); }}>
           {visibleRootExpanded ? <ChevronDown aria-hidden="true" size={14}/> : <ChevronRight aria-hidden="true" size={14}/>}
           <Folder aria-hidden="true" size={15}/><span>{label}</span>
         </button>
@@ -209,7 +297,7 @@ export function ProjectFileTree({
           branches={visibleBranches}
           expanded={visibleExpanded}
           load={load}
-          onSelect={onSelect}
+          onSelect={select}
           parentNodeId={null}
           selectedNodeId={selectedNodeId}
           toggle={toggle}
@@ -268,8 +356,9 @@ function FileBranch({
               {...(node.kind === "directory" ? { "aria-expanded": open } : {})}
               aria-current={node.node_id === selectedNodeId ? "true" : undefined}
               className="project-file-row"
+              data-node-id={node.node_id}
               onClick={() => node.kind === "directory" ? toggle(node) : onSelect(node)}
-              title={node.relative_path}
+              title={node.task_title === undefined ? node.relative_path : `${node.relative_path}\n${node.task_title}`}
               type="button"
             >
               {node.kind === "directory" ? (
@@ -281,6 +370,9 @@ function FileBranch({
                 </>
               ) : <File aria-hidden="true" size={15} />}
               <span>{node.label}</span>
+              {node.task_title === undefined ? null : (
+                <small className="muted project-file-row__task-title">{node.task_title}</small>
+              )}
               {node.label==="asset-manifest.v1.json"||node.label==="asset-transfer.v1.json"?<small className="muted">{t("assets.file.manifest")}</small>:null}
             </button>
             <PathPermissions path={node.relative_path} label={node.relative_path} permissions={permissions}/>
@@ -328,16 +420,24 @@ function FileBranch({
   );
 }
 
-function PathPermissions({path,label,permissions}:{readonly path:string;readonly label:string;readonly permissions:ProjectFileTreeProps["permissions"]}):React.JSX.Element|null {
-  const {t}=useI18n();
-  if(!permissions)return null;
+function PathPermissions({ path, label, permissions }: {
+  readonly path: string;
+  readonly label: string;
+  readonly permissions: ProjectFileTreeProps["permissions"];
+}): React.JSX.Element | null {
+  const { t } = useI18n();
+  if (!permissions) return null;
   return <div className="workspace-file-permission-checks">
-    {(["read","write"] as const).map(dimension=><label key={dimension} title={t(dimension==="read"?"workspace.files.readPath":"workspace.files.writePath",{path:label})}>
-      <input type="checkbox" aria-label={t(dimension==="read"?"workspace.files.readPath":"workspace.files.writePath",{path:label})}
-        checked={workspacePathAllows(permissions.policy,path,dimension)} disabled={permissions.busy}
-        onChange={event=>permissions.onChange(path,dimension,event.target.checked)}/>
-      <span>{t(dimension==="read"?"workspace.files.read":"workspace.files.write")}</span>
-    </label>)}
+    {(["read", "write"] as const).map(dimension => {
+      const accessibleLabel = t(dimension === "read" ? "workspace.files.readPath" : "workspace.files.writePath", { path: label });
+      const managedWrite = dimension === "write" && isWorkspaceManagedMediaPath(path);
+      return <label key={dimension} title={managedWrite ? t("workspace.files.managedWrite") : accessibleLabel}>
+        <input type="checkbox" aria-label={accessibleLabel}
+          checked={workspacePathAllows(permissions.policy, path, dimension)} disabled={permissions.busy || managedWrite}
+          onChange={event => permissions.onChange(path, dimension, event.target.checked)} />
+        <span>{t(dimension === "read" ? "workspace.files.read" : "workspace.files.write")}</span>
+      </label>;
+    })}
   </div>;
 }
 
@@ -365,14 +465,36 @@ function BranchError({
   );
 }
 
-function updateBranch(
-  current: ReadonlyMap<string, BranchState>,
-  key: string,
-  update: (current: BranchState | undefined) => BranchState,
-): ReadonlyMap<string, BranchState> {
-  const next = new Map(current);
-  next.set(key, update(current.get(key)));
-  return next;
+async function findDirectoryPath(
+  path: string,
+  read: (parent: string | null, cursor: string | null) => Promise<BranchState | undefined>,
+): Promise<{ node: ProjectFileNodeV1; ancestors: readonly string[] } | "missing" | "failed"> {
+  const segments = path.split("/");
+  if (segments.some((segment) => segment === "")) return "missing";
+  const ancestors: string[] = [];
+  let prefix = "";
+  for (const segment of segments) {
+    prefix = prefix ? `${prefix}/${segment}` : segment;
+    const parent = ancestors.at(-1) ?? null;
+    const seen = new Set<string>();
+    let cursor: string | null = null;
+    do {
+      const branch = await read(parent, cursor);
+      if (!branch || branch.error) return "failed";
+      const node = branch.items.find((item) => item.relative_path === prefix);
+      if (node) {
+        if (node.kind !== "directory") return "missing";
+        if (prefix === path) return { node, ancestors };
+        ancestors.push(node.node_id);
+        break;
+      }
+      cursor = branch.cursor;
+      if (cursor === null) return "missing";
+      if (seen.has(cursor)) return "failed";
+      seen.add(cursor);
+    } while (cursor !== null);
+  }
+  return "missing";
 }
 
 function appendUnique(

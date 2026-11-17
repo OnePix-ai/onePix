@@ -12,14 +12,16 @@ export class TaskResourceUtilityClient {
  readonly #remove:(()=>void)[];
  /** An unknown import result keeps its original host operation and bytes for retry. */
  readonly #imports=new Map<string,{input:TaskResourceInput;scope:ResourceScope;operation_id:string;timestamp:string;collectionBlocked?:boolean}>();
- constructor(readonly dependencies:{supervisor:UtilityClientSupervisor;reader:Pick<AgentDocumentGrantReader,"select"|"read"|"revoke">;resolve:(target:TaskResourceTarget,signal:AbortSignal)=>Promise<ResourceScope>;nextId:()=>string;now:()=>string}){
+ constructor(readonly dependencies:{supervisor:UtilityClientSupervisor;reader:Pick<AgentDocumentGrantReader,"select"|"read"|"revoke">;resolve:(target:TaskResourceTarget,signal:AbortSignal)=>Promise<ResourceScope>;resolveMaterial?:(target:TaskResourceTarget,signal:AbortSignal)=>Promise<ResourceScope>;nextId:()=>string;now:()=>string}){
   this.#remove=[dependencies.supervisor.subscribe(event=>this.#event(event)),dependencies.supervisor.onGenerationReady(()=>{if(!this.#disposed)this.#ready=true;}),dependencies.supervisor.onGenerationDisposed(()=>{this.#ready=false;for(const pending of [...this.#pending.values()])pending.finish(Error("recovery_required"));})];
  }
  dispose(){this.#disposed=true;this.#ready=false;this.#remove.forEach(remove=>remove());for(const pending of [...this.#pending.values()])pending.finish(Error("recovery_required"));}
  async invoke(input:Exclude<TaskResourceInput,{kind:"import"}>|{kind:"import";target:TaskResourceTarget;collection_ref?:import("@onepix/domain").ResourceRevisionRef|undefined},signal:AbortSignal):Promise<TaskResourceResult>{
   if(input.kind!=="import")input=taskResourceInputSchema.parse(input) as Exclude<TaskResourceInput,{kind:"import"}>;
-  const target=structuredClone(input.target),scope=await this.dependencies.resolve(target,signal);signal.throwIfAborted();
-  const check=async()=>{signal.throwIfAborted();if(!sameResourceScope(scope,await this.dependencies.resolve(target,signal)))throw Error("scope_denied");signal.throwIfAborted();};
+  const resolveScope = input.kind === "settings" && (input.action.kind === "material" || input.action.kind === "read_asset")
+   ? this.dependencies.resolveMaterial ?? this.dependencies.resolve : this.dependencies.resolve;
+  const target=structuredClone(input.target),scope=await resolveScope(target,signal);signal.throwIfAborted();
+  const check=async()=>{signal.throwIfAborted();if(!sameResourceScope(scope,await resolveScope(target,signal)))throw Error("scope_denied");signal.throwIfAborted();};
   if(input.kind==="settings" && input.action.kind!=="material" && (isSettingsResourceMutation(input.action) || input.action.kind==="pending" || input.action.kind==="retry")) return this.#invokeSettings(input,scope,signal,check);
   let operation_id=`resource_operation_${this.dependencies.nextId()}`,timestamp=this.dependencies.now();
   let payload:TaskResourceInput;
